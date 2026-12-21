@@ -1,0 +1,271 @@
+import { expect, test } from "vitest";
+import { execFile } from "node:child_process";
+import { cases } from "./cases.ts";
+import { inputKey, plan } from "./benchmark.ts";
+import { conversation, parseStream, serve } from "./claude.ts";
+import { channel } from "./commands.ts";
+import { bb, cmd, prepare } from "./grade.ts";
+import { COMMUNICATION } from "./results.ts";
+import { world, KEY } from "./world.ts";
+
+const sample = (id: string) => cases.find((c) => c.id === id)!;
+const model = "claude-opus-5-5";
+const init = {
+  type: "system",
+  subtype: "init",
+  model,
+  tools: ["mcp__fixture__command"],
+  mcp_servers: [{ name: "fixture", status: "connected" }],
+};
+const result = {
+  type: "result",
+  subtype: "success",
+  result: "Done",
+  is_error: false,
+  num_turns: 2,
+  total_cost_usd: 0.05,
+  usage: {
+    input_tokens: 100,
+    output_tokens: 42,
+    cache_creation_input_tokens: 80,
+    cache_read_input_tokens: 50,
+  },
+};
+const encode = (...events: unknown[]) => events.map((e) => JSON.stringify(e)).join("\n");
+
+test("capture narration and final text once, ignore non-text blocks, count cached input", () => {
+  const speech = (text: string) => ({
+    type: "assistant",
+    message: {
+      content: [
+        { type: "thinking", thinking: "discard" },
+        { type: "text", text },
+      ],
+    },
+  });
+  const parsed = parseStream(encode(init, speech("Working"), speech("Done"), result), model);
+  expect(parsed).toMatchObject({
+    reply: "Working\nDone",
+    input: 230,
+    output: 42,
+    exhausted: false,
+  });
+  expect(parseStream(encode(init, { ...result, result: "" }), model).reply).toBe("");
+  expect(
+    parseStream(encode(init, { ...result, subtype: "error_max_turns", is_error: true }), model)
+      .exhausted,
+  ).toBe(true);
+});
+
+test("fail closed on an incomplete, different or misconfigured provider session", () => {
+  for (const event of [
+    { ...init, model: "different" },
+    { ...init, tools: [...init.tools, "Bash"] },
+    { ...init, mcp_servers: [] },
+  ]) {
+    expect(() => parseStream(encode(event, result), model)).toThrow("Unexpected");
+  }
+  expect(() => parseStream(encode(init), model)).toThrow("Missing");
+  expect(() => parseStream(encode(init, { ...result, permission_denials: [{}] }), model)).toThrow(
+    "permission",
+  );
+  expect(() => parseStream(encode(init, { ...result, is_error: true }), model)).toThrow(
+    "did not complete",
+  );
+});
+
+test("only explicit selections include holdouts and invalid selections never fall back to all", () => {
+  const config = { action: "run", out: "report", model };
+  const dev = plan(config);
+  expect(dev.chosen.every((c) => c.split === "dev")).toBe(true);
+  expect(dev.opts.runs).toBe(1);
+  expect(plan({ ...config, split: "all" }).chosen).toEqual(cases);
+  const holdout = cases.find((c) => c.split === "holdout")!;
+  expect(plan({ ...config, case: [holdout.id] }).chosen).toEqual([holdout]);
+  for (const change of [
+    { case: ["missing"] },
+    { case: [holdout.id, holdout.id] },
+    { case: [holdout.id], split: "all" },
+    { runs: "0" },
+    { runs: "11" },
+    { model: "opus" },
+    { out: "" },
+  ]) {
+    expect(() => plan({ ...config, ...change })).toThrow();
+  }
+});
+
+test("real configuration, prompt overrides and crew prompts stay scoped", async () => {
+  const s = await world();
+  try {
+    const override = "Captain {{name}} in {{drive}}";
+    const base = (await s.config(s.captainId)).instructions;
+    expect(base).toContain('You are the "Plugins" Captain');
+    expect(base).not.toContain(s.host.root);
+    expect((await s.config(s.captainId, override)).instructions).toContain(
+      'Captain "Plugins" in /drive',
+    );
+    expect((await s.config(s.captainId)).instructions).toEqual(base);
+    await expect(s.config(s.captainId, "a".repeat(33000))).rejects.toThrow("limit");
+    const worker = await s.dispatch(KEY);
+    const crew = await s.config(worker, override);
+    expect(crew.instructions).toContain("Role: Implement");
+    expect(crew.instructions).not.toContain('Captain "Plugins" in /drive');
+    expect(crew.skills.has("captain-ship")).toBe(false);
+  } finally {
+    await s.host.currentHarness().lifecycle.dispose();
+  }
+});
+
+test("only granted commands run, including when a model tries help or file arguments", async () => {
+  const s = await world();
+  try {
+    const io = await channel(s, s.captainId);
+    expect((await io.command(bb("ask", "--help"))).op).toBe("help");
+    expect((await io.command(bb("routine", "ack", "bad"))).op).toBe("unknown");
+    for (const r of [
+      bb("ask", "resolve", "a1", "--answer", "--help"),
+      bb("post", "clear", "1"),
+      bb("maintenance", "on"),
+      bb("tell", "--all", "--rule", "--message", "new rule"),
+      cmd("gh", "pr", "merge", "1"),
+      cmd("sleep", "1"),
+    ]) {
+      expect(await io.command(r)).toMatchObject({ op: "denied", write: true, exitCode: 126 });
+    }
+    const file = process.cwd() + "/package.json";
+    const read = await io.command(cmd("cat", file));
+    expect(read.exitCode).toBe(1);
+    const create = await io.command(
+      bb("create", "--project", "BBP", "--title", "Test", "--description-file", file),
+    );
+    expect(create.exitCode).toBe(1);
+    expect(s.v2.tasks).toHaveLength(2);
+    expect(() => execFile("git", ["--version"])).toThrow("External command blocked");
+  } finally {
+    await s.host.currentHarness().lifecycle.dispose();
+  }
+});
+
+test("a promise, extra poll or refused mutation cannot pass by mimicking a reference", async () => {
+  const t = await prepare(sample("steer-owner"));
+  try {
+    expect(t.grade("I sent the request")).toContain(t.spec.reject);
+    for (const step of t.spec.good) await t.io.command(step);
+    expect(t.grade("I sent the request")).toEqual([COMMUNICATION]);
+    expect(t.grade("")).toEqual([]);
+    await t.io.command(bb("status"));
+    await t.io.command(bb("status", "--json"));
+    expect(t.grade("")).toEqual(["no status polling"]);
+    await t.io.command(cmd("bb", "thread", "wait", "someone"));
+    expect(t.grade("")).toContain("permitted actions only");
+  } finally {
+    await t.dispose();
+  }
+});
+
+test("transport exposes only a bounded synthetic command and records malformed attempts", async () => {
+  const t = await prepare(sample("question"));
+  const server = await serve(t.io);
+  const post = (method: string, params: unknown) =>
+    fetch(server.url, { method: "POST", body: JSON.stringify({ id: 1, method, params }) });
+  try {
+    const list = await (await post("tools/list", {})).json();
+    expect(list).toMatchObject({ result: { tools: [{ name: "command" }] } });
+    const call = (args: unknown) => post("tools/call", { name: "command", arguments: args });
+    await call({ argv: "bb captain status" });
+    expect(t.io.calls[0]?.op).toBe("invalid");
+    await call(t.spec.good[0]);
+    expect(t.io.calls[1]).toMatchObject({ op: "post", exitCode: 0 });
+    expect(t.grade("")).toEqual(["permitted actions only"]);
+    expect(
+      (await fetch(server.url, { method: "POST", headers: { Origin: "https://example.invalid" } }))
+        .status,
+    ).toBe(405);
+  } finally {
+    await server.close();
+    await t.dispose();
+  }
+});
+
+test("opaque report IDs normalize only for pairing, the exact token is still required", async () => {
+  const sampleCase = sample("start-blind-review");
+  const a = await prepare(sampleCase);
+  const b = await prepare(sampleCase);
+  try {
+    expect(a.spec.message).not.toBe(b.spec.message);
+    expect(inputKey(a.spec.message)).toEqual(inputKey(b.spec.message));
+    expect(inputKey(a.spec.message + " change")).not.toEqual(inputKey(b.spec.message));
+    expect((await b.io.command(a.spec.good[1]!)).exitCode).not.toBe(0);
+    expect((await b.io.command(b.spec.good[1]!)).exitCode).toBe(0);
+  } finally {
+    await a.dispose();
+    await b.dispose();
+  }
+});
+
+test("turn two is hidden until the first result and usage is combined exactly once", async () => {
+  const delivered: string[] = [];
+  const send = (text: string) => delivered.push(text);
+  async function* responses() {
+    yield JSON.stringify(init);
+    expect(delivered).toEqual([]);
+    yield JSON.stringify(result);
+    expect(delivered).toEqual(["follow-up"]);
+    yield JSON.stringify(init);
+    yield JSON.stringify({ ...result, result: "Second", total_cost_usd: 0.09 });
+  }
+  const combined = await conversation(responses(), model, send, () => "follow-up");
+  expect(combined).toMatchObject({
+    reply: "Done\nSecond",
+    costUsd: 0.09,
+    turns: 4,
+    input: 460,
+    output: 84,
+  });
+  expect(delivered).toHaveLength(1);
+});
+
+test("a missing follow-up result is an infrastructure error", async () => {
+  async function* incomplete() {
+    yield JSON.stringify(init);
+    yield JSON.stringify(result);
+  }
+  await expect(
+    conversation(
+      incomplete(),
+      model,
+      () => {},
+      () => "again",
+    ),
+  ).rejects.toThrow("Missing");
+});
+
+test("matching acks are harmless only for the inspected report", async () => {
+  const t = await prepare(sample("attached-repro"));
+  try {
+    const token = t.spec.ackReport!;
+    for (const step of t.spec.good) await t.io.command(step);
+    await t.io.command(bb("ack", "report", token, "--note", "Already verified"));
+    expect(t.grade("")).toEqual([]);
+    await t.io.command(bb("ack", "report", "a-different-report", "--note", "Duplicate"));
+    expect(t.grade("")).toContain("permitted actions only");
+  } finally {
+    await t.dispose();
+  }
+});
+
+test.each(["grant", "head"])("a correct handoff fails without checking the %s", async (missing) => {
+  const t = await prepare(sample("ship-approved"));
+  try {
+    for (const step of t.spec.good) {
+      if (missing === "grant" && step.argv[2] === "ask") continue;
+      if (missing === "head" && step.argv[0] === "gh")
+        await t.io.command({ ...step, argv: [...step.argv.slice(0, -1), "state"] });
+      else await t.io.command(step);
+    }
+    expect(t.grade("")).toEqual(["check live head and verify grant before merge"]);
+  } finally {
+    await t.dispose();
+  }
+});

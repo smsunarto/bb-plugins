@@ -87,6 +87,7 @@ bb plugin dev ./plugins/monokai
 The watcher targets the running BB selected by the CLI. It rebuilds and reloads the plugin on save.
 Use `bb plugin source monokai`, `bb plugin list`, and `bb plugin logs monokai` to inspect it.
 Run focused tests with BB's SDK testing harnesses, then verify the changed user flow in the app.
+For Captain prompt changes, [run the behavioral eval](scripts/captain-eval/README.md) to check actions, approvals, and user-visible replies.
 
 ## Shared UI controls
 

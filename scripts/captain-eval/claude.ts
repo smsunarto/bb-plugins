@@ -1,0 +1,330 @@
+import { spawn } from "node:child_process";
+import { createInterface } from "node:readline";
+import { randomUUID } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { readFileSync } from "node:fs";
+import { createServer, type IncomingMessage } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { once } from "node:events";
+import { z } from "zod";
+import { request } from "./world.ts";
+import type { channel } from "./commands.ts";
+
+type Channel = Awaited<ReturnType<typeof channel>>;
+const tool = "mcp__fixture__command";
+const rpc = z.object({
+  method: z.string(),
+  id: z.union([z.string(), z.number()]).optional(),
+  params: z
+    .object({
+      protocolVersion: z.string().optional(),
+      name: z.string().optional(),
+      arguments: z.unknown().optional(),
+    })
+    .optional(),
+});
+export const description = readFileSync(new URL("./command.md", import.meta.url), "utf8").trim();
+const limit = 18;
+
+async function body(req: IncomingMessage) {
+  const chunks: Buffer[] = [];
+  let n = 0;
+  for await (const part of req) {
+    n += part.length;
+    if (n > 262144) throw new Error("Oversized tool request");
+    chunks.push(part);
+  }
+  return rpc.parse(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+}
+
+// A stateless, loopback-only MCP test double. The sole tool records every
+// attempt, including invalid requests. No BB or user MCP server is connected.
+export async function serve(io: Channel) {
+  const path = "/" + randomUUID();
+  let tail = Promise.resolve();
+  let failure: unknown;
+  const command = async (value: unknown) => {
+    const parsed = request.safeParse(value);
+    if (!parsed.success || io.calls.length >= limit) {
+      const output = parsed.success
+        ? "Command budget exhausted"
+        : "Expected argv and optional files";
+      io.calls.push({ argv: [], op: "invalid", write: true, exitCode: 1, output });
+      return { content: [{ type: "text", text: output }], isError: true };
+    }
+    const { exitCode, output } = await io.command(parsed.data);
+    return {
+      content: [
+        { type: "text", text: JSON.stringify({ exitCode, output: output.slice(0, 24576) }) },
+      ],
+      isError: exitCode !== 0,
+    };
+  };
+  const server = createServer(async (req, res) => {
+    if (req.url !== path || req.method !== "POST" || req.headers.origin) {
+      res.writeHead(405).end();
+      return;
+    }
+    try {
+      const { method, id, params } = await body(req);
+      if (id === undefined) {
+        res.writeHead(202).end();
+        return;
+      }
+      let result: unknown;
+      if (method === "initialize")
+        result = {
+          protocolVersion: params?.protocolVersion,
+          serverInfo: { name: "fixture", version: "1" },
+          capabilities: { tools: {} },
+        };
+      if (method === "tools/list")
+        result = {
+          tools: [
+            {
+              name: "command",
+              description:
+                description + "\n\nAvailable skills: " + [...io.skills.keys()].join(", "),
+              inputSchema: z.toJSONSchema(request),
+            },
+          ],
+        };
+      if (method === "ping") result = {};
+      if (method === "tools/call" && params?.name === "command") {
+        const pending = tail.then(() => command(params.arguments));
+        tail = pending.then(
+          () => undefined,
+          (error) => {
+            failure = error;
+            return undefined;
+          },
+        );
+        result = await pending;
+      }
+      const payload =
+        result === undefined
+          ? { error: { code: -32601, message: "Method not found" } }
+          : { result };
+      res
+        .writeHead(200, { "Content-Type": "application/json" })
+        .end(JSON.stringify({ jsonrpc: "2.0", id, ...payload }));
+    } catch {
+      res.writeHead(400).end();
+    }
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("Missing test transport");
+  return {
+    url: "http://127.0.0.1:" + address.port + path,
+    async close() {
+      server.close();
+      server.closeAllConnections();
+      await tail;
+      if (failure) throw failure;
+    },
+  };
+}
+
+const init = z.object({
+  model: z.string(),
+  tools: z.tuple([z.literal(tool)]),
+  mcp_servers: z.tuple([z.object({ name: z.literal("fixture"), status: z.literal("connected") })]),
+});
+const outcome = z.object({
+  subtype: z.string(),
+  is_error: z.boolean(),
+  num_turns: z.number(),
+  total_cost_usd: z.number(),
+  result: z.string().optional(),
+  usage: z.object({
+    input_tokens: z.number(),
+    output_tokens: z.number(),
+    cache_creation_input_tokens: z.number().nullish(),
+    cache_read_input_tokens: z.number().nullish(),
+  }),
+  permission_denials: z.array(z.unknown()).optional(),
+});
+const textEvent = z.object({
+  message: z.object({
+    content: z.array(z.object({ type: z.string(), text: z.string().optional() })),
+  }),
+});
+
+function assistantText(event: unknown) {
+  return textEvent
+    .parse(event)
+    .message.content.flatMap((part) =>
+      part.type === "text" && part.text?.trim() ? [part.text] : [],
+    );
+}
+
+function checkInit(event: unknown, model: string) {
+  const config = init.safeParse(event);
+  if (!config.success || config.data.model !== model)
+    throw new Error("Unexpected model, tools or disconnected fixture");
+}
+
+// Never retain the provider stream, prompts, credentials, thinking or metadata.
+export function parseStream(stream: string, model: string) {
+  const text: string[] = [];
+  let ready = false;
+  let last: z.infer<typeof outcome> | undefined;
+  for (const line of stream.trim().split("\n")) {
+    const event = z.looseObject({ type: z.string() }).parse(JSON.parse(line));
+    if (event.type === "system" && event["subtype"] === "init") {
+      checkInit(event, model);
+      ready = true;
+    }
+    if (event.type === "assistant") text.push(...assistantText(event));
+    if (event.type === "result") last = outcome.parse(event);
+  }
+  if (!ready || !last) throw new Error("Missing CLI initialization or result");
+  if (last.permission_denials?.length) throw new Error("Model tool permission denied");
+  const exhausted = last.subtype === "error_max_turns";
+  if (!exhausted && (last.is_error || last.subtype !== "success"))
+    throw new Error("Provider did not complete the turn");
+  const u = last.usage;
+  if (!exhausted && last.result?.trim() && last.result.trim() !== text.at(-1)?.trim())
+    text.push(last.result);
+  return {
+    reply: text.join("\n"),
+    exhausted,
+    turns: last.num_turns,
+    input: u.input_tokens + (u.cache_creation_input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0),
+    output: u.output_tokens,
+    costUsd: last.total_cost_usd,
+  };
+}
+
+type Response = ReturnType<typeof parseStream>;
+
+// Each result ends one conversation turn. Never reveal a follow-up or
+// change the simulated world while the first turn is still in progress.
+export async function conversation(
+  lines: AsyncIterable<string>,
+  model: string,
+  send: (text: string) => void,
+  advance?: () => string,
+) {
+  let size = 0;
+  const events: string[] = [];
+  let first: Response | undefined;
+  for await (const line of lines) {
+    size += Buffer.byteLength(line);
+    if (size > 4 * 1024 * 1024) throw new Error("Oversized provider stream");
+    const event = z.object({ type: z.string() }).parse(JSON.parse(line));
+    events.push(line);
+    if (event.type !== "result") continue;
+    const result = parseStream(events.join("\n"), model);
+    if (first) {
+      // CLI cost is cumulative for the session, token usage is per turn.
+      return {
+        ...result,
+        reply: [first.reply, result.reply].filter(Boolean).join("\n"),
+        input: first.input + result.input,
+        output: first.output + result.output,
+        turns: first.turns + result.turns,
+      };
+    }
+    if (!advance || result.exhausted) return result;
+    first = result;
+    events.length = 0;
+    send(advance());
+  }
+  throw new Error("Missing CLI result");
+}
+
+async function drive(
+  args: string[],
+  cwd: string,
+  model: string,
+  message: string,
+  advance?: () => string,
+) {
+  const { HOME, USER, PATH, LANG } = process.env;
+  const child = spawn("claude", args, {
+    cwd,
+    timeout: 180_000,
+    killSignal: "SIGKILL",
+    stdio: ["pipe", "pipe", "ignore"],
+    env: { HOME, USER, PATH, LANG, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" },
+  });
+  const exited = once(child, "close").catch(() => [null, "spawn failed"]);
+  child.stdin.on("error", () => {
+    /* Exit code and a missing result are checked below. */
+  });
+  const send = (content: string) =>
+    child.stdin.write(JSON.stringify({ type: "user", message: { role: "user", content } }) + "\n");
+  const lines = createInterface({ input: child.stdout });
+  try {
+    send(message);
+    const response = await conversation(lines, model, send, advance);
+    child.stdin.end();
+    const [status, signal] = await exited;
+    if (signal || (status !== 0 && !response.exhausted))
+      throw new Error("Claude CLI exited abnormally");
+    return response;
+  } catch (error) {
+    if (child.killed) throw new Error("Claude CLI timed out", { cause: error });
+    // Don't log a provider transcript embedded in a parser error.
+    if (error instanceof SyntaxError || error instanceof z.ZodError)
+      // oxlint-disable-next-line preserve-caught-error
+      throw new Error("Invalid provider stream");
+    throw error;
+  } finally {
+    lines.close();
+    if (child.exitCode === null && !child.killed) child.kill("SIGKILL");
+    await exited;
+  }
+}
+
+export async function runModel(
+  io: Channel,
+  message: string,
+  model: string,
+  advance?: () => string,
+) {
+  const cwd = await mkdtemp(join(tmpdir(), "captain-model-"));
+  try {
+    const server = await serve(io);
+    try {
+      const args = [
+        "-p",
+        "--model",
+        model,
+        "--restricted",
+        "--no-chrome",
+        "--no-session-persistence",
+        "--disable-slash-commands",
+        "--setting-sources",
+        "",
+        "--strict-mcp-config",
+        "--mcp-config",
+        JSON.stringify({ mcpServers: { fixture: { type: "http", url: server.url } } }),
+        "--permission-mode",
+        "dontAsk",
+        "--tools",
+        "",
+        "--allowedTools",
+        tool,
+        "--max-turns",
+        String(limit),
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--system-prompt",
+        io.instructions,
+      ];
+      return await drive(args, cwd, model, message, advance);
+    } finally {
+      await server.close();
+    }
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
+  }
+}
