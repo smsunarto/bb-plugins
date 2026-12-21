@@ -1,3 +1,5 @@
+import { pendingThread, skipPreview } from "./pending";
+import { popupModel } from "./model";
 import {
   COMPACT_VIEWPORT_QUERY,
   CompactViewportOverrideProvider,
@@ -43,6 +45,7 @@ export function NewThreadOverlay() {
   const [request, setRequest] = useState<{
     projectId: string | null;
     Popup: PopupComponent;
+    modelSeed: ComposerSelection;
     sheet: boolean;
     opener: HTMLElement | null;
     promptLink?: PromptLinkSeed;
@@ -81,6 +84,7 @@ export function NewThreadOverlay() {
       const id = invalidatePending();
       if (compact()) return;
       event.preventDefault();
+      if (pendingThread()) return;
       // The SDK reports "new-thread" for both page and plugin editors.
       const page = document.getElementById("root-compose-main-panel");
       const editor = page?.querySelector<HTMLElement>('[data-promptbox] [contenteditable="true"]');
@@ -103,6 +107,7 @@ export function NewThreadOverlay() {
             if (current && !promptLink) return current;
             return {
               Popup: component,
+              modelSeed: popupModel(),
               sheet,
               projectId: projectId ?? current?.projectId ?? null,
               opener: current?.opener ?? (opener instanceof HTMLElement ? opener : null),
@@ -124,10 +129,12 @@ export function NewThreadOverlay() {
         },
       );
     }
+    window.addEventListener("popstate", skipPreview);
     window.addEventListener(eventName, open);
     return () => {
       if (idle !== undefined) window.cancelIdleCallback(idle);
       invalidatePending();
+      window.removeEventListener("popstate", skipPreview);
       window.removeEventListener(eventName, open);
     };
   }, []);
@@ -159,10 +166,14 @@ export function NewThreadOverlay() {
         providerId: request.promptLink.providerId,
         model: request.promptLink.model,
       }
-    : (selection ?? { projectId: request.projectId ?? undefined });
+    : (selection ?? { ...request.modelSeed, projectId: request.projectId ?? undefined });
   return (
     <>
-      <BackgroundFireToastSlot onNavigateThread={() => setRequest(null)} />
+      <BackgroundFireToastSlot
+        onNavigateThread={() => {
+          if (!pendingThread()) setRequest(null);
+        }}
+      />
       <PopupEditor.Provider value={phase === "focus" ? editorRef : "passive"}>
         <PopupComposer.Provider value={composer}>
           {/* Keep Dialog from remounting the editor as a drawer on resize. */}

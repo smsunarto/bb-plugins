@@ -7,6 +7,8 @@
  * desktop-v0.52.0). The SDK test harness gives its "queued-message" composer the same
  * shape, so it stands in for that scope here; SDK 0.6.216 has no "threads" scope yet.
  */
+import { popupModel, rememberModel } from "../new-thread/model";
+import { PopupSeed } from "../new-thread/effort";
 import { act } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
@@ -19,6 +21,7 @@ import { resetMachineDataForTest } from "../machine-picker/machine-data";
 import * as catalogStore from "../model-picker/catalog";
 import { resetStarredModelsForTest } from "../starred-models/useStarredModels";
 
+const seed = {};
 const PROVIDERS = [
   {
     id: "claude-code",
@@ -35,7 +38,7 @@ const PROVIDERS = [
 
 const settle = () => act(async () => new Promise((resolve) => setTimeout(resolve, 50)));
 
-async function mount(scope: PluginComposerScope) {
+async function mount(scope: PluginComposerScope, stars: () => unknown = () => ({ models: [] })) {
   const showError = vi.fn();
   const input: ExperimentalComposerInput = {
     surface: "thread",
@@ -72,15 +75,26 @@ async function mount(scope: PluginComposerScope) {
   const app = await loadPluginApp(() => import("../../app"));
   const composer = app.composers[0];
   if (!composer) throw new Error("Composer replacement was not registered");
+  const Renderer = composer.component;
   const slot = renderSlot(
-    composer,
+    scope.kind === "new-thread"
+      ? {
+          ...composer,
+          component: () => (
+            <PopupSeed.Provider value={seed}>
+              <Renderer />
+            </PopupSeed.Provider>
+          ),
+        }
+      : composer,
     {},
     {
       composer: { scope, text: "A draft" },
       composerRenderer: renderer,
+      sdk: { subscribe: () => () => {} },
       providers: { status: "ready", providers: PROVIDERS as never },
       rpc: {
-        starredModels: () => ({ models: [] }),
+        starredModels: stars,
         changeStarredModels: () => ({ models: [] }),
       },
     },
@@ -136,3 +150,59 @@ describe("setting keywords by composer", () => {
     }
   });
 });
+
+it.each([false, true])(
+  "resolves a cold popup keyword only while intact (edited: %s)",
+  async (edited) => {
+    resetStarredModelsForTest();
+    const providers = vi
+      .spyOn(catalogStore, "useListedProviders")
+      .mockReturnValue(PROVIDERS as never);
+    let finish!: () => void;
+    const delayed = new Promise((resolve) => {
+      finish = () => resolve({ models: [{ providerId: "claude-code", model: "opus" }] });
+    });
+    const { slot } = await mount({ kind: "new-thread", projectId: "p1" }, () => delayed);
+    try {
+      await slot.setComposerText("#opus ");
+      await settle();
+      expect(slot.composer.selections).toEqual([]);
+      await slot.setComposerText(edited ? "#other draft" : "#opus draft");
+      await act(async () => finish());
+      await settle();
+      expect(slot.composer.draft.text).toBe(edited ? "#other draft" : "draft");
+      expect(slot.composer.selections).toMatchObject(
+        edited ? [] : [{ providerId: "claude-code", model: "opus" }],
+      );
+    } finally {
+      slot.lifecycle.unmount();
+      providers.mockRestore();
+    }
+  },
+);
+it.each(["#full #opus #high draft", "#full #opus draft", "#opus #high draft", "#opus draft"])(
+  "delayed stars %s",
+  async (text) => {
+    resetStarredModelsForTest();
+    const spy = vi.spyOn(catalogStore, "useListedProviders").mockReturnValue(PROVIDERS as never);
+    rememberModel({ providerId: "codex", model: "one" });
+    let finish!: () => void;
+    const delayed = new Promise((resolve) => {
+      finish = () => resolve({ models: [{ providerId: "claude-code", model: "opus" }] });
+    });
+    const { slot } = await mount({ kind: "new-thread", projectId: "p1" }, () => delayed);
+    try {
+      await slot.setComposerText(text);
+      await settle();
+      await act(async () => finish());
+      await settle();
+      expect(slot.composer.draft.text).toBe("draft");
+      expect(slot.composer.selections.some((s) => s.model === "opus")).toBe(true);
+      if (text === "#opus draft") expect(popupModel().model).toBe("opus");
+    } finally {
+      slot.lifecycle.unmount();
+      spy.mockRestore();
+      localStorage.clear();
+    }
+  },
+);

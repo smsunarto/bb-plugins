@@ -1,3 +1,4 @@
+import { openPending, finishPending } from "../new-thread/pending";
 import { useCallback, useMemo, useRef, useState, type RefObject } from "react";
 import {
   experimental_useRpcMutation as useRpcMutation,
@@ -106,8 +107,16 @@ export function useNewThreadDispatch({
       }
 
       setError(null);
+      const first = request.input.find((part) => part.type === "text");
       setSending(true);
+      const id = crypto.getRandomValues(new Uint32Array(4)).join("-");
       try {
+        openPending(navigate, {
+          id,
+          prompt: first?.text.trim() || "New thread",
+          model: request.model,
+        });
+
         if (isFanout) {
           const targetsSnapshot = [...fanoutTargets];
           const result = await startThreads.mutate({
@@ -121,21 +130,22 @@ export function useNewThreadDispatch({
           const summary = summarizeBatchResult(result, targetsSnapshot);
           if (summary.launched.length === 0) {
             const message = summary.errorSummary ?? "Could not start threads.";
-            setSending(false);
-            setError(message);
             throw new Error(message);
           }
           reportBatchResultToast(summary, { background: false });
           clearFanoutTargets(draftKey);
+          finishPending(true);
           close(false);
           navigate.toThread(summary.launched[0]!.threadId);
           return;
         }
 
         const result = await start.mutate(request);
+        finishPending(true);
         close(false);
         navigate.toThread(result.threadId);
       } catch (cause) {
+        finishPending(false);
         setSending(false);
         setError(errorMessage(cause, "Could not start the thread."));
         throw cause;

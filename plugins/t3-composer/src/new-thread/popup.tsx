@@ -8,6 +8,7 @@ import {
   type ComposerSelection,
 } from "@get-bb/plugin-sdk/app";
 import { Dialog, DialogContent, DialogTitle, DialogClose } from "@bb-plugins/ui/dialog";
+
 import { Icon } from "@bb-plugins/ui/icon";
 import { usePortalScopeProps } from "@bb-plugins/ui/lib/portal-scope";
 import { PersistentResponsiveDrawerShell } from "@bb-plugins/ui/responsive-overlay";
@@ -47,17 +48,21 @@ export default function Popup({
   dismiss: () => void;
   close: (restore: boolean) => void;
 }) {
+  const scope = usePortalScopeProps();
   const titleId = useId();
   const { submit, error, sending, dispatchContextValue } = useNewThreadDispatch({
     draftKey,
     editorRef,
     close,
   });
+  useEffect(() => {
+    if (error && !sending) editorRef.current?.focus({ preventScroll: true });
+  }, [error, sending, editorRef]);
   const request = useRef<ComposerSelection | null>(seed.reasoningLevel ? null : seed);
   const { track, picker, onRestore } = usePresetPicker(sending || closing, request);
   const effort = useMemo(() => ({ request, onRestore }), [onRestore]);
   const reduced = usePrefersReducedMotion();
-  const scope = usePortalScopeProps();
+
   function dismiss(open: boolean) {
     if (open || sending || closing) return;
     if (reduced || !window.CSS?.supports("transition", "opacity 100ms")) close(true);
@@ -105,7 +110,7 @@ export default function Popup({
     return (
       <PersistentResponsiveDrawerShell
         initialFocusRef={editorRef}
-        open={!closing}
+        open={!closing && !sending}
         onOpenChange={dismiss}
         motionDurationMs={reduced ? 0 : closing ? 100 : 150}
         labelledBy={titleId}
@@ -142,6 +147,7 @@ export default function Popup({
         <div
           {...scope}
           data-t3-scrim=""
+          hidden={sending}
           data-exiting={closing}
           aria-hidden
           className="fixed inset-0 z-50 bg-background/60"
@@ -154,8 +160,8 @@ export default function Popup({
         data-t3-new-thread=""
 
         data-exiting={closing}
-        inert={closing}
-        style={{ animation: "none" }}
+        inert={closing || sending}
+        style={{ animation: "none", display: sending ? "none" : undefined }}
         onOpenAutoFocus={(event) => event.preventDefault()}
         onCloseAutoFocus={(event) => event.preventDefault()}
         onInteractOutside={(event) => {

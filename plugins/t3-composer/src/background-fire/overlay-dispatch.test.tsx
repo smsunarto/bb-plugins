@@ -94,7 +94,7 @@ vi.mock("@get-bb/plugin-sdk/app", async (original) => ({
   useSettings: () => ({ values: {} }),
   useComposer: () => useContext(TestHandle),
   experimental_useComposerRenderer: () => ({ input: {} }),
-  useBbNavigate: () => ({ toThread }),
+  useBbNavigate: () => ({ toThread, toPluginPanel: vi.fn() }),
   experimental_useRpcMutation: ({ method }: { method: string }) => ({
     mutate: (request: unknown) => mutate(method, request),
   }),

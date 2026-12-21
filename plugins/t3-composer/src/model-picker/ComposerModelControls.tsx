@@ -1,9 +1,11 @@
+import { rememberModel } from "../new-thread/model";
 import {
   createContext,
   useContext,
   useEffect,
   useEffectEvent,
   useMemo,
+  useLayoutEffect,
   useRef,
   useState,
   type ReactNode,
@@ -124,6 +126,57 @@ function nextProvider(
   return model ? { providerId: next, model: model.model } : { providerId: next };
 }
 
+// The SDK exposes its fallback control as an opaque React node. Its menu
+// portals still dispatch through the parent. Only remember a change committed
+// by that interaction, never catalog hydration or a project fallback.
+function useHostPick(
+  selection: ComposerSelection | null,
+  enabled: boolean,
+  controlsRef: React.RefObject<HTMLDivElement | null>,
+) {
+  const intent = useRef<ComposerSelection | null>(null);
+  const mark = () => {
+    if (!selection) return;
+    const before = { ...selection };
+    intent.current = before;
+    setTimeout(() => {
+      if (intent.current === before) intent.current = null;
+    }, 0);
+  };
+  useLayoutEffect(() => {
+    const before = intent.current;
+    if (!before || !selection?.model || !selection.providerId) return;
+    if (before.model === selection.model && before.providerId === selection.providerId) return;
+    intent.current = null;
+    rememberModel(selection);
+  }, [selection]);
+  return {
+    control: enabled ? (
+      <div
+        className="contents"
+        ref={controlsRef}
+        onClickCapture={mark}
+        onChangeCapture={mark}
+        onKeyDownCapture={(event) => {
+          if (event.key === "Enter" || event.key === " ") mark();
+        }}
+      >
+        <HostControl />
+      </div>
+    ) : (
+      <HostControl />
+    ),
+    cycle(command: string) {
+      if (
+        enabled &&
+        (command.startsWith("modelPicker.cycleModel") ||
+          command.startsWith("modelPicker.cycleProvider"))
+      )
+        mark();
+    },
+  };
+}
+
 function ModelControls(props: { hasFallback: boolean }) {
   const composer = usePickerComposer();
   const editable = hasEditablePickers(composer);
@@ -141,7 +194,9 @@ function ModelControls(props: { hasFallback: boolean }) {
   const popup = usePopupEffort(composer, entry?.status === "ready" ? model : undefined);
   const ownPickers = providerId !== undefined && model !== undefined && !needsBbPicker(model);
   const borrowed = isBorrowed(catalog, providerId);
-  const keybindings = useKeybindings(ownPickers);
+  const host = useHostPick(selection, !!popup, controlsRef);
+  const listen = ownPickers || !!popup;
+  const keybindings = useKeybindings(listen);
   /** Settles once BB has applied or refused the pick, so the effort slider can let go of it. */
   const apply = (
     requested: ComposerSelection,
@@ -167,6 +222,7 @@ function ModelControls(props: { hasFallback: boolean }) {
     return applySelection(composer, resolved).then(({ applied, error }) => {
       if (pick === latestPick.current) {
         if (popup && source === "effort" && applied && !error) rememberEffort(applied);
+        if (popup && requested.model && applied && !error) rememberModel(applied);
         setError(error);
         setPending(false);
       }
@@ -177,7 +233,7 @@ function ModelControls(props: { hasFallback: boolean }) {
 
   // BB's own picker handles its cycle shortcuts; where these pickers replace it, they do.
   const onKeyDown = useEffectEvent((event: KeyboardEvent) => {
-    if (!ownPickers || borrowed || !selection || isImeComposing(event)) return;
+    if (borrowed || !selection || isImeComposing(event)) return;
     if (event.defaultPrevented) return;
     const platform = currentPlatform();
     const command = matchModelShortcut(
@@ -186,6 +242,7 @@ function ModelControls(props: { hasFallback: boolean }) {
       platform,
     );
     if (!command) return;
+    if (!ownPickers) return host.cycle(command);
     event.preventDefault();
     event.stopPropagation();
     const backward = command.endsWith("Backward");
@@ -214,11 +271,11 @@ function ModelControls(props: { hasFallback: boolean }) {
   useEffect(() => {
     // Keys pressed anywhere in this composer, before its editor sees them.
     const root = controlsRef.current?.closest<HTMLElement>("[data-t3-composer]");
-    if (!ownPickers || !root) return;
+    if (!listen || !root) return;
     const listener = (event: KeyboardEvent) => onKeyDown(event);
     root.addEventListener("keydown", listener, true);
     return () => root.removeEventListener("keydown", listener, true);
-  }, [ownPickers]);
+  }, [listen]);
 
   const errorNote = error ? (
     <span role="alert" className="ml-1 max-w-48 truncate text-xs text-destructive" title={error}>
@@ -226,11 +283,11 @@ function ModelControls(props: { hasFallback: boolean }) {
     </span>
   ) : null;
 
-  if (!providerId || !selection || !model || !ownPickers) {
+  if (!ownPickers || !selection) {
     return (
       <>
         {pickerReservation(selection, provider, entry, error)}
-        <HostControl />
+        {host.control}
         {errorNote}
       </>
     );

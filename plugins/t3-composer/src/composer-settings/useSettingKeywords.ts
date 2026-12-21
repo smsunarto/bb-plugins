@@ -1,15 +1,23 @@
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { rememberModel } from "../new-thread/model";
+import { PopupSeed } from "../new-thread/effort";
+import { useContext, useEffect, useEffectEvent, useRef, useState } from "react";
 import {
   experimental_useComposerRenderer as useComposerRenderer,
   experimental_useProviders as useProviders,
   useSdk,
   type ComposerSelection,
+  type ComposerDraftSnapshot,
   type PluginBrowserBbSdk,
   type PluginComposerApi,
 } from "@get-bb/plugin-sdk/app";
 import { hiddenProjectIds } from "../captain-projects/hidden-projects";
 import { useComposerHandle } from "../composer-handle";
-import { currentPlaces, useHeldPlaces, type PlaceLists } from "../machine-picker/machine-data";
+import {
+  currentPlaces,
+  useCurrentPlaces,
+  useHeldPlaces,
+  type PlaceLists,
+} from "../machine-picker/machine-data";
 import { pickableHosts } from "../machine-picker/machine-options";
 import { listedModelName, useListedProviders, type CatalogProvider } from "../model-picker/catalog";
 import type { StarredModel } from "../starred-models/contract";
@@ -21,11 +29,26 @@ import {
   followEdit,
   keywordSelection,
   standsAt,
-  withoutRanges,
+  cutKeywords,
   type KeywordMatch,
   type KeywordRequest,
   type KeywordSources,
 } from "./setting-keywords";
+
+type Removal = ReturnType<typeof cutKeywords>;
+type PendingKeyword = { match: KeywordMatch; until: number };
+
+function intactKeywords(
+  unresolved: PendingKeyword[],
+  previous: string,
+  draft: ComposerDraftSnapshot,
+) {
+  const now = Date.now();
+  return unresolved.flatMap(({ match, until }) => {
+    const at = until > now && followEdit(match, previous, draft.text);
+    return at && at.to < draft.text.length && standsAt(draft, at) ? [{ match: at, until }] : [];
+  });
+}
 
 type Providers = readonly CatalogProvider[];
 
@@ -39,7 +62,7 @@ const STAR_RETRIES = 5;
  * which are read when the composer mounts and kept current. A model, reasoning or permission
  * keyword is removed at once; a project or machine keyword stays in the draft until BB has
  * applied it, so a message sent before then names it rather than switching unseen. A word no
- * current list claims stays as typed, for good.
+ * loaded list claims stays as typed. Only a newly opened popup waits briefly for missing lists.
  */
 export function useSettingKeywords() {
   const composer = useComposerHandle();
@@ -58,11 +81,14 @@ export function useSettingKeywords() {
   const mounted = useRef(true);
   // The text the last scan saw, and the text this hook's own removal of keywords leaves.
   const seen = useRef<string | null>(null);
-  const removal = useRef<string | null>(null);
+  const removal = useRef<Removal | null>(null);
   // The project and machine words waiting for their setting to land, each followed through
   // every edit since it was decided, and null once an edit has touched it.
   const waiting = useRef(new Set<Waiting>());
   const text = composer.draft.text;
+  const popup = useContext(PopupSeed) !== null;
+  const { projects, hosts } = useCurrentPlaces(popup);
+  const unresolved = useRef<PendingKeyword[]>([]);
 
   // Read when a batch starts applying, so it starts from what the batch before it applied.
   const currentSelection = useEffectEvent(() => composer.selection ?? null);
@@ -75,26 +101,50 @@ export function useSettingKeywords() {
     ...placeSources(currentPlaces(), composer.scope.kind === "new-thread"),
   }));
 
+  function trackEdits(previous: string) {
+    const cuts = removal.current;
+    removal.current = null;
+    // Our own deletion may span several separate ranges. A single diff
+    // would wrongly discard every unresolved word between the outer cuts.
+    if (cuts && cuts.next.text === text) {
+      for (const entry of waiting.current) if (entry.at) entry.at = cuts.move(entry.at);
+      unresolved.current = unresolved.current.map(({ match, until }) => ({
+        match: cuts.move(match),
+        until,
+      }));
+      return [];
+    }
+    for (const entry of waiting.current) {
+      entry.at = entry.at && followEdit(entry.at, previous, text);
+    }
+    // A cold popup can be the first composer mounted. Follow only new tokens
+    // through edits, never reinterpret old drafts or act on a late reconnect.
+    unresolved.current = intactKeywords(unresolved.current, previous, composer.draft);
+    return completedKeywords(previous, composer.draft);
+  }
+
   const scan = useEffectEvent(() => {
     const previous = seen.current;
     seen.current = text;
     // A draft the composer opens with was typed before it; its words are not decided again.
-    if (previous === null || previous === text) return;
-    for (const entry of waiting.current) {
-      entry.at = entry.at && followEdit(entry.at, previous, text);
-    }
-    if (removal.current === text) {
-      removal.current = null;
-      return;
-    }
+    if (previous === null || (previous === text && !unresolved.current.length)) return;
+    const finished = trackEdits(previous);
+    const pending = unresolved.current;
     // A composer with no pickers (bb 0.52's Bulk reply, the "threads" scope) has nothing a
     // word could set, so every word stays as typed.
     if (composer.selection === null) return;
-    const finished = completedKeywords(previous, composer.draft);
-    if (finished.length === 0) return;
+
+    if (!finished.length && !pending.length) return;
     const known = sources();
-    const decided = finished.flatMap((match) => {
+    const loading = popup && (!known.starredModels || !known.projects || !known.machines);
+    unresolved.current = [];
+    const candidates = [
+      ...pending,
+      ...finished.map((match) => ({ match, until: Date.now() + 5000 })),
+    ];
+    const decided = candidates.flatMap(({ match, until }) => {
       const request = keywordSelection(match.word, known);
+      if (!request && loading) unresolved.current.push({ match, until });
       return request ? [{ match, request }] : [];
     });
     if (decided.length === 0) return;
@@ -110,6 +160,7 @@ export function useSettingKeywords() {
       return { request, entry };
     });
     const context: ApplyContext = {
+      popup,
       sdk,
       composer,
       showError,
@@ -122,9 +173,12 @@ export function useSettingKeywords() {
     queue.current = queue.current.then(() => applyRequests(context, currentSelection(), batch));
   });
 
-  // Scans per text change only: a list that loads later never decides a word already typed.
-  // oxlint-disable-next-line react/exhaustive-effect-dependencies, react-hooks/exhaustive-deps -- the text is the trigger; `scan` reads the lists as they are then.
-  useEffect(() => scan(), [text]);
+  // A list arriving can complete a decision for an intact new-thread token.
+  useEffect(
+    () => scan(),
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies, react-hooks/exhaustive-deps -- scan reads the latest text and lists via useEffectEvent.
+    [text, directoryStatus, directory, offered, stars.current, stars.models, projects, hosts],
+  );
 
   // Until the server's stars are read, no project or machine word can be decided, so a failed
   // first read is retried a few times, besides on focus and a reconnect.
@@ -153,15 +207,14 @@ export function useSettingKeywords() {
 function removeKeywords(
   composer: PluginComposerApi,
   matches: readonly KeywordMatch[],
-  removal: { current: string | null },
+  removal: { current: Removal | null },
 ) {
   if (matches.length === 0) return;
   composer.replace((current) => {
     const present = matches.filter((match) => standsAt(current, match));
     if (present.length === 0) return current;
-    const next = withoutRanges(current, present);
-    removal.current = next.text;
-    return next;
+    removal.current = cutKeywords(current, present);
+    return removal.current.next;
   });
 }
 
@@ -178,19 +231,19 @@ function removeLanded(
   composer: PluginComposerApi,
   entry: Waiting,
   scanned: string | null,
-  removal: { current: string | null },
+  removal: { current: Removal | null },
 ) {
   composer.replace((current) => {
     const at =
       entry.at && scanned !== null ? followEdit(entry.at, scanned, current.text) : entry.at;
     if (!at || !standsAt(current, at)) return current;
-    const next = withoutRanges(current, [at]);
-    removal.current = next.text;
-    return next;
+    removal.current = cutKeywords(current, [at]);
+    return removal.current.next;
   });
 }
 
 interface ApplyContext {
+  popup: boolean;
   sdk: Pick<PluginBrowserBbSdk, "environments" | "projects">;
   composer: PluginComposerApi;
   showError: (message: string) => void;
@@ -213,6 +266,8 @@ async function applyRequests(
     const { applied, error } = await applyRequest(context, current, request);
     if (!context.live()) return;
     if (error) context.showError(error);
+    if (context.popup && !error && applied && "selection" in request && request.selection.model)
+      rememberModel(applied);
     if (entry) context.settled(entry, !error && applied !== null);
     if (applied) current = applied;
   }
