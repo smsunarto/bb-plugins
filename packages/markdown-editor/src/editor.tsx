@@ -56,7 +56,7 @@ const HIDDEN_CONTENT = "Source mode preserves content the rich editor cannot dis
 
 export function MarkdownEditor(props: MarkdownEditorProps) {
   const [mode, setMode] = useState<"rich" | "source">("rich");
-  const [limit, setLimit] = useState(false);
+  const [rejected, setRejected] = useState<{ value: string; max: number } | null>(null);
   const focused = useRef(false);
   const focusOnMount = useRef(props.autoFocus ?? false);
   const root = useRef<HTMLFieldSetElement>(null);
@@ -89,10 +89,10 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
     if (latest.current.readOnly) return;
     const max = latest.current.maxLength;
     if (max !== undefined && value.length > max && value.length > current.current.length) {
-      setLimit(true);
+      setRejected({ value: current.current, max });
       return;
     }
-    setLimit(false);
+    setRejected(null);
     current.current = value;
     emitted.current = value;
     latest.current.onChange(value);
@@ -127,7 +127,7 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
               size <= headerSize + sessionRef.current.getMarkdown(state.doc).length
             )
               return true;
-            setLimit(true);
+            setRejected({ value: current.current, max });
             return false;
           },
         }),
@@ -170,7 +170,6 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
     editor.on("update", () => {
       const next = session.getMarkdown();
       if (next === splitEditableDocument(current.current).body) return;
-      setLimit(false);
       changeBody(next);
     });
     latest.current.onEditor?.(editor);
@@ -192,7 +191,6 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
     sessionRef.current?.load(body);
     // Inspect external loads and source edits, never an editor's own output.
     if (!rich || props.value !== emitted.current) {
-      setLimit(false);
       const hidden = sessionRef.current?.hasHiddenContent() ?? false;
       inspect(body, hidden);
       if (hidden) setMode("source");
@@ -300,7 +298,7 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
         </ToggleGroupPrimitive.Item>
       </ToggleGroupPrimitive.Root>
       {reason && <p className="bb-markdown-editor-notice">{reason}</p>}
-      {limit && (
+      {rejected?.value === props.value && rejected.max === props.maxLength && (
         <p role="alert" className="bb-markdown-editor-notice">
           This edit exceeds the {props.maxLength} character Markdown limit.
         </p>

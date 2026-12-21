@@ -133,6 +133,18 @@ it("rejects rich transactions exceeding the serialized Markdown limit", () => {
   expect(active.getText()).toBe("ok");
 });
 
+it("does not carry a rejected edit's warning to an externally loaded document", () => {
+  const field = (value: string) => (
+    <MarkdownEditor aria-label="Rule" value={value} maxLength={4} onChange={() => {}} />
+  );
+  const view = render(field("ok"));
+  fireEvent.click(screen.getByRole("radio", { name: "Markdown source" }));
+  fireEvent.change(screen.getByRole("textbox"), { target: { value: "longer" } });
+  expect(screen.getByRole("alert").textContent).toContain("4 character");
+  view.rerender(field("new"));
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
 it("keeps read-only source content and forwards submission shortcuts", () => {
   let submitted = 0;
   render(
