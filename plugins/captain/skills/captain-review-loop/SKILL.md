@@ -41,7 +41,7 @@ bb captain round update <task> --head <sha> --data '{"dispositions":{"F1":"Fixed
 1. Write the kept findings to one file in your Drive, such as `findings/<task>-r<round>.md`. Include the failing inputs, expected outcomes and any reusable fixture attachments. Group related boundary cases so the implementer can check the whole behavior together.
 2. Send them to the original implementer in one message: `bb captain tell <task> --role Implement --message-file <file>`. Never send findings one at a time, and never start a new implementer for them.
 3. After checking the fix, run `bb captain tell <task> --role Review --message recheck`. Add `--final` for the last round. Captain generates the message from the saved prior and current SHAs, open findings, decisions and fixtures. The message argument is ignored for Review. A rate-limit replacement gets the same scope automatically. Never paste Implement claims into round data.
-4. If the base changes, check the target and run `bb captain round rescope <task> --reason "<why>"` before retrying the tell. The seed switches to `git range-diff` across bases.
+4. If the base changes, check the target and run `bb captain round rescope <task> --reason "<why>"` before retrying the tell. After a stacked parent lands, retarget with `bb captain round rescope <task> --baseline <ref> --reason "<why>"`. The seed switches to `git range-diff` across bases.
 
 ## Reopen a final round
 

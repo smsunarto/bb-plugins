@@ -52,6 +52,9 @@ test("base movement requires explicit rescope, retains blockers and regenerates 
   expectCliOk(await s.tell());
   const seed = sentTexts(s.host, s.rev).at(-1)!;
   for (const v of ["git range-diff", H1, H2, "F3"]) expect(seed).toContain(v);
+  expect(seed).toContain('"diff":"git range-diff ');
+  expect(seed).toContain(`"fullDiff":"git diff ${s.live.base}...${H2}"`);
+  expect(seed).toContain("Use fullDiff only if git range-diff cannot read the prior commits.");
   expect(seed).not.toContain("IMPLEMENT CLAIM");
   expect(s.round()).toMatchObject({ round: 2, checkEvidence: [] });
   const token = await s.report();
@@ -62,6 +65,116 @@ test("base movement requires explicit rescope, retains blockers and regenerates 
   expectCliOk(await s.pass(token));
   expect(s.round().findings[0]?.blocker).toBe(true);
 });
+const retarget = ["round", "rescope", key, "--reason", "parent merged", "--baseline", "main"];
+test.each(["standalone", "implement"] as const)(
+  "retarget a stacked %s baseline through ship",
+  async (source) => {
+    const s = await setup("yes", source);
+    const priorBase = s.live.parent;
+    expect(s.round()).toMatchObject({
+      baseRef: "scott/parent-branch",
+      baseSha: priorBase,
+      standaloneBaseline: source === "implement" ? null : "scott/parent-branch",
+    });
+    const stale = await s.report();
+    await s.updateOk(checks);
+    s.live.parent = null;
+    s.live.head = H2;
+    expectCliOk(await s.as(retarget));
+    const saved = s.round();
+    expect(saved).toMatchObject({
+      round: 2,
+      baseRef: "main",
+      standaloneBaseline: "main",
+      baseSha: s.live.base,
+      priorBase,
+      priorSha: H1,
+      currentSha: H2,
+      checkEvidence: [],
+    });
+    await s.host.reload();
+    expectCliOk(await s.as(retarget));
+    expect(s.round()).toEqual(saved);
+    expectCliOk(await s.tell());
+    const seed = sentTexts(s.host, s.rev).at(-1)!;
+    expect(seed).toContain(`git range-diff ${priorBase}..${H1} ${s.live.base}..${H2}`);
+    expect(seed).toContain(`git diff ${s.live.base}...${H2}`);
+    expect(seed).not.toContain("scott/parent-branch");
+    expect((await s.pass(stale, true)).stderr).toContain("mismatched report");
+    await s.untouched();
+    const token = await s.report();
+    await s.updateOk(checks);
+    expectCliOk(await s.pass(token, true));
+    expect(s.round().sourceReportToken).toBe(token);
+  },
+);
+
+test.each([H1, H2])("unreviewed retarget keeps the full scope through head %s", async (head) => {
+  const s = await setup("yes", "implement");
+  s.live.base = s.live.parent!;
+  s.live.parent = null;
+  expectCliOk(await s.as(retarget));
+  s.live.head = head;
+  expectCliOk(await s.tell());
+  expect(s.round()).toMatchObject({ priorSha: null, priorBase: null, currentSha: head });
+  const seed = sentTexts(s.host, s.rev).at(-1)!;
+  expect(seed).toContain(`"diff":"git diff ${s.live.base}...${head}"`);
+  expect(seed).not.toContain('"fullDiff":');
+});
+
+test("a pushed head retains the range fallback until Review reports on the new base", async () => {
+  const s = await setup("yes", "implement");
+  await s.report();
+  const priorBase = s.live.parent;
+  s.live.parent = null;
+  expectCliOk(await s.as(retarget));
+  s.live.head = H2;
+  expectCliOk(await s.tell());
+  const seed = sentTexts(s.host, s.rev).at(-1)!;
+  expect(seed).toContain(`"diff":"git range-diff ${priorBase}..${H1} ${s.live.base}..${H2}"`);
+  expect(seed).toContain(`"fullDiff":"git diff ${s.live.base}...${H2}"`);
+  await s.report();
+  s.live.head = "d".repeat(40);
+  expectCliOk(await s.tell());
+  const next = sentTexts(s.host, s.rev).at(-1)!;
+  expect(next).toContain(`"diff":"git diff ${H2}..${s.live.head}"`);
+  expect(next).not.toContain('"fullDiff":');
+});
+
+test("retarget refuses unsafe, conflicting and unapproved final baselines without writes", async () => {
+  const s = await setup();
+  const before = s.round();
+  for (const bad of ["", "../bad", "-bad"]) {
+    expect((await s.as([...retarget.slice(0, -1), bad])).stderr).toContain(
+      "invalid review baseline",
+    );
+  }
+  expect((await s.as([...retarget.slice(0, -1), "release"])).stderr).toContain("Target branch:");
+  expect(s.round()).toEqual(before);
+  const stacked = await setup("yes", "implement");
+  await stacked.updateOk({ finalRound: true });
+  const final = stacked.round();
+  expect((await stacked.as(retarget)).stderr).toContain("final round cannot advance");
+  expect(stacked.round()).toEqual(final);
+});
+
+test("local rescope counts a new ref at the same SHA after deleting the parent", async () => {
+  const s = await localSession();
+  s.git("branch", "parent", s.base);
+  await s.dispatch(key, "Review", ["--base-branch", "feature", "--baseline", "parent"]);
+  s.git("branch", "-D", "parent");
+  expectCliOk(await s.as(retarget));
+  expect(s.round()).toMatchObject({
+    round: 2,
+    baseRef: "main",
+    standaloneBaseline: "main",
+    baseSha: s.base,
+    currentSha: s.head,
+    priorBase: null,
+    priorSha: null,
+  });
+});
+
 test("final serious regression escalates without auto-looping", async () => {
   const s = await setup();
   await s.updateOk({ findings: [finding("F1")] });

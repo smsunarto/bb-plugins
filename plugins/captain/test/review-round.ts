@@ -17,8 +17,10 @@ export const finding = (id: string) => ({
   blocker: true,
   detail: "repro " + id,
 });
-export async function setup(remote = "yes") {
+export async function setup(remote = "yes", stack?: "standalone" | "implement") {
+  const parent = "scott/parent-branch";
   const live = {
+    parent: "e".repeat(40) as string | null,
     head: H1,
     base: "b".repeat(40),
     pr: true,
@@ -39,9 +41,10 @@ export async function setup(remote = "yes") {
         }
       : null;
   const s = await captainSession({
-    tasks: [{ key, description: "Target branch: main\nRemote: " + remote }],
+    tasks: [{ key, description: (stack ? "" : "Target branch: main\n") + "Remote: " + remote }],
     shipData: makeShipProvider({
-      readBranchHead: async (_, b) => (b === "main" ? live.base : live.pushed ? live.head : null),
+      readBranchHead: async (_, b) =>
+        b === parent ? live.parent : b === "main" ? live.base : live.pushed ? live.head : null,
       findPullRequestForHead: readPr,
       readPullRequest: readPr,
       readCompare: async (...args) => {
@@ -65,9 +68,17 @@ export async function setup(remote = "yes") {
     live.head = repo.head;
     live.pr = live.pushed = false;
   }
-  const impl = await dispatch(key);
+  const impl = await dispatch(
+    key,
+    "Implement",
+    stack === "implement" ? ["--base-branch", parent] : [],
+  );
   host.updateThread(impl, { environmentBranchName: branch });
-  const rev = await dispatch(key, "Review", ["--base-branch", branch, "--baseline", "main"]);
+  const rev = await dispatch(
+    key,
+    "Review",
+    stack === "implement" ? [] : ["--base-branch", branch, "--baseline", stack ? parent : "main"],
+  );
   const store = () => host.server.store;
   const round = () => store().reviewRound(captainId, task.id)!;
   const update = (data: unknown) =>

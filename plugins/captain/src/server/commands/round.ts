@@ -10,6 +10,7 @@ import {
 import type { Round } from "../store/rounds.ts";
 import { cliCommand } from "@get-bb/plugin-sdk";
 import { z } from "zod";
+import { isSafeRef } from "../ship-data.ts";
 import { advanceRound } from "../rounds.ts";
 import { refuseWith, render } from "../output.ts";
 
@@ -94,6 +95,11 @@ export function roundCommand(deps: CommandDeps, action: "show" | "update" | "res
       issue: ISSUE_OPTION,
       ...(action === "rescope"
         ? {
+            baseline: {
+              type: "string" as const,
+              description:
+                "Retarget the review baseline to a branch or ref after a stacked parent lands",
+            },
             "after-ask": {
               type: "string" as const,
               description:
@@ -120,8 +126,12 @@ export function roundCommand(deps: CommandDeps, action: "show" | "update" | "res
           if (action === "rescope") {
             const reason = options.reason?.trim();
             if (!reason) refuseWith("missing rescope reason", "pass --reason");
+            const baseline = options.baseline?.toString();
+            if (baseline !== undefined && !isSafeRef(baseline))
+              refuseWith("invalid review baseline", "pass --baseline <ref>");
             r = await advanceRound(deps, captain, t, r, {
               reason,
+              baseline,
               afterAsk: options["after-ask"]?.toString(),
             });
           } else if (action === "update") {

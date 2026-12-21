@@ -127,6 +127,12 @@ export function scopeReads(deps: Deps, captain: Captain) {
     },
   };
 }
+function checkBaseline(task: TasksTask, baseline: string | null | undefined) {
+  const target = parseBriefTargetBranch(task.description);
+  if (baseline && target && baseline !== target)
+    refuseWith("baseline disagrees with target", "update the brief's Target branch: first");
+}
+
 async function resolveScope(
   deps: Deps,
   captain: Captain,
@@ -181,10 +187,12 @@ async function resolveScope(
 }
 
 export function roundSeed(deps: Pick<Deps, "files">, round: Round) {
+  const fullDiff = "git diff " + round.baseSha + "..." + round.currentSha;
+  const acrossBases = round.priorSha !== null && round.priorBase !== round.baseSha;
   const diff =
     round.priorSha === null
-      ? "git diff " + round.baseSha + "..." + round.currentSha
-      : round.priorBase !== round.baseSha
+      ? fullDiff
+      : acrossBases
         ? "git range-diff " +
           round.priorBase +
           ".." +
@@ -204,6 +212,7 @@ export function roundSeed(deps: Pick<Deps, "files">, round: Round) {
       prior: round.priorSha,
       current: round.currentSha,
       diff,
+      fullDiff: acrossBases ? fullDiff : undefined,
       findingIds: round.findings.map((f) => f.id),
       open: round.findings.filter((f) => !Object.hasOwn(round.dispositions, f.id)),
       acceptedDecisions: round.acceptedDecisions,
@@ -257,8 +266,7 @@ export async function dispatchRound(
     return { ...old, hostId, bbProjectId };
   }
   if (old?.finalRound) refuseWith("final round cannot advance", "bb captain ask");
-  const briefTarget = parseBriefTargetBranch(task.description);
-  if (baseline && briefTarget && baseline !== briefTarget) fail("baseline disagrees with target");
+  checkBaseline(task, baseline);
   const { scope } = await resolveScope(
     deps,
     captain,
@@ -319,7 +327,7 @@ function hasReviewedHead(round: Round, report: ReturnType<Deps["store"]["latestR
   );
 }
 
-type Rescope = { reason: string; afterAsk: string | undefined };
+type Rescope = { baseline: string | undefined; reason: string; afterAsk: string | undefined };
 
 function rescopeReason(deps: Deps, task: TasksTask, round: Round, { reason, afterAsk }: Rescope) {
   if (afterAsk === undefined) {
@@ -346,6 +354,12 @@ function rescopeReason(deps: Deps, task: TasksTask, round: Round, { reason, afte
   return `After ${afterAsk}: ${reason}`;
 }
 
+function priorRange(round: Round, report: ReturnType<Deps["store"]["latestReviewReport"]>) {
+  if (hasReviewedHead(round, report))
+    return { priorSha: round.currentSha, priorBase: round.baseSha };
+  return { priorSha: round.priorSha, priorBase: round.priorBase };
+}
+
 function sameScope(round: Round, scope: Scope) {
   return (
     round.currentSha === scope.currentSha &&
@@ -365,13 +379,15 @@ export async function advanceRound(
   reads = scopeReads(deps, captain),
 ): Promise<Round> {
   const reason = rescope ? rescopeReason(deps, task, round, rescope) : null;
+  if (rescope?.baseline !== undefined) checkBaseline(task, rescope.baseline);
+  const standaloneBaseline = rescope?.baseline ?? round.standaloneBaseline;
   if (isLocalReview(task)) await checkReviewerHost(deps, round);
   const { scope } = await resolveScope(
     deps,
     captain,
     task,
     round.branch,
-    round.standaloneBaseline,
+    standaloneBaseline,
     round.hostId,
     round.bbProjectId,
     reads,
@@ -386,14 +402,13 @@ export async function advanceRound(
       return final && !round.finalRound ? { ...round, finalRound: true } : round;
     if (round.finalRound) refuseWith("final round cannot advance", "bb captain ask");
   }
-  const reviewed = hasReviewedHead(round, report);
   return {
     ...round,
     ...scope,
     finalRound: final,
     round: round.round + 1,
-    priorSha: reviewed ? round.currentSha : round.priorSha,
-    priorBase: reviewed ? round.baseSha : round.priorBase,
+    standaloneBaseline,
+    ...priorRange(round, report),
     checkEvidence: [],
     sourceReportToken: null,
     sourceReportCommentId: null,
