@@ -70,7 +70,7 @@ export function usePresetPicker(
   }, []);
   const selected = active?.id ?? "";
   const composer = useContext(PopupComposer);
-  const sheet = !!closeSheet;
+
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   async function choose(item: Preset) {
@@ -117,45 +117,48 @@ export function usePresetPicker(
       {error}
     </span>
   );
-  const picker = (
-    <>
-      <ToggleGroup
-        type="single"
-        aria-label="Thread preset"
-        spacing={1}
-        orientation={sheet ? "vertical" : "horizontal"}
-        className={sheet ? "w-full min-w-0" : "min-w-0"}
-        value={selected}
-        onValueChange={(id) => {
-          const item = items.find((i) => i.id === (id || selected));
-          if (item) void choose(item);
-        }}
-      >
-        {items.map((item) => (
-          <ToggleGroupItem
-            key={item.id}
-            value={item.id}
-            disabled={disabled || isLoading || !projects || !hosts}
-            aria-disabled={pending}
-            title={item.label}
-            className={
-              sheet
-                ? "h-11 w-full min-w-0 justify-start gap-2 px-3"
-                : "h-6 min-w-0 shrink rounded-full px-2 text-xs data-[state=on]:border-ring [&:hover]:bg-state-hover [&:hover]:text-foreground pointer-coarse:h-11 pointer-coarse:min-w-11"
-            }
-          >
-            <Icon name={item.icon} className="size-3.5" />
-            <span className="truncate">{item.label}</span>
-            {sheet && selected === item.id && <Icon name="Check" className="ml-auto size-4" />}
-          </ToggleGroupItem>
-        ))}
-      </ToggleGroup>
-      {!sheet && alert}
-    </>
+  const group = (sheet: boolean) => (
+    <ToggleGroup
+      type="single"
+      aria-label="Thread preset"
+      spacing={1}
+      orientation={sheet ? "vertical" : "horizontal"}
+      className={sheet ? "w-full min-w-0" : "min-w-0"}
+      value={selected}
+      onValueChange={(id) => {
+        const item = items.find((i) => i.id === (id || selected));
+        if (item) void choose(item);
+      }}
+    >
+      {items.map((item) => (
+        <ToggleGroupItem
+          key={item.id}
+          value={item.id}
+          disabled={disabled || isLoading || !projects || !hosts}
+          aria-disabled={pending}
+          title={item.label}
+          className={
+            sheet
+              ? "h-11 w-full min-w-0 justify-start gap-2 px-3"
+              : "h-6 min-w-0 shrink rounded-full px-2 text-xs data-[state=on]:border-ring [&:hover]:bg-state-hover [&:hover]:text-foreground pointer-coarse:h-11 pointer-coarse:min-w-11"
+          }
+        >
+          <Icon name={item.icon} className="size-3.5" />
+          <span className="truncate">{item.label}</span>
+          {sheet && selected === item.id && <Icon name="Check" className="ml-auto size-4" />}
+        </ToggleGroupItem>
+      ))}
+    </ToggleGroup>
   );
   return {
     track,
-    picker,
+    picker: (
+      <>
+        {group(false)}
+        {!closeSheet && alert}
+      </>
+    ),
+    drawer: closeSheet && group(true),
     onRestore,
     error,
     alert,
@@ -164,19 +167,32 @@ export function usePresetPicker(
   };
 }
 
-export function PagePicker({ compact, disabled, request, events, trigger }: PagePickerProps) {
-  const [open, setOpen] = useState(true);
+export function PagePicker({
+  compact,
+  disabled,
+  request,
+  events,
+  trigger,
+  open,
+  setOpen,
+}: PagePickerProps) {
   const title = useId();
-  const { track, picker, onRestore, activeItem, error, alert, dismissError } = usePresetPicker(
-    disabled,
-    request,
-    () => setOpen(false),
-  );
+  const { track, picker, drawer, onRestore, activeItem, error, alert, dismissError } =
+    usePresetPicker(disabled, request, () => setOpen(false));
   useImperativeHandle(events, () => ({ track, onRestore }), [track, onRestore]);
-  if (!compact && open) setOpen(false);
+
   // Keep one accessible result even if the sheet was dismissed or the phone rotated.
   return (
     <>
+      {compact && !error && (
+        <div
+          aria-hidden={open || undefined}
+          inert={open}
+          className="min-w-0 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [&_[data-slot=toggle-group]]:w-max [&_button]:h-11 [&_button]:min-w-11 [&_button]:max-w-[60vw] [&_button]:shrink-0"
+        >
+          {picker}
+        </div>
+      )}
       {compact && trigger(open, () => setOpen(true), activeItem)}
       {!open && error && (
         <>
@@ -205,7 +221,7 @@ export function PagePicker({ compact, disabled, request, events, trigger }: Page
             <h2 id={title} className="truncate px-3 py-2 text-sm font-medium">
               Thread preset
             </h2>
-            {picker}
+            {drawer}
             {open && alert}
           </div>
         </ResponsiveDrawerShell>

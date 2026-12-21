@@ -57,7 +57,8 @@ function T3Composer() {
     <>
       <ComposerSettings />
       <CaptainProjectGuard />
-      <PromptBoxInternal {...expanded} preset={preset} />
+      {preset}
+      <PromptBoxInternal {...expanded} />
     </>
   );
   return (

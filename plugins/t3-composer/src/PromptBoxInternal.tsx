@@ -385,7 +385,6 @@ const NO_ATTACHMENT_CONFIG: NonNullable<ExperimentalComposerInput["attachments"]
 
 // oxlint-disable-next-line complexity/complexity -- upstream composer code kept as forked so later syncs merge cleanly.
 export function PromptBoxInternal({
-  preset,
   id,
   onEscape,
   placeholder = "Ask anything. @ to mention files, folders, or sections",
@@ -405,7 +404,7 @@ export function PromptBoxInternal({
   surface,
   history,
   voice,
-}: ExperimentalComposerInput & { preset?: React.ReactNode }) {
+}: ExperimentalComposerInput) {
   const renderer = useComposerRenderer();
   const rendererRef = useRef(renderer);
   rendererRef.current = renderer;
@@ -2255,7 +2254,6 @@ export function PromptBoxInternal({
           )}
         >
           <div data-promptbox-expanded-only="" inert={showVoiceActionGroup ? true : undefined}>
-            {preset}
             <SecretPasteTraySlot state={secretPaste} />
             <AttachmentPreview
               attachments={attachments}

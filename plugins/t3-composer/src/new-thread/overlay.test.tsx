@@ -81,12 +81,11 @@ function TestHostPicker() {
   );
 }
 vi.mock("../PromptBoxInternal", () => ({
-  PromptBoxInternal: ({ preset }: { preset?: React.ReactNode }) => (
-    <>
-      {preset}
+  PromptBoxInternal: () => (
+    <div data-promptbox="">
       <span data-testid="editor-mount" />
       {withPicker && <ComposerModelControls fallback={<TestHostPicker />} />}
-    </>
+    </div>
   ),
 }));
 vi.mock("../model-picker/catalog", async (original) => ({
@@ -1292,3 +1291,21 @@ it.each([true, false])(
     expect(screen.getByRole("button", { name: "Effort: High" })).toBeTruthy();
   },
 );
+
+it("places direct preset choices before the phone form and preserves its editor", async () => {
+  phone();
+  withPicker = true;
+  await mount();
+  render(<TestComposer draftKey="page" onSubmit={vi.fn()} />);
+  const editor = screen.getByTestId("editor-mount");
+  const chip = await screen.findByRole("radio", { name: "Chat" });
+  expect(chip.closest("[data-promptbox]")).toBeNull();
+  expect(
+    chip.compareDocumentPosition(editor.closest("[data-promptbox]")!) &
+      Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+  fireEvent.click(chip);
+  await screen.findByRole("radio", { name: "Chat", checked: true });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.getByTestId("editor-mount")).toBe(editor);
+});

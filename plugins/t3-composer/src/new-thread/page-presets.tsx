@@ -1,7 +1,15 @@
 import { Button } from "@bb-plugins/ui/button";
 import { Icon } from "@bb-plugins/ui/icon";
 import { useIsCompactViewport } from "@bb-plugins/ui/hooks/use-compact-viewport";
-import { useCallback, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import {
+  useEffect,
+  useCallback,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import type { PluginComposerApi, ComposerSelection } from "@get-bb/plugin-sdk/app";
 import { useComposerHandle } from "../composer-handle";
 import { CancelPageEffort, PopupSeed, type EffortRequest } from "./effort";
@@ -17,10 +25,12 @@ export type PagePickerProps = {
   disabled: boolean;
   request: EffortRequest;
   events: RefObject<PickerEvents | null>;
+  open: boolean;
+  setOpen(open: boolean): void;
   trigger(open: boolean, show: () => void, item?: Preset): ReactNode;
 };
 
-// Keep the editor and its providers mounted. Only the trigger slot changes on first open.
+// Keep the editor and its providers mounted. Load the picker only on compact pages.
 export function PagePresets({
   children,
   disabled,
@@ -40,8 +50,8 @@ export function PagePresets({
     request.current = null;
   }, []);
   const events = useRef<PickerEvents>(null);
-  const [Picker, setPicker] = useState<typeof import("./preset-picker").PagePicker>();
-  const [failed, setFailed] = useState(false);
+  const [Picker, setPicker] = useState<typeof import("./preset-picker").PagePicker | null>();
+  const failed = Picker === null;
   const effort = useMemo(
     () => ({
       request,
@@ -51,15 +61,23 @@ export function PagePresets({
     [],
   );
   const track = useCallback((selection: ComposerSelection) => events.current?.track(selection), []);
-  async function load() {
-    setFailed(false);
-    try {
-      const { PagePicker } = await import("./preset-picker");
-      setPicker(() => PagePicker);
-    } catch {
-      setFailed(true);
-    }
-  }
+  const [open, setOpen] = useState(false);
+  if (!compact && open) setOpen(false);
+  useEffect(() => {
+    if (!compact || Picker !== undefined) return;
+    let current = true;
+    void import("./preset-picker").then(
+      ({ PagePicker }) => {
+        if (current) setPicker(() => PagePicker);
+      },
+      () => {
+        if (current) setPicker(null);
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [compact, Picker]);
   function trigger(open: boolean, show: () => void, item?: Preset) {
     const label = item?.label ?? (failed ? "Retry presets" : "Preset");
     return (
@@ -70,21 +88,19 @@ export function PagePresets({
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-label={item ? "Preset: " + label : label}
-        className="h-11 min-w-11 max-w-full rounded-full"
+        className="size-11 shrink-0 rounded-full"
         onClick={show}
       >
-        <Icon name={item?.icon ?? "SlidersHorizontal"} className="size-4 shrink-0" />
-        <span title={label} className="truncate">
-          {label}
-        </span>
-        <Icon name="ChevronDown" className="size-4 shrink-0" />
+        <Icon name={failed ? "RefreshCw" : "ChevronDown"} className="size-4" />
       </Button>
     );
   }
   const slot = (compact || Picker) && (
-    <div className="flex min-w-0 items-center px-3 pt-1 empty:hidden">
+    <div className="flex w-full min-w-0 items-center empty:hidden">
       {Picker ? (
         <Picker
+          open={open}
+          setOpen={setOpen}
           compact={compact}
           disabled={disabled}
           request={request}
@@ -92,7 +108,13 @@ export function PagePresets({
           trigger={trigger}
         />
       ) : (
-        trigger(false, load)
+        <>
+          <div className="h-11 flex-1 animate-pulse rounded-full bg-muted" />
+          {trigger(false, () => {
+            setOpen(true);
+            if (failed) setPicker(undefined);
+          })}
+        </>
       )}
     </div>
   );
