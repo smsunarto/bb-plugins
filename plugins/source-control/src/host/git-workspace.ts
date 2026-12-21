@@ -304,7 +304,13 @@ export type GitFileStatus = {
   untracked: string[];
   entries: Map<
     string,
-    { working: boolean; mixed: boolean; index: string; previous: string | undefined }
+    {
+      kind: FileChange["kind"];
+      working: boolean;
+      mixed: boolean;
+      index: string;
+      previous: string | undefined;
+    }
   >;
 };
 
@@ -316,12 +322,13 @@ function changeKind(code: string): FileChange["kind"] {
   return "modified";
 }
 
+// The path follows the fixed fields of ordinary, renamed/copied and unmerged records.
+const STATUS_PATH_FIELD = { "1": 8, "2": 9, u: 10 } as const;
+
 /** Porcelain v2 exposes staged blob and mode even when HEAD has not moved.
  * With -z rename destinations precede the original path in the next field. */
 export function parseGitStatus(output: string): GitFileStatus {
-  const changes: FileChange[] = [];
   const conflicts: string[] = [];
-  const untracked: string[] = [];
   const entries: GitFileStatus["entries"] = new Map();
   const fields = output.split("\0");
   for (let i = 0; i < fields.length; i++) {
@@ -329,25 +336,38 @@ export function parseGitStatus(output: string): GitFileStatus {
     const type = field[0];
     if (type === "?") {
       const path = field.slice(2);
-      untracked.push(path);
-      changes.push({ path, kind: "added" });
-      entries.set(path, { working: true, mixed: false, index: "?", previous: undefined });
+      // git rm --cached can report both a staged deletion and an untracked
+      // copy. Commit the deletion first, regardless of record order.
+      if (!entries.has(path))
+        entries.set(path, {
+          kind: "added",
+          working: true,
+          mixed: false,
+          index: "?",
+          previous: undefined,
+        });
       continue;
     }
     if (type !== "1" && type !== "2" && type !== "u") continue;
     const parts = field.split(" ");
     const code = parts[1]!;
-    const start = type === "1" ? 8 : type === "2" ? 9 : 10;
+    const start = STATUS_PATH_FIELD[type];
     const path = parts.slice(start).join(" ");
     const old = type === "2" ? fields[++i] : undefined;
     if (type === "u") conflicts.push(path);
-    changes.push({ path, kind: changeKind(code) });
     entries.set(path, {
+      kind: changeKind(code),
       working: code[1] !== ".",
       mixed: !code.includes("."),
       previous: code.includes("R") ? old : undefined,
       index: parts.slice(0, start).join(" "),
     });
+  }
+  const changes: FileChange[] = [];
+  const untracked: string[] = [];
+  for (const [path, entry] of entries) {
+    changes.push({ path, kind: entry.kind });
+    if (entry.index === "?") untracked.push(path);
   }
   return { changes, conflicts, untracked, entries };
 }

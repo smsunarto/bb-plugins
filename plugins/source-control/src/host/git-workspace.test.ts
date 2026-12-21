@@ -135,6 +135,25 @@ test("plain patches include staged, unstaged, untracked and selected-commit chan
 const commitFiles = (paths: string[]) =>
   act({ kind: "commit", branch: name, message: "selected files", paths });
 
+test.each(["first\n", "local only\n"])(
+  "committing git rm --cached leaves the working copy untracked (%j)",
+  async (content) => {
+    git(isolated, "rm", "--cached", "--", "first.txt");
+    await writeFile(join(isolated, "first.txt"), content);
+    const value = await workspace();
+    expect(value.uncommitted).toEqual([{ path: "first.txt", kind: "deleted" }]);
+    const patches = await readGitPatches(await checkout(), { kind: "uncommitted" }, signal);
+    expect(patches.files.map(({ path, kind }) => ({ path, kind }))).toEqual(value.uncommitted);
+    expect(await commitFiles(value.uncommitted.map((file) => file.path))).toEqual({
+      status: "done",
+    });
+    expect(git(isolated, "ls-tree", "HEAD", "--", "first.txt")).toBe("");
+    expect(git(isolated, "status", "--porcelain")).toBe("?? first.txt\n");
+    expect(await readFile(join(isolated, "first.txt"), "utf8")).toBe(content);
+    expect((await workspace()).uncommitted).toEqual([{ path: "first.txt", kind: "added" }]);
+  },
+);
+
 test("committing a displayed rename and staged deletion includes the old names only", async () => {
   git(isolated, "mv", "first.txt", "new name\n*.txt");
   git(isolated, "rm", "--quiet", "second.txt");
@@ -790,6 +809,13 @@ test("a write naming another branch than the one checked out is refused", async 
   await expect(
     act({ kind: "push", branch: "scott/other", force: false, acceptedLoss: [] }),
   ).rejects.toThrow("scott/other is no longer checked out here.");
+});
+
+test("a staged removal owns a path even if the untracked record arrives first", () => {
+  const status = parseGitStatus(["? a", "1 D. N... 100644 000000 000000 a 0 a", ""].join("\0"));
+  expect(status.changes).toEqual([{ path: "a", kind: "deleted" }]);
+  expect(status.untracked).toEqual([]);
+  expect(status.entries.get("a")?.working).toBe(false);
 });
 
 test("status parsing keeps rename destinations and unmerged paths", () => {
