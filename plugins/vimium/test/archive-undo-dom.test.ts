@@ -36,12 +36,15 @@ function toast(title = "Thread archived", threadTitle = "Archived thread") {
   const undo = [...element.querySelectorAll("button")].find(
     (button) => button !== open && button.textContent === "Undo",
   )!;
-  const restore = mock(() => {});
-  const navigate = mock(() => expect(restore).toHaveBeenCalledTimes(1));
+  // A DOM listener's thrown assertion can be reported by jsdom without
+  // failing the test. Check the order of click attempts in the test body.
+  const clicks: string[] = [];
+  const restore = mock(() => clicks.push("undo"));
+  const navigate = mock(() => clicks.push("open"));
   undo.addEventListener("click", restore);
   open.addEventListener("click", navigate);
   document.body.prepend(element);
-  return { element, open, undo, restore, navigate };
+  return { element, open, undo, restore, navigate, clicks };
 }
 
 function press(target: EventTarget = window, extra: KeyboardEventInit = {}) {
@@ -61,8 +64,7 @@ test("clicking Undo restores then opens that exact thread, even when its title i
   const archived = toast("Thread archived", "Undo");
   mount();
   archived.undo.click();
-  expect(archived.restore).toHaveBeenCalledTimes(1);
-  expect(archived.navigate).toHaveBeenCalledTimes(1);
+  expect(archived.clicks).toEqual(["undo", "open"]);
 });
 
 test("Shift+E chooses the newest archive and skips consumed and removed toasts", () => {
@@ -73,11 +75,11 @@ test("Shift+E chooses the newest archive and skips consumed and removed toasts",
   const unrelated = toast("File deleted");
   mount();
   expect(press()).toBe(false);
-  expect(newest.navigate).toHaveBeenCalledTimes(1);
+  expect(newest.clicks).toEqual(["undo", "open"]);
   expect(press(window, { repeat: true })).toBe(true);
   expect(older.restore).not.toHaveBeenCalled();
   expect(press()).toBe(false);
-  expect(older.navigate).toHaveBeenCalledTimes(1);
+  expect(older.clicks).toEqual(["undo", "open"]);
   expect(removed.restore).not.toHaveBeenCalled();
   expect(unrelated.restore).not.toHaveBeenCalled();
   press();
@@ -89,17 +91,16 @@ test("Shift+E consumes the key but a cancelled click leaves navigation alone and
   archived.undo.addEventListener("click", (event) => event.preventDefault(), { once: true });
   mount();
   expect(press()).toBe(false);
-  expect(archived.navigate).not.toHaveBeenCalled();
+  expect(archived.clicks).toEqual(["undo"]);
   expect(press()).toBe(false);
-  expect(archived.navigate).toHaveBeenCalledTimes(1);
+  expect(archived.clicks).toEqual(["undo", "undo", "open"]);
 });
 
 test("Shift+E still matches the older Thread Archived casing", () => {
   const archived = toast("Thread Archived");
   mount();
   expect(press()).toBe(false);
-  expect(archived.restore).toHaveBeenCalledTimes(1);
-  expect(archived.navigate).toHaveBeenCalledTimes(1);
+  expect(archived.clicks).toEqual(["undo", "open"]);
 });
 
 test("Shift+E leaves editable fields and modified keys alone", () => {

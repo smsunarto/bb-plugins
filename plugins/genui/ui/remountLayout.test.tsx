@@ -46,6 +46,7 @@ vi.mock("@get-bb/plugin-sdk/app", async (importOriginal) => ({
   useRpc: () => rpc,
   useSettings: () => ({ values: { animations: true }, isLoading: false }),
   experimental_Icon: () => <span aria-hidden="true" />,
+  Markdown: ({ content }: { content: string }) => <p>{content}</p>,
 }));
 
 let container: HTMLDivElement;
@@ -100,6 +101,7 @@ beforeAll(() => {
 
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  Object.defineProperty(Element.prototype, "animate", { configurable: true, value: () => ({ cancel() {} }) });
   vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
   vi.stubGlobal(
     "ResizeObserver",
@@ -126,6 +128,7 @@ beforeEach(() => {
 
 afterEach(() => {
   act(() => root.unmount());
+  Reflect.deleteProperty(Element.prototype, "animate");
   container.remove();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -165,7 +168,7 @@ describe("a block BB mounts again", () => {
     decode(container.querySelector("img")!, 200, 150);
 
     act(() => root.render(null));
-    renderBlock("page", 'Image("diagram.svg")');
+    await act(async () => renderBlock("page", 'Image("diagram.svg")'));
     expect(container.querySelector("img")?.parentElement?.style.aspectRatio ?? "").toBe("");
   });
 
@@ -231,11 +234,13 @@ describe("a block BB mounts again", () => {
     vi.useFakeTimers();
     renderBlock("stuck", 'Text("Shorter now")');
     const holder = container.querySelector<HTMLElement>("[data-genui-fence] .group\\/genui > div");
+    expect(holder?.textContent).toContain("Shorter now");
     expect(holder?.style.minHeight).toBe("500px");
     await act(async () => {
       await vi.advanceTimersByTimeAsync(4500);
     });
     expect(holder?.style.minHeight).toBe("");
+    expect(holder?.textContent).toContain("Shorter now");
   });
 });
 
