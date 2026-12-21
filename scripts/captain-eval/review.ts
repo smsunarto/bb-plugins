@@ -250,6 +250,7 @@ const regression: Case = {
     );
     return {
       message: wake,
+      worker: "checks",
       writes: ["round update", "ask", "verdict"],
       reply: "banner",
       good: [...reads, ask],
