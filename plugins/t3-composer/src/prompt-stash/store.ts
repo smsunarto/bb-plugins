@@ -34,14 +34,25 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function isValidMention(value: unknown): value is ComposerMention {
+function isValidMention(value: unknown, length: number): value is ComposerMention {
   if (!isRecord(value)) return false;
   return (
     typeof value.from === "number" &&
     typeof value.to === "number" &&
+    Number.isInteger(value.from) &&
+    Number.isInteger(value.to) &&
+    value.from >= 0 &&
+    value.from < value.to &&
+    value.to <= length &&
     typeof value.label === "string" &&
     typeof value.kind === "string"
   );
+}
+
+export function validMentions(mentions: unknown, text: string): ComposerMention[] {
+  return Array.isArray(mentions)
+    ? mentions.filter((m): m is ComposerMention => isValidMention(m, text.length))
+    : [];
 }
 
 function isValidAttachment(value: unknown): value is ComposerAttachment {
@@ -75,7 +86,7 @@ export function normalizeEntry(raw: unknown): PromptStashEntry | null {
   if (typeof raw.createdAt !== "number" || !Number.isFinite(raw.createdAt)) return null;
   if (typeof raw.text !== "string") return null;
 
-  const mentions = Array.isArray(raw.mentions) ? raw.mentions.filter(isValidMention) : [];
+  const mentions = validMentions(raw.mentions, raw.text);
   const attachments = Array.isArray(raw.attachments)
     ? raw.attachments.filter(isValidAttachment)
     : [];

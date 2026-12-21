@@ -1066,6 +1066,11 @@ it.each(scenarios)(
     });
     const stayed = side === "stay";
     const success = outcome === "cached" || outcome === "cold";
+    // Browsers without the Navigation API may cap length even as entries change.
+    if (origin === "/threads/a") {
+      const capped = vi.spyOn(history, "length", "get").mockReturnValue(50);
+      onTestFinished(() => capped.mockRestore());
+    }
     const last = stayed ? 3 : 4;
     function land() {
       history.pushState({ idx: last }, "", "/threads/new");

@@ -17,6 +17,7 @@ import {
   getFanoutTargets,
   removeFanoutTarget,
   setFanoutTargets,
+  subscribeFanoutTargets,
   toggleFanoutTarget,
   updateFanoutReasoningLevel,
 } from "./store";
@@ -112,6 +113,17 @@ describe("multi-model fan-out store", () => {
     reasoningLevel: "medium",
     label: "GPT-5.4",
   };
+
+  it("keeps a replacement listener when its predecessor is disposed twice", () => {
+    const notify = vi.fn();
+    const off = subscribeFanoutTargets("s", notify);
+    off();
+    const latest = subscribeFanoutTargets("s", notify);
+    off();
+    setFanoutTargets("s", [opus, sonnet]);
+    expect(notify).toHaveBeenCalledOnce();
+    latest();
+  });
 
   it("seeds with active + toggled model, updates effort, and collapses cleanly on remove", () => {
     const scope = "draft_1";

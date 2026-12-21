@@ -11,6 +11,7 @@ export function useUploadSend(
     draft: string;
     count: number;
     originalPaths: string[];
+    uploads: Map<string, File>;
     blur: boolean;
     drained?: string;
   } | null>(null);
@@ -18,8 +19,14 @@ export function useUploadSend(
   const count = items.length + pendingUploads.length;
   const queue = useCallback(
     (blur: boolean) =>
-      setIntent({ draft: draft(), count, blur, originalPaths: items.map((item) => item.path) }),
-    [draft, count, items],
+      setIntent({
+        draft: draft(),
+        count,
+        blur,
+        originalPaths: items.map((item) => item.path),
+        uploads: new Map(pendingUploads.map(({ id, file }) => [id, file])),
+      }),
+    [draft, count, items, pendingUploads],
   );
 
   useLayoutEffect(() => {
@@ -27,7 +34,10 @@ export function useUploadSend(
     const pending = pendingUploads.length || isAttaching;
     const paths = new Set(items.map((item) => item.path));
     const valid =
-      !error && draft() === intent.draft && intent.originalPaths.every((path) => paths.has(path));
+      !error &&
+      draft() === intent.draft &&
+      intent.originalPaths.every((path) => paths.has(path)) &&
+      pendingUploads.every(({ id, file }) => intent.uploads.get(id) === file);
     if (valid && pending && !intent.drained) return;
 
     const snapshot = JSON.stringify([...paths]);

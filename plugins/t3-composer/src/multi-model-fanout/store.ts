@@ -27,10 +27,10 @@ export function subscribeFanoutTargets(scopeKey: string, listener: () => void): 
     listeners = new Set();
     listenersByScope.set(scopeKey, listeners);
   }
-  listeners.add(listener);
+  const subscription = () => listener();
+  listeners.add(subscription);
   return () => {
-    listeners?.delete(listener);
-    if (listeners && listeners.size === 0) {
+    if (listeners.delete(subscription) && listeners.size === 0) {
       listenersByScope.delete(scopeKey);
     }
   };

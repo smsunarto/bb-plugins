@@ -193,6 +193,34 @@ describe("startThreads batch RPC", () => {
     );
   });
 
+  it("requests isolation when project and branch metadata are unavailable", async () => {
+    const spawn = vi.fn().mockResolvedValue({ id: "thr_1" });
+    const offline = vi.fn().mockRejectedValue(new Error("offline"));
+    const { bb, harness } = createFakePluginHost({
+      pluginId: "t3-composer",
+      sdk: { threads: { spawn }, projects: { get: offline, branches: offline } },
+    });
+    onTestFinished(() => harness.lifecycle.dispose());
+    await plugin(bb);
+    await harness.behavior.callRpc("startThreads", {
+      request: baseRequest(),
+      targets: [
+        { providerId: "anthropic", model: "alpha", reasoningLevel: "high" },
+        { providerId: "openai", model: "beta", reasoningLevel: "medium" },
+      ],
+    });
+    expect(spawn).toHaveBeenCalledTimes(2);
+    for (const [request] of spawn.mock.calls) {
+      expect(request.environment).toMatchObject({
+        hostId: "host_1",
+        workspace: {
+          type: "managed-worktree",
+          baseBranch: { kind: "named", name: "release/v2" },
+        },
+      });
+    }
+  });
+
   it("leaves personal projects and single-model spawns untouched", async () => {
     const spawn = vi.fn().mockResolvedValue({ id: "thr_personal" });
     const getProject = vi.fn().mockResolvedValue({
