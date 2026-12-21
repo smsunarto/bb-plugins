@@ -29,6 +29,14 @@ test("a short reference never equates two different commits", () => {
   expect(landedCommit([b, a], a.ref)).toBe(a);
 });
 
+test("an indented Landed example stays code when a tab completes the indentation", () => {
+  const line = '::source-control-landed{prs="acme/api#42"}';
+  for (const prefix of ["    ", "\t", " \t", "  \t", "   \t"]) {
+    expect(handWrittenLanded(prefix + line)).toBeNull();
+  }
+  expect(handWrittenLanded("   " + line)?.prs[0]?.number).toBe(42);
+});
+
 test.each(["`", "~"])("only a full matching fence ends a Landed example (%s)", (symbol) => {
   const fence = symbol.repeat(4);
   const line = '::source-control-landed{prs="acme/api#42"}';

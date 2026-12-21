@@ -274,6 +274,11 @@ const FENCE = /^ {0,3}(`{3,}|~{3,})/;
 const LANDED_LINE = new RegExp(`^::${LANDED_DIRECTIVE}\\{([^{}\\n]*)\\}$`);
 const ATTRIBUTE = /([A-Za-z][\w-]*)="([^"]*)"/g;
 
+function nextFence(fence: string | null, mark: string, suffix: string): string | null {
+  if (fence === null) return mark[0] === "`" && suffix.includes("`") ? null : mark;
+  return mark.startsWith(fence) && /^[ \t]*$/.test(suffix) ? null : fence;
+}
+
 /**
  * The landed directive an agent wrote by hand in `reply`: on a line of its
  * own, outside code fences, with no `account` (the tool's own always has
@@ -286,15 +291,11 @@ export function handWrittenLanded(reply: string): LandedListed | null {
   for (const line of reply.split(/\r?\n/)) {
     const candidate = FENCE.exec(line);
     if (candidate) {
-      const mark = candidate[1]!;
-      const suffix = line.slice(candidate[0].length);
-      if (fence === null) {
-        if (mark[0] !== "`" || !suffix.includes("`")) fence = mark;
-      } else if (mark.startsWith(fence) && /^[ \t]*$/.test(suffix)) fence = null;
+      fence = nextFence(fence, candidate[1]!, line.slice(candidate[0].length));
       continue;
     }
     // Four spaces of indent is a code block too.
-    if (fence !== null || /^( {4}|\t)/.test(line)) continue;
+    if (fence !== null || /^( {4}| {0,3}\t)/.test(line)) continue;
     const body = LANDED_LINE.exec(line.trim())?.[1];
     if (body === undefined) continue;
     const listed = parseLandedAttributes(
