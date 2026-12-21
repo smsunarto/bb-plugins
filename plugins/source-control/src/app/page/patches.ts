@@ -21,7 +21,7 @@ export const LARGE_FILE_LINES = 1_500;
 export const MAX_CONCURRENT_BATCHES = 2;
 /** Revisions kept at once; the least recently opened goes first. */
 const KEPT = 24;
-/** Approximate patch-text memory budget across all cached stores (~16 MB). */
+/** UTF-8 patch text budget across all cached stores, excluding object overhead. */
 export const PATCH_BYTE_BUDGET = 16 * 1024 * 1024;
 
 export type PatchEntry =
@@ -37,8 +37,9 @@ type Read = (
   | { ok: false; problem: Parameters<typeof describeProblem>[0] }
 >;
 
+const encoder = new TextEncoder();
 function entryBytes(entry: PatchEntry | undefined): number {
-  return entry?.state === "ready" && entry.file ? entry.file.patch.length : 0;
+  return entry?.state === "ready" && entry.file ? encoder.encode(entry.file.patch).byteLength : 0;
 }
 
 export class PatchStore {
@@ -73,10 +74,11 @@ export class PatchStore {
   subscribe(path: string, listener: () => void): () => void {
     let set = this.listeners.get(path);
     if (!set) this.listeners.set(path, (set = new Set()));
-    set.add(listener);
+    // The same callback can mount again before an older cleanup runs.
+    const subscription = () => listener();
+    set.add(subscription);
     return () => {
-      set.delete(listener);
-      if (set.size === 0) this.listeners.delete(path);
+      if (set.delete(subscription) && set.size === 0) this.listeners.delete(path);
     };
   }
 

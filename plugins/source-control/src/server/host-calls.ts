@@ -42,7 +42,7 @@ export type HostCalls = {
     input: { path: string; fresh?: string },
     options: CallOptions,
   ): Promise<Outcome<HostWorkspace>>;
-  renewWatch(hostId: string, path: string, options: CallOptions): Promise<unknown>;
+  renewWatch(hostId: string, path: string, options: CallOptions): Promise<{ watching: boolean }>;
   vcsAction(
     hostId: string,
     input: { path: string; action: VcsAction; expected: Revision },

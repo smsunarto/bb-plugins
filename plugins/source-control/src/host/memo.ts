@@ -17,6 +17,8 @@ type Entry = {
   scope: string | undefined;
   /** Monotonic forget generation when the read started, to catch forgets during scope resolution. */
   startedGen: number;
+  /** Callers arriving after a scoped change while the checkout is still resolving. */
+  onScope?: Set<() => void>;
 };
 
 /**
@@ -33,6 +35,13 @@ let forgetGen = 0;
 let lastGlobalForgetGen = 0;
 const lastForgot = new Map<string, number>();
 
+function resumeCallers(entry: Entry): void {
+  const callbacks = entry.onScope;
+  if (!callbacks) return;
+  delete entry.onScope;
+  for (const resume of callbacks) resume();
+}
+
 function abortEntry(entry: Entry, reason: unknown): void {
   if (entry.linger) {
     clearTimeout(entry.linger);
@@ -44,6 +53,7 @@ function abortEntry(entry: Entry, reason: unknown): void {
 function evict(key: string, entry: Entry, reason: unknown): void {
   if (entries.get(key) === entry) entries.delete(key);
   if (entry.waiting === 0) abortEntry(entry, reason);
+  resumeCallers(entry);
 }
 
 function start(
@@ -53,9 +63,7 @@ function start(
   initialScope: string | undefined,
 ): Entry {
   const previous = entries.get(key);
-  if (previous && previous.waiting === 0) {
-    abortEntry(previous, new Error("Superseded by a fresh read."));
-  }
+  if (previous) evict(key, previous, new Error("Superseded by a fresh read."));
   const controller = new AbortController();
   const entry: Entry = {
     controller,
@@ -72,6 +80,7 @@ function start(
     if (forgotAt > entry.startedGen || lastGlobalForgetGen > entry.startedGen) {
       evict(key, entry, new Error("The repository changed."));
     }
+    resumeCallers(entry);
   };
   const done = () => {
     if (entry.linger) {
@@ -79,6 +88,7 @@ function start(
       entry.linger = null;
     }
     if (entries.get(key) === entry) entries.delete(key);
+    resumeCallers(entry);
   };
   entries.set(key, entry);
   entry.promise = load(controller.signal, setScope).finally(done);
@@ -108,6 +118,7 @@ function wait(key: string, entry: Entry, signal: AbortSignal): Promise<unknown> 
             if (entry.waiting > 0) return;
             if (entries.get(key) === entry) entries.delete(key);
             entry.controller.abort(signal.reason);
+            resumeCallers(entry);
           }, LINGER_MS);
           entry.linger.unref?.();
         }
@@ -140,6 +151,28 @@ export function share<T>(
     running && (fresh === undefined || running.fresh === fresh)
       ? running
       : start(key, load, fresh, scope);
+  if (entry.scope === undefined && entry.startedGen < forgetGen) {
+    // Don't give a post-write caller the old result until its owner is
+    // known. A tag for a different repository can still share the read.
+    const callbacks = (entry.onScope ??= new Set());
+    return new Promise<T>((resolve, reject) => {
+      const abort = () => {
+        callbacks.delete(resume);
+        reject(signal.reason);
+      };
+      const resume = () => {
+        signal.removeEventListener("abort", abort);
+        if (entries.get(key) === entry && entry.scope !== undefined) {
+          resolve(wait(key, entry, signal) as Promise<T>);
+        } else {
+          // Let forget finish walking the map before creating replacements.
+          queueMicrotask(() => resolve(share(key, signal, load, fresh, scope)));
+        }
+      };
+      callbacks.add(resume);
+      signal.addEventListener("abort", abort, { once: true });
+    });
+  }
   return wait(key, entry, signal) as Promise<T>;
 }
 
@@ -157,7 +190,11 @@ export function forget(commonDir?: string): void {
     for (const [key, entry] of entries) evict(key, entry, reason);
     return;
   }
-  if (lastForgot.size >= MAX_FORGOT_SCOPES) lastForgot.clear();
+  if (lastForgot.size >= MAX_FORGOT_SCOPES) {
+    // A still-untagged read may belong to any of the discarded scopes.
+    lastGlobalForgetGen = forgetGen - 1;
+    lastForgot.clear();
+  }
   lastForgot.set(commonDir, forgetGen);
   for (const [key, entry] of entries) {
     if (entry.scope === commonDir) evict(key, entry, reason);
