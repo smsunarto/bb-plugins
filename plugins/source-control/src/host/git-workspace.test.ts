@@ -3,7 +3,7 @@
  * origin. Ported from `plugins/gitbutler/src/host/git-workspace.test.ts`
  * (reads, patches, push, the target pull, and land).
  */
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeEach, expect, test } from "vitest";
 import type { VcsAction } from "../core/change.ts";
@@ -144,6 +144,23 @@ test("committing a displayed rename and staged deletion includes the old names o
   expect(git(isolated, "ls-tree", "--name-only", "-z", "HEAD")).toBe("base.txt\0new name\n*.txt\0");
   expect(git(isolated, "show", "HEAD:base.txt")).toBe("base\n");
   expect(git(isolated, "diff", "--cached", "--name-only")).toBe("base.txt\n");
+});
+
+test("a same-size edit made in the index timestamp tick stays visible to commit", async () => {
+  git(isolated, "config", "core.trustctime", "false");
+  git(isolated, "config", "core.checkStat", "minimal");
+  const file = join(isolated, "first.txt");
+  const stamp = 1711000000;
+  await writeFile(file, "original\n");
+  await utimes(file, stamp, stamp);
+  git(isolated, "add", "first.txt");
+  git(isolated, "commit", "-qm", "before");
+  await utimes(join((await checkout()).gitDir, "index"), stamp, stamp);
+  await writeFile(file, "reviewed\n");
+  await utimes(file, stamp, stamp);
+  expect((await workspace()).uncommitted).toContainEqual({ path: "first.txt", kind: "modified" });
+  expect(await commitFiles(["first.txt"])).toEqual({ status: "done" });
+  expect(git(isolated, "show", "HEAD:first.txt")).toBe("reviewed\n");
 });
 
 test("an index-only edit is visible and commits without overwriting the worktree", async () => {

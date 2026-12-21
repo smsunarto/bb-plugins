@@ -4,7 +4,7 @@
  * A write that finds a risk the reader did not accept returns `confirm` and
  * changes nothing; a refusal throws.
  */
-import { access, copyFile, mkdtemp, open, rename, rm } from "node:fs/promises";
+import { access, copyFile, mkdtemp, open, rename, rm, stat, utimes } from "node:fs/promises";
 import { join } from "node:path";
 import {
   isInternalBranch,
@@ -638,6 +638,16 @@ async function commitSelection(before: Checkout, selected: string[], signal: Abo
 
 const PATH_INPUT = ["--pathspec-from-file=-", "--pathspec-file-nul"];
 
+/** Git rechecks entries as new as the index. A fresh mtime on a copy can
+ * make a same-size, same-tick edit look clean. Round down so precision loss
+ * can only cause extra rechecks. */
+async function copyIndex(source: string, destination: string) {
+  const { mtimeNs } = await stat(source, { bigint: true });
+  await copyFile(source, destination);
+  const seconds = Number(mtimeNs / 1_000_000_000n);
+  await utimes(destination, seconds, seconds);
+}
+
 /** Keep staged changes outside the selection and publish the new index only
  * after Git (including commit hooks) accepts the isolated commit. */
 async function commit(
@@ -658,7 +668,7 @@ async function commit(
     try {
       const env = { GIT_INDEX_FILE: join(dir, "index") };
       try {
-        await copyFile(index, env.GIT_INDEX_FILE);
+        await copyIndex(index, env.GIT_INDEX_FILE);
       } catch (error) {
         if (before.head || !(error instanceof Error && "code" in error && error.code === "ENOENT"))
           throw error;
@@ -674,7 +684,7 @@ async function commit(
           status: "conflict",
           detail: "The selected files changed. Review the new changes before committing.",
         };
-      await copyFile(env.GIT_INDEX_FILE, lock);
+      await copyIndex(env.GIT_INDEX_FILE, lock);
       // The temporary index for hooks and the commit excludes every other path.
       await runGit(cwd, ["reset", "--quiet", ...PATH_INPUT], signal, {
         env,
