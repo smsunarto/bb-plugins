@@ -865,7 +865,7 @@ test.each([
           });
           expect(metrics.height).toBeLessThanOrEqual(
             touch && name === "plan ask"
-              ? Math.min(560, Math.ceil(height * 0.68))
+              ? Math.min(510, Math.ceil(height * 0.68))
               : Math.ceil(height * 0.55),
           );
           expect(metrics.body, name).toBeGreaterThan(0);

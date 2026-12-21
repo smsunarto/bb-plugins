@@ -1074,7 +1074,7 @@ function renderCard(state: QueueState, props: QueueProps, activeModel: AskCardMo
       data-captain-deck={deck ? "" : undefined}
       className={cn(
         FRAME_CLASS_NAME,
-        !deck && isPlanAsk(current) && "max-sm:max-h-[min(560px,68dvh)]",
+        !deck && isPlanAsk(current) && "max-sm:max-h-[min(510px,68dvh)]",
         !deck && "h-auto",
         deck
           ? "min-h-0 flex-1 rounded-none bg-popover focus-visible:outline-none"
