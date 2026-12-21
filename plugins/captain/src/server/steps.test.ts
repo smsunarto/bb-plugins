@@ -11,6 +11,7 @@ import {
   STEP_LABEL_MAX,
   STEPS_MAX,
   startProgress,
+  stepsComplete,
   type Step,
   type StepOutcome,
   type StepProgress,
@@ -162,6 +163,14 @@ describe("steps progress", () => {
       at: 1,
       outcomes: [{ kind: "opened" }, null, null, null],
     });
+  });
+
+  test("a choice recorded ahead of the cursor cannot skip unfinished steps or finish the ask", () => {
+    const choice = mark(startProgress(steps), 0, 2, { kind: "chose", option: "EU" });
+    if (typeof choice === "string") throw new Error(choice);
+    expect(choice.outcomes[2]).toEqual({ kind: "chose", option: "EU" });
+    expect(moveProgress(steps, choice, { at: 2 })).toBe("step 1 is not done yet");
+    expect(stepsComplete(steps, choice)).toBe(false);
   });
 
   test("only the server marks a secret step sent, and only for the request bound to it", () => {

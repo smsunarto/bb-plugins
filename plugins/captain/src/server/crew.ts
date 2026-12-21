@@ -125,32 +125,53 @@ export type CrewThread = {
 const PAGE = 200;
 const CREW_READ_DEADLINE_MS = 10_000;
 
-/** Every child of the Captain, live or archived, in pages, each page with a deadline. */
+/** Fetch small crews in one call. For a full page, pin membership before
+ * reading the rest so changes in list order cannot shift a child past an offset. */
 export async function listChildren(
   bb: Pick<BbPluginApi, "sdk">,
   captainId: string,
   archived: boolean,
   signal?: AbortSignal,
 ): Promise<ListedThread[]> {
-  const threads: ListedThread[] = [];
-  for (let offset = 0; ; offset += PAGE) {
-    signal?.throwIfAborted();
-    const page = await withDeadline(
+  const read = (threadIds?: string[]) =>
+    withDeadline(
       (sig) =>
         bb.sdk.threads.list({
           parentThreadId: captainId,
           archived,
           includeHidden: true,
           limit: PAGE,
-          offset,
+          offset: 0,
+          ...(threadIds ? { threadIds } : {}),
           signal: sig,
         }),
       CREW_READ_DEADLINE_MS,
       signal,
     );
-    threads.push(...page);
-    if (page.length < PAGE) return threads;
+  const first = await read();
+  if (first.length < PAGE) return first;
+  const { threads } = await withDeadline(
+    (sig) =>
+      bb.sdk.threads.experimental_listDescendants({
+        threadIds: [captainId],
+        includeArchived: archived,
+        includeHidden: true,
+        signal: sig,
+      }),
+    CREW_READ_DEADLINE_MS,
+    signal,
+  );
+  const family = threads.find((row) => row.threadId === captainId);
+  if (!family) throw new Error(`Could not confirm the children of ${captainId}`);
+  const remaining = new Set(family.descendantIds);
+  const children = first.filter((row) => remaining.delete(row.id));
+  const ids = [...remaining];
+  for (let start = 0; start < ids.length; start += PAGE) {
+    // The SDK applies the direct-parent and archive filters to these ids too.
+    const page = await read(ids.slice(start, start + PAGE));
+    for (const row of page) if (remaining.delete(row.id)) children.push(row);
   }
+  return children;
 }
 
 /** Batch-read Captain's `pluginMetadata.crew` for `threadIds`, ignoring threads stamped for another Captain. */
