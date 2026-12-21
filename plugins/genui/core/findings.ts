@@ -873,7 +873,7 @@ export function statusCounts(findings: readonly Finding[]): StatusCount[] {
     if (items.length === 0) return [];
     const n = items.length;
     const owners = new Set(items.map((item) => item.owner));
-    const owner = owners.size === 1 ? [...owners][0]! : null;
+    const owner = owners.size === 1 ? (items[0]?.owner ?? null) : null;
     const words: Record<FindingStatus, string> = {
       open: "open",
       deferred: owner === null ? "deferred" : `deferred to ${owner}`,

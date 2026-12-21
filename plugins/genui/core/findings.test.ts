@@ -397,6 +397,8 @@ describe("reviews and their lifecycle", () => {
       "1 rejected",
     ]);
     expect(hasLifecycle(coil.findings)).toBe(true);
+    const unowned = report([{ severity: "low", title: "Later", status: "deferred" }]);
+    expect(statusCounts(unowned.findings).map((entry) => entry.text)).toEqual(["1 deferred"]);
     expect(statusCounts(report(json("eslint.json")).findings)).toEqual([]);
   });
 
