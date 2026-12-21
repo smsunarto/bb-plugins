@@ -95,7 +95,7 @@ describe("run rows", () => {
 
     expect(store.listRuns({ limit: 2 }).map((run) => run.id)).toEqual(["latest", "done"]);
     expect(store.findRunByThread("thread_1")?.id).toBe("latest");
-    expect(store.claimFinished("thread_1", 6)?.id).toBe("older");
+    expect(store.claimFinished(store.pendingRun("thread_1")!, 6)?.id).toBe("older");
     // A claimed run still needs verification, but no longer occupies a slot.
     expect(store.listReviewing().map((run) => run.id)).toEqual(["older", "latest"]);
     expect(store.countReviewing()).toBe(1);
@@ -115,11 +115,24 @@ describe("run rows", () => {
     store.insertRun(makeRun({ id: "run_2", threadId: "thread_2" }));
     expect(store.countReviewing()).toBe(2);
 
-    expect(store.claimFinished("thread_1", 5)?.id).toBe("run_1");
-    expect(store.claimFinished("thread_1", 6)).toBeNull();
-    expect(store.claimFinished("thread_none", 6)).toBeNull();
+    const poll = store.pendingRun("thread_1")!;
+    const event = store.pendingRun("thread_1")!;
+    expect(store.claimFinished(event, 5)?.id).toBe("run_1");
+    expect(store.claimFinished(poll, 6)).toBeNull();
+    expect(store.pendingRun("thread_none")).toBeNull();
 
     expect(store.countReviewing()).toBe(1);
+    expect(store.getRun("run_1")?.finishedAt).toBe(5);
+  });
+
+  it("never applies details fetched for a previous owner to a reused thread", () => {
+    const { store } = makeStore();
+    store.insertRun(makeRun());
+    const pending = store.pendingRun("thread_1")!;
+    store.updateRun(pending.id, { status: "failed", finishedAt: 5 });
+    store.insertRun(makeRun({ id: "follow-up", startedAt: 6 }));
+    expect(store.claimFinished(pending, 7)).toBeNull();
+    expect(store.pendingRun("thread_1")?.id).toBe("follow-up");
     expect(store.getRun("run_1")?.finishedAt).toBe(5);
   });
 });

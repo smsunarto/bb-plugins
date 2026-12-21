@@ -78,6 +78,13 @@ class StartReviewTest(unittest.TestCase):
             self.assertIn(f'`git diff {BASE} {HEAD}`', prompt)
         self.assertFalse((self.checkout / 'PWNED').exists())
 
+    def test_repeated_lenses_emit_one_prompt_each_in_selection_order(self):
+        completed, _ = self.run_script(['--lens', 'B', '--lens', 'A', '--lens', 'B'])
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        entries = json.loads(completed.stdout)['lenses']
+        self.assertEqual([entry['lens'] for entry in entries], ['B', 'A'])
+        self.assertEqual(len({entry['prompt_file'] for entry in entries}), 2)
+
     def test_follow_up_reviews_only_new_commits(self):
         completed, _ = self.run_script(['--since', SINCE, '--lens', 'B', '--lens', 'J'])
         self.assertEqual(completed.returncode, 0, completed.stderr)

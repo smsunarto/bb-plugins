@@ -106,7 +106,7 @@ def main(argv=None):
         role = (ASSETS / 'lens-role.md').read_text(encoding='utf-8')
         appendix = (ASSETS / 'appendix.md').read_bytes().decode('utf-8')
         output_dir.mkdir(parents=True, exist_ok=True)
-        for lens in args.lens or LENS_IDS:
+        for lens in dict.fromkeys(args.lens or LENS_IDS):
             prompt = output_dir / f'lens-{lens}.md'
             # Keep preference assets byte-exact, contiguous and in the required order.
             prompt.write_bytes(role.format(

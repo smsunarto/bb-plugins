@@ -457,24 +457,26 @@ export function createStore(db: Database) {
       return rows.map((row) => Object.assign(rowToRun(row), { threadId: text(row, "thread_id") }));
     },
 
-    /**
-     * Records that a run's thread finished and returns the run, or null when
-     * no run owns the thread or its finish was already recorded. Any thread
-     * event may finish a run; only the first one gets to decide its outcome.
-     * The row is read before it is claimed, so one the store cannot parse
-     * stays unclaimed instead of claimed and lost.
-     */
-    claimFinished(threadId: string, finishedAt: number): ThreadRun | null {
+    /** Capture the owner before looking up details. Follow-ups reuse thread ids. */
+    pendingRun(threadId: string): ThreadRun | null {
       const row = db
         .prepare(
-          `SELECT * FROM runs WHERE thread_id = ? AND finished_at IS NULL
-           ORDER BY started_at LIMIT 1`,
+          `SELECT * FROM runs WHERE thread_id = ? AND status = 'reviewing' AND finished_at IS NULL
+           ORDER BY started_at, id LIMIT 1`,
         )
         .get(threadId) as Row | undefined;
-      if (row === undefined) return null;
-      const run = { ...rowToRun(row), threadId, finishedAt };
-      db.prepare(`UPDATE runs SET finished_at = ? WHERE id = ?`).run(finishedAt, run.id);
-      return run;
+      return row === undefined ? null : { ...rowToRun(row), threadId };
+    },
+
+    /** Only the first finisher of the observed run may decide its outcome. */
+    claimFinished(run: ThreadRun, finishedAt: number): ThreadRun | null {
+      const claimed = db
+        .prepare(
+          `UPDATE runs SET finished_at = ? WHERE id = ? AND thread_id = ?
+           AND status = 'reviewing' AND finished_at IS NULL RETURNING id`,
+        )
+        .get(finishedAt, run.id, run.threadId);
+      return claimed === undefined ? null : { ...run, finishedAt };
     },
 
     /** Dedupe: has this rule already run for this target or exact PR commit? */

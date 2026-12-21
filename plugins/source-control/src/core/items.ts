@@ -309,11 +309,14 @@ export type AgentTarget = z.infer<typeof agentTargetSchema>;
 // ── Forge threads ──────────────────────────────────────────────────────
 
 const SLOPCOP_MARKER = /<!--\s*slopcop:/;
-const SLOPCOP_PRIORITY = /<!--\s*slopcop:[^>]*\bpriority=([0-3])\b[^>]*-->/;
+const SLOPCOP_COMMENTS = /<!--\s*slopcop:([^<>]*)-->/g;
 
 /** The priority SlopCop stored in its comment's marker, if it did. */
 export function slopCopPriority(body: string): number | null {
-  const match = SLOPCOP_PRIORITY.exec(body);
+  // A quote can contain an older priority. Only the last marker is the footer.
+  let footer = "";
+  for (const marker of body.matchAll(SLOPCOP_COMMENTS)) footer = marker[1]!;
+  const match = /\bpriority=([0-3])\b/.exec(footer);
   return match ? Number(match[1]) : null;
 }
 

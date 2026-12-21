@@ -320,6 +320,19 @@ describe("issue dispatch prompt", () => {
 });
 
 describe("markers", () => {
+  it("attributes a quoted review to the run that appended the footer", () => {
+    const marker = { rule: "current", run: "new", sha: "b", kind: "reply" as const };
+    const quote = buildMarker({ ...marker, run: "old", priority: 0 });
+    const decorated = decorateBody(
+      `> ${quote}\n<!-- slopcop:awaiting-children -->`,
+      "reply",
+      marker,
+    );
+    expect(parseMarker(decorated)).toEqual(marker);
+    expect(attributeBody(decorated, "old")).toBeNull();
+    expect(attributeBody(decorated, "new")).toBe("marker");
+  });
+
   it("round-trips", () => {
     const marker = {
       rule: "security-sweep",
@@ -409,6 +422,14 @@ describe("markers", () => {
 });
 
 describe("globs", () => {
+  it.each(["", "src/"])("matches whole directories under %s", (prefix) => {
+    const pattern = prefix + "**/x.ts";
+    expect(matchGlob(pattern, prefix + "x.ts")).toBe(true);
+    expect(matchGlob(pattern, prefix + "a/b/x.ts")).toBe(true);
+    expect(matchGlob(pattern, prefix + "ax.ts")).toBe(false);
+    expect(matchGlob(pattern, prefix + "a/b/ax.ts")).toBe(false);
+  });
+
   it("keeps * inside a path segment and lets ** cross", () => {
     expect(matchGlob("src/*.ts", "src/a.ts")).toBe(true);
     expect(matchGlob("src/*.ts", "src/nested/a.ts")).toBe(false);
