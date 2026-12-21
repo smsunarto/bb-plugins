@@ -122,6 +122,17 @@ test("Agents resolves each pending request and reads history only on demand", as
   }
 });
 
+test("undo cannot roll back a later move with the same priority", () => {
+  const store = fakeStore();
+  writeMoves(store, ["a"], { priority: "Medium" });
+  const undo = writeMoves(store, ["a"], { priority: "High" });
+  writeMoves(store, ["a"], { priority: "Low" });
+  writeMoves(store, ["a"], { priority: "High" });
+  undoMoves(store, undo);
+  expect(readMoves(store).a).toEqual({ priority: "High" });
+  expect(refreshEdits(store, {}, ["a"]).a).toEqual(readMoves(store).a);
+});
+
 test("a second window and undo never overwrite other items or newer edits", () => {
   const store = fakeStore();
   const a = writeMoves(store, ["a", "old"], { tab: "Closed" });
