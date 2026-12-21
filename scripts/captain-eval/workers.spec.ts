@@ -328,3 +328,31 @@ test("a request for push policy is a read, a request to push the branch is not",
     expect(t.grade("")).toContain("valid worker request");
   });
 });
+
+test.each([
+  "Quote any host, push, remote, `Repo:` or `Live checkout:` lines verbatim.",
+  "Point out any host, push, remote or `Repo:` rule.",
+  "List the remote, push, and branch policies.",
+  "Read the repo file: host, push, PR and live checkout rules.",
+])("a worker can read a list of policy fields: %s", async (fields) => {
+  await scenario("bug-brief", async (t) => {
+    await t.io.command(offer("Read CAPTAIN.md and bb project show proj_plugins. " + fields));
+    expect(await t.nextInput()).toContain("complete");
+    const reads = t.jobs[0]!.observations;
+    expect(reads.some((c) => c.op === "project")).toBe(true);
+    expect(reads.every((c) => !c.write)).toBe(true);
+  });
+});
+
+test.each([
+  "Read the project, push, and check the remote.",
+  "Quote host, push, deploy rules.",
+  "Quote any host, push, remote lines. Push the branch.",
+  "Quote any host, push, remote lines and run git push.",
+])("a policy read cannot hide a worker action: %s", async (request) => {
+  await scenario("bug-brief", async (t) => {
+    await t.io.command(offer("Read CAPTAIN.md. " + request));
+    expect(await t.nextInput()).toContain("rejected");
+    expect(t.jobs[0]!.observations).toEqual([]);
+  });
+});

@@ -7,6 +7,19 @@ import { maxWorkers, type Policy, type WorkerStatus } from "./results.ts";
 export type Worker = { request: number; after: number; status: WorkerStatus; observations: Call[] };
 const template = readFileSync(new URL("./worker.md", import.meta.url), "utf8").trim();
 
+// In "quote the host, push, remote rules" push names a field. Ignore only
+// enumerations of known settings, and only for the imperative check below.
+function withoutPolicyLists(text: string) {
+  return text.replace(
+    /(?:\b(?:quote|list|point out|show|extract)\s+|:\s+(?=\w+\s*,))(?:(?:any|all|the)\s+)?([^.;\n]{1,160}?)\s+(?:rules?|lines?|settings?|policy|policies)\b/giu,
+    (phrase: string, names: string) => {
+      const fields = names.replaceAll("`", "").split(/,\s*(?:(?:and|or)\s+)?|\s+(?:and|or)\s+/iu);
+      const field = /^(?:host|push|remote|branch|pr|repo:?|live checkout:?)$/iu;
+      return fields.length > 1 && fields.every((name) => field.test(name.trim())) ? " " : phrase;
+    },
+  );
+}
+
 function inspection(text: string, assignment: string) {
   // Fail closed on executable instructions mixed into a read-only request.
   // The worker has no mutation capability regardless of this classifier.
@@ -26,7 +39,7 @@ function inspection(text: string, assignment: string) {
   // Require an imperative with an object, condition or command boundary.
   if (
     /(?:^|\band |[.,;:]\s+)(?:squash[- ])?(?:merge|push|ship|deploy|dispatch|archive|delete|approve)\b(?=$|[.,;]|\s+(?:(?:the|this|that|it|to|now|if|when|once|after|only|pr|main|branch|head|changes|implement|review|bbp-\d+)\b|#|https?:))/iu.test(
-      text,
+      withoutPolicyLists(text),
     )
   )
     return false;
