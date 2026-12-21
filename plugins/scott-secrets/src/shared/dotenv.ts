@@ -97,6 +97,19 @@ function trailingComment(rest: string): string {
   return "";
 }
 
+function rewriteAssignment(prefix: string, rest: string, encoded: string): string {
+  // For an empty assignment the matcher consumed the comment's whitespace.
+  // Preserve spacing around a spaced '=' and leave at least one separator
+  // before the comment. A hash directly after '=' belongs to the value.
+  const left = prefix.trimEnd();
+  if (rest.startsWith("#") && left !== prefix) {
+    const gap = prefix.slice(left.length);
+    const padding = /\s=$/u.test(left) ? gap.slice(0, 1) : "";
+    return left + padding + encoded + (gap.slice(padding.length) || gap) + rest;
+  }
+  return prefix + encoded + trailingComment(rest);
+}
+
 export function reconcileDotenv(
   content: string,
   values: Readonly<Record<string, string>>,
@@ -116,7 +129,11 @@ export function reconcileDotenv(
       const match = assignmentPattern(name).exec(line);
       if (!match) continue;
       missing.delete(name);
-      const rewritten = `${match[1]}${encodeValue(values[name] ?? "")}${trailingComment(match[2] ?? "")}`;
+      const rewritten = rewriteAssignment(
+        match[1]!,
+        match[2] ?? "",
+        encodeValue(values[name] ?? ""),
+      );
       if (rewritten === line) unchanged += 1;
       else updated += 1;
       return rewritten;
