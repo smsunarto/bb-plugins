@@ -132,6 +132,92 @@ test("plain patches include staged, unstaged, untracked and selected-commit chan
   expect(shown.files.map(({ path }) => path)).toEqual(["second.txt"]);
 });
 
+const commitFiles = (paths: string[]) =>
+  act({ kind: "commit", branch: name, message: "selected files", paths });
+
+test("committing a displayed rename and staged deletion includes the old names only", async () => {
+  git(isolated, "mv", "first.txt", "new name\n*.txt");
+  git(isolated, "rm", "--quiet", "second.txt");
+  await writeFile(join(isolated, "base.txt"), "unrelated\n");
+  git(isolated, "add", "base.txt");
+  expect(await commitFiles(["new name\n*.txt", "second.txt"])).toEqual({ status: "done" });
+  expect(git(isolated, "ls-tree", "--name-only", "-z", "HEAD")).toBe("base.txt\0new name\n*.txt\0");
+  expect(git(isolated, "show", "HEAD:base.txt")).toBe("base\n");
+  expect(git(isolated, "diff", "--cached", "--name-only")).toBe("base.txt\n");
+});
+
+test("an index-only edit is visible and commits without overwriting the worktree", async () => {
+  await writeFile(join(isolated, "first.txt"), "reviewed\n");
+  git(isolated, "add", "first.txt");
+  await writeFile(join(isolated, "first.txt"), "first\n");
+  const { files } = await readGitPatches(await checkout(), { kind: "uncommitted" }, signal);
+  expect(files.find((f) => f.path === "first.txt")?.patch).toContain("+reviewed");
+  expect(await commitFiles(["first.txt"])).toEqual({ status: "done" });
+  expect(git(isolated, "show", "HEAD:first.txt")).toBe("reviewed\n");
+  expect(git(isolated, "show", ":first.txt")).toBe("reviewed\n");
+  expect(await readFile(join(isolated, "first.txt"), "utf8")).toBe("first\n");
+});
+
+test("a rejecting hook leaves the staged version, new files and worktree intact", async () => {
+  await writeFile(join(isolated, "first.txt"), "reviewed\n");
+  git(isolated, "add", "first.txt");
+  await writeFile(join(isolated, "first.txt"), "working\n");
+  await writeFile(join(isolated, "extra"), "new\n");
+  const hooks = join(scratch, "hooks");
+  await mkdir(hooks);
+  await writeFile(join(hooks, "pre-commit"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  git(isolated, "config", "core.hooksPath", hooks);
+  const before = git(isolated, "status", "--porcelain=v1", "-z");
+  await expect(commitFiles(["first.txt", "extra"])).rejects.toThrow();
+  expect(ref(isolated, "HEAD")).toBe(tip);
+  expect(git(isolated, "status", "--porcelain=v1", "-z")).toBe(before);
+  expect(git(isolated, "show", ":first.txt")).toBe("reviewed\n");
+  expect(await readFile(join(isolated, "first.txt"), "utf8")).toBe("working\n");
+  git(isolated, "config", "--unset", "core.hooksPath");
+  expect(await commitFiles(["first.txt", "extra"])).toEqual({ status: "done" });
+  expect(git(isolated, "show", "HEAD:first.txt")).toBe("working\n");
+});
+
+test("a late selected edit conflicts but unrelated staging leaves the preview valid", async () => {
+  const file = join(isolated, "first.txt");
+  await writeFile(file, "reviewed\n");
+  const seen = await workspace();
+  const request = {
+    kind: "commit",
+    branch: name,
+    message: "selected",
+    paths: ["first.txt"],
+  } satisfies VcsAction;
+  const submit = (preview: typeof seen) =>
+    runGitWrite(isolated, request, signal, undefined, { commitRevision: preview.commitRevision });
+  await writeFile(file, "replaced\n");
+  expect(await submit(seen)).toMatchObject({ status: "conflict" });
+  expect(ref(isolated, "HEAD")).toBe(tip);
+  expect(git(isolated, "show", ":first.txt")).toBe("first\n");
+  const next = await workspace();
+  await writeFile(join(isolated, "second.txt"), "unrelated\n");
+  git(isolated, "add", "second.txt");
+  expect(await submit(next)).toEqual({ status: "done" });
+  expect(git(isolated, "show", "HEAD:first.txt")).toBe("replaced\n");
+  expect(git(isolated, "diff", "--cached", "--name-only")).toBe("second.txt\n");
+});
+
+test("the initial commit can select just one untracked path", async () => {
+  const repo = join(scratch, "virgin");
+  git(main, "init", "--quiet", "--initial-branch=topic", repo);
+  await writeFile(join(repo, "-new.txt"), "new\n");
+  await writeFile(join(repo, "later"), "later\n");
+  expect(
+    await runGitWrite(
+      repo,
+      { kind: "commit", branch: "topic", message: "first", paths: ["-new.txt"] },
+      signal,
+    ),
+  ).toEqual({ status: "done" });
+  expect(git(repo, "ls-tree", "HEAD", "--name-only")).toBe("-new.txt\n");
+  expect(git(repo, "status", "--short")).toBe("?? later\n");
+});
+
 test("an unborn branch and its staged and untracked patches remain readable", async () => {
   const unborn = join(scratch, "unborn");
   await mkdir(unborn);
@@ -640,15 +726,20 @@ test("a write naming another branch than the one checked out is refused", async 
 });
 
 test("status parsing keeps rename destinations and unmerged paths", () => {
-  expect(parseGitStatus("R  new name\0old name\0UU conflict.txt\0?? new\nfile\0")).toEqual({
-    changes: [
-      { path: "new name", kind: "renamed" },
-      { path: "conflict.txt", kind: "modified" },
-      { path: "new\nfile", kind: "added" },
-    ],
-    conflicts: ["conflict.txt"],
-    untracked: ["new\nfile"],
-  });
+  const status = parseGitStatus(
+    "2 R. N... 100644 100644 100644 a b R100 new name\0old name\0" +
+      "u UU N... 100644 100644 100644 100644 a b c conflict.txt\0? new\nfile\0" +
+      "1 .M N... 100644 100644 100644 a a  two spaces  and trailing \0",
+  );
+  expect(status.changes).toEqual([
+    { path: "new name", kind: "renamed" },
+    { path: "conflict.txt", kind: "modified" },
+    { path: "new\nfile", kind: "added" },
+    { path: " two spaces  and trailing ", kind: "modified" },
+  ]);
+  expect(status.conflicts).toEqual(["conflict.txt"]);
+  expect(status.untracked).toEqual(["new\nfile"]);
+  expect(status.entries.get("new name")?.previous).toBe("old name");
 });
 
 test("legacy metadata and push settings cannot redirect or block worktree writes", async () => {

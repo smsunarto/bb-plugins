@@ -41,6 +41,7 @@ function useCommitFocus(open: boolean, pending: boolean, setOpen: (open: boolean
 
 export function CommitControl({
   changes,
+  commitRevision,
   more,
   branch,
   targetHead,
@@ -50,6 +51,7 @@ export function CommitControl({
   dispatch,
 }: {
   changes: readonly FileChange[];
+  commitRevision?: string | undefined;
   /** Uncommitted files past the listed ones, which stay uncommitted. */
   more: number;
   branch: Branch | null;
@@ -62,11 +64,16 @@ export function CommitControl({
   const [open, setOpen] = useState(false);
   const [message, setMessage] = useState("");
   const submitting = useRef(false);
+  const opened = useRef<{ branch: string; revision: Revision } | null>(null);
   const id = useId();
   const pending = running.get(UNCOMMITTED) === "commit";
   const { field, opener, form } = useCommitFocus(open, pending, setOpen);
   const gate = useHostGate();
   if (!branch || changes.length === 0) return null;
+  const selection = () => ({
+    branch: branch.name,
+    revision: { head: branch.head, target: targetHead, ...(commitRevision && { commitRevision }) },
+  });
   if (!open)
     return (
       <CommitOpener
@@ -77,24 +84,30 @@ export function CommitControl({
         gate={gate}
         outcome={outcome}
         dispatch={dispatch}
-        onOpen={() => setOpen(true)}
+        onOpen={() => {
+          opened.current = selection();
+          setOpen(true);
+        }}
       />
     );
   const canSend = message.trim() !== "" && !busy && !pending && gate === null;
   const send = async () => {
     if (!canSend || submitting.current) return;
     submitting.current = true;
-    const seen: Revision = { head: branch.head, target: targetHead };
+    const seen = opened.current ?? selection();
     try {
       const result = await dispatch.send(
         {
           kind: "commit",
-          branch: branch.name,
+          branch: seen.branch,
           message: message.trim(),
           paths: changes.map((change) => change.path),
         },
-        seen,
+        seen.revision,
       );
+      // A conflict asks for a fresh review. A deliberate retry uses the
+      // refreshed selection and keeps the message the reader just wrote.
+      if (result?.status === "conflict") opened.current = null;
       if (result?.status === "done") {
         setOpen(false);
         setMessage("");

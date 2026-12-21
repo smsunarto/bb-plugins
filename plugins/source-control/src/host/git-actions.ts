@@ -4,7 +4,7 @@
  * A write that finds a risk the reader did not accept returns `confirm` and
  * changes nothing; a refusal throws.
  */
-import { access } from "node:fs/promises";
+import { access, copyFile, mkdtemp, open, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import {
   isInternalBranch,
@@ -17,6 +17,7 @@ import {
 import { readCheckout, unchanged, type Checkout } from "./checkout.ts";
 import { CommandFailedError, optionalGit, runGit, runGitCommand } from "./cli.ts";
 import {
+  commitRevision,
   countCommits,
   publicationOf,
   readCheckedOutElsewhere,
@@ -546,7 +547,11 @@ export async function runGitWrite(
   action: VcsAction,
   signal: AbortSignal,
   parentOf: ParentOf = hostForge.known,
-  preloaded?: { checkout?: Checkout; workspace?: WorkspaceValue },
+  preloaded?: {
+    checkout?: Checkout;
+    workspace?: WorkspaceValue;
+    commitRevision?: string | undefined;
+  },
 ): Promise<VcsResult> {
   const before = preloaded?.checkout ?? (await readCheckout(cwd, signal));
   if (!before?.branch)
@@ -582,7 +587,7 @@ export async function runGitWrite(
       return DONE;
     }
     case "commit":
-      return commit(action, before.path, signal);
+      return commit(action, before, signal, preloaded?.commitRevision);
     case "rename":
       await runGit(before.path, ["check-ref-format", "--branch", action.name], signal);
       await runGit(before.path, ["branch", "-m", before.branch, action.name], signal);
@@ -601,28 +606,89 @@ export async function runGitWrite(
 }
 
 /**
- * Commits exactly the reader's paths, whatever else is staged: they are
- * staged (new, changed or deleted) and committed alone. Pathspecs are
- * literal, so a file named `*.ts` is that file.
+ * The provider shows whole-file changes. Keep the index version when the
+ * working copy was restored to HEAD, matching the staged patch in that case.
  */
+async function commitSelection(before: Checkout, selected: string[], signal: AbortSignal) {
+  const status = await readGitStatus(before.path, signal);
+  if (status.conflicts.length)
+    throw new CommandFailedError("Resolve the checkout's conflicts before committing.");
+  const mixed: string[] = [];
+  const paths = new Set<string>();
+  const working = new Set<string>();
+  for (const path of selected) {
+    const entry = status.entries.get(path);
+    if (!entry) throw new CommandFailedError("The selection changed. Refresh and try again.");
+    paths.add(path);
+    if (entry.previous) paths.add(entry.previous);
+    if (entry.working) working.add(path);
+    if (entry.mixed) mixed.push(path);
+  }
+  if (mixed.length) {
+    const diff = await runGit(
+      before.path,
+      ["diff", "--no-renames", "--name-only", "-z", ...(before.head ? [before.head] : []), "--"],
+      signal,
+    );
+    const changed = new Set(diff.split("\0"));
+    for (const path of mixed) if (!changed.has(path)) working.delete(path);
+  }
+  return { status, paths: [...paths], working: [...working] };
+}
+
+const PATH_INPUT = ["--pathspec-from-file=-", "--pathspec-file-nul"];
+
+/** Keep staged changes outside the selection and publish the new index only
+ * after Git (including commit hooks) accepts the isolated commit. */
 async function commit(
   action: Extract<VcsAction, { kind: "commit" }>,
-  cwd: string,
+  before: Checkout,
   signal: AbortSignal,
+  expected?: string,
 ): Promise<VcsResult> {
-  await runGit(cwd, ["--literal-pathspecs", "add", "--all", "--", ...action.paths], signal);
-  await runGit(
-    cwd,
-    [
-      "--literal-pathspecs",
-      "commit",
-      "--quiet",
-      "--message",
-      action.message,
-      "--",
-      ...action.paths,
-    ],
-    signal,
-  );
-  return DONE;
+  const { path: cwd, gitDir } = before;
+  const index = join(gitDir, "index");
+  const lock = index + ".lock";
+  const handle = await open(lock, "wx");
+  let published = false;
+  try {
+    await handle.close();
+    const { status, paths, working } = await commitSelection(before, action.paths, signal);
+    const dir = await mkdtemp(join(gitDir, "bb-commit-"));
+    try {
+      const env = { GIT_INDEX_FILE: join(dir, "index") };
+      try {
+        await copyFile(index, env.GIT_INDEX_FILE);
+      } catch (error) {
+        if (before.head || !(error instanceof Error && "code" in error && error.code === "ENOENT"))
+          throw error;
+        await runGit(cwd, ["read-tree", "--empty"], signal, { env });
+      }
+      if (working.length)
+        await runGit(cwd, ["--literal-pathspecs", "add", "--all", ...PATH_INPUT], signal, {
+          env,
+          input: working.join("\0") + "\0",
+        });
+      if (expected && expected !== (await commitRevision(cwd, status, action.paths, signal)))
+        return {
+          status: "conflict",
+          detail: "The selected files changed. Review the new changes before committing.",
+        };
+      await copyFile(env.GIT_INDEX_FILE, lock);
+      // The temporary index for hooks and the commit excludes every other path.
+      await runGit(cwd, ["reset", "--quiet", ...PATH_INPUT], signal, {
+        env,
+        input: [".", ...paths.map((p) => ":(exclude,literal)" + p)].join("\0") + "\0",
+      });
+      await unchanged(before, signal);
+      await runGit(cwd, ["commit", "--quiet", "--message", action.message], signal, { env });
+      await rename(lock, index);
+      published = true;
+      return DONE;
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  } finally {
+    if (!published) await rm(lock, { force: true });
+  }
 }

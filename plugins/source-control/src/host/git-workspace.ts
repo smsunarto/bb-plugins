@@ -3,7 +3,8 @@
  * branch, any local ancestor branches between the target merge-base and HEAD
  * as one stack (top first), and its patches.
  */
-import { realpath, stat } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { lstat, realpath, stat } from "node:fs/promises";
 import { join } from "node:path";
 import {
   isInternalBranch,
@@ -30,7 +31,7 @@ import {
 import { configValues, defaultRemote, REMOTE_URLS, remotesOf } from "./config.ts";
 import { findFork, type Fork, type ParentOf } from "./fork.ts";
 import { cachedGraph, isCommitSha } from "./graph-cache.ts";
-import { runLimited } from "./pool.ts";
+import { mapLimited, runLimited } from "./pool.ts";
 import { untrackedFilePatch } from "./untracked.ts";
 import { aheadBehindCommits, compareCommitSides, splitRemoteRef } from "./upstream.ts";
 
@@ -297,7 +298,15 @@ export async function remotesForBranch(
   return { target, tracking, pushRemote, configuredTracking, upstream };
 }
 
-export type GitFileStatus = { changes: FileChange[]; conflicts: string[]; untracked: string[] };
+export type GitFileStatus = {
+  changes: FileChange[];
+  conflicts: string[];
+  untracked: string[];
+  entries: Map<
+    string,
+    { working: boolean; mixed: boolean; index: string; previous: string | undefined }
+  >;
+};
 
 function changeKind(code: string): FileChange["kind"] {
   if (code === "??" || code.includes("A")) return "added";
@@ -307,32 +316,83 @@ function changeKind(code: string): FileChange["kind"] {
   return "modified";
 }
 
-const CONFLICT_CODES = new Set(["DD", "AU", "UD", "UA", "DU", "AA", "UU"]);
-
-/** Porcelain v1 is stable, and -z writes paths literally (rename destination first). */
+/** Porcelain v2 exposes staged blob and mode even when HEAD has not moved.
+ * With -z rename destinations precede the original path in the next field. */
 export function parseGitStatus(output: string): GitFileStatus {
   const changes: FileChange[] = [];
   const conflicts: string[] = [];
   const untracked: string[] = [];
+  const entries: GitFileStatus["entries"] = new Map();
   const fields = output.split("\0");
   for (let i = 0; i < fields.length; i++) {
     const field = fields[i]!;
-    if (field.length < 4) continue;
-    const code = field.slice(0, 2);
-    const path = field.slice(3);
-    if (code === "!!") continue;
-    if (CONFLICT_CODES.has(code)) conflicts.push(path);
+    const type = field[0];
+    if (type === "?") {
+      const path = field.slice(2);
+      untracked.push(path);
+      changes.push({ path, kind: "added" });
+      entries.set(path, { working: true, mixed: false, index: "?", previous: undefined });
+      continue;
+    }
+    if (type !== "1" && type !== "2" && type !== "u") continue;
+    const parts = field.split(" ");
+    const code = parts[1]!;
+    const start = type === "1" ? 8 : type === "2" ? 9 : 10;
+    const path = parts.slice(start).join(" ");
+    const old = type === "2" ? fields[++i] : undefined;
+    if (type === "u") conflicts.push(path);
     changes.push({ path, kind: changeKind(code) });
-    if (code === "??") untracked.push(path);
-    if (code.includes("R") || code.includes("C")) i++;
+    entries.set(path, {
+      working: code[1] !== ".",
+      mixed: !code.includes("."),
+      previous: code.includes("R") ? old : undefined,
+      index: parts.slice(0, start).join(" "),
+    });
   }
-  return { changes, conflicts, untracked };
+  return { changes, conflicts, untracked, entries };
 }
 
 export async function readGitStatus(cwd: string, signal: AbortSignal): Promise<GitFileStatus> {
   return parseGitStatus(
-    await runGit(cwd, ["status", "--porcelain=v1", "-z", "--untracked-files=all"], signal),
+    await runGit(cwd, ["status", "--porcelain=v2", "-z", "--untracked-files=all"], signal),
   );
+}
+
+/** Scope the revision to the displayed paths. File identity and nanosecond
+ * timestamps avoid hashing entire worktree files on every status refresh. */
+export async function commitRevision(
+  cwd: string,
+  status: GitFileStatus,
+  paths: readonly string[],
+  signal: AbortSignal,
+) {
+  const rows = await mapLimited(paths, 8, async (path) => {
+    signal.throwIfAborted();
+    const entry = status.entries.get(path);
+    const metadata = [path, entry?.index, entry?.previous];
+    try {
+      const s = await lstat(join(cwd, path), { bigint: true });
+      return [
+        ...metadata,
+        String(s.ino),
+        String(s.mode),
+        String(s.size),
+        String(s.ctimeNs),
+        String(s.mtimeNs),
+      ];
+    } catch (error) {
+      if (
+        !(
+          error instanceof Error &&
+          "code" in error &&
+          (error.code === "ENOENT" || error.code === "ENOTDIR")
+        )
+      )
+        throw error;
+      return metadata;
+    }
+  });
+  return createHash("sha256").update(JSON.stringify(rows)).digest("hex");
 }
 
 function rangeShas(range: string): string[] | null {
@@ -965,13 +1025,24 @@ export async function readGitWorkspace(
     );
   });
   const changes = byPath(status.changes);
+  const uncommitted = changes.slice(0, MAX_UNCOMMITTED);
   return {
     provider: "git",
     path: checkout.path,
     commonDir: checkout.commonDir,
     checkedOut: checkout.branch,
     github: githubHome(checkout.remotes),
-    uncommitted: changes.slice(0, MAX_UNCOMMITTED),
+    uncommitted,
+    ...(uncommitted.length
+      ? {
+          commitRevision: await commitRevision(
+            path,
+            status,
+            uncommitted.map((c) => c.path),
+            signal,
+          ),
+        }
+      : {}),
     moreUncommitted: Math.max(0, changes.length - MAX_UNCOMMITTED),
     conflicted: status.conflicts.slice(0, MAX_UNCOMMITTED),
     stacks: [{ key: branches.at(-1)!.name, branches }],
@@ -1036,7 +1107,19 @@ export async function readGitPatches(
     ? null
     : (await runGit(cwd, ["hash-object", "-t", "tree", "--stdin"], signal, { input: "" })).trim();
   const output = await runGit(cwd, [...DIFF_OPTIONS, checkout.head ?? empty!, "--"], signal);
-  const parsed = patchesFromGit(output, MAX_PATCH_CHARS);
+  let parsed = patchesFromGit(output, MAX_PATCH_CHARS);
+  // A staged edit followed by restoring the worktree to HEAD has no
+  // combined diff. Show the staged version the commit action will use.
+  if (!parsed.truncated && !status.conflicts.length) {
+    const shown = new Set(parsed.files.map((file) => file.path));
+    const missing = [...status.entries].flatMap(([path, item]) =>
+      item.mixed && !shown.has(path) ? [path] : [],
+    );
+    if (missing.length) {
+      const staged = await runGit(cwd, [...DIFF_OPTIONS, "--cached", "--", ...missing], signal);
+      parsed = patchesFromGit(output + staged, MAX_PATCH_CHARS);
+    }
+  }
   const files = [...parsed.files];
   let budget = Math.max(
     0,

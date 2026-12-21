@@ -103,6 +103,7 @@ export async function act(
     return await runGitWrite(checkout.path, action, signal, parentOf, {
       checkout,
       workspace,
+      commitRevision: expected.commitRevision,
     });
   } catch (error) {
     if (signal.aborted) throw error;

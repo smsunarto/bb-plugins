@@ -380,6 +380,7 @@ function ReadyBody({
       row.readOnly ? null : (
         <CommitControl
           changes={workspace.uncommitted}
+          commitRevision={workspace.commitRevision}
           more={workspace.moreUncommitted}
           branch={commitBranch}
           targetHead={workspace.target?.head ?? null}
@@ -392,6 +393,7 @@ function ReadyBody({
     [
       row.readOnly,
       workspace.uncommitted,
+      workspace.commitRevision,
       workspace.moreUncommitted,
       workspace.target?.head,
       commitBranch,
