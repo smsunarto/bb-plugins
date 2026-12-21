@@ -110,6 +110,7 @@
       "name": "@bb-plugins/testing",
       "version": "0.1.0",
       "devDependencies": {
+        "@types/better-sqlite3": "7.6.13",
         "@types/node": "^22.0.0",
         "bun-types": "^1.4.0",
         "jsdom": "^25.0.0",
