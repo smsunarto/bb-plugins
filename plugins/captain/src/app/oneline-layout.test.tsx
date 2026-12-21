@@ -688,7 +688,7 @@ async function withRenderedPage<T>(
     // The fixture is static SDK markup. Attach the production refs in Chromium.
     if (o.html.includes("data-captain-body")) {
       await page.evaluate(
-        `document.querySelectorAll("[data-captain-body],[data-captain-footer]").forEach(${String(observeBannerOverflow)})`,
+        `document.querySelectorAll("[data-captain-body],[data-captain-footer],[data-plan-preview]").forEach(${String(observeBannerOverflow)})`,
       );
       await page.evaluate(
         () =>
@@ -863,7 +863,11 @@ test.each([
             pinned: true,
             ...(touch ? { small: [] } : {}),
           });
-          expect(metrics.height).toBeLessThanOrEqual(Math.ceil(height * 0.55));
+          expect(metrics.height).toBeLessThanOrEqual(
+            touch && name === "plan ask"
+              ? Math.min(560, Math.ceil(height * 0.68))
+              : Math.ceil(height * 0.55),
+          );
           expect(metrics.body, name).toBeGreaterThan(0);
           if (!touch && !roomy) {
             const footer = frame.locator("[data-captain-footer]");
@@ -1644,7 +1648,7 @@ test("resizing a stacked footer restores visible overflow once it fits", async (
     {
       viewport: { width: 390, height: 480 },
       touch: true,
-      html: pageHtml(css + TOUCH_TYPE, markup.get("banner: plan ask")!, 358),
+      html: pageHtml(css + TOUCH_TYPE, markup.get("banner: decision ask")!, 358),
     },
     async (page) => {
       const footer = page.locator("[data-captain-footer]");
@@ -1708,3 +1712,96 @@ test.each([1, 4])("Delivered 1/2 uses only complete preview lines (%i copies)", 
     },
   );
 });
+
+test.each([
+  [390, 844, 0, 0],
+  [393, 852, 59, 34],
+  [390, 480, 0, 0],
+  [1280, 900, 0, 0],
+] as const)(
+  "RAM-335 plan at %i × %i gives priority to the preview",
+  async (width, height, top, bottom) => {
+    const text = "Approve persona playtest v2 (Gamecraft completeness + Opus interviewer)";
+    const detail =
+      "- Run a fresh **4-persona validation cohort** (`casual`, `hardcore`, `critique`, `expert-game-designer`) on `origin/main` through Stage 1 (blind Astra 6.3 `high`) → Stage 2 (Opus interviewer).\n" +
+      "- Check the vertical slice and first-time user experience with each persona.\n".repeat(10);
+    const body = await capture(
+      renderBanner({ asks: [{ ...F.plan, text, detail, task: "RAM-335" }] }),
+      () => shows(text),
+    );
+    const touch = width < 640;
+    await withRenderedPage(
+      {
+        viewport: { width, height },
+        touch,
+        html: pageHtml(
+          css + TOUCH_TYPE,
+          body,
+          Math.min(width - 32, 720),
+          `margin:0;padding:${top}px 0 ${bottom}px`,
+        ),
+      },
+      async (page) => {
+        const preview = page.locator("[data-plan-preview]");
+        const footer = page.locator("[data-captain-footer]");
+        expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+        expect(
+          await page
+            .locator(
+              "[data-captain-panel],[data-captain-body],[data-plan-preview],[data-captain-footer]",
+            )
+            .evaluateAll((nodes) => nodes.every((n) => n.scrollWidth <= n.clientWidth)),
+        ).toBe(true);
+        if (height === 480) {
+          expect(await preview.isVisible()).toBe(false);
+        } else {
+          expect(await preview.getAttribute("data-fade")).toBe("");
+          await preview.evaluate((el) => (el.scrollTop = el.scrollHeight));
+          await page.waitForSelector("[data-plan-preview]:not([data-fade])");
+        }
+        if (!touch) return;
+        const button = (name: string) => page.getByRole("button", { name, exact: true });
+        expect(await button("Read plan").count()).toBe(0);
+        expect(await button("Read full plan").isVisible()).toBe(true);
+        const [approve, changes, hold] = await Promise.all(
+          ["Approve", "Request changes", "Hold"].map((name) => button(name).boundingBox()),
+        );
+        expect(approve!.width).toBe((await footer.boundingBox())!.width);
+        expect(changes!.y).toBe(hold!.y);
+        expect(changes!.x + changes!.width).toBeLessThan(hold!.x);
+        const styles = await Promise.all(
+          ["Remind me later", "Dismiss"].map((name) =>
+            button(name).evaluate((el) => [
+              getComputedStyle(el).backgroundColor,
+              getComputedStyle(el).borderWidth,
+            ]),
+          ),
+        );
+        expect(styles[0]).toEqual(styles[1]);
+        expect(
+          await page
+            .locator("[data-captain-panel] button:visible")
+            .evaluateAll((nodes) =>
+              nodes.every(
+                (n) =>
+                  n.getBoundingClientRect().height >= 44 && n.getBoundingClientRect().width >= 44,
+              ),
+            ),
+        ).toBe(true);
+        if (height > 640) {
+          const box = (await preview.boundingBox())!;
+          expect(box.height).toBeGreaterThanOrEqual(180);
+          expect(box.height).toBeGreaterThan((await footer.boundingBox())!.height);
+          expect(
+            await preview.evaluate(
+              (el) =>
+                el.closest("[data-captain-body]")!.clientHeight >=
+                el.closest("[data-captain-body]")!.scrollHeight,
+            ),
+          ).toBe(true);
+        }
+      },
+    );
+  },
+  30000,
+);
