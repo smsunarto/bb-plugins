@@ -84,6 +84,16 @@ test("Shift+E chooses the newest archive and skips consumed and removed toasts",
   expect(removed.restore).not.toHaveBeenCalled();
 });
 
+test("Shift+E consumes the key but a cancelled click leaves navigation alone and allows retry", () => {
+  const archived = toast();
+  archived.undo.addEventListener("click", (event) => event.preventDefault(), { once: true });
+  mount();
+  expect(press()).toBe(false);
+  expect(archived.navigate).not.toHaveBeenCalled();
+  expect(press()).toBe(false);
+  expect(archived.navigate).toHaveBeenCalledTimes(1);
+});
+
 test("Shift+E still matches the older Thread Archived casing", () => {
   const archived = toast("Thread Archived");
   mount();

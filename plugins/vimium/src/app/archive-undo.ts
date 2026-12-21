@@ -35,6 +35,7 @@ export function mountArchiveUndo() {
 
   document.addEventListener("click", onClick);
   return {
+    // True consumes the key. Only the uncancelled click listener opens a thread.
     undoLatest(): boolean {
       // Sonner renders newest first. Ignore notifications already leaving.
       for (const toast of document.querySelectorAll(TOAST_SELECTOR)) {
