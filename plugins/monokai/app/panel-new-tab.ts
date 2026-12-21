@@ -162,21 +162,22 @@ export function mountPanelNewTab({
   return () => {
     doc.removeEventListener("click", onClick, { capture: true });
     doc.removeEventListener("keydown", onKeyDown, { capture: true });
-    if (pressNewTab === press) pressNewTab = null;
-    lastToggleAt = Number.NEGATIVE_INFINITY;
+    if (pressNewTab === press) {
+      pressNewTab = null;
+      lastToggleAt = Number.NEGATIVE_INFINITY;
+    }
     toggle = null;
   };
 }
 
-/** Consumes a recent toggle press only if this open would redirect. */
+/** The first opening consumes the toggle, even if bb selected a specific tab. */
 export function takePanelOpenRedirect(
   previous: ExperimentalPanelTabs | null,
   next: ExperimentalPanelTabs,
 ): PanelOpenRedirect {
   if (performance.now() - lastToggleAt > INTENT_MS) return { kind: "none" };
-  const redirect = panelOpenRedirect(previous, next);
-  if (redirect.kind !== "none") lastToggleAt = Number.NEGATIVE_INFINITY;
-  return redirect;
+  if (previous?.open === false && next.open) lastToggleAt = Number.NEGATIVE_INFINITY;
+  return panelOpenRedirect(previous, next);
 }
 
 /** Makes a toggle-open of this thread's right panel land on a new tab. */
