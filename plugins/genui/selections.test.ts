@@ -131,6 +131,22 @@ it("replaces and clears snapshots, rejects stale writes, and keeps different thr
   expect(harness.inspection.sdk.callsTo("threads.send")).toHaveLength(0);
 });
 
+it("remembers both clients' revisions across replacements and clears", async () => {
+  const harness = await setup();
+  const update = (client: string, revision: number, values = {}) =>
+    harness.behavior.callRpc("share_selection", { ...first, client, revision, values });
+  expect(await update("a", 3, { region: "west" })).toBe(true);
+  expect(await update("b", 1, { region: "east" })).toBe(true);
+  expect(await update("a", 2, { region: "late" })).toBe(false);
+  expect(await update("a", 4)).toBe(true);
+  expect(await update("b", 2)).toBe(true);
+  expect(await update("a", 3, { region: "west" })).toBe(false);
+  expect(await harness.behavior.callRpc("read_selections", { threadId: first.threadId })).toEqual(
+    [],
+  );
+  expect(await update("a", 5, { region: "north" })).toBe(true);
+});
+
 it("bounds recent context and expires it even when the thread stays open", () => {
   const now = vi.spyOn(Date, "now").mockReturnValue(1);
   onTestFinished(() => now.mockRestore());

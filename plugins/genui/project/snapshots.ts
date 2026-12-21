@@ -4,7 +4,7 @@
 // through `Changes()` before settling on `Changes("uncommitted")` never shows
 // one as the other.
 import { createHash } from "node:crypto";
-import type { ChangesView, CommitsView, FilePatch, ProjectRequest } from "../core/project";
+import type { ChangesView, CommitsView, FilePatch, ProjectFailure, ProjectRequest } from "../core/project";
 
 /** BB's kv rows hold at most 256 KB; leave room for the envelope. */
 export const SNAPSHOT_BYTES = 240_000;
@@ -69,31 +69,42 @@ export function fitChanges(view: ChangesView, patches: readonly FilePatch[], max
   return { ...view, files, listTruncated, patches: kept, livePatches: false, stored: true };
 }
 
-/** Snapshots read and written for one thread; null when there is none (or it isn't readable). */
-export interface Snapshots {
-  readChanges(key: string, threadId: string): Promise<ChangesView | null>;
-  writeChanges(key: string, threadId: string, view: ChangesView): Promise<void>;
-  readCommits(key: string, threadId: string): Promise<CommitsView | null>;
-  writeCommits(key: string, threadId: string, view: CommitsView): Promise<void>;
+/** Share cold reads. A refresh takes ownership immediately, even when a
+ * checkout read is slow. Only writes already handed to storage have to finish
+ * before a replacement can be saved, and only for this exact block. */
+function reader<V extends ChangesView | CommitsView>(storage: SnapshotStorage, kind: "changes" | "commits") {
+  const reads = new Map<string, Promise<V | ProjectFailure>>();
+  const writes = new Map<string, Promise<void>>();
+  return function snapshot(key: string, threadId: string, refresh: boolean, live: () => Promise<V | ProjectFailure>) {
+    const pending = reads.get(key);
+    if (pending && !refresh) return pending;
+    const run = async () => {
+      if (!refresh) {
+        await writes.get(key)?.catch(() => undefined);
+        const saved = await storage.get<Envelope<typeof kind, V>>(key).catch(() => undefined);
+        if (saved?.v === VERSION && saved.kind === kind && saved.threadId === threadId) return saved.view;
+      }
+      const view = await live();
+      if (!view.ok) return view;
+      await writes.get(key)?.catch(() => undefined);
+      if (reads.get(key) !== job) return { ...view, stored: false };
+      const write = storage.set(key, { v: VERSION, kind, threadId, view });
+      writes.set(key, write);
+      try {
+        await write;
+      } finally {
+        writes.delete(key);
+      }
+      return view;
+    };
+    const job: Promise<V | ProjectFailure> = run().finally(() => {
+      if (reads.get(key) === job) reads.delete(key);
+    });
+    reads.set(key, job);
+    return job;
+  };
 }
 
-export function createSnapshots(storage: SnapshotStorage): Snapshots {
-  async function read<K extends string, V>(key: string, kind: K, threadId: string): Promise<V | null> {
-    const stored = await storage.get<Envelope<K, V>>(key).catch(() => undefined);
-    // A row from another version, kind or thread is not this block's snapshot.
-    if (stored === undefined || stored === null || stored.v !== VERSION || stored.kind !== kind || stored.threadId !== threadId) {
-      return null;
-    }
-    return stored.view;
-  }
-  async function write<K extends string, V>(key: string, kind: K, threadId: string, view: V): Promise<void> {
-    const envelope: Envelope<K, V> = { v: VERSION, kind, threadId, view };
-    await storage.set(key, envelope);
-  }
-  return {
-    readChanges: (key: string, threadId: string) => read<"changes", ChangesView>(key, "changes", threadId),
-    writeChanges: (key: string, threadId: string, view: ChangesView) => write(key, "changes", threadId, view),
-    readCommits: (key: string, threadId: string) => read<"commits", CommitsView>(key, "commits", threadId),
-    writeCommits: (key: string, threadId: string, view: CommitsView) => write(key, "commits", threadId, view),
-  };
+export function createSnapshots(storage: SnapshotStorage) {
+  return { changes: reader<ChangesView>(storage, "changes"), commits: reader<CommitsView>(storage, "commits") };
 }

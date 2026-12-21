@@ -14,11 +14,12 @@ export const selectionSnapshot = selectionInput.pick({ block: true, values: true
 });
 
 type Update = z.infer<typeof selectionInput>;
-type Snapshot = Omit<Update, "threadId" | "block"> & { updatedAt: number };
+type Snapshot = { values: ModelState; updatedAt: number; revisions: Map<string, number> };
 
 const TTL = 24 * 60 * 60 * 1000;
 const MAX_THREADS = 256;
 const MAX_BLOCKS = 4;
+const MAX_CLIENTS_PER_BLOCK = 64;
 
 function trimOldest<T>(items: Map<string, T>, limit: number) {
   if (items.size <= limit) return;
@@ -38,10 +39,17 @@ export class Selections {
   update({ threadId, block, client, revision, values }: Update): boolean {
     const recent = this.threads.get(threadId) ?? new Map<string, Snapshot>();
     const old = recent.get(block);
-    if (old && old.client === client && old.revision >= revision) return false;
+    const now = Date.now();
+    const revisions = old && old.updatedAt >= now - TTL ? old.revisions : new Map<string, number>();
+    if ((revisions.get(client) ?? 0) >= revision) return false;
+    // Other windows can replace the visible value without resetting this
+    // client's sequence. Bound the metadata as clients come and go.
+    revisions.delete(client);
+    revisions.set(client, revision);
+    trimOldest(revisions, MAX_CLIENTS_PER_BLOCK);
     // Retain an empty snapshot as a tombstone against late updates.
     recent.delete(block);
-    recent.set(block, { client, revision, values, updatedAt: Date.now() });
+    recent.set(block, { revisions, values, updatedAt: now });
     trimOldest(recent, MAX_BLOCKS);
     this.threads.delete(threadId);
     this.threads.set(threadId, recent);

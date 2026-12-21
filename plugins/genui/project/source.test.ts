@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import type { ChangesView } from "../core/project";
-import { fitChanges, snapshotKey } from "./snapshots";
+import { createSnapshots, fitChanges, snapshotKey } from "./snapshots";
 import { createProjectSource, diffQuery, MAX_SUBTHREADS, problemFailure } from "./source";
 
 type Fake = Record<string, Record<string, (args: never) => unknown>>;
@@ -213,6 +213,48 @@ describe("Changes", () => {
     expect(refreshed.ok && refreshed.files[0]!.additions).not.toBe(first.ok && first.files[0]!.additions);
     // The refresh replaced what later renders show.
     expect(await source.changes("thr_mine00", { kind: "uncommitted" }, null, keep)).toEqual(refreshed);
+  });
+
+  it("coalesces cold reads for a kept block", async () => {
+    const { source, calls } = fakeBb();
+    const read = () => source.changes("thr_mine00", { kind: "uncommitted" }, null, { blockKey: "a", refresh: false });
+    const [first, second] = await Promise.all([read(), read()]);
+    expect(first.ok).toBe(true);
+    expect(first).toEqual(second);
+    expect(calls.filter((call) => call.method === "files")).toHaveLength(1);
+  });
+
+  it.each(["loading", "saving"])("keeps a refresh ahead of an older snapshot still %s", async (phase) => {
+    const { source, kv } = fakeBb();
+    const base = await source.commits("thr_mine00", null);
+    if (!base.ok) throw new Error("expected a commit list");
+    let enter!: () => void;
+    let release!: () => void;
+    const started = new Promise<void>(resolve => { enter = resolve; });
+    const hold = new Promise<void>(resolve => { release = resolve; });
+    let firstWrite = true;
+    const snapshots = createSnapshots({
+      get: async key => kv.get(key) as never,
+      set: async (key, value) => {
+        if (phase === "saving" && firstWrite) {
+          firstWrite = false;
+          enter();
+          await hold;
+        }
+        kv.set(key, value);
+      },
+    });
+    const old = snapshots.commits("key", "thread", false, async () => {
+      if (phase === "loading") { enter(); await hold; }
+      return { ...base, stored: true, head: "older" };
+    });
+    await started;
+    const newer = { ...base, stored: true, head: "newer" };
+    const refresh = snapshots.commits("key", "thread", true, async () => newer);
+    if (phase === "loading") expect(await refresh).toEqual(newer);
+    release();
+    await Promise.all([old, refresh]);
+    expect(await snapshots.commits("key", "thread", false, async () => base)).toEqual(newer);
   });
 
   it("never keeps a commit's changes: a commit cannot change", async () => {

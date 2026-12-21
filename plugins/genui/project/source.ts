@@ -21,7 +21,6 @@ import {
   type ChangesTarget,
   type ChangesView,
   type CommitsResult,
-  type CommitsView,
   type FilePatch,
   type PatchesResult,
   type ProjectFailure,
@@ -462,13 +461,7 @@ export function createProjectSource(bb: BbPluginApi, storage: SnapshotStorage = 
         if (keep === null || target.kind === "commit") return await liveChanges(threadId, target, paths, false);
         const request: ProjectRequest = { kind: "changes", target, paths };
         const key = snapshotKey(threadId, keep.blockKey, request);
-        if (!keep.refresh) {
-          const kept = await snapshots.readChanges(key, threadId);
-          if (kept !== null) return kept;
-        }
-        const view = await liveChanges(threadId, target, paths, true);
-        if (view.ok) await snapshots.writeChanges(key, threadId, view);
-        return view;
+        return await snapshots.changes(key, threadId, keep.refresh, () => liveChanges(threadId, target, paths, true));
       } catch (cause) {
         return failure("unavailable", `BB couldn't read the changes: ${errorMessage(cause)}`);
       }
@@ -499,15 +492,10 @@ export function createProjectSource(bb: BbPluginApi, storage: SnapshotStorage = 
       try {
         if (keep === null) return await liveCommits(threadId);
         const key = snapshotKey(threadId, keep.blockKey, { kind: "commits" });
-        if (!keep.refresh) {
-          const kept = await snapshots.readCommits(key, threadId);
-          if (kept !== null) return kept;
-        }
-        const view = await liveCommits(threadId);
-        if (!view.ok) return view;
-        const stored: CommitsView = { ...view, stored: true };
-        await snapshots.writeCommits(key, threadId, stored);
-        return stored;
+        return await snapshots.commits(key, threadId, keep.refresh, async () => {
+          const view = await liveCommits(threadId);
+          return view.ok ? { ...view, stored: true } : view;
+        });
       } catch (cause) {
         return failure("unavailable", `BB couldn't read the commits: ${errorMessage(cause)}`);
       }

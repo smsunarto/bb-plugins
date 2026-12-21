@@ -211,6 +211,21 @@ Card("Location", [
     expect(moved.state).toEqual({ country: "CA", state: "ON", city: "Toronto" });
   });
 
+  it.each([8, 9, 24])("propagates a chain of %i rules through the final state", (count) => {
+    const states = Array.from({ length: count + 1 }, (_, i) => `$s${i} = 0`);
+    const watches = Array.from(
+      { length: count },
+      (_, i) => `Watch($s${i}, Set($s${i + 1}, $s${i} + 1))`,
+    );
+    for (const rules of [watches, [...watches].reverse()]) {
+      const { program } = compileOk([...states, ...rules, `Text($s${count})`].join("\n"));
+      const before = initialState(program!);
+      const result = applyWatchers(program!, before, { ...before, s0: 1 });
+      expect(result.diagnostics).toEqual([]);
+      expect(result.state[`s${count}`]).toBe(count + 1);
+    }
+  });
+
   it("supports multi-target Watch, conditional Set, lowercase coercion, and stops Watch cycles", () => {
     const coerced = compileOk(`$a = 1
 $b = 2
