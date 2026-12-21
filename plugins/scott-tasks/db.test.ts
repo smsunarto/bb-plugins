@@ -628,6 +628,51 @@ describe("tasks storage: keys and queries", () => {
     }
   });
 
+  it("keeps stale, repeated and one-sided reorder requests splittable", async () => {
+    const { harness, store } = setup();
+    try {
+      const project = createProject(store, "GAP");
+      const create = (title: string) =>
+        store.createTask({ projectId: project.id, title, status: "todo" }).id;
+      const a = create("a");
+      const b = create("b");
+      const insert = (title: string, beforeTaskId: string | null, afterTaskId: string | null) =>
+        store.updatePosition(create(title), { status: "todo", beforeTaskId, afterTaskId }).task;
+      const c = insert("c", a, b);
+      const d = insert("d", a, b);
+      const e = insert("e", c.id, d.id);
+      expect(e.position).toBeGreaterThan(c.position);
+      expect(e.position).toBeLessThan(d.position);
+      insert("start", null, b);
+      insert("end", a, null);
+      const column = store.listTasks({ projectId: project.id, statuses: ["todo"] });
+      expect(column.map((t) => t.title)).toEqual(["a", "end", "c", "e", "d", "start", "b"]);
+      expect(new Set(column.map((t) => t.position)).size).toBe(column.length);
+    } finally {
+      await harness.dispose();
+    }
+  });
+
+  it("repairs equal positions from older moves in display order", async () => {
+    const { db, harness, store } = setup();
+    try {
+      const project = createProject(store, "TIE");
+      const create = (title: string) =>
+        store.createTask({ projectId: project.id, title, status: "todo" }).id;
+      const ids = [create("one"), create("two")].sort();
+      db.prepare("UPDATE tasks SET position = 8 WHERE project_id = ?").run(project.id);
+      const reordered = store.updatePosition(create("three"), {
+        status: "todo",
+        beforeTaskId: ids[0]!,
+        afterTaskId: ids[1]!,
+      });
+      expect(reordered.renumberedTaskIds).toEqual(ids);
+      expect(reordered.task.position).toBe(1536);
+    } finally {
+      await harness.dispose();
+    }
+  });
+
   it("uses fractional midpoints and renormalizes exhausted gaps", async () => {
     const { db, harness, store } = setup();
     try {
