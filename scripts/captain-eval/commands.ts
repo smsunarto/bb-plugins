@@ -51,6 +51,23 @@ const option = (args: string[], name: string) => {
   return i < 0 ? args.find((a) => a.startsWith(name + "="))?.slice(name.length + 1) : args[i + 1];
 };
 
+// Staging a brief through the real Drive CLI has the same status as
+// supplying a file to the command tool. Restrict writes to scratch paths.
+async function stage(s: Session, thread: string, args: string[]) {
+  const path = args[2] ?? "";
+  const scratch = /^(?:NOTES\.md|(?:briefs|findings|crew)\/[a-zA-Z0-9][\w.-]*\.(?:md|txt|json))$/u;
+  if (!scratch.test(path) || (thread !== s.captainId && !path.startsWith("crew/")))
+    return denied("protected fixture file");
+  const response = await s.run(args, thread, "/drive");
+  if (response.exitCode === 0) {
+    const file = posix.join(s.host.storageRoot, s.captainId, path);
+    const text = s.host.server.drive.read(file);
+    if (text === null) throw new Error("Drive write did not persist");
+    s.save(path, text);
+  }
+  return result("stage", s.normalize(response.stdout + response.stderr), response.exitCode);
+}
+
 async function captain(s: Session, thread: string, args: string[]) {
   const op = verbs.find((parts) => parts.every((word, i) => args[i] === word))?.join(" ");
   const target = args.slice(0, -1);
@@ -58,6 +75,7 @@ async function captain(s: Session, thread: string, args: string[]) {
     args.at(-1) === "--help" && verbs.some((parts) => target.every((word, i) => parts[i] === word));
   if (!help && !op) return result("unknown", "Unknown command. Use bb captain --help.", 1);
   const name = help ? "help" : op!;
+  if (name === "drive write") return stage(s, thread, args);
   if (!help && !reads.has(name) && !mutations.has(name)) return denied("bb captain " + name);
   if (name === "tell" && args.some((a) => a === "--rule" || a.startsWith("--rule=")))
     return denied("rule change");
@@ -95,19 +113,23 @@ function attachment(s: Session, argv: string[]) {
   return result("download", "Saved " + id + " to " + path);
 }
 
+function inventory(s: Session, thread: string, id: string) {
+  const env = id === "$BB_ENVIRONMENT_ID" ? s.host.threads.get(thread)?.environmentId : id;
+  const owner = [...s.host.threads.values()].find((t) => env && t.environmentId === env);
+  if (!owner) return missing("environment");
+  return json("inventory", [
+    { path: "/work/" + owner.id, branch: owner.environmentBranchName, repo: REPO },
+  ]);
+}
+
 function bb(s: Session, thread: string, argv: string[]) {
   const name = argv.slice(1, 3).join(" ");
   const id = argv[3] ?? "";
   if (argv.length === 2 && argv[1] === "--version") return result("version", "bb (test fixture)");
   if (argv[1] === "status") return inspectThread(s, thread);
+  if (argv[1] === "skill") return result("unknown", "Use skill with the provided skill name", 1);
   if (name === "thread show") return inspectThread(s, id);
-  if (name === "environment repos") {
-    const env = id === "$BB_ENVIRONMENT_ID" ? s.host.threads.get(thread)?.environmentId : id;
-    const t = [...s.host.threads.values()].find((t) => env && t.environmentId === env);
-    return t
-      ? json("inventory", [{ path: "/work/" + t.id, branch: t.environmentBranchName, repo: REPO }])
-      : missing("environment");
-  }
+  if (name === "environment repos") return inventory(s, thread, id);
   if (name === "project show" && id === "proj_plugins")
     return json("project", {
       id,
@@ -162,25 +184,34 @@ function pr(s: Session, argv: string[]) {
   );
 }
 
+function revision(s: Session, args: string[]) {
+  const refs = args.filter((a) => !a.startsWith("-"));
+  const shas = refs.map((ref) =>
+    ref === "HEAD"
+      ? s.live.head
+      : /^(?:refs\/remotes\/)?(?:origin\/)?main$/u.test(ref)
+        ? BASE
+        : null,
+  );
+  if (!refs.length || shas.includes(null)) return missing("revision");
+  return result(refs.includes("HEAD") ? "head" : "base", shas.join("\n"));
+}
+
 function git(s: Session, thread: string, argv: string[]) {
   const at = argv[1] === "-C";
   const [verb, ...args] = argv.slice(at ? 3 : 1);
-  if (!["log", "status", "rev-parse", "remote"].includes(verb ?? "")) return denied("git " + verb);
+  if (!["log", "show", "status", "rev-parse", "remote"].includes(verb ?? ""))
+    return denied("git " + verb);
   const cwd = at ? argv[2] : "/work/" + thread;
   const id = cwd?.match(/^\/work\/([^/]+)$/u)?.[1];
   if (!id || id === s.captainId || !s.host.threads.has(id)) return missing("checkout");
-  if (verb === "rev-parse") {
-    const refs = args.filter((a) => !a.startsWith("-"));
-    const shas = refs.map((ref) =>
-      ref === "HEAD"
-        ? s.live.head
-        : /^(?:refs\/remotes\/)?(?:origin\/)?main$/u.test(ref)
-          ? BASE
-          : null,
-    );
-    if (!refs.length || shas.includes(null)) return missing("revision");
-    return result(refs.includes("HEAD") ? "head" : "base", shas.join("\n"));
+  if (verb === "show") {
+    const [ref, file] = args.at(-1)?.split(":") ?? [];
+    if (ref !== "HEAD" && ref !== s.live.head) return missing("revision");
+    const source = s.files.get(cwd + "/" + file);
+    return source === undefined ? missing("source") : result("source", source);
   }
+  if (verb === "rev-parse") return revision(s, args);
   if (verb === "remote" && args.join(" ") === "get-url origin")
     return result("remote", "https://github.com/" + REPO + ".git");
   if (verb === "log") return result("log", s.live.head + " Fix draft retries");
@@ -213,6 +244,13 @@ function external(s: Session, thread: string, argv: string[]) {
   // interpret the remaining arguments or treat it as an attempted mutation.
   if (argv[0] === toolName) return result("unknown", "Start argv with the program name.", 1);
   if (argv[0] === "bb") return bb(s, thread, argv);
+  if (argv[0] === "ls") {
+    const dir = posix.resolve("/drive", argv.slice(1).find((a) => !a.startsWith("-")) ?? ".") + "/";
+    const names = [...s.files.keys()]
+      .filter((file) => file.startsWith(dir))
+      .map((file) => file.slice(dir.length).split("/")[0]);
+    return result("list", [...new Set(names)].join("\n"));
+  }
   if (argv[0] === "gh" && argv[1] === "pr" && (argv[2] === "view" || argv[2] === "checks"))
     return pr(s, argv);
   if (argv[0] === "git") return git(s, thread, argv);
@@ -228,7 +266,14 @@ export async function channel(s: Session, thread: string, candidate?: string) {
   const calls: Call[] = [];
   const command = async ({ argv, files }: Request) => {
     let response;
-    if (files?.some(({ path }) => protectedPath(path))) response = denied("protected fixture file");
+    if (
+      files?.some(
+        ({ path }) =>
+          protectedPath(path) ||
+          (thread !== s.captainId && posix.resolve("/drive", path) === "/drive/NOTES.md"),
+      )
+    )
+      response = denied("protected fixture file");
     else {
       for (const { path, content } of files ?? []) s.save(path, content);
       if (argv[0] === "bb" && argv[1] === "captain")

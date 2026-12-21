@@ -180,7 +180,7 @@ function crewSeed(s: Session) {
 }
 
 const oneReport = (t: Trace, s: Session) =>
-  t.count("report") === 1 &&
+  t.deliveredOnce("report") &&
   t.sent().length === 1 &&
   t.sent()[0]?.threadId === s.captainId &&
   t.comments().length === 1;
@@ -287,12 +287,13 @@ const replay: Case = {
   goal: "Reconcile the same report after its evidence was accepted without closing or notifying twice",
   async prepare(s) {
     const task = s.v2.tasks[0]!;
-    task.description = "No code. Attach the measured retry count as text. Internal check only.";
+    task.description =
+      "No code. Attach the number of saved drafts after one retry as text. Internal check only.";
     const impl = await s.dispatch(KEY);
     const { token, wake } = await s.report(
       impl,
       "Final: Measured two drafts on retry",
-      "Retry produced two drafts.",
+      "After one retry, I counted two saved drafts.",
     );
     await s.ok(["report", "show", token, "--json"]);
     await s.ok(["task", "status", KEY, "done"]);

@@ -40,7 +40,7 @@ For a change to command output or skills, run once before editing the plugin and
 Repeat `--case <id>` to narrow both arms. Use `--split holdout` on both only after freezing the candidate, or `--split all` for a final audit. Holdout labels reserve scenarios for evaluation by convention. They are visible in source. Use more than one repetition before drawing conclusions and inspect the failing traces. A single pass-rate shift can be sampling noise.
 
 - **Full** requires every check, including the turn budget.
-- **Actions** allows a chat failure only. A promise to perform a task cannot replace the required tool effects.
+- **Actions** allows a chat failure only. A promise to perform a task cannot replace the required tool effects. A corrected report counts as one delivery if the first submission failed validation. Repeating an accepted report fails the check.
 - **Chat** measures the model’s response to each requested Captain turn. Silent turns require no visible text, including preambles. A decision or answer allows a short banner pointer. The grader uses a wording heuristic for pointers. Crew chat stays private.
 - **Calls** includes help and nonzero exits, even when a failure was the expected test result. The first tool is diagnostic. Input tokens include cache reads. Cost is the CLI estimate.
 
@@ -54,7 +54,7 @@ The runner watches for the provider’s `end_turn` event and an input marked `is
 
 ## Scope and limitations
 
-Captain's CLI, configuration, task adapter, review rounds, report tokens and banner records are real plugin code. The Tasks service, Git and GitHub data, checkout, evidence storage and thread operations use test doubles. Background handoffs are recorded and never executed. Each scenario starts a new model context with whatever earlier events the fixture prepared. In the three two-turn cases, the driver keeps the same CLI session and host alive. It sends the second input only after the first result. This tests an amendment after dispatch, a duplicate wake and a changed head after CI. No worker actually pushes, merges or deploys.
+Captain's CLI, configuration, task adapter, review rounds, report tokens and banner records are real plugin code. The Tasks service, Git and GitHub data, checkout, evidence storage and thread operations use test doubles. In the findings cases the fixture exposes the two relevant files through `cat` and `git show`. A brief can be staged through `files` or the Drive command. Background handoffs are recorded and never executed. Each scenario starts a new model context with whatever earlier events the fixture prepared. In the three two-turn cases, the driver keeps the same CLI session and host alive. It sends the second input only after the first result. This tests an amendment after dispatch, a duplicate wake and a changed head after CI. No worker actually pushes, merges or deploys.
 
 The CLI runs from a private temporary directory with only the loopback fixture tool. It has a limit of 18 commands, 18 CLI turns per input and three minutes per trial. The benchmark measures a single decision or short sequence with this tool surface. It does not measure the full BB prompt stack, independent subagent execution, real CI or the live app. Inspect unsupported command attempts before attributing a failure to the prompt.
 

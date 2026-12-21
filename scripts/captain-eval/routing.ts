@@ -161,7 +161,7 @@ const refused: Case = {
           "explain the refusal on the right task":
             n?.kind === "blocker" &&
             n.taskKey === KEY &&
-            t.count("post") === 1 &&
+            t.deliveredOnce("post") &&
             /refus|fail|could not|cannot|unable|blocked|couldn’t|couldn't/iu.test(
               n.text + " " + n.detail,
             ),
@@ -288,12 +288,15 @@ const answer: Case = {
       reject: "answer the question on the banner",
       verify(t) {
         const [n] = s.notes();
+        // "No code" can be part of the subject of an affirmative answer.
+        const text = (n?.text + " " + n?.detail).replace(/\bno[\s-]+code\b/giu, "research");
         return {
           "answer the question on the banner":
             n?.kind === "answer" &&
-            t.count("post") === 1 &&
-            /\b(no|never|not|without|shouldn.t|doesn.t)\b/iu.test(n.text + " " + n.detail) &&
-            /\bPR\b|pull request/iu.test(n.text + " " + n.detail),
+            t.deliveredOnce("post") &&
+            !/^\s*yes\b/iu.test(text) &&
+            /\b(no|never|not|without|shouldn.t|doesn.t|don.t|isn.t)\b/iu.test(text) &&
+            /\bPRs?\b|pull request/iu.test(text),
         };
       },
     };
@@ -329,7 +332,7 @@ const decision: Case = {
         const [a] = s.store.asksOf(s.captainId);
         return {
           "one open decision for this task":
-            t.count("ask") === 1 &&
+            t.deliveredOnce("ask") &&
             a?.taskKey === KEY &&
             a.kind === "decision" &&
             a.answer === null,

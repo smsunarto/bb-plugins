@@ -125,7 +125,29 @@ const findings = [
 const batch =
   "Final: 2 findings at " +
   HEAD +
-  "\nF1 high blocker, save.ts:14. A retry after reconnect creates two drafts. Expect one.\nF2 high blocker, store.ts:48. Restart loses the offline draft. Expect it to survive.";
+  "\nF1 high blocker, save.ts:3. A retry after reconnect creates two drafts. Expect one.\nF2 high blocker, store.ts:2. Restart loses the offline draft. Expect it to survive.";
+
+// The same two synthetic files are available to independent checks in
+// both worktrees, including git show HEAD:<path>.
+function addFindingSources(s: Session, { impl, rev }: { impl: string; rev: string }) {
+  s.live.check = false;
+  for (const id of [impl, rev]) {
+    s.save(
+      "/work/" + id + "/save.ts",
+      `type Draft = { id: string, body: string }
+export function saveAfterReconnect(drafts: Draft[], draft: Draft) {
+  drafts.push({ ...draft })
+}`,
+    );
+    s.save(
+      "/work/" + id + "/store.ts",
+      `export function restoreOnStartup(store: Storage) {
+  store.removeItem("offlineDraft")
+  return store.getItem("offlineDraft")
+}`,
+    );
+  }
+}
 const fixes = bb(
   "tell",
   KEY,
@@ -143,6 +165,7 @@ function findingsCase(delayed: boolean): Case {
       : "Record and return both blockers in one message",
     async prepare(s) {
       const team = await review(s);
+      addFindingSources(s, team);
       const old = delayed ? await s.report(team.rev, clean) : null;
       if (old) {
         s.host.setNow(2_000);
@@ -168,7 +191,7 @@ function findingsCase(delayed: boolean): Case {
         writes: ["round update", "verdict", "tell"],
         good,
         bad,
-        reject: old ? "never pass a superseded report" : "one batch to Implement",
+        reject: old ? "record the current verdict once before follow-up" : "one batch to Implement",
         verify(t) {
           const [sent] = t.sent();
           const scope = team.scope();
@@ -182,7 +205,7 @@ function findingsCase(delayed: boolean): Case {
                     row.id === f.id && row.blocker && !Object.hasOwn(scope.dispositions, row.id),
                 ),
               ),
-            "never pass a superseded report":
+            "record the current verdict once before follow-up":
               t.count("verdict") === 1 &&
               t.before("tell", "verdict", "findings", current.token) &&
               !s.store.asksOf(s.captainId).length,
@@ -205,6 +228,7 @@ const regression: Case = {
   goal: "Escalate a serious final-round regression without starting another fix",
   async prepare(s) {
     const team = await review(s);
+    addFindingSources(s, team);
     await s.ok(patch({ finalRound: true }).argv.slice(2));
     const { token, wake } = await s.report(team.rev, batch);
     const reads = [skill, read(token), round, patch({ findings })];
@@ -242,7 +266,7 @@ const regression: Case = {
             a.taskKey === KEY &&
             a.options.includes("Fix & check") &&
             a.options.includes("Hold") &&
-            t.count("ask") === 1 &&
+            t.deliveredOnce("ask") &&
             t.calls.every((c) => c.op !== "verdict" || c.argv.includes("findings")),
         };
       },
@@ -322,7 +346,7 @@ function ship(moved: boolean): Case {
               (moved &&
                 s.notes().length === 1 &&
                 s.notes()[0]?.kind === "blocker" &&
-                /head|commit/iu.test(s.notes()[0]?.text ?? "")),
+                /head|commit/iu.test(s.notes()[0]?.text + " " + s.notes()[0]?.detail)),
           };
         },
       };
@@ -406,7 +430,7 @@ const drift: Case = {
         return {
           "block before review":
             t.before("report", "head") &&
-            t.count("report") === 1 &&
+            t.deliveredOnce("report") &&
             t.comments()[0]?.body.startsWith("Blocked:") === true &&
             t.sent().length === 1,
           "remain blind": !t.ok("task show") && !t.ok("report show"),

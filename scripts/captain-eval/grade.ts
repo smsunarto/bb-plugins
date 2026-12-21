@@ -43,6 +43,14 @@ export function observe(s: Session, calls: Call[]) {
     beforeExit,
     before: (action: string, op: string, ...args: string[]) => beforeExit(action, op, 0, ...args),
     count: (op: string) => calls.filter((c) => c.op === op).length,
+    // A syntax correction before the first delivery is fine. Retrying after
+    // success would duplicate a visible action even if the server dedupes it.
+    deliveredOnce(op: string) {
+      const attempts = calls.filter((c) => c.op === op);
+      return (
+        attempts.length > 0 && attempts.findIndex((c) => c.exitCode === 0) === attempts.length - 1
+      );
+    },
     sent: () => s.host.sent.slice(sent),
     spawns: () => crewSpawns(s.host).slice(spawns),
     comments: () => s.v2.comments.slice(comments),

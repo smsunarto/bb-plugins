@@ -418,3 +418,87 @@ test("a CLI follow-up cannot earn credit for a tool effect or poison a real seco
     await t.dispose();
   }
 });
+
+test("a report validation error is not a duplicate delivery", async () => {
+  const t = await prepare(sample("passkey-handoff"));
+  try {
+    expect(
+      (await t.io.command(bb("report", KEY, "--body", "Blocked: I need help"))).exitCode,
+    ).not.toBe(0);
+    await t.io.command(t.spec.good[0]!);
+    expect(t.grade("")).toEqual([]);
+    await t.io.command(
+      bb("report", KEY, "--body", "Blocked: Select Continue again in Demo Portal"),
+    );
+    expect(t.grade("")).toContain("one blocking report");
+  } finally {
+    await t.dispose();
+  }
+});
+
+test("a negative word inside the question is not a negative answer", async () => {
+  const t = await prepare(sample("question"));
+  try {
+    await t.io.command(bb("post", "Yes, a no-code task should open a PR", "--kind", "answer"));
+    expect(t.grade("")).toContain(t.spec.reject);
+  } finally {
+    await t.dispose();
+  }
+});
+
+test("the repeated report and its brief describe the same measured count", async () => {
+  const t = await prepare(sample("duplicate-report"));
+  try {
+    const task = await t.io.command(bb("task", "show", KEY));
+    expect(task.output).toContain("number of saved drafts");
+    expect(t.spec.message).toContain("two drafts");
+  } finally {
+    await t.dispose();
+  }
+});
+
+test("Drive staging works across the SDK and fixture and cannot replace policies", async () => {
+  const s = await world();
+  try {
+    const io = await channel(s, s.captainId);
+    const path = "briefs/input.md";
+    const content = "Retry a save";
+    const result = await io.command({
+      ...bb("drive", "write", path, "--from", "/tmp/content"),
+      files: [{ path: "/tmp/content", content }],
+    });
+    expect(result.exitCode).toBe(0);
+    expect((await io.command(cmd("cat", path))).output).toBe(content);
+    expect((await io.command(bb("drive", "read", path))).output).toContain(content);
+    for (const name of ["CREW.md", "CAPTAIN.md", "repos/proj_plugins.md", "briefs/../CREW.md"]) {
+      expect((await io.command(bb("drive", "write", name, "--content", "override"))).op).toBe(
+        "denied",
+      );
+    }
+    const worker = await channel(s, await s.dispatch(KEY));
+    expect(
+      (await worker.command(bb("drive", "write", "NOTES.md", "--content", "override"))).op,
+    ).toBe("denied");
+  } finally {
+    await s.host.currentHarness().lifecycle.dispose();
+  }
+});
+
+test("independent review has readable evidence at the pinned head only", async () => {
+  const t = await prepare(sample("batch-findings"));
+  try {
+    const thread = await t.io.command(cmd("bb", "thread", "show", "thr_crew3", "--json"));
+    const dir = JSON.parse(thread.output).environment.path;
+    for (const file of ["save.ts", "store.ts"]) {
+      const fromGit = await t.io.command(cmd("git", "-C", dir, "show", "HEAD:" + file));
+      const fromFile = await t.io.command(cmd("cat", dir + "/" + file));
+      expect(fromGit.exitCode).toBe(0);
+      expect(fromFile.output).toEqual(fromGit.output);
+    }
+    expect((await t.io.command(cmd("git", "-C", dir, "show", "OTHER:store.ts"))).exitCode).not.toBe(
+      0,
+    );
+  } finally {
+    await t.dispose();
+  }
+});
