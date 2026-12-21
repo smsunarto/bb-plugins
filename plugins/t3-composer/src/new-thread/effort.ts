@@ -11,6 +11,8 @@ import { applySelection } from "../composer-settings/apply-selection";
 import type { CatalogModel } from "../model-picker/catalog";
 
 export type EffortRequest = RefObject<ComposerSelection | null>;
+// Wide page picks can supersede a deferred mobile restore without enabling popup defaults.
+export const CancelPageEffort = createContext<(() => void) | null>(null);
 export const PopupSeed = createContext<{
   request?: EffortRequest;
   onRestore?: (target: ComposerSelection, level: string) => () => void;
@@ -87,8 +89,9 @@ export function usePopupEffort(composer: PluginComposerApi, model: CatalogModel 
     const { applied } = await applySelection(composer, { reasoningLevel });
     if (applied?.reasoningLevel !== reasoningLevel) cancelRestore?.();
   });
+  // Returning to compact can expose the request after the catalog is already ready.
   useEffect(() => {
-    if (providerId && selectedModel) void onSelection();
-  }, [providerId, selectedModel]);
+    if (request && providerId && selectedModel) void onSelection();
+  }, [providerId, selectedModel, request]);
   return request;
 }

@@ -4,7 +4,7 @@ import { useIsCompactViewport } from "@bb-plugins/ui/hooks/use-compact-viewport"
 import { useCallback, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import type { PluginComposerApi, ComposerSelection } from "@get-bb/plugin-sdk/app";
 import { useComposerHandle } from "../composer-handle";
-import { PopupSeed, type EffortRequest } from "./effort";
+import { CancelPageEffort, PopupSeed, type EffortRequest } from "./effort";
 import { PopupComposer, PopupSelection } from "./overlay";
 import type { Preset } from "./presets";
 
@@ -34,8 +34,11 @@ export function PagePresets({
   // Keep a resumed draft's effort and let explicit picks supersede this request.
   const page = useComposerHandle();
   const request = useRef<ComposerSelection | null>(
-    compact && (page.isEmpty || !page.selection?.reasoningLevel) ? {} : null,
+    page.isEmpty || !page.selection?.reasoningLevel ? {} : null,
   );
+  const cancel = useCallback(() => {
+    request.current = null;
+  }, []);
   const events = useRef<PickerEvents>(null);
   const [Picker, setPicker] = useState<typeof import("./preset-picker").PagePicker>();
   const [failed, setFailed] = useState(false);
@@ -96,7 +99,9 @@ export function PagePresets({
   return (
     <PopupComposer.Provider value={handle}>
       <PopupSelection.Provider value={track}>
-        <PopupSeed.Provider value={compact ? effort : null}>{children(slot)}</PopupSeed.Provider>
+        <CancelPageEffort.Provider value={cancel}>
+          <PopupSeed.Provider value={compact ? effort : null}>{children(slot)}</PopupSeed.Provider>
+        </CancelPageEffort.Provider>
       </PopupSelection.Provider>
     </PopupComposer.Provider>
   );

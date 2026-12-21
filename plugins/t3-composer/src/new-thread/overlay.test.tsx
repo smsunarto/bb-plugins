@@ -68,11 +68,16 @@ const restoreFailure =
 function TestHostPicker() {
   const handle = useContext(TestHandle);
   return (
-    <button
-      onClick={() => void handle?.setSelection({ providerId: "codex", model: "host-choice" })}
-    >
-      Host model
-    </button>
+    <>
+      <button onClick={() => void handle?.setSelection({ reasoningLevel: "high" })}>
+        Host effort
+      </button>
+      <button
+        onClick={() => void handle?.setSelection({ providerId: "codex", model: "host-choice" })}
+      >
+        Host model
+      </button>
+    </>
   );
 }
 vi.mock("../PromptBoxInternal", () => ({
@@ -1192,29 +1197,71 @@ for (const dismissal of ["backdrop", "swipe", "rotate", "Escape"]) {
   );
 }
 
-it.each(["cold", "ready", "explicit"] as const)(
-  "restores a remembered effort on a fresh phone page with Code (%s)",
-  async (catalog) => {
-    phone();
+it.each([
+  { order: "compact only" },
+  { order: "compact with a ready catalog", ready: true },
+  { order: "explicit effort", explicit: true },
+  { order: "wide mount", startWide: true },
+  { order: "wide mount with a ready catalog", startWide: true, ready: true },
+  { order: "resolve while wide", resolveWide: true },
+  { order: "rotate twice before resolving", roundTrip: true },
+  { order: "two round trips", roundTrip: true, resolveWide: true },
+  { order: "explicit effort across rotation", explicit: true, resolveWide: true },
+])(
+  "restores a remembered effort on a fresh phone page with Code ($order)",
+  async ({ startWide, ready, explicit, roundTrip, resolveWide }) => {
+    const rotate = rotatingViewport();
+    rotate(!startWide);
     withPicker = true;
-    stockCode = catalog !== "explicit";
-    loadingCatalog = catalog !== "ready";
+    stockCode = !explicit;
+    loadingCatalog = !ready;
     const key = 't3-composer:popup-effort:["codex","chosen"]';
     const saved = stockCode ? "high" : "low";
     localStorage.setItem(key, saved);
     await mount();
     render(<TestComposer draftKey="page" onSubmit={vi.fn()} />);
+    if (startWide) rotate(true);
     fireEvent.click(screen.getByRole("button", { name: "Preset" }));
     fireEvent.click(await screen.findByRole("radio", { name: "Code" }));
     await screen.findByRole("button", { name: "Preset: Code" });
+    if (roundTrip) {
+      rotate(false);
+      rotate(true);
+    }
+    if (resolveWide) rotate(false);
     loadingCatalog = false;
     fireEvent.change(screen.getByLabelText("Prompt"), { target: { value: "Check effort" } });
+    if (resolveWide) rotate(true);
     await screen.findByRole("button", { name: "Effort: High" });
     expect(localStorage.getItem(key)).toBe(saved);
     fireEvent.click(screen.getByRole("button", { name: "Preset: Code" }));
     await screen.findByRole("radio", { name: "Code", checked: true });
   },
 );
+
+it("does not apply a saved phone effort on a wide-only page", async () => {
+  withPicker = true;
+  localStorage.setItem('t3-composer:popup-effort:["codex","chosen"]', "high");
+  await mount();
+  render(<TestComposer draftKey="page" onSubmit={vi.fn()} />);
+  expect(screen.getByRole("button", { name: "Effort: Low" })).toBeTruthy();
+});
+
+it("keeps an explicit wide effort when the mobile picker becomes visible", async () => {
+  const rotate = rotatingViewport();
+  withPicker = true;
+  const key = 't3-composer:popup-effort:["codex","chosen"]';
+  localStorage.setItem(key, "low");
+  await mount();
+  render(<TestComposer draftKey="page" onSubmit={vi.fn()} />);
+  const effort = screen.getByRole("button", { name: "Effort: Low" });
+  fireEvent.pointerDown(effort, { button: 0, ctrlKey: false, pointerType: "mouse" });
+  fireEvent.keyDown(await screen.findByRole("slider", { name: "Effort" }), { key: "End" });
+  await screen.findByText("auto/high");
+  rotate(true);
+  expect(screen.getByText("auto/high")).toBeTruthy();
+  expect(localStorage.getItem(key)).toBe("low");
+});
 
 it("leaves the effort of a resumed phone draft alone", async () => {
   phone();
@@ -1225,3 +1272,23 @@ it("leaves the effort of a resumed phone draft alone", async () => {
   render(<TestComposer draftKey="page" onSubmit={vi.fn()} />);
   expect(screen.getByRole("button", { name: "Effort: Low" })).toBeTruthy();
 });
+
+it.each([true, false])(
+  "preserves the cold fallback effort after rotation (compact start: %s)",
+  async (compact) => {
+    const rotate = rotatingViewport();
+    rotate(compact);
+    withPicker = true;
+    loadingCatalog = true;
+    localStorage.setItem('t3-composer:popup-effort:["codex","chosen"]', "low");
+    await mount();
+    render(<TestComposer draftKey="page" onSubmit={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Host effort" }));
+    await screen.findByText("auto/high");
+    rotate(!compact);
+    loadingCatalog = false;
+    fireEvent.change(screen.getByLabelText("Prompt"), { target: { value: "Check effort" } });
+    rotate(true);
+    expect(screen.getByRole("button", { name: "Effort: High" })).toBeTruthy();
+  },
+);
