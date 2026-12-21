@@ -51,7 +51,7 @@ function syncPrimary(): void {
 /** Lend a mounted thread surface's side-panel opener so content scripts can open Side chats. */
 export function registerSideChatOpener(
   threadId: string,
-  panel: ExperimentalPanelController,
+  panel: Pick<ExperimentalPanelController, "openTab">,
   inView: boolean,
 ): () => void {
   const entry: RegisteredOpener = {
@@ -72,11 +72,13 @@ export function registerSideChatOpener(
   };
 }
 
+function sideChatOpener(threadId?: string | null) {
+  return (threadId ? openers.get(threadId) : undefined) ?? primaryOpener;
+}
+
 /** Whether any active thread view can currently open the Side chats tab. */
 export function hasSideChatOpener(threadId?: string | null): boolean {
-  if (threadId && openers.has(threadId)) return true;
-  if (primaryOpener) return true;
-  return openers.size > 0;
+  return sideChatOpener(threadId) !== null;
 }
 
 export function subscribeSideChatOpener(listener: () => void): () => void {
@@ -91,15 +93,7 @@ export function openSideChatForThread(
   target?: SideChatTabTarget,
   threadId?: string | null,
 ): boolean {
-  if (threadId) {
-    const direct = openers.get(threadId);
-    if (direct) return direct.open(target);
-  }
-  if (primaryOpener) return primaryOpener.open(target);
-  for (const entry of openers.values()) {
-    if (entry.open(target)) return true;
-  }
-  return false;
+  return sideChatOpener(threadId)?.open(target) ?? false;
 }
 
 /** Open the Side chats tab directly through a surface's panel controller. */

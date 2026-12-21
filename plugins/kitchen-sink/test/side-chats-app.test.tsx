@@ -18,6 +18,38 @@ const { SideChatSlashBanner, launchSideChatFromComposer } =
   await import("../src/app/side-chats/composer-slash.tsx");
 const { mountAssistantSelectionAsk } =
   await import("../src/app/side-chats/selection-content-script.ts");
+const { registerSideChatOpener, openSideChatForThread, hasSideChatOpener } =
+  await import("../src/app/side-chats/target.ts");
+
+test("a selection never falls back to a hidden thread", () => {
+  const calls: string[] = [];
+  const register = (id: string, visible: boolean) =>
+    registerSideChatOpener(
+      id,
+      {
+        openTab: () => {
+          calls.push(id);
+          return true;
+        },
+      },
+      visible,
+    );
+  const hidden = register("hidden", false);
+  const visible = register("visible", true);
+  try {
+    expect(openSideChatForThread(undefined, "unknown")).toBe(true);
+    visible();
+    expect(hasSideChatOpener()).toBe(false);
+    expect(hasSideChatOpener("unknown")).toBe(false);
+    expect(openSideChatForThread(undefined, "unknown")).toBe(false);
+    expect(openSideChatForThread()).toBe(false);
+    expect(calls).toEqual(["visible"]);
+    expect(openSideChatForThread(undefined, "hidden")).toBe(true);
+  } finally {
+    visible();
+    hidden();
+  }
+});
 
 afterEach(() => {
   cleanup();

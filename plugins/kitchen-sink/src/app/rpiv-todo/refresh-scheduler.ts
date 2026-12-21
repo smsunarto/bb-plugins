@@ -47,7 +47,7 @@ export function createRefreshScheduler(options: RefreshSchedulerOptions): Refres
 
   let disposed = false;
   let inFlight = false;
-  let queued = false;
+  let queued: "manual" | "passive" | null = null;
   let failures = 0;
   let lastSettledAt = Number.NEGATIVE_INFINITY;
   let timer: unknown;
@@ -77,7 +77,7 @@ export function createRefreshScheduler(options: RefreshSchedulerOptions): Refres
   const run = async (): Promise<void> => {
     if (disposed) return;
     if (inFlight) {
-      queued = true;
+      queued = "manual";
       return;
     }
     cancelTimer();
@@ -100,11 +100,14 @@ export function createRefreshScheduler(options: RefreshSchedulerOptions): Refres
       lastSettledAt = now();
     }
     if (disposed) return;
-    if (queued) {
-      queued = false;
+    const follow = queued;
+    queued = null;
+    if (follow === "manual") {
       void run();
-    } else if (next !== null) {
-      schedule(next);
+    } else {
+      if (next !== null) schedule(next);
+      // Apply the same wait as a passive request just after settlement.
+      if (follow === "passive") schedule(throttleMs);
     }
   };
 
@@ -112,7 +115,8 @@ export function createRefreshScheduler(options: RefreshSchedulerOptions): Refres
     request(requestOptions) {
       if (disposed) return;
       if (inFlight) {
-        queued = true;
+        if (!requestOptions?.throttle) queued = "manual";
+        else queued ??= "passive";
         return;
       }
       if (requestOptions?.throttle) {
@@ -126,7 +130,7 @@ export function createRefreshScheduler(options: RefreshSchedulerOptions): Refres
     },
     dispose() {
       disposed = true;
-      queued = false;
+      queued = null;
       cancelTimer();
     },
   };
