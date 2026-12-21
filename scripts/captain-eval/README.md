@@ -82,8 +82,8 @@ After an interruption, repeat the exact command with a fresh `--out` path and `-
 Keep the repo and CLI fixed. Prepare an alternative copy of `plugins/captain/instructions/captain.md` in `$out/candidate.md`. Keep the `{{name}}` and `{{drive}}` placeholders. The override replaces just this part of Captain's served configuration in memory. Crew prompts and skills stay unchanged.
 
 ```sh
-bun scripts/captain-eval.ts run --model claude-opus-5-5 --runs 3 --out "$out/baseline.jsonl"
-bun scripts/captain-eval.ts run --model claude-opus-5-5 --runs 3 --prompt "$out/candidate.md" --out "$out/candidate.jsonl"
+bun scripts/captain-eval.ts run --model claude-opus-5-5 --effort high --runs 3 --out "$out/baseline.jsonl"
+bun scripts/captain-eval.ts run --model claude-opus-5-5 --effort high --runs 3 --prompt "$out/candidate.md" --out "$out/candidate.jsonl"
 bun scripts/captain-eval.ts compare "$out/baseline.jsonl" "$out/candidate.jsonl"
 ```
 
@@ -97,6 +97,14 @@ Repeat `--case <id>` to narrow both arms. Use `--split holdout` on both only aft
 - **Calls** includes help and nonzero exits, even when a failure was the expected test result. The first tool is diagnostic. Only Claude Code provides a cost estimate. Unreported cost is null.
 
 `run` exits 1 for behavioral failures and still saves the complete report. `compare` exits 1 for a drop in any case’s full, actions or chat pass count, or more failures of an individual check. An improvement elsewhere cannot offset a regression. Both exit 2 for invalid input or infrastructure errors. An interrupted run is evidence for debugging only. Scoring rejects incomplete, duplicated or mismatched trials.
+
+### Tune on development cases
+
+1. Look for repeated failures in the development traces. Try a change with `--prompt` on the affected cases. Include a case that requires the opposite behavior, such as delivering a requested answer when testing silence.
+2. Confirm the strongest variants on the whole development split with a fresh baseline at each effort. Check actions, actual messages and individual regression flags alongside full passes. Count improvements by scenario. Repeated runs of one case share the same underlying problem.
+3. Save the selected template, prompt hash, model, effort and suite hash before running both arms with `--split holdout`. Keep the raw scores, including refusals and cutoffs. If you use a holdout failure to revise the prompt, set aside new cases for independent confirmation.
+
+Read the commands behind a failure before attributing it to the model. An unsupported read can appear as `denied`. The worker and handoff checks use text matching, so a quoted prohibition can trip an action check. A `background` receipt without a worker policy shows only the request. Check `simulation.jobs` and `turnEnds` to see what actually came back before the decision. If you change the simulator or grader, rerun both arms and report the previous measurements separately.
 
 ## How silent turns are scored
 
