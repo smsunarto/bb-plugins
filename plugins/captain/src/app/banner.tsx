@@ -828,6 +828,8 @@ function RelatedNotesDisclosure({
 }: RelatedNotesProps & { notes: NoteItem[] }) {
   const see = useSeeNote(captainId);
   const [open, setOpen] = useState(false);
+  const count = `${notes.length} related ${notes.length === 1 ? "note" : "notes"}`;
+  const label = `${deliveryLabel(item)} · ${count}`;
   return (
     <details
       className="col-span-full min-w-0 text-xs"
@@ -836,8 +838,12 @@ function RelatedNotesDisclosure({
         if (event.currentTarget.open) notes.forEach(see);
       }}
     >
-      <summary className="min-h-11 cursor-pointer truncate leading-[44px]">
-        {deliveryLabel(item)} · {notes.length} related {notes.length === 1 ? "note" : "notes"}
+      <summary
+        className="min-h-11 cursor-pointer truncate leading-[44px]"
+        title={label}
+        aria-label={label}
+      >
+        {isPlanAsk(item) ? count : label}
       </summary>
       {open
         ? notes.map((note) => (
@@ -1144,21 +1150,37 @@ export function observeBannerOverflow(viewport: HTMLElement | null) {
   const content = viewport?.firstElementChild;
   if (!viewport || !content || typeof ResizeObserver === "undefined") return;
   const preview = viewport.hasAttribute("data-plan-preview");
-  const updateFade = () =>
-    viewport.toggleAttribute(
-      "data-fade",
-      viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop > 1,
-    );
-  if (preview) viewport.addEventListener("scroll", updateFade);
-  const observer = new ResizeObserver(() => {
-    viewport.toggleAttribute("data-overflow", viewport.scrollHeight > viewport.clientHeight);
-    if (preview) updateFade();
-  });
+  const sync = () => {
+    const remaining = viewport.scrollHeight - viewport.clientHeight;
+    const fade = preview && remaining - viewport.scrollTop > 1;
+    viewport.toggleAttribute("data-overflow", remaining > 0);
+    if (preview) viewport.toggleAttribute("data-fade", fade);
+  };
+  if (preview) viewport.addEventListener("scroll", sync);
+  const observer = new ResizeObserver(sync);
   observer.observe(viewport);
   observer.observe(content);
+
+  // A shrinking plan body can stay exactly the same size as its viewport
+  // while a disclosure grows past both. Track its rows, including late mounts.
+  const rows = viewport.hasAttribute("data-captain-body")
+    ? new MutationObserver((records) => {
+        for (const record of records) {
+          for (const node of record.removedNodes)
+            if (node instanceof Element) observer.unobserve(node);
+          for (const node of record.addedNodes) if (node instanceof Element) observer.observe(node);
+        }
+        sync();
+      })
+    : null;
+  if (rows) {
+    for (const row of content.children) observer.observe(row);
+    rows.observe(content, { childList: true });
+  }
   return () => {
+    rows?.disconnect();
     observer.disconnect();
-    viewport.removeEventListener("scroll", updateFade);
+    viewport.removeEventListener("scroll", sync);
   };
 }
 const PANEL_SCROLL =
@@ -1185,6 +1207,9 @@ function renderPanelHeading(
 ) {
   const { deck, multiple, opener, showHeader, onToggleGone } = state;
   const headerIcon = multiple || deck;
+  const related = (
+    <RelatedNotes captainId={props.captainId} item={card.item} dismiss={state.dismissal.dismiss} />
+  );
   const roomy = actionable(card.item);
   return (
     <>
@@ -1210,22 +1235,25 @@ function renderPanelHeading(
           now={props.now}
           compact={!deck && multiple}
           model={card}
+          related={preview && card.item.related?.length ? related : null}
           reads={props.reads}
           onToggleGone={onToggleGone}
         />
-        {!showHeader && (preview ? <div className="max-sm:hidden">{opener}</div> : opener)}
+        {!showHeader &&
+          (preview ? <div className="self-start max-sm:hidden">{opener}</div> : opener)}
       </div>
+      {!preview && related}
     </>
   );
 }
 
 function renderPanel(state: QueueState, props: QueueProps, card: AskCardModel) {
   const { captainId } = props;
-  const { deck, id, panel, onToggleGone, dismissal, recordAnswer, focusReturnRef } = state;
+  const { deck, id, panel, onToggleGone, recordAnswer, focusReturnRef } = state;
   const roomy = actionable(card.item);
   const preview = !deck && isPlanAsk(card.item) && !!card.detail;
-  // Let the preview take the remaining height. Only the expanded desktop
-  // view needs the outer body to scroll through the longer plan.
+  // Fit the preview until the plan or a related disclosure opens. Then
+  // scroll the whole body so neither section shrinks to an unusable sliver.
   const fitPreview = preview && !card.planOpen;
   return (
     <div
@@ -1253,12 +1281,11 @@ function renderPanel(state: QueueState, props: QueueProps, card: AskCardModel) {
         <div
           className={cn(
             roomy ? "flex min-w-0 shrink-0 flex-col gap-3" : CARD_GRID,
-            fitPreview && "min-h-0 shrink max-sm:gap-1.5",
+            fitPreview && "min-h-0 shrink max-sm:gap-1.5 has-[details[open]]:shrink-0",
             deck && "gap-y-4 max-sm:gap-y-3",
           )}
         >
           {renderPanelHeading(state, props, card, preview)}
-          <RelatedNotes captainId={captainId} item={card.item} dismiss={dismissal.dismiss} />
           <QueueBody model={card} onToggleGone={onToggleGone} />
           {card.item.kind === "note" && (
             <ReportPreview captainId={captainId} evidence={card.item.evidence} />
@@ -2003,7 +2030,17 @@ function renderHeadingText(text: string, taskKey: string | null, full?: boolean)
     </p>
   );
 }
-function ActionMetadata({ item, reads, now }: { item: QueueItem; reads: QueueReads; now: number }) {
+function ActionMetadata({
+  item,
+  reads,
+  now,
+  related,
+}: {
+  item: QueueItem;
+  reads: QueueReads;
+  now: number;
+  related: ReactNode;
+}) {
   const supplied = "taskUrl" in item ? item.taskUrl : undefined;
   const href = item.task
     ? taskLink(
@@ -2011,7 +2048,7 @@ function ActionMetadata({ item, reads, now }: { item: QueueItem; reads: QueueRea
         supplied !== undefined ? supplied : reads.tasks.find((t) => t.key === item.task)?.taskUrl,
       )
     : null;
-  return (
+  const metadata = (
     <div
       data-testid="captain-meta"
       className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground"
@@ -2043,17 +2080,29 @@ function ActionMetadata({ item, reads, now }: { item: QueueItem; reads: QueueRea
       {item.since !== null && <span className="shrink-0">· {age(now, item.since)} ago</span>}
     </div>
   );
+  // The summary shares the metadata row, but its open contents use the full width.
+  if (!related) return metadata;
+  return (
+    <div className="grid min-w-0 grid-cols-1 [&>details]:row-start-1 [&>details>summary]:ms-auto [&>details>summary]:w-2/5 [&>details>summary]:text-end">
+      <div className="z-1 col-start-1 row-start-1 flex min-h-11 w-3/5 items-center pe-1 self-start">
+        {metadata}
+      </div>
+      {related}
+    </div>
+  );
 }
 function compactMetadata(item: QueueItem, compact: boolean, reads: QueueReads) {
   return compact && !actionable(item) && !reads.asksError && !reads.crewError;
 }
 function Heading({
+  related,
   now,
   compact,
   model,
   reads,
   onToggleGone,
 }: {
+  related: ReactNode;
   now: number;
   compact: boolean;
   model: AskCardModel;
@@ -2113,7 +2162,7 @@ function Heading({
       ) : (
         headingText
       )}
-      {roomy && <ActionMetadata item={item} reads={reads} now={now} />}
+      {roomy && <ActionMetadata item={item} reads={reads} now={now} related={related} />}
       {!item.related?.length && !isPlanAsk(item) ? (
         <span className="truncate text-xs text-muted-foreground">{deliveryLabel(item)}</span>
       ) : null}

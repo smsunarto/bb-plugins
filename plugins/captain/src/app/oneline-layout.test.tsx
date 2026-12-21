@@ -638,7 +638,9 @@ let tailwindCompiler: ReturnType<typeof compileTailwind> | undefined;
 
 async function compileCss(html: string): Promise<string> {
   const tokens = new Set(
-    [...html.matchAll(/class="([^"]+)"/gu)].flatMap(([, c]) => c!.split(/\s+/u)).filter(Boolean),
+    [...html.matchAll(/class="([^"]+)"/gu)]
+      .flatMap(([, c]) => c!.replaceAll("&amp;", "&").replaceAll("&gt;", ">").split(/\s+/u))
+      .filter(Boolean),
   );
   tailwindCompiler ??= compileTailwind(
     `@import "tailwindcss";\n@theme inline { --text-2xs: 0.625rem; --text-2xs--line-height: 0.875rem; }`,
@@ -685,10 +687,11 @@ async function withRenderedPage<T>(
   try {
     const page = await context.newPage();
     await page.setContent(o.html);
-    // The fixture is static SDK markup. Attach the production refs in Chromium.
+    // Attach production refs to the static markup in React's child-first order.
+    // The inner preview establishes its scroll boundary before the body measures.
     if (o.html.includes("data-captain-body")) {
       await page.evaluate(
-        `document.querySelectorAll("[data-captain-body],[data-captain-footer],[data-plan-preview]").forEach(${String(observeBannerOverflow)})`,
+        `Array.from(document.querySelectorAll("[data-captain-body],[data-captain-footer],[data-plan-preview]")).reverse().forEach(${String(observeBannerOverflow)})`,
       );
       await page.evaluate(
         () =>
@@ -1713,6 +1716,92 @@ test.each([1, 4])("Delivered 1/2 uses only complete preview lines (%i copies)", 
   );
 });
 
+const playtest = {
+  ...F.plan,
+  id: "a1399",
+  key: "ask:a1399",
+  task: "RAM-335",
+  text: "Approve persona playtest v2 (Gamecraft completeness + Opus interviewer)",
+  detail:
+    "- Run a fresh **4-persona validation cohort** (`casual`, `hardcore`, `critique`, `expert-game-designer`) on `origin/main` through Stage 1 (blind Astra 6.3 `high`) → Stage 2 (Opus interviewer).\n- Check the vertical slice and first-time user experience with each persona.\n- Combine interview feedback and playtest transcripts in a single report.\n- Compare onboarding and progression with baseline results for each cohort.\n- Collect examples where the revised flow leaves players stuck.\n- Validate controls and input feedback across screen sizes.\n- Verify localization with a long game name 快速開始遊戲選擇遊戲難度.\n- Record observations for the next pass.\n",
+};
+
+// The SDK's TestMarkdown emits plain text. Recreate this fixture's list and
+// inline elements before measuring the same markup in Chromium.
+function renderPlaytestLists() {
+  for (const block of document.querySelectorAll('[data-testid="bb-markdown"]')) {
+    if (block.textContent !== playtest.detail) continue;
+    const list = document.createElement("ul");
+    list.style.paddingInlineStart = "1.25rem";
+    for (const line of playtest.detail.trim().split("\n")) {
+      const li = document.createElement("li");
+      for (const part of line.slice(2).split(/(`[^`]+`|\*\*[^*]+\*\*)/u)) {
+        if (part.startsWith("`") || part.startsWith("**")) {
+          const inline = document.createElement(part.startsWith("`") ? "code" : "strong");
+          inline.textContent = part.replaceAll(/[`*]/gu, "");
+          li.append(inline);
+        } else li.append(part);
+      }
+      list.append(li);
+    }
+    block.replaceChildren(list);
+  }
+}
+
+async function playtestPage(related: boolean) {
+  const notes = related
+    ? [
+        F.note("n73", "result", {
+          task: playtest.task,
+          text: "Related playtest notes",
+          detail: playtest.detail,
+        }),
+      ]
+    : [];
+  const html = await capture(renderBanner({ asks: [playtest], notes }), async () => {
+    await shows(playtest.text);
+    if (related) await expandNotes();
+    renderPlaytestLists();
+  });
+  // Start closed while retaining the mounted note for native toggles in Chromium.
+  return html.replace(' open=""', "");
+}
+
+test("the mounted RAM-335 preview clears its fade at the bottom and after content shrinks", async () => {
+  const previous = globalThis.ResizeObserver;
+  const observer = A.mockResizeObserver();
+  try {
+    const slot = renderBanner({ asks: [playtest] });
+    await shows(playtest.text);
+    const preview = document.querySelector<HTMLElement>("[data-plan-preview]")!;
+    let height = 496;
+    const readHeight = vi.fn(() => height);
+    const readViewport = vi.fn(() => 222);
+    Object.defineProperties(preview, {
+      clientHeight: { get: readViewport },
+      scrollHeight: { get: readHeight },
+    });
+    observer.notify();
+    expect(readHeight).toHaveBeenCalledTimes(1);
+    expect(readViewport).toHaveBeenCalledTimes(1);
+    expect(preview.hasAttribute("data-fade")).toBe(true);
+    preview.scrollTop = 274;
+    fireEvent.scroll(preview);
+    expect(preview.hasAttribute("data-fade")).toBe(false);
+    preview.scrollTop = 0;
+    fireEvent.scroll(preview);
+    expect(preview.hasAttribute("data-fade")).toBe(true);
+    height = 222;
+    observer.notify();
+    expect(preview.hasAttribute("data-overflow")).toBe(false);
+    expect(preview.hasAttribute("data-fade")).toBe(false);
+    slot.unmount();
+  } finally {
+    cleanup();
+    vi.stubGlobal("ResizeObserver", previous);
+  }
+});
+
 test.each([
   [390, 844, 0, 0],
   [393, 852, 59, 34],
@@ -1721,14 +1810,7 @@ test.each([
 ] as const)(
   "RAM-335 plan at %i × %i gives priority to the preview",
   async (width, height, top, bottom) => {
-    const text = "Approve persona playtest v2 (Gamecraft completeness + Opus interviewer)";
-    const detail =
-      "- Run a fresh **4-persona validation cohort** (`casual`, `hardcore`, `critique`, `expert-game-designer`) on `origin/main` through Stage 1 (blind Astra 6.3 `high`) → Stage 2 (Opus interviewer).\n" +
-      "- Check the vertical slice and first-time user experience with each persona.\n".repeat(10);
-    const body = await capture(
-      renderBanner({ asks: [{ ...F.plan, text, detail, task: "RAM-335" }] }),
-      () => shows(text),
-    );
+    const body = await playtestPage(false);
     const touch = width < 640;
     await withRenderedPage(
       {
@@ -1755,6 +1837,23 @@ test.each([
         if (height === 480) {
           expect(await preview.isVisible()).toBe(false);
         } else {
+          const chips = await preview.locator("li code").evaluateAll((nodes) =>
+            nodes.map((node) => {
+              const style = getComputedStyle(node);
+              const line = getComputedStyle(node.parentElement!);
+              return {
+                compact:
+                  parseFloat(style.fontSize) < parseFloat(line.fontSize) &&
+                  style.paddingBlock === "0px" &&
+                  style.paddingInline === "4px",
+                fits:
+                  parseFloat(style.lineHeight) <= parseFloat(line.lineHeight) &&
+                  style.overflowWrap === "anywhere" &&
+                  style.whiteSpace === "normal",
+              };
+            }),
+          );
+          expect(chips).toEqual(Array.from({ length: 6 }, () => ({ compact: true, fits: true })));
           expect(await preview.getAttribute("data-fade")).toBe("");
           await preview.evaluate((el) => (el.scrollTop = el.scrollHeight));
           await page.waitForSelector("[data-plan-preview]:not([data-fade])");
@@ -1800,6 +1899,77 @@ test.each([
             ),
           ).toBe(true);
         }
+      },
+    );
+  },
+  30000,
+);
+
+test.each([
+  [390, 844, 0, 0],
+  [393, 852, 59, 34],
+  [1280, 900, 0, 0],
+] as const)(
+  "RAM-335 related note scrolls independently of the footer at %i × %i",
+  async (width, height, top, bottom) => {
+    const html = await playtestPage(true);
+    const style = (await compileCss(html)) + CONTROLS_CSS + TOUCH_TYPE;
+    await withRenderedPage(
+      {
+        viewport: { width, height },
+        touch: width < 640,
+        html: pageHtml(
+          style,
+          html,
+          Math.min(width - 32, 720),
+          `margin:0;padding:${top}px 0 ${bottom}px`,
+        ),
+      },
+      async (page) => {
+        const body = page.locator("[data-captain-body]");
+        const footer = page.locator("[data-captain-footer]");
+        const preview = page.locator("[data-plan-preview]");
+        const summary = body.locator('summary[aria-label="Pending · 1 related note"]');
+        const pinned = await footer.boundingBox();
+        const initial = await preview.boundingBox();
+        const mode = () => body.evaluate((el) => getComputedStyle(el).overflowY);
+        expect(await mode()).toBe("visible");
+        if (width < 640) {
+          expect(initial!.height).toBeGreaterThanOrEqual(200);
+          expect(pinned!.height).toBe(146);
+        }
+        await summary.click();
+        await expect.poll(mode).toBe("auto");
+        expect(await body.getAttribute("data-overflow")).toBe("");
+        const bottomEdge = await body.evaluate((el) => {
+          el.scrollTop = el.scrollHeight;
+          return el.getBoundingClientRect().bottom;
+        });
+        expect(await body.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+        expect(bottomEdge).toBeLessThanOrEqual(pinned!.y);
+        expect(await footer.boundingBox()).toEqual(pinned);
+        const end = width < 640 ? page.getByRole("button", { name: "Read full plan" }) : preview;
+        const box = (await end.boundingBox())!;
+        expect(box.y + box.height).toBeLessThanOrEqual(bottomEdge + 1);
+        await end.click({ trial: true });
+        await summary.click();
+        await expect.poll(mode).toBe("visible");
+        expect(await preview.boundingBox()).toEqual(initial);
+
+        // A row can mount empty, grow without resizing its flex parent, then disappear.
+        await body.evaluate(async (el) => {
+          el.firstElementChild!.append(document.createElement("div"));
+          await new Promise<void>((resolve) =>
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+          );
+        });
+        expect(await mode()).toBe("visible");
+        await body.evaluate((el) =>
+          el.firstElementChild!.lastElementChild!.setAttribute("style", "min-height:800px"),
+        );
+        await expect.poll(mode).toBe("auto");
+        await body.evaluate((el) => el.firstElementChild!.lastElementChild!.remove());
+        await expect.poll(mode).toBe("visible");
       },
     );
   },
