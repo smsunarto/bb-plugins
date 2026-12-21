@@ -26,6 +26,17 @@ async function build(source: string): Promise<string> {
 
 const filler = "x".repeat(140);
 
+test("agrees with bb's nearest unclaimed name even when a global pairing exists", () => {
+  // bb gives the root at 40 the nearer name at 61. Only the name at 0
+  // remains, too far from 142. A different assignment would hide bb's warning.
+  const js =
+    "data-bb-plugin".padEnd(40) +
+    "data-bb-plugin-root".padEnd(21) +
+    "data-bb-plugin".padEnd(81) +
+    "data-bb-plugin-root";
+  expect(findUnnamedPluginRoots(js)).toEqual([142]);
+});
+
 test("a comment between a named mount's attributes passes once built", async () => {
   const source = `export const rootProps = (id: string) => ({
     "data-bb-plugin-root": "",

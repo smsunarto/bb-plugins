@@ -16,6 +16,7 @@
         "@vitest/coverage-v8": "4.1.11",
         "effect": "4.1.0",
         "lefthook": "2.1.12",
+        "lightningcss": "1.33.0",
         "oxfmt": "^0.64.0",
         "oxlint": "1.90.0",
         "oxlint-plugin-complexity": "^2.1.8",
