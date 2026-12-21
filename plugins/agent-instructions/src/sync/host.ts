@@ -5,7 +5,7 @@ import type {
 } from "@get-bb/plugin-sdk/host";
 import { join } from "node:path";
 import { publishDevin, resolveDevinDir } from "../devin/publish.ts";
-import type { syncHostSignals } from "./host-contract.ts";
+import type { MirrorOps, syncHostSignals } from "./host-contract.ts";
 import {
   DEFAULT_SYNC_IO_CONCURRENCY,
   deleteSyncFileAndPrune,
@@ -254,19 +254,7 @@ export function createSyncHostHandlers(options: { devinDir?: string | null } = {
       return { files, missing };
     },
 
-    async mirrorApplyOps(
-      input: {
-        writes: {
-          path: string;
-          executable: boolean;
-          base64: string;
-          expectedSha256: string | null;
-        }[];
-        deletes: { path: string; expectedSha256: string }[];
-        includeManifest?: boolean;
-      },
-      context: Context,
-    ) {
+    async mirrorApplyOps(input: MirrorOps, context: Context) {
       throwIfAborted(context.signal);
       const { mirrorDir, tmpDir } = pathsFor(context);
       await ensureSourceFolders(mirrorDir);
@@ -288,7 +276,10 @@ export function createSyncHostHandlers(options: { devinDir?: string | null } = {
               state.statCache.delete(op.path);
               return;
             }
-            if (current.sha256 !== op.expectedSha256) {
+            if (
+              current.sha256 !== op.expectedSha256 ||
+              current.executable !== op.expectedExecutable
+            ) {
               conflicts.push(op.path);
               return;
             }
@@ -307,7 +298,10 @@ export function createSyncHostHandlers(options: { devinDir?: string | null } = {
             throwIfAborted(context.signal);
             const current = await readSyncFile(mirrorDir, op.path);
             const currentSha = current?.sha256 ?? null;
-            if (currentSha !== op.expectedSha256) {
+            if (
+              currentSha !== op.expectedSha256 ||
+              (current?.executable ?? null) !== op.expectedExecutable
+            ) {
               conflicts.push(op.path);
               return;
             }

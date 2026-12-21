@@ -270,10 +270,12 @@ class MirrorSyncManager {
   }) {
     const { hostId, plan, extraConflictPushes, snapshotManifest, signal } = args;
     const writeSpecs = buildPushWriteSpecs(plan.pushWrites, extraConflictPushes, snapshotManifest);
-    const deletes = plan.pushDeletes.map((d) => ({
-      path: d.path,
-      expectedSha256: d.expectedHostSha256,
-    }));
+    const deletes = plan.pushDeletes.flatMap(({ path, expectedHostSha256 }) => {
+      const snapshot = snapshotManifest[path];
+      return snapshot
+        ? [{ path, expectedSha256: expectedHostSha256, expectedExecutable: snapshot.executable }]
+        : [];
+    });
     if (writeSpecs.length === 0 && deletes.length === 0) {
       return {
         applied: new Set<string>(),

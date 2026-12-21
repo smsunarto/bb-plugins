@@ -45,11 +45,13 @@ export type ClassifiedPulls = {
 export type PushWriteSpec = {
   path: string;
   expectedSha256: string | null;
+  expectedExecutable: boolean | null;
 };
 
 export type PushDeleteSpec = {
   path: string;
   expectedSha256: string;
+  expectedExecutable: boolean;
 };
 
 export type PushBatchResult = {
@@ -84,15 +86,17 @@ export class HostSlotSemaphore {
     throwIfAborted(signal);
     if (this.active >= this.maxConcurrent) {
       await this.acquire(signal);
+    } else {
+      this.active++;
     }
-    this.active++;
     try {
       throwIfAborted(signal);
       return await task();
     } finally {
-      this.active--;
+      // Transfer the permit before the waiter resumes in a later microtask.
       const next = this.waiters.shift();
       if (next) next();
+      else this.active--;
     }
   }
 
@@ -220,12 +224,10 @@ async function sendWriteBatches(args: {
   signal?: AbortSignal;
 }): Promise<void> {
   const { host, hostId, sourceDir, writeSpecs, outcome, signal } = args;
-  let current: {
-    path: string;
+  let current: (PushWriteSpec & {
     executable: boolean;
     base64: string;
-    expectedSha256: string | null;
-  }[] = [];
+  })[] = [];
   let currentBytes = 0;
 
   const flushWrites = async (includeManifest: boolean) => {
@@ -251,10 +253,9 @@ async function sendWriteBatches(args: {
       await flushWrites(false);
     }
     current.push({
-      path: spec.path,
+      ...spec,
       executable: read.executable,
       base64: read.bytes.toString("base64"),
-      expectedSha256: spec.expectedSha256,
     });
     currentBytes += read.bytes.length;
   }
@@ -475,7 +476,11 @@ export function buildPushWriteSpecs(
   const seen = new Set<string>();
   for (const op of pushWrites) {
     seen.add(op.path);
-    specs.push({ path: op.path, expectedSha256: op.expectedHostSha256 });
+    specs.push({
+      path: op.path,
+      expectedSha256: op.expectedHostSha256,
+      expectedExecutable: snapshotManifest[op.path]?.executable ?? null,
+    });
   }
   for (const conflictPath of extraConflictPushes) {
     if (seen.has(conflictPath)) continue;
@@ -483,6 +488,7 @@ export function buildPushWriteSpecs(
     specs.push({
       path: conflictPath,
       expectedSha256: snapshotManifest[conflictPath]?.sha256 ?? null,
+      expectedExecutable: snapshotManifest[conflictPath]?.executable ?? null,
     });
   }
   return specs;

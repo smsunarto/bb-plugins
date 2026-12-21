@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
@@ -24,6 +24,7 @@ import { syncManifestSchema } from "./host-contract.ts";
 import { hostContract, hostSignals } from "../host-contract.ts";
 import { openSourceStore } from "../source/store.ts";
 import { openSyncManager } from "./manager.ts";
+import { HostSlotSemaphore } from "./transfer.ts";
 import { disposeSyncHost, syncHostHandlers } from "./host.ts";
 
 const cleanup: Array<() => Promise<unknown>> = [];
@@ -109,6 +110,102 @@ async function setupTwoHostEnv() {
     otherHarness,
   };
 }
+
+test("a released host slot belongs to the waiting host before a new arrival", async () => {
+  const gate = new HostSlotSemaphore(1);
+  let release!: () => void;
+  const second = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const order: string[] = [];
+  const a = gate.run(() => Promise.resolve());
+  const b = gate.run(() => {
+    order.push("queued");
+    return second;
+  });
+  const c = Promise.resolve().then(() =>
+    gate.run(async () => {
+      order.push("late");
+    }),
+  );
+  await a;
+  await Promise.resolve();
+  try {
+    expect(order).toEqual(["queued"]);
+  } finally {
+    release();
+    await Promise.all([b, c]);
+  }
+  expect(order).toEqual(["queued", "late"]);
+});
+
+test("a mode-only edit after the mirror snapshot prevents deletion and replacement", async () => {
+  const { macHarness, macMirrorDir } = await setupTwoHostEnv();
+  const path = "skills/example/run.sh";
+  const file = join(macMirrorDir, path);
+  await writeText(file, "original");
+  await chmod(file, 0o644);
+  const before = await readSyncFile(macMirrorDir, path);
+  if (!before) throw new Error("no mirror fixture");
+  const expected = { path, expectedSha256: before.sha256, expectedExecutable: before.executable };
+  await chmod(file, 0o755);
+  const write = { ...expected, base64: Buffer.from("next").toString("base64"), executable: false };
+  for (const ops of [
+    { writes: [write], deletes: [] },
+    { writes: [], deletes: [expected] },
+  ]) {
+    const answer = await macHarness.experimental_call("mirrorApplyOps", ops);
+    expect(answer.conflicts).toEqual([path]);
+    expect(await readFile(file, "utf8")).toBe("original");
+    expect((await readSyncFile(macMirrorDir, path))?.executable).toBe(true);
+  }
+  const retry = await macHarness.experimental_call("mirrorApplyOps", {
+    writes: [],
+    deletes: [{ ...expected, expectedExecutable: true }],
+  });
+  expect(retry.applied).toEqual([path]);
+  expect(existsSync(file)).toBe(false);
+});
+
+test("removing the last rule offline advances the revision exactly once across reopens", async () => {
+  const dataDir = await makeTemp("rule-reopen-");
+  const { bb, harness } = createFakePluginHost({ pluginId: "agent-instructions", dataDir });
+  cleanup.push(() => harness.lifecycle.dispose());
+  const start = async () => {
+    const store = openSourceStore(bb);
+    await store.load();
+    return store;
+  };
+  const one = await start();
+  const rules = [
+    {
+      id: "a",
+      name: "a",
+      instructions: "alpha",
+      enabled: true,
+      when: { projects: [], providers: [], hosts: [], models: [] },
+    },
+  ];
+  const initial = await one.saveRules(rules, one.rulesState().revision);
+  one.dispose();
+  await one.idle();
+  await rm(join(dataDir, "plugins/agent-instructions/source/rules/a.md"));
+  const two = await start();
+  try {
+    expect(two.rulesState().revision).toBe(initial.revision + 1);
+    expect((await two.saveRules(rules, initial.revision)).saved).toBe(false);
+  } finally {
+    two.dispose();
+    await two.idle();
+  }
+  const three = await start();
+  try {
+    expect(three.rulesState()).toMatchObject({ rules: [], revision: initial.revision + 1 });
+  } finally {
+    three.dispose();
+    await three.idle();
+  }
+});
 
 test("two-way sync propagates server edits to mirrors and mirror edits back to server, prompt, and other mirrors", async () => {
   const { harness, serverDataDir, serverSourceDir, macMirrorDir, otherMirrorDir } =
@@ -524,6 +621,7 @@ test("walkSyncTree, mirrorApplyOps, and runWithConcurrency respect AbortSignal a
             executable: false,
             base64: Buffer.from("nope").toString("base64"),
             expectedSha256: null,
+            expectedExecutable: null,
           },
         ],
         deletes: [],
