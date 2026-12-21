@@ -293,6 +293,27 @@ describe("grouping and messages", () => {
 });
 
 describe("editsPatch", () => {
+  it.each(["\n", "\r\n"])("distinguishes deleting content, a separator and a whole line (%j)", (eol) => {
+    const source = `first${eol}second${eol}`;
+    const remove = (start: number, end: number) => editsPatch(source, "f", [
+      { start: { offset: start }, end: { offset: end }, text: "" },
+    ]);
+    expect(remove(0, 5)).toContain(`-first${eol}+${eol} second`);
+    expect(remove(5, 5 + eol.length)).toContain(`-first${eol}-second${eol}+firstsecond`);
+    expect(remove(0, 5 + eol.length)).toContain(`@@ -1,2 +1,1 @@\n-first${eol} second`);
+  });
+
+  it("uses the final newline marker on the correct side, outside the line count", () => {
+    const patch = (source: string, text: string) => editsPatch(source, "f", [
+      { start: { offset: 0 }, end: { offset: source.length }, text },
+    ]);
+    const marker = "\\ No newline at end of file";
+    expect(patch("a", "b\n")).toContain(`@@ -1,1 +1,1 @@\n-a\n${marker}\n+b`);
+    expect(patch("a\n", "b")).toContain(`@@ -1,1 +1,1 @@\n-a\n+b\n${marker}`);
+    expect(patch("a\n", "")).toContain("@@ -1,1 +0,0 @@\n-a");
+    expect(patch("", "a\n")).toContain("@@ -0,0 +1,1 @@\n+a");
+  });
+
   it("joins nearby edits in one hunk and keeps far ones apart", () => {
     const source = Array.from({ length: 30 }, (_, index) => `line ${index + 1}`).join("\n");
     const patch = editsPatch(source, "f.txt", [
@@ -306,6 +327,7 @@ describe("editsPatch", () => {
   });
 
   it("refuses edits outside the file or overlapping", () => {
+    expect(editsPatch("abc", "f", [{ start: { offset: -1 }, end: { offset: 2 }, text: "" }])).toBeNull();
     expect(editsPatch("a\nb", "f", [{ start: { offset: 10 }, end: { offset: 11 }, text: "" }])).toBeNull();
     expect(
       editsPatch("abcdef", "f", [

@@ -1085,7 +1085,11 @@ function lineStarts(source: string): number[] {
 }
 
 function toOffset(position: FilePosition, starts: readonly number[], length: number): number | null {
-  if ("offset" in position) return position.offset <= length ? position.offset : null;
+  if ("offset" in position) {
+    const { offset } = position;
+    return Number.isInteger(offset) && offset >= 0 && offset <= length ? offset : null;
+  }
+  if (!Number.isInteger(position.line) || !Number.isInteger(position.column) || position.line < 1 || position.column < 1) return null;
   if (position.line === starts.length + 1 && position.column === 1) return length;
   const start = starts[position.line - 1];
   if (start === undefined) return null;
@@ -1096,6 +1100,16 @@ function toOffset(position: FilePosition, starts: readonly number[], length: num
 
 /** Lines of context around each change in a fix's patch. */
 const PATCH_CONTEXT = 2;
+
+/** Diff lines carry CR as content. A final LF terminates the preceding
+ * line, while an absent LF needs a marker outside the hunk's line count. */
+function patchLines(text: string): string[] {
+  if (!text) return [];
+  const lines = text.split("\n");
+  if (text.endsWith("\n")) lines.pop();
+  else lines[lines.length - 1] += "\n\\ No newline at end of file";
+  return lines;
+}
 
 /**
  * A unified patch for `edits` applied to `source` (the file at `path`), one
@@ -1125,12 +1139,14 @@ export function editsPatch(source: string, path: string, edits: readonly TextEdi
     }
     return low; // 0-based
   };
-  const oldLines = source.split("\n");
+  const oldLines = patchLines(source);
+  const lastLine = Math.max(0, oldLines.length - 1);
   // Runs of edits whose touched lines are within 2 × context of each other share a hunk.
   const clusters: { first: number; last: number; edits: typeof resolved }[] = [];
   for (const edit of resolved) {
-    const first = lineOf(edit.start);
-    const last = lineOf(Math.max(edit.start, edit.end - (edit.end > edit.start && source[edit.end - 1] === "\n" ? 1 : 0)));
+    const first = Math.min(lineOf(edit.start), lastLine);
+    // Consuming a newline can join the next line to a partial first line.
+    const last = Math.min(lineOf(edit.end), lastLine);
     const previous = clusters.at(-1);
     if (previous !== undefined && first - previous.last <= PATCH_CONTEXT * 2) {
       previous.last = Math.max(previous.last, last);
@@ -1141,25 +1157,31 @@ export function editsPatch(source: string, path: string, edits: readonly TextEdi
   let shift = 0;
   for (const cluster of clusters) {
     const from = Math.max(0, cluster.first - PATCH_CONTEXT);
-    const to = Math.min(oldLines.length - 1, cluster.last + PATCH_CONTEXT);
     const regionStart = starts[cluster.first]!;
-    const regionEnd = cluster.last + 1 < starts.length ? starts[cluster.last + 1]! - 1 : source.length;
+    const regionEnd = starts[cluster.last + 1] ?? source.length;
     let changed = "";
     let cursor = regionStart;
     for (const edit of cluster.edits) {
       changed += source.slice(cursor, edit.start) + edit.text;
-      cursor = Math.max(cursor, edit.end);
+      cursor = edit.end;
     }
-    changed += source.slice(cursor, Math.max(cursor, regionEnd));
+    changed += source.slice(cursor, regionEnd);
     const removed = oldLines.slice(cluster.first, cluster.last + 1);
-    const added = changed === "" && removed.length > 0 && cluster.edits.every((edit) => edit.text === "") ? [] : changed.split("\n");
+    const added = patchLines(changed);
+    // A whole-line deletion or replacement can leave the following line
+    // intact. Use it as context instead of showing it as another edit.
+    while (removed.length > 1 && removed.at(-1) === added.at(-1)) {
+      removed.pop();
+      added.pop();
+    }
     const before = oldLines.slice(from, cluster.first);
-    const after = oldLines.slice(cluster.last + 1, to + 1);
+    const next = cluster.first + removed.length;
+    const after = oldLines.slice(next, next + PATCH_CONTEXT);
     const oldCount = before.length + removed.length + after.length;
     const newCount = before.length + added.length + after.length;
     hunks.push(
       [
-        `@@ -${from + 1},${oldCount} +${from + 1 + shift},${newCount} @@`,
+        `@@ -${from + (oldCount ? 1 : 0)},${oldCount} +${from + shift + (newCount ? 1 : 0)},${newCount} @@`,
         ...before.map((line) => ` ${line}`),
         ...removed.map((line) => `-${line}`),
         ...added.map((line) => `+${line}`),
