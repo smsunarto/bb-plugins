@@ -2060,7 +2060,7 @@ describe("a plan ask", () => {
     U.hasText(card, "Approve the plan for plan asks", "BBP-268");
     const preview = card.querySelector<HTMLElement>("[data-plan-preview]");
     U.hasText(preview!, "Add the kind.");
-    expect(preview?.className).toContain("rounded-lg border border-border p-3");
+    expect(preview?.parentElement?.className).toContain("rounded-lg border border-border");
     expect(preview?.querySelector("[class*=line-clamp-5]")).toBeNull();
     // While bb's Markdown loads, a hidden copy of the shown lines holds the box's
     // height; the browser wraps it at the box's width inside the preview.

@@ -421,36 +421,73 @@ export function planReserve(content: string, lines: number): PlanReserveLine[] {
   return shown;
 }
 
-function PlanPreview({ id, content, open }: { id: string; content: string; open: boolean }) {
+const PLAN_CODE =
+  "[&_:not(pre)>code]:rounded-sm! [&_:not(pre)>code]:bg-muted/60! [&_:not(pre)>code]:px-1! [&_:not(pre)>code]:py-0! [&_:not(pre)>code]:text-[0.85em]! [&_:not(pre)>code]:leading-[inherit]! [&_:not(pre)>code]:whitespace-normal! [&_:not(pre)>code]:wrap-anywhere!";
+
+function PlanPreview({
+  id,
+  content,
+  open,
+  expand,
+}: {
+  id: string;
+  content: string;
+  open: boolean;
+  expand?: () => void;
+}) {
   const reserve = useMemo(
     () => planReserve(content, open ? PLAN_OPEN_LINES : PLAN_PREVIEW_LINES),
     [content, open],
   );
   return (
-    <div
-      id={id}
-      data-plan-preview=""
-      data-captain-prose=""
-      className={cn(
-        "min-w-0 rounded-lg border border-border p-3 text-sm leading-relaxed wrap-anywhere [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
-        "overflow-y-auto",
-        open ? "max-h-[24lh]" : "max-h-[12lh]",
-      )}
-    >
-      <Markdown content={content} className={READABLE} />
-      <div aria-hidden data-plan-reserve="" className="invisible hidden [[aria-busy=true]+&]:block">
-        <div className={cn(READABLE, "break-words whitespace-pre-wrap")}>
-          {reserve.map((line) => (
-            // bb's Markdown gives a heading these margins; other blocks have none collapsed.
-            <div
-              key={line.at}
-              className={line.heading ? "mt-4 mb-2 font-semibold first:mt-0" : undefined}
-            >
-              {line.text}
+    <div className="flex min-h-0 min-w-0 flex-col rounded-lg border border-border">
+      <div
+        id={id}
+        ref={observeBannerOverflow}
+        data-plan-preview=""
+        data-captain-prose=""
+        className={cn(
+          PANEL_SCROLL,
+          PLAN_CODE,
+          FOCUS_OUTLINE,
+          "min-h-11 px-3 py-2.5 text-sm leading-relaxed wrap-anywhere data-[fade]:[mask-image:linear-gradient(black_calc(100%_-_2rem),transparent)]",
+          open ? "max-h-[24lh]" : "max-h-[12lh]",
+          // With the keyboard up, keep the full-plan trigger instead of a single faded line.
+          expand && "max-sm:max-h-[280px] max-sm:[@media(max-height:550px)]:hidden",
+        )}
+      >
+        <div>
+          <Markdown content={content} className={READABLE} />
+          <div
+            aria-hidden
+            data-plan-reserve=""
+            className="invisible hidden [[aria-busy=true]+&]:block"
+          >
+            <div className={cn(READABLE, "break-words whitespace-pre-wrap")}>
+              {reserve.map((line) => (
+                // bb's Markdown gives a heading these margins; other blocks have none collapsed.
+                <div
+                  key={line.at}
+                  className={line.heading ? "mt-4 mb-2 font-semibold first:mt-0" : undefined}
+                >
+                  {line.text}
+                </div>
+              ))}
             </div>
-          ))}
+          </div>
         </div>
       </div>
+      {expand && (
+        <CompactButton
+          type="button"
+          variant="ghost"
+          size="sm"
+          className={cn(TAP, FOCUS_OUTLINE, "shrink-0 sm:hidden")}
+          onClick={expand}
+        >
+          Read full plan <Icon name="ArrowUpRight" aria-hidden className="size-3.5!" />
+        </CompactButton>
+      )}
     </div>
   );
 }
@@ -511,12 +548,18 @@ function renderDetail(model: AskCardModel, content: string, onToggleGone: () => 
     <div
       data-plan-preview={model.plan ? "" : undefined}
       data-captain-prose=""
-      className="min-w-0 text-sm leading-relaxed"
+      className={cn("min-w-0 text-sm leading-relaxed wrap-anywhere", model.plan && PLAN_CODE)}
     >
       <Markdown content={content} />
     </div>
   ) : model.plan ? (
-    <PlanPreview key={item.key} id={model.plan.id} content={content} open={model.plan.open} />
+    <PlanPreview
+      key={item.key}
+      id={model.plan.id}
+      content={content}
+      open={model.plan.open}
+      expand={isPlanAsk(item) ? () => openDeck(model.captainId, item.key) : undefined}
+    />
   ) : (
     <Detail
       key={item.key}
@@ -550,6 +593,7 @@ function QueueBody({ model, onToggleGone }: { model: AskCardModel; onToggleGone:
       className={cn(
         "col-start-2 min-w-0 max-sm:col-span-2 max-sm:col-start-1",
         model.detail && "flex flex-col gap-2",
+        isPlanAsk(item) && !model.full && "min-h-0",
       )}
     >
       {model.detail ? (
@@ -784,6 +828,8 @@ function RelatedNotesDisclosure({
 }: RelatedNotesProps & { notes: NoteItem[] }) {
   const see = useSeeNote(captainId);
   const [open, setOpen] = useState(false);
+  const count = `${notes.length} related ${notes.length === 1 ? "note" : "notes"}`;
+  const label = `${deliveryLabel(item)} · ${count}`;
   return (
     <details
       className="col-span-full min-w-0 text-xs"
@@ -792,8 +838,12 @@ function RelatedNotesDisclosure({
         if (event.currentTarget.open) notes.forEach(see);
       }}
     >
-      <summary className="min-h-11 cursor-pointer truncate leading-[44px]">
-        {deliveryLabel(item)} · {notes.length} related {notes.length === 1 ? "note" : "notes"}
+      <summary
+        className="min-h-11 cursor-pointer truncate leading-[44px]"
+        title={label}
+        aria-label={label}
+      >
+        {isPlanAsk(item) ? count : label}
       </summary>
       {open
         ? notes.map((note) => (
@@ -1030,6 +1080,7 @@ function renderCard(state: QueueState, props: QueueProps, activeModel: AskCardMo
       data-captain-deck={deck ? "" : undefined}
       className={cn(
         FRAME_CLASS_NAME,
+        !deck && isPlanAsk(current) && "max-sm:max-h-[min(510px,68dvh)]",
         !deck && "h-auto",
         deck
           ? "min-h-0 flex-1 rounded-none bg-popover focus-visible:outline-none"
@@ -1098,12 +1149,39 @@ const shortFooter = (item: QueueItem) =>
 export function observeBannerOverflow(viewport: HTMLElement | null) {
   const content = viewport?.firstElementChild;
   if (!viewport || !content || typeof ResizeObserver === "undefined") return;
-  const observer = new ResizeObserver(() => {
-    viewport.toggleAttribute("data-overflow", viewport.scrollHeight > viewport.clientHeight);
-  });
+  const preview = viewport.hasAttribute("data-plan-preview");
+  const sync = () => {
+    const remaining = viewport.scrollHeight - viewport.clientHeight;
+    const fade = preview && remaining - viewport.scrollTop > 1;
+    viewport.toggleAttribute("data-overflow", remaining > 0);
+    if (preview) viewport.toggleAttribute("data-fade", fade);
+  };
+  if (preview) viewport.addEventListener("scroll", sync);
+  const observer = new ResizeObserver(sync);
   observer.observe(viewport);
   observer.observe(content);
-  return () => observer.disconnect();
+
+  // A shrinking plan body can stay exactly the same size as its viewport
+  // while a disclosure grows past both. Track its rows, including late mounts.
+  const rows = viewport.hasAttribute("data-captain-body")
+    ? new MutationObserver((records) => {
+        for (const record of records) {
+          for (const node of record.removedNodes)
+            if (node instanceof Element) observer.unobserve(node);
+          for (const node of record.addedNodes) if (node instanceof Element) observer.observe(node);
+        }
+        sync();
+      })
+    : null;
+  if (rows) {
+    for (const row of content.children) observer.observe(row);
+    rows.observe(content, { childList: true });
+  }
+  return () => {
+    rows?.disconnect();
+    observer.disconnect();
+    viewport.removeEventListener("scroll", sync);
+  };
 }
 const PANEL_SCROLL =
   "min-w-0 data-[overflow]:overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden";
@@ -1121,22 +1199,62 @@ function footerLayout(item: QueueItem, deck: boolean) {
   );
 }
 
-function renderPanel(state: QueueState, props: QueueProps, card: AskCardModel) {
-  const { captainId, reads } = props;
-  const {
-    deck,
-    showHeader,
-    multiple,
-    id,
-    panel,
-    opener,
-    onToggleGone,
-    dismissal,
-    recordAnswer,
-    focusReturnRef,
-  } = state;
-  const roomy = actionable(card.item);
+function renderPanelHeading(
+  state: QueueState,
+  props: QueueProps,
+  card: AskCardModel,
+  preview: boolean,
+) {
+  const { deck, multiple, opener, showHeader, onToggleGone } = state;
   const headerIcon = multiple || deck;
+  const related = (
+    <RelatedNotes captainId={props.captainId} item={card.item} dismiss={state.dismissal.dismiss} />
+  );
+  const roomy = actionable(card.item);
+  return (
+    <>
+      <Icon
+        name={BANNER_ICONS[card.kind]}
+        aria-hidden
+        className={cn(
+          "mt-px size-3.5 shrink-0",
+          headerIcon && "invisible max-sm:hidden",
+          bannerIcon(card.item).tone,
+          roomy && "hidden",
+        )}
+      />
+      <div
+        className={cn(
+          "flex min-w-0 items-center gap-1",
+          preview && "shrink-0",
+          preview && "max-sm:[@media(max-height:550px)]:[&_[data-testid=captain-meta]]:hidden",
+          (roomy || headerIcon) && "max-sm:col-span-full",
+        )}
+      >
+        <Heading
+          now={props.now}
+          compact={!deck && multiple}
+          model={card}
+          related={preview && card.item.related?.length ? related : null}
+          reads={props.reads}
+          onToggleGone={onToggleGone}
+        />
+        {!showHeader &&
+          (preview ? <div className="self-start max-sm:hidden">{opener}</div> : opener)}
+      </div>
+      {!preview && related}
+    </>
+  );
+}
+
+function renderPanel(state: QueueState, props: QueueProps, card: AskCardModel) {
+  const { captainId } = props;
+  const { deck, id, panel, onToggleGone, recordAnswer, focusReturnRef } = state;
+  const roomy = actionable(card.item);
+  const preview = !deck && isPlanAsk(card.item) && !!card.detail;
+  // Fit the preview until the plan or a related disclosure opens. Then
+  // scroll the whole body so neither section shrinks to an unusable sliver.
+  const fitPreview = preview && !card.planOpen;
   return (
     <div
       id={`${id}-panel`}
@@ -1154,6 +1272,7 @@ function renderPanel(state: QueueState, props: QueueProps, card: AskCardModel) {
         ref={observeBannerOverflow}
         className={cn(
           PANEL_SCROLL,
+          fitPreview && "flex flex-col",
           // Reserve the question and disclosure when the keyboard shortens
           // the viewport. The action list scrolls in the remaining space.
           "min-h-0 flex-auto [@media(max-height:640px)]:min-h-[min(5.5rem,50%)]",
@@ -1162,35 +1281,11 @@ function renderPanel(state: QueueState, props: QueueProps, card: AskCardModel) {
         <div
           className={cn(
             roomy ? "flex min-w-0 shrink-0 flex-col gap-3" : CARD_GRID,
+            fitPreview && "min-h-0 shrink max-sm:gap-1.5 has-[details[open]]:shrink-0",
             deck && "gap-y-4 max-sm:gap-y-3",
           )}
         >
-          <Icon
-            name={BANNER_ICONS[card.kind]}
-            aria-hidden
-            className={cn(
-              "mt-px size-3.5 shrink-0",
-              headerIcon && "invisible max-sm:hidden",
-              bannerIcon(card.item).tone,
-              roomy && "hidden",
-            )}
-          />
-          <div
-            className={cn(
-              "flex min-w-0 items-center gap-1",
-              (roomy || headerIcon) && "max-sm:col-span-full",
-            )}
-          >
-            <Heading
-              now={props.now}
-              compact={!deck && multiple}
-              model={card}
-              reads={reads}
-              onToggleGone={onToggleGone}
-            />
-            {!showHeader && opener}
-          </div>
-          <RelatedNotes captainId={captainId} item={card.item} dismiss={dismissal.dismiss} />
+          {renderPanelHeading(state, props, card, preview)}
           <QueueBody model={card} onToggleGone={onToggleGone} />
           {card.item.kind === "note" && (
             <ReportPreview captainId={captainId} evidence={card.item.evidence} />
@@ -1437,7 +1532,7 @@ function PlanToggleButton(p: {
       tone={ghost ? "muted" : undefined}
       className={
         ghost
-          ? cn(PLAN_GHOST_CLASS, "max-sm:col-span-2")
+          ? cn(PLAN_GHOST_CLASS, "max-sm:col-span-2", p.compact && "max-sm:hidden")
           : cn(
               BANNER_CONTROL,
               MOBILE_ANSWER,
@@ -1562,11 +1657,11 @@ function QueueAskFooter({
 
 const ANSWERS_BASE = "flex items-center gap-1.5";
 const DIRECT_OWN_ROW = "max-sm:col-span-full sm:@max-2xl:basis-full sm:@max-2xl:justify-center";
-const renderSnoozeTrigger = (ship: boolean) => (
+const renderSnoozeTrigger = (ship: boolean, quiet: boolean) => (
   <BannerButton
     action
     size="sm"
-    variant={ship ? "ghost" : "outline"}
+    variant={quiet ? "ghost" : "outline"}
     tone={ship ? "muted" : undefined}
     className={cn(
       "shrink-0 whitespace-nowrap text-muted-foreground hover:text-foreground max-sm:px-2",
@@ -1617,9 +1712,56 @@ const renderOtherButton = (
   </BannerButton>
 );
 
-function AnswerRow({ model }: { model: AskCardModel }) {
-  const { item, kind, actions, focusOther, later, dismiss, draft, setOther, pending } = model;
+function renderAnswers(model: AskCardModel, openOther: (prefill?: string) => void) {
+  const { item, kind, actions, focusOther } = model;
   const plan = footerPlan(model);
+  const roomy = actionable(item);
+  return actions.length > 0 || plan ? (
+    <div
+      data-captain-answers=""
+      className={
+        roomy
+          ? cn(
+              "flex min-w-0 flex-col gap-2",
+              isPlanAsk(item) && "max-sm:grid max-sm:grid-cols-2 max-sm:gap-1.5",
+            )
+          : cn(ANSWERS_BASE, "min-w-0 flex-wrap max-sm:contents")
+      }
+    >
+      {actions.map((action) => (
+        <ActionButton
+          key={`${action.direct ? "direct" : "answer"}:${action.label}`}
+          action={action}
+          bannerKind={kind}
+          onPrefill={openOther}
+          controlRef={action.restoresFocus ? focusOther : undefined}
+          className={
+            roomy
+              ? cn(
+                  "focus-visible:-outline-offset-4! focus-visible:outline-current! focus-visible:outline-2 focus-visible:outline-solid h-auto w-full min-w-0 justify-start py-2 text-left text-sm max-sm:justify-start max-sm:py-2 @2xl:max-w-full",
+                  isPlanAsk(item) && "max-sm:justify-center",
+                  isPlanAsk(item) &&
+                    (action.direct || action.label === PLAN_APPROVE) &&
+                    "max-sm:col-span-full",
+                )
+              : undefined
+          }
+        />
+      ))}
+      {plan &&
+        (isPlanAsk(item) ? (
+          <div className="max-sm:hidden [&>button]:w-full">
+            <PlanToggleButton plan={plan} />
+          </div>
+        ) : (
+          <PlanToggleButton plan={plan} spanFull={actions.length % 2 === 0} />
+        ))}
+    </div>
+  ) : null;
+}
+
+function AnswerRow({ model }: { model: AskCardModel }) {
+  const { item, kind, focusOther, later, dismiss, draft, setOther, pending } = model;
   if (item.kind === "ask" && (item.answer !== null || pending)) {
     const status = sendingText(item.answer);
     return (
@@ -1637,39 +1779,17 @@ function AnswerRow({ model }: { model: AskCardModel }) {
       data-captain-answer-row=""
       className={
         roomy
-          ? "flex w-full min-w-0 flex-col gap-2"
+          ? cn(
+              "flex w-full min-w-0 flex-col gap-2",
+              isPlanAsk(item) && "max-sm:[@media(max-height:550px)]:gap-1.5",
+            )
           : cn(
               ANSWER_ROW,
               "sm:flex-wrap sm:items-center max-sm:flex-col max-sm:items-stretch max-sm:gap-1",
             )
       }
     >
-      {actions.length > 0 || plan ? (
-        <div
-          data-captain-answers=""
-          className={
-            roomy
-              ? "flex min-w-0 flex-col gap-2"
-              : cn(ANSWERS_BASE, "min-w-0 flex-wrap max-sm:contents")
-          }
-        >
-          {actions.map((action) => (
-            <ActionButton
-              key={`${action.direct ? "direct" : "answer"}:${action.label}`}
-              action={action}
-              bannerKind={kind}
-              onPrefill={openOther}
-              controlRef={action.restoresFocus ? focusOther : undefined}
-              className={
-                roomy
-                  ? "focus-visible:-outline-offset-4! focus-visible:outline-current! focus-visible:outline-2 focus-visible:outline-solid h-auto w-full min-w-0 justify-start py-2 text-left text-sm max-sm:justify-start max-sm:py-2 @2xl:max-w-full"
-                  : undefined
-              }
-            />
-          ))}
-          {plan ? <PlanToggleButton plan={plan} spanFull={actions.length % 2 === 0} /> : null}
-        </div>
-      ) : null}
+      {renderAnswers(model, openOther)}
       <div
         data-captain-secondary-actions=""
         className={
@@ -1678,7 +1798,7 @@ function AnswerRow({ model }: { model: AskCardModel }) {
             : "flex min-w-0 flex-wrap items-center gap-1.5 max-sm:grid max-sm:w-full max-sm:grid-cols-2 max-sm:gap-1"
         }
       >
-        <SnoozeMenu onSnooze={later} trigger={renderSnoozeTrigger(ship)} />
+        <SnoozeMenu onSnooze={later} trigger={renderSnoozeTrigger(ship, ship || isPlanAsk(item))} />
         <DismissButton
           onDismiss={() => dismiss()}
           quiet={roomy}
@@ -1910,7 +2030,17 @@ function renderHeadingText(text: string, taskKey: string | null, full?: boolean)
     </p>
   );
 }
-function ActionMetadata({ item, reads, now }: { item: QueueItem; reads: QueueReads; now: number }) {
+function ActionMetadata({
+  item,
+  reads,
+  now,
+  related,
+}: {
+  item: QueueItem;
+  reads: QueueReads;
+  now: number;
+  related: ReactNode;
+}) {
   const supplied = "taskUrl" in item ? item.taskUrl : undefined;
   const href = item.task
     ? taskLink(
@@ -1918,7 +2048,7 @@ function ActionMetadata({ item, reads, now }: { item: QueueItem; reads: QueueRea
         supplied !== undefined ? supplied : reads.tasks.find((t) => t.key === item.task)?.taskUrl,
       )
     : null;
-  return (
+  const metadata = (
     <div
       data-testid="captain-meta"
       className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground"
@@ -1950,17 +2080,29 @@ function ActionMetadata({ item, reads, now }: { item: QueueItem; reads: QueueRea
       {item.since !== null && <span className="shrink-0">· {age(now, item.since)} ago</span>}
     </div>
   );
+  // The summary shares the metadata row, but its open contents use the full width.
+  if (!related) return metadata;
+  return (
+    <div className="grid min-w-0 grid-cols-1 [&>details]:row-start-1 [&>details>summary]:ms-auto [&>details>summary]:w-2/5 [&>details>summary]:text-end">
+      <div className="z-1 col-start-1 row-start-1 flex min-h-11 w-3/5 items-center pe-1 self-start">
+        {metadata}
+      </div>
+      {related}
+    </div>
+  );
 }
 function compactMetadata(item: QueueItem, compact: boolean, reads: QueueReads) {
   return compact && !actionable(item) && !reads.asksError && !reads.crewError;
 }
 function Heading({
+  related,
   now,
   compact,
   model,
   reads,
   onToggleGone,
 }: {
+  related: ReactNode;
   now: number;
   compact: boolean;
   model: AskCardModel;
@@ -2020,8 +2162,8 @@ function Heading({
       ) : (
         headingText
       )}
-      {roomy && <ActionMetadata item={item} reads={reads} now={now} />}
-      {!item.related?.length ? (
+      {roomy && <ActionMetadata item={item} reads={reads} now={now} related={related} />}
+      {!item.related?.length && !isPlanAsk(item) ? (
         <span className="truncate text-xs text-muted-foreground">{deliveryLabel(item)}</span>
       ) : null}
       {reads.asksError !== undefined ? (

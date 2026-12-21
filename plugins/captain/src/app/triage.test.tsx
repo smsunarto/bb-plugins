@@ -470,3 +470,17 @@ test.each(["crew", "same", "desktop"])(
     }
   },
 );
+
+test("Read full plan opens the same ask in the deck and keeps feedback editable", async () => {
+  overlay();
+  const { slot, inputsOf } = await mount();
+  U.clickBtn(slot, "Read full plan");
+  const dialog = await screen.findByRole("dialog");
+  expect(dialog.querySelector("[data-plan-preview]")).toBeTruthy();
+  U.clickBtn(dialog, "Request changes");
+  const box = within(dialog).getByRole("textbox") as HTMLTextAreaElement;
+  U.change(box, "Interview each player");
+  expect(box.value).toBe("Interview each player");
+  U.key(box, "Escape");
+  expect(inputsOf("resolveAsk")).toEqual([]);
+});
