@@ -15,7 +15,13 @@ import { usePickerComposer } from "../composer-handle";
 import { isImeComposing } from "@bb-plugins/ui/lib/ime-keyboard";
 import { isAnchorInteractive } from "@bb-plugins/ui/overlay-anchor";
 import { applySelection } from "../composer-settings/apply-selection";
-import { rememberEffort, requestEffort, usePopupEffort } from "../new-thread/effort";
+import {
+  CancelPageEffort,
+  type EffortRequest,
+  rememberEffort,
+  requestEffort,
+  usePopupEffort,
+} from "../new-thread/effort";
 import { TooltipProvider } from "@bb-plugins/ui/tooltip";
 import {
   listedModelName,
@@ -132,6 +138,7 @@ function nextProvider(
 function useHostPick(
   selection: ComposerSelection | null,
   enabled: boolean,
+  cancelPageEffort: (() => void) | null,
   controlsRef: React.RefObject<HTMLDivElement | null>,
 ) {
   const intent = useRef<ComposerSelection | null>(null);
@@ -146,26 +153,33 @@ function useHostPick(
   useLayoutEffect(() => {
     const before = intent.current;
     if (!before || !selection?.model || !selection.providerId) return;
-    if (before.model === selection.model && before.providerId === selection.providerId) return;
+    if (before.model === selection.model && before.providerId === selection.providerId) {
+      if (selection.reasoningLevel && selection.reasoningLevel !== before.reasoningLevel) {
+        intent.current = null;
+        cancelPageEffort?.();
+      }
+      return;
+    }
     intent.current = null;
-    rememberModel(selection);
-  }, [selection]);
+    if (enabled) rememberModel(selection);
+  }, [selection, enabled, cancelPageEffort]);
   return {
-    control: enabled ? (
-      <div
-        className="contents"
-        ref={controlsRef}
-        onClickCapture={mark}
-        onChangeCapture={mark}
-        onKeyDownCapture={(event) => {
-          if (event.key === "Enter" || event.key === " ") mark();
-        }}
-      >
+    control:
+      enabled || cancelPageEffort ? (
+        <div
+          className="contents"
+          ref={controlsRef}
+          onClickCapture={mark}
+          onChangeCapture={mark}
+          onKeyDownCapture={(event) => {
+            if (event.key === "Enter" || event.key === " ") mark();
+          }}
+        >
+          <HostControl />
+        </div>
+      ) : (
         <HostControl />
-      </div>
-    ) : (
-      <HostControl />
-    ),
+      ),
     cycle(command: string) {
       if (
         enabled &&
@@ -175,6 +189,24 @@ function useHostPick(
         mark();
     },
   };
+}
+
+function resolvePickerEffort(
+  requested: ComposerSelection,
+  catalog: ModelCatalog,
+  popup: EffortRequest | null,
+  cancelPageEffort: (() => void) | null,
+) {
+  if (!popup) {
+    if (requested.reasoningLevel) cancelPageEffort?.();
+    return requested;
+  }
+  if (!requested.providerId && !requested.reasoningLevel) return requested;
+  const target =
+    requested.providerId && requested.model
+      ? findCatalogModel(catalog.pickable(requested.providerId), requested.model)
+      : undefined;
+  return requestEffort(popup, requested, target);
 }
 
 function ModelControls(props: { hasFallback: boolean }) {
@@ -191,10 +223,11 @@ function ModelControls(props: { hasFallback: boolean }) {
   const entry = providerId ? catalog.catalogFor(providerId) : undefined;
   const models = entry?.models ?? [];
   const model = findCatalogModel(models, selection?.model);
+  const cancelPageEffort = useContext(CancelPageEffort);
   const popup = usePopupEffort(composer, entry?.status === "ready" ? model : undefined);
   const ownPickers = providerId !== undefined && model !== undefined && !needsBbPicker(model);
   const borrowed = isBorrowed(catalog, providerId);
-  const host = useHostPick(selection, !!popup, controlsRef);
+  const host = useHostPick(selection, !!popup, cancelPageEffort, controlsRef);
   const listen = ownPickers || !!popup;
   const keybindings = useKeybindings(listen);
   /** Settles once BB has applied or refused the pick, so the effort slider can let go of it. */
@@ -211,14 +244,7 @@ function ModelControls(props: { hasFallback: boolean }) {
     }
     setPending(true);
     setError(null);
-    const target =
-      popup && requested.providerId && requested.model
-        ? findCatalogModel(catalog.pickable(requested.providerId), requested.model)
-        : undefined;
-    const resolved =
-      popup && (requested.providerId || requested.reasoningLevel)
-        ? requestEffort(popup, requested, target)
-        : requested;
+    const resolved = resolvePickerEffort(requested, catalog, popup, cancelPageEffort);
     return applySelection(composer, resolved).then(({ applied, error }) => {
       if (pick === latestPick.current) {
         if (popup && source === "effort" && applied && !error) rememberEffort(applied);

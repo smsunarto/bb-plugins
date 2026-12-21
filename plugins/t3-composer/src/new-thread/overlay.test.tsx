@@ -63,20 +63,31 @@ let withPicker = false;
 let loadingCatalog = false;
 let stockCode = false;
 let resolvingEnvironment = false;
-const restoreFailure = vi.fn<() => "refused" | "rejected" | undefined>();
+const restoreFailure =
+  vi.fn<() => "refused" | "rejected" | Promise<"partial" | "success"> | undefined>();
 function TestHostPicker() {
   const handle = useContext(TestHandle);
   return (
-    <button
-      onClick={() => void handle?.setSelection({ providerId: "codex", model: "host-choice" })}
-    >
-      Host model
-    </button>
+    <>
+      <button onClick={() => void handle?.setSelection({ reasoningLevel: "high" })}>
+        Host effort
+      </button>
+      <button
+        onClick={() => void handle?.setSelection({ providerId: "codex", model: "host-choice" })}
+      >
+        Host model
+      </button>
+    </>
   );
 }
 vi.mock("../PromptBoxInternal", () => ({
-  PromptBoxInternal: () =>
-    withPicker ? <ComposerModelControls fallback={<TestHostPicker />} /> : null,
+  PromptBoxInternal: ({ preset }: { preset?: React.ReactNode }) => (
+    <>
+      {preset}
+      <span data-testid="editor-mount" />
+      {withPicker && <ComposerModelControls fallback={<TestHostPicker />} />}
+    </>
+  ),
 }));
 vi.mock("../model-picker/catalog", async (original) => ({
   ...(await original<typeof import("../model-picker/catalog")>()),
@@ -154,7 +165,15 @@ function TestComposer(props: NewThreadComposerProps) {
               const failure = change.reasoningLevel === "high" && restoreFailure();
               if (failure) {
                 if (failure === "rejected") throw new Error("Restore failed");
-                return selection;
+                if (failure === "refused") return selection;
+                if ((await failure) === "partial") {
+                  const partial = {
+                    ...selection,
+                    permissionMode: change.permissionMode ?? selection.permissionMode,
+                  };
+                  setSelection(partial);
+                  return partial;
+                }
               }
               const next = { ...selection, ...change };
               setSelection(next);
@@ -233,7 +252,13 @@ vi.mock("@get-bb/plugin-sdk/app", async (original) => ({
     },
   }),
   useComposer: () => useContext(TestHandle),
-  experimental_useComposerRenderer: () => ({ input: {} }),
+  experimental_useComposerRenderer: () => ({
+    input: {
+      surface: "new-thread",
+      id: useContext(PopupEditor) ? "popup" : "root-compose-prompt",
+      submission: {},
+    },
+  }),
   useBbNavigate: () => ({ toThread, toPluginPanel }),
   experimental_useRpcMutation: ({ method }: { method: string }) => ({
     mutate: (request: NewThreadRequest) => mutate(method, request),
@@ -1077,5 +1102,193 @@ it.each(scenarios)(
     } finally {
       history.replaceState(original.state, "", original.href);
     }
+  },
+);
+
+it("keeps a phone preset checked across drawer opens and clears it on a manual edit", async () => {
+  phone();
+  withPicker = true;
+  await mount();
+  render(<TestComposer draftKey="page" onSubmit={vi.fn()} />);
+  fireEvent.click(screen.getByRole("button", { name: "Preset" }));
+  restoreFailure.mockReturnValueOnce("refused");
+  fireEvent.click(await screen.findByRole("radio", { name: "Chat" }));
+  await screen.findByRole("alert");
+  expect(screen.queryByRole("radio", { checked: true })).toBeNull();
+  fireEvent.click(screen.getByRole("radio", { name: "Chat" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Preset: Chat" }));
+  await screen.findByRole("radio", { name: "Chat", checked: true });
+  expect(screen.getByText("full/high")).toBeTruthy();
+  fireEvent.click(screen.getByText("Manual"));
+  expect(screen.queryByRole("radio", { checked: true })).toBeNull();
+});
+it("leaves the desktop page without a preset trigger", async () => {
+  await mount();
+  render(<TestComposer draftKey="page" onSubmit={vi.fn()} />);
+  expect(screen.queryByRole("button", { name: "Preset" })).toBeNull();
+});
+
+function swipeDrawer() {
+  const panel = screen.getByRole("dialog");
+  const handle = panel.querySelector<HTMLElement>("[data-persistent-drawer-handle]")!;
+  Object.defineProperty(panel, "clientHeight", { configurable: true, value: 240 });
+  handle.setPointerCapture = vi.fn();
+  for (const [type, clientY] of [
+    ["pointerdown", 600],
+    ["pointermove", 730],
+    ["pointerup", 730],
+  ] as const) {
+    fireEvent(handle, new MouseEvent(type, { bubbles: true, button: 0, clientY }));
+  }
+}
+
+for (const dismissal of ["backdrop", "swipe", "rotate", "Escape"]) {
+  it.each(["partial", "success"] as const)(
+    "keeps a delayed %s result after " + dismissal,
+    async (result) => {
+      const rotate = rotatingViewport();
+      rotate(true);
+      withPicker = true;
+      await mount();
+      render(<TestComposer draftKey="page" onSubmit={vi.fn()} />);
+      const prompt = screen.getByTestId("editor-mount");
+      fireEvent.click(screen.getByRole("button", { name: "Preset" }));
+      fireEvent.click(await screen.findByRole("radio", { name: "Code" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Preset: Code" }));
+      let release!: () => void;
+      restoreFailure.mockReturnValueOnce(
+        new Promise<"partial" | "success">((resolve) => {
+          release = () => resolve(result);
+        }),
+      );
+      fireEvent.click(await screen.findByRole("radio", { name: "Chat" }));
+      const backdrop = document.querySelector<HTMLElement>("[data-persistent-drawer-backdrop]")!;
+      if (dismissal === "rotate") rotate(false);
+      else if (dismissal === "swipe") swipeDrawer();
+      else if (dismissal === "Escape") fireEvent.keyDown(document, { key: "Escape" });
+      else fireEvent.click(backdrop);
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(backdrop.isConnected && backdrop.style.pointerEvents !== "none").toBe(false);
+      await act(async () => release());
+      expect(screen.queryByRole("dialog")).toBeNull();
+      if (result === "partial") {
+        const alert = await screen.findByRole("alert");
+        expect(alert.textContent).toContain("current project");
+        expect(alert.closest("[data-persistent-drawer-content]")).toBeNull();
+      } else {
+        expect(screen.queryByRole("alert")).toBeNull();
+        expect(screen.getByText(chat.projectId!)).toBeTruthy();
+      }
+      if (dismissal === "rotate") rotate(true);
+      expect(screen.getByTestId("editor-mount")).toBe(prompt);
+      expect(screen.getByText("full/high")).toBeTruthy();
+      if (result === "partial") {
+        fireEvent.click(screen.getByRole("button", { name: "Dismiss preset error" }));
+        expect(screen.queryByRole("alert")).toBeNull();
+      }
+      fireEvent.click(
+        screen.getByRole("button", { name: result === "partial" ? "Preset" : "Preset: Chat" }),
+      );
+      expect(await screen.findByRole("radio", { name: "Code", checked: false })).toBeTruthy();
+      expect(
+        screen.getByRole("radio", { name: "Chat", checked: result === "success" }),
+      ).toBeTruthy();
+    },
+  );
+}
+
+it.each([
+  { order: "compact only" },
+  { order: "compact with a ready catalog", ready: true },
+  { order: "explicit effort", explicit: true },
+  { order: "wide mount", startWide: true },
+  { order: "wide mount with a ready catalog", startWide: true, ready: true },
+  { order: "resolve while wide", resolveWide: true },
+  { order: "rotate twice before resolving", roundTrip: true },
+  { order: "two round trips", roundTrip: true, resolveWide: true },
+  { order: "explicit effort across rotation", explicit: true, resolveWide: true },
+])(
+  "restores a remembered effort on a fresh phone page with Code ($order)",
+  async ({ startWide, ready, explicit, roundTrip, resolveWide }) => {
+    const rotate = rotatingViewport();
+    rotate(!startWide);
+    withPicker = true;
+    stockCode = !explicit;
+    loadingCatalog = !ready;
+    const key = 't3-composer:popup-effort:["codex","chosen"]';
+    const saved = stockCode ? "high" : "low";
+    localStorage.setItem(key, saved);
+    await mount();
+    render(<TestComposer draftKey="page" onSubmit={vi.fn()} />);
+    if (startWide) rotate(true);
+    fireEvent.click(screen.getByRole("button", { name: "Preset" }));
+    fireEvent.click(await screen.findByRole("radio", { name: "Code" }));
+    await screen.findByRole("button", { name: "Preset: Code" });
+    if (roundTrip) {
+      rotate(false);
+      rotate(true);
+    }
+    if (resolveWide) rotate(false);
+    loadingCatalog = false;
+    fireEvent.change(screen.getByLabelText("Prompt"), { target: { value: "Check effort" } });
+    if (resolveWide) rotate(true);
+    await screen.findByRole("button", { name: "Effort: High" });
+    expect(localStorage.getItem(key)).toBe(saved);
+    fireEvent.click(screen.getByRole("button", { name: "Preset: Code" }));
+    await screen.findByRole("radio", { name: "Code", checked: true });
+  },
+);
+
+it("does not apply a saved phone effort on a wide-only page", async () => {
+  withPicker = true;
+  localStorage.setItem('t3-composer:popup-effort:["codex","chosen"]', "high");
+  await mount();
+  render(<TestComposer draftKey="page" onSubmit={vi.fn()} />);
+  expect(screen.getByRole("button", { name: "Effort: Low" })).toBeTruthy();
+});
+
+it("keeps an explicit wide effort when the mobile picker becomes visible", async () => {
+  const rotate = rotatingViewport();
+  withPicker = true;
+  const key = 't3-composer:popup-effort:["codex","chosen"]';
+  localStorage.setItem(key, "low");
+  await mount();
+  render(<TestComposer draftKey="page" onSubmit={vi.fn()} />);
+  const effort = screen.getByRole("button", { name: "Effort: Low" });
+  fireEvent.pointerDown(effort, { button: 0, ctrlKey: false, pointerType: "mouse" });
+  fireEvent.keyDown(await screen.findByRole("slider", { name: "Effort" }), { key: "End" });
+  await screen.findByText("auto/high");
+  rotate(true);
+  expect(screen.getByText("auto/high")).toBeTruthy();
+  expect(localStorage.getItem(key)).toBe("low");
+});
+
+it("leaves the effort of a resumed phone draft alone", async () => {
+  phone();
+  withPicker = true;
+  localStorage.setItem("page", "Existing draft");
+  localStorage.setItem('t3-composer:popup-effort:["codex","chosen"]', "high");
+  await mount();
+  render(<TestComposer draftKey="page" onSubmit={vi.fn()} />);
+  expect(screen.getByRole("button", { name: "Effort: Low" })).toBeTruthy();
+});
+
+it.each([true, false])(
+  "preserves the cold fallback effort after rotation (compact start: %s)",
+  async (compact) => {
+    const rotate = rotatingViewport();
+    rotate(compact);
+    withPicker = true;
+    loadingCatalog = true;
+    localStorage.setItem('t3-composer:popup-effort:["codex","chosen"]', "low");
+    await mount();
+    render(<TestComposer draftKey="page" onSubmit={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Host effort" }));
+    await screen.findByText("auto/high");
+    rotate(!compact);
+    loadingCatalog = false;
+    fireEvent.change(screen.getByLabelText("Prompt"), { target: { value: "Check effort" } });
+    rotate(true);
+    expect(screen.getByRole("button", { name: "Effort: High" })).toBeTruthy();
   },
 );
