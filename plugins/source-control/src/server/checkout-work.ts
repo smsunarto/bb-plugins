@@ -206,5 +206,3 @@ export function createCheckoutWork(deps: {
       ),
   };
 }
-
-export type CheckoutWorkReads = ReturnType<typeof createCheckoutWork>;

@@ -98,7 +98,7 @@ type GqlWatch = {
   } | null;
 };
 
-export function prState(state: string): PrState {
+export function prState(state: string | undefined): PrState {
   return state === "MERGED" ? "merged" : state === "CLOSED" ? "closed" : "open";
 }
 

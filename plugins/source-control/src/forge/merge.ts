@@ -10,7 +10,7 @@ import { z } from "zod";
 import type { ForgeResult } from "../core/change.ts";
 import type { Repo } from "../core/ids.ts";
 import { mergeIssue, type MergeMethod, type MergePolicy } from "../core/merge.ts";
-import { classifyFailure, GhError, graphql, type Exec } from "./github.ts";
+import { classifyFailure, GhError, graphql, movedHeadConflict, type Exec } from "./github.ts";
 
 const POLICY_QUERY = `query MergePolicy($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
@@ -131,11 +131,8 @@ export async function mergeAt(
     checkMergedTarget(write, policy);
     return { status: "upToDate" };
   }
-  if (policy.headRefOid !== write.expectedHead)
-    return {
-      status: "conflict",
-      detail: `#${write.number} moved to ${policy.headRefOid.slice(0, 7)} since you looked.`,
-    };
+  const moved = movedHeadConflict(write.number, policy.headRefOid, write.expectedHead);
+  if (moved) return moved;
   if (policy.baseRefName !== write.expectedBase)
     return {
       status: "conflict",

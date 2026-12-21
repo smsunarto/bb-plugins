@@ -67,24 +67,6 @@ const KINDS: Record<string, FileChange["kind"]> = {
   T: "modified",
 };
 
-/** `git diff --name-status -z` records: a status, then one path, or two for a rename or copy. */
-export function parseNameStatus(
-  output: string,
-): { kind: FileChange["kind"]; path: string; previousPath: string | null }[] {
-  const fields = output.split("\0");
-  const files: { kind: FileChange["kind"]; path: string; previousPath: string | null }[] = [];
-  for (let index = 0; index < fields.length;) {
-    const status = fields[index++] ?? "";
-    if (status === "") continue;
-    const kind = KINDS[status[0]!] ?? "modified";
-    if (kind === "renamed" || kind === "copied") {
-      const previousPath = fields[index++] ?? "";
-      files.push({ kind, path: fields[index++] ?? "", previousPath });
-    } else files.push({ kind, path: fields[index++] ?? "", previousPath: null });
-  }
-  return files.filter((file) => file.path !== "");
-}
-
 type NumstatSize = { additions: number; deletions: number; binary: boolean };
 
 function parseNumstatFields(

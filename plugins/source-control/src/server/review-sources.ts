@@ -26,7 +26,6 @@ import { checkoutId } from "./placement.ts";
 import type { Share } from "./shared.ts";
 import type { Store } from "./store.ts";
 
-export { CHECKOUT_CONCURRENCY };
 /** An inbox is read once a minute while watched: the list's budget is 2.5 calls a minute. */
 export const INBOX_MS = 60_000;
 /** After GitHub refused an inbox read. */
@@ -372,5 +371,3 @@ export function createReviewSources(deps: {
     },
   };
 }
-
-export type ReviewSources = ReturnType<typeof createReviewSources>;

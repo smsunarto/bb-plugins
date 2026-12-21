@@ -52,7 +52,6 @@ export type Guide = z.infer<typeof guideSchema>;
 
 /** The store's row: none until the review page first opens, then one run per Change. */
 export const guideStateSchema = z.enum(["none", "running", "done", "failed"]);
-export type GuideState = z.infer<typeof guideStateSchema>;
 
 /** Guide runs one server writes at once; the rest wait their turn, oldest first. */
 export const GUIDE_RUNS_AT_ONCE = 2;
@@ -151,7 +150,6 @@ export const ENDED_SILENT = "The guide run stopped without writing a guide or sa
 
 export const CHANGED_GROUP = "changed-since-guide";
 export const UNGUIDED_GROUP = "not-in-guide";
-export const GENERATED_GROUP = "generated";
 
 const asResolved = (file: ChangeFile, note: string | null = null): ResolvedFile => ({
   ...file,
@@ -246,9 +244,4 @@ export function viewedAtHead(
       })
       .map((file) => file.path),
   );
-}
-
-/** The derived order's file paths, the order every client paints first. */
-export function derivedPaths(files: readonly ChangeFile[]): string[] {
-  return readingOrder(files).map((file) => file.path);
 }

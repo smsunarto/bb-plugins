@@ -241,5 +241,3 @@ export function createReview(deps: {
     },
   };
 }
-
-export type Review = ReturnType<typeof createReview>;

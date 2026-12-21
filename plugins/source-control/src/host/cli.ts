@@ -399,7 +399,7 @@ async function spawnFailure(cwd: string): Promise<Error> {
   return new ToolMissingError("git", "git is not installed on this host.");
 }
 
-function firstLine(text: string): string {
+export function firstLine(text: string): string {
   return (
     text
       .split("\n")
