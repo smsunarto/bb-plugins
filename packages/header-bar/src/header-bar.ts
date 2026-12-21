@@ -314,6 +314,17 @@ export function subscribeHeaderBar(threadId: string, listener: () => void): () =
   };
 }
 
+function takesPrecedence(
+  segment: HeaderBarSegment,
+  instanceId: string,
+  winner: HeaderBarSegment,
+  winnerId: string,
+): boolean {
+  if (segment.priority !== winner.priority) return segment.priority < winner.priority;
+  if (segment.owner !== winner.owner) return segment.owner < winner.owner;
+  return instanceId < winnerId;
+}
+
 /** Resolve the winning segment per reserved slot for `threadId` (cached until mutated). */
 export function getResolvedHeaderBar(threadId: string): ResolvedHeaderBar {
   const registry = getRegistry();
@@ -332,11 +343,7 @@ export function getResolvedHeaderBar(threadId: string): ResolvedHeaderBar {
       const existing = winners[segment.slot];
       if (
         existing === undefined ||
-        segment.priority < existing.priority ||
-        (segment.priority === existing.priority &&
-          (segment.owner === existing.owner
-            ? instanceId < (instances[segment.slot] ?? instanceId)
-            : segment.owner.localeCompare(existing.owner) < 0))
+        takesPrecedence(segment, instanceId, existing, instances[segment.slot] ?? instanceId)
       ) {
         winners[segment.slot] = segment;
         instances[segment.slot] = instanceId;
