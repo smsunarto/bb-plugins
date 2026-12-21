@@ -673,6 +673,27 @@ describe("tasks storage: keys and queries", () => {
     }
   });
 
+  it.each([true, false])("repairs a rounded append position (anchor = %s)", async (anchor) => {
+    const { db, harness, store } = setup();
+    try {
+      const project = createProject(store, "END");
+      const create = (title: string) =>
+        store.createTask({ projectId: project.id, title, status: "todo" }).id;
+      const first = create("first");
+      const last = create("last");
+      db.prepare("UPDATE tasks SET position = ? WHERE id = ?").run(2 ** 64, first);
+      const result = store.updatePosition(last, {
+        status: "todo",
+        beforeTaskId: anchor ? first : null,
+        afterTaskId: null,
+      });
+      expect(result.renumberedTaskIds).toEqual([first]);
+      expect(result.task.position).toBe(2048);
+    } finally {
+      await harness.dispose();
+    }
+  });
+
   it("uses fractional midpoints and renormalizes exhausted gaps", async () => {
     const { db, harness, store } = setup();
     try {

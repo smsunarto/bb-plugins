@@ -32,6 +32,17 @@ import type {
 const POSITION_STEP = 1_024;
 const MIN_POSITION_GAP = 0.000_001;
 
+type Neighbor = Pick<Task, "id" | "position">;
+
+function needsRenumbering(before?: Neighbor, after?: Neighbor): boolean {
+  if (!after) return before !== undefined && before.position + POSITION_STEP === before.position;
+  if (!before) return after.position <= MIN_POSITION_GAP;
+  return (
+    after.position - before.position <=
+    Math.max(MIN_POSITION_GAP, Number.EPSILON * after.position * 2)
+  );
+}
+
 interface TaskRow {
   id: string;
   project_id: string;
@@ -694,7 +705,7 @@ export function createTaskStore(db: PluginDatabase, deps: TaskStoreDeps) {
   const adjacent = (side: "before" | "after") =>
     db.prepare<
       [string, Task["status"], string, number, string],
-      { id: string; position: number }
+      Neighbor
     >(`SELECT id, position FROM tasks
      WHERE project_id = ? AND status = ? AND id <> ?
        AND (position, id) ${side === "before" ? "<" : ">"} (?, ?)
@@ -702,6 +713,11 @@ export function createTaskStore(db: PluginDatabase, deps: TaskStoreDeps) {
      LIMIT 1`);
   const predecessor = adjacent("before");
   const successor = adjacent("after");
+  const lastInColumn = db.prepare<[string, Task["status"], string], Neighbor>(
+    `SELECT id, position FROM tasks
+     WHERE project_id = ? AND status = ? AND id <> ?
+     ORDER BY position DESC, id DESC LIMIT 1`,
+  );
 
   const updatePositionTransaction = db.transaction(
     (id: string, input: UpdateTaskPositionInput): { task: Task; renumberedTaskIds: string[] } => {
@@ -710,9 +726,7 @@ export function createTaskStore(db: PluginDatabase, deps: TaskStoreDeps) {
         throw new Error("A task cannot be its own reorder neighbor");
       }
 
-      const readNeighbor = (
-        neighborId: string | null | undefined,
-      ): Pick<Task, "id" | "position"> | undefined => {
+      const readNeighbor = (neighborId: string | null | undefined): Neighbor | undefined => {
         if (neighborId == null) return undefined;
         const neighbor = requireTask(neighborId);
         if (neighbor.projectId !== task.projectId || neighbor.status !== input.status) {
@@ -738,17 +752,12 @@ export function createTaskStore(db: PluginDatabase, deps: TaskStoreDeps) {
         before = predecessor.get(task.projectId, input.status, id, after.position, after.id);
       } else if (before) {
         after = successor.get(task.projectId, input.status, id, before.position, before.id);
+      } else {
+        before = lastInColumn.get(task.projectId, input.status, id);
       }
 
-      const gapIsExhausted =
-        before && after
-          ? after.position - before.position <=
-            Math.max(MIN_POSITION_GAP, Number.EPSILON * after.position * 2)
-          : !before && after
-            ? after.position <= MIN_POSITION_GAP
-            : false;
       let renumberedTaskIds: string[] = [];
-      if (gapIsExhausted) {
+      if (needsRenumbering(before, after)) {
         renumberedTaskIds = renormalizeColumn(task.projectId, input.status, id);
         before = readNeighbor(before?.id);
         after = readNeighbor(after?.id);
@@ -758,17 +767,7 @@ export function createTaskStore(db: PluginDatabase, deps: TaskStoreDeps) {
       if (before && after) position = before.position + (after.position - before.position) / 2;
       else if (before) position = before.position + POSITION_STEP;
       else if (after) position = after.position / 2;
-      else {
-        position =
-          db
-            .prepare<[string, Task["status"], string], { position: number }>(
-              `
-              SELECT COALESCE(MAX(position), 0) + ${POSITION_STEP} AS position
-              FROM tasks WHERE project_id = ? AND status = ? AND id <> ?
-            `,
-            )
-            .get(task.projectId, input.status, id)?.position ?? POSITION_STEP;
-      }
+      else position = POSITION_STEP;
 
       const updatedAt = nowIso();
       db.prepare<[Task["status"], number, string, Task["status"], string, string]>(
