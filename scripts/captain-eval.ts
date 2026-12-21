@@ -2,16 +2,19 @@
 import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { compare, loadReport, scores, summary } from "./captain-eval/results.ts";
+import { compare, loadReport, scores, summary, matrix } from "./captain-eval/results.ts";
 
 const usage = `bun scripts/captain-eval.ts list
 bun scripts/captain-eval.ts check
-bun scripts/captain-eval.ts run --model <full-claude-id> --out <new.jsonl>
+bun scripts/captain-eval.ts run --model <full-model-id> --effort medium|high --out <new.jsonl>
     [--split dev|holdout|all | --case <id> ...] [--runs 1..10] [--prompt <captain.md>]
+    [--resume-from <incomplete.jsonl>]
 bun scripts/captain-eval.ts summary <run.jsonl>
+bun scripts/captain-eval.ts matrix <run.jsonl> <run.jsonl> ... [--json]
 bun scripts/captain-eval.ts compare <baseline.jsonl> <candidate.jsonl> [--allow-plugin-changes]
 
-Only run uses Claude Code. Defaults to the dev split, one repetition.`;
+Only run calls a provider. Use a Claude model ID, gemini-4-neon or gpt-6.3-astra.
+Defaults to the dev split, one repetition. Claude also supports default effort.`;
 
 function invoke(action: string, options: object = {}) {
   const result = spawnSync(
@@ -33,6 +36,24 @@ function invoke(action: string, options: object = {}) {
   if (result.status !== 0) throw new Error("Captain eval " + action + " did not complete");
 }
 
+function showMatrix(args: string[]) {
+  const { values, positionals } = parseArgs({
+    args,
+    allowPositionals: true,
+    options: { json: { type: "boolean" } },
+  });
+  const runs = matrix(positionals.map(loadReport));
+  if (values.json) console.log(JSON.stringify(runs, null, 2));
+  else
+    for (const s of runs) {
+      const chat = s.captains ? " · chat " + s.communication + "/" + s.captains : "";
+      console.log(
+        `${s.model} ${s.effort} · actions ${s.actions}/${s.n} (${s.stable}/${s.cases.length} every run) · full ${s.passed}/${s.n}${chat} · median ${(s.medianMs / 1000).toFixed(1)}s`,
+      );
+    }
+  return 0;
+}
+
 function main([action, ...args]: string[]) {
   if (!action || action === "--help") {
     console.log(usage);
@@ -42,6 +63,7 @@ function main([action, ...args]: string[]) {
     console.log(summary(loadReport(args[0]!)));
     return 0;
   }
+  if (action === "matrix") return showMatrix(args);
   if (
     action === "compare" &&
     (args.length === 2 || (args.length === 3 && args[2] === "--allow-plugin-changes"))
@@ -59,15 +81,19 @@ function main([action, ...args]: string[]) {
 }
 
 function run(args: string[]) {
-  const { values } = parseArgs({
+  const {
+    values: { "resume-from": resumeFrom, ...values },
+  } = parseArgs({
     args,
     options: {
       model: { type: "string" },
+      effort: { type: "string" },
       out: { type: "string" },
       case: { type: "string", multiple: true },
       split: { type: "string" },
       runs: { type: "string" },
       prompt: { type: "string" },
+      "resume-from": { type: "string" },
     },
   });
   if (
@@ -78,7 +104,12 @@ function run(args: string[]) {
   )
     throw new Error(usage);
   const out = resolve(values.out);
-  invoke("run", { ...values, out, prompt: values.prompt && resolve(values.prompt) });
+  invoke("run", {
+    ...values,
+    out,
+    resumeFrom: resumeFrom && resolve(resumeFrom),
+    prompt: values.prompt && resolve(values.prompt),
+  });
   const report = loadReport(out);
   console.log(summary(report));
   return scores(report.rows).passed === report.rows.length ? 0 : 1;

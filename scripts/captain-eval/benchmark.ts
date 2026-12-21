@@ -1,18 +1,27 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { closeSync, openSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { placeholders } from "@bb-plugins/instructions";
 import { z } from "zod";
 import { cases } from "./cases.ts";
-import { runModel } from "./claude.ts";
+import { claude } from "./claude.ts";
+import { neon } from "./antigravity.ts";
+import { codex } from "./codex.ts";
+import { binary } from "./provider.ts";
+import { instructions, limit } from "./transport.ts";
 import { prepare, type Case } from "./grade.ts";
-import { header, modelId, trial } from "./results.ts";
+import { header, modelId, trial, effort, resume } from "./results.ts";
 
 const options = z.strictObject({
   action: z.literal("run"),
   out: z.string().min(1),
   model: modelId,
+  effort: effort.optional(),
   prompt: z.string().optional(),
+  resumeFrom: z.string().min(1).optional(),
   runs: z
     .string()
     .regex(/^(?:[1-9]|10)$/u)
@@ -72,6 +81,8 @@ function template(path: string) {
 
 export function plan(config: unknown) {
   const opts = options.parse(config);
+  if (!opts.effort && binary(opts.model) !== "claude")
+    throw new Error("Supply --effort medium or high");
   const chosen = select(opts);
   const prompt = template(opts.prompt ?? fixed);
   return { opts, chosen, prompt };
@@ -88,25 +99,37 @@ export function inputKey(message: string, followup?: string) {
   );
 }
 
+async function runModel(t: Awaited<ReturnType<typeof prepare>>, opts: Options) {
+  const cwd = await mkdtemp(join(tmpdir(), "captain-model-"));
+  const driver = { claude, codex, agy: neon }[binary(opts.model)];
+  try {
+    return await driver({
+      io: { ...t.io, instructions: instructions(t.io) },
+      cwd,
+      model: opts.model,
+      effort: opts.effort,
+      message: t.spec.message,
+      advance: t.advance,
+    });
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
+  }
+}
+
 async function measure(sample: Case, run: number, opts: Options, prompt: string) {
   const t = await prepare(sample, opts.prompt ? prompt : undefined);
   try {
     const start = performance.now();
-    const { reply, cliReply, exhausted, ...usage } = await runModel(
-      t.io,
-      t.spec.message,
-      opts.model,
-      t.advance,
-    );
+    const { reply, cliReply, exhausted, ...usage } = await runModel(t, opts);
     const failed = t.grade(reply);
-    if (exhausted) failed.push("turn budget");
+    if (exhausted || t.io.calls.length > limit) failed.push("turn budget");
     return trial.parse({
       id: sample.id,
       run,
       role: t.role,
       inputKey: inputKey(t.spec.message, t.spec.followup?.message),
       secondTurnAt: t.secondTurnAt,
-      instructions: hash(t.io.instructions),
+      instructions: hash(instructions(t.io)),
       failed,
       reply: reply.slice(0, 800),
       cliReply: cliReply.slice(0, 400),
@@ -125,25 +148,34 @@ async function measure(sample: Case, run: number, opts: Options, prompt: string)
   }
 }
 
+function cliVersion(model: string) {
+  return execFileSync(binary(model), ["--version"], { encoding: "utf8", timeout: 10000 }).trim();
+}
+
 export async function benchmark({ opts, chosen, prompt }: ReturnType<typeof plan>) {
   const meta = header.parse({
     version: 2,
     model: opts.model,
+    ...(opts.effort ? { effort: opts.effort } : {}),
     runs: opts.runs,
     started: new Date().toISOString(),
-    cli: execFileSync("claude", ["--version"], { encoding: "utf8", timeout: 10000 }).trim(),
+    cli: cliVersion(opts.model),
     revision: execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim(),
     suite: suiteHash(),
     plugin: pluginHash(),
     prompt: hash(prompt),
     cases: chosen.map(({ id, goal, split }) => ({ id, goal, split })),
   });
+  const prior = opts.resumeFrom ? resume(opts.resumeFrom, meta) : [];
   const fd = openSync(opts.out, "wx", 0o600);
   const append = (value: unknown) => writeFileSync(fd, JSON.stringify(value) + "\n");
   try {
-    append(meta);
+    append(prior.length ? { ...meta, resumed: prior.length } : meta);
+    for (const row of prior) append(row);
+    let i = 0;
     for (let run = 1; run <= opts.runs; run++) {
       for (const sample of chosen) {
+        if (i++ < prior.length) continue;
         process.stdout.write(sample.id + " " + run + "/" + opts.runs + " … ");
         const row = await measure(sample, run, opts, prompt);
         append(row);
@@ -151,6 +183,7 @@ export async function benchmark({ opts, chosen, prompt }: ReturnType<typeof plan
       }
     }
     if (
+      meta.cli !== cliVersion(meta.model) ||
       meta.suite !== suiteHash() ||
       meta.plugin !== pluginHash() ||
       (!opts.prompt && hash(template(fixed)) !== meta.prompt)

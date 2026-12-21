@@ -1,5 +1,6 @@
 import { test } from "vitest";
 import { benchmark, plan } from "./benchmark.ts";
+import { deadlineMs } from "./provider.ts";
 import { cases } from "./cases.ts";
 
 // This file only runs through the explicit list/run entry point. It isn't
@@ -15,6 +16,6 @@ if (config.action === "list") {
   test(
     "measure Captain",
     () => benchmark(schedule),
-    schedule.chosen.length * schedule.opts.runs * 210000 + 30000,
+    schedule.chosen.length * schedule.opts.runs * (deadlineMs + 30000) + 30000,
   );
 }

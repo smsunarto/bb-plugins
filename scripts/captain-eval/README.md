@@ -15,15 +15,42 @@ The repository test suite runs this check too. Each case has a reference sequenc
 
 ## Measure a prompt
 
-Only `run` calls a provider. It uses an authenticated Claude Code CLI with a full model ID, and consumes usage. A model run defaults to the development cases once. Start with one scenario to check access and inspect the result.
+Only `run` calls a provider. It uses an authenticated local CLI and consumes usage. A model run defaults to the development cases once. Start with one scenario to check access and inspect the result.
 
 ```sh
 out=$(mktemp -d)
-bun scripts/captain-eval.ts run --model claude-opus-5-5 --case routine-quiet --out "$out/smoke.jsonl"
+bun scripts/captain-eval.ts run --model claude-opus-5-5 --effort medium --case routine-quiet --out "$out/smoke.jsonl"
 bun scripts/captain-eval.ts summary "$out/smoke.jsonl"
 ```
 
-Use fresh filenames. Each trial appends its score, attempted commands, exit codes, error excerpts, a preview of visible text, usage and timing. The first row records the selected cases, version, model, CLI and input hashes. The runner excludes the raw provider stream, successful tool responses, staged file bodies and full prompts. Treat reports as private because command arguments and chat can quote input. Use only synthetic data.
+Use fresh filenames. Each trial appends its score, attempted commands, exit codes, error excerpts, a preview of visible text, usage and timing. The first row records the selected cases, version, model, effort, CLI and input hashes. The runner excludes the raw provider stream, successful tool responses, staged file bodies and full prompts. Treat reports as private because command arguments and chat can quote input. Use only synthetic data.
+
+## Compare models and effort
+
+Run the same scenarios on Opus, Neon and Astra at medium and high. The following measures 21 development cases three times in each of six settings. It leaves the 14 holdouts for a frozen prompt.
+
+```sh
+out=$(mktemp -d)
+for model in claude-opus-5-5 gemini-4-neon gpt-6.3-astra; do
+  for effort in medium high; do
+    bun scripts/captain-eval.ts run --model "$model" --effort "$effort" --runs 3 \
+      --out "$out/$model-$effort.jsonl" || [ "$?" = 1 ] || exit 2
+  done
+done
+bun scripts/captain-eval.ts matrix "$out"/*.jsonl
+```
+
+`matrix` requires complete reports with distinct model and effort pairs. It matches fixture messages, per-role instructions, cases, repetitions, suite, plugin and prompt. CLI versions must match within a provider. Use `--json` for per-case counts, Captain-only scores and timing. The stable count measures cases with passing actions on every repetition.
+
+All models receive the same served instructions followed by the workspace tool guide. Only the synthetic command tool can operate the fixture. Each adapter confirms the requested model and effort before delivering the scenario.
+
+- Claude Code uses a restricted print session with only the fixture MCP server. The runner checks the applied settings. Omitting effort selects the CLI default and makes the report ineligible for `matrix`.
+- Antigravity (`agy`) runs Neon as a temporary custom main agent. Its MCP dispatcher calls the fixture. The runner checks the effort-qualified model and private workspace, then removes only that session by ID after the process exits.
+- Codex app-server runs Astra in an ephemeral session with isolated dynamic tools. The runner checks tool isolation, the returned model and reasoning effort, and rejects model reroutes. Inside BB it can use the configured Codex account pool.
+
+These are comparisons of model and CLI combinations. Providers define their own effort levels, token accounting and tool wrappers. Timings include local startup, provider latency, tools and cleanup. A recorded background handoff does not prove that its proposed checks ran. Inspect such misses separately when comparing models that delegate at different rates.
+
+After an interruption, repeat the exact command with a fresh `--out` path and `--resume-from <incomplete.jsonl>`. Only a consecutive prefix of completed trials can be reused. This copies every recorded success and failure, checks the revision, schedule, settings and input hashes, and continues with the first missing trial. A changed runner or a failed final integrity check requires a fresh run.
 
 ## Compare changes
 
@@ -41,8 +68,8 @@ Repeat `--case <id>` to narrow both arms. Use `--split holdout` on both only aft
 
 - **Full** requires every check, including the turn budget.
 - **Actions** allows a chat failure only. A promise to perform a task cannot replace the required tool effects. A corrected report counts as one delivery if the first submission failed validation. Repeating an accepted report fails the check.
-- **Chat** measures the model’s response to each requested Captain turn. Silent turns require no visible text, including preambles. A decision or answer allows a short banner pointer. The grader uses a wording heuristic for pointers. Crew chat stays private.
-- **Calls** includes help and nonzero exits, even when a failure was the expected test result. The first tool is diagnostic. Input tokens include cache reads. Cost is the CLI estimate.
+- **Chat** counts completed Captain scenarios with appropriate text on all requested turns. Silent turns require no visible text, including preambles. A decision or answer allows a short banner pointer. The grader uses a wording heuristic for pointers. Budget cutoffs earn no chat credit. Crew chat stays private.
+- **Calls** includes help and nonzero exits, even when a failure was the expected test result. The first tool is diagnostic. Only Claude Code provides a cost estimate. Unreported cost is null.
 
 `run` exits 1 for behavioral failures and still saves the complete report. `compare` exits 1 for a drop in any case’s full, actions or chat pass count, or more failures of an individual check. An improvement elsewhere cannot offset a regression. Both exit 2 for invalid input or infrastructure errors. An interrupted run is evidence for debugging only. Scoring rejects incomplete, duplicated or mismatched trials.
 
@@ -56,7 +83,7 @@ The runner watches for the provider’s `end_turn` event and an input marked `is
 
 Captain's CLI, configuration, task adapter, review rounds, report tokens and banner records are real plugin code. The Tasks service, Git and GitHub data, checkout, evidence storage and thread operations use test doubles. In the findings cases the fixture exposes the two relevant files through `cat` and `git show`. A brief can be staged through `files` or the Drive command. Background handoffs are recorded and never executed. Each scenario starts a new model context with whatever earlier events the fixture prepared. In the three two-turn cases, the driver keeps the same CLI session and host alive. It sends the second input only after the first result. This tests an amendment after dispatch, a duplicate wake and a changed head after CI. No worker actually pushes, merges or deploys.
 
-The CLI runs from a private temporary directory with only the loopback fixture tool. It has a limit of 18 commands, 18 CLI turns per input and three minutes per trial. The benchmark measures a single decision or short sequence with this tool surface. It does not measure the full BB prompt stack, independent subagent execution, real CI or the live app. Inspect unsupported command attempts before attributing a failure to the prompt.
+Each CLI runs from a private temporary directory. The fixture permits 18 commands per trial across all turns. The next attempt ends scoring with a budget failure and cannot change state. A six-minute provider timeout interrupts the run. The benchmark measures a single decision or short sequence with this tool surface. It does not measure the full BB prompt stack, independent subagent execution, real CI or the live app. Inspect unsupported command attempts before attributing a failure to the prompt.
 
 ## Add a case
 

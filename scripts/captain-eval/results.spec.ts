@@ -6,6 +6,8 @@ import {
   COMMUNICATION,
   compare,
   loadReport,
+  matrix,
+  resume,
   scores,
   summary,
   validate,
@@ -68,6 +70,18 @@ test("actions, full successes and user-facing chat have different denominators",
   expect(text).toContain("holdout   full 1/2 · actions 1/2 · 0 calls");
 });
 
+test("a command cutoff cannot earn a chat pass by stopping before the final reply", () => {
+  expect(scores([{ ...data, failed: ["turn budget"] }, crew])).toMatchObject({
+    actions: 1,
+    passed: 1,
+    captainActions: 0,
+    captainPassed: 0,
+    captains: 1,
+    communication: 0,
+    cutoffs: 1,
+  });
+});
+
 test("an overall gain cannot cancel a single case regression", () => {
   const before = validate(meta, [
     data,
@@ -104,7 +118,9 @@ test("reject unmatched schedules, model, fixture, runner and CLI", () => {
     { suite: "1".repeat(64) },
     { cli: "changed" },
   ]) {
-    expect(() => compare(baseline, validate({ ...meta, ...change }, rows))).toThrow("same model");
+    expect(() => compare(baseline, validate({ ...meta, ...change }, rows))).toThrow(
+      "requires the same",
+    );
   }
   expect(() => compare(baseline, validate({ ...meta, runs: 1 }, [data, crew]))).toThrow(
     "repetitions",
@@ -166,4 +182,81 @@ test("a receipt experiment must opt into plugin drift without weakening fixture 
     rows.map((r) => Object.assign({}, r, { instructions: "f".repeat(64) })),
   );
   expect(() => compare(baseline, drift)).toThrow("instruction drift");
+});
+
+test("a model matrix holds the fixture, prompts and settings constant, unlike a prompt comparison", () => {
+  const make = (changes: Partial<Header> = {}, items = rows) =>
+    validate({ ...meta, effort: "medium", ...changes }, items);
+  const opus = make();
+  const high = make({ effort: "high" });
+  const neon = make(
+    { model: "gemini-4-neon", cli: "agy" },
+    rows.map((r, i) => ({ ...r, costUsd: null, elapsedMs: 10 * (i + 1) })),
+  );
+  const result = matrix([opus, high, neon]);
+  expect(result[2]).toMatchObject({
+    actions: 3,
+    passed: 2,
+    communication: 1,
+    medianMs: 25,
+    stable: 1,
+    cost: null,
+  });
+  expect(summary(neon)).not.toContain("CLI estimate");
+  expect(() => compare(opus, high)).toThrow("effort");
+  expect(() => matrix([opus, opus])).toThrow("Duplicate");
+  expect(() => matrix([opus, validate(meta, rows)])).toThrow("explicit effort");
+  expect(() => matrix([neon, opus, make({ effort: "high", cli: "new" })])).toThrow("CLI version");
+  for (const key of ["plugin", "suite", "prompt"]) {
+    expect(() => matrix([neon, make({ [key]: "a".repeat(64) })])).toThrow();
+  }
+  expect(() =>
+    matrix([
+      neon,
+      make(
+        {},
+        rows.map((r) => ({ ...r, instructions: "f".repeat(64) })),
+      ),
+    ]),
+  ).toThrow("instruction drift");
+  expect(() =>
+    matrix([
+      neon,
+      make(
+        {},
+        rows.map((r) => ({ ...r, inputKey: "f".repeat(64) })),
+      ),
+    ]),
+  ).toThrow("Unmatched");
+});
+
+test("recover an exact prefix, including losses, with no way around a failed postcheck", () => {
+  const file = join(mkdtempSync(join(tmpdir(), "resume-")), "run.jsonl");
+  const save = (items: unknown[]) =>
+    writeFileSync(file, [meta, ...items].map((value) => JSON.stringify(value)).join("\n") + "\n");
+  const interrupted = { error: "interrupted" };
+  const prefix = [data, crew, rows[1]!];
+  save([...prefix, interrupted]);
+  expect(resume(file, { ...meta, started: new Date().toISOString() })).toEqual(prefix);
+  for (const change of [
+    { model: "gpt-6.3-astra" },
+    { effort: "high" as const },
+    { cli: "another" },
+    { revision: "other" },
+    { cases: meta.cases.toReversed() },
+  ]) {
+    expect(() => resume(file, { ...meta, ...change })).toThrow("same schedule");
+  }
+  save(prefix);
+  expect(resume(file, meta)).toEqual(prefix);
+  for (const broken of [
+    [data, data],
+    [crew],
+    [...prefix, rows[3], interrupted],
+    [data, interrupted, crew],
+    [],
+  ]) {
+    save(broken);
+    expect(() => resume(file, meta)).toThrow();
+  }
 });
