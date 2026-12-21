@@ -79,6 +79,45 @@ test("a controlled edit serializes once and a reload replaces the draft without 
   }
 });
 
+for (const ending of ["\n", "\r\n"]) {
+  test(
+    "reloading a changed line separator preserves the next Enter " + JSON.stringify(ending),
+    async () => {
+      const changes: string[] = [];
+      const replacement = "new" + ending + "copy";
+      function Owner() {
+        const [value, setValue] = useState(ending === "\n" ? "old\r\ncopy" : "old\ncopy");
+        return (
+          <>
+            <button type="button" onClick={() => setValue(replacement)}>
+              Reload
+            </button>
+            <WorkingFileEditor
+              path="a.txt"
+              value={value}
+              onChange={(next) => changes.push(next)}
+              onSave={() => {}}
+            />
+          </>
+        );
+      }
+      const slot = renderSlot({ component: Owner }, {});
+      try {
+        const textbox = await slot.findByRole("textbox", { name: "Edit a.txt" });
+        const editor = EditorView.findFromDOM(textbox);
+        assert.ok(editor);
+        fireEvent.click(slot.getByText("Reload"));
+        assert.equal(editor.state.doc.lines, 2);
+        assert.equal(editor.state.sliceDoc(), replacement);
+        fireEvent.keyDown(editor.contentDOM, { key: "Enter", code: "Enter" });
+        assert.deepEqual(changes, [ending + replacement]);
+      } finally {
+        slot.unmount();
+      }
+    },
+  );
+}
+
 test("typing in Source needs one commit per further edit and Diff shows the latest draft", async () => {
   const { FileView } = await import("./file-view.tsx");
   const { queryClient } = await import("./query.ts");

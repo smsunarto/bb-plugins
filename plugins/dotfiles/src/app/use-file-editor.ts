@@ -83,6 +83,8 @@ export function useFileEditor(hostId: string, path: RepoPath): FileEditor {
   const savedRef = useRef<string | null>(null);
   const shaRef = useRef<string | null>(null);
   const savingRef = useRef(false);
+  const backup = useRef<string | null>(null);
+  const left = useRef(false);
   const conflictRef = useRef(false);
 
   const [content, setContentState] = useState<string | null>(null);
@@ -98,6 +100,7 @@ export function useFileEditor(hostId: string, path: RepoPath): FileEditor {
     if (data === undefined) return;
     if (shaRef.current === null) {
       const pending = readPendingDraft(hostId, path);
+      backup.current = pending;
       const draft = pending ?? data.content;
       draftRef.current = draft;
       savedRef.current = data.content;
@@ -122,10 +125,24 @@ export function useFileEditor(hostId: string, path: RepoPath): FileEditor {
     }
   }, [file.data, hostId, path]);
 
+  const reportFailure = useCallback(
+    (reason: string) => {
+      if (left.current)
+        toast.error(`${path} was not saved: ${reason}`, {
+          id: `dotfiles-unsaved:${hostId}:${path}`,
+          description: "Reopen the file to get your changes back.",
+        });
+    },
+    [hostId, path],
+  );
+
   const save = useCallback(
     async (force = false): Promise<void> => {
       if (savingRef.current) return;
-      if (conflictRef.current && !force) return;
+      if (conflictRef.current && !force) {
+        reportFailure("it changed on disk");
+        return;
+      }
       if (draftRef.current === null || shaRef.current === null) return;
       if (draftRef.current === savedRef.current && !force) return;
       savingRef.current = true;
@@ -143,6 +160,7 @@ export function useFileEditor(hostId: string, path: RepoPath): FileEditor {
             ...(unconditional ? {} : { expectedSha256 }),
           });
           if (result.outcome === "conflict") {
+            reportFailure("it changed on disk");
             conflictRef.current = true;
             setConflict(true);
             return;
@@ -154,57 +172,42 @@ export function useFileEditor(hostId: string, path: RepoPath): FileEditor {
           setConflict(false);
           setSaveError(null);
           setRestoredDraft(false);
-          writePendingDraft(hostId, path, null);
           commitWritten(hostId, path, submitted, result);
-          if (draftRef.current === submitted) return;
+          if (draftRef.current === submitted) {
+            // An older completion must not clear a newer visit's backup.
+            if (backup.current !== null && readPendingDraft(hostId, path) === backup.current) {
+              writePendingDraft(hostId, path, null);
+              backup.current = null;
+            }
+            return;
+          }
           unconditional = false;
         }
       } catch (error) {
-        setSaveError(errorMessage(error));
+        const message = errorMessage(error);
+        reportFailure(message);
+        setSaveError(message);
       } finally {
         savingRef.current = false;
         setSaving(false);
       }
     },
-    [client, hostId, path],
+    [client, hostId, path, reportFailure],
   );
 
   useEffect(() => {
+    left.current = false;
     return () => {
-      // An in-flight save keeps looping until it has written the latest draft.
-      if (savingRef.current) return;
+      left.current = true;
       const draft = draftRef.current;
-      const sha = shaRef.current;
-      if (draft === null || sha === null || draft === savedRef.current) return;
-      // Kept until the save lands, so a failed one can be offered back on reopen.
+      if (draft === null || (!savingRef.current && draft === savedRef.current)) return;
+      // Back up before testing for an active writer. That writer will flush
+      // any later edit and clear the backup once it has caught up.
+      backup.current = draft;
       writePendingDraft(hostId, path, draft);
-      const notSaved = (reason: string): void => {
-        toast.error(`${path} was not saved: ${reason}`, {
-          id: `dotfiles-unsaved:${hostId}:${path}`,
-          description: "Reopen the file to get your changes back.",
-        });
-      };
-      if (conflictRef.current) {
-        notSaved("it changed on disk");
-        return;
-      }
-      const flushOnUnmount = async (): Promise<void> => {
-        const result = await client.call("saveFile", {
-          hostId,
-          path,
-          content: draft,
-          expectedSha256: sha,
-        });
-        if (result.outcome === "written") {
-          writePendingDraft(hostId, path, null);
-          commitWritten(hostId, path, draft, result);
-        } else {
-          notSaved("it changed on disk");
-        }
-      };
-      void flushOnUnmount().catch((error: unknown) => notSaved(errorMessage(error)));
+      void save();
     };
-  }, [client, hostId, path]);
+  }, [hostId, path, save]);
 
   if (file.isError) {
     return {

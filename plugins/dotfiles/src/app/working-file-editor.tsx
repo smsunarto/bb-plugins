@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, type ReactElement } from "react";
 import { minimalSetup } from "codemirror";
-import { Annotation, EditorState, StateEffect } from "@codemirror/state";
+import { Annotation, Compartment, EditorState, StateEffect, Text } from "@codemirror/state";
 import {
   EditorView,
   dropCursor,
@@ -29,6 +29,8 @@ export interface WorkingFileEditorProps {
 }
 
 const externalChange = Annotation.define<boolean>();
+const separator = new Compartment();
+const lineEnding = (value: string) => (value.includes("\r\n") ? "\r\n" : "\n");
 /**
  * What a dotfile editor needs, without `basicSetup`'s autocompletion, lint,
  * folding, and search panels. `minimalSetup` brings undo history, the default
@@ -106,7 +108,7 @@ export function WorkingFileEditor({
         extensions: [
           editingSetup,
           ...(lineWrap ? [EditorView.lineWrapping] : []),
-          EditorState.lineSeparator.of(callbacks.current.value.includes("\r\n") ? "\r\n" : "\n"),
+          separator.of(EditorState.lineSeparator.of(lineEnding(callbacks.current.value))),
           editorTheme,
           EditorView.contentAttributes.of({ "aria-label": `Edit ${path}` }),
           keymap.of([
@@ -154,8 +156,12 @@ export function WorkingFileEditor({
     const editor = view.current;
     if (editor && editorText.current !== value) {
       editorText.current = value;
+      const next = lineEnding(value);
+      // CodeMirror parses string inserts with the old separator, before
+      // applying effects. Supply the replacement as logical lines instead.
       editor.dispatch({
-        changes: { from: 0, to: editor.state.doc.length, insert: value },
+        changes: { from: 0, to: editor.state.doc.length, insert: Text.of(value.split(next)) },
+        effects: separator.reconfigure(EditorState.lineSeparator.of(next)),
         annotations: externalChange.of(true),
       });
     }
