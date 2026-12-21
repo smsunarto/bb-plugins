@@ -124,6 +124,12 @@ export const COMPACT_FORMAT = new Intl.NumberFormat("en-US", {
   maximumFractionDigits: 1,
 });
 
+/** Retain distinct labels when a narrow range shares one compact spelling. */
+export function axisLabels(ticks: readonly number[]): string[] {
+  const labels = ticks.map(tick => COMPACT_FORMAT.format(tick));
+  return new Set(labels).size === ticks.length && labels.every(label => label.length <= 18) ? labels : ticks.map(String);
+}
+
 /** Currency symbols lead (`$5`); other units trail (`5%`, `5 ms`). */
 export function withUnit(value: string, unit: string | null): string {
   if (unit === null || unit === "") return value;

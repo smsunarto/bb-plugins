@@ -9,6 +9,7 @@ import { ACCENT, formatNumber } from "../values";
 import { boxSummary, EDGES_ERROR, histogram, leftOutNote, readSample, type BoxSummary } from "../../core/distribution";
 import {
   AXIS_TEXT,
+  axisLabels,
   barPath,
   CHAR_WIDTH,
   ChartPath,
@@ -36,6 +37,7 @@ import {
   niceScale,
   numericValue,
   radarPoint,
+  scaleFraction,
   scatterPoints,
   stepGrid,
   valueRange,
@@ -119,13 +121,16 @@ export function ScatterChart({ labels, series, unit }: { labels: string[]; serie
   const xRange = valueRange(points.map((point) => point.x))!;
   const yRange = valueRange(points.map((point) => point.y))!;
   const yScale = niceScale(yRange.min, yRange.max);
-  const yLabels = yScale.ticks.map((tick) => withUnit(COMPACT_FORMAT.format(tick), unit));
+  const yLabels = axisLabels(yScale.ticks).map((label) => withUnit(label, unit));
   const padLeft = Math.max(...yLabels.map((label) => label.length)) * CHAR_WIDTH + 10;
   const plotWidth = Math.max(1, width - padLeft - PAD_RIGHT);
   const xScale = niceScale(xRange.min, xRange.max, Math.max(2, Math.min(6, Math.floor(plotWidth / 72))));
+  const xLabels = axisLabels(xScale.ticks);
+  const xLabelWidth = Math.max(...xLabels.map(label => label.length)) * CHAR_WIDTH + 8;
+  const sparse = xLabelWidth * xLabels.length > plotWidth;
   const height = PAD_TOP + SCATTER_HEIGHT + PAD_BOTTOM;
-  const px = (value: number) => padLeft + ((value - xScale.min) / (xScale.max - xScale.min)) * plotWidth;
-  const py = (value: number) => PAD_TOP + ((yScale.max - value) / (yScale.max - yScale.min)) * SCATTER_HEIGHT;
+  const px = (value: number) => padLeft + scaleFraction(value, xScale) * plotWidth;
+  const py = (value: number) => PAD_TOP + (1 - scaleFraction(value, yScale)) * SCATTER_HEIGHT;
   const screen = points.map((point): [number, number] => [px(point.x), py(point.y)]);
   const shown = active === null ? null : (points[active] ?? null);
   const named = series.some((entry) => entry.name !== "");
@@ -206,14 +211,14 @@ export function ScatterChart({ labels, series, unit }: { labels: string[]; serie
                     strokeDasharray="2 3"
                   />
                 )}
-                <text
+                {(!sparse || index === 0 || (index === xLabels.length - 1 && xLabelWidth * 2 <= plotWidth)) && <text
                   x={px(tick)}
                   y={height - 6}
-                  textAnchor={index === xScale.ticks.length - 1 ? "end" : "middle"}
+                  textAnchor={index === 0 ? "start" : index === xScale.ticks.length - 1 ? "end" : "middle"}
                   className={AXIS_TEXT}
                 >
-                  {COMPACT_FORMAT.format(tick)}
-                </text>
+                  {xLabels[index]}
+                </text>}
               </g>
             ))}
             {shown === null ? null : (

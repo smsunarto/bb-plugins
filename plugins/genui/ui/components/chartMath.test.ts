@@ -12,6 +12,7 @@ import {
   percentages,
   pieSlices,
   radarPoint,
+  scaleFraction,
   scatterPoints,
   stackSeries,
   stepGrid,
@@ -102,6 +103,22 @@ describe("trendLabel", () => {
 });
 
 describe("niceScale", () => {
+  it.each([
+    [1, 1], [1_700_000_000_000, 1_700_000_000_002], [-1e15, -1e15 + 1],
+    [Number.MIN_VALUE, 2 * Number.MIN_VALUE], [Number.MAX_VALUE, Number.MAX_VALUE],
+    [-Number.MAX_VALUE, Number.MAX_VALUE],
+  ])("keeps distinct finite coordinates across %s to %s", (low, high) => {
+    const scale = niceScale(low, high);
+    expect(scale.min).toBeLessThanOrEqual(low);
+    expect(scale.max).toBeGreaterThanOrEqual(high);
+    expect(scale.max).toBeGreaterThan(scale.min);
+    expect(scale.ticks.every((tick, i) => Number.isFinite(tick) && (!i || tick > scale.ticks[i - 1]!))).toBe(true);
+    for (const value of [low, high]) {
+      expect(scaleFraction(value, scale)).toBeGreaterThanOrEqual(0);
+      expect(scaleFraction(value, scale)).toBeLessThanOrEqual(1);
+    }
+  });
+
   it("covers the data in readable steps, both ends on a tick", () => {
     expect(niceScale(3, 97)).toEqual({ min: 0, max: 100, ticks: [0, 25, 50, 75, 100] });
     expect(niceScale(-12, 30).ticks).toEqual([-20, 0, 20, 40]);
