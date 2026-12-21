@@ -3,6 +3,7 @@ import { Icon } from "@bb-plugins/ui/icon";
 import { useIsCompactViewport } from "@bb-plugins/ui/hooks/use-compact-viewport";
 import { useCallback, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import type { PluginComposerApi, ComposerSelection } from "@get-bb/plugin-sdk/app";
+import { useComposerHandle } from "../composer-handle";
 import { PopupSeed, type EffortRequest } from "./effort";
 import { PopupComposer, PopupSelection } from "./overlay";
 import type { Preset } from "./presets";
@@ -29,7 +30,12 @@ export function PagePresets({
 }) {
   const handle = useRef<PluginComposerApi>(null);
   const compact = useIsCompactViewport();
-  const request = useRef<ComposerSelection | null>(null);
+  // A fresh page can show a provisional effort until the catalog arrives.
+  // Keep a resumed draft's effort and let explicit picks supersede this request.
+  const page = useComposerHandle();
+  const request = useRef<ComposerSelection | null>(
+    compact && (page.isEmpty || !page.selection?.reasoningLevel) ? {} : null,
+  );
   const events = useRef<PickerEvents>(null);
   const [Picker, setPicker] = useState<typeof import("./preset-picker").PagePicker>();
   const [failed, setFailed] = useState(false);

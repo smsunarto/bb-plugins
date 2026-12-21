@@ -1191,3 +1191,37 @@ for (const dismissal of ["backdrop", "swipe", "rotate", "Escape"]) {
     },
   );
 }
+
+it.each(["cold", "ready", "explicit"] as const)(
+  "restores a remembered effort on a fresh phone page with Code (%s)",
+  async (catalog) => {
+    phone();
+    withPicker = true;
+    stockCode = catalog !== "explicit";
+    loadingCatalog = catalog !== "ready";
+    const key = 't3-composer:popup-effort:["codex","chosen"]';
+    const saved = stockCode ? "high" : "low";
+    localStorage.setItem(key, saved);
+    await mount();
+    render(<TestComposer draftKey="page" onSubmit={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Preset" }));
+    fireEvent.click(await screen.findByRole("radio", { name: "Code" }));
+    await screen.findByRole("button", { name: "Preset: Code" });
+    loadingCatalog = false;
+    fireEvent.change(screen.getByLabelText("Prompt"), { target: { value: "Check effort" } });
+    await screen.findByRole("button", { name: "Effort: High" });
+    expect(localStorage.getItem(key)).toBe(saved);
+    fireEvent.click(screen.getByRole("button", { name: "Preset: Code" }));
+    await screen.findByRole("radio", { name: "Code", checked: true });
+  },
+);
+
+it("leaves the effort of a resumed phone draft alone", async () => {
+  phone();
+  withPicker = true;
+  localStorage.setItem("page", "Existing draft");
+  localStorage.setItem('t3-composer:popup-effort:["codex","chosen"]', "high");
+  await mount();
+  render(<TestComposer draftKey="page" onSubmit={vi.fn()} />);
+  expect(screen.getByRole("button", { name: "Effort: Low" })).toBeTruthy();
+});
