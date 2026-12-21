@@ -19,8 +19,13 @@ import {
 import type { FilePatch } from "../core/change.ts";
 import { readCheckout, type Checkout } from "./checkout.ts";
 import { CommandFailedError, optionalGit, runGit } from "./cli.ts";
-import { DIFF_OPTIONS, MAX_PATCH_CHARS } from "./git-workspace.ts";
-import { patchesFromGit } from "./parse.ts";
+import {
+  type GitFileStatus,
+  MAX_PATCH_CHARS,
+  missingStagedPaths,
+  readGitStatus,
+  trackedPatches,
+} from "./git-workspace.ts";
 import { mapLimited } from "./pool.ts";
 import { compareRemote, parseRawAndNumstat } from "./range.ts";
 import { countUntrackedFile, untrackedFilePatch } from "./untracked.ts";
@@ -36,6 +41,7 @@ const INLINE_LINES = 3000;
 const DIFF_STAT_ARGS = [
   "-c",
   "core.quotePath=false",
+  "--literal-pathspecs",
   "diff",
   "--no-color",
   "--no-ext-diff",
@@ -107,7 +113,7 @@ function headOf(checkout: Checkout): CheckoutHead {
 }
 
 /** What `git diff` compares for a target: one commit against the working tree, or two commits. */
-type Ends = { revs: string[]; untracked: boolean };
+type Ends = { revs: string[]; untracked: boolean; includeStaged?: boolean };
 
 async function endsOf(
   checkout: Checkout,
@@ -122,8 +128,12 @@ async function endsOf(
     const parent = (await commitOf(cwd, `${sha}^`, signal)) ?? (await emptyTree(cwd, signal));
     return { revs: [parent, sha], untracked: false };
   }
-  if (checkout.head === null) return { revs: [await emptyTree(cwd, signal)], untracked: true };
-  if (target.kind === "uncommitted") return { revs: [checkout.head], untracked: true };
+  if (target.kind === "uncommitted" || checkout.head === null)
+    return {
+      revs: [checkout.head ?? (await emptyTree(cwd, signal))],
+      untracked: true,
+      includeStaged: target.kind === "uncommitted",
+    };
   const base = await branchCommit(cwd, target.base, signal);
   if (!base) throw new CommandFailedError(`This checkout has no branch ${target.base}.`);
   const from = await optionalGit(cwd, ["merge-base", checkout.head, base], signal);
@@ -132,14 +142,20 @@ async function endsOf(
   return { revs: [from], untracked: true };
 }
 
-/** Untracked files, as git status lists them (`.gitignore` respected). */
-async function untrackedPaths(cwd: string, signal: AbortSignal): Promise<string[]> {
+/** A branch compares the worktree to the merge base. Only an uncommitted
+ * read also needs the staged entries used by the commit form. */
+async function worktreeState(cwd: string, ends: Ends, signal: AbortSignal) {
+  if (ends.includeStaged) {
+    const status = await readGitStatus(cwd, signal);
+    return { status, untracked: status.untracked };
+  }
+  if (!ends.untracked) return { status: undefined, untracked: [] };
   const output = await runGit(
     cwd,
     ["-c", "core.quotePath=false", "ls-files", "--others", "--exclude-standard", "-z"],
     signal,
   );
-  return output.split("\0").filter(Boolean);
+  return { status: undefined, untracked: output.split("\0").filter(Boolean) };
 }
 
 /** An untracked file's lines, read from disk; binary when its start holds a NUL, as git judges. */
@@ -158,11 +174,17 @@ async function untrackedFile(cwd: string, path: string): Promise<CheckoutFile> {
 
 /** Tracked changes between the ends, then untracked files, each listed once. */
 async function changedFiles(cwd: string, ends: Ends, signal: AbortSignal) {
-  const [diffOutput, untracked] = await Promise.all([
+  const [diffOutput, { untracked, status }] = await Promise.all([
     runGit(cwd, [...DIFF_STAT_ARGS, ...ends.revs, "--"], signal),
-    ends.untracked ? untrackedPaths(cwd, signal) : [],
+    worktreeState(cwd, ends, signal),
   ]);
-  const tracked: CheckoutFile[] = parseRawAndNumstat(diffOutput).map((file) => ({
+  const changes = parseRawAndNumstat(diffOutput);
+  const missing = missingStagedPaths(status, new Set(changes.map((file) => file.path)));
+  if (missing.length) {
+    const staged = await runGit(cwd, [...DIFF_STAT_ARGS, "--cached", "--", ...missing], signal);
+    changes.push(...parseRawAndNumstat(staged));
+  }
+  const tracked: CheckoutFile[] = changes.map((file) => ({
     path: file.path,
     previousPath: file.previousPath,
     kind: file.kind,
@@ -180,7 +202,7 @@ async function changedFiles(cwd: string, ends: Ends, signal: AbortSignal) {
   const files = [...tracked, ...counted].sort((a, b) =>
     a.path < b.path ? -1 : a.path > b.path ? 1 : 0,
   );
-  return { files, total: tracked.length + fresh.length };
+  return { files, total: tracked.length + fresh.length, status };
 }
 
 async function patchesOf(
@@ -188,19 +210,18 @@ async function patchesOf(
   ends: Ends,
   files: readonly (CheckoutPatchFile & { untracked: boolean })[],
   signal: AbortSignal,
+  status: GitFileStatus | undefined,
 ): Promise<FilePatch[]> {
   const tracked = files.filter((file) => !file.untracked);
   // A rename's patch needs its old path in the pathspec too.
   const paths = tracked.flatMap((file) =>
     file.previousPath ? [file.previousPath, file.path] : [file.path],
   );
-  const output = paths.length
-    ? await runGit(cwd, [...DIFF_OPTIONS, ...ends.revs, "--", ...paths], signal)
-    : "";
+  const patches = paths.length
+    ? (await trackedPatches(cwd, ends.revs, signal, status, paths)).files
+    : [];
   const wanted = new Set(files.map((file) => file.path));
-  const result = patchesFromGit(output, MAX_PATCH_CHARS).files.filter((patch) =>
-    wanted.has(patch.path),
-  );
+  const result = patches.filter((patch) => wanted.has(patch.path));
   let budget = Math.max(
     0,
     MAX_PATCH_CHARS - result.reduce((sum, patch) => sum + patch.patch.length, 0),
@@ -249,8 +270,9 @@ export async function readCheckoutFiles(
 ): Promise<CheckoutFiles> {
   const checkout = await checkoutAt(path, signal);
   const ends = await endsOf(checkout, target, signal);
-  const { files, total } = await changedFiles(checkout.path, ends, signal);
-  const patches = await patchesOf(checkout.path, ends, inline(files), signal);
+  const { files: changed, total, status } = await changedFiles(checkout.path, ends, signal);
+  const files = changed.slice(0, MAX_CHECKOUT_FILES);
+  const patches = await patchesOf(checkout.path, ends, inline(files), signal, status);
   return { files, truncated: total > files.length, patches };
 }
 
@@ -262,12 +284,14 @@ export async function readCheckoutPatches(
 ): Promise<FilePatch[]> {
   const checkout = await checkoutAt(path, signal);
   const ends = await endsOf(checkout, target, signal);
-  const untracked = new Set(ends.untracked ? await untrackedPaths(checkout.path, signal) : []);
+  const state = await worktreeState(checkout.path, ends, signal);
+  const untracked = new Set(state.untracked);
   return patchesOf(
     checkout.path,
     ends,
     files.map((file) => ({ ...file, untracked: untracked.has(file.path) })),
     signal,
+    state.status,
   );
 }
 
@@ -331,7 +355,7 @@ export async function readCheckoutStatus(
   const checkout = await readCheckout(path, signal);
   if (!checkout) return (await exists(path)) ? { state: "not-git" } : { state: "missing" };
   const cwd = checkout.path;
-  const ends: Ends = { revs: [checkout.head ?? (await emptyTree(cwd, signal))], untracked: true };
+  const ends = await endsOf(checkout, { kind: "uncommitted" }, signal);
   const [remote, changed] = await Promise.all([
     compareRemote(cwd, signal),
     changedFiles(cwd, ends, signal),

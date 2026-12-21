@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { afterAll, afterEach, beforeEach, expect, test } from "vitest";
 import { isolate } from "../../test/isolate.ts";
 import { git } from "../../test/repos.ts";
+import { checkoutFilesSchema, MAX_CHECKOUT_FILES } from "../core/checkout-reads.ts";
 import { readCheckoutFiles, readCheckoutPatches, readCheckoutStatus } from "./checkout-reads.ts";
 
 const env = await isolate("source-control-checkout-reads");
@@ -103,6 +104,38 @@ test("uncommitted files list edits and untracked files with line counts and inli
   ]);
   expect(read.patches.map((patch) => patch.path)).toEqual(["first.txt", "notes.md"]);
   expect(read.patches[0]?.patch).toContain("+d");
+});
+
+test("status and both patch reads include a staged version restored to HEAD on disk", async () => {
+  await writeFile(join(clone, "base.txt"), "staged only\n");
+  git(clone, "add", "base.txt");
+  await writeFile(join(clone, "base.txt"), "one\nTWO\n");
+  expect(await readCheckoutStatus(clone, null, signal)).toMatchObject({
+    uncommitted: { files: 3, additions: 4, deletions: 2 },
+  });
+  const target = { kind: "uncommitted" } as const;
+  const read = await readCheckoutFiles(clone, target, signal);
+  expect(read.files.map((file) => file.path)).toEqual(["base.txt", "first.txt", "notes.md"]);
+  const patch = read.patches.find((file) => file.path === "base.txt");
+  expect(patch?.patch).toContain("+staged only");
+  expect(
+    await readCheckoutPatches(clone, target, [{ path: "base.txt", previousPath: null }], signal),
+  ).toEqual([patch]);
+  const branch = await readCheckoutFiles(clone, { kind: "branch", base: "main" }, signal);
+  expect(branch.patches.find((file) => file.path === "base.txt")?.patch).toContain("+TWO");
+  expect(branch.patches.some((file) => file.patch.includes("+staged only"))).toBe(false);
+});
+
+test("the RPC file limit applies to tracked changes and leaves the full status count", async () => {
+  for (let i = 0; i < MAX_CHECKOUT_FILES; i++) await writeFile(join(clone, `new-${i}`), "new\n");
+  git(clone, "add", "--all");
+  const read = await readCheckoutFiles(clone, { kind: "uncommitted" }, signal);
+  expect(read.files).toHaveLength(MAX_CHECKOUT_FILES);
+  expect(read.truncated).toBe(true);
+  checkoutFilesSchema.parse(read);
+  expect(await readCheckoutStatus(clone, null, signal)).toMatchObject({
+    uncommitted: { files: MAX_CHECKOUT_FILES + 2, additions: MAX_CHECKOUT_FILES + 3 },
+  });
 });
 
 test("the branch target covers its commits and its uncommitted work since it left the base", async () => {

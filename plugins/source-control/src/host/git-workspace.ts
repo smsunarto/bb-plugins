@@ -1094,6 +1094,37 @@ export async function showCommit(
   return patchesFromGit(output, MAX_PATCH_CHARS);
 }
 
+/** A staged edit followed by restoring the worktree to HEAD has no
+ * combined diff. Show the staged version the commit action will use. */
+export function missingStagedPaths(
+  status: GitFileStatus | undefined,
+  shown: ReadonlySet<string>,
+): string[] {
+  if (!status || status.conflicts.length) return [];
+  return [...status.entries].flatMap(([path, item]) =>
+    item.mixed && !shown.has(path) ? [path] : [],
+  );
+}
+
+export async function trackedPatches(
+  cwd: string,
+  revs: readonly string[],
+  signal: AbortSignal,
+  status?: GitFileStatus,
+  paths?: readonly string[],
+): Promise<PatchSet> {
+  const output = await runGit(cwd, [...DIFF_OPTIONS, ...revs, "--", ...(paths ?? [])], signal);
+  const parsed = patchesFromGit(output, MAX_PATCH_CHARS);
+  if (parsed.truncated || !status) return parsed;
+  const wanted = paths ? new Set(paths) : null;
+  const missing = missingStagedPaths(status, new Set(parsed.files.map((file) => file.path))).filter(
+    (path) => !wanted || wanted.has(path),
+  );
+  if (!missing.length) return parsed;
+  const staged = await runGit(cwd, [...DIFF_OPTIONS, "--cached", "--", ...missing], signal);
+  return patchesFromGit(output + staged, MAX_PATCH_CHARS);
+}
+
 /** Staged, unstaged, and untracked changes against HEAD, or one commit's. */
 export async function readGitPatches(
   checkout: Checkout,
@@ -1106,20 +1137,7 @@ export async function readGitPatches(
   const empty = checkout.head
     ? null
     : (await runGit(cwd, ["hash-object", "-t", "tree", "--stdin"], signal, { input: "" })).trim();
-  const output = await runGit(cwd, [...DIFF_OPTIONS, checkout.head ?? empty!, "--"], signal);
-  let parsed = patchesFromGit(output, MAX_PATCH_CHARS);
-  // A staged edit followed by restoring the worktree to HEAD has no
-  // combined diff. Show the staged version the commit action will use.
-  if (!parsed.truncated && !status.conflicts.length) {
-    const shown = new Set(parsed.files.map((file) => file.path));
-    const missing = [...status.entries].flatMap(([path, item]) =>
-      item.mixed && !shown.has(path) ? [path] : [],
-    );
-    if (missing.length) {
-      const staged = await runGit(cwd, [...DIFF_OPTIONS, "--cached", "--", ...missing], signal);
-      parsed = patchesFromGit(output + staged, MAX_PATCH_CHARS);
-    }
-  }
+  const parsed = await trackedPatches(cwd, [checkout.head ?? empty!], signal, status);
   const files = [...parsed.files];
   let budget = Math.max(
     0,
