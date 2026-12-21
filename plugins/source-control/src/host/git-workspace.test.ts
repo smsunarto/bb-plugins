@@ -175,6 +175,56 @@ test("an index-only edit is visible and commits without overwriting the worktree
   expect(await readFile(join(isolated, "first.txt"), "utf8")).toBe("first\n");
 });
 
+test("the selected index reflects formatting accepted by a commit hook", async () => {
+  await writeFile(join(isolated, "first.txt"), "before formatting\n");
+  await writeFile(join(isolated, "base.txt"), "unrelated\n");
+  git(isolated, "add", "base.txt");
+  const hooks = join(scratch, "hooks");
+  await mkdir(hooks);
+  await writeFile(
+    join(hooks, "pre-commit"),
+    "#!/bin/sh\nprintf 'formatted\\n' >first.txt\ngit add first.txt\n",
+    { mode: 0o755 },
+  );
+  git(isolated, "config", "core.hooksPath", hooks);
+  expect(await commitFiles(["first.txt"])).toEqual({ status: "done" });
+  expect(git(isolated, "show", "HEAD:first.txt")).toBe("formatted\n");
+  expect(git(isolated, "show", ":first.txt")).toBe("formatted\n");
+  expect(git(isolated, "show", ":base.txt")).toBe("unrelated\n");
+  expect(git(isolated, "diff", "--cached", "--name-only")).toBe("base.txt\n");
+});
+
+test.each([true, false])(
+  "a selected deletion leaves its replacement directory alone (staged = %s)",
+  async (staged) => {
+    const file = join(isolated, "first.txt");
+    await rm(file);
+    await mkdir(file);
+    await writeFile(join(file, "child.txt"), "later\n");
+    if (staged) git(isolated, "add", "--all");
+    expect(await commitFiles(["first.txt"])).toEqual({ status: "done" });
+    expect(git(isolated, "ls-tree", "--name-only", "HEAD", "--", "first.txt")).toBe("");
+    expect(git(isolated, "status", "--porcelain", "-uall")).toBe(
+      (staged ? "A " : "??") + " first.txt/child.txt\n",
+    );
+  },
+);
+
+test("a staged child cannot replace an unselected file, but both can commit together", async () => {
+  const file = join(isolated, "first.txt");
+  await rm(file);
+  await mkdir(file);
+  await writeFile(join(file, "child.txt"), "child\n");
+  git(isolated, "add", "--all");
+  const staged = git(isolated, "ls-files", "--stage");
+  await expect(commitFiles(["first.txt/child.txt"])).rejects.toThrow("Select both sides");
+  expect(ref(isolated, "HEAD")).toBe(tip);
+  expect(git(isolated, "ls-files", "--stage")).toBe(staged);
+  expect(await commitFiles(["first.txt", "first.txt/child.txt"])).toEqual({ status: "done" });
+  expect(git(isolated, "show", "HEAD:first.txt/child.txt")).toBe("child\n");
+  expect(git(isolated, "status", "--porcelain")).toBe("");
+});
+
 test("a rejecting hook leaves the staged version, new files and worktree intact", async () => {
   await writeFile(join(isolated, "first.txt"), "reviewed\n");
   git(isolated, "add", "first.txt");

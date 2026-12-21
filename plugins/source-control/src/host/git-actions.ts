@@ -633,10 +633,41 @@ async function commitSelection(before: Checkout, selected: string[], signal: Abo
     const changed = new Set(diff.split("\0"));
     for (const path of mixed) if (!changed.has(path)) working.delete(path);
   }
-  return { status, paths: [...paths], working: [...working] };
+  return { status, paths, working: [...working] };
 }
 
-const PATH_INPUT = ["--pathspec-from-file=-", "--pathspec-file-nul"];
+/** Reset only changed entries. Even a literal pathspec for a removed file
+ * can otherwise match a new directory's unselected children. */
+async function resetEntries(
+  cwd: string,
+  index: string,
+  restore: (path: string) => boolean,
+  signal: AbortSignal,
+) {
+  const env = { GIT_INDEX_FILE: index };
+  const raw = await runGit(
+    cwd,
+    ["diff", "--cached", "--name-only", "--no-renames", "--ignore-submodules=none", "-z", "--"],
+    signal,
+    { env },
+  );
+  const changed = raw.split("\0").filter(Boolean);
+  const reset = new Set(changed.filter(restore));
+  if (!reset.size) return;
+  for (const path of changed) {
+    if (reset.has(path)) continue;
+    for (let i = path.indexOf("/"); i >= 0; i = path.indexOf("/", i + 1)) {
+      if (reset.has(path.slice(0, i)))
+        throw new CommandFailedError("Select both sides of the file and directory replacement.");
+    }
+  }
+  await runGit(
+    cwd,
+    ["--literal-pathspecs", "reset", "--quiet", "--pathspec-from-file=-", "--pathspec-file-nul"],
+    signal,
+    { env, input: [...reset].join("\0") + "\0" },
+  );
+}
 
 /** Git rechecks entries as new as the index. A fresh mtime on a copy can
  * make a same-size, same-tick edit look clean. Round down so precision loss
@@ -674,8 +705,10 @@ async function commit(
           throw error;
         await runGit(cwd, ["read-tree", "--empty"], signal, { env });
       }
+      // update-index takes exact filenames and never descends into a
+      // directory that replaced a deleted file.
       if (working.length)
-        await runGit(cwd, ["--literal-pathspecs", "add", "--all", ...PATH_INPUT], signal, {
+        await runGit(cwd, ["update-index", "--add", "--remove", "-z", "--stdin"], signal, {
           env,
           input: working.join("\0") + "\0",
         });
@@ -686,12 +719,12 @@ async function commit(
         };
       await copyIndex(env.GIT_INDEX_FILE, lock);
       // The temporary index for hooks and the commit excludes every other path.
-      await runGit(cwd, ["reset", "--quiet", ...PATH_INPUT], signal, {
-        env,
-        input: [".", ...paths.map((p) => ":(exclude,literal)" + p)].join("\0") + "\0",
-      });
+      await resetEntries(cwd, env.GIT_INDEX_FILE, (path) => !paths.has(path), signal);
       await unchanged(before, signal);
       await runGit(cwd, ["commit", "--quiet", "--message", action.message], signal, { env });
+      // Hooks may have restaged the selection. Finish publishing its final
+      // contents even if the original request is cancelled after the commit.
+      await resetEntries(cwd, lock, (path) => paths.has(path), new AbortController().signal);
       await rename(lock, index);
       published = true;
       return DONE;
