@@ -10,7 +10,8 @@ import { THREAD_DELTA_NOTIFICATION_METHOD } from "@get-bb/plugin-sdk/provider-br
  * closed the turn and bb files the text as an unhandled provider event. The
  * settler sits on the bridge's stdout. For a thread launched with `--cloud`,
  * a completed turn's end waits up to `maxHoldMs`; a message that arrives
- * during the wait goes straight out, and the end follows `graceMs` later.
+ * during the wait goes straight out, and the end follows after `graceMs`
+ * of quiet or at the original hold deadline, whichever comes first.
  * Other lines for that thread queue behind the end in their original order.
  * Any request from bb that names the thread releases it first, so the bridge
  * never handles a command ahead of the end it already produced. Every other
@@ -39,7 +40,7 @@ export const DEFAULT_GRACE_MS = 100;
 /** The `devin acp` flag that relays the session to a Devin Cloud VM. */
 const CLOUD_FLAG = "--cloud";
 
-type Held = { queue: string[]; cancel: () => void };
+type Held = { queue: string[]; cancelDeadline: () => void; cancelGrace?: () => void };
 
 type Message = Record<string, unknown>;
 
@@ -108,7 +109,8 @@ export function createTurnSettler(options: TurnSettlerOptions): TurnSettler {
     const entry = held.get(threadId);
     if (entry === undefined) return;
     held.delete(threadId);
-    entry.cancel();
+    entry.cancelDeadline();
+    entry.cancelGrace?.();
     for (const line of entry.queue) write(line);
   }
 
@@ -135,14 +137,14 @@ export function createTurnSettler(options: TurnSettlerOptions): TurnSettler {
           return;
         }
         write(line);
-        entry.cancel();
-        entry.cancel = schedule(graceMs, () => release(delta.threadId));
+        entry.cancelGrace?.();
+        entry.cancelGrace = schedule(graceMs, () => release(delta.threadId));
         return;
       }
       if (delta.completedTurn && cloudThreads.has(delta.threadId)) {
         held.set(delta.threadId, {
           queue: [line],
-          cancel: schedule(maxHoldMs, () => release(delta.threadId)),
+          cancelDeadline: schedule(maxHoldMs, () => release(delta.threadId)),
         });
         return;
       }
