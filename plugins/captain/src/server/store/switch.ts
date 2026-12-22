@@ -2,6 +2,8 @@ import { Refusal, refuseWith } from "../output.ts";
 import type { Database } from "./migrations.ts";
 import { sqlOps } from "./references.ts";
 
+// Every table with a Captain id column moves here. switch-model.test.ts lists the
+// deliberate exceptions and fails on a table that is in neither place.
 export const OWNER_TABLES = [
   "captain_predecessors",
   "captain_repos",
@@ -19,6 +21,7 @@ export const OWNER_TABLES = [
   "pending_adoptions",
   "write_intents",
   "captain_comments",
+  "review_rounds",
 ] as const;
 
 type Forward = { from: string; id: string; before: string[]; copy?: string };
