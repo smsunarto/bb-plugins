@@ -413,6 +413,9 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
     options?: { forceRemembered?: boolean },
   ) {
     const { where, changed, environment } = yield* placements.settle(threadId);
+    // Another thread may have read this checkout already: record its branch as this
+    // thread's now, not after a host read that can take until its deadline.
+    if (where.state === "checkout") yield* local.settleBranch(threadId, where.placement);
     if (changed) announce([threadId]);
     if (where.state === "none")
       return yield* remembered.read(threadId, environment, {

@@ -1686,6 +1686,36 @@ describe("host calls", () => {
     expect(hostCalls("workspace")).toHaveLength(1);
     expect((await checkout("thread-a2")).local.read?.value.path).toBe("/Users/scott/bb-plugins");
   });
+
+  test("a thread opened on a checkout another thread read has its branch before the host answers again", async () => {
+    const world = twoHosts();
+    world.threads["thread-a2"] = { hostId: "host-a", path: "/Users/scott/bb-plugins" };
+    const { harness, checkout } = await start(world);
+    await refresh(harness, "thread-a");
+    world.hosts["host-a"]!.hung = true;
+    void harness.behavior.callRpc("refreshThread", { threadId: "thread-a2" });
+    await vi.waitFor(async () =>
+      expect((await checkout("thread-a2")).branch).toBe("scott/route-gh"),
+    );
+  });
+
+  test("a checkout switched to another branch while a thread was away is that branch's once the thread opens", async () => {
+    const world = twoHosts();
+    world.threads["thread-a2"] = { hostId: "host-a", path: "/Users/scott/bb-plugins" };
+    const { harness, checkout } = await start(world);
+    await refresh(harness, "thread-a", "thread-a2");
+    world.hosts["host-a"]!.workspace = workspace("/Users/scott/bb-plugins", {
+      checkedOut: "scott/next",
+      stacks: [{ key: "scott/next", branches: [branch({ name: "scott/next" })] }],
+    });
+    await refresh(harness, "thread-a");
+    // Read, but not yet recorded as this thread's: the composer strip holds its row on this.
+    const away = await checkout("thread-a2");
+    expect([away.branch, away.local.read?.value.checkedOut]).toEqual([null, "scott/next"]);
+    world.hosts["host-a"]!.hung = true;
+    void harness.behavior.callRpc("refreshThread", { threadId: "thread-a2" });
+    await vi.waitFor(async () => expect((await checkout("thread-a2")).branch).toBe("scott/next"));
+  });
 });
 
 describe("publishing", () => {

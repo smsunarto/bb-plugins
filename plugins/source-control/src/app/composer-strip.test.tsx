@@ -32,9 +32,24 @@ vi.mock("sonner", () => {
   return { toast: { success: record, error: record } };
 });
 
+/** The options of every `useSidebarThreads` call; like bb, a disabled read holds no threads. */
+const sidebarReads = vi.hoisted(
+  () => [] as { experimental_enabled?: boolean; experimental_lifecycles?: readonly string[] }[],
+);
+vi.mock("@get-bb/plugin-sdk/app", async (importOriginal) => {
+  const sdk = await importOriginal<typeof import("@get-bb/plugin-sdk/app")>();
+  const useSidebarThreads: typeof sdk.experimental_useSidebarThreads = (options = {}) => {
+    sidebarReads.push(options);
+    const state = sdk.experimental_useSidebarThreads(options);
+    return options.experimental_enabled === false ? { ...state, threads: [] } : state;
+  };
+  return { ...sdk, experimental_useSidebarThreads: useSidebarThreads };
+});
+
 afterEach(() => {
   cleanup();
   toasts.length = 0;
+  sidebarReads.length = 0;
 });
 
 type Handlers = PluginRpcTestHandlers<typeof sourceControlContract>;
@@ -236,6 +251,20 @@ const UNREAD: ThreadChange = {
   forge: { read: null, problem: null },
 };
 
+/** Another thread read this checkout first, so its branch is not recorded as this thread's yet. */
+function awaitingBranch(checkedOut: string | null = "scott/new"): ThreadChange {
+  const row = rowFor("new", "scott/new");
+  if (row.state !== "checkout") throw new Error("expected a checkout");
+  const read = row.local.read!;
+  return {
+    ...row,
+    branch: null,
+    key: null,
+    forge: { read: null, problem: null },
+    local: { read: { ...read, value: { ...read.value, checkedOut } }, problem: null },
+  };
+}
+
 test("the strip holds its row for any known branch until its own answer arrives", () => {
   for (const unanswered of [undefined, { state: "pending" }, UNREAD] as const) {
     expect(stripVisible(unanswered, "scott/new")).toBe(true);
@@ -249,27 +278,53 @@ test("the strip holds its row for any known branch until its own answer arrives"
   expect(stripVisible({ ...UNREAD, local: { read: null, problem } }, "scott/new")).toBe(false);
 });
 
-const READY = {
+test("a read checkout holds the row until its branch is the thread's, and only when it has one", () => {
+  expect(stripVisible(awaitingBranch(), null)).toBe(true);
+  // Detached, or on a branch the read does not list: no branch is coming, so nothing is held.
+  expect(stripVisible(awaitingBranch(null), "scott/new")).toBe(false);
+  expect(stripVisible(awaitingBranch("scott/elsewhere"), "scott/new")).toBe(false);
+});
+
+type Known = { id: string; path: string | null; branchName: string | null };
+type EnvironmentState = NonNullable<RenderSlotOptions["environments"]>[string];
+type RenderSlotOptions = NonNullable<Parameters<typeof renderSlot>[2]>;
+
+const LOADING: EnvironmentState = { status: "loading", environment: null };
+const ready = (overrides: Partial<ExperimentalEnvironment> = {}): EnvironmentState => ({
   status: "ready",
   environment: {
     id: "env",
+    status: "ready",
+    path: "/w",
     isGitRepo: true,
     branchName: "scott/new",
     defaultBranch: "main",
+    ...overrides,
   } as ExperimentalEnvironment,
-} as const;
+});
 
-function renderFeatureStrip(
+/** What the sidebar holds for a thread, which bb has before it reads the environment. */
+const listed = (id: string, known: Partial<Known> = {}) =>
+  ({
+    id,
+    environment: { id: "env", path: "/w", branchName: "scott/new", ...known },
+  }) as PluginSidebarThread;
+
+type Host = Pick<RenderSlotOptions, "environments" | "sidebarThreads">;
+type PaneProps = { threadId: string; environmentId?: string };
+
+/** bb's row: one observer and one card per thread, and no card while the strip is hidden. */
+function renderPane(
   read: Handlers["changeForThread"],
-  host: Pick<NonNullable<Parameters<typeof renderSlot>[2]>, "environments" | "sidebarThreads"> = {
-    environments: { env: READY },
-  },
+  host: Host = { environments: { env: ready() } },
+  first: PaneProps = { threadId: "new" },
 ) {
-  const input = { threadId: "new", projectId: "p", environment: { id: "env" } };
-  const seen: boolean[] = [];
-  function Probe() {
+  /** Each render's thread and answer, in order. */
+  const seen: [threadId: string, visible: boolean][] = [];
+  function Observer({ threadId, environmentId = "env" }: PaneProps) {
+    const input = { threadId, projectId: "p", environment: { id: environmentId } };
     const visible = useVisible(input);
-    seen.push(visible);
+    seen.push([threadId, visible]);
     if (!visible) return null;
     return (
       <Summary
@@ -282,51 +337,168 @@ function renderFeatureStrip(
       />
     );
   }
-  const slot = renderSlot(
-    { component: Probe },
-    {},
-    {
-      pluginId: "source-control",
-      ...host,
-      experimental_rpcContract: sourceControlContract,
-      rpc: { changeForThread: read } as Partial<Handlers> as Handlers,
-    },
-  );
-  return { ...slot, seen };
+  const Pane = (props: PaneProps) => <Observer key={props.threadId} {...props} />;
+  const slot = renderSlot({ component: Pane }, first, {
+    pluginId: "source-control",
+    ...host,
+    experimental_rpcContract: sourceControlContract,
+    rpc: { changeForThread: read } as Partial<Handlers> as Handlers,
+  });
+  return {
+    ...slot,
+    /** The answers given while `threadId` was open. */
+    answers: (threadId: string) => [
+      ...new Set(seen.filter(([id]) => id === threadId).map(([, visible]) => visible)),
+    ],
+    open: (threadId: string) =>
+      act(async () => slot.lifecycle.rerender(<Pane threadId={threadId} />)),
+  };
 }
-
-/** What the sidebar holds for the thread, which bb has before it reads the environment. */
-const listed = (branchName: string | null) => ({
-  threads: [{ id: "new", environment: { id: "env", branchName } } as PluginSidebarThread],
-});
 
 for (const branch of ["scott/new", "main"])
   test(`opening a thread on ${branch} never drops the strip's row between its reads`, async () => {
-    const read = vi
-      .fn()
-      .mockResolvedValueOnce({ new: { state: "pending" } })
-      .mockResolvedValueOnce({ new: UNREAD })
-      .mockResolvedValue({ new: rowFor("new", branch) });
+    const steps: ThreadChange[] = [{ state: "pending" }, UNREAD, awaitingBranch()];
+    let step = 0;
+    const read = vi.fn(async () => ({ new: steps[step] ?? rowFor("new", branch) }));
     // No environment yet: only the sidebar knows the thread's branch.
-    const slot = renderFeatureStrip(read, { sidebarThreads: listed(branch) });
+    const slot = renderPane(read, {
+      environments: { env: LOADING },
+      sidebarThreads: { threads: [listed("new", { branchName: branch })] },
+    });
     expect(slot.getByTestId("sc-strip-loading")).toBeTruthy();
-    for (const calls of [1, 2]) {
-      await waitFor(() => expect(read).toHaveBeenCalledTimes(calls));
+    for (; step < steps.length;) {
+      await waitFor(() => expect(read).toHaveBeenCalledTimes(step + 1));
+      await act(async () => {});
       expect(slot.getByTestId("sc-strip-loading")).toBeTruthy();
+      step += 1;
       await act(async () => slot.experimental_invalidateRpc(null));
     }
     await slot.findByTestId("sc-strip");
-    expect(new Set(slot.seen)).toEqual(new Set([true]));
+    expect(slot.answers("new")).toEqual([true]);
   });
 
-test("a thread whose checkout has no branch never shows an empty strip", async () => {
-  const read = vi
-    .fn()
-    .mockResolvedValue({ new: { state: "none", reason: "Not a git repository" } });
-  const slot = renderFeatureStrip(read, { sidebarThreads: listed(null) });
-  await waitFor(() => expect(read).toHaveBeenCalled());
-  await act(async () => {});
-  expect(new Set(slot.seen)).toEqual(new Set([false]));
+const PULL_REQUEST = makePullRequest({ url: "https://github.com/acme/api/pull/482" });
+function withPullRequest(threadId: string): ThreadChange {
+  const row = rowFor(threadId);
+  if (row.state !== "checkout") throw new Error("expected a checkout");
+  return { ...row, forge: { read: { value: PULL_REQUEST, at: 1000 }, problem: null } };
+}
+
+for (const [name, from, to] of [
+  ["no PR to a PR", rowFor("a"), withPullRequest("b")],
+  ["a PR to no PR", withPullRequest("a"), rowFor("b")],
+  ["no PR to a checkout awaiting its branch", rowFor("a"), awaitingBranch()],
+] as const)
+  test(`switching from a loaded thread to a cold one, ${name}, keeps the row in every render`, async () => {
+    const answer = deferred<Record<string, ThreadChange>>();
+    const slot = renderPane(
+      ({ keys }) => (keys.includes("b") ? answer.promise : { a: from }),
+      {
+        environments: { env: LOADING },
+        sidebarThreads: { threads: [listed("a"), listed("b")] },
+      },
+      { threadId: "a" },
+    );
+    await slot.findByTestId("sc-strip");
+    await slot.open("b");
+    // Held empty: nothing of the thread before.
+    expect(slot.queryByTestId("sc-strip")).toBeNull();
+    expect(slot.getByTestId("sc-strip-loading").textContent).toBe("");
+    await act(async () => answer.resolve({ a: from, b: to }));
+    const settled = to.state === "checkout" && to.branch !== null;
+    await slot.findByTestId(settled ? "sc-strip" : "sc-strip-loading");
+    expect(slot.answers("b")).toEqual([true]);
+  });
+
+test("switching from a git thread to one without a repository drops the row at once and for good", async () => {
+  const none: ThreadChange = { state: "none", reason: "Not a git repository" };
+  const slot = renderPane(
+    ({ keys }) => Object.fromEntries(keys.map((key) => [key, key === "b" ? none : rowFor(key)])),
+    {
+      environments: { env: LOADING },
+      sidebarThreads: { threads: [listed("a"), listed("b", { branchName: null })] },
+    },
+    { threadId: "a" },
+  );
+  await slot.findByTestId("sc-strip");
+  await slot.open("b");
+  expect(slot.queryByTestId("sc-strip-loading")).toBeNull();
+  await slot.open("a");
+  await slot.findByTestId("sc-strip");
+  await slot.open("b");
+  expect(slot.answers("b")).toEqual([false]);
+});
+
+test("a thread whose checkout has no branch never shows an empty strip, before or after its read", async () => {
+  const answer = deferred<Record<string, ThreadChange>>();
+  const slot = renderPane(() => answer.promise, {
+    environments: { env: LOADING },
+    sidebarThreads: { threads: [listed("new", { branchName: null })] },
+  });
+  const rendered = sidebarReads.length;
+  await act(async () => answer.resolve({ new: { state: "none", reason: "Not a git repository" } }));
+  // The answer reached the strip: it rendered again, and stopped reading the sidebar.
+  await waitFor(() => expect(sidebarReads.length).toBeGreaterThan(rendered));
+  expect(sidebarReads.at(-1)?.experimental_enabled).toBe(false);
+  expect(slot.answers("new")).toEqual([false]);
+});
+
+for (const [name, environment, held] of [
+  ["a ready checkout", ready(), true],
+  ["no repository, whatever branch it names", ready({ isGitRepo: false }), false],
+  ["an environment being set up", ready({ status: "provisioning" }), false],
+  ["no path", ready({ path: null }), false],
+  ["an empty branch name", ready({ branchName: "" }), false],
+  ["another environment", ready({ id: "env-old" }), false],
+  ["no such environment", { status: "notFound", environment: null } as const, false],
+  [
+    "a failed environment read, which leaves the sidebar's copy",
+    { status: "error", environment: null } as const,
+    true,
+  ],
+] as const)
+  test(`the environment decides over the sidebar's branch: ${name}`, () => {
+    const slot = renderPane(() => new Promise(() => {}), {
+      environments: { env: environment },
+      sidebarThreads: { threads: [listed("new")] },
+    });
+    expect(slot.answers("new")).toEqual([held]);
+  });
+
+for (const [name, thread, held] of [
+  ["its own ready checkout", listed("new"), true],
+  ["another environment", listed("new", { id: "env-old" }), false],
+  ["no path", listed("new", { path: null }), false],
+  ["an empty branch name", listed("new", { branchName: "" }), false],
+  ["another thread", listed("other"), false],
+] as const)
+  test(`the sidebar's branch holds the row only for the thread's own checkout: ${name}`, () => {
+    const slot = renderPane(() => new Promise(() => {}), {
+      environments: { env: LOADING },
+      sidebarThreads: { threads: [thread] },
+    });
+    expect(slot.answers("new")).toEqual([held]);
+  });
+
+test("the sidebar is read only while the thread has neither an answer nor an environment", async () => {
+  const enabled = () => sidebarReads.map((options) => options.experimental_enabled);
+  // An environment bb already has answers alone.
+  renderPane(() => new Promise(() => {}));
+  expect(new Set(enabled())).toEqual(new Set([false]));
+  cleanup();
+  sidebarReads.length = 0;
+
+  const slot = renderPane(async () => ({ new: rowFor("new") }), {
+    environments: { env: LOADING },
+    sidebarThreads: { threads: [listed("new")] },
+  });
+  // Archived threads open from the sidebar too.
+  expect(sidebarReads[0]).toEqual({
+    experimental_enabled: true,
+    experimental_lifecycles: ["active", "archived"],
+  });
+  await slot.findByTestId("sc-strip");
+  expect(enabled().at(-1)).toBe(false);
 });
 
 test("a failed first read releases the strip reservation, then a retry survives a refresh error", async () => {
@@ -336,7 +508,7 @@ test("a failed first read releases the strip reservation, then a retry survives 
     .mockReturnValueOnce(first.promise)
     .mockResolvedValueOnce({ new: rowFor("new") })
     .mockRejectedValueOnce(new Error("refresh failed"));
-  const slot = renderFeatureStrip(read);
+  const slot = renderPane(read);
   await waitFor(() => expect(read).toHaveBeenCalledTimes(1));
   expect(slot.getByTestId("sc-strip-loading").getAttribute("aria-busy")).toBe("true");
   first.reject(new Error("read failed"));
@@ -354,7 +526,7 @@ test("a pending then error response clears the busy strip until a successful ret
     .mockResolvedValueOnce({ new: { state: "pending" } })
     .mockRejectedValueOnce(new Error("placement failed"))
     .mockResolvedValueOnce({ new: rowFor("new") });
-  const slot = renderFeatureStrip(read);
+  const slot = renderPane(read);
   await waitFor(() => expect(read).toHaveBeenCalledTimes(1));
   expect(slot.getByTestId("sc-strip-loading").getAttribute("aria-busy")).toBe("true");
   await act(async () => slot.experimental_invalidateRpc(null));
