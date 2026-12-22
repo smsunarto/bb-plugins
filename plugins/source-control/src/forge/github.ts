@@ -193,7 +193,7 @@ type ThreadNode = {
     } | null)[];
   };
 };
-type CountByState = { state?: string; count?: number };
+export type CountByState = { state?: string; count?: number };
 type PullRequestNode = {
   number: number;
   url: string;
@@ -291,7 +291,7 @@ export function countChecksByState(counts: readonly CountByState[]): PullRequest
   return checks;
 }
 
-const REVIEW: Record<
+export const REVIEW_DECISION: Record<
   NonNullable<PullRequestNode["reviewDecision"]>,
   PullRequest["reviewDecision"]
 > = {
@@ -300,7 +300,7 @@ const REVIEW: Record<
   REVIEW_REQUIRED: "review-required",
 };
 
-const MERGEABLE = {
+export const MERGEABLE_STATE = {
   MERGEABLE: "mergeable",
   CONFLICTING: "conflicting",
   UNKNOWN: "unknown",
@@ -386,9 +386,9 @@ function toRead(node: PullRequestNode): ForgeRead {
       isDraft: node.isDraft,
       headRefOid: node.headRefOid,
       baseRef: node.baseRefName,
-      reviewDecision: node.reviewDecision ? REVIEW[node.reviewDecision] : null,
+      reviewDecision: node.reviewDecision ? REVIEW_DECISION[node.reviewDecision] : null,
       approvals,
-      mergeable: MERGEABLE[node.mergeable ?? "UNKNOWN"],
+      mergeable: MERGEABLE_STATE[node.mergeable ?? "UNKNOWN"],
       additions: node.additions ?? 0,
       deletions: node.deletions ?? 0,
       changedFiles: node.changedFiles ?? 0,
@@ -602,6 +602,31 @@ export type DraftWrite = PullRequestQuery & {
   expectedHead: string;
 };
 
+function openPullRequestConflict(
+  pullRequest: PullRequest | null,
+  number: number,
+): Extract<ForgeResult, { status: "conflict" }> | null {
+  if (!pullRequest || pullRequest.number !== number || pullRequest.state !== "open")
+    return {
+      status: "conflict",
+      detail: `#${number} is no longer this branch's open pull request.`,
+    };
+  return null;
+}
+
+export function movedHeadConflict(
+  number: number,
+  headRefOid: string,
+  expectedHead: string,
+): Extract<ForgeResult, { status: "conflict" }> | null {
+  if (headRefOid !== expectedHead)
+    return {
+      status: "conflict",
+      detail: `#${number} moved to ${headRefOid.slice(0, 7)} since you looked.`,
+    };
+  return null;
+}
+
 /**
  * Marks the pull request draft or ready, only while its head is still
  * `expectedHead`. Convergent: a pull request already so is `upToDate`, so a
@@ -613,17 +638,11 @@ export async function setDraftAt(
   signal?: AbortSignal,
 ): Promise<ForgeResult> {
   const { pullRequest } = await readPullRequest(exec, write, signal);
-  if (!pullRequest || pullRequest.number !== write.number || pullRequest.state !== "open")
-    return {
-      status: "conflict",
-      detail: `#${write.number} is no longer this branch's open pull request.`,
-    };
-  if (pullRequest.headRefOid !== write.expectedHead)
-    return {
-      status: "conflict",
-      detail: `#${write.number} moved to ${pullRequest.headRefOid.slice(0, 7)} since you looked.`,
-    };
-  if (pullRequest.isDraft === write.draft) return { status: "upToDate" };
+  const notOpen = openPullRequestConflict(pullRequest, write.number);
+  if (notOpen) return notOpen;
+  const moved = movedHeadConflict(write.number, pullRequest!.headRefOid, write.expectedHead);
+  if (moved) return moved;
+  if (pullRequest!.isDraft === write.draft) return { status: "upToDate" };
   await setDraft(exec, { repo: write.repo, number: write.number, draft: write.draft }, signal);
   return { status: "done" };
 }
@@ -643,16 +662,10 @@ export async function closeAt(
   const { pullRequest } = await readPullRequest(exec, write, signal);
   if (pullRequest && pullRequest.number === write.number && pullRequest.state === "closed")
     return { status: "upToDate" };
-  if (!pullRequest || pullRequest.number !== write.number || pullRequest.state !== "open")
-    return {
-      status: "conflict",
-      detail: `#${write.number} is no longer this branch's open pull request.`,
-    };
-  if (pullRequest.headRefOid !== write.expectedHead)
-    return {
-      status: "conflict",
-      detail: `#${write.number} moved to ${pullRequest.headRefOid.slice(0, 7)} since you looked.`,
-    };
+  const notOpen = openPullRequestConflict(pullRequest, write.number);
+  if (notOpen) return notOpen;
+  const moved = movedHeadConflict(write.number, pullRequest!.headRefOid, write.expectedHead);
+  if (moved) return moved;
   const result = await exec(
     ["pr", "close", String(write.number), "--repo", `${write.repo.owner}/${write.repo.name}`],
     { signal },
@@ -696,11 +709,8 @@ export async function submitReviewAt(
   signal?: AbortSignal,
 ): Promise<ReviewSubmitted> {
   const { pullRequest } = await readPullRequest(exec, write, signal);
-  if (!pullRequest || pullRequest.number !== write.number || pullRequest.state !== "open")
-    return {
-      status: "conflict",
-      detail: `#${write.number} is no longer this branch's open pull request.`,
-    };
+  const notOpen = openPullRequestConflict(pullRequest, write.number);
+  if (notOpen) return notOpen;
   const path = `repos/${write.repo.owner}/${write.repo.name}/pulls/${write.number}/reviews`;
   const listed = await exec(["api", "--paginate", "--slurp", `${path}?per_page=100`], {
     signal,
@@ -715,11 +725,8 @@ export async function submitReviewAt(
   }
   const sent = reviews.find((review) => review.body?.includes(write.marker));
   if (sent) return { status: "upToDate", url: sent.html_url ?? null };
-  if (pullRequest.headRefOid !== write.expectedHead)
-    return {
-      status: "conflict",
-      detail: `#${write.number} moved to ${pullRequest.headRefOid.slice(0, 7)} since you looked.`,
-    };
+  const moved = movedHeadConflict(write.number, pullRequest!.headRefOid, write.expectedHead);
+  if (moved) return moved;
   const payload = {
     commit_id: write.expectedHead,
     event: "COMMENT",

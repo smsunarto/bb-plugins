@@ -4,7 +4,7 @@
  */
 import { realpath } from "node:fs/promises";
 import { githubRepo } from "../core/ids.ts";
-import { CommandFailedError, optionalGit, runGitCommand } from "./cli.ts";
+import { CommandFailedError, firstLine, optionalGit, runGitCommand } from "./cli.ts";
 import { configValues, REMOTE_URLS, remotesOf } from "./config.ts";
 import { rememberCommonDir } from "./repository-state.ts";
 
@@ -27,15 +27,6 @@ export type Checkout = {
 
 const NOT_A_WORKTREE =
   /not a git repository|must be run in a work tree|unable to read current working directory/i;
-
-function firstLine(text: string): string {
-  return (
-    text
-      .split("\n")
-      .map((line) => line.trim())
-      .find((line) => line !== "") ?? ""
-  );
-}
 
 /** The checkout at `cwd`, or null when it is no Git working tree (or no longer exists). */
 export async function readCheckout(cwd: string, signal: AbortSignal): Promise<Checkout | null> {

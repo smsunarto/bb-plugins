@@ -100,12 +100,6 @@ async function resolveDefaultBranch(
   return null;
 }
 
-/** The remote's default branch, else `main` or `master` where one exists. */
-export async function defaultBranch(cwd: string, signal: AbortSignal): Promise<string | null> {
-  const remote = await compareRemote(cwd, signal);
-  return (await resolveDefaultBranch(cwd, remote, signal))?.name ?? null;
-}
-
 function headOf(checkout: Checkout): CheckoutHead {
   if (checkout.head === null) return { kind: "unborn", name: checkout.branch };
   if (checkout.branch === null) return { kind: "detached", sha: checkout.head };

@@ -23,6 +23,7 @@ import {
   type PageSources,
 } from "../../core/review.ts";
 import { sourceControlContract } from "../../contract/rpc.ts";
+import { sameArray } from "../review-model.ts";
 
 // ── Small stores shared by the sidebar and the page ────────────────────
 
@@ -149,14 +150,7 @@ class ArrayInterner<T> {
   private kept: readonly T[] = [];
 
   intern(next: readonly T[]): readonly T[] {
-    if (
-      this.kept.length === next.length &&
-      this.kept.every((value, index) => value === next[index])
-    ) {
-      return this.kept;
-    }
-    this.kept = next;
-    return next;
+    return (this.kept = sameArray(this.kept, next));
   }
 }
 

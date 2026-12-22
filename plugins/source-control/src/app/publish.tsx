@@ -137,24 +137,3 @@ export function CreatePullRequestStatus({
     </>
   );
 }
-
-export function CreatePullRequest({
-  threadId,
-  branch,
-  head,
-  busy,
-}: {
-  threadId: string;
-  branch: string;
-  /** The head the reader sees: the child starts only while the branch is still there. */
-  head: string;
-  busy: boolean;
-}) {
-  const state = useCreatePullRequest(threadId, branch, head);
-  return (
-    <>
-      <CreatePullRequestButton branch={branch} busy={busy} state={state} />
-      <CreatePullRequestStatus state={state} className="order-last basis-full" />
-    </>
-  );
-}

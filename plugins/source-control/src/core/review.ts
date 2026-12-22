@@ -73,7 +73,6 @@ export const stackPlaceSchema = z
     size: z.number().int().positive(),
   })
   .strict();
-export type StackPlace = z.infer<typeof stackPlaceSchema>;
 
 /**
  * One Change as a list row, from one source. Small (a row stays under 2 KB)

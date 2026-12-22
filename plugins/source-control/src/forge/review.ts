@@ -8,13 +8,22 @@ import type { Repo } from "../core/ids.ts";
 import type { Conversation } from "../core/items.ts";
 import type { MergePolicy } from "../core/merge.ts";
 import type { ChangeFile, ForgeFile, InboxEntry } from "../core/review.ts";
-import { classifyFailure, GhError, graphql, type Exec } from "./github.ts";
+import {
+  classifyFailure,
+  countChecksByState,
+  GhError,
+  graphql,
+  MERGEABLE_STATE,
+  REVIEW_DECISION,
+  type CountByState,
+  type Exec,
+} from "./github.ts";
 import { parseGitHubImage } from "../core/pr-images.ts";
 import { ImageGone, resolveImage } from "./images.ts";
 import { readJobLogs, type JobLog } from "./job-logs.ts";
 import { readMergePolicy } from "./merge.ts";
 import { readTimeline } from "./timeline.ts";
-import { readLanded, readPrHead, readWatch } from "./watch.ts";
+import { prState, readLanded, readPrHead, readWatch } from "./watch.ts";
 import type { CommitRef, Landed, PrHead, PrRef, WatchRead } from "../core/watch.ts";
 
 export type { InboxEntry };
@@ -42,7 +51,6 @@ const INBOX = `query($mine: String!, $asked: String!) {
   asked: search(query: $asked, type: ISSUE, first: ${INBOX_LIMIT}) { nodes { ${PR_FIELDS} } }
 }`;
 
-type CountByState = { state?: string; count?: number };
 type InboxNode = {
   number?: number;
   url?: string;
@@ -77,39 +85,6 @@ type InboxNode = {
   };
 };
 
-const PASSED = new Set(["SUCCESS", "NEUTRAL", "SKIPPED"]);
-const FAILED = new Set([
-  "FAILURE",
-  "TIMED_OUT",
-  "CANCELLED",
-  "ACTION_REQUIRED",
-  "STARTUP_FAILURE",
-  "STALE",
-  "ERROR",
-]);
-
-/** Check runs and statuses counted by state, as the pull request's check counts. */
-export function countByState(counts: readonly CountByState[]): PullRequest["checks"] {
-  const checks = { passed: 0, failed: 0, pending: 0 };
-  for (const { state = "", count = 0 } of counts) {
-    if (PASSED.has(state)) checks.passed += count;
-    else if (FAILED.has(state)) checks.failed += count;
-    else checks.pending += count;
-  }
-  return checks;
-}
-
-const REVIEW = {
-  APPROVED: "approved",
-  CHANGES_REQUESTED: "changes-requested",
-  REVIEW_REQUIRED: "review-required",
-} as const;
-const MERGEABLE = {
-  MERGEABLE: "mergeable",
-  CONFLICTING: "conflicting",
-  UNKNOWN: "unknown",
-} as const;
-
 type CompleteNode = InboxNode & { number: number; url: string; headRefOid: string };
 
 /** The search hit as the model's pull request. */
@@ -119,20 +94,20 @@ function pullRequestOf(node: CompleteNode): PullRequest {
     number: node.number,
     url: node.url,
     title: node.title ?? "",
-    state: node.state === "MERGED" ? "merged" : node.state === "CLOSED" ? "closed" : "open",
+    state: prState(node.state),
     isDraft: node.isDraft === true,
     headRefOid: node.headRefOid,
     baseRef: node.baseRefName ?? "",
-    reviewDecision: node.reviewDecision ? REVIEW[node.reviewDecision] : null,
+    reviewDecision: node.reviewDecision ? REVIEW_DECISION[node.reviewDecision] : null,
     approvals: (node.latestOpinionatedReviews?.nodes ?? []).filter(
       (review) => review?.state === "APPROVED",
     ).length,
-    mergeable: MERGEABLE[node.mergeable ?? "UNKNOWN"],
+    mergeable: MERGEABLE_STATE[node.mergeable ?? "UNKNOWN"],
     additions: node.additions ?? 0,
     deletions: node.deletions ?? 0,
     changedFiles: node.changedFiles ?? 0,
     commits: node.commitCount?.totalCount ?? 0,
-    checks: countByState([
+    checks: countChecksByState([
       ...(contexts?.checkRunCountsByState ?? []),
       ...(contexts?.statusContextCountsByState ?? []),
     ]),
@@ -210,9 +185,6 @@ type RestFile = {
   /** The blob at the head; for a removed file, the blob it had. */
   sha?: string;
 };
-
-/** GitHub lists at most this many files of a pull request. */
-export const FORGE_MAX_FILES = 3000;
 
 /** Paginated REST reads (up to 3,000 files or commits) need more than the default 15s gh timeout. */
 const PAGINATED_TIMEOUT_MS = 45_000;

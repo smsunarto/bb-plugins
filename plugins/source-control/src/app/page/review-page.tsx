@@ -25,7 +25,7 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { describeProblem, readAgo, type ForgeAction, type ForgeResult } from "../../core/change.ts";
+import { describeProblem, readAgo, type ForgeAction } from "../../core/change.ts";
 import { readingOrder } from "../../core/guide.ts";
 import type { ChangeKey } from "../../core/ids.ts";
 import {
@@ -44,16 +44,15 @@ import { ChangeReviewContext, useChangeReview } from "../review-data.ts";
 import { SendControls, useSendControls } from "../send.tsx";
 import { Icon } from "@bb-plugins/ui/icon";
 import { CopyValue } from "../copy-value.tsx";
-import { ShipPath } from "../status.tsx";
+import {
+  PullRequestStateMenu,
+  ShipPath,
+  useForgeActionOutcome,
+  type DraftOutcome,
+} from "../status.tsx";
 import { Badge } from "@bb-plugins/ui/badge";
 import { Button, CompactButton } from "@bb-plugins/ui/button";
 import { Separator } from "@bb-plugins/ui/separator";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@bb-plugins/ui/dropdown-menu";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { Tabs, TabsList, TabsTrigger } from "@bb-plugins/ui/tabs";
 import {
@@ -109,9 +108,7 @@ const PAD = "px-4 @3xl:px-6";
 
 // ── Status menu ────────────────────────────────────────────────────────
 
-type Outcome = { head: string; result: ForgeResult } | null;
-
-function outcomeText(outcome: Outcome, head: string | null): string | null {
+function outcomeText(outcome: DraftOutcome, head: string | null): string | null {
   if (!outcome || outcome.head !== head) return null;
   const { result } = outcome;
   if (result.status === "conflict") return result.detail;
@@ -127,13 +124,9 @@ function outcomeText(outcome: Outcome, head: string | null): string | null {
  */
 function useStateActions(detail: Ready) {
   const mutation = useRpcMutation({ contract: sourceControlContract, method: "changeForgeAction" });
-  const [outcome, setOutcome] = useState<Outcome>(null);
+  const { outcome, run: runForge } = useForgeActionOutcome(mutation.mutate);
   // Close asks once more first, as Close on the Changes tab and in a bulk selection do.
   const [asking, setAsking] = useState<string | null>(null);
-  const mutate = useRef(mutation.mutate);
-  useLayoutEffect(() => {
-    mutate.current = mutation.mutate;
-  });
   const { row, head } = detail;
   const pending = mutation.pendingInputs.some((input) => input.key === row.key);
   const live = row.number !== null && head !== null;
@@ -142,22 +135,11 @@ function useStateActions(detail: Ready) {
   const canClose = live && row.mine && (row.state === "draft" || row.state === "open");
   return useMemo(() => {
     const run = (action: ForgeAction) => () => {
-      setOutcome(null);
-      mutate.current({ key: row.key, action, expected: { number: row.number!, head: head! } }).then(
-        (result) => setOutcome({ head: head!, result }),
-        (error: unknown) =>
-          setOutcome({
-            head: head!,
-            result: {
-              status: "failed",
-              problem: {
-                kind: "failed",
-                site: "GitHub",
-                detail: error instanceof Error ? error.message : "The request failed.",
-              },
-            },
-          }),
-      );
+      void runForge(head!, {
+        key: row.key,
+        action,
+        expected: { number: row.number!, head: head! },
+      });
     };
     const close = run({ kind: "close" });
     return {
@@ -174,61 +156,18 @@ function useStateActions(detail: Ready) {
       pending,
       message: outcomeText(outcome, head),
     };
-  }, [canToggle, canClose, row.key, row.state, row.number, head, pending, outcome, asking]);
-}
-
-/** The status chip's pill, its glyphs at 12px rather than the shared Button's 16px. */
-const CHIP = "h-6 gap-1 rounded-full px-2 [&_svg]:size-3";
-
-function StatusMenu({
-  detail,
-  draft,
-}: {
-  detail: Ready;
-  draft: ReturnType<typeof useStateActions>;
-}) {
-  const { state } = detail.row;
-  const icon = <StateIcon state={state} size={11} />;
-  if (!draft.toggle && !draft.close)
-    return (
-      <Badge variant="secondary" className={CHIP} data-testid="sc-review-state">
-        {icon}
-        {detail.status.label}
-      </Badge>
-    );
-  return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button
-          variant="secondary"
-          size="sm"
-          data-testid="sc-review-state"
-          className={cx(CHIP, "pointer-coarse:min-h-11")}
-        >
-          {icon}
-          {detail.status.label}
-          <Chevron />
-        </Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent>
-        {draft.toggle ? (
-          <DropdownMenuItem disabled={draft.pending} onSelect={() => draft.toggle?.()}>
-            {state === "draft" ? "Mark ready for review" : "Convert to draft"}
-          </DropdownMenuItem>
-        ) : null}
-        {draft.close ? (
-          <DropdownMenuItem
-            variant="destructive"
-            data-testid="sc-close-pr"
-            disabled={draft.pending}
-            onSelect={() => draft.close?.()}
-          >
-            Close pull request
-          </DropdownMenuItem>
-        ) : null}
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
+  }, [
+    canToggle,
+    canClose,
+    row.key,
+    row.state,
+    row.number,
+    head,
+    pending,
+    outcome,
+    asking,
+    runForge,
+  ]);
 }
 
 // ── Header ─────────────────────────────────────────────────────────────
@@ -538,7 +477,16 @@ function Header({
         <HeaderActions detail={detail} phone={phone} draft={draft} controls={controls} />
       </div>
       <div className="flex min-w-0 items-center gap-2 text-xs leading-4 text-muted-foreground">
-        <StatusMenu detail={detail} draft={draft} />
+        <PullRequestStateMenu
+          label={detail.status.label}
+          icon={<StateIcon state={row.state} size={11} />}
+          isDraft={row.state === "draft"}
+          pending={draft.pending}
+          onToggle={draft.toggle}
+          onClose={draft.close}
+          testId="sc-review-state"
+          triggerClassName="pointer-coarse:min-h-11"
+        />
         {phone ? (
           <>
             <PrNumber number={row.number} href={row.url} />

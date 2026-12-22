@@ -45,7 +45,6 @@ export const categoryStatSchema = z
     deletions: z.number().int().nonnegative(),
   })
   .strict();
-export type CategoryStat = z.infer<typeof categoryStatSchema>;
 
 export const categoryCountsSchema = z
   .object({

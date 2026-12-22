@@ -48,8 +48,7 @@ import { cx, plural, shortRef } from "./format.ts";
 import { readSnapshot, writeSnapshot } from "./snapshot.ts";
 import { BotIcon } from "./page/ask-panel.tsx";
 import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
-import { Badge } from "@bb-plugins/ui/badge";
-import { Button, CompactButton } from "@bb-plugins/ui/button";
+import { CompactButton } from "@bb-plugins/ui/button";
 import { Card, CardContent } from "@bb-plugins/ui/card";
 import {
   Dialog,
@@ -68,12 +67,6 @@ import {
 } from "@bb-plugins/ui/empty";
 import { EmptyState } from "@bb-plugins/ui/empty-state";
 import { FieldError } from "@bb-plugins/ui/field";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@bb-plugins/ui/dropdown-menu";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
 import {
   COARSE_ICON_TARGET_CLASS,
@@ -90,7 +83,7 @@ import { BaseCard } from "./base-card.tsx";
 import { OtherMachinesCard } from "./other-machines.tsx";
 import { CARD, StackLane, UncommittedCard, stackHolds } from "./workspace-lane.tsx";
 import { attentionChips, summarize } from "../core/status.ts";
-import { Chips, usePullRequestActions } from "./status.tsx";
+import { Chips, PullRequestStateMenu, usePullRequestActions } from "./status.tsx";
 import { SurfaceActive, useSurfaceActive } from "./surface-active.ts";
 
 export function ChangesTab({ threadId }: { threadId: string }) {
@@ -639,9 +632,6 @@ function chipLabel(forge: ForgeValue | undefined, onGitHub: boolean): string {
   return forge.isDraft && forge.state === "open" ? "Draft" : PR_LABEL[forge.state];
 }
 
-/** The pull request chip's pill shape, as a Badge and as the menu's Button. */
-const CHIP = "h-6 gap-1 rounded-full px-2 [&_svg]:size-3";
-
 type PullRequestActions = ReturnType<typeof usePullRequestActions>;
 
 /**
@@ -659,53 +649,19 @@ function PullRequestChip({
 }) {
   const [confirmClose, setConfirmClose] = useState(false);
   const label = chipLabel(forge, onGitHub);
-  if (!draft.toggle || !forge)
-    return (
-      <Badge variant="secondary" data-testid="sc-pr-chip" className={CHIP}>
-        {label}
-      </Badge>
-    );
+  if (!draft.toggle || !forge) return <PullRequestStateMenu label={label} testId="sc-pr-chip" />;
   return (
     <>
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <Button
-            variant="secondary"
-            size="sm"
-            data-testid="sc-pr-chip"
-            className={cx(CHIP, "relative shrink-0 whitespace-nowrap", INLINE_HIT_CLASS)}
-          >
-            {label}
-            <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden className="shrink-0">
-              <path
-                d="M3 4.5L6 7.5L9 4.5"
-                fill="none"
-                stroke="var(--tertiary-foreground)"
-                strokeWidth="1.5"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-            </svg>
-          </Button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent>
-          <DropdownMenuItem
-            data-testid="sc-draft-toggle"
-            disabled={draft.pending}
-            onSelect={() => draft.toggle?.()}
-          >
-            {forge.isDraft ? "Mark ready for review" : "Convert to draft"}
-          </DropdownMenuItem>
-          <DropdownMenuItem
-            variant="destructive"
-            data-testid="sc-close-pr"
-            disabled={draft.pending}
-            onSelect={() => setConfirmClose(true)}
-          >
-            Close pull request
-          </DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
+      <PullRequestStateMenu
+        label={label}
+        isDraft={forge.isDraft}
+        pending={draft.pending}
+        onToggle={() => draft.toggle?.()}
+        onClose={() => setConfirmClose(true)}
+        testId="sc-pr-chip"
+        toggleTestId="sc-draft-toggle"
+        triggerClassName={cx("relative shrink-0 whitespace-nowrap", INLINE_HIT_CLASS)}
+      />
       <Dialog
         open={confirmClose}
         onOpenChange={(next) => {

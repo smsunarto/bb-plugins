@@ -23,7 +23,6 @@ export const HOST_BOUND = {
 } as const satisfies Record<Exclude<VcsAction["kind"], ServerOnly> | "createPullRequest", string>;
 /** Writes only the server sends, as part of Create PR and Ship to main; no control sends them. */
 type ServerOnly = "track";
-export type HostBound = keyof typeof HOST_BOUND;
 
 export const NO_CHECKOUT = "There is no checkout here to write to.";
 

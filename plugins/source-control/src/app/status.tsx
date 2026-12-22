@@ -5,7 +5,23 @@
  * plugins' rows say the same thing.
  */
 import { experimental_useRpcMutation as useRpcMutation } from "@get-bb/plugin-sdk/app";
-import { memo, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Badge } from "@bb-plugins/ui/badge";
+import { Button } from "@bb-plugins/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@bb-plugins/ui/dropdown-menu";
+import {
+  memo,
+  useCallback,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import {
   describeProblem,
   type ForgeAction,
@@ -15,82 +31,35 @@ import {
 import type { AttentionChip, ShipStep } from "../core/status.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
 import { cx } from "./format.ts";
+import { CheckIcon, Chevron } from "./page/icons.tsx";
 
 // ── Ship path (board A, "Ship path") ───────────────────────────────────
 
 function StepIcon({ state }: { state: ShipStep["state"] }) {
+  if (state === "done") return <CheckIcon outcome="passed" size={14} decorative />;
+  if (state === "running") return <CheckIcon outcome="pending" size={14} decorative />;
+  if (state === "failed") return <CheckIcon outcome="failed" size={14} decorative />;
   const common = { width: 14, height: 14, viewBox: "0 0 14 14", "aria-hidden": true } as const;
-  switch (state) {
-    case "done":
-      return (
-        <svg {...common} className="shrink-0">
-          <circle cx="7" cy="7" r="6" fill="var(--success)" />
-          <path
-            d="M4.5 7.2L6.2 8.9L9.5 5.4"
-            fill="none"
-            stroke="var(--background)"
-            strokeWidth="1.5"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-        </svg>
-      );
-    case "current":
-      return (
-        <svg {...common} className="shrink-0">
-          <circle cx="7" cy="7" r="5.25" fill="none" stroke="var(--primary)" strokeWidth="1.5" />
-          <circle cx="7" cy="7" r="2.5" fill="var(--primary)" />
-        </svg>
-      );
-    case "running":
-      return (
-        <svg {...common} className="shrink-0">
-          <circle
-            cx="7"
-            cy="7"
-            r="5.25"
-            fill="none"
-            stroke="var(--warning)"
-            strokeWidth="1.5"
-            strokeDasharray="3 2.5"
-          />
-        </svg>
-      );
-    case "failed":
-      return (
-        <svg {...common} className="shrink-0">
-          <circle
-            cx="7"
-            cy="7"
-            r="5.25"
-            fill="none"
-            stroke="var(--destructive)"
-            strokeWidth="1.5"
-          />
-          <path
-            d="M5 5L9 9M9 5L5 9"
-            fill="none"
-            stroke="var(--destructive)"
-            strokeWidth="1.4"
-            strokeLinecap="round"
-          />
-        </svg>
-      );
-    default:
-      return (
-        <svg {...common} className="shrink-0">
-          <circle
-            cx="7"
-            cy="7"
-            r="5.25"
-            fill="none"
-            stroke="var(--tertiary-foreground)"
-            strokeOpacity={0.5}
-            strokeWidth="1.5"
-          />
-        </svg>
-      );
-  }
+  if (state === "current")
+    return (
+      <svg {...common} className="shrink-0">
+        <circle cx="7" cy="7" r="5.25" fill="none" stroke="var(--primary)" strokeWidth="1.5" />
+        <circle cx="7" cy="7" r="2.5" fill="var(--primary)" />
+      </svg>
+    );
+  return (
+    <svg {...common} className="shrink-0">
+      <circle
+        cx="7"
+        cy="7"
+        r="5.25"
+        fill="none"
+        stroke="var(--tertiary-foreground)"
+        strokeOpacity={0.5}
+        strokeWidth="1.5"
+      />
+    </svg>
+  );
 }
 
 const LABEL_TONE: Record<ShipStep["state"], string> = {
@@ -235,30 +204,23 @@ export function forgeResultText(result: ForgeResult): string | null {
   return null;
 }
 
-/**
- * Mark ready, Convert to draft, or Close for the thread's open pull request,
- * at the head the reader sees. The answer is kept per head, so it clears
- * once GitHub's new state arrives.
- */
-export function usePullRequestActions(threadId: string, pr: PullRequest | null) {
-  const mutation = useRpcMutation({ contract: sourceControlContract, method: "forgeAction" });
+/** Runs a forge state mutation and keeps its latest outcome per head. */
+export function useForgeActionOutcome<Input>(
+  mutate: (input: Input) => Promise<ForgeResult>,
+  singleFlight = false,
+) {
   const [outcome, setOutcome] = useState<DraftOutcome>(null);
-  const pending = mutation.pendingInputs.some((input) => input.threadId === threadId);
-  const mutate = useRef(mutation.mutate);
+  const mutateRef = useRef(mutate);
   const inFlight = useRef(false);
   useLayoutEffect(() => {
-    mutate.current = mutation.mutate;
+    mutateRef.current = mutate;
   });
-  const actions = useMemo(() => {
-    if (!pr || pr.state !== "open") return { toggle: null, close: null };
-    const head = pr.headRefOid;
-    const run = (action: ForgeAction) => (): Promise<ForgeResult> | undefined => {
-      if (inFlight.current) return undefined;
+  const run = useCallback(
+    (head: string, input: Input): Promise<ForgeResult> | undefined => {
+      if (singleFlight && inFlight.current) return undefined;
       inFlight.current = true;
       setOutcome(null);
-      // Resolves with what the press came to, so a caller can report it even
-      // after GitHub's new state has unmounted the control.
-      return mutate.current({ threadId, action, expected: { number: pr.number, head } }).then(
+      return mutateRef.current(input).then(
         (result): ForgeResult => {
           inFlight.current = false;
           setOutcome({ head, result });
@@ -278,11 +240,102 @@ export function usePullRequestActions(threadId: string, pr: PullRequest | null) 
           return result;
         },
       );
-    };
+    },
+    [singleFlight],
+  );
+  return { outcome, run };
+}
+
+/**
+ * Mark ready, Convert to draft, or Close for the thread's open pull request,
+ * at the head the reader sees. The answer is kept per head, so it clears
+ * once GitHub's new state arrives.
+ */
+export function usePullRequestActions(threadId: string, pr: PullRequest | null) {
+  const mutation = useRpcMutation({ contract: sourceControlContract, method: "forgeAction" });
+  const { outcome, run: runForge } = useForgeActionOutcome(mutation.mutate, true);
+  const pending = mutation.pendingInputs.some((input) => input.threadId === threadId);
+  const actions = useMemo(() => {
+    if (!pr || pr.state !== "open") return { toggle: null, close: null };
+    const head = pr.headRefOid;
+    // Resolves with what the press came to, so a caller can report it even
+    // after GitHub's new state has unmounted the control.
+    const run = (action: ForgeAction) => (): Promise<ForgeResult> | undefined =>
+      runForge(head, { threadId, action, expected: { number: pr.number, head } });
     return {
       toggle: run({ kind: "setDraft", draft: !pr.isDraft }),
       close: run({ kind: "close" }),
     };
-  }, [pr, threadId]);
+  }, [pr, threadId, runForge]);
   return { ...actions, pending, message: draftOutcomeText(outcome, pr) };
+}
+
+/** The pull request chip's pill shape, as a Badge and as the menu's Button. */
+const CHIP = "h-6 gap-1 rounded-full px-2 [&_svg]:size-3";
+
+/**
+ * A pull request's state pill; when actions are available, a dropdown with
+ * Mark ready for review or Convert to draft, and Close pull request.
+ */
+export function PullRequestStateMenu({
+  label,
+  icon,
+  isDraft = false,
+  pending = false,
+  onToggle = null,
+  onClose = null,
+  testId,
+  toggleTestId,
+  triggerClassName,
+}: {
+  label: string;
+  icon?: ReactNode;
+  isDraft?: boolean;
+  pending?: boolean;
+  onToggle?: (() => void) | null;
+  onClose?: (() => void) | null;
+  testId: string;
+  toggleTestId?: string;
+  triggerClassName?: string;
+}) {
+  if (!onToggle && !onClose)
+    return (
+      <Badge variant="secondary" data-testid={testId} className={CHIP}>
+        {icon}
+        {label}
+      </Badge>
+    );
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button
+          variant="secondary"
+          size="sm"
+          data-testid={testId}
+          className={cx(CHIP, triggerClassName)}
+        >
+          {icon}
+          {label}
+          <Chevron />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent>
+        {onToggle ? (
+          <DropdownMenuItem data-testid={toggleTestId} disabled={pending} onSelect={onToggle}>
+            {isDraft ? "Mark ready for review" : "Convert to draft"}
+          </DropdownMenuItem>
+        ) : null}
+        {onClose ? (
+          <DropdownMenuItem
+            variant="destructive"
+            data-testid="sc-close-pr"
+            disabled={pending}
+            onSelect={onClose}
+          >
+            Close pull request
+          </DropdownMenuItem>
+        ) : null}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
 }

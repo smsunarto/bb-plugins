@@ -328,5 +328,3 @@ export function createLanded(deps: {
     },
   };
 }
-
-export type LandedWork = ReturnType<typeof createLanded>;

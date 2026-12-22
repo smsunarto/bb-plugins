@@ -190,11 +190,6 @@ export function resetPatchStores(): void {
   stores.clear();
 }
 
-/** Only for tests: inspects currently cached stores. */
-export function cachedPatchStoreCount(): number {
-  return stores.size;
-}
-
 export function usePatchStore(key: ChangeKey, revision: ReviewRevision): PatchStore {
   const rpc = useRpc<typeof sourceControlContract>();
   const id = revisionId(key, revision);

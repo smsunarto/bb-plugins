@@ -15,9 +15,7 @@
 import { z } from "zod";
 import { diffSideSchema, forgeThreadSchema, problemSchema, type ForgeThread } from "./change.ts";
 
-export { diffSideSchema, forgeThreadSchema, type ForgeThread };
-
-export type DiffSide = z.infer<typeof diffSideSchema>;
+export { forgeThreadSchema, type ForgeThread };
 
 const lineSchema = z.number().int().positive();
 
@@ -59,10 +57,8 @@ export const itemOriginSchema = z.discriminatedUnion("kind", [
     })
     .strict(),
 ]);
-export type ItemOrigin = z.infer<typeof itemOriginSchema>;
 
 export const itemStateSchema = z.enum(["open", "outdated", "resolved"]);
-export type ItemState = z.infer<typeof itemStateSchema>;
 
 export const itemReplySchema = z
   .object({
@@ -187,7 +183,6 @@ export function batchMarker(id: string): string {
 }
 
 export const batchStateSchema = z.enum(["queued", "sending", "sent", "failed"]);
-export type BatchState = z.infer<typeof batchStateSchema>;
 
 export const batchSchema = batchInputSchema
   .extend({
