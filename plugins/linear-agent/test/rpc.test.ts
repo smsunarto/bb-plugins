@@ -6,51 +6,33 @@ import { BURST, STREAM_RESERVE } from "../src/server/rate-gate.ts";
  * read fails, and never spends the rate gate's reserve. A session that links
  * a thread marks the thread's reads stale.
  */
-import { afterEach, describe, expect, test, vi } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { STATE_TTL_MS } from "../src/server/rpc.ts";
 import { SECRETS } from "./fixtures.ts";
 import {
   agentLinear,
+  seedOutboundSession,
   type Started,
-  startPlugin,
   threadWorld,
   turnEvents,
+  useSessionHarness,
   waitFor,
 } from "./session-fixtures.ts";
 
-const cleanups: Array<() => Promise<void>> = [];
-afterEach(async () => {
-  while (cleanups.length > 0) await cleanups.pop()?.();
-});
-
-async function start(options: Parameters<typeof startPlugin>[0] = {}): Promise<Started> {
-  const started = await startPlugin(options);
-  cleanups.push(started.stop);
-  return started;
-}
+const { start } = useSessionHarness();
 
 const rpc = (started: Started, method: string, input: unknown) =>
   started.loaded.harness.behavior.callRpc(method, input);
 
 /** A session on ENG-42 (issue-1) linked to `threadId`. */
-function link(started: Started, sessionId: string, threadId: string, now: number) {
-  started.loaded.store.insertOutboundSession(
-    { sessionId, sessionUrl: null },
-    {
-      threadId,
-      organizationId: "org-1",
-      issueId: "issue-1",
-      issueIdentifier: "ENG-42",
-      issueTitle: "Fix login redirect",
-      teamKey: "ENG",
-      projectId: "proj_1",
-      environmentId: null,
-      threadUrl: null,
-      cursorSeq: 0,
-      createdAt: now,
-    },
-    now,
-  );
+function link(
+  started: Started,
+  sessionId: string,
+  threadId: string,
+  now: number,
+  issueTitle?: string | null,
+) {
+  seedOutboundSession(started.loaded.store, { sessionId, threadId, now, issueTitle });
 }
 
 describe("linked-issue card reads", () => {
@@ -234,23 +216,7 @@ describe("linked-issue card reads", () => {
     const linear = agentLinear();
     const clock = { now: Date.UTC(2026, 11, 8, 12) };
     const started = await start({ linear, clock, services: false });
-    started.loaded.store.insertOutboundSession(
-      { sessionId: "sess-1", sessionUrl: null },
-      {
-        threadId: "thr_1",
-        organizationId: "org-1",
-        issueId: "issue-1",
-        issueIdentifier: "ENG-42",
-        issueTitle: "Fix login redirect",
-        teamKey: "ENG",
-        projectId: "proj_1",
-        environmentId: null,
-        threadUrl: null,
-        cursorSeq: 0,
-        createdAt: clock.now,
-      },
-      clock.now,
-    );
+    link(started, "sess-1", "thr_1", clock.now);
     // Tool reads leave only reserved tokens; the card's read is refused.
     for (let i = 0; i < BURST - STREAM_RESERVE; i += 1) {
       await started.loaded.harness.behavior.callAgentTool(
@@ -271,23 +237,7 @@ describe("linked-issue card reads", () => {
       .database()
       .prepare(`UPDATE installations SET organization_url_key = 'evil.com/x'`)
       .run();
-    started.loaded.store.insertOutboundSession(
-      { sessionId: "sess-1", sessionUrl: null },
-      {
-        threadId: "thr_1",
-        organizationId: "org-1",
-        issueId: "issue-1",
-        issueIdentifier: "ENG-42",
-        issueTitle: null,
-        teamKey: "ENG",
-        projectId: "proj_1",
-        environmentId: null,
-        threadUrl: null,
-        cursorSeq: 0,
-        createdAt: 0,
-      },
-      0,
-    );
+    link(started, "sess-1", "thr_1", 0, null);
     expect(await rpc(started, "linkedIssue", { threadId: "thr_1" })).toBeNull();
   });
 });

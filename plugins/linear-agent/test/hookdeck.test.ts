@@ -8,32 +8,33 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
-import type { readStatus } from "../src/server/cli.ts";
+import { describe, expect, test } from "vitest";
 import { readLine, stripQueries, type TunnelStatus } from "../src/server/hookdeck.ts";
+import { replayMissed } from "../src/server/hookdeck-replay.ts";
 import { settingsDescriptors } from "../src/server/settings.ts";
 import { createProject } from "./fake-hookdeck-api.mjs";
 import {
   agentSessionEvent,
   fakeLinear,
   freePort,
-  killGroup,
   HOOKDECK_API,
+  killGroup,
   loadPlugin,
+  type PluginStatus as Status,
+  readHookdeckCalls as calls,
+  readStatusJson as status,
+  realClock,
+  registerCleanups,
   SECRETS,
   sign,
   spawnEarlierRun,
+  waitFor,
 } from "./fixtures.ts";
-import { createServer } from "node:http";
 
-const disposers: Array<() => Promise<void>> = [];
-afterEach(async () => {
-  while (disposers.length > 0) await disposers.pop()?.();
-});
-
-type Loaded = Awaited<ReturnType<typeof loadPlugin>>;
+const disposers = registerCleanups();
 
 /**
  * Loads the plugin on the real clock and runs both services, as bb does.
@@ -43,12 +44,7 @@ async function running(
   settings: Record<string, string | number> = {},
   options: { fetch?: typeof globalThis.fetch; before?: (dir: string) => void } = {},
 ) {
-  const clock = {
-    get now() {
-      return Date.now();
-    },
-  };
-  const loaded = await loadPlugin({ settings, clock, fetch: options.fetch });
+  const loaded = await loadPlugin({ settings, clock: realClock, fetch: options.fetch });
   const dir = join(loaded.bb.storage.experimental_directory(), "hookdeck");
   mkdirSync(dir, { recursive: true });
   options.before?.(dir);
@@ -62,34 +58,6 @@ async function running(
   });
   return { ...loaded, dir, services };
 }
-
-type Status = Awaited<ReturnType<typeof readStatus>>;
-
-async function status(harness: Loaded["harness"]): Promise<Status> {
-  return JSON.parse((await harness.behavior.runCli(["status", "--json"])).stdout) as Status;
-}
-
-async function waitFor<T>(read: () => Promise<T>, done: (value: T) => boolean): Promise<T> {
-  let value = await read();
-  for (let i = 0; i < 300 && !done(value); i += 1) {
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    value = await read();
-  }
-  if (!done(value)) throw new Error(`condition not met: ${JSON.stringify(value)}`);
-  return value;
-}
-
-/** The fake CLI's runs. A line still being appended has no newline yet; it is left for the next read. */
-const calls = (dir: string) =>
-  existsSync(join(dir, "calls.jsonl"))
-    ? readFileSync(join(dir, "calls.jsonl"), "utf8")
-        .split("\n")
-        .slice(0, -1)
-        .map(
-          (line) =>
-            JSON.parse(line) as { argv: string[]; hasKey: boolean; envKeys: string[]; pid: number },
-        )
-    : [];
 
 const connected = (s: Status) => s.hookdeck.state.state === "connected";
 
@@ -972,4 +940,188 @@ describe("replaying deliveries Hookdeck dropped while the CLI was away", () => {
       ]);
     },
   );
+
+  async function replayStore() {
+    const loaded = await loadPlugin({});
+    disposers.push(() => loaded.harness.lifecycle.dispose());
+    return loaded.store;
+  }
+
+  test(
+    "r2 finding 4: a delivery Hookdeck never confirmed is retried after the tunnel reconnects",
+    { timeout: 20_000 },
+    async () => {
+      const store = await replayStore();
+      const target = { apiKey: "key", sourceId: "src", connectionId: "web" };
+      let clock = Date.now();
+      let confirm = false;
+      let tries = 0;
+      const fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.includes("ignored_events")) {
+          return Response.json({ models: [{ webhook_id: "web", cause: "CLI_DISCONNECTED" }] });
+        }
+        if (url.endsWith("/retry")) {
+          tries += 1;
+          return Response.json({ events: confirm ? [{ webhook_id: "web" }] : null });
+        }
+        void init;
+        return Response.json({
+          models: [
+            { id: "r", ignored_count: 1, ingested_at: new Date(clock - 600_000).toISOString() },
+          ],
+        });
+      }) as typeof globalThis.fetch;
+      const deps = { fetch, store, now: () => clock, horizonMs: 3_600_000 };
+      const results = [];
+      const connectedAt = clock;
+      for (let i = 0; i < 3; i += 1) {
+        results.push(
+          await replayMissed(deps, { ...target, connectedAt }, new AbortController().signal),
+        );
+        clock += 61_000;
+      }
+      expect(tries).toBe(3);
+      expect(results[2]).toMatchObject({ gaveUp: 1 });
+      // Hookdeck recovers and the tunnel connects again.
+      confirm = true;
+      const after = await replayMissed(
+        deps,
+        { ...target, connectedAt: clock },
+        new AbortController().signal,
+      );
+      expect(tries).toBe(4);
+      expect(after).toMatchObject({ retried: 1, gaveUp: 0 });
+    },
+  );
+
+  test(
+    "r2 finding 4: an unconfirmed retry waits for its own deadline while sweeps continue past it",
+    { timeout: 20_000 },
+    async () => {
+      const store = await replayStore();
+      const target = { apiKey: "key", sourceId: "src", connectionId: "web" };
+      const clock = Date.now();
+      let tries = 0;
+      const fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input));
+        if (url.pathname.endsWith("ignored_events")) {
+          return Response.json({ models: [{ cause: "CLI_DISCONNECTED", webhook_id: "web" }] });
+        }
+        if (init?.method === "POST") {
+          tries += 1;
+          return Response.json({ events: [] });
+        }
+        // Requests r0 … r1000, one a millisecond, listed from `ingested_at[gte]` in pages of 100.
+        const since = Date.parse(url.searchParams.get("ingested_at[gte]")!);
+        const first = Math.max(0, since - (clock - 600_000));
+        const startAt = Number(url.searchParams.get("next") ?? first);
+        const models = Array.from(
+          { length: Math.max(0, Math.min(100, 1001 - startAt)) },
+          (_, i) => ({
+            id: `r${startAt + i}`,
+            ignored_count: startAt + i === 0 ? 1 : 0,
+            ingested_at: new Date(clock - 600_000 + startAt + i).toISOString(),
+          }),
+        );
+        return Response.json({
+          models,
+          pagination: { next: startAt + 100 < 1001 ? String(startAt + 100) : null },
+        });
+      }) as typeof globalThis.fetch;
+      const deps = { fetch, store, now: () => clock, horizonMs: 3_600_000 };
+      const results = [];
+      for (let i = 0; i < 3; i += 1) {
+        results.push(
+          await replayMissed(deps, { ...target, connectedAt: clock }, new AbortController().signal),
+        );
+      }
+      expect(tries).toBe(1);
+      expect(results[0]!.more).toBe(true);
+      expect(results[1]!.more).toBe(false);
+      expect(results[2]!.revisitAt).toBe(clock + 60_000);
+    },
+  );
+
+  test("r3 finding 4: an expired Hookdeck request does not hold up the others", async () => {
+    const store = await replayStore();
+    const at = Date.now();
+    store.recordReplay("old", "gave-up", 3, null, at - 800_000_000);
+    store.recordReplay("recover", "gave-up", 3, null, at - 1_000);
+    let retried = 0;
+    const fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/old/")) return new Response(null, { status: 404 });
+      if (url.includes("/recover/ignored_events")) {
+        return Response.json({ models: [{ webhook_id: "c", cause: "CLI_DISCONNECTED" }] });
+      }
+      if (url.includes("/recover/retry")) {
+        retried += 1;
+        return Response.json({ events: [{ webhook_id: "c" }] });
+      }
+      return Response.json({ models: [] });
+    }) as typeof globalThis.fetch;
+    const result = await replayMissed(
+      { store, now: () => at, fetch, horizonMs: 604_800_000 },
+      { sourceId: "s", connectionId: "c", apiKey: "test", connectedAt: at },
+      new AbortController().signal,
+    );
+    expect(retried).toBe(1);
+    expect(result.retried).toBe(1);
+    expect(store.replayRecord("old")?.outcome).toBe("expired");
+  });
+
+  test("r3 finding 7: a reconnect recovers every deferred delivery, past the first hundred", async () => {
+    const store = await replayStore();
+    const at = Date.now();
+    for (let i = 0; i < 101; i += 1) store.recordReplay(`req_${i}`, "gave-up", 3, null, at - 1_000);
+    const fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("ignored_events")) {
+        return Response.json({ models: [{ webhook_id: "conn", cause: "CLI_DISCONNECTED" }] });
+      }
+      if (url.includes("/retry")) return Response.json({ events: [{ webhook_id: "conn" }] });
+      return Response.json({ models: [] });
+    }) as typeof globalThis.fetch;
+    const deps = { store, now: () => at, fetch, horizonMs: 3_600_000 };
+    const target = { apiKey: "x", sourceId: "src", connectionId: "conn", connectedAt: at };
+    const first = await replayMissed(deps, target, new AbortController().signal);
+    expect(first.more).toBe(true);
+    const second = await replayMissed(deps, target, new AbortController().signal);
+    expect(first.retried + second.retried).toBe(101);
+    expect(second).toMatchObject({ gaveUp: 0, more: false });
+  });
+
+  test("r3b finding 3: a request Hookdeck fails is retried later, and the next one is not held up", async () => {
+    const store = await replayStore();
+    let clock = Date.now();
+    const at = clock;
+    store.recordReplay("a", "gave-up", 3, null, at - 2_000);
+    store.recordReplay("b", "gave-up", 3, null, at - 1_000);
+    let failing = true;
+    const retried: string[] = [];
+    const fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (failing && url.includes("/a/ignored_events")) return new Response(null, { status: 500 });
+      if (url.includes("ignored_events")) {
+        return Response.json({ models: [{ webhook_id: "c", cause: "CLI_DISCONNECTED" }] });
+      }
+      if (url.includes("/retry")) {
+        retried.push(url.includes("/a/") ? "a" : "b");
+        return Response.json({ events: [{ webhook_id: "c" }] });
+      }
+      return Response.json({ models: [] });
+    }) as typeof globalThis.fetch;
+    const deps = { store, now: () => clock, fetch, horizonMs: 604_800_000 };
+    const target = { sourceId: "s", connectionId: "c", apiKey: "test", connectedAt: at };
+    const first = await replayMissed(deps, target, new AbortController().signal);
+    expect(first.error).toBeNull();
+    expect(retried).toEqual(["b"]);
+    expect(first.revisitAt).not.toBeNull();
+    failing = false;
+    clock = Math.max(clock, first.revisitAt!);
+    await replayMissed(deps, target, new AbortController().signal);
+    expect(retried).toEqual(["b", "a"]);
+    expect(store.replayRecord("a")?.outcome).toBe("retried");
+  });
 });

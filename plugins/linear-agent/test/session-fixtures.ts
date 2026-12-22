@@ -7,16 +7,29 @@
  * earlier versions of the plugin.
  */
 import { makeThreadResponse } from "@get-bb/plugin-sdk/testing";
+import { Effect } from "effect";
 import { expect } from "vitest";
-import { fakeLinear, loadPlugin, sign } from "./fixtures.ts";
+import { Linear } from "../src/server/linear.ts";
+import { threadMirror } from "../src/server/mirror.ts";
+import { linearAgentPlugin } from "../src/server/server.ts";
+import { sessionWorker } from "../src/server/sessions.ts";
+import { openStore } from "../src/server/store.ts";
+import {
+  DAY_MS,
+  fakeLinear,
+  loadPlugin,
+  readStatusJson,
+  realClock,
+  registerCleanups,
+  seedInstall,
+  sign,
+  sleep,
+  waitFor,
+} from "./fixtures.ts";
 
-export const realClock = {
-  get now() {
-    return Date.now();
-  },
-};
+export { sleep, waitFor };
 
-export interface Activity {
+interface Activity {
   id: string;
   agentSessionId: string;
   content: Record<string, unknown> & { type: string };
@@ -46,7 +59,7 @@ type Op =
  * A canned answer that replaces one call's success. `lost`: Linear does the
  * call, then the connection drops before its answer arrives.
  */
-export type Failure =
+type Failure =
   | { status: number; retryAfterS?: number }
   | "success-false"
   | "lost"
@@ -54,7 +67,7 @@ export type Failure =
 
 type Reply = { status?: number; body: unknown; headers?: Record<string, string> };
 
-export interface IssueModel {
+interface IssueModel {
   id: string;
   identifier: string;
   title: string;
@@ -87,7 +100,7 @@ export interface LinearScript {
 }
 
 /** The fake workspace's teams, with their workflow states. */
-export const TEAMS = [
+const TEAMS = [
   { id: "team-1", key: "ENG", name: "Engineering" },
   { id: "team-2", key: "OPS", name: "Operations" },
 ];
@@ -604,7 +617,7 @@ export type EventRow = {
   scope?: { kind: "turn"; turnId: string } | { kind: "thread" };
 };
 
-export interface ThreadWorld {
+interface ThreadWorld {
   /** Each thread's events; `default` answers threads with no entry. */
   events: Map<string, EventRow[]>;
   status: Map<string, "active" | "idle" | "error">;
@@ -996,68 +1009,145 @@ export function turnEvents(
   ];
 }
 
-export async function waitFor<T>(
-  read: () => T | Promise<T>,
-  done: (value: T) => boolean,
-  timeoutMs = 8_000,
-): Promise<T> {
-  const until = Date.now() + timeoutMs;
-  let value = await read();
-  while (!done(value) && Date.now() < until) {
-    await new Promise((resolve) => setTimeout(resolve, 15));
-    value = await read();
-  }
-  if (!done(value)) throw new Error(`condition not met: ${JSON.stringify(value)?.slice(0, 2000)}`);
-  return value;
-}
-
-export const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-
-export const SETTINGS = {
+const SETTINGS = {
   defaultProject: "proj_default",
   projectMap: "ENG=proj_eng\nOPS=proj_ops",
 };
 
 type Loaded = Awaited<ReturnType<typeof loadPlugin>>;
+type Store = Loaded["store"];
 
 /** Every service but the Hookdeck tunnel, whatever the plugin version names them. */
 export const sessionServices = (harness: Loaded["harness"]) =>
   harness.registrations.services.map((s) => s.name).filter((name) => name !== "hookdeck-tunnel");
 
-export async function status(harness: Loaded["harness"]) {
-  return JSON.parse(
-    (await harness.behavior.runCli(["status", "--json", "--sessions", "50"])).stdout,
-  ) as {
-    listener: { state: string; port?: number };
-    sessions: {
-      list: Array<{
-        sessionId?: string;
-        issue?: string;
-        state: string;
-        threadId: string | null;
-        pending?: string[];
-        error?: string | null;
-      }>;
-    };
-    replay: { retried: number; error: string | null } | null;
-  };
+export function status(harness: Loaded["harness"]) {
+  return readStatusJson(harness, ["--sessions", "50"]);
 }
 
 /** Installs org-N directly, as a finished OAuth callback would. */
-export function seedWorkspace(store: Loaded["store"], organizationId: string, now: number) {
-  store.putInstallation(
+export function seedWorkspace(store: Store, organizationId: string, now: number) {
+  seedInstall(
+    store,
     {
       organizationId,
       organizationName: organizationId,
       organizationUrlKey: organizationId,
-      appUserId: "app-user-1",
-      appUserName: "bb",
       accessToken: `access-${organizationId}`,
       refreshToken: `refresh-${organizationId}`,
-      expiresAt: now + 24 * 60 * 60_000,
-      scope: "read,write,app:assignable,app:mentionable",
+      expiresAt: now + DAY_MS,
     },
     now,
+  );
+}
+
+/** Inserts a session row with common defaults for `org-1`. */
+export function seedSessionRow(
+  store: Store,
+  overrides: {
+    sessionId: string;
+    eventSeq: number;
+    webhookTimestamp?: number;
+    issueId?: string | null;
+    issueIdentifier?: string | null;
+    issueTitle?: string | null;
+    teamKey?: string | null;
+  },
+  createdAt = Date.now(),
+) {
+  store.insertSession(
+    {
+      sessionId: overrides.sessionId,
+      organizationId: "org-1",
+      eventSeq: overrides.eventSeq,
+      webhookTimestamp: overrides.webhookTimestamp ?? createdAt,
+      sessionUrl: null,
+      issueId: overrides.issueId ?? null,
+      issueIdentifier: overrides.issueIdentifier ?? null,
+      issueTitle: overrides.issueTitle ?? null,
+      teamKey: overrides.teamKey ?? null,
+    },
+    createdAt,
+  );
+}
+
+/** Seeds a session that already runs a thread. */
+export function seedRunningSession(
+  store: Store,
+  options: {
+    sessionId: string;
+    threadId: string;
+    eventSeq: number;
+    issueIdentifier?: string | null;
+    issueId?: string | null;
+    environmentId?: string;
+    threadUrl?: string | null;
+    ackDueAt?: number | null;
+    issueRead?: boolean;
+    createdAt?: number;
+    patchedAt?: number;
+  },
+) {
+  const createdAt = options.createdAt ?? Date.now();
+  const patchedAt = options.patchedAt ?? createdAt;
+  seedSessionRow(
+    store,
+    {
+      sessionId: options.sessionId,
+      eventSeq: options.eventSeq,
+      webhookTimestamp: patchedAt,
+      issueId: options.issueId ?? null,
+      issueIdentifier: options.issueIdentifier ?? options.sessionId,
+      teamKey: "ENG",
+    },
+    createdAt,
+  );
+  store.patchSession(
+    options.sessionId,
+    {
+      state: "running",
+      threadId: options.threadId,
+      ackAt: patchedAt,
+      linksSet: true,
+      issueChecked: true,
+      ...(options.environmentId !== undefined ? { environmentId: options.environmentId } : {}),
+      ...(options.threadUrl !== undefined ? { threadUrl: options.threadUrl } : {}),
+      ...(options.ackDueAt !== undefined ? { ackDueAt: options.ackDueAt } : {}),
+      ...(options.issueRead !== undefined ? { issueRead: options.issueRead } : {}),
+    },
+    patchedAt,
+  );
+}
+
+/** Inserts an outbound (`bb linear session start`) session linked to `threadId`. */
+export function seedOutboundSession(
+  store: Store,
+  options: {
+    sessionId: string;
+    threadId: string;
+    sessionUrl?: string | null;
+    issueTitle?: string | null;
+    threadUrl?: string | null;
+    cursorSeq?: number;
+    now: number;
+  },
+) {
+  store.insertOutboundSession(
+    { sessionId: options.sessionId, sessionUrl: options.sessionUrl ?? null },
+    {
+      threadId: options.threadId,
+      organizationId: "org-1",
+      issueId: "issue-1",
+      issueIdentifier: "ENG-42",
+      issueTitle: options.issueTitle === undefined ? "Fix login redirect" : options.issueTitle,
+      teamKey: "ENG",
+      projectId: "proj_1",
+      environmentId: null,
+      threadUrl: options.threadUrl ?? null,
+      cursorSeq: options.cursorSeq ?? 0,
+      createdAt: options.now,
+    },
+    options.now,
   );
 }
 
@@ -1106,13 +1196,13 @@ export async function startPlugin(
     await Promise.allSettled(running.map((service) => service.done));
     await loaded.harness.lifecycle.dispose();
   };
-  const port = async () =>
-    (
-      await waitFor(
-        () => status(loaded.harness),
-        (s) => s.listener.state === "listening",
-      )
-    ).listener.port;
+  const port = async () => {
+    const shown = await waitFor(
+      () => status(loaded.harness),
+      (s) => s.listener.state === "listening",
+    );
+    return shown.listener.state === "listening" ? shown.listener.port : 0;
+  };
   const deliver = async (body: string, delivery: string = crypto.randomUUID()) =>
     fetch(`http://127.0.0.1:${await port()}/linear/webhook`, {
       method: "POST",
@@ -1126,6 +1216,131 @@ export async function startPlugin(
     });
   return { loaded, world, linear, deliver, run, stop };
 }
+
+/**
+ * Registers `afterEach` cleanup for a session test file and returns `start`,
+ * `restart` (reload on the same store with services), and `lanes` (steppable
+ * single-session harness on a fake clock).
+ */
+export function useSessionHarness(
+  defaults?: Parameters<typeof startPlugin>[0] | (() => Parameters<typeof startPlugin>[0]),
+) {
+  const cleanups = registerCleanups();
+  const start = async (options: Parameters<typeof startPlugin>[0] = {}): Promise<Started> => {
+    const base = typeof defaults === "function" ? defaults() : defaults;
+    const started = await startPlugin({ ...base, ...options });
+    cleanups.push(started.stop);
+    return started;
+  };
+  const restart = async (
+    started: Started,
+    options: { now?: () => number; beforeServices?: (store: Store) => void } = {},
+  ) => {
+    const reloaded = await started.loaded.harness.lifecycle.reload(
+      linearAgentPlugin({ fetch: started.linear.fetch, now: options.now ?? (() => Date.now()) }),
+    );
+    const store = openStore(reloaded.bb.storage);
+    options.beforeServices?.(store);
+    const services = sessionServices(reloaded.harness).map((name) =>
+      reloaded.harness.behavior.runService(name),
+    );
+    cleanups.push(async () => {
+      for (const service of services) service.controller.abort();
+      await Promise.allSettled(services.map((service) => service.done));
+    });
+    return { ...reloaded, store };
+  };
+  const lanes = async (
+    script: LinearScript = {},
+    world = threadWorld(),
+    options: { threadUrl?: string | null } = {},
+  ) => {
+    const linear = agentLinear(script);
+    const started = await start({ services: false, linear, world });
+    let t = Date.now();
+    const now = () => t;
+    const { store } = started.loaded;
+    seedRunningSession(store, {
+      sessionId: "s",
+      threadId: "th",
+      eventSeq: 1,
+      issueId: "issue-1",
+      issueIdentifier: "ENG-42",
+      environmentId: "env",
+      threadUrl: options.threadUrl === undefined ? "http://bb/threads/th" : options.threadUrl,
+      ackDueAt: null,
+      issueRead: true,
+      createdAt: t,
+    });
+    const layer = Linear.layer({ store, now, fetch: linear.fetch } as never);
+    const mirror = (sdk = threadSdk(world)) =>
+      threadMirror({ store, now, sdk: sdk as never, secrets: () => [] });
+    return {
+      started,
+      linear,
+      store,
+      world,
+      now,
+      row: () => store.session("s")!,
+      advance: (ms: number) => (t += ms),
+      /** Moves the clock to `at` when it is later. */
+      to: (at: number | null) => {
+        if (at !== null) t = Math.max(t, at);
+      },
+      mirror,
+      worker: sessionWorker({ store, now, secrets: () => [], settings: () => ({}) } as never),
+      run: <A, E>(effect: Effect.Effect<A, E, Linear>) =>
+        Effect.runPromise(effect.pipe(Effect.provide(layer)) as Effect.Effect<A, never>),
+    };
+  };
+  return { cleanups, start, restart, lanes };
+}
+
+/** A `prompted` event: a follow-up, an answer, or (with `stop`) a stop. */
+export function promptedEvent(
+  activityId: string,
+  body: string | null,
+  options: {
+    stop?: boolean;
+    sessionId?: string;
+    at?: number;
+    webhookId?: string;
+    userId?: string;
+  } = {},
+) {
+  const at = options.at ?? Date.now();
+  return JSON.stringify({
+    type: "AgentSessionEvent",
+    action: "prompted",
+    organizationId: "org-1",
+    oauthClientId: "client-123",
+    appUserId: "app-user-1",
+    createdAt: new Date(at).toISOString(),
+    webhookTimestamp: at,
+    webhookId: options.webhookId ?? "webhook-1",
+    agentSession: { id: options.sessionId ?? "session-1", status: "active" },
+    agentActivity: {
+      id: activityId,
+      agentSessionId: options.sessionId ?? "session-1",
+      createdAt: new Date(at).toISOString(),
+      ...(body === null ? {} : { body, content: { type: "prompt", body } }),
+      ...(options.stop ? { signal: "stop" } : {}),
+      user: { id: options.userId ?? "user-1", name: "Jane Doe" },
+    },
+  });
+}
+
+export const idleEvent = (threadId: string, lastAssistantText: string | null = null) =>
+  ({
+    thread: makeThreadResponse({ id: threadId, status: "idle" }),
+    lastAssistantText,
+  }) as never;
+
+export const responses = (linear: ReturnType<typeof agentLinear>, sessionId = "session-1") =>
+  linear
+    .of(sessionId)
+    .filter((a) => a.content.type === "response")
+    .map((a) => a.content.body);
 
 /** Every activity text posted, for leak checks. */
 export const postedText = (linear: ReturnType<typeof agentLinear>) =>

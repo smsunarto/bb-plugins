@@ -1,22 +1,22 @@
 import { dataFeed } from "../src/server/data-feed.ts";
 import { dataContract } from "../src/server/data-contract.ts";
-import { afterEach, describe, expect, test, vi } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import {
   agentSessionEvent,
   DAY_MS,
   fakeLinear,
   freePort,
   loadPlugin,
+  readStatusJson as status,
+  registerCleanups,
   SECRETS,
   seedInstall,
   sign,
   T0,
+  waitFor,
 } from "./fixtures.ts";
 
-const disposers: Array<() => Promise<void>> = [];
-afterEach(async () => {
-  while (disposers.length > 0) await disposers.pop()?.();
-});
+const disposers = registerCleanups();
 
 async function listening(options: Parameters<typeof loadPlugin>[0] = {}) {
   const loaded = await loadPlugin(options);
@@ -44,20 +44,17 @@ async function listening(options: Parameters<typeof loadPlugin>[0] = {}) {
 
 type Harness = Awaited<ReturnType<typeof loadPlugin>>["harness"];
 
-async function status(harness: Harness) {
-  return JSON.parse((await harness.behavior.runCli(["status", "--json"])).stdout);
-}
-
 async function waitForListener(harness: Harness, port?: number): Promise<number> {
-  for (let i = 0; i < 200; i += 1) {
-    const { listener } = await status(harness);
-    if (listener.state === "listening" && (port === undefined || listener.port === port)) {
-      return listener.port as number;
-    }
-    if (listener.state === "failed") throw new Error(listener.error);
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  }
-  throw new Error("listener never came up");
+  const { listener } = await waitFor(
+    async () => {
+      const shown = await status(harness);
+      if (shown.listener.state === "failed") throw new Error(shown.listener.error);
+      return shown;
+    },
+    (s) => s.listener.state === "listening" && (port === undefined || s.listener.port === port),
+    3_000,
+  );
+  return listener.state === "listening" ? listener.port : 0;
 }
 
 describe("webhook ingress", () => {
@@ -281,7 +278,8 @@ describe("secrets", () => {
     await run(["install", "--json"]);
     // The identity query fails, so the install fails after the token exchange.
     const state = new URL(JSON.parse(outputs[2] ?? "{}").authorizeUrl).searchParams.get("state");
-    const port = (await status(harness)).listener.port as number;
+    const { listener } = await status(harness);
+    const port = listener.state === "listening" ? listener.port : 0;
     const failed = await fetch(`http://127.0.0.1:${port}/linear/webhook?code=c&state=${state}`);
     expect(failed.status).toBe(422);
     outputs.push(await failed.text());

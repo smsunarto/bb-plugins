@@ -6,27 +6,19 @@ import { BURST, STREAM_RESERVE } from "../src/server/rate-gate.ts";
  * the reserve the tools never spend), and what may reach Linear or the agent.
  */
 import type { PluginAgentToolResult } from "@get-bb/plugin-sdk";
-import { afterEach, describe, expect, test } from "vitest";
+import { describe, expect, test } from "vitest";
 import { SECRETS } from "./fixtures.ts";
 import {
   agentLinear,
+  seedOutboundSession,
   seedWorkspace,
   type Started,
-  startPlugin,
   threadWorld,
+  useSessionHarness,
 } from "./session-fixtures.ts";
 
 const T = Date.UTC(2026, 11, 8, 12, 0, 0);
-const cleanups: Array<() => Promise<void>> = [];
-afterEach(async () => {
-  while (cleanups.length > 0) await cleanups.pop()?.();
-});
-
-async function start(options: Parameters<typeof startPlugin>[0] = {}): Promise<Started> {
-  const started = await startPlugin({ services: false, clock: { now: T }, ...options });
-  cleanups.push(started.stop);
-  return started;
-}
+const { start } = useSessionHarness(() => ({ services: false, clock: { now: T } }));
 
 const call = (started: Started, name: string, input: unknown, threadId = "thr_plain") =>
   started.loaded.harness.behavior.callAgentTool(name, input, { threadId, projectId: "proj_1" });
@@ -45,23 +37,12 @@ function seedSession(
   extra: { stopAt?: number; state?: "ended" } = {},
 ) {
   const { store } = started.loaded;
-  store.insertOutboundSession(
-    { sessionId: "sess-1", sessionUrl: "https://linear.app/acme/issue/ENG-42#s" },
-    {
-      threadId,
-      organizationId: "org-1",
-      issueId: "issue-1",
-      issueIdentifier: "ENG-42",
-      issueTitle: "Fix login redirect",
-      teamKey: "ENG",
-      projectId: "proj_1",
-      environmentId: null,
-      threadUrl: null,
-      cursorSeq: 0,
-      createdAt: T,
-    },
-    T,
-  );
+  seedOutboundSession(store, {
+    sessionId: "sess-1",
+    sessionUrl: "https://linear.app/acme/issue/ENG-42#s",
+    threadId,
+    now: T,
+  });
   store.patchSession(
     "sess-1",
     {
