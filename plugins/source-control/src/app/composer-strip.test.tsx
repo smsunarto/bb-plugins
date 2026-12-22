@@ -33,9 +33,7 @@ vi.mock("sonner", () => {
 });
 
 /** The options of every `useSidebarThreads` call; like bb, a disabled read holds no threads. */
-const sidebarReads = vi.hoisted(
-  () => [] as { experimental_enabled?: boolean; experimental_lifecycles?: readonly string[] }[],
-);
+const sidebarReads = vi.hoisted(() => [] as { experimental_enabled?: boolean }[]);
 vi.mock("@get-bb/plugin-sdk/app", async (importOriginal) => {
   const sdk = await importOriginal<typeof import("@get-bb/plugin-sdk/app")>();
   const useSidebarThreads: typeof sdk.experimental_useSidebarThreads = (options = {}) => {
@@ -492,11 +490,8 @@ test("the sidebar is read only while the thread has neither an answer nor an env
     environments: { env: LOADING },
     sidebarThreads: { threads: [listed("new")] },
   });
-  // Archived threads open from the sidebar too.
-  expect(sidebarReads[0]).toEqual({
-    experimental_enabled: true,
-    experimental_lifecycles: ["active", "archived"],
-  });
+  // Active threads only: an archived thread's page never mounts the strip.
+  expect(sidebarReads[0]).toEqual({ experimental_enabled: true });
   await slot.findByTestId("sc-strip");
   expect(enabled().at(-1)).toBe(false);
 });

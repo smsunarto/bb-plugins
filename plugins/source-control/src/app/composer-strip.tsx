@@ -77,9 +77,6 @@ function stripSummary(row: ThreadChange | undefined, hostHasPR = false): ChangeS
     : summary;
 }
 
-/** bb's sidebar lists both, and any thread it lists can be opened. */
-const LISTED = ["active", "archived"] as const;
-
 /**
  * The branch bb already knows a ready checkout has out, or null; read only
  * while `needed`. The environment read is gone after a few minutes away from a
@@ -94,10 +91,7 @@ function useKnownBranch(
   const { status, environment } = useEnvironment(id);
   const unread = id !== "" && (status === "loading" || status === "error");
   // Every thread update re-renders a reader of this list, so it is off once the environment is in.
-  const { threads } = useSidebarThreads({
-    experimental_enabled: unread,
-    experimental_lifecycles: LISTED,
-  });
+  const { threads } = useSidebarThreads({ experimental_enabled: unread });
   // As the server places a thread: only a ready environment with a path has a checkout.
   if (environment)
     return environment.id === id &&
