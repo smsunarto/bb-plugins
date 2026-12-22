@@ -309,6 +309,8 @@ export type Action = {
   detail?: string;
   /** Focus comes back to this button when the box it opened is cancelled, as Request changes'. */
   restoresFocus?: boolean;
+  /** One of a ship ask's answers, which share one row (see `ActionList`). */
+  shipAnswer?: boolean;
 };
 
 function useBannerReads(captainId: string) {
@@ -1712,6 +1714,40 @@ const renderOtherButton = (
   </BannerButton>
 );
 
+/**
+ * An item's buttons in order. A ship ask's answers share one row that never
+ * wraps: equal columns when `equal`, else each as wide as its label. There,
+ * Ship and Don't ship take their width first and any further option truncates.
+ * Direct actions come before that row.
+ */
+export function ActionList({
+  actions,
+  equal = false,
+  render,
+}: {
+  actions: Action[];
+  equal?: boolean;
+  render: (action: Action) => ReactNode;
+}) {
+  const ship = actions.filter((action) => action.shipAnswer);
+  return (
+    <>
+      {actions.filter((action) => !action.shipAnswer).map(render)}
+      {ship.length > 0 ? (
+        <div
+          data-captain-ship-answers=""
+          className={cn(
+            "grid max-w-full min-w-0 auto-cols-fr grid-flow-col gap-2 max-sm:gap-1.5",
+            !equal && "grid-cols-[minmax(0,max-content)_minmax(0,max-content)]",
+          )}
+        >
+          {ship.map(render)}
+        </div>
+      ) : null}
+    </>
+  );
+}
+
 function renderAnswers(model: AskCardModel, openOther: (prefill?: string) => void) {
   const { item, kind, actions, focusOther } = model;
   const plan = footerPlan(model);
@@ -1728,26 +1764,31 @@ function renderAnswers(model: AskCardModel, openOther: (prefill?: string) => voi
           : cn(ANSWERS_BASE, "min-w-0 flex-wrap max-sm:contents")
       }
     >
-      {actions.map((action) => (
-        <ActionButton
-          key={`${action.direct ? "direct" : "answer"}:${action.label}`}
-          action={action}
-          bannerKind={kind}
-          onPrefill={openOther}
-          controlRef={action.restoresFocus ? focusOther : undefined}
-          className={
-            roomy
-              ? cn(
-                  "focus-visible:-outline-offset-4! focus-visible:outline-current! focus-visible:outline-2 focus-visible:outline-solid h-auto w-full min-w-0 justify-start py-2 text-left text-sm max-sm:justify-start max-sm:py-2 @2xl:max-w-full",
-                  isPlanAsk(item) && "max-sm:justify-center",
-                  isPlanAsk(item) &&
-                    (action.direct || action.label === PLAN_APPROVE) &&
-                    "max-sm:col-span-full",
-                )
-              : undefined
-          }
-        />
-      ))}
+      <ActionList
+        actions={actions}
+        equal
+        render={(action) => (
+          <ActionButton
+            key={`${action.direct ? "direct" : "answer"}:${action.label}`}
+            action={action}
+            bannerKind={kind}
+            onPrefill={openOther}
+            controlRef={action.restoresFocus ? focusOther : undefined}
+            className={
+              roomy
+                ? cn(
+                    "focus-visible:-outline-offset-4! focus-visible:outline-current! focus-visible:outline-2 focus-visible:outline-solid h-auto w-full min-w-0 justify-start py-2 text-left text-sm max-sm:justify-start max-sm:py-2 @2xl:max-w-full",
+                    action.shipAnswer && "justify-center max-sm:justify-center",
+                    isPlanAsk(item) && "max-sm:justify-center",
+                    isPlanAsk(item) &&
+                      (action.direct || action.label === PLAN_APPROVE) &&
+                      "max-sm:col-span-full",
+                  )
+                : undefined
+            }
+          />
+        )}
+      />
       {plan &&
         (isPlanAsk(item) ? (
           <div className="max-sm:hidden [&>button]:w-full">
@@ -2210,7 +2251,14 @@ function actionButtonMeta(
           action.host !== undefined && "max-w-full min-w-0 @2xl:max-w-80 @2xl:shrink-0",
           className,
         )
-      : cn(TAP, "h-auto min-h-8 max-w-full py-1.5 text-start", className),
+      : cn(
+          TAP,
+          "h-auto min-h-8 max-w-full py-1.5 text-start",
+          action.shipAnswer && "min-w-0",
+          // The theme greys a plain primary button; Ship keeps the banner's white fill.
+          action.shipAnswer && action.primary && [surface.bannerHover, BANNER_PRIMARY],
+          className,
+        ),
     title: bannerKind ? tooltip : undefined,
     labelTitle: bannerKind && tooltip !== undefined ? undefined : action.label,
     description:
@@ -2305,7 +2353,12 @@ export function ActionButton(props: {
       ) : null}
       {action.recommended ? (
         <span
-          className={bannerKind ? "sr-only" : "shrink-0 font-normal whitespace-nowrap opacity-70"}
+          className={
+            // Ship's fill and icon already say it, and the word would starve the row's labels.
+            bannerKind || action.shipAnswer
+              ? "sr-only"
+              : "shrink-0 font-normal whitespace-nowrap opacity-70"
+          }
         >
           Recommended
         </span>
@@ -2549,6 +2602,7 @@ function askActions(
       run: () => ctx.answer(item.id, option),
       primary: first && !leads,
       recommended: first,
+      ...(item.askKind === "ship" ? { shipAnswer: true } : {}),
     };
     if (item.askKind === "ship" && isShipApproval(option)) {
       const caution = ctx.shipCaution ?? isShipCaution(item.ship);
@@ -2559,9 +2613,11 @@ function askActions(
             ? `ships PR #${item.ship.pr.number} into ${item.ship.targetBranch}`
             : "ship this reviewed head";
       return {
+        ...base,
         label: SHIP_ANSWER,
         run: () => ctx.answer(item.id, SHIP_ANSWER),
-        primary: first && !caution && !leads,
+        // Always the filled button: caution only drops the recommendation.
+        primary: true,
         recommended: first && !caution,
         tooltip: `Ship — ${hint}`,
       };

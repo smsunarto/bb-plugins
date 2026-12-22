@@ -399,6 +399,44 @@ const SURFACES: Surface[] = [
     undefined,
     { shipReview: () => ({ summary: F.failedChecksSummary, unavailableReason: null }) },
   ),
+  bSurf(
+    "ship ask, preview loading",
+    { asks: [{ ...ship, ship: null }] },
+    /Convex P0/u,
+    [],
+    undefined,
+    {
+      shipReview: () => new Promise(() => {}),
+    },
+  ),
+  bSurf(
+    "ship ask, a link leads",
+    {
+      asks: [
+        {
+          ...ship,
+          link: { url: "https://example.com/preview", label: "Open preview", bbBrowser: false },
+        },
+      ],
+    },
+    /Open preview/u,
+    [],
+  ),
+  ovSurf("a ship ask open", { asks: [ship] }, [], async (s) => {
+    fireEvent.click((await s.findAllByText(/Convex P0/u))[0]!);
+    await U.findBtn(s, "Don’t ship");
+    await U.findId(s, "ship-work-summary");
+  }),
+  ovSurf(
+    "a ship ask with a third option open",
+    { asks: [{ ...ship, id: "a61", key: "ask:a61", options: ["Ship", "Hold", LEGACY_OPTION] }] },
+    [LEGACY_OPTION],
+    async (s) => {
+      fireEvent.click((await s.findAllByText(/Convex P0/u))[0]!);
+      await U.findBtn(s, "Don’t ship");
+      await U.findId(s, "ship-work-summary");
+    },
+  ),
   // No review message yet, so the review link opens the task: a long key
   // must stay one line and end in an ellipsis, its whole name in the tooltip.
   bSurf(
@@ -643,7 +681,7 @@ async function compileCss(html: string): Promise<string> {
       .filter(Boolean),
   );
   tailwindCompiler ??= compileTailwind(
-    `@import "tailwindcss";\n@theme inline { --text-2xs: 0.625rem; --text-2xs--line-height: 0.875rem; }`,
+    `@import "tailwindcss";\n@theme inline { --color-background: var(--background); --text-2xs: 0.625rem; --text-2xs--line-height: 0.875rem; }`,
     {
       loadStylesheet: async (id) => {
         if (id !== "tailwindcss") throw new Error(`Unexpected stylesheet import: ${id}`);
@@ -903,6 +941,154 @@ test.each([
   },
   60_000,
 );
+
+const SHIP_SURFACES = [
+  ["banner: ship ask", true],
+  ["banner: ship ask, two checks failed", false],
+  ["banner: ship ask, preview loading", true],
+  ["banner: ship ask, a link leads", true],
+  ["Overview tab: a ship ask open", true],
+  ["Overview tab: a ship ask with a third option open", true],
+] as const;
+/** A phone's safe areas: status bar and Dynamic Island above, home indicator below. */
+const INSETS = "margin:0;padding:59px 0 34px;font-family:sans-serif";
+test.each([
+  [1280, 900, 720],
+  [390, 844, 390],
+  [393, 852, 393, INSETS],
+  [390, 480, 390],
+  // Narrower than any supported phone.
+  [240, 844, 240],
+  // A side panel dragged narrow beside a desktop thread.
+  [1280, 900, 291],
+  [1280, 900, 471],
+] as [number, number, number, string?][])(
+  "Ship and Don’t ship share one row, unclipped, at %i × %i in a %ipx panel",
+  async (width, height, panel, bodyStyle) => {
+    const touch = width < 640;
+    for (const [name] of SHIP_SURFACES) {
+      // Three 44px targets with whole labels need more room than this.
+      if (width === 240 && name.includes("third option")) continue;
+      await withRenderedPage(
+        {
+          viewport: { width, height },
+          touch,
+          html: pageHtml(
+            css + TOUCH_TYPE,
+            markup.get(name)!,
+            name.startsWith("banner") ? Math.min(width - 32, panel) : panel,
+            bodyStyle,
+          ),
+        },
+        async (page) => {
+          const row = page.locator("[data-captain-ship-answers]");
+          const { buttons, spill, pageSpill } = await row.evaluate((el) => ({
+            spill: el.scrollWidth - el.clientWidth,
+            pageSpill: document.documentElement.scrollWidth - innerWidth,
+            buttons: [...el.querySelectorAll("button")].map((b) => {
+              const r = b.getBoundingClientRect();
+              const texts = [...b.querySelectorAll<HTMLElement>("span:not(.sr-only)")].filter(
+                (span) => span.textContent !== "",
+              );
+              const label = texts[0]!;
+              const style = getComputedStyle(label);
+              return {
+                texts: texts.map((span) => span.textContent),
+                clipped: texts.some((span) => span.scrollWidth > span.clientWidth),
+                titled: (b.title || label.title) !== "",
+                top: r.top,
+                left: r.left,
+                right: r.right,
+                width: r.width,
+                height: r.height,
+                inside: b.scrollWidth <= b.clientWidth,
+                ellipsis: [style.whiteSpace, style.textOverflow],
+                lines: label.getBoundingClientRect().height / parseFloat(style.lineHeight),
+              };
+            }),
+          }));
+          const third = name.includes("third option") ? [[LEGACY_OPTION]] : [];
+          expect(
+            buttons.map((b) => b.texts),
+            name,
+          ).toEqual([["Ship"], ["Don’t ship"], ...third]);
+          const [ship, hold] = buttons;
+          expect(ship!.top, name).toBe(hold!.top);
+          expect(ship!.height, name).toBe(hold!.height);
+          expect(ship!.right, name).toBeLessThan(hold!.left);
+          if (name.startsWith("banner")) expect(ship!.width, name).toBeCloseTo(hold!.width, 1);
+          expect([ship!.clipped, hold!.clipped], name).toEqual([false, false]);
+          expect([spill, pageSpill], name).toEqual([0, 0]);
+          for (const b of buttons) {
+            expect(b, name).toMatchObject({
+              titled: true,
+              inside: true,
+              ellipsis: ["nowrap", "ellipsis"],
+            });
+            expect(b.lines, name).toBeLessThan(1.5);
+            if (touch) expect(Math.min(b.width, b.height), name).toBeGreaterThanOrEqual(44);
+          }
+        },
+      );
+    }
+  },
+  60_000,
+);
+
+test("under bb Monokai Dark, Ship is filled with the foreground at rest, focused, and pressed, and lightens on hover", async () => {
+  const theme = readFileSync(resolve(ROOT, "plugins/monokai/themes/bb-monokai.css"), "utf8");
+  for (const [name, recommended] of SHIP_SURFACES)
+    await withRenderedPage(
+      {
+        viewport: { width: 1280, height: 900 },
+        touch: false,
+        html: pageHtml(css + theme, markup.get(name)!, 720).replace(
+          "<html>",
+          '<html class="dark">',
+        ),
+      },
+      async (page) => {
+        const ship = page.locator("[data-captain-ship-answers] button").first();
+        const fill = () =>
+          ship.evaluate((el) => {
+            const probe = document.createElement("i");
+            probe.style.color = "var(--foreground)";
+            el.parentElement!.append(probe);
+            const canvas = document.createElement("canvas").getContext("2d")!;
+            const luma = (color: string) => {
+              canvas.clearRect(0, 0, 1, 1);
+              canvas.fillStyle = color;
+              canvas.fillRect(0, 0, 1, 1);
+              const [r, g, b, a] = canvas.getImageData(0, 0, 1, 1).data;
+              return a === 255 ? Math.round((r! + g! + b!) / 3) : -1;
+            };
+            const style = getComputedStyle(el);
+            const seen = {
+              fill: luma(style.backgroundColor),
+              foreground: luma(getComputedStyle(probe).color),
+              ink: luma(style.color),
+            };
+            probe.remove();
+            return seen;
+          });
+        expect(((await ship.textContent()) ?? "").includes("Recommended"), name).toBe(recommended);
+        const rest = await fill();
+        expect(rest.fill, name).toBe(rest.foreground);
+        expect(rest.fill, name).toBeGreaterThan(220);
+        expect(rest.ink, name).toBeLessThan(60);
+        await ship.focus();
+        expect(await fill(), name).toEqual(rest);
+        await ship.hover();
+        const hover = await fill();
+        expect(hover.fill, name).toBeGreaterThan(rest.fill);
+        expect(hover.ink, name).toBe(rest.ink);
+        await page.mouse.down();
+        expect(await fill(), name).toEqual(hover);
+        await page.mouse.up();
+      },
+    );
+}, 60_000);
+
 test("long task keys truncate below the title with a tooltip", async () =>
   onPhone(markup.get("banner: decision ask, long task key")!, BANNER, async (page) => {
     const key = page.locator("[data-testid=captain-task-key]");
