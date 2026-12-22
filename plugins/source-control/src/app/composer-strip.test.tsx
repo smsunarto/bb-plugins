@@ -14,7 +14,7 @@ import {
 import type { ThreadChange } from "../core/change.ts";
 import { summarize, type ChangeSummary } from "../core/status.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
-import type { ExperimentalEnvironment } from "@get-bb/plugin-sdk/app";
+import type { ExperimentalEnvironment, PluginSidebarThread } from "@get-bb/plugin-sdk/app";
 import {
   useStripVisible as useVisible,
   StripSummary as Summary,
@@ -229,22 +229,47 @@ test("pruning a merged PR upstream only shows Unpushed after a new commit", () =
   expect(stripParts(summary, true)).toEqual(["Merged #482", "Unpushed"]);
 });
 
-test("a cold switch reserves the strip for a known feature checkout until its own answer arrives", () => {
-  const env = { isGitRepo: true, branchName: "scott/new", defaultBranch: "main" };
-  for (const pending of [undefined, { state: "pending" }] as const) {
-    expect(stripVisible(pending, env)).toBe(true);
-    expect(stripVisible(pending, null)).toBe(false);
-    expect(stripVisible(pending, { ...env, isGitRepo: false })).toBe(false);
-    expect(stripVisible(pending, { ...env, branchName: "main" })).toBe(false);
+/** The checkout is placed, but its host has not answered yet: the first row of a thread nobody opened. */
+const UNREAD: ThreadChange = {
+  ...makeCheckoutChange({ branch: null }),
+  local: { read: null, problem: null },
+  forge: { read: null, problem: null },
+};
+
+test("the strip holds its row for any known branch until its own answer arrives", () => {
+  for (const unanswered of [undefined, { state: "pending" }, UNREAD] as const) {
+    expect(stripVisible(unanswered, "scott/new")).toBe(true);
+    // The strip speaks for a checkout on its default branch too.
+    expect(stripVisible(unanswered, "main")).toBe(true);
+    expect(stripVisible(unanswered, null)).toBe(false);
   }
-  expect(stripVisible(rowFor("new"), env)).toBe(true);
-  expect(stripVisible({ state: "none", reason: "No checkout" }, env)).toBe(false);
+  expect(stripVisible(rowFor("new"), null)).toBe(true);
+  expect(stripVisible({ state: "none", reason: "No checkout" }, "scott/new")).toBe(false);
+  const problem = { kind: "host-offline", host: "dev-pc" } as const;
+  expect(stripVisible({ ...UNREAD, local: { read: null, problem } }, "scott/new")).toBe(false);
 });
 
-function renderFeatureStrip(read: Handlers["changeForThread"]) {
+const READY = {
+  status: "ready",
+  environment: {
+    id: "env",
+    isGitRepo: true,
+    branchName: "scott/new",
+    defaultBranch: "main",
+  } as ExperimentalEnvironment,
+} as const;
+
+function renderFeatureStrip(
+  read: Handlers["changeForThread"],
+  host: Pick<NonNullable<Parameters<typeof renderSlot>[2]>, "environments" | "sidebarThreads"> = {
+    environments: { env: READY },
+  },
+) {
   const input = { threadId: "new", projectId: "p", environment: { id: "env" } };
+  const seen: boolean[] = [];
   function Probe() {
     const visible = useVisible(input);
+    seen.push(visible);
     if (!visible) return null;
     return (
       <Summary
@@ -257,27 +282,52 @@ function renderFeatureStrip(read: Handlers["changeForThread"]) {
       />
     );
   }
-  return renderSlot(
+  const slot = renderSlot(
     { component: Probe },
     {},
     {
       pluginId: "source-control",
-      environments: {
-        env: {
-          status: "ready",
-          environment: {
-            id: "env",
-            isGitRepo: true,
-            branchName: "scott/new",
-            defaultBranch: "main",
-          } as ExperimentalEnvironment,
-        },
-      },
+      ...host,
       experimental_rpcContract: sourceControlContract,
       rpc: { changeForThread: read } as Partial<Handlers> as Handlers,
     },
   );
+  return { ...slot, seen };
 }
+
+/** What the sidebar holds for the thread, which bb has before it reads the environment. */
+const listed = (branchName: string | null) => ({
+  threads: [{ id: "new", environment: { id: "env", branchName } } as PluginSidebarThread],
+});
+
+for (const branch of ["scott/new", "main"])
+  test(`opening a thread on ${branch} never drops the strip's row between its reads`, async () => {
+    const read = vi
+      .fn()
+      .mockResolvedValueOnce({ new: { state: "pending" } })
+      .mockResolvedValueOnce({ new: UNREAD })
+      .mockResolvedValue({ new: rowFor("new", branch) });
+    // No environment yet: only the sidebar knows the thread's branch.
+    const slot = renderFeatureStrip(read, { sidebarThreads: listed(branch) });
+    expect(slot.getByTestId("sc-strip-loading")).toBeTruthy();
+    for (const calls of [1, 2]) {
+      await waitFor(() => expect(read).toHaveBeenCalledTimes(calls));
+      expect(slot.getByTestId("sc-strip-loading")).toBeTruthy();
+      await act(async () => slot.experimental_invalidateRpc(null));
+    }
+    await slot.findByTestId("sc-strip");
+    expect(new Set(slot.seen)).toEqual(new Set([true]));
+  });
+
+test("a thread whose checkout has no branch never shows an empty strip", async () => {
+  const read = vi
+    .fn()
+    .mockResolvedValue({ new: { state: "none", reason: "Not a git repository" } });
+  const slot = renderFeatureStrip(read, { sidebarThreads: listed(null) });
+  await waitFor(() => expect(read).toHaveBeenCalled());
+  await act(async () => {});
+  expect(new Set(slot.seen)).toEqual(new Set([false]));
+});
 
 test("a failed first read releases the strip reservation, then a retry survives a refresh error", async () => {
   const first = deferred<Record<string, ThreadChange>>();

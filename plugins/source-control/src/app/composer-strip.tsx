@@ -10,12 +10,13 @@ import {
   experimental_useEnvironment as useEnvironment,
   experimental_useRpcKeyedQuery as useRpcKeyedQuery,
   experimental_useRpcMutation as useRpcMutation,
+  experimental_useSidebarThreads as useSidebarThreads,
   type ExperimentalThreadContextSegmentInput,
   type ExperimentalThreadContextSegmentProps,
 } from "@get-bb/plugin-sdk/app";
 import { useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
-import type { ThreadChange } from "../core/change.ts";
+import { tabView, type ThreadChange } from "../core/change.ts";
 import {
   STATE_WORDS,
   changeState,
@@ -76,31 +77,39 @@ function stripSummary(row: ThreadChange | undefined, hostHasPR = false): ChangeS
     : summary;
 }
 
+/**
+ * The branch bb already knows the thread's checkout has out, or null. The
+ * environment read is gone after a few minutes away from a thread and takes a
+ * round trip to return, so until then the sidebar's copy answers in the frame
+ * the thread opens.
+ */
+function useKnownBranch({
+  threadId,
+  environment: ref,
+}: ExperimentalThreadContextSegmentInput): string | null {
+  const { environment } = useEnvironment(ref?.id ?? "");
+  const { threads } = useSidebarThreads();
+  if (environment) return environment.isGitRepo ? environment.branchName : null;
+  return threads.find((thread) => thread.id === threadId)?.environment?.branchName ?? null;
+}
+
 export function useStripVisible(input: ExperimentalThreadContextSegmentInput): boolean {
   // Lend the active pane through this existing visual surface; no routing-only slot.
   usePullRequestLinks(input);
   const { row, failedWithoutData } = useThreadChange(input.threadId, input.environment !== null);
-  const { environment } = useEnvironment(input.environment?.id ?? "");
-  return input.environment !== null && !failedWithoutData && stripVisible(row, environment);
+  const knownBranch = useKnownBranch(input);
+  return input.environment !== null && !failedWithoutData && stripVisible(row, knownBranch);
 }
 
-export function stripVisible(
-  row: ThreadChange | undefined,
-  environment: {
-    isGitRepo: boolean;
-    branchName: string | null;
-    defaultBranch: string | null;
-  } | null,
-): boolean {
-  // The checkout can be known before its keyed Change arrives on a cold switch.
-  // Reserve only the row, never a previous thread's status or actions.
-  if (!row || row.state === "pending")
-    return !!(
-      environment?.isGitRepo &&
-      environment.branchName &&
-      environment.branchName !== environment.defaultBranch
-    );
-  return stripSummary(row) !== null;
+/**
+ * bb drops the whole card, and moves the composer, when no segment is visible.
+ * So a thread's first answer has to be its last: until its checkout has been
+ * read, any branch bb knows of holds the row, the default branch included,
+ * since the strip speaks for that one too. The row is held empty, never with
+ * a previous thread's status or actions.
+ */
+export function stripVisible(row: ThreadChange | undefined, knownBranch: string | null): boolean {
+  return tabView(row).kind === "loading" ? knownBranch !== null : stripSummary(row) !== null;
 }
 
 type Step = {
@@ -320,7 +329,8 @@ export function StripSummary({
         aria-busy="true"
         className="flex min-h-6 min-w-0 flex-1 items-center px-2 pointer-coarse:min-h-11"
       >
-        <span className="h-3 w-24 rounded bg-muted" />
+        {/* Most reads land sooner, and a bar that flashes between two threads' steps reads as a jump. */}
+        <span className="h-3 w-24 rounded bg-muted transition-[visibility] delay-400 duration-0 starting:invisible" />
       </span>
     );
   const countUncommitted = !segments.some((segment) => segment.key === CHANGED_FILES_SEGMENT);
