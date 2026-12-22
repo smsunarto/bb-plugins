@@ -14,7 +14,7 @@ import type {
 import { afterEach, expect, it, vi, onTestFinished } from "vitest";
 import plugin from "../../server";
 import { stubMatchMedia } from "../../test-setup";
-import { popupModel, rememberModel } from "./model";
+import { savedPicks, savePicks } from "./saved-picks";
 import { PopupEditor } from "./overlay";
 import { defaults } from "./presets";
 import { ComposerModelControls } from "../model-picker/ComposerModelControls";
@@ -276,6 +276,7 @@ afterEach(() => {
   restoreFailure.mockReset();
   cleanup();
   localStorage.clear();
+  sessionStorage.clear();
   vi.unstubAllGlobals();
   vi.clearAllMocks();
 });
@@ -345,13 +346,13 @@ it("restores the typed draft and destination after unmount and forwards the requ
 
 it("seeds a fresh popup with the explicit model, but preserves an unfinished draft's model", async () => {
   const open = await mount();
-  rememberModel(options);
+  savePicks({}, options);
   await open();
   const editor = await screen.findByLabelText("Prompt");
   expect(editor.getAttribute("data-model")).toBe("codex/chosen");
   fireEvent.change(editor, { target: { value: "in progress" } });
   fireEvent.click(screen.getByLabelText("Close"));
-  rememberModel({ providerId: "second", model: "other" });
+  savePicks(options, { providerId: "second", model: "other" });
   await open();
   const restored = await screen.findByDisplayValue("in progress");
   expect(restored.getAttribute("data-model")).toBe("codex/chosen");
@@ -770,69 +771,6 @@ it("submits a real effort pick and restores it after the submitted popup unmount
   await screen.findByRole("button", { name: "Effort: High" });
 });
 
-it.each(["early", "late", "untouched"])(
-  "keeps a saved effort across a destination-only preset (%s)",
-  async (timing) => {
-    withPicker = true;
-    stockCode = true;
-    loadingCatalog = timing !== "late";
-    const key = 't3-composer:popup-effort:["codex","chosen"]';
-    localStorage.setItem(key, "high");
-    const open = await mount();
-    await open();
-    await screen.findByText(loadingCatalog ? "auto/low" : "auto/high");
-    if (timing !== "untouched") {
-      fireEvent.click(screen.getByText("Code"));
-      await screen.findByText(code.projectId!);
-    }
-    loadingCatalog = false;
-    fireEvent.change(screen.getByLabelText("Prompt"), { target: { value: "Check effort" } });
-    await screen.findByRole("button", { name: "Effort: High" });
-    expect(screen.getByText("auto/high")).toBeTruthy();
-    expect(localStorage.getItem(key)).toBe("high");
-    if (timing === "untouched") return;
-    await screen.findByRole("radio", { name: "Code", checked: true });
-    for (const resolving of [true, false]) {
-      resolvingEnvironment = resolving;
-      fireEvent.change(screen.getByLabelText("Prompt"), {
-        target: { value: resolving ? "Resolving" : "Resolved" },
-      });
-      expect(screen.getByRole("radio", { name: "Code", checked: true })).toBeTruthy();
-    }
-    const effort = screen.getByRole("button", { name: "Effort: High" });
-    fireEvent.pointerDown(effort, { button: 0, ctrlKey: false, pointerType: "mouse" });
-    fireEvent.keyDown(await screen.findByRole("slider", { name: "Effort" }), { key: "Home" });
-    await screen.findByText("auto/low");
-    await screen.findByRole("radio", { name: "Code", checked: false });
-    expect(localStorage.getItem(key)).toBe("low");
-  },
-);
-
-it.each(["refused", "rejected"] as const)(
-  "unchecks Code when a manual pick retries a %s effort restore",
-  async (failure) => {
-    withPicker = true;
-    stockCode = true;
-    loadingCatalog = true;
-    localStorage.setItem('t3-composer:popup-effort:["codex","chosen"]', "high");
-    const open = await mount();
-    await open();
-    fireEvent.click(await screen.findByText("Code"));
-    await screen.findByRole("radio", { name: "Code", checked: true });
-
-    restoreFailure.mockReturnValueOnce(failure);
-    loadingCatalog = false;
-    fireEvent.change(screen.getByLabelText("Prompt"), { target: { value: "Check effort" } });
-    const effort = await screen.findByRole("button", { name: "Effort: Low" });
-    expect(restoreFailure).toHaveBeenCalledOnce();
-    expect(screen.getByRole("radio", { name: "Code", checked: true })).toBeTruthy();
-
-    fireEvent.pointerDown(effort, { button: 0, ctrlKey: false, pointerType: "mouse" });
-    fireEvent.keyDown(await screen.findByRole("slider", { name: "Effort" }), { key: "End" });
-    await screen.findByText("auto/high");
-    await screen.findByRole("radio", { name: "Code", checked: false });
-  },
-);
 it("restores failed foreground draft after opening prior success", async () => {
   const open = await mount();
   await open();
@@ -860,11 +798,12 @@ it("restores failed foreground draft after opening prior success", async () => {
 it("remembers the fallback picker selection after it replaces the popup default", async () => {
   withPicker = true;
   loadingCatalog = true;
+  localStorage.setItem("bb.promptbox.provider", "codex");
   const open = await mount();
   await open();
-  expect(popupModel()).toEqual({});
+  expect(savedPicks()).toEqual({ providerId: "codex" });
   fireEvent.click(await screen.findByText("Host model"));
-  await waitFor(() => expect(popupModel()).toEqual({ providerId: "codex", model: "host-choice" }));
+  await waitFor(() => expect(savedPicks().model).toBe("host-choice"));
   fireEvent.click(screen.getByLabelText("Close"));
   withPicker = false;
   await open();
@@ -1205,102 +1144,6 @@ for (const dismissal of ["backdrop", "swipe", "rotate", "Escape"]) {
     },
   );
 }
-
-it.each([
-  { order: "compact only" },
-  { order: "compact with a ready catalog", ready: true },
-  { order: "explicit effort", explicit: true },
-  { order: "wide mount", startWide: true },
-  { order: "wide mount with a ready catalog", startWide: true, ready: true },
-  { order: "resolve while wide", resolveWide: true },
-  { order: "rotate twice before resolving", roundTrip: true },
-  { order: "two round trips", roundTrip: true, resolveWide: true },
-  { order: "explicit effort across rotation", explicit: true, resolveWide: true },
-])(
-  "restores a remembered effort on a fresh phone page with Code ($order)",
-  async ({ startWide, ready, explicit, roundTrip, resolveWide }) => {
-    const rotate = rotatingViewport();
-    rotate(!startWide);
-    withPicker = true;
-    stockCode = !explicit;
-    loadingCatalog = !ready;
-    const key = 't3-composer:popup-effort:["codex","chosen"]';
-    const saved = stockCode ? "high" : "low";
-    localStorage.setItem(key, saved);
-    await mount();
-    render(<TestComposer draftKey="page" onSubmit={vi.fn()} />);
-    if (startWide) rotate(true);
-    fireEvent.click(screen.getByRole("button", { name: "Preset" }));
-    fireEvent.click(await screen.findByRole("radio", { name: "Code" }));
-    await screen.findByRole("button", { name: "Preset: Code" });
-    if (roundTrip) {
-      rotate(false);
-      rotate(true);
-    }
-    if (resolveWide) rotate(false);
-    loadingCatalog = false;
-    fireEvent.change(screen.getByLabelText("Prompt"), { target: { value: "Check effort" } });
-    if (resolveWide) rotate(true);
-    await screen.findByRole("button", { name: "Effort: High" });
-    expect(localStorage.getItem(key)).toBe(saved);
-    fireEvent.click(screen.getByRole("button", { name: "Preset: Code" }));
-    await screen.findByRole("radio", { name: "Code", checked: true });
-  },
-);
-
-it("does not apply a saved phone effort on a wide-only page", async () => {
-  withPicker = true;
-  localStorage.setItem('t3-composer:popup-effort:["codex","chosen"]', "high");
-  await mount();
-  render(<TestComposer draftKey="page" onSubmit={vi.fn()} />);
-  expect(screen.getByRole("button", { name: "Effort: Low" })).toBeTruthy();
-});
-
-it("keeps an explicit wide effort when the mobile picker becomes visible", async () => {
-  const rotate = rotatingViewport();
-  withPicker = true;
-  const key = 't3-composer:popup-effort:["codex","chosen"]';
-  localStorage.setItem(key, "low");
-  await mount();
-  render(<TestComposer draftKey="page" onSubmit={vi.fn()} />);
-  const effort = screen.getByRole("button", { name: "Effort: Low" });
-  fireEvent.pointerDown(effort, { button: 0, ctrlKey: false, pointerType: "mouse" });
-  fireEvent.keyDown(await screen.findByRole("slider", { name: "Effort" }), { key: "End" });
-  await screen.findByText("auto/high");
-  rotate(true);
-  expect(screen.getByText("auto/high")).toBeTruthy();
-  expect(localStorage.getItem(key)).toBe("low");
-});
-
-it("leaves the effort of a resumed phone draft alone", async () => {
-  phone();
-  withPicker = true;
-  localStorage.setItem("page", "Existing draft");
-  localStorage.setItem('t3-composer:popup-effort:["codex","chosen"]', "high");
-  await mount();
-  render(<TestComposer draftKey="page" onSubmit={vi.fn()} />);
-  expect(screen.getByRole("button", { name: "Effort: Low" })).toBeTruthy();
-});
-
-it.each([true, false])(
-  "preserves the cold fallback effort after rotation (compact start: %s)",
-  async (compact) => {
-    const rotate = rotatingViewport();
-    rotate(compact);
-    withPicker = true;
-    loadingCatalog = true;
-    localStorage.setItem('t3-composer:popup-effort:["codex","chosen"]', "low");
-    await mount();
-    render(<TestComposer draftKey="page" onSubmit={vi.fn()} />);
-    fireEvent.click(screen.getByRole("button", { name: "Host effort" }));
-    await screen.findByText("auto/high");
-    rotate(!compact);
-    loadingCatalog = false;
-    fireEvent.change(screen.getByLabelText("Prompt"), { target: { value: "Check effort" } });
-    rotate(true);
-    expect(screen.getByRole("button", { name: "Effort: High" })).toBeTruthy();
-  },
-);
 
 it("places direct preset choices before the phone form and preserves its editor", async () => {
   phone();

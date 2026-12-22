@@ -1,7 +1,7 @@
 import { PopupSelection } from "./overlay";
-import { PopupSeed } from "./effort";
+import { PopupPicksContext, type PopupPicks } from "./saved-picks";
 import { usePresetPicker } from "./preset-picker";
-import { type RefObject, useEffect, useId, useMemo, useRef } from "react";
+import { type RefObject, useEffect, useId, useMemo } from "react";
 import { createPortal } from "react-dom";
 import {
   experimental_NewThreadComposer as Composer,
@@ -33,6 +33,7 @@ export default function Popup({
   sheet,
   draftKey,
   seed,
+  following,
   initialPrompt,
   editorRef,
   closing,
@@ -42,6 +43,8 @@ export default function Popup({
   sheet: boolean;
   draftKey: string;
   seed: ComposerSelection;
+  /** Whether `seed` holds the saved picks rather than a selection of its own. */
+  following: boolean;
   initialPrompt?: string;
   editorRef: RefObject<HTMLElement | null>;
   closing: boolean;
@@ -58,9 +61,8 @@ export default function Popup({
   useEffect(() => {
     if (error && !sending) editorRef.current?.focus({ preventScroll: true });
   }, [error, sending, editorRef]);
-  const request = useRef<ComposerSelection | null>(seed.reasoningLevel ? null : seed);
-  const { track, picker, onRestore } = usePresetPicker(sending || closing, request);
-  const effort = useMemo(() => ({ request, onRestore }), [onRestore]);
+  const picks = useMemo<PopupPicks>(() => ({ following, applying: 0 }), [following]);
+  const { track, picker } = usePresetPicker(sending || closing, picks);
   const reduced = usePrefersReducedMotion();
 
   function dismiss(open: boolean) {
@@ -83,7 +85,7 @@ export default function Popup({
 
       <NewThreadPopupDispatchContext.Provider value={dispatchContextValue}>
         <PopupSelection.Provider value={track}>
-          <PopupSeed.Provider value={effort}>
+          <PopupPicksContext.Provider value={picks}>
             <Composer
               draftKey={draftKey}
               initialPrompt={initialPrompt}
@@ -98,7 +100,7 @@ export default function Popup({
               focusRequest={1}
               onSubmit={submit}
             />
-          </PopupSeed.Provider>
+          </PopupPicksContext.Provider>
         </PopupSelection.Provider>
       </NewThreadPopupDispatchContext.Provider>
     </>

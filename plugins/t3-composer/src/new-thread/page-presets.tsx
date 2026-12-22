@@ -1,29 +1,17 @@
 import { Button } from "@bb-plugins/ui/button";
 import { Icon } from "@bb-plugins/ui/icon";
 import { useIsCompactViewport } from "@bb-plugins/ui/hooks/use-compact-viewport";
-import {
-  useEffect,
-  useCallback,
-  useMemo,
-  useRef,
-  useState,
-  type ReactNode,
-  type RefObject,
-} from "react";
+import { useEffect, useCallback, useRef, useState, type ReactNode, type RefObject } from "react";
 import type { PluginComposerApi, ComposerSelection } from "@get-bb/plugin-sdk/app";
-import { useComposerHandle } from "../composer-handle";
-import { CancelPageEffort, PopupSeed, type EffortRequest } from "./effort";
 import { PopupComposer, PopupSelection } from "./overlay";
 import type { Preset } from "./presets";
 
 type PickerEvents = {
   track(selection: ComposerSelection): void;
-  onRestore(target: ComposerSelection, level: string): () => void;
 };
 export type PagePickerProps = {
   compact: boolean;
   disabled: boolean;
-  request: EffortRequest;
   events: RefObject<PickerEvents | null>;
   open: boolean;
   setOpen(open: boolean): void;
@@ -40,26 +28,9 @@ export function PagePresets({
 }) {
   const handle = useRef<PluginComposerApi>(null);
   const compact = useIsCompactViewport();
-  // A fresh page can show a provisional effort until the catalog arrives.
-  // Keep a resumed draft's effort and let explicit picks supersede this request.
-  const page = useComposerHandle();
-  const request = useRef<ComposerSelection | null>(
-    page.isEmpty || !page.selection?.reasoningLevel ? {} : null,
-  );
-  const cancel = useCallback(() => {
-    request.current = null;
-  }, []);
   const events = useRef<PickerEvents>(null);
   const [Picker, setPicker] = useState<typeof import("./preset-picker").PagePicker | null>();
   const failed = Picker === null;
-  const effort = useMemo(
-    () => ({
-      request,
-      onRestore: (target: ComposerSelection, level: string) =>
-        events.current?.onRestore(target, level) ?? (() => {}),
-    }),
-    [],
-  );
   const track = useCallback((selection: ComposerSelection) => events.current?.track(selection), []);
   const [open, setOpen] = useState(false);
   if (!compact && open) setOpen(false);
@@ -104,7 +75,6 @@ export function PagePresets({
           setOpen={setOpen}
           compact={compact}
           disabled={disabled}
-          request={request}
           events={events}
           trigger={trigger}
         />
@@ -121,11 +91,7 @@ export function PagePresets({
   );
   return (
     <PopupComposer.Provider value={handle}>
-      <PopupSelection.Provider value={track}>
-        <CancelPageEffort.Provider value={cancel}>
-          <PopupSeed.Provider value={compact ? effort : null}>{children(slot)}</PopupSeed.Provider>
-        </CancelPageEffort.Provider>
-      </PopupSelection.Provider>
+      <PopupSelection.Provider value={track}>{children(slot)}</PopupSelection.Provider>
     </PopupComposer.Provider>
   );
 }

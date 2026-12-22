@@ -7,8 +7,7 @@
  * desktop-v0.52.0). The SDK test harness gives its "queued-message" composer the same
  * shape, so it stands in for that scope here; SDK 0.6.216 has no "threads" scope yet.
  */
-import { popupModel, rememberModel } from "../new-thread/model";
-import { PopupSeed } from "../new-thread/effort";
+import { PopupPicksContext, savedPicks } from "../new-thread/saved-picks";
 import { act } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
@@ -21,7 +20,7 @@ import { resetMachineDataForTest } from "../machine-picker/machine-data";
 import * as catalogStore from "../model-picker/catalog";
 import { resetStarredModelsForTest } from "../starred-models/useStarredModels";
 
-const seed = {};
+const picks = { following: false, applying: 0 };
 const PROVIDERS = [
   {
     id: "claude-code",
@@ -81,9 +80,9 @@ async function mount(scope: PluginComposerScope, stars: () => unknown = () => ({
       ? {
           ...composer,
           component: () => (
-            <PopupSeed.Provider value={seed}>
+            <PopupPicksContext.Provider value={picks}>
               <Renderer />
-            </PopupSeed.Provider>
+            </PopupPicksContext.Provider>
           ),
         }
       : composer,
@@ -185,7 +184,6 @@ it.each(["#full #opus #high draft", "#full #opus draft", "#opus #high draft", "#
   async (text) => {
     resetStarredModelsForTest();
     const spy = vi.spyOn(catalogStore, "useListedProviders").mockReturnValue(PROVIDERS as never);
-    rememberModel({ providerId: "codex", model: "one" });
     let finish!: () => void;
     const delayed = new Promise((resolve) => {
       finish = () => resolve({ models: [{ providerId: "claude-code", model: "opus" }] });
@@ -198,11 +196,12 @@ it.each(["#full #opus #high draft", "#full #opus draft", "#opus #high draft", "#
       await settle();
       expect(slot.composer.draft.text).toBe("draft");
       expect(slot.composer.selections.some((s) => s.model === "opus")).toBe(true);
-      if (text === "#opus draft") expect(popupModel().model).toBe("opus");
+      if (text === "#opus draft") expect(savedPicks().model).toBe("opus");
     } finally {
       slot.lifecycle.unmount();
       spy.mockRestore();
       localStorage.clear();
+      sessionStorage.clear();
     }
   },
 );

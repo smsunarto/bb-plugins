@@ -4,7 +4,6 @@
 import {
   memo,
   useCallback,
-  useContext,
   useEffect,
   useEffectEvent,
   useId,
@@ -38,7 +37,6 @@ import { starKey } from "../starred-models/contract";
 import { useStarredModels } from "../starred-models/useStarredModels";
 import { FanoutPickerToolbar } from "../multi-model-fanout/FanoutPickerToolbar";
 import type { ModelPickerFanoutProps } from "../multi-model-fanout/types";
-import { PopupSeed, resolveEffort } from "../new-thread/effort";
 import { rankModelSearch } from "./model-search";
 
 type Tab = "favorites" | string;
@@ -337,7 +335,6 @@ function ModelPickerContent(props: {
       ?.scrollIntoView?.({ block: "nearest" });
   }, [highlightIndex]);
 
-  const popup = useContext(PopupSeed) !== null;
   const select = useCallback(
     (item: PickerItem | undefined, options?: { shiftKey?: boolean }) => {
       if (!item || item.disabled) return;
@@ -345,12 +342,7 @@ function ModelPickerContent(props: {
         fanout.toggleModel({
           providerId: item.provider.id,
           model: item.model.model,
-          reasoningLevel:
-            (popup
-              ? resolveEffort({ providerId: item.provider.id, model: item.model.model }, item.model)
-              : undefined) ??
-            item.model.defaultReasoningEffort ??
-            "medium",
+          reasoningLevel: item.model.defaultReasoningEffort ?? "medium",
           label: modelLabel(item.provider.id, item.model.displayName),
         });
         return;
@@ -358,7 +350,7 @@ function ModelPickerContent(props: {
       fanout?.clear();
       onSelect(item.provider.id, item.model.model);
     },
-    [fanout, multiMode, onSelect, popup],
+    [fanout, multiMode, onSelect],
   );
 
   // Capture gives the jump shortcuts priority over the composer underneath.

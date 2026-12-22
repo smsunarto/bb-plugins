@@ -1,6 +1,6 @@
 import { nanoid } from "nanoid";
 import { pendingThread, skipPreview } from "./pending";
-import { popupModel } from "./model";
+import { savedPicks } from "./saved-picks";
 import {
   COMPACT_VIEWPORT_QUERY,
   CompactViewportOverrideProvider,
@@ -44,7 +44,7 @@ export function NewThreadOverlay() {
   const [request, setRequest] = useState<{
     projectId: string | null;
     Popup: PopupComponent;
-    modelSeed: ComposerSelection;
+    saved: ComposerSelection;
     sheet: boolean;
     opener: HTMLElement | null;
     promptLink?: PromptLinkSeed;
@@ -106,7 +106,7 @@ export function NewThreadOverlay() {
             if (current && !promptLink) return current;
             return {
               Popup: component,
-              modelSeed: popupModel(),
+              saved: savedPicks(),
               sheet,
               projectId: projectId ?? current?.projectId ?? null,
               opener: current?.opener ?? (opener instanceof HTMLElement ? opener : null),
@@ -159,13 +159,18 @@ export function NewThreadOverlay() {
   }, [request]);
   if (!request) return <BackgroundFireToastSlot />;
   const { Popup } = request;
-  const seed: ComposerSelection = request.promptLink
-    ? {
-        projectId: request.projectId ?? undefined,
-        providerId: request.promptLink.providerId,
-        model: request.promptLink.model,
-      }
-    : (selection ?? { ...request.modelSeed, projectId: request.projectId ?? undefined });
+  const { promptLink } = request;
+  // A link that names a model and a resumed draft open on their own selection.
+  const own: ComposerSelection | null = promptLink
+    ? promptLink.providerId || promptLink.model
+      ? {
+          projectId: request.projectId ?? undefined,
+          providerId: promptLink.providerId,
+          model: promptLink.model,
+        }
+      : null
+    : selection;
+  const seed = own ?? { ...request.saved, projectId: request.projectId ?? undefined };
   return (
     <>
       <BackgroundFireToastSlot
@@ -183,8 +188,9 @@ export function NewThreadOverlay() {
               editorRef={editorRef}
               closing={phase === "closing"}
               dismiss={() => setPhase("closing")}
-              initialPrompt={request.promptLink?.text}
+              initialPrompt={promptLink?.text}
               seed={seed}
+              following={own === null}
               close={(restore) => {
                 const current = composer.current;
                 const keep = Boolean(restore && current && !current.isEmpty);

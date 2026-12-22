@@ -1,4 +1,3 @@
-import { rememberModel } from "../new-thread/model";
 import {
   createContext,
   useContext,
@@ -14,14 +13,12 @@ import { type ComposerSelection, type PluginComposerApi } from "@get-bb/plugin-s
 import { usePickerComposer } from "../composer-handle";
 import { isImeComposing } from "@bb-plugins/ui/lib/ime-keyboard";
 import { isAnchorInteractive } from "@bb-plugins/ui/overlay-anchor";
-import { applySelection } from "../composer-settings/apply-selection";
 import {
-  CancelPageEffort,
-  type EffortRequest,
-  rememberEffort,
-  requestEffort,
-  usePopupEffort,
-} from "../new-thread/effort";
+  applyPick,
+  savePicks,
+  useFollowSavedPicks,
+  type PopupPicks,
+} from "../new-thread/saved-picks";
 import { TooltipProvider } from "@bb-plugins/ui/tooltip";
 import {
   listedModelName,
@@ -132,13 +129,14 @@ function nextProvider(
   return model ? { providerId: next, model: model.model } : { providerId: next };
 }
 
-// The SDK exposes its fallback control as an opaque React node. Its menu
-// portals still dispatch through the parent. Only remember a change committed
-// by that interaction, never catalog hydration or a project fallback.
+/**
+ * Saves the picks made in bb's own picker inside the popup. The SDK exposes that control as an
+ * opaque node, whose menu portals still dispatch through this parent, so only a change committed
+ * by that interaction counts, never catalog hydration or a project fallback.
+ */
 function useHostPick(
   selection: ComposerSelection | null,
-  enabled: boolean,
-  cancelPageEffort: (() => void) | null,
+  popup: PopupPicks | null,
   controlsRef: React.RefObject<HTMLDivElement | null>,
 ) {
   const intent = useRef<ComposerSelection | null>(null);
@@ -153,60 +151,34 @@ function useHostPick(
   useLayoutEffect(() => {
     const before = intent.current;
     if (!before || !selection?.model || !selection.providerId) return;
-    if (before.model === selection.model && before.providerId === selection.providerId) {
-      if (selection.reasoningLevel && selection.reasoningLevel !== before.reasoningLevel) {
-        intent.current = null;
-        cancelPageEffort?.();
-      }
+    if (
+      before.providerId === selection.providerId &&
+      before.model === selection.model &&
+      before.reasoningLevel === selection.reasoningLevel &&
+      before.serviceTier === selection.serviceTier
+    )
       return;
-    }
     intent.current = null;
-    if (enabled) rememberModel(selection);
-  }, [selection, enabled, cancelPageEffort]);
+    if (popup) savePicks(before, selection);
+  }, [selection, popup]);
   return {
-    control:
-      enabled || cancelPageEffort ? (
-        <div
-          className="contents"
-          ref={controlsRef}
-          onClickCapture={mark}
-          onChangeCapture={mark}
-          onKeyDownCapture={(event) => {
-            if (event.key === "Enter" || event.key === " ") mark();
-          }}
-        >
-          <HostControl />
-        </div>
-      ) : (
+    control: popup ? (
+      <div
+        className="contents"
+        ref={controlsRef}
+        onClickCapture={mark}
+        onChangeCapture={mark}
+        onKeyDownCapture={(event) => {
+          if (event.key === "Enter" || event.key === " ") mark();
+        }}
+      >
         <HostControl />
-      ),
-    cycle(command: string) {
-      if (
-        enabled &&
-        (command.startsWith("modelPicker.cycleModel") ||
-          command.startsWith("modelPicker.cycleProvider"))
-      )
-        mark();
-    },
+      </div>
+    ) : (
+      <HostControl />
+    ),
+    cycle: mark,
   };
-}
-
-function resolvePickerEffort(
-  requested: ComposerSelection,
-  catalog: ModelCatalog,
-  popup: EffortRequest | null,
-  cancelPageEffort: (() => void) | null,
-) {
-  if (!popup) {
-    if (requested.reasoningLevel) cancelPageEffort?.();
-    return requested;
-  }
-  if (!requested.providerId && !requested.reasoningLevel) return requested;
-  const target =
-    requested.providerId && requested.model
-      ? findCatalogModel(catalog.pickable(requested.providerId), requested.model)
-      : undefined;
-  return requestEffort(popup, requested, target);
 }
 
 function ModelControls(props: { hasFallback: boolean }) {
@@ -223,18 +195,14 @@ function ModelControls(props: { hasFallback: boolean }) {
   const entry = providerId ? catalog.catalogFor(providerId) : undefined;
   const models = entry?.models ?? [];
   const model = findCatalogModel(models, selection?.model);
-  const cancelPageEffort = useContext(CancelPageEffort);
-  const popup = usePopupEffort(composer, entry?.status === "ready" ? model : undefined);
+  const popup = useFollowSavedPicks(composer, entry?.status === "ready" && model !== undefined);
   const ownPickers = providerId !== undefined && model !== undefined && !needsBbPicker(model);
   const borrowed = isBorrowed(catalog, providerId);
-  const host = useHostPick(selection, !!popup, cancelPageEffort, controlsRef);
+  const host = useHostPick(selection, popup, controlsRef);
   const listen = ownPickers || !!popup;
   const keybindings = useKeybindings(listen);
   /** Settles once BB has applied or refused the pick, so the effort slider can let go of it. */
-  const apply = (
-    requested: ComposerSelection,
-    source: "effort" | "picker" = "picker",
-  ): Promise<unknown> => {
+  const apply = (requested: ComposerSelection): Promise<unknown> => {
     const pick = ++latestPick.current;
     // BB disables its own picker while the agent waits on a question or approval and hides the
     // composer to show it; the SDK has no flag for that, so a hidden composer takes no picks.
@@ -244,11 +212,8 @@ function ModelControls(props: { hasFallback: boolean }) {
     }
     setPending(true);
     setError(null);
-    const resolved = resolvePickerEffort(requested, catalog, popup, cancelPageEffort);
-    return applySelection(composer, resolved).then(({ applied, error }) => {
+    return applyPick(composer, popup, selection, requested).then(({ applied, error }) => {
       if (pick === latestPick.current) {
-        if (popup && source === "effort" && applied && !error) rememberEffort(applied);
-        if (popup && requested.model && applied && !error) rememberModel(applied);
         setError(error);
         setPending(false);
       }
@@ -268,7 +233,7 @@ function ModelControls(props: { hasFallback: boolean }) {
       platform,
     );
     if (!command) return;
-    if (!ownPickers) return host.cycle(command);
+    if (!ownPickers) return host.cycle();
     event.preventDefault();
     event.stopPropagation();
     const backward = command.endsWith("Backward");
@@ -291,7 +256,7 @@ function ModelControls(props: { hasFallback: boolean }) {
         effort.current ?? model.defaultReasoningEffort,
         backward,
       );
-      if (next) void apply({ reasoningLevel: next }, "effort");
+      if (next) void apply({ reasoningLevel: next });
     }
   });
   useEffect(() => {
@@ -345,7 +310,7 @@ function ModelControls(props: { hasFallback: boolean }) {
           disabled={borrowed}
           onEffortChange={(reasoningLevel) => {
             syncReasoningLevel(reasoningLevel);
-            return apply({ reasoningLevel }, "effort");
+            return apply({ reasoningLevel });
           }}
           onSpeedChange={(serviceTier) => void apply({ serviceTier })}
           onError={setError}

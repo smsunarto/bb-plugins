@@ -1,5 +1,5 @@
-import { rememberModel } from "../new-thread/model";
-import { PopupSeed } from "../new-thread/effort";
+import { applyPick, PopupPicksContext, type PopupPicks } from "../new-thread/saved-picks";
+import { useIsCompactViewport } from "@bb-plugins/ui/hooks/use-compact-viewport";
 import { useContext, useEffect, useEffectEvent, useRef, useState } from "react";
 import {
   experimental_useComposerRenderer as useComposerRenderer,
@@ -23,7 +23,6 @@ import { listedModelName, useListedProviders, type CatalogProvider } from "../mo
 import type { StarredModel } from "../starred-models/contract";
 import { useStarredModels } from "../starred-models/useStarredModels";
 import { applyMachine } from "./apply-machine";
-import { applySelection } from "./apply-selection";
 import {
   completedKeywords,
   followEdit,
@@ -62,7 +61,8 @@ const STAR_RETRIES = 5;
  * which are read when the composer mounts and kept current. A model, reasoning or permission
  * keyword is removed at once; a project or machine keyword stays in the draft until BB has
  * applied it, so a message sent before then names it rather than switching unseen. A word no
- * loaded list claims stays as typed. Only a newly opened popup waits briefly for missing lists.
+ * loaded list claims stays as typed. Only a newly opened popup, or a phone's New thread page,
+ * waits briefly for missing lists.
  */
 export function useSettingKeywords() {
   const composer = useComposerHandle();
@@ -86,8 +86,11 @@ export function useSettingKeywords() {
   // every edit since it was decided, and null once an edit has touched it.
   const waiting = useRef(new Set<Waiting>());
   const text = composer.draft.text;
-  const popup = useContext(PopupSeed) !== null;
-  const { projects, hosts } = useCurrentPlaces(popup);
+  const popup = useContext(PopupPicksContext);
+  // A phone's New thread page starts as cold as the popup does.
+  const compactPage = useIsCompactViewport() && composer.scope.kind === "new-thread";
+  const waitsForLists = popup !== null || compactPage;
+  const { projects, hosts } = useCurrentPlaces(waitsForLists);
   const unresolved = useRef<PendingKeyword[]>([]);
 
   // Read when a batch starts applying, so it starts from what the batch before it applied.
@@ -136,7 +139,7 @@ export function useSettingKeywords() {
 
     if (!finished.length && !pending.length) return;
     const known = sources();
-    const loading = popup && (!known.starredModels || !known.projects || !known.machines);
+    const loading = waitsForLists && (!known.starredModels || !known.projects || !known.machines);
     unresolved.current = [];
     const candidates = [
       ...pending,
@@ -243,7 +246,7 @@ function removeLanded(
 }
 
 interface ApplyContext {
-  popup: boolean;
+  popup: PopupPicks | null;
   sdk: Pick<PluginBrowserBbSdk, "environments" | "projects">;
   composer: PluginComposerApi;
   showError: (message: string) => void;
@@ -266,21 +269,19 @@ async function applyRequests(
     const { applied, error } = await applyRequest(context, current, request);
     if (!context.live()) return;
     if (error) context.showError(error);
-    if (context.popup && !error && applied && "selection" in request && request.selection.model)
-      rememberModel(applied);
     if (entry) context.settled(entry, !error && applied !== null);
     if (applied) current = applied;
   }
 }
 
 function applyRequest(
-  { sdk, composer, live }: ApplyContext,
+  { sdk, composer, live, popup }: ApplyContext,
   current: ComposerSelection | null,
   request: KeywordRequest,
 ): Promise<{ applied: ComposerSelection | null; error: string | null }> {
   if ("error" in request) return Promise.resolve({ applied: null, error: request.error });
   if ("machine" in request) return applyMachine(sdk, composer, current, request.machine, live);
-  return applySelection(composer, request.selection);
+  return applyPick(composer, popup, current, request.selection);
 }
 
 /** The projects and machines the new-thread pickers offer, Captains' projects left out. */

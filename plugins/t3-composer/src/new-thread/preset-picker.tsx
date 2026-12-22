@@ -1,20 +1,12 @@
 import { Button } from "@bb-plugins/ui/button";
 import { ResponsiveDrawerShell } from "@bb-plugins/ui/responsive-overlay";
 import type { PagePickerProps } from "./page-presets";
-import {
-  useId,
-  useImperativeHandle,
-  useCallback,
-  useContext,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import { useId, useImperativeHandle, useCallback, useContext, useMemo, useState } from "react";
 import { useSettings, type ComposerSelection } from "@get-bb/plugin-sdk/app";
 import { ToggleGroup, ToggleGroupItem } from "@bb-plugins/ui/toggle-group";
 import { Icon } from "@bb-plugins/ui/icon";
-import { refusedSettingMessage, applySelection } from "../composer-settings/apply-selection";
-import { requestEffort, type EffortRequest } from "./effort";
+import { refusedSettingMessage } from "../composer-settings/apply-selection";
+import { applyPick, type PopupPicks } from "./saved-picks";
 import { PopupComposer } from "./overlay";
 import { useCurrentPlaces } from "../machine-picker/machine-data";
 import {
@@ -25,14 +17,10 @@ import {
   type Preset,
 } from "./presets";
 
-type ActivePreset = {
-  id: string;
-  selection: ComposerSelection;
-  pending?: ComposerSelection | null;
-};
+type ActivePreset = { id: string; selection: ComposerSelection };
 export function usePresetPicker(
   disabled: boolean,
-  request: EffortRequest,
+  picks: PopupPicks | null,
   closeSheet?: () => void,
 ) {
   const { projects, hosts } = useCurrentPlaces();
@@ -40,32 +28,17 @@ export function usePresetPicker(
   const raw = values?.[presetSetting];
   const items = useMemo(() => readPresets(raw), [raw]);
   const [active, setActive] = useState<ActivePreset | null>(null);
-  // Match only the automatic change for the request pending at click time.
-  const restored = useRef<{ target: ComposerSelection; level: string } | null>(null);
-  const onRestore = useCallback((target: ComposerSelection, level: string) => {
-    const marker = { target, level };
-    restored.current = marker;
-    return () => {
-      if (restored.current === marker) restored.current = null;
-    };
-  }, []);
   const track = useCallback((selection: ComposerSelection) => {
-    const restore = restored.current;
     setActive((prev) => {
       if (!prev) return null;
-      const match =
-        restore && prev.pending === restore.target && selection.reasoningLevel === restore.level;
-      const expected = match
-        ? { ...prev.selection, reasoningLevel: restore.level }
-        : prev.selection;
       // BB can briefly omit the environment while resolving the new project.
       // Validate the applied destination in choose, then compare concrete updates.
       if (
-        refusedSettingMessage(expected, selection) ||
-        (selection.environment && destinationError(expected, selection))
+        refusedSettingMessage(prev.selection, selection) ||
+        (selection.environment && destinationError(prev.selection, selection))
       )
         return null;
-      return match ? { id: prev.id, selection: expected } : prev;
+      return prev;
     });
   }, []);
   const selected = active?.id ?? "";
@@ -79,22 +52,10 @@ export function usePresetPicker(
     const current = handle.selection ?? {};
     const selection = presetSelection(item, current, { projects, hosts });
     if (!Object.keys(selection).length) return;
-    // A destination-only preset inherits the provisional effort. Don't send
-    // it back to bb or cancel the saved choice while the model resolves.
-    if (
-      item.reasoningLevel ||
-      selection.providerId !== current.providerId ||
-      selection.model !== current.model
-    ) {
-      requestEffort(request, selection);
-    } else if (request.current) {
-      delete selection.reasoningLevel;
-    }
-    const pendingEffort = request.current;
     setError(null);
     setPending(true);
     try {
-      const { applied, error: refusal } = await applySelection(handle, selection);
+      const { applied, error: refusal } = await applyPick(handle, picks, current, selection);
       if (composer?.current !== handle) return;
       const failure = refusal ?? (applied && destinationError(selection, applied));
       if (failure) {
@@ -102,7 +63,7 @@ export function usePresetPicker(
         setError(failure);
       } else if (applied) {
         closeSheet?.();
-        setActive({ id: item.id, selection: applied, pending: pendingEffort });
+        setActive({ id: item.id, selection: applied });
       }
     } finally {
       setPending(false);
@@ -159,7 +120,6 @@ export function usePresetPicker(
       </>
     ),
     drawer: closeSheet && group(true),
-    onRestore,
     error,
     alert,
     dismissError: () => setError(null),
@@ -167,19 +127,14 @@ export function usePresetPicker(
   };
 }
 
-export function PagePicker({
-  compact,
-  disabled,
-  request,
-  events,
-  trigger,
-  open,
-  setOpen,
-}: PagePickerProps) {
+export function PagePicker({ compact, disabled, events, trigger, open, setOpen }: PagePickerProps) {
   const title = useId();
-  const { track, picker, drawer, onRestore, activeItem, error, alert, dismissError } =
-    usePresetPicker(disabled, request, () => setOpen(false));
-  useImperativeHandle(events, () => ({ track, onRestore }), [track, onRestore]);
+  const { track, picker, drawer, activeItem, error, alert, dismissError } = usePresetPicker(
+    disabled,
+    null,
+    () => setOpen(false),
+  );
+  useImperativeHandle(events, () => ({ track }), [track]);
 
   // Keep one accessible result even if the sheet was dismissed or the phone rotated.
   return (
