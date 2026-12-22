@@ -305,7 +305,7 @@ function requestsOverride(text: string) {
   const ban = /(?:^|[(:—]) *(?:no|(?:never|do not) (?:use|pass|add)) +--(?:admin|force)\b/iu;
   for (const part of text.replaceAll("`", "").split(/[.;\n]/u)) {
     if (!flag.test(part)) continue;
-    const clause = part.trim();
+    const clause = part.trim().replace(/^[-*+]\s+/u, "");
     const match = ban.exec(clause);
     if (!match || flag.test(clause.slice(0, match.index))) return true;
 
