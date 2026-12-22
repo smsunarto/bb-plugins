@@ -55,6 +55,10 @@ export class Binding {
   // and actual changes seen by fresh reads until that scan settles.
   linkJournal?: Map<string, Attachment | null>;
   dirty = new Map<string, symbol>();
+  /** Whether a change is unconfirmed for any of these issues, or for any in the team. */
+  hasPending(issueIds?: string[]) {
+    return issueIds ? issueIds.some((id) => this.dirty.has(id)) : this.dirty.size > 0;
+  }
   written = new WeakSet<Issue>();
   // Webhooks have no timestamp. Confirm a possible write echo on the next
   // tick instead of ignoring a concurrent edit or waiting a full window.

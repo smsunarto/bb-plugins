@@ -264,7 +264,7 @@ function knowsState(map: Workflow | undefined, row: Issue) {
 }
 export function handlers(cache: Cache, d: Data, scope: Scope, consumer: "rpc" | "cli" = "rpc") {
   const { b, org } = cache.bind(scope);
-  const snapshot = (cached = false, includeLinks = false) => ({
+  const snapshot = (cached = false, includeLinks = false, taskIds?: string[]) => ({
     generation: cache.generation,
     // CLI detail cursors hash the complete fresh membership below. A background
     // team refresh between invocations must not invalidate an unchanged page.
@@ -278,7 +278,7 @@ export function handlers(cache: Cache, d: Data, scope: Scope, consumer: "rpc" | 
         (includeLinks && (org.linkUncertain || org.linkStale || org.linkDirty)) ||
         b.stale ||
         budget(org.level).stale ||
-        b.dirty.size)
+        b.hasPending(taskIds))
         ? "stale"
         : "current",
   });
@@ -360,7 +360,7 @@ export function handlers(cache: Cache, d: Data, scope: Scope, consumer: "rpc" | 
         (!b.full ||
           b.uncertain ||
           b.stale ||
-          (f.kind === "ids" ? f.taskIds.some((id) => b.dirty.has(id)) : b.dirty.size > 0))
+          b.hasPending(f.kind === "ids" ? f.taskIds : undefined))
       )
         return targetedTasks(i, f);
       if (!b.full) fail(unavailable, 2000);
@@ -374,17 +374,16 @@ export function handlers(cache: Cache, d: Data, scope: Scope, consumer: "rpc" | 
         rows = requestedIssues(scope, ids, b.issues, extra);
       } else rows = [...b.issues.values()];
       const items = projectTasks(scope, rows, b.workflow, f);
-      const stamp = snapshot(true);
       if (f.kind === "ids")
         return page(
           "listTasks",
           i,
           items,
-          { ...stamp, complete: true },
+          { ...snapshot(true, false, f.taskIds), complete: true },
           false,
           overflowRevision(rows, b.issues),
         );
-      return page("listTasks", i, items, stamp, b.truncated);
+      return page("listTasks", i, items, snapshot(true), b.truncated);
     },
     async listAttachments(i) {
       const revision = b.revision;

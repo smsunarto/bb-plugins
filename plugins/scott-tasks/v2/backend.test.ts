@@ -2790,6 +2790,51 @@ test.each([{ linkDirty: 1 }, { linkStale: true }, { linkUncertain: true }])(
     expect(calls.filter((c) => c.method === "dataIssues")).toHaveLength(0);
   },
 );
+test("an ID list is stale only for its own pending changes", async () => {
+  const { org, call, calls, client, replies } = await warmPair();
+  const b = org.bindings.get(teamId)!;
+  const reads = () => calls.filter((c) => c.method === "dataIssues").length;
+  const changed = (seq: number, id: string) =>
+    call(
+      "linearDataChanged",
+      { feedEpoch: epoch, seq, changes: [{ ...scope, entity: "Issue", id }] },
+      "linear-agent",
+    );
+  calls.length = 0;
+
+  await changed(1, crypto.randomUUID());
+  expect(b.dirty.size).toBe(1);
+  expect(await client.listTasks(byIds)).toMatchObject({
+    items: [{ id: taskId, title: issue.title }],
+    snapshot: { freshness: "current", complete: true },
+  });
+  expect(await collectEvidence(() => client.listTasks(byIds))).toMatchObject({
+    ok: true,
+    items: [{ id: taskId }],
+  });
+  expect(await client.listTasks(sample("listTasks"))).toMatchObject({
+    items: [{ id: taskId }],
+    snapshot: { freshness: "stale" },
+  });
+  expect(await client.getTask(sample("getTask", { consistency: "snapshot" }))).toMatchObject({
+    task: { id: taskId },
+    snapshot: { freshness: "stale" },
+  });
+  expect(reads()).toBe(0);
+
+  await changed(2, taskId);
+  replies.dataIssues = ok(page([{ ...issue, title: "renamed" }]));
+  expect(await client.listTasks(byIds)).toMatchObject({
+    items: [{ id: taskId, title: "renamed" }],
+    snapshot: { freshness: "current", complete: true },
+  });
+  expect(reads()).toBe(1);
+  expect(calls.at(-1)?.input).toMatchObject({ ids: [taskId] });
+
+  // A refused live read must surface instead of falling back to the cached row.
+  replies.dataIssues = denied("rate_limited");
+  expect(await client.listTasks(byIds)).toMatchObject({ error: { code: "rate_limited" } });
+});
 test("level four only targets cold or affected slices", async () => {
   const { org, calls, client } = await warmPair();
   org.level = 4;
