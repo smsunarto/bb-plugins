@@ -5,6 +5,7 @@ import {
 } from "@get-bb/plugin-sdk/app";
 import { matchSideChatSlashPrefix } from "../../shared/side-chats-core.ts";
 import { SideChatSlashBanner, launchSideChatFromComposer } from "./composer-slash.tsx";
+import { mountSideChatComposerStyles } from "./composer-styles.ts";
 import { mountAssistantSelectionAsk } from "./selection-content-script.ts";
 import { SIDE_CHATS_TAB, openSideChatsTab } from "./target.ts";
 
@@ -114,5 +115,9 @@ export function registerSideChatApp(app: PluginAppBuilder): void {
   app.contentScripts.register({
     id: "side-chat-selection",
     mount: ({ signal }) => mountAssistantSelectionAsk(document, signal),
+  });
+  app.contentScripts.register({
+    id: "side-chat-composer",
+    mount: ({ signal }) => mountSideChatComposerStyles(document, signal),
   });
 }

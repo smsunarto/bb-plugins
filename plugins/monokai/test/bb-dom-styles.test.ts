@@ -5,6 +5,7 @@ import { chromium, type Browser } from "playwright";
 import { mountBbDomStyles } from "../app/bb-dom-styles.ts";
 import { FRAME_BORDER_CSS } from "../app/frame-border.ts";
 import { SEARCH_FIELDS_CSS } from "../app/search-fields.ts";
+import { SIDE_CHAT_CSS } from "../app/side-chat.ts";
 
 installDom();
 
@@ -66,6 +67,7 @@ test("mounts one marked stylesheet, hides framed edges, and restores host styles
       expect(document.querySelectorAll(selector)).toHaveLength(1);
       expect(style?.textContent).toContain("[data-t3-model-search]");
       expect(style?.textContent).toContain('[aria-label="Recent"]');
+      expect(style?.textContent).toContain('[data-bb-plugin="side-chat"]');
       expect(window.getComputedStyle(framedEdge).display).toBe("none");
       expect(window.getComputedStyle(framedInset).getPropertyValue("padding-inline")).toBe("0");
       expect(window.getComputedStyle(framedInset).paddingBottom).toBe("0px");
@@ -85,6 +87,27 @@ test("mounts one marked stylesheet, hides framed edges, and restores host styles
   } finally {
     hostCss.remove();
     fixture.remove();
+  }
+});
+
+test("bb's own side chat draws its composer on the page color, and no other panel changes", async () => {
+  const page = await browser.newPage();
+  try {
+    await page.setContent(`<style>
+        :root { --background: rgb(18, 18, 19); --sidebar: rgb(9, 9, 10); }
+        [data-surface-tone="sidebar"] { background-color: var(--sidebar); }
+      </style>
+      <div data-bb-plugin="side-chat"><footer data-surface-tone="sidebar"></footer></div>
+      <aside data-surface-tone="sidebar"></aside>`);
+    const colors = () =>
+      page
+        .locator('[data-surface-tone="sidebar"]')
+        .evaluateAll((nodes) => nodes.map((node) => getComputedStyle(node).backgroundColor));
+    expect(await colors()).toEqual(["rgb(9, 9, 10)", "rgb(9, 9, 10)"]);
+    await page.addStyleTag({ content: SIDE_CHAT_CSS });
+    expect(await colors()).toEqual(["rgb(18, 18, 19)", "rgb(9, 9, 10)"]);
+  } finally {
+    await page.close();
   }
 });
 

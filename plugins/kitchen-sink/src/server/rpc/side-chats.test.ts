@@ -17,6 +17,11 @@ function setup() {
   return { bb, harness };
 }
 
+/** What `/side` sends: the question alone, so the picks are the parent's. */
+function asked(text: string) {
+  return { input: [{ type: "text", text, mentions: [] }] };
+}
+
 test("ensureSideChatsTable is idempotent on repeated calls", () => {
   const { bb } = setup();
   const db = bb.storage.database();
@@ -83,7 +88,7 @@ test("sideChatCreate spawns a hidden child thread inheriting parent context and 
 
   const created = (await harness.behavior.callRpc("sideChatCreate", {
     parentThreadId: "thr_parent",
-    question: "What expiry window does verifyToken use?",
+    request: asked("What expiry window does verifyToken use?"),
     quotedText: "I updated verifyToken in src/auth.ts.",
   })) as {
     sideChat: { id: string; parentThreadId: string; title: string; quotedText: string | null };
@@ -109,6 +114,9 @@ test("sideChatCreate spawns a hidden child thread inheriting parent context and 
     input: Array<{ type: string; text: string; visibility?: string }>;
   };
   expect(spawnArgs.projectId).toBe("proj_1");
+  // `environment` alone says where a side chat runs.
+  expect(spawnArgs).not.toHaveProperty("environmentId");
+  expect(spawnArgs).not.toHaveProperty("projectName");
   expect(spawnArgs.environment).toEqual({ type: "reuse", environmentId: "env_1" });
   expect(spawnArgs.parentThreadId).toBe("thr_parent");
   expect(spawnArgs.lifecycleOwnerThreadId).toBe("thr_parent");
@@ -136,6 +144,232 @@ test("sideChatCreate spawns a hidden child thread inheriting parent context and 
   ).toBe(true);
 });
 
+function setupParent(environmentId: string | null = "env_1") {
+  const { harness } = setup();
+  harness.sdk.stub("threads.get", () =>
+    makeThreadResponse({
+      id: "thr_parent",
+      projectId: "proj_1",
+      environmentId,
+      providerId: "acp-agent",
+      title: "Refactor auth middleware",
+    }),
+  );
+  harness.sdk.stub("threads.defaultExecutionOptions", () => ({
+    model: "parent-model",
+    permissionMode: "full",
+    reasoningLevel: "high",
+    serviceTier: "fast",
+    source: "client/thread/start",
+  }));
+  harness.sdk.stub("projects.get", () => ({ id: "proj_1", kind: "standard", name: "side-demo" }));
+  harness.sdk.stub("providers.list", () => [
+    { id: "acp-agent", capabilities: { permissionModes: ["accept-edits", "full"] } },
+  ]);
+  harness.sdk.stub("threads.timeline", () => ({
+    rows: [{ kind: "conversation", role: "user", text: "Refactor the token verifier." }],
+  }));
+  harness.sdk.stub("threads.spawn", () =>
+    makeThreadResponse({ id: "thr_side_1", visibility: "hidden", status: "active" }),
+  );
+  return harness;
+}
+
+function spawnedInput(harness: ReturnType<typeof setupParent>) {
+  const [args] = harness.inspection.sdk.callsTo("threads.spawn")[0] ?? [];
+  return (args as { input: Array<Record<string, unknown>> }).input;
+}
+
+const composerRequest = {
+  providerId: "codex",
+  model: "picked-model",
+  reasoningLevel: "low",
+  permissionMode: "full",
+  serviceTier: "default",
+  sessionOptions: { thinking: true },
+  executionInputSources: { providerId: "explicit", model: "explicit" },
+  input: [{ type: "text", text: "Why?", mentions: [] }],
+};
+
+test("sideChatDefaults reads the parent's place and picks, with its permissions capped", async () => {
+  const harness = setupParent();
+  expect(
+    await harness.behavior.callRpc("sideChatDefaults", { parentThreadId: "thr_parent" }),
+  ).toEqual({
+    projectId: "proj_1",
+    projectName: "side-demo",
+    environmentId: "env_1",
+    providerId: "acp-agent",
+    model: "parent-model",
+    reasoningLevel: "high",
+    serviceTier: "fast",
+    permissionMode: "accept-edits",
+  });
+});
+
+test("a /side question gets the parent's picks, with its permissions capped", async () => {
+  const harness = setupParent();
+  await harness.behavior.callRpc("sideChatCreate", {
+    parentThreadId: "thr_parent",
+    request: asked("Why?"),
+  });
+  const [args] = harness.inspection.sdk.callsTo("threads.spawn")[0] ?? [];
+  expect(args).toMatchObject({
+    providerId: "acp-agent",
+    model: "parent-model",
+    reasoningLevel: "high",
+    serviceTier: "fast",
+    permissionMode: "accept-edits",
+  });
+  expect(args).not.toHaveProperty("environmentId");
+});
+
+test("a composer request reaches the new side chat as picked, in the parent's environment", async () => {
+  const harness = setupParent();
+  const image = { type: "localImage", path: "att/shot.png" };
+  const file = { type: "localFile", path: "att/notes.md", name: "notes.md" };
+  await harness.behavior.callRpc("sideChatCreate", {
+    parentThreadId: "thr_parent",
+    request: {
+      ...composerRequest,
+      input: [{ type: "text", text: "Compare these", mentions: [] }, image, file],
+      sendAt: 123,
+    },
+  });
+  const args = harness.inspection.sdk.callsTo("threads.spawn")[0]?.[0] as Record<string, unknown>;
+  expect(args).toMatchObject({
+    providerId: "codex",
+    model: "picked-model",
+    reasoningLevel: "low",
+    // The user picked it, so it is not capped as an inherited mode is.
+    permissionMode: "full",
+    serviceTier: "default",
+    sessionOptions: { thinking: true },
+    executionInputSources: { providerId: "explicit", model: "explicit" },
+    sendAt: 123,
+    projectId: "proj_1",
+    environment: { type: "reuse", environmentId: "env_1" },
+    parentThreadId: "thr_parent",
+    visibility: "hidden",
+    parentNotifications: "off",
+    title: "Compare these",
+  });
+  expect(args.input).toEqual([
+    expect.objectContaining({ type: "text", visibility: "agent-only" }),
+    { type: "text", text: "Compare these", mentions: [] },
+    image,
+    file,
+  ]);
+  expect((args.input as { text: string }[])[0]?.text).toContain("Refactor the token verifier.");
+});
+
+test("a composer request cannot move a side chat out of its parent's project or environment", async () => {
+  const harness = setupParent(null);
+  await harness.behavior.callRpc("sideChatCreate", {
+    parentThreadId: "thr_parent",
+    request: {
+      ...composerRequest,
+      projectId: "proj_other",
+      environment: { type: "reuse", environmentId: "env_other" },
+      visibility: "visible",
+    },
+  });
+  expect(harness.inspection.sdk.callsTo("threads.spawn")[0]?.[0]).toMatchObject({
+    projectId: "proj_1",
+    environment: { type: "project-default" },
+    visibility: "hidden",
+  });
+});
+
+test("a quoted passage goes above the question and its mentions still point at their text", async () => {
+  const harness = setupParent();
+  const text = "See @README.md";
+  const resource = { kind: "path", source: "workspace", path: "README.md", entryKind: "file" };
+  await harness.behavior.callRpc("sideChatCreate", {
+    parentThreadId: "thr_parent",
+    quotedText: "First line\nSecond line",
+    request: {
+      ...composerRequest,
+      input: [
+        {
+          type: "text",
+          text,
+          mentions: [{ start: 4, end: text.length, resource: { ...resource, label: "README.md" } }],
+        },
+      ],
+    },
+  });
+  const question = spawnedInput(harness)[1] as {
+    text: string;
+    mentions: { start: number; end: number }[];
+  };
+  expect(question.text).toBe(`> First line\n> Second line\n\n${text}`);
+  const [mention] = question.mentions;
+  expect(question.text.slice(mention!.start, mention!.end)).toBe("@README.md");
+});
+
+test("an agent command stays the first thing the agent reads", async () => {
+  const harness = setupParent();
+  const command = { kind: "command", source: "command", name: "review", trigger: "/" };
+  await harness.behavior.callRpc("sideChatCreate", {
+    parentThreadId: "thr_parent",
+    quotedText: "A passage",
+    request: {
+      ...composerRequest,
+      input: [
+        {
+          type: "text",
+          text: "/review src",
+          mentions: [{ start: 0, end: 7, resource: { ...command, label: "/review" } }],
+        },
+      ],
+    },
+  });
+  const input = spawnedInput(harness);
+  expect(input[0]?.text).toBe("/review src");
+  expect(input[1]?.visibility).toBe("agent-only");
+  expect(input[1]?.text).toContain("> A passage");
+});
+
+test("a side chat of attachments alone is named after the first one", async () => {
+  const harness = setupParent();
+  const created = (await harness.behavior.callRpc("sideChatCreate", {
+    parentThreadId: "thr_parent",
+    request: {
+      ...composerRequest,
+      input: [{ type: "localFile", path: "att/9f/report.pdf", name: "report.pdf" }],
+    },
+  })) as { sideChat: { title: string } };
+  expect(created.sideChat.title).toBe("report.pdf");
+});
+
+test.each([
+  ["no parts", []],
+  ["a blank question", [{ type: "text", text: "  ", mentions: [] }]],
+  ["text that is not a string", [{ type: "text", text: 7, mentions: [] }]],
+  ["a part bb has no such type of", [{ type: "video", path: "a.mp4" }]],
+  ["a file without a path", [{ type: "localFile", name: "a.md" }]],
+  ["an image without a path", [{ type: "localImage" }]],
+  [
+    "a mention that starts nowhere",
+    [{ type: "text", text: "Why?", mentions: [{ start: -1, end: 2, resource: { kind: "path" } }] }],
+  ],
+  [
+    "a mention of nothing",
+    [{ type: "text", text: "Why?", mentions: [{ start: 0, end: 2, resource: null }] }],
+  ],
+])("a request with %s is refused before a thread is made", async (_name, input) => {
+  const harness = setupParent();
+  await expect(
+    harness.behavior.callRpc("sideChatCreate", {
+      parentThreadId: "thr_parent",
+      quotedText: "A passage",
+      request: { ...composerRequest, input },
+    }),
+  ).rejects.toThrow();
+  expect(harness.inspection.sdk.callsTo("threads.spawn")).toHaveLength(0);
+});
+
 test("sideChatList reconciles live statuses and prunes externally deleted side chats", async () => {
   const { harness } = setup();
   const parent = makeThreadResponse({ id: "thr_parent", projectId: "proj_1" });
@@ -154,11 +388,11 @@ test("sideChatList reconciles live statuses and prunes externally deleted side c
 
   await harness.behavior.callRpc("sideChatCreate", {
     parentThreadId: "thr_parent",
-    question: "First question",
+    request: asked("First question"),
   });
   await harness.behavior.callRpc("sideChatCreate", {
     parentThreadId: "thr_parent",
-    question: "Second question",
+    request: asked("Second question"),
   });
 
   // Simulate side_1 deleted externally and side_2 now idle.
@@ -188,7 +422,7 @@ test("sideChatSend sends follow-up turn and refuses untracked side chats", async
 
   await harness.behavior.callRpc("sideChatCreate", {
     parentThreadId: "thr_parent",
-    question: "Initial question",
+    request: asked("Initial question"),
   });
 
   const sent = (await harness.behavior.callRpc("sideChatSend", {
@@ -224,7 +458,7 @@ test("sideChatPromoteSummary formats latest assistant output and refuses empty a
 
   await harness.behavior.callRpc("sideChatCreate", {
     parentThreadId: "thr_parent",
-    question: "What is the token TTL?",
+    request: asked("What is the token TTL?"),
   });
 
   harness.sdk.stub("threads.output", () => ({ output: null }));
@@ -263,7 +497,7 @@ test("sideChatDelete deletes hidden thread and removes DB link idempotently", as
 
   await harness.behavior.callRpc("sideChatCreate", {
     parentThreadId: "thr_parent",
-    question: "Quick check",
+    request: asked("Quick check"),
   });
 
   const first = await harness.behavior.callRpc("sideChatDelete", {
@@ -299,7 +533,7 @@ test("lifecycle events update side-chat previews and clean up on parent archive 
 
   await harness.behavior.callRpc("sideChatCreate", {
     parentThreadId: "thr_parent",
-    question: "Question A",
+    request: asked("Question A"),
   });
 
   // Side chat settles idle with answer preview.
@@ -322,7 +556,7 @@ test("lifecycle events update side-chat previews and clean up on parent archive 
   // Create another side chat and verify thread.delete_finalize cleans it up and returns proceed.
   await harness.behavior.callRpc("sideChatCreate", {
     parentThreadId: "thr_parent",
-    question: "Question B",
+    request: asked("Question B"),
   });
   const finalize = harness.registrations.hooks["thread.delete_finalize"];
   expect(finalize).not.toBeNull();

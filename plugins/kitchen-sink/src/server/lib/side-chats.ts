@@ -1,11 +1,15 @@
 import {
   experimental_PluginRpcRefusal as PluginRpcRefusal,
   type BbPluginApi,
+  type NewThreadRequest,
 } from "@get-bb/plugin-sdk";
 import { instructionFiles } from "@bb-plugins/instructions";
 import type Database from "better-sqlite3";
 import {
   SIDE_CHATS_CHANNEL,
+  type SideChatCreateInput,
+  type SideChatDefaults,
+  type SideChatExecution,
   type SideChatStatus,
   type SideChatSummary,
 } from "../../shared/side-chats.ts";
@@ -16,6 +20,10 @@ type TimelineRow = Extract<
   Awaited<ReturnType<BbPluginApi["sdk"]["threads"]["timeline"]>>,
   { rows: readonly unknown[] }
 >["rows"][number];
+
+type PromptInput = NewThreadRequest["input"][number];
+type TextInput = Extract<PromptInput, { type: "text" }>;
+type TextMention = NonNullable<TextInput["mentions"]>[number];
 
 const instructions = instructionFiles(import.meta.url);
 
@@ -243,13 +251,6 @@ function formatBlockquote(text: string): string {
     .join("\n");
 }
 
-export function buildVisibleQuestion(question: string, quotedText?: string): string {
-  const trimmedQuestion = question.trim();
-  const trimmedQuote = quotedText ? truncateText(quotedText, MAX_QUOTED_CHARS) : "";
-  if (!trimmedQuote) return trimmedQuestion;
-  return `${formatBlockquote(trimmedQuote)}\n\n${trimmedQuestion}`;
-}
-
 interface ConversationMessage {
   role: "user" | "assistant";
   text: string;
@@ -399,19 +400,14 @@ export async function listSideChats(
   return summaries;
 }
 
-export async function createSideChat(
+async function getParentThread(
   bb: BbPluginApi,
-  input: {
-    parentThreadId: string;
-    question: string;
-    quotedText?: string;
-  },
-  callerSignal?: AbortSignal,
-): Promise<SideChatSummary> {
-  const signal = combineSignal(callerSignal);
+  parentThreadId: string,
+  signal: AbortSignal,
+): Promise<ThreadResponse> {
   let parent: ThreadResponse;
   try {
-    parent = await bb.sdk.threads.get({ threadId: input.parentThreadId, signal });
+    parent = await bb.sdk.threads.get({ threadId: parentThreadId, signal });
   } catch (error) {
     if (isNotFoundError(error)) {
       throw new PluginRpcRefusal({
@@ -427,36 +423,154 @@ export async function createSideChat(
       message: "Cannot start a side chat on a deleted thread.",
     });
   }
+  return parent;
+}
 
-  const [defaults, timeline, providers] = await Promise.all([
+/** The parent's own model and effort, with permissions capped by {@link capSideChatPermissionMode}. */
+async function executionDefaults(
+  bb: BbPluginApi,
+  parent: ThreadResponse,
+  signal: AbortSignal,
+): Promise<SideChatExecution> {
+  const [defaults, providers] = await Promise.all([
     Promise.resolve()
       .then(() => bb.sdk.threads.defaultExecutionOptions({ threadId: parent.id, signal }))
       .catch(() => null),
     Promise.resolve()
+      .then(() => bb.sdk.providers.list({ signal }))
+      .catch(() => null),
+  ]);
+  const supportedModes = providers?.find((provider) => provider.id === parent.providerId)
+    ?.capabilities?.permissionModes;
+  return {
+    providerId: parent.providerId,
+    ...(defaults?.model ? { model: defaults.model } : {}),
+    ...(defaults?.reasoningLevel ? { reasoningLevel: defaults.reasoningLevel } : {}),
+    ...(defaults?.serviceTier ? { serviceTier: defaults.serviceTier } : {}),
+    permissionMode: capSideChatPermissionMode(defaults?.permissionMode, supportedModes),
+  };
+}
+
+export async function readSideChatDefaults(
+  bb: BbPluginApi,
+  parentThreadId: string,
+  callerSignal?: AbortSignal,
+): Promise<SideChatDefaults> {
+  const signal = combineSignal(callerSignal);
+  const parent = await getParentThread(bb, parentThreadId, signal);
+  const [execution, project] = await Promise.all([
+    executionDefaults(bb, parent, signal),
+    Promise.resolve()
+      .then(() => bb.sdk.projects.get({ projectId: parent.projectId, signal }))
+      .catch(() => null),
+  ]);
+  return {
+    ...execution,
+    projectId: parent.projectId,
+    projectName: project?.kind === "standard" ? project.name : null,
+    environmentId: parent.environmentId,
+  };
+}
+
+function isVisibleText(part: PromptInput): part is TextInput {
+  return part.type === "text" && part.visibility !== "agent-only";
+}
+
+function moveMention(mention: TextMention, by: number): TextMention {
+  return { ...mention, start: mention.start + by, end: mention.end + by };
+}
+
+/** Puts the quoted passage above the question, moving the question's mentions along with it. */
+function withQuote(input: readonly PromptInput[], quotedText: string | undefined): PromptInput[] {
+  if (!quotedText) return [...input];
+  const quote = `${formatBlockquote(quotedText)}\n\n`;
+  const at = input.findIndex(isVisibleText);
+  const text = input[at];
+  if (!text || text.type !== "text") return [{ type: "text", text: quote, mentions: [] }, ...input];
+  const moved: TextInput = {
+    ...text,
+    text: quote + text.text,
+    mentions: (text.mentions ?? []).map((mention) => moveMention(mention, quote.length)),
+  };
+  return input.map((part, index) => (index === at ? moved : part));
+}
+
+/** Whether the prompt opens with one of the agent's own commands, which must stay its first text. */
+function opensWithCommand(input: readonly PromptInput[]): boolean {
+  const first = input[0];
+  return (
+    first?.type === "text" &&
+    (first.mentions ?? []).some(
+      ({ start, resource }) =>
+        resource.kind === "command" &&
+        resource.source === "command" &&
+        first.text.slice(0, start).trim() === "",
+    )
+  );
+}
+
+/** The parent's context goes first, except before a command, which only works at the start. */
+function firstTurnInput(
+  question: readonly PromptInput[],
+  handoff: string,
+  quotedText: string | undefined,
+): PromptInput[] {
+  const context: PromptInput = {
+    type: "text",
+    text: handoff,
+    mentions: [],
+    visibility: "agent-only",
+  };
+  return opensWithCommand(question)
+    ? [...question, context]
+    : [context, ...withQuote(question, quotedText)];
+}
+
+/** The text a side chat is named after: its question, else its first attachment. */
+function questionText(input: readonly PromptInput[]): string {
+  const text = input
+    .filter(isVisibleText)
+    .map((part) => part.text)
+    .join("\n")
+    .trim();
+  if (text) return text;
+  const file = input.find((part) => part.type === "localFile" || part.type === "localImage");
+  if (!file) return "";
+  const name = file.type === "localFile" ? file.name : undefined;
+  return name ?? file.path.split("/").at(-1) ?? "";
+}
+
+export async function createSideChat(
+  bb: BbPluginApi,
+  input: SideChatCreateInput,
+  callerSignal?: AbortSignal,
+): Promise<SideChatSummary> {
+  const signal = combineSignal(callerSignal);
+  const parent = await getParentThread(bb, input.parentThreadId, signal);
+  const { input: question, ...picks } = input.request;
+  const [inherited, timeline] = await Promise.all([
+    picks.providerId === undefined ? executionDefaults(bb, parent, signal) : null,
+    Promise.resolve()
       .then(() =>
         bb.sdk.threads.timeline({ threadId: parent.id, includeNestedRows: "false", signal }),
       )
-      .catch(() => null),
-    Promise.resolve()
-      .then(() => bb.sdk.providers.list({ signal }))
       .catch(() => null),
   ]);
 
   const trimmedQuoted = input.quotedText?.trim()
     ? truncateText(input.quotedText, MAX_QUOTED_CHARS)
     : undefined;
-  const title = deriveSideChatTitle(input.question);
+  const askedText = questionText(question);
+  const title = deriveSideChatTitle(askedText);
   const handoff = buildParentContextHandoff({
     parentThread: parent,
     rows: timeline?.rows ?? [],
     quotedText: trimmedQuoted,
   });
-  const visibleQuestion = buildVisibleQuestion(input.question, trimmedQuoted);
-  const supportedModes = providers?.find((provider) => provider.id === parent.providerId)
-    ?.capabilities?.permissionModes;
-  const permissionMode = capSideChatPermissionMode(defaults?.permissionMode, supportedModes);
 
   const spawned = await bb.sdk.threads.spawn({
+    ...inherited,
+    ...picks,
     projectId: parent.projectId,
     environment: parent.environmentId
       ? { type: "reuse", environmentId: parent.environmentId }
@@ -466,28 +580,11 @@ export async function createSideChat(
     parentNotifications: "off",
     visibility: "hidden",
     title,
-    providerId: parent.providerId,
-    ...(defaults?.model ? { model: defaults.model } : {}),
-    ...(defaults?.reasoningLevel ? { reasoningLevel: defaults.reasoningLevel } : {}),
-    ...(defaults?.serviceTier ? { serviceTier: defaults.serviceTier } : {}),
-    permissionMode,
     pluginMetadata: {
       kind: "side-chat",
       parentThreadId: parent.id,
     },
-    input: [
-      {
-        type: "text",
-        text: handoff,
-        mentions: [],
-        visibility: "agent-only",
-      },
-      {
-        type: "text",
-        text: visibleQuestion,
-        mentions: [],
-      },
-    ],
+    input: firstTurnInput(question, handoff, trimmedQuoted),
   });
 
   const now = Date.now();
@@ -497,7 +594,7 @@ export async function createSideChat(
     title,
     quoted_text: trimmedQuoted ?? null,
     status: normalizeStatus(spawned.status),
-    last_message_preview: formatPreview(input.question),
+    last_message_preview: formatPreview(askedText),
     created_at: spawned.createdAt ?? now,
     updated_at: spawned.updatedAt ?? now,
   };

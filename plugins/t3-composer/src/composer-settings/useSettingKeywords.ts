@@ -20,6 +20,7 @@ import {
 } from "../machine-picker/machine-data";
 import { pickableHosts } from "../machine-picker/machine-options";
 import { listedModelName, useListedProviders, type CatalogProvider } from "../model-picker/catalog";
+import { isSideChatComposer } from "../side-chat-composer";
 import type { StarredModel } from "../starred-models/contract";
 import { useStarredModels } from "../starred-models/useStarredModels";
 import { applyMachine } from "./apply-machine";
@@ -88,7 +89,8 @@ export function useSettingKeywords() {
   const text = composer.draft.text;
   const popup = useContext(PopupPicksContext);
   // A phone's New thread page starts as cold as the popup does.
-  const compactPage = useIsCompactViewport() && composer.scope.kind === "new-thread";
+  const picksPlace = composer.scope.kind === "new-thread" && !isSideChatComposer(composer);
+  const compactPage = useIsCompactViewport() && picksPlace;
   const waitsForLists = popup !== null || compactPage;
   const { projects, hosts } = useCurrentPlaces(waitsForLists);
   const unresolved = useRef<PendingKeyword[]>([]);
@@ -101,7 +103,7 @@ export function useSettingKeywords() {
       offered,
       stars.current ? stars.models : null,
     ),
-    ...placeSources(currentPlaces(), composer.scope.kind === "new-thread"),
+    ...placeSources(currentPlaces(), picksPlace),
   }));
 
   function trackEdits(previous: string) {

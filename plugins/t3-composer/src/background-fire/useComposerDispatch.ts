@@ -7,6 +7,7 @@ import {
   type PluginComposerApi,
 } from "@get-bb/plugin-sdk/app";
 import { newThreadContract } from "../new-thread/contract";
+import { isSideChatComposer } from "../side-chat-composer";
 import {
   clearFanoutTargets,
   getFanoutTargets,
@@ -68,10 +69,13 @@ export function useComposerDispatch({
   const scopeKey = useFanoutScopeKey(composer.key);
   const start = useRpcMutation({ contract: newThreadContract, method: "startThread" });
   const startThreads = useRpcMutation({ contract: newThreadContract, method: "startThreads" });
+  const isSideChat = isSideChatComposer(composer);
   const primaryRequiresModifier = doesPrimarySubmitRequireModifier(primaryShortcut);
 
   const fireStandaloneNewThread = useCallback(
     (background: boolean): boolean => {
+      // A side chat starts only through its tab.
+      if (isSideChat) return false;
       const fanoutTargets = getFanoutTargets(scopeKey);
       const isFanout = fanoutTargets.length >= 2;
       if (!background && !isFanout) return false;
@@ -151,7 +155,7 @@ export function useComposerDispatch({
       }
       return true;
     },
-    [composer, focusEditor, navigate, scopeKey, start, startThreads],
+    [composer, focusEditor, isSideChat, navigate, scopeKey, start, startThreads],
   );
 
   const handleDispatchKeyDown = useCallback(
@@ -181,7 +185,8 @@ export function useComposerDispatch({
           submitPrompt();
           return true;
         }
-        fireStandaloneNewThread(true);
+        if (isSideChat) submitPrompt();
+        else fireStandaloneNewThread(true);
         return true;
       }
 
@@ -208,6 +213,7 @@ export function useComposerDispatch({
       hasModifierSubmit,
       hasPendingSecrets,
       isRunning,
+      isSideChat,
       navigate,
       popupDispatch,
       primaryRequiresModifier,
