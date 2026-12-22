@@ -1,8 +1,6 @@
-import { captainFile, localEvidence } from "./evidence-store.ts";
+import { authorized, captainFile, readEvidence } from "./evidence-store.ts";
 import { OBLIGATION_OVERDUE_MS } from "./store/outcomes.ts";
-import { z } from "zod";
-import { parseColumn } from "./store/references.ts";
-import { previewFile } from "./report-files.ts";
+import { previewFile, withChips } from "./report-files.ts";
 import type { BbPluginApi, ExperimentalPluginRpcHandlersWithContext } from "@get-bb/plugin-sdk";
 import { taskDetailUrl } from "../contract/task-url.ts";
 import { LADDER_ROLES, type LadderRole } from "../contract/ladder.ts";
@@ -262,6 +260,13 @@ function settingsHandlers(deps: CommandDeps, live: LiveCaptain) {
   } satisfies CaptainHandlers;
 }
 
+/** The failure to save, or null for a file the banner shows as a chip and never as an image. */
+async function failureReason(deps: CommandDeps, token: string, id: string, reported: string) {
+  const file = await readEvidence(deps.bb, token, id);
+  if (!file?.previewable) return captainFile(deps.store.native, id) ? null : reported;
+  return file.state === "damaged" ? "damaged on disk" : reported;
+}
+
 function askHandlers(deps: CommandDeps, live: LiveCaptain) {
   function link(
     captainId: string,
@@ -272,27 +277,31 @@ function askHandlers(deps: CommandDeps, live: LiveCaptain) {
     if (!deps.store.native) return taskDetailUrl(item.task);
     return item.issueId ? (deps.tasks.issueUrl?.(captainId, item.issueId, stored) ?? null) : null;
   }
+  const evidenceOf = (
+    captainId: string,
+    { task, issueId, since }: { task: string | null; issueId?: string | undefined; since: number },
+  ) => withChips(deps, captainId, deps.store.evidenceFor(captainId, task, issueId, since));
   const ownedAsk = (captainId: string, askId: string) => {
     const ask = deps.store.ask(askId);
     return ask !== null && ask.captainId === captainId ? ask : null;
   };
   return {
-    reportPreviewResult: ({ captainId, token, id, loaded }, { experimental_caller }) =>
+    reportPreviewResult: (input, { experimental_caller }) =>
       asUser(experimental_caller, "Only the user can record preview health", async () => {
+        const { captainId, token, id } = input;
         live(captainId);
-        const row = deps.store.reportByToken(captainId, token);
-        if (!row?.declared || !parseColumn(row.declared, z.array(z.string()))?.includes(id))
-          throw new Error("Attachment not in this report");
+        const row = authorized(deps.store, captainId, token, id);
+        if (!row) throw new Error("Attachment not in this report");
+        const reason = input.loaded ? null : await failureReason(deps, token, id, input.reason);
         const changed = deps.store.evidenceError(
           row.id,
-          loaded ||
-            (captainFile(deps.store.native, id) &&
-              !(await localEvidence(deps.bb, token, id))?.previewable)
-            ? null
-            : "Could not load image. Retry the attachment preview.",
+          reason && `Could not load image: ${reason}`,
           "preview:" + id,
         );
-        if (changed) deps.bb.rpc.experimental_invalidate([crewTag(captainId)]);
+        if (changed) {
+          if (reason) deps.bb.log.warn(`Report ${row.id} image ${id} did not load: ${reason}`);
+          deps.bb.rpc.experimental_invalidate([crewTag(captainId)]);
+        }
         return null;
       }),
     reportPreview: (input, { experimental_caller }) =>
@@ -307,29 +316,33 @@ function askHandlers(deps: CommandDeps, live: LiveCaptain) {
           if (changed) deps.bb.rpc.experimental_invalidate([crewTag(input.captainId)]);
         });
       }),
-    asks: ({ captainId }) => ({
-      items: askItems(deps, captainId).map((item) => {
-        if (item.kind !== "ask") return item;
-        const taskUrl = link(captainId, item, item.ship?.taskUrl);
-        item.taskUrl = taskUrl;
-        if (item.askKind === "ship") {
-          const evidence = deps.store.evidenceFor(captainId, item.task, item.issueId, item.since);
-          if (evidence) item.evidence = evidence;
-        }
-        if (item.ship) item.ship.taskUrl = taskUrl;
-        return item;
-      }),
+    asks: async ({ captainId }) => ({
+      items: await Promise.all(
+        askItems(deps, captainId).map(async (item) => {
+          if (item.kind !== "ask") return item;
+          const taskUrl = link(captainId, item, item.ship?.taskUrl);
+          item.taskUrl = taskUrl;
+          if (item.askKind === "ship") {
+            const evidence = await evidenceOf(captainId, item);
+            if (evidence) item.evidence = evidence;
+          }
+          if (item.ship) item.ship.taskUrl = taskUrl;
+          return item;
+        }),
+      ),
     }),
-    notes: ({ captainId }) => ({
-      items: noteItems(deps, captainId, deps.store.captain(captainId)?.homeProjectId ?? null).map(
-        (item) => {
-          const evidence = deps.store.evidenceFor(captainId, item.task, item.issueId, item.since);
-          return Object.assign(
-            item,
-            { taskUrl: link(captainId, item) },
-            evidence ? { evidence } : {},
-          );
-        },
+    notes: async ({ captainId }) => ({
+      items: await Promise.all(
+        noteItems(deps, captainId, deps.store.captain(captainId)?.homeProjectId ?? null).map(
+          async (item) => {
+            const evidence = await evidenceOf(captainId, item);
+            return Object.assign(
+              item,
+              { taskUrl: link(captainId, item) },
+              evidence ? { evidence } : {},
+            );
+          },
+        ),
       ),
     }),
     reopenBrowser: (input, { experimental_caller: caller }) =>

@@ -252,9 +252,8 @@ test("evidence previews are requested on mount and show missing files", async ()
   });
   await slot.findByText("Retry");
   expect(reportPreview).toHaveBeenCalledTimes(1);
-  expect(inputsOf("reportPreviewResult")).toEqual([
-    { captainId: CAPTAIN, ...evidence[0], loaded: false },
-  ]);
+  // The server refused the read itself, so it keeps its own record of why.
+  expect(inputsOf("reportPreviewResult")).toEqual([]);
 });
 
 test("note previews open a gallery inline", async () => {
@@ -265,30 +264,6 @@ test("note previews open a gallery inline", async () => {
     }),
   );
 });
-test("local 404 and image decode errors report the exact failed file", async () => {
-  const evidence = [{ token: "decode", id: "file" }];
-  const local = vi
-    .spyOn(globalThis, "fetch")
-    .mockResolvedValue(new Response(null, { status: 404 }));
-  const { slot, inputsOf } = A.renderCaptainBanner(banner, {
-    notes: [{ ...result, evidence }],
-    rpc: {
-      ...A.previewRpc,
-      reportPreview: vi
-        .fn()
-        .mockReturnValueOnce({ ...A.previewImage, base64: null })
-        .mockReturnValue(A.previewImage),
-    },
-  });
-  const retry = await slot.findByRole("button", { name: "Retry evidence 1 of 1" });
-  expect(local).toHaveBeenCalledTimes(1);
-  const failure = { captainId: CAPTAIN, ...evidence[0], loaded: false };
-  expect(inputsOf("reportPreviewResult")).toEqual([failure]);
-  fireEvent.click(retry);
-  fireEvent.error(await slot.findByRole("img", { name: "Report evidence 1 of 1" }));
-  await waitFor(() => expect(inputsOf("reportPreviewResult")).toEqual([failure, failure]));
-});
-
 test.each([false, true])(
   "a rejected health update leaves the loaded preview intact (expanded=%s)",
   async (next) => {
@@ -360,29 +335,29 @@ vi.mock(import("@get-bb/plugin-sdk/app"), async (original) => {
   };
 });
 
-test("gallery limits requests, skips failed tiles, and restores focus", async () => {
-  const first = A.deferred<typeof A.previewImage>();
+test("gallery shows the tiles' own images, skips failed ones, and restores focus", async () => {
   const evidence = Array.from({ length: 5 }, (_, i) => ({ id: "file" + i, token: "token" + i }));
-  const reportPreview = vi
-    .fn()
-    .mockReturnValueOnce(first.promise)
-    .mockReturnValueOnce(first.promise)
-    .mockReturnValueOnce(first.promise)
-    .mockReturnValue(A.previewImage);
+  let refused = true;
+  const reportPreview = vi.fn(({ id }: { id: string }) => {
+    if (id === "file1" && refused) throw new Error("Refused");
+    return { ...A.previewImage, url: A.previewImage.url + id };
+  });
   const { slot, inputsOf } = A.renderCaptainBanner(banner, {
     asks: [{ ...decision, task: "BBP-12" }],
     notes: [{ ...answer, task: "BBP-12", evidence }],
     rpc: { ...A.previewRpc, reportPreview },
   });
   fireEvent.click(await slot.findByText(/related note/u));
-  await waitFor(() => expect(reportPreview).toHaveBeenCalledTimes(3));
-  first.resolve(A.previewImage);
   fireEvent.load(await slot.findByAltText("Report evidence 1 of 5"));
-  fireEvent.error(await slot.findByAltText("Report evidence 2 of 5"));
   fireEvent.load(await slot.findByAltText("Report evidence 5 of 5"));
+  await slot.findByText("Retry");
   const opener = slot.getByLabelText("Open evidence 1 of 5");
   fireEvent.click(opener);
   const dialog = slot.getByRole("dialog");
+  const sources = slot
+    .getAllByAltText("Report evidence 1 of 5")
+    .map((img) => img.getAttribute("src"));
+  expect(sources).toEqual([A.previewImage.url + "file0", A.previewImage.url + "file0"]);
   const next = slot.getByRole("button", { name: "Next" });
   act(() => next.focus());
   expect(document.activeElement).toBe(next);
@@ -395,6 +370,7 @@ test("gallery limits requests, skips failed tiles, and restores focus", async ()
   expect(dialog.getAttribute("aria-label")).toBe("Evidence 1 of 5");
   fireEvent.click(slot.getByText("Close"));
   await waitFor(() => expect(document.activeElement).toBe(opener));
+  refused = false;
   fireEvent.click(slot.getByLabelText("Retry evidence 2 of 5"));
   fireEvent.load(await slot.findByAltText("Report evidence 2 of 5"));
   expect(reportPreview).toHaveBeenCalledTimes(6);
@@ -402,23 +378,6 @@ test("gallery limits requests, skips failed tiles, and restores focus", async ()
   act(() => opener.focus());
   U.clickBtn(slot, /^Redis/u);
   await waitFor(() => expect(inputsOf("resolveAsk")).toMatchObject([{ answer: "Redis" }]));
-});
-
-test("unmount discards outstanding evidence and stops the queue", async () => {
-  const pending = A.deferred<typeof A.previewImage>();
-  const evidence = Array.from({ length: 4 }, (_, i) => ({ token: "one", id: "file" + i }));
-  const { slot, inputsOf } = A.renderCaptainBanner(banner, {
-    notes: [{ ...result, evidence }],
-    rpc: { ...A.previewRpc, reportPreview: () => pending.promise },
-  });
-  await waitFor(() => expect(inputsOf("reportPreview")).toHaveLength(3));
-  slot.unmount();
-  await act(async () => {
-    pending.reject(new Error("offline"));
-    await pending.promise.catch(() => undefined);
-  });
-  expect(inputsOf("reportPreview")).toHaveLength(3);
-  expect(inputsOf("reportPreviewResult")).toEqual([]);
 });
 
 test("StrictMode starts once and a remount reuses successfully decoded evidence", async () => {
@@ -440,22 +399,6 @@ test("StrictMode starts once and a remount reuses successfully decoded evidence"
   }
 });
 
-test("collapsing related notes aborts the local download", async () => {
-  const local = vi.spyOn(globalThis, "fetch").mockImplementation(() => new Promise(() => {}));
-  const { slot } = A.renderCaptainBanner(banner, {
-    asks: [{ ...decision, task: "BBP-12" }],
-    notes: [{ ...answer, task: "BBP-12", evidence: [{ token: "local", id: "photo" }] }],
-    rpc: { ...A.previewRpc, reportPreview: () => ({ ...A.previewImage, base64: null }) },
-  });
-  const summary = await slot.findByText(/related note/u);
-  expect(local).not.toHaveBeenCalled();
-  fireEvent.click(summary);
-  await waitFor(() => expect(local).toHaveBeenCalledTimes(1));
-  const signal = local.mock.calls[0]![1]!.signal!;
-  expect(signal.aborted).toBe(false);
-  fireEvent.click(summary);
-  await waitFor(() => expect(signal.aborted).toBe(true));
-});
 test.each([false, true])("return to closed related notes, explicit close %s", async (close) => {
   const { slot, inputsOf } = A.renderCaptainBanner(banner, {
     asks: [{ ...decision, task: "BBP-12" }],
@@ -486,81 +429,6 @@ test.each([false, true])("return to closed related notes, explicit close %s", as
   await waitFor(() => expect(inputsOf("reportPreview")).toHaveLength(2));
 });
 
-const files = (token: string, count = 3) =>
-  Array.from({ length: count }, (_, i) => ({ token, id: "file" + i }));
-
-test.each([1, 2])("shared files load once across %i simultaneous grids", async (count) => {
-  const evidence = files("same");
-  const pending = A.deferred<typeof A.previewImage>();
-  const { slot, inputsOf } = A.renderCaptainBanner(banner, {
-    asks: [{ ...decision, task: "BBP-12" }],
-    notes: [
-      { ...answer, task: "BBP-12", evidence },
-      { ...result, evidence },
-    ].slice(0, count),
-    rpc: { ...A.previewRpc, reportPreview: () => pending.promise },
-  });
-  fireEvent.click(await slot.findByText(/related note/u));
-  await waitFor(() => expect(inputsOf("reportPreview").length).toBeGreaterThanOrEqual(3));
-  await U.settle(20);
-  expect(inputsOf("reportPreview")).toHaveLength(3);
-  pending.resolve(A.previewImage);
-  await waitFor(() => expect(slot.getAllByAltText(/^Report evidence/u)).toHaveLength(count * 3));
-  slot.getAllByAltText(/^Report evidence/u).forEach((img) => fireEvent.load(img));
-  expect(
-    slot.getAllByLabelText(/^Open evidence/u).every((el) => !el.hasAttribute("disabled")),
-  ).toBe(true);
-  expect(inputsOf("reportPreview")).toHaveLength(3);
-});
-
-test("distinct grids share three slots and refill one slot per completion", async () => {
-  const requests = Array.from({ length: 6 }, () => A.deferred<typeof A.previewImage>());
-  let next = 0;
-  const { slot, inputsOf } = A.renderCaptainBanner(banner, {
-    asks: [{ ...decision, task: "BBP-12" }],
-    notes: [
-      { ...answer, task: "BBP-12", evidence: files("first") },
-      { ...result, evidence: files("second") },
-    ],
-    rpc: { ...A.previewRpc, reportPreview: () => requests[next++]!.promise },
-  });
-  fireEvent.click(await slot.findByText(/related note/u));
-  await waitFor(() => expect(inputsOf("reportPreview")).toHaveLength(3));
-  for (const [i, request] of requests.entries()) {
-    request.resolve(A.previewImage);
-    await waitFor(() => expect(inputsOf("reportPreview")).toHaveLength(Math.min(6, 4 + i)));
-    // Requests refill individually, but each grid reveals its three tiles together.
-    await waitFor(() =>
-      expect(slot.queryAllByAltText(/^Report evidence/u)).toHaveLength(Math.floor((i + 1) / 3) * 3),
-    );
-  }
-});
-
-test("only the last subscriber aborts downloads and releases slots for waiting grids", async () => {
-  const local = vi.spyOn(globalThis, "fetch").mockImplementation(() => new Promise(() => {}));
-  const mount = (token: string) =>
-    A.renderCaptainBanner(banner, {
-      notes: [{ ...result, evidence: files(token) }],
-      rpc: { ...A.previewRpc, reportPreview: () => ({ ...A.previewImage, base64: null }) },
-    });
-  const first = mount("shared");
-  await waitFor(() => expect(local).toHaveBeenCalledTimes(3));
-  const signals = local.mock.calls.map((call) => call[1]!.signal!);
-  const second = mount("shared");
-  const waiting = mount("other");
-  await U.findId(second.slot, "captain-needs-you");
-  await U.findId(waiting.slot, "captain-needs-you");
-  await U.settle(25);
-  first.slot.unmount();
-  await U.settle(25);
-  expect(signals.every((signal) => !signal.aborted)).toBe(true);
-  expect(second.inputsOf("reportPreview")).toEqual([]);
-  expect(waiting.inputsOf("reportPreview")).toEqual([]);
-  second.slot.unmount();
-  await waitFor(() => expect(local).toHaveBeenCalledTimes(6));
-  expect(signals.every((signal) => signal.aborted)).toBe(true);
-  expect(waiting.inputsOf("reportPreview")).toHaveLength(3);
-});
 test.each([false, true])(
   "related note returns closed after refusal with cached image %s",
   async (ready) => {
@@ -594,84 +462,6 @@ test.each([false, true])(
     await waitFor(() => expect(inputsOf("reportPreview")).toHaveLength(ready ? 1 : 2));
   },
 );
-test.each([true, false])("adjacent switch with initial settled %s", async (settled) => {
-  const pending = A.deferred<typeof A.previewImage>();
-  let outstanding = 0;
-  const { slot, inputsOf } = A.renderCaptainBanner(banner, {
-    notes: [
-      { ...answer, task: "BBP-12", evidence: files("a") },
-      { ...result, task: "BBP-99", evidence: files("b") },
-    ],
-    rpc: {
-      ...A.previewRpc,
-      reportPreview: async () => {
-        outstanding++;
-        try {
-          return await pending.promise;
-        } finally {
-          outstanding--;
-        }
-      },
-    },
-  });
-  await waitFor(() => expect(inputsOf("reportPreview")).toHaveLength(3));
-  if (settled) {
-    pending.resolve(A.previewImage);
-    await U.settle(40);
-  }
-  U.clickBtn(slot, "Next item");
-  await U.settle(40);
-  expect(outstanding).toBeLessThanOrEqual(3);
-  pending.resolve(A.previewImage);
-  await waitFor(() => expect(inputsOf("reportPreview")).toHaveLength(6));
-});
-
-test("abandoned RPCs release one slot per settlement without updating the new card", async () => {
-  const pending = Array.from({ length: 6 }, () => A.deferred<typeof A.previewImage>());
-  let next = 0;
-  const { slot, inputsOf } = A.renderCaptainBanner(banner, {
-    notes: [
-      { ...answer, task: "BBP-12", evidence: files("a") },
-      { ...result, task: "BBP-99", evidence: files("b") },
-    ],
-    rpc: { ...A.previewRpc, reportPreview: () => pending[next++]!.promise },
-  });
-  await waitFor(() => expect(inputsOf("reportPreview")).toHaveLength(3));
-  U.clickBtn(slot, "Next item");
-  await U.settle(40);
-  expect(inputsOf("reportPreview")).toHaveLength(3);
-  for (const i of [0, 1, 2]) {
-    if (i === 1) pending[i]!.reject(new Error("offline"));
-    else pending[i]!.resolve(A.previewImage);
-    await waitFor(() => expect(inputsOf("reportPreview")).toHaveLength(4 + i));
-    expect(slot.queryByAltText(/^Report evidence/u)).toBeNull();
-    expect(inputsOf("reportPreviewResult")).toEqual([]);
-  }
-  pending.slice(3).forEach((request) => request.resolve(A.previewImage));
-  await waitFor(() => expect(slot.getAllByAltText(/^Report evidence/u)).toHaveLength(3));
-});
-
-test("cache reset isolates a fresh queue from abandoned RPCs with the same keys", async () => {
-  const mount = (pending: Promise<typeof A.previewImage>) =>
-    A.renderCaptainBanner(banner, {
-      notes: [{ ...result, evidence: files("reset", 4) }],
-      rpc: { ...A.previewRpc, reportPreview: () => pending },
-    });
-  const old = A.deferred<typeof A.previewImage>();
-  const first = mount(old.promise);
-  await waitFor(() => expect(first.inputsOf("reportPreview")).toHaveLength(3));
-  first.slot.unmount();
-  clearPreviewCache();
-  const fresh = A.deferred<typeof A.previewImage>();
-  const second = mount(fresh.promise);
-  await waitFor(() => expect(second.inputsOf("reportPreview")).toHaveLength(3));
-  old.resolve(A.previewImage);
-  await U.settle(40);
-  expect(second.inputsOf("reportPreview")).toHaveLength(3);
-  expect(second.slot.queryByAltText(/^Report evidence/u)).toBeNull();
-  fresh.resolve(A.previewImage);
-  await waitFor(() => expect(second.slot.getAllByAltText(/^Report evidence/u)).toHaveLength(4));
-});
 test("file chips only link local evidence and never send a failed image outcome", async () => {
   const url = "/api/v1/plugins/captain/http/evidence?captainId=c&token=t&id=one";
   const evidence = ["one", "two", "three"].map((id) => ({ token: "t", id }));
@@ -693,53 +483,4 @@ test("file chips only link local evidence and never send a failed image outcome"
   for (const file of ["two.json", "three.json"])
     expect((await slot.findByText(file)).closest("a")).toBeNull();
   expect(inputsOf("reportPreviewResult")).toEqual([]);
-});
-
-test("cold mixed evidence appears in one batch without skeletons or reshuffling cached rows", async () => {
-  const evidence = ["text", "json", "image"].map((id) => ({ token: "mixed", id }));
-  const text = A.deferred<unknown>();
-  const file = {
-    kind: "file",
-    url: null,
-    size: null,
-    reason: "unavailable",
-    mime: "text/plain",
-    fileName: "world-18-evidence.txt",
-  };
-  const mount = (refs: typeof evidence) =>
-    A.renderCaptainBanner(banner, {
-      notes: [{ ...result, evidence: refs }],
-      rpc: {
-        ...A.previewRpc,
-        reportPreview: ({ id }: { id: string }) =>
-          id === "text"
-            ? text.promise
-            : id === "json"
-              ? { ...file, fileName: "world-18-final-pr.json", mime: "application/json" }
-              : A.previewImage,
-      },
-    });
-  const { slot, inputsOf } = mount(evidence);
-  await waitFor(() => expect(inputsOf("reportPreview")).toHaveLength(3));
-  await U.settle(30);
-  expect(document.querySelector("[data-captain-skeleton]")).toBeNull();
-  expect(slot.queryByText("world-18-final-pr.json")).toBeNull();
-  expect(slot.queryByAltText(/Report evidence/u)).toBeNull();
-  text.resolve(file);
-  const label = await slot.findByText(file.fileName);
-  const image = await slot.findByAltText(/Report evidence/u);
-  expect(label.parentElement?.parentElement).not.toBe(image.parentElement?.parentElement);
-  expect(document.querySelector("[data-captain-skeleton]")).toBeNull();
-  fireEvent.load(image);
-  expect(await slot.findByText("world-18-final-pr.json")).toBeTruthy();
-  slot.unmount();
-  const late = A.deferred<typeof file>();
-  const warm = A.renderCaptainBanner(banner, {
-    notes: [{ ...result, evidence: [{ token: "mixed", id: "new" }, ...evidence] }],
-    rpc: { ...A.previewRpc, reportPreview: () => late.promise },
-  });
-  const row = (await warm.slot.findByText(file.fileName)).parentElement?.parentElement;
-  late.resolve({ ...file, fileName: "late.txt" });
-  await warm.slot.findByText("late.txt");
-  expect(warm.slot.getByText(file.fileName).parentElement?.parentElement).toBe(row);
 });

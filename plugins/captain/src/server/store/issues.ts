@@ -1,3 +1,4 @@
+import { PREVIEW_FAILED } from "../../contract/preview.ts";
 import { activeIssueThreadSql } from "./issue-thread-status.ts";
 import { referenceColumns, sqlOps } from "./references.ts";
 import { parseRole, type Role } from "../roles.ts";
@@ -170,7 +171,7 @@ function evidenceQueries({ all, get }: Pick<ReturnType<typeof sqlOps>, "all" | "
       ).map((row) => ({
         id: row.id,
         token: row.token,
-        keys: Object.keys(evidenceFailures(row.error)),
+        failures: evidenceFailures(row.error),
       })),
     reportPayload: (id: string) =>
       get<{ body: string }>(
@@ -286,7 +287,11 @@ function reportTables(
         `SELECT ${cols}, evidence_error AS error FROM crew_reports WHERE ${idColumn} IS NOT NULL AND captain_id=? AND evidence_error IS NOT NULL`,
         [captainId],
       ).map((row) => {
-        row.error = [...new Set(Object.values(evidenceFailures(row.error)))].join(" ");
+        // Each preview keeps its own reason; the banner says one thing for all of them.
+        const messages = Object.entries(evidenceFailures(row.error)).map(([check, error]) =>
+          check.startsWith("preview:") ? PREVIEW_FAILED : error,
+        );
+        row.error = [...new Set(messages)].join(" ");
         return row;
       }),
     reportsByComment: (commentIds: readonly string[]): Map<string, CrewReport> =>

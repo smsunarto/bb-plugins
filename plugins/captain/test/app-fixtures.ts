@@ -607,15 +607,14 @@ export const previewImage = {
   url: "/api/v1/plugins/scott-tasks/http/attachments/download?attachmentId=file1",
   mime: "image/png",
   size: 68,
-  base64:
-    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+  base64: null,
 };
 export const previewRpc = { reportPreview: () => previewImage, reportPreviewResult: () => null };
 export async function checkPreview({ slot, inputsOf }: ReturnType<typeof renderCaptainBanner>) {
   const expected = previewRefs.map(({ token, id }) => ({ captainId: CAPTAIN, token, id }));
   for (let i = 0; i < 2; i++) {
     const image = await slot.findByRole("img", { name: `Report evidence ${i + 1} of 2` });
-    expect(image.getAttribute("src")).toBe("data:image/png;base64," + previewImage.base64);
+    expect(image.getAttribute("src")).toBe(previewImage.url);
     expect(inputsOf("reportPreview")).toEqual(expected);
     fireEvent.load(image);
     await waitFor(() =>

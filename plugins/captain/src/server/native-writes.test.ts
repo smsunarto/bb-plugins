@@ -597,8 +597,7 @@ test("native legacy files heal locally and retain exact names", async () => {
   );
   const row = store.reportsOfTask(uuid(3))[0]!;
   const input = { captainId, token: row.token!, id };
-  for (const key of ["preview", "metadata", "download"])
-    store.evidenceError(row.id, "same", key + ":" + id);
+  for (const key of ["metadata", "download"]) store.evidenceError(row.id, "same", key + ":" + id);
   expect(store.missingEvidence(captainId)[0]?.error).toBe("same");
   await reloadAndPass();
   const current = host.server.store;
@@ -616,7 +615,7 @@ test("native legacy files heal locally and retain exact names", async () => {
     url: null,
     reason: "unavailable",
   });
-  await host.callRpc("reportPreviewResult", { ...input, loaded: false });
+  await host.callRpc("reportPreviewResult", { ...input, loaded: false, reason: "HTTP 404" });
   expect(current.missingEvidence(captainId)).toEqual([]);
   expect(calls()).toEqual([]);
 });
@@ -674,9 +673,15 @@ test("native attachments upload once and previews need no remote reads", async (
   expect(await load(82)).toMatchObject({ kind: "file", reason: "not-image" });
   expect(await load(83)).toMatchObject({ kind: "file", reason: "too-large" });
   for (const i of [81, 82, 83])
-    await host.callRpc("reportPreviewResult", { captainId, token, id: uuid(i), loaded: false });
+    await host.callRpc("reportPreviewResult", {
+      captainId,
+      token,
+      id: uuid(i),
+      loaded: false,
+      reason: "decode failed",
+    });
   expect(JSON.parse(store.reportByToken(captainId, token)!.evidenceError!)).toEqual({
-    ["preview:" + uuid(81)]: expect.any(String),
+    ["preview:" + uuid(81)]: "Could not load image: decode failed",
   });
   expect(calls).not.toHaveBeenCalled();
 });
