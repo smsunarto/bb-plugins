@@ -410,7 +410,7 @@ export function toShipPreview(summary: ShipSummary): ShipPreview {
   };
 }
 
-/** Whether Ship should be demoted from primary/recommended due to failed/stale checks, moved head, or missing data. */
+/** Whether Ship should lose its recommendation (never its fill) due to failed/stale checks, moved head, or missing data. */
 export function isShipCaution(
   ship:
     | Pick<ShipPreview, "checks" | "checksStale" | "headMoved" | "unavailableReason">

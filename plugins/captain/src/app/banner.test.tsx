@@ -271,9 +271,18 @@ const renderShipAsk = (
     ask: { task: "PLUG-8", since: decision.since },
     shipReview,
   });
-const expectShipDemoted = (s: Slot) => (
+/** Ship is always the banner's white primary button. */
+const expectShipPrimary = (button: HTMLElement) => {
+  U.tokens(button, "bg-(--foreground) text-background");
+  expect(button.className).toContain(surface.bannerHover);
+  // The kit's `default` variant, and no theme role to restyle the fill.
+  expect(button.className).toMatch(/-default\b/u);
+  expect(button.className).not.toMatch(/-outline(?:\s|$)/u);
+  expect(U.attr(button, "data-bb-control")).toBeNull();
+};
+const expectShipCautioned = (s: Slot) => (
   U.noBtns(s, "Ship Recommended"),
-  expect(U.btn(s, "Ship")).toBeTruthy()
+  expectShipPrimary(U.btn(s, "Ship"))
 );
 
 async function renderCard(items: Parameters<typeof render>[1] = [decision], options?: RenderOpts) {
@@ -984,6 +993,10 @@ test("a ship panel ignores implicit Enter, labels actions with tooltips, submits
   act(() => card.focus());
   U.key(card, "Enter");
   expect(inputsOf("resolveAsk")).toEqual([]);
+  const ship = U.btn(slot, "Ship Recommended");
+  act(() => ship.focus());
+  expect(fireEvent.keyDown(ship, { key: "Enter" })).toBe(false);
+  expect(inputsOf("resolveAsk")).toEqual([]);
   U.clickBtn(slot, "Don’t ship");
   await expectResolve(inputsOf, { askId: "a1", answer: "Hold" });
   cleanup();
@@ -1001,7 +1014,7 @@ test.each([
   ["pending", "1/3 checks pending"],
   ["failed", "1 check failed (Test)"],
 ] as const)(
-  "ship ask says CI only when it is not a clean pass (%s) and demotes Ship on failure",
+  "ship ask says CI only when it is not a clean pass (%s) and keeps Ship primary, unrecommended, on failure",
   async (status, expectedText) => {
     const summary = directShipSummary({
       reviewRounds: status === "passed" ? 2 : null,
@@ -1037,18 +1050,35 @@ test.each([
     expect(within(pathLine).queryByRole("link")).toBeNull();
     if (status === "passed") {
       U.hasText(askCard, "Review passed · 2 rounds");
-      expect(U.btn(slot, "Ship Recommended")).toBeTruthy();
+      expectShipPrimary(U.btn(slot, "Ship Recommended"));
     } else if (status === "failed") {
       U.hasText(askCard, "Review passed");
       U.noText(askCard, "rounds");
-      expectShipDemoted(slot);
+      expectShipCautioned(slot);
     }
   },
 );
 
+test("Ship stays primary while its preview loads, when it is unavailable, and beside a leading link", async () => {
+  const loading = A.renderShipBanner(banner, { preview: null, pendingReview: true }).slot;
+  expectShipPrimary(await U.findBtn(loading, "Ship Recommended"));
+  cleanup();
+
+  const missing = A.renderShipBanner(banner, { summary: null }).slot;
+  await waitFor(() => expectShipCautioned(missing));
+  cleanup();
+
+  const link = { url: "https://example.com/preview", label: "Open preview", bbBrowser: false };
+  const { slot } = A.renderShipBanner(banner, { ask: { link } });
+  const ship = await U.findBtn(slot, "Ship Recommended");
+  expectShipPrimary(ship);
+  // The link keeps its own row above; only the answers share one.
+  expect(U.buttonNames(ship.parentElement!)).toEqual(["ShipRecommended", "Don’t ship"]);
+});
+
 test.each([
   [
-    "ship ask labels stale snapshot checks and demotes Ship when head moved",
+    "ship ask labels stale snapshot checks and keeps Ship primary when head moved",
     directShipSummary({
       head: "1".repeat(40),
       checks: A.makeShipChecks({ passed: 2 }),
@@ -1060,7 +1090,7 @@ test.each([
     false,
   ],
   [
-    "r3 L2: stale 'none' checks on a repo with no CI shows stale label and Retry alongside demoted Ship",
+    "r3 L2: stale 'none' checks on a repo with no CI shows stale label and Retry alongside a primary Ship",
     directShipSummary({
       head: "4".repeat(40),
       mergeBase: "3".repeat(40),
@@ -1078,7 +1108,7 @@ test.each([
   U.hasText(badge, badgeText);
   if (cardTexts.length) U.hasText(U.byId(slot, "captain-ship-ask"), ...cardTexts);
   if (expectRetry) expect(U.btn(slot, "Retry")).toBeTruthy();
-  expectShipDemoted(slot);
+  expectShipCautioned(slot);
 });
 
 test("M7/L2/M3: shipReview error marks preview checks stale with visible reason, hides free-text note, and View diff opens direct-ship compare", async () => {
@@ -1099,7 +1129,7 @@ test("M7/L2/M3: shipReview error marks preview checks stale with visible reason,
   expect(U.attr(checksBadge, "data-check-stale")).toBe("true");
   U.hasText(checksBadge, "stale");
   expect(slot.getAllByRole("button", { name: "Retry" }).length).toBeGreaterThanOrEqual(1);
-  expectShipDemoted(slot);
+  expectShipCautioned(slot);
   U.noText(U.byId(slot, "captain-ship-ask"), "PR #999");
 
   // Direct-ship View diff compares the captured mergeBase against the reviewed head, never the moving target branch.

@@ -52,6 +52,7 @@ import { ShipAskBody } from "./ship-ask.tsx";
 import { NoteFooter } from "./banner-notes.tsx";
 import {
   ActionButton,
+  ActionList,
   BANNER_KIND_LABEL,
   ItemAnswerEditor,
   TAP,
@@ -737,14 +738,17 @@ function StandardAnswer(p: {
             {sendingLabel}
           </output>
         ) : null}
-        {actions.map((action) => (
-          <ActionButton
-            key={action.label}
-            action={action}
-            className={action.primary ? OVERVIEW_ACTION : OVERVIEW_OUTLINE_ACTION}
-            onPrefill={openOther}
-          />
-        ))}
+        <ActionList
+          actions={actions}
+          render={(action) => (
+            <ActionButton
+              key={action.label}
+              action={action}
+              className={action.primary ? OVERVIEW_ACTION : OVERVIEW_OUTLINE_ACTION}
+              onPrefill={openOther}
+            />
+          )}
+        />
         {offersOther(item) && !sending && other === null ? (
           <OverviewOtherButton hasDraft={draft !== null} onClick={() => openOther()} />
         ) : null}

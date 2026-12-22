@@ -465,7 +465,7 @@ function VerificationStrip(props: {
   const effectiveStale = summary.checksStale || errorMessage !== null;
   // CI needs saying only when it is not a clean pass: a fresh all-passed result
   // is the expected case, so the ask drops it. Failing, pending, stale, missing
-  // and unavailable checks still show, since those are why Ship is demoted.
+  // and unavailable checks still show, since those are why Ship is not recommended.
   // The label and its per-check tooltip are built only for a badge that shows.
   const checkStatus =
     summary.checks.status !== "passed" || effectiveStale
