@@ -90,7 +90,9 @@ function useKnownBranch(
   const id = needed && ref ? ref.id : "";
   const { status, environment } = useEnvironment(id);
   const unread = id !== "" && (status === "loading" || status === "error");
-  // Every thread update re-renders a reader of this list, so it is off once the environment is in.
+  // Off once the environment is in, which stops the list being read and built.
+  // It does not stop re-renders: once this has been on, the caller still
+  // re-renders on every sidebar update.
   const { threads } = useSidebarThreads({ experimental_enabled: unread });
   // As the server places a thread: only a ready environment with a path has a checkout.
   if (environment)

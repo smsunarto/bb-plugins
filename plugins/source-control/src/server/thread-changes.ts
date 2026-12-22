@@ -335,9 +335,15 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
       return where;
     }
     const { placement } = where;
-    const local = store.local(placement.hostId, placement.path);
+    // Each look at the thread places it on its checkout again before the host answers.
+    const gone = local.gone(placement);
+    if (gone !== null) {
+      setThreadKey(threadId, null);
+      return { state: "none", reason: gone };
+    }
+    const facet = store.local(placement.hostId, placement.path);
     const branchName = store.branch(threadId);
-    const workspace = local.read?.value ?? null;
+    const workspace = facet.read?.value ?? null;
     const branch = workspace ? findBranch(workspace, branchName) : null;
     const primaryBranch = branch ? branchName : null;
     const key =
@@ -350,7 +356,7 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
       readOnly: isInternalBranch(workspace?.checkedOut),
       branch: primaryBranch,
       key,
-      local,
+      local: facet,
       forge: key ? store.forge(key, placement.hostId) : EMPTY_FACET,
       ...(stackForges ? { stackForges } : {}),
     };
@@ -413,9 +419,6 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
     options?: { forceRemembered?: boolean },
   ) {
     const { where, changed, environment } = yield* placements.settle(threadId);
-    // Another thread may have read this checkout already: record its branch as this
-    // thread's now, not after a host read that can take until its deadline.
-    if (where.state === "checkout") yield* local.settleBranch(threadId, where.placement);
     if (changed) announce([threadId]);
     if (where.state === "none")
       return yield* remembered.read(threadId, environment, {

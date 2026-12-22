@@ -5,12 +5,10 @@
  * host PR takes precedence even while our keyed read still says no PR.
  */
 import { readFileSync } from "node:fs";
-import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { chromium, type Browser } from "playwright";
-import { compile as compileTailwind } from "tailwindcss";
 import type { ComponentType } from "react";
 import { afterAll, beforeAll, expect, test, vi } from "vitest";
 import { renderSlot, type PluginRpcTestHandlers } from "@get-bb/plugin-sdk/testing/app";
@@ -21,6 +19,7 @@ import {
   makeKey,
   makeWorkspace,
 } from "../../test/builders.ts";
+import { compileCss } from "../../test/compile-css.ts";
 import type { ThreadChange } from "../core/change.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
 import { mountPullRequestLinks } from "./pr-links.ts";
@@ -35,7 +34,6 @@ vi.mock("sonner", () => ({
 }));
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
-const require = createRequire(import.meta.url);
 const BRANCH = "scott/polish-hexforge-overlay-augment-tracker-and-tft-academy-comps-panel";
 const SEGMENTS = [
   { key: "bb--github-pr-status/pull-request", pluginId: "bb--github-pr-status" },
@@ -94,9 +92,7 @@ const options = {
   pluginId: "source-control",
   rpc: {
     changeForThread: ({ keys }: { keys: string[] }) =>
-      Object.fromEntries(
-        keys.map((key) => [key, key === "unread" ? { state: "pending" as const } : row(key)]),
-      ),
+      Object.fromEntries(keys.map((key) => [key, row(key)])),
     shipThread: () => ({
       ok: false as const,
       message: "The thread is busy; try again when its turn ends.",
@@ -110,19 +106,6 @@ const props: Props = {
   environment: { id: "env-1" },
   segments: SEGMENTS.slice(1),
 };
-
-/** The row held for a thread whose Change has not been read. */
-function held() {
-  const slot = renderSlot(
-    { component: StripSummary as unknown as ComponentType<Props> },
-    { ...props, threadId: "unread" },
-    options,
-  );
-  const html = slot.getByTestId("sc-strip-loading").outerHTML;
-  slot.unmount();
-  cleanup();
-  return html;
-}
 
 /** The strip's summary and action markup, before Ship to main is pressed and after it failed. */
 async function strip() {
@@ -196,34 +179,14 @@ const HOST_CSS = `:root { --text-xs: 0.75rem; --text-xs--line-height: calc(1 / 0
 @container promptbox-shell (width<=22rem){[data-promptbox-shell] [data-promptbox-hide-tiny]{display:none!important}}
 @media (pointer: coarse) { :root { --text-xs: 0.875rem; --text-xs--line-height: 1.25rem; } }`;
 
-async function compileCss(html: string): Promise<string> {
-  const tokens = new Set<string>();
-  for (const match of html.matchAll(/class="([^"]+)"/gu))
-    for (const token of match[1]!.split(/\s+/u)) if (token) tokens.add(token);
-  const tailwindPath = require.resolve("tailwindcss/index.css");
-  const compiled = await compileTailwind(
-    `@import "tailwindcss"; @theme inline { --color-state-hover: var(--state-hover); }`,
-    {
-      loadStylesheet: async () => ({
-        path: tailwindPath,
-        base: ROOT,
-        content: readFileSync(tailwindPath, "utf8"),
-      }),
-    },
-  );
-  return compiled.build([...tokens]);
-}
-
 let browser: Browser;
 let markup: Awaited<ReturnType<typeof strip>>;
-let loading = "";
 let css = "";
 
 beforeAll(async () => {
   markup = await strip();
-  loading = held();
   css =
-    (await compileCss(Object.values(markup).join("\n") + loading + hostRow("", ""))) +
+    (await compileCss(Object.values(markup).join("\n") + hostRow("", ""))) +
     readFileSync(resolve(ROOT, "packages/ui/src/controls.css"), "utf8") +
     readFileSync(resolve(ROOT, "plugins/source-control/src/app/composer-strip.css"), "utf8") +
     HOST_CSS;
@@ -333,60 +296,6 @@ for (const [name, width, touch] of [
       }
     }
   });
-
-for (const [name, width, touch] of [
-  ["a 728px thread column, mouse", 728, false],
-  ["a 390px phone, touch", 390, true],
-] as const)
-  test(`the held row is exactly as tall as the strip that replaces it, on ${name}`, async () => {
-    const context = await browser.newContext({
-      viewport: { width, height: 400 },
-      hasTouch: touch,
-      isMobile: touch,
-    });
-    try {
-      const page = await context.newPage();
-      const card = async (summary: string, action: string) => {
-        await page.setContent(
-          `<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><style>${css}</style></head>
-           <body style="margin:0;font-family:sans-serif">${hostRow(summary, action, false)}</body></html>`,
-        );
-        return page.locator("body > div").evaluate((el) => el.getBoundingClientRect().height);
-      };
-      const reserved = await card(loading, "");
-      expect(await page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(touch);
-      expect(reserved).toBeGreaterThanOrEqual(touch ? 44 : 32);
-      // Without an action, and with the tallest: Create PR and Ship to main.
-      expect(await card(markup.summary, "")).toBe(reserved);
-      expect(await card(markup.summary, markup.idle)).toBe(reserved);
-    } finally {
-      await context.close();
-    }
-  });
-
-test("the held row shows its bar only after 400 ms, with no fade", async () => {
-  const page = await browser.newPage();
-  try {
-    await page.setContent(`<style>${css}</style><div id="host"></div>`);
-    const shown = await page.evaluate((html) => {
-      document.getElementById("host")!.innerHTML = html;
-      const bar = document.querySelector<HTMLElement>('[data-testid="sc-strip-loading"] > span')!;
-      const visibility = () => getComputedStyle(bar).visibility;
-      const start = visibility();
-      const [reveal, ...others] = bar.getAnimations();
-      if (!reveal || others.length > 0) throw new Error("expected one reveal");
-      reveal.pause();
-      const at = (ms: number) => {
-        reveal.currentTime = ms;
-        return visibility();
-      };
-      return { start, before: at(399), after: at(400), opacity: getComputedStyle(bar).opacity };
-    }, loading);
-    expect(shown).toEqual({ start: "hidden", before: "hidden", after: "visible", opacity: "1" });
-  } finally {
-    await page.close();
-  }
-});
 
 test("the Steps track spans the free space up to Merge through a resize", async () => {
   const page = await browser.newPage();

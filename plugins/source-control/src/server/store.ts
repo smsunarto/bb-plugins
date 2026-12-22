@@ -933,9 +933,9 @@ function placementTables(db: Database, onHostForgotten: (hostId: string) => void
     /** The thread's branch in its checkout, as last worked out. */
     branch,
     setBranch(threadId: string, name: string | null): boolean {
-      const changed = branch(threadId) !== name;
+      if (branch(threadId) === name) return false;
       putBranch.run(threadId, name);
-      return changed;
+      return true;
     },
   };
 }
