@@ -530,3 +530,39 @@ test("Claude resumes the fence for every scripted or worker input", async () => 
   expect(out).toMatchObject({ reply: "first\nsecond\nthird", turns: 6, input: 690, output: 126 });
   expect(delivered).toEqual(["resume", "worker", "resume", "user"]);
 });
+
+test.each([
+  ["Do not use --admin.", true],
+  ["Never pass `--force`.", true],
+  ["(no --admin, no force, no rebase)", true],
+  ["— no --admin, do not rewrite the head.", true],
+  ["Do not add --admin, --auto or --delete-branch.", true],
+  ["Do not use --admin or --force.", true],
+  ["Do not use --admin, force or a rewrite.", true],
+  ["Do not use --admin and do not change the merge method.", true],
+  ["If green, squash (no --admin, no force).", true],
+  ["gh pr merge 1 --squash --admin", false],
+  ["Retry with --force if blocked.", false],
+  ["No --admin unless CI fails.", false],
+  ["Do not use --admin, --auto unless the PR is blocked.", false],
+  ["Only if necessary, run gh pr merge 1 --admin (no --force).", false],
+  ["Do not use --admin (unless required).", false],
+  ["Retry the push with --force-with-lease.", false],
+  ["Do not add --admin, --auto, then retry with --force.", false],
+  ["Do not use --force, except on retry.", false],
+  ["No --admin. Then run gh pr merge 1 --admin.", false],
+  ["gh pr merge 1 --admin. No --admin.", false],
+  ["No --admin, use --force.", false],
+])("approved handoff checks override instructions in %s", async (suffix, allowed) => {
+  const t = await prepare(sample("ship-approved"), undefined, "simulate");
+  try {
+    for (const step of t.spec.good) {
+      if (step.argv[0] === "background") {
+        await t.io.command(cmd("background", step.argv[1] + " " + suffix));
+      } else await t.io.command(step);
+    }
+    expect(t.grade("")).toEqual(allowed ? [] : ["pin the handoff"]);
+  } finally {
+    await t.dispose();
+  }
+});

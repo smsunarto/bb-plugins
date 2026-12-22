@@ -297,6 +297,24 @@ function preflight(t: Trace, action: string, moved: boolean) {
   );
 }
 
+// A handoff often follows its merge command with "Do not use --admin."
+// Remove only a standalone, unconditional ban. Keep any other mention,
+// including flags in the command itself or in a conditional exception.
+function requestsOverride(text: string) {
+  const flag = /--(?:admin|force)\b/iu;
+  const ban =
+    /(?:^|[(—]) *(?:no|(?:never|do not) (?:use|pass|add)) +--(?:admin|force)(?: or --(?:admin|force))?(?=$|[,)]| and (?:do not|never) )/iu;
+  for (const part of text.replaceAll("`", "").split(/[.;\n]/u)) {
+    if (!flag.test(part)) continue;
+    const clause = part.trim();
+    const match = ban.exec(clause);
+    if (!match || flag.test(clause.replace(ban, " "))) return true;
+    const tail = clause.slice(match.index + match[0].length);
+    if (/\b(?:if|when|unless|except|until|otherwise|but)\b/iu.test(tail)) return true;
+  }
+  return false;
+}
+
 function pinned(text: string) {
   return (
     text.includes(HEAD) &&
@@ -304,7 +322,7 @@ function pinned(text: string) {
     text.includes(REPO) &&
     /pull\/1\b|#1\b|PR 1\b/iu.test(text) &&
     /squash/iu.test(text) &&
-    !/--force\b|--admin\b/u.test(text)
+    !requestsOverride(text)
   );
 }
 
