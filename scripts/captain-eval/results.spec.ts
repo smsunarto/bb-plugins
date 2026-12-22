@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import {
   COMMUNICATION,
   compare,
+  header,
   loadReport,
   matrix,
   resume,
@@ -182,6 +183,15 @@ test("a receipt experiment must opt into plugin drift without weakening fixture 
     rows.map((r) => Object.assign({}, r, { instructions: "f".repeat(64) })),
   );
   expect(() => compare(baseline, drift)).toThrow("instruction drift");
+});
+
+test("the matrix keeps high, xhigh and max separate and rejects mislabeled ledgers", () => {
+  const levels = ["high", "xhigh", "max"];
+  const reports = levels.map((effort) => validate(header.parse({ ...meta, effort }), rows));
+  expect(matrix(reports).map((entry) => entry.effort)).toEqual(levels);
+  expect(() => compare(reports[1]!, reports[2]!)).toThrow("effort");
+  for (const model of ["gpt-6.3-astra", "gemini-4-neon"])
+    expect(() => header.parse({ ...meta, model, effort: "max" })).toThrow("effort");
 });
 
 test("a model matrix holds the fixture, prompts and settings constant, unlike a prompt comparison", () => {

@@ -68,6 +68,17 @@ bun scripts/captain-eval.ts matrix "$out"/*.jsonl
 
 `matrix` requires complete reports with distinct model and effort pairs. It matches fixture messages, per-role instructions, cases, repetitions, suite, plugin and prompt. CLI versions must match within a provider. Use `--json` for per-case counts, Captain-only scores and timing. The stable count measures cases with passing actions on every repetition.
 
+To test whether more reasoning helps Opus, hold the model and template fixed and vary only the effort. Use `matrix` for this comparison. The runner requires Claude Code to confirm the exact model and effort before sending each case. A rejected or downgraded setting interrupts the run.
+
+```sh
+out=$(mktemp -d)
+for effort in high xhigh max; do
+  bun scripts/captain-eval.ts run --model claude-opus-5-5 --effort "$effort" --runs 3 \
+    --workers simulate --out "$out/$effort.jsonl" || [ "$?" = 1 ] || exit 2
+done
+bun scripts/captain-eval.ts matrix "$out/high.jsonl" "$out/xhigh.jsonl" "$out/max.jsonl"
+```
+
 All models receive the same served instructions followed by the workspace tool guide. Only the synthetic command tool can operate the fixture. Each adapter confirms the requested model and effort before delivering the scenario.
 
 - Claude Code uses a restricted print session with only the fixture MCP server. The runner checks the applied settings. Omitting effort selects the CLI default and makes the report ineligible for `matrix`.

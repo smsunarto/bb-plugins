@@ -14,14 +14,12 @@ import { binary } from "./provider.ts";
 import { instructions, limit } from "./transport.ts";
 import { prepare, type Case } from "./grade.ts";
 import type { Call } from "./world.ts";
-import { header, modelId, trial, effort, resume, workerMode } from "./results.ts";
+import { header, modelSettings, trial, resume, workerMode } from "./results.ts";
 
-const options = z.strictObject({
+const options = modelSettings.safeExtend({
   action: z.literal("run"),
   out: z.string().min(1),
-  model: modelId,
   workers: workerMode.default("simulate"),
-  effort: effort.optional(),
   prompt: z.string().optional(),
   resumeFrom: z.string().min(1).optional(),
   runs: z
@@ -83,8 +81,6 @@ function template(path: string) {
 
 export function plan(config: unknown) {
   const opts = options.parse(config);
-  if (!opts.effort && binary(opts.model) !== "claude")
-    throw new Error("Supply --effort medium or high");
   const chosen = select(opts);
   const prompt = template(opts.prompt ?? fixed);
   return { opts, chosen, prompt };

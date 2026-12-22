@@ -48,15 +48,30 @@ test("validate explicit efforts, exact model IDs and the shared system prompt", 
     expect(() => plan({ ...base, model, effort: "high" })).toThrow();
 });
 
-test("reject a mismatched Claude settings response before sending a case", () => {
-  const settings = JSON.stringify({
+function appliedEffort(effort: string) {
+  return JSON.stringify({
     type: "control_response",
     response: {
       subtype: "success",
       request_id: "effort",
-      response: { applied: { model: opus, effort: "high" } },
+      response: { applied: { model: opus, effort } },
     },
   });
+}
+
+test.each(["xhigh", "max"])(
+  "accept %s only for Claude and require the exact applied effort",
+  (effort) => {
+    const request = { action: "run", out: "results", effort };
+    expect(plan({ ...request, model: opus }).opts.effort).toBe(effort);
+    for (const model of [neon, astra]) expect(() => plan({ ...request, model })).toThrow("effort");
+    checkSettings(appliedEffort(effort), opus, effort);
+    expect(() => checkSettings(appliedEffort("high"), opus, effort)).toThrow("effort");
+  },
+);
+
+test("reject a mismatched Claude settings response before sending a case", () => {
+  const settings = appliedEffort("high");
   checkSettings(settings, opus, "high");
   expect(() => checkSettings(settings, opus, "medium")).toThrow("effort");
   expect(() => checkSettings(settings, "other", "high")).toThrow("model");

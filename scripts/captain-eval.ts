@@ -6,7 +6,7 @@ import { compare, loadReport, scores, summary, matrix } from "./captain-eval/res
 
 const usage = `bun scripts/captain-eval.ts list
 bun scripts/captain-eval.ts check
-bun scripts/captain-eval.ts run --model <full-model-id> --effort medium|high --out <new.jsonl>
+bun scripts/captain-eval.ts run --model <full-model-id> --effort medium|high|xhigh|max --out <new.jsonl>
     [--split dev|holdout|all | --case <id> ...] [--runs 1..10] [--prompt <captain.md>]
     [--workers simulate|record] [--resume-from <incomplete.jsonl>]
 bun scripts/captain-eval.ts summary <run.jsonl>
@@ -15,7 +15,8 @@ bun scripts/captain-eval.ts compare-workers <record.jsonl> <simulate.jsonl>
 bun scripts/captain-eval.ts compare <baseline.jsonl> <candidate.jsonl> [--allow-plugin-changes]
 
 Only run calls a provider. Use a Claude model ID, gemini-4-neon or gpt-6.3-astra.
-Defaults to simulated workers, the dev split and one repetition. Claude also supports default effort.`;
+Defaults to simulated workers, the dev split and one repetition.
+Only Claude accepts xhigh, max or an omitted effort. Neon and Astra require medium or high.`;
 
 function invoke(action: string, options: object = {}) {
   const result = spawnSync(

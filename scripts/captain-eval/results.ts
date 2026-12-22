@@ -6,13 +6,22 @@ export const COMMUNICATION = "user communication";
 const hash = z.string().regex(/^[a-f0-9]{64}$/u);
 const count = z.int().nonnegative();
 const id = z.string().regex(/^[a-z][a-z0-9-]*$/u);
-export const modelId = z
+const modelId = z
   .string()
   .regex(
     /^(?:claude-[a-z0-9-]+-\d+(?:-\d+)*|gemini-4-neon|gpt-6\.3-astra)$/u,
     "Supply a full supported model ID",
   );
-export const effort = z.enum(["medium", "high"]);
+// Run requests and persisted reports must agree on which efforts a driver can verify.
+export const modelSettings = z
+  .strictObject({
+    model: modelId,
+    effort: z.enum(["medium", "high", "xhigh", "max"]).optional(),
+  })
+  .refine(
+    ({ model, effort }) => model.startsWith("claude-") || effort === "medium" || effort === "high",
+    { path: ["effort"], message: "Supply --effort medium or high for Neon and Astra" },
+  );
 export const workerMode = z.enum(["record", "simulate"]);
 export type WorkerMode = z.infer<typeof workerMode>;
 export const maxWorkers = 3;
@@ -21,10 +30,8 @@ export type Policy = z.infer<typeof policy>;
 const workerStatus = z.enum(["complete", "partial", "rejected", "watching", "limit"]);
 export type WorkerStatus = z.infer<typeof workerStatus>;
 const sample = z.strictObject({ id, split: z.enum(["dev", "holdout"]), goal: z.string().min(1) });
-export const header = z.strictObject({
+export const header = modelSettings.safeExtend({
   version: z.literal(2),
-  model: modelId,
-  effort: effort.optional(),
   workers: workerMode.optional(),
   cli: z.string().min(1),
   revision: z.string().min(1),
