@@ -116,8 +116,9 @@ export function createWatch(deps: {
       return;
     }
     // Back from offline, or not read since bb started: the lease lapsed with it, so read
-    // once. A checkout that stays slow is read again on its back-off, not every tick.
-    if (!facet.read || facet.problem || local.seen(placement) === null) {
+    // once. One last found without a branch is read until it has one. A checkout that
+    // stays slow is read again on its back-off, not every tick.
+    if (!facet.read || facet.problem || local.seen(placement) !== "read") {
       if (facet.problem?.kind !== "host-slow" || local.due(placement))
         return yield* deps.refresh(threadId);
       // The lease keeps the host's change signals coming, and a signal reads at once.

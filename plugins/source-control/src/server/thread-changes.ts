@@ -425,8 +425,11 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
         force: options?.forceRemembered ?? true,
       });
     const { placement } = where;
-    // GitHub's answer does not wait for a slow or sleeping host.
-    const forgeFirst = yield* Effect.forkChild(forge.readForge(threadId, placement));
+    // GitHub's answer does not wait for a slow or sleeping host. A checkout last found
+    // without a branch has nothing to ask for until its read finds one again.
+    const forgeFirst = yield* Effect.forkChild(
+      local.gone(placement) === null ? forge.readForge(threadId, placement) : Effect.succeed(null),
+    );
     yield* local.readCheckout(placement);
     yield* local.settleBranch(threadId, placement);
     const keyBefore = yield* Fiber.join(forgeFirst);

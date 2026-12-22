@@ -1,22 +1,57 @@
 // @vitest-environment jsdom
 /** The row the strip holds while a thread is unread, drawn in a browser beside the strip that replaces it. */
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { cleanup } from "@testing-library/react";
 import { chromium, type Browser } from "playwright";
 import type { ComponentType } from "react";
 import { afterAll, beforeAll, expect, test } from "vitest";
 import { renderSlot, type PluginRpcTestHandlers } from "@get-bb/plugin-sdk/testing/app";
-import { makeCheckoutChange } from "../../test/builders.ts";
+import { makeBranch, makeCheckoutChange, makeKey, makeWorkspace } from "../../test/builders.ts";
 import { compileCss } from "../../test/compile-css.ts";
 import type { ThreadChange } from "../core/change.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
-import { StripSummary } from "./composer-strip.tsx";
+import { StripAction, StripSummary } from "./composer-strip.tsx";
 
 type Props = { threadId: string; environment: { id: string }; segments: never[] };
 type Handlers = PluginRpcTestHandlers<typeof sourceControlContract>;
 
-async function markup(row: ThreadChange, testId: string): Promise<string> {
+/** A pushed branch with no pull request, whose action is the tallest: Create PR and Ship to main. */
+const PUSHED = "feat/pushed";
+const shippable = makeCheckoutChange({
+  branch: PUSHED,
+  key: makeKey(PUSHED, "acme/api", "scott"),
+  localAt: 1000,
+  forgeAt: 1000,
+  pullRequest: null,
+  workspace: makeWorkspace({
+    checkedOut: PUSHED,
+    github: { repo: { owner: "acme", name: "api" }, headOwner: "scott" },
+    stacks: [
+      {
+        key: "s1",
+        branches: [
+          makeBranch({
+            name: PUSHED,
+            remote: { ref: `origin/${PUSHED}`, name: PUSHED },
+            status: "pushed",
+            push: "none",
+            commits: [{ id: "a".repeat(40), subject: "work", createdAt: null, conflicted: false }],
+          }),
+        ],
+      },
+    ],
+  }),
+});
+
+async function markup(
+  row: ThreadChange,
+  testId: string,
+  part: typeof StripSummary | typeof StripAction = StripSummary,
+): Promise<string> {
   const slot = renderSlot(
-    { component: StripSummary as unknown as ComponentType<Props> },
+    { component: part as unknown as ComponentType<Props> },
     { threadId: "thr_a", environment: { id: "env" }, segments: [] },
     {
       experimental_rpcContract: sourceControlContract,
@@ -24,22 +59,34 @@ async function markup(row: ThreadChange, testId: string): Promise<string> {
       rpc: { changeForThread: () => ({ thr_a: row }) } as Partial<Handlers> as Handlers,
     },
   );
-  const html = (await slot.findByTestId(testId)).outerHTML;
+  const found = await slot.findByTestId(testId);
+  // An action is drawn whole, around the button it is found by.
+  const html = part === StripAction ? slot.container.innerHTML : found.outerHTML;
   slot.unmount();
   cleanup();
   return html;
 }
 
+const CONTROLS_CSS = readFileSync(
+  resolve(dirname(fileURLToPath(import.meta.url)), "../../../../packages/ui/src/controls.css"),
+  "utf8",
+);
+
 let browser: Browser;
 let loading = "";
 let strip = "";
+let withAction = "";
 let css = "";
 
 beforeAll(async () => {
   loading = await markup({ state: "pending" }, "sc-strip-loading");
   strip = await markup(makeCheckoutChange(), "sc-strip");
+  withAction =
+    (await markup(shippable, "sc-strip")) +
+    (await markup(shippable, "sc-strip-ship-to-main", StripAction));
+  const classes = `<div class="flex items-center"></div>${loading}${strip}${withAction}`;
   // bb's touch type scale, which the strip's own text follows.
-  css = `${await compileCss(`<div class="flex items-center"></div>${loading}${strip}`)}
+  css = `${await compileCss(classes)}${CONTROLS_CSS}
 @media (pointer: coarse) { :root { --text-xs: 0.875rem; --text-xs--line-height: 1.25rem; } }`;
   browser = await chromium.launch();
 }, 120_000);
@@ -63,11 +110,19 @@ for (const [name, width, touch, height] of [
       // Each alone in its row: bb's card is at least 35px tall, which would hide a shorter one.
       await page.setContent(
         `<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><style>${css}</style></head>
-         <body style="margin:0;font-family:sans-serif"><div class="flex items-center">${loading}</div><div class="flex items-center">${strip}</div></body></html>`,
+         <body style="margin:0;font-family:sans-serif"><div class="flex items-center">${loading}</div><div class="flex items-center">${strip}</div><div id="with-action" class="flex items-center">${withAction}</div></body></html>`,
       );
       const heightOf = (id: string) =>
-        page.getByTestId(id).evaluate((el) => el.getBoundingClientRect().height);
+        page
+          .getByTestId(id)
+          .first()
+          .evaluate((el) => el.getBoundingClientRect().height);
       expect(await heightOf("sc-strip")).toBe(height);
+      // Beside its tallest action, the row stays as tall.
+      expect(await page.getByTestId("sc-strip-create-pr").isVisible()).toBe(true);
+      expect(await page.getByTestId("sc-strip-ship-to-main").isVisible()).toBe(true);
+      const row = page.locator("#with-action");
+      expect(await row.evaluate((el) => el.getBoundingClientRect().height)).toBe(height);
       expect(await heightOf("sc-strip-loading")).toBe(height);
     } finally {
       await context.close();

@@ -1792,6 +1792,75 @@ describe("host calls", () => {
         stop();
       });
 
+    for (const now of ["detached", "not-git"] as const)
+      test(`a thread that joins a read already in flight is told when it finds the checkout ${now}`, async () => {
+        vi.useFakeTimers();
+        const { host, harness, read, invalidations } = await readByAnother();
+        NOW_ON[now](host);
+        const first = refresh(harness, "thread-a");
+        await vi.advanceTimersByTimeAsync(10);
+        const stop = harness.behavior.experimental_watchRpc("changeForThread", {
+          key: "thread-a2",
+        });
+        await vi.advanceTimersByTimeAsync(10);
+        expect((await read("thread-a2")).state).toBe("checkout");
+        const published = invalidations().length;
+        // The shared read lands 40 ms after it began.
+        await vi.advanceTimersByTimeAsync(25);
+        await first;
+        expect(invalidations().slice(published)).toContain("thread:thread-a2");
+        expect((await read("thread-a2")).state).toBe("none");
+
+        host.detachedPaths = [];
+        host.checkouts = {};
+        await vi.advanceTimersByTimeAsync(21_000);
+        expect(await read("thread-a2")).toMatchObject({ branch: "scott/route-gh" });
+        stop();
+      });
+
+    test("a thread that joins the read that finds the branch back is told, and shows it", async () => {
+      vi.useFakeTimers();
+      const { host, run, harness, read, invalidations } = await readByAnother();
+      // Its branch is already recorded, so only the read itself can tell it.
+      await run("thread-a2");
+      NOW_ON.detached(host);
+      await run("thread-a");
+      host.detachedPaths = [];
+      const first = refresh(harness, "thread-a");
+      await vi.advanceTimersByTimeAsync(10);
+      const stop = harness.behavior.experimental_watchRpc("changeForThread", { key: "thread-a2" });
+      await vi.advanceTimersByTimeAsync(10);
+      expect((await read("thread-a2")).state).toBe("none");
+      const published = invalidations().length;
+      await vi.advanceTimersByTimeAsync(25);
+      await first;
+      expect(invalidations().slice(published)).toContain("thread:thread-a2");
+      await vi.advanceTimersByTimeAsync(21_000);
+      expect(await read("thread-a2")).toMatchObject({ branch: "scott/route-gh" });
+      stop();
+    });
+
+    for (const now of ["detached", "not-git"] as const)
+      test(`a watched checkout that is ${now} asks GitHub nothing, then once for the branch that returns`, async () => {
+        vi.useFakeTimers();
+        const { world, host, run, harness, checkout, hostCalls } = await readByAnother();
+        NOW_ON[now](host);
+        await run("thread-a");
+        const asked = world.ghCalls.length;
+        const reads = hostCalls("workspace").length;
+        const stop = harness.behavior.experimental_watchRpc("changeForThread", { key: "thread-a" });
+        await vi.advanceTimersByTimeAsync(65_000);
+        expect(hostCalls("workspace").length - reads).toBeGreaterThanOrEqual(3);
+        expect(world.ghCalls.slice(asked)).toEqual([]);
+
+        host.detachedPaths = [];
+        host.checkouts = {};
+        await vi.advanceTimersByTimeAsync(20_000);
+        expect(world.ghCalls.slice(asked)).toEqual(["scott/route-gh"]);
+        expect((await checkout("thread-a")).forge.read?.value?.number).toBe(482);
+        stop();
+      });
+
     test("a branch back on the checkout is announced after the read that found it", async () => {
       vi.useFakeTimers();
       const { host, run, harness, read, invalidations } = await readByAnother();

@@ -191,7 +191,6 @@ export function createLocalReads(deps: {
           const { hostId, path } = placement;
           const order = ++started;
           const fresh = useRetryKey ? crypto.randomUUID() : undefined;
-          const threads = store.threadsAt(hostId, path);
           let next: Facet<WorkspaceValue>;
           // A read that fails says nothing new about what is there.
           let found: CheckoutSeen = seen.get(id) ?? "read";
@@ -201,6 +200,8 @@ export function createLocalReads(deps: {
               ).pipe(Effect.result)
             : null;
           if (!land(id, order, answer?._tag === "Success" && answer.success.ok)) return;
+          // Listed once the host has answered: a thread can arrive, and join this read, while it runs.
+          const threads = store.threadsAt(hostId, path);
           const previous = store.local(hostId, path);
           if (answer === null) {
             next = failed(previous, offline(placement));
