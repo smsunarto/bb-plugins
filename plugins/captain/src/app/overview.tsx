@@ -725,7 +725,7 @@ function StandardAnswer(p: {
       ) : null}
       {item.kind === "note" ? (
         <>
-          <ReportPreview captainId={captainId} evidence={item.evidence} />
+          <ReportPreview captainId={captainId} files={item} />
           <NoteFooter captainId={captainId} item={item} onDismiss={dismiss} />
         </>
       ) : null}

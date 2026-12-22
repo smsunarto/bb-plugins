@@ -3,6 +3,7 @@ import { act, fireEvent, waitFor, within } from "@testing-library/react";
 import { experimental_PluginRpcCallError as PluginRpcCallError } from "@get-bb/plugin-sdk/app";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { PREVIEW_LIMIT } from "../contract/preview.ts";
+import type { FileChip } from "../contract/queue.ts";
 import * as A from "../../test/app-fixtures.ts";
 
 const { CAPTAIN } = A;
@@ -27,12 +28,18 @@ afterEach(() => {
 });
 
 const lost = () => Promise.reject(new TypeError("Failed to fetch"));
-const answers = (status: number) => async () => new Response(null, { status });
+const answers = (status: number, type = "image/png") => {
+  return async () => new Response(null, { status, headers: { "Content-Type": type } });
+};
+const refused = (
+  code: "transport_error" | "plugin_not_running" | "handler_error",
+  status?: number,
+) => new PluginRpcCallError({ code, message: "away", ...(status && { status }) });
 const never = () => new Promise<never>(() => {});
 
 /** One note per list of files, each showing them. */
 function mount(
-  lists: (string | object)[][],
+  lists: (string | { id?: string; chip: FileChip })[][],
   {
     check = answers(200) as () => Promise<Response>,
     reportPreview = (({ id }) => image(id)) as (i: Id) => unknown,
@@ -46,7 +53,8 @@ function mount(
       text: "Done " + i,
       task: "BBP-12",
     }),
-    evidence: ids.map((id) => (typeof id === "string" ? ref(id) : { ...ref("log"), ...id })),
+    evidence: ids.map((id) => ref(typeof id === "string" ? id : (id.id ?? "log"))),
+    evidenceChips: ids.map((id) => (typeof id === "string" ? null : id.chip)),
   }));
   const view = A.renderCaptainBanner(banner, {
     asks: second ? [{ ...A.makeAsk(), task: "BBP-12" }] : [],
@@ -125,6 +133,7 @@ test("a loading tile is a still, empty box of the final size, and a tap does not
   fireEvent.load(img);
   expect(tile(view)).toBe(box);
   expect(frame()).toBe(loading);
+  expect(img.className).not.toContain("invisible");
 });
 
 test("a slow image is one request, however long it takes", async () => {
@@ -161,7 +170,7 @@ test("files keep their own row, and late arrivals move no other tile", async () 
   // The unexpected file joins the other file and leaves its space empty.
   expect(row.children).toHaveLength(3);
   expect([row.children[0], row.children[2]]).toEqual([before[0], before[2]]);
-  expect(row.children[1]!.className).toContain("size-16");
+  expect(row.children[1]!.className).toContain("size-16 shrink-0");
   expect(row.children[1]!.textContent).toBe("");
   expect([...chips.children].map((chip) => chip.textContent)).toEqual([
     "log.txtTXT · 1 KB",
@@ -209,7 +218,7 @@ test("an image the server refuses is saved once with its status, only after ever
   const retry = await view.slot.findByLabelText("Retry evidence 1 of 1");
   expect(view.results()).toEqual([result("one", "HTTP 404")]);
   expect(view.status).toHaveBeenCalledTimes(1);
-  expect(retry.className).not.toMatch(/opacity-(?!0)\d|muted-foreground/u);
+  expect(retry.className).not.toMatch(/(^| )opacity-(?!0)\d|muted-foreground/u);
   await advance(10 * 60_000);
   expect(view.inputsOf("reportPreview")).toHaveLength(3);
   fireEvent.click(retry);
@@ -231,40 +240,193 @@ test("an outage that ends as the last try fails saves nothing", async () => {
   await saved(view, result("one"));
 });
 
-test.each([
-  ["the image", false],
-  ["the preview call", true],
-])("a connection lost for an hour during %s saves nothing and loads once back", async (_, rpc) => {
+/** Lets time pass while every image the page puts up fails. */
+async function failFor(view: View, seconds: number) {
+  for (let i = 0; i < seconds; i++) {
+    const img = view.slot.queryByRole("img");
+    if (img) fireEvent.error(img);
+    await advance(1000);
+  }
+}
+const lostCall = () => {
+  throw refused("transport_error");
+};
+test.each<[string, () => unknown, () => Promise<Response>]>([
+  ["the call finds no server", lostCall, lost],
+  [
+    "the plugin is restarting",
+    () => {
+      throw refused("plugin_not_running", 503);
+    },
+    answers(503, "application/json"),
+  ],
+  [
+    "the sign-in answers the call",
+    () => {
+      throw refused("handler_error", 401);
+    },
+    answers(401, "text/html"),
+  ],
+  ["the image finds no server", () => image("one"), lost],
+  ["a proxy answers 502", () => image("one"), answers(502)],
+  ["a proxy answers 503", () => image("one"), answers(503)],
+  ["a proxy answers 504", () => image("one"), answers(504)],
+])("while %s, a file keeps trying slowly and loads once it can", async (_, call, check) => {
   let up = false;
   const view = mount([["one"]], {
-    check: () => (up ? answers(200)() : lost()),
+    check: () => (up ? answers(200)() : check()),
+    reportPreview: ({ id }) => (up ? image(id) : call()),
+  });
+  await failFor(view, 10);
+  await view.slot.findByText("Retry");
+  const asked = view.inputsOf("reportPreview").length;
+  await failFor(view, 10 * 60);
+  const tries = view.inputsOf("reportPreview").length - asked;
+  expect(tries).toBeGreaterThan(20);
+  expect(tries).toBeLessThanOrEqual(40);
+  expect(view.results()).toEqual([]);
+  // The browser never says it was offline.
+  up = true;
+  for (let i = 0; i < 16; i++) await advance(1000);
+  fireEvent.load(view.slot.getByRole("img"));
+  await saved(view, result("one"));
+  expect(view.slot.queryByText("Retry")).toBeNull();
+});
+
+test.each<[string, boolean]>([
+  ["the preview call", true],
+  ["the status check", false],
+])("coming online during %s starts over at once", async (_, call) => {
+  const doomed = A.deferred<never>();
+  let up = false;
+  let calls = 0;
+  const view = mount([["one"]], {
+    check: () => (up ? answers(200)() : doomed.promise),
     reportPreview: ({ id }) => {
-      if (rpc && !up) throw new PluginRpcCallError({ code: "transport_error", message: "offline" });
+      if (up || !call) return image(id);
+      return ++calls < 3 ? lostCall() : doomed.promise;
+    },
+  });
+  if (call) {
+    await waitFor(() => expect(calls).toBe(1));
+    await advance(1000);
+    await advance(4000);
+    expect(calls).toBe(3);
+  } else {
+    await failImage(view);
+    await waitFor(() => expect(view.status).toHaveBeenCalledTimes(1));
+  }
+  up = true;
+  await comeOnline();
+  const img = await find(view);
+  // The old request fails after the new one began, and changes nothing.
+  await act(async () => doomed.reject(refused("transport_error")));
+  expect(await find(view)).toBe(img);
+  fireEvent.load(img);
+  await saved(view, result("one"));
+});
+
+test.each<[string, () => Promise<Response>]>([
+  [
+    "a sign-in redirect",
+    // What a browser returns for a redirect it was told not to follow.
+    async () =>
+      ({ type: "opaqueredirect", status: 0, headers: new Headers(), body: null }) as Response,
+  ],
+  ["an HTML page", answers(200, "text/html; charset=utf-8")],
+  ["the sign-in page", answers(401, "text/html; charset=utf-8")],
+  ["the sign-in error", answers(401, "application/json")],
+])("%s in place of an image is not saved as the image's failure", async (_, check) => {
+  const view = mount([["one"]], { check });
+  await find(view);
+  await failFor(view, 60);
+  expect(view.slot.getByText("Retry")).toBeTruthy();
+  expect(view.status.mock.calls.length).toBeGreaterThan(2);
+  expect(view.results()).toEqual([]);
+  for (const [, init] of view.status.mock.calls) expect(init?.redirect).toBe("manual");
+});
+
+/** The buttons of two places that show the same file. */
+async function twoPlaces(view: View) {
+  fireEvent.click(await view.slot.findByText(/related note/u));
+  await waitFor(() => expect(view.slot.getAllByAltText("Report evidence 1 of 1")).toHaveLength(2));
+  return view.slot
+    .getAllByLabelText("Open evidence 1 of 1")
+    .map((button) => within(button.parentElement!));
+}
+
+test("an image stays visible when the same file fails in another place", async () => {
+  const view = mount([["one"], ["one"]], { check: answers(404) });
+  const [a, b] = await twoPlaces(view);
+  const shown = a!.getByRole("img");
+  fireEvent.load(shown);
+  for (let i = 0; i < 3; i++) {
+    fireEvent.error(await b!.findByRole("img"));
+    if (i < 2) await advance(4000);
+  }
+  await b!.findByText("Retry");
+  // Opening it renders the place again.
+  fireEvent.click(a!.getByRole("button"));
+  expect(a!.getByRole("img")).toBe(shown);
+  expect(shown.className).not.toContain("invisible");
+});
+
+test("an image shown before paints at once, and still clears a failure saved since", async () => {
+  const first = mount([["one"]]);
+  fireEvent.load(await find(first));
+  first.slot.unmount();
+  const again = mount([["one"]]);
+  const img = await find(again);
+  expect(img.className).not.toContain("invisible");
+  fireEvent.load(img);
+  await saved(again, result("one"));
+  expect(again.inputsOf("reportPreview")).toEqual([]);
+});
+
+test("a file listed as a chip shows as one, whatever it was earlier", async () => {
+  const gone = { fileName: "proof.png", mime: "image/png", size: null };
+  const first = mount([["one"]]);
+  fireEvent.load(await find(first));
+  first.slot.unmount();
+  // Its image is gone from the server.
+  const second = mount([[{ id: "one", chip: gone }]], {
+    reportPreview: () => ({ ...gone, kind: "file", url: null, reason: "unavailable" }),
+  });
+  const title = () => second.slot.getByText("proof.png").parentElement!.title;
+  await waitFor(() => expect(title()).toContain("Unavailable locally"));
+  expect(second.slot.getByText("proof.png").closest("a")).toBeNull();
+  second.slot.unmount();
+  // The image is back.
+  const third = mount([["one"]]);
+  expect(third.slot.queryByText("proof.png")).toBeNull();
+  fireEvent.load(await find(third));
+  expect(tile(third).hasAttribute("disabled")).toBe(false);
+});
+
+test("Retry looks the same on a tile and on a chip, and the tile keeps its frame", async () => {
+  const view = mount([["one", { chip: log }]], {
+    check: answers(404),
+    reportPreview: ({ id }) => {
+      if (id === "log") throw new Error("Refused");
       return image(id);
     },
   });
-  if (rpc) {
-    await waitFor(() => expect(view.inputsOf("reportPreview")).toHaveLength(1));
-    await advance(1000);
-    await advance(4000);
-  } else await failImage(view);
-  await view.slot.findByText("Retry");
-  await advance(60 * 60_000);
-  expect(view.inputsOf("reportPreview")).toHaveLength(3);
-  expect(view.results()).toEqual([]);
-  up = true;
-  await comeOnline();
-  fireEvent.load(await find(view));
-  await saved(view, result("one"));
+  await find(view, "1 of 2");
+  const frame = tile(view, "1 of 2").className;
+  await failImage(view, "1 of 2");
+  const button = await view.slot.findByLabelText("Retry evidence 1 of 2");
+  expect(button.className).toBe(frame);
+  const labels = view.slot.getAllByText("Retry");
+  expect(labels).toHaveLength(2);
+  for (const label of labels) {
+    expect(label.className).toContain("text-warning-text");
+    expect(label.className).not.toContain("text-muted-foreground");
+  }
 });
 
 test("a retry in one place works whatever another place shows for the same file", async () => {
   const view = mount([["one"], ["one"]], { check: answers(404) });
-  fireEvent.click(await view.slot.findByText(/related note/u));
-  await waitFor(() => expect(view.slot.getAllByAltText("Report evidence 1 of 1")).toHaveLength(2));
-  const [a, b] = view.slot
-    .getAllByLabelText("Open evidence 1 of 1")
-    .map((button) => within(button.parentElement!));
+  const [a, b] = await twoPlaces(view);
   for (let i = 0; i < 3; i++) {
     fireEvent.error(await a!.findByRole("img"));
     if (i < 2) await advance(4000);
@@ -279,7 +441,7 @@ test("a retry in one place works whatever another place shows for the same file"
   expect(b!.getByRole("button").hasAttribute("disabled")).toBe(true);
   fireEvent.load(waiting);
   expect(b!.getByRole("button").hasAttribute("disabled")).toBe(false);
-  await saved(view, result("one", "HTTP 404"), result("one"));
+  await saved(view, result("one", "HTTP 404"), result("one"), result("one"));
 });
 
 test.each<[string, (view: View) => Promise<unknown>]>([
@@ -291,6 +453,7 @@ test.each<[string, (view: View) => Promise<unknown>]>([
   const late = A.deferred<Response>();
   const preview = A.deferred<unknown>();
   const early = _ === "while the preview call is out";
+  const loading = _ === "while the image loads";
   const added = vi.spyOn(window, "addEventListener");
   const view = mount([["one"]], {
     check: () => late.promise,
@@ -299,7 +462,10 @@ test.each<[string, (view: View) => Promise<unknown>]>([
   await waitFor(() => expect(view.inputsOf("reportPreview")).toHaveLength(1));
   await reach(view);
   const online = added.mock.calls.filter(([type]) => type === "online");
-  expect(online.length > 0).toBe(!early && _ !== "while the image loads");
+  const listening = online.filter(
+    ([, , options]) => !(options as { signal: AbortSignal }).signal.aborted,
+  );
+  expect(listening).toHaveLength(loading ? 0 : 1);
   const asked = view.inputsOf("reportPreview").length;
   view.slot.unmount();
   expect(online.every(([, , options]) => (options as { signal: AbortSignal }).signal.aborted)).toBe(
@@ -338,10 +504,15 @@ test.each([
   await saved(view, result("one", "not allowed"));
 });
 
-test("an image declared over the size cap is refused before any request", async () => {
-  const view = mount([["one"]], {
-    reportPreview: () => ({ ...image("one"), size: PREVIEW_LIMIT + 1 }),
-  });
+test.each([
+  ["over the size cap", PREVIEW_LIMIT + 1],
+  ["empty", 0],
+  ["of a negative size", -1],
+  ["of a fractional size", 1.5],
+  ["of no size", undefined],
+  ["of a size that is not a number", Number.NaN],
+])("an image declared %s is refused before any request", async (_, size) => {
+  const view = mount([["one"]], { reportPreview: () => ({ ...image("one"), size }) });
   await view.slot.findByText("Retry");
   expect(view.slot.queryByRole("img")).toBeNull();
   expect(view.status).not.toHaveBeenCalled();

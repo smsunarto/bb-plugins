@@ -1,6 +1,8 @@
 import { readFile, rm, writeFile } from "node:fs/promises";
 import { expect, test, vi } from "vitest";
-import { withChips } from "./report-files.ts";
+import type { AskItem, NoteItem } from "../contract/queue.ts";
+import { z } from "zod";
+import { evidenceFiles } from "./report-files.ts";
 import { PREVIEW_FAILED, PREVIEW_LIMIT } from "../contract/preview.ts";
 import { uuid, v2Session } from "../../test/tasks-v2-fake.ts";
 
@@ -58,14 +60,14 @@ const key = (id: number) => "preview:" + uuid(id);
 
 test("a failure saves and logs its reason, and the banner says one short thing", async () => {
   const s = await reportWithImages();
-  await s.fails(81, "HTTP 502");
+  await s.fails(81, "HTTP 500");
   await s.fails(82, "decode failed");
   expect(s.saved()).toEqual({
-    [key(81)]: "Could not load image: HTTP 502",
+    [key(81)]: "Could not load image: HTTP 500",
     [key(82)]: "Could not load image: decode failed",
   });
   expect(s.logged().map((e) => e.message)).toEqual([
-    `Report ${s.row} image ${uuid(81)} did not load: HTTP 502`,
+    `Report ${s.row} image ${uuid(81)} did not load: HTTP 500`,
     `Report ${s.row} image ${uuid(82)} did not load: decode failed`,
   ]);
   expect(JSON.stringify(s.logged())).not.toContain(s.file(81).token);
@@ -145,12 +147,14 @@ test("only files that never show as images are named before their preview", asyn
       json(id),
       JSON.stringify({ ...JSON.parse(await readFile(json(id), "utf8")), ...change }),
     );
-  const deps = { ...s.host.server, bb: s.host.bb } as unknown as Parameters<typeof withChips>[0];
+  const deps = { ...s.host.server, bb: s.host.bb } as unknown as Parameters<
+    typeof evidenceFiles
+  >[0];
   const chips = async () =>
-    (await withChips(deps, s.captainId, [81, 82, 83].map(s.file)))!.map(({ chip }) => chip);
+    (await evidenceFiles(deps, s.captainId, [81, 82, 83].map(s.file))).evidenceChips;
   // A damaged image still shows as an image, with Retry.
   await writeFile(s.bin(81), "xxxxxxxx");
-  expect(await chips()).toEqual([undefined, undefined, undefined]);
+  expect(await chips()).toEqual([null, null, null]);
   await describe(81, { fileName: "log.json" });
   await describe(82, { size: PREVIEW_LIMIT + 1 });
   await rm(json(83));
@@ -159,7 +163,7 @@ test("only files that never show as images are named before their preview", asyn
     { fileName: "two.png", mime: "image/png", size: PREVIEW_LIMIT + 1 },
     { fileName: "three.png", mime: "image/png", size: null },
   ]);
-  expect(await withChips(deps, s.captainId, undefined)).toBeUndefined();
+  expect(await evidenceFiles(deps, s.captainId, undefined)).toEqual({});
 });
 
 test("a reload drops stale failures of intact images once, and keeps every other", async () => {
@@ -190,6 +194,12 @@ test.each([
   ["a trailing space", "HTTP 502 "],
   ["a trailing newline", "HTTP 502\n"],
   ["an exponent", "HTTP 5e2"],
+  // Something in front of bb answered, or its plugin was restarting.
+  ["a sign-in", "HTTP 401"],
+  ["a proxy's 502", "HTTP 502"],
+  ["a restart's 503", "HTTP 503"],
+  ["a proxy's 504", "HTTP 504"],
+  ["a proxy's own code", "HTTP 530"],
   ["text after a known reason", "decode failed: https://scott.example/?token=x"],
   ["nothing", ""],
 ])("an unknown failure reason is neither saved nor logged: %s", async (_, reason) => {
@@ -198,9 +208,74 @@ test.each([
   expect(s.saved()).toEqual({});
   expect(s.logged()).toEqual([]);
   await s.fails(81, "HTTP 100");
-  await s.fails(82, "HTTP 599");
+  await s.fails(82, "HTTP 501");
   expect(Object.values(s.saved())).toEqual([
     "Could not load image: HTTP 100",
-    "Could not load image: HTTP 599",
+    "Could not load image: HTTP 501",
   ]);
+});
+
+test("a page still running the bundle from before BBP-157 can ask for its file chips", async () => {
+  const s = await reportWithImages();
+  const { captainId } = s;
+  await rm(s.bin(82).replace(/bin$/u, "json"));
+  await s.ok(["post", "BBP-3 is done", "--kind", "result", "--task", "BBP-3"]);
+  const { items } = (await s.rpc("notes", { captainId })) as { items: NoteItem[] };
+  const { evidence, evidenceChips } = items[0]!;
+  expect(evidenceChips).toEqual([
+    null,
+    { fileName: "two.png", mime: "image/png", size: null },
+    null,
+  ]);
+  // That bundle checks this input itself too, so the server cannot relax it from here.
+  const input = z.strictObject({ captainId: z.string(), token: z.string(), id: z.string() });
+  const kinds = evidence!.map(async (ref) => {
+    const sent = input.parse({ captainId, ...ref });
+    return ((await s.host.callRpc("reportPreview", sent)) as { kind: string }).kind;
+  });
+  expect(await Promise.all(kinds)).toEqual(["image", "file", "image"]);
+});
+
+test.each([
+  ["text that is not JSON", "[oops"],
+  ["an empty text", ""],
+  ["a list with a number", '[1,"UUID"]'],
+  ["an object", '{"a":"UUID"}'],
+  ["a bare string", '"UUID"'],
+  ["null", "null"],
+])("a report whose declared files are %s keeps the other notes and asks", async (_, declared) => {
+  const s = await reportWithImages();
+  const { captainId } = s;
+  const other = await s.dispatch("BBP-4");
+  await s.ok(["report", "BBP-4", "--body", "Final: done", "--attach", "/four.png"], other);
+  await s.ok(["post", "BBP-3 is done", "--kind", "result", "--task", "BBP-3"]);
+  await s.ok(["post", "BBP-4 is done", "--kind", "result", "--task", "BBP-4"]);
+  for (const n of [3, 4])
+    s.store().openAsk({
+      captainId,
+      kind: "ship",
+      issueId: uuid(n),
+      taskKey: "BBP-" + n,
+      text: "Ship it?",
+      detail: "Ready",
+      options: ["Ship"],
+      askedAt: Date.now(),
+    });
+  /** The files each task's note or ask shows. */
+  const evidence = async (method: "notes" | "asks") => {
+    const { items } = (await s.rpc(method, { captainId })) as { items: (NoteItem | AskItem)[] };
+    return Object.fromEntries(
+      items.map((item) => [item.task, item.evidence?.map(({ id }) => id) ?? []]),
+    );
+  };
+  const intact = { "BBP-3": [uuid(81), uuid(82), uuid(83)], "BBP-4": [expect.any(String)] };
+  expect(await evidence("notes")).toEqual(intact);
+  expect(await evidence("asks")).toEqual(intact);
+  s.host.bb.storage
+    .database()
+    .prepare("UPDATE crew_reports SET declared=? WHERE lookup_token=?")
+    .run(declared.replace("UUID", uuid(81)), s.file(81).token);
+  expect(await evidence("notes")).toEqual({ ...intact, "BBP-3": [] });
+  expect(await evidence("asks")).toEqual({ ...intact, "BBP-3": [] });
+  await expect(s.preview(81)).rejects.toThrow("Attachment not in this report");
 });

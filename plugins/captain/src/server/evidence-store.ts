@@ -4,6 +4,7 @@ import { join, resolve, sep } from "node:path";
 import { z } from "zod";
 import { PREVIEW_FAILED, PREVIEW_LIMIT } from "../contract/preview.ts";
 import type { CommandDeps } from "./commands/deps.ts";
+import { parseColumn } from "./store/references.ts";
 
 type BB = CommandDeps["bb"];
 type Store = CommandDeps["store"];
@@ -84,8 +85,9 @@ export function mimeFor(name: string) {
 export function authorized(store: Store, captainId: string, token: string, id: string) {
   if (![captainId, token, id].every(safe)) return;
   const row = store.reportByToken(captainId, token);
-  if (row?.declared && z.array(z.string()).parse(JSON.parse(row.declared)).includes(id)) return row;
-  return undefined;
+  return row && parseColumn(row.declared ?? null, z.array(z.string()))?.includes(id)
+    ? row
+    : undefined;
 }
 async function readRecord(bb: BB, token: string, id: string) {
   if (!safe(token) || !safe(id)) return;

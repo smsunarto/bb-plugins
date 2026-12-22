@@ -1,15 +1,14 @@
 import { Icon } from "@bb-plugins/ui/icon";
 import { useDeckPreview } from "./triage-deck.tsx";
 import { useEffect, useRef, useState } from "react";
-import { TapButton } from "./banner-dismiss.tsx";
 import {
   experimental_ImageLightbox as ImageLightbox,
   experimental_PluginRpcCallError as PluginRpcCallError,
 } from "@get-bb/plugin-sdk/app";
 import { FOCUS_OUTLINE } from "./banner-tokens.ts";
 import { useCaptainMutation } from "./rpc-hooks.ts";
-import type { EvidenceRef } from "../contract/queue.ts";
-import { PREVIEW_LIMIT, type PreviewFailure } from "../contract/preview.ts";
+import type { Evidence, EvidenceRef, FileChip as Chip } from "../contract/queue.ts";
+import { answeredElsewhere, PREVIEW_LIMIT, type PreviewFailure } from "../contract/preview.ts";
 
 function allowed(url: string | null) {
   return url?.startsWith("/api/v1/plugins/captain/http/evidence?") ||
@@ -17,31 +16,47 @@ function allowed(url: string | null) {
     ? url
     : null;
 }
+const validSize = (size: number) => Number.isSafeInteger(size) && size > 0 && size <= PREVIEW_LIMIT;
 
-type Chip = NonNullable<EvidenceRef["chip"]>;
 type Loaded = { url: string | null; chip: Chip | null };
-// What a file turned out to be, so a card shown again starts from it. The browser keeps the pixels.
+// Images this page has shown, so a card shown again paints them at once from the browser's cache.
 const known = new Map<string, Loaded>();
 export const clearPreviewCache = () => known.clear();
 const cacheKey = (captainId: string, ref: EvidenceRef) => `${captainId}:${ref.token}:${ref.id}`;
 
-/** Before the second and the third try. */
+/** After the first and the second failed try. */
 const WAITS_MS = [1000, 4000];
+/** After every later one, until the server answers. */
+const OUTAGE_WAIT_MS = 15_000;
 type Step = "loading" | "waiting" | "checking" | "failed" | "ready";
-type State = { step: Step; tries: number; file: Loaded | null };
-const FRESH: State = { step: "loading", tries: 0, file: null };
+type State = {
+  step: Step;
+  /** Failed tries so far. */
+  tries: number;
+  file: Loaded | null;
+  /** The server served the image after its last failure, so one more failure is the image's own. */
+  answered: boolean;
+};
+const FRESH: State = { step: "loading", tries: 0, file: null, answered: false };
 
-/** The bb server was not reached, or a proxy in front of it answered instead. */
+/** The bb server was not reached, or something in front of it answered instead. */
 const unreached = (error: unknown) =>
   error instanceof PluginRpcCallError &&
-  (error.code === "transport_error" || [502, 503, 504].includes(error.status ?? 0));
+  (error.code === "transport_error" ||
+    error.code === "invalid_response" ||
+    answeredElsewhere(error.status ?? 0));
 
-/** The status behind a failed `<img>`, which does not say. Null when the server cannot be reached. */
+/** The status behind a failed `<img>`, which does not say. Null when the server was not reached. */
 const statusOf = (url: string, signal: AbortSignal) =>
-  fetch(url, { signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]) }).then(
-    ({ status, body }) => {
+  fetch(url, {
+    redirect: "manual",
+    signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
+  }).then(
+    ({ status, type, headers, body }) => {
       void body?.cancel();
-      return status;
+      // A sign-in redirect, or a page where the image should be.
+      const page = type === "opaqueredirect" || headers.get("Content-Type")?.includes("text/html");
+      return page || answeredElsewhere(status) ? null : status;
     },
     () => null,
   );
@@ -50,17 +65,19 @@ const statusOf = (url: string, signal: AbortSignal) =>
  * One file in one place. A try asks the server what the file is, then an `<img>` loads
  * it. Nothing interrupts a try: a slow image keeps its one request.
  */
-function useFile(captainId: string, ref: EvidenceRef) {
+function useFile(captainId: string, ref: EvidenceRef, start?: Loaded) {
   const { token, id } = ref;
-  const key = cacheKey(captainId, ref);
-  const [state, setState] = useState<State>(() => {
-    const file = known.get(key);
-    return file ? { step: file.chip ? "ready" : "loading", tries: 0, file } : FRESH;
-  });
+  const [state, setState] = useState<State>(() =>
+    start ? { ...FRESH, step: start.chip ? "ready" : "loading", file: start } : FRESH,
+  );
+  const { step, tries, file, answered } = state;
+  /** The browser has the image, or is loading it. */
+  const placed = !!file && (step === "loading" || step === "ready");
   const request = useCaptainMutation("reportPreview").mutate;
   const report = useCaptainMutation("reportPreviewResult").mutate;
   const save = (result: { loaded: true } | { loaded: false; reason: PreviewFailure }) =>
     void report({ captainId, token, id, ...result }).catch(() => undefined);
+  const wait = () => setState({ ...FRESH, step: "waiting", tries: tries + 1 });
   function fail(reason: PreviewFailure | null) {
     setState({ ...state, step: "failed" });
     if (reason) save({ loaded: false, reason });
@@ -74,42 +91,37 @@ function useFile(captainId: string, ref: EvidenceRef) {
       const result = await request({ captainId, token, id });
       if (signal.aborted) return;
       const url = allowed(result.url);
-      if (result.kind === "file") {
-        const file = { url, chip: result };
-        known.set(key, file);
-        setState({ ...state, step: "ready", file });
-      } else if (!url || result.size > PREVIEW_LIMIT) fail("not allowed");
+      if (result.kind === "file")
+        setState({ ...state, step: "ready", file: { url, chip: result } });
+      else if (!url || !validSize(result.size)) fail("not allowed");
       else setState({ ...state, file: { url, chip: null } });
     } catch (error) {
       if (signal.aborted) return;
-      if (unreached(error) && state.tries < WAITS_MS.length)
-        setState({ ...state, step: "waiting" });
+      if (unreached(error)) wait();
       else fail(null);
     }
   }
   async function check(url: string, signal: AbortSignal) {
     const status = await statusOf(url, signal);
     if (signal.aborted) return;
-    if (status === null) fail(null);
+    if (status === null) wait();
     else if (status >= 400) fail(`HTTP ${status}`);
-    else if (state.tries > WAITS_MS.length) fail("decode failed");
+    else if (answered) fail("decode failed");
     // It answers now, so one more try tells a passed outage from a broken image.
-    else setState({ ...state, step: "loading", tries: state.tries + 1 });
+    else setState({ ...state, step: "loading", answered: true });
   }
   useEffect(() => {
     const end = new AbortController();
     const { signal } = end;
-    const { step, tries, file } = state;
     let timer: ReturnType<typeof setTimeout> | undefined;
     if (step === "loading" && !file) void ask(signal);
     if (step === "checking") void check(file!.url!, signal);
     if (step === "waiting")
       timer = setTimeout(
-        () => setState({ step: "loading", tries: tries + 1, file: null }),
-        WAITS_MS[tries],
+        () => setState({ ...state, step: "loading" }),
+        WAITS_MS[tries - 1] ?? OUTAGE_WAIT_MS,
       );
-    if (step === "waiting" || step === "failed")
-      window.addEventListener("online", () => setState(FRESH), { signal });
+    if (!placed) window.addEventListener("online", () => setState(FRESH), { signal });
     return () => {
       clearTimeout(timer);
       end.abort();
@@ -118,28 +130,33 @@ function useFile(captainId: string, ref: EvidenceRef) {
   }, [state]);
 
   return {
-    ...state,
-    /** Shown before, so the browser can paint it at once. */
-    shown: known.has(key),
+    step,
+    file,
+    placed,
+    /** Shows Retry: the file failed, or the server has been away for longer than a moment. */
+    failed: step === "failed" || (!placed && tries > WAITS_MS.length),
     retry: () => setState(FRESH),
     onLoad() {
-      if (state.step !== "loading") return;
+      if (step !== "loading") return;
       setState({ ...state, step: "ready" });
-      if (known.has(key)) return;
-      known.set(key, state.file!);
+      known.set(cacheKey(captainId, ref), file!);
+      // Any page may have saved a failure since this one last showed the image.
       save({ loaded: true });
     },
     onError() {
-      known.delete(key);
-      setState({ ...state, step: state.tries < WAITS_MS.length ? "waiting" : "checking" });
+      known.delete(cacheKey(captainId, ref));
+      if (tries < WAITS_MS.length) wait();
+      else setState({ ...state, step: "checking" });
     },
   };
 }
 
-function FileChip({ captainId, file }: { captainId: string; file: EvidenceRef }) {
-  const { file: loaded, step, retry } = useFile(captainId, file);
-  const failed = step === "failed";
-  const { fileName, mime, size } = (loaded?.chip ?? file.chip)!;
+/** A failed file says Retry in the same ink, as a tile or as a chip. */
+const RETRY_INK = "text-warning-text";
+type ChipProps = { captainId: string; file: EvidenceRef; chip: Chip; start?: Loaded | undefined };
+function FileChip({ captainId, file, chip, start }: ChipProps) {
+  const { file: loaded, failed, retry } = useFile(captainId, file, start);
+  const { fileName, mime, size } = loaded?.chip ?? chip;
   const url = loaded?.url;
   const ext = fileName.includes(".") ? fileName.split(".").pop() : "";
   const type = ext && /^[a-z0-9]{1,8}$/iu.test(ext) ? ext.toUpperCase() : "FILE";
@@ -154,7 +171,9 @@ function FileChip({ captainId, file }: { captainId: string; file: EvidenceRef })
       <span className="min-w-0 truncate" title={title}>
         {fileName}
       </span>
-      <span className="shrink-0 whitespace-nowrap text-muted-foreground">
+      <span
+        className={"shrink-0 whitespace-nowrap " + (failed ? RETRY_INK : "text-muted-foreground")}
+      >
         {failed ? "Retry" : label}
       </span>
     </>
@@ -194,40 +213,32 @@ type TileProps = {
   number: string;
   open: (button: HTMLButtonElement) => void;
   onReady: (src: string) => void;
-  onChip: () => void;
+  onChip: (file: Loaded) => void;
 };
 function ImageTile({ captainId, file: ref, number, open, onReady, onChip }: TileProps) {
-  const { step, tries, file, shown, retry, onLoad, onError } = useFile(captainId, ref);
+  const [start] = useState(() => known.get(cacheKey(captainId, ref)));
+  const { step, file, placed, failed, retry, onLoad, onError } = useFile(captainId, ref, start);
   const src = file?.chip ? null : file?.url;
-  useEffect(() => {
-    if (step !== "ready") return;
-    if (src) onReady(src);
-    else onChip();
-    // oxlint-disable-next-line react-hooks/exhaustive-deps -- tells the row once
-  }, [step]);
-  if (step === "failed")
-    return (
-      <TapButton
-        className={TILE + " px-1 text-warning-text"}
-        aria-label={"Retry evidence " + number}
-        onClick={retry}
-      >
-        <span className="min-w-0 truncate">Retry</span>
-      </TapButton>
-    );
   const ready = step === "ready";
+  useEffect(() => {
+    if (!ready) return;
+    if (src) onReady(src);
+    else onChip(file!);
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- tells the row once
+  }, [ready]);
   return (
     <button
       type="button"
-      disabled={!ready}
+      disabled={!ready && !failed}
       className={TILE + " relative enabled:hover:opacity-90 " + FOCUS_OUTLINE}
-      aria-label={"Open evidence " + number}
-      onClick={(event) => open(event.currentTarget)}
+      aria-label={(failed ? "Retry" : "Open") + " evidence " + number}
+      onClick={(event) => (failed ? retry() : open(event.currentTarget))}
     >
-      {src && (ready || step === "loading") && (
+      {failed && <span className={"text-xs " + RETRY_INK}>Retry</span>}
+      {src && placed && (
         <img
-          key={tries}
-          className={"size-full object-cover" + (shown ? "" : " invisible")}
+          // An image shown before paints at once. Any other stays hidden until it is whole.
+          className={"size-full object-cover" + (ready || file === start ? "" : " invisible")}
           src={src}
           alt={"Report evidence " + number}
           onLoad={onLoad}
@@ -238,51 +249,46 @@ function ImageTile({ captainId, file: ref, number, open, onReady, onChip }: Tile
   );
 }
 
-type PreviewProps = { captainId: string; evidence: EvidenceRef[] };
-export function ReportPreview({
-  captainId,
-  evidence,
-}: {
-  captainId: string;
-  evidence: EvidenceRef[] | undefined;
-}) {
+export function ReportPreview({ captainId, files }: { captainId: string; files: Evidence }) {
+  const { evidence, evidenceChips = [] } = files;
   if (!evidence?.length) return null;
   // An updated list may replace a file while its request is outstanding.
   return (
     <PreviewFiles
-      key={JSON.stringify([captainId, evidence])}
+      key={JSON.stringify([captainId, evidence, evidenceChips])}
       captainId={captainId}
       evidence={evidence}
+      named={evidenceChips}
     />
   );
 }
-function PreviewFiles({ captainId, evidence }: PreviewProps) {
+type PreviewProps = { captainId: string; evidence: EvidenceRef[]; named: (Chip | null)[] };
+function PreviewFiles({ captainId, evidence, named }: PreviewProps) {
   const [active, select] = useState<number | null>(null);
   const [images, setImages] = useState<Record<number, string>>({});
-  // The server names the chips up front, so both rows have their final shape at once.
-  const [chips] = useState(() =>
-    evidence.flatMap((ref, i) =>
-      ref.chip || known.get(cacheKey(captainId, ref))?.chip ? [i] : [],
-    ),
-  );
   // An expected image that turned out to be a file joins the chips and leaves its space empty.
-  const [late, setLate] = useState<number[]>([]);
+  const [late, setLate] = useState<ReadonlyMap<number, Loaded>>(new Map());
   const opener = useRef<HTMLButtonElement>(null);
   useDeckPreview(active !== null);
 
   const count = evidence.length;
-  const tiles = evidence.flatMap((_, i) => (chips.includes(i) ? [] : [i]));
-  const last = Math.max(...tiles.filter((i) => !late.includes(i)));
+  // The server names the chips up front, so both rows have their final shape at once.
+  const tiles = evidence.flatMap((_, i) => (named[i] ? [] : [i]));
+  const last = Math.max(...tiles.filter((i) => !late.has(i)));
+  const chips = [
+    ...named.flatMap((chip, i) => (chip ? [{ i, chip, start: undefined }] : [])),
+    ...[...late].map(([i, start]) => ({ i, chip: start.chip!, start })),
+  ];
   const loaded = Object.keys(images).map(Number);
   const pos = active === null ? -1 : loaded.indexOf(active);
   const row = "flex min-w-0 max-w-full flex-wrap items-center gap-1.5";
   return (
     <div className="col-span-full flex w-full min-w-0 basis-full flex-col items-start gap-1.5">
-      {tiles.length > late.length && (
+      {last >= 0 && (
         <div className={row}>
           {tiles.map((i) =>
-            late.includes(i) ? (
-              i < last && <span key={i} aria-hidden className="size-16" />
+            late.has(i) ? (
+              i < last && <span key={i} aria-hidden className="size-16 shrink-0" />
             ) : (
               <ImageTile
                 key={i}
@@ -294,16 +300,16 @@ function PreviewFiles({ captainId, evidence }: PreviewProps) {
                   select(i);
                 }}
                 onReady={(src) => setImages((old) => ({ ...old, [i]: src }))}
-                onChip={() => setLate((old) => [...old, i])}
+                onChip={(file) => setLate((old) => new Map(old).set(i, file))}
               />
             ),
           )}
         </div>
       )}
-      {chips.length + late.length > 0 && (
+      {chips.length > 0 && (
         <div className={row}>
-          {[...chips, ...late].map((i) => (
-            <FileChip key={i} captainId={captainId} file={evidence[i]!} />
+          {chips.map(({ i, ...chip }) => (
+            <FileChip key={i} captainId={captainId} file={evidence[i]!} {...chip} />
           ))}
         </div>
       )}

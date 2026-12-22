@@ -9,7 +9,7 @@ import { ReportPreview } from "./report-preview.tsx";
 import { parsePullRequestUrl, requestPullRequestReview } from "@bb-plugins/review-request";
 import { useBbNavigate } from "@get-bb/plugin-sdk/app";
 import { useId, useMemo, useRef, useState, type ReactNode } from "react";
-import type { AskItem } from "../contract/queue.ts";
+import type { AskItem, Evidence } from "../contract/queue.ts";
 import {
   FULL_SHA_RE,
   githubCompareUrl,
@@ -208,7 +208,7 @@ function isLiveHeadMatched(review: ShipReviewQueryState, summary: ShipSummary | 
 }
 
 function ShipPreviewBody(props: {
-  evidence: import("../contract/queue.ts").AskItem["evidence"];
+  files: Evidence;
   captainId: string;
   detail: string;
   preview: ShipSummary | ShipPreview;
@@ -236,9 +236,9 @@ function ShipPreviewBody(props: {
           onRetry={onRetry}
         />
         <ReportPreview
-          key={props.evidence?.[0]?.token}
+          key={props.files.evidence?.[0]?.token}
           captainId={captainId}
-          evidence={props.evidence}
+          files={props.files}
         />
         {/* The banner's head-moved warning: a tinted line among the evidence, not a nested box. */}
         {preview.headMoved !== null ? (
@@ -328,7 +328,7 @@ export function ShipAskBody(props: {
         <ShipSkeleton head={head} verdict={verdict} isPr={item.shipPath === "pr"} />
       ) : preview !== null ? (
         <ShipPreviewBody
-          evidence={item.evidence}
+          files={item}
           captainId={captainId}
           detail={item.detail}
           preview={preview}

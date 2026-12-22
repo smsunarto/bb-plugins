@@ -232,9 +232,9 @@ function reportTables(
       if (!task || (idColumn === "linear_issue_id" && !issueId)) return undefined;
       const rows = all<{ token: string; id: string }>(
         `SELECT lookup_token AS token,files.value AS id
-         FROM crew_reports r,json_each(r.declared) files
+         FROM crew_reports r,json_each(CASE WHEN json_valid(r.declared) THEN r.declared END) files
          WHERE captain_id=? AND ${issueId ? idColumn : keyColumn}=? AND notify=1
-           AND declared IS NOT NULL AND created_at<=?
+           AND declared IS NOT NULL AND created_at<=? AND files.type='text'
          ORDER BY created_at DESC,r.id DESC,files.key LIMIT 12`,
         [captainId, issueId ?? task, at],
       );
