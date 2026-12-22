@@ -89,28 +89,6 @@ export function createWatch(deps: {
       discard: true,
     });
 
-  /** One look at a watched thread: renew the lease, read GitHub when due, catch up after a reconnect. */
-  const tick = Effect.fnUntraced(function* (threadId: string) {
-    const where = store.placement(threadId);
-    if (where?.state !== "checkout") return yield* deps.refresh(threadId);
-    const { placement } = where;
-    const facet = store.local(placement.hostId, placement.path);
-    if (!(yield* placements.connected(placement.hostId))) {
-      if (facet.problem?.kind !== "host-offline") yield* local.readCheckout(placement);
-      yield* forge.readIfDue(threadId, placement);
-      return;
-    }
-    // Back from offline, or never read: the lease lapsed with it, so read once. A
-    // checkout that stays slow is read again on its back-off, not every tick.
-    if (!facet.read || facet.problem) {
-      if (facet.problem?.kind !== "host-slow" || local.due(placement))
-        return yield* deps.refresh(threadId);
-      // The lease keeps the host's change signals coming, and a signal reads at once.
-      return yield* keepAndRead(threadId, placement);
-    }
-    yield* keepAndRead(threadId, placement);
-  });
-
   /** Changes of the checkout's branch: the forge again when a thread's Change moved. */
   const settleWatched = (threadIds: readonly string[], placement: Placement) =>
     Effect.forEach(
@@ -124,6 +102,31 @@ export function createWatch(deps: {
         }),
       { concurrency: "unbounded", discard: true },
     );
+
+  /** One look at a watched thread: renew the lease, read GitHub when due, catch up after a reconnect. */
+  const tick = Effect.fnUntraced(function* (threadId: string) {
+    const where = store.placement(threadId);
+    if (where?.state !== "checkout") return yield* deps.refresh(threadId);
+    const { placement } = where;
+    const facet = store.local(placement.hostId, placement.path);
+    if (!(yield* placements.connected(placement.hostId))) {
+      if (facet.problem?.kind !== "host-offline") yield* local.readCheckout(placement);
+      yield* settleWatched([threadId], placement);
+      yield* forge.readIfDue(threadId, placement);
+      return;
+    }
+    // Back from offline, or not read since bb started: the lease lapsed with it, so read
+    // once. One last found without a branch is read until it has one. A checkout that
+    // stays slow is read again on its back-off, not every tick.
+    if (!facet.read || facet.problem || local.seen(placement) !== "read") {
+      if (facet.problem?.kind !== "host-slow" || local.due(placement))
+        return yield* deps.refresh(threadId);
+      // The lease keeps the host's change signals coming, and a signal reads at once.
+    }
+    // Another thread, or a retry, may have read the checkout on a new branch since the last tick.
+    yield* settleWatched([threadId], placement);
+    yield* keepAndRead(threadId, placement);
+  });
 
   return {
     watched,

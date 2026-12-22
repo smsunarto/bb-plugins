@@ -42,7 +42,9 @@ test("the plugin imports only the public Plugin SDK, zod, Node, Pierre, sonner, 
     // Shared app test harness.
     "test/review-harness.ts": ["@get-bb/plugin-sdk/testing/app"],
     // Root dev tools: measure layout in Chromium with compiled Tailwind.
-    "src/app/composer-strip-layout.test.tsx": ["playwright", "tailwindcss"],
+    "test/compile-css.ts": ["tailwindcss"],
+    "src/app/composer-strip-hold.test.tsx": ["playwright"],
+    "src/app/composer-strip-layout.test.tsx": ["playwright"],
     "src/app/changes-tab-layout.test.tsx": ["playwright", "tailwindcss"],
   };
   const violations = scan.violations.filter(

@@ -5,12 +5,10 @@
  * host PR takes precedence even while our keyed read still says no PR.
  */
 import { readFileSync } from "node:fs";
-import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { chromium, type Browser } from "playwright";
-import { compile as compileTailwind } from "tailwindcss";
 import type { ComponentType } from "react";
 import { afterAll, beforeAll, expect, test, vi } from "vitest";
 import { renderSlot, type PluginRpcTestHandlers } from "@get-bb/plugin-sdk/testing/app";
@@ -21,6 +19,7 @@ import {
   makeKey,
   makeWorkspace,
 } from "../../test/builders.ts";
+import { compileCss } from "../../test/compile-css.ts";
 import type { ThreadChange } from "../core/change.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
 import { mountPullRequestLinks } from "./pr-links.ts";
@@ -35,7 +34,6 @@ vi.mock("sonner", () => ({
 }));
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
-const require = createRequire(import.meta.url);
 const BRANCH = "scott/polish-hexforge-overlay-augment-tracker-and-tft-academy-comps-panel";
 const SEGMENTS = [
   { key: "bb--github-pr-status/pull-request", pluginId: "bb--github-pr-status" },
@@ -180,24 +178,6 @@ ${
 const HOST_CSS = `:root { --text-xs: 0.75rem; --text-xs--line-height: calc(1 / 0.75); }
 @container promptbox-shell (width<=22rem){[data-promptbox-shell] [data-promptbox-hide-tiny]{display:none!important}}
 @media (pointer: coarse) { :root { --text-xs: 0.875rem; --text-xs--line-height: 1.25rem; } }`;
-
-async function compileCss(html: string): Promise<string> {
-  const tokens = new Set<string>();
-  for (const match of html.matchAll(/class="([^"]+)"/gu))
-    for (const token of match[1]!.split(/\s+/u)) if (token) tokens.add(token);
-  const tailwindPath = require.resolve("tailwindcss/index.css");
-  const compiled = await compileTailwind(
-    `@import "tailwindcss"; @theme inline { --color-state-hover: var(--state-hover); }`,
-    {
-      loadStylesheet: async () => ({
-        path: tailwindPath,
-        base: ROOT,
-        content: readFileSync(tailwindPath, "utf8"),
-      }),
-    },
-  );
-  return compiled.build([...tokens]);
-}
 
 let browser: Browser;
 let markup: Awaited<ReturnType<typeof strip>>;

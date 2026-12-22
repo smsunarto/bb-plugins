@@ -199,6 +199,8 @@ type Host = {
 
 type World = {
   failProjectLookup?: boolean;
+  /** How many of the next `threads.get` calls bb fails. */
+  failThreadLookups?: number;
   delayResponse?: () => Promise<void>;
   hosts: Record<string, Host>;
   threads: Record<
@@ -620,6 +622,10 @@ function fakeSdk(world: World) {
   return {
     threads: {
       get: (async ({ threadId }: { threadId: string }) => {
+        if (world.failThreadLookups) {
+          world.failThreadLookups -= 1;
+          throw new Error("service unavailable");
+        }
         if (world.archived?.includes(threadId))
           return makeThreadResponse({ id: threadId, status: "idle", archivedAt: 1 } as never);
         if (world.idle?.includes(threadId))
@@ -1685,6 +1691,239 @@ describe("host calls", () => {
     ]);
     expect(hostCalls("workspace")).toHaveLength(1);
     expect((await checkout("thread-a2")).local.read?.value.path).toBe("/Users/scott/bb-plugins");
+  });
+
+  describe("a checkout that moved since another thread read it", () => {
+    const PATH = "/Users/scott/bb-plugins";
+    const NOW_ON = {
+      detached: (host: Host) => void (host.detachedPaths = [PATH]),
+      "not-git": (host: Host) => void (host.checkouts = { [PATH]: null }),
+      main: (host: Host) => void (host.workspace = onBranch("main")),
+    } as const;
+    const onBranch = (name: string) =>
+      workspace(PATH, { checkedOut: name, stacks: [{ key: name, branches: [branch({ name })] }] });
+
+    /** thread-a read the checkout on scott/route-gh, which has a pull request; the host answers after 40 ms. */
+    async function readByAnother() {
+      const world = twoHosts();
+      const host = world.hosts["host-a"]!;
+      world.threads["thread-a2"] = { hostId: "host-a", path: PATH };
+      world.pullRequests["scott/route-gh"] = [PR];
+      const started = await start(world);
+      const run = async (threadId: string) => {
+        const done = refresh(started.harness, threadId);
+        await vi.advanceTimersByTimeAsync(200);
+        await done;
+      };
+      host.delayMs = 40;
+      await run("thread-a");
+      expect((await started.checkout("thread-a")).forge.read?.value?.number).toBe(482);
+      return { world, host, run, ...started };
+    }
+
+    /** The thread's row every `every` ms: its branch, or its state without one. */
+    async function rows(
+      read: (threadId: string) => Promise<ThreadChange>,
+      id: string,
+      ms: number,
+      every: number,
+    ) {
+      const seen: string[] = [];
+      for (let at = 0; at < ms; at += every) {
+        const row = await read(id);
+        const shown = row.state === "checkout" ? (row.branch ?? "unrecorded") : row.state;
+        if (seen.at(-1) !== shown) seen.push(shown);
+        await vi.advanceTimersByTimeAsync(every);
+      }
+      return seen;
+    }
+
+    for (const now of ["detached", "not-git", "main"] as const)
+      test(`a thread first opened there never shows or keeps the old branch: ${now}`, async () => {
+        vi.useFakeTimers();
+        const { bb, world, host, harness, read, invalidations } = await readByAnother();
+        NOW_ON[now](host);
+        const published = invalidations().length;
+        const opening = refresh(harness, "thread-a2");
+        // The host has 40 ms to answer: until then the thread is told at most once.
+        const before = await rows(read, "thread-a2", 30, 5);
+        const own = () =>
+          invalidations()
+            .slice(published)
+            .filter((tag) => tag === "thread:thread-a2");
+        expect(own().length).toBeLessThanOrEqual(1);
+        const after = await rows(read, "thread-a2", 300, 5);
+        await opening;
+        const seen = [...before, ...after];
+        expect(seen).not.toContain("scott/route-gh");
+        expect(seen.at(-1)).toBe(now === "main" ? "main" : "none");
+        expect(openStore(bb).branch("thread-a2")).toBe(now === "main" ? "main" : null);
+
+        // Nor is the pull request remembered as the thread's once its checkout goes.
+        expect(openStore(bb).lastChange("thread-a2")).toBeNull();
+        world.threads["thread-a2"]!.removed = true;
+        const gone = refresh(harness, "thread-a2");
+        await vi.advanceTimersByTimeAsync(300);
+        await gone;
+        const status = (await harness.behavior.callRpc("statusForThread", {
+          keys: ["thread-a2"],
+        })) as Record<string, unknown>;
+        expect(JSON.stringify(status["thread-a2"])).not.toContain("482");
+      });
+
+    for (const now of ["detached", "not-git"] as const)
+      test(`a watched thread whose checkout is ${now} never leaves none between ticks, until a branch is back`, async () => {
+        vi.useFakeTimers();
+        const { host, harness, read, hostCalls } = await readByAnother();
+        host.delayMs = 300;
+        NOW_ON[now](host);
+        const stop = harness.behavior.experimental_watchRpc("changeForThread", { key: "thread-a" });
+        await vi.advanceTimersByTimeAsync(1_000);
+        const reads = hostCalls("workspace").length;
+        expect(await rows(read, "thread-a", 70_000, 100)).toEqual(["none"]);
+        // It did look, several times.
+        expect(hostCalls("workspace").length - reads).toBeGreaterThanOrEqual(3);
+
+        // The same branch again reads exactly as before, and still reaches the thread.
+        host.detachedPaths = [];
+        host.checkouts = {};
+        const told = await rows(read, "thread-a", 25_000, 100);
+        expect(told).toEqual(["none", "scott/route-gh"]);
+        stop();
+      });
+
+    for (const now of ["detached", "not-git"] as const)
+      test(`a thread that joins a read already in flight is told when it finds the checkout ${now}`, async () => {
+        vi.useFakeTimers();
+        const { host, harness, read, invalidations } = await readByAnother();
+        NOW_ON[now](host);
+        const first = refresh(harness, "thread-a");
+        await vi.advanceTimersByTimeAsync(10);
+        const stop = harness.behavior.experimental_watchRpc("changeForThread", {
+          key: "thread-a2",
+        });
+        await vi.advanceTimersByTimeAsync(10);
+        expect((await read("thread-a2")).state).toBe("checkout");
+        const published = invalidations().length;
+        // The shared read lands 40 ms after it began.
+        await vi.advanceTimersByTimeAsync(25);
+        await first;
+        expect(invalidations().slice(published)).toContain("thread:thread-a2");
+        expect((await read("thread-a2")).state).toBe("none");
+
+        host.detachedPaths = [];
+        host.checkouts = {};
+        await vi.advanceTimersByTimeAsync(21_000);
+        expect(await read("thread-a2")).toMatchObject({ branch: "scott/route-gh" });
+        stop();
+      });
+
+    test("a thread that joins the read that finds the branch back is told, and shows it", async () => {
+      vi.useFakeTimers();
+      const { host, run, harness, read, invalidations } = await readByAnother();
+      // Its branch is already recorded, so only the read itself can tell it.
+      await run("thread-a2");
+      NOW_ON.detached(host);
+      await run("thread-a");
+      host.detachedPaths = [];
+      const first = refresh(harness, "thread-a");
+      await vi.advanceTimersByTimeAsync(10);
+      const stop = harness.behavior.experimental_watchRpc("changeForThread", { key: "thread-a2" });
+      await vi.advanceTimersByTimeAsync(10);
+      expect((await read("thread-a2")).state).toBe("none");
+      const published = invalidations().length;
+      await vi.advanceTimersByTimeAsync(25);
+      await first;
+      expect(invalidations().slice(published)).toContain("thread:thread-a2");
+      await vi.advanceTimersByTimeAsync(21_000);
+      expect(await read("thread-a2")).toMatchObject({ branch: "scott/route-gh" });
+      stop();
+    });
+
+    for (const now of ["detached", "not-git"] as const)
+      test(`a watched checkout that is ${now} asks GitHub nothing, then once for the branch that returns`, async () => {
+        vi.useFakeTimers();
+        const { world, host, run, harness, checkout, hostCalls } = await readByAnother();
+        NOW_ON[now](host);
+        await run("thread-a");
+        const asked = world.ghCalls.length;
+        const reads = hostCalls("workspace").length;
+        const stop = harness.behavior.experimental_watchRpc("changeForThread", { key: "thread-a" });
+        await vi.advanceTimersByTimeAsync(65_000);
+        expect(hostCalls("workspace").length - reads).toBeGreaterThanOrEqual(3);
+        expect(world.ghCalls.slice(asked)).toEqual([]);
+
+        host.detachedPaths = [];
+        host.checkouts = {};
+        await vi.advanceTimersByTimeAsync(20_000);
+        expect(world.ghCalls.slice(asked)).toEqual(["scott/route-gh"]);
+        expect((await checkout("thread-a")).forge.read?.value?.number).toBe(482);
+        stop();
+      });
+
+    test("a branch back on the checkout is announced after the read that found it", async () => {
+      vi.useFakeTimers();
+      const { host, run, harness, read, invalidations } = await readByAnother();
+      NOW_ON.detached(host);
+      await run("thread-a");
+      host.detachedPaths = [];
+      const opening = refresh(harness, "thread-a");
+      await vi.advanceTimersByTimeAsync(20);
+      expect((await read("thread-a")).state).toBe("none");
+      const published = invalidations().length;
+      await vi.advanceTimersByTimeAsync(200);
+      await opening;
+      expect((await read("thread-a")).state).toBe("checkout");
+      expect(invalidations().slice(published)).toContain("thread:thread-a");
+    });
+
+    test("a watched thread takes the new branch within a tick when another read finds it first", async () => {
+      vi.useFakeTimers();
+      const { host, run, harness, read } = await readByAnother();
+      const stop = harness.behavior.experimental_watchRpc("changeForThread", { key: "thread-a2" });
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(await read("thread-a2")).toMatchObject({ branch: "scott/route-gh" });
+      host.workspace = onBranch("scott/next");
+      await run("thread-a");
+      expect(await read("thread-a2")).toMatchObject({ branch: null });
+      await vi.advanceTimersByTimeAsync(21_000);
+      expect(await read("thread-a2")).toMatchObject({ branch: "scott/next" });
+      stop();
+    });
+
+    test("a watched thread whose host returns takes the new branch within a tick of a retry", async () => {
+      vi.useFakeTimers();
+      const { host, harness, read } = await readByAnother();
+      const stop = harness.behavior.experimental_watchRpc("changeForThread", { key: "thread-a2" });
+      await vi.advanceTimersByTimeAsync(1_000);
+      host.online = false;
+      await vi.advanceTimersByTimeAsync(45_000);
+      host.workspace = onBranch("scott/next");
+      host.online = true;
+      const retry = harness.behavior.callRpc("retryHost", { hostId: "host-a" });
+      await vi.advanceTimersByTimeAsync(200);
+      await retry;
+      await vi.advanceTimersByTimeAsync(21_000);
+      expect(await read("thread-a2")).toMatchObject({ branch: "scott/next" });
+      stop();
+    });
+
+    test("a thread whose first look failed takes the checkout's branch within a tick", async () => {
+      vi.useFakeTimers();
+      const { world, host, run, harness, read } = await readByAnother();
+      await run("thread-a2");
+      host.workspace = onBranch("scott/next");
+      await run("thread-a");
+      expect(await read("thread-a2")).toMatchObject({ branch: null });
+      world.failThreadLookups = 1;
+      const stop = harness.behavior.experimental_watchRpc("changeForThread", { key: "thread-a2" });
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(world.failThreadLookups).toBe(0);
+      expect(await read("thread-a2")).toMatchObject({ branch: null });
+      await vi.advanceTimersByTimeAsync(21_000);
+      expect(await read("thread-a2")).toMatchObject({ branch: "scott/next" });
+      stop();
+    });
   });
 });
 
