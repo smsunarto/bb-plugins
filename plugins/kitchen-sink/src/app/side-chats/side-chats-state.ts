@@ -15,7 +15,7 @@ export type View =
   | { phase: "loading" }
   /** A new side chat is being written. */
   | { phase: "composing"; shown: ViewId | null }
-  /** Its first question, or one from `/side`, is on its way. */
+  /** The same, while a question is still on its way: {@link SideChatsState.creates}. */
   | { phase: "creating"; shown: ViewId | null }
   /** A chat was picked or just `created`, and its composer is not drawn yet. */
   | { phase: "opening"; chatId: string; shown: ViewId | null; created: boolean }
@@ -50,6 +50,8 @@ export interface SideChatsState {
   loading: boolean;
   error: string | null;
   view: View;
+  /** Questions on their way, from the composer or `/side`, whichever view is open meanwhile. */
+  creates: number;
   /**
    * Moves focus into a view once it takes input. Set only by something the user did: bb treats
    * every change of a composer's focus request as one, so a view gets none otherwise.
@@ -85,8 +87,6 @@ export type SideChatsAction =
       type: "create_succeeded";
       sideChat: SideChatSummary;
       quotedText: string | null;
-      /** Another question is waiting its turn, so this chat is listed but not opened. */
-      more: boolean;
       takeFocus: boolean;
     }
   | {
@@ -95,7 +95,6 @@ export type SideChatsAction =
       /** A question that no composer holds. */
       question: string | null;
       canCompose: boolean;
-      more: boolean;
       takeFocus: boolean;
     }
   | { type: "delete_started"; chatId: string }
@@ -114,6 +113,7 @@ export function initialSideChatsState(cached: SideChatSummary[] | undefined): Si
     loading: cached === undefined,
     error: null,
     view: cached ? firstView(cached) : { phase: "loading" },
+    creates: 0,
     focus: null,
     focusCount: 0,
     composerKey: 0,
@@ -134,13 +134,21 @@ function firstView(sideChats: readonly SideChatSummary[]): View {
     : { phase: "composing", shown: null };
 }
 
-/** `view` without any chat that is gone. */
-function withoutMissing(view: View, sideChats: readonly SideChatSummary[]): View {
+/** `state` with `sideChats` listed, moved on from any view whose chat is not among them. */
+function withSideChats(state: SideChatsState, sideChats: SideChatSummary[]): SideChatsState {
+  const { view } = state;
+  const next = { ...state, sideChats };
   const gone = (id: ViewId | null) =>
     id !== null && id !== NEW_CHAT && !sideChats.some((chat) => chat.id === id);
-  if (view.phase === "loading") return view;
-  if (gone(wantedView(view))) return firstView(sideChats);
-  return view.phase !== "open" && gone(view.shown) ? { ...view, shown: null } : view;
+  if (view.phase === "loading") return next;
+  if (gone(wantedView(view))) {
+    return sideChats.length > 0
+      ? { ...next, view: firstView(sideChats) }
+      : openComposer(next, shownView(view) === NEW_CHAT);
+  }
+  return view.phase !== "open" && gone(view.shown)
+    ? { ...next, view: { ...view, shown: null } }
+    : next;
 }
 
 function withFocus(state: SideChatsState, view: ViewId): SideChatsState {
@@ -157,15 +165,13 @@ function openChat(state: SideChatsState, chatId: string, created = false): SideC
   };
 }
 
-function openComposer(
-  state: SideChatsState,
-  phase: "composing" | "creating",
-  canCompose: boolean,
-): SideChatsState {
+/** Takes no input while a question is on its way, so that no other can be sent over it. */
+function openComposer(state: SideChatsState, canCompose: boolean): SideChatsState {
+  const creating = state.creates > 0 || state.pendingCreateTarget !== null;
   const shown = canCompose ? shownView(state.view) : null;
   return {
     ...state,
-    view: { phase, shown },
+    view: { phase: creating ? "creating" : "composing", shown },
     // On its way out, the composer may have sent its question already.
     composerKey: state.composerKey + (state.view.phase === "opening" && shown === NEW_CHAT ? 1 : 0),
   };
@@ -187,15 +193,12 @@ function applyTarget(
   const quotedText = target.quotedText?.trim() || null;
   if (target.kind === "create") {
     return {
-      ...openComposer(base, "creating", canCompose),
+      ...openComposer({ ...base, pendingCreateTarget: target }, canCompose),
       quotedText,
-      pendingCreateTarget: target,
     };
   }
-  const composing =
-    base.view.phase === "creating" ? base : openComposer(base, "composing", canCompose);
   return {
-    ...withFocus(composing, NEW_CHAT),
+    ...withFocus(openComposer(base, canCompose), NEW_CHAT),
     quotedText,
     insertText: joinText(state.insertText, target.question?.trim() || null),
   };
@@ -207,14 +210,10 @@ type ActionHandler<T extends SideChatsAction["type"]> = (
 ) => SideChatsState;
 
 const ACTION_HANDLERS: { [T in SideChatsAction["type"]]: ActionHandler<T> } = {
-  list_loaded: (state, { sideChats }) => ({
-    ...state,
-    sideChats,
-    loading: false,
-    error: null,
-    view:
-      state.view.phase === "loading" ? firstView(sideChats) : withoutMissing(state.view, sideChats),
-  }),
+  list_loaded: (state, { sideChats }) => {
+    const next = { ...withSideChats(state, sideChats), loading: false, error: null };
+    return next.view.phase === "loading" ? { ...next, view: firstView(sideChats) } : next;
+  },
   list_failed: (state, { message }) => ({
     ...state,
     loading: false,
@@ -225,7 +224,7 @@ const ACTION_HANDLERS: { [T in SideChatsAction["type"]]: ActionHandler<T> } = {
   open_compose: (state, { canCompose }) =>
     state.view.phase === "creating"
       ? state
-      : withFocus({ ...openComposer(state, "composing", canCompose), error: null }, NEW_CHAT),
+      : withFocus({ ...openComposer(state, canCompose), error: null }, NEW_CHAT),
   select_chat: (state, { chatId }) =>
     withFocus({ ...openChat(state, chatId), error: null }, chatId),
   view_ready: (state, { view }) => {
@@ -239,41 +238,42 @@ const ACTION_HANDLERS: { [T in SideChatsAction["type"]]: ActionHandler<T> } = {
   text_inserted: (state) => ({ ...state, insertText: null }),
   quote_cleared: (state) => ({ ...state, quotedText: null }),
   create_started: (state, { canCompose }) => ({
-    ...openComposer(state, "creating", canCompose),
+    ...openComposer({ ...state, creates: state.creates + 1 }, canCompose),
     error: null,
   }),
-  create_succeeded: (state, { sideChat, quotedText, more, takeFocus }) => {
+  create_succeeded: (state, { sideChat, quotedText, takeFocus }) => {
     const next: SideChatsState = {
       ...state,
+      creates: state.creates - 1,
       sideChats: [sideChat, ...state.sideChats.filter((item) => item.id !== sideChat.id)],
       quotedText: state.quotedText === quotedText ? null : state.quotedText,
     };
     // The user went to another chat meanwhile, and stays there.
     if (state.view.phase !== "creating") return next;
-    if (more) return { ...next, composerKey: state.composerKey + 1 };
+    // Another question is waiting its turn, so this chat is listed but not opened.
+    if (next.creates > 0) return { ...next, composerKey: state.composerKey + 1 };
     const opened = openChat(next, sideChat.id, true);
     return takeFocus ? withFocus(opened, sideChat.id) : { ...opened, focus: null };
   },
-  create_failed: (state, { message, question, canCompose, more, takeFocus }) => {
+  create_failed: (state, { message, question, canCompose, takeFocus }) => {
     const next: SideChatsState = {
       ...state,
+      creates: state.creates - 1,
       error: message,
       insertText: joinText(state.insertText, question),
     };
-    if (state.view.phase !== "creating" || more) return next;
-    const composing = openComposer(next, "composing", canCompose);
+    if (state.view.phase !== "creating" || next.creates > 0) return next;
+    const composing = openComposer(next, canCompose);
     return takeFocus ? withFocus(composing, NEW_CHAT) : { ...composing, focus: null };
   },
   delete_started: (state, { chatId }) => ({ ...state, deletingId: chatId, error: null }),
-  delete_succeeded: (state, { chatId }) => {
-    const sideChats = state.sideChats.filter((item) => item.id !== chatId);
-    return {
-      ...state,
-      sideChats,
-      deletingId: null,
-      view: withoutMissing(state.view, sideChats),
-    };
-  },
+  delete_succeeded: (state, { chatId }) => ({
+    ...withSideChats(
+      state,
+      state.sideChats.filter((item) => item.id !== chatId),
+    ),
+    deletingId: null,
+  }),
   delete_failed: (state, { message }) => ({ ...state, deletingId: null, error: message }),
   promote_started: (state, { chatId }) => ({ ...state, promotingId: chatId, error: null }),
   promote_succeeded: (state, { chatId }) => ({ ...state, promotingId: null, promotedId: chatId }),

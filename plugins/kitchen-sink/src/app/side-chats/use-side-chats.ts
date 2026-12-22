@@ -126,19 +126,21 @@ function useCreateSideChat(
     rpcRef,
     mountedRef,
     canComposeRef,
+    focusedBeforeRef,
     dispatch,
     onCreated,
   }: {
     rpcRef: { current: SideChatRpc };
     mountedRef: { current: boolean };
     canComposeRef: { current: boolean };
+    /** What had focus when the user last asked for the new chat, by sending it or by "+ New". */
+    focusedBeforeRef: { current: Element | null };
     dispatch: (action: SideChatsAction) => void;
     /** Reads the list again, which also drops one asked for before the new chat was in it. */
     onCreated: () => Promise<void>;
   },
 ) {
   const lastRef = useRef<Promise<unknown>>(Promise.resolve());
-  const pendingRef = useRef(0);
   return useCallback(
     async (
       request: SideChatRequest,
@@ -146,8 +148,7 @@ function useCreateSideChat(
       unsentQuestion: string | null = null,
     ) => {
       const quotedText = quote?.trim() || null;
-      const focusedBefore = document.activeElement;
-      pendingRef.current += 1;
+      focusedBeforeRef.current = document.activeElement;
       dispatch({ type: "create_started", canCompose: canComposeRef.current });
       const created = lastRef.current.then(() =>
         rpcRef.current.call("sideChatCreate", {
@@ -157,10 +158,6 @@ function useCreateSideChat(
         }),
       );
       lastRef.current = created.catch(() => {});
-      const settled = () => {
-        pendingRef.current -= 1;
-        return { more: pendingRef.current > 0, takeFocus: focusIsFree(focusedBefore) };
-      };
       try {
         const { sideChat } = await created;
         const current = readCachedSideChats(threadId) ?? [];
@@ -169,7 +166,8 @@ function useCreateSideChat(
           ...current.filter((item) => item.id !== sideChat.id),
         ]);
         if (!mountedRef.current) return;
-        dispatch({ type: "create_succeeded", sideChat, quotedText, ...settled() });
+        const takeFocus = focusIsFree(focusedBeforeRef.current);
+        dispatch({ type: "create_succeeded", sideChat, quotedText, takeFocus });
         void onCreated();
       } catch (reason) {
         if (mountedRef.current) {
@@ -178,13 +176,13 @@ function useCreateSideChat(
             message: errorMessage(reason, "Could not start side chat."),
             question: unsentQuestion,
             canCompose: canComposeRef.current,
-            ...settled(),
+            takeFocus: focusIsFree(focusedBeforeRef.current),
           });
         }
         throw reason;
       }
     },
-    [canComposeRef, dispatch, mountedRef, onCreated, rpcRef, threadId],
+    [canComposeRef, dispatch, focusedBeforeRef, mountedRef, onCreated, rpcRef, threadId],
   );
 }
 
@@ -209,6 +207,7 @@ export function useSideChatsController(threadId: string) {
     canComposeRef.current = canCompose;
   }, [canCompose]);
   const mountedRef = useRef(true);
+  const focusedBeforeRef = useRef<Element | null>(null);
   const loadSeqRef = useRef(0);
   const promotedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -261,6 +260,7 @@ export function useSideChatsController(threadId: string) {
     rpcRef,
     mountedRef,
     canComposeRef,
+    focusedBeforeRef,
     dispatch,
     onCreated: loadSideChats,
   });
@@ -345,6 +345,7 @@ export function useSideChatsController(threadId: string) {
   );
 
   const openNewComposer = useCallback(() => {
+    focusedBeforeRef.current = document.activeElement;
     dispatch({ type: "open_compose", canCompose: canComposeRef.current });
     void refreshDefaults();
   }, [refreshDefaults]);

@@ -130,6 +130,18 @@ describe("the editor's min-height under bb's composer pane cap", () => {
     expect(result.editor).toBe("48px");
   });
 
+  it.each([null, "10px"])("sizes a side chat's new composer alike with cap %s", async (cap) => {
+    const sideChat = composer(cap).replace(
+      "data-follow-up-composer",
+      "data-app-composer data-t3-side-chat",
+    );
+    for (const device of [PHONE, TABLET, DESKTOP]) {
+      const thread = await measure(device, composer(cap), heights);
+      expect((await measure(device, sideChat, heights)).result).toEqual(thread.result);
+    }
+    expect((await measure(TABLET, sideChat, heights)).result.editor).toBe("32px");
+  });
+
   it("caps a tall draft in a side chat's new composer as the thread composer does", async () => {
     const maxHeight = () =>
       getComputedStyle(document.querySelector("[data-promptbox-editor-scroll]")!).maxHeight;

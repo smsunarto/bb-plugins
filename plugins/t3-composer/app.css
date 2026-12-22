@@ -988,7 +988,7 @@
      composer does (ComposerEditorSlot.tsx:60-62 at desktop-v0.52.0). Unset, the
      variable leaves the full height. */
   [data-t3-composer][data-promptbox]:not([data-promptbox-compact]) [data-promptbox-editor-scroll],
-  [data-follow-up-composer]
+  :is([data-follow-up-composer], [data-t3-side-chat])
     [data-t3-composer][data-promptbox]:not([data-promptbox-compact])
     [data-promptbox-input-region]
     [data-promptbox-editor-scroll] {

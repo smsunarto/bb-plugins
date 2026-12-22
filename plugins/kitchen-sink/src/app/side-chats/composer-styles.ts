@@ -9,7 +9,8 @@
  *   the environment. The name is written there, or the row is removed when nothing is in it.
  *
  * Depends on bb's `[data-new-thread-footer]` and `[data-follow-up-composer-footer]`, on each
- * holding two groups, and on the label of bb's permission button in the second. CSS only.
+ * holding two groups, on the label of bb's permission button in the second, and on `aria-busy` on
+ * the composer's submit button while it sends. CSS only.
  */
 const STYLE_ATTR = "data-ks-side-chat-composer-style";
 const OPENED = "[data-ks-side-chat-opened]";
@@ -24,6 +25,11 @@ const STYLE_CSS = `
   display: none !important;
 }
 @media (width < 48rem) {
+  /* t3-composer shows this row while the composer has focus, which sending takes away. */
+  [data-ks-side-chat-composer] :has([data-promptbox-submit-action][aria-busy="true"])
+    > [data-new-thread-footer] {
+    display: flex !important;
+  }
   ${NAMED} ${FOOTER} > div:first-child:empty::after {
     content: var(${ENVIRONMENT_LABEL_VAR});
     min-width: 0;

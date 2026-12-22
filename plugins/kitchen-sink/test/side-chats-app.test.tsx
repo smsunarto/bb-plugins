@@ -20,6 +20,8 @@ const { act, cleanup, fireEvent, waitFor } = await import("@testing-library/reac
 const { installTestPluginRuntime, renderSlot } = await import("@get-bb/plugin-sdk/testing/app");
 const { SideChatsTab, clearSideChatsCache } =
   await import("../src/app/side-chats/side-chats-tab.tsx");
+const { initialSideChatsState, liveView, sideChatsReducer } =
+  await import("../src/app/side-chats/side-chats-state.ts");
 const { SideChatSlashBanner, launchSideChatFromComposer } =
   await import("../src/app/side-chats/composer-slash.tsx");
 const { mountSideChatComposerStyles } = await import("../src/app/side-chats/composer-styles.ts");
@@ -734,6 +736,106 @@ test("side chats start one at a time, and every question that fails joins the dr
   await act(async () => fail[1]!());
   await waitFor(() => expect(sideComposers[0]?.text).toBe("Half a thought\n\nFirst?\n\nSecond?"));
   expect(isInert(slot.getByTestId(COMPOSER))).toBe(false);
+});
+
+/**
+ * `/side First?` with a slow create, away to the open chat, and back to "+ New", where the next
+ * question would be sent.
+ */
+async function newChatDuringCreate() {
+  const asked: string[] = [];
+  const settle: { ok: (chat: SideChatSummary) => void; fail: () => void }[] = [];
+  const slot = renderTab({
+    chats: [SIDE_1],
+    loading: ["thr_side_2"],
+    create: (input) => {
+      asked.push((input as { request: { input: { text: string }[] } }).request.input[0]!.text);
+      return new Promise((resolve, reject) =>
+        settle.push({
+          ok: (sideChat) => resolve({ sideChat }),
+          fail: () => reject(new Error("Nope.")),
+        }),
+      );
+    },
+  });
+  await slot.findByTestId("bb-thread-chat");
+  await act(async () => setTarget({ kind: "create", question: "First?" }));
+  await waitFor(() => expect(asked).toEqual(["First?"]));
+  fireEvent.click(slot.getByRole("button", { name: SIDE_1.title }));
+  await waitFor(() => expect(isInert(slot.getByTestId("bb-thread-chat"))).toBe(false));
+  fireEvent.click(slot.getByRole("button", { name: "New side chat" }));
+  return { slot, asked, settle, composer: await slot.findByTestId(COMPOSER) };
+}
+
+test("New during a create waits for it, and opens the chat it makes", async () => {
+  setSideComposer(null);
+  const { slot, asked, settle, composer } = await newChatDuringCreate();
+  expect(isInert(composer)).toBe(true);
+  expect(slot.getByText("Starting side chat…")).toBeDefined();
+  // A second /side still waits its turn.
+  await act(async () => setTarget({ kind: "create", question: "Second?" }));
+  expect(asked).toEqual(["First?"]);
+  await act(async () => settle[0]!.ok(sampleChat({ id: "thr_side_3", title: "First?" })));
+  await waitFor(() => expect(asked).toEqual(["First?", "Second?"]));
+  expect(isInert(slot.getByTestId(COMPOSER))).toBe(true);
+
+  const sending = slot.getByTestId(COMPOSER);
+  await act(async () => settle[1]!.ok(SIDE_2));
+  expect(slot.getByTestId(COMPOSER)).toBe(sending);
+  expect(isInert(sending)).toBe(true);
+  await drawComposerOf("thr_side_2");
+  expect(slot.getByTestId("bb-thread-chat").dataset.threadId).toBe("thr_side_2");
+});
+
+test("New during a create that fails gets the question, then takes input", async () => {
+  setSideComposer(null, "Half a thought");
+  const { slot, settle, composer } = await newChatDuringCreate();
+  expect(isInert(composer)).toBe(true);
+  await act(async () => settle[0]!.fail());
+  await slot.findByText("Nope.");
+  await waitFor(() => expect(sideComposers[0]?.text).toBe("Half a thought\n\nFirst?"));
+  expect(slot.getByTestId(COMPOSER)).toBe(composer);
+  expect(isInert(composer)).toBe(false);
+  expect(Number(focusRequest(composer))).toBeGreaterThan(0);
+});
+
+test("deleting the last chat during a create leaves no composer to send from", () => {
+  let state = initialSideChatsState([SIDE_1]);
+  state = sideChatsReducer(state, { type: "create_started", canCompose: true });
+  state = sideChatsReducer(state, { type: "select_chat", chatId: SIDE_1.id });
+  state = sideChatsReducer(state, { type: "delete_succeeded", chatId: SIDE_1.id });
+  state = sideChatsReducer(state, { type: "view_ready", view: "new" });
+  expect(state.view).toEqual({ phase: "creating", shown: "new" });
+  expect(liveView(state.view)).toBeNull();
+});
+
+test("a new chat gone before it opened leaves a composer that can send", async () => {
+  setSideComposer(null);
+  let created = false;
+  const slot = renderSlot(
+    { component: SideChatsTab },
+    { threadId: "thr_parent", environment: null },
+    {
+      composer: PARENT_COMPOSER,
+      threads: { thr_side_1: { status: "loading", thread: null } },
+      rpc: {
+        sideChatDefaults: () => DEFAULTS,
+        // Deleted elsewhere by the time the list is read again.
+        sideChatList: () => ({ sideChats: [] }),
+        sideChatCreate: () => {
+          created = true;
+          return { sideChat: SIDE_1 };
+        },
+      },
+    } as never,
+  );
+  const sent = await slot.findByTestId(COMPOSER);
+  fireEvent.click(slot.getByTestId(SUBMIT));
+  await waitFor(() => expect(created).toBe(true));
+  await waitFor(() => expect(isInert(slot.getByTestId(COMPOSER))).toBe(false));
+  // bb shows the one that sent as sending for as long as it is there.
+  expect(slot.getByTestId(COMPOSER)).not.toBe(sent);
+  await lastSubmit;
 });
 
 test("a typed draft survives a visit to another chat", async () => {
