@@ -77,7 +77,7 @@ import { NewRoutineButton, RoutinesBody } from "./routines.tsx";
 import { useOtherDraft } from "./other-drafts.ts";
 import { SnoozedList, useOnRevealSnoozed } from "./snooze.tsx";
 import { TaskRow } from "./task-status.tsx";
-import { ClockLive } from "./elapsed.tsx";
+import { SurfaceLive } from "./elapsed.tsx";
 
 /** Shown only on a live Captain's thread: one shared, cached read of the Captain ids. */
 export function useOverviewVisible({ threadId }: ExperimentalThreadTabProps): boolean {
@@ -160,7 +160,7 @@ export function OverviewTab({ threadId }: ExperimentalThreadTabProps) {
       data-testid="captain-overview"
       className="h-full min-h-0 overflow-y-auto overscroll-contain"
     >
-      <ClockLive value={visible}>
+      <SurfaceLive value={visible}>
         {/* On a phone the tab runs to the screen's bottom edge: the last row clears the home indicator. */}
         <div className="flex min-w-0 flex-col gap-3 p-2 pb-[max(0.5rem,var(--bb-safe-area-bottom,env(safe-area-inset-bottom)))] text-sm leading-5">
           {section(
@@ -250,7 +250,7 @@ export function OverviewTab({ threadId }: ExperimentalThreadTabProps) {
             ),
           )}
         </div>
-      </ClockLive>
+      </SurfaceLive>
     </div>
   );
 }
@@ -725,7 +725,7 @@ function StandardAnswer(p: {
       ) : null}
       {item.kind === "note" ? (
         <>
-          <ReportPreview captainId={captainId} evidence={item.evidence} />
+          <ReportPreview captainId={captainId} files={item} />
           <NoteFooter captainId={captainId} item={item} onDismiss={dismiss} />
         </>
       ) : null}

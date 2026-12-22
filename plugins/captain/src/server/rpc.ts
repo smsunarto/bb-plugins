@@ -1,6 +1,6 @@
 import { authorized, captainFile, readEvidence } from "./evidence-store.ts";
 import { OBLIGATION_OVERDUE_MS } from "./store/outcomes.ts";
-import { previewFile, withChips } from "./report-files.ts";
+import { previewFile, evidenceFiles } from "./report-files.ts";
 import type { BbPluginApi, ExperimentalPluginRpcHandlersWithContext } from "@get-bb/plugin-sdk";
 import { taskDetailUrl } from "../contract/task-url.ts";
 import { LADDER_ROLES, type LadderRole } from "../contract/ladder.ts";
@@ -280,7 +280,7 @@ function askHandlers(deps: CommandDeps, live: LiveCaptain) {
   const evidenceOf = (
     captainId: string,
     { task, issueId, since }: { task: string | null; issueId?: string | undefined; since: number },
-  ) => withChips(deps, captainId, deps.store.evidenceFor(captainId, task, issueId, since));
+  ) => evidenceFiles(deps, captainId, deps.store.evidenceFor(captainId, task, issueId, since));
   const ownedAsk = (captainId: string, askId: string) => {
     const ask = deps.store.ask(askId);
     return ask !== null && ask.captainId === captainId ? ask : null;
@@ -322,10 +322,7 @@ function askHandlers(deps: CommandDeps, live: LiveCaptain) {
           if (item.kind !== "ask") return item;
           const taskUrl = link(captainId, item, item.ship?.taskUrl);
           item.taskUrl = taskUrl;
-          if (item.askKind === "ship") {
-            const evidence = await evidenceOf(captainId, item);
-            if (evidence) item.evidence = evidence;
-          }
+          if (item.askKind === "ship") Object.assign(item, await evidenceOf(captainId, item));
           if (item.ship) item.ship.taskUrl = taskUrl;
           return item;
         }),
@@ -334,14 +331,12 @@ function askHandlers(deps: CommandDeps, live: LiveCaptain) {
     notes: async ({ captainId }) => ({
       items: await Promise.all(
         noteItems(deps, captainId, deps.store.captain(captainId)?.homeProjectId ?? null).map(
-          async (item) => {
-            const evidence = await evidenceOf(captainId, item);
-            return Object.assign(
+          async (item) =>
+            Object.assign(
               item,
               { taskUrl: link(captainId, item) },
-              evidence ? { evidence } : {},
-            );
-          },
+              await evidenceOf(captainId, item),
+            ),
         ),
       ),
     }),

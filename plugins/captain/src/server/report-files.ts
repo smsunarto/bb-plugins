@@ -10,6 +10,7 @@ import {
 import { z } from "zod";
 import { createHash } from "node:crypto";
 import { PREVIEW_LIMIT } from "../contract/preview.ts";
+import type { Evidence, EvidenceRef } from "../contract/queue.ts";
 
 import { tasksFor, type TasksAttachment } from "./tasks-client.ts";
 import type { CommandDeps } from "./commands/deps.ts";
@@ -201,22 +202,35 @@ async function unavailableFile(deps: ReportDeps, captainId: string, row: ReportR
     reason: "unavailable",
   } as const;
 }
-type EvidenceRef = { token: string; id: string };
-/** Describes the files that show as chips, so the banner can lay out before it reads any. */
-export const withChips = (deps: ReportDeps, captainId: string, refs: EvidenceRef[] | undefined) =>
-  refs &&
-  Promise.all(
-    refs.map(async ({ token, id }) => {
-      const row = authorized(deps.store, captainId, token, id);
-      const file =
-        (await evidenceRecord(deps.bb, token, id)) ??
-        // Only a native report keeps its files' names here once they are gone.
-        (row && deps.store.native ? await unavailableFile(deps, captainId, row, id) : null);
-      if (!file || ("previewable" in file && file.previewable)) return { token, id };
-      const { fileName, mime, size } = file;
-      return { token, id, chip: { fileName, mime, size } };
-    }),
-  );
+/**
+ * A note's or an ask's files. It describes those that show as chips, so the banner can lay
+ * out before it reads any. It drops the files of a report whose declared list does not
+ * parse: none of them could load.
+ */
+export async function evidenceFiles(
+  deps: ReportDeps,
+  captainId: string,
+  refs: EvidenceRef[] | undefined,
+): Promise<Evidence> {
+  if (!refs) return {};
+  const files = refs.flatMap(({ token, id }) => {
+    const row = authorized(deps.store, captainId, token, id);
+    return row ? [{ row, token, id }] : [];
+  });
+  const chips = files.map(async ({ row, token, id }) => {
+    const file =
+      (await evidenceRecord(deps.bb, token, id)) ??
+      // Only a native report keeps its files' names here once they are gone.
+      (deps.store.native ? await unavailableFile(deps, captainId, row, id) : null);
+    if (!file || ("previewable" in file && file.previewable)) return null;
+    const { fileName, mime, size } = file;
+    return { fileName, mime, size };
+  });
+  return {
+    evidence: files.map(({ token, id }) => ({ token, id })),
+    evidenceChips: await Promise.all(chips),
+  };
+}
 /** A damaged image is still an image to the banner, so it keeps its saved failure and a Retry. */
 function shownFile(stored: Awaited<ReturnType<typeof readEvidence>>, owned: boolean) {
   return stored?.state === "intact" || (owned && stored?.previewable) ? stored : undefined;

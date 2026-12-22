@@ -866,7 +866,7 @@ function RelatedNotesDisclosure({
                   <Markdown content={note.detail} className="min-w-0 text-muted-foreground" />
                 </div>
               ) : null}
-              <ReportPreview captainId={captainId} evidence={note.evidence} />
+              <ReportPreview captainId={captainId} files={note} />
               <NoteFooter
                 captainId={captainId}
                 item={note}
@@ -1289,9 +1289,7 @@ function renderPanel(state: QueueState, props: QueueProps, card: AskCardModel) {
         >
           {renderPanelHeading(state, props, card, preview)}
           <QueueBody model={card} onToggleGone={onToggleGone} />
-          {card.item.kind === "note" && (
-            <ReportPreview captainId={captainId} evidence={card.item.evidence} />
-          )}
+          {card.item.kind === "note" && <ReportPreview captainId={captainId} files={card.item} />}
         </div>
       </div>
       <div

@@ -66,21 +66,28 @@ export const taskSessionSchema = z
   .strict();
 export type TaskSession = z.infer<typeof taskSessionSchema>;
 
-/** A file of a report. `chip` describes one that is known not to show as an image. */
-const evidenceRefSchema = z.object({
-  token: z.string(),
-  id: z.string(),
-  chip: z
-    .object({ fileName: z.string(), mime: z.string(), size: z.number().nullable() })
-    .optional(),
-});
+/**
+ * A file of a report. Holds only these two fields: an app bundle from before BBP-157, still
+ * open in a client, sends the whole ref back and refuses any field it does not know.
+ */
+const evidenceRefSchema = z.object({ token: z.string(), id: z.string() }).strict();
 export type EvidenceRef = z.infer<typeof evidenceRefSchema>;
+const fileChipSchema = z
+  .object({ fileName: z.string(), mime: z.string(), size: z.number().nullable() })
+  .strict();
+export type FileChip = z.infer<typeof fileChipSchema>;
+const evidenceFields = {
+  evidence: z.array(evidenceRefSchema).optional(),
+  /** For each file in `evidence`, how to describe it when it is known not to show as an image. */
+  evidenceChips: z.array(fileChipSchema.nullable()).optional(),
+};
+export type Evidence = { evidence?: EvidenceRef[]; evidenceChips?: (FileChip | null)[] };
 
 /** An open ask, or one answered and still `Sending…` to the Captain. */
 export const askItemSchema = z
   .object({
     issueId: z.uuid().optional(),
-    evidence: z.array(evidenceRefSchema).optional(),
+    ...evidenceFields,
     kind: z.literal("ask"),
     taskUrl: taskUrlField,
     key: z.string(),
@@ -179,7 +186,7 @@ export const noteIdSchema = z.string().regex(/^n\d+$/u);
 export const noteItemSchema = z
   .object({
     issueId: z.uuid().optional(),
-    evidence: z.array(evidenceRefSchema).optional(),
+    ...evidenceFields,
     kind: z.literal("note"),
     taskUrl: taskUrlField,
     key: z.string(),

@@ -241,17 +241,17 @@ test("the header shows progress and the toolbar names the counts", async () => {
   expect(U.attr(card, "aria-label")).toBe("Needs you, 2 items, 2 updates");
 });
 
-test("evidence previews are requested on mount and show missing files", async () => {
+test("evidence previews are requested on mount, and a failed call saves nothing", async () => {
   const evidence = [{ token: "one", id: "file" }];
   const reportPreview = vi.fn(() => {
     throw new Error("expired");
   });
-  const { slot, inputsOf } = A.renderCaptainBanner(banner, {
+  const { inputsOf } = A.renderCaptainBanner(banner, {
     notes: [{ ...result, evidence }],
     rpc: { ...A.previewRpc, reportPreview },
   });
-  await slot.findByText("Retry");
-  expect(reportPreview).toHaveBeenCalledTimes(1);
+  await waitFor(() => expect(reportPreview).toHaveBeenCalledTimes(1));
+  await U.settle();
   // The server refused the read itself, so it keeps its own record of why.
   expect(inputsOf("reportPreviewResult")).toEqual([]);
 });
@@ -338,10 +338,11 @@ vi.mock(import("@get-bb/plugin-sdk/app"), async (original) => {
 test("gallery shows the tiles' own images, skips failed ones, and restores focus", async () => {
   const evidence = Array.from({ length: 5 }, (_, i) => ({ id: "file" + i, token: "token" + i }));
   let refused = true;
-  const reportPreview = vi.fn(({ id }: { id: string }) => {
-    if (id === "file1" && refused) throw new Error("Refused");
-    return { ...A.previewImage, url: A.previewImage.url + id };
-  });
+  const reportPreview = vi.fn(({ id }: { id: string }) => ({
+    ...A.previewImage,
+    // An address Captain does not serve fails at once.
+    url: id === "file1" && refused ? "/elsewhere" : A.previewImage.url + id,
+  }));
   const { slot, inputsOf } = A.renderCaptainBanner(banner, {
     asks: [{ ...decision, task: "BBP-12" }],
     notes: [{ ...answer, task: "BBP-12", evidence }],

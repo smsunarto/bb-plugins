@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, render } from "@testing-library/react";
 import { afterEach, expect, test } from "vitest";
-import { ClockLive, CrewClock } from "./elapsed.tsx";
+import { SurfaceLive, CrewClock } from "./elapsed.tsx";
 
 afterEach(cleanup);
 
@@ -11,9 +11,9 @@ test("a crew clock renders nothing while its surface is hidden", () => {
   expect(shown.container.querySelector("[data-captain-elapsed]")).not.toBeNull();
   shown.unmount();
   const hidden = render(
-    <ClockLive value={false}>
+    <SurfaceLive value={false}>
       <CrewClock crew={crew} />
-    </ClockLive>,
+    </SurfaceLive>,
   );
   expect(hidden.container.textContent).toBe("");
 });
