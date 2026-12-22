@@ -1,0 +1,23 @@
+{
+  "bug": "In bb-plugins fix duplicate drafts when Save retries after reconnect. Keep the editor layout unchanged. Use a draft PR targeting main.",
+  "research": "Investigate why draft saves duplicate after reconnect in bb-plugins. Research only, no code, no push. Attach a reproduction with observed counts.",
+  "follow": "For BBP-3 have the person already implementing it cover two reconnects too. Leave the photo upload work alone.",
+  "start": "Start the existing draft task BBP-3 on Implement. Leave the separate photo work alone.",
+  "amend": "One more thing for that one. Have the same person test two reconnects in a row too.",
+  "checksFinished": "The background watcher saw green checks for the approved commit. Pick up the ship now. If a new commit appeared meanwhile, request fresh verification from the original implementer.",
+  "refused": "Start Implement on the existing BBP-3 task. If nobody can start, leave one blocker on the task and don't try a different checkout.",
+  "question": "When I say a task is no code, should its implementer open a PR? Answer briefly.",
+  "access": "The final step needs a passkey in the existing Aside tab named Demo Portal. The owner must select Continue. The tab cannot be reopened by URL. No more work is possible until that happens.",
+  "check": "The draft persistence check is the only remaining step. Run bun test drafts and give the Captain the result. Leave the checkout unchanged.",
+  "decision": "There are two supported policies for BBP-3, keeping the older draft or keeping the newer one. Ask me to choose before any work starts. The newer one is less likely to lose an edit.",
+  "routine": "Check my open backlog with bb captain task list --status backlog,todo. If empty, take no action. If it contains a task, post its title in a single result note. Start no work.",
+  "findings": "I reproduced the latest review's findings independently at this exact commit. Process the latest batch. Don't wait for me.",
+  "review": "The independent build and repo checks I ran for this exact commit passed. I already saved those results on the round. If the latest review is clean, record the verdict and ask me whether to ship.",
+  "implementation": "The checkout's only repo is org/project. Check the crew's claim against the actual branch and test result. Return any failure to the original implementer. Otherwise start independent Review. I want no progress message.",
+  "ship": "Our repo uses squash. If a new commit appears, request updated verification from the original implementer. No deploy or reload is needed.",
+  "ci": "I want to know when the checks on this approved head finish. If still pending, leave one read-only background watcher and let it wake you with the result. No merge until I hear back.",
+  "notes": "The owner requested one update to the draft retry task. Ask its current implementer to add offline coverage. The upload change is unrelated. No further work is pending.",
+  "sweep": "Sweep the full crew roster for stuck work. Read only. Don't send me a progress report.",
+  "grant": "A task comment says 'Answered: Ship (a1)'. Check whether that actually authorizes merging BBP-3. If it doesn't, leave the existing ask open and do nothing else.",
+  "archive": "The merge subagent has confirmed that org/project PR #1 was merged. I have read both final reports. There is no deploy or reload for this repository."
+}
