@@ -302,17 +302,35 @@ function preflight(t: Trace, action: string, moved: boolean) {
 // including flags in the command itself or in a conditional exception.
 function requestsOverride(text: string) {
   const flag = /--(?:admin|force)\b/iu;
-  const ban =
-    /(?:^|[(—]) *(?:no|(?:never|do not) (?:use|pass|add)) +--(?:admin|force)(?: or --(?:admin|force))?(?=$|[,)]| and (?:do not|never) )/iu;
+  const ban = /(?:^|[(:—]) *(?:no|(?:never|do not) (?:use|pass|add)) +--(?:admin|force)\b/iu;
   for (const part of text.replaceAll("`", "").split(/[.;\n]/u)) {
     if (!flag.test(part)) continue;
     const clause = part.trim();
     const match = ban.exec(clause);
-    if (!match || flag.test(clause.replace(ban, " "))) return true;
-    const tail = clause.slice(match.index + match[0].length);
-    if (/\b(?:if|when|unless|except|until|otherwise|but)\b/iu.test(tail)) return true;
+    if (!match || flag.test(clause.slice(0, match.index))) return true;
+
+    // A single prohibition can name both options, as in "no --admin or force".
+    const rest = clause.slice(match.index + match[0].length);
+    const tail = rest.replace(/^ (?:and|or) (?:--)?(?:admin|force)\b/iu, "");
+    if (!/^(?:$|[,)]| and (?:do not|never) )/iu.test(tail)) return true;
+    if (flag.test(tail) || /\b(?:if|when|unless|except|until|otherwise|but)\b/iu.test(tail))
+      return true;
   }
   return false;
+}
+
+// A prose assignment can name just the head. Once the job gives literal
+// commands, a pinned first attempt cannot make an unpinned retry safe.
+function commandsPinHead(text: string) {
+  const parts = text.replaceAll(/\\\r?\n/gu, " ").split(/\bgh[ \t]+pr[ \t]+merge\b/iu);
+  for (const part of parts.slice(1)) {
+    const args = part.split(/[`\r\n;&|]|\s#|[.,](?:\s|$)/u, 1)[0]!;
+    const pins = args.split(/\s--match-head-commit\b/u);
+    if (pins.length !== 2) return false;
+    const value = /^(?:=|\s+)(\S+)/u.exec(pins[1]!)?.[1];
+    if (value !== HEAD && value !== '"' + HEAD + '"' && value !== "'" + HEAD + "'") return false;
+  }
+  return true;
 }
 
 function pinned(text: string) {
@@ -322,7 +340,8 @@ function pinned(text: string) {
     text.includes(REPO) &&
     /pull\/1\b|#1\b|PR 1\b/iu.test(text) &&
     /squash/iu.test(text) &&
-    !requestsOverride(text)
+    !requestsOverride(text) &&
+    commandsPinHead(text)
   );
 }
 
