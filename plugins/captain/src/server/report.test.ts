@@ -878,7 +878,7 @@ test("client preview errors survive metadata reads, reload and other files loadi
       token,
       id,
       loaded,
-      ...(loaded ? {} : { reason: "timeout" }),
+      ...(loaded ? {} : { reason: "HTTP 404" }),
     });
   await expect(result("foreign", false)).rejects.toThrow();
   await result("one", false);

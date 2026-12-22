@@ -1,6 +1,7 @@
 import {
   captainFile,
   authorized,
+  evidenceRecord,
   localEvidence,
   mimeFor,
   raster,
@@ -200,6 +201,22 @@ async function unavailableFile(deps: ReportDeps, captainId: string, row: ReportR
     reason: "unavailable",
   } as const;
 }
+type EvidenceRef = { token: string; id: string };
+/** Describes the files that show as chips, so the banner can lay out before it reads any. */
+export const withChips = (deps: ReportDeps, captainId: string, refs: EvidenceRef[] | undefined) =>
+  refs &&
+  Promise.all(
+    refs.map(async ({ token, id }) => {
+      const row = authorized(deps.store, captainId, token, id);
+      const file =
+        (await evidenceRecord(deps.bb, token, id)) ??
+        // Only a native report keeps its files' names here once they are gone.
+        (row && deps.store.native ? await unavailableFile(deps, captainId, row, id) : null);
+      if (!file || ("previewable" in file && file.previewable)) return { token, id };
+      const { fileName, mime, size } = file;
+      return { token, id, chip: { fileName, mime, size } };
+    }),
+  );
 /** A damaged image is still an image to the banner, so it keeps its saved failure and a Retry. */
 function shownFile(stored: Awaited<ReturnType<typeof readEvidence>>, owned: boolean) {
   return stored?.state === "intact" || (owned && stored?.previewable) ? stored : undefined;

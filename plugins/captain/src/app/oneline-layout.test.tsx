@@ -1558,13 +1558,18 @@ describe.each([
     }));
     const overview = surface.startsWith("overview");
     const related = surface === "related note";
+    // The second file fails at once: the server refuses to describe it.
+    const loading = count > 1 ? count - 1 : count;
     const queue = surface.endsWith("ship")
       ? { asks: [{ ...ship, evidence }] }
       : {
           asks: related ? grouped.asks : [],
           notes: [{ ...grouped.notes[0]!, noteKind: "blocker" as const, evidence }],
         };
-    const reportPreview = vi.fn(A.previewRpc.reportPreview);
+    const reportPreview = vi.fn(({ id }: { id: string }) => {
+      if (id === "file1") throw new Error("Refused");
+      return A.previewImage;
+    });
     const body = await capture(
       (overview ? renderOverview : renderBanner)(queue, { ...A.previewRpc, reportPreview }),
       async (slot) => {
@@ -1580,14 +1585,10 @@ describe.each([
             fireEvent.click(row);
           }
         }
-        await waitFor(() => expect(slot.getAllByAltText(/^Report evidence/u)).toHaveLength(count));
-        slot
-          .getAllByAltText(/^Report evidence/u)
-          .forEach((img) =>
-            img.getAttribute("alt") === `Report evidence 2 of ${count}`
-              ? fireEvent.error(img)
-              : fireEvent.load(img),
-          );
+        await waitFor(() =>
+          expect(slot.getAllByAltText(/^Report evidence/u)).toHaveLength(loading),
+        );
+        slot.getAllByAltText(/^Report evidence/u).forEach((img) => fireEvent.load(img));
         if (count > 1) await slot.findByText("Retry");
       },
     );

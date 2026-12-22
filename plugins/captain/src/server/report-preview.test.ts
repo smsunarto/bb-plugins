@@ -1,6 +1,7 @@
-import { writeFile } from "node:fs/promises";
+import { readFile, rm, writeFile } from "node:fs/promises";
 import { expect, test, vi } from "vitest";
-import { PREVIEW_FAILED } from "../contract/preview.ts";
+import { withChips } from "./report-files.ts";
+import { PREVIEW_FAILED, PREVIEW_LIMIT } from "../contract/preview.ts";
 import { uuid, v2Session } from "../../test/tasks-v2-fake.ts";
 
 const PNG = Buffer.from("89504e470d0a1a0a", "hex");
@@ -58,31 +59,46 @@ const key = (id: number) => "preview:" + uuid(id);
 test("a failure saves and logs its reason, and the banner says one short thing", async () => {
   const s = await reportWithImages();
   await s.fails(81, "HTTP 502");
-  await s.fails(82, "timeout");
+  await s.fails(82, "decode failed");
   expect(s.saved()).toEqual({
     [key(81)]: "Could not load image: HTTP 502",
-    [key(82)]: "Could not load image: timeout",
+    [key(82)]: "Could not load image: decode failed",
   });
   expect(s.logged().map((e) => e.message)).toEqual([
     `Report ${s.row} image ${uuid(81)} did not load: HTTP 502`,
-    `Report ${s.row} image ${uuid(82)} did not load: timeout`,
+    `Report ${s.row} image ${uuid(82)} did not load: decode failed`,
   ]);
   expect(JSON.stringify(s.logged())).not.toContain(s.file(81).token);
   expect(await s.needsYou()).toMatchObject([{ detail: PREVIEW_FAILED }]);
 });
 
-test("a client that lost its own connection saves nothing", async () => {
+test.each<[string, { id?: string; token?: string }]>([
+  ["unsafe, though the report declares it", { id: "../../secrets?token=x" }],
+  ["not one of the report's files", { id: uuid(99) }],
+  ["of another report", { token: "not-this-report" }],
+])("a file that is %s is neither logged nor saved", async (_, extra) => {
   const s = await reportWithImages();
-  await s.fails(81, "connection failed");
+  if (extra.id !== uuid(99) && extra.id)
+    s.host.bb.storage
+      .database()
+      .prepare("UPDATE crew_reports SET declared=? WHERE lookup_token=?")
+      .run(JSON.stringify([extra.id]), s.file(81).token);
+  await expect(
+    s.host.callRpc("reportPreviewResult", {
+      ...s.file(81),
+      loaded: false,
+      reason: "HTTP 404",
+      ...extra,
+    }),
+  ).rejects.toThrow("Attachment not in this report");
   expect(s.saved()).toEqual({});
-  expect(await s.needsYou()).toEqual([]);
-  expect(s.logged()).toHaveLength(1);
+  expect(s.logged()).toEqual([]);
 });
 
 test("any client loading an image clears only that image's failure", async () => {
   const s = await reportWithImages();
-  await s.fails(81, "timeout");
-  await s.fails(82, "timeout");
+  await s.fails(81, "HTTP 404");
+  await s.fails(82, "HTTP 404");
   await s.loads(81);
   expect(Object.keys(s.saved())).toEqual([key(82)]);
   expect(await s.needsYou()).toHaveLength(1);
@@ -116,14 +132,38 @@ test("an app bundle from before failures had reasons can clear one but not save 
   ).rejects.toThrow(/validation/u);
   await expect(s.fails(81, "https://scott.example/?token=x")).rejects.toThrow(/validation/u);
   expect(s.saved()).toEqual({});
-  await s.fails(81, "timeout");
+  await s.fails(81, "HTTP 404");
   await s.loads(81);
   expect(s.saved()).toEqual({});
 });
 
+test("only files that never show as images are named before their preview", async () => {
+  const s = await reportWithImages();
+  const json = (id: number) => s.bin(id).replace(/bin$/u, "json");
+  const describe = async (id: number, change: object) =>
+    writeFile(
+      json(id),
+      JSON.stringify({ ...JSON.parse(await readFile(json(id), "utf8")), ...change }),
+    );
+  const deps = { ...s.host.server, bb: s.host.bb } as unknown as Parameters<typeof withChips>[0];
+  const chips = async () =>
+    (await withChips(deps, s.captainId, [81, 82, 83].map(s.file)))!.map(({ chip }) => chip);
+  // A damaged image still shows as an image, with Retry.
+  await writeFile(s.bin(81), "xxxxxxxx");
+  expect(await chips()).toEqual([undefined, undefined, undefined]);
+  await describe(81, { fileName: "log.json" });
+  await describe(82, { size: PREVIEW_LIMIT + 1 });
+  await rm(json(83));
+  expect(await chips()).toEqual([
+    { fileName: "log.json", mime: "application/json", size: PNG.length },
+    { fileName: "two.png", mime: "image/png", size: PREVIEW_LIMIT + 1 },
+    { fileName: "three.png", mime: "image/png", size: null },
+  ]);
+  expect(await withChips(deps, s.captainId, undefined)).toBeUndefined();
+});
+
 test("a reload drops stale failures of intact images once, and keeps every other", async () => {
   const s = await reportWithImages();
-  const { rm } = await import("node:fs/promises");
   await writeFile(s.bin(82), "xxxxxxxx");
   await rm(s.bin(83));
   await rm(s.bin(83).replace(/bin$/u, "json"));
@@ -150,7 +190,7 @@ test.each([
   ["a trailing space", "HTTP 502 "],
   ["a trailing newline", "HTTP 502\n"],
   ["an exponent", "HTTP 5e2"],
-  ["text after a known reason", "timeout: https://scott.example/?token=x"],
+  ["text after a known reason", "decode failed: https://scott.example/?token=x"],
   ["nothing", ""],
 ])("an unknown failure reason is neither saved nor logged: %s", async (_, reason) => {
   const s = await reportWithImages();

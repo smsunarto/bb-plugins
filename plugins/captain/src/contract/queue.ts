@@ -66,11 +66,21 @@ export const taskSessionSchema = z
   .strict();
 export type TaskSession = z.infer<typeof taskSessionSchema>;
 
+/** A file of a report. `chip` describes one that is known not to show as an image. */
+const evidenceRefSchema = z.object({
+  token: z.string(),
+  id: z.string(),
+  chip: z
+    .object({ fileName: z.string(), mime: z.string(), size: z.number().nullable() })
+    .optional(),
+});
+export type EvidenceRef = z.infer<typeof evidenceRefSchema>;
+
 /** An open ask, or one answered and still `Sending…` to the Captain. */
 export const askItemSchema = z
   .object({
     issueId: z.uuid().optional(),
-    evidence: z.array(z.object({ token: z.string(), id: z.string() })).optional(),
+    evidence: z.array(evidenceRefSchema).optional(),
     kind: z.literal("ask"),
     taskUrl: taskUrlField,
     key: z.string(),
@@ -169,7 +179,7 @@ export const noteIdSchema = z.string().regex(/^n\d+$/u);
 export const noteItemSchema = z
   .object({
     issueId: z.uuid().optional(),
-    evidence: z.array(z.object({ token: z.string(), id: z.string() })).optional(),
+    evidence: z.array(evidenceRefSchema).optional(),
     kind: z.literal("note"),
     taskUrl: taskUrlField,
     key: z.string(),
