@@ -610,19 +610,30 @@
 
 /* On a phone the new-thread tray gives way to a list above the card, as in
    ChatGPT's Codex app: machine, project and branch each get a full-width row
-   with their full label and an up/down chevron. BB still owns the pickers. */
+   with their full label and an up/down chevron. BB still owns the pickers. A new side
+   chat keeps the tray and shows it only while the composer is in use, as BB does with
+   the thread composer that takes its place. */
 @media (width < 48rem) {
+  [data-t3-side-chat]:not(:focus-within, :has([aria-expanded="true"])) > [data-new-thread-footer] {
+    display: none;
+  }
+
   /* BB's promptbox-shell container query hides full labels with a layered
      !important that no plugin rule can outrank. The rows have room for them,
      so this composer stops being that container; the card's own promptbox
      container and t3-composer's container still apply. */
-  [data-app-composer][data-t3-composer-host][data-t3-composer-host][data-promptbox-shell] {
+  [data-app-composer][data-t3-composer-host][data-t3-composer-host]:where(
+      :not([data-t3-side-chat])
+    )[data-promptbox-shell] {
     container-type: normal;
   }
 
-  [data-app-composer][data-t3-composer-host][data-t3-composer-host] > [data-new-thread-footer],
+  [data-app-composer][data-t3-composer-host][data-t3-composer-host]:where(:not([data-t3-side-chat]))
+    > [data-new-thread-footer],
   .dark
-    [data-app-composer][data-t3-composer-host][data-t3-composer-host]
+    [data-app-composer][data-t3-composer-host][data-t3-composer-host]:where(
+      :not([data-t3-side-chat])
+    )
     > [data-new-thread-footer] {
     min-height: 0;
     margin: 0 0 8px;
@@ -633,7 +644,7 @@
     font-size: 16px;
   }
 
-  [data-app-composer][data-t3-composer-host][data-t3-composer-host]
+  [data-app-composer][data-t3-composer-host][data-t3-composer-host]:where(:not([data-t3-side-chat]))
     > [data-new-thread-footer]
     > div:first-child {
     flex-direction: column;
@@ -641,7 +652,7 @@
     gap: 0;
   }
 
-  [data-app-composer][data-t3-composer-host][data-t3-composer-host]
+  [data-app-composer][data-t3-composer-host][data-t3-composer-host]:where(:not([data-t3-side-chat]))
     > [data-new-thread-footer]
     button[data-state] {
     height: 44px;
@@ -656,40 +667,40 @@
 
   /* BB lists project, then machine or environment, then branch; the machine
      comes first because it owns the other two. */
-  [data-app-composer][data-t3-composer-host][data-t3-composer-host]
+  [data-app-composer][data-t3-composer-host][data-t3-composer-host]:where(:not([data-t3-side-chat]))
     > [data-new-thread-footer]
     button:is([aria-label="Environment"], [aria-label="Machine"]) {
     order: -1;
   }
 
-  [data-app-composer][data-t3-composer-host][data-t3-composer-host]
+  [data-app-composer][data-t3-composer-host][data-t3-composer-host]:where(:not([data-t3-side-chat]))
     > [data-new-thread-footer]
     svg:not([viewBox="0 0 16 16"]) {
     width: 18px;
     height: 18px;
   }
 
-  [data-app-composer][data-t3-composer-host][data-t3-composer-host]
+  [data-app-composer][data-t3-composer-host][data-t3-composer-host]:where(:not([data-t3-side-chat]))
     > [data-new-thread-footer]
     [data-promptbox-full-label] {
     display: block;
   }
 
-  [data-app-composer][data-t3-composer-host][data-t3-composer-host]
+  [data-app-composer][data-t3-composer-host][data-t3-composer-host]:where(:not([data-t3-side-chat]))
     > [data-new-thread-footer]
     [data-promptbox-compact-label] {
     display: none !important;
   }
 
   /* Like the design, the branch row names just the branch, not "Current (…)". */
-  [data-app-composer][data-t3-composer-host][data-t3-composer-host]
+  [data-app-composer][data-t3-composer-host][data-t3-composer-host]:where(:not([data-t3-side-chat]))
     > [data-new-thread-footer]
     [data-promptbox-hide-compact] {
     display: none;
   }
 
   /* The branch picker colors its name; every row reads as one muted list. */
-  [data-app-composer][data-t3-composer-host][data-t3-composer-host]
+  [data-app-composer][data-t3-composer-host][data-t3-composer-host]:where(:not([data-t3-side-chat]))
     > [data-new-thread-footer]
     button[data-state]
     span {
@@ -697,7 +708,7 @@
     font-size: inherit;
   }
 
-  [data-app-composer][data-t3-composer-host][data-t3-composer-host]
+  [data-app-composer][data-t3-composer-host][data-t3-composer-host]:where(:not([data-t3-side-chat]))
     > [data-new-thread-footer]
     button[data-state]::after {
     content: "";
@@ -1312,7 +1323,7 @@
     --t3-composer-editor-min-lines: 2;
   }
 
-  [data-follow-up-composer]
+  :is([data-follow-up-composer], [data-t3-side-chat])
     [data-t3-composer][data-t3-composer][data-promptbox]:not([data-promptbox-compact])
     [data-promptbox-input-region]
     [data-promptbox-editor-scroll] {

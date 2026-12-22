@@ -4,6 +4,7 @@ import {
   type PluginComposerApi,
 } from "@get-bb/plugin-sdk/app";
 import { usePickerComposer } from "../composer-handle";
+import { isSideChatComposer } from "../side-chat-composer";
 import { applySelection } from "../composer-settings/apply-selection";
 import { CAPTAIN_PLUGIN_ID, captainProjectsContract } from "./contract";
 import {
@@ -68,7 +69,8 @@ export async function moveOffHiddenProject(
  */
 export function useCaptainProjectGuard(): void {
   const composer = usePickerComposer();
-  const newThread = composer.scope.kind === "new-thread";
+  // A side chat stays in its parent thread's project, a Captain's included.
+  const newThread = composer.scope.kind === "new-thread" && !isSideChatComposer(composer);
   const projectId = newThread ? (composer.selection?.projectId ?? null) : null;
   const query = useRpcQuery({
     contract: captainProjectsContract,

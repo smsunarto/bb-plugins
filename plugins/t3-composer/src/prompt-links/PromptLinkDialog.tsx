@@ -32,6 +32,7 @@ import { isDraftEmpty } from "../composer-draft";
 import { applySelection } from "../composer-settings/apply-selection";
 import { currentPlaces } from "../machine-picker/machine-data";
 import { stashComposerDraft } from "../prompt-stash/events";
+import { isSideChatComposer } from "../side-chat-composer";
 import type { PromptLinkNotice, PromptLinkSeed } from "./events";
 import {
   formatPromptWithPr,
@@ -137,6 +138,10 @@ function resolveProviderSelection(
   };
 }
 
+function isNewThreadComposer(composer: PluginComposerApi): boolean {
+  return composer.scope.kind === "new-thread" && !isSideChatComposer(composer);
+}
+
 function findTargetComposer(
   incoming: ParsedPromptLink,
   composers: readonly PluginComposerApi[],
@@ -155,8 +160,8 @@ function findTargetComposer(
     if (match) return { targetKind: "thread", targetComposer: match };
   }
   const newThread =
-    composers.find((candidate) => candidate.scope.kind === "new-thread") ??
-    (activeComposer?.scope.kind === "new-thread" ? activeComposer : null);
+    composers.find(isNewThreadComposer) ??
+    (activeComposer && isNewThreadComposer(activeComposer) ? activeComposer : null);
   return { targetKind: "new-thread", targetComposer: newThread };
 }
 

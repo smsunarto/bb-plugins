@@ -5,6 +5,7 @@ import {
   deleteSideChat,
   listSideChats,
   promoteSideChatSummary,
+  readSideChatDefaults,
   registerSideChatLifecycle,
   sendSideChatMessage,
 } from "../lib/side-chats.ts";
@@ -20,6 +21,8 @@ export function registerSideChats(bb: BbPluginApi): void {
       sideChatList: async ({ parentThreadId }, context) => ({
         sideChats: await listSideChats(bb, parentThreadId, context?.experimental_signal),
       }),
+      sideChatDefaults: ({ parentThreadId }, context) =>
+        readSideChatDefaults(bb, parentThreadId, context?.experimental_signal),
       sideChatCreate: async (input, context) => ({
         sideChat: await createSideChat(bb, input, context?.experimental_signal),
       }),

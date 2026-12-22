@@ -51,6 +51,7 @@ import {
 } from "./mentions/typeahead-suggestions";
 import { ComposerPopupHost } from "./ComposerPopupHost";
 import { markComposerHost } from "./composer-host";
+import { isSideChatComposer } from "./side-chat-composer";
 import { antigravityCommands } from "./antigravity-commands";
 import { useComposerHandle } from "./composer-handle";
 import { useIsCompactViewport } from "@bb-plugins/ui/hooks/use-compact-viewport";
@@ -409,6 +410,9 @@ export function PromptBoxInternal({
   const rendererRef = useRef(renderer);
   rendererRef.current = renderer;
   const composer = useComposerHandle();
+  const isSideChat = isSideChatComposer(composer);
+  /** A side chat's first composer has the shape of the thread composer that takes its place. */
+  const isThreadLayout = surface === "thread" || isSideChat;
   const composerDraft = composer.draft;
   const value = composerDraft.text;
   const mentionRanges = composerDraft.mentions;
@@ -442,12 +446,16 @@ export function PromptBoxInternal({
   } = attachmentConfig;
   const isPointerCoarse = usePointerCoarse();
   const isCompactViewport = useIsCompactViewport();
-  const blurOnPointerSubmit = surface === "thread" && isCompactViewport && isPointerCoarse;
+  const blurOnPointerSubmit = isThreadLayout && isCompactViewport && isPointerCoarse;
   const isIPadOSWebKitDevice = useMemo(() => isIPadOSWebKit(), []);
   const editorEnterKeyHint = isPointerCoarse ? "enter" : "send";
   const formRef = useRef<HTMLFormElement>(null);
   // The stylesheet finds BB's composer wrapper by this mark, not by an ancestor `:has()`.
   useLayoutEffect(() => markComposerHost(formRef.current, "data-t3-composer-host"), []);
+  useLayoutEffect(
+    () => (isSideChat ? markComposerHost(formRef.current, "data-t3-side-chat") : undefined),
+    [isSideChat],
+  );
   const typeaheadMenuRef = useRef<HTMLDivElement>(null);
   const blurAfterPointerSubmitRef = useRef(false);
   useLayoutEffect(() => {
@@ -1137,7 +1145,9 @@ export function PromptBoxInternal({
   }, [editor, popupEditor]);
 
   useEffect(() => {
-    if (!editor) return;
+    // The Side chats tab can mount with the page, beside the thread composer that owns focus then.
+    // It asks for focus itself when it is opened on purpose.
+    if (!editor || isSideChat) return;
     if (!autoFocus) {
       if (editor.view.dom.contains(document.activeElement)) {
         blurPromptEditor(editor);
@@ -1163,6 +1173,7 @@ export function PromptBoxInternal({
   }, [
     popupEditor,
     autoFocus,
+    isSideChat,
     editor,
     focusScopeKey,
     scheduleRevealEditorSelection,
@@ -2275,7 +2286,7 @@ export function PromptBoxInternal({
               scrollContainerRef={editorScrollContainerRef}
               inputLocked={composerInputLocked}
               minHeight={minHeight}
-              layout={surface === "new-thread" ? "root-compose" : "thread"}
+              layout={isThreadLayout ? "thread" : "root-compose"}
               resolveMentionLink={mentionResolveLink}
               promptSuggestion={offeredPromptSuggestion}
             />
@@ -2321,7 +2332,7 @@ export function PromptBoxInternal({
           <FanoutModelBarSlot surface={surface} />
           <PromptBoxActionRow
             formRef={formRef}
-            surface={surface}
+            surface={isThreadLayout ? "thread" : surface}
             executionControls={executionControls}
             compactBeforeSend={compactBeforeSend}
             promptActions={promptActions}

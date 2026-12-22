@@ -1,15 +1,29 @@
-import { ThreadChat, type ExperimentalThreadTabProps } from "@get-bb/plugin-sdk/app";
-import { useRef, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import {
+  ThreadChat,
+  experimental_useThread as useThread,
+  useComposers,
+  type ExperimentalThreadTabProps,
+} from "@get-bb/plugin-sdk/app";
+import { useEffect, useLayoutEffect, useState } from "react";
 import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
 import { Badge } from "@bb-plugins/ui/badge";
 import { Button } from "@bb-plugins/ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@bb-plugins/ui/empty";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
+import { cn } from "@bb-plugins/ui/utils";
 import { Spinner } from "@bb-plugins/ui/spinner";
 import { StatusDot } from "@bb-plugins/ui/status-dot";
-import { Textarea } from "@bb-plugins/ui/textarea";
 import type { SideChatStatus, SideChatSummary } from "../../shared/side-chats-core.ts";
-import { clearSideChatsCache, useSideChatsController } from "./use-side-chats.ts";
+import {
+  ComposerPlaceholder,
+  NewSideChatComposer,
+  isSideChatComposer,
+} from "./new-side-chat-composer.tsx";
+import {
+  clearSideChatsCache,
+  useSideChatsController,
+  type SideChatsController,
+} from "./use-side-chats.ts";
 import "./side-chats.css";
 
 export { clearSideChatsCache };
@@ -93,130 +107,93 @@ function SideChatStatusGlyph({ status }: { status: SideChatStatus }) {
   return <StatusDot size="sm" tone={statusTone(status)} />;
 }
 
-interface NewSideChatComposerProps {
-  draft: string;
-  quotedText: string | null;
-  creating: boolean;
-  onDraftChange: (value: string) => void;
-  onClearQuote: () => void;
-  onSubmit: () => void;
-  textareaRef: { current: HTMLTextAreaElement | null };
-  hasExistingChats: boolean;
+function QuotePreview({ text, onRemove }: { text: string; onRemove: () => void }) {
+  return (
+    <div className="mx-auto w-full max-w-[760px] shrink-0 px-4">
+      <div
+        data-testid="side-chat-quote-preview"
+        className="flex min-w-0 items-start gap-2 rounded-md border border-border-hairline bg-surface-recessed px-2.5 py-2"
+      >
+        <div className="flex min-w-0 flex-1 flex-col gap-1">
+          <span className="truncate text-[11px] font-medium text-muted-foreground">
+            Quoted from assistant
+          </span>
+          <p className="m-0 max-h-24 overflow-y-auto whitespace-pre-wrap break-words text-xs leading-4 text-foreground ks-side-chat-scroll">
+            {text}
+          </p>
+        </div>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-xs"
+          aria-label="Remove quoted passage"
+          className="shrink-0 max-md:min-h-11 max-md:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+          onClick={onRemove}
+        >
+          <CloseIcon />
+        </Button>
+      </div>
+    </div>
+  );
 }
 
-function NewSideChatComposer({
-  draft,
-  quotedText,
-  creating,
-  onDraftChange,
-  onClearQuote,
-  onSubmit,
-  textareaRef,
-  hasExistingChats,
-}: NewSideChatComposerProps) {
-  const canSubmit = draft.trim().length > 0 && !creating;
-  const showEmptyIntro = !hasExistingChats && !quotedText;
-
-  const handleKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
-      event.preventDefault();
-      if (canSubmit) onSubmit();
-    }
-  };
-
+/** What fills the tab above the composer of a side chat that has not started. */
+function NewSideChatIntro({ creating, showIntro }: { creating: boolean; showIntro: boolean }) {
+  if (creating) {
+    return (
+      <output className="flex min-h-0 flex-1 items-center justify-center gap-2 p-4 text-xs text-muted-foreground">
+        <Spinner className="size-3.5 shrink-0" />
+        <span className="truncate">Starting side chat…</span>
+      </output>
+    );
+  }
+  if (!showIntro) return <div className="min-h-0 flex-1" />;
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col justify-between gap-3 overflow-y-auto p-3 ks-side-chat-scroll">
-      {showEmptyIntro ? (
-        <Empty className="min-h-0 flex-1 border-0 p-4">
-          <EmptyHeader>
-            <EmptyTitle className="truncate">Ephemeral side chats</EmptyTitle>
-            <EmptyDescription>
-              Ask a quick question grounded in this thread without cluttering its history or
-              sidebar. Use /side or /btw from the main composer anytime.
-            </EmptyDescription>
-          </EmptyHeader>
-        </Empty>
-      ) : (
-        <div className="min-h-0 flex-1" />
-      )}
-
-      <div className="flex min-w-0 shrink-0 flex-col gap-2 rounded-lg border border-border bg-surface-raised p-2.5">
-        {quotedText ? (
-          <div
-            data-testid="side-chat-quote-preview"
-            className="flex min-w-0 items-start gap-2 rounded-md border border-border-hairline bg-surface-recessed px-2.5 py-2"
-          >
-            <div className="flex min-w-0 flex-1 flex-col gap-1">
-              <span className="truncate text-[11px] font-medium text-muted-foreground">
-                Quoted from assistant
-              </span>
-              <p className="m-0 max-h-24 overflow-y-auto whitespace-pre-wrap break-words text-xs leading-4 text-foreground ks-side-chat-scroll">
-                {quotedText}
-              </p>
-            </div>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-xs"
-              aria-label="Remove quoted passage"
-              className="shrink-0 max-md:min-h-11 max-md:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
-              onClick={onClearQuote}
-            >
-              <CloseIcon />
-            </Button>
-          </div>
-        ) : null}
-
-        <Textarea
-          ref={textareaRef}
-          aria-label="Ask a side question"
-          placeholder="Ask a quick side question (/side, /btw)…"
-          value={draft}
-          disabled={creating}
-          rows={3}
-          onChange={(event) => onDraftChange(event.target.value)}
-          onKeyDown={handleKeyDown}
-          className="min-h-20 w-full resize-none border-0 bg-transparent px-1 py-1 text-sm shadow-none focus-visible:ring-0"
-        />
-
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border-hairline pt-2">
-          <span className="min-w-0 truncate text-[11px] text-muted-foreground">
-            Hidden from sidebar &amp; parent history
-          </span>
-          <Button
-            type="button"
-            size="sm"
-            disabled={!canSubmit}
-            className="shrink-0 whitespace-nowrap max-md:min-h-11 max-md:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
-            onClick={onSubmit}
-          >
-            {creating ? <Spinner className="size-3.5" /> : null}
-            <span className="truncate">{creating ? "Starting…" : "Ask"}</span>
-          </Button>
-        </div>
-      </div>
+    <div className="flex min-h-0 flex-1 flex-col overflow-y-auto ks-side-chat-scroll">
+      <Empty className="min-h-0 flex-1 border-0 p-4">
+        <EmptyHeader>
+          <EmptyTitle className="truncate">Ephemeral side chats</EmptyTitle>
+          <EmptyDescription>
+            Ask a quick question grounded in this thread without cluttering its history or sidebar.
+            Use /side or /btw from the main composer anytime.
+          </EmptyDescription>
+        </EmptyHeader>
+      </Empty>
     </div>
   );
 }
 
 function SideChatListRail({
   sideChats,
+  loading,
   selectedId,
-  showingNewComposer,
   onSelect,
 }: {
   sideChats: readonly SideChatSummary[];
+  loading: boolean;
+  /** Null while a new side chat is being written. */
   selectedId: string | null;
-  showingNewComposer: boolean;
   onSelect: (chatId: string) => void;
 }) {
+  // A narrow tab lists chats only when there is another to go to. A wide one keeps the column
+  // throughout, so the composer beside it never moves.
+  const useful = sideChats.length > 1 || (sideChats.length === 1 && selectedId === null);
   return (
     <nav
       aria-label="Side chats list"
-      className="ks-side-chat-rail flex max-h-32 shrink-0 flex-wrap gap-1.5 overflow-y-auto border-b border-border-hairline bg-surface-recessed px-3 py-2 ks-side-chat-scroll @2xl/side-chats:max-h-none @2xl/side-chats:w-56 @2xl/side-chats:flex-col @2xl/side-chats:flex-nowrap @2xl/side-chats:p-2"
+      className={cn(
+        "ks-side-chat-rail max-h-32 shrink-0 flex-wrap gap-1.5 overflow-y-auto border-b border-border-hairline bg-surface-recessed px-3 py-2 ks-side-chat-scroll @2xl/side-chats:flex @2xl/side-chats:max-h-none @2xl/side-chats:w-56 @2xl/side-chats:flex-col @2xl/side-chats:flex-nowrap @2xl/side-chats:p-2",
+        useful ? "flex" : "hidden",
+      )}
     >
+      {loading ? <Skeleton className="h-8 w-full" /> : null}
+      {!loading && sideChats.length === 0 ? (
+        <span className="truncate px-2.5 py-1.5 text-xs text-muted-foreground">
+          No side chats yet
+        </span>
+      ) : null}
       {sideChats.map((chat) => {
-        const selected = !showingNewComposer && selectedId === chat.id;
+        const selected = selectedId === chat.id;
         return (
           <Button
             key={chat.id}
@@ -251,7 +228,7 @@ function ActiveSideChatView({
   promoting: boolean;
   promoted: boolean;
   deleting: boolean;
-  focusRequest: number;
+  focusRequest: number | undefined;
   onPromote: (chat: SideChatSummary) => void;
   onDelete: (chatId: string) => void;
 }) {
@@ -311,7 +288,9 @@ function ActiveSideChatView({
       <ThreadChat
         key={chat.id}
         threadId={chat.id}
-        variant="compact"
+        // The main thread's own presentation: "compact" paints the composer's tray black.
+        variant="full"
+        permissionPolicy="editable"
         layout="contained"
         focusRequest={focusRequest}
         className="min-h-0 flex-1"
@@ -320,7 +299,15 @@ function ActiveSideChatView({
   );
 }
 
-function SideChatsErrorBanner({ message, onDismiss }: { message: string; onDismiss: () => void }) {
+function SideChatsErrorBanner({
+  message,
+  action,
+  onAction,
+}: {
+  message: string;
+  action: string;
+  onAction: () => void;
+}) {
   return (
     <div className="shrink-0 px-3 pt-2">
       <Alert variant="warning" className="w-auto">
@@ -331,13 +318,145 @@ function SideChatsErrorBanner({ message, onDismiss }: { message: string; onDismi
             variant="ghost"
             size="xs"
             className="shrink-0 max-md:min-h-11 max-md:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
-            onClick={onDismiss}
+            onClick={onAction}
           >
-            Dismiss
+            {action}
           </Button>
         </AlertDescription>
       </Alert>
     </div>
+  );
+}
+
+const NEW_CHAT = "new";
+
+/** How long a view may take to draw a composer before it is shown without one. */
+const COMPOSER_WAIT_MS = 3_000;
+
+/** Reports once a view has its composer on screen, or will not get one. */
+function ViewReady({
+  view,
+  parentThreadId,
+  onReady,
+}: {
+  view: string;
+  parentThreadId: string;
+  onReady: (view: string) => void;
+}) {
+  const hasComposer = useComposers().some((composer) =>
+    view === NEW_CHAT
+      ? isSideChatComposer(composer, parentThreadId)
+      : composer.scope.kind === "thread" && composer.scope.threadId === view,
+  );
+  const thread = useThread(view === NEW_CHAT ? "" : view).status;
+  const ready = hasComposer || (view !== NEW_CHAT && (thread === "notFound" || thread === "error"));
+  useLayoutEffect(() => {
+    if (ready) onReady(view);
+  }, [ready, view, onReady]);
+  useEffect(() => {
+    const timer = setTimeout(() => onReady(view), COMPOSER_WAIT_MS);
+    return () => clearTimeout(timer);
+  }, [view, onReady]);
+  return null;
+}
+
+/**
+ * The open chat, or the composer of a new one. The next view loads unseen behind the one on
+ * screen and replaces it once its own composer is drawn, so there is always a composer in the
+ * same place: sending the first question and switching chats leave no gap.
+ */
+function SideChatView({
+  threadId,
+  openChat,
+  controller,
+}: {
+  threadId: string;
+  /** Null for a new side chat. */
+  openChat: SideChatSummary | null;
+  controller: SideChatsController;
+}) {
+  const { state, defaults } = controller;
+  const [ready, setReady] = useState<string | null>(null);
+
+  const canDraw = (view: string | null) =>
+    view === NEW_CHAT ? defaults !== null : state.sideChats.some((chat) => chat.id === view);
+  const newView = state.loading ? null : NEW_CHAT;
+  const wanted = openChat ? openChat.id : newView;
+  const shown = canDraw(ready) ? ready : null;
+  const views = [...new Set([shown, wanted])].filter((view) => view !== null).filter(canDraw);
+
+  return (
+    <section className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+      {shown === null ? (
+        <>
+          <div className="min-h-0 flex-1" />
+          <ComposerPlaceholder />
+        </>
+      ) : null}
+      {views.map((view) => {
+        const visible = view === shown;
+        const chat = state.sideChats.find((item) => item.id === view);
+        return (
+          <div
+            key={view}
+            inert={!visible}
+            className={cn(
+              "flex min-h-0 min-w-0 flex-1 flex-col",
+              !visible && "pointer-events-none absolute inset-0 opacity-0",
+            )}
+          >
+            {visible ? null : (
+              <ViewReady view={view} parentThreadId={threadId} onReady={setReady} />
+            )}
+            {chat ? (
+              <ActiveSideChatView
+                chat={chat}
+                promoting={state.promotingId === chat.id}
+                promoted={state.promotedId === chat.id}
+                deleting={state.deletingId === chat.id}
+                focusRequest={visible ? state.focusRequest : undefined}
+                onPromote={(item) => void controller.promoteToParent(item)}
+                onDelete={(chatId) => void controller.deleteChat(chatId)}
+              />
+            ) : (
+              <NewSideChatView threadId={threadId} controller={controller} visible={visible} />
+            )}
+          </div>
+        );
+      })}
+    </section>
+  );
+}
+
+function NewSideChatView({
+  threadId,
+  controller,
+  visible,
+}: {
+  threadId: string;
+  controller: SideChatsController;
+  visible: boolean;
+}) {
+  const { state, defaults } = controller;
+  if (!defaults) return null;
+  return (
+    <>
+      <NewSideChatIntro
+        creating={state.creating}
+        showIntro={state.sideChats.length === 0 && !state.quotedText}
+      />
+      {state.quotedText ? (
+        <QuotePreview text={state.quotedText} onRemove={controller.clearQuote} />
+      ) : null}
+      <NewSideChatComposer
+        parentThreadId={threadId}
+        defaults={defaults}
+        focusRequest={visible ? state.composeFocusRequest : undefined}
+        insertText={state.insertText}
+        onInserted={controller.textInserted}
+        onSubmit={controller.submitNewSideChat}
+      />
+    </>
   );
 }
 
@@ -352,23 +471,10 @@ export function SideChatsTab(props: ExperimentalThreadTabProps) {
 }
 
 function SideChatsTabInner({ threadId }: ExperimentalThreadTabProps) {
-  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
-  const {
-    state,
-    activeChat,
-    openNewComposer,
-    selectChat,
-    setDraft,
-    clearQuote,
-    clearError,
-    startSideChat,
-    deleteChat,
-    promoteToParent,
-  } = useSideChatsController(threadId, textareaRef);
-
-  const showingNewComposer = state.composingNew || activeChat === null;
-  const showListRail =
-    state.sideChats.length > 1 || (state.sideChats.length === 1 && showingNewComposer);
+  const controller = useSideChatsController(threadId);
+  const { state, activeChat } = controller;
+  const openChat = state.composingNew ? null : activeChat;
+  const showingNewComposer = openChat === null;
 
   return (
     <div
@@ -391,58 +497,36 @@ function SideChatsTabInner({ threadId }: ExperimentalThreadTabProps) {
           size="sm"
           aria-label="New side chat"
           className="shrink-0 whitespace-nowrap max-md:min-h-11 max-md:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
-          onClick={openNewComposer}
+          onClick={controller.openNewComposer}
         >
           <PlusIcon />
           <span className="truncate">New</span>
         </Button>
       </header>
 
-      {state.error ? <SideChatsErrorBanner message={state.error} onDismiss={clearError} /> : null}
+      {state.error ? (
+        <SideChatsErrorBanner
+          message={state.error}
+          action="Dismiss"
+          onAction={controller.clearError}
+        />
+      ) : null}
+      {showingNewComposer && controller.defaultsError ? (
+        <SideChatsErrorBanner
+          message={controller.defaultsError}
+          action="Try again"
+          onAction={() => void controller.refreshDefaults()}
+        />
+      ) : null}
 
       <div className="flex min-h-0 min-w-0 flex-1 flex-col @2xl/side-chats:flex-row">
-        {state.loading ? (
-          <div data-testid="side-chats-loading" className="flex min-w-0 flex-1 flex-col gap-2 p-3">
-            <Skeleton className="h-9 w-full rounded-md" />
-            <Skeleton className="h-24 w-full rounded-lg" />
-          </div>
-        ) : (
-          <>
-            {showListRail ? (
-              <SideChatListRail
-                sideChats={state.sideChats}
-                selectedId={activeChat?.id ?? null}
-                showingNewComposer={showingNewComposer}
-                onSelect={selectChat}
-              />
-            ) : null}
-
-            <section className="flex min-h-0 min-w-0 flex-1 flex-col">
-              {showingNewComposer ? (
-                <NewSideChatComposer
-                  draft={state.draft}
-                  quotedText={state.quotedText}
-                  creating={state.creating}
-                  onDraftChange={setDraft}
-                  onClearQuote={clearQuote}
-                  onSubmit={() => void startSideChat(state.draft, state.quotedText)}
-                  textareaRef={textareaRef}
-                  hasExistingChats={state.sideChats.length > 0}
-                />
-              ) : (
-                <ActiveSideChatView
-                  chat={activeChat}
-                  promoting={state.promotingId === activeChat.id}
-                  promoted={state.promotedId === activeChat.id}
-                  deleting={state.deletingId === activeChat.id}
-                  focusRequest={state.focusRequest}
-                  onPromote={(chat) => void promoteToParent(chat)}
-                  onDelete={(chatId) => void deleteChat(chatId)}
-                />
-              )}
-            </section>
-          </>
-        )}
+        <SideChatListRail
+          sideChats={state.sideChats}
+          loading={state.loading}
+          selectedId={openChat?.id ?? null}
+          onSelect={controller.selectChat}
+        />
+        <SideChatView threadId={threadId} openChat={openChat} controller={controller} />
       </div>
     </div>
   );

@@ -7,37 +7,50 @@ import {
   useRealtime,
   useRealtimeConnectionState,
   useRpc,
+  type NewThreadRequest,
 } from "@get-bb/plugin-sdk/app";
-import { useCallback, useEffect, useMemo, useReducer, useRef } from "react";
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { toast } from "sonner";
-import type { sideChatContract } from "../../shared/side-chats.ts";
+import type {
+  SideChatDefaults,
+  SideChatRequest,
+  sideChatContract,
+} from "../../shared/side-chats.ts";
 import {
   SIDE_CHATS_CHANNEL,
   isSideChatSignal,
   type SideChatSummary,
   type SideChatTabTarget,
 } from "../../shared/side-chats-core.ts";
+import { clearKeptPicks } from "./new-side-chat-composer.tsx";
 import { SIDE_CHATS_TAB } from "./target.ts";
 
 const MAX_CACHED_PARENTS = 64;
 const sideChatsCache = new Map<string, SideChatSummary[]>();
+const defaultsCache = new Map<string, SideChatDefaults>();
+
+function writeCache<Value>(cache: Map<string, Value>, parentThreadId: string, value: Value): void {
+  cache.delete(parentThreadId);
+  cache.set(parentThreadId, value);
+  if (cache.size > MAX_CACHED_PARENTS) {
+    const oldest = cache.keys().next().value;
+    if (oldest) cache.delete(oldest);
+  }
+}
 
 function readCachedSideChats(parentThreadId: string): SideChatSummary[] | undefined {
   return sideChatsCache.get(parentThreadId);
 }
 
 function writeCachedSideChats(parentThreadId: string, list: SideChatSummary[]): void {
-  sideChatsCache.delete(parentThreadId);
-  sideChatsCache.set(parentThreadId, list);
-  if (sideChatsCache.size > MAX_CACHED_PARENTS) {
-    const oldest = sideChatsCache.keys().next().value;
-    if (oldest) sideChatsCache.delete(oldest);
-  }
+  writeCache(sideChatsCache, parentThreadId, list);
 }
 
-/** Clear client-side side-chat cache (used by tests). */
+/** Clear client-side side-chat caches (used by tests). */
 export function clearSideChatsCache(): void {
   sideChatsCache.clear();
+  defaultsCache.clear();
+  clearKeptPicks();
 }
 
 interface State {
@@ -47,14 +60,19 @@ interface State {
   selectedId: string | null;
   composingNew: boolean;
   explicitCompose: boolean;
-  draft: string;
+  /** Text waiting to go into the new side chat's composer, once that is on screen. */
+  insertText: string | null;
   quotedText: string | null;
   creating: boolean;
   promotingId: string | null;
   promotedId: string | null;
   deletingId: string | null;
   focusRequest: number;
-  handledTargetSeq: number | null;
+  /** Focuses the new side chat's composer. Undefined until the user asks for one. */
+  composeFocusRequest: number | undefined;
+  /** The last target acted on. bb numbers targets from 1 again once one is cleared, so two can share
+   * a sequence. */
+  handledTarget: SideChatTabTarget | null;
   pendingCreateTarget: Extract<SideChatTabTarget, { kind: "create" }> | null;
 }
 
@@ -64,11 +82,11 @@ type Action =
   | { type: "error_cleared" }
   | { type: "open_compose" }
   | { type: "select_chat"; chatId: string }
-  | { type: "draft_changed"; value: string }
+  | { type: "text_inserted" }
   | { type: "quote_cleared" }
   | { type: "create_started" }
   | { type: "create_succeeded"; sideChat: SideChatSummary }
-  | { type: "create_failed"; message: string }
+  | { type: "create_failed"; message: string; question: string | null }
   | { type: "delete_started"; chatId: string }
   | { type: "delete_succeeded"; chatId: string }
   | { type: "delete_failed"; message: string }
@@ -76,7 +94,7 @@ type Action =
   | { type: "promote_succeeded"; chatId: string }
   | { type: "promote_badge_cleared" }
   | { type: "promote_failed"; message: string }
-  | { type: "target_received"; sequence: number; target: SideChatTabTarget }
+  | { type: "target_received"; target: SideChatTabTarget }
   | { type: "pending_create_consumed" };
 
 function initialState(parentThreadId: string): State {
@@ -88,20 +106,21 @@ function initialState(parentThreadId: string): State {
     selectedId: cached?.[0]?.id ?? null,
     composingNew: (cached?.length ?? 0) === 0,
     explicitCompose: false,
-    draft: "",
+    insertText: null,
     quotedText: null,
     creating: false,
     promotingId: null,
     promotedId: null,
     deletingId: null,
     focusRequest: 0,
-    handledTargetSeq: null,
+    composeFocusRequest: undefined,
+    handledTarget: null,
     pendingCreateTarget: null,
   };
 }
 
-function applyTarget(state: State, sequence: number, target: SideChatTabTarget): State {
-  const base = { ...state, handledTargetSeq: sequence, error: null };
+function applyTarget(state: State, target: SideChatTabTarget): State {
+  const base = { ...state, handledTarget: target, error: null };
   if (target.kind === "create") {
     return {
       ...base,
@@ -117,7 +136,8 @@ function applyTarget(state: State, sequence: number, target: SideChatTabTarget):
       composingNew: true,
       explicitCompose: true,
       quotedText: target.quotedText?.trim() || null,
-      draft: target.question !== undefined ? target.question : state.draft,
+      insertText: target.question?.trim() || state.insertText,
+      composeFocusRequest: (state.composeFocusRequest ?? 0) + 1,
     };
   }
   return {
@@ -126,6 +146,7 @@ function applyTarget(state: State, sequence: number, target: SideChatTabTarget):
     composingNew: false,
     explicitCompose: false,
     focusRequest: state.focusRequest + 1,
+    composeFocusRequest: undefined,
   };
 }
 
@@ -167,7 +188,13 @@ const ACTION_HANDLERS: { [T in Action["type"]]: ActionHandler<T> } = {
   list_loaded: (state, action) => reduceListLoaded(state, action.sideChats),
   list_failed: (state, action) => ({ ...state, loading: false, error: action.message }),
   error_cleared: (state) => ({ ...state, error: null }),
-  open_compose: (state) => ({ ...state, composingNew: true, explicitCompose: true, error: null }),
+  open_compose: (state) => ({
+    ...state,
+    composingNew: true,
+    explicitCompose: true,
+    error: null,
+    composeFocusRequest: (state.composeFocusRequest ?? 0) + 1,
+  }),
   select_chat: (state, action) => ({
     ...state,
     selectedId: action.chatId,
@@ -175,8 +202,9 @@ const ACTION_HANDLERS: { [T in Action["type"]]: ActionHandler<T> } = {
     explicitCompose: false,
     error: null,
     focusRequest: state.focusRequest + 1,
+    composeFocusRequest: undefined,
   }),
-  draft_changed: (state, action) => ({ ...state, draft: action.value }),
+  text_inserted: (state) => ({ ...state, insertText: null }),
   quote_cleared: (state) => ({ ...state, quotedText: null }),
   create_started: (state) => ({ ...state, creating: true, error: null }),
   create_succeeded: (state, action) => {
@@ -190,13 +218,18 @@ const ACTION_HANDLERS: { [T in Action["type"]]: ActionHandler<T> } = {
       selectedId: action.sideChat.id,
       composingNew: false,
       explicitCompose: false,
-      draft: "",
       quotedText: null,
       creating: false,
       focusRequest: state.focusRequest + 1,
+      composeFocusRequest: undefined,
     };
   },
-  create_failed: (state, action) => ({ ...state, creating: false, error: action.message }),
+  create_failed: (state, action) => ({
+    ...state,
+    creating: false,
+    error: action.message,
+    insertText: action.question ?? state.insertText,
+  }),
   delete_started: (state, action) => ({ ...state, deletingId: action.chatId, error: null }),
   delete_succeeded: (state, action) => reduceDeleteSucceeded(state, action.chatId),
   delete_failed: (state, action) => ({ ...state, deletingId: null, error: action.message }),
@@ -208,7 +241,7 @@ const ACTION_HANDLERS: { [T in Action["type"]]: ActionHandler<T> } = {
   }),
   promote_badge_cleared: (state) => ({ ...state, promotedId: null }),
   promote_failed: (state, action) => ({ ...state, promotingId: null, error: action.message }),
-  target_received: (state, action) => applyTarget(state, action.sequence, action.target),
+  target_received: (state, action) => applyTarget(state, action.target),
   pending_create_consumed: (state) => ({ ...state, pendingCreateTarget: null }),
 };
 
@@ -221,10 +254,54 @@ function errorMessage(reason: unknown, fallback: string): string {
   return reason instanceof Error ? reason.message : fallback;
 }
 
-export function useSideChatsController(
-  threadId: string,
-  textareaRef: { current: HTMLTextAreaElement | null },
-) {
+/** What a new side chat starts from, shown from cache at once and read again on `refresh`. */
+function useSideChatDefaults(threadId: string, rpcRef: { current: SideChatRpc }) {
+  const [defaults, setDefaults] = useState(() => defaultsCache.get(threadId) ?? null);
+  const [error, setError] = useState<string | null>(null);
+  const requestRef = useRef(0);
+
+  const refresh = useCallback(async () => {
+    const request = ++requestRef.current;
+    try {
+      const next = await rpcRef.current.call("sideChatDefaults", { parentThreadId: threadId });
+      if (requestRef.current !== request) return;
+      writeCache(defaultsCache, threadId, next);
+      setError(null);
+      setDefaults((current) => (JSON.stringify(current) === JSON.stringify(next) ? current : next));
+    } catch (reason) {
+      if (requestRef.current !== request) return;
+      setError(errorMessage(reason, "Could not read this thread's model and workspace."));
+    }
+  }, [threadId, rpcRef]);
+
+  useEffect(
+    () => () => {
+      requestRef.current += 1;
+    },
+    [],
+  );
+
+  // Known defaults still work when a refresh fails: the server reads the parent again on create.
+  return { defaults, defaultsError: defaults ? null : error, refreshDefaults: refresh };
+}
+
+/** Reads when the tab comes into view, and again when the connection returns while it is. */
+function useRefreshWhileVisible(visible: boolean, refresh: () => void) {
+  const connection = useRealtimeConnectionState();
+  const previousRef = useRef(connection);
+  useEffect(() => {
+    if (visible) refresh();
+  }, [visible, refresh]);
+  useEffect(() => {
+    const previous = previousRef.current;
+    previousRef.current = connection;
+    if (visible && connection === "connected" && previous !== "connected") refresh();
+  }, [connection, visible, refresh]);
+}
+
+type SideChatRpc = ReturnType<typeof useRpc<typeof sideChatContract>>;
+
+export function useSideChatsController(threadId: string) {
   const rpc = useRpc<typeof sideChatContract>();
   const rpcRef = useRef(rpc);
   useEffect(() => {
@@ -233,13 +310,12 @@ export function useSideChatsController(
 
   const composer = useComposer();
   const visible = useTabVisible();
-  const connection = useRealtimeConnectionState();
   const tabTarget = useFixedTabTarget(SIDE_CHATS_TAB);
 
+  const { defaults, defaultsError, refreshDefaults } = useSideChatDefaults(threadId, rpcRef);
   const [state, dispatch] = useReducer(reducer, threadId, initialState);
   const mountedRef = useRef(true);
   const loadSeqRef = useRef(0);
-  const prevConnectionRef = useRef(connection);
   const promotedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
@@ -250,16 +326,14 @@ export function useSideChatsController(
     };
   }, []);
 
-  if (tabTarget && tabTarget.sequence !== state.handledTargetSeq) {
-    dispatch({ type: "target_received", sequence: tabTarget.sequence, target: tabTarget.target });
+  if (tabTarget && tabTarget.target !== state.handledTarget) {
+    dispatch({ type: "target_received", target: tabTarget.target });
   }
 
   useEffect(() => {
-    if (!tabTarget || tabTarget.sequence !== state.handledTargetSeq) return;
-    const { kind } = tabTarget.target;
+    if (!tabTarget || tabTarget.target !== state.handledTarget) return;
     tabTarget.clear();
-    if (kind === "compose") textareaRef.current?.focus();
-  }, [tabTarget, state.handledTargetSeq, textareaRef]);
+  }, [tabTarget, state.handledTarget]);
 
   const loadSideChats = useCallback(async () => {
     const seq = ++loadSeqRef.current;
@@ -277,61 +351,64 @@ export function useSideChatsController(
     }
   }, [threadId]);
 
-  useEffect(() => {
-    if (visible) void loadSideChats();
-  }, [visible, loadSideChats]);
+  const refreshAll = useCallback(() => {
+    void loadSideChats();
+    void refreshDefaults();
+  }, [loadSideChats, refreshDefaults]);
 
-  useEffect(() => {
-    const previous = prevConnectionRef.current;
-    prevConnectionRef.current = connection;
-    if (visible && connection === "connected" && previous !== "connected") {
-      void loadSideChats();
-    }
-  }, [connection, visible, loadSideChats]);
+  useRefreshWhileVisible(visible, refreshAll);
 
   useRealtime(SIDE_CHATS_CHANNEL, (payload) => {
     if (!visible || !isSideChatSignal(payload) || payload.parentThreadId !== threadId) return;
     void loadSideChats();
   });
 
-  const startSideChat = useCallback(
-    async (questionText: string, quote?: string | null) => {
-      const trimmed = questionText.trim();
-      if (!trimmed) return;
+  /** Starts a side chat and opens it. Rejects when it could not, once the tab says so. */
+  const createSideChat = useCallback(
+    async (ask: { question: string } | { request: SideChatRequest }, quote: string | null) => {
       dispatch({ type: "create_started" });
       try {
-        const result = await rpcRef.current.call("sideChatCreate", {
+        const { sideChat } = await rpcRef.current.call("sideChatCreate", {
           parentThreadId: threadId,
-          question: trimmed,
-          ...(quote && quote.trim().length > 0 ? { quotedText: quote.trim() } : {}),
+          ...ask,
+          ...(quote?.trim() ? { quotedText: quote.trim() } : {}),
         });
-        if (!mountedRef.current) return;
         const current = readCachedSideChats(threadId) ?? [];
         writeCachedSideChats(threadId, [
-          result.sideChat,
-          ...current.filter((item) => item.id !== result.sideChat.id),
+          sideChat,
+          ...current.filter((item) => item.id !== sideChat.id),
         ]);
-        dispatch({ type: "create_succeeded", sideChat: result.sideChat });
+        if (mountedRef.current) dispatch({ type: "create_succeeded", sideChat });
       } catch (reason) {
-        if (!mountedRef.current) return;
-        dispatch({
-          type: "create_failed",
-          message: errorMessage(reason, "Could not start side chat."),
-        });
+        if (mountedRef.current) {
+          dispatch({
+            type: "create_failed",
+            message: errorMessage(reason, "Could not start side chat."),
+            question: "question" in ask ? ask.question : null,
+          });
+        }
+        throw reason;
       }
     },
     [threadId],
   );
 
+  /** Starts a side chat from what its composer submitted; the draft is kept if this rejects. */
+  const submitNewSideChat = useCallback(
+    ({ projectId: _project, environment: _environment, ...request }: NewThreadRequest) =>
+      createSideChat({ request }, state.quotedText),
+    [createSideChat, state.quotedText],
+  );
+
   useEffect(() => {
     if (!state.pendingCreateTarget) return;
-    const target = state.pendingCreateTarget;
+    const { question, quotedText } = state.pendingCreateTarget;
     queueMicrotask(() => {
       if (!mountedRef.current) return;
       dispatch({ type: "pending_create_consumed" });
-      void startSideChat(target.question, target.quotedText);
+      createSideChat({ question: question.trim() }, quotedText ?? null).catch(() => {});
     });
-  }, [state.pendingCreateTarget, startSideChat]);
+  }, [state.pendingCreateTarget, createSideChat]);
 
   const deleteChat = useCallback(
     async (chatId: string) => {
@@ -392,15 +469,15 @@ export function useSideChatsController(
 
   const openNewComposer = useCallback(() => {
     dispatch({ type: "open_compose" });
-    queueMicrotask(() => textareaRef.current?.focus());
-  }, [textareaRef]);
+    void refreshDefaults();
+  }, [refreshDefaults]);
 
   const selectChat = useCallback((chatId: string) => {
     dispatch({ type: "select_chat", chatId });
   }, []);
 
-  const setDraft = useCallback((value: string) => {
-    dispatch({ type: "draft_changed", value });
+  const textInserted = useCallback(() => {
+    dispatch({ type: "text_inserted" });
   }, []);
 
   const clearQuote = useCallback(() => {
@@ -422,13 +499,18 @@ export function useSideChatsController(
   return {
     state,
     activeChat,
+    defaults,
+    defaultsError,
+    refreshDefaults,
     openNewComposer,
     selectChat,
-    setDraft,
+    textInserted,
     clearQuote,
     clearError,
-    startSideChat,
+    submitNewSideChat,
     deleteChat,
     promoteToParent,
   };
 }
+
+export type SideChatsController = ReturnType<typeof useSideChatsController>;

@@ -136,6 +136,197 @@ test("sideChatCreate spawns a hidden child thread inheriting parent context and 
   ).toBe(true);
 });
 
+function setupParent(environmentId: string | null = "env_1") {
+  const { harness } = setup();
+  harness.sdk.stub("threads.get", () =>
+    makeThreadResponse({
+      id: "thr_parent",
+      projectId: "proj_1",
+      environmentId,
+      providerId: "acp-agent",
+      title: "Refactor auth middleware",
+    }),
+  );
+  harness.sdk.stub("threads.defaultExecutionOptions", () => ({
+    model: "parent-model",
+    permissionMode: "full",
+    reasoningLevel: "high",
+    serviceTier: "fast",
+    source: "client/thread/start",
+  }));
+  harness.sdk.stub("providers.list", () => [
+    { id: "acp-agent", capabilities: { permissionModes: ["accept-edits", "full"] } },
+  ]);
+  harness.sdk.stub("threads.timeline", () => ({
+    rows: [{ kind: "conversation", role: "user", text: "Refactor the token verifier." }],
+  }));
+  harness.sdk.stub("threads.spawn", () =>
+    makeThreadResponse({ id: "thr_side_1", visibility: "hidden", status: "active" }),
+  );
+  return harness;
+}
+
+function spawnedInput(harness: ReturnType<typeof setupParent>) {
+  const [args] = harness.inspection.sdk.callsTo("threads.spawn")[0] ?? [];
+  return (args as { input: Array<Record<string, unknown>> }).input;
+}
+
+const composerRequest = {
+  providerId: "codex",
+  model: "picked-model",
+  reasoningLevel: "low",
+  permissionMode: "full",
+  serviceTier: "default",
+  sessionOptions: { thinking: true },
+  executionInputSources: { providerId: "explicit", model: "explicit" },
+  input: [{ type: "text", text: "Why?", mentions: [] }],
+};
+
+test("sideChatDefaults reads the parent's place and picks, with its permissions capped", async () => {
+  const harness = setupParent();
+  expect(
+    await harness.behavior.callRpc("sideChatDefaults", { parentThreadId: "thr_parent" }),
+  ).toEqual({
+    projectId: "proj_1",
+    environmentId: "env_1",
+    providerId: "acp-agent",
+    model: "parent-model",
+    reasoningLevel: "high",
+    serviceTier: "fast",
+    permissionMode: "accept-edits",
+  });
+});
+
+test("a composer request reaches the new side chat as picked, in the parent's environment", async () => {
+  const harness = setupParent();
+  const image = { type: "localImage", path: "att/shot.png" };
+  const file = { type: "localFile", path: "att/notes.md", name: "notes.md" };
+  await harness.behavior.callRpc("sideChatCreate", {
+    parentThreadId: "thr_parent",
+    request: {
+      ...composerRequest,
+      input: [{ type: "text", text: "Compare these", mentions: [] }, image, file],
+      sendAt: 123,
+    },
+  });
+  const args = harness.inspection.sdk.callsTo("threads.spawn")[0]?.[0] as Record<string, unknown>;
+  expect(args).toMatchObject({
+    providerId: "codex",
+    model: "picked-model",
+    reasoningLevel: "low",
+    // The user picked it, so it is not capped as an inherited mode is.
+    permissionMode: "full",
+    serviceTier: "default",
+    sessionOptions: { thinking: true },
+    executionInputSources: { providerId: "explicit", model: "explicit" },
+    sendAt: 123,
+    projectId: "proj_1",
+    environment: { type: "reuse", environmentId: "env_1" },
+    parentThreadId: "thr_parent",
+    visibility: "hidden",
+    parentNotifications: "off",
+    title: "Compare these",
+  });
+  expect(args.input).toEqual([
+    expect.objectContaining({ type: "text", visibility: "agent-only" }),
+    { type: "text", text: "Compare these", mentions: [] },
+    image,
+    file,
+  ]);
+  expect((args.input as { text: string }[])[0]?.text).toContain("Refactor the token verifier.");
+});
+
+test("a composer request cannot move a side chat out of its parent's project or environment", async () => {
+  const harness = setupParent(null);
+  await harness.behavior.callRpc("sideChatCreate", {
+    parentThreadId: "thr_parent",
+    request: {
+      ...composerRequest,
+      projectId: "proj_other",
+      environment: { type: "reuse", environmentId: "env_other" },
+      visibility: "visible",
+    },
+  });
+  expect(harness.inspection.sdk.callsTo("threads.spawn")[0]?.[0]).toMatchObject({
+    projectId: "proj_1",
+    environment: { type: "project-default" },
+    visibility: "hidden",
+  });
+});
+
+test("a quoted passage goes above the question and its mentions still point at their text", async () => {
+  const harness = setupParent();
+  const text = "See @README.md";
+  const resource = { kind: "path", source: "workspace", path: "README.md", entryKind: "file" };
+  await harness.behavior.callRpc("sideChatCreate", {
+    parentThreadId: "thr_parent",
+    quotedText: "First line\nSecond line",
+    request: {
+      ...composerRequest,
+      input: [
+        {
+          type: "text",
+          text,
+          mentions: [{ start: 4, end: text.length, resource: { ...resource, label: "README.md" } }],
+        },
+      ],
+    },
+  });
+  const question = spawnedInput(harness)[1] as {
+    text: string;
+    mentions: { start: number; end: number }[];
+  };
+  expect(question.text).toBe(`> First line\n> Second line\n\n${text}`);
+  const [mention] = question.mentions;
+  expect(question.text.slice(mention!.start, mention!.end)).toBe("@README.md");
+});
+
+test("an agent command stays the first thing the agent reads", async () => {
+  const harness = setupParent();
+  const command = { kind: "command", source: "command", name: "review", trigger: "/" };
+  await harness.behavior.callRpc("sideChatCreate", {
+    parentThreadId: "thr_parent",
+    quotedText: "A passage",
+    request: {
+      ...composerRequest,
+      input: [
+        {
+          type: "text",
+          text: "/review src",
+          mentions: [{ start: 0, end: 7, resource: { ...command, label: "/review" } }],
+        },
+      ],
+    },
+  });
+  const input = spawnedInput(harness);
+  expect(input[0]?.text).toBe("/review src");
+  expect(input[1]?.visibility).toBe("agent-only");
+  expect(input[1]?.text).toContain("> A passage");
+});
+
+test("a side chat of attachments alone is named after the first one", async () => {
+  const harness = setupParent();
+  const created = (await harness.behavior.callRpc("sideChatCreate", {
+    parentThreadId: "thr_parent",
+    request: {
+      ...composerRequest,
+      input: [{ type: "localFile", path: "att/9f/report.pdf", name: "report.pdf" }],
+    },
+  })) as { sideChat: { title: string } };
+  expect(created.sideChat.title).toBe("report.pdf");
+});
+
+test("a request without any input is refused before a thread is made", async () => {
+  const harness = setupParent();
+  await expect(
+    harness.behavior.callRpc("sideChatCreate", {
+      parentThreadId: "thr_parent",
+      request: { ...composerRequest, input: [] },
+    }),
+  ).rejects.toThrow();
+  expect(harness.inspection.sdk.callsTo("threads.spawn")).toHaveLength(0);
+});
+
 test("sideChatList reconciles live statuses and prunes externally deleted side chats", async () => {
   const { harness } = setup();
   const parent = makeThreadResponse({ id: "thr_parent", projectId: "proj_1" });

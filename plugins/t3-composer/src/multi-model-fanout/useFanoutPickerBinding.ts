@@ -2,6 +2,7 @@ import { useCallback, useMemo } from "react";
 import type { ComposerSelection, PluginComposerApi } from "@get-bb/plugin-sdk/app";
 import { findCatalogModel, listedModelName, type ModelCatalog } from "../model-picker/catalog";
 import { modelLabel } from "../model-picker/model-label";
+import { isSideChatComposer } from "../side-chat-composer";
 import {
   clearFanoutTargets,
   fanoutTargetKey,
@@ -49,7 +50,7 @@ export function useFanoutPickerBinding(args: {
   syncReasoningLevel: (reasoningLevel: string) => void;
 } {
   const { composer, catalog, apply } = args;
-  const enabled = composer.scope.kind === "new-thread";
+  const enabled = composer.scope.kind === "new-thread" && !isSideChatComposer(composer);
   const scopeKey = useFanoutScopeKey(composer.key);
   const targets = useFanoutTargets(scopeKey);
   const selection = composer.selection;

@@ -1,4 +1,4 @@
-import { defineRpcContract } from "@get-bb/plugin-sdk";
+import { defineRpcContract, type NewThreadRequest } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import {
   SIDE_CHAT_STATUSES,
@@ -56,11 +56,54 @@ export const sideChatListOutputSchema = z.strictObject({
   sideChats: z.array(sideChatSummarySchema),
 });
 
-export const sideChatCreateInputSchema = z.strictObject({
+/** What a new side chat starts from: where its parent runs, and the parent's model and mode. */
+export type SideChatDefaults = Pick<NewThreadRequest, "projectId" | "providerId"> &
+  Partial<Pick<NewThreadRequest, "model" | "reasoningLevel" | "serviceTier" | "permissionMode">> & {
+    environmentId: string | null;
+  };
+
+export const sideChatDefaultsInputSchema = z.strictObject({
   parentThreadId: z.string().min(1).max(200),
-  question: z.string().trim().min(1).max(16_000),
-  quotedText: z.string().max(8_000).optional(),
 });
+export const sideChatDefaultsOutputSchema = z.object({
+  projectId: z.string().min(1),
+  environmentId: z.string().nullable(),
+  providerId: z.string().min(1),
+  model: z.string().optional(),
+  reasoningLevel: z.string().optional(),
+  serviceTier: z.string().optional(),
+  permissionMode: z.string().optional(),
+}) as unknown as z.ZodType<SideChatDefaults>;
+
+/**
+ * What the composer submitted, without its project and environment: a side chat always runs
+ * where its parent does. bb validates the nested values when the thread is spawned.
+ */
+export type SideChatRequest = Omit<NewThreadRequest, "projectId" | "environment">;
+
+const sideChatRequestSchema = z.object({
+  providerId: z.string().min(1),
+  model: z.string(),
+  reasoningLevel: z.string(),
+  permissionMode: z.string(),
+  serviceTier: z.string().optional(),
+  sessionOptions: z.unknown().optional(),
+  executionInputSources: z.unknown(),
+  input: z.array(z.looseObject({ type: z.string() })).min(1),
+  sendAt: z.number().optional(),
+  pluginSubmission: z.unknown().optional(),
+}) as unknown as z.ZodType<SideChatRequest>;
+
+const sideChatCreateBase = {
+  parentThreadId: z.string().min(1).max(200),
+  quotedText: z.string().max(8_000).optional(),
+};
+/** A question from `/side` or `/btw`, asked with the defaults, or what the composer submitted. */
+export const sideChatCreateInputSchema = z.union([
+  z.strictObject({ ...sideChatCreateBase, question: z.string().trim().min(1).max(16_000) }),
+  z.strictObject({ ...sideChatCreateBase, request: sideChatRequestSchema }),
+]);
+export type SideChatCreateInput = z.infer<typeof sideChatCreateInputSchema>;
 export const sideChatCreateOutputSchema = z.strictObject({
   sideChat: sideChatSummarySchema,
 });
@@ -97,6 +140,12 @@ export const sideChatContract = defineRpcContract({
     experimental_description: "List active ephemeral side chats for a parent thread.",
     input: sideChatListInputSchema,
     output: sideChatListOutputSchema,
+  },
+  sideChatDefaults: {
+    experimental_description:
+      "Read the project, environment, model and permission mode a new side chat starts from.",
+    input: sideChatDefaultsInputSchema,
+    output: sideChatDefaultsOutputSchema,
   },
   sideChatCreate: {
     experimental_description:
