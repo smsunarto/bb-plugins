@@ -1,4 +1,4 @@
-import { captainFile, localEvidence } from "./evidence-store.ts";
+import { captainFile, readEvidence } from "./evidence-store.ts";
 import { OBLIGATION_OVERDUE_MS } from "./store/outcomes.ts";
 import { z } from "zod";
 import { parseColumn } from "./store/references.ts";
@@ -262,6 +262,13 @@ function settingsHandlers(deps: CommandDeps, live: LiveCaptain) {
   } satisfies CaptainHandlers;
 }
 
+/** The failure to save, or null for a file the banner shows as a chip and never as an image. */
+async function failureReason(deps: CommandDeps, token: string, id: string, reported: string) {
+  const file = await readEvidence(deps.bb, token, id);
+  if (!file?.previewable) return captainFile(deps.store.native, id) ? null : reported;
+  return file.state === "damaged" ? "damaged on disk" : reported;
+}
+
 function askHandlers(deps: CommandDeps, live: LiveCaptain) {
   function link(
     captainId: string,
@@ -277,22 +284,28 @@ function askHandlers(deps: CommandDeps, live: LiveCaptain) {
     return ask !== null && ask.captainId === captainId ? ask : null;
   };
   return {
-    reportPreviewResult: ({ captainId, token, id, loaded }, { experimental_caller }) =>
+    reportPreviewResult: (input, { experimental_caller }) =>
       asUser(experimental_caller, "Only the user can record preview health", async () => {
+        const { captainId, token, id } = input;
         live(captainId);
         const row = deps.store.reportByToken(captainId, token);
         if (!row?.declared || !parseColumn(row.declared, z.array(z.string()))?.includes(id))
           throw new Error("Attachment not in this report");
+        // The report got through, so the connection is back. That was the client's trouble only.
+        if (!input.loaded && input.reason === "connection failed") {
+          deps.bb.log.warn(`Report ${row.id} image ${id} did not load: ${input.reason}`);
+          return null;
+        }
+        const reason = input.loaded ? null : await failureReason(deps, token, id, input.reason);
         const changed = deps.store.evidenceError(
           row.id,
-          loaded ||
-            (captainFile(deps.store.native, id) &&
-              !(await localEvidence(deps.bb, token, id))?.previewable)
-            ? null
-            : "Could not load image. Retry the attachment preview.",
+          reason && `Could not load image: ${reason}`,
           "preview:" + id,
         );
-        if (changed) deps.bb.rpc.experimental_invalidate([crewTag(captainId)]);
+        if (changed) {
+          if (reason) deps.bb.log.warn(`Report ${row.id} image ${id} did not load: ${reason}`);
+          deps.bb.rpc.experimental_invalidate([crewTag(captainId)]);
+        }
         return null;
       }),
     reportPreview: (input, { experimental_caller }) =>

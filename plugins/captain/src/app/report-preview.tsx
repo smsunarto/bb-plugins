@@ -2,55 +2,21 @@ import { Icon } from "@bb-plugins/ui/icon";
 import { useDeckPreview } from "./triage-deck.tsx";
 import { useEffect, useRef, useState } from "react";
 import { TapButton } from "./banner-dismiss.tsx";
-import { experimental_ImageLightbox as ImageLightbox } from "@get-bb/plugin-sdk/app";
+import {
+  experimental_ImageLightbox as ImageLightbox,
+  experimental_PluginRpcCallError as PluginRpcCallError,
+} from "@get-bb/plugin-sdk/app";
 import { FOCUS_OUTLINE } from "./banner-tokens.ts";
 import { useCaptainMutation } from "./rpc-hooks.ts";
 import type { NoteItem } from "../contract/queue.ts";
-import { PREVIEW_LIMIT } from "../contract/preview.ts";
+import type { PreviewFailureReason } from "../contract/preview.ts";
+import { ImageFailure, loadImage, withRetry } from "./load-image.ts";
 
 function allowed(url: string | null) {
   return url?.startsWith("/api/v1/plugins/captain/http/evidence?") ||
     url?.startsWith("/api/v1/plugins/scott-tasks/http/attachments/download?attachmentId=")
     ? url
     : null;
-}
-async function localImage(url: string, mime: string, size: number, signal: AbortSignal) {
-  const response = await fetch(url, {
-    signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]),
-    redirect: "error",
-  });
-  if (
-    !response.ok ||
-    !response.body ||
-    response.headers.get("Content-Type") !== mime ||
-    Number(response.headers.get("Content-Length")) !== size
-  )
-    throw new Error();
-  const reader = response.body.getReader();
-  const bytes = new Uint8Array(size);
-  let offset = 0;
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      bytes.set(value, offset);
-      offset += value.length;
-    }
-  } finally {
-    await reader.cancel();
-  }
-  if (offset !== size) throw new Error();
-  signal.throwIfAborted();
-  return new Promise<string>((resolve, reject) => {
-    const file = new FileReader();
-    const abort = () => file.abort();
-    signal.addEventListener("abort", abort);
-    file.addEventListener("loadend", () => signal.removeEventListener("abort", abort));
-    file.addEventListener("abort", reject);
-    file.addEventListener("load", () => resolve(String(file.result)));
-    file.addEventListener("error", reject);
-    file.readAsDataURL(new Blob([bytes], { type: mime }));
-  });
 }
 export function ReportPreview({
   captainId,
@@ -119,21 +85,24 @@ type Tile =
 // Up to twelve 2 MiB images (32 MiB encoded). Only retain decoded successes.
 const previews = new Map<string, Preview>();
 const cacheKey = (captainId: string, ref: FileRef) => `${captainId}:${ref.token}:${ref.id}`;
+// Null when the server never said what the file is, which is no fault of the image's.
+type Result = Preview | ImageFailure | null;
 type Subscriber = {
   load: (job: Job) => Promise<Preview>;
-  receive: (src?: Preview) => void;
+  retrying: () => void;
+  receive: (result: Result) => void;
 };
 type Job = { downloading: boolean; controller: AbortController; subscribers: Set<Subscriber> };
 // Map insertion order is the queue. A slot belongs to a file, not to a grid.
 const jobs = new Map<string, Job>();
 const running = new Set<Job>();
 
-function settle(key: string, job: Job, src?: Preview) {
+function settle(key: string, job: Job, result: Result) {
   // A reset or an aborted local download already freed its slot.
   if (!running.delete(job)) return;
   if (jobs.get(key) === job) {
     jobs.delete(key);
-    for (const subscriber of job.subscribers) subscriber.receive(src);
+    for (const subscriber of job.subscribers) subscriber.receive(result);
     job.subscribers.clear();
   }
   pump();
@@ -147,7 +116,7 @@ function pump() {
     const subscriber = job.subscribers.values().next().value!;
     void subscriber.load(job).then(
       (src) => settle(key, job, src),
-      () => settle(key, job),
+      (error) => settle(key, job, error instanceof ImageFailure ? error : null),
     );
   }
 }
@@ -183,6 +152,11 @@ export function clearPreviewCache() {
   previews.clear();
 }
 
+/** The bb server was not reached, or a proxy in front of it answered instead. */
+const unreached = (error: unknown) =>
+  error instanceof PluginRpcCallError &&
+  (error.code === "transport_error" || [502, 503, 504].includes(error.status ?? 0));
+
 async function loadPreview(
   request: ReturnType<typeof useCaptainMutation<"reportPreview">>,
   captainId: string,
@@ -190,22 +164,25 @@ async function loadPreview(
   job: Job,
 ) {
   const { signal } = job.controller;
-  const result = await request.mutate({ captainId, ...ref });
+  const result = await withRetry(() => request.mutate({ captainId, ...ref }), unreached, signal);
   signal.throwIfAborted();
   const url = allowed(result.url);
   if (result.kind === "file") return { ...result, state: "file" as const, url };
   const { size, mime, base64 } = result;
-  if (!url) throw new Error();
-  if (
-    !Number.isSafeInteger(size) ||
-    size <= 0 ||
-    size > PREVIEW_LIMIT ||
-    !/^image\/(png|jpeg|webp|gif)$/u.test(mime)
-  )
-    throw new Error();
+  if (!url) throw new ImageFailure("unexpected address");
   if (base64 !== null) return "data:" + mime + ";base64," + base64;
   job.downloading = true;
-  return localImage(url, mime, size, signal);
+  return loadImage(url, size, signal, () => {
+    for (const subscriber of job.subscribers) subscriber.retrying();
+  });
+}
+
+type Health = { loaded: true } | { loaded: false; reason: PreviewFailureReason };
+const FAILED = { state: "error" } as const;
+const failed = (reason: PreviewFailureReason): Health => ({ loaded: false, reason });
+function remember(key: string, preview: Preview) {
+  previews.set(key, preview);
+  if (previews.size > 12) previews.delete(previews.keys().next().value!);
 }
 
 const TILE = "size-16 shrink-0 overflow-hidden rounded-md border bg-muted";
@@ -243,16 +220,14 @@ function PreviewFiles({ captainId, evidence }: { captainId: string; evidence: Fi
   }
   // Each attempt can settle only once, even if a cached image fires another event.
   const attempts = useRef<Array<symbol | undefined>>([]);
-  function finish(i: number, attempt: symbol, src?: string) {
+  function finish(i: number, attempt: symbol, tile: Tile, health: Health | null) {
     if (attempts.current[i] !== attempt) return;
     attempts.current[i] = undefined;
-    const key = cacheKey(captainId, evidence[i]!);
-    if (src) {
-      previews.set(key, src);
-      if (previews.size > 12) previews.delete(previews.keys().next().value!);
-    }
-    update(i, src ? { state: "ready", attempt, src } : { state: "error" });
-    void outcome.mutate({ captainId, ...evidence[i]!, loaded: !!src }).catch(() => undefined);
+    const ref = evidence[i]!;
+    if (tile.state === "ready") remember(cacheKey(captainId, ref), tile.src);
+    if (tile.state === "file") remember(cacheKey(captainId, ref), tile);
+    update(i, tile);
+    if (health) void outcome.mutate({ captainId, ...ref, ...health }).catch(() => undefined);
   }
   function load(i: number) {
     const ref = evidence[i]!;
@@ -260,14 +235,11 @@ function PreviewFiles({ captainId, evidence }: { captainId: string; evidence: Fi
     attempts.current[i] = attempt;
     subscriptions.current[i] = subscribe(cacheKey(captainId, ref), {
       load: (job) => loadPreview(request, captainId, ref, job),
-      receive(src) {
-        if (typeof src === "object") {
-          attempts.current[i] = undefined;
-          previews.set(cacheKey(captainId, ref), src);
-          if (previews.size > 12) previews.delete(previews.keys().next().value!);
-          update(i, src);
-        } else if (src) update(i, { state: "decoding", attempt, src });
-        else finish(i, attempt);
+      retrying: () => update(i, { state: "retrying" }),
+      receive(result) {
+        if (typeof result === "string") update(i, { state: "decoding", attempt, src: result });
+        else if (result instanceof ImageFailure) finish(i, attempt, FAILED, failed(result.reason));
+        else finish(i, attempt, result ?? FAILED, null);
       },
     });
   }
@@ -337,8 +309,10 @@ function PreviewFiles({ captainId, evidence }: { captainId: string; evidence: Fi
           className="size-full object-cover"
           src={tile.src}
           alt={"Report evidence " + number}
-          onLoad={() => finish(i, attempt, tile.src)}
-          onError={() => finish(i, attempt)}
+          onLoad={() =>
+            finish(i, attempt, { state: "ready", attempt, src: tile.src }, { loaded: true })
+          }
+          onError={() => finish(i, attempt, FAILED, failed("decode failed"))}
         />
       </button>
     );

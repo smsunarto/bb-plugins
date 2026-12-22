@@ -873,7 +873,13 @@ test("client preview errors survive metadata reads, reload and other files loadi
   await ok(s.report("Final: screenshots\nAttachments: one one.png\nAttachments: two two.png"));
   const token = s.reports()[0]!.token!;
   const result = (id: string, loaded: boolean) =>
-    s.rpc("reportPreviewResult", { captainId: s.captainId, token, id, loaded });
+    s.rpc("reportPreviewResult", {
+      captainId: s.captainId,
+      token,
+      id,
+      loaded,
+      ...(loaded ? {} : { reason: "timeout" }),
+    });
   await expect(result("foreign", false)).rejects.toThrow();
   await result("one", false);
   await result("two", false);
@@ -939,7 +945,12 @@ test("preview health invalidates crew only on a durable error transition", async
   await ok(s.report("Final: done\nAttachments: proof proof.png"));
   const input = { captainId: s.captainId, token: s.reports()[0]!.token!, id: file.id };
   const preview = () => s.rpc("reportPreview", input);
-  const outcome = (loaded: boolean) => s.rpc("reportPreviewResult", { ...input, loaded });
+  const outcome = (loaded: boolean) =>
+    s.rpc("reportPreviewResult", {
+      ...input,
+      loaded,
+      ...(loaded ? {} : { reason: "decode failed" }),
+    });
   const start = s.invalidations().length;
   const changes = () =>
     s
@@ -1280,7 +1291,13 @@ test.each(["retry", "preview"])("v1 retention after pruning: %s", async (action)
       size: null,
       url: null,
     });
-    await s.rpc("reportPreviewResult", { captainId: s.captainId, token, id, loaded: false });
+    await s.rpc("reportPreviewResult", {
+      captainId: s.captainId,
+      token,
+      id,
+      loaded: false,
+      reason: "HTTP 404",
+    });
     expect(s.store.reportByToken(s.captainId, token)!.evidenceError).toBeNull();
   }
 });

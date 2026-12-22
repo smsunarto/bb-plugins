@@ -252,9 +252,8 @@ test("evidence previews are requested on mount and show missing files", async ()
   });
   await slot.findByText("Retry");
   expect(reportPreview).toHaveBeenCalledTimes(1);
-  expect(inputsOf("reportPreviewResult")).toEqual([
-    { captainId: CAPTAIN, ...evidence[0], loaded: false },
-  ]);
+  // The server refused the read itself, so it keeps its own record of why.
+  expect(inputsOf("reportPreviewResult")).toEqual([]);
 });
 
 test("note previews open a gallery inline", async () => {
@@ -282,11 +281,21 @@ test("local 404 and image decode errors report the exact failed file", async () 
   });
   const retry = await slot.findByRole("button", { name: "Retry evidence 1 of 1" });
   expect(local).toHaveBeenCalledTimes(1);
-  const failure = { captainId: CAPTAIN, ...evidence[0], loaded: false };
-  expect(inputsOf("reportPreviewResult")).toEqual([failure]);
+  const failure = (reason: string) => ({
+    captainId: CAPTAIN,
+    ...evidence[0],
+    loaded: false,
+    reason,
+  });
+  expect(inputsOf("reportPreviewResult")).toEqual([failure("HTTP 404")]);
   fireEvent.click(retry);
   fireEvent.error(await slot.findByRole("img", { name: "Report evidence 1 of 1" }));
-  await waitFor(() => expect(inputsOf("reportPreviewResult")).toEqual([failure, failure]));
+  await waitFor(() =>
+    expect(inputsOf("reportPreviewResult")).toEqual([
+      failure("HTTP 404"),
+      failure("decode failed"),
+    ]),
+  );
 });
 
 test.each([false, true])(

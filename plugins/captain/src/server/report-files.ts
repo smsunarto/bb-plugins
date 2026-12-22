@@ -1,4 +1,11 @@
-import { captainFile, authorized, localEvidence, mimeFor, raster } from "./evidence-store.ts";
+import {
+  captainFile,
+  authorized,
+  localEvidence,
+  mimeFor,
+  raster,
+  readEvidence,
+} from "./evidence-store.ts";
 import { z } from "zod";
 import { createHash } from "node:crypto";
 import { PREVIEW_LIMIT } from "../contract/preview.ts";
@@ -193,6 +200,10 @@ async function unavailableFile(deps: ReportDeps, captainId: string, row: ReportR
     reason: "unavailable",
   } as const;
 }
+/** A damaged image is still an image to the banner, so it keeps its saved failure and a Retry. */
+function shownFile(stored: Awaited<ReturnType<typeof readEvidence>>, owned: boolean) {
+  return stored?.state === "intact" || (owned && stored?.previewable) ? stored : undefined;
+}
 export async function previewFile(
   deps: ReportDeps,
   input: { captainId: string; token: string; id: string },
@@ -201,11 +212,12 @@ export async function previewFile(
   const { captainId, token, id } = input;
   const row = authorized(deps.store, captainId, token, id);
   if (!row) throw new Error("Attachment not in this report");
-  const local = await localEvidence(deps.bb, token, id);
+  const owned = captainFile(deps.store.native, id);
+  const stored = await readEvidence(deps.bb, token, id);
+  const local = shownFile(stored, owned);
   const clear = (key: string) => {
     if (row.evidenceError) evidenceError(row.id, null, key + ":" + id);
   };
-  const owned = captainFile(deps.store.native, id);
   if (local || owned) {
     clear("metadata");
     clear("download");

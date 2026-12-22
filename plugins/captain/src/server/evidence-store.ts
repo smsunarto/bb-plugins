@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, writeFile, rename, readdir, stat, rm, realpath } from "node:fs/promises";
 import { join, resolve, sep } from "node:path";
 import { z } from "zod";
-import { PREVIEW_LIMIT } from "../contract/preview.ts";
+import { imageType, PREVIEW_FAILED, PREVIEW_LIMIT } from "../contract/preview.ts";
 import type { CommandDeps } from "./commands/deps.ts";
 
 type BB = CommandDeps["bb"];
@@ -29,21 +29,6 @@ export function raster(
   mime: string,
 ): mime is "image/png" | "image/jpeg" | "image/webp" | "image/gif" {
   return /^image\/(png|jpeg|gif|webp)$/u.test(mime);
-}
-function matches(bytes: Buffer, mime: string) {
-  const hex = bytes.subarray(0, 12).toString("hex");
-  switch (mime) {
-    case "image/png":
-      return hex.startsWith("89504e470d0a1a0a");
-    case "image/jpeg":
-      return hex.startsWith("ffd8ff");
-    case "image/gif":
-      return /^474946383[79]61/u.test(hex);
-    case "image/webp":
-      return /^52494646.{8}57454250/u.test(hex);
-    default:
-      return false;
-  }
 }
 const types: Record<string, string> = {
   png: "image/png",
@@ -87,23 +72,41 @@ export function authorized(store: Store, captainId: string, token: string, id: s
   if (row?.declared && z.array(z.string()).parse(JSON.parse(row.declared)).includes(id)) return row;
   return undefined;
 }
-export async function localEvidence(bb: BB, token: string, id: string) {
+/** A stored file, or its record alone when the bytes on disk no longer match it. */
+export async function readEvidence(bb: BB, token: string, id: string) {
   if (!safe(token) || !safe(id)) return;
   try {
     const dir = await root(bb);
     const path = async (ext: string) =>
       pathInside(dir, await realpath(pathInside(dir, token, id + ext)));
     const meta = metadata.parse(JSON.parse(await readFile(await path(".json"), "utf8")));
-    const bin = await path(".bin");
-    if ((await stat(bin)).size !== meta.size) return;
-    const bytes = await readFile(bin);
-    if (bytes.length !== meta.size || digest(bytes) !== meta.sha256) return;
     const mime = mimeFor(meta.fileName);
-    const isImage = matches(bytes, mime);
-    return { ...meta, bytes, mime, isImage, previewable: isImage && meta.size <= PREVIEW_LIMIT };
+    const read = async () => {
+      const bin = await path(".bin");
+      return (await stat(bin)).size === meta.size ? readFile(bin) : null;
+    };
+    const bytes = await read().catch(() => null);
+    const small = meta.size <= PREVIEW_LIMIT;
+    if (bytes?.length !== meta.size || digest(bytes) !== meta.sha256) {
+      const isImage = raster(mime);
+      return { ...meta, state: "damaged", mime, isImage, previewable: small && isImage } as const;
+    }
+    const isImage = imageType(bytes) === mime;
+    return {
+      ...meta,
+      state: "intact",
+      bytes,
+      mime,
+      isImage,
+      previewable: small && isImage,
+    } as const;
   } catch {
     return;
   }
+}
+export async function localEvidence(bb: BB, token: string, id: string) {
+  const file = await readEvidence(bb, token, id);
+  return file?.state === "intact" ? file : undefined;
 }
 export async function mirror(
   bb: BB,
@@ -166,12 +169,18 @@ export async function prune(bb: BB, keep: string, store?: Store) {
     total -= report.size;
   }
 }
+/**
+ * Drops saved failures that no longer describe the file. Builds before BBP-157 saved a
+ * preview failure without a reason whenever a proxy dropped Content-Length, so one of
+ * those on an intact image is stale. A failure with a reason is always kept.
+ */
 export async function healEvidence(bb: BB, store: Store) {
   for (const row of store.failedEvidence()) {
-    for (const key of row.keys) {
-      const id = /^(?:preview|metadata|download):(.+)$/u.exec(key)?.[1];
-      if (id && (!row.token || !(await localEvidence(bb, row.token, id))?.previewable))
-        store.evidenceError(row.id, null, key);
+    for (const [key, error] of Object.entries(row.failures)) {
+      const [, check, id] = /^(preview|metadata|download):(.+)$/u.exec(key) ?? [];
+      if (!id || (check === "preview" && error !== PREVIEW_FAILED)) continue;
+      const intact = !!row.token && !!(await localEvidence(bb, row.token, id))?.previewable;
+      if (intact === (check === "preview")) store.evidenceError(row.id, null, key);
     }
   }
 }

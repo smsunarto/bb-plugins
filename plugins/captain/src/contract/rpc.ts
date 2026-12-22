@@ -1,4 +1,4 @@
-import { PREVIEW_LIMIT } from "./preview.ts";
+import { PREVIEW_LIMIT, previewFailure } from "./preview.ts";
 import { taskUrlField } from "./task-url.ts";
 /**
  * The app ↔ server contract for the Needs you banner. Reads are tagged; the
@@ -65,6 +65,8 @@ export const ADOPT_TITLE_MAX = 200;
 
 /** A thread's crew record, for the Adopt menu item: which Captain it is crew of, on a task. */
 export const crewOfTag = (threadId: string) => `crew-of:${threadId}`;
+
+const previewResult = z.strictObject({ captainId: threadId, token: z.string(), id: z.string() });
 
 /** Later and Skip may write only these `notices` keys; the check's own keys stay its own. */
 export const DEFERRABLE_KEY = /^(ask|blocked|health):[A-Za-z0-9_:.-]{1,200}$/u;
@@ -718,12 +720,12 @@ export const captainContract = defineRpcContract({
     tags: ({ captainId }) => [asksTag(captainId)],
   },
   reportPreviewResult: {
-    input: z.strictObject({
-      captainId: threadId,
-      token: z.string(),
-      id: z.string(),
-      loaded: z.boolean(),
-    }),
+    // A failure without a reason comes from an app bundle older than BBP-157, still open
+    // in some client. Its header checks reject good images, so it is refused.
+    input: z.discriminatedUnion("loaded", [
+      previewResult.extend({ loaded: z.literal(true) }),
+      previewResult.extend({ loaded: z.literal(false), reason: previewFailure }),
+    ]),
     output: z.null(),
   },
   reportPreview: {
