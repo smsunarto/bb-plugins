@@ -27,7 +27,7 @@ const HEAD = "a".repeat(40);
 const item = (id: string): ReviewItem =>
   makeReviewItem({
     id,
-    origin: { kind: "bb", threadId: "thr_1" },
+    origin: { kind: "reader", author: "scott", threadId: "thr_1" },
     title: `Finding ${id}`,
     body: `Body ${id}`,
     anchor: { path: "src/a.ts", line: 10, startLine: null, side: "RIGHT", head: HEAD },
@@ -109,7 +109,10 @@ test("excluding drafts shows an explicit Excluded row and Restore brings them ba
 
 test("stale submitError clears on tray close, destination switch, and target switch (BBP-111)", async () => {
   const sendBatch = vi.fn().mockRejectedValue(new Error("boom from server"));
-  const slot = renderSend(makeReview({ items: [item("i1")], selected: ["i1"] }), { sendBatch });
+  const slot = renderSend(
+    makeReview({ items: [item("i1")], selected: ["i1"], drafts: [draft("d1")] }),
+    { sendBatch },
+  );
 
   // Open tray, trigger send error.
   fireEvent.click(await slot.findByTestId("sc-send"));

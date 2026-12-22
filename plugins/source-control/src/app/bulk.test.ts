@@ -76,7 +76,6 @@ test("each action applies to the pull requests a single Change's controls allow"
   expect(plan.draft.map((t) => t.number)).toEqual([2]);
   expect(plan.close.map((t) => t.number)).toEqual([1, 2]);
   expect(plan.closeLeftOut).toEqual(["acme/api#3 (not yours)"]);
-  expect(plan.review.map((t) => t.name)).toEqual(["acme/api#1", "acme/api#2", "acme/api#3"]);
   expect(plan.links.map((link) => link.name)).toEqual(["acme/api#1", "acme/api#2", "acme/api#3"]);
 });
 

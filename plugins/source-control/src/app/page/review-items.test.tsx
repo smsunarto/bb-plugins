@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { noThreadIn, pathChangeKey, reviewedByThreadIn } from "../../core/checkout-work.ts";
+import { pathChangeKey, reviewedByThreadIn } from "../../core/checkout-work.ts";
 import { EMPTY_GUIDE_VIEW } from "../../core/guide.ts";
 import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test } from "vitest";
@@ -66,7 +66,7 @@ const DETAIL: ChangeDetail = makeChangeDetail({
 
 const finding = (n: number, line: number): ReviewItem =>
   makeReviewItem({
-    id: `bb:thread-r:${n}`,
+    id: `you:draft-${n}`,
     priority: n === 1 ? 0 : 2,
     title: `Finding ${n}`,
     body: `Body of finding ${n}.`,
@@ -180,7 +180,6 @@ const render = (review: Partial<Handlers>, detail: ChangeDetail = DETAIL, compon
       checksForChange: ({ keys }) => mapKeys(keys, { read: null, problem: null }),
       changeFiles: () => ({ ok: true as const, files: [makeChangeFile(PATH)], more: false }),
       changePatches: () => ({ ok: true as const, value: { files: [makeFilePatch(PATH, PATCH)] } }),
-      startReview: () => ({ ok: true as const, threadId: "thread-r", reused: false }),
       ...review,
     },
   );
@@ -359,43 +358,7 @@ test("a reply is saved once under its client id, shows as Pending, and can be de
   expect(server.state.drafts).toEqual([]);
 });
 
-test("Review with bb starts a review and says so", async () => {
-  const server = reviewServer([]);
-  const slot = render(server.handlers);
-  const start = await slot.findByTestId("sc-review-start");
-  expect(start.textContent).toBe("Review with bb");
-  await act(async () => {
-    fireEvent.click(start);
-  });
-  expect(await slot.findByText("Review started")).toBeTruthy();
-});
-
-test("on a branch named by its checkout's path that no thread works in, Review with bb is off and says why", async () => {
-  const key = pathChangeKey({ hostId: "host-a", path: "/work/dotfiles", branch: "scott/local" });
-  const why = noThreadIn("/work/dotfiles");
-  const slot = render(
-    {
-      ...reviewServer([]).handlers,
-      guideForChange: ({ keys }) =>
-        Object.fromEntries(
-          keys.map((each) => [
-            each,
-            { ...EMPTY_GUIDE_VIEW, problem: { kind: "unavailable" as const, detail: why } },
-          ]),
-        ),
-    },
-    DETAIL,
-    () => <ReviewPanel subPath={reviewPath({ key })} />,
-  );
-  const start = (await slot.findByTestId("sc-review-start")) as HTMLButtonElement;
-  await waitFor(() => expect(start.disabled).toBe(true));
-  expect(slot.getByTestId("sc-review-run").textContent).toContain(
-    "Needs a thread in this checkout",
-  );
-  expect(await reasonOf(start)).toBe(why);
-});
-
-test("once a thread works in the checkout, Review with bb points at the thread's review", async () => {
+test("once a thread works in the checkout, the guide status points at the thread's review", async () => {
   const key = pathChangeKey({ hostId: "host-a", path: "/srv/dotfiles", branch: "scott/zsh" });
   const why = reviewedByThreadIn("/srv/dotfiles");
   const slot = render(
@@ -412,27 +375,10 @@ test("once a thread works in the checkout, Review with bb points at the thread's
     { ...DETAIL, listed: changeKeySchema.parse("local:host-a:/srv/dotfiles/.git:scott/zsh") },
     () => <ReviewPanel subPath={reviewPath({ key })} />,
   );
-  const start = (await slot.findByTestId("sc-review-start")) as HTMLButtonElement;
-  await waitFor(() => expect(start.disabled).toBe(true));
-  expect(slot.getByTestId("sc-review-run").textContent).toContain("Runs on the thread's review");
-  expect(await reasonOf(start)).toBe(why);
   // The guide's line gives the reason as it is, not as a failure to write one.
   expect((await slot.findByTestId("sc-guide-status")).textContent).toBe(
     `${why} Files stay in path order.`,
   );
-});
-
-test("a handed-over branch review keeps Review with bb off while its guide is still loading", async () => {
-  const key = pathChangeKey({ hostId: "host-a", path: "/srv/dotfiles", branch: "scott/zsh" });
-  const slot = render(
-    { ...reviewServer([]).handlers, guideForChange: () => new Promise(() => undefined) },
-    { ...DETAIL, listed: changeKeySchema.parse("local:host-a:/srv/dotfiles/.git:scott/zsh") },
-    () => <ReviewPanel subPath={reviewPath({ key })} />,
-  );
-  const start = (await slot.findByTestId("sc-review-start")) as HTMLButtonElement;
-  expect(start.disabled).toBe(true);
-  expect(slot.getByTestId("sc-review-run").textContent).toContain("Runs on the thread's review");
-  expect(await reasonOf(start)).toBe(reviewedByThreadIn("/srv/dotfiles"));
 });
 
 test("on a phone, a branch review a thread now works on links to that thread's review", async () => {
@@ -678,7 +624,15 @@ test("the destination toggle changes the send label; GitHub is off with a reason
   expect(await reasonOf(github)).toBe("This change has no pull request on GitHub yet.");
   cleanup();
 
-  const server = reviewServer([finding(1, 2)], { selected: [finding(1, 2).id] });
+  const server = reviewServer([], {
+    drafts: [
+      makeDraft({
+        id: "d-github",
+        anchor: { path: PATH, line: 2, startLine: null, side: "RIGHT", head: HEAD },
+        body: "Post this to GitHub.",
+      }),
+    ],
+  });
   const slot = render(server.handlers, PR_DETAIL);
   const toggle = await slot.findByTestId("sc-destination-github");
   await waitFor(() => expect(slot.getByTestId("sc-send").textContent).toBe("Send 1 to agent"));
@@ -701,7 +655,7 @@ test("a failed batch says why and Retry sends it again under the same id", async
   expect(server.sent[0]).toEqual({ id, head, itemIds, draftIds, destination, target });
 });
 
-test("Dismiss takes a bb finding out of the rail, the diff and the card at once", async () => {
+test("Dismiss takes a reader item out of the rail, the diff and the card at once", async () => {
   const server = reviewServer([finding(1, 2), finding(2, 4)]);
   const slot = render(server.handlers);
   await waitFor(() => expect(slot.getAllByTestId("sc-annotation")).toHaveLength(2));

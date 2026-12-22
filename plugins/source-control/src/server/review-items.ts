@@ -317,7 +317,6 @@ export function createReviewItems(deps: ReviewItemsDeps) {
       items,
       drafts: store.drafts(key),
       selected: store.selected(key).filter((id) => ids.has(id)),
-      runs: store.runs(key),
       forge: { at: threads.read?.at ?? null, problem: threads.problem },
       batches: deps.batches(key),
       tray: store.tray(key),
@@ -375,63 +374,6 @@ export function createReviewItems(deps: ReviewItemsDeps) {
     },
     setSelected(key: ChangeKey, ids: readonly string[], selected: boolean): void {
       if (store.setSelected(key, ids, selected)) deps.invalidate([reviewTag(key)]);
-    },
-    /** A review thread's report replaces its earlier one; each finding gets `bb:<threadId>:<n>`. */
-    report(
-      threadId: string,
-      summary: string,
-      findings: readonly {
-        priority: number;
-        title: string;
-        body: string;
-        path: string;
-        line: number;
-        startLine?: number | undefined;
-        side?: "LEFT" | "RIGHT" | undefined;
-      }[],
-    ): { key: ChangeKey; count: number } | null {
-      const linked = store.run(threadId);
-      if (!linked) return null;
-      const { key, run } = linked;
-      const createdAt = new Date(deps.now()).toISOString();
-      const items = findings.map((finding, index): ReviewItem => {
-        const start = finding.startLine ?? finding.line;
-        return {
-          id: `bb:${threadId}:${index + 1}`,
-          origin: { kind: "bb", threadId },
-          priority: finding.priority,
-          title: finding.title,
-          body: finding.body,
-          anchor: {
-            path: finding.path,
-            line: Math.max(start, finding.line),
-            startLine: start === finding.line ? null : Math.min(start, finding.line),
-            side: finding.side ?? "RIGHT",
-            head: run.head,
-          },
-          state: "open",
-          url: null,
-          createdAt,
-          replies: [],
-        };
-      });
-      store.replaceFindings(key, threadId, items);
-      store.putRun(key, {
-        ...run,
-        state: "reported",
-        summary: summary.trim() || null,
-        findings: items.length,
-      });
-      deps.invalidate([reviewTag(key)]);
-      settleIfBehind(key);
-      return { key, count: items.length };
-    },
-    /** A review thread stopped: one that never reported ended without findings, or failed. */
-    runEnded(threadId: string, failed: boolean): void {
-      const linked = store.run(threadId);
-      if (!linked || linked.run.state !== "running") return;
-      store.putRun(linked.key, { ...linked.run, state: failed ? "failed" : "finished" });
-      deps.invalidate([reviewTag(linked.key)]);
     },
     /**
      * The pull request's conversation, through any site that can see it. A

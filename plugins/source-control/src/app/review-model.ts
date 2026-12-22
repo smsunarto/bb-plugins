@@ -169,9 +169,7 @@ export function itemTitle(item: ReviewItem): string {
 
 /** Who wrote an item, as a line says it. */
 export function itemAuthor(item: ReviewItem): string {
-  const { origin } = item;
-  if (origin.kind === "bb") return "bb";
-  return origin.author ?? "You";
+  return item.origin.author ?? "You";
 }
 
 /** "4 findings · 2 comments". */

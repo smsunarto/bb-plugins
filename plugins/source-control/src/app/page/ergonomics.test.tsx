@@ -15,8 +15,8 @@ import {
   type SourceControlHandlers as Handlers,
 } from "../../../test/review-harness.ts";
 import type { CheckRow, FilePatch } from "../../core/change.ts";
-import { changeKeySchema, checksTag, reviewTag, type ChangeKey } from "../../core/ids.ts";
-import { EMPTY_REVIEW, type ChangeReview } from "../../core/items.ts";
+import { changeKeySchema, checksTag, type ChangeKey } from "../../core/ids.ts";
+import { EMPTY_REVIEW } from "../../core/items.ts";
 import {
   reviewPath,
   type ChangeDetail,
@@ -339,16 +339,7 @@ test("Rail CheckList collapses passed checks via Hide passed and resets excluded
   expect(slot.getByTestId("sc-checks-other-head").textContent).toContain("head-1");
 });
 
-test("only a report for this commit counts as a completed review", async () => {
-  const run = {
-    threadId: "thr-old",
-    state: "reported" as const,
-    head: "head-0",
-    startedAt: 1_700_000_000_000,
-    summary: "No problems with the old version.",
-    findings: 0,
-  };
-  const review: ChangeReview = { ...EMPTY_REVIEW, runs: [run] };
+test("ReviewSection shows empty state without a Review with bb run row", async () => {
   const slot = renderSourceControl(
     ReviewPanel,
     { subPath: reviewPath({ key: KEY }) },
@@ -356,89 +347,13 @@ test("only a report for this commit counts as a completed review", async () => {
       changeDetail: ({ keys }) => mapKeys(keys, makeDetail()),
       checksForChange: ({ keys }) => mapKeys(keys, { read: null, problem: null }),
       changeFiles: () => ({ ok: true as const, files: [], more: false }),
-      reviewForChange: ({ keys }) => mapKeys(keys, () => structuredClone(review)),
+      reviewForChange: ({ keys }) => mapKeys(keys, () => structuredClone(EMPTY_REVIEW)),
     },
   );
-  const status = await slot.findByTestId("sc-review-run");
-  expect(status.textContent).toContain("Different commit");
-  expect(status.textContent).toContain("head-0");
-  expect(status.textContent).not.toContain("0 findings");
-  expect(status.textContent).not.toContain(run.summary);
-  expect(within(status).getByRole("button", { name: "Review this commit" })).toBeTruthy();
-  const current = { ...run, head: "head-1", threadId: "thr-latest", summary: null };
-  review.runs = [{ ...current, state: "finished" }, run];
-  await slot.experimental_invalidateRpc([reviewTag(KEY)]);
-  await waitFor(() => expect(status.textContent).toContain("No report"));
-  expect(status.textContent).not.toContain("0 findings");
-  review.runs = [{ ...current, summary: "All cases checked." }, run];
-  await slot.experimental_invalidateRpc([reviewTag(KEY)]);
-  await waitFor(() => expect(status.textContent).toContain("0 findings"));
-  expect(status.textContent).toContain("All cases checked.");
-  expect(status.textContent).not.toContain("Different commit");
-});
-
-test("ReviewSection renders failed startReview warning inline without hiding existing run status and clears on newer run", async () => {
-  const detail = makeDetail();
-  let review: ChangeReview = {
-    ...EMPTY_REVIEW,
-    viewer: { login: "scott", avatarUrl: null },
-    runs: [
-      {
-        threadId: "thr-old",
-        head: "head-1",
-        state: "reported",
-        startedAt: 1_700_000_000_000,
-        summary: null,
-        findings: 2,
-      },
-    ],
-  };
-  const slot = renderSourceControl(
-    ReviewPanel,
-    { subPath: reviewPath({ key: KEY }) },
-    {
-      changeDetail: ({ keys }) => mapKeys(keys, detail),
-      checksForChange: ({ keys }) => mapKeys(keys, { read: null, problem: null }),
-      changeFiles: () => ({ ok: true as const, files: [], more: false }),
-      changeCommits: () => ({ ok: true as const, commits: [], more: false }),
-      reviewForChange: ({ keys }) => mapKeys(keys, () => review),
-      startReview: () => ({ ok: false as const, message: "Agent quota exceeded" }),
-    },
-  );
-
-  const runRow = await slot.findByTestId("sc-review-run");
-  expect(runRow.textContent).toContain("2 findings");
-  expect(within(runRow).getByRole("button", { name: "Open" })).toBeTruthy();
-
-  await act(async () => {
-    fireEvent.click(within(runRow).getByTestId("sc-review-start"));
-    await Promise.resolve();
-  });
-
-  // Existing run status + Open link stay intact alongside the inline warning.
-  expect(runRow.textContent).toContain("2 findings");
-  expect(within(runRow).getByRole("button", { name: "Open" })).toBeTruthy();
-  expect(within(runRow).getByTestId("sc-review-start-warning").textContent).toBe(
-    "Agent quota exceeded",
-  );
-
-  // When a newer run arrives, the stale warning clears automatically.
-  review = {
-    ...review,
-    runs: [
-      {
-        threadId: "thr-new",
-        head: "head-1",
-        state: "running",
-        startedAt: 1_700_000_001_000,
-        summary: null,
-        findings: 0,
-      },
-    ],
-  };
-  await slot.experimental_invalidateRpc([reviewTag(KEY)]);
-  await waitFor(() => expect(within(runRow).queryByTestId("sc-review-start-warning")).toBeNull());
-  expect(runRow.textContent).toContain("Reviewing…");
+  const rail = await slot.findByTestId("sc-rail-review");
+  await waitFor(() => expect(rail.textContent).toContain("No comments yet."));
+  expect(within(rail).queryByTestId("sc-review-run")).toBeNull();
+  expect(within(rail).queryByTestId("sc-review-start")).toBeNull();
 });
 
 test("ConversationView uses unique useId for Activity heading and DescriptionCard measures overflow via ResizeObserver", async () => {

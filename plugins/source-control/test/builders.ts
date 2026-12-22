@@ -229,8 +229,8 @@ export function makeFilePatch(
 
 export function makeReviewItem(overrides: Partial<ReviewItem> = {}): ReviewItem {
   return {
-    id: "bb:thread-r:1",
-    origin: { kind: "bb", threadId: "thread-r" },
+    id: "you:draft-1",
+    origin: { kind: "reader", author: "scott", threadId: "thread-r" },
     priority: 1,
     title: "Finding 1",
     body: "Body of finding 1.",

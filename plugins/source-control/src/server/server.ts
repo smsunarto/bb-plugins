@@ -35,12 +35,6 @@ import {
 } from "./guides.ts";
 import { HOST_DEADLINE_MS, type HostCalls } from "./host-calls.ts";
 import { SharedWork } from "./shared.ts";
-import {
-  createReviewStart,
-  REPORT_FINDINGS,
-  reportFindingsEnabled,
-  reportFindingsTool,
-} from "./review-start.ts";
 import { openStore, type Store } from "./store.ts";
 import { createThreadChanges } from "./thread-changes.ts";
 import { worktreeHostSetting } from "./worktree-host.ts";
@@ -67,7 +61,6 @@ export type SourceControlDeps = {
 type HostClient = ReturnType<typeof hostClient>;
 type Changes = ReturnType<typeof createThreadChanges>;
 type Runtime = PluginRuntime<SharedWork>;
-type Start = ReturnType<typeof createReviewStart>;
 
 const files = instructionFiles(import.meta.url);
 const SHARE_CHANGE = "source_control_share_change";
@@ -233,8 +226,8 @@ function askHandlers(ask: Ask) {
   } satisfies Partial<ExperimentalPluginRpcHandlersWithContext<typeof sourceControlContract>>;
 }
 
-/** A Change's review items, drafts and selection, starting a bb review of it, and sending batches. */
-function reviewHandlers(runtime: Runtime, review: Changes["review"], start: Start) {
+/** A Change's review items, drafts and selection, and sending batches. */
+function reviewHandlers(runtime: Runtime, review: Changes["review"]) {
   const { items, batches } = review;
   return {
     reviewForChange: ({ keys }) => items.read(keys),
@@ -259,7 +252,6 @@ function reviewHandlers(runtime: Runtime, review: Changes["review"], start: Star
     // A send is not stopped by its caller leaving: a retry with the same id finds where it got to.
     sendBatch: ({ key, batch }) => runtime.run(batches.send(key, batch)),
     stopAgent: ({ key, batchId }) => batches.stop(key, batchId),
-    startReview: ({ key }) => start.startReview(key),
     changeConversation: ({ key }, context) =>
       runtime.run(items.conversation(key), context.experimental_signal),
   } satisfies Partial<ExperimentalPluginRpcHandlersWithContext<typeof sourceControlContract>>;
@@ -292,7 +284,6 @@ function registerRpc(
   bb: BbPluginApi,
   runtime: Runtime,
   changes: Changes,
-  start: Start,
   guides: Guides,
   ask: Ask,
   moved: Moved,
@@ -350,7 +341,7 @@ function registerRpc(
       ...changeReadHandlers(runtime, changes.review, disposed),
       ...changes.checkoutWork.handlers,
       ...forgeHandlers(runtime, changes),
-      ...reviewHandlers(runtime, changes.review, start),
+      ...reviewHandlers(runtime, changes.review),
       ...guideHandlers(guides),
       ...askHandlers(ask),
       ...publishHandlers(publish, ship.group, ship.thread),
@@ -519,8 +510,6 @@ function listen(
     error: string | null = null,
   ) => {
     runtime.fork(changes.checkoutWork.turnEnded(threadId));
-    // A review that stops without reporting ends with no findings, or failed.
-    changes.review.items.runEnded(threadId, failed);
     changes.review.batches.threadStatus(threadId, failed ? "failed" : "idle");
     // A guide run that stops without writing failed with what it said; either way its slot is free.
     guides.threadEnded(threadId, { said: reply, error });
@@ -630,9 +619,9 @@ function shareChangeTool(runtime: Runtime, changes: Changes, moved: Moved) {
 }
 
 /**
- * Review threads get the findings tool, guide runs the guide tool. Every
- * thread can share its Change and answer review comments: a batch can reach
- * a running thread, whose session keeps the tools it started with.
+ * Guide runs get the guide tool. Every thread can share its Change and answer
+ * review comments: a batch can reach a running thread, whose session keeps the
+ * tools it started with.
  */
 function registerAgents(
   bb: BbPluginApi,
@@ -641,7 +630,6 @@ function registerAgents(
   guides: Guides,
   moved: Moved,
 ) {
-  bb.agents.registerTool(reportFindingsTool(changes.review.items));
   bb.agents.registerTool(writeGuideTool(guides));
   bb.agents.registerTool(shareChangeTool(runtime, changes, moved));
   bb.agents.registerTool(replyTool(changes.review.batches));
@@ -650,7 +638,6 @@ function registerAgents(
     const authors = moved.configure(session);
     return {
       tools: [
-        ...(reportFindingsEnabled(session) ? [REPORT_FINDINGS] : []),
         ...(writeGuideEnabled(session) ? [WRITE_GUIDE] : []),
         SHARE_CHANGE,
         REPLY,
@@ -661,39 +648,42 @@ function registerAgents(
   });
 }
 
-/** Which model writes guides; empty fields take the project's default. */
+const DEFAULT_GUIDE_PROVIDER = "claude-code";
+const DEFAULT_GUIDE_MODEL = "claude-opus-5-6";
+
+/** Which model writes guides; defaults to Claude Code on the latest Opus. */
 function guideSettings(bb: BbPluginApi) {
   const settings = bb.settings.define({
     guideProvider: {
       type: "string",
       label: "Guide provider",
       description:
-        "Provider for the hidden runs that write a Change's reading guide. Leave empty for the project's default.",
-      default: "",
+        "Provider for the hidden runs that write a Change's reading guide. Defaults to claude-code.",
+      default: DEFAULT_GUIDE_PROVIDER,
     },
     guideModel: {
       type: "string",
       label: "Guide model",
       description:
-        "Model for those runs, such as a fast, small one. Leave empty for the provider's default.",
-      default: "",
+        "Model for those runs. Defaults to claude-opus-5-6 when using claude-code; leave empty with another provider to use that provider's default.",
+      default: DEFAULT_GUIDE_MODEL,
     },
   });
   return async () => {
     const values = await settings.get();
-    const providerId = values.guideProvider.trim();
-    const model = values.guideModel.trim();
-    return { ...(providerId ? { providerId } : {}), ...(model ? { model } : {}) };
+    const providerId = values.guideProvider.trim() || DEFAULT_GUIDE_PROVIDER;
+    const rawModel = values.guideModel.trim();
+    const model = rawModel || (providerId === DEFAULT_GUIDE_PROVIDER ? DEFAULT_GUIDE_MODEL : "");
+    return { providerId, ...(model ? { model } : {}) };
   };
 }
 
-function registerReconcileService(bb: BbPluginApi, guides: Guides, changes: Changes, start: Start) {
-  // Once active: waiting guide runs start, and running guides/batches/reviews a restart left are reconciled.
+function registerReconcileService(bb: BbPluginApi, guides: Guides, changes: Changes) {
+  // Once active: waiting guide runs start, and running guides/batches a restart left are reconciled.
   bb.background.service("guides", {
     start(signal) {
       guides.resume();
       changes.review.batches.reconcile();
-      void start.reconcile().catch(() => undefined);
       return new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve()));
     },
   });
@@ -706,7 +696,6 @@ function registerShipAndSupport(
   store: Store,
   sites: ReturnType<typeof createForgeSites>,
   changes: Changes,
-  start: Start,
   guides: Guides,
   ask: Ask,
   moved: Moved,
@@ -724,7 +713,6 @@ function registerShipAndSupport(
     bb,
     runtime,
     changes,
-    start,
     guides,
     ask,
     moved,
@@ -796,16 +784,6 @@ export function createSourceControl(deps: SourceControlDeps) {
       pathReviewsMoved: (keys, checkout) => guides.checkoutRead(keys, checkout),
     });
     const detailOf = (key: ChangeKey) => changes.review.detail([key])[key]!;
-    const start = createReviewStart({
-      bb,
-      store,
-      items: changes.review.items,
-      detail: detailOf,
-      invalidate,
-      now: deps.now,
-      instructions: () => moved.instructions.get(),
-      worktreeHost,
-    });
     const guides = createGuides({
       bb,
       store,
@@ -820,7 +798,7 @@ export function createSourceControl(deps: SourceControlDeps) {
       runsAt: changes.paths.runsAt,
       checkoutOf: (key) => localMatch(store, key)?.placement ?? null,
     });
-    registerReconcileService(bb, guides, changes, start);
+    registerReconcileService(bb, guides, changes);
     const ask = createAsk({
       bb,
       store,
@@ -847,7 +825,6 @@ export function createSourceControl(deps: SourceControlDeps) {
       store,
       sites,
       changes,
-      start,
       guides,
       ask,
       moved,

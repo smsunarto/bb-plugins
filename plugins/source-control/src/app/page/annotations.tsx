@@ -419,19 +419,18 @@ function ItemAction({
 }) {
   const [dismissing, setDismissing] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const reply =
-    item.origin.kind === "bb" ? null : (
-      <Button
-        variant="link"
-        size="sm"
-        className={cx(TEXT_LINK, "relative", REVIEW_TARGET)}
-        data-testid="sc-reply"
-        disabled={replying}
-        onClick={onReply}
-      >
-        Reply
-      </Button>
-    );
+  const reply = (
+    <Button
+      variant="link"
+      size="sm"
+      className={cx(TEXT_LINK, "relative", REVIEW_TARGET)}
+      data-testid="sc-reply"
+      disabled={replying}
+      onClick={onReply}
+    >
+      Reply
+    </Button>
+  );
   if (item.origin.kind === "forge") return reply;
   const onDismiss = async () => {
     setDismissing(true);

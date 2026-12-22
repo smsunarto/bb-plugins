@@ -33,7 +33,7 @@ import { boundedCache } from "./bounded-cache.ts";
 import type { ForgeSites } from "./forge-sites.ts";
 import type { RunsAt } from "./path-changes.ts";
 import { noThreadIn } from "../core/checkout-work.ts";
-import { changeHome, inlineCode } from "./review-start.ts";
+import { changeHome, inlineCode } from "./change-home.ts";
 import type { WorktreeHost } from "./worktree-host.ts";
 import type { Share } from "./shared.ts";
 import type { Store } from "./store.ts";
@@ -79,11 +79,9 @@ const indent = (text: string) => text.trim().replaceAll("\n", "\n  ");
 function itemLine(item: ReviewItem): string {
   const { origin } = item;
   const who =
-    origin.kind === "bb"
-      ? `[P${item.priority ?? 2}] ${item.title ?? "Finding"}`
-      : origin.kind === "reader"
-        ? "The reviewer"
-        : `@${origin.author}${item.priority !== null ? ` [P${item.priority}]` : ""}`;
+    origin.kind === "reader"
+      ? "The reviewer"
+      : `@${origin.author}${item.priority !== null ? ` [P${item.priority}]` : ""}`;
   return `- ${who} — ${place(item.anchor)} (id \`${item.id}\`)\n  ${indent(item.body)}`;
 }
 
@@ -148,21 +146,10 @@ function reviewComment(
 
 function githubPayload(
   head: string,
-  items: ReviewItem[],
   drafts: Draft[],
   byId: Map<string, ReviewItem>,
 ): Payload | string {
   const comments: ReviewComment[] = [];
-  for (const item of items) {
-    // GitHub's own threads are already on the pull request.
-    if (item.origin.kind !== "bb" || item.state !== "open") continue;
-    const comment = reviewComment(
-      item.anchor,
-      head,
-      `**[P${item.priority ?? 2}] ${item.title ?? "Finding"}**\n\n${item.body}`,
-    );
-    if (comment) comments.push(comment);
-  }
   for (const draft of drafts) {
     if (draft.state !== "pending") continue;
     const on = draft.replyTo ? byId.get(draft.replyTo) : undefined;
@@ -174,7 +161,7 @@ function githubPayload(
     if (comment) comments.push(comment);
   }
   if (comments.length === 0)
-    return "Nothing here can be posted to GitHub: no open finding or comment sits on a line of the pull request's head.";
+    return "Nothing here can be posted to GitHub: no open comment sits on a line of the pull request's head.";
   const count = comments.length === 1 ? "1 comment" : `${comments.length} comments`;
   return { destination: "github", body: `Review from bb: ${count}.`, comments };
 }
@@ -306,7 +293,7 @@ export function createBatches(deps: {
     const drafts = store.drafts(key).filter((draft) => wanted.has(draft.id));
     if (items.length + drafts.length === 0)
       return "Nothing to send: check a finding or write a comment first.";
-    if (input.destination === "github") return githubPayload(input.head, items, drafts, byId);
+    if (input.destination === "github") return githubPayload(input.head, drafts, byId);
     const detail = deps.detail(key);
     const change = detail.state === "change" ? detail : null;
     return {

@@ -33,17 +33,14 @@ import { sourceControlContract } from "../../contract/rpc.ts";
 import {
   clickSelection,
   eachText,
-  MAX_REVIEWS,
   MAX_SELECTED,
   planBulk,
   pruneSelection,
   refusalText,
-  reviewText,
   runEach,
   targetLabel,
   type BulkKind,
   type BulkTarget,
-  type ReviewTarget,
 } from "../bulk.ts";
 import { Confirm } from "../branch-actions.tsx";
 import { cx, plural } from "../format.ts";
@@ -602,11 +599,10 @@ function useBulkActions(selection: BulkSelection, scope: string) {
   });
   const plan = useMemo(() => planBulk(keys, details.data), [keys, details.data]);
   const forge = useRpcMutation({ contract: sourceControlContract, method: "changeForgeAction" });
-  const review = useRpcMutation({ contract: sourceControlContract, method: "startReview" });
   const navigate = useBbNavigate();
-  const calls = useRef({ forge: forge.mutate, review: review.mutate });
+  const calls = useRef({ forge: forge.mutate });
   useLayoutEffect(() => {
-    calls.current = { forge: forge.mutate, review: review.mutate };
+    calls.current = { forge: forge.mutate };
   });
   // Progress and outcome live with the scope, so they outlast this bar; see `useScopeRun`.
   const { run, outcome: stored } = useScopeRun(scope);
@@ -686,30 +682,6 @@ function useBulkActions(selection: BulkSelection, scope: string) {
     [setAsk, scope],
   );
 
-  const startReviews = useCallback(
-    (targets: readonly ReviewTarget[]) => {
-      void exclusive(async () => {
-        setAsk(null);
-        updateRun(scope, { run: { label: "Starting reviews", done: 0, total: targets.length } });
-        try {
-          const result = await runEach(
-            targets,
-            async (target) => {
-              const started = await calls.current.review({ key: target.key });
-              return started.ok ? null : started.message;
-            },
-            (done) =>
-              updateRun(scope, { run: { label: "Starting reviews", done, total: targets.length } }),
-          );
-          updateRun(scope, { outcome: reviewText(result) });
-        } finally {
-          updateRun(scope, { run: null });
-        }
-      });
-    },
-    [setAsk, scope],
-  );
-
   const openLinks = useCallback(
     (links: readonly { url: string }[]) => {
       begin();
@@ -756,7 +728,6 @@ function useBulkActions(selection: BulkSelection, scope: string) {
     anyRun,
     want: setWanted,
     each,
-    startReviews,
     openLinks,
     copyLinks,
   };
@@ -909,8 +880,6 @@ function BulkMenu({
   disabled: boolean;
 }) {
   const { plan } = bulk;
-  const reviews = plan.review.length;
-  const tooManyReviews = reviews > MAX_REVIEWS;
   return (
     <DropdownMenu onOpenChange={bulk.want}>
       <DropdownMenuTrigger asChild>
@@ -941,15 +910,6 @@ function BulkMenu({
           reading={plan.reading}
           hint="Only your own open pull requests convert to draft."
           onSelect={() => bulk.each("draft", plan.draft)}
-        />
-        <ActionItem
-          testId="sc-bulk-review"
-          label="Start review"
-          count={reviews}
-          reading={plan.reading}
-          disabled={reviews === 0 || tooManyReviews}
-          hint={tooManyReviews ? `Start at most ${MAX_REVIEWS} reviews at once.` : undefined}
-          onSelect={() => bulk.startReviews(plan.review)}
         />
         <DropdownMenuSeparator />
         <ActionItem

@@ -1041,10 +1041,8 @@ function ReviewReady({
       />
       <ReviewSection
         changeKey={key}
-        head={detail.head}
         repo={detail.row.repo}
         number={detail.row.number}
-        handedOver={detail.listed !== undefined}
         onReveal={inline ? closeInline : undefined}
       />
     </>

@@ -1,9 +1,9 @@
 /**
  * Review items: every finding or comment on a Change, with one id the diff
- * annotation, the rail row and the thread tab's card all use. Three sources
+ * annotation, the rail row and the thread tab's card all use. Two sources
  * feed them: GitHub review threads, classified by author (SlopCop's are its
- * bot's), the findings a bb review thread reports, and the reader's own
- * comments once sent to an agent, where the agent's answers land as replies.
+ * bot's), and the reader's own comments once sent to an agent, where the
+ * agent's answers land as replies.
  * Drafts are the reader's line comments before they are sent, kept by bb
  * rather than in a pending GitHub review, so they work on a Change with no
  * pull request.
@@ -35,8 +35,6 @@ export const anchorSchema = z
 export type Anchor = z.infer<typeof anchorSchema>;
 
 export const itemOriginSchema = z.discriminatedUnion("kind", [
-  /** A finding a bb review thread reported. */
-  z.object({ kind: z.literal("bb"), threadId: z.string().min(1) }).strict(),
   /** A GitHub review thread, by its first comment's author. */
   z
     .object({
@@ -78,7 +76,7 @@ export const MAX_REPLIES = 100;
 
 export const reviewItemSchema = z
   .object({
-    /** `bb:<threadId>:<n>` for a finding, `gh:<thread node id>` for a GitHub thread. */
+    /** `gh:<thread node id>` for a GitHub thread, `you:<draftId>` for a reader comment. */
     id: z.string().min(1).max(512),
     origin: itemOriginSchema,
     /** 0 (P0) to 3 (P3), for a finding; null for a comment. */
@@ -135,19 +133,6 @@ export const draftInputSchema = draftSchema.pick({
   replyTo: true,
 });
 export type DraftInput = z.infer<typeof draftInputSchema>;
-
-export const reviewRunSchema = z
-  .object({
-    threadId: z.string(),
-    /** The head the review read. */
-    head: z.string(),
-    state: z.enum(["running", "reported", "finished", "failed"]),
-    startedAt: z.number().int().nonnegative(),
-    summary: z.string().nullable(),
-    findings: z.number().int().nonnegative(),
-  })
-  .strict();
-export type ReviewRun = z.infer<typeof reviewRunSchema>;
 
 // ── Sending ────────────────────────────────────────────────────────────
 
@@ -257,8 +242,6 @@ export const changeReviewSchema = z
     drafts: z.array(draftSchema),
     /** Item ids the reader checked. */
     selected: z.array(z.string()),
-    /** bb reviews of the Change, newest first. */
-    runs: z.array(reviewRunSchema).max(10),
     /** GitHub's threads: when last read, and why not now. */
     forge: z
       .object({ at: z.number().int().nonnegative().nullable(), problem: problemSchema.nullable() })
@@ -278,7 +261,6 @@ export const EMPTY_REVIEW: ChangeReview = {
   items: [],
   drafts: [],
   selected: [],
-  runs: [],
   forge: { at: null, problem: null },
   batches: [],
   tray: DEFAULT_TRAY,
@@ -360,16 +342,15 @@ export function forgeItem(thread: ForgeThread, head: string): ReviewItem | null 
 export type ItemGroup = {
   id: string;
   label: string;
-  kind: "bb" | "you" | "slopcop" | "person" | "bot";
+  kind: "you" | "slopcop" | "person" | "bot";
 };
 
 /** The reader's group: comments sent to an agent, and the drafts not sent yet. */
 export const YOU_GROUP: ItemGroup = { id: "you", label: "Your comments", kind: "you" };
 
-/** The rail's author group: bb's findings, SlopCop's, then each person or bot by login. */
+/** The rail's author group: the reader's comments, SlopCop's, then each person or bot by login. */
 export function itemGroup(item: Pick<ReviewItem, "origin">): ItemGroup {
   const { origin } = item;
-  if (origin.kind === "bb") return { id: "bb", label: "bb review", kind: "bb" };
   if (origin.kind === "reader") return YOU_GROUP;
   if (origin.slopcop) return { id: "slopcop", label: "SlopCop", kind: "slopcop" };
   return {
@@ -379,9 +360,9 @@ export function itemGroup(item: Pick<ReviewItem, "origin">): ItemGroup {
   };
 }
 
-const GROUP_ORDER = { bb: 0, you: 1, slopcop: 2, person: 3, bot: 4 } as const;
+const GROUP_ORDER = { you: 0, slopcop: 1, person: 2, bot: 3 } as const;
 
-/** Items by group, in rail order: groups bb, SlopCop, people, bots; items by priority, then file and line. */
+/** Items by group, in rail order: groups Your comments, SlopCop, people, bots; items by priority, then file and line. */
 export function groupItems(
   items: readonly ReviewItem[],
 ): { group: ItemGroup; items: ReviewItem[] }[] {

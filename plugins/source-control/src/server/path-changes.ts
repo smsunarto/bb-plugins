@@ -44,7 +44,7 @@ export type PathState =
   | { kind: "pending" }
   | { kind: "missing"; problem: Problem };
 
-/** Where a Change's new runs (its guide, Review with bb, an agent thread) start. */
+/** Where a Change's new runs (its guide, an agent thread) start. */
 export type RunsAt =
   | { kind: "here" }
   /** A path Change whose checkout is not read yet, or not there: nothing starts until a read shows it. */

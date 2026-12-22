@@ -98,7 +98,7 @@ describe("authors", () => {
     expect(isSlopCop({ author: "slopcop-fan", bot: false, body: "x" })).toBe(false);
   });
 
-  test("groups run bb, SlopCop, people, bots; findings by priority, then file and line", () => {
+  test("groups run Your comments, SlopCop, people, bots; items by priority, then file and line", () => {
     const item = (
       id: string,
       origin: ReviewItem["origin"],
@@ -120,14 +120,14 @@ describe("authors", () => {
     const groups = groupItems([
       item("g1", { kind: "forge", author: "dependabot", bot: true, slopcop: false }, null, 1),
       item("g2", human, null, 9),
-      item("g3", { kind: "forge", author: "slopcop", bot: true, slopcop: true }, null, 1),
-      item("b2", { kind: "bb", threadId: "t" }, 2, 1),
-      item("b1", { kind: "bb", threadId: "t" }, 0, 7),
+      item("g3", { kind: "forge", author: "slopcop", bot: true, slopcop: true }, 0, 7),
+      item("g5", { kind: "forge", author: "slopcop", bot: true, slopcop: true }, 2, 1),
+      item("r1", { kind: "reader", author: "scott", threadId: "t" }, null, 3),
       item("g4", human, null, 2),
     ]);
     expect(groups.map((group) => [group.group.label, group.items.map((each) => each.id)])).toEqual([
-      ["bb review", ["b1", "b2"]],
-      ["SlopCop", ["g3"]],
+      ["Your comments", ["r1"]],
+      ["SlopCop", ["g3", "g5"]],
       ["Octo", ["g4", "g2"]],
       ["dependabot", ["g1"]],
     ]);

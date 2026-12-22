@@ -142,7 +142,6 @@ function handlers(server: Server): Partial<Handlers> {
       items: [],
     }),
     agentTargets: () => ({ targets: [] }),
-    startReview: () => ({ ok: true as const, threadId: "thread-r", reused: false }),
   };
 }
 

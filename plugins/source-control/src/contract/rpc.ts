@@ -336,7 +336,7 @@ export const sourceControlContract = defineRpcContract({
   },
   reviewForChange: {
     experimental_description:
-      "Each Change's review, keyed by ChangeKey: its findings and GitHub review comments as items with one id each, the reader's unsent line comments, which items are checked, and its bb review runs.",
+      "Each Change's review, keyed by ChangeKey: its GitHub review comments and reader comments as items with one id each, the reader's unsent line comments, and which items are checked.",
     input: z.object({ keys: z.array(changeKeySchema).min(1).max(20) }).strict(),
     output: z.record(z.string(), changeReviewSchema),
     keyTags: (key: string) => [reviewTag(key as ChangeKey)],
@@ -362,7 +362,7 @@ export const sourceControlContract = defineRpcContract({
       .strict(),
     output: z.object({ ok: z.literal(true) }).strict(),
   },
-  /** Dismisses a bb finding: it leaves the items, their count and the selection. Convergent. */
+  /** Dismisses a stored review item: it leaves the items, their count and the selection. Convergent. */
   dismissItem: {
     input: z.object({ key: changeKeySchema, id: z.string().min(1).max(512) }).strict(),
     output: z.object({ ok: z.literal(true) }).strict(),
@@ -410,16 +410,6 @@ export const sourceControlContract = defineRpcContract({
     input: z.object({ key: changeKeySchema, batchId: z.string().min(1).max(128) }).strict(),
     output: z.discriminatedUnion("ok", [
       z.object({ ok: z.literal(true) }).strict(),
-      z.object({ ok: z.literal(false), message: z.string() }).strict(),
-    ]),
-  },
-  /** Starts a bb review of the Change's head, or returns the one already running on it. */
-  startReview: {
-    experimental_description:
-      "Start a bb agent thread that reviews the Change's current head read-only and reports findings to Source Control, or return the review already running on that head.",
-    input: z.object({ key: changeKeySchema }).strict(),
-    output: z.discriminatedUnion("ok", [
-      z.object({ ok: z.literal(true), threadId: z.string(), reused: z.boolean() }).strict(),
       z.object({ ok: z.literal(false), message: z.string() }).strict(),
     ]),
   },

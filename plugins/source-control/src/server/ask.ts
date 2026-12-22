@@ -5,7 +5,7 @@ import type { ChangeDetail, ReviewRevision } from "../core/review.ts";
 import { guideDiff } from "./guides.ts";
 import { message } from "./host-calls.ts";
 import { isNotFound } from "./placement.ts";
-import { changeHome, fenced, inlineCode } from "./review-start.ts";
+import { changeHome, fenced, inlineCode } from "./change-home.ts";
 import type { WorktreeHost } from "./worktree-host.ts";
 import type { Store } from "./store.ts";
 

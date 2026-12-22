@@ -1,17 +1,14 @@
 /**
  * The rail's Review section (board A): every finding and comment on the
  * Change, grouped by author, each with the checkbox the diff's annotation
- * and the thread tab's card share. bb's group carries its review run's
- * state and the action that starts one.
+ * and the thread tab's card share.
  */
 import {
   experimental_useRpcMutation as useRpcMutation,
   experimental_useRpcQuery as useRpcQuery,
-  useBbNavigate,
 } from "@get-bb/plugin-sdk/app";
 import { memo, useCallback, useContext, useMemo, useState, type ReactNode } from "react";
-import { describeProblem, type Problem } from "../../core/change.ts";
-import { parsePathChangeKey, reviewedByThreadIn } from "../../core/checkout-work.ts";
+import { describeProblem } from "../../core/change.ts";
 import type { ChangeKey } from "../../core/ids.ts";
 import {
   groupItems,
@@ -19,11 +16,8 @@ import {
   type Draft,
   type ItemGroup,
   type ReviewItem,
-  type ReviewRun,
 } from "../../core/items.ts";
-import { sourceControlContract } from "../../contract/rpc.ts";
-import { cx, plural, shortAge, shortId } from "../format.ts";
-import { useGuide } from "../guide-data.ts";
+import { cx, plural, shortAge } from "../format.ts";
 import { useChangeReview, useReviewActions } from "../review-data.ts";
 import {
   countLabel,
@@ -46,7 +40,6 @@ import {
 import { BatchBanner } from "../send.tsx";
 import { SLOPCOP_PLUGIN_ID, slopCopContract, slopCopInput } from "../slopcop-contract.ts";
 import { Badge } from "@bb-plugins/ui/badge";
-import { Icon } from "@bb-plugins/ui/icon";
 import { Item } from "@bb-plugins/ui/item";
 import { Button } from "@bb-plugins/ui/button";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader } from "@bb-plugins/ui/empty";
@@ -63,215 +56,6 @@ import { ReviewPager } from "./review-bar.tsx";
 import { FocusContext, useIsFocused, type Spot } from "./review-focus.ts";
 
 const NOTE = "m-0 px-2 text-xs leading-4 text-muted-foreground";
-
-// ── bb's run ───────────────────────────────────────────────────────────
-
-type Started = { runKey: string | null; text: string; tone: "quiet" | "warning" } | null;
-
-/**
- * Why no review can start here, if none can, and what the run's line says
- * before one has. A branch named by its checkout's path that no thread works
- * in has its guide say why; once a thread works there (`handedOver`), its
- * runs are on the thread's review, whatever the guide's read says yet.
- */
-function runBlock(
-  changeKey: ChangeKey,
-  handedOver: boolean,
-  problem: Problem | null | undefined,
-): { unavailable: string | null; idle: string } {
-  const guideSays = problem?.kind === "unavailable" ? problem.detail : null;
-  if (handedOver) {
-    const path = parsePathChangeKey(changeKey)?.path;
-    return {
-      unavailable: guideSays ?? (path ? reviewedByThreadIn(path) : null),
-      idle: "Runs on the thread's review",
-    };
-  }
-  return {
-    unavailable: guideSays,
-    idle: guideSays ? "Needs a thread in this checkout" : "No review yet",
-  };
-}
-
-/** "finished" means the thread stopped without submitting a report. Only a
- * report for the displayed commit can say how many findings this revision has. */
-function RunResult({ run, matches }: { run: ReviewRun; matches: boolean }) {
-  if (!matches)
-    return (
-      <span title={run.head} className="min-w-0 truncate text-xs text-warning">
-        Different commit · {shortId(run.head)}
-      </span>
-    );
-  switch (run.state) {
-    case "running":
-      return (
-        <>
-          <RunGlyph state="running" />
-          <span className="text-warning">Reviewing…</span>
-        </>
-      );
-    case "failed":
-      return (
-        <>
-          <RunGlyph state="failed" />
-          <span>Failed</span>
-        </>
-      );
-    case "finished":
-      return (
-        <span className="text-warning" title="The review thread finished without a report">
-          No report
-        </span>
-      );
-    case "reported":
-      return (
-        <>
-          {run.findings ? (
-            <Icon name="MessageSquare" className="size-3 shrink-0 text-warning" aria-hidden />
-          ) : (
-            <RunGlyph state="done" />
-          )}
-          <span className="whitespace-nowrap">{plural(run.findings, "finding")}</span>
-        </>
-      );
-  }
-}
-
-function RunSummary({ summary }: { summary: string }) {
-  const [full, setFull] = useState(false);
-  const long = summary.length > 200;
-  return (
-    <div className="min-w-0 basis-full">
-      <p className="m-0 text-[13px] leading-5 text-muted-foreground [overflow-wrap:anywhere]">
-        {long && !full ? summary.slice(0, 196).trimEnd() + "…" : summary}
-      </p>
-      {long ? (
-        <Button
-          variant="link"
-          size="sm"
-          className={cx(TEXT_LINK, REVIEW_TARGET)}
-          aria-expanded={full}
-          onClick={() => setFull(!full)}
-        >
-          {full ? "Show less" : "Show full summary"}
-        </Button>
-      ) : null}
-    </div>
-  );
-}
-
-function runForHead(runs: readonly ReviewRun[] | undefined, head: string | null) {
-  return runs?.find((each) => each.head === head) ?? runs?.[0] ?? null;
-}
-
-function useStartReview(changeKey: ChangeKey, head: string | null, run: ReviewRun | null) {
-  const start = useRpcMutation({ contract: sourceControlContract, method: "startReview" });
-  const [started, setStarted] = useState<Started>(null);
-  const runKey = run ? `${head}:${run.threadId}:${run.state}:${run.findings}` : head;
-  // Clear stale start feedback automatically once a newer run arrives.
-  const activeStarted = started && started.runKey === runKey ? started : null;
-  const onStart = () => {
-    setStarted(null);
-    start.mutate({ key: changeKey }).then(
-      (result) =>
-        setStarted(
-          result.ok
-            ? {
-                runKey,
-                text: result.reused ? "Already reviewing" : "Review started",
-                tone: "quiet",
-              }
-            : { runKey, text: result.message, tone: "warning" },
-        ),
-      (error: unknown) =>
-        setStarted({
-          runKey,
-          text: error instanceof Error ? error.message : "Couldn't start the review.",
-          tone: "warning",
-        }),
-    );
-  };
-  return { activeStarted, onStart, pending: start.isPending };
-}
-
-function StartFeedback({ activeStarted }: { activeStarted: Started }) {
-  if (!activeStarted) return null;
-  return (
-    <output
-      role={activeStarted.tone === "warning" ? "alert" : "status"}
-      data-testid={activeStarted.tone === "warning" ? "sc-review-start-warning" : undefined}
-      className={cx(
-        "basis-full [overflow-wrap:anywhere]",
-        activeStarted.tone === "warning" && "text-warning",
-      )}
-    >
-      {activeStarted.text}
-    </output>
-  );
-}
-
-function RunStatus({
-  changeKey,
-  head,
-  run,
-  handedOver,
-}: {
-  changeKey: ChangeKey;
-  run: ReviewRun | null;
-  head: string | null;
-  handedOver: boolean;
-}) {
-  const navigate = useBbNavigate();
-  const { unavailable, idle } = runBlock(changeKey, handedOver, useGuide(changeKey).view?.problem);
-  const { activeStarted, onStart, pending } = useStartReview(changeKey, head, run);
-  const matches = head !== null && head === run?.head;
-  const canStart = !matches || run?.state !== "running";
-  const label = !run ? "Review with bb" : matches ? "Run again" : "Review this commit";
-  return (
-    <div
-      className="flex min-w-0 basis-full flex-wrap items-center gap-x-2 gap-y-1 text-xs leading-4 text-muted-foreground"
-      data-testid="sc-review-run"
-    >
-      {run ? (
-        <>
-          <RunResult run={run} matches={matches} />
-          <Button
-            variant="ghost"
-            tone="muted"
-            size="xs"
-            className={cx("ms-auto", REVIEW_TARGET)}
-            onClick={() => navigate.toThread(run.threadId, { split: true })}
-          >
-            Open
-          </Button>
-        </>
-      ) : unavailable ? (
-        <span className="min-w-0 truncate" title={unavailable}>
-          {idle}
-        </span>
-      ) : null}
-      {canStart ? (
-        <ReasonHint reason={unavailable}>
-          <Button
-            variant="outline"
-            size="xs"
-            className="pointer-coarse:min-h-11"
-            disabled={pending || unavailable !== null}
-            data-testid="sc-review-start"
-            onClick={onStart}
-          >
-            {pending ? "Starting…" : label}
-          </Button>
-        </ReasonHint>
-      ) : null}
-      {!run && unavailable ? <span className="sr-only">{unavailable}</span> : null}
-      <StartFeedback activeStarted={activeStarted} />
-      {matches && run?.state === "reported" && run.summary ? (
-        <RunSummary key={run.threadId} summary={run.summary} />
-      ) : null}
-    </div>
-  );
-}
 
 // ── SlopCop's run ──────────────────────────────────────────────────────
 
@@ -551,7 +335,6 @@ const DraftRow = memo(function DraftRow({
   );
 });
 
-const BB_GROUP: ItemGroup = { id: "bb", label: "bb review", kind: "bb" };
 const SLOPCOP_GROUP: ItemGroup = { id: "slopcop", label: "SlopCop", kind: "slopcop" };
 
 /**
@@ -564,8 +347,7 @@ function railGroups(
 ): ReturnType<typeof groupItems> {
   const groups = groupItems(items);
   if (drafts.length === 0 || groups.some((entry) => entry.group.id === YOU_GROUP.id)) return groups;
-  const at = groups[0]?.group.id === BB_GROUP.id ? 1 : 0;
-  return groups.toSpliced(at, 0, { group: YOU_GROUP, items: [] });
+  return groups.toSpliced(0, 0, { group: YOU_GROUP, items: [] });
 }
 
 function ItemGroups({
@@ -750,17 +532,12 @@ function ReviewHeading({
 
 export const ReviewSection = memo(function ReviewSection({
   changeKey,
-  head,
   repo,
   number,
-  handedOver,
   onReveal,
 }: {
   changeKey: ChangeKey;
-  head: string | null;
   onReveal?: () => void;
-  /** A path review whose checkout a thread works in now: its runs are the listed Change's. */
-  handedOver: boolean;
   /** "owner/name" and the pull request's number, for SlopCop's run; number null without one. */
   repo: string;
   number: number | null;
@@ -785,7 +562,6 @@ export const ReviewSection = memo(function ReviewSection({
     },
     [focus, onReveal],
   );
-  const run = runForHead(review?.runs, head);
   // Items being fixed have no checkbox: they count apart, and Select all leaves them.
   const all = stable.items.filter((item) => !stable.fixing.has(item.id));
   const counts = railCounts(stable.items.length - all.length, all);
@@ -794,21 +570,17 @@ export const ReviewSection = memo(function ReviewSection({
     slopCopIn && slopCop ? <SlopCopStatus input={slopCopIn} state={slopCop} /> : null;
   // Each run's state beside its group's header.
   const runState: Record<string, ReactNode> = {
-    bb: <RunStatus changeKey={changeKey} head={head} run={run} handedOver={handedOver} />,
     slopcop: slopCopStatus,
   };
   const hasGroup = (id: string) => groups.some((entry) => entry.group.id === id);
   const lateSlopCop = !hasGroup("slopcop") && slopCop !== null && slopCop.state !== "none";
+  const empty = groups.length === 0 && !lateSlopCop && !review?.forge.problem;
 
   const body = !review ? (
     <ReviewUnread error={error} refetch={refetch} />
   ) : (
     <>
-      {hasGroup("bb") ? null : (
-        <GroupHeader group={BB_GROUP} count={0}>
-          {runState.bb}
-        </GroupHeader>
-      )}
+      {empty ? <p className={NOTE}>No comments yet.</p> : null}
       <ItemGroups
         groups={groups}
         stable={stable}

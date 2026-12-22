@@ -102,9 +102,6 @@ function bulkTarget(detail: Ready): BulkTarget | null {
 
 // ── Plan ───────────────────────────────────────────────────────────────
 
-/** A review to start: any read Change, pull request or not. */
-export type ReviewTarget = { key: ChangeKey; name: string };
-
 export type BulkPlan = {
   /** Selected keys bb has read; the rest are still loading or missing. */
   read: number;
@@ -114,19 +111,14 @@ export type BulkPlan = {
   close: BulkTarget[];
   /** Selected pull requests Close leaves alone: not open, or not the reader's. */
   closeLeftOut: string[];
-  review: ReviewTarget[];
   links: { name: string; url: string }[];
 };
 
 export type BulkKind = "ready" | "draft" | "close";
 
-/** The most reviews one action starts: each is an agent thread. */
-export const MAX_REVIEWS = 5;
-
 /** Puts one read Change under each action that applies to it. */
 function addTargets(plan: BulkPlan, detail: Ready) {
   const { row } = detail;
-  plan.review.push({ key: row.key, name: changeName(detail) });
   if (row.number !== null && row.url) plan.links.push({ name: changeName(detail), url: row.url });
   const target = bulkTarget(detail);
   if (!target) return;
@@ -153,7 +145,6 @@ export function planBulk(
     draft: [],
     close: [],
     closeLeftOut: [],
-    review: [],
     links: [],
   };
   for (const key of keys) {
@@ -241,14 +232,5 @@ export function eachText(kind: BulkKind, outcome: EachOutcome<BulkTarget>): stri
   const parts: string[] = [];
   if (outcome.done.length > 0) parts.push(`${DONE_VERB[kind]} ${labels(outcome.done)}.`);
   for (const { target, reason } of outcome.failed) parts.push(`${targetLabel(target)}: ${reason}`);
-  return parts.join(" ");
-}
-
-/** "Started reviews of acme/api#1, fix-login. acme/api#3: reason." */
-export function reviewText(outcome: EachOutcome<ReviewTarget>): string {
-  const parts: string[] = [];
-  if (outcome.done.length > 0)
-    parts.push(`Started reviews of ${outcome.done.map((each) => each.name).join(", ")}.`);
-  for (const { target, reason } of outcome.failed) parts.push(`${target.name}: ${reason}`);
   return parts.join(" ");
 }

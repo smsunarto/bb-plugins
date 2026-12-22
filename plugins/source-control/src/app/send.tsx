@@ -1249,8 +1249,8 @@ function useTraySelection(
         (item) =>
           stable.selected.has(item.id) &&
           !stable.fixing.has(item.id) &&
-          // GitHub already has its own threads: a review carries bb's findings only.
-          (destination === "agent" || item.origin.kind === "bb"),
+          // GitHub already has its own threads: a GitHub review carries pending drafts only.
+          destination === "agent",
       ),
     [stable.items, stable.selected, stable.fixing, destination],
   );

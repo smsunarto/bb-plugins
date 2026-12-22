@@ -71,7 +71,7 @@ import { noThreadIn, parsePathChangeKey, reviewedByThreadIn } from "../core/chec
 import { checkoutId, isNotFound } from "./placement.ts";
 import type { RunsAt } from "./path-changes.ts";
 import { CHECKOUT_GONE } from "./review-change.ts";
-import { changeHome, fenced, inlineCode, quote } from "./review-start.ts";
+import { changeHome, fenced, inlineCode, quote } from "./change-home.ts";
 import type { WorktreeHost } from "./worktree-host.ts";
 import type { GuideRow, Store } from "./store.ts";
 

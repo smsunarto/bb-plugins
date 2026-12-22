@@ -10,7 +10,7 @@ import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { instructionFiles } from "@bb-plugins/instructions";
 import { describeProblem, findBranch, type Placement } from "../core/change.ts";
 import { message, type HostCalls } from "./host-calls.ts";
-import { fenced, quote } from "./review-start.ts";
+import { fenced, quote } from "./change-home.ts";
 import { isNotFound } from "./placement.ts";
 import type { Store } from "./store.ts";
 

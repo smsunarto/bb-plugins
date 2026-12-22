@@ -129,7 +129,6 @@ test("ChangeReviewContext and ChangeGuideContext deduplicate queries across sibl
     drafts: [],
     selected: [],
     batches: [],
-    runs: [],
     tray: { destination: "agent", target: null },
     forge: { at: null, problem: null },
     viewer: null,

@@ -158,7 +158,8 @@ test("upgrading adds the batch_by_thread expression index and uses it for thread
   const { bb, harness } = createFakePluginHost({ pluginId: "source-control" });
   onTestFinished(() => harness.lifecycle.dispose());
   const db = bb.storage.database();
-  bb.storage.migrate(db, MIGRATIONS.slice(0, MIGRATIONS.length - 1));
+  const beforeBatchIndex = MIGRATIONS.findIndex((sql) => sql.includes("batch_by_thread"));
+  bb.storage.migrate(db, MIGRATIONS.slice(0, beforeBatchIndex));
   const key = "gh:acme/api:acme:feat" as ChangeKey;
   db.prepare(
     `INSERT INTO batch (id, change_key, created_at, json, payload) VALUES (?, ?, ?, ?, ?)`,
@@ -203,4 +204,77 @@ test("upgrading adds the batch_by_thread expression index and uses it for thread
   expect(plan.map((step) => step.detail).join("\n")).toMatch(
     /SEARCH batch USING INDEX batch_by_thread/,
   );
+});
+
+test("upgrading drops review_run and removes bb review findings while preserving reader comments", () => {
+  const { bb, harness } = createFakePluginHost({ pluginId: "source-control" });
+  onTestFinished(() => harness.lifecycle.dispose());
+  const db = bb.storage.database();
+  const beforeReviewRemoval = MIGRATIONS.indexOf("DROP TABLE IF EXISTS review_run");
+  bb.storage.migrate(db, MIGRATIONS.slice(0, beforeReviewRemoval));
+  const key = "gh:acme/api:acme:feat" as ChangeKey;
+  db.prepare(
+    `INSERT INTO review_run (thread_id, change_key, started_at, json) VALUES (?, ?, ?, ?)`,
+  ).run(
+    "thr-rev",
+    key,
+    1,
+    JSON.stringify({
+      threadId: "thr-rev",
+      head: "abc",
+      state: "reported",
+      startedAt: 1,
+      summary: null,
+      findings: 1,
+    }),
+  );
+  const putFinding = db.prepare(
+    `INSERT INTO finding (change_key, id, thread_id, json) VALUES (?, ?, ?, ?)`,
+  );
+  putFinding.run(
+    key,
+    "bb:thr-rev:1",
+    "thr-rev",
+    JSON.stringify({
+      id: "bb:thr-rev:1",
+      origin: { kind: "bb", threadId: "thr-rev" },
+      priority: 1,
+      title: "Old finding",
+      body: "Body",
+      anchor: { path: "a.ts", line: 1, startLine: null, side: "RIGHT", head: "abc1234" },
+      state: "open",
+      url: null,
+      createdAt: "2026-12-01T00:00:00Z",
+      replies: [],
+    }),
+  );
+  putFinding.run(
+    key,
+    "you:d-1",
+    "",
+    JSON.stringify({
+      id: "you:d-1",
+      origin: { kind: "reader", author: "scott", threadId: "thr-1" },
+      priority: null,
+      title: null,
+      body: "Keep this comment",
+      anchor: { path: "a.ts", line: 2, startLine: null, side: "RIGHT", head: "abc1234" },
+      state: "open",
+      url: null,
+      createdAt: "2026-12-01T00:00:00Z",
+      replies: [],
+    }),
+  );
+  db.prepare(`INSERT INTO selection (change_key, item_id) VALUES (?, ?)`).run(key, "bb:thr-rev:1");
+  db.prepare(`INSERT INTO selection (change_key, item_id) VALUES (?, ?)`).run(key, "you:d-1");
+  db.prepare(`INSERT INTO dismissed (change_key, item_id) VALUES (?, ?)`).run(key, "bb:thr-rev:1");
+  db.prepare(`INSERT INTO dismissed (change_key, item_id) VALUES (?, ?)`).run(key, "you:d-2");
+
+  const store = openStore(bb);
+  expect(
+    db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'review_run'`).get(),
+  ).toBeUndefined();
+  expect(store.findings(key).map((item) => item.id)).toEqual(["you:d-1"]);
+  expect(store.selected(key)).toEqual(["you:d-1"]);
+  expect([...store.dismissed(key)]).toEqual(["you:d-2"]);
 });

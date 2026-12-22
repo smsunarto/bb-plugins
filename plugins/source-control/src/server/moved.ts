@@ -240,23 +240,6 @@ export function createMoved(deps: {
       ),
   });
 
-  const settings = bb.settings.define({
-    reviewInstructions: {
-      type: "string",
-      label: "Review instructions",
-      description:
-        "Standing instructions every bb review of a Change gets, after the review criteria.",
-      default: "",
-      experimental_multiline: true,
-    },
-  });
-  const instructions = {
-    get: async () => (await settings.get()).reviewInstructions,
-    set: async (text: string) => {
-      await settings.experimental_set({ reviewInstructions: text });
-    },
-  };
-
   const watchParameters = z
     .object({
       reference: z.string().min(1),
@@ -366,7 +349,6 @@ export function createMoved(deps: {
   return {
     watcher,
     landed,
-    instructions,
     handlers,
     register() {
       bb.agents.registerTool(watchTool);

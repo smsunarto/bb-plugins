@@ -355,44 +355,20 @@ test("a filter hides selected rows without dropping them; a row that leaves come
   expect(checkbox(slot, theirs.key).getAttribute("data-state")).toBe("unchecked");
 });
 
-// Finding 12: Start review, capped at five; Open on GitHub through the host; Copy links through the SDK.
-test("Start review, Open on GitHub and Copy links act on the selection through bb", async () => {
-  const rows = [1, 2, 3, 4, 5, 6].map((n) => row(`scott/r${n}`, n));
-  const started: string[] = [];
+// Finding 12: Open on GitHub through the host; Copy links through the SDK.
+test("Open on GitHub and Copy links act on the selection through bb", async () => {
+  const rows = [1, 2, 3].map((n) => row(`scott/r${n}`, n));
   const slot = render({
     inbox: ({ keys }) => mapKeys(keys, makeSourceRows(rows)),
     changeDetail: detailsFor(() => rows),
-    startReview: ({ key }) => {
-      started.push(key);
-      return key === rows[1]!.key
-        ? { ok: false as const, message: "Agent quota exceeded" }
-        : { ok: true as const, threadId: `thread-${key}`, reused: false };
-    },
   });
-  await waitFor(() => expect(slot.getAllByTestId("sc-nav-row")).toHaveLength(6));
+  await waitFor(() => expect(slot.getAllByTestId("sc-nav-row")).toHaveLength(3));
   for (const r of rows) fireEvent.click(checkbox(slot, r.key));
-  openActions(slot);
-  const tooMany = await slot.findByTestId("sc-bulk-review", {}, { timeout: 4000 });
-  await waitFor(() => expect(tooMany.getAttribute("data-disabled")).not.toBeNull());
-  expect(tooMany.getAttribute("title")).toBe("Start at most 5 reviews at once.");
-  act(() => {
-    fireEvent.keyDown(tooMany, { key: "Escape" });
-  });
-
-  fireEvent.click(checkbox(slot, rows[5]!.key));
-  fireEvent.click(checkbox(slot, rows[4]!.key));
-  fireEvent.click(checkbox(slot, rows[3]!.key));
-  await choose(slot, "sc-bulk-review");
-  await waitFor(() =>
-    expect(slot.getByTestId("sc-bulk-outcome").textContent).toBe(
-      "Started reviews of smsunarto/bb-plugins#1, smsunarto/bb-plugins#3. smsunarto/bb-plugins#2: Agent quota exceeded",
-    ),
-  );
-  expect(started.sort()).toEqual([rows[0]!.key, rows[1]!.key, rows[2]!.key].sort());
 
   // One click opens one browser tab, so Open on GitHub takes one pull request.
   openActions(slot);
   const open = await slot.findByTestId("sc-bulk-open", {}, { timeout: 4000 });
+  expect(slot.queryByTestId("sc-bulk-review")).toBeNull();
   expect(open.getAttribute("data-disabled")).not.toBeNull();
   expect(open.getAttribute("title")).toBe(
     "A browser opens one tab per click. Copy the links to open several.",

@@ -15,7 +15,6 @@ import { createLocalReads } from "./local-read.ts";
 import { createPlacements, HOST_LOOKUP_TTL_MS } from "./placement.ts";
 import { createPublish } from "./publish.ts";
 import { createRemembered } from "./remembered.ts";
-import { createReviewStart } from "./review-start.ts";
 import { openStore } from "./store.ts";
 
 const KEY = changeKeySchema.parse("gh:acme/api:acme:feat/x");
@@ -445,56 +444,6 @@ test("guides: ignores pure Interrupt in catchCause and ignores transient non-404
   await Promise.all(tasks);
   expect(store.guide(key2)?.state).toBe("running");
   expect(store.guide(key2)?.problem).toBeNull();
-});
-
-test("review-start: reconcile marks 404/stopped runs ended and preserves transient errors", async () => {
-  const ended: [string, boolean][] = [];
-  const { bb, harness } = createFakePluginHost({
-    pluginId: "source-control",
-    sdk: {
-      threads: {
-        get: (async ({ threadId }: { threadId: string }) => {
-          if (threadId === "run-404") throw notFoundError();
-          if (threadId === "run-transient") throw new Error("503 unavailable");
-          return { id: threadId, status: "idle", deletedAt: null };
-        }) as never,
-      },
-    },
-  });
-  onTestFinished(() => harness.lifecycle.dispose());
-  const store = openStore(bb);
-  for (const [id, key] of [
-    ["run-404", changeKeySchema.parse("gh:acme/api:acme:b1")],
-    ["run-transient", changeKeySchema.parse("gh:acme/api:acme:b2")],
-    ["run-idle", changeKeySchema.parse("gh:acme/api:acme:b3")],
-  ] as const) {
-    store.putRun(key, {
-      threadId: id,
-      head: "abc",
-      state: "running",
-      startedAt: 100,
-      summary: null,
-      findings: 0,
-    });
-  }
-  const start = createReviewStart({
-    bb,
-    store,
-    items: {
-      runEnded: (threadId: string, failed: boolean) => {
-        ended.push([threadId, failed]);
-      },
-    } as never,
-    detail: () => ({ state: "pending" }),
-    invalidate: () => {},
-    now: () => 200,
-    worktreeHost: { preferred: async () => null } as never,
-  });
-  await start.reconcile();
-  expect(ended).toEqual([
-    ["run-404", true],
-    ["run-idle", false],
-  ]);
 });
 
 test("publish: prunes dead KV entries while tolerating transient errors and re-checks locate inside claims lock", async () => {

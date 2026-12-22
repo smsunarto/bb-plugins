@@ -3200,54 +3200,40 @@ describe("review items and drafts", () => {
     expect(await reviewOf(after, KEY)).toEqual(before);
   });
 
-  test("a new head moves findings and drafts past the edits above them, outdates the ones whose lines changed, and drops none", async () => {
+  test("a new head moves sent comments and drafts past the edits above them, outdates the ones whose lines changed, and drops none", async () => {
     const world = twoHosts();
     world.hosts["host-a"]!.workspace = workspace("/Users/scott/bb-plugins", {
       target: { ref: "origin/main", head: "aaa1111", behind: 0, base: null, lastFetched: null },
     });
     const { harness } = await start(world);
     await harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
-    const started = (await harness.behavior.callRpc("startReview", { key: KEY })) as {
-      ok: true;
-      threadId: string;
-    };
-    expect(started).toMatchObject({ ok: true, reused: false });
-    expect(world.spawned?.[0]).toMatchObject({
-      pluginMetadata: { kind: "review", changeKey: KEY, head: "c0ffee" },
-      environment: { type: "reuse", environmentId: "env-thread-a" },
-    });
-    expect(world.spawned?.[0]?.prompt).toContain("git diff aaa1111...c0ffee");
-    // Asking again while it runs returns the same review.
-    expect(await harness.behavior.callRpc("startReview", { key: KEY })).toMatchObject({
-      threadId: started.threadId,
-      reused: true,
-    });
-    const finding = (path: string, line: number) => ({
-      priority: 1,
-      title: "Fix it",
-      body: "",
-      path,
-      line,
-    });
-    await harness.behavior.callAgentTool(
-      "source_control_report_findings",
-      {
-        summary: "Two problems in a.ts, one in b.ts.",
-        findings: [finding("src/a.ts", 10), finding("src/a.ts", 40), finding("src/b.ts", 5)],
+    for (const [id, path, line] of [
+      ["c-1", "src/a.ts", 10],
+      ["c-2", "src/a.ts", 40],
+      ["c-3", "src/b.ts", 5],
+    ] as const) {
+      await harness.behavior.callRpc("saveDraft", {
+        key: KEY,
+        draft: { id, anchor: anchor(path, line), body: "Fix it.", replyTo: null },
+      });
+    }
+    await harness.behavior.callRpc("sendBatch", {
+      key: KEY,
+      batch: {
+        id: "batch-settle",
+        head: "c0ffee",
+        itemIds: [],
+        draftIds: ["c-1", "c-2", "c-3"],
+        destination: "agent",
+        target: { kind: "thread", threadId: "thread-a" },
       },
-      { threadId: started.threadId },
-    );
+    });
     await harness.behavior.callRpc("saveDraft", {
       key: KEY,
       draft: { id: "d-1", anchor: anchor("src/a.ts", 40), body: "And here.", replyTo: null },
     });
     let review = await reviewOf(harness, KEY);
-    expect(review.items.map((item) => item.id)).toEqual([
-      `bb:${started.threadId}:1`,
-      `bb:${started.threadId}:2`,
-      `bb:${started.threadId}:3`,
-    ]);
-    expect(review.runs).toMatchObject([{ state: "reported", findings: 3 }]);
+    expect(review.items.map((item) => item.id)).toEqual(["you:c-1", "you:c-2", "you:c-3"]);
 
     // A commit replaces line 10 of a.ts with two lines and leaves b.ts alone.
     const next = branch({ head: "d00d1e" });
@@ -3279,7 +3265,7 @@ describe("review items and drafts", () => {
     expect(after.inspection.registrations.cli?.name).toBe("review");
   });
 
-  test("only review threads get the findings tool, and a thread that is not one cannot report", async () => {
+  test("author threads get share, reply, watch, and landed tools without report_findings", async () => {
     const world = twoHosts();
     const { harness } = await start(world);
     const tools = async (pluginMetadata: Record<string, string>) =>
@@ -3288,25 +3274,17 @@ describe("review items and drafts", () => {
           makePluginAgentConfigurationContext({ pluginMetadata }),
         )
       ).tools.map((tool) => tool.name);
-    expect(await tools({ kind: "review", changeKey: KEY })).toEqual([
-      "source_control_report_findings",
-      "source_control_share_change",
-      "source_control_reply",
-    ]);
-    // An author thread, once code-review is gone, also watches and lands its pull requests.
     expect(await tools({})).toEqual([
       "source_control_share_change",
       "source_control_reply",
       "source_control_watch_pr",
       "source_control_share_landed",
     ]);
-    await expect(
-      harness.behavior.callAgentTool(
-        "source_control_report_findings",
-        { summary: "", findings: [] },
-        { threadId: "thread-a" },
-      ),
-    ).rejects.toThrow(/not a Source Control review/);
+    expect(await tools({ kind: "guide", changeKey: KEY })).toEqual([
+      "source_control_write_guide",
+      "source_control_share_change",
+      "source_control_reply",
+    ]);
   });
 
   test("an idle change with review threads stays within 5 gh runs a minute while its page and tab watch, and none once hidden", async () => {
@@ -4490,10 +4468,6 @@ describe("a branch review once a thread works in its checkout", () => {
       state: "none",
       problem: { kind: "unavailable", detail: noThread },
     });
-    expect(await harness.behavior.callRpc("startReview", { key: PATH_KEY })).toEqual({
-      ok: false,
-      message: noThread,
-    });
     expect(world.spawned ?? []).toEqual([]);
     expect((await detailOf(harness, PATH_KEY)).listed).toBeUndefined();
     // A thread is placed there, its checkout read already stored by the card.
@@ -4526,19 +4500,6 @@ describe("a branch review once a thread works in its checkout", () => {
       expect(spawnedGuides(world)).toMatchObject([{ pluginMetadata: { changeKey: KEY } }]),
     );
     expect((await guideOf(harness, PATH_KEY)).state).toBe("none");
-    // Review with bb runs on the listed Change too, not on the path.
-    expect(await harness.behavior.callRpc("startReview", { key: PATH_KEY })).toEqual({
-      ok: false,
-      message: handedOver,
-    });
-    expect(await harness.behavior.callRpc("startReview", { key: KEY })).toMatchObject({
-      ok: true,
-    });
-    const run = (world.spawned ?? []).find((each: any) => each.pluginMetadata?.kind === "review");
-    expect(run).toMatchObject({
-      pluginMetadata: { changeKey: KEY },
-      environment: { type: "reuse", environmentId: "env-thread-d" },
-    });
     review();
   });
 
@@ -4972,10 +4933,6 @@ describe("a branch review once a thread works in its checkout", () => {
     // ...but no thread works in the checkout the path review names.
     expect((await detail()).listed).toBeUndefined();
     const noThread = expect.stringContaining(`No thread works in ${DOTFILES}`);
-    expect(await harness.behavior.callRpc("startReview", { key: PATH_KEY })).toEqual({
-      ok: false,
-      message: noThread,
-    });
     expect((await guideOf(harness, PATH_KEY)).problem).toMatchObject({
       kind: "unavailable",
       detail: noThread,
@@ -6172,6 +6129,8 @@ describe("guided diff", () => {
     const run = world.spawned![0]!;
     expect(run).toMatchObject({
       visibility: "hidden",
+      providerId: "claude-code",
+      model: "claude-opus-5-6",
       pluginMetadata: { kind: "guide", changeKey: key, revision: "c0ffee" },
       environment: { type: "reuse", environmentId: "env-t1" },
     });
@@ -6683,6 +6642,68 @@ test("the Change's detail and its thread's row derive one status: pushed with no
   seen = await both();
   expect(seen.card).toEqual(seen.strip);
   expect(seen.card).toMatchObject({ label: "Unpushed" });
+});
+
+describe("guide model settings", () => {
+  test("guide runs use claude-opus-5-6 on claude-code when guideModel is blank, and respect custom provider/model settings", async () => {
+    const file = (path: string, tag: string) => makeChangeFile(path, { blob: tag.repeat(40) });
+    const keyOf = (n: number) => `gh:smsunarto/bb-plugins:smsunarto:scott/gm${n}`;
+    const world: World = { ...twoHosts(), hosts: {}, threads: {} };
+    for (let n = 1; n <= 3; n++) {
+      const path = `/srv/gm${n}/bb-plugins`;
+      const only = branch({
+        name: `scott/gm${n}`,
+        remote: { ref: `origin/scott/gm${n}`, name: `scott/gm${n}` },
+      });
+      world.hosts[`h${n}`] = {
+        name: `host-${n}`,
+        online: true,
+        workspace: workspace(path, {
+          checkedOut: only.name,
+          stacks: [{ key: only.name, branches: [only] }],
+        }),
+        ghAccounts: [],
+        files: [file("src/a.ts", "a")],
+      };
+      world.threads[`t${n}`] = { hostId: `h${n}`, path };
+    }
+    const { harness } = await start(world);
+    for (let n = 1; n <= 3; n++)
+      await harness.behavior.callRpc("refreshThread", { threadId: `t${n}` });
+    const finish = (threadId: string, title: string) =>
+      harness.behavior.callAgentTool(
+        "source_control_write_guide",
+        {
+          summary: "Summary.",
+          groups: [{ title, intro: "Intro.", files: [{ path: "src/a.ts" }] }],
+        },
+        { threadId },
+      );
+
+    // Saved claude-code with an empty guideModel still defaults to the latest Opus.
+    await harness.behavior.setSettings({ guideProvider: "claude-code", guideModel: "" });
+    await harness.behavior.callRpc("openGuide", { key: keyOf(1) });
+    await vi.waitFor(() => expect(world.spawned).toHaveLength(1));
+    expect(world.spawned![0]).toMatchObject({
+      providerId: "claude-code",
+      model: "claude-opus-5-6",
+    });
+    await finish(world.spawned![0]!.id, "One");
+
+    // Switching to another provider with an empty model leaves model unset for that provider's default.
+    await harness.behavior.setSettings({ guideProvider: "codex", guideModel: "" });
+    await harness.behavior.callRpc("openGuide", { key: keyOf(2) });
+    await vi.waitFor(() => expect(world.spawned).toHaveLength(2));
+    expect(world.spawned![1]).toMatchObject({ providerId: "codex" });
+    expect(world.spawned![1]).not.toHaveProperty("model");
+    await finish(world.spawned![1]!.id, "Two");
+
+    // An explicit provider and model override both defaults.
+    await harness.behavior.setSettings({ guideProvider: "codex", guideModel: "gpt-5.4" });
+    await harness.behavior.callRpc("openGuide", { key: keyOf(3) });
+    await vi.waitFor(() => expect(world.spawned).toHaveLength(3));
+    expect(world.spawned![2]).toMatchObject({ providerId: "codex", model: "gpt-5.4" });
+  });
 });
 
 describe("ask agent", () => {

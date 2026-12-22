@@ -35,11 +35,9 @@ import {
   type Batch,
   type Tray,
   reviewItemSchema,
-  reviewRunSchema,
   type Draft,
   type ForgeThread,
   type ReviewItem,
-  type ReviewRun,
 } from "../core/items.ts";
 import { parseChangeKey, sourceRowsSchema, type SourceRows } from "../core/review.ts";
 import { revisionSummarySchema, type RevisionSummary } from "../core/stack-summary.ts";
@@ -137,6 +135,11 @@ export const MIGRATIONS = [
   `CREATE INDEX batch_by_thread ON batch (json_extract(json, '$.threadId')) WHERE json_extract(json, '$.threadId') IS NOT NULL`,
   // Cached immutable per-revision file category breakdown and blob list for stack-wide progress.
   `CREATE TABLE revision_summary (base TEXT NOT NULL, head TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (base, head))`,
+  // Review with bb was removed: drop its run table and stored bb findings, selections, and dismissals.
+  `DROP TABLE IF EXISTS review_run`,
+  `DELETE FROM finding WHERE json_extract(json, '$.origin.kind') = 'bb'`,
+  `DELETE FROM selection WHERE item_id LIKE 'bb:%'`,
+  `DELETE FROM dismissed WHERE item_id LIKE 'bb:%'`,
 ];
 
 export type Store = ReturnType<typeof openStore>;
@@ -618,23 +621,9 @@ function reviewTables(db: Database) {
   const putThreads = db.prepare(
     `INSERT INTO threads_facet (change_key, json) VALUES (?, ?) ON CONFLICT (change_key) DO UPDATE SET json = excluded.json`,
   );
-  const runsOf = db.prepare<[string], { json: string }>(
-    `SELECT json FROM review_run WHERE change_key = ? ORDER BY started_at DESC LIMIT 10`,
-  );
-  const getRun = db.prepare<[string], { change_key: string; json: string }>(
-    `SELECT change_key, json FROM review_run WHERE thread_id = ?`,
-  );
-  const runningReviewRuns = db.prepare<[], { change_key: string; json: string }>(
-    `SELECT change_key, json FROM review_run WHERE json_extract(json, '$.state') = 'running'`,
-  );
-  const putRun = db.prepare(
-    `INSERT INTO review_run (thread_id, change_key, started_at, json) VALUES (?, ?, ?, ?)
-     ON CONFLICT (thread_id) DO UPDATE SET json = excluded.json`,
-  );
   const findingsOf = db.prepare<[string], { json: string }>(
     `SELECT json FROM finding WHERE change_key = ? ORDER BY rowid`,
   );
-  const dropFindings = db.prepare(`DELETE FROM finding WHERE change_key = ? AND thread_id = ?`);
   const putFinding = db.prepare(
     `INSERT INTO finding (change_key, id, thread_id, json) VALUES (?, ?, ?, ?)
      ON CONFLICT (change_key, id) DO UPDATE SET json = excluded.json`,
@@ -672,11 +661,9 @@ function reviewTables(db: Database) {
     return row ? parsed(draftSchema, row.json) : null;
   };
 
-  /** Findings keep their review thread, so its next report replaces them; other items keep none. */
   const putItems = (key: ChangeKey, items: readonly ReviewItem[]) => {
     for (const item of items) {
-      const threadId = item.origin.kind === "bb" ? item.origin.threadId : "";
-      putFinding.run(key, item.id, threadId, JSON.stringify(item));
+      putFinding.run(key, item.id, "", JSON.stringify(item));
     }
   };
   const sending = sendingTables(db, rows, putItems);
@@ -689,29 +676,7 @@ function reviewTables(db: Database) {
       putThreads.run(key, JSON.stringify(facet));
       return changed;
     },
-    /** bb reviews of the Change, newest first. */
-    runs: (key: ChangeKey): ReviewRun[] => rows(reviewRunSchema, runsOf.all(key)),
-    /** Every review run currently marked running, for startup reconciliation. */
-    runningRuns(): { key: ChangeKey; run: ReviewRun }[] {
-      return runningReviewRuns.all().flatMap((row) => {
-        const value = parsed(reviewRunSchema, row.json);
-        return value ? [{ key: row.change_key as ChangeKey, run: value }] : [];
-      });
-    },
-    run(threadId: string): { key: ChangeKey; run: ReviewRun } | null {
-      const row = getRun.get(threadId);
-      const run = row ? parsed(reviewRunSchema, row.json) : null;
-      return row && run ? { key: row.change_key as ChangeKey, run } : null;
-    },
-    putRun(key: ChangeKey, run: ReviewRun): void {
-      putRun.run(run.threadId, key, run.startedAt, JSON.stringify(run));
-    },
     findings: (key: ChangeKey): ReviewItem[] => rows(reviewItemSchema, findingsOf.all(key)),
-    /** A thread's report replaces the one it made before. */
-    replaceFindings: db.transaction((key: ChangeKey, threadId: string, items: ReviewItem[]) => {
-      dropFindings.run(key, threadId);
-      for (const item of items) putFinding.run(key, item.id, threadId, JSON.stringify(item));
-    }),
     putFindings: db.transaction(putItems),
     drafts: (key: ChangeKey): Draft[] => rows(draftSchema, draftsOf.all(key)),
     draft,
