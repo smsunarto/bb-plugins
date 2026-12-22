@@ -365,7 +365,10 @@ async function spawnCaptain(deps: CommandDeps, planned: Plan, projectId: string)
       hostId: planned.hostId,
       workspace: { type: "unmanaged", path: null },
     },
+    // Opus at high scored best of the efforts tried in scripts/captain-eval (on Opus 5.5).
     providerId: "claude-code",
+    model: "claude-opus-5-6",
+    reasoningLevel: "high",
     // The user's call: Captains run unattended, and auto mode's classifier
     // refused their own `bb tasks show`.
     permissionMode: "full",

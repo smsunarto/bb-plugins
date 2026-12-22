@@ -51,6 +51,8 @@ describe("bb captain new", () => {
       expect.objectContaining({
         projectId: "proj_cap_plugins",
         providerId: "claude-code",
+        model: "claude-opus-5-6",
+        reasoningLevel: "high",
         environment: {
           type: "host",
           hostId: SERVER_HOST,
