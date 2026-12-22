@@ -49,12 +49,9 @@ export const commitKey = (ref: CommitRef) => `${ref.owner}/${ref.repo}@${ref.sha
 /** One pull request, whatever the case of its owner and repository. */
 export const sameRef = (a: PrRef, b: PrRef) => prKey(a).toLowerCase() === prKey(b).toLowerCase();
 
-/** One commit in one repository, by a full SHA or either one's abbreviation. */
+/** Exact identity for deduplication. An abbreviation may have multiple expansions. */
 export function sameCommit(a: CommitRef, b: CommitRef): boolean {
-  return (
-    `${a.owner}/${a.repo}`.toLowerCase() === `${b.owner}/${b.repo}`.toLowerCase() &&
-    (a.sha.startsWith(b.sha) || b.sha.startsWith(a.sha))
-  );
+  return commitKey(a).toLowerCase() === commitKey(b).toLowerCase();
 }
 
 /** Reads `owner/repo#123` or a github.com pull request URL. Null for anything else. */
@@ -190,6 +187,18 @@ export const landedSchema = z
   .strict();
 export type Landed = z.infer<typeof landedSchema>;
 
+/** A short reference in a directive may come back expanded by GitHub. */
+export function landedCommit(commits: Landed["commits"], ref: CommitRef) {
+  const exact = commits.find((commit) => sameCommit(commit.ref, ref));
+  if (exact) return exact;
+  const prefix = commitKey(ref).toLowerCase();
+  const matches = commits.filter((commit) =>
+    commitKey(commit.ref).toLowerCase().startsWith(prefix),
+  );
+  const first = matches[0];
+  return first && matches.every((match) => sameCommit(first.ref, match.ref)) ? first : undefined;
+}
+
 /** What has not landed yet, one line each. Empty when everything listed has. */
 export function notLanded(landed: Landed): string[] {
   return [
@@ -265,6 +274,11 @@ const FENCE = /^ {0,3}(`{3,}|~{3,})/;
 const LANDED_LINE = new RegExp(`^::${LANDED_DIRECTIVE}\\{([^{}\\n]*)\\}$`);
 const ATTRIBUTE = /([A-Za-z][\w-]*)="([^"]*)"/g;
 
+function nextFence(fence: string | null, mark: string, suffix: string): string | null {
+  if (fence === null) return mark[0] === "`" && suffix.includes("`") ? null : mark;
+  return mark.startsWith(fence) && /^[ \t]*$/.test(suffix) ? null : fence;
+}
+
 /**
  * The landed directive an agent wrote by hand in `reply`: on a line of its
  * own, outside code fences, with no `account` (the tool's own always has
@@ -275,14 +289,13 @@ export function handWrittenLanded(reply: string): LandedListed | null {
   let fence: string | null = null;
   let found: LandedListed | null = null;
   for (const line of reply.split(/\r?\n/)) {
-    const mark = FENCE.exec(line)?.[1];
-    if (mark) {
-      if (fence === null) fence = mark[0]!;
-      else if (mark[0] === fence) fence = null;
+    const candidate = FENCE.exec(line);
+    if (candidate) {
+      fence = nextFence(fence, candidate[1]!, line.slice(candidate[0].length));
       continue;
     }
     // Four spaces of indent is a code block too.
-    if (fence !== null || /^( {4}|\t)/.test(line)) continue;
+    if (fence !== null || /^( {4}| {0,3}\t)/.test(line)) continue;
     const body = LANDED_LINE.exec(line.trim())?.[1];
     if (body === undefined) continue;
     const listed = parseLandedAttributes(

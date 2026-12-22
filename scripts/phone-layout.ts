@@ -550,7 +550,7 @@ export function pluginLayoutRoots(plugin: string): string {
 export function uniqueIssues(issues: readonly PhoneLayoutIssue[]): PhoneLayoutIssue[] {
   const keys = new Set<string>();
   return issues.filter((issue) => {
-    const key = `${issue.kind} ${issue.element} ${issue.detail}`;
+    const key = JSON.stringify([issue.kind, issue.element, issue.detail]);
     if (keys.has(key)) return false;
     keys.add(key);
     return true;
@@ -567,7 +567,8 @@ export interface PhoneLayoutArgs {
 export function parsePhoneLayoutArgs(argv: readonly string[]): PhoneLayoutArgs {
   const value = (flag: string) => {
     const index = argv.indexOf(flag);
-    return index === -1 ? undefined : argv[index + 1];
+    const next = index === -1 ? undefined : argv[index + 1];
+    return next?.startsWith("--") ? undefined : next;
   };
   const session = value("--session");
   const plugin = value("--plugin");

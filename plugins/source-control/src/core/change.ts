@@ -180,6 +180,8 @@ export const workspaceValueSchema = z
     github: z.object({ repo: repoSchema, headOwner: z.string() }).strict().nullable(),
     /** Uncommitted files no stack holds: all of them in a plain checkout. */
     uncommitted: z.array(fileChangeSchema).max(MAX_UNCOMMITTED),
+    /** Revision of the displayed file selection on hosts that support it. */
+    commitRevision: z.string().length(64).optional(),
     /** Files past `MAX_UNCOMMITTED`, counted but not listed. */
     moreUncommitted: z.number().int().nonnegative(),
     /** Uncommitted files holding conflict markers. */
@@ -283,6 +285,8 @@ export const revisionSchema = z
     head: z.string().nullable(),
     /** The target's head the reader saw. */
     target: z.string().nullable(),
+    /** For a commit, the selection at the time the form opened. */
+    commitRevision: z.string().length(64).optional(),
   })
   .strict();
 export type Revision = z.infer<typeof revisionSchema>;

@@ -27,8 +27,6 @@ import type { Installation, Store } from "./store.ts";
 export const REFRESH_AHEAD_MS = 2 * 60 * 60_000;
 /** A call refreshes first when its token expires within this window. */
 const CALL_MARGIN_MS = 5 * 60_000;
-/** plugin_meta key prefix for a workspace's saved 429 deadline (rate-gate.ts). */
-const BLOCK_KEY = "linear.blockedUntil:";
 /** Waits after a failed refresh: 1, 2, 4 … minutes, at most 30. */
 export const refreshBackoffMs = (failures: number) =>
   Math.min(60_000 * 2 ** Math.max(0, failures - 1), 30 * 60_000);
@@ -386,9 +384,8 @@ export class Linear extends Context.Service<
         });
 
         const gate = new RateGate({
-          load: (organizationId) => Number(store.meta(`${BLOCK_KEY}${organizationId}`)) || null,
-          save: (organizationId, until) =>
-            store.setMeta(`${BLOCK_KEY}${organizationId}`, String(until)),
+          load: (key) => Number(store.meta(key)) || null,
+          save: (key, until) => store.setMeta(key, String(until)),
         });
         const request = <S extends Schema.Top & { readonly DecodingServices: never }>(
           organizationId: string,

@@ -158,6 +158,7 @@ describe("MentionMenu", () => {
       "true",
     ]);
     expect(options[0]!.className).toContain("pointer-coarse:min-h-11");
+    expect(options[0]!.className).toContain("max-md:min-h-11");
     expect(typeaheadAnnouncement(state)).toBe("2 mentions");
   });
 });

@@ -134,6 +134,42 @@ test("requests during an in-flight load coalesce into exactly one follow-up", as
   scheduler.dispose();
 });
 
+test("passive signals during a load wait from settlement, while a manual retry always wins", async () => {
+  for (const failed of [false, true]) {
+    for (const manual of [false, true]) {
+      const clock = fakeClock();
+      const times: number[] = [];
+      let release!: () => void;
+      const scheduler = createRefreshScheduler({
+        ...clock,
+        load: async () => {
+          times.push(clock.now());
+          if (times.length === 1) {
+            await new Promise<void>((resolve) => {
+              release = resolve;
+            });
+            if (failed) throw new Error("offline");
+          }
+          return { ok: true, keepPolling: false };
+        },
+      });
+      scheduler.request();
+      await clock.advance(50);
+      scheduler.request({ throttle: true });
+      if (manual) scheduler.request();
+      scheduler.request({ throttle: true });
+      release();
+      await flush();
+      await clock.advance(1199);
+      expect(times).toEqual(manual ? [0, 50] : [0]);
+      await clock.advance(1);
+      expect(times).toEqual([0, manual ? 50 : 1250]);
+      expect(clock.pending).toBe(0);
+      scheduler.dispose();
+    }
+  }
+});
+
 test("throttled requests run at most once per interval after the last load", async () => {
   const clock = fakeClock();
   let calls = 0;

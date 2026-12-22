@@ -2,8 +2,47 @@
 import Database from "better-sqlite3";
 import { expect, it } from "vitest";
 import { templateLibrary } from "./server";
-import { imports } from "./contract";
-import { migrateTemplates, PROMPT_STASH_STORAGE_KEY, hasExpiredAttachments } from "./store";
+import { changeSchema, imports } from "./contract";
+import {
+  migrateTemplates,
+  normalizeEntry,
+  PROMPT_STASH_STORAGE_KEY,
+  hasExpiredAttachments,
+} from "./store";
+
+it("refuses invalid UTF-16 mention ranges and reads old drafts without bad offsets", () => {
+  const db = new Database(":memory:");
+  const lib = templateLibrary(db);
+  const base = normalizeEntry({
+    id: "item",
+    createdAt: 1,
+    text: "🌍@abc",
+    mentions: [{ kind: "path", label: "abc", from: 2, to: 6 }],
+  })!;
+  expect(base.mentions).toHaveLength(1);
+  for (const [from, to] of [
+    [-1, 4],
+    [1, 1],
+    [4, 1],
+    [1.5, 3],
+    [1, 7],
+  ] as const) {
+    const draft = { ...base, mentions: [{ ...base.mentions[0]!, from, to }] };
+    expect(changeSchema.safeParse({ type: "save", entries: [draft] }).success).toBe(false);
+    expect(() => lib.changeTemplates({ type: "add", entries: [draft] })).toThrow("mention");
+  }
+  expect(lib.templates()).toEqual([]);
+  db.prepare("INSERT INTO prompt_templates VALUES (?, ?)").run(
+    base.id,
+    JSON.stringify({
+      ...base,
+      revision: 5,
+      mentions: [...base.mentions, { ...base.mentions[0], to: 99 }],
+    }),
+  );
+  expect(lib.templates()).toEqual([{ ...base, revision: 5 }]);
+  db.close();
+});
 
 it("retries an interrupted migration without loss, duplicates or resurrection", async () => {
   const lib = templateLibrary(new Database(":memory:"));

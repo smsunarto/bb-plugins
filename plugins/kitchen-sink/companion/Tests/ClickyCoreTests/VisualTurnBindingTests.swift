@@ -70,6 +70,21 @@ import Testing
         #expect(binding.turnID == nil)
     }
 
+    @Test(arguments: ["\n", "\r\n"])
+    func firstAcceptedTurnRemainsBoundAcrossReplay(separator: String) throws {
+        var binding = VisualTurnBinding(nonce: nonce, afterSequence: 0)
+        let text = ["Before", "Clicky request: \(nonce)", "After"].joined(separator: separator)
+        binding.observe(try requested(seq: 1, request: "first", text: text))
+        binding.observe(try accepted(seq: 2, request: "first", turn: ""))
+        binding.observe(try accepted(seq: 3, request: "first", turn: "root"))
+        #expect(binding.turnID == "root")
+        var restored = try JSONDecoder().decode(VisualTurnBinding.self, from: JSONEncoder().encode(binding))
+        restored.observe(try accepted(seq: 4, request: "first", turn: "root"))
+        restored.observe(try accepted(seq: 5, request: "first", turn: "different"))
+        #expect(restored == binding)
+        #expect(!restored.matches(try delta(seq: 6, turn: "different")))
+    }
+
     @Test func persistenceRetainsAuthoritativeOwnership() throws {
         var binding = VisualTurnBinding(nonce: nonce, afterSequence: 5)
         binding.observe(try requested(seq: 6, request: "r", text: "Clicky request: \(nonce)"))

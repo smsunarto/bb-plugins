@@ -354,11 +354,12 @@ export function threadMirror(deps: MirrorDeps) {
   };
 
   /** Reads new thread events until drained, a root turn ends, or the page cap. */
-  const pump = (initial: SessionRow, threadId: string) =>
+  const pump = (initial: SessionRow, threadId: string, pages: { remaining: number }) =>
     Effect.gen(function* () {
       const gen = initial.pumpGen;
       let from = initial;
-      for (let page = 0; page < MAX_PAGES; page += 1) {
+      while (pages.remaining > 0) {
+        pages.remaining -= 1;
         const events = (yield* Effect.tryPromise({
           try: () =>
             deps.sdk.threads.events.list({
@@ -443,6 +444,8 @@ export function threadMirror(deps: MirrorDeps) {
    */
   const advance = (sessionId: string) =>
     Effect.gen(function* () {
+      // A final can split the drain into several pumps within a single step.
+      const pages = { remaining: MAX_PAGES };
       for (let round = 0; round < MAX_FINALS + 1; round += 1) {
         const session = store.session(sessionId);
         if (session === null) return;
@@ -455,7 +458,8 @@ export function threadMirror(deps: MirrorDeps) {
           if (!posted) return;
           continue;
         }
-        const read = yield* readThread(session);
+        if (pages.remaining === 0) return;
+        const read = yield* readThread(session, pages);
         if (read === "final") continue;
         if (read === "busy") return;
         // Read up to now: what the conversation owes goes next, in order.
@@ -469,7 +473,7 @@ export function threadMirror(deps: MirrorDeps) {
    * Reads a running session's new thread events: `final` when a turn's end
    * was recorded, `busy` when more events came meanwhile, else `idle`.
    */
-  const readThread = (session: SessionRow) =>
+  const readThread = (session: SessionRow, pages: { remaining: number }) =>
     Effect.gen(function* () {
       if (session.state !== "running" || session.threadId === null) return "idle" as const;
       yield* checkStatus(session, session.threadId);
@@ -479,7 +483,7 @@ export function threadMirror(deps: MirrorDeps) {
         store.finishPump(session.sessionId, session.pumpGen);
         return "idle" as const;
       }
-      if ((yield* pump(session, session.threadId)) === "final") return "final" as const;
+      if ((yield* pump(session, session.threadId, pages)) === "final") return "final" as const;
       const after = store.mirrorStatus(session.sessionId);
       // The drain answered a failure bb reported (`finishDrain`): post it now.
       if (after?.finalKey) return "final" as const;

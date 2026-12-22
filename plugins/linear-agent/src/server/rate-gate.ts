@@ -26,6 +26,9 @@
 
 export const RATE_PER_HOUR = 3_600;
 export const BURST = 90;
+const TOKEN_MS = 3_600_000 / RATE_PER_HOUR;
+const BLOCK_KEY = "linear.blockedUntil:";
+const REFILL_KEY = "linear.fullAt:";
 export const STREAM_RESERVE = 10;
 /** How long a 429 without Retry-After closes the workspace. */
 export const DEFAULT_BLOCK_MS = 60_000;
@@ -38,15 +41,14 @@ export interface Admission {
   tokens?: number;
 }
 
-/** Where a workspace's 429 deadline survives a reload. */
+/** Persistent timestamps, keyed separately for 429s and token refill. */
 export interface BlockStore {
-  load(organizationId: string): number | null;
-  save(organizationId: string, until: number): void;
+  load(key: string): number | null;
+  save(key: string, until: number): void;
 }
 
 interface Bucket {
-  tokens: number;
-  updatedAt: number;
+  fullAt: number;
   blockedUntil: number;
   dataUntil: number;
   endpointUntil: Map<string, number>;
@@ -100,18 +102,14 @@ export class RateGate {
     let bucket = this.buckets.get(organizationId);
     if (bucket === undefined) {
       bucket = {
-        tokens: BURST,
+        fullAt: this.blocks.load(REFILL_KEY + organizationId) ?? now,
         dataUntil: 0,
         endpointUntil: new Map(),
         usage: [],
-        updatedAt: now,
-        blockedUntil: this.blocks.load(organizationId) ?? 0,
+        blockedUntil: this.blocks.load(BLOCK_KEY + organizationId) ?? 0,
       };
       this.buckets.set(organizationId, bucket);
     }
-    const elapsed = Math.max(0, now - bucket.updatedAt);
-    bucket.tokens = Math.min(BURST, bucket.tokens + (elapsed * RATE_PER_HOUR) / 3_600_000);
-    bucket.updatedAt = now;
     return bucket;
   }
 
@@ -121,21 +119,27 @@ export class RateGate {
     if (now < bucket.blockedUntil) return bucket.blockedUntil - now;
     const cost = admission.tokens ?? 1;
     const needed = cost + (admission.stream ? STREAM_RESERVE : 0);
-    if (bucket.tokens >= needed) {
-      bucket.tokens -= cost;
-      return 0;
+    // Each token spent pushes the full-refill instant one tick into the
+    // future. Reading an earlier clock can never move that instant back.
+    const fullAt = Math.max(now, bucket.fullAt);
+    const wait = fullAt - now - (BURST - needed) * TOKEN_MS;
+    if (needed > 0 && wait > 0) return Math.ceil(wait);
+    if (cost > 0) {
+      const next = fullAt + cost * TOKEN_MS;
+      this.blocks.save(REFILL_KEY + organizationId, next);
+      bucket.fullAt = next;
     }
-    return Math.max(1, Math.ceil(((needed - bucket.tokens) * 3_600_000) / RATE_PER_HOUR));
+    return 0;
   }
 
   /** Worst-case foreground calls remaining in the rolling hour. This snapshot
    * spends no tokens and grants no admission. All calls still pass admitData. */
   dataHeadroom(org: string, now: number) {
-    const bucket = this.buckets.get(org);
-    if (bucket && Math.max(bucket.blockedUntil, bucket.dataUntil) > now) return 0;
+    const bucket = this.bucket(org, now);
+    if (Math.max(bucket.blockedUntil, bucket.dataUntil) > now) return 0;
     let requests = DATA_REQUESTS;
     let points = DATA_POINTS;
-    for (const charge of bucket?.usage ?? []) {
+    for (const charge of bucket.usage) {
       if (charge.at + 3600000 <= now) continue;
       requests--;
       points -= charge.points;
@@ -194,6 +198,6 @@ export class RateGate {
   block(organizationId: string, until: number, now: number): void {
     const bucket = this.bucket(organizationId, now);
     bucket.blockedUntil = Math.max(bucket.blockedUntil, until);
-    this.blocks.save(organizationId, bucket.blockedUntil);
+    this.blocks.save(BLOCK_KEY + organizationId, bucket.blockedUntil);
   }
 }

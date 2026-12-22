@@ -102,19 +102,18 @@ async function probeGitBranches(
   bb: BbPluginApi,
   projectId: string,
   hostId: string | undefined,
-): Promise<boolean> {
-  if (!hostId || typeof bb.sdk.projects?.branches !== "function") return false;
+): Promise<boolean | null> {
+  if (!hostId || typeof bb.sdk.projects?.branches !== "function") return null;
   try {
     const branches = await bb.sdk.projects.branches({ projectId, hostId, limit: 1 });
     return (
       branches.defaultWorktreeBaseBranch !== null ||
       branches.defaultBranch !== null ||
       branches.branches.length > 0 ||
-      branches.checkout.kind === "branch" ||
-      branches.checkout.kind === "detached"
+      branches.checkout.kind !== "unknown"
     );
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -122,7 +121,7 @@ async function isGitProject(
   bb: BbPluginApi,
   projectId: string,
   hostIdHint: string | undefined,
-): Promise<{ isGit: boolean; hostId: string | undefined }> {
+): Promise<{ isGit: boolean | null; hostId: string | undefined }> {
   const metadata = await probeProjectMetadata(bb, projectId, hostIdHint);
   if (metadata.personal) return { isGit: false, hostId: metadata.hostId };
   if (metadata.hasRemote) return { isGit: true, hostId: metadata.hostId };
@@ -147,7 +146,9 @@ export async function resolveFanoutEnvironment(
 
   const hostHint = explicitHostId(request.environment);
   const { isGit, hostId } = await isGitProject(bb, request.projectId, hostHint);
-  if (!isGit) {
+  // An unavailable host cannot confirm that a shared path is safe. Let the
+  // owning host create a worktree or refuse the launch when it reconnects.
+  if (isGit === false) {
     return request.environment;
   }
 

@@ -422,6 +422,7 @@ function createFakeHostState(opt: FakeOptions, root: string) {
     sent: [] as { threadId: string; text: string; mode: string; senderThreadId?: string }[],
     permissionModes: new Map<string, "accept-edits" | "auto" | "full">(),
     sendFails: new Set<string>(),
+    loseSendReply: new Set<string>(),
     refusedSenders: new Set<string>(),
     interactions: new Map<string, unknown[]>(),
     pool: { status: { routing: {}, accounts: [] } as FakePool },
@@ -1022,6 +1023,7 @@ function createThreadsLifecycleSdk(s: FakeHostState): FakeSdk["threads"] {
       if (mode === "queue-if-active" && s.busy.has(threadId))
         return queued(enqueue(threadId, text, { kind: "turn" }));
       mapPush(s.events, threadId, { type: "message", createdAt: s.now(), data: { text } });
+      if (s.loseSendReply.delete(threadId)) throw new Error("reply lost after acceptance");
       return { ok: true, delivery: "sent" };
     },
     unarchive: async ({ threadId }) => (
@@ -1061,13 +1063,33 @@ const createThreadsInspectSdk = (s: FakeHostState): FakeSdk["threads"] => ({
     serviceTier: "default",
     source: "client/thread/start",
   }),
-  list: async ({ parentThreadId, archived, offset = 0, limit } = {} as never) => {
+  experimental_listDescendants: async ({ threadIds, includeArchived }) => ({
+    threads: threadIds.map((threadId) => ({
+      threadId,
+      descendantIds: [...s.threads.values()]
+        .filter(
+          (row) => row.parentThreadId === threadId && (includeArchived || row.archivedAt === null),
+        )
+        .map((row) => row.id),
+    })),
+  }),
+  promptHistory: async ({ threadId, limit = 50 }) =>
+    listOf(s.events, threadId)
+      .filter((event) => event.type === "message")
+      .slice(-Number(limit))
+      .map(({ createdAt, data }, index) => ({
+        id: `history_${index}`,
+        createdAt,
+        input: [{ type: "text" as const, text: (data as { text: string }).text, mentions: [] }],
+      })),
+  list: async ({ parentThreadId, archived, threadIds, offset = 0, limit } = {} as never) => {
     await s.threadHolds.list;
     if (s.threadFaults.list !== null) throw s.threadFaults.list;
     return [...s.threads.values()]
       .filter(
         (t) =>
           (parentThreadId === undefined || t.parentThreadId === parentThreadId) &&
+          (threadIds === undefined || threadIds.includes(t.id)) &&
           (archived === undefined || (t.archivedAt !== null) === archived),
       )
       .slice(offset, limit === undefined ? undefined : offset + limit);

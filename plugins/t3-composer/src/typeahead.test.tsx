@@ -274,31 +274,55 @@ describe("@ mention menu", () => {
       slot.lifecycle.unmount();
     }
   });
-  it("offers another file after a mention before existing whitespace", async () => {
-    search.mention = searchState([
-      {
-        key: "workspace",
-        label: "Workspace",
-        suggestions: [pathMention("App.tsx"), pathMention("Login.tsx")],
-      },
-    ]);
-    const { slot, type, moveCaret } = await mountComposer();
-    try {
-      type("Compare before merging");
-      moveCaret(7);
-      type(" @app");
-      fireEvent.mouseDown(await waitFor(() => slot.getByText("App.tsx")));
-      await waitFor(() => expect(slot.queryByRole("listbox")).toBeNull());
-      type(" and @log");
-      fireEvent.mouseDown(await waitFor(() => slot.getByText("Login.tsx")));
-      await waitFor(() =>
-        expect(slot.composer.draft.text).toBe("Compare @App.tsx and @Login.tsx before merging"),
-      );
-      expect(slot.composer.draft.mentions).toHaveLength(2);
-    } finally {
-      slot.lifecycle.unmount();
-    }
-  });
+  it.each(["before", "after"])(
+    "offers another file when typing %s the mention focus frame",
+    async (timing) => {
+      search.mention = searchState([
+        {
+          key: "workspace",
+          label: "Workspace",
+          suggestions: [pathMention("App.tsx"), pathMention("Login.tsx")],
+        },
+      ]);
+      const { slot, type, moveCaret } = await mountComposer();
+      try {
+        type("Compare before merging");
+        moveCaret(7);
+        type(" @app");
+        const suggestion = await waitFor(() => slot.getByText("App.tsx"));
+        const frames: FrameRequestCallback[] = [];
+        const raf = vi
+          .spyOn(globalThis, "requestAnimationFrame")
+          .mockImplementation((fn) => frames.push(fn));
+        const finishFrame = () => {
+          raf.mockRestore();
+          act(() => {
+            for (const fn of frames) fn(performance.now());
+          });
+        };
+        try {
+          fireEvent.mouseDown(suggestion);
+          expect(frames.length).toBeGreaterThan(0);
+          expect(slot.queryByRole("listbox")).toBeNull();
+          if (timing === "after") finishFrame();
+          type(" and @log");
+          if (timing === "before") {
+            expect(slot.getByText("Login.tsx")).toBeTruthy();
+            finishFrame();
+          }
+        } finally {
+          raf.mockRestore();
+        }
+        fireEvent.mouseDown(await waitFor(() => slot.getByText("Login.tsx")));
+        await waitFor(() =>
+          expect(slot.composer.draft.text).toBe("Compare @App.tsx and @Login.tsx before merging"),
+        );
+        expect(slot.composer.draft.mentions).toHaveLength(2);
+      } finally {
+        slot.lifecycle.unmount();
+      }
+    },
+  );
   it("points the editor at the highlighted row while results show", async () => {
     search.mention = searchState([
       {

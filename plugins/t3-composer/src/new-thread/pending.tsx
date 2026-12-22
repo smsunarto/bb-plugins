@@ -8,6 +8,7 @@ let preview: Pending | null = null;
 let sending = false;
 let rollback: (() => void) | undefined;
 let position: number | undefined;
+let forwardThrough = -1;
 const listeners = new Set<() => void>();
 function subscribe(listener: () => void) {
   listeners.add(listener);
@@ -49,6 +50,7 @@ export function openPending(navigate: ReturnType<typeof useBbNavigate>, pending:
   // A → preview → [side trip] → [created thread]. Mark the push now:
   // once the user leaves, replaceState would overwrite the side trip.
   position = nextIndex;
+  forwardThrough = nextIndex ?? -1;
   window.history.replaceState(
     { ...window.history.state, t3Preview: pending.id, t3Length: window.history.length },
     "",
@@ -63,6 +65,14 @@ export function finishPending(success: boolean) {
   sending = false;
   const restore = rollback;
   rollback = undefined;
+  // A destination follows a successful push. A side trip can also put an
+  // entry after the preview even when the launch fails. Remember the router
+  // index because a browser can cap history.length.
+  const index = window.history.state?.idx;
+  if (typeof index === "number") {
+    // finishPending runs just before toThread pushes the destination.
+    forwardThrough = Math.max(forwardThrough, success ? index + 1 : index);
+  }
   if (success) return;
   restore?.();
   showPending(null);
@@ -74,6 +84,7 @@ export function skipPreview() {
   const { state } = window.history;
   const from = position;
   position = state?.idx;
+  if (typeof position === "number") forwardThrough = Math.max(forwardThrough, position);
   if (
     !state?.t3Preview ||
     !window.location.pathname.endsWith("/" + pendingPath + "/" + state.t3Preview)
@@ -81,7 +92,9 @@ export function skipPreview() {
     return;
   // A failed, terminal preview has no destination in front of it. Prefer
   // the browser's answer where available (history length can be capped).
-  const hasNext = window.navigation?.canGoForward ?? window.history.length > state.t3Length;
+  const knownNext = typeof position === "number" && forwardThrough > position;
+  const hasNext =
+    window.navigation?.canGoForward ?? (knownNext || window.history.length > state.t3Length);
   const forward = typeof from === "number" && typeof position === "number" && position > from;
   window.history.go(forward && hasNext ? 1 : -1);
 }

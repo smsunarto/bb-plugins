@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
+import { transform, type Selector } from "lightningcss";
 import { appBundle } from "./app-bundle";
 
 const TOKEN = /\bbbui-[a-f0-9]{12}-[a-z][a-z-]*/g;
@@ -16,6 +17,26 @@ function bundleTokens(id: string, dist: string, missing: string[]): Set<string> 
     for (const token of readFileSync(path, "utf8").match(TOKEN) ?? []) tokens.add(token);
   }
   return tokens;
+}
+
+/** Read actual class names, including controls inside :where(:not(...)). */
+function controlClasses(path: string): Set<string> {
+  const classes = new Set<string>();
+  function collect(selector: Selector) {
+    for (const part of selector) {
+      if (part.type === "class" && part.name.startsWith("bbui-")) classes.add(part.name);
+      if (part.type !== "pseudo-class" || !("selectors" in part)) continue;
+      if (part.kind === "host") {
+        if (part.selectors) collect(part.selectors);
+      } else {
+        part.selectors.forEach(collect);
+      }
+    }
+  }
+  if (existsSync(path)) {
+    transform({ filename: path, code: readFileSync(path), visitor: { Selector: collect } });
+  }
+  return classes;
 }
 
 function checkPlugin(pluginsDir: string, id: string, missing: string[]): void {
@@ -44,10 +65,9 @@ function checkPlugin(pluginsDir: string, id: string, missing: string[]): void {
     }
     return;
   }
-  const path = join(dist, "app.css");
-  const css = existsSync(path) ? readFileSync(path, "utf8") : "";
+  const classes = controlClasses(join(dist, "app.css"));
   for (const token of candidates) {
-    if (!css.includes(`.${token}`)) missing.push(`${id}: missing ${token} in built CSS`);
+    if (!classes.has(token)) missing.push(`${id}: missing ${token} in built CSS`);
   }
 }
 

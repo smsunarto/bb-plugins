@@ -104,6 +104,23 @@ describe("@bb-plugins/header-bar registry", () => {
     unsubB();
   });
 
+  test("an exact priority and owner tie is stable for the same two instance ids", () => {
+    for (const order of [
+      ["b", "a"],
+      ["a", "b"],
+    ]) {
+      for (const pane of order) {
+        setHeaderBarSegments("thr_tied", pane, "captain", [
+          seg({ owner: "captain", slot: "task", priority: 10, label: pane }),
+        ]);
+      }
+      expect(getResolvedHeaderBar("thr_tied").slots.task?.label).toBe("a");
+      clearHeaderBarSegments("thr_tied", "a");
+      expect(getResolvedHeaderBar("thr_tied").slots.task?.label).toBe("b");
+      clearHeaderBarSegments("thr_tied", "b");
+    }
+  });
+
   test("keeps split-pane instances independent when one instance clears", () => {
     setHeaderBarSegments("thr_split", "tasks:pane1", "scott-tasks", [
       seg({ owner: "scott-tasks", slot: "task", priority: 10, label: "Shared Task" }),

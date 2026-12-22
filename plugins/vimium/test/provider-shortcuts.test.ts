@@ -57,6 +57,32 @@ for (const [source, target, providerId] of [
 
 const fav = (providerId: string, model: string): Favorite => ({ providerId, model });
 
+test("even a single offered favorite on another provider takes precedence over the swap", () => {
+  const favorites = [fav("pi", "pi-large")];
+  const current = { providerId: "codex" };
+  expect(targetProvider(current, favorites, new Set(["pi", "claude-code"]))).toBe("pi");
+  expect(targetProvider(current, favorites, new Set(["claude-code"]))).toBe("claude-code");
+});
+
+test("a provider switch resolves effort and tier against the destination model", () => {
+  const current = { providerId: "codex", model: "sol", reasoningLevel: "low", serviceTier: "fast" };
+  const target = {
+    ...model("opus"),
+    supportedReasoningEfforts: ["medium", "high"].map((reasoningEffort) => ({
+      reasoningEffort,
+      description: "",
+    })),
+    supportedServiceTiers: [],
+  };
+  const switchTo = (destination: Model) => shortcutSelection("provider", current, [destination]);
+  expect(switchTo(target)).toMatchObject({ reasoningLevel: "high", serviceTier: "default" });
+  expect(switchTo({ ...target, defaultReasoningEffort: "max" })?.reasoningLevel).toBe("medium");
+  expect(switchTo({ ...target, supportedReasoningEfforts: [] })?.reasoningLevel).toBeUndefined();
+  expect(
+    shortcutSelection("provider", { providerId: "codex" }, [target])?.reasoningLevel,
+  ).toBeUndefined();
+});
+
 test("favorites come from t3-composer's per-device list and skip malformed keys", () => {
   const storage = {
     getItem: () =>
@@ -175,7 +201,7 @@ test("the favorite provider cycle visits providers with favorites, at the same m
   expect(targetProvider({ providerId: "codex" }, favorites)).toBe("claude-code");
   expect(targetProvider({ providerId: "claude-code" }, favorites)).toBe("pi");
   expect(targetProvider({ providerId: "pi" }, favorites)).toBe("codex");
-  // Fewer than two providers with favorites: Codex and Claude Code swap.
+  // No favorite on another provider, so Codex and Claude Code swap.
   expect(targetProvider({ providerId: "codex" }, [fav("codex", "gpt-6-astra")])).toBe(
     "claude-code",
   );

@@ -67,6 +67,26 @@ test("each edit is one undo step, and undo then redo restores it", () => {
   expect(run([{ type: "undo" }, { type: "undo" }], moved).present).toEqual([]);
 });
 
+test("opposite nudges in one group remove the whole undo step", () => {
+  const nudge = (dx: number): HistoryAction => ({
+    type: "change",
+    id: "r",
+    merge: "move:r",
+    change: (shape) => ({ ...shape, x: shape.x + dx }),
+  });
+  const added = run([
+    { type: "add", shape: rect },
+    { type: "add", shape: pin("p") },
+  ]);
+  const back = run([nudge(1), nudge(-1)], added);
+  expect(back.present).toEqual(added.present);
+  expect(back.past).toEqual(added.past);
+  expect(run([{ type: "undo" }], back).present).toEqual([rect]);
+  const moved = run([nudge(1), nudge(1)], back);
+  expect(moved.past).toHaveLength(added.past.length + 1);
+  expect(run([{ type: "undo" }], moved).present).toEqual(added.present);
+});
+
 test("changes apply to the shape as it is when they run, so queued edits build on each other", () => {
   const added = run([{ type: "add", shape: pin("p") }]);
   const both = run(

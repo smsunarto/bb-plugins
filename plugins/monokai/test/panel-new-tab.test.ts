@@ -209,6 +209,20 @@ test("a cancelled or disposed press waiting for the button never lands", async (
   expect(presses).toEqual([]);
 });
 
+test("opening a specific tab consumes the toggle even when no redirect is needed", () => {
+  mountWith(TOGGLE);
+  const button = document.querySelector("button")!;
+  button.click();
+  expect(takePanelOpenRedirect(closed, panel(true, file.key, [info, file, newTab]))).toEqual({
+    kind: "none",
+  });
+  expect(takePanelOpenRedirect(closed, opened)).toEqual({ kind: "none" });
+
+  button.click();
+  expect(takePanelOpenRedirect(closed, closed)).toEqual({ kind: "none" });
+  expect(takePanelOpenRedirect(closed, opened)).toEqual({ kind: "select", key: newTab.key });
+});
+
 test("a toggle click expires and a fresh press redirects only once", () => {
   mountWith(TOGGLE);
   const clock = spyOn(performance, "now").mockReturnValue(100);

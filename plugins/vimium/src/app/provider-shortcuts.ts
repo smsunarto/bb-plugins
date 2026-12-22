@@ -52,8 +52,8 @@ const sameModel = (model: Model, name: string | undefined) =>
 
 /**
  * The provider a provider switch lands on: the next provider with a favorite,
- * in the order their first favorite was starred, wrapping. With favorites in
- * fewer than two providers, Codex and Claude Code swap. `offered`, the
+ * in the order their first favorite was starred, wrapping. If no other
+ * offered provider has a favorite, Codex and Claude Code swap. `offered`, the
  * machine's providers as bb's picker lists them, leaves out providers disabled
  * in Settings; the current provider keeps its place in the cycle either way.
  */
@@ -110,11 +110,18 @@ function pairedSelection(
     models.find((model) => model.isDefault) ||
     models[0];
   if (!model) return null;
+  const levels = model.supportedReasoningEfforts.map(({ reasoningEffort }) => reasoningEffort);
+  const reasoningLevel = selection.reasoningLevel
+    ? [selection.reasoningLevel, model.defaultReasoningEffort, levels[0]].find(
+        (level) => level !== undefined && levels.includes(level),
+      )
+    : undefined;
   return {
     providerId,
     model: model.id,
-    reasoningLevel: selection.reasoningLevel,
-    serviceTier: selection.serviceTier ?? "default",
+    reasoningLevel,
+    serviceTier:
+      model.supportedServiceTiers?.find(({ id }) => id === selection.serviceTier)?.id ?? "default",
   };
 }
 

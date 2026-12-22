@@ -101,7 +101,8 @@ function slots(steps: readonly Step[], progress: StepProgress) {
 /**
  * Progress after the user's move, or the reason it is refused: a step out of
  * range, an outcome the step's action cannot have, or `sent`. Moving past a
- * step needs its outcome, so no step is skipped. Bindings are kept as stored.
+ * step needs its outcome, so no step is skipped. Another device may record
+ * a later choice while the cursor stays put. Bindings are kept as stored.
  */
 export function moveProgress(
   steps: readonly Step[],

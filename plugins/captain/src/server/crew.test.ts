@@ -3,7 +3,7 @@ vi.mock(import("./rounds.ts"), async (original) => ({
   ...(await original()),
   verifyRound: async () => ({ classified: undefined, commit: async () => {} }),
 }));
-import { tasksBlocker, TASKS_FIX } from "./crew.ts";
+import { listChildren, tasksBlocker, TASKS_FIX } from "./crew.ts";
 import { TasksError } from "./tasks-client.ts";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -22,6 +22,7 @@ import {
   openStoredAsk,
   parseCliJson as json,
   pendingInteraction,
+  queuedRow,
   PLUGIN_CALLER,
   sentTexts,
   SERVER_HOST,
@@ -827,6 +828,55 @@ describe("bb captain ask", () => {
       ],
     ]);
     expect(s.notifyPushes()).toHaveLength(1);
+  });
+
+  test("a lost acknowledgement is recovered without a second answer, even after reload", async () => {
+    const s = await crewHost();
+    await s.as(seatAskArgs("Pick an account", "Studio", "Personal"));
+    s.host.loseSendReply.add(s.captainId);
+    const first = await s.resolveAsk("a1", "Studio", ["--json"]);
+    expect(firstResult(first)).toMatchObject({ state: "undelivered" });
+    await s.host.reload();
+    const retry = await s.resolveAsk("a1", "Studio");
+    expect(retry.stdout).toContain("answered");
+    expect(s.host.server.store.ask("a1")?.answerDeliveredAt).not.toBeNull();
+    expect(s.host.sent.filter((row) => row.text.includes('a1 answered "Studio"'))).toHaveLength(1);
+  });
+
+  test("unavailable history holds a retry, and finding the message queued confirms acceptance", async () => {
+    const s = await crewHost();
+    await s.as(seatAskArgs("Pick an account", "Studio", "Personal"));
+    s.host.sendFails.add(s.captainId);
+    await s.resolveAsk("a1", "Studio");
+    s.host.sendFails.clear();
+    s.host.harness.sdk.stub("threads.promptHistory", async () => {
+      throw new Error("offline");
+    });
+    const blocked = await s.resolveAsk("a1", "Studio", ["--json"]);
+    expect(firstResult(blocked)).toMatchObject({ state: "undelivered" });
+    s.host.queued.set(s.captainId, [
+      queuedRow("queued", `[captain] a1 answered "Studio" · ${T1} Pick an account`, {
+        kind: "turn",
+      }),
+    ]);
+    expect((await s.resolveAsk("a1", "Studio")).stdout).toContain("answered");
+    expect(s.host.sent).toHaveLength(0);
+  });
+
+  test("a changed page boundary cannot hide a continuously present child or duplicate a sibling", async () => {
+    const { host, captainId } = await crewHost();
+    const ids = Array.from({ length: 201 }, (_, i) => `thr_${i}`);
+    for (const id of ids) host.addThread({ id, parentThreadId: captainId });
+    host.harness.sdk.stub("threads.experimental_listDescendants", async () => {
+      host.threads.delete(ids[0]!);
+      const moved = host.threads.get(ids[1]!)!;
+      host.threads.delete(moved.id);
+      host.threads.set(moved.id, moved);
+      return { threads: [{ threadId: captainId, descendantIds: ids.slice(1) }] };
+    });
+    const rows = await listChildren(host.bb, captainId, false);
+    expect(rows).toHaveLength(200);
+    expect(new Set(rows.map((row) => row.id))).toEqual(new Set(ids.slice(1)));
   });
 
   test("resolve records the answer, posts it, and delivers it to the Captain; a failed send is retried by a rerun", async () => {

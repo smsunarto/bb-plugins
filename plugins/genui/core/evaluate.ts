@@ -1,5 +1,5 @@
 import { readVideoReview } from "./video-review";
-import type { ArrowExpr, CallExpr, Expr, Program } from "./ast";
+import type { ArrowExpr, CallExpr, Expr, Program, WatchRule } from "./ast";
 import { CONSTANTS, FORBIDDEN_PROPERTIES, LIMITS, type ComponentName, type ComponentSpec, type ParamSpec } from "./catalog";
 import { validateCheckListRuntime } from "./checks";
 import { DiagnosticList, type Pos } from "./diagnostics";
@@ -966,8 +966,38 @@ export function initialState(program: Program, data = NO_DATA): Record<string, V
   return values;
 }
 
-/** Maximum cascading passes `applyWatchers` runs before breaking out of a cycle. */
+/** Cycle guard for small graphs. Every newly reached rule also gets a pass. */
 export const MAX_WATCH_PASSES = 8;
+
+const watchIndices = new WeakMap<readonly WatchRule[], Map<string, number[]>>();
+
+function watchIndex(watches: readonly WatchRule[]) {
+  const saved = watchIndices.get(watches);
+  if (saved) return saved;
+  const byTarget = new Map<string, number[]>();
+  watches.forEach((watch, index) => {
+    for (const target of watch.targets) {
+      const indices = byTarget.get(target);
+      if (indices) indices.push(index);
+      else byTarget.set(target, [index]);
+    }
+  });
+  watchIndices.set(watches, byTarget);
+  return byTarget;
+}
+
+function watchActions(watch: WatchRule, interpreter: Interpreter, diagnostics: DiagnosticList) {
+  let actions: Action[] = [];
+  try {
+    actions = interpreter.actions(interpreter.expr(watch.action, null), watch.action.pos, "Watch action");
+  } catch (error) {
+    interpreter.recover(error, 0, "");
+  }
+  for (const d of interpreter.diagnostics.items) {
+    diagnostics.report({ line: d.line, column: d.column }, d.message, d.severity);
+  }
+  return actions;
+}
 
 function valueEquals(a: Value | undefined, b: Value | undefined): boolean {
   if (a === b) return true;
@@ -988,7 +1018,7 @@ function valueEquals(a: Value | undefined, b: Value | undefined): boolean {
 /**
  * Runs top-level `Watch($state, Set(...))` rules triggered by differences
  * between `previous` and `next`. Evaluates watcher actions against the latest
- * state and cascades up to `MAX_WATCH_PASSES` passes until state settles.
+ * state. In an acyclic graph a path can visit each rule at most once.
  */
 export function applyWatchers(
   program: Program,
@@ -1010,29 +1040,32 @@ export function applyWatchers(
   const diagnostics = new DiagnosticList();
   let active = pending;
   let passes = 0;
+  const reached = new Set<number>();
+  const byTarget = watchIndex(watches);
 
   while (active.size > 0) {
-    if (++passes > MAX_WATCH_PASSES) {
+    const triggered = new Set<number>();
+    for (const key of active) {
+      for (const index of byTarget.get(key) ?? []) {
+        triggered.add(index);
+        reached.add(index);
+      }
+    }
+    // A multi-target rule still runs just once, in source order.
+    const ordered = [...triggered].sort((a, b) => a - b);
+    if (!ordered.length) break;
+    if (++passes > Math.max(MAX_WATCH_PASSES, reached.size)) {
       diagnostics.report(
-        watches[0].pos,
-        `Watch rules did not settle after ${MAX_WATCH_PASSES} passes; check for a Watch cycle`,
+        watches[ordered[0]].pos,
+        `Watch rules did not settle after ${passes - 1} passes. Check for a Watch cycle.`,
       );
       break;
     }
     const nextActive = new Set<string>();
-    for (const watch of watches) {
-      if (!watch.targets.some((target) => active.has(target))) continue;
+    for (const index of ordered) {
+      const watch = watches[index];
       const interpreter = new Interpreter(program, current, data);
-      let actions: Action[] = [];
-      try {
-        actions = interpreter.actions(interpreter.expr(watch.action, null), watch.action.pos, "Watch action");
-      } catch (error) {
-        interpreter.recover(error, 0, "");
-      }
-      for (const d of interpreter.diagnostics.items) {
-        diagnostics.report({ line: d.line, column: d.column }, d.message, d.severity);
-      }
-      for (const action of actions) {
+      for (const action of watchActions(watch, interpreter, diagnostics)) {
         if (action.type !== "set") {
           diagnostics.report(watch.pos, "`Watch` can only run `Set($state, value)` updates");
           continue;

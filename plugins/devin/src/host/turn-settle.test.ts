@@ -133,6 +133,28 @@ test("with no late message the end goes out at the hold limit, followed by what 
   assert.deepEqual(out, [end("thr_c"), toolCall("thr_c")]);
 });
 
+test("late chunks reset the grace timer without extending the hold deadline", () => {
+  const { settler, out, advance } = harness();
+  settler.beforeInbound(start("thr_c", CLOUD));
+  settler.write(end("thr_c"));
+  settler.write(toolCall("thr_c"));
+  advance(1450);
+  settler.write(text("thr_c", "a"));
+  advance(49);
+  settler.write(text("thr_c", "b"));
+  assert.deepEqual(out, [text("thr_c", "a"), text("thr_c", "b")]);
+  advance(1);
+  assert.deepEqual(out, [text("thr_c", "a"), text("thr_c", "b"), end("thr_c"), toolCall("thr_c")]);
+
+  // Neither of the previous grace callbacks can release the next turn.
+  settler.write(end("thr_c"));
+  advance(100);
+  assert.equal(out.length, 4);
+  settler.flush();
+  advance(1500);
+  assert.equal(out.length, 5);
+});
+
 test("local threads, other threads, and non-delta lines pass straight through", () => {
   const { settler, out } = harness();
   settler.beforeInbound(start("thr_l", LOCAL));

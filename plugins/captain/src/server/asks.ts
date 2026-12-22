@@ -20,6 +20,8 @@ import {
 } from "../contract/ship.ts";
 import type { CommandDeps } from "./commands/deps.ts";
 import { steer } from "./crew.ts";
+import { withDeadline } from "./deadline.ts";
+import { PENDING_QUEUE_STATES } from "./routines.ts";
 import { moveProgress, stepsAnswer, stepsReport, type StepMove } from "./steps.ts";
 import { startProgress, stepsComplete, type Step, type StepProgress } from "../contract/steps.ts";
 import { Refusal, type Blocker, type Item, refuseWith } from "./output.ts";
@@ -701,10 +703,30 @@ export const ANSWER_BACKOFF_MS = [1, 2, 5, 15].map((minutes) => minutes * 60_000
  * The asks whose answer is being sent right now, per store. The CLI, the RPCs
  * and the background check all run in the plugin's one server process, so
  * this tells a send in flight from one that failed. A send stays claimed
- * until it settles, however long that takes: an answer is never sent twice,
- * and a retry follows only an actual failure.
+ * until it settles. A lost acknowledgement is reconciled before a retry.
  */
 const sending = new WeakMap<object, Set<string>>();
+
+/** A send into the Captain has no sender thread, so bb includes its exact
+ * input in the Captain's prompt history. Read the queue first to cover a
+ * message that drains while we check. A partial history cannot prove absence. */
+function alreadySent(bb: CommandDeps["bb"], ask: Ask, text: string): Promise<boolean> {
+  return withDeadline(async (signal) => {
+    const threadId = ask.captainId;
+    const matches = (input: readonly { type: string; text?: string }[]) =>
+      input.length === 1 && input[0]?.type === "text" && input[0].text === text;
+    const queued = await bb.sdk.threads.queuedMessages.list({ threadId, signal });
+    if (queued.some((row) => PENDING_QUEUE_STATES.has(row.state) && matches(row.content)))
+      return true;
+    const limit = 50;
+    const history = await bb.sdk.threads.promptHistory({ threadId, limit: String(limit), signal });
+    if (history.some((row) => matches(row.input))) return true;
+    if (history.length === limit && !history.some((row) => row.createdAt < (ask.answeredAt ?? 0))) {
+      throw new Error("The available prompt history does not cover the previous delivery");
+    }
+    return false;
+  }, 10_000);
+}
 
 /**
  * Send the Captain one line with the answer, or with its preview and the
@@ -751,7 +773,9 @@ export async function deliverAnswer(
               subject,
               feedback: ask.feedback,
             });
-    await steer(deps.bb, ask.captainId, message, null);
+    if (ask.deliveryAttempts === 0 || !(await alreadySent(deps.bb, ask, message))) {
+      await steer(deps.bb, ask.captainId, message, null);
+    }
     deps.store.markAnswerDelivered(ask.id, deps.now());
     changed();
     return null;

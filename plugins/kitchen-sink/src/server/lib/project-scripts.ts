@@ -74,10 +74,9 @@ export function editProjectScripts(
       return scripts;
     });
   queues.set(projectId, next);
-  void next.finally(() => {
+  return next.finally(() => {
     if (queues.get(projectId) === next) queues.delete(projectId);
   });
-  return next;
 }
 
 function applyEdit(current: ProjectScript[], edit: ProjectScriptEdit): ProjectScript[] {

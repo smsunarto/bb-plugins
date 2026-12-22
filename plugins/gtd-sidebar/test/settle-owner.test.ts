@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { PluginSidebarThread } from "@get-bb/plugin-sdk";
 import { SettleOwner } from "../lib/settle-owner.ts";
-import { makeSidebarThread as thread } from "./helpers.ts";
+import { deferred, makeSidebarThread as thread } from "./helpers.ts";
 
 interface Call {
   call: string;
@@ -19,7 +19,8 @@ function fakeBb(options: { confirms?: boolean | null; plain?: boolean } = {}) {
     });
   const events: string[] = [];
   const native: string[] = [];
-  let archivedNow: boolean | null | ((id: string) => boolean | null) = false;
+  type ArchiveState = boolean | null | ((id: string) => boolean | null | Promise<boolean>);
+  let archivedNow: ArchiveState = false;
   const owner = new SettleOwner(
     {
       archiveConfirms: async () => (options.confirms === undefined ? false : options.confirms),
@@ -62,7 +63,7 @@ function fakeBb(options: { confirms?: boolean | null; plain?: boolean } = {}) {
     detach,
     flush,
     calls,
-    setArchivedNow: (value: boolean | null | ((id: string) => boolean | null)) => {
+    setArchivedNow: (value: ArchiveState) => {
       archivedNow = value;
     },
     answer: (value?: unknown) => next((call) => call.resolve(value)),
@@ -213,6 +214,32 @@ describe("SettleOwner", () => {
     bb.owner.prune((id) => bb.listed.get(id));
     await bb.flush();
     assert.equal(bb.owner.snapshot().has("a"), false);
+  });
+
+  it("keeps Undo's check when the earlier archive read returns first", async () => {
+    const bb = fakeBb();
+    const a = thread("a");
+    const previous = deferred<boolean>();
+    const restored = deferred<boolean>();
+    const listed = () => bb.listed.get("a");
+    bb.listed.set("a", a);
+    bb.owner.settle(a, true);
+    await bb.answer();
+    bb.setArchivedNow(() => previous.promise);
+    bb.listed.set("a", { ...a, displayTitle: "Renamed" });
+    bb.owner.prune(listed);
+    bb.owner.undo("a", ["a"], a.displayTitle);
+    await bb.answer();
+    bb.setArchivedNow(() => restored.promise);
+    bb.listed.set("a", { ...a, isArchived: true });
+    bb.owner.prune(listed);
+    previous.resolve(true);
+    await bb.flush();
+    assert.equal(bb.owner.snapshot().get("a")?.rechecking, true);
+    restored.resolve(false);
+    await bb.flush();
+    assert.equal(bb.owner.snapshot().get("a")?.draw, "active");
+    assert.equal(bb.owner.snapshot().get("a")?.rechecking, false);
   });
 
   it("ends a settle once bb's list sends a newer entry for the thread", async () => {

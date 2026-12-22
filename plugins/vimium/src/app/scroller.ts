@@ -48,7 +48,7 @@ export function calibrate(
   let next = calibration;
   if (1.05 * next * size < CALIBRATION_BOUNDARY) next *= 1.05;
   if (CALIBRATION_BOUNDARY < 0.95 * next * size) next *= 0.95;
-  return next;
+  return Math.min(MAX_CALIBRATION, Math.max(MIN_CALIBRATION, next));
 }
 
 /**

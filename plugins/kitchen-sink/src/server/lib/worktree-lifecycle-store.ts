@@ -44,7 +44,8 @@ export interface WorktreeLifecycleStore {
     now?: number;
   }): void;
   listStopOnSettleTerminals(threadId: string): string[];
-  clearThreadTerminals(threadId: string): void;
+  forgetTerminal(threadId: string, terminalId: string): void;
+  forgetUnmanagedTerminals(threadId: string): void;
 }
 
 export function normalizeWorktreePath(rawPath: string): string {
@@ -162,8 +163,18 @@ export function createWorktreeLifecycleStore(bb: BbPluginApi): WorktreeLifecycle
       return rows.map((row) => row.terminal_id);
     },
 
-    clearThreadTerminals(threadId) {
-      db().prepare(`DELETE FROM worktree_lifecycle_terminals WHERE thread_id = ?`).run(threadId);
+    forgetTerminal(threadId, terminalId) {
+      db()
+        .prepare(`DELETE FROM worktree_lifecycle_terminals WHERE thread_id = ? AND terminal_id = ?`)
+        .run(threadId, terminalId);
+    },
+
+    forgetUnmanagedTerminals(threadId) {
+      db()
+        .prepare(
+          `DELETE FROM worktree_lifecycle_terminals WHERE thread_id = ? AND stop_on_settle = 0`,
+        )
+        .run(threadId);
     },
   };
 }

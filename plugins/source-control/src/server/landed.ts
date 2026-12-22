@@ -168,12 +168,21 @@ export function createLanded(deps: {
     // Read before anything is written: work that has not landed at all leaves the title alone.
     const outcome = await deps.read(account, listed, threadId);
     if (!outcome.ok) throw new Error(outcome.message);
-    const target: LandedTarget = { account: outcome.login, ...listed };
     const unlanded = notLanded(outcome.value);
     if (unlanded.length === listed.prs.length + listed.commits.length)
       throw new Error(
         `Nothing listed has landed yet: ${unlanded.join(", ")}. Call again once a pull request merges or the commits reach the default branch.`,
       );
+    // GitHub may have resolved a short and a long reference to the same SHA.
+    // Store only those verified identities for later checks.
+    const commits = outcome.value.commits.filter(
+      (commit, i, all) => all.findIndex((other) => sameCommit(other.ref, commit.ref)) === i,
+    );
+    const target: LandedTarget = {
+      account: outcome.login,
+      prs: listed.prs,
+      commits: commits.map((commit) => commit.ref),
+    };
     const result = await withLock(threadId, async () => {
       // Checked under the lock, so a watch started while GitHub answered still counts.
       const unlisted = watcher
@@ -183,7 +192,7 @@ export function createLanded(deps: {
         throw new Error(
           `This thread watches ${unlisted.map((watch) => prKey(watch.ref)).join(", ")}. List it too, or stop its watch if it is not this thread's work.`,
         );
-      return reconcile(threadId, { target, since: deps.now() }, outcome.value);
+      return reconcile(threadId, { target, since: deps.now() }, { ...outcome.value, commits });
     });
     return { target, ...result };
   }

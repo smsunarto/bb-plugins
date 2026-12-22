@@ -368,6 +368,16 @@ describe("clip", () => {
 });
 
 describe("uniqueIssues", () => {
+  test("keeps separate issues when the element and detail join to the same text", () => {
+    const first: PhoneLayoutIssue = {
+      kind: "clip",
+      element: 'button "a"',
+      detail: '"b" "c" is cut off',
+    };
+    const second = { ...first, element: 'button "a" "b"', detail: '"c" is cut off' };
+    expect(uniqueIssues([first, second, { ...first }])).toEqual([first, second]);
+  });
+
   test("keeps one copy of an issue that nested plugin roots both report", () => {
     const issue: PhoneLayoutIssue = { kind: "target", element: "button", detail: "small" };
     expect(uniqueIssues([issue, { ...issue }, { ...issue, kind: "spill" }])).toHaveLength(2);
@@ -375,6 +385,11 @@ describe("uniqueIssues", () => {
 });
 
 describe("parsePhoneLayoutArgs", () => {
+  test("does not use the next flag as the session or plugin name", () => {
+    expect(() => parsePhoneLayoutArgs(["--session", "--plugin", "dotfiles"])).toThrow("Usage");
+    expect(() => parsePhoneLayoutArgs(["--plugin", "--json", "--session", "run"])).toThrow("Usage");
+  });
+
   test("needs a session and a plugin", () => {
     expect(parsePhoneLayoutArgs(["--session", "s", "--plugin", "scott-tasks"])).toEqual({
       session: "s",

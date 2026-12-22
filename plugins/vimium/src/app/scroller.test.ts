@@ -102,6 +102,21 @@ describe("calibrate", () => {
     expect(calibrate(0.4, 60, 200, true)).toBe(0.4);
     expect(calibrate(1.7, 60, 200, true)).toBe(1.7);
   });
+
+  test("a held key stops exactly at either calibration limit", () => {
+    for (const [amount, limit] of [
+      [60, 1.6],
+      [400, 0.5],
+    ] as const) {
+      let value = 1;
+      for (let frame = 1; frame <= 32; frame++) {
+        value = calibrate(value, amount, frame * 16, true);
+        expect(value).toBeGreaterThanOrEqual(0.5);
+        expect(value).toBeLessThanOrEqual(1.6);
+      }
+      expect(value).toBe(limit);
+    }
+  });
 });
 
 describe("createScroller", () => {

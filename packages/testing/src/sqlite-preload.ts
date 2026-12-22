@@ -1,6 +1,17 @@
 import { Database, type SQLQueryBindings } from "bun:sqlite";
 import { mock } from "bun:test";
 
+// bun:sqlite can reuse a previous call's values, or start with NULLs, even
+// in strict mode. better-sqlite3 requires a fresh binding for each call.
+function requireBindings<Args extends unknown[], Result>(invoke: (...args: Args) => Result) {
+  return (...args: Args) => {
+    if (!args.length || (args.length === 1 && Array.isArray(args[0]) && !args[0].length)) {
+      throw new RangeError("Too few parameter values were provided");
+    }
+    return invoke(...args);
+  };
+}
+
 /**
  * Stand-in for `better-sqlite3` under `bun test`, backed by `bun:sqlite`.
  *
@@ -28,6 +39,12 @@ class TestDatabase extends Database {
     params?: ParamsType,
   ) {
     const statement = super.prepare<ReturnType, ParamsType>(sql, params);
+    if (statement.paramsCount > 0 && params === undefined) {
+      statement.run = requireBindings(statement.run.bind(statement));
+      statement.get = requireBindings(statement.get.bind(statement));
+      statement.all = requireBindings(statement.all.bind(statement));
+      statement.iterate = requireBindings(statement.iterate.bind(statement));
+    }
     const get = statement.get.bind(statement);
     statement.get = (...bindings) =>
       get(...bindings) ?? (undefined as unknown as ReturnType | null);

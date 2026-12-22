@@ -98,7 +98,7 @@ export function trendLabel(values: readonly number[]): string {
 
 /** 1, 2, 2.5 or 5 × 10^k nearest above `value` (> 0): a step people can read. */
 export function niceStep(value: number): number {
-  const magnitude = 10 ** Math.floor(Math.log10(value));
+  const magnitude = Math.max(Number.MIN_VALUE, 10 ** Math.floor(Math.log10(value)));
   for (const factor of [1, 2, 2.5, 5]) {
     if (factor * magnitude >= value) return factor * magnitude;
   }
@@ -119,15 +119,39 @@ export interface Scale {
 export function niceScale(low: number, high: number, count = 4, zero = false): Scale {
   const from = zero ? Math.min(low, 0) : low;
   const to = zero ? Math.max(high, 0) : high;
-  const step = niceStep((to - from || Math.abs(to) || 1) / count);
-  const min = Math.floor(from / step) * step;
-  let max = Math.ceil(to / step) * step;
-  if (max === min) max = min + step;
-  const ticks = Array.from({ length: Math.round((max - min) / step) + 1 }, (_, i) =>
-    // Rounded, so 0.1-steps read 0.3 rather than 0.30000000000000004.
-    Number((min + i * step).toPrecision(12)),
-  );
-  return { min: ticks[0]!, max: ticks[ticks.length - 1]!, ticks };
+  const span = to - from || Math.abs(to) || 1;
+  const interval = Number.isFinite(span) ? span / count : to / count - from / count;
+  const step = niceStep(Math.max(Number.MIN_VALUE, interval));
+  // Remove decimal noise only when rounding is negligible on this axis.
+  // Fixed significant digits alone erase small ranges at large offsets.
+  const clean = (tick: number) => {
+    const rounded = Number(tick.toPrecision(12));
+    return Math.abs(rounded - tick) < step * 1e-8 ? rounded : tick;
+  };
+  const lower = clean(Math.floor(from / step) * step);
+  const upper = clean(Math.ceil(to / step) * step);
+  let min = Number.isFinite(lower) ? Math.min(lower, from) : from;
+  let max = Number.isFinite(upper) ? Math.max(upper, to) : to;
+  if (max === min) {
+    if (min !== 0 && Number.isFinite(min - step)) min -= step;
+    if (Number.isFinite(max + step)) max += step;
+  }
+  const ticks = [min];
+  // Adjacent mathematical ticks can still round to the same floating-point
+  // number. Never repeat one or let a rounded tick replace the final bound.
+  for (let i = 1; i <= count + 1; i++) {
+    const tick = clean(min + i * step);
+    if (tick >= max) break;
+    if (tick > ticks[ticks.length - 1]!) ticks.push(tick);
+  }
+  ticks.push(max);
+  return { min, max, ticks };
+}
+
+/** Fraction along a finite axis, including one wider than Number.MAX_VALUE. */
+export function scaleFraction(value: number, { min, max }: Scale): number {
+  const span = max - min;
+  return Number.isFinite(span) ? (value - min) / span : (value / 2 - min / 2) / (max / 2 - min / 2);
 }
 
 /** A count axis from zero to at least `max` in about four whole-number steps (never 2.5). */

@@ -100,11 +100,23 @@ export type MergeWrite = {
   expectedBase: string;
 };
 
-/**
- * Merges the pull request only while it is still at `expectedHead` into
- * `expectedBase`, waiting briefly while GitHub computes its merge state. Already merged is `upToDate`; a moved head or base is
- * `conflict`; any other unmet requirement throws a `GhError` naming it.
- */
+function checkMergedTarget(write: MergeWrite, policy: MergePolicy): void {
+  if (policy.baseRefName !== write.expectedBase) {
+    throw new GhError(
+      "failed",
+      `#${write.number} merged into ${policy.baseRefName}. The reviewed target was ${write.expectedBase}. Check the merged pull request before proceeding.`,
+    );
+  }
+  if (policy.state !== "MERGED" || policy.headRefOid !== write.expectedHead) {
+    throw new GhError("failed", unconfirmed(write));
+  }
+}
+
+const unconfirmed = (write: MergeWrite) =>
+  `GitHub reported #${write.number} merged. Could not confirm the reviewed head on ${write.expectedBase}. Check the pull request before proceeding.`;
+
+/** GitHub guards the head at write time. It has no equivalent base
+ * condition, so verify the destination again before reporting success. */
 export async function mergeAt(
   exec: Exec,
   write: MergeWrite,
@@ -115,7 +127,10 @@ export async function mergeAt(
     await pause(UNKNOWN_WAIT_MS, signal);
     policy = await readMergePolicy(exec, write, signal);
   }
-  if (policy.state === "MERGED") return { status: "upToDate" };
+  if (policy.state === "MERGED") {
+    checkMergedTarget(write, policy);
+    return { status: "upToDate" };
+  }
   if (policy.headRefOid !== write.expectedHead)
     return {
       status: "conflict",
@@ -150,5 +165,9 @@ export async function mergeAt(
   if (!answer.success)
     throw new GhError("failed", "GitHub answered the merge in a way not understood.");
   if (!answer.data.merged) throw new GhError("failed", answer.data.message);
+  const after = await readMergePolicy(exec, write, signal).catch(() => {
+    throw new GhError("failed", unconfirmed(write));
+  });
+  checkMergedTarget(write, after);
   return { status: "done" };
 }

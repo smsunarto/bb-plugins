@@ -146,6 +146,43 @@ test("scoped forget catches reads whose scope is tagged after forget ran", async
   expect(aborted).toBe(true);
 });
 
+test.each(["same", "other", "overflow"])(
+  "checks a late scope before sharing after a write (%s)",
+  async (mode) => {
+    forget();
+    const prior = slowRead();
+    let tag!: (repo: string) => void;
+    const key = "late-" + mode;
+    const first = share(key, new AbortController().signal, (signal, setScope) => {
+      tag = setScope;
+      return prior.load(signal);
+    });
+    forget(mode === "other" ? "/other" : "/repo");
+    if (mode === "overflow") for (let n = 0; n < 2048; n++) forget("/other-" + n);
+    const later = share(key, new AbortController().signal, async () => "fresh");
+    tag("/repo");
+    if (mode !== "other") expect(await later).toBe("fresh");
+    prior.answer("old");
+    expect(await first).toBe("old");
+    if (mode === "other") expect(await later).toBe("old");
+  },
+);
+
+test("an aborted scope check cannot start a replacement", async () => {
+  const prior = slowRead();
+  const key = "cancel-late";
+  const first = share(key, new AbortController().signal, prior.load);
+  forget("/repo");
+  const caller = new AbortController();
+  const load = vi.fn(async () => "new");
+  const later = share(key, caller.signal, load);
+  caller.abort(new Error("left"));
+  await expect(later).rejects.toThrow("left");
+  prior.answer("old");
+  await first;
+  expect(load).not.toHaveBeenCalled();
+});
+
 test("fresh read replacing a lingering read aborts the old one immediately", () => {
   vi.useFakeTimers();
   const old = slowRead();

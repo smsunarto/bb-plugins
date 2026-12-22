@@ -82,6 +82,8 @@ async function renderWorkspace(
     environments = {} as Record<string, unknown>,
     hosts = HOSTS as readonly object[],
     createTerminal = async (_args: unknown) => ({ id: "term_1" }),
+    openTerminal = (): boolean => true,
+    closeTerminal = async (_args: unknown) => ({}),
   } = {},
 ) {
   queryClient.clear();
@@ -121,7 +123,11 @@ async function renderWorkspace(
         experimental_hosts: hosts as never,
       },
       environments: environments as never,
-      sdk: { plugins: { callRpc: gitRead }, terminals: { create: create as never } },
+      openTerminal,
+      sdk: {
+        plugins: { callRpc: gitRead },
+        terminals: { create: create as never, close: closeTerminal as never },
+      },
       rpc: {
         projectScripts: () => {
           if (scripts instanceof Error) throw scripts;
@@ -407,6 +413,22 @@ test("a saved script still runs in the owning thread's terminal", async () => {
   });
   // A thread with its own environment lets bb pick it.
   expect(create.mock.calls[0]?.[0]).not.toHaveProperty("scope.environmentId");
+  slot.unmount();
+});
+
+test("a synchronous failure to close an unopened terminal releases the launch guard", async () => {
+  const closeTerminal = mock((_args: unknown): never => {
+    throw new Error("unavailable");
+  });
+  const { slot, create } = await renderWorkspace(
+    [{ id: "s1", name: "Server", command: "serve" }],
+    undefined,
+    { openTerminal: () => false, closeTerminal },
+  );
+  fireEvent.click(await slot.findByText("Run Server"));
+  await waitFor(() => expect(closeTerminal).toHaveBeenCalledTimes(1));
+  fireEvent.click(await slot.findByText("Run Server"));
+  await waitFor(() => expect(create).toHaveBeenCalledTimes(2));
   slot.unmount();
 });
 

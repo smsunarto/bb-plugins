@@ -326,22 +326,27 @@ export type MergedChanges = {
   order: NavRow[];
 };
 
-// Closed beats local (so a closed PR hides a stale branch), but active draft/open/merged PRs beat closed.
+// State precedence applies within the same pull request. Branches can be reused.
 const STATE_RANK: Record<RowState, number> = { local: 0, closed: 1, draft: 2, open: 3, merged: 4 };
 
 function comparePrimary(a: ChangeRow, b: ChangeRow): number {
-  const rank = STATE_RANK[a.state] - STATE_RANK[b.state];
-  if (rank !== 0) return rank;
   const numA = a.number ?? -1;
   const numB = b.number ?? -1;
   if (numA !== numB) return numA - numB;
+  const rank = STATE_RANK[a.state] - STATE_RANK[b.state];
+  if (rank !== 0) return rank;
   // More urgent (lower sort) wins among equal states with the same PR presence.
   if (a.sort !== b.sort) return b.sort - a.sort;
   const time = (a.updatedAt ?? "").localeCompare(b.updatedAt ?? "");
   if (time !== 0) return time;
   const auth = Number(a.author !== null) - Number(b.author !== null);
   if (auth !== 0) return auth;
-  return (a.hostId ?? "").localeCompare(b.hostId ?? "") || a.line.localeCompare(b.line);
+  const source = (a.hostId ?? "").localeCompare(b.hostId ?? "") || a.line.localeCompare(b.line);
+  if (source !== 0) return source;
+  // Equal ranks and timestamps can still carry different titles or chips.
+  const left = JSON.stringify(a);
+  const right = JSON.stringify(b);
+  return left < right ? -1 : left > right ? 1 : 0;
 }
 
 function pickLocal(a: ChangeRow, b: ChangeRow): ChangeRow {
@@ -392,30 +397,39 @@ function mergeLocalAlerts(
 }
 
 /**
- * One row from two, order-independently: the higher-precedence forge/state row
- * owns PR fields, a checkout row supplies stack and host, and local conflicted /
- * unpushed alerts and the latest `updatedAt` are preserved.
+ * Choose the PR from the original snapshots. A merged row has borrowed its
+ * host, timestamp and alerts and must never compete as a fresh source.
  */
-function combine(a: NavRow, b: ChangeRow): NavRow {
-  const [primary, secondary] = comparePrimary(a, b) >= 0 ? [a, b] : [b, a];
-  const local = pickLocal(a, b);
-  const hostSet = new Set(a.hosts);
-  if (b.hostId !== null) hostSet.add(b.hostId);
-  const hosts = [...hostSet].sort();
-  const alerts = mergeLocalAlerts(primary, secondary);
-
-  return {
-    ...primary,
-    author: primary.author ?? secondary.author,
-    baseRef: primary.baseRef ?? secondary.baseRef,
-    mine: a.mine || b.mine,
-    asked: a.asked || b.asked,
-    stack: local.stack ?? primary.stack,
-    hostId: local.hostId,
-    hosts,
-    ...alerts,
-    updatedAt: maxTimestamp(a.updatedAt, b.updatedAt),
-  };
+function combine(rows: ChangeRow[]): NavRow {
+  if (rows.length === 1) {
+    const row = rows[0]!;
+    return { ...row, hosts: row.hostId === null ? [] : [row.hostId] };
+  }
+  rows.sort((a, b) => comparePrimary(b, a));
+  const primary = rows[0]!;
+  const result = { ...primary, hosts: [] as string[] };
+  const hosts = new Set<string>();
+  let local = primary;
+  for (const row of rows) {
+    if (row.hostId !== null) {
+      hosts.add(row.hostId);
+      local = pickLocal(local, row);
+    }
+    if (row === primary) continue;
+    if (row.number === primary.number) {
+      result.author ??= row.author;
+      result.asked ||= row.asked;
+      result.mine ||= row.mine;
+    }
+    if (row.hostId !== null) result.mine ||= row.mine;
+    if (row.number === primary.number || row.number === null) result.baseRef ??= row.baseRef;
+    result.updatedAt = maxTimestamp(result.updatedAt, row.updatedAt);
+    Object.assign(result, mergeLocalAlerts(result, row));
+  }
+  result.stack = local.stack ?? primary.stack;
+  result.hostId = local.hostId;
+  result.hosts = [...hosts].sort();
+  return result;
 }
 
 const byShipping = (a: NavRow, b: NavRow) =>
@@ -471,17 +485,16 @@ export function mergeChanges(
   sources: readonly (readonly ChangeRow[])[],
   filter: Filter,
 ): MergedChanges {
-  const byKey = new Map<ChangeKey, NavRow>();
+  const byKey = new Map<ChangeKey, ChangeRow[]>();
   for (const rows of sources)
     for (const row of rows) {
       const seen = byKey.get(row.key);
-      byKey.set(
-        row.key,
-        seen ? combine(seen, row) : { ...row, hosts: row.hostId === null ? [] : [row.hostId] },
-      );
+      if (seen) seen.push(row);
+      else byKey.set(row.key, [row]);
     }
   // A merged or closed pull request has nothing left to review; its page still opens by link.
   const all = [...byKey.values()]
+    .map(combine)
     .filter((row) => row.state !== "merged" && row.state !== "closed")
     .map(withAsked);
   const counts: Record<Filter, number> = {

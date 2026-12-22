@@ -36,7 +36,9 @@ export function createWatch(deps: {
 }) {
   const { store, placements, local, forge } = deps;
   const watchers = new Map<string, number>();
-  const renewed = boundedCache<string, number>(RENEWED_MAX);
+  const renewed = boundedCache<string, { attempted: number; confirmed: number; refused: number }>(
+    RENEWED_MAX,
+  );
   const watched = (threadId: string) => watchers.has(threadId);
   /** Whether a watched thread currently holds a fresh host watch lease on `placement`. */
   const hasActiveLease = (placement: Placement): boolean => {
@@ -44,8 +46,10 @@ export function createWatch(deps: {
     if (!threads.some(watched)) return false;
     const id = checkoutId(placement);
     const readAt = store.local(placement.hostId, placement.path).read?.at ?? 0;
-    const latest = Math.max(readAt, renewed.get(id) ?? 0);
-    return latest > 0 && deps.now() - latest < WATCH_LEASE_MS;
+    const lease = renewed.get(id);
+    const latest = Math.max(readAt, lease?.confirmed ?? 0);
+    const age = deps.now() - latest;
+    return latest > (lease?.refused ?? 0) && age >= 0 && age < WATCH_LEASE_MS;
   };
 
   /** Keep the host's watch on the checkout: a read renews it too. */
@@ -53,11 +57,29 @@ export function createWatch(deps: {
     Effect.suspend(() => {
       const id = checkoutId(placement);
       const readAt = store.local(placement.hostId, placement.path).read?.at ?? 0;
-      if (deps.now() - Math.max(readAt, renewed.get(id) ?? 0) < LEASE_RENEW_MS) return Effect.void;
-      renewed.set(id, deps.now());
+      const previous = renewed.get(id);
+      const attempted = deps.now();
+      const age = attempted - Math.max(readAt, previous?.attempted ?? 0);
+      if (age >= 0 && age < LEASE_RENEW_MS) return Effect.void;
+      // Throttle attempts across watchers. A rejected or timed-out call
+      // never extends the host's last confirmed lease.
+      const lease = {
+        attempted,
+        confirmed: previous?.confirmed ?? 0,
+        refused: previous?.refused ?? 0,
+      };
+      renewed.set(id, lease);
       return hostCall(deps.deadlineMs, (options) =>
         deps.host.renewWatch(placement.hostId, placement.path, options),
-      ).pipe(Effect.ignore);
+      ).pipe(
+        Effect.tap(({ watching }) =>
+          Effect.sync(() => {
+            if (watching) lease.confirmed = attempted;
+            else lease.refused = attempted;
+          }),
+        ),
+        Effect.ignore,
+      );
     });
 
   /** Renew the lease and read GitHub when due, at once: a renewal that hangs holds up no pull request read. */

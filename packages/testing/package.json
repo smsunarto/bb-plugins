@@ -12,12 +12,14 @@
     "jsdom": "*"
   },
   "devDependencies": {
+    "@types/better-sqlite3": "7.6.13",
     "@types/node": "^22.0.0",
     "bun-types": "^1.4.0",
     "jsdom": "^25.0.0",
     "typescript": "^6.0.0"
   },
   "scripts": {
+    "test": "bun test --preload ./src/sqlite-preload.ts src",
     "typecheck": "tsc --noEmit --incremental --tsBuildInfoFile ../../node_modules/.cache/tsc/packages-testing.tsbuildinfo",
     "lint": "oxlint"
   }

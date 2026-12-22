@@ -4,6 +4,7 @@ import {
   isSlopCop,
   lineEdits,
   moveAnchor,
+  slopCopPriority,
   type Anchor,
   type ReviewItem,
 } from "./items.ts";
@@ -81,6 +82,14 @@ describe("a new head", () => {
 });
 
 describe("authors", () => {
+  test("SlopCop priority comes from the footer even when it omits priority", () => {
+    const quote = "> <!-- slopcop:rule=r run=old kind=inline priority=0 -->\n";
+    expect(slopCopPriority(quote + "<!-- slopcop:rule=r run=new kind=reply -->")).toBeNull();
+    expect(slopCopPriority(quote + "<!-- slopcop:rule=r run=new kind=reply priority=3 -->")).toBe(
+      3,
+    );
+  });
+
   test("SlopCop is its marker, or a bot named for it", () => {
     expect(
       isSlopCop({ author: "someone", bot: false, body: "x <!-- slopcop:rule=a run=1 -->" }),

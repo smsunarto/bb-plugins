@@ -7,7 +7,7 @@
  * here while a single host renderer (`kitchen-sink`) draws one 32px statusbar
  * per thread pane.
  *
- * Each slot picks one winner by ascending `priority` (tie-broken by `owner`),
+ * Each slot picks one winner by ascending `priority`, then `owner` and `instanceId`,
  * so higher-specificity context (e.g. Captain crew orientation) cleanly
  * supersedes generic lineage/subthread fallbacks without duplicate rows.
  */
@@ -314,6 +314,17 @@ export function subscribeHeaderBar(threadId: string, listener: () => void): () =
   };
 }
 
+function takesPrecedence(
+  segment: HeaderBarSegment,
+  instanceId: string,
+  winner: HeaderBarSegment,
+  winnerId: string,
+): boolean {
+  if (segment.priority !== winner.priority) return segment.priority < winner.priority;
+  if (segment.owner !== winner.owner) return segment.owner < winner.owner;
+  return instanceId < winnerId;
+}
+
 /** Resolve the winning segment per reserved slot for `threadId` (cached until mutated). */
 export function getResolvedHeaderBar(threadId: string): ResolvedHeaderBar {
   const registry = getRegistry();
@@ -326,15 +337,16 @@ export function getResolvedHeaderBar(threadId: string): ResolvedHeaderBar {
   }
 
   const winners: Partial<Record<HeaderBarSlot, HeaderBarSegment>> = {};
-  for (const entry of entries.values()) {
+  const instances: Partial<Record<HeaderBarSlot, string>> = {};
+  for (const [instanceId, entry] of entries) {
     for (const segment of entry.segments) {
       const existing = winners[segment.slot];
       if (
         existing === undefined ||
-        segment.priority < existing.priority ||
-        (segment.priority === existing.priority && segment.owner.localeCompare(existing.owner) < 0)
+        takesPrecedence(segment, instanceId, existing, instances[segment.slot] ?? instanceId)
       ) {
         winners[segment.slot] = segment;
+        instances[segment.slot] = instanceId;
       }
     }
   }

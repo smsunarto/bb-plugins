@@ -212,7 +212,7 @@ function SuggestionRow({
         onApply();
       }}
       className={cn(
-        "grid min-h-7 w-full scroll-mt-7 content-center rounded px-2 py-1 text-left text-xs pointer-coarse:min-h-11 pointer-coarse:scroll-mt-11",
+        "grid min-h-7 w-full scroll-mt-7 content-center rounded px-2 py-1 text-left text-xs max-md:min-h-11 pointer-coarse:min-h-11 pointer-coarse:scroll-mt-11",
         isSelected ? "bg-state-active text-foreground" : "hover:bg-state-hover",
       )}
       title={title}

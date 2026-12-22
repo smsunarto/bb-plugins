@@ -62,6 +62,29 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+test("PatchStore counts multibyte text and stale cleanups leave replacement subscriptions intact", async () => {
+  const store = new PatchStore(async () => ({
+    ok: true,
+    value: {
+      files: [{ path: "a", kind: "modified", previousPath: null, patch: "雪💡", truncated: false }],
+    },
+  }));
+  const notify = vi.fn();
+  const old = store.subscribe("a", notify);
+  old();
+  const next = store.subscribe("a", notify);
+  old();
+  store.request("a");
+  await waitFor(() => expect(store.get("a")?.state).toBe("ready"));
+  expect(notify).toHaveBeenCalledTimes(2);
+  expect(store.bytes).toBe(7);
+  store.evictUnobserved(6);
+  expect(store.bytes).toBe(7);
+  next();
+  store.evictUnobserved(6);
+  expect(store.bytes).toBe(0);
+});
+
 test("PatchStore caps concurrent load batches to 2 and evicts unobserved entries over byte budget", async () => {
   let active = 0;
   let peak = 0;

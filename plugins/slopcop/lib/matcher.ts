@@ -65,17 +65,21 @@ function compileGlob(pattern: string): RegExp {
     const char = pattern[index]!;
     // `/**` makes the whole tail optional so `src/auth/**` matches the
     // directory `src/auth` itself, not only files beneath it.
-    if (char === "/" && pattern[index + 1] === "*" && pattern[index + 2] === "*") {
+    if (char === "/" && index + 3 === pattern.length && pattern.endsWith("/**")) {
       expression += "(?:/.*)?";
       index += 2;
       continue;
     }
     if (char === "*") {
       if (pattern[index + 1] === "*") {
-        expression += ".*";
-        index += 1;
-        // `**/` may also match nothing at all, so `**/x.ts` matches `x.ts`.
-        if (pattern[index + 1] === "/") index += 1;
+        // A globstar directory can disappear, but cannot eat part of the basename.
+        if ((index === 0 || pattern[index - 1] === "/") && pattern[index + 2] === "/") {
+          expression += "(?:.*/)?";
+          index += 2;
+        } else {
+          expression += ".*";
+          index += 1;
+        }
       } else {
         expression += "[^/]*";
       }

@@ -14,16 +14,14 @@ public struct VisualTurnBinding: Codable, Equatable, Sendable {
     }
 
     public mutating func observe(_ event: BBEvent) {
-        guard event.seq > afterSequence else { return }
+        guard event.seq > afterSequence, turnID == nil else { return }
         switch event.kind {
         case let .userMessage(text):
             guard clientRequestID == nil, let requestID = event.clientRequestID, !requestID.isEmpty else { return }
             let marker = "Clicky request: \(nonce)"
-            let hasMarker = text.components(separatedBy: "\n").contains { line in
-                // JSON text may retain CRLF, but indentation or suffixes are not exact markers.
-                (line.hasSuffix("\r") ? String(line.dropLast()) : line) == marker
-            }
-            if hasMarker { clientRequestID = requestID }
+            // Swift treats CRLF as one Character. Match complete lines only.
+            let lines = text.split(whereSeparator: { $0 == "\n" || $0 == "\r\n" })
+            if lines.contains(where: { $0 == marker }) { clientRequestID = requestID }
         case let .turnInputAccepted(requestID):
             guard let boundRequestID = clientRequestID, requestID == boundRequestID,
                   let acceptedTurnID = event.turnID, !acceptedTurnID.isEmpty else { return }

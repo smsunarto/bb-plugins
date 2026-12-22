@@ -67,4 +67,5 @@ export type RecordScriptTerminalInput = z.output<typeof recordScriptTerminalInpu
 
 export const recordScriptTerminalOutputSchema = z.strictObject({
   recorded: z.literal(true),
+  settled: z.boolean().optional(),
 });

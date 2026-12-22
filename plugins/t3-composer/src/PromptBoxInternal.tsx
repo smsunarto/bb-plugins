@@ -1043,12 +1043,11 @@ export function PromptBoxInternal({
       },
       onUpdate({ editor: updatedEditor, transaction }) {
         if (skipEditorChangeRef.current) return;
+        // Our pill insertion is skipped above. A fresh edit can arrive before
+        // the focus frame and must be able to start the next mention.
+        if (transaction.docChanged) isRestoringAppliedMentionRef.current = false;
         const dismissedTrigger = dismissedTriggerRef.current;
-        if (
-          dismissedTrigger !== null &&
-          transaction.docChanged &&
-          !isRestoringAppliedMentionRef.current
-        ) {
+        if (dismissedTrigger !== null && transaction.docChanged) {
           const mappedStart = transaction.mapping.mapResult(dismissedTrigger.start, 1);
           dismissedTriggerRef.current = mappedStart.deleted
             ? null
@@ -1353,14 +1352,11 @@ export function PromptBoxInternal({
 
       requestAnimationFrame(() => {
         const nextEditor = editorRef.current;
-        if (!nextEditor || nextEditor.isDestroyed) {
-          isRestoringAppliedMentionRef.current = false;
-          return;
-        }
+        isRestoringAppliedMentionRef.current = false;
+        if (!nextEditor || nextEditor.isDestroyed) return;
         nextEditor.commands.focus();
         syncTriggerState(nextEditor);
         scheduleRevealEditorSelection();
-        isRestoringAppliedMentionRef.current = false;
       });
     },
     [scheduleRevealEditorSelection, syncTriggerState],

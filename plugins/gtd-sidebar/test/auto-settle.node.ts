@@ -6,11 +6,27 @@ import {
   evaluateAutoSettleCandidates,
   hasLandedTitleMarker,
   parseAutoSettleIdleDays,
+  selectNextActionThread,
   type SweepThread,
 } from "../lib/auto-settle.ts";
 import { withGtdPlugin } from "./helpers.ts";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+
+function sweepRows<Row extends { id: string }>(rows: Row[]) {
+  return {
+    sidebarPage: async () => ({ nextCursor: null, threads: rows }),
+    list: async ({ threadIds, limit }: { threadIds?: readonly string[]; limit: number }) => {
+      assert.ok(threadIds && threadIds.length > 0 && threadIds.length <= 200);
+      assert.equal(limit, threadIds.length);
+      return rows.filter((row) => threadIds.includes(row.id));
+    },
+  };
+}
+
+async function independentThreads({ threadIds }: { threadIds: readonly string[] }) {
+  return { threads: threadIds.map((threadId) => ({ threadId, cascadeThreadIds: [] as string[] })) };
+}
 
 function makeSweepThread(id: string, overrides: Partial<SweepThread> = {}): SweepThread {
   return {
@@ -37,6 +53,20 @@ function makeSweepThread(id: string, overrides: Partial<SweepThread> = {}): Swee
 }
 
 describe("auto-settle pure rules", () => {
+  it("wakes a parked thread with a pending interaction for Next Action", () => {
+    const snooze = { threadId: "a", snoozedAt: 2000, snoozedUntil: 5000 };
+    const context = {
+      now: 3000,
+      snoozeByThreadId: new Map([["a", snooze]]),
+      automationIds: new Set<string>(),
+    };
+    assert.equal(selectNextActionThread([makeSweepThread("a")], context), null);
+    assert.equal(
+      selectNextActionThread([makeSweepThread("a", { hasPendingInteraction: true })], context),
+      "a",
+    );
+  });
+
   it("parses idle days from strings and numbers, treating 0 or invalid as disabled", () => {
     assert.equal(parseAutoSettleIdleDays("7"), 7);
     assert.equal(parseAutoSettleIdleDays(14), 14);
@@ -203,6 +233,180 @@ describe("auto-settle pure rules", () => {
 });
 
 describe("auto-settle server RPCs, settings, sweep service, and nextActionThread", () => {
+  for (const scenario of [
+    "inventory",
+    "missing watch",
+    "unlisted child",
+    "child opts out",
+    "child starts work",
+    "parent pinned",
+    "parent loses marker",
+    "child needs attention",
+    "child missing",
+    "child watched",
+    "disabled",
+    "new child",
+    "opt in",
+    "snooze",
+    "safe",
+  ]) {
+    it(`checks the full archive family after watch reads and earlier writes (${scenario})`, async () => {
+      const now = 10 * DAY_MS;
+      const overrides = new Map<string, "never">();
+      if (scenario === "opt in") overrides.set("parent", "never");
+      const archived: string[] = [];
+      const snoozes: { threadId: string; snoozedAt: number; snoozedUntil: number }[] = [];
+      const row = (id: string, parentThreadId: string | null = null) => ({
+        ...makeThreadResponse({
+          id,
+          parentThreadId,
+          latestAttentionAt: now - 10,
+          title: parentThreadId ? "Fresh" : "🚀 Done",
+        }),
+        activity: {
+          activeBackgroundAgentCount: 0,
+          activeBackgroundCommandCount: 0,
+          activePlanModeCount: 0,
+          activeWorkflowCount: 0,
+        },
+        hasPendingInteraction: false,
+        queuedWork: "none",
+      });
+      const rows = [row("first"), row("parent"), row("child", "parent")];
+      const current = () => archived.length > 0;
+      await withGtdPlugin(
+        {
+          sdk: {
+            plugins: {
+              list: async () => {
+                if (scenario === "inventory") throw new Error("offline");
+                return { plugins: [{ id: "source-control", enabled: true, status: "running" }] };
+              },
+              callRpc: async ({ method, input }: { method: string; input?: unknown }) => {
+                if (method !== "prWatches") return {};
+                if (scenario === "opt in") overrides.clear();
+                if (scenario === "snooze")
+                  snoozes.push({
+                    threadId: "parent",
+                    snoozedAt: now,
+                    snoozedUntil: now + DAY_MS,
+                  });
+                const { keys } = input as { keys: string[] };
+                return Object.fromEntries(
+                  keys
+                    .filter((id) => scenario !== "missing watch" || id !== "parent")
+                    .map((id) => [
+                      id,
+                      {
+                        watches:
+                          current() && scenario === "child watched" && id === "child"
+                            ? [{ ended: false }]
+                            : [],
+                      },
+                    ]),
+                );
+              },
+            },
+            threads: {
+              ...sweepRows(rows),
+              experimental_listCascade: async ({
+                threadIds,
+              }: {
+                threadIds: readonly string[];
+              }) => ({
+                threads: threadIds.map((threadId) => ({
+                  threadId,
+                  cascadeThreadIds:
+                    threadId === "parent"
+                      ? scenario === "unlisted child" || (current() && scenario === "new child")
+                        ? ["child", "unseen"]
+                        : ["child"]
+                      : [],
+                })),
+              }),
+              archive: async ({ threadId }: { threadId: string }) => {
+                archived.push(threadId);
+                if (scenario === "child starts work") rows[2]!.activity.activeWorkflowCount++;
+                if (scenario === "parent pinned") rows[1]!.pinnedAt = now;
+                if (scenario === "parent loses marker") rows[1]!.title = "Reopened";
+                if (scenario === "child needs attention") rows[2]!.hasPendingInteraction = true;
+                if (scenario === "child missing") rows.pop();
+                if (scenario === "child opts out") overrides.set("child", "never");
+                return { ok: true, archivedThreadIds: [threadId] };
+              },
+            },
+          },
+        },
+        async ({ bb }) => {
+          const result = await createAutoSettleService({
+            bb,
+            now: () => now,
+            readConfig: async () => ({
+              idleDays: 0,
+              onPrMerge: !(current() && scenario === "disabled"),
+            }),
+            readAutoSettleOverrides: () => new Map(overrides),
+            readSnoozes: () => snoozes,
+          }).sweep();
+          const failed = scenario === "inventory" || scenario === "missing watch";
+          assert.equal(result.skippedDueToWatchReadFailure, failed);
+          assert.deepEqual(
+            archived,
+            failed ? [] : scenario === "safe" ? ["first", "parent"] : ["first"],
+          );
+        },
+      );
+    });
+  }
+
+  for (const children of [24, 25]) {
+    it(`counts all ${children} children against the 25-thread archive budget`, async () => {
+      const members = Array.from({ length: children }, (_, i) => `child-${i}`);
+      const ids = ["parent", ...members];
+      const rows = ids.map((id) => ({
+        ...makeThreadResponse({
+          id,
+          title: id === "parent" ? "🚀 Done" : "Fresh",
+          parentThreadId: id === "parent" ? null : "parent",
+        }),
+        activity: {
+          activeBackgroundAgentCount: 0,
+          activeBackgroundCommandCount: 0,
+          activePlanModeCount: 0,
+          activeWorkflowCount: 0,
+        },
+        hasPendingInteraction: false,
+      }));
+      const written: string[] = [];
+      await withGtdPlugin(
+        {
+          sdk: {
+            plugins: { list: async () => ({ plugins: [] }) },
+            threads: {
+              ...sweepRows(rows),
+              experimental_listCascade: async () => ({
+                threads: [{ threadId: "parent", cascadeThreadIds: members }],
+              }),
+              archive: async ({ threadId }) => {
+                written.push(threadId);
+                return { ok: true, archivedThreadIds: ids };
+              },
+            },
+          },
+        },
+        async ({ bb }) => {
+          await createAutoSettleService({
+            bb,
+            readConfig: async () => ({ idleDays: 0, onPrMerge: true }),
+            readAutoSettleOverrides: () => new Map(),
+            readSnoozes: () => [],
+          }).sweep();
+        },
+      );
+      assert.deepEqual(written, children === 24 ? ["parent"] : []);
+    });
+  }
+
   it("registers settings defaults and auto-settle background service", async () => {
     await withGtdPlugin(async ({ harness }) => {
       const descriptors = harness.inspection.registrations.settingsDescriptors;
@@ -264,29 +468,28 @@ describe("auto-settle server RPCs, settings, sweep service, and nextActionThread
     await withGtdPlugin(
       {
         sdk: {
+          plugins: { list: async () => ({ plugins: [] }) },
           threads: {
-            sidebarPage: async () => ({
-              nextCursor: null,
-              threads: [
-                {
-                  ...makeThreadResponse({
-                    id: "thr_unsettled",
-                    title: "🚀 Landed PR",
-                    updatedAt: oldTs,
-                    latestAttentionAt: oldTs,
-                  }),
-                  activity: {
-                    activeBackgroundAgentCount: 0,
-                    activeBackgroundCommandCount: 0,
-                    activePlanModeCount: 0,
-                    activeWorkflowCount: 0,
-                  },
-                  hasPendingInteraction: false,
-                  queuedWork: "none",
-                  statusChangedAt: oldTs,
+            experimental_listCascade: independentThreads,
+            ...sweepRows([
+              {
+                ...makeThreadResponse({
+                  id: "thr_unsettled",
+                  title: "🚀 Landed PR",
+                  updatedAt: oldTs,
+                  latestAttentionAt: oldTs,
+                }),
+                activity: {
+                  activeBackgroundAgentCount: 0,
+                  activeBackgroundCommandCount: 0,
+                  activePlanModeCount: 0,
+                  activeWorkflowCount: 0,
                 },
-              ],
-            }),
+                hasPendingInteraction: false,
+                queuedWork: "none",
+                statusChangedAt: oldTs,
+              },
+            ]),
             archive: async ({ threadId }: { threadId: string }) => {
               archived.push(threadId);
               return { ok: true, archivedThreadIds: [threadId] };
@@ -385,27 +588,25 @@ describe("auto-settle server RPCs, settings, sweep service, and nextActionThread
             },
           },
           threads: {
-            sidebarPage: async () => ({
-              nextCursor: null,
-              threads: [
-                {
-                  ...makeThreadResponse({
-                    id: "thr_race",
-                    updatedAt: oldTs,
-                    latestAttentionAt: oldTs,
-                  }),
-                  activity: {
-                    activeBackgroundAgentCount: 0,
-                    activeBackgroundCommandCount: 0,
-                    activePlanModeCount: 0,
-                    activeWorkflowCount: 0,
-                  },
-                  hasPendingInteraction: false,
-                  queuedWork: "none",
-                  statusChangedAt: oldTs,
+            experimental_listCascade: independentThreads,
+            ...sweepRows([
+              {
+                ...makeThreadResponse({
+                  id: "thr_race",
+                  updatedAt: oldTs,
+                  latestAttentionAt: oldTs,
+                }),
+                activity: {
+                  activeBackgroundAgentCount: 0,
+                  activeBackgroundCommandCount: 0,
+                  activePlanModeCount: 0,
+                  activeWorkflowCount: 0,
                 },
-              ],
-            }),
+                hasPendingInteraction: false,
+                queuedWork: "none",
+                statusChangedAt: oldTs,
+              },
+            ]),
             archive: async ({ threadId }: { threadId: string }) => {
               archived.push(threadId);
               return { ok: true, archivedThreadIds: [threadId] };
@@ -465,60 +666,58 @@ describe("auto-settle server RPCs, settings, sweep service, and nextActionThread
             },
           },
           threads: {
-            sidebarPage: async () => ({
-              nextCursor: null,
-              threads: [
-                {
-                  ...makeThreadResponse({
-                    id: "thr_idle",
-                    updatedAt: oldTs,
-                    latestAttentionAt: oldTs,
-                  }),
-                  activity: {
-                    activeBackgroundAgentCount: 0,
-                    activeBackgroundCommandCount: 0,
-                    activePlanModeCount: 0,
-                    activeWorkflowCount: 0,
-                  },
-                  hasPendingInteraction: false,
-                  queuedWork: "none",
-                  statusChangedAt: oldTs,
+            experimental_listCascade: independentThreads,
+            ...sweepRows([
+              {
+                ...makeThreadResponse({
+                  id: "thr_idle",
+                  updatedAt: oldTs,
+                  latestAttentionAt: oldTs,
+                }),
+                activity: {
+                  activeBackgroundAgentCount: 0,
+                  activeBackgroundCommandCount: 0,
+                  activePlanModeCount: 0,
+                  activeWorkflowCount: 0,
                 },
-                {
-                  ...makeThreadResponse({
-                    id: "thr_merged",
-                    updatedAt: recentTs,
-                    latestAttentionAt: recentTs,
-                  }),
-                  activity: {
-                    activeBackgroundAgentCount: 0,
-                    activeBackgroundCommandCount: 0,
-                    activePlanModeCount: 0,
-                    activeWorkflowCount: 0,
-                  },
-                  hasPendingInteraction: false,
-                  queuedWork: "none",
-                  statusChangedAt: recentTs,
+                hasPendingInteraction: false,
+                queuedWork: "none",
+                statusChangedAt: oldTs,
+              },
+              {
+                ...makeThreadResponse({
+                  id: "thr_merged",
+                  updatedAt: recentTs,
+                  latestAttentionAt: recentTs,
+                }),
+                activity: {
+                  activeBackgroundAgentCount: 0,
+                  activeBackgroundCommandCount: 0,
+                  activePlanModeCount: 0,
+                  activeWorkflowCount: 0,
                 },
-                {
-                  ...makeThreadResponse({
-                    id: "thr_watched",
-                    title: "🚀 Watched PR",
-                    updatedAt: oldTs,
-                    latestAttentionAt: oldTs,
-                  }),
-                  activity: {
-                    activeBackgroundAgentCount: 0,
-                    activeBackgroundCommandCount: 0,
-                    activePlanModeCount: 0,
-                    activeWorkflowCount: 0,
-                  },
-                  hasPendingInteraction: false,
-                  queuedWork: "none",
-                  statusChangedAt: oldTs,
+                hasPendingInteraction: false,
+                queuedWork: "none",
+                statusChangedAt: recentTs,
+              },
+              {
+                ...makeThreadResponse({
+                  id: "thr_watched",
+                  title: "🚀 Watched PR",
+                  updatedAt: oldTs,
+                  latestAttentionAt: oldTs,
+                }),
+                activity: {
+                  activeBackgroundAgentCount: 0,
+                  activeBackgroundCommandCount: 0,
+                  activePlanModeCount: 0,
+                  activeWorkflowCount: 0,
                 },
-              ],
-            }),
+                hasPendingInteraction: false,
+                queuedWork: "none",
+                statusChangedAt: oldTs,
+              },
+            ]),
             archive: async ({ threadId }: { threadId: string }) => {
               archived.push(threadId);
               return { ok: true, archivedThreadIds: [threadId] };

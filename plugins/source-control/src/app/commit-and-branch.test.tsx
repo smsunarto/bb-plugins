@@ -41,6 +41,8 @@ const file = (i: number): FileChange => ({ path: `src/file-${i}.ts`, kind: "modi
 test("CommitControl stays open with message intact and shows error inline on failure, closes only on done", async () => {
   let resolveCommit!: (result: VcsResult) => void;
   let calls = 0;
+  let revision = "1".repeat(64);
+  const submitted: (string | undefined)[] = [];
   function Harness() {
     const vcs = useVcsActions("thr_1", null);
     return (
@@ -53,6 +55,7 @@ test("CommitControl stays open with message intact and shows error inline on fai
           commit={
             <CommitControl
               changes={[file(1)]}
+              commitRevision={revision}
               more={0}
               branch={branch()}
               targetHead={"b".repeat(40)}
@@ -73,7 +76,8 @@ test("CommitControl stays open with message intact and shows error inline on fai
       experimental_rpcContract: sourceControlContract,
       pluginId: "source-control",
       rpc: {
-        vcsAction: () => {
+        vcsAction: ({ expected }) => {
+          submitted.push(expected.commitRevision);
           calls += 1;
           return new Promise<VcsResult>((resolve) => {
             resolveCommit = resolve;
@@ -84,6 +88,9 @@ test("CommitControl stays open with message intact and shows error inline on fai
   );
 
   fireEvent.click(slot.getByTestId("sc-commit-open"));
+  // The host refreshes the same path while the reader writes the message.
+  revision = "2".repeat(64);
+  slot.rerender(<Harness />);
   const textarea = slot.getByTestId("sc-commit-message") as HTMLTextAreaElement;
   fireEvent.change(textarea, { target: { value: "fix: keep draft on failure" } });
 
@@ -92,6 +99,7 @@ test("CommitControl stays open with message intact and shows error inline on fai
   expect(calls).toBe(0);
   fireEvent.keyDown(textarea, { key: "Enter", metaKey: true });
   await waitFor(() => expect(calls).toBe(1));
+  expect(submitted).toEqual(["1".repeat(64)]);
 
   // Form stays open in pending state while commit runs.
   expect(slot.getByTestId("sc-commit-message")).toBeTruthy();
@@ -108,6 +116,7 @@ test("CommitControl stays open with message intact and shows error inline on fai
   // Retry via Mod+Enter -> done closes form and clears message.
   fireEvent.keyDown(within(card).getByTestId("sc-commit-message"), { key: "Enter", ctrlKey: true });
   await waitFor(() => expect(calls).toBe(2));
+  expect(submitted).toEqual(["1".repeat(64), revision]);
   await act(async () => resolveCommit({ status: "done" }));
   await waitFor(() => expect(slot.queryByTestId("sc-commit-message")).toBeNull());
 });

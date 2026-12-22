@@ -124,7 +124,7 @@ export class SettleOwner {
    */
   prune(listed: (threadId: string) => PluginSidebarThread | undefined): void {
     const next = new Map(this.entries);
-    const recheck: string[] = [];
+    const recheck: SettleEntry[] = [];
     for (const entry of this.entries.values()) {
       if (entry.phase !== "answered" || entry.rechecking === true) continue;
       const current = listed(entry.threadId);
@@ -132,13 +132,14 @@ export class SettleOwner {
       if (current === undefined || current.isArchived === (entry.draw === "archived")) {
         next.delete(entry.threadId);
       } else {
-        next.set(entry.threadId, { ...entry, baseline: current, rechecking: true });
-        recheck.push(entry.threadId);
+        const pending = { ...entry, baseline: current, rechecking: true };
+        next.set(entry.threadId, pending);
+        recheck.push(pending);
       }
     }
     if (next.size === this.entries.size && recheck.length === 0) return;
     this.publish(next);
-    for (const threadId of recheck) void this.recheck(threadId);
+    for (const pending of recheck) void this.recheck(pending);
   }
 
   private async check(thread: PluginSidebarThread): Promise<void> {
@@ -160,10 +161,11 @@ export class SettleOwner {
     else view.native(thread);
   }
 
-  private async recheck(threadId: string): Promise<void> {
+  private async recheck(entry: SettleEntry): Promise<void> {
+    const { threadId } = entry;
     const archived = await this.bb.isArchived(threadId);
-    const entry = this.entries.get(threadId);
-    if (entry === undefined || entry.rechecking !== true) return;
+    // Undo can start a second check for the same thread before the first returns.
+    if (this.entries.get(threadId) !== entry) return;
     // Unreadable, or bb agrees with its list: the row draws from the list.
     if (archived === null || archived === entry.baseline?.isArchived) {
       this.remove(threadId);

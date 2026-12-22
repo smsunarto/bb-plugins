@@ -345,7 +345,7 @@ function projectLinks(b: Binding, rows: Attachment[], source: LinkSource) {
   for (const row of rows) {
     if (row.issue.team.id !== b.scope.teamId || (fresh && row.issue.id !== source.issueId))
       continue;
-    const previous = b.links.get(row.id);
+    const previous = next.get(row.id) ?? b.links.get(row.id);
     next.set(
       row.id,
       previous && Date.parse(previous.updatedAt) > Date.parse(row.updatedAt) ? previous : row,

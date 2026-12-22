@@ -9,7 +9,7 @@ import { selectTasksClient, collectEvidence } from "../../captain/src/server/tas
 import { contract, wireName, type Method, type Input } from "../shared/v2-contract";
 import { registerTasksCli } from "../cli";
 import { registerV2 } from "./index";
-import { budget, Binding } from "./cache";
+import { applyLinks, budget, Binding } from "./cache";
 import {
   organizationId,
   teamId,
@@ -145,6 +145,35 @@ function setup(incompatible = false, cli = false) {
     warm,
   };
 }
+test("opaque workspace identifiers survive discovery and Captain's next request", async () => {
+  const { client, replies, calls } = setup();
+  const id = "workspaceA";
+  replies.dataWorkspaces = ok({
+    ...discovery,
+    organizations: discovery.organizations.map((org) => ({ ...org, id })),
+  });
+  expect(await client.listTeams(list)).toMatchObject({
+    ok: true,
+    items: [{ organizationId: id, teamId }],
+  });
+  expect(calls.find((c) => c.method === "dataTeams")?.input.organizationId).toBe(id);
+  expect(await client.getStateMap(sample("getStateMap", { organizationId: id }))).toMatchObject({
+    ok: true,
+  });
+});
+
+test("fractional retry delays round up without turning a refused write into an unknown outcome", async () => {
+  const { tasks, replies } = setup();
+  const d = new Data(tasks.bb, new AbortController().signal);
+  replies.dataIssueUpdate = { ...denied("rate_limited"), retryAfterMs: 0.5 };
+  await expect(
+    d.call("dataIssueUpdate", { ...scope, issueId: taskId, fields: { title: "changed" } }),
+  ).rejects.toMatchObject({
+    error: { code: "rate_limited", outcome: "no_write", retryAfterMs: 1 },
+  });
+  expect(d.submitted).toBe(false);
+});
+
 test("all registered RPCs via Captain, no database access, v1 dark mode", async () => {
   const { client, wire, warm, toggle, call, calls } = setup();
   expect(await client.version({})).toMatchObject({ major: 2 });
@@ -746,6 +775,18 @@ test("Linear classification, lowest position and ambiguous review refusal", asyn
     error: { code: "invalid_state_map" },
   });
 });
+test("each batch of duplicate link IDs keeps its newest row", () => {
+  const older = link("thr_a");
+  const latest = { ...older, title: "new", updatedAt: "2026-01-03T00:00:00Z" };
+  for (const source of ["full", "delta", { issueId: issue.id }] as const) {
+    const binding = new Binding(scope, new AbortController().signal);
+    applyLinks(binding, [latest, older], source);
+    expect(binding.links.get(older.id)).toEqual(latest);
+    applyLinks(binding, [older], source);
+    expect(binding.links.get(older.id)).toEqual(latest);
+  }
+});
+
 test("per issue link upsert, isolated stores, and detach ownership", async () => {
   const { client, warm, replies, links } = setup();
   const other = setup();

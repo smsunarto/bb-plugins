@@ -19,8 +19,19 @@ export function applyUiFontPreference(style: StyleTarget, value: unknown): () =>
     UI_FONT_PROPERTY,
     UI_FONT_STACKS[normalizeUiFont(typeof value === "string" ? value : "")],
   );
+  // Compare the browser's serialized declaration, including its priority.
+  const appliedValue = style.getPropertyValue(UI_FONT_PROPERTY);
+  const appliedPriority = style.getPropertyPriority(UI_FONT_PROPERTY);
+  let disposed = false;
 
   return () => {
+    if (disposed) return;
+    disposed = true;
+    if (
+      style.getPropertyValue(UI_FONT_PROPERTY) !== appliedValue ||
+      style.getPropertyPriority(UI_FONT_PROPERTY) !== appliedPriority
+    )
+      return;
     if (previousValue.length === 0) {
       style.removeProperty(UI_FONT_PROPERTY);
     } else {

@@ -80,6 +80,33 @@ it("preserves CRLF and suggestion fences in source mode without an initial chang
   expect(changes).toEqual(["```suggestion\r\nnew\r\n```\r\n"]);
 });
 
+it("installs external Markdown even when reserializing its table would exceed the edit limit", () => {
+  const changes: string[] = [];
+  const docs: Editor[] = [];
+  const value = "|x|y|\n|-|-|\n|A|B|\n\n" + "x".repeat(32741);
+  const field = (text: string) => (
+    <MarkdownEditor
+      aria-label="Rule"
+      value={text}
+      maxLength={32768}
+      onChange={(next) => changes.push(next)}
+      onEditor={(e) => {
+        if (e) docs.push(e);
+      }}
+    />
+  );
+  const view = render(field("Old"));
+  const editor = docs[0];
+  if (!editor) throw new Error("Missing editor");
+  view.rerender(field(value));
+  expect(editor.getText()).toContain("x".repeat(50));
+  expect(changes).toEqual([]);
+  act(() => {
+    editor.commands.insertContentAt(editor.state.doc.content.size - 1, "z");
+  });
+  expect(changes).toEqual([value + "z"]);
+});
+
 it("rejects rich transactions exceeding the serialized Markdown limit", () => {
   let editor: Editor | null = null;
   const changes: string[] = [];
@@ -104,6 +131,18 @@ it("rejects rich transactions exceeding the serialized Markdown limit", () => {
   expect(screen.getByRole("alert").textContent).toContain("4 character");
   expect(changes).toEqual([]);
   expect(active.getText()).toBe("ok");
+});
+
+it("does not carry a rejected edit's warning to an externally loaded document", () => {
+  const field = (value: string) => (
+    <MarkdownEditor aria-label="Rule" value={value} maxLength={4} onChange={() => {}} />
+  );
+  const view = render(field("ok"));
+  fireEvent.click(screen.getByRole("radio", { name: "Markdown source" }));
+  fireEvent.change(screen.getByRole("textbox"), { target: { value: "longer" } });
+  expect(screen.getByRole("alert").textContent).toContain("4 character");
+  view.rerender(field("new"));
+  expect(screen.queryByRole("alert")).toBeNull();
 });
 
 it("keeps read-only source content and forwards submission shortcuts", () => {

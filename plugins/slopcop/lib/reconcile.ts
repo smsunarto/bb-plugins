@@ -226,7 +226,7 @@ function settleClaimed(
 function finishRun(
   ctx: ServerContext,
   verifying: Set<string>,
-  threadId: string,
+  run: ThreadRun,
   finalMessage: string | null,
   failure: string | null,
 ) {
@@ -235,7 +235,7 @@ function finishRun(
     : settleClaimed(
         ctx,
         verifying,
-        () => ctx.store.claimFinished(threadId, Date.now()),
+        () => ctx.store.claimFinished(run, Date.now()),
         finalMessage,
         failure,
       );
@@ -247,8 +247,23 @@ function reconcileRun(ctx: ServerContext, verifying: Set<string>, run: ThreadRun
   // wins; a claim no one here holds is one a reload interrupted, and stands.
   const finish = (finalMessage: string | null, failure: string | null) =>
     run.finishedAt === null
-      ? finishRun(ctx, verifying, threadId, finalMessage, failure)
-      : settleClaimed(ctx, verifying, () => run, finalMessage, failure);
+      ? finishRun(ctx, verifying, run, finalMessage, failure)
+      : settleClaimed(
+          ctx,
+          verifying,
+          () => {
+            // Two reload recovery passes can finish looking up the same row.
+            if (verifying.has(threadId)) return null;
+            const current = ctx.store.getRun(run.id);
+            return current?.status === "reviewing" &&
+              current.threadId === threadId &&
+              current.finishedAt === run.finishedAt
+              ? run
+              : null;
+          },
+          finalMessage,
+          failure,
+        );
 
   return Effect.gen(function* () {
     // A claim this process holds is under verification by the event that made it.
@@ -315,21 +330,20 @@ export function createReconciler(ctx: ServerContext) {
 
     registerThreadEvents: () => {
       ctx.bb.events.on("thread.idle", ({ thread, lastAssistantText }) => {
-        finishInBackground(
-          ctx,
-          thread.id,
-          finishRun(ctx, verifying, thread.id, lastAssistantText, null),
-        );
+        const run = ctx.store.pendingRun(thread.id);
+        if (run === null) return;
+        finishInBackground(ctx, thread.id, finishRun(ctx, verifying, run, lastAssistantText, null));
       });
 
       ctx.bb.events.on("thread.failed", ({ thread, error }) => {
         // Most failed threads are not reviews; skip reading their event logs.
-        if (ctx.store.findRunByThread(thread.id) === null) return;
+        const run = ctx.store.pendingRun(thread.id);
+        if (run === null) return;
         finishInBackground(
           ctx,
           thread.id,
           describeThreadFailure(ctx, thread.id, error).pipe(
-            Effect.flatMap((detail) => finishRun(ctx, verifying, thread.id, null, detail)),
+            Effect.flatMap((detail) => finishRun(ctx, verifying, run, null, detail)),
           ),
         );
       });
@@ -337,17 +351,21 @@ export function createReconciler(ctx: ServerContext) {
       // A review thread put away by hand ends its run too; otherwise the run sits
       // at "reviewing" and holds a concurrency slot with nothing left to free it.
       ctx.bb.events.on("thread.archived", ({ thread }) => {
+        const run = ctx.store.pendingRun(thread.id);
+        if (run === null) return;
         finishInBackground(
           ctx,
           thread.id,
-          finishRun(ctx, verifying, thread.id, null, "review thread archived before it reported"),
+          finishRun(ctx, verifying, run, null, "review thread archived before it reported"),
         );
       });
       ctx.bb.events.on("thread.deleted", ({ thread }) => {
+        const run = ctx.store.pendingRun(thread.id);
+        if (run === null) return;
         finishInBackground(
           ctx,
           thread.id,
-          finishRun(ctx, verifying, thread.id, null, "review thread deleted before it reported"),
+          finishRun(ctx, verifying, run, null, "review thread deleted before it reported"),
         );
       });
     },

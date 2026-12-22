@@ -31,6 +31,27 @@ function consumer(id: string, files: Record<string, string>): string {
 
 const chunkedMeta = JSON.stringify({ chunks: ["chunks/chunk-A.js", "chunks/Lazy-B.js"] });
 
+test("only exact control class selectors cover a bundle token", () => {
+  for (const css of [
+    `.${TOKEN}-extra{}`,
+    `.${TOKEN}2{}`,
+    `.${TOKEN}_other{}`,
+    `/* .${TOKEN}{} */ [title=".${TOKEN}"]{content:".${TOKEN}"}`,
+  ]) {
+    const plugins = consumer("sample", { "dist/app.js": TOKEN, "dist/app.css": css });
+    expect(checkSharedUiCss(plugins)).toEqual([`sample: missing ${TOKEN} in built CSS`]);
+  }
+  for (const css of [
+    `.${TOKEN}:hover{}`,
+    `.prefix.${TOKEN}[disabled]{}`,
+    `.root:where(:not(.${TOKEN})){}`,
+    `@media (min-width: 1px) { :is(.other,.${TOKEN}){} }`,
+  ]) {
+    const plugins = consumer("sample", { "dist/app.js": TOKEN, "dist/app.css": css });
+    expect(checkSharedUiCss(plugins)).toEqual([]);
+  }
+});
+
 test("passes when the controls live only in a chunk app.meta.json lists", () => {
   const plugins = consumer("kitchen-sink", {
     "dist/app.js": 'import{a}from"./chunks/chunk-A.js";',

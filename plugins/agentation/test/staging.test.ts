@@ -335,6 +335,20 @@ test("a failed dispatch does not re-stage feedback closed in flight", () => {
   assert.equal(getAnnotationRouting(db, "ann_1"), null);
 });
 
+test("a successful late send cannot reassign closed feedback", () => {
+  const db = freshDb();
+  seed(db);
+  const claim = claimStagedAnnotations(db, { annotationIds: ["ann_1"], threadId: "thr_T" });
+  if (claim.outcome !== "claimed") assert.fail("expected a claim");
+  setAnnotationStatus(db, { annotationId: "ann_1", status: "resolved", by: "agent" });
+  assert.equal(
+    completeDispatch(db, claim.dispatch.id, { reappearAfterTurn: "awaiting-finish" }),
+    0,
+  );
+  assert.equal(getAnnotationRouting(db, "ann_1"), null);
+  assert.deepEqual(readRecoverySnapshot(db).threadIds, []);
+});
+
 test("an assigned annotation can be staged again", () => {
   const db = freshDb();
   seed(db);
@@ -554,7 +568,7 @@ test("staging again drops the first thread's turn, so its end cannot take the an
   assert.equal(assignedThread(db), "thr_C");
 });
 
-test("recovery leaves a turn assignment rewritten after its snapshot", async () => {
+test("recovery leaves a new dispatch to the same thread in the same millisecond", () => {
   const db = freshDb();
   seed(db);
   send(db, "thr_T", "awaiting-finish");
@@ -563,11 +577,15 @@ test("recovery leaves a turn assignment rewritten after its snapshot", async () 
   // While recovery looks thr_T up, its turn ends and the annotation is sent
   // there again: same annotation and thread, a newer turn.
   assert.equal(restageTurnAssignments(db, "thr_T"), 1);
-  await new Promise((resolve) => setTimeout(resolve, 5));
   send(db, "thr_T", "awaiting-finish");
+  db.prepare("UPDATE annotation_turn_assignments SET updated_at = ?").run(
+    snapshot.assignments[0]!.updatedAt,
+  );
 
   const result = recoverInterruptedTurnAssignments(db, snapshot);
   assert.deepEqual(result, { restaged: 0, orphaned: 0, keptThreads: 0 });
+  const missing = recoverInterruptedTurnAssignments(db, snapshot, { missing: new Set(["thr_T"]) });
+  assert.equal(missing.orphaned, 0);
   assert.equal(assignedThread(db), "thr_T");
   assert.deepEqual(turnAssignmentThreadIds(db), ["thr_T"]);
 });

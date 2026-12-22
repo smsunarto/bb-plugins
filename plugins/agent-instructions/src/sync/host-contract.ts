@@ -126,6 +126,7 @@ export const syncHostMethods = {
                 base64: z.string(),
                 /** Current sha256 expected on the host (null when creating); mismatch refuses overwrite. */
                 expectedSha256: sha256Schema.nullable(),
+                expectedExecutable: z.boolean().nullable(),
               })
               .strict(),
           )
@@ -136,6 +137,7 @@ export const syncHostMethods = {
               .object({
                 path: syncPathSchema,
                 expectedSha256: sha256Schema,
+                expectedExecutable: z.boolean(),
               })
               .strict(),
           )
@@ -153,6 +155,8 @@ export const syncHostMethods = {
       .strict(),
   },
 };
+
+export type MirrorOps = z.infer<typeof syncHostMethods.mirrorApplyOps.input>;
 
 export const syncHostSignals = {
   mirrorChanged: {

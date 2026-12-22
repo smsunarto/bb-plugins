@@ -25,7 +25,7 @@ export interface Marker {
   priority?: Priority;
 }
 
-const MARKER_PATTERN = /<!--\s*slopcop:([^>]*?)\s*-->/;
+const MARKER_PATTERN = /<!--\s*slopcop:([^<>]*)-->/g;
 
 /** Values are constrained so a rule name can never break out of the marker. */
 function sanitize(value: string): string {
@@ -44,8 +44,10 @@ export function buildMarker(marker: Marker): string {
 }
 
 export function parseMarker(body: string): Marker | null {
-  const match = MARKER_PATTERN.exec(body);
-  if (match === null) return null;
+  // decorateBody appends the authoritative marker after any quoted comments.
+  let match: RegExpMatchArray | undefined;
+  for (const candidate of body.matchAll(MARKER_PATTERN)) match = candidate;
+  if (!match) return null;
   const fields = new Map<string, string>();
   for (const pair of match[1]!.trim().split(/\s+/)) {
     const eq = pair.indexOf("=");

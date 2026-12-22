@@ -10,6 +10,7 @@ import { useId, useState } from "react";
 import { cn } from "@/lib/utils";
 import { finiteNumber, list, optionalText, text, tone, type Props } from "../values";
 import {
+  axisLabels,
   barPath,
   CHAR_WIDTH,
   ChartPath,
@@ -31,7 +32,7 @@ import {
   withUnit,
   type Series,
 } from "./chartKit";
-import { niceStep, percentages, pieSlices, stackSeries, trendLabel, type Segment } from "./chartMath";
+import { niceScale, percentages, pieSlices, scaleFraction, stackSeries, trendLabel, type Segment } from "./chartMath";
 import { BoxChart, FunnelChart, HeatmapChart, HistogramChart, RadarChart, ScatterChart } from "./chartTypes";
 import { CHART_DRAW_MS, FADE, type Entrance } from "./motion";
 
@@ -147,17 +148,14 @@ function XYChart({
   const dataHigh = Math.max(...values);
   const dataLow = Math.min(...values);
   const keepZero = type !== "line" || dataLow <= 0 || dataLow < dataHigh * 0.5;
-  const span = (keepZero ? Math.max(dataHigh, 0) - Math.min(dataLow, 0) : dataHigh - dataLow) || Math.abs(dataHigh) || 1;
-  const step = niceStep(span / 4);
-  const ceiling = Math.ceil((keepZero ? Math.max(dataHigh, 0) : dataHigh) / step) * step || step;
-  const bottom = Math.floor((keepZero ? Math.min(dataLow, 0) : dataLow) / step) * step;
-  const ticks = Array.from({ length: Math.round((ceiling - bottom) / step) + 1 }, (_, i) => bottom + i * step);
-  const tickLabels = ticks.map((tick) => withUnit(COMPACT_FORMAT.format(tick), unit));
+  const scale = niceScale(dataLow, dataHigh, 4, keepZero);
+  const { min: bottom, max: ceiling, ticks } = scale;
+  const tickLabels = axisLabels(ticks).map((label) => withUnit(label, unit));
 
   const padLeft = Math.max(...tickLabels.map((label) => label.length)) * CHAR_WIDTH + 10;
   const plotWidth = Math.max(1, width - padLeft - PAD_RIGHT);
   const height = PAD_TOP + PLOT_HEIGHT + PAD_BOTTOM;
-  const y = (value: number) => PAD_TOP + ((ceiling - value) / (ceiling - bottom)) * PLOT_HEIGHT;
+  const y = (value: number) => PAD_TOP + (1 - scaleFraction(value, scale)) * PLOT_HEIGHT;
   const zero = y(Math.min(Math.max(0, bottom), ceiling));
   const band = plotWidth / count;
   const center = (index: number) => padLeft + band * (index + 0.5);

@@ -345,6 +345,18 @@ export function historyReducer(history: History, action: HistoryAction): History
     return history;
   }
   const merge = action.type === "change" ? action.merge : undefined;
-  if (merge !== undefined && merge === history.merge) return { ...history, present, future: [] };
+  if (merge !== undefined && merge === history.merge) {
+    // Opposing nudges can cancel the whole group. Drop its snapshot and
+    // end the group so a later nudge starts a fresh undo step.
+    const origin = history.past.at(-1);
+    if (
+      origin &&
+      present.length === origin.length &&
+      present.every((shape, index) => shape === origin[index] || sameShape(shape, origin[index]!))
+    ) {
+      return { past: history.past.slice(0, -1), present: origin, future: [] };
+    }
+    return { ...history, present, future: [] };
+  }
   return { past: [...history.past, history.present], present, future: [], merge };
 }

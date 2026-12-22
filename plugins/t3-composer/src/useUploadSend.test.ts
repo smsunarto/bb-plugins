@@ -47,6 +47,20 @@ describe("send after upload", () => {
     await act(async () => {});
     expect(submit).not.toHaveBeenCalled();
   });
+  it.each(["new-id", "reused-id"])(
+    "cancels on a pending replacement with the same count (%s)",
+    async (mode) => {
+      const { update, result, submit } = setup(halfway);
+      update({
+        ...halfway,
+        pendingUploads: [{ id: mode === "new-id" ? "other" : "two", file: new File([], "two") }],
+      });
+      expect(result.current.queued).toBe(false);
+      update({ items });
+      await act(async () => {});
+      expect(submit).not.toHaveBeenCalled();
+    },
+  );
   it("drops the old intent but accepts a fresh Enter after remount", async () => {
     const first = setup();
     first.unmount();

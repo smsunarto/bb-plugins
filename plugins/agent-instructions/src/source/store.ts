@@ -837,7 +837,10 @@ class FileSourceStore {
     const nextTrash = await this.trash.readMeta(this.deleted);
     const trashChanged = hasTrashChanged(this.deleted, nextTrash);
     const manifestChanged = !sameManifest(walked.manifest, this.currentManifest);
-    if (!manifestChanged && !trashChanged) return UNCHANGED_RELOAD;
+    // The initial empty manifest is not evidence that an empty rules folder
+    // matches the last revision. All rules may have been removed while offline.
+    const restoring = !this.booted && this.persistedRulesHash !== null;
+    if (!manifestChanged && !trashChanged && !restoring) return UNCHANGED_RELOAD;
 
     const keepFile = (key: string) => Object.hasOwn(walked.manifest, key);
     this.caches.docCache.prune(keepFile);
@@ -874,7 +877,10 @@ class FileSourceStore {
     );
 
     const nextRulesJson = JSON.stringify(nextRules);
-    const rulesChanged = nextRulesJson !== JSON.stringify(this.loadedRules);
+    const nextRulesHash = sha256Bytes(nextRulesJson);
+    const rulesChanged = restoring
+      ? nextRulesHash !== this.persistedRulesHash
+      : nextRulesJson !== JSON.stringify(this.loadedRules);
     const catalogChanged = hasCatalogChanged(
       { docs: this.loadedDocs, skills: this.loadedSkills, conflicts: this.loadedConflicts },
       { docs: nextDocs, skills: nextSkills, conflicts: nextConflicts },
@@ -891,21 +897,17 @@ class FileSourceStore {
 
     if (catalogChanged) this.currentRevision++;
     if (rulesChanged) {
-      const nextRulesHash = sha256Bytes(nextRulesJson);
-      // On boot, keep persisted rulesRevision when rules match what was saved before reload.
-      if (this.booted || this.persistedRulesHash !== nextRulesHash) {
-        this.rulesRevision++;
-        this.persistedRulesHash = nextRulesHash;
-        // A blocked store writes nothing to disk, its revision bookkeeping included.
-        if (this.restoreBlockedReason === null)
-          await writePersistedRevisions(
-            this.revisionsPath,
-            this.tmpDir,
-            this.rulesRevision,
-            nextRulesHash,
-            this.bb.log,
-          );
-      }
+      this.rulesRevision++;
+      this.persistedRulesHash = nextRulesHash;
+      // A blocked store writes nothing to disk, its revision bookkeeping included.
+      if (this.restoreBlockedReason === null)
+        await writePersistedRevisions(
+          this.revisionsPath,
+          this.tmpDir,
+          this.rulesRevision,
+          nextRulesHash,
+          this.bb.log,
+        );
     }
 
     const changed = catalogChanged || rulesChanged || manifestChanged;

@@ -38,6 +38,35 @@ test("applies the selected UI font and restores the prior property", () => {
   expect(style.getPropertyPriority("--bb-monokai-ui-font")).toBe("important");
 });
 
+test("a later font or priority change belongs to the writer that made it", () => {
+  const property = "--bb-monokai-ui-font";
+  for (const change of ["value", "priority", "remove"]) {
+    const style = new MemoryStyle();
+    style.setProperty(property, "initial");
+    const restore = applyUiFontPreference(style, "SF Pro");
+    if (change === "remove") style.removeProperty(property);
+    if (change === "value") style.setProperty(property, "external");
+    if (change === "priority")
+      style.setProperty(property, style.getPropertyValue(property), "important");
+    const value = style.getPropertyValue(property);
+    const priority = style.getPropertyPriority(property);
+    restore();
+    expect(style.getPropertyValue(property)).toBe(value);
+    expect(style.getPropertyPriority(property)).toBe(priority);
+  }
+});
+
+test("a repeated disposer leaves an identical later font alone", () => {
+  const style = new MemoryStyle();
+  const restore = applyUiFontPreference(style, "SF Pro");
+  restore();
+  const finish = applyUiFontPreference(style, "SF Pro");
+  restore();
+  expect(style.getPropertyValue("--bb-monokai-ui-font")).toContain("SF Pro");
+  finish();
+  expect(style.getPropertyValue("--bb-monokai-ui-font")).toBe("");
+});
+
 test("normalizes an invalid value to Inter and removes an initially absent property", () => {
   const style = new MemoryStyle();
   const restore = applyUiFontPreference(style, false);

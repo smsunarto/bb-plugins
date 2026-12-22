@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ASSET_READ_AHEAD, inlineLocalAssets, type LocalAsset } from "./assets";
+import { ASSET_READ_AHEAD, inlineLocalAssets, MAX_INLINED_ASSETS, type LocalAsset } from "./assets";
 
 const PNG: LocalAsset = { bytes: Buffer.from("png"), mimeType: "image/png" };
 const PNG_URL = `data:image/png;base64,${Buffer.from("png").toString("base64")}`;
@@ -144,7 +144,48 @@ describe("inlineLocalAssets", () => {
     });
 
     expect(output).toMatch(/^<link href="data:text\/css;[^"]+" rel="stylesheet">$/);
-    expect(files.reads.length).toBeLessThanOrEqual(6);
+    expect(files.reads).toEqual(["a.css", "b.css"]);
+  });
+
+  it("shares one read and byte charge across references to the same source", async () => {
+    const files = workspace({ "one.css": "a{}" });
+    const html = '<link href="one.css" rel="stylesheet"><img src="one.css">';
+    const output = await inlineLocalAssets(html, {
+      file: "index.html",
+      read: files.read,
+      maxBytes: 3,
+    });
+    expect(files.reads).toEqual(["one.css"]);
+    expect(output).toContain('href="data:text/css;');
+    expect(output).toContain('src="data:text/plain;');
+  });
+
+  it("includes nested imports in the physical read limit and drains every speculative read", async () => {
+    const html = Array.from(
+      { length: MAX_INLINED_ASSETS },
+      (_, i) => `<link rel="stylesheet" href="s${i}.css">`,
+    ).join("");
+    const reads: string[] = [];
+    let active = 0;
+    let peak = 0;
+    const output = await inlineLocalAssets(html, {
+      file: "page.html",
+      maxBytes: 300,
+      read: async (file) => {
+        reads.push(file);
+        peak = Math.max(peak, ++active);
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        active--;
+        const css = file.startsWith("s") ? `@import "child-${file}";` : "a{}";
+        return { bytes: Buffer.from(css), mimeType: "text/css" };
+      },
+    });
+    expect(active).toBe(0);
+    expect(peak).toBeLessThanOrEqual(ASSET_READ_AHEAD + 1);
+    expect(reads).toHaveLength(MAX_INLINED_ASSETS);
+    expect(new Set(reads).size).toBe(reads.length);
+    expect(reads).toContain("child-s0.css");
+    expect(output).toContain('href="s255.css"');
   });
 
   it("overlaps reads up to the read-ahead window and spends the budget in page order", async () => {

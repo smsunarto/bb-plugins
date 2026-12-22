@@ -19,7 +19,12 @@ const key = z
   .brand<"key">();
 const status = z.enum(["backlog", "todo", "in_progress", "in_review", "done", "canceled"]);
 const priority = z.enum(["urgent", "high", "medium", "low", "none"]);
-const bound = { organizationId: uuid.brand<"organization">(), teamId };
+// Linear also returns opaque workspace keys. Only UUIDs are case-insensitive.
+const uuidPattern = z.regexes.uuid();
+export const organizationKey = text.overwrite((value) =>
+  uuidPattern.test(value) ? value.toLowerCase() : value,
+);
+const bound = { organizationId: organizationKey.brand<"organization">(), teamId };
 const target = { ...bound, taskId: issue };
 const read = { consistency: z.enum(["snapshot", "fresh"]) };
 const windowArgs = { limit: z.int().min(1).max(500), cursor: cursor.optional() };
