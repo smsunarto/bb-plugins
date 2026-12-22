@@ -1558,7 +1558,7 @@ describe.each([
     }));
     const overview = surface.startsWith("overview");
     const related = surface === "related note";
-    // The second file fails at once: the server refuses to describe it.
+    // The second file fails at once: Captain does not serve its address.
     const loading = count > 1 ? count - 1 : count;
     const queue = surface.endsWith("ship")
       ? { asks: [{ ...ship, evidence }] }
@@ -1566,10 +1566,10 @@ describe.each([
           asks: related ? grouped.asks : [],
           notes: [{ ...grouped.notes[0]!, noteKind: "blocker" as const, evidence }],
         };
-    const reportPreview = vi.fn(({ id }: { id: string }) => {
-      if (id === "file1") throw new Error("Refused");
-      return A.previewImage;
-    });
+    const reportPreview = vi.fn(({ id }: { id: string }) => ({
+      ...A.previewImage,
+      ...(id === "file1" && { url: "/elsewhere" }),
+    }));
     const body = await capture(
       (overview ? renderOverview : renderBanner)(queue, { ...A.previewRpc, reportPreview }),
       async (slot) => {

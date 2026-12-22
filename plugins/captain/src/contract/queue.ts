@@ -70,13 +70,11 @@ export type TaskSession = z.infer<typeof taskSessionSchema>;
  * A file of a report. Holds only these two fields: an app bundle from before BBP-157, still
  * open in a client, sends the whole ref back and refuses any field it does not know.
  */
-const evidenceRefSchema = z.object({ token: z.string(), id: z.string() });
+const evidenceRefSchema = z.object({ token: z.string(), id: z.string() }).strict();
 export type EvidenceRef = z.infer<typeof evidenceRefSchema>;
-const fileChipSchema = z.object({
-  fileName: z.string(),
-  mime: z.string(),
-  size: z.number().nullable(),
-});
+const fileChipSchema = z
+  .object({ fileName: z.string(), mime: z.string(), size: z.number().nullable() })
+  .strict();
 export type FileChip = z.infer<typeof fileChipSchema>;
 const evidenceFields = {
   evidence: z.array(evidenceRefSchema).optional(),

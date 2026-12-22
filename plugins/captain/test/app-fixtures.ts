@@ -290,6 +290,8 @@ export function cleanupBannerTest(): void {
 
 type ListOf<T> = T[] | (() => T[]);
 type RenderBannerOptions = {
+  /** Skips the contract check of each reply, as the client does. */
+  unchecked?: boolean;
   threadId?: string;
   captains?: string[];
   asks?: ListOf<QueueItem>;
@@ -338,8 +340,8 @@ export const renderCaptainSlot = (
     slot as never,
     props as never,
     {
-      ...options,
       experimental_rpcContract: captainContract,
+      ...options,
     } as never,
   );
 
@@ -358,6 +360,7 @@ export function renderCaptainBanner(banner: CaptainSlots["banner"], o: RenderBan
       experimental_panel: { openTab: () => true },
       openUrl: o.openUrl ?? (() => true),
       rpc: buildBannerRpc(o) as never,
+      ...(o.unchecked && { experimental_rpcContract: undefined }),
       ...(o.pluginId !== undefined && { pluginId: o.pluginId }),
       ...(o.context !== undefined && { context: o.context }),
       ...(o.sdk !== undefined && { sdk: o.sdk as never }),

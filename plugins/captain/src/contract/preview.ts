@@ -6,10 +6,10 @@ export const PREVIEW_LIMIT = 2 * 1024 * 1024;
 export const PREVIEW_FAILED = "Could not load image. Retry the attachment preview.";
 
 /**
- * The status comes from the sign-in (401) or a proxy (502 and up) in front of bb, or from
- * bb while the plugin restarts (503). It says nothing about the file.
+ * The status says nothing about the file. It comes from the sign-in (401), from bb while
+ * the plugin reloads (500 or 503), or from a proxy in front of bb (502 and up).
  */
-export const answeredElsewhere = (status: number) => status === 401 || status >= 502;
+export const notAboutFile = (status: number) => status === 401 || status >= 500;
 
 /** Why a client could not show an image. Saved and logged, so only these exact texts pass. */
 export const previewFailure = z.union([
@@ -17,6 +17,6 @@ export const previewFailure = z.union([
   z
     .string()
     .regex(/^HTTP [1-5][0-9]{2}$/u)
-    .refine((reason) => !answeredElsewhere(Number(reason.slice(5)))),
+    .refine((reason) => !notAboutFile(Number(reason.slice(5)))),
 ]);
 export type PreviewFailure = z.infer<typeof previewFailure>;

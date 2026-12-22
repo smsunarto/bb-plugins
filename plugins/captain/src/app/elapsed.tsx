@@ -2,7 +2,8 @@
  * A live elapsed time for a working crew row. Every row shares one
  * one-second clock, which runs only while a row shows and the page is visible.
  * A surface that stays mounted while hidden, such as the Overview tab, wraps
- * its rows in `ClockLive value={visible}` so they stop the clock.
+ * its rows in `SurfaceLive value={visible}` so they stop the clock. Report files in
+ * it stop retrying too.
  */
 import { createContext, useContext, useSyncExternalStore } from "react";
 import { cn } from "@bb-plugins/ui/utils";
@@ -53,8 +54,8 @@ function useMinutesSince(at: number): number {
   return useSyncExternalStore(subscribe, () => Math.floor(Math.max(0, now - at) / 60_000));
 }
 
-/** False while the surface holding crew clocks is hidden: they render nothing. */
-export const ClockLive = createContext(true);
+/** False while the surface around it is hidden: crew clocks render nothing, report files stop retrying. */
+export const SurfaceLive = createContext(true);
 
 /** `4m 05s` since `since`, ticking; fixed-width digits so the row does not shift. */
 export function Elapsed({ since, className }: { since: number; className?: string }) {
@@ -108,7 +109,7 @@ export function CrewClock({
   compact?: boolean;
   className?: string;
 }) {
-  const live = useContext(ClockLive);
+  const live = useContext(SurfaceLive);
   if (!live) return null;
   if (crew.state === "working" && crew.since != null) {
     return <Elapsed since={crew.since} className={className} />;

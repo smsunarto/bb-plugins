@@ -1,6 +1,6 @@
 import { readFile, rm, writeFile } from "node:fs/promises";
 import { expect, test, vi } from "vitest";
-import type { AskItem, NoteItem } from "../contract/queue.ts";
+import { noteItemSchema, type AskItem, type NoteItem } from "../contract/queue.ts";
 import { z } from "zod";
 import { evidenceFiles } from "./report-files.ts";
 import { PREVIEW_FAILED, PREVIEW_LIMIT } from "../contract/preview.ts";
@@ -60,14 +60,14 @@ const key = (id: number) => "preview:" + uuid(id);
 
 test("a failure saves and logs its reason, and the banner says one short thing", async () => {
   const s = await reportWithImages();
-  await s.fails(81, "HTTP 500");
+  await s.fails(81, "HTTP 410");
   await s.fails(82, "decode failed");
   expect(s.saved()).toEqual({
-    [key(81)]: "Could not load image: HTTP 500",
+    [key(81)]: "Could not load image: HTTP 410",
     [key(82)]: "Could not load image: decode failed",
   });
   expect(s.logged().map((e) => e.message)).toEqual([
-    `Report ${s.row} image ${uuid(81)} did not load: HTTP 500`,
+    `Report ${s.row} image ${uuid(81)} did not load: HTTP 410`,
     `Report ${s.row} image ${uuid(82)} did not load: decode failed`,
   ]);
   expect(JSON.stringify(s.logged())).not.toContain(s.file(81).token);
@@ -196,6 +196,7 @@ test.each([
   ["an exponent", "HTTP 5e2"],
   // Something in front of bb answered, or its plugin was restarting.
   ["a sign-in", "HTTP 401"],
+  ["a call cut off", "HTTP 500"],
   ["a proxy's 502", "HTTP 502"],
   ["a restart's 503", "HTTP 503"],
   ["a proxy's 504", "HTTP 504"],
@@ -208,10 +209,10 @@ test.each([
   expect(s.saved()).toEqual({});
   expect(s.logged()).toEqual([]);
   await s.fails(81, "HTTP 100");
-  await s.fails(82, "HTTP 501");
+  await s.fails(82, "HTTP 499");
   expect(Object.values(s.saved())).toEqual([
     "Could not load image: HTTP 100",
-    "Could not load image: HTTP 501",
+    "Could not load image: HTTP 499",
   ]);
 });
 
@@ -234,6 +235,16 @@ test("a page still running the bundle from before BBP-157 can ask for its file c
     return ((await s.host.callRpc("reportPreview", sent)) as { kind: string }).kind;
   });
   expect(await Promise.all(kinds)).toEqual(["image", "file", "image"]);
+});
+
+test("a file's entry with a field older pages do not know is refused", () => {
+  const { shape } = noteItemSchema;
+  const entry = { token: "t", id: "one" };
+  const chip = { fileName: "one.png", mime: "image/png", size: null };
+  expect(shape.evidence.safeParse([entry]).success).toBe(true);
+  expect(shape.evidence.safeParse([{ ...entry, chip }]).success).toBe(false);
+  expect(shape.evidenceChips.safeParse([chip, null]).success).toBe(true);
+  expect(shape.evidenceChips.safeParse([{ ...chip, id: "one" }]).success).toBe(false);
 });
 
 test.each([

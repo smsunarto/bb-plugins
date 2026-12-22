@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, fireEvent, waitFor, within } from "@testing-library/react";
 import { experimental_PluginRpcCallError as PluginRpcCallError } from "@get-bb/plugin-sdk/app";
+import { useState } from "react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { PREVIEW_LIMIT } from "../contract/preview.ts";
 import type { FileChip } from "../contract/queue.ts";
@@ -8,7 +9,8 @@ import * as A from "../../test/app-fixtures.ts";
 
 const { CAPTAIN } = A;
 const { banner } = await A.loadCaptainSlots();
-const { clearPreviewCache } = await import("./report-preview.tsx");
+const { clearPreviewCache, ReportPreview } = await import("./report-preview.tsx");
+const { SurfaceLive } = await import("./elapsed.tsx");
 
 const EVIDENCE = "/api/v1/plugins/captain/http/evidence?captainId=c&token=t&id=";
 const image = (id: string) => ({ ...A.previewImage, url: EVIDENCE + id });
@@ -43,6 +45,7 @@ function mount(
   {
     check = answers(200) as () => Promise<Response>,
     reportPreview = (({ id }) => image(id)) as (i: Id) => unknown,
+    unchecked = false,
   } = {},
 ) {
   const status = vi.spyOn(globalThis, "fetch").mockImplementation(check);
@@ -60,6 +63,7 @@ function mount(
     asks: second ? [{ ...A.makeAsk(), task: "BBP-12" }] : [],
     notes: second ? [first!, second] : [first!],
     rpc: { ...A.previewRpc, reportPreview },
+    unchecked,
   });
   return { ...view, status, results: () => view.inputsOf("reportPreviewResult") };
 }
@@ -186,7 +190,8 @@ test("a chip links its file once known, and offers Retry when the server cannot 
       return file;
     },
   });
-  const chip = (await view.slot.findByText("Retry")).closest("button")!;
+  await failFor(view, 6);
+  const chip = view.slot.getByText("Retry").closest("button")!;
   expect(chip.textContent).toBe("log.txtRetry");
   up = true;
   fireEvent.click(chip);
@@ -254,6 +259,27 @@ const lostCall = () => {
 test.each<[string, () => unknown, () => Promise<Response>]>([
   ["the call finds no server", lostCall, lost],
   [
+    "a reload cuts the call off",
+    () => {
+      throw refused("handler_error", 500);
+    },
+    answers(500, "application/json"),
+  ],
+  [
+    "the plugin is not running",
+    () => {
+      throw refused("plugin_not_running");
+    },
+    lost,
+  ],
+  [
+    "the call fails for no known reason",
+    () => {
+      throw new Error("Refused");
+    },
+    lost,
+  ],
+  [
     "the plugin is restarting",
     () => {
       throw refused("plugin_not_running", 503);
@@ -268,6 +294,7 @@ test.each<[string, () => unknown, () => Promise<Response>]>([
     answers(401, "text/html"),
   ],
   ["the image finds no server", () => image("one"), lost],
+  ["a reload cuts the image off", () => image("one"), answers(500, "application/json")],
   ["a proxy answers 502", () => image("one"), answers(502)],
   ["a proxy answers 503", () => image("one"), answers(503)],
   ["a proxy answers 504", () => image("one"), answers(504)],
@@ -326,6 +353,83 @@ test.each<[string, boolean]>([
   await saved(view, result("one"));
 });
 
+test.each([
+  ["the first call", false],
+  ["the first call after Retry", true],
+])("coming online while %s hangs starts over", async (_, tapped) => {
+  let mode: "fails" | "hangs" | "works" = tapped ? "fails" : "hangs";
+  const view = mount([["one"]], {
+    reportPreview: ({ id }) =>
+      mode === "works" ? image(id) : mode === "hangs" ? never() : lostCall(),
+  });
+  if (tapped) {
+    await failFor(view, 6);
+    mode = "hangs";
+    fireEvent.click(view.slot.getByText("Retry"));
+  }
+  const asked = tapped ? 4 : 1;
+  await waitFor(() => expect(view.inputsOf("reportPreview")).toHaveLength(asked));
+  mode = "works";
+  await comeOnline();
+  fireEvent.load(await find(view));
+  await saved(view, result("one"));
+  expect(view.inputsOf("reportPreview")).toHaveLength(asked + 1);
+});
+
+/** Whether the browser says the page is on screen. */
+const showPage = (state: "visible" | "hidden") =>
+  act(async () => {
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue(state);
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+
+test("a hidden page stops trying, and tries at once when it shows again", async () => {
+  let up = false;
+  const view = mount([["one"]], { reportPreview: ({ id }) => (up ? image(id) : lostCall()) });
+  await failFor(view, 10);
+  await showPage("hidden");
+  const asked = view.inputsOf("reportPreview").length;
+  await advance(60 * 60_000);
+  expect(view.inputsOf("reportPreview")).toHaveLength(asked);
+  up = true;
+  await showPage("visible");
+  fireEvent.load(await find(view));
+  await saved(view, result("one"));
+  expect(view.inputsOf("reportPreview")).toHaveLength(asked + 1);
+});
+
+test("a surface that hides, such as the Overview tab, stops its files trying", async () => {
+  let up = false;
+  function Surface() {
+    const [live, setLive] = useState(true);
+    return (
+      <SurfaceLive value={live}>
+        <button type="button" onClick={() => setLive(!live)}>
+          Switch tab
+        </button>
+        <ReportPreview captainId={CAPTAIN} files={{ evidence: [ref("one")] }} />
+      </SurfaceLive>
+    );
+  }
+  const slot = A.renderCaptainSlot({ component: Surface } as never, {} as never, {
+    rpc: {
+      ...A.previewRpc,
+      reportPreview: ({ id }: Id) => (up ? image(id) : lostCall()),
+    } as never,
+  });
+  const asked = () => A.ui.inputsOf(slot, "reportPreview").length;
+  for (let i = 0; i < 10; i++) await advance(1000);
+  const before = asked();
+  expect(before).toBeGreaterThanOrEqual(3);
+  fireEvent.click(slot.getByText("Switch tab"));
+  await advance(60 * 60_000);
+  expect(asked()).toBe(before);
+  up = true;
+  fireEvent.click(slot.getByText("Switch tab"));
+  fireEvent.load(await slot.findByAltText("Report evidence 1 of 1"));
+  expect(asked()).toBe(before + 1);
+});
+
 test.each<[string, () => Promise<Response>]>([
   [
     "a sign-in redirect",
@@ -334,6 +438,7 @@ test.each<[string, () => Promise<Response>]>([
       ({ type: "opaqueredirect", status: 0, headers: new Headers(), body: null }) as Response,
   ],
   ["an HTML page", answers(200, "text/html; charset=utf-8")],
+  ["an HTML page in capitals", answers(200, "TEXT/HTML; charset=utf-8")],
   ["the sign-in page", answers(401, "text/html; charset=utf-8")],
   ["the sign-in error", answers(401, "application/json")],
 ])("%s in place of an image is not saved as the image's failure", async (_, check) => {
@@ -415,12 +520,15 @@ test("Retry looks the same on a tile and on a chip, and the tile keeps its frame
   const frame = tile(view, "1 of 2").className;
   await failImage(view, "1 of 2");
   const button = await view.slot.findByLabelText("Retry evidence 1 of 2");
-  expect(button.className).toBe(frame);
+  const parts = (text: string) => text.split(" ").filter((c) => !/bg-|hover:/u.test(c));
+  expect(parts(button.className)).toEqual(parts(frame));
   const labels = view.slot.getAllByText("Retry");
   expect(labels).toHaveLength(2);
   for (const label of labels) {
     expect(label.className).toContain("text-warning-text");
     expect(label.className).not.toContain("text-muted-foreground");
+    // Amber is under 4.5:1 on a fill in bb's light theme.
+    expect(label.closest("button")!.className).not.toContain("bg-");
   }
 });
 
@@ -509,11 +617,16 @@ test.each([
   ["empty", 0],
   ["of a negative size", -1],
   ["of a fractional size", 1.5],
-  ["of no size", undefined],
-  ["of a size that is not a number", Number.NaN],
+  ["of no size", null],
+  ["of a size that is not a number", "68"],
 ])("an image declared %s is refused before any request", async (_, size) => {
-  const view = mount([["one"]], { reportPreview: () => ({ ...image("one"), size }) });
+  // The server checks its reply, the client does not.
+  const view = mount([["one"]], {
+    reportPreview: () => ({ ...image("one"), size }),
+    unchecked: true,
+  });
   await view.slot.findByText("Retry");
   expect(view.slot.queryByRole("img")).toBeNull();
   expect(view.status).not.toHaveBeenCalled();
+  await saved(view, result("one", "not allowed"));
 });

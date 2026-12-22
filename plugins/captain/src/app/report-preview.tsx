@@ -1,14 +1,13 @@
 import { Icon } from "@bb-plugins/ui/icon";
 import { useDeckPreview } from "./triage-deck.tsx";
-import { useEffect, useRef, useState } from "react";
-import {
-  experimental_ImageLightbox as ImageLightbox,
-  experimental_PluginRpcCallError as PluginRpcCallError,
-} from "@get-bb/plugin-sdk/app";
+import { useContext, useEffect, useRef, useState } from "react";
+import { experimental_ImageLightbox as ImageLightbox } from "@get-bb/plugin-sdk/app";
+import { usePageVisible } from "./banner-actions.tsx";
+import { SurfaceLive } from "./elapsed.tsx";
 import { FOCUS_OUTLINE } from "./banner-tokens.ts";
 import { useCaptainMutation } from "./rpc-hooks.ts";
 import type { Evidence, EvidenceRef, FileChip as Chip } from "../contract/queue.ts";
-import { answeredElsewhere, PREVIEW_LIMIT, type PreviewFailure } from "../contract/preview.ts";
+import { notAboutFile, PREVIEW_LIMIT, type PreviewFailure } from "../contract/preview.ts";
 
 function allowed(url: string | null) {
   return url?.startsWith("/api/v1/plugins/captain/http/evidence?") ||
@@ -26,7 +25,7 @@ const cacheKey = (captainId: string, ref: EvidenceRef) => `${captainId}:${ref.to
 
 /** After the first and the second failed try. */
 const WAITS_MS = [1000, 4000];
-/** After every later one, until the server answers. */
+/** After every later one, until the server answers. Paused while nobody can see the file. */
 const OUTAGE_WAIT_MS = 15_000;
 type Step = "loading" | "waiting" | "checking" | "failed" | "ready";
 type State = {
@@ -39,14 +38,7 @@ type State = {
 };
 const FRESH: State = { step: "loading", tries: 0, file: null, answered: false };
 
-/** The bb server was not reached, or something in front of it answered instead. */
-const unreached = (error: unknown) =>
-  error instanceof PluginRpcCallError &&
-  (error.code === "transport_error" ||
-    error.code === "invalid_response" ||
-    answeredElsewhere(error.status ?? 0));
-
-/** The status behind a failed `<img>`, which does not say. Null when the server was not reached. */
+/** The status behind a failed `<img>`, which does not say. Null when it is not about the image. */
 const statusOf = (url: string, signal: AbortSignal) =>
   fetch(url, {
     redirect: "manual",
@@ -55,15 +47,17 @@ const statusOf = (url: string, signal: AbortSignal) =>
     ({ status, type, headers, body }) => {
       void body?.cancel();
       // A sign-in redirect, or a page where the image should be.
-      const page = type === "opaqueredirect" || headers.get("Content-Type")?.includes("text/html");
-      return page || answeredElsewhere(status) ? null : status;
+      const page =
+        type === "opaqueredirect" || /text\/html/iu.test(headers.get("Content-Type") ?? "");
+      return page || notAboutFile(status) ? null : status;
     },
     () => null,
   );
 
 /**
  * One file in one place. A try asks the server what the file is, then an `<img>` loads
- * it. Nothing interrupts a try: a slow image keeps its one request.
+ * it. Nothing interrupts a try: a slow image keeps its one request. Only an answer about
+ * the image itself fails the file. Anything else is an outage, and the file keeps trying.
  */
 function useFile(captainId: string, ref: EvidenceRef, start?: Loaded) {
   const { token, id } = ref;
@@ -77,10 +71,14 @@ function useFile(captainId: string, ref: EvidenceRef, start?: Loaded) {
   const report = useCaptainMutation("reportPreviewResult").mutate;
   const save = (result: { loaded: true } | { loaded: false; reason: PreviewFailure }) =>
     void report({ captainId, token, id, ...result }).catch(() => undefined);
+  const visible = usePageVisible();
+  const live = useContext(SurfaceLive) && visible;
+  // A new object each time: React ignores the one it holds, so a hung first call would stay.
+  const restart = () => setState({ ...FRESH });
   const wait = () => setState({ ...FRESH, step: "waiting", tries: tries + 1 });
-  function fail(reason: PreviewFailure | null) {
+  function fail(reason: PreviewFailure) {
     setState({ ...state, step: "failed" });
-    if (reason) save({ loaded: false, reason });
+    save({ loaded: false, reason });
   }
 
   async function ask(signal: AbortSignal) {
@@ -95,10 +93,8 @@ function useFile(captainId: string, ref: EvidenceRef, start?: Loaded) {
         setState({ ...state, step: "ready", file: { url, chip: result } });
       else if (!url || !validSize(result.size)) fail("not allowed");
       else setState({ ...state, file: { url, chip: null } });
-    } catch (error) {
-      if (signal.aborted) return;
-      if (unreached(error)) wait();
-      else fail(null);
+    } catch {
+      if (!signal.aborted) wait();
     }
   }
   async function check(url: string, signal: AbortSignal) {
@@ -113,21 +109,24 @@ function useFile(captainId: string, ref: EvidenceRef, start?: Loaded) {
   useEffect(() => {
     const end = new AbortController();
     const { signal } = end;
-    let timer: ReturnType<typeof setTimeout> | undefined;
     if (step === "loading" && !file) void ask(signal);
     if (step === "checking") void check(file!.url!, signal);
-    if (step === "waiting")
-      timer = setTimeout(
-        () => setState({ ...state, step: "loading" }),
-        WAITS_MS[tries - 1] ?? OUTAGE_WAIT_MS,
-      );
-    if (!placed) window.addEventListener("online", () => setState(FRESH), { signal });
-    return () => {
-      clearTimeout(timer);
-      end.abort();
-    };
+    if (!placed) window.addEventListener("online", restart, { signal });
+    return () => end.abort();
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- each state runs its own step once
   }, [state]);
+  const again = () => setState({ ...state, step: "loading" });
+  useEffect(() => {
+    if (step !== "waiting" || !live) return;
+    const timer = setTimeout(again, WAITS_MS[tries - 1] ?? OUTAGE_WAIT_MS);
+    return () => clearTimeout(timer);
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- one wait for each state
+  }, [state, live]);
+  useEffect(() => {
+    // Back in view: try at once. A file that just mounted is never waiting.
+    if (step === "waiting" && live) again();
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- runs only when the view changes
+  }, [live]);
 
   return {
     step,
@@ -135,7 +134,7 @@ function useFile(captainId: string, ref: EvidenceRef, start?: Loaded) {
     placed,
     /** Shows Retry: the file failed, or the server has been away for longer than a moment. */
     failed: step === "failed" || (!placed && tries > WAITS_MS.length),
-    retry: () => setState(FRESH),
+    retry: restart,
     onLoad() {
       if (step !== "loading") return;
       setState({ ...state, step: "ready" });
@@ -151,8 +150,12 @@ function useFile(captainId: string, ref: EvidenceRef, start?: Loaded) {
   };
 }
 
-/** A failed file says Retry in the same ink, as a tile or as a chip. */
+/**
+ * A failed file keeps its frame and says Retry in amber, as a tile or as a chip. It drops
+ * the muted fill, on which the amber is under 4.5:1 in bb's light theme.
+ */
 const RETRY_INK = "text-warning-text";
+const RETRY_BOX = "hover:underline ";
 type ChipProps = { captainId: string; file: EvidenceRef; chip: Chip; start?: Loaded | undefined };
 function FileChip({ captainId, file, chip, start }: ChipProps) {
   const { file: loaded, failed, retry } = useFile(captainId, file, start);
@@ -164,7 +167,7 @@ function FileChip({ captainId, file, chip, start }: ChipProps) {
   const title =
     fileName + " · " + mime + " · " + label + (loaded && !url ? " · Unavailable locally" : "");
   const style =
-    "inline-flex min-h-8 min-w-0 max-w-full items-center gap-2 rounded-md border bg-muted px-2 text-xs max-md:min-h-11 pointer-coarse:min-h-11 ";
+    "inline-flex min-h-8 min-w-0 max-w-full items-center gap-2 rounded-md border px-2 text-xs max-md:min-h-11 pointer-coarse:min-h-11 ";
   const content = (
     <>
       <Icon name="FileText" aria-hidden className="size-4 shrink-0" />
@@ -183,7 +186,7 @@ function FileChip({ captainId, file, chip, start }: ChipProps) {
       <button
         type="button"
         title={title}
-        className={style + "hover:bg-accent " + FOCUS_OUTLINE}
+        className={style + RETRY_BOX + FOCUS_OUTLINE}
         onClick={retry}
       >
         {content}
@@ -195,18 +198,18 @@ function FileChip({ captainId, file, chip, start }: ChipProps) {
       target="_blank"
       rel="noopener noreferrer"
       title={title}
-      className={style + "hover:bg-accent " + FOCUS_OUTLINE}
+      className={style + "bg-muted hover:bg-accent " + FOCUS_OUTLINE}
     >
       {content}
     </a>
   ) : (
-    <span className={style} title={title}>
+    <span className={style + "bg-muted"} title={title}>
       {content}
     </span>
   );
 }
 
-const TILE = "size-16 shrink-0 overflow-hidden rounded-md border bg-muted";
+const TILE = "relative size-16 shrink-0 overflow-hidden rounded-md border ";
 type TileProps = {
   captainId: string;
   file: EvidenceRef;
@@ -230,7 +233,7 @@ function ImageTile({ captainId, file: ref, number, open, onReady, onChip }: Tile
     <button
       type="button"
       disabled={!ready && !failed}
-      className={TILE + " relative enabled:hover:opacity-90 " + FOCUS_OUTLINE}
+      className={TILE + (failed ? RETRY_BOX : "bg-muted enabled:hover:opacity-90 ") + FOCUS_OUTLINE}
       aria-label={(failed ? "Retry" : "Open") + " evidence " + number}
       onClick={(event) => (failed ? retry() : open(event.currentTarget))}
     >
