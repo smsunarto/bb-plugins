@@ -16,3 +16,13 @@ const SIDE_CHAT_DRAFT_KEY = "side-chat-composer-";
 export function isSideChatComposer(composer: Pick<PluginComposerApi, "key" | "scope">): boolean {
   return composer.scope.kind === "new-thread" && composer.key.includes(SIDE_CHAT_DRAFT_KEY);
 }
+
+/**
+ * Whether `element` is in a chat opened in Kitchen Sink's Side chats tab, which marks one with this
+ * attribute (`EnvironmentName` in plugins/kitchen-sink/src/app/side-chats/side-chats-tab.tsx). The
+ * tab can mount with the page, beside the thread composer that owns focus then, and asks for focus
+ * itself when the user opens a chat.
+ */
+export function isInOpenedSideChat(element: Element | null): boolean {
+  return element?.closest("[data-ks-side-chat-opened]") != null;
+}

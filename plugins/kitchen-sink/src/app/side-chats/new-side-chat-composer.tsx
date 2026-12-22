@@ -1,16 +1,15 @@
 import {
   experimental_NewThreadComposer as NewThreadComposer,
-  experimental_useEnvironment as useEnvironment,
   useComposers,
   type ComposerSelection,
   type NewThreadRequest,
   type PluginComposerApi,
 } from "@get-bb/plugin-sdk/app";
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { cn } from "@bb-plugins/ui/utils";
 import type { SideChatDefaults } from "../../shared/side-chats.ts";
-import { ENVIRONMENT_LABEL_VAR } from "./composer-styles.ts";
+import { SideChatTray } from "./side-chat-tray.tsx";
 
 /** The padding bb gives the composer at the foot of a chat, so one can replace the other in place. */
 const COMPOSER_FRAME = "mx-auto w-full max-w-[760px] shrink-0 px-4 pb-4 pt-2";
@@ -47,6 +46,14 @@ function openWith(parentThreadId: string, defaults: SideChatDefaults): KeptPicks
   const kept = keptPicks.get(parentThreadId);
   const current = kept && JSON.stringify(kept.defaults) === JSON.stringify(defaults);
   return { defaults, selection: current ? kept.selection : defaults };
+}
+
+function deferred(): { promise: Promise<void>; resolve: () => void } {
+  let resolve = () => {};
+  const promise = new Promise<void>((settle) => {
+    resolve = settle;
+  });
+  return { promise, resolve };
 }
 
 function appendToDraft(composer: PluginComposerApi, text: string): void {
@@ -94,7 +101,7 @@ export function NewSideChatComposer({
 }: {
   parentThreadId: string;
   defaults: SideChatDefaults;
-  /** Undefined until the user asks for a new side chat, so an opening tab takes no focus. */
+  /** Undefined unless the user asked for a new side chat, so an opening tab takes no focus. */
   focusRequest: number | undefined;
   /** Text to add to the draft, such as a question that could not be sent. */
   insertText: string | null;
@@ -106,6 +113,9 @@ export function NewSideChatComposer({
   const [seed, setSeed] = useState(() => openWith(parentThreadId, defaults));
   // A changed seed resets every picker, so new defaults are taken only while nobody has used it.
   if (seed.defaults !== defaults && !touched) setSeed(openWith(parentThreadId, defaults));
+
+  const [gone] = useState(deferred);
+  useEffect(() => gone.resolve, [gone]);
 
   const submittedRef = useRef(false);
   const keepSelection = useCallback(
@@ -121,18 +131,20 @@ export function NewSideChatComposer({
       await onSubmit(request);
       submittedRef.current = true;
       keptPicks.delete(parentThreadId);
+      // bb shows the question as being sent until this settles, and the chat that takes this
+      // composer's place is still loading.
+      await gone.promise;
     },
-    [onSubmit, parentThreadId],
+    [gone, onSubmit, parentThreadId],
   );
 
+  const [frame, setFrame] = useState<HTMLElement | null>(null);
   const { environmentId } = defaults;
-  const environment = useEnvironment(environmentId ?? "");
-  const environmentLabel = environment.status === "ready" ? environment.environment.label : "";
   return (
     <div
-      data-ks-side-chat-composer={environmentId ? "" : "no-environment"}
+      ref={setFrame}
+      data-ks-side-chat-composer=""
       className={COMPOSER_FRAME}
-      style={{ [ENVIRONMENT_LABEL_VAR]: JSON.stringify(environmentLabel) } as CSSProperties}
       onPointerDownCapture={touch}
       onKeyDownCapture={touch}
     >
@@ -147,6 +159,11 @@ export function NewSideChatComposer({
         defaultPermissionMode={seed.selection.permissionMode}
         focusRequest={focusRequest}
         onSubmit={submit}
+      />
+      <SideChatTray
+        frame={frame}
+        projectName={defaults.projectName}
+        environmentId={environmentId}
       />
       <ComposerLink
         parentThreadId={parentThreadId}

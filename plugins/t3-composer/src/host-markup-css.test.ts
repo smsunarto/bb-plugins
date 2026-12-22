@@ -129,4 +129,17 @@ describe("the editor's min-height under bb's composer pane cap", () => {
     expect(coarse).toBe(false);
     expect(result.editor).toBe("48px");
   });
+
+  it("caps a tall draft in a side chat's new composer as the thread composer does", async () => {
+    const maxHeight = () =>
+      getComputedStyle(document.querySelector("[data-promptbox-editor-scroll]")!).maxHeight;
+    const thread = await measure(DESKTOP, composer("300px"), maxHeight);
+    const sideChat = await measure(
+      DESKTOP,
+      composer("300px").replace("data-follow-up-composer", "data-app-composer data-t3-side-chat"),
+      maxHeight,
+    );
+    expect(thread.result).toContain("300px");
+    expect(sideChat.result).toBe(thread.result);
+  });
 });

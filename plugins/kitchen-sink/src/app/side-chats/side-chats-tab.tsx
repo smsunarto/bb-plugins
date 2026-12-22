@@ -4,7 +4,7 @@ import {
   useComposers,
   type ExperimentalThreadTabProps,
 } from "@get-bb/plugin-sdk/app";
-import { useEffect, useLayoutEffect, useState } from "react";
+import { useEffect, useLayoutEffect, type CSSProperties, type ReactNode } from "react";
 import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
 import { Badge } from "@bb-plugins/ui/badge";
 import { Button } from "@bb-plugins/ui/button";
@@ -14,11 +14,21 @@ import { cn } from "@bb-plugins/ui/utils";
 import { Spinner } from "@bb-plugins/ui/spinner";
 import { StatusDot } from "@bb-plugins/ui/status-dot";
 import type { SideChatStatus, SideChatSummary } from "../../shared/side-chats-core.ts";
+import { ENVIRONMENT_LABEL_VAR } from "./composer-styles.ts";
+import { useEnvironmentTag } from "./environment-tag.tsx";
 import {
   ComposerPlaceholder,
   NewSideChatComposer,
   isSideChatComposer,
 } from "./new-side-chat-composer.tsx";
+import {
+  NEW_CHAT,
+  isStarting,
+  liveView,
+  shownView,
+  wantedView,
+  type ViewId,
+} from "./side-chats-state.ts";
 import {
   clearSideChatsCache,
   useSideChatsController,
@@ -215,6 +225,24 @@ function SideChatListRail({
   );
 }
 
+/** Names an opened chat's environment for `composer-styles.ts`, which shows it on a phone. */
+function EnvironmentName({ chatId, children }: { chatId: string; children: ReactNode }) {
+  const { thread } = useThread(chatId);
+  const name = useEnvironmentTag(thread?.environmentId ?? null)?.label;
+  return (
+    <div
+      data-ks-side-chat-opened=""
+      data-ks-side-chat-environment={name}
+      className="flex min-h-0 flex-1 flex-col"
+      style={
+        name ? ({ [ENVIRONMENT_LABEL_VAR]: JSON.stringify(name) } as CSSProperties) : undefined
+      }
+    >
+      {children}
+    </div>
+  );
+}
+
 function ActiveSideChatView({
   chat,
   promoting,
@@ -285,16 +313,18 @@ function ActiveSideChatView({
         </div>
       ) : null}
 
-      <ThreadChat
-        key={chat.id}
-        threadId={chat.id}
-        // The main thread's own presentation: "compact" paints the composer's tray black.
-        variant="full"
-        permissionPolicy="editable"
-        layout="contained"
-        focusRequest={focusRequest}
-        className="min-h-0 flex-1"
-      />
+      <EnvironmentName chatId={chat.id}>
+        <ThreadChat
+          key={chat.id}
+          threadId={chat.id}
+          // The main thread's own presentation: "compact" paints the composer's tray black.
+          variant="full"
+          permissionPolicy="editable"
+          layout="contained"
+          focusRequest={focusRequest}
+          className="min-h-0 flex-1"
+        />
+      </EnvironmentName>
     </>
   );
 }
@@ -328,8 +358,6 @@ function SideChatsErrorBanner({
   );
 }
 
-const NEW_CHAT = "new";
-
 /** How long a view may take to draw a composer before it is shown without one. */
 const COMPOSER_WAIT_MS = 3_000;
 
@@ -339,9 +367,9 @@ function ViewReady({
   parentThreadId,
   onReady,
 }: {
-  view: string;
+  view: ViewId;
   parentThreadId: string;
-  onReady: (view: string) => void;
+  onReady: (view: ViewId) => void;
 }) {
   const hasComposer = useComposers().some((composer) =>
     view === NEW_CHAT
@@ -363,27 +391,22 @@ function ViewReady({
 /**
  * The open chat, or the composer of a new one. The next view loads unseen behind the one on
  * screen and replaces it once its own composer is drawn, so there is always a composer in the
- * same place: sending the first question and switching chats leave no gap.
+ * same place: sending the first question and switching chats leave no gap. The one on screen
+ * takes no input meanwhile, since that would go to the chat being left.
  */
 function SideChatView({
   threadId,
-  openChat,
   controller,
 }: {
   threadId: string;
-  /** Null for a new side chat. */
-  openChat: SideChatSummary | null;
   controller: SideChatsController;
 }) {
   const { state, defaults } = controller;
-  const [ready, setReady] = useState<string | null>(null);
-
-  const canDraw = (view: string | null) =>
+  const shown = shownView(state.view);
+  const live = liveView(state.view);
+  const drawable = (view: ViewId | null): view is ViewId =>
     view === NEW_CHAT ? defaults !== null : state.sideChats.some((chat) => chat.id === view);
-  const newView = state.loading ? null : NEW_CHAT;
-  const wanted = openChat ? openChat.id : newView;
-  const shown = canDraw(ready) ? ready : null;
-  const views = [...new Set([shown, wanted])].filter((view) => view !== null).filter(canDraw);
+  const views = [...new Set([shown, wantedView(state.view)])].filter(drawable);
 
   return (
     <section className="relative flex min-h-0 min-w-0 flex-1 flex-col">
@@ -394,33 +417,39 @@ function SideChatView({
         </>
       ) : null}
       {views.map((view) => {
-        const visible = view === shown;
+        const focusRequest =
+          view === live && state.focus?.view === view ? state.focus.request : undefined;
         const chat = state.sideChats.find((item) => item.id === view);
         return (
           <div
             key={view}
-            inert={!visible}
+            inert={view !== live}
             className={cn(
               "flex min-h-0 min-w-0 flex-1 flex-col",
-              !visible && "pointer-events-none absolute inset-0 opacity-0",
+              view !== shown && "pointer-events-none absolute inset-0 opacity-0",
             )}
           >
-            {visible ? null : (
-              <ViewReady view={view} parentThreadId={threadId} onReady={setReady} />
+            {view === shown ? null : (
+              <ViewReady view={view} parentThreadId={threadId} onReady={controller.viewReady} />
             )}
+            {view === NEW_CHAT ? (
+              <NewSideChatView
+                threadId={threadId}
+                controller={controller}
+                focusRequest={focusRequest}
+              />
+            ) : null}
             {chat ? (
               <ActiveSideChatView
                 chat={chat}
                 promoting={state.promotingId === chat.id}
                 promoted={state.promotedId === chat.id}
                 deleting={state.deletingId === chat.id}
-                focusRequest={visible ? state.focusRequest : undefined}
+                focusRequest={focusRequest}
                 onPromote={(item) => void controller.promoteToParent(item)}
                 onDelete={(chatId) => void controller.deleteChat(chatId)}
               />
-            ) : (
-              <NewSideChatView threadId={threadId} controller={controller} visible={visible} />
-            )}
+            ) : null}
           </div>
         );
       })}
@@ -431,27 +460,28 @@ function SideChatView({
 function NewSideChatView({
   threadId,
   controller,
-  visible,
+  focusRequest,
 }: {
   threadId: string;
   controller: SideChatsController;
-  visible: boolean;
+  focusRequest: number | undefined;
 }) {
   const { state, defaults } = controller;
   if (!defaults) return null;
   return (
     <>
       <NewSideChatIntro
-        creating={state.creating}
+        creating={isStarting(state.view)}
         showIntro={state.sideChats.length === 0 && !state.quotedText}
       />
       {state.quotedText ? (
         <QuotePreview text={state.quotedText} onRemove={controller.clearQuote} />
       ) : null}
       <NewSideChatComposer
+        key={state.composerKey}
         parentThreadId={threadId}
         defaults={defaults}
-        focusRequest={visible ? state.composeFocusRequest : undefined}
+        focusRequest={focusRequest}
         insertText={state.insertText}
         onInserted={controller.textInserted}
         onSubmit={controller.submitNewSideChat}
@@ -472,9 +502,10 @@ export function SideChatsTab(props: ExperimentalThreadTabProps) {
 
 function SideChatsTabInner({ threadId }: ExperimentalThreadTabProps) {
   const controller = useSideChatsController(threadId);
-  const { state, activeChat } = controller;
-  const openChat = state.composingNew ? null : activeChat;
-  const showingNewComposer = openChat === null;
+  const { state } = controller;
+  const wanted = wantedView(state.view);
+  const openChatId = wanted === NEW_CHAT ? null : wanted;
+  const showingNewComposer = openChatId === null;
 
   return (
     <div
@@ -523,10 +554,10 @@ function SideChatsTabInner({ threadId }: ExperimentalThreadTabProps) {
         <SideChatListRail
           sideChats={state.sideChats}
           loading={state.loading}
-          selectedId={openChat?.id ?? null}
+          selectedId={openChatId}
           onSelect={controller.selectChat}
         />
-        <SideChatView threadId={threadId} openChat={openChat} controller={controller} />
+        <SideChatView threadId={threadId} controller={controller} />
       </div>
     </div>
   );

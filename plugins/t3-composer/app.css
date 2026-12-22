@@ -923,7 +923,7 @@
 
 /* The theme also styles BB's native composer. This renderer owns its editor
    geometry, including when the theme is injected after the plugin sheet. */
-[data-follow-up-composer]
+:is([data-follow-up-composer], [data-t3-side-chat])
   [data-t3-composer][data-promptbox]:not([data-promptbox-compact])
   [data-promptbox-input-region]
   [data-promptbox-editor-scroll] {

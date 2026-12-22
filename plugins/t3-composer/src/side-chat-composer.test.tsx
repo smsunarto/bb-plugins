@@ -5,6 +5,7 @@ import type {
   ComposerSelection,
   ExperimentalComposerInput,
   ExperimentalComposerRendererApi,
+  PluginComposerScope,
 } from "@get-bb/plugin-sdk/app";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { publishHiddenProjectIds, resetHiddenProjects } from "./captain-projects/hidden-projects";
@@ -24,7 +25,12 @@ const SELECTION: ComposerSelection = {
  * Mounts a new-thread composer in bb's wrappers. The harness keys it by project, so a project
  * named after the side chat's draft key gives it the key Kitchen Sink's tab gives the real one.
  */
-async function mount(projectId: string, selection = SELECTION) {
+async function mount(
+  projectId: string,
+  selection = SELECTION,
+  scope: PluginComposerScope = { kind: "new-thread", projectId },
+  marks: Record<string, string> = {},
+) {
   const run = vi.fn();
   const startThread = vi.fn(async () => ({ threadId: "thr_plain" }));
   const startThreads = vi.fn(async () => ({ results: [] }));
@@ -63,16 +69,18 @@ async function mount(projectId: string, selection = SELECTION) {
     {
       ...app.composers[0]!,
       component: () => (
-        <div data-app-composer="">
-          <div data-composer-box="">
-            <Composer />
+        <div {...marks}>
+          <div data-app-composer="">
+            <div data-composer-box="">
+              <Composer />
+            </div>
           </div>
         </div>
       ),
     },
     {},
     {
-      composer: { scope: { kind: "new-thread", projectId }, text: "Why?", selection },
+      composer: { scope, text: "Why?", selection },
       composerRenderer: renderer,
       sdk: { subscribe: () => () => {} },
       rpc: {
@@ -161,6 +169,21 @@ describe("a side chat's first composer", () => {
       const host = slot.container.querySelector("[data-app-composer]")!;
       expect(host.hasAttribute("data-t3-side-chat")).toBe(marked);
       await waitFor(() => expect(editor === document.activeElement).toBe(!marked));
+    } finally {
+      slot.lifecycle.unmount();
+    }
+  });
+
+  it.each([
+    { where: "in the Side chats tab", mark: "data-ks-side-chat-opened", focused: false },
+    { where: "anywhere else", mark: "data-elsewhere", focused: true },
+  ])("a thread's composer $where takes focus on mount: $focused", async ({ mark, focused }) => {
+    const thread = { kind: "thread", threadId: "t", projectId: "p", environmentId: null } as const;
+    const { slot, editor } = await mount("p", SELECTION, thread, { [mark]: "" });
+    try {
+      // Focus is asked for a frame after the mount.
+      await act(() => new Promise((resolve) => setTimeout(resolve, 60)));
+      expect(editor === document.activeElement).toBe(focused);
     } finally {
       slot.lifecycle.unmount();
     }

@@ -1,73 +1,44 @@
 /**
- * DOM hack: two places where bb draws a side chat's composer unlike the main thread's.
+ * DOM hack: the row above a side chat's composer, where bb differs from the main thread's.
  *
- * - The tray above a new side chat's composer. bb's new-thread composer offers a project and an
- *   environment picker there, and has no prop to lock them. A side chat always runs where its
- *   parent does, so these rules turn both pickers into the plain labels a thread's composer
- *   shows: the buttons are hidden, which also takes them out of the tab order, and only their
- *   icon and text stay visible, spaced as the thread composer spaces its labels.
- * - The band behind the composer in bb's own Side chat tab, which bb paints in the sidebar's
- *   color. bb exposes no setting for it.
+ * - A new side chat: bb's new-thread composer offers project, environment and branch pickers there.
+ *   A side chat always runs where its parent does, so they are removed, `!important` so that no
+ *   stylesheet loaded later brings one back, and `side-chat-tray.tsx` adds plain labels instead.
+ *   The other end of the row, which holds session options, is left alone.
+ * - An opened side chat, on a phone: bb leaves its end of the row empty, where a thread's names
+ *   the environment. The name is written there, or the row is removed when nothing is in it.
  *
- * Depends on bb's `[data-new-thread-footer]`, its first group and the `data-promptbox-*-control`
- * buttons in it, on Monokai's `.monokai-project-clear` and `[data-monokai-project-icon]`, and on
- * `[data-surface-tone]` inside bb's `side-chat` plugin. CSS only.
+ * Depends on bb's `[data-new-thread-footer]` and `[data-follow-up-composer-footer]`, on each
+ * holding two groups, and on the label of bb's permission button in the second. CSS only.
  */
 const STYLE_ATTR = "data-ks-side-chat-composer-style";
-const COMPOSER = "[data-ks-side-chat-composer]";
-const PLACE = `${COMPOSER} [data-new-thread-footer] > div:first-child`;
+const OPENED = "[data-ks-side-chat-opened]";
+const NAMED = "[data-ks-side-chat-environment]";
+const FOOTER = "[data-follow-up-composer-footer]";
 
-/** The environment's name, as a CSS string: what the thread composer shows in the same place. */
+/** The environment's name, as a CSS string. */
 export const ENVIRONMENT_LABEL_VAR = "--ks-side-chat-environment";
 
 const STYLE_CSS = `
-${PLACE} {
-  pointer-events: none;
+[data-ks-side-chat-composer] [data-new-thread-footer] > div:first-child {
+  display: none !important;
 }
-${PLACE} > button {
-  visibility: hidden;
-  font-weight: 400;
-}
-${PLACE} > button > span,
-${PLACE} > button [data-monokai-project-icon] {
-  visibility: visible;
-}
-${PLACE} > [data-promptbox-project-control] > span > span {
-  margin-inline-start: 0.125rem;
-}
-${PLACE} .monokai-project-clear,
-${PLACE} > [data-promptbox-shrinkable-control],
-[data-ks-side-chat-composer="no-environment"] [data-new-thread-footer] [data-promptbox-icon-only-control] {
-  display: none;
-}
-${PLACE} > [data-promptbox-icon-only-control] {
-  width: auto;
-}
-/* bb shows the branch name here on a phone, with an !important display. */
-${PLACE} > [data-promptbox-icon-only-control] [data-promptbox-full-label] {
-  position: absolute;
-  visibility: hidden;
-}
-${PLACE} > [data-promptbox-icon-only-control] > span::after {
-  content: var(${ENVIRONMENT_LABEL_VAR}, "");
-  margin-inline-start: 0.625rem;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-/* On a phone the thread composer names only the environment, closer to its icon. */
 @media (width < 48rem) {
-  ${PLACE} > [data-promptbox-project-control] {
-    display: none;
-  }
-  ${PLACE} > [data-promptbox-icon-only-control] {
+  ${NAMED} ${FOOTER} > div:first-child:empty::after {
+    content: var(${ENVIRONMENT_LABEL_VAR});
+    min-width: 0;
+    padding-inline: 0.5rem;
+    overflow: hidden;
+    color: var(--muted-foreground);
     font-weight: 500;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
-  ${PLACE} > [data-promptbox-icon-only-control] > span::after {
-    margin-inline-start: 0;
+  /* t3-composer hides bb's permission button here and shows its own in the card. */
+  ${OPENED}:not(${NAMED}) [data-t3-permission-host]
+    ${FOOTER}:has(> div:first-child:empty):not(:has(> div:last-child > :not([aria-label="Permission mode"]))) {
+    display: none !important;
   }
-}
-[data-bb-plugin="side-chat"] [data-surface-tone="sidebar"] {
-  --sidebar: var(--background);
 }
 `;
 

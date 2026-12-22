@@ -3,6 +3,7 @@ import type { PluginContentScriptContext } from "@get-bb/plugin-sdk/app";
 import { FRAME_BORDER_CSS } from "./frame-border.ts";
 import { NEW_TAB_LAUNCHER_CSS } from "./new-tab-launcher.ts";
 import { SEARCH_FIELDS_CSS } from "./search-fields.ts";
+import { SIDE_CHAT_CSS } from "./side-chat.ts";
 
 /** Marks the one `<style>` this script appends, so a pass can find it. */
 const STYLE_ATTRIBUTE = "data-monokai-bb-dom-styles";
@@ -20,7 +21,7 @@ export function mountBbDomStyles({
   if (signal.aborted) return () => {};
   const style = doc.createElement("style");
   style.setAttribute(STYLE_ATTRIBUTE, "");
-  style.textContent = FRAME_BORDER_CSS + SEARCH_FIELDS_CSS + NEW_TAB_LAUNCHER_CSS;
+  style.textContent = FRAME_BORDER_CSS + SEARCH_FIELDS_CSS + NEW_TAB_LAUNCHER_CSS + SIDE_CHAT_CSS;
   doc.head.append(style);
   return () => style.remove();
 }

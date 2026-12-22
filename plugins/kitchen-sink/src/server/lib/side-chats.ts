@@ -9,6 +9,7 @@ import {
   SIDE_CHATS_CHANNEL,
   type SideChatCreateInput,
   type SideChatDefaults,
+  type SideChatExecution,
   type SideChatStatus,
   type SideChatSummary,
 } from "../../shared/side-chats.ts";
@@ -430,7 +431,7 @@ async function executionDefaults(
   bb: BbPluginApi,
   parent: ThreadResponse,
   signal: AbortSignal,
-): Promise<SideChatDefaults> {
+): Promise<SideChatExecution> {
   const [defaults, providers] = await Promise.all([
     Promise.resolve()
       .then(() => bb.sdk.threads.defaultExecutionOptions({ threadId: parent.id, signal }))
@@ -442,8 +443,6 @@ async function executionDefaults(
   const supportedModes = providers?.find((provider) => provider.id === parent.providerId)
     ?.capabilities?.permissionModes;
   return {
-    projectId: parent.projectId,
-    environmentId: parent.environmentId,
     providerId: parent.providerId,
     ...(defaults?.model ? { model: defaults.model } : {}),
     ...(defaults?.reasoningLevel ? { reasoningLevel: defaults.reasoningLevel } : {}),
@@ -458,7 +457,19 @@ export async function readSideChatDefaults(
   callerSignal?: AbortSignal,
 ): Promise<SideChatDefaults> {
   const signal = combineSignal(callerSignal);
-  return executionDefaults(bb, await getParentThread(bb, parentThreadId, signal), signal);
+  const parent = await getParentThread(bb, parentThreadId, signal);
+  const [execution, project] = await Promise.all([
+    executionDefaults(bb, parent, signal),
+    Promise.resolve()
+      .then(() => bb.sdk.projects.get({ projectId: parent.projectId, signal }))
+      .catch(() => null),
+  ]);
+  return {
+    ...execution,
+    projectId: parent.projectId,
+    projectName: project?.kind === "standard" ? project.name : null,
+    environmentId: parent.environmentId,
+  };
 }
 
 function isVisibleText(part: PromptInput): part is TextInput {
@@ -536,8 +547,9 @@ export async function createSideChat(
 ): Promise<SideChatSummary> {
   const signal = combineSignal(callerSignal);
   const parent = await getParentThread(bb, input.parentThreadId, signal);
-  const [execution, timeline] = await Promise.all([
-    "request" in input ? input.request : executionDefaults(bb, parent, signal),
+  const { input: question, ...picks } = input.request;
+  const [inherited, timeline] = await Promise.all([
+    picks.providerId === undefined ? executionDefaults(bb, parent, signal) : null,
     Promise.resolve()
       .then(() =>
         bb.sdk.threads.timeline({ threadId: parent.id, includeNestedRows: "false", signal }),
@@ -548,10 +560,6 @@ export async function createSideChat(
   const trimmedQuoted = input.quotedText?.trim()
     ? truncateText(input.quotedText, MAX_QUOTED_CHARS)
     : undefined;
-  const question: readonly PromptInput[] =
-    "request" in input
-      ? input.request.input
-      : [{ type: "text", text: input.question.trim(), mentions: [] }];
   const askedText = questionText(question);
   const title = deriveSideChatTitle(askedText);
   const handoff = buildParentContextHandoff({
@@ -561,7 +569,8 @@ export async function createSideChat(
   });
 
   const spawned = await bb.sdk.threads.spawn({
-    ...execution,
+    ...inherited,
+    ...picks,
     projectId: parent.projectId,
     environment: parent.environmentId
       ? { type: "reuse", environmentId: parent.environmentId }

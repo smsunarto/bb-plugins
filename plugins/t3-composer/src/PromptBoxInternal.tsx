@@ -51,7 +51,7 @@ import {
 } from "./mentions/typeahead-suggestions";
 import { ComposerPopupHost } from "./ComposerPopupHost";
 import { markComposerHost } from "./composer-host";
-import { isSideChatComposer } from "./side-chat-composer";
+import { isInOpenedSideChat, isSideChatComposer } from "./side-chat-composer";
 import { antigravityCommands } from "./antigravity-commands";
 import { useComposerHandle } from "./composer-handle";
 import { useIsCompactViewport } from "@bb-plugins/ui/hooks/use-compact-viewport";
@@ -411,6 +411,7 @@ export function PromptBoxInternal({
   rendererRef.current = renderer;
   const composer = useComposerHandle();
   const isSideChat = isSideChatComposer(composer);
+  const scopeKind = composer.scope.kind;
   /** A side chat's first composer has the shape of the thread composer that takes its place. */
   const isThreadLayout = surface === "thread" || isSideChat;
   const composerDraft = composer.draft;
@@ -1145,9 +1146,9 @@ export function PromptBoxInternal({
   }, [editor, popupEditor]);
 
   useEffect(() => {
-    // The Side chats tab can mount with the page, beside the thread composer that owns focus then.
-    // It asks for focus itself when it is opened on purpose.
+    // The Side chats tab asks for focus itself, when the user opens or starts a chat.
     if (!editor || isSideChat) return;
+    if (scopeKind === "thread" && isInOpenedSideChat(formRef.current)) return;
     if (!autoFocus) {
       if (editor.view.dom.contains(document.activeElement)) {
         blurPromptEditor(editor);
@@ -1174,6 +1175,7 @@ export function PromptBoxInternal({
     popupEditor,
     autoFocus,
     isSideChat,
+    scopeKind,
     editor,
     focusScopeKey,
     scheduleRevealEditorSelection,

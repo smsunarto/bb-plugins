@@ -86,6 +86,7 @@ const testSdk = (
       pluginSdkApp: {
         useComposers: () => readonly PluginComposerApi[];
         experimental_NewThreadComposer: ComponentType<NewThreadComposerProps>;
+        experimental_useFixedTabTarget: (tab: unknown) => unknown;
       };
     };
   }
@@ -103,19 +104,49 @@ testSdk.useComposers = () => [
 ];
 /** Settles as the composer's last submit did. bb keeps the draft when it rejects. */
 let lastSubmit: Promise<void> = Promise.resolve();
+/** bb keeps a composer's draft by its key; the harness forgets it with the component. */
+const drafts = new Map<string, string>();
 const HarnessComposer = testSdk.experimental_NewThreadComposer;
 testSdk.experimental_NewThreadComposer = (props) => (
-  <HarnessComposer
-    {...props}
-    onSubmit={(request) => {
-      lastSubmit = Promise.resolve(props.onSubmit(request));
-      return lastSubmit.catch(() => {});
-    }}
-  />
+  <div
+    data-app-composer=""
+    onChange={(event) =>
+      drafts.set(props.draftKey ?? "", (event.target as unknown as HTMLTextAreaElement).value)
+    }
+  >
+    <HarnessComposer
+      {...props}
+      initialPrompt={drafts.get(props.draftKey ?? "")}
+      onSubmit={(request) => {
+        lastSubmit = Promise.resolve(props.onSubmit(request));
+        return lastSubmit.catch(() => {});
+      }}
+    />
+    <div data-new-thread-footer="">
+      <div>
+        <button type="button">bb's project picker</button>
+      </div>
+      <div>
+        <button type="button">Default</button>
+      </div>
+    </div>
+  </div>
 );
+/** Draws an opened chat's composer, which lets the chat take the screen. */
+async function drawComposerOf(...chatIds: string[]) {
+  await act(async () => {
+    const drawn = chatIds.map((threadId) => ({
+      key: `opened-${threadId}`,
+      scope: { ...PARENT_COMPOSER.scope, threadId },
+    }));
+    sideComposers = [...sideComposers, ...(drawn as unknown as PluginComposerApi[])];
+    for (const listener of listeners) listener();
+  });
+}
 
 const DEFAULTS = {
   projectId: "proj_1",
+  projectName: "side-demo",
   environmentId: "env_1",
   providerId: "codex",
   model: "parent-model",
@@ -139,6 +170,8 @@ afterEach(() => {
   cleanup();
   clearSideChatsCache();
   sideComposers = [];
+  drafts.clear();
+  nextTarget = null;
 });
 
 function sampleChat(overrides: Partial<SideChatSummary> = {}): SideChatSummary {
@@ -296,7 +329,12 @@ test("SideChatsTab handles fixed tab target for create (/side) and compose (quot
   );
 
   await waitFor(() => {
-    expect(createCalls).toEqual([{ parentThreadId: "thr_parent", question: "Why did CI fail?" }]);
+    expect(createCalls).toEqual([
+      {
+        parentThreadId: "thr_parent",
+        request: { input: [{ type: "text", text: "Why did CI fail?", mentions: [] }] },
+      },
+    ]);
   });
   createSlot.unmount();
 
@@ -335,24 +373,62 @@ test("SideChatsTab handles fixed tab target for create (/side) and compose (quot
   composeSlot.unmount();
 });
 
+/** Asks an open tab to do something else, as `/side` does. The harness takes only a first target. */
+let nextTarget: { target: unknown; clear: () => void } | null = null;
+const targetListeners = new Set<() => void>();
+const slotFixedTabTarget = testSdk.experimental_useFixedTabTarget;
+testSdk.experimental_useFixedTabTarget = (tab) => {
+  const first = slotFixedTabTarget(tab);
+  const next = useSyncExternalStore(
+    (listener) => {
+      targetListeners.add(listener);
+      return () => void targetListeners.delete(listener);
+    },
+    () => nextTarget,
+  );
+  return next ?? first;
+};
+function setTarget(target: unknown) {
+  const set = (next: typeof nextTarget) => {
+    nextTarget = next;
+    for (const listener of targetListeners) listener();
+  };
+  set({ target, clear: () => set(null) });
+}
+
 function renderTab(options: {
   chats?: SideChatSummary[];
   create?: (input: unknown) => unknown;
   defaults?: () => unknown;
   target?: unknown;
+  /** Chats whose composer is not drawn until {@link drawComposerOf} says so. */
+  loading?: string[];
+  environments?: Record<string, unknown>;
 }) {
+  let listed = options.chats ?? [];
+  const { create } = options;
   return renderSlot({ component: SideChatsTab }, { threadId: "thr_parent", environment: null }, {
     composer: PARENT_COMPOSER,
-    threads: Object.fromEntries(
-      (options.chats ?? []).map((chat) => [chat.id, { status: "error", thread: null }]),
-    ),
+    threads: Object.fromEntries([
+      ...(options.chats ?? []).map((chat) => [chat.id, { status: "error", thread: null }]),
+      ...(options.loading ?? []).map((id) => [id, { status: "loading", thread: null }]),
+    ]),
+    ...(options.environments ? { environments: options.environments } : {}),
     ...(options.target
       ? { experimental_fixedTabTarget: { tabId: SIDE_CHATS_TAB_ID, target: options.target } }
       : {}),
     rpc: {
       sideChatDefaults: options.defaults ?? (() => DEFAULTS),
-      sideChatList: () => ({ sideChats: options.chats ?? [] }),
-      ...(options.create ? { sideChatCreate: options.create } : {}),
+      sideChatList: () => ({ sideChats: listed }),
+      ...(create
+        ? {
+            sideChatCreate: async (input: unknown) => {
+              const created = (await create(input)) as { sideChat: SideChatSummary };
+              listed = [created.sideChat, ...listed];
+              return created;
+            },
+          }
+        : {}),
     },
   } as never);
 }
@@ -470,33 +546,285 @@ test("without the parent's defaults the tab offers a retry instead of a wrong co
   expect(slot.queryByText("Not reachable.")).toBeNull();
 });
 
-test("the composer on screen stays until the opened chat has one of its own", async () => {
+const SIDE_1 = sampleChat();
+const SIDE_2 = sampleChat({ id: "thr_side_2", title: "Second chat" });
+/** The view the element belongs to, and whether it takes input. */
+function isInert(element: Element) {
+  return element.closest("[inert]") !== null;
+}
+function focusRequest(element: HTMLElement) {
+  return element.dataset.focusRequest;
+}
+
+test("an opened chat shows the main thread's own composer with its permission picker", async () => {
+  setSideComposer(null);
+  const slot = renderTab({ chats: [SIDE_1] });
+  expect((await slot.findByTestId("bb-thread-chat")).dataset).toMatchObject({
+    threadId: "thr_side_1",
+    variant: "full",
+    permissionPolicy: "editable",
+  });
+});
+
+test("a tab that opens by itself moves no focus, and picking a chat does", async () => {
+  setSideComposer(null);
+  const slot = renderTab({ chats: [SIDE_1, SIDE_2], loading: ["thr_side_1"] });
+  const first = await slot.findByTestId("bb-thread-chat");
+  expect(isInert(first)).toBe(true);
+  expect(focusRequest(first)).toBe("0");
+  await drawComposerOf("thr_side_1");
+  // On screen and taking input, but nobody asked for focus.
+  await waitFor(() => expect(isInert(first)).toBe(false));
+  expect(focusRequest(first)).toBe("0");
+
+  fireEvent.click(slot.getByRole("button", { name: "Second chat" }));
+  await waitFor(() =>
+    expect(slot.getByTestId("bb-thread-chat").dataset).toMatchObject({
+      threadId: "thr_side_2",
+      focusRequest: "1",
+    }),
+  );
+});
+
+test("deleting a chat opens the next one without moving focus", async () => {
   setSideComposer(null);
   const slot = renderSlot(
     { component: SideChatsTab },
     { threadId: "thr_parent", environment: null },
     {
       composer: PARENT_COMPOSER,
-      threads: { thr_side_1: { status: "loading", thread: null } },
+      threads: {
+        thr_side_1: { status: "error", thread: null },
+        thr_side_2: { status: "error", thread: null },
+      },
       rpc: {
         sideChatDefaults: () => DEFAULTS,
-        sideChatList: () => ({ sideChats: [] }),
-        sideChatCreate: () => ({ sideChat: sampleChat() }),
+        sideChatList: () => ({ sideChats: [SIDE_1, SIDE_2] }),
+        sideChatDelete: () => ({ deleted: true, sideChatThreadId: "thr_side_1" }),
       },
     },
   );
-  fireEvent.click(await slot.findByTestId(SUBMIT));
-  const incoming = await slot.findByRole("button", { name: "Delete side chat", hidden: true });
-  expect(incoming.closest("[inert]")).not.toBeNull();
-  expect(slot.getByTestId(COMPOSER).closest("[inert]")).toBeNull();
+  fireEvent.click(await slot.findByRole("button", { name: "Delete side chat" }));
+  await waitFor(() =>
+    expect(slot.getByTestId("bb-thread-chat").dataset.threadId).toBe("thr_side_2"),
+  );
+  expect(focusRequest(slot.getByTestId("bb-thread-chat"))).toBe("0");
+});
 
-  const opened = { key: "opened", scope: { ...PARENT_COMPOSER.scope, threadId: "thr_side_1" } };
-  await act(async () => {
-    sideComposers = [...sideComposers, opened as unknown as PluginComposerApi];
-    for (const listener of listeners) listener();
+test("the composer that sent stays on screen, inert, until the opened chat has one", async () => {
+  setSideComposer(null);
+  let creates = 0;
+  const slot = renderTab({
+    loading: ["thr_side_1"],
+    create: () => {
+      creates += 1;
+      return { sideChat: SIDE_1 };
+    },
   });
+  const composer = await slot.findByTestId(COMPOSER);
+  expect(isInert(composer)).toBe(false);
+  fireEvent.click(slot.getByTestId(SUBMIT));
+  // At once, so that a second Enter has nothing to go to.
+  expect(isInert(slot.getByTestId(COMPOSER))).toBe(true);
+  let settled = false;
+  void lastSubmit.then(() => (settled = true));
+
+  const incoming = await slot.findByRole("button", { name: "Delete side chat", hidden: true });
+  expect(isInert(incoming)).toBe(true);
+  expect(slot.getByTestId(COMPOSER)).toBe(composer);
+  expect(isInert(composer)).toBe(true);
+  // bb shows the question as being sent for as long as this has not settled.
+  expect(settled).toBe(false);
+  expect(slot.getByText("Starting side chat…")).toBeDefined();
+
+  await drawComposerOf("thr_side_1");
   expect(slot.queryByTestId(COMPOSER)).toBeNull();
-  expect(incoming.closest("[inert]")).toBeNull();
+  expect(isInert(incoming)).toBe(false);
+  await waitFor(() => expect(settled).toBe(true));
+  expect(focusRequest(slot.getByTestId("bb-thread-chat"))).toBe("1");
+  expect(creates).toBe(1);
+});
+
+test("a new chat does not take focus from wherever the user went meanwhile", async () => {
+  setSideComposer(null);
+  let finish: (value: unknown) => void = () => {};
+  const slot = renderTab({ create: () => new Promise((resolve) => (finish = resolve)) });
+  fireEvent.click(await slot.findByTestId(SUBMIT));
+  const main = document.createElement("input");
+  document.body.append(main);
+  try {
+    main.focus();
+    await waitFor(() => expect(slot.getByText("Starting side chat…")).toBeDefined());
+    await act(async () => finish({ sideChat: SIDE_1 }));
+    await drawComposerOf("thr_side_1");
+    expect(focusRequest(await slot.findByTestId("bb-thread-chat"))).toBe("0");
+  } finally {
+    main.remove();
+  }
+});
+
+test("a failed question gives the composer its focus back", async () => {
+  setSideComposer(null);
+  const slot = renderTab({
+    create: () => {
+      throw new Error("Nope.");
+    },
+  });
+  const composer = await slot.findByTestId(COMPOSER);
+  expect(focusRequest(composer)).toBe("0");
+  fireEvent.click(slot.getByTestId(SUBMIT));
+  await slot.findByText("Nope.");
+  expect(slot.getByTestId(COMPOSER)).toBe(composer);
+  expect(isInert(composer)).toBe(false);
+  expect(focusRequest(composer)).toBe("1");
+});
+
+test("New shows a placeholder, not the chat being left, while the defaults are missing", async () => {
+  setSideComposer(null);
+  let fail = true;
+  const slot = renderTab({
+    chats: [SIDE_1],
+    defaults: () => {
+      if (fail) throw new Error("Not reachable.");
+      return DEFAULTS;
+    },
+  });
+  await slot.findByTestId("bb-thread-chat");
+  fireEvent.click(slot.getByRole("button", { name: "New side chat" }));
+  expect(slot.queryByTestId("bb-thread-chat")).toBeNull();
+  expect(slot.getByTestId("side-chats-loading")).toBeDefined();
+  await slot.findByText("Not reachable.");
+  fail = false;
+  fireEvent.click(slot.getByRole("button", { name: "Try again" }));
+  expect(focusRequest(await slot.findByTestId(COMPOSER))).toBe("1");
+});
+
+test("the chat being left takes no input while the new composer loads", async () => {
+  // No composer is listed yet, so the new one is not drawn.
+  const slot = renderTab({ chats: [SIDE_1] });
+  const chat = await slot.findByTestId("bb-thread-chat");
+  await waitFor(() => expect(slot.queryByTestId("side-chats-loading")).toBeNull());
+  await waitFor(() => expect(isInert(chat)).toBe(false));
+  fireEvent.click(slot.getByRole("button", { name: "New side chat" }));
+  expect(isInert(slot.getByTestId("bb-thread-chat"))).toBe(true);
+  expect(isInert(await slot.findByTestId(COMPOSER))).toBe(true);
+  await act(async () => setSideComposer(null));
+  expect(slot.queryByTestId("bb-thread-chat")).toBeNull();
+  expect(isInert(slot.getByTestId(COMPOSER))).toBe(false);
+});
+
+test("side chats start one at a time, and every question that fails joins the draft", async () => {
+  setSideComposer(null, "Half a thought");
+  const asked: string[] = [];
+  const fail: (() => void)[] = [];
+  const slot = renderTab({
+    target: { kind: "create", question: "First?" },
+    create: (input) => {
+      asked.push((input as { request: { input: { text: string }[] } }).request.input[0]!.text);
+      return new Promise((_resolve, reject) => fail.push(() => reject(new Error("Nope."))));
+    },
+  });
+  await waitFor(() => expect(asked).toEqual(["First?"]));
+  await act(async () => setTarget({ kind: "create", question: "Second?" }));
+  expect(asked).toEqual(["First?"]);
+  await act(async () => fail[0]!());
+  await waitFor(() => expect(asked).toEqual(["First?", "Second?"]));
+  // Another question is still on its way.
+  expect(isInert(slot.getByTestId(COMPOSER))).toBe(true);
+  await act(async () => fail[1]!());
+  await waitFor(() => expect(sideComposers[0]?.text).toBe("Half a thought\n\nFirst?\n\nSecond?"));
+  expect(isInert(slot.getByTestId(COMPOSER))).toBe(false);
+});
+
+test("a typed draft survives a visit to another chat", async () => {
+  setSideComposer(null);
+  const slot = renderTab({ chats: [SIDE_1] });
+  await slot.findByTestId("bb-thread-chat");
+  fireEvent.click(slot.getByRole("button", { name: "New side chat" }));
+  fireEvent.change(await slot.findByTestId(INPUT), { target: { value: "Half a question" } });
+  fireEvent.click(slot.getByRole("button", { name: SIDE_1.title }));
+  await slot.findByTestId("bb-thread-chat");
+  expect(slot.queryByTestId(INPUT)).toBeNull();
+  fireEvent.click(slot.getByRole("button", { name: "New side chat" }));
+  expect(((await slot.findByTestId(INPUT)) as HTMLTextAreaElement).value).toBe("Half a question");
+});
+
+test("the main composer's draft never appears in the side composer, nor is cleared by it", async () => {
+  setSideComposer(null);
+  const slot = renderTab({ create: () => ({ sideChat: SIDE_1 }) });
+  const input = (await slot.findByTestId(INPUT)) as HTMLTextAreaElement;
+  expect(input.value).toBe("");
+  await slot.behavior.setComposerText("A longer parent draft");
+  expect(input.value).toBe("");
+  fireEvent.change(input, { target: { value: "A side question" } });
+  expect(slot.inspection.composer.text).toBe("A longer parent draft");
+  fireEvent.click(slot.getByTestId(SUBMIT));
+  await drawComposerOf("thr_side_1");
+  await waitFor(() => expect(slot.queryByTestId(COMPOSER)).toBeNull());
+  expect(slot.inspection.composer.text).toBe("A longer parent draft");
+});
+
+const WORKTREE = {
+  status: "ready",
+  environment: {
+    id: "env_1",
+    status: "ready",
+    hostLifecycle: "active",
+    environmentProviderId: "git-worktree",
+    label: "Worktree",
+    host: { id: "host_1", name: "Dev PC", named: false, icon: "Laptop", machineProvider: null },
+  },
+};
+
+test("a new side chat names its project and environment beside bb's session options", async () => {
+  setSideComposer(null);
+  const slot = renderTab({ environments: { env_1: WORKTREE } });
+  const tray = await waitFor(() => {
+    const found = document.querySelector<HTMLElement>("[data-ks-side-chat-tray]");
+    expect(found).not.toBeNull();
+    return found!;
+  });
+  expect(tray.parentElement?.matches("[data-new-thread-footer]")).toBe(true);
+  expect([...tray.children].map((label) => label.getAttribute("title"))).toEqual([
+    "Project: side-demo",
+    "Environment: Worktree",
+  ]);
+  expect(tray.querySelector("button, a, input, [tabindex]")).toBeNull();
+  // bb's pickers go; its session options stay.
+  const dispose = mountSideChatComposerStyles(document, new AbortController().signal);
+  const visible = (name: string) => {
+    const group = slot.getByText(name).parentElement!;
+    return window.getComputedStyle(group).display !== "none";
+  };
+  expect(visible("bb's project picker")).toBe(false);
+  expect(visible("Default")).toBe(true);
+  dispose();
+});
+
+test("the environment label is the machine's name when bb names the machine", async () => {
+  setSideComposer(null);
+  const { environment } = WORKTREE;
+  renderTab({
+    environments: {
+      env_1: {
+        status: "ready",
+        environment: { ...environment, host: { ...environment.host, named: true } },
+      },
+    },
+  });
+  await waitFor(() =>
+    expect(
+      document.querySelector("[data-ks-side-chat-tray] > :last-child")?.getAttribute("title"),
+    ).toBe("Environment: Dev PC"),
+  );
+});
+
+test("a parent without an environment names only its project", async () => {
+  setSideComposer(null);
+  renderTab({ defaults: () => ({ ...DEFAULTS, environmentId: null }) });
+  await waitFor(() =>
+    expect(document.querySelector("[data-ks-side-chat-tray]")?.textContent).toBe("side-demo"),
+  );
 });
 
 test("the composer's style hack is added once and leaves with the content script", () => {

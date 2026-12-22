@@ -56,17 +56,24 @@ export const sideChatListOutputSchema = z.strictObject({
   sideChats: z.array(sideChatSummarySchema),
 });
 
+/** The picks a side chat runs with. */
+export type SideChatExecution = Pick<NewThreadRequest, "providerId"> &
+  Partial<Pick<NewThreadRequest, "model" | "reasoningLevel" | "serviceTier" | "permissionMode">>;
+
 /** What a new side chat starts from: where its parent runs, and the parent's model and mode. */
-export type SideChatDefaults = Pick<NewThreadRequest, "projectId" | "providerId"> &
-  Partial<Pick<NewThreadRequest, "model" | "reasoningLevel" | "serviceTier" | "permissionMode">> & {
-    environmentId: string | null;
-  };
+export type SideChatDefaults = SideChatExecution & {
+  projectId: string;
+  /** Null when bb has no name to show, as for a thread without a project. */
+  projectName: string | null;
+  environmentId: string | null;
+};
 
 export const sideChatDefaultsInputSchema = z.strictObject({
   parentThreadId: z.string().min(1).max(200),
 });
 export const sideChatDefaultsOutputSchema = z.object({
   projectId: z.string().min(1),
+  projectName: z.string().nullable(),
   environmentId: z.string().nullable(),
   providerId: z.string().min(1),
   model: z.string().optional(),
@@ -75,34 +82,56 @@ export const sideChatDefaultsOutputSchema = z.object({
   permissionMode: z.string().optional(),
 }) as unknown as z.ZodType<SideChatDefaults>;
 
+const promptTextPartSchema = z.looseObject({
+  type: z.literal("text"),
+  text: z.string(),
+  mentions: z
+    .array(
+      z.looseObject({
+        start: z.number().int().nonnegative(),
+        end: z.number().int().nonnegative(),
+        resource: z.looseObject({ kind: z.string() }),
+      }),
+    )
+    .default([]),
+});
+const promptFilePartSchema = z.looseObject({
+  type: z.enum(["localFile", "localImage"]),
+  path: z.string().min(1),
+  name: z.string().optional(),
+});
+
 /**
- * What the composer submitted, without its project and environment: a side chat always runs
- * where its parent does. bb validates the nested values when the thread is spawned.
+ * The first turn of a side chat, as its composer submits it. It has no project or environment: a
+ * side chat always runs where its parent does. A `/side` or `/btw` question sends only `input`,
+ * and picks left out are the parent's own. The parts of `input` are checked here because the
+ * title and the quoted passage are made from them; bb checks the rest when it starts the thread.
  */
-export type SideChatRequest = Omit<NewThreadRequest, "projectId" | "environment">;
+export type SideChatRequest = Pick<NewThreadRequest, "input"> &
+  Partial<Omit<NewThreadRequest, "projectId" | "environment" | "input">>;
 
 const sideChatRequestSchema = z.object({
-  providerId: z.string().min(1),
-  model: z.string(),
-  reasoningLevel: z.string(),
-  permissionMode: z.string(),
+  providerId: z.string().min(1).optional(),
+  model: z.string().optional(),
+  reasoningLevel: z.string().optional(),
+  permissionMode: z.string().optional(),
   serviceTier: z.string().optional(),
   sessionOptions: z.unknown().optional(),
-  executionInputSources: z.unknown(),
-  input: z.array(z.looseObject({ type: z.string() })).min(1),
+  executionInputSources: z.unknown().optional(),
+  input: z
+    .array(z.discriminatedUnion("type", [promptTextPartSchema, promptFilePartSchema]))
+    .refine((parts) => parts.some((part) => part.type !== "text" || part.text.trim() !== ""), {
+      message: "Ask a question or attach a file.",
+    }),
   sendAt: z.number().optional(),
   pluginSubmission: z.unknown().optional(),
 }) as unknown as z.ZodType<SideChatRequest>;
 
-const sideChatCreateBase = {
+export const sideChatCreateInputSchema = z.strictObject({
   parentThreadId: z.string().min(1).max(200),
   quotedText: z.string().max(8_000).optional(),
-};
-/** A question from `/side` or `/btw`, asked with the defaults, or what the composer submitted. */
-export const sideChatCreateInputSchema = z.union([
-  z.strictObject({ ...sideChatCreateBase, question: z.string().trim().min(1).max(16_000) }),
-  z.strictObject({ ...sideChatCreateBase, request: sideChatRequestSchema }),
-]);
+  request: sideChatRequestSchema,
+});
 export type SideChatCreateInput = z.infer<typeof sideChatCreateInputSchema>;
 export const sideChatCreateOutputSchema = z.strictObject({
   sideChat: sideChatSummarySchema,
