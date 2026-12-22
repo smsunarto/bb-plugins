@@ -737,7 +737,8 @@ export const captainContract = defineRpcContract({
         mime: z.enum(["image/png", "image/jpeg", "image/gif", "image/webp"]),
         size: z.number().int().positive().max(PREVIEW_LIMIT),
         url: z.string(),
-        base64: z.string().nullable(),
+        // Always null. App bundles from before BBP-157, still open in a client, read it.
+        base64: z.null(),
       }),
       z.object({
         kind: z.literal("file"),

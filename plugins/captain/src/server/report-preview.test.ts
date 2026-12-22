@@ -140,3 +140,27 @@ test("a reload drops stale failures of intact images once, and keeps every other
   });
   expect(s.linear).not.toHaveBeenCalled();
 });
+
+test.each([
+  ["a million digits", "HTTP " + "9".repeat(1_000_000)],
+  ["a negative status", "HTTP -5"],
+  ["99", "HTTP 99"],
+  ["600", "HTTP 600"],
+  ["a leading zero", "HTTP 0502"],
+  ["a trailing space", "HTTP 502 "],
+  ["a trailing newline", "HTTP 502\n"],
+  ["an exponent", "HTTP 5e2"],
+  ["text after a known reason", "timeout: https://scott.example/?token=x"],
+  ["nothing", ""],
+])("an unknown failure reason is neither saved nor logged: %s", async (_, reason) => {
+  const s = await reportWithImages();
+  await expect(s.fails(81, reason)).rejects.toThrow(/validation/u);
+  expect(s.saved()).toEqual({});
+  expect(s.logged()).toEqual([]);
+  await s.fails(81, "HTTP 100");
+  await s.fails(82, "HTTP 599");
+  expect(Object.values(s.saved())).toEqual([
+    "Could not load image: HTTP 100",
+    "Could not load image: HTTP 599",
+  ]);
+});

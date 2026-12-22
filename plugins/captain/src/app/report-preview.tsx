@@ -10,7 +10,8 @@ import { FOCUS_OUTLINE } from "./banner-tokens.ts";
 import { useCaptainMutation } from "./rpc-hooks.ts";
 import type { NoteItem } from "../contract/queue.ts";
 import type { PreviewFailureReason } from "../contract/preview.ts";
-import { ImageFailure, loadImage, withRetry } from "./load-image.ts";
+import { ImageFailure, loadImage } from "./load-image.ts";
+import { createQueue, type Try } from "./preview-queue.ts";
 
 function allowed(url: string | null) {
   return url?.startsWith("/api/v1/plugins/captain/http/evidence?") ||
@@ -43,6 +44,8 @@ type FileTile = {
   size: number | null;
   url: string | null;
   reason: "unavailable" | "not-image" | "too-large";
+  /** Arrived after its tile was on screen, so it stays in that tile's place. */
+  late?: boolean;
 };
 function FileChip({ file }: { file: FileTile }) {
   const { fileName, mime, size, url } = file;
@@ -80,75 +83,15 @@ function FileChip({ file }: { file: FileTile }) {
 type Preview = string | FileTile;
 type Tile =
   | FileTile
-  | { state: "loading" | "error" | "retrying" }
+  | { state: "loading" | "waiting" | "error" }
   | { state: "decoding" | "ready"; attempt: symbol; src: string };
 // Up to twelve 2 MiB images (32 MiB encoded). Only retain decoded successes.
 const previews = new Map<string, Preview>();
 const cacheKey = (captainId: string, ref: FileRef) => `${captainId}:${ref.token}:${ref.id}`;
-// Null when the server never said what the file is, which is no fault of the image's.
-type Result = Preview | ImageFailure | null;
-type Subscriber = {
-  load: (job: Job) => Promise<Preview>;
-  retrying: () => void;
-  receive: (result: Result) => void;
-};
-type Job = { downloading: boolean; controller: AbortController; subscribers: Set<Subscriber> };
-// Map insertion order is the queue. A slot belongs to a file, not to a grid.
-const jobs = new Map<string, Job>();
-const running = new Set<Job>();
-
-function settle(key: string, job: Job, result: Result) {
-  // A reset or an aborted local download already freed its slot.
-  if (!running.delete(job)) return;
-  if (jobs.get(key) === job) {
-    jobs.delete(key);
-    for (const subscriber of job.subscribers) subscriber.receive(result);
-    job.subscribers.clear();
-  }
-  pump();
-}
-
-function pump() {
-  for (const [key, job] of jobs) {
-    if (running.size >= 3) break;
-    if (running.has(job)) continue;
-    running.add(job);
-    const subscriber = job.subscribers.values().next().value!;
-    void subscriber.load(job).then(
-      (src) => settle(key, job, src),
-      (error) => settle(key, job, error instanceof ImageFailure ? error : null),
-    );
-  }
-}
-
-function subscribe(key: string, subscriber: Subscriber) {
-  const job = jobs.get(key) ?? {
-    downloading: false,
-    controller: new AbortController(),
-    subscribers: new Set<Subscriber>(),
-  };
-  jobs.set(key, job);
-  job.subscribers.add(subscriber);
-  // Batch sibling grids and let StrictMode dispose its trial mount before starting RPCs.
-  queueMicrotask(pump);
-  return () => {
-    if (!job.subscribers.delete(subscriber) || job.subscribers.size) return;
-    jobs.delete(key);
-    // The SDK mutation cannot be aborted. Count it until settle, even after navigation.
-    if (job.downloading) running.delete(job);
-    job.controller.abort();
-    // Let the rest of this unmount drop queued files before filling the slot.
-    queueMicrotask(pump);
-  };
-}
+const queue = createQueue<Preview>();
 
 export function clearPreviewCache() {
-  for (const job of jobs.values()) {
-    job.subscribers.clear();
-    job.controller.abort();
-  }
-  jobs.clear();
-  running.clear();
+  queue.clear();
   previews.clear();
 }
 
@@ -161,20 +104,17 @@ async function loadPreview(
   request: ReturnType<typeof useCaptainMutation<"reportPreview">>,
   captainId: string,
   ref: FileRef,
-  job: Job,
+  { signal, onData, onDownload }: Try,
 ) {
-  const { signal } = job.controller;
-  const result = await withRetry(() => request.mutate({ captainId, ...ref }), unreached, signal);
+  const result = await request.mutate({ captainId, ...ref }).catch((error: unknown) => {
+    throw new ImageFailure(null, unreached(error));
+  });
   signal.throwIfAborted();
   const url = allowed(result.url);
   if (result.kind === "file") return { ...result, state: "file" as const, url };
-  const { size, mime, base64 } = result;
   if (!url) throw new ImageFailure("unexpected address");
-  if (base64 !== null) return "data:" + mime + ";base64," + base64;
-  job.downloading = true;
-  return loadImage(url, size, signal, () => {
-    for (const subscriber of job.subscribers) subscriber.retrying();
-  });
+  onDownload();
+  return loadImage(url, result.size, signal, onData);
 }
 
 type Health = { loaded: true } | { loaded: false; reason: PreviewFailureReason };
@@ -216,7 +156,10 @@ function PreviewFiles({ captainId, evidence }: { captainId: string; evidence: Fi
   const request = useCaptainMutation("reportPreview");
   const outcome = useCaptainMutation("reportPreviewResult");
   function update(i: number, tile: Tile) {
-    setTiles((old) => old.map((t, j) => (i === j ? tile : t)));
+    setTiles((old) => {
+      const late = tile.state === "file" && !old.some((t) => t.state === "loading");
+      return old.map((t, j) => (i !== j ? t : late ? { ...tile, late } : tile));
+    });
   }
   // Each attempt can settle only once, even if a cached image fires another event.
   const attempts = useRef<Array<symbol | undefined>>([]);
@@ -233,13 +176,14 @@ function PreviewFiles({ captainId, evidence }: { captainId: string; evidence: Fi
     const ref = evidence[i]!;
     const attempt = Symbol();
     attempts.current[i] = attempt;
-    subscriptions.current[i] = subscribe(cacheKey(captainId, ref), {
-      load: (job) => loadPreview(request, captainId, ref, job),
-      retrying: () => update(i, { state: "retrying" }),
+    subscriptions.current[i] = queue.subscribe(cacheKey(captainId, ref), {
+      load: (attempt) => loadPreview(request, captainId, ref, attempt),
+      waiting: () => update(i, { state: "waiting" }),
       receive(result) {
         if (typeof result === "string") update(i, { state: "decoding", attempt, src: result });
-        else if (result instanceof ImageFailure) finish(i, attempt, FAILED, failed(result.reason));
-        else finish(i, attempt, result ?? FAILED, null);
+        else if (result instanceof ImageFailure)
+          finish(i, attempt, FAILED, result.reason && failed(result.reason));
+        else finish(i, attempt, result, null);
       },
     });
   }
@@ -254,7 +198,7 @@ function PreviewFiles({ captainId, evidence }: { captainId: string; evidence: Fi
   tiles.forEach((tile, i) => {
     if (pending && !cached[i]) return;
     const group =
-      tile.state === "file"
+      tile.state === "file" && !tile.late
         ? cached[i]
           ? "cachedFiles"
           : "files"
@@ -276,15 +220,18 @@ function PreviewFiles({ captainId, evidence }: { captainId: string; evidence: Fi
     const number = `${i + 1} of ${count}`;
     const key = JSON.stringify(evidence[i]);
     if (tile.state === "file") return <FileChip key={key} file={tile} />;
-    if (tile.state === "error" || tile.state === "retrying")
+    if (tile.state === "error" || tile.state === "waiting")
       return (
         <TapButton
           key={key}
-          className={TILE + " px-1 text-warning-text"}
-          disabled={tile.state === "retrying"}
+          className={
+            TILE + " px-1 text-warning-text" + (tile.state === "waiting" ? " opacity-60" : "")
+          }
+          aria-busy={tile.state === "waiting"}
           aria-label={"Retry evidence " + number}
           onClick={() => {
-            update(i, { state: "retrying" });
+            if (queue.restart(cacheKey(captainId, evidence[i]!))) return;
+            update(i, { state: "waiting" });
             load(i);
           }}
         >

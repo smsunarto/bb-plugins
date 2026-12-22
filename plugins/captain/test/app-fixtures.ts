@@ -601,21 +601,28 @@ export const previewRefs = [
   { token: "first", id: "file1" },
   { token: "second", id: "file2" },
 ];
+const PREVIEW_BASE64 =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+export const previewBytes = Uint8Array.from(atob(PREVIEW_BASE64), (c) => c.charCodeAt(0));
+export const previewSrc = "data:image/png;base64," + PREVIEW_BASE64;
 export const previewImage = {
   kind: "image",
   fileName: "proof.png",
   url: "/api/v1/plugins/scott-tasks/http/attachments/download?attachmentId=file1",
   mime: "image/png",
-  size: 68,
-  base64:
-    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+  size: previewBytes.length,
+  base64: null,
 };
+// Serves that image, so a test that is not about the download needs no fetch of its own.
+const realFetch = globalThis.fetch;
+globalThis.fetch = async (input, init) =>
+  input === previewImage.url ? new Response(previewBytes) : realFetch(input, init);
 export const previewRpc = { reportPreview: () => previewImage, reportPreviewResult: () => null };
 export async function checkPreview({ slot, inputsOf }: ReturnType<typeof renderCaptainBanner>) {
   const expected = previewRefs.map(({ token, id }) => ({ captainId: CAPTAIN, token, id }));
   for (let i = 0; i < 2; i++) {
     const image = await slot.findByRole("img", { name: `Report evidence ${i + 1} of 2` });
-    expect(image.getAttribute("src")).toBe("data:image/png;base64," + previewImage.base64);
+    expect(image.getAttribute("src")).toBe(previewSrc);
     expect(inputsOf("reportPreview")).toEqual(expected);
     fireEvent.load(image);
     await waitFor(() =>

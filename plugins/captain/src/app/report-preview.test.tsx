@@ -8,9 +8,9 @@ const { CAPTAIN } = A;
 const { banner } = await A.loadCaptainSlots();
 const { clearPreviewCache } = await import("./report-preview.tsx");
 
-const PNG = Uint8Array.from(atob(A.previewImage.base64), (c) => c.charCodeAt(0));
+const PNG = A.previewBytes;
 const EVIDENCE = "/api/v1/plugins/captain/http/evidence?captainId=c&token=t&id=";
-const image = { ...A.previewImage, size: PNG.length, base64: null };
+const image = A.previewImage;
 const ref = (id: string) => ({ token: "t", id });
 
 /** bb Connect's response to an image: a stream with no Content-Length. */
@@ -26,10 +26,7 @@ const streamed = (bytes = PNG, headers: Record<string, string> = {}, step = 20) 
     { headers: { "Content-Type": "image/png", ...headers } },
   );
 
-let online = true;
 beforeEach(() => {
-  online = true;
-  vi.spyOn(navigator, "onLine", "get").mockImplementation(() => online);
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
 });
 afterEach(() => {
@@ -64,7 +61,7 @@ test.each([
 ])("a valid image loads %s", async (_, headers) => {
   const { slot, results } = mount(async () => streamed(PNG, headers as Record<string, string>));
   const img = await slot.findByAltText("Report evidence 1 of 1");
-  expect(img.getAttribute("src")).toBe("data:image/png;base64," + A.previewImage.base64);
+  expect(img.getAttribute("src")).toBe(A.previewSrc);
   fireEvent.load(img);
   await waitFor(() => expect(results()).toEqual([loaded()]));
 });
@@ -135,42 +132,130 @@ test.each([
   expect(results()).toEqual([failure("unexpected address")]);
 });
 
-test("a stalled download times out three times, then says so", async () => {
-  const { slot, results, local } = mount(
-    (_, init) =>
-      new Promise((_resolve, reject) => {
-        init!.signal!.addEventListener("abort", () => reject(init!.signal!.reason));
-      }),
+/** A request that never answers. */
+const stall: typeof fetch = (_, init) =>
+  new Promise((_resolve, reject) => {
+    init!.signal!.addEventListener("abort", () => reject(init!.signal!.reason));
+  });
+const lost = async () => Promise.reject(new TypeError("Failed to fetch"));
+/** `chunk` bytes, then again every `ms`. */
+const trickle = (chunk: number, ms: number) => async () => {
+  let at = 0;
+  return new Response(
+    new ReadableStream({
+      async pull(controller) {
+        await new Promise((resolve) => setTimeout(resolve, ms));
+        controller.enqueue(PNG.slice(at, (at += chunk)));
+        if (at >= PNG.length) controller.close();
+      },
+    }),
   );
+};
+
+test("a stalled download times out three times, then says so", async () => {
+  const { slot, results, local } = mount(stall);
   await waitFor(() => expect(local).toHaveBeenCalledTimes(1));
-  await advance(15_000);
-  // The first failure shows a tile, so one slow image cannot hide the others.
-  expect(slot.getByText("Retry").closest("button")!.disabled).toBe(true);
-  await advance(1000 + 15_000 + 4000 + 15_000 + 1000);
+  await advance(3000 + 1000 + 15_000 + 4000 + 14_000);
+  expect(results()).toEqual([]);
+  await advance(1000);
   await waitFor(() => expect(results()).toEqual([failure("timeout")]));
   await advance(60_000);
   expect(local).toHaveBeenCalledTimes(3);
-  expect(slot.getByText("Retry").closest("button")!.disabled).toBe(false);
+  expect(slot.getByText("Retry")).toBeTruthy();
 });
 
 test("a slow download that keeps moving does not time out", async () => {
-  const { slot, results, local } = mount(async () => {
-    let at = 0;
-    return new Response(
-      new ReadableStream({
-        async pull(controller) {
-          await new Promise((resolve) => setTimeout(resolve, 10_000));
-          controller.enqueue(PNG.slice(at, (at += 20)));
-          if (at >= PNG.length) controller.close();
-        },
-      }),
-    );
-  });
+  const { slot, results, local } = mount(trickle(4, 2000));
   await waitFor(() => expect(local).toHaveBeenCalledTimes(1));
-  for (let i = 0; i < 6; i++) await advance(10_000);
+  for (let i = 0; i < 8; i++) await advance(5000);
   fireEvent.load(await slot.findByAltText("Report evidence 1 of 1"));
   await waitFor(() => expect(results()).toEqual([loaded()]));
   expect(local).toHaveBeenCalledTimes(1);
+});
+
+const ids = (count: number) => Array.from({ length: count }, (_, i) => "file" + i);
+const never = () => new Promise<never>(() => {});
+test.each<[string, typeof fetch, (() => unknown)?]>([
+  ["stall", stall],
+  ["trickle", trickle(1, 2000)],
+  ["lose their connection", lost],
+  ["get gateway errors", async () => new Response(null, { status: 502 })],
+  ["never hear from the server", stall, never],
+])("the last of twelve images shows in time while the others %s", async (_, broken, rpc) => {
+  const good = "file11";
+  const { slot } = mount(
+    (url, init) => (String(url).endsWith(good) ? Promise.resolve(streamed()) : broken(url, init)),
+    ids(12),
+    rpc && {
+      reportPreview: ({ id }: { id: string }) =>
+        id === good ? { ...image, url: EVIDENCE + id } : rpc(),
+    },
+  );
+  await slot.findByText("Done");
+  await advance(14_000);
+  fireEvent.load(slot.getByAltText("Report evidence 12 of 12"));
+  expect(slot.getByLabelText("Open evidence 12 of 12").hasAttribute("disabled")).toBe(false);
+  const waiting = slot.getAllByLabelText(/^Retry evidence/u);
+  expect(waiting).toHaveLength(11);
+  expect(waiting.every((tile) => !tile.hasAttribute("disabled"))).toBe(true);
+});
+
+test("late images and files take the place of their waiting tiles", async () => {
+  const late = A.deferred<void>();
+  const { slot } = mount(
+    async (url) => {
+      if (!String(url).endsWith("file1")) await late.promise;
+      return streamed();
+    },
+    ids(3),
+    {
+      reportPreview: async ({ id }: { id: string }) => {
+        if (id !== "file2") return { ...image, url: EVIDENCE + id };
+        await late.promise;
+        return { ...image, kind: "file", fileName: "log.txt", size: 9, reason: "not-image" };
+      },
+    },
+  );
+  await slot.findByText("Done");
+  expect(slot.queryByLabelText(/evidence \d of 3/u)).toBeNull();
+  await advance(3100);
+  const row = slot.getByLabelText("Open evidence 2 of 3").parentElement!;
+  const labels = () => [...row.children].map((tile) => tile.getAttribute("aria-label"));
+  expect(labels()).toEqual([
+    "Retry evidence 1 of 3",
+    "Open evidence 2 of 3",
+    "Retry evidence 3 of 3",
+  ]);
+  late.resolve();
+  await advance(1000);
+  expect(await slot.findByText("log.txt")).toBeTruthy();
+  expect(labels()).toEqual(["Open evidence 1 of 3", "Open evidence 2 of 3", null]);
+  expect(row.children[2]!.textContent).toContain("log.txt");
+  expect(row.parentElement!.children).toHaveLength(1);
+});
+
+test("a waiting tile starts its file over when tapped", async () => {
+  let up = false;
+  const { slot, results, local } = mount((url, init) =>
+    up ? Promise.resolve(streamed()) : stall(url, init),
+  );
+  await waitFor(() => expect(local).toHaveBeenCalledTimes(1));
+  await advance(5000);
+  expect(local).toHaveBeenCalledTimes(2);
+  up = true;
+  fireEvent.click(slot.getByLabelText("Retry evidence 1 of 1"));
+  fireEvent.load(await slot.findByAltText("Report evidence 1 of 1"));
+  expect(local).toHaveBeenCalledTimes(3);
+  expect(local.mock.calls[1]![1]!.signal!.aborted).toBe(true);
+  await waitFor(() => expect(results()).toEqual([loaded()]));
+});
+
+test("an inline image in the server's answer is never shown unchecked", async () => {
+  const { slot } = mount(async () => new Response(null, { status: 404 }), ["one"], {
+    reportPreview: () => ({ ...image, url: EVIDENCE + "one", base64: btoa("<html>") }),
+  });
+  await slot.findByText("Retry");
+  expect(slot.queryByAltText(/^Report evidence/u)).toBeNull();
 });
 
 test.each([
@@ -191,25 +276,29 @@ test.each([
   expect(local).toHaveBeenCalledTimes(3);
 });
 
-test("time offline costs no try, and the image loads once the browser is back", async () => {
-  online = false;
-  const { slot, results, local } = mount(async () =>
-    online ? streamed() : Promise.reject(new TypeError("Failed to fetch")),
-  );
-  await waitFor(() => expect(local).toHaveBeenCalledTimes(1));
-  await advance(600_000);
-  expect(local).toHaveBeenCalledTimes(1);
-  expect(results()).toEqual([]);
-  online = true;
-  act(() => void window.dispatchEvent(new Event("online")));
-  fireEvent.load(await slot.findByAltText("Report evidence 1 of 1"));
-  await waitFor(() => expect(results()).toEqual([loaded()]));
-});
+test.each([0, 1, 2, 3])(
+  "a browser that says it is offline still asks, after %i gateway errors",
+  async (errors) => {
+    vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+    let left = errors;
+    const { slot, results, local } = mount(async () =>
+      left-- > 0 ? new Response(null, { status: 502 }) : streamed(),
+    );
+    await waitFor(() => expect(local).toHaveBeenCalledTimes(1));
+    await advance(6000);
+    if (errors === 3) {
+      expect(results()).toEqual([failure("HTTP 502")]);
+      fireEvent.click(slot.getByLabelText("Retry evidence 1 of 1"));
+    }
+    fireEvent.load(await slot.findByAltText("Report evidence 1 of 1"));
+    await waitFor(() => expect(results().at(-1)).toEqual(loaded()));
+    expect(local).toHaveBeenCalledTimes(errors + 1);
+  },
+);
 
 test.each([
   ["mid-download", 0],
   ["between tries", 500],
-  ["after the last try", 5500],
 ])("leaving the page %s saves nothing", async (_, ms) => {
   const { slot, results, local } = mount((_url, init) =>
     ms === 0
@@ -241,14 +330,19 @@ test("a server that is briefly out of reach is asked again, and never blamed on 
   first.slot.unmount();
   clearPreviewCache();
 
+  // Out of reach for good: a tile to retry within seconds, not a hidden row.
   down = Infinity;
   reportPreview.mockClear();
   const second = mount(async () => streamed(), ["one"], { reportPreview });
   await waitFor(() => expect(reportPreview).toHaveBeenCalledTimes(1));
+  await advance(100);
+  expect(second.slot.getByLabelText("Retry evidence 1 of 1")).toBeTruthy();
   await advance(60_000);
-  await second.slot.findByText("Retry");
   expect(reportPreview).toHaveBeenCalledTimes(3);
   expect(second.results()).toEqual([]);
+  down = 0;
+  fireEvent.click(second.slot.getByLabelText("Retry evidence 1 of 1"));
+  await second.slot.findByAltText("Report evidence 1 of 1");
 });
 
 test("one broken image keeps its own reason and a working Retry", async () => {

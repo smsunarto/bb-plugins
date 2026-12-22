@@ -268,15 +268,11 @@ test("local 404 and image decode errors report the exact failed file", async () 
   const evidence = [{ token: "decode", id: "file" }];
   const local = vi
     .spyOn(globalThis, "fetch")
-    .mockResolvedValue(new Response(null, { status: 404 }));
+    .mockResolvedValueOnce(new Response(null, { status: 404 }));
   const { slot, inputsOf } = A.renderCaptainBanner(banner, {
     notes: [{ ...result, evidence }],
     rpc: {
       ...A.previewRpc,
-      reportPreview: vi
-        .fn()
-        .mockReturnValueOnce({ ...A.previewImage, base64: null })
-        .mockReturnValue(A.previewImage),
     },
   });
   const retry = await slot.findByRole("button", { name: "Retry evidence 1 of 1" });
@@ -454,7 +450,7 @@ test("collapsing related notes aborts the local download", async () => {
   const { slot } = A.renderCaptainBanner(banner, {
     asks: [{ ...decision, task: "BBP-12" }],
     notes: [{ ...answer, task: "BBP-12", evidence: [{ token: "local", id: "photo" }] }],
-    rpc: { ...A.previewRpc, reportPreview: () => ({ ...A.previewImage, base64: null }) },
+    rpc: { ...A.previewRpc, reportPreview: () => A.previewImage },
   });
   const summary = await slot.findByText(/related note/u);
   expect(local).not.toHaveBeenCalled();
@@ -550,7 +546,7 @@ test("only the last subscriber aborts downloads and releases slots for waiting g
   const mount = (token: string) =>
     A.renderCaptainBanner(banner, {
       notes: [{ ...result, evidence: files(token) }],
-      rpc: { ...A.previewRpc, reportPreview: () => ({ ...A.previewImage, base64: null }) },
+      rpc: { ...A.previewRpc, reportPreview: () => A.previewImage },
     });
   const first = mount("shared");
   await waitFor(() => expect(local).toHaveBeenCalledTimes(3));
