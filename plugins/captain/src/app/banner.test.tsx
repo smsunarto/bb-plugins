@@ -13,7 +13,7 @@ import type { QueueItem } from "../contract/queue.ts";
 import { activeTasksTag, asksTag, type CaptainTaskItem } from "../contract/rpc.ts";
 import { takePullRequestReviews, type PullRequestReviewRequest } from "@bb-plugins/review-request";
 import { toShipPreview, type ShipReviewResult, type ShipSummary } from "../contract/ship.ts";
-import { DISCLOSURE_TOGGLE, TAP, TEXT_ACTION_PRESS } from "./banner-tokens.ts";
+import { BANNER_PRIMARY, DISCLOSURE_TOGGLE, TAP, TEXT_ACTION_PRESS } from "./banner-tokens.ts";
 import { surface } from "@bb-plugins/ui/surface";
 import { planReserve, useNow } from "./banner.tsx";
 import { resetDraftCache } from "./other-drafts.ts";
@@ -273,11 +273,10 @@ const renderShipAsk = (
   });
 /** Ship is always the banner's white primary button. */
 const expectShipPrimary = (button: HTMLElement) => {
-  U.tokens(button, "bg-(--foreground) text-background");
-  expect(button.className).toContain(surface.bannerHover);
-  // The kit's `default` variant, and no theme role to restyle the fill.
-  expect(button.className).toMatch(/-default\b/u);
-  expect(button.className).not.toMatch(/-outline(?:\s|$)/u);
+  // The answer row insets its own focus ring, so only the fill tokens stay as they are.
+  const fill = BANNER_PRIMARY.split(" ").filter((token) => !token.startsWith("focus-visible:"));
+  U.tokens(button, [...fill, surface.bannerHover].join(" "));
+  // No theme role, which would restyle the fill.
   expect(U.attr(button, "data-bb-control")).toBeNull();
 };
 const expectShipCautioned = (s: Slot) => (

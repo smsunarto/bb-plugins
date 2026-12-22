@@ -553,9 +553,10 @@ export const ui = {
   field: (r: Root, label: Name) =>
     qOf(r).getByLabelText(label) as HTMLInputElement | HTMLTextAreaElement,
   setField: (r: Root, label: Name, value: string) => ui.change(ui.field(r, label), value),
+  /** The names of the buttons in `root`: a row of answers itself, or the answer rows inside it. */
   buttonNames: (root: HTMLElement) =>
     [
-      ...(root.matches("[data-captain-answer-row]")
+      ...(root.matches("[data-captain-answer-row], [data-captain-ship-answers]")
         ? root.querySelectorAll("button")
         : root.querySelectorAll("[data-captain-answer-row] button")),
     ].map((b) => b.getAttribute("aria-label") ?? b.textContent),

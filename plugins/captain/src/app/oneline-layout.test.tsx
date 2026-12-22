@@ -427,6 +427,16 @@ const SURFACES: Surface[] = [
     await U.findBtn(s, "Don’t ship");
     await U.findId(s, "ship-work-summary");
   }),
+  ovSurf(
+    "a ship ask with a third option open",
+    { asks: [{ ...ship, id: "a61", key: "ask:a61", options: ["Ship", "Hold", LEGACY_OPTION] }] },
+    [LEGACY_OPTION],
+    async (s) => {
+      fireEvent.click((await s.findAllByText(/Convex P0/u))[0]!);
+      await U.findBtn(s, "Don’t ship");
+      await U.findId(s, "ship-work-summary");
+    },
+  ),
   // No review message yet, so the review link opens the task: a long key
   // must stay one line and end in an ellipsis, its whole name in the tooltip.
   bSurf(
@@ -938,21 +948,27 @@ const SHIP_SURFACES = [
   ["banner: ship ask, preview loading", true],
   ["banner: ship ask, a link leads", true],
   ["Overview tab: a ship ask open", true],
+  ["Overview tab: a ship ask with a third option open", true],
 ] as const;
 /** A phone's safe areas: status bar and Dynamic Island above, home indicator below. */
 const INSETS = "margin:0;padding:59px 0 34px;font-family:sans-serif";
 test.each([
-  [1280, 900, undefined],
-  [390, 844, undefined],
-  [393, 852, INSETS],
-  [390, 480, undefined],
-  // Narrower than any supported phone: the answers truncate rather than wrap.
-  [240, 844, undefined],
-] as const)(
-  "Ship and Don’t ship share one row at %i × %i",
-  async (width, height, bodyStyle) => {
+  [1280, 900, 720],
+  [390, 844, 390],
+  [393, 852, 393, INSETS],
+  [390, 480, 390],
+  // Narrower than any supported phone.
+  [240, 844, 240],
+  // A side panel dragged narrow beside a desktop thread.
+  [1280, 900, 291],
+  [1280, 900, 471],
+] as [number, number, number, string?][])(
+  "Ship and Don’t ship share one row, unclipped, at %i × %i in a %ipx panel",
+  async (width, height, panel, bodyStyle) => {
     const touch = width < 640;
-    for (const [name] of SHIP_SURFACES)
+    for (const [name] of SHIP_SURFACES) {
+      // Three 44px targets with whole labels need more room than this.
+      if (width === 240 && name.includes("third option")) continue;
       await withRenderedPage(
         {
           viewport: { width, height },
@@ -960,7 +976,7 @@ test.each([
           html: pageHtml(
             css + TOUCH_TYPE,
             markup.get(name)!,
-            name.startsWith("banner") ? Math.min(width - 32, 720) : Math.min(width, 720),
+            name.startsWith("banner") ? Math.min(width - 32, panel) : panel,
             bodyStyle,
           ),
         },
@@ -971,10 +987,14 @@ test.each([
             pageSpill: document.documentElement.scrollWidth - innerWidth,
             buttons: [...el.querySelectorAll("button")].map((b) => {
               const r = b.getBoundingClientRect();
-              const label = b.querySelector<HTMLElement>(".truncate")!;
+              const texts = [...b.querySelectorAll<HTMLElement>("span:not(.sr-only)")].filter(
+                (span) => span.textContent !== "",
+              );
+              const label = texts[0]!;
               const style = getComputedStyle(label);
               return {
-                label: label.textContent,
+                texts: texts.map((span) => span.textContent),
+                clipped: texts.some((span) => span.scrollWidth > span.clientWidth),
                 titled: (b.title || label.title) !== "",
                 top: r.top,
                 left: r.left,
@@ -987,15 +1007,17 @@ test.each([
               };
             }),
           }));
+          const third = name.includes("third option") ? [[LEGACY_OPTION]] : [];
           expect(
-            buttons.map((b) => b.label),
+            buttons.map((b) => b.texts),
             name,
-          ).toEqual(["Ship", "Don’t ship"]);
+          ).toEqual([["Ship"], ["Don’t ship"], ...third]);
           const [ship, hold] = buttons;
           expect(ship!.top, name).toBe(hold!.top);
           expect(ship!.height, name).toBe(hold!.height);
           expect(ship!.right, name).toBeLessThan(hold!.left);
           if (name.startsWith("banner")) expect(ship!.width, name).toBeCloseTo(hold!.width, 1);
+          expect([ship!.clipped, hold!.clipped], name).toEqual([false, false]);
           expect([spill, pageSpill], name).toEqual([0, 0]);
           for (const b of buttons) {
             expect(b, name).toMatchObject({
@@ -1008,6 +1030,7 @@ test.each([
           }
         },
       );
+    }
   },
   60_000,
 );

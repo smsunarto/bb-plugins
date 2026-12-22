@@ -1716,7 +1716,8 @@ const renderOtherButton = (
 
 /**
  * An item's buttons in order. A ship ask's answers share one row that never
- * wraps: each shrinks and truncates instead, in equal columns when `equal`.
+ * wraps: equal columns when `equal`, else each as wide as its label. There,
+ * Ship and Don't ship take their width first and any further option truncates.
  * Direct actions come before that row.
  */
 export function ActionList({
@@ -1736,8 +1737,8 @@ export function ActionList({
         <div
           data-captain-ship-answers=""
           className={cn(
-            "max-w-full min-w-0 gap-2 max-sm:gap-1.5",
-            equal ? "grid auto-cols-fr grid-flow-col" : "flex",
+            "grid max-w-full min-w-0 auto-cols-fr grid-flow-col gap-2 max-sm:gap-1.5",
+            !equal && "grid-cols-[minmax(0,max-content)_minmax(0,max-content)]",
           )}
         >
           {ship.map(render)}
@@ -2253,7 +2254,7 @@ function actionButtonMeta(
       : cn(
           TAP,
           "h-auto min-h-8 max-w-full py-1.5 text-start",
-          action.shipAnswer && "min-w-0 shrink",
+          action.shipAnswer && "min-w-0",
           // The theme greys a plain primary button; Ship keeps the banner's white fill.
           action.shipAnswer && action.primary && [surface.bannerHover, BANNER_PRIMARY],
           className,
@@ -2266,22 +2267,6 @@ function actionButtonMeta(
         .join(". ") || undefined,
   };
 }
-
-/** `Recommended` after an option's label; `shrinks` lets it give way before the label does. */
-const RecommendedHint = (p: { hidden: boolean; shrinks?: boolean }) =>
-  p.hidden ? (
-    <span className="sr-only">Recommended</span>
-  ) : (
-    <span
-      title={p.shrinks ? "Recommended" : undefined}
-      className={cn(
-        "font-normal whitespace-nowrap opacity-70",
-        p.shrinks ? "min-w-0 shrink-[99] truncate" : "shrink-0",
-      )}
-    >
-      Recommended
-    </span>
-  );
 
 export function ActionButton(props: {
   action: Action;
@@ -2367,7 +2352,16 @@ export function ActionButton(props: {
         </span>
       ) : null}
       {action.recommended ? (
-        <RecommendedHint hidden={bannerKind !== undefined} shrinks={action.shipAnswer} />
+        <span
+          className={
+            // Ship's fill and icon already say it, and the word would starve the row's labels.
+            bannerKind || action.shipAnswer
+              ? "sr-only"
+              : "shrink-0 font-normal whitespace-nowrap opacity-70"
+          }
+        >
+          Recommended
+        </span>
       ) : null}
     </Control>
   );

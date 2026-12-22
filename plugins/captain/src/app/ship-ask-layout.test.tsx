@@ -228,7 +228,7 @@ describe("ship ask layout", () => {
     // The answers alone share the row that never wraps.
     const answers = U.btn(slot, "Don’t ship").closest<HTMLElement>("[data-captain-ship-answers]")!;
     expect(U.buttonNames(answers)).toEqual(["ShipRecommended", "Don’t ship"]);
-    expect(answers.className).not.toMatch(/wrap|flex-col|grid-cols-1/u);
+    U.tokens(answers, "grid grid-flow-col auto-cols-fr");
     const order = [
       ...later.closest("[data-captain-ship-footer]")!.querySelectorAll("a, button"),
     ].map((el) => U.attr(el, "data-testid") ?? labelOf(el));
