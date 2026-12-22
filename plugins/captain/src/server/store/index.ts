@@ -1,4 +1,4 @@
-import { roundsTables } from "./rounds.ts";
+import { adoptStrandedRounds, roundsTables } from "./rounds.ts";
 import { cutoverTables } from "./cutover.ts";
 import { journal } from "./journal.ts";
 import { referenceStore } from "./references.ts";
@@ -62,7 +62,7 @@ export function openStore(bb: Pick<BbPluginApi, "storage">, override?: boolean) 
 
   const cutover = cutoverTables(db);
   const native = override ?? cutover.state().tasksMode === "v2";
-  return {
+  const store = {
     cutover,
     ...maintenanceTables(db),
     ...journal(db),
@@ -78,4 +78,6 @@ export function openStore(bb: Pick<BbPluginApi, "storage">, override?: boolean) 
     ...outcomes(db, native),
     ...routinesTables(db),
   };
+  adoptStrandedRounds(db);
+  return store;
 }

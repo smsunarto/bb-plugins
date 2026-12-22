@@ -3,10 +3,15 @@ import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "vitest";
 import {
+  captainHost,
   captainSession,
   deferred,
+  expectCliOk,
   fireRoutine,
+  makeShipProvider,
+  parseCliJson,
   queuedRow,
+  writeDrive,
   type CaptainHost,
 } from "../../test/test-host.ts";
 import {
@@ -14,8 +19,12 @@ import {
   releasedFor,
   SWITCH_ARGS,
   switchSession,
+  V2Fake,
+  v2Session,
 } from "../../test/tasks-v2-fake.ts";
+import { checks, finding, H1, setup as reviewSession } from "../../test/review-round.ts";
 import { openStore } from "./store.ts";
+import { OWNER_TABLES } from "./store/switch.ts";
 
 const setRoutineInstruction = (host: CaptainHost, id: string, text: string, newId?: string) =>
   host.bb.storage
@@ -703,4 +712,146 @@ test("preview follows chained ownership and drops only the aborted move", async 
   expect(store.predecessorIds(b)).toEqual([id]);
   expect(store.predecessorIds(c)).toEqual([]);
   expect(preview()).toBe(`Read drive:a drive:b ${root(c)}/c ${other}`);
+});
+
+/** A task on review round 1 with a fixed and an open finding, its crew idle. */
+async function reviewed(mode: "v1" | "v2") {
+  const { host, captainId, run, key } = await (mode === "v1" ? v1Review() : v2Review());
+  const patch = {
+    ...checks,
+    findings: [finding("F1"), finding("F2")],
+    dispositions: { F1: "fixed" },
+  };
+  const update = (captain: string, data: unknown) =>
+    run(["round", "update", key, "--head", H1, "--data", JSON.stringify(data)], captain);
+  expectCliOk(await update(captainId, patch));
+  for (const thread of host.threads.values())
+    if (thread.parentThreadId === captainId) host.updateThread(thread.id, { status: "idle" });
+  const show = async (captain: string) => {
+    const result = await run(["round", "show", key, "--json"], captain);
+    expectCliOk(result);
+    const { captainId: owner, ...round } = parseCliJson(result.stdout).results[0]!;
+    expect(owner).toBe(captain);
+    return round;
+  };
+  const move = () => host.runCli([...SWITCH_ARGS, captainId]);
+  const before = await show(captainId);
+  expect(before).toMatchObject({ round: 1, currentSha: H1, dispositions: { F1: {} } });
+  return {
+    host,
+    captainId,
+    update,
+    show,
+    move,
+    before,
+    abort: () => host.runCli(["switch-model", "--captain", captainId, "--abort"]),
+    /** Stop a move after ownership changed hands; returns the successor. */
+    async interrupt() {
+      host.archiveFails.add(captainId);
+      expect((await move()).exitCode).toBe(1);
+      host.archiveFails.clear();
+      const pending = host.server.store.modelMove(captainId)!;
+      expect(pending.message).toBeTruthy();
+      return pending.successor;
+    },
+    owners: () =>
+      host
+        .database()
+        .prepare<[], { id: string }>("SELECT DISTINCT captain_id AS id FROM review_rounds")
+        .all()
+        .map(({ id }) => id),
+  };
+}
+
+const v1Review = async () => {
+  const s = await reviewSession();
+  return { ...s, key: s.task.key };
+};
+
+async function v2Review() {
+  const v2 = new V2Fake();
+  const task = v2.tasks[0]!;
+  task.description = "Target branch: main\nRemote: yes";
+  const s = await v2Session({
+    v2,
+    shipData: makeShipProvider({
+      readBranchHead: async (_, branch) => (branch === "main" ? "b".repeat(40) : H1),
+    }),
+  });
+  writeDrive(s.host, s.captainId, `repos/${task.key.split("-")[0]}.md`, "Repo: org/a");
+  const impl = await s.dispatch(task.key);
+  s.host.updateThread(impl, { environmentBranchName: "feature" });
+  await s.dispatch(task.key, "Review");
+  return { ...s, key: task.key };
+}
+
+test.each(["v1", "v2"] as const)("review rounds follow a move and its abort (%s)", async (mode) => {
+  const { captainId, host, abort, before, interrupt, move, owners, show, update } =
+    await reviewed(mode);
+  const first = await interrupt();
+  expect(owners()).toEqual([first]);
+  expectCliOk(await abort());
+  expect(owners()).toEqual([captainId]);
+  expect(await show(captainId)).toEqual(before);
+
+  expectCliOk(await move());
+  const next = host.server.registry.byName("Plugins")!.threadId;
+  expect(next).not.toBe(captainId);
+  expect(owners()).toEqual([next]);
+  expect(await show(next)).toEqual(before);
+  expectCliOk(await update(next, { dispositions: { F2: "fixed" } }));
+  expect(await show(next)).toMatchObject({ round: 1, dispositions: { F1: {}, F2: {} } });
+});
+
+test.each(
+  (["unbound", "bound", "bound without its rounds"] as const).flatMap((stage) =>
+    (["commit", "abort"] as const).map((outcome) => [stage, outcome] as const),
+  ),
+)("a reload during a move that is %s, then %s, leaves one owner", async (stage, outcome) => {
+  const s = await reviewed("v2");
+  const { captainId, host, owners } = s;
+  const db = host.database();
+  if (stage === "unbound") {
+    host.sdkFailing.add("projects.get");
+    expect((await s.move()).exitCode).toBe(1);
+    host.sdkFailing.clear();
+    expect(host.server.store.modelMove(captainId)?.message).toBeNull();
+    // An earlier move left the rounds one id further back.
+    db.prepare("INSERT INTO captain_predecessors VALUES(?,'thr_former')").run(captainId);
+    db.exec("UPDATE review_rounds SET captain_id='thr_former'");
+  } else {
+    await s.interrupt();
+    if (stage === "bound without its rounds")
+      db.prepare("UPDATE review_rounds SET captain_id=?").run(captainId);
+  }
+  const next = host.server.store.modelMove(captainId)!.successor;
+  await host.reload();
+  expect(owners()).toEqual([stage === "unbound" ? captainId : next]);
+  expectCliOk(await (outcome === "commit" ? s.move() : s.abort()));
+  const owner = outcome === "commit" ? next : captainId;
+  expect(owners()).toEqual([owner]);
+  expect(await s.show(owner)).toEqual(s.before);
+});
+
+test("every table with a Captain id column moves or is a deliberate exception", async () => {
+  const exceptions = {
+    // A queue for archived Captains, keyed with held_routine_events. An archived Captain
+    // cannot move, and a pause meant for an old id must not pause the successor's routines.
+    held_pauses: "captain_id",
+    // The undo journal names the Drive each file was written in. The old Drive stays in place.
+    cutover_steps: "captain",
+  };
+  const host = await captainHost();
+  const columns = host
+    .database()
+    .prepare<[], { name: string; col: string }>(
+      `SELECT t.name, c.name AS col FROM sqlite_master t, pragma_table_info(t.name) c
+       WHERE t.type = 'table' AND (c.name = 'captain' OR c.name LIKE '%captain%id%') ORDER BY 1`,
+    )
+    .all();
+  const moved = Object.fromEntries(OWNER_TABLES.map((table) => [table, "captain_id"]));
+  expect(Object.fromEntries(columns.map(({ name, col }) => [name, col]))).toEqual({
+    ...moved,
+    ...exceptions,
+  });
 });
