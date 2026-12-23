@@ -183,10 +183,10 @@ function InlineImage({ captainId, image, block, thumbs, onReady, open }: ImagePr
       title={caption}
       style={thumbs ? { aspectRatio: image.width / image.height } : boxOf(image, block)}
       className={cn(
-        "relative min-w-0 overflow-hidden text-xs",
+        "relative min-w-0 overflow-hidden border text-xs",
         thumbs
           ? "mr-1 inline-flex h-[1lh] max-w-full rounded-xs align-top"
-          : "min-h-11 min-w-11 rounded-md border",
+          : "min-h-11 min-w-11 rounded-md",
         !thumbs && (block ? "flex" : "inline-flex align-middle"),
         failed ? "items-center justify-center text-warning-text" : "bg-muted",
       )}
