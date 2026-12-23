@@ -298,6 +298,9 @@ export function isSending(item: QueueItem): boolean {
   return item.kind === "ask" && item.answer !== null;
 }
 
+/** The card for images that failed. The images say so too, so it comes after every other item. */
+const isImageHealth = (item: QueueItem) => item.key.startsWith("health:image:");
+
 export function isNote(item: QueueItem): item is NoteItem {
   return item.kind === "note";
 }
@@ -322,6 +325,7 @@ export function orderQueue(items: readonly QueueItem[], now: number): QueueItem[
     .toSorted(
       (a, b) =>
         Number(isSending(a)) - Number(isSending(b)) ||
+        Number(isImageHealth(a)) - Number(isImageHealth(b)) ||
         Number(isNote(a)) - Number(isNote(b)) ||
         (a.skipOrder ?? 0) - (b.skipOrder ?? 0) ||
         rank(a) - rank(b) ||

@@ -543,12 +543,20 @@ function openAskNotes(
     "steps",
     "open a new ask to change them",
   );
+  const detail = typeof draft.detail === "string" ? draft.detail : existing.detail;
   kept(
-    existing.kind === "plan" &&
-      typeof draft.detail === "string" &&
-      draft.detail !== existing.detail,
+    existing.kind === "plan" && detail !== existing.detail,
     "plan",
     "the new plan file was ignored",
+  );
+  kept(
+    existing.kind !== "plan" && detail.trim() !== existing.detail,
+    "text",
+    `the new --detail was ignored. To replace it, ${
+      existing.steps === null && existing.kind !== "ship"
+        ? `run \`bb captain ask resolve ${existing.id} --answer Replaced\``
+        : "ask the user to dismiss it"
+    }, then ask again`,
   );
   return notes;
 }

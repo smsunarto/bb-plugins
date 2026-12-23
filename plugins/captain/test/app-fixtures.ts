@@ -608,7 +608,7 @@ export const itemImage = (
   width = 1600,
   height = 900,
   captainId = CAPTAIN,
-) => withImageAddresses(storedImage({ id: id.repeat(64), caption, width, height }), captainId);
+) => withImageAddresses(storedImage({ id: id.repeat(64), caption, width, height }), captainId, []);
 /** Every read Overview makes, answering with nothing. */
 export const EMPTY_OVERVIEW_RPC = {
   captains: () => ({ ids: [CAPTAIN] }),

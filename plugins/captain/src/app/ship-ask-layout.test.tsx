@@ -28,6 +28,8 @@ type RenderShipOpts = {
   data?: ShipSummary;
   review?: () => ShipReviewResult | Promise<ShipReviewResult>;
   text?: string;
+  /** The Captain's own reason. */
+  detail?: string;
   taskTitle?: string;
   /** An ask from before previews were cached: no `ship` on the queue item. */
   legacy?: boolean;
@@ -45,6 +47,7 @@ function renderShip(opts: RenderShipOpts = {}) {
     ask: {
       text: opts.text ?? `Ship ${TASK}: Ship ask banner layout`,
       task: TASK,
+      ...(opts.detail === undefined ? {} : { detail: opts.detail }),
       answer: opts.answer ?? null,
     },
     tasks:
@@ -171,8 +174,7 @@ describe("ship ask layout", () => {
     if (name === "review failed") await U.findId(slot, "ship-error-reason");
     if (name === "CI failing, head moved") await U.findId(slot, "ship-head-moved");
     expect(nestedSurfaces(ask)).toEqual([]);
-    // Below the scrolling reason and above the answers, so neither hides the other.
-    expect(ask.closest("[data-captain-body], [data-captain-footer]")).toBeNull();
+    expect(ask.closest("[data-captain-footer]")).toBeNull();
     U.follows(U.byId(slot, "ship-title"), ask);
     U.follows(ask, U.btn(slot, "Don’t ship"));
     for (const id of LINK_IDS) expect(ask.querySelector(`[data-testid=${id}]`)).toBeNull();
@@ -226,6 +228,38 @@ describe("ship ask layout", () => {
     const skipped = renderShip({ data: summary({ verdict: "skipped" }) });
     expect((await U.findId(skipped, "ship-verdict")).className).toContain("text-warning-text");
     U.hasText(U.byId(skipped, "ship-verdict"), "Review skipped");
+  });
+
+  test.each<[string, Partial<ShipSummary>, string]>([
+    ["a failed check", LAYOUT_CASES[2]![1], "ship-checks-badge"],
+    [
+      "a pending check",
+      { checks: A.makeShipChecks({ status: "pending", pending: 1 }) },
+      "ship-checks-badge",
+    ],
+    [
+      "no check",
+      { checks: A.makeShipChecks({ status: "none", total: 0, items: [] }) },
+      "ship-checks-badge",
+    ],
+    ["unread checks", { checks: A.makeShipChecks({ status: "unavailable" }) }, "ship-checks-badge"],
+    ["stale checks", { checksStale: true }, "ship-checks-badge"],
+    [
+      "a moved head",
+      { headMoved: { currentHead: "e".repeat(40), source: "pr" } },
+      "ship-head-moved",
+    ],
+    ["a skipped review", { verdict: "skipped" }, "ship-verdict"],
+  ])("%s comes before what is right and before the reason", async (_, trouble, id) => {
+    const slot = renderShip({ data: summary(trouble), detail: "Why it ships." });
+    const bad = await U.findId(slot, id);
+    await U.findId(slot, "ship-pr-link");
+    U.follows(bad, U.byId(slot, "ship-path-line"));
+    U.follows(bad, slot.getByText("Why it ships."));
+    for (const good of U.byId(slot, "captain-ship-ask").querySelectorAll(
+      "[data-testid=ship-verification-strip] > .text-success-foreground",
+    ))
+      U.follows(bad, good as HTMLElement);
   });
 
   test("the links trail the action row, stay unremounted while Don't ship is open, and persist while Sending…", async () => {
@@ -310,7 +344,7 @@ describe("ship ask layout, round 1", () => {
       .closest("[data-testid=captain-needs-you]")!
       .querySelector<HTMLElement>("[data-captain-answer-row]")!
       .classList.add("border-t");
-    expect(nestedSurfaces(ask)).toEqual(["div.border", "div.border-t"]);
+    expect(new Set(nestedSurfaces(ask))).toEqual(new Set(["div.border", "div.border-t"]));
   });
 
   test.each([
@@ -397,8 +431,6 @@ describe("ship ask layout, round 1", () => {
     });
     const ask = await U.findId(slot, "captain-ship-ask");
     expect(ask.getAttribute("aria-busy")).toBe("true");
-    // The layout test compares its height with the loaded one in Chromium.
-    expect(U.byId(slot, "ship-path-line").className).toContain("pointer-coarse:h-11");
     for (const id of ["ship-path-line", "ship-work-summary", "ship-verification-strip"])
       expect(U.byId(slot, id).querySelector(".animate-pulse"), id).not.toBeNull();
   });

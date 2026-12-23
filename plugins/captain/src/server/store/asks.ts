@@ -39,8 +39,8 @@ export const NOTICE = {
   captainHealth: (captainId: string, since: number) => `health:${captainId}:${since}`,
   evidenceHealth: (commentId: string) => `health:evidence:${commentId}`,
   reportHealth: (commentId: string) => `health:report:${commentId}`,
-  /** An image in an open item's text that the user's browser could not show. */
-  imageHealth: (id: string) => `health:image:${id}`,
+  /** Images in this open item's text that the user's browser could not show. */
+  imageHealth: (itemId: string) => `health:image:${itemId}`,
   answerHealth: (askId: string) => `health:answer:${askId}`,
   /** One built-in daily routine seeded once for a Captain; a removed default never comes back. */
   defaultRoutine: (threadId: string, key: string) => `default-routine:${threadId}:${key}`,

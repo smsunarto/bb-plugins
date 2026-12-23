@@ -2,28 +2,22 @@
  * An item's Markdown, with Captain's stored images where its writer put them.
  *
  * bb's Markdown takes no component for an image and draws its own, which cannot reserve
- * space, retry or step through an item's images. So `readItemText` leaves a code span in
- * each image's place, and this component draws its images beside that span and hides it.
+ * space, retry or step through an item's images. So `itemPieces` splits the text at each
+ * image, bb draws the text between them, and this component draws the images.
  */
 import { cn } from "@bb-plugins/ui/utils";
-import { Icon } from "@bb-plugins/ui/icon";
 import { experimental_ImageLightbox as ImageLightbox, Markdown } from "@get-bb/plugin-sdk/app";
 import {
+  Fragment,
   useContext,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type CSSProperties,
+  type ReactNode,
 } from "react";
-import { createPortal, flushSync } from "react-dom";
-import {
-  readItemText,
-  rowOfMarker,
-  type ImageRow,
-  type ItemImage,
-} from "../contract/item-images.ts";
+import { itemPieces, type ItemImage } from "../contract/item-images.ts";
 import { notAboutFile, type PreviewFailure } from "../contract/preview.ts";
 import { usePageVisible } from "./banner-actions.tsx";
 import { FOCUS_OUTLINE } from "./banner-tokens.ts";
@@ -51,11 +45,11 @@ const FRESH: State = { step: "loading", tries: 0, answered: false };
 /** The status behind a failed `<img>`, which does not say. Null when it is not about the image. */
 const statusOf = (url: string, signal: AbortSignal) =>
   fetch(url, {
+    method: "HEAD",
     redirect: "manual",
     signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
   }).then(
-    ({ status, type, headers, body }) => {
-      void body?.cancel();
+    ({ status, type, headers }) => {
       // A sign-in redirect, or a page where the image should be.
       const page =
         type === "opaqueredirect" || /text\/html/iu.test(headers.get("Content-Type") ?? "");
@@ -69,15 +63,19 @@ const statusOf = (url: string, signal: AbortSignal) =>
  * Only an answer about the image itself fails it. Anything else is an outage, and the image
  * keeps trying.
  */
-function useImage(captainId: string, { id, src }: ItemImage) {
+function useImage(captainId: string, { id, src, failed: savedFailure }: ItemImage) {
   const [state, setState] = useState(FRESH);
   const [seen] = useState(() => known.has(src));
   const { step, tries, answered } = state;
   /** The browser has the image, or is loading it. */
   const placed = step === "loading" || step === "ready";
   const report = useCaptainMutation("itemImageResult").mutate;
-  const save = (result: { loaded: true } | { loaded: false; reason: PreviewFailure }) =>
+  /** This image's own report, which `savedFailure` may not show yet. */
+  const reported = useRef(false);
+  const save = (result: { loaded: true } | { loaded: false; reason: PreviewFailure }) => {
+    reported.current = !result.loaded;
     void report({ captainId, id, ...result }).catch(() => undefined);
+  };
   const visible = usePageVisible();
   const live = useContext(SurfaceLive) && visible;
   // A new object each time, as React ignores the one it holds.
@@ -130,8 +128,7 @@ function useImage(captainId: string, { id, src }: ItemImage) {
       if (step !== "loading") return;
       setState({ ...state, step: "ready" });
       known.add(src);
-      // Any page may have saved a failure since this one last showed the image.
-      save({ loaded: true });
+      if (savedFailure || reported.current) save({ loaded: true });
     },
     onError() {
       known.delete(src);
@@ -141,53 +138,38 @@ function useImage(captainId: string, { id, src }: ItemImage) {
   };
 }
 
-/** The tallest an image gets: a banner leaves about this much between its title and buttons. */
+/** The tallest an image gets. A banner sets its own, for what is left beside its buttons. */
 const TALLEST = "var(--captain-image-max, min(20rem, 32svh))";
 /**
  * The box an image will fill, known before it loads. Images in a row share its width by
  * shape, so they stand at one height, and each wraps once it would be under 10rem tall.
  */
-function boxOf({ width, height }: ItemImage, block: boolean): CSSProperties {
+function boxOf({ width, height }: ItemImage): CSSProperties {
   const ratio = width / height;
   return {
     aspectRatio: ratio,
     maxHeight: TALLEST,
     maxWidth: `min(100%, ${width}px, calc(${TALLEST} * ${ratio}))`,
-    ...(block ? { flex: `${ratio} 1 ${ratio * 10}rem` } : { width: `${ratio * 10}rem` }),
+    flex: `${ratio} 1 ${ratio * 10}rem`,
   };
 }
 
-type ImageProps = {
+/** A failed image drops the muted fill, on which amber is under 4.5:1 in bb's light theme. */
+function InlineImage(props: {
   captainId: string;
   image: ItemImage;
-  block: boolean;
-  thumbs: boolean;
-  onReady: () => void;
   open: (button: HTMLButtonElement) => void;
-};
-/**
- * One frame for a thumbnail and for the image it opens to, so the image loads once. A
- * line-high thumbnail is too small to press: More opens the text. A failed image drops the
- * muted fill, on which amber is under 4.5:1 in bb's light theme.
- */
-function InlineImage({ captainId, image, block, thumbs, onReady, open }: ImageProps) {
+}) {
+  const { captainId, image, open } = props;
   const { placed, ready, whole, failed, retry, onLoad, onError } = useImage(captainId, image);
   const caption = image.caption || "Image";
-  useEffect(() => {
-    if (ready) onReady();
-    // oxlint-disable-next-line react-hooks/exhaustive-deps -- tells the item once
-  }, [ready]);
   return (
     <span
       data-captain-image=""
       title={caption}
-      style={thumbs ? { aspectRatio: image.width / image.height } : boxOf(image, block)}
+      style={boxOf(image)}
       className={cn(
-        "relative min-w-0 overflow-hidden border text-xs",
-        thumbs
-          ? "mr-1 inline-flex h-[1lh] max-w-full rounded-xs align-top"
-          : "min-h-11 min-w-11 rounded-md",
-        !thumbs && (block ? "flex" : "inline-flex align-middle"),
+        "relative flex min-h-11 min-w-11 overflow-hidden rounded-md border border-border text-xs",
         failed ? "items-center justify-center text-warning-text" : "bg-muted",
       )}
     >
@@ -200,10 +182,7 @@ function InlineImage({ captainId, image, block, thumbs, onReady, open }: ImagePr
           onError={onError}
         />
       )}
-      {thumbs && failed ? (
-        <Icon name="AlertTriangle" aria-label={caption} className="size-3" />
-      ) : null}
-      {!thumbs && (ready || failed) ? (
+      {ready || failed ? (
         <button
           type="button"
           data-captain-open=""
@@ -229,114 +208,62 @@ function InlineImage({ captainId, image, block, thumbs, onReady, open }: ImagePr
   );
 }
 
-type Place = { host: HTMLElement; row: number };
-/** An element beside each marker bb's Markdown has drawn, kept up as bb fills it in or redraws it. */
-function usePlaces(rows: ImageRow[]) {
-  const root = useRef<HTMLDivElement>(null);
-  const [places, setPlaces] = useState<Place[]>([]);
-  useLayoutEffect(() => {
-    const node = root.current;
-    if (!node || rows.length === 0) return setPlaces((old) => (old.length ? [] : old));
-    const hosts = new Map<HTMLElement, HTMLElement>();
-    const release = (marker: HTMLElement) => {
-      hosts.get(marker)?.remove();
-      hosts.delete(marker);
-      marker.style.removeProperty("display");
-    };
-    const find = () => {
-      const found = new Map<HTMLElement, number>();
-      for (const code of node.querySelectorAll("code")) {
-        const row = rowOfMarker(code.textContent);
-        if (row !== null && row < rows.length) found.set(code, row);
-      }
-      for (const marker of hosts.keys()) if (!found.has(marker)) release(marker);
-      return [...found].map(([marker, row]) => {
-        const host = hosts.get(marker) ?? document.createElement("span");
-        host.dataset.captainImages = "";
-        hosts.set(marker, host);
-        if (marker.nextSibling !== host) marker.after(host);
-        marker.style.display = "none";
-        return { host, row };
-      });
-    };
-    const same = (a: Place[], b: Place[]) =>
-      a.length === b.length &&
-      a.every(({ host, row }, i) => host === b[i]!.host && row === b[i]!.row);
-    let shown = find();
-    setPlaces(shown);
-    // Before the browser paints what bb drew, so the marker never shows.
-    const drawn = new MutationObserver(() => {
-      const next = find();
-      if (same(shown, next)) return;
-      shown = next;
-      flushSync(() => setPlaces(next));
-    });
-    drawn.observe(node, { childList: true, characterData: true, subtree: true });
-    return () => {
-      drawn.disconnect();
-      for (const marker of hosts.keys()) release(marker);
-    };
-  }, [rows]);
-  return { root, places };
-}
-
 export function ItemText(props: {
   captainId: string;
   content: string;
   className?: string;
-  /** Images as thumbnails one line tall, for a preview that clips whole lines. */
-  thumbs?: boolean;
+  /** What holds a text's height until bb's Markdown has drawn it. */
+  reserve?: (text: string) => ReactNode;
 }) {
-  const { captainId, content, className, thumbs = false } = props;
-  const { text, rows } = useMemo(() => readItemText(content, captainId), [content, captainId]);
-  const { root, places } = usePlaces(rows);
-  const all = rows.flatMap(({ images }, row) =>
-    images.map((image, i) => ({ image, at: `${row}.${i}` })),
-  );
-  const [ready, setReady] = useState<ReadonlySet<string>>(new Set());
+  const { captainId, content, className, reserve } = props;
+  const pieces = useMemo(() => itemPieces(content, captainId), [content, captainId]);
   const [active, select] = useState<string | null>(null);
   const opener = useRef<HTMLButtonElement>(null);
-  const steps = all.filter(({ image, at }) => ready.has(at + image.id));
+  // One element for each text, so opening an image draws none of them again.
+  const drawn = useMemo(
+    () =>
+      pieces.map((piece, at) =>
+        "text" in piece ? (
+          <Fragment key={at}>
+            <Markdown content={piece.text} className={className} />
+            {reserve?.(piece.text)}
+          </Fragment>
+        ) : (
+          <div key={at} data-captain-images="" className="flex min-w-0 flex-wrap items-start gap-2">
+            {piece.images.map((image, i) => (
+              <InlineImage
+                key={i + image.id}
+                captainId={captainId}
+                image={image}
+                open={(button) => {
+                  opener.current = button;
+                  select(`${at}.${i}`);
+                }}
+              />
+            ))}
+          </div>
+        ),
+      ),
+    [pieces, captainId, className, reserve],
+  );
+  const steps =
+    active === null
+      ? []
+      : pieces.flatMap((piece, at) =>
+          "text" in piece
+            ? []
+            : piece.images.flatMap((image, i) =>
+                known.has(image.src) || active === `${at}.${i}`
+                  ? [{ image, at: `${at}.${i}` }]
+                  : [],
+              ),
+        );
   const pos = steps.findIndex(({ at }) => at === active);
   const shown = steps[pos]?.image;
   useDeckPreview(shown !== undefined);
   return (
-    <div ref={root} className="contents">
-      <Markdown content={text} className={className} />
-      {places.map(({ host, row }) => {
-        const { images, block } = rows[row] ?? { images: [], block: false };
-        return createPortal(
-          <span
-            className={
-              thumbs
-                ? undefined
-                : block
-                  ? "my-2 flex min-w-0 flex-wrap items-start gap-2"
-                  : "contents"
-            }
-          >
-            {images.map((image, i) => {
-              const at = `${row}.${i}`;
-              return (
-                <InlineImage
-                  key={at + image.id}
-                  captainId={captainId}
-                  image={image}
-                  block={block}
-                  thumbs={thumbs}
-                  onReady={() => setReady((old) => new Set(old).add(at + image.id))}
-                  open={(button) => {
-                    opener.current = button;
-                    select(at);
-                  }}
-                />
-              );
-            })}
-          </span>,
-          host,
-          String(row),
-        );
-      })}
+    <>
+      <div className="flex min-w-0 flex-col gap-2">{drawn}</div>
       {shown ? (
         <div>
           <span hidden data-captain-lightbox="" />
@@ -359,6 +286,6 @@ export function ItemText(props: {
           />
         </div>
       ) : null}
-    </div>
+    </>
   );
 }

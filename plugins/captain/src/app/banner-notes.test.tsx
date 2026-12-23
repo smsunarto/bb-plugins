@@ -251,7 +251,7 @@ test("opening grouped notes records seen once and preserves detail, jump and ima
   fireEvent.click(summary);
   await expectSeen(inputsOf, "n1");
   U.hasText(card, "Tasks reads use one index");
-  U.hasText(card, "captain-images-0");
+  expect(await slot.findByAltText("Shot 1")).toBeTruthy();
   expect(U.byId(card, "note-jump-to-message")).toBeTruthy();
   fireEvent.click(summary);
   await waitFor(() => expect(U.queryId(card, "note-jump-to-message")).toBeNull());

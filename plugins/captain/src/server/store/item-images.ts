@@ -16,7 +16,9 @@ export type ItemImageRow = {
 export function itemImageTables(db: Database) {
   db.exec(`CREATE TABLE IF NOT EXISTS item_images (
     captain_id TEXT NOT NULL, id TEXT NOT NULL, mime TEXT NOT NULL, size INTEGER NOT NULL,
-    stored_at INTEGER NOT NULL, error TEXT, PRIMARY KEY (captain_id, id))`);
+    stored_at INTEGER NOT NULL, error TEXT, PRIMARY KEY (captain_id, id));
+    CREATE INDEX IF NOT EXISTS item_images_failed ON item_images (captain_id) WHERE error IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS item_images_by_id ON item_images (id)`);
   const { run, get, all } = sqlOps(db);
   const columns = "captain_id AS captainId, id, mime, size, error";
   return {
@@ -44,15 +46,19 @@ export function itemImageTables(db: Database) {
         id,
         error,
       ]).changes > 0,
-    /** Each stored file, newest first, and whether an open question or note shows it. */
+    /** Each stored file, newest first. */
     itemImages: () =>
-      all<{ id: string; size: number; storedAt: number; shown: number }>(
-        `SELECT id, size, MAX(stored_at) AS storedAt,
-           EXISTS (SELECT 1 FROM asks WHERE answer IS NULL AND instr(detail, item_images.id))
-           OR EXISTS (SELECT 1 FROM notes WHERE dismissed_at IS NULL AND instr(detail, item_images.id)) AS shown
-         FROM item_images GROUP BY id ORDER BY storedAt DESC`,
+      all<{ id: string; size: number; storedAt: number }>(
+        `SELECT id, size, MAX(stored_at) AS storedAt FROM item_images GROUP BY id
+         ORDER BY storedAt DESC`,
       ),
-    dropItemImage: (id: string): boolean =>
-      run("DELETE FROM item_images WHERE id = ?", [id]).changes > 0,
+    /** The text of every open question that shows an image. */
+    openImageTexts: () =>
+      all<{ detail: string }>(
+        "SELECT detail FROM asks WHERE answer IS NULL AND instr(detail, 'captain-image:')",
+      ).map(({ detail }) => detail),
+    dropItemImage: (id: string) => {
+      run("DELETE FROM item_images WHERE id = ?", [id]);
+    },
   };
 }

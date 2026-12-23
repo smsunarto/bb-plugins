@@ -178,6 +178,7 @@ export function askItems(
   captainId: string,
 ): (AskItem | HealthItem)[] {
   const captainProjectId = deps.store.captain(captainId)?.homeProjectId ?? null;
+  const failed = deps.store.failedItemImages(captainId);
   return deps.store.pendingAsksOf(captainId).flatMap((ask): (AskItem | HealthItem)[] => {
     if (ask.answer !== null && ask.deliveryAttempts >= ANSWER_MAX_ATTEMPTS) {
       // An answer past its send cap: a health row, retried by answering again.
@@ -222,6 +223,7 @@ export function askItems(
         detail: withImageAddresses(
           ask.kind === "ship" ? shipReason(ask.detail) : ask.detail,
           captainId,
+          failed,
         ),
         options: ask.options,
         task: ask.taskKey,
@@ -379,25 +381,31 @@ function waitingThreads(
     : ids;
 }
 
-/** One health row for each image that failed to load in the text of an item on the banner. */
+/** One health row for each item on the banner whose text has images that failed to load. */
 function failedImages(deps: QueueDeps, captainId: string): HealthItem[] {
   const failed = deps.store.failedItemImages(captainId);
   if (failed.length === 0) return [];
-  const shown = [
-    ...askItems(deps, captainId).flatMap((item) => (item.kind === "ask" ? [item] : [])),
-    ...noteItems(deps, captainId, null),
-  ];
-  return failed.flatMap(({ id, error }) => {
-    const item = shown.find(({ detail }) => detail.includes(id));
-    if (item === undefined) return [];
+  const card = (id: string, text: string, detail: string, since: number) => {
+    const [first, ...more] = failed.filter((image) => detail.includes(image.id));
+    if (first === undefined) return [];
     return healthItem(deps, NOTICE.imageHealth(id), {
-      title: "An image did not load",
-      detail: `Press Retry on it in “${item.text}”. ${error}`,
-      task: item.task,
-      since: item.since,
+      title: more.length ? `${more.length + 1} images did not load` : "An image did not load",
+      detail: `Press Retry on ${more.length ? "them" : "it"} in “${text}”. ${first.error}`,
+      // Without its task, as the queue would fold a note about that task under this row.
+      task: null,
+      since,
       action: null,
     });
-  });
+  };
+  return [
+    ...deps.store
+      .pendingAsksOf(captainId)
+      .filter((ask) => ask.dismissedAt === null)
+      .flatMap((ask) => card(ask.id, ask.text, ask.detail, ask.askedAt)),
+    ...deps.notes
+      .onBannerOf(captainId, deps.now())
+      .flatMap((note) => card(note.id, note.text, note.detail, note.postedAt)),
+  ];
 }
 
 /** A crew report Tasks gave up delivering: a health row that opens the thread. */

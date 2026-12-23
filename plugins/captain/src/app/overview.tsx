@@ -789,6 +789,9 @@ function Answer({
       className="flex min-w-0 flex-col gap-2 ps-8 pe-2 pb-2 text-xs outline-none"
       data-testid="captain-overview-answer"
     >
+      {item.kind === "ask" && item.askKind === "ship" ? (
+        <ShipAskBody item={item} captainId={captainId} review={review} />
+      ) : null}
       {detail ? (
         <div data-captain-prose="" className="contents">
           <ItemText
@@ -797,9 +800,6 @@ function Answer({
             className="min-w-0 text-xs leading-4 text-muted-foreground [--foreground:var(--muted-foreground)]"
           />
         </div>
-      ) : null}
-      {item.kind === "ask" && item.askKind === "ship" ? (
-        <ShipAskBody item={item} captainId={captainId} review={review} />
       ) : null}
       {isStepsAsk(item) && !sending ? (
         <GuidedSteps item={item} later={closeLater} onError={setError} />

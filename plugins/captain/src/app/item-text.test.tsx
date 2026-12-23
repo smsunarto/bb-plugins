@@ -76,6 +76,11 @@ const result = (id: string, reason?: string) => ({
 });
 const saved = (view: View, ...expected: unknown[]) =>
   waitFor(() => expect(view.results()).toEqual(expected));
+/** The image is on the page, and nothing was reported, as nothing was wrong. */
+const loaded = async (view: View, name = "one") => {
+  await view.slot.findByRole("button", { name: `Open image: ${name}` });
+  expect(view.results()).toEqual([]);
+};
 const find = ({ slot }: View, name = "one") => slot.findByAltText(name);
 /** The frame an image loads into, and the button on it once there is something to press. */
 const box = async (view: View, name = "one") =>
@@ -102,11 +107,12 @@ test("an image sits between the paragraphs its writer put it between", async () 
   const view = mount();
   const img = await find(view);
   expect(img.getAttribute("src")).toMatch(/^\/api\/v1\/plugins\/captain\/http\/image\?captainId=/u);
-  const paragraphs = [...view.slot.getByTestId("bb-markdown").children];
-  expect(paragraphs.map((p) => p.contains(img))).toEqual([false, true, false]);
-  expect(paragraphs[1]!.querySelector("code")!.style.display).toBe("none");
+  const [before, after] = view.slot.getAllByTestId("bb-markdown");
+  expect([before!, after!].map((text) => text.textContent!.trim())).toEqual(["Before", "After"]);
+  A.ui.follows(before!, img);
+  A.ui.follows(img, after!);
   fireEvent.load(img);
-  await saved(view, result("1"));
+  await loaded(view);
   expect(view.status).not.toHaveBeenCalled();
 });
 
@@ -116,16 +122,18 @@ test("its caption is its alt text and tooltip", async () => {
   expect((await box(view, caption)).title).toBe(caption);
 });
 
-test("images on one line share a row, and one among words stays among them", async () => {
+test("images on one line, or on lines in a row, share a row", async () => {
   const view = mount(
-    `${itemImage("1", "one")} ${itemImage("2", "two")}\n\nSee ${itemImage("3", "three")} here`,
+    `${itemImage("1", "one")} ${itemImage("2", "two")}\n${itemImage("3", "three")}\n\n${itemImage("4", "four")}`,
   );
   const row = (await box(view, "one")).parentElement!;
-  expect(row).toBe((await box(view, "two")).parentElement);
   A.ui.tokens(row, "flex flex-wrap");
-  const three = await box(view, "three");
-  expect(three.className).toContain("inline-flex");
-  expect(three.closest("p")!.textContent).toMatch(/^See .* here$/u);
+  expect([...row.children]).toEqual([
+    await box(view, "one"),
+    await box(view, "two"),
+    await box(view, "three"),
+  ]);
+  expect((await box(view, "four")).parentElement).not.toBe(row);
 });
 
 test("a loading image is a still, empty box of its final size, and a tap does nothing", async () => {
@@ -159,7 +167,7 @@ test("a slow image is one request, however long it takes", async () => {
   await comeOnline();
   expect(await find(view)).toBe(img);
   fireEvent.load(img);
-  await saved(view, result("1"));
+  await loaded(view);
   expect(view.status).not.toHaveBeenCalled();
 });
 
@@ -169,7 +177,7 @@ test("a failed image tries again by itself and saves nothing when a try works", 
   await advance(4000);
   expect(view.slot.queryByText("Retry")).toBeNull();
   fireEvent.load(await find(view));
-  await saved(view, result("1"));
+  await loaded(view);
   expect(view.status).not.toHaveBeenCalled();
 });
 
@@ -229,11 +237,12 @@ test.each<[string, () => Promise<Response>]>([
   expect(tries).toBeGreaterThan(20);
   expect(tries).toBeLessThanOrEqual(40);
   expect(view.results()).toEqual([]);
-  for (const [, init] of view.status.mock.calls) expect(init?.redirect).toBe("manual");
+  for (const [, init] of view.status.mock.calls)
+    expect(init).toMatchObject({ method: "HEAD", redirect: "manual" });
   // The browser never says it was offline.
   for (let i = 0; i < 16 && !view.slot.queryByAltText("one"); i++) await advance(1000);
   fireEvent.load(await find(view));
-  await saved(view, result("1"));
+  await loaded(view);
   expect(view.slot.queryByText("Retry")).toBeNull();
 });
 
@@ -248,7 +257,7 @@ test("coming online during the status check starts over at once", async () => {
   await act(async () => doomed.reject(new Error("away")));
   expect(await find(view)).toBe(img);
   fireEvent.load(img);
-  await saved(view, result("1"));
+  await loaded(view);
 });
 
 /** Whether the browser says the page is on screen. */
@@ -270,7 +279,7 @@ test("a hidden page stops trying, and tries at once when it shows again", async 
   expect(view.slot.queryByAltText("one")).toBeNull();
   await showPage("visible");
   fireEvent.load(view.slot.getByAltText("one"));
-  await saved(view, result("1"));
+  await loaded(view);
 });
 
 test("a surface that hides, such as the Overview tab, stops its images trying", async () => {
@@ -297,7 +306,7 @@ test("a surface that hides, such as the Overview tab, stops its images trying", 
   expect(slot.queryByAltText("one")).toBeNull();
   fireEvent.click(slot.getByText("Switch tab"));
   fireEvent.load(slot.getByAltText("one"));
-  await saved(view, result("1"));
+  await loaded(view);
 });
 
 test("the same image twice loads, fails and retries each on its own", async () => {
@@ -308,17 +317,20 @@ test("the same image twice loads, fails and retries each on its own", async () =
   await view.slot.findByText("Retry");
   // Opening it renders the text again.
   await press(view, "again");
+  expect(await view.slot.findByRole("dialog", { name: "again" })).toBeTruthy();
   expect(view.slot.getAllByAltText("again")[0]).toBe(shown);
   expect(shown.className).not.toContain("invisible");
 });
 
-test("an image shown before paints at once, and still clears a failure saved since", async () => {
+test("an image shown before paints at once, and a page clears a failure another page saved", async () => {
   const first = mount();
   fireEvent.load(await find(first));
+  await loaded(first);
   first.slot.unmount();
-  const again = mount();
+  const again = mount(ONE.replace("&h=900)", "&h=900&failed=1)"));
   const img = await find(again);
   expect(img.className).not.toContain("invisible");
+  expect(img.getAttribute("src")).not.toContain("failed");
   fireEvent.load(img);
   await saved(again, result("1"));
 });
@@ -354,6 +366,8 @@ test("the lightbox steps through the item's loaded images and returns focus", as
   fireEvent.click(view.slot.getByRole("button", { name: "Next" }));
   expect(view.slot.getAllByAltText("three")).toHaveLength(2);
   expect(view.slot.getByText("2 / 2")).toBeTruthy();
+  fireEvent.click(view.slot.getByRole("button", { name: "Previous" }));
+  expect(view.slot.getByText("1 / 2")).toBeTruthy();
   fireEvent.click(view.slot.getByRole("button", { name: "Close" }));
   await waitFor(() => expect(document.activeElement).toBe(opener));
   expect(view.status).not.toHaveBeenCalled();
@@ -368,8 +382,8 @@ test.each([
   await find(view, "mine");
   expect(view.slot.queryByAltText("x")).toBeNull();
   expect([...document.querySelectorAll("img")].map((img) => img.alt)).toEqual(["mine"]);
-  // Its address is still there to press.
-  expect(view.slot.getByText("x").closest("a")).not.toBeNull();
+  // Its words and address are still there to read.
+  expect(view.slot.getAllByTestId("bb-markdown")[0]!.textContent).toMatch(/^Look.*x/u);
 });
 
 test("StrictMode and a new text leave one copy of each image and no trace of the old", async () => {
@@ -413,48 +427,31 @@ const NOTE = {
   detail: `Words\n\n${itemImage("1", "one")} ${itemImage("2", "two")}`,
 };
 
-test("a collapsed note shows line-high thumbnails, and More says how many images it opens", async () => {
-  const observer = A.mockResizeObserver();
-  const { slot } = A.renderCaptainBanner(banner, { notes: [NOTE], rpc: A.imageRpc });
-  const frame = (await slot.findByAltText("one")).closest<HTMLElement>("[data-captain-image]")!;
-  A.ui.tokens(frame, "h-[1lh] align-top");
-  expect(frame.querySelector("button")).toBeNull();
-  observer.notify();
-  const more = await slot.findByRole("button", { name: "More · 2 images" });
-  fireEvent.load(await slot.findByAltText("one"));
-  fireEvent.click(more);
-  // The same images, now large enough to read and to press.
-  expect(frame.contains(slot.getByAltText("one"))).toBe(true);
-  expect(frame.querySelector("button")).not.toBeNull();
-  expect(frame.className).not.toContain("1lh");
-  expect(frame.style.maxHeight).toContain("--captain-image-max");
-  // The panel scrolls them, not a second ten-line box inside it.
-  expect(frame.closest("[data-detail-box]")!.className).not.toMatch(/max-h-\[10lh\]/u);
-  expect(slot.getByRole("button", { name: "Less" })).toBeTruthy();
-});
+test.each([
+  ["a note", { notes: [NOTE] }],
+  ["a question", { asks: [{ ...A.makeAsk(), detail: NOTE.detail }] }],
+] as const)(
+  "%s shows its images at reading size at once, with nothing to open",
+  async (_, queue) => {
+    const observer = A.mockResizeObserver();
+    const { slot } = A.renderCaptainBanner(banner, { ...(queue as object), rpc: A.imageRpc });
+    const frame = (await slot.findByAltText("one")).closest<HTMLElement>("[data-captain-image]")!;
+    expect(frame.style.maxHeight).toContain("--captain-image-max");
+    expect(frame.closest("[data-detail-box]")!.className).toMatch(/max-h-none/u);
+    observer.notify();
+    expect(slot.queryByRole("button", { name: /^More/u })).toBeNull();
+  },
+);
 
-test("a question's images are large at once, with nothing to open", async () => {
-  const observer = A.mockResizeObserver();
-  const view = mount();
-  expect((await box(view)).style.aspectRatio).not.toBe("");
-  observer.notify();
-  expect(view.slot.queryByRole("button", { name: /^More/u })).toBeNull();
-});
-
-test("a plan's preview shows thumbnails, and both ways to open it say what it holds", async () => {
-  const detail = `# Plan\n\n${itemImage("1", "one")}`;
+test("a plan's loading stand-in follows each text, not its images", async () => {
+  const detail = `# Plan\n\n${itemImage("1", "one")}\n\nSteps`;
   const { slot } = A.renderCaptainBanner(banner, {
     asks: [{ ...A.makeAsk(), askKind: "plan", options: [], detail }],
     rpc: A.imageRpc,
   });
-  const frame = (await slot.findByAltText("one")).closest<HTMLElement>("[data-captain-image]")!;
-  expect(frame.className).toContain("h-[1lh]");
-  expect(slot.getByRole("button", { name: /^Read full plan · 1 image/u })).toBeTruthy();
-  // The stand-in shown while bb's Markdown loads has the caption, not the address.
-  const reserve = document.querySelector("[data-plan-reserve]")!;
-  expect(reserve.textContent).toBe("Planone");
-  fireEvent.click(slot.getByRole("button", { name: "Read plan · 1 image" }));
-  expect(frame.className).not.toContain("1lh");
+  await slot.findByAltText("one");
+  const reserves = [...document.querySelectorAll("[data-plan-reserve]")];
+  expect(reserves.map((node) => node.textContent)).toEqual(["Plan", "Steps"]);
 });
 
 test("a related note shows its images in its own text", async () => {
@@ -465,7 +462,9 @@ test("a related note shows its images in its own text", async () => {
   });
   fireEvent.click(await slot.findByText(/related note/u));
   const img = await slot.findByAltText("one");
-  expect(img.closest("p")).toBe((await slot.findByAltText("two")).closest("p"));
+  expect(img.closest("[data-captain-images]")).toBe(
+    (await slot.findByAltText("two")).closest("[data-captain-images]"),
+  );
   expect(img.closest<HTMLElement>("[data-captain-image]")!.style.maxHeight).toContain(
     "--captain-image-max",
   );
@@ -480,6 +479,7 @@ test("Overview shows an answer's images in its text", async () => {
     },
   });
   fireEvent.click(await slot.findByRole("button", { name: /Pick the cache backend/u }));
-  const paragraphs = [...(await slot.findByTestId("bb-markdown")).children];
-  expect(paragraphs.map((p) => p.contains(slot.getByAltText("one")))).toEqual([false, true, false]);
+  const [before, after] = await slot.findAllByTestId("bb-markdown");
+  A.ui.follows(before!, slot.getByAltText("one"));
+  A.ui.follows(slot.getByAltText("one"), after!);
 });

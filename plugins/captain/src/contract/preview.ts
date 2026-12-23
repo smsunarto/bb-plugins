@@ -8,7 +8,7 @@ export const notAboutFile = (status: number) => status === 401 || status >= 500;
 
 /** Why a client could not show an image. Saved and logged, so only these exact texts pass. */
 export const previewFailure = z.union([
-  z.enum(["decode failed", "not allowed"]),
+  z.literal("decode failed"),
   z
     .string()
     .regex(/^HTTP [1-5][0-9]{2}$/u)

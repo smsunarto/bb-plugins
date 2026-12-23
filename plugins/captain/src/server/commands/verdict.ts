@@ -28,7 +28,7 @@ import {
   VERDICT_FIELDS,
   type VerdictField,
 } from "../roles.ts";
-import { verifySkippedTip, type ShipPrepared } from "../ship-data.ts";
+import { shipReason, verifySkippedTip, type ShipPrepared } from "../ship-data.ts";
 import type { Ask } from "../store.ts";
 import { TasksError, tasksFor, type TasksTask } from "../tasks-client.ts";
 
@@ -203,6 +203,10 @@ async function applyVerdict(
     });
     items.push(opened.item);
     notes.push(...opened.notes);
+    if (existing !== null && reason !== null && reason !== shipReason(existing.detail))
+      notes.push(
+        `note: ${existing.id} keeps the reason it was asked with; the new --reason is on the task only. To replace it, ask the user to dismiss ${existing.id}, then run this again`,
+      );
   }
   return { items, notes };
 }

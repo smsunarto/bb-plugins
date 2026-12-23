@@ -213,7 +213,7 @@ function isLiveHeadMatched(review: ShipReviewQueryState, summary: ShipSummary | 
 const FACTS =
   "grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 @lg:grid-cols-[minmax(0,1fr)_auto_auto]";
 /** The row that holds the PR link and View diff: 44px on touch. */
-const ACTION_ROW = "h-5 pointer-coarse:h-11";
+const ACTION_ROW = "h-5 max-md:h-11 pointer-coarse:h-11";
 
 /** What is known of a ship ask: its live review, else what was stored with it, else its verdict. */
 function readFacts(item: AskItem, review: ShipReviewQueryState) {
@@ -239,7 +239,7 @@ function readFacts(item: AskItem, review: ShipReviewQueryState) {
 /**
  * The facts of a ship ask, straight on the panel. The title, the line under it and the
  * footer say the rest, so each is here once: what ships and where, at which reviewed head,
- * its size, the review and the checks. Trouble adds a line of its own.
+ * its size, the review and the checks.
  */
 export function ShipAskBody(props: {
   captainId: string;
@@ -251,9 +251,31 @@ export function ShipAskBody(props: {
   const facts = readFacts(item, review);
   const { preview, loading, error, head } = facts;
   const openDiff = buildDiffOpener(captainId, preview, facts.headMatched, openUrl);
-  const onRetry = () => void review.refetch();
+  const { statuses, trouble, retry } = readStatuses(facts);
+  // Above what ships when something is not right, so a short card shows it first.
+  const checks = (
+    <div
+      className="flex min-h-5 min-w-0 flex-wrap items-center gap-x-3"
+      data-testid="ship-verification-strip"
+    >
+      {error ? (
+        <p
+          data-captain-prose=""
+          className="m-0 min-w-0 wrap-anywhere text-warning-text"
+          data-testid="ship-error-reason"
+        >
+          {error}
+        </p>
+      ) : null}
+      {statuses.map((status) => (
+        <Status key={status["data-testid"]} {...status} />
+      ))}
+      {loading ? <StillSkeleton className="h-3 w-24" /> : null}
+      {retry ? <Retry onRetry={() => void review.refetch()} /> : null}
+    </div>
+  );
   return (
-    <div className="@container col-start-2 min-w-0 max-sm:col-span-2 max-sm:col-start-1">
+    <div className="@container min-w-0">
       <div
         className="flex min-w-0 flex-col gap-1 text-xs leading-5 text-muted-foreground"
         data-testid="captain-ship-ask"
@@ -261,6 +283,7 @@ export function ShipAskBody(props: {
         aria-busy={loading}
         aria-label={loading ? "Loading ship review" : undefined}
       >
+        {trouble ? checks : null}
         <div className={FACTS}>
           <div className={cn("flex min-w-0 items-center", ACTION_ROW)} data-testid="ship-path-line">
             {loading ? (
@@ -289,7 +312,7 @@ export function ShipAskBody(props: {
             <BannerButton
               action
               tone="muted"
-              className="-mr-1.5 h-5 shrink-0 gap-1 px-1.5 text-xs hover:text-foreground"
+              className="h-5 shrink-0 gap-1 px-0 text-xs hover:text-foreground"
               onClick={openDiff}
             >
               <Icon name="FileDiff" aria-hidden className="size-3.5!" />
@@ -297,78 +320,64 @@ export function ShipAskBody(props: {
             </BannerButton>
           ) : null}
         </div>
-        <ShipStatuses {...facts} onRetry={onRetry} />
-        {error ? (
-          <div className="flex min-w-0 items-center gap-2 text-warning-text">
-            <p
-              data-captain-prose=""
-              className="m-0 min-w-0 wrap-anywhere"
-              data-testid="ship-error-reason"
-            >
-              {error}
-            </p>
-            <Retry onRetry={onRetry} />
-          </div>
-        ) : null}
+        {trouble ? null : checks}
       </div>
     </div>
   );
 }
 
+/** Its label starts where the lines above and below do. */
 const Retry = ({ onRetry }: { onRetry: () => void }) => (
   <BannerButton
     action
     tone="muted"
-    className={cn(TAP, "h-5 shrink-0 px-1.5 text-xs")}
+    className="-ml-1.5 h-5 shrink-0 px-1.5 text-xs"
     onClick={onRetry}
   >
     Retry
   </BannerButton>
 );
 
-/** The review and the checks on one line, then a head that moved since. */
-function ShipStatuses(props: ReturnType<typeof readFacts> & { onRetry: () => void }) {
-  const { preview, loading, error, headUnknown } = props;
-  const verdict = formatVerdict(props.verdict);
+/** The review, the checks and a head that moved since, whatever is not right first. */
+function readStatuses({ preview, error, headUnknown, ...facts }: ReturnType<typeof readFacts>) {
+  const verdict = formatVerdict(facts.verdict);
   const rounds = verdict?.tone === "success" ? preview?.reviewRounds : null;
   const stale = preview !== null && (preview.checksStale || error !== null);
   const moved = preview?.headMoved;
-  return (
-    <>
-      <div
-        className="flex min-w-0 flex-wrap items-center gap-x-3"
-        data-testid="ship-verification-strip"
-      >
-        {verdict ? (
-          <Status {...verdict} data-testid="ship-verdict">
-            {rounds ? <span className="@max-lg:hidden"> · {plural(rounds, "round")}</span> : null}
-          </Status>
-        ) : null}
-        {loading ? <StillSkeleton className="h-3 w-24" /> : null}
-        {preview ? (
-          <Status
-            {...formatChecks(preview.checks, stale, preview.checksCapturedAt)}
-            data-testid="ship-checks-badge"
-            data-check-status={preview.checks.status}
-          />
-        ) : null}
-        {headUnknown && !error ? (
-          <Status tone="warning" icon="AlertTriangle" label="Head not checked" />
-        ) : null}
-        {!error && (stale || preview?.checks.status === "unavailable") ? (
-          <Retry onRetry={props.onRetry} />
-        ) : null}
-      </div>
-      {moved ? (
-        <Status
-          tone="warning"
-          icon="AlertTriangle"
-          label={`${moved.source === "pr" ? "PR" : "Branch"} moved to ${shortSha(moved.currentHead)} after this review`}
-          data-testid="ship-head-moved"
-        />
-      ) : null}
-    </>
-  );
+  const statuses = [
+    verdict && {
+      ...verdict,
+      "data-testid": "ship-verdict",
+      children: rounds ? (
+        <span className="@max-lg:hidden"> · {plural(rounds, "round")}</span>
+      ) : null,
+    },
+    preview && {
+      ...formatChecks(preview.checks, stale, preview.checksCapturedAt),
+      "data-testid": "ship-checks-badge",
+      "data-check-status": preview.checks.status,
+    },
+    moved && {
+      tone: "warning" as const,
+      icon: "AlertTriangle",
+      label: `${moved.source === "pr" ? "PR" : "Branch"} moved to ${shortSha(moved.currentHead)} after this review`,
+      "data-testid": "ship-head-moved",
+    },
+    headUnknown &&
+      !error && {
+        tone: "warning" as const,
+        icon: "AlertTriangle",
+        label: "Head not checked",
+        "data-testid": "ship-head-unknown",
+      },
+  ]
+    .filter((status) => !!status)
+    .toSorted((a, b) => Number(a.tone === "success") - Number(b.tone === "success"));
+  return {
+    statuses,
+    trouble: error !== null || statuses.some(({ tone }) => tone !== "success"),
+    retry: error !== null || stale || preview?.checks.status === "unavailable",
+  };
 }
 
 /** What ships and where. The branch gives way first; the row's tooltip holds it whole. */
