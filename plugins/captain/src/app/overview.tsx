@@ -47,7 +47,7 @@ import {
   useDismiss,
   DismissRefusalBar,
 } from "./banner-dismiss.tsx";
-import { ShipAskBody, shipAskTitle } from "./ship-ask.tsx";
+import { ShipAskBody, shipAskTitle, ShipTrouble } from "./ship-ask.tsx";
 import { NoteFooter } from "./banner-notes.tsx";
 import {
   ActionButton,
@@ -800,6 +800,9 @@ function Answer({
             className="min-w-0 text-xs leading-4 text-muted-foreground [--foreground:var(--muted-foreground)]"
           />
         </div>
+      ) : null}
+      {item.kind === "ask" && item.askKind === "ship" ? (
+        <ShipTrouble item={item} review={review} />
       ) : null}
       {isStepsAsk(item) && !sending ? (
         <GuidedSteps item={item} later={closeLater} onError={setError} />

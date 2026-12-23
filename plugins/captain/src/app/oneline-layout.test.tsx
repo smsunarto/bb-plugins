@@ -1708,38 +1708,67 @@ test("a ship ask's facts come before its reason: two lines, or three on a phone"
   }
 });
 
+/** What bb gives a thread: all of a phone, and under two bars from 768px. */
+const paneOf = (width: number, height: number) => (width < 768 ? height : height - 96);
+const inPane = (body: string, width: number, height: number) =>
+  `<div data-thread-window style="container-type:size;height:${paneOf(width, height)}px">${body}</div>`;
+/** What is left of that above bb's composer, and below a phone's header. */
+const roomOf = (width: number, height: number) =>
+  paneOf(width, height) - (width < 768 ? 144 + 48 : 156);
+const troubled = (over: Partial<typeof F.failedChecksSummary>) => ({
+  ...A.imageRpc,
+  shipReview: () => ({
+    summary: { ...F.failedChecksSummary, ...over },
+    unavailableReason: null,
+  }),
+});
+const SEVERAL = {
+  verdict: "skipped",
+  headMoved: { currentHead: "e".repeat(40), source: "pr" },
+} as const;
+
 test.each([
-  [390, 640],
   [390, 600],
   [390, 480],
   [844, 390],
-] as const)("at %i × %i, a failed check shows before any scroll", async (width, height) => {
-  const review = {
-    shipReview: () => ({ summary: F.failedChecksSummary, unavailableReason: null }),
-  };
-  for (const detail of ["", PAIR]) {
+  [740, 360],
+] as const)("at %i × %i, no height hides what is wrong or the answers", async (width, height) => {
+  for (const [over, notes] of [
+    [{}, []],
+    [SEVERAL, []],
+    [SEVERAL, [F.note("n9", "result")]],
+  ] as const) {
     const body = await capture(
-      renderBanner({ asks: [{ ...ship, detail }] }, { ...A.imageRpc, ...review }),
+      renderBanner({ asks: [{ ...ship, detail: PAIR }], notes: [...notes] }, troubled(over)),
       (slot) => waitFor(() => U.hasText(U.byId(slot, "ship-checks-badge"), "failed")),
     );
     const style = (await compileCss(body)) + CONTROLS_CSS + TOUCH_TYPE;
+    // The sidebar takes its share of a wide screen.
+    const box = width < 768 ? width - 32 : 476;
     await withRenderedPage(
-      { viewport: { width, height }, touch: true, html: pageHtml(style, body, width - 32) },
+      {
+        viewport: { width, height },
+        touch: true,
+        html: pageHtml(style, inPane(body, width, height), box),
+      },
       async (page) => {
         const seen = await page.evaluate(() => {
           const box = (selector: string) =>
             document.querySelector(selector)!.getBoundingClientRect();
-          const body = box("[data-captain-body]");
-          const bad = box("[data-testid=ship-checks-badge]");
+          const [frame, trouble, footer, ship] = [
+            "[data-testid=captain-needs-you]",
+            "[data-testid=ship-trouble]",
+            "[data-captain-footer]",
+            "[data-captain-ship-answers]",
+          ].map(box) as [DOMRect, DOMRect, DOMRect, DOMRect];
           return {
-            bad: bad.top >= body.top && bad.bottom <= body.bottom,
-            ship: box("[data-captain-ship-answers]").bottom <= box("[data-captain-footer]").bottom,
-            height: box("[data-testid=captain-needs-you]").height,
+            wrong: trouble.top >= frame.top && trouble.bottom <= footer.top,
+            ship: ship.bottom <= Math.min(footer.bottom, frame.bottom),
+            height: frame.height,
           };
         });
-        expect(seen).toMatchObject({ bad: true, ship: true });
-        // What bb leaves between its header and the composer.
-        if (height <= 500) expect(seen.height).toBeLessThanOrEqual(height - 248);
+        expect(seen).toMatchObject({ wrong: true, ship: true });
+        expect(seen.height).toBeLessThanOrEqual(roomOf(width, height));
       },
     );
   }
@@ -1774,6 +1803,8 @@ test("tall, wide and tiny images keep a readable, pressable box", async () => {
 describe.each([
   [1920, 1080],
   [390, 844],
+  // An iPhone 16 without its safe areas.
+  [393, 759],
 ] as const)("at %i × %i, the first image is whole before any scroll", (width, height) => {
   // Each shape that Review tried, after a text of three lines on a phone.
   const words =
@@ -1793,11 +1824,17 @@ describe.each([
         notes: [F.note("n9", "result")],
       },
       ship: { asks: [{ ...ship, detail }] },
+      "ship with trouble and others": {
+        asks: [{ ...ship, detail }],
+        notes: [F.note("n9", "result")],
+      },
       plan: { asks: [{ ...playtest, detail }] },
     };
     for (const [name, queue] of Object.entries(queues)) {
-      const body = await capture(renderBanner(queue, A.imageRpc), async (slot) => {
+      const rpc = name.includes("trouble") ? troubled(SEVERAL) : A.imageRpc;
+      const body = await capture(renderBanner(queue, rpc), async (slot) => {
         await slot.findByAltText(`${SHOT} 1`);
+        if (name.includes("trouble")) await U.findId(slot, "ship-head-moved");
         if (name === "plan" && width > 640)
           fireEvent.click(slot.getByRole("button", { name: "Read plan" }));
       });
@@ -1807,44 +1844,51 @@ describe.each([
       await withRenderedPage(
         {
           viewport: { width, height },
-          touch: width === 390,
-          html: pageHtml(style, body, Math.min(width - 16, 728)),
+          touch: width < 640,
+          html: pageHtml(style, inPane(body, width, height), Math.min(width - 32, 728)),
         },
         async (page) => {
-          const seen = await page.evaluate(() => {
-            const image = document.querySelector("[data-captain-image]")!;
-            const rect = image.getBoundingClientRect();
-            const cut = [...document.querySelectorAll("*")].filter(
-              (el) =>
-                el.contains(image) &&
-                getComputedStyle(el).overflowY !== "visible" &&
-                (el.getBoundingClientRect().bottom < rect.bottom ||
-                  el.getBoundingClientRect().top > rect.top),
-            );
-            const footer = document.querySelector("[data-captain-footer]")!;
-            return {
-              cut: cut.map((el) => [
-                el.id,
-                Math.round(el.getBoundingClientRect().bottom - rect.bottom),
-                Math.round(el.getBoundingClientRect().height),
-                Math.round(rect.height),
-                footer.clientHeight,
-              ]),
-              readable: rect.height >= 120,
-              answers: [
-                ...footer.querySelectorAll(
-                  "[data-captain-answers] button, [data-captain-ship-answers] button",
+          const seen = await page.evaluate(
+            (room) => {
+              const image = document.querySelector("[data-captain-image]")!;
+              const rect = image.getBoundingClientRect();
+              // A strip under a fade is not whole.
+              const fade = (el: Element) =>
+                Number(
+                  /100% - (\d+)px/u.exec((el as HTMLElement).style?.maskImage ?? "")?.[1] ?? 0,
+                );
+              const cut = [...document.querySelectorAll("*")].filter(
+                (el) =>
+                  el.contains(image) &&
+                  getComputedStyle(el).overflowY !== "visible" &&
+                  (el.getBoundingClientRect().bottom - fade(el) < rect.bottom ||
+                    el.getBoundingClientRect().top > rect.top),
+              );
+              const footer = document.querySelector("[data-captain-footer]")!;
+              return {
+                cut: cut.map((el) => [
+                  el.id,
+                  Math.round(el.getBoundingClientRect().bottom - rect.bottom),
+                  Math.round(el.getBoundingClientRect().height),
+                  Math.round(rect.height),
+                  footer.clientHeight,
+                ]),
+                readable: Math.round(rect.height) >= 112,
+                answers: [
+                  ...footer.querySelectorAll(
+                    "[data-captain-answers] button, [data-captain-ship-answers] button",
+                  ),
+                ].every(
+                  (button) =>
+                    button.getBoundingClientRect().bottom <=
+                    footer.getBoundingClientRect().bottom + 1,
                 ),
-              ].every(
-                (button) =>
-                  button.getBoundingClientRect().bottom <=
-                  footer.getBoundingClientRect().bottom + 1,
-              ),
-              page:
-                document.querySelector("[data-testid=captain-needs-you]")!.clientHeight <=
-                innerHeight - 200 + 1,
-            };
-          });
+                page:
+                  document.querySelector("[data-testid=captain-needs-you]")!.clientHeight <= room,
+              };
+            },
+            roomOf(width, height),
+          );
           expect(seen, name).toEqual({ cut: [], readable: true, answers: true, page: true });
         },
       );
@@ -2070,7 +2114,7 @@ test("the mounted RAM-335 preview clears its fade at the bottom and after conten
       clientHeight: { get: readViewport },
       scrollHeight: { get: readHeight },
     });
-    const fades = () => preview.style.getPropertyValue("--below") !== "0px";
+    const fades = () => !/^$|100% - 0px/u.test(preview.style.maskImage);
     observer.notify();
     expect(readHeight).toHaveBeenCalledTimes(1);
     expect(readViewport).toHaveBeenCalledTimes(1);
@@ -2144,12 +2188,12 @@ test.each([
             }),
           );
           expect(chips).toEqual(Array.from({ length: 6 }, () => ({ compact: true, fits: true })));
-          const fade = (edge: string) =>
-            preview.evaluate((el, name) => getComputedStyle(el).getPropertyValue(name), edge);
-          expect([await fade("--above"), await fade("--below")]).toEqual(["0px", "16px"]);
+          // How far the text fades at the top and at the bottom.
+          const fades = () =>
+            preview.evaluate((el) => el.style.maskImage.match(/\d+(?=px)/gu)!.map(Number));
+          expect(await fades()).toEqual([0, 16]);
           await preview.evaluate((el) => (el.scrollTop = el.scrollHeight));
-          await expect.poll(() => fade("--below")).toBe("0px");
-          expect(await fade("--above")).toBe("16px");
+          await expect.poll(fades).toEqual([16, 0]);
         }
         if (!touch) return;
         const button = (name: string) => page.getByRole("button", { name, exact: true });

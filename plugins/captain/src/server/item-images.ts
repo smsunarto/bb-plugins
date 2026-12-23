@@ -6,8 +6,8 @@ import type { PluginCliContext } from "@get-bb/plugin-sdk";
 import {
   escapeCaption,
   mapImages,
+  proseOf,
   storedImage,
-  strayImage,
   unescapeMarkdown,
 } from "../contract/item-images.ts";
 import { asksTag, crewTag, notesTag } from "../contract/rpc.ts";
@@ -112,8 +112,49 @@ async function reportBytes(deps: CommandDeps, captainId: string, token: string, 
 }
 
 /**
+ * The first image outside a code fence that has no line of its own or that `IMAGE` cannot
+ * read: a path with a bare space, a reference to a path, or HTML. An unreadable one comes
+ * first, as it is the one to fix.
+ */
+function misplacedImage(text: string): string | null {
+  const prose = mapImages(proseOf(text), IMAGE, () => "");
+  const unread = prose.replace(IMAGE, " ");
+  const paths = new Set(
+    [...unread.matchAll(/^ {0,3}\[([^\]\n]+)\]:[ \t]*(?![a-z][a-z0-9+.-]+:)\S/gimu)].map(
+      ([, label]) => label!.toLowerCase(),
+    ),
+  );
+  /** Open brackets of this paragraph: where each starts, and whether it opens an image. */
+  let open: { at: number; image: boolean }[] = [];
+  for (const { 0: mark, 1: label, index } of unread.matchAll(
+    /\\[\s\S]|!?\[|\](?:\(|\[([^\]\n]*)\])?|\n[ \t]*\n/gu,
+  )) {
+    if (mark.startsWith("\\")) continue;
+    if (mark.endsWith("\n")) open = [];
+    else if (mark.endsWith("[")) open.push({ at: index, image: mark === "![" });
+    else if (mark.startsWith("]")) {
+      const start = open.pop();
+      if (!start?.image) continue;
+      const end = index + mark.length;
+      if (mark === "](")
+        return (
+          unread.slice(start.at, end) + /^(?:\([^()\n]*\)|[^()\n])*\)?/u.exec(unread.slice(end))![0]
+        );
+      if (paths.size === 0) continue;
+      const named = label || unread.slice(start.at + 2, index);
+      if (paths.has(named.toLowerCase())) return unread.slice(start.at, end);
+    }
+  }
+  return (
+    /<img\s[^>]{0,2000}?\bsrc\s*=[^>]{0,2000}>?/iu.exec(unread)?.[0] ??
+    prose.match(IMAGE)?.[0] ??
+    null
+  );
+}
+
+/**
  * `text` with a stored copy in place of each image's path. Refuses, storing nothing, an
- * image it cannot read or cannot place. Images in code are left as written.
+ * image it cannot read or cannot place. A code fence is left as written.
  */
 export async function placeImages(
   deps: CommandDeps,
@@ -121,11 +162,11 @@ export async function placeImages(
   captainId: string,
   text: string,
 ): Promise<string> {
-  const stray = strayImage(text, IMAGE);
-  if (stray !== null)
+  const misplaced = misplacedImage(text);
+  if (misplaced !== null)
     refuseWith(
-      `${JSON.stringify(stray)} is not an image Captain can place`,
-      `put each image on a line of its own, outside a sentence, list, quote or table, and ${HOW}`,
+      `${JSON.stringify(misplaced)} is not an image Captain can place`,
+      `put each image on a line of its own, outside a sentence, list, quote or table, and ${HOW}. To show it as text, put it in a \`\`\` block`,
     );
   const targetOf = (raw: string) => unescapeMarkdown(raw.replace(/^<([\s\S]*)>$/u, "$1"));
   const targets: string[] = [];
@@ -201,17 +242,19 @@ async function intact(bb: CommandDeps["bb"], id: string) {
 }
 
 export function registerItemImages(bb: CommandDeps["bb"], store: CommandDeps["store"]) {
-  const serve: Parameters<typeof bb.http.route>[2] = async (c) => {
+  type Serve = Parameters<typeof bb.http.route>[2];
+  const serve = async (c: Parameters<Serve>[0], head: boolean) => {
     const { captainId = "", id = "" } = c.req.query();
     const image = store.itemImage(captainId, id);
     const bytes = image && (await intact(bb, id));
     if (!bytes) return c.json({ error: "Image unavailable" }, 404);
     // A browser asks each time, so access is checked each time, and keeps the bytes it has.
     const headers = { ETag: `"${id}"`, "Cache-Control": "private, no-cache" };
-    if (c.req.header("If-None-Match")?.includes(id))
-      return new Response(null, { status: 304, headers });
+    // A proxy that compresses marks the tag weak.
+    const held = c.req.header("If-None-Match")?.split(/\s*,\s*(?:W\/)?|^W\//u);
+    if (held?.includes(headers.ETag)) return new Response(null, { status: 304, headers });
     const { buffer, byteOffset, length } = bytes as Buffer<ArrayBuffer>;
-    return new Response(new Uint8Array(buffer, byteOffset, length), {
+    return new Response(head ? null : new Uint8Array(buffer, byteOffset, length), {
       headers: {
         ...headers,
         "Content-Length": String(length),
@@ -222,9 +265,9 @@ export function registerItemImages(bb: CommandDeps["bb"], store: CommandDeps["st
       },
     });
   };
-  bb.http.route("GET", "/image", serve);
+  bb.http.route("GET", "/image", (c) => serve(c, false));
   // bb answers 404 to a HEAD without a route, and a page asks for a failed image's status alone.
-  bb.http.route("HEAD", "/image", serve);
+  bb.http.route("HEAD", "/image", (c) => serve(c, true));
 }
 
 /** Save why the user's browser could not show an image, or that it now has. */

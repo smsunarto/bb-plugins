@@ -373,17 +373,17 @@ test("the lightbox steps through the item's loaded images and returns focus", as
   expect(view.status).not.toHaveBeenCalled();
 });
 
-test.each([
-  ["another site's image", "![x](https://evil.example/a.png)"],
-  ["another plugin's route", "![x](/api/v1/plugins/other/http/a.png)"],
-  ["another Captain's image", itemImage("1", "x").replace(CAPTAIN, "thr_other")],
-])("%s loads nothing", async (_, detail) => {
-  const view = mount(`Look\n\n${detail}\n\n${itemImage("2", "mine")}`);
+test("everything but this Captain's images is bb's Markdown to draw", async () => {
+  const before = `Look\n\n![x](https://a.example/a.png)\n${itemImage("1", "x").replace(CAPTAIN, "thr_other")}`;
+  const after = `<b>One</b>\n\n\`\`\`\n${itemImage("3", "code")}\n\`\`\``;
+  const view = mount(`${before}\n${itemImage("2", "mine")}\n${after}`);
   await find(view, "mine");
-  expect(view.slot.queryByAltText("x")).toBeNull();
-  expect([...document.querySelectorAll("img")].map((img) => img.alt)).toEqual(["mine"]);
-  // Its words and address are still there to read.
-  expect(view.slot.getAllByTestId("bb-markdown")[0]!.textContent).toMatch(/^Look.*x/u);
+  // bb draws what is not Captain's, as it does on every other page.
+  const others = view.slot.getAllByAltText("x");
+  expect(others).toHaveLength(2);
+  for (const image of others) expect(image.closest("[data-captain-image]")).toBeNull();
+  expect(view.slot.container.textContent).toContain("![code](");
+  expect(view.slot.container.querySelectorAll("[data-captain-image]")).toHaveLength(1);
 });
 
 test("StrictMode and a new text leave one copy of each image and no trace of the old", async () => {

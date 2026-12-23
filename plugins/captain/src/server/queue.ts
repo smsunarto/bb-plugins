@@ -385,8 +385,10 @@ function waitingThreads(
 function failedImages(deps: QueueDeps, captainId: string): HealthItem[] {
   const failed = deps.store.failedItemImages(captainId);
   if (failed.length === 0) return [];
+  const shown = new Set<string>();
   const card = (id: string, text: string, detail: string, since: number) => {
     const [first, ...more] = failed.filter((image) => detail.includes(image.id));
+    for (const { id: image } of first ? [first, ...more] : []) shown.add(image);
     if (first === undefined) return [];
     return healthItem(deps, NOTICE.imageHealth(id), {
       title: more.length ? `${more.length + 1} images did not load` : "An image did not load",
@@ -397,15 +399,19 @@ function failedImages(deps: QueueDeps, captainId: string): HealthItem[] {
       action: null,
     });
   };
-  return [
+  const cards = [
     ...deps.store
       .pendingAsksOf(captainId)
-      .filter((ask) => ask.dismissedAt === null)
+      .filter((ask) => ask.answer === null)
       .flatMap((ask) => card(ask.id, ask.text, ask.detail, ask.askedAt)),
     ...deps.notes
       .onBannerOf(captainId, deps.now())
       .flatMap((note) => card(note.id, note.text, note.detail, note.postedAt)),
   ];
+  // A failure no open item shows is of no more use, and would cost this read on every poll.
+  for (const { id } of failed)
+    if (!shown.has(id)) deps.store.setItemImageError(captainId, id, null);
+  return cards;
 }
 
 /** A crew report Tasks gave up delivering: a health row that opens the thread. */

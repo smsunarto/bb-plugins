@@ -138,8 +138,8 @@ function useImage(captainId: string, { id, src, failed: savedFailure }: ItemImag
   };
 }
 
-/** The tallest an image gets. A banner sets its own, for what is left beside its buttons. */
-const TALLEST = "var(--captain-image-max, min(20rem, 32svh))";
+/** The tallest an image gets. A banner measures the room it has beside the text and buttons. */
+const TALLEST = "min(var(--captain-image-max, 20rem), var(--captain-image-room, 32svh))";
 /**
  * The box an image will fill, known before it loads. Images in a row share its width by
  * shape, so they stand at one height, and each wraps once it would be under 10rem tall.
@@ -217,27 +217,32 @@ export function ItemText(props: {
 }) {
   const { captainId, content, className, reserve } = props;
   const pieces = useMemo(() => itemPieces(content, captainId), [content, captainId]);
-  const [active, select] = useState<string | null>(null);
+  /** Where the image in the lightbox starts. */
+  const [active, select] = useState<number | null>(null);
   const opener = useRef<HTMLButtonElement>(null);
   // One element for each text, so opening an image draws none of them again.
   const drawn = useMemo(
     () =>
-      pieces.map((piece, at) =>
+      pieces.map((piece) =>
         "text" in piece ? (
-          <Fragment key={at}>
+          <Fragment key={piece.at}>
             <Markdown content={piece.text} className={className} />
             {reserve?.(piece.text)}
           </Fragment>
         ) : (
-          <div key={at} data-captain-images="" className="flex min-w-0 flex-wrap items-start gap-2">
-            {piece.images.map((image, i) => (
+          <div
+            key={piece.at}
+            data-captain-images=""
+            className="flex min-w-0 flex-wrap items-start gap-2"
+          >
+            {piece.images.map((image) => (
               <InlineImage
-                key={i + image.id}
+                key={image.at}
                 captainId={captainId}
                 image={image}
                 open={(button) => {
                   opener.current = button;
-                  select(`${at}.${i}`);
+                  select(image.at);
                 }}
               />
             ))}
@@ -249,17 +254,11 @@ export function ItemText(props: {
   const steps =
     active === null
       ? []
-      : pieces.flatMap((piece, at) =>
-          "text" in piece
-            ? []
-            : piece.images.flatMap((image, i) =>
-                known.has(image.src) || active === `${at}.${i}`
-                  ? [{ image, at: `${at}.${i}` }]
-                  : [],
-              ),
-        );
+      : pieces
+          .flatMap((piece) => ("text" in piece ? [] : piece.images))
+          .filter((image) => known.has(image.src) || image.at === active);
   const pos = steps.findIndex(({ at }) => at === active);
-  const shown = steps[pos]?.image;
+  const shown = steps[pos];
   useDeckPreview(shown !== undefined);
   return (
     <>

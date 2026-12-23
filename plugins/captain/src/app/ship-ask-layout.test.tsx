@@ -250,16 +250,15 @@ describe("ship ask layout", () => {
       "ship-head-moved",
     ],
     ["a skipped review", { verdict: "skipped" }, "ship-verdict"],
-  ])("%s comes before what is right and before the reason", async (_, trouble, id) => {
+  ])("%s sits between what scrolls and the answers", async (_, trouble, id) => {
     const slot = renderShip({ data: summary(trouble), detail: "Why it ships." });
     const bad = await U.findId(slot, id);
-    await U.findId(slot, "ship-pr-link");
-    U.follows(bad, U.byId(slot, "ship-path-line"));
-    U.follows(bad, slot.getByText("Why it ships."));
-    for (const good of U.byId(slot, "captain-ship-ask").querySelectorAll(
-      "[data-testid=ship-verification-strip] > .text-success-foreground",
-    ))
-      U.follows(bad, good as HTMLElement);
+    expect(bad.closest("[data-captain-body],[data-captain-footer]")).toBeNull();
+    U.follows(slot.getByText("Why it ships."), bad);
+    U.follows(bad, slot.container.querySelector("[data-captain-ship-answers]")!);
+    // What is right stays with the facts, and nothing shows twice.
+    expect(U.byId(slot, "ship-trouble").querySelector(".text-success-foreground")).toBeNull();
+    expect(slot.getAllByTestId(id)).toHaveLength(1);
   });
 
   test("the links trail the action row, stay unremounted while Don't ship is open, and persist while Sending…", async () => {

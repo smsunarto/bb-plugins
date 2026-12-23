@@ -530,6 +530,10 @@ function openAskNotes(
       );
     return notes;
   }
+  return keptNotes(existing, options, draft);
+}
+function keptNotes(existing: Ask, options: readonly string[], draft: AskDraft): string[] {
+  const notes: string[] = [];
   const kept = (when: boolean, what: string, rest: string) => {
     if (when) notes.push(`note: ${existing.id} is already open, so it keeps its ${what}; ${rest}`);
   };

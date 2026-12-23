@@ -545,7 +545,7 @@ test("View diff on a PR opens Source Control only when live head matches; pendin
     const { slot } = renderShip(baseSummary, () =>
       ++reads === 1 ? reviewOf(staleChecks, "matched") : slowRefresh.promise,
     );
-    const retry = await U.findBtn(slot, "Retry");
+    const retry = await U.findBtn(slot, "Retry checks");
     U.clickBtn(slot, "View diff");
     expectSc(taken);
     expect(slot.inspection.navigateCalls).toEqual([]);
@@ -819,7 +819,8 @@ test("scrolling a plan keeps the reading position until the user expands it", as
   }
   fireEvent.click(read);
   expect(U.expanded(read)).toBe("true");
-  expect(box.className).toContain("max-h-[24lh]");
+  // Open, it is as tall as the plan and scrolls with the panel.
+  expect(box.className).not.toContain("max-h-[12lh]");
   expect(document.getElementById(U.attr(read, "aria-controls")!)).toBe(box);
 });
 test("Remind me later menu snoozes by preset or Pick a time…, and ignores arriving higher-rank items", async () => {
@@ -1095,8 +1096,8 @@ test.each([
   const { slot } = renderShipAsk(summary);
   const badge = await U.findId(slot, "ship-checks-badge");
   U.hasText(badge, badgeText);
-  if (cardTexts.length) U.hasText(U.byId(slot, "captain-ship-ask"), ...cardTexts);
-  if (expectRetry) expect(U.btn(slot, "Retry")).toBeTruthy();
+  if (cardTexts.length) U.hasText(U.byId(slot, "captain-needs-you"), ...cardTexts);
+  if (expectRetry) expect(U.btn(slot, "Retry checks")).toBeTruthy();
   expectShipCautioned(slot);
 });
 
@@ -1116,7 +1117,7 @@ test("M7/L2/M3: shipReview error marks preview checks stale with visible reason,
   U.hasText(await U.findId(slot, "ship-error-reason"), "gh auth expired");
   const checksBadge = U.byId(slot, "ship-checks-badge");
   U.hasText(checksBadge, "stale");
-  expect(slot.getAllByRole("button", { name: "Retry" }).length).toBeGreaterThanOrEqual(1);
+  expect(slot.getAllByRole("button", { name: "Retry checks" }).length).toBeGreaterThanOrEqual(1);
   expectShipCautioned(slot);
   U.noText(U.byId(slot, "captain-ship-ask"), "PR #999");
 

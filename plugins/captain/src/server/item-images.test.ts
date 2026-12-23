@@ -171,6 +171,23 @@ test.each([
   ["an image in a quote", "> ![x](/shots/after.png)", "line of its own"],
   ["an image in a table", "| ![x](/shots/after.png) |\n|---|", "line of its own"],
   ["a path with a bare space", "![x](/shots/my shot.png)", "![x](/shots/my shot.png)"],
+  [
+    "a path with a bare space beside a good one",
+    "![a](/shots/after.png) ![b](/a b.png)",
+    '"![b](/a b.png)"',
+  ],
+  [
+    "a caption with brackets on one",
+    "![a [b] c](/shots/my shot.png) x",
+    '"![a [b] c](/shots/my shot.png)"',
+  ],
+  ["a long caption on one", `![${"a".repeat(1200)}](/a b.png)`, "/a b.png)"],
+  ["a caption over two lines", "![a\nb](/shots/after.png)", "line of its own"],
+  ["a reference to a path", "Look: ![Shot][1]\n\n[1]: /shots/after.png", '"![Shot][1]"'],
+  ["a short reference to a path", "![Shot]\n\n[shot]: ./after.png", '"![Shot]"'],
+  ["an HTML image", 'Look: <img alt="x" src="/shots/after.png">', "<img alt="],
+  ["an image in inline code", "Write `![x](/shots/after.png)`", "put it in a ``` block"],
+  ["an indented image", "- a\n\n    ![x](/shots/after.png)", "line of its own"],
   ["more than 12 images", "![x](/shots/after.png)\n".repeat(12), "the text has 13 images"],
 ])("%s is refused by name before anything is posted", async (_, image, named) => {
   const s = await session();
@@ -189,7 +206,7 @@ test.each([
 
 test("an image shown as code is text, and the text may be placed again as printed", async () => {
   const s = await session();
-  const code = "Write `![x](/nowhere.png)`:\n\n```md\n![y](/nowhere.png)\n```\n\n";
+  const code = "Write:\n\n```md\nSee ![x](/nowhere.png)\n![y](/nowhere.png)\n```\n\n";
   expectCliOk(await s.as([...ASK, "--detail", `${code}![Shot](/shots/after.png)`]));
   const { detail } = await s.ask();
   expect(detail).toContain(code);
@@ -220,7 +237,8 @@ test("an image is served to its own Captain alone, and only while its bytes are 
 
 test("ordinary text that looks like an image or HTML is posted as it is", async () => {
   const s = await session();
-  const text = "Map<string>, an <img> tag and ![0][1].\n\n![x]\n\n[x]: https://evil.example/a.png";
+  const text =
+    "Map<string>, an <img> tag, vec![1, 2] and ![0][1].\n\n![x] [y](/z)\n\n[x]: https://a.example/a.png";
   expectCliOk(await s.as([...ASK, "--detail", text]));
   expect(s.host.server.store.ask("a1")!.detail).toBe(text);
 });
@@ -232,7 +250,9 @@ test("Windows line endings and a path with spaces, a title and a backtick place 
     'Look:\r\n\r\n![a](</shots/my `new` shot.png> "Title")\r\n![b](/shots/after.png)\r\n\r\nDone.';
   expectCliOk(await s.as([...ASK, "--detail", text]));
   const { detail } = await s.ask();
-  expect(detail.replace(/\(\/api[^)]*\)/gu, "()")).toBe("Look:\n\n![a]()\n![b]()\n\nDone.");
+  expect(detail.replace(/\(\/api[^)]*\)/gu, "()")).toBe(
+    "Look:\r\n\r\n![a]()\r\n![b]()\r\n\r\nDone.",
+  );
 });
 
 test("a report's files with a backtick in their names all place from the lines it prints", async () => {
@@ -256,6 +276,10 @@ test("an unchanged image is not sent again, but its reader is checked each time"
   expect(first.headers.get("Cache-Control")).toBe("private, no-cache");
   const etag = first.headers.get("ETag")!;
   const again = () => s.fetch(address!, { headers: { "If-None-Match": etag } });
+  for (const other of [`"${"0".repeat(64)}"`, etag.slice(1, -1), `"x${etag.slice(1)}`])
+    expect((await s.fetch(address!, { headers: { "If-None-Match": other } })).status).toBe(200);
+  for (const same of [`W/${etag}`, `"x", W/${etag}`])
+    expect((await s.fetch(address!, { headers: { "If-None-Match": same } })).status).toBe(304);
   const second = await again();
   expect([second.status, (await second.arrayBuffer()).byteLength]).toEqual([304, 0]);
   // The harness throws without a HEAD route. It cannot run one, as its router maps HEAD to GET.
@@ -343,6 +367,8 @@ test("a failed image stops counting once no open item shows it", async () => {
   expect(await s.health()).toHaveLength(1);
   await s.rpc("dismiss", { captainId: s.captainId, key: "ask:a1" });
   expect(await s.health()).toEqual([]);
+  // The next poll finds no failure, so it reads no items.
+  expect(s.rows()).toMatchObject([{ error: null }]);
 });
 
 test.each([

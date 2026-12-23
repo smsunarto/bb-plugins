@@ -236,44 +236,20 @@ function readFacts(item: AskItem, review: ShipReviewQueryState) {
   };
 }
 
+type ShipFacts = { captainId: string; item: AskItem; review: ShipReviewQueryState };
+
 /**
  * The facts of a ship ask, straight on the panel. The title, the line under it and the
  * footer say the rest, so each is here once: what ships and where, at which reviewed head,
- * its size, the review and the checks.
+ * its size, and what passed. `ShipTrouble` holds what did not.
  */
-export function ShipAskBody(props: {
-  captainId: string;
-  item: AskItem;
-  review: ShipReviewQueryState;
-}) {
-  const { captainId, item, review } = props;
+export function ShipAskBody({ captainId, item, review }: ShipFacts) {
   const { openUrl } = useBbNavigate();
   const facts = readFacts(item, review);
   const { preview, loading, error, head } = facts;
   const openDiff = buildDiffOpener(captainId, preview, facts.headMatched, openUrl);
-  const { statuses, trouble, retry } = readStatuses(facts);
-  // Above what ships when something is not right, so a short card shows it first.
-  const checks = (
-    <div
-      className="flex min-h-5 min-w-0 flex-wrap items-center gap-x-3"
-      data-testid="ship-verification-strip"
-    >
-      {error ? (
-        <p
-          data-captain-prose=""
-          className="m-0 min-w-0 wrap-anywhere text-warning-text"
-          data-testid="ship-error-reason"
-        >
-          {error}
-        </p>
-      ) : null}
-      {statuses.map((status) => (
-        <Status key={status["data-testid"]} {...status} />
-      ))}
-      {loading ? <StillSkeleton className="h-3 w-24" /> : null}
-      {retry ? <Retry onRetry={() => void review.refetch()} /> : null}
-    </div>
-  );
+  const { statuses, retry } = readStatuses(facts);
+  const passed = statuses.filter(({ tone }) => tone === "success");
   return (
     <div className="@container min-w-0">
       <div
@@ -283,7 +259,6 @@ export function ShipAskBody(props: {
         aria-busy={loading}
         aria-label={loading ? "Loading ship review" : undefined}
       >
-        {trouble ? checks : null}
         <div className={FACTS}>
           <div className={cn("flex min-w-0 items-center", ACTION_ROW)} data-testid="ship-path-line">
             {loading ? (
@@ -320,25 +295,62 @@ export function ShipAskBody(props: {
             </BannerButton>
           ) : null}
         </div>
-        {trouble ? null : checks}
+        {loading || retry || passed.length > 0 ? (
+          <div
+            className="flex min-h-5 min-w-0 flex-wrap items-center gap-x-3"
+            data-testid="ship-verification-strip"
+          >
+            {passed.map((status) => (
+              <Status key={status["data-testid"]} {...status} />
+            ))}
+            {loading ? <StillSkeleton className="h-3 w-24" /> : null}
+            {retry ? (
+              <BannerButton
+                action
+                tone="muted"
+                className="h-5 shrink-0 px-0 text-xs"
+                onClick={() => void review.refetch()}
+              >
+                Retry checks
+              </BannerButton>
+            ) : null}
+          </div>
+        ) : null}
       </div>
     </div>
   );
 }
 
-/** Its label starts where the lines above and below do. */
-const Retry = ({ onRetry }: { onRetry: () => void }) => (
-  <BannerButton
-    action
-    tone="muted"
-    className="-ml-1.5 h-5 shrink-0 px-1.5 text-xs"
-    onClick={onRetry}
-  >
-    Retry
-  </BannerButton>
-);
+/** What is not right with the change. It sits beside the answers, where nothing scrolls. */
+export function ShipTrouble({ item, review }: Omit<ShipFacts, "captainId">) {
+  const facts = readFacts(item, review);
+  const wrong = readStatuses(facts).statuses.filter(({ tone }) => tone !== "success");
+  if (facts.error === null && wrong.length === 0) return null;
+  return (
+    <div className="@container min-w-0 shrink-0">
+      <div
+        className="flex min-w-0 flex-wrap items-center gap-x-3 text-xs leading-5"
+        data-testid="ship-trouble"
+      >
+        {wrong.map((status) => (
+          <Status key={status["data-testid"]} {...status} />
+        ))}
+        {facts.error === null ? null : (
+          <p
+            data-captain-prose=""
+            className="m-0 line-clamp-2 min-w-0 wrap-anywhere text-warning-text"
+            data-testid="ship-error-reason"
+            title={facts.error}
+          >
+            {facts.error}
+          </p>
+        )}
+      </div>
+    </div>
+  );
+}
 
-/** The review, the checks and a head that moved since, whatever is not right first. */
+/** The review, the checks and a head that moved since. */
 function readStatuses({ preview, error, headUnknown, ...facts }: ReturnType<typeof readFacts>) {
   const verdict = formatVerdict(facts.verdict);
   const rounds = verdict?.tone === "success" ? preview?.reviewRounds : null;
@@ -370,12 +382,9 @@ function readStatuses({ preview, error, headUnknown, ...facts }: ReturnType<type
         label: "Head not checked",
         "data-testid": "ship-head-unknown",
       },
-  ]
-    .filter((status) => !!status)
-    .toSorted((a, b) => Number(a.tone === "success") - Number(b.tone === "success"));
+  ].filter((status) => !!status);
   return {
     statuses,
-    trouble: error !== null || statuses.some(({ tone }) => tone !== "success"),
     retry: error !== null || stale || preview?.checks.status === "unavailable",
   };
 }

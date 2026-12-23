@@ -14,7 +14,7 @@ const STORED = new RegExp(
 );
 /** An image as `withImageAddresses` writes it, from any Captain. */
 const ADDRESSED = new RegExp(
-  String.raw`${CAPTION}\(/api/v1/plugins/captain/http/image\?captainId=([\w-]+)&id=([0-9a-f]{64})&w=(\d{1,6})&h=(\d{1,6})(&failed=1)?\)`,
+  String.raw`${CAPTION}\(${ROUTE.replace("?", "\\?")}captainId=([\w-]+)&id=([0-9a-f]{64})&w=(\d{1,6})&h=(\d{1,6})(&failed=1)?\)`,
   "gu",
 );
 
@@ -28,6 +28,8 @@ export type ItemImage = {
   height: number;
   /** A page saved that it could not show this image. */
   failed: boolean;
+  /** Where it starts in the text, which tells two copies of one image apart. */
+  at: number;
 };
 
 /** Backslashes keep a caption from closing the image, or starting code or HTML. */
@@ -46,115 +48,44 @@ export const withoutImages = (text: string) =>
     caption ? `[image: ${unescapeMarkdown(caption)}]` : "[image]",
   );
 
-/** Whether an item's text shows an image. */
-export const hasImages = (text: string | null | undefined) => !!text?.includes(`](${ROUTE}`);
+const FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/su;
 
-/** What a line inside a list, a quote or a footnote starts with. */
-const LEAD = String.raw`(?:[ \t>]|(?:[-*+]|\d{1,9}[.)])(?=[ \t])|\[\^[^\]\n]+\]:)*`;
-const FENCE = new RegExp(String.raw`^(${LEAD})(\x60{3,}(?!\x60|.*\x60)|~{3,})(.*)$`, "su");
-const INDENTED = /^(?: {0,3}> )*(?: {4}|\t)/u;
-const BLANK = /^[\s>]*$/u;
-
-/** The lines of a code block, or a run of lines outside one. */
-type Run = {
-  lines: string[];
-  /** The code block as a text of its own, which bb draws as code whatever surrounded it. */
-  code?: string;
-  /** bb would draw this block as a diagram that could load something, or might. */
-  draws?: boolean;
-};
-
-function runsOf(text: string): Run[] {
-  const lines = text.replace(/\r\n?/gu, "\n").split("\n");
-  const runs: Run[] = [];
-  for (let at = 0; at < lines.length;) {
-    const code = fenceAt(lines, at) ?? indentedAt(lines, at);
-    const last = runs.at(-1);
-    if (code) runs.push(code);
-    else if (last && last.code === undefined) last.lines.push(lines[at]!);
-    else runs.push({ lines: [lines[at]!] });
-    at += code?.lines.length ?? 1;
-  }
-  return runs;
+/** The lines of `text`, and whether each is outside a code fence at its top level. */
+function linesOf(text: string) {
+  let fence = "";
+  return text.split("\n").map((line) => {
+    const [, marks = "", info = ""] = FENCE.exec(line) ?? [];
+    const outside = fence === "";
+    const opens = outside && !(marks.startsWith("`") && info.includes("`"));
+    if (opens) fence = marks;
+    else if (marks.startsWith(fence) && info.trim() === "") fence = "";
+    return { line, prose: fence === "" && outside };
+  });
 }
 
-function fenceAt(lines: string[], start: number): Run | null {
-  const [, lead = "", fence, info = ""] = FENCE.exec(lines[start]!) ?? [];
-  if (!fence) return null;
-  // Its later lines carry the same quote or indent. The first that does not ends it.
-  const indent = lead.replace(/[^\s>]/gu, " ");
-  const closing = new RegExp(String.raw`^ {0,3}${fence[0]}{${fence.length},}[ \t]*$`, "u");
-  const body: string[] = [];
-  let end = start + 1;
-  let closed = false;
-  for (; end < lines.length && !closed; end++) {
-    const line = lines[end]!;
-    if (!line.startsWith(indent) && line.trim() !== "") break;
-    closed = closing.test(line.slice(indent.length));
-    if (!closed) body.push(line.slice(indent.length));
-  }
-  const language = info.trim().split(/\s/u, 1)[0]!.toLowerCase();
-  const draws =
-    /[&\\]/u.test(language) ||
-    (language === "mermaid" && (!closed || namesAddress(body.join("\n"))));
-  return {
-    lines: lines.slice(start, end),
-    code: [fence + (draws ? "mmd" : info), ...body, fence].join("\n"),
-    draws,
-  };
-}
+/** `text` with a blank line in place of each line of a code fence. */
+export const proseOf = (text: string) =>
+  linesOf(text)
+    .map(({ line, prose }) => (prose ? line : ""))
+    .join("\n");
 
-function indentedAt(lines: string[], start: number): Run | null {
-  const starts = INDENTED.test(lines[start]!) && !BLANK.test(lines[start]!);
-  if (!starts || !BLANK.test(lines[start - 1] ?? "")) return null;
-  let end = start + 1;
-  while (end < lines.length && (INDENTED.test(lines[end]!) || BLANK.test(lines[end]!))) end++;
-  while (BLANK.test(lines[end - 1]!)) end--;
-  return { lines: lines.slice(start, end), code: lines.slice(start, end).join("\n") };
-}
-
-/**
- * Whether a diagram could name an address: by a slash, a scheme, a tag, an image node,
- * settings, or a code that spells one. bb draws any other diagram, and shows this one's source.
- */
-function namesAddress(diagram: string): boolean {
-  const text = diagram.replace(/<br\s*\/?>/giu, "");
-  return (
-    /[/\\]|[&#]\w+;|<[a-z]|@\{|%%\{|^\s*---\s*$/imu.test(text) ||
-    /(?:https?|wss?|ftp):/iu.test(text.replace(/\s/gu, ""))
-  );
-}
-
-/** The images on `line` when it holds nothing else, at the top level of the text. */
+/** The images on `line`, when it holds nothing else. */
 const imagesOn = (line: string, image: RegExp) => {
   const found = /^ {0,3}!\[/u.test(line) ? [...line.matchAll(image)] : [];
   return line.replace(image, "").trim() === "" ? found : [];
 };
 
-/** `text` with `write` in place of each image that has its line to itself or to images. */
+/** `text` with `write` in place of each image on a line that holds only images. */
 export const mapImages = (
   text: string,
   image: RegExp,
   write: (...found: string[]) => string,
 ): string =>
-  runsOf(text)
-    .flatMap(({ lines, code }) =>
-      code === undefined
-        ? lines.map((line) => (imagesOn(line, image).length ? line.replace(image, write) : line))
-        : lines,
+  linesOf(text)
+    .map(({ line, prose }) =>
+      prose && imagesOn(line, image).length > 0 ? line.replace(image, write) : line,
     )
     .join("\n");
-
-/** An image outside code that shares its line with text, or whose target does not parse. */
-export function strayImage(text: string, image: RegExp): string | null {
-  const prose = runsOf(text)
-    .flatMap(({ lines, code }) =>
-      code === undefined ? lines.filter((line) => imagesOn(line, image).length === 0) : "",
-    )
-    .join("\n")
-    .replace(SPAN_OR_ESCAPE, " ");
-  return prose.match(image)?.[0] ?? /!\[[^\]]{0,300}\]\([^\n]{0,80}/u.exec(prose)?.[0] ?? null;
-}
 
 /** Stored text with each image at the address `captainId` may read it from. */
 export const withImageAddresses = (
@@ -171,84 +102,43 @@ export const withImageAddresses = (
       )
     : text;
 
-/**
- * What makes bb's Markdown load something: an image, or a tag its HTML allowlist keeps.
- * That list is closed, and a tag loads nothing without an attribute. `image` is read as
- * `img`, and `code` with a class can be a diagram.
- */
-const LOADS = /!\[|<(?:img|image|video|source|code)(?=[\s/]|$)/iu;
-const MAY_DRAW = /mermaid|(?<![`~])(?:`{3}|~{3}).*[&\\]/iu;
-const CODE_SPAN = String.raw`(?<![\\\x60])(\x60+)(?!\x60)((?:(?!\n[ \t]*\n)[\s\S]){0,2000}?[^\x60])\1(?!\x60)`;
-const SPAN_OR_ESCAPE = new RegExp(`${CODE_SPAN}|\\\\[\\\\!]`, "gu");
-const SPAN_OR_LOADS = new RegExp(`${CODE_SPAN}|\\\\[\\\\!]|${LOADS.source}`, "giu");
+/** A part of an item's text, by where it starts: Markdown for bb, or a row of images. */
+export type ItemPiece = { at: number } & ({ text: string } | { images: ItemImage[] });
 
-/** `text` with whatever would load in it shown as text. A code span shows the same code. */
-const withoutLoads = (text: string) =>
-  text.replace(SPAN_OR_LOADS, (found: string, _ticks?: string, code?: string) => {
-    if (found[0] === "\\") return found;
-    if (code === undefined) return (found[0] === "!" ? "&#33;" : "&lt;") + found.slice(1);
-    return LOADS.test(found) ? `<code>${asEntities(code)}</code>` : found;
-  });
-const asEntities = (code: string) =>
-  code
-    .replace(/^ (.*\S.*) $/su, "$1")
-    .replace(/[^\w\s]|_/gu, (character) => `&#${character.codePointAt(0)};`);
-
-/** A part of an item's text: Markdown for bb to draw, or a row of Captain's images. */
-export type ItemPiece = { text: string } | { images: ItemImage[] };
-
-/**
- * `content` split where its images are, in pieces that load nothing but this Captain's
- * images. A code block that names something bb would load is a piece of its own: there it
- * is code by construction, so it needs no change.
- */
+/** `content` split where this Captain's images are. The text between them is as written. */
 export function itemPieces(content: string, captainId: string): ItemPiece[] {
-  if (!LOADS.test(content) && !MAY_DRAW.test(content)) return [{ text: content }];
+  if (!content.includes(`](${ROUTE}captainId=${captainId}&`)) return [{ at: 0, text: content }];
   const pieces: ItemPiece[] = [];
-  let text: string[] = [];
-  let row: ItemImage[] | null = null;
-  const endText = () => {
-    const joined = text.join("\n");
-    if (joined.trim()) pieces.push({ text: joined });
-    text = [];
-  };
-  for (const { lines, code, draws } of runsOf(content)) {
-    if (code !== undefined) {
-      row = null;
-      if (draws || LOADS.test(code)) {
-        endText();
-        pieces.push({ text: code });
-      } else text.push(...lines);
-      continue;
-    }
-    let plain: string[] = [];
-    const endPlain = () => {
-      if (plain.length > 0) text.push(withoutLoads(plain.join("\n")));
-      plain = [];
-    };
-    for (const line of lines) {
-      const images = imagesOn(line, ADDRESSED);
-      if (images.length === 0 || images.some(([, , owner]) => owner !== captainId)) {
-        plain.push(line);
-        row = null;
-        continue;
-      }
-      endPlain();
-      endText();
-      if (row === null) pieces.push({ images: (row = []) });
-      row.push(...images.map(readImage));
-    }
-    endPlain();
+  let at = 0;
+  for (const { line, prose } of linesOf(content)) {
+    const found = prose ? imagesOn(line, ADDRESSED) : [];
+    const mine = found.length > 0 && found.every(([, , owner]) => owner === captainId);
+    const last = pieces.at(-1);
+    if (mine) {
+      const start = at;
+      const images = found.map((image) => readImage(image, start + image.index));
+      if (last && "images" in last) last.images.push(...images);
+      else pieces.push({ at, images });
+    } else if (last && "text" in last) last.text += `\n${line}`;
+    else pieces.push({ at, text: line });
+    at += line.length + 1;
   }
-  endText();
-  return pieces;
+  return pieces.length === 1 ? pieces : pieces.filter((p) => "images" in p || p.text.trim() !== "");
 }
 
-const readImage = ([, caption, captainId, id, width, height, failed]: RegExpExecArray) => ({
+const readImage = (
+  [, caption, captainId, id, width, height, failed]: RegExpExecArray,
+  at: number,
+): ItemImage => ({
   id: id!,
   src: address(captainId!, id!, width!, height!),
   caption: unescapeMarkdown(caption!),
   width: Math.max(1, Number(width)),
   height: Math.max(1, Number(height)),
   failed: failed !== undefined,
+  at,
 });
+
+/** Whether an item's text draws an image. */
+export const hasImages = (text: string | null | undefined, captainId: string) =>
+  !!text && itemPieces(text, captainId).some((piece) => "images" in piece);
