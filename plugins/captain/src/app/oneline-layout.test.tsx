@@ -1712,7 +1712,7 @@ const inPane = (body: string, width: number, height: number) =>
   `<div data-thread-window style="container-type:size;height:${paneOf(width, height)}px">${body}</div>`;
 /** What is left of that above bb's composer while you type, and below a phone's header. */
 const roomOf = (width: number, height: number) =>
-  paneOf(width, height) - (width < 768 ? 180 + 48 : 156);
+  width < 768 ? Math.max(132, height - 200 - 48) : Math.max(138, paneOf(width, height) - 178);
 const troubled = (over: Partial<typeof F.failedChecksSummary>) => ({
   ...A.imageRpc,
   shipReview: () => ({
@@ -1738,6 +1738,7 @@ test.each([
       [{}, []],
       [SEVERAL, []],
       [SEVERAL, [F.note("n9", "result", { task: "BBP-900" })]],
+      [SEVERAL, [F.note("n9", "result", { task: "BBP-900", snoozedUntil: Date.now() + 9e8 })]],
     ] as const) {
       const body = await capture(
         renderBanner({ asks: [{ ...ship, detail: PAIR }], notes: [...notes] }, troubled(over)),
@@ -1768,14 +1769,19 @@ test.each([
               height: frame.height,
               lines: trouble.height / 20,
               title: document.querySelector("[data-captain-title]")?.textContent,
+              body: box("[data-captain-body]").height,
+              fade: document.querySelector<HTMLElement>("[data-captain-trouble]")!.style.maskImage,
+              cut:
+                trouble.height < document.querySelector("[data-captain-trouble]")!.scrollHeight - 1,
             };
           });
           expect(seen).toMatchObject({ wrong: true, ship: true });
           // The header row says what ships, as the body may have no room for it.
-          expect(seen.title).toBe(
-            notes.length > 0 ? shipAskTitle(ship.text, ship.task) : undefined,
-          );
-          expect(seen.lines).toBeGreaterThanOrEqual(over === SEVERAL ? 2 : 1);
+          const several = notes.some((note) => !note.snoozedUntil);
+          expect(seen.title).toBe(several ? shipAskTitle(ship.text, ship.task) : undefined);
+          if (!several) expect(seen.body).toBeGreaterThanOrEqual(24);
+          expect(seen.lines).toBeGreaterThanOrEqual(1);
+          expect(seen.fade !== "").toBe(seen.cut);
           expect(seen.height).toBeLessThanOrEqual(roomOf(width, height));
         },
       );

@@ -321,7 +321,7 @@ export function ShipAskBody({ captainId, item, review }: ShipFacts) {
   );
 }
 
-/** What is not right with the change. It sits beside the answers, where nothing scrolls. */
+/** What is not right with the change. It sits beside the answers, outside the text that scrolls. */
 export function ShipTrouble({ item, review }: Omit<ShipFacts, "captainId">) {
   const facts = readFacts(item, review);
   const wrong = readStatuses(facts).statuses.filter(({ tone }) => tone !== "success");

@@ -498,6 +498,21 @@ test("a closed plan ends before its first image and says how many come", async (
   expect(reserves()).toEqual(["Plan", "Steps"]);
 });
 
+test("a closed plan that starts with an image shows no empty box", async () => {
+  const { slot } = A.renderCaptainBanner(banner, {
+    asks: [
+      { ...A.makeAsk(), askKind: "plan", options: [], detail: `${itemImage("1", "one")}\n\nSteps` },
+    ],
+    rpc: A.imageRpc,
+  });
+  expect(await slot.findByText("The plan goes on with 1 image")).toBeTruthy();
+  const box = slot.container.querySelector("[data-plan-preview]")!;
+  expect(box.className.split(" ")).toContain("hidden");
+  fireEvent.click(slot.getByRole("button", { name: "Read plan" }));
+  expect(await slot.findByAltText("one")).toBeTruthy();
+  expect(box.className.split(" ")).not.toContain("hidden");
+});
+
 test("a related note shows its images in its own text", async () => {
   const { slot } = A.renderCaptainBanner(banner, {
     asks: [{ ...A.makeAsk(), task: "BBP-12" }],

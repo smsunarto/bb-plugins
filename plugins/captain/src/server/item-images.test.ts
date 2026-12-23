@@ -221,6 +221,17 @@ test.each([
   expect(s.rows()).toEqual([]);
 });
 
+test("a long hostile text is answered at once", async () => {
+  const s = await session();
+  // Each part is the slowest of its pattern: a fence, an image, and what looks like one.
+  for (const part of ["-    ", "1.    ", "![[a]", '![a](b "', "![a](b ", "![a\n", "<img src"]) {
+    const start = performance.now();
+    await s.as([...ASK, "--detail", `![a](b${part.repeat(20_000 / part.length)}x`]);
+    await s.as([...ASK, "--detail", `${part.repeat(20_000 / part.length)}x`]);
+    expect(performance.now() - start, part).toBeLessThan(2_000);
+  }
+});
+
 test("an image shown as code is text, and the text may be placed again as printed", async () => {
   const s = await session();
   const code =

@@ -2,6 +2,7 @@ import { expect, test } from "vitest";
 import {
   hasImages,
   itemPieces,
+  proseOf,
   storedImage,
   withImageAddresses,
   withoutImages,
@@ -58,6 +59,9 @@ test("every other line keeps its characters and its place", () => {
 test.each([
   "- ```mermaid\n  A[/one/]-->B\n  ```",
   "1. - ~~~\n     x\n     ~~~",
+  "- ```\n\tcode\n  ![in](/no.png)\n  ```",
+  "-\t```\n\tcode\n    ```",
+  "-     ```\n      code\n      ```",
   "- ```\n  the item ends, and the fence with it\n\nWords",
 ])("a fence that opens on a list marker's line leaves the image after it alone: %j", (list) => {
   expect(pieces(`${list}\n${image("a")}`)).toEqual([list, ["a"]]);
@@ -91,15 +95,31 @@ test("a saved failure reaches the image and leaves its address alone", () => {
   expect(read([{ id: ID }]).src).toBe(read([]).src);
 });
 
-test("reads a long text in linear time", () => {
-  const start = performance.now();
+test("reads a long hostile text in linear time", () => {
   for (const text of [
+    ...["-    ", "*  ", "1.    ", "- ", "-\t", "-    1.   ", " ", "\t", "- ```", "~"].flatMap(
+      (part) => {
+        const line = part.repeat(50_000 / part.length);
+        return [line, `${line}x`, `${line}a \`\`\``, `- \`\`\`\n${line}\n${line}x`];
+      },
+    ),
+    "![\\[".repeat(20_000),
+    `${image("a").slice(0, -1)} `.repeat(500),
     "![".repeat(50_000),
     "`".repeat(100_000),
     "`a ".repeat(30_000),
     "![a](".repeat(20_000),
     "```a\n".repeat(30_000),
-  ])
+  ]) {
+    const start = performance.now();
     itemPieces(`${text}\n${image("a")}`, ME);
-  expect(performance.now() - start).toBeLessThan(3_000);
+    withImageAddresses(
+      `${text}\n${storedImage({ id: ID, caption: "a", width: 1, height: 1 })}`,
+      ME,
+      [],
+    );
+    proseOf(text);
+    withoutImages(text);
+    expect(performance.now() - start, text.slice(0, 40)).toBeLessThan(1_000);
+  }
 });

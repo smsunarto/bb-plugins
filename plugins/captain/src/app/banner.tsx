@@ -482,6 +482,7 @@ function PlanPreview({
           "min-h-11 min-w-0 px-3 py-2.5 text-sm leading-relaxed wrap-anywhere",
           // Open, it scrolls with the panel.
           !open && "max-h-[12lh]",
+          !open && start === "" && "hidden",
           // With the keyboard up, keep the full-plan trigger instead of a single faded line.
           expand && "max-sm:max-h-[280px] max-sm:[@media(max-height:550px)]:hidden",
         )}
@@ -496,7 +497,12 @@ function PlanPreview({
         </div>
       </div>
       {!open && images > 0 ? (
-        <p className="m-0 shrink-0 truncate px-3 pb-2 text-xs text-muted-foreground">
+        <p
+          className={cn(
+            "m-0 shrink-0 truncate px-3 pb-2 text-xs text-muted-foreground",
+            start === "" && "pt-2",
+          )}
+        >
           The plan goes on with {plural(images, "image")}
         </p>
       ) : null}
@@ -1076,13 +1082,14 @@ function Queue(props: QueueProps) {
 /**
  * How tall a banner or the deck gets. bb's thread window is a size container, so `100cqh` is
  * its height. `--room` is that without bb's composer, and on a phone its header. bb gives CSS no
- * height for the composer, so this counts the taller one, which a phone shows while you type.
+ * height for the composer, so this counts the tallest one, bb's own while you type. On a short
+ * screen it keeps the room of what a ship question must show.
  */
 function frameHeight(item: QueueItem, deck: boolean, images: boolean) {
   if (deck)
     return "min-h-0 flex-1 rounded-none bg-popover [--captain-deck-image-max:28rem] focus-visible:outline-none";
   return cn(
-    "h-auto [--room:calc(100cqh_-_9.75rem)] max-md:[--room:calc(100cqh_-_14.25rem)]",
+    "h-auto [--room:max(8.625rem,100cqh_-_11.125rem)] max-md:[--room:max(8.25rem,100cqh_-_15.5rem)]",
     images
       ? "max-h-[min(46rem,var(--room))]"
       : actionable(item)
@@ -1185,7 +1192,10 @@ export function observeBannerOverflow(viewport: HTMLElement | null) {
     // The fade stays off the answers where they show whole: it is for the rows under them.
     const answers = content.querySelector<HTMLElement>("[data-captain-answers]")?.offsetHeight ?? 0;
     const rest = clientHeight - (answers <= clientHeight ? answers : 0);
-    const edge = (hidden: number) => (hidden > 1 ? Math.round(Math.min(16, rest / 4, hidden)) : 0);
+    // A fade over the gap between two lines would not show, so here it reaches into a line.
+    const share = viewport.hasAttribute("data-captain-trouble") ? 2 : 4;
+    const edge = (hidden: number) =>
+      hidden > 1 ? Math.round(Math.min(16, rest / share, hidden)) : 0;
     const above = edge(scrollTop);
     const below = edge(scrollHeight - clientHeight - scrollTop);
     const next =
@@ -1226,19 +1236,18 @@ const PANEL_SCROLL =
   "min-w-0 data-[overflow]:overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden";
 
 /** It gives way before the buttons do. */
-function bodyLayout(card: AskCardModel, fitPreview: boolean, deck: boolean, headed: boolean) {
+function bodyLayout(card: AskCardModel, fitPreview: boolean, deck: boolean, titled: boolean) {
   const { item } = card;
-  const question = !deck && actionable(item) && !isShipAsk(item);
+  const question = !deck && actionable(item) && !isShipAsk(item) && drawsImages(card, false);
   return cn(
     PANEL_SCROLL,
     fitPreview && "flex flex-col",
     "flex-[1_999999_auto]",
-    // Down to its title, or altogether under a header row that shows the title.
-    headed ? "min-h-0" : "min-h-6",
+    // Down to a line, or altogether under a header row that shows the title. A question's images
+    // are only here.
+    titled && !question ? "min-h-0" : "min-h-6",
     // On a phone, a question with images leaves the buttons the room of two answers.
-    question &&
-      drawsImages(card, false) &&
-      "max-md:max-h-[calc(var(--room)-13rem)] max-md:shrink-0",
+    question && "max-md:max-h-[calc(var(--room)-12.5rem)] max-md:shrink-0",
   );
 }
 
@@ -1325,7 +1334,7 @@ function renderPanel(state: QueueState, props: QueueProps, card: AskCardModel) {
       <div
         data-captain-body=""
         ref={observeBannerOverflow}
-        className={bodyLayout(card, fitPreview, deck !== null, state.showHeader)}
+        className={bodyLayout(card, fitPreview, deck !== null, state.multiple || deck !== null)}
       >
         <div
           className={cn(

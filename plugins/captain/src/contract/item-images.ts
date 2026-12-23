@@ -49,8 +49,18 @@ export const withoutImages = (text: string) =>
     caption ? `[image: ${unescapeMarkdown(caption)}]` : "[image]",
   );
 
-/** A code fence's marks, with the list markers it may open after. */
-const FENCE = /^((?: {0,3}(?:[-*+]|\d{1,9}[.)])[ \t]+)*) {0,3}(`{3,}|~{3,})(.*)$/su;
+/** A code fence's marks, with the list markers it may open after. No two parts can match one space. */
+const FENCE = /^(?:( {0,3}(?:(?:[-*+]|\d{1,9}[.)]) +)+)| {0,3})(`{3,}|~{3,})(.*)$/su;
+
+/** `line` with each tab as the spaces up to the next fourth column, as Markdown counts it. */
+function untabbed(line: string) {
+  let added = 0;
+  return line.replace(/\t/gu, (_, at: number) => {
+    const width = 4 - ((at + added) % 4);
+    added += width - 1;
+    return " ".repeat(width);
+  });
+}
 
 /** The lines of `text`, and whether each is outside a code fence. */
 function linesOf(text: string) {
@@ -58,10 +68,11 @@ function linesOf(text: string) {
   /** How far in the text of the fence's list item starts. The fence ends with the item. */
   let inset = 0;
   return text.split("\n").map((line) => {
-    if (line.trim() !== "" && line.search(/\S/u) < inset) fence = "";
+    const wide = untabbed(line);
+    if (wide.trim() !== "" && wide.search(/\S/u) < inset) fence = "";
     const outside = fence === "";
     if (outside) inset = 0;
-    const [, item = "", marks = "", info = ""] = FENCE.exec(line.slice(inset)) ?? [];
+    const [, item = "", marks = "", info = ""] = FENCE.exec(wide.slice(inset)) ?? [];
     if (outside && !(marks.startsWith("`") && info.includes("`"))) {
       fence = marks;
       inset = marks ? item.length : 0;
