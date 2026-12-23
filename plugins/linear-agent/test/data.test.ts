@@ -1,5 +1,5 @@
-import { afterEach, expect, test, vi } from "vitest";
-import { loadPlugin, seedInstall, T0, DAY_MS } from "./fixtures.ts";
+import { expect, test, vi } from "vitest";
+import { loadPlugin, registerCleanups, seedInstall, T0, DAY_MS } from "./fixtures.ts";
 import { BURST, STREAM_RESERVE, RateGate } from "../src/server/rate-gate.ts";
 import { agentLinear, createdEvent, startPlugin, waitFor } from "./session-fixtures.ts";
 import { type DataInput, dataContract } from "../src/server/data-contract.ts";
@@ -62,10 +62,7 @@ const caller = { experimental_caller: { kind: "plugin", pluginId: "consumer" } }
 const access = { organization: { id: org.organizationId }, team: issue.team, issue };
 const ok = (value: unknown) => ({ ok: true, value });
 const write = (value: unknown) => ({ result: { success: true, value } });
-const cleanups: Array<() => Promise<void>> = [];
-afterEach(async () => {
-  while (cleanups.length) await cleanups.pop()?.();
-});
+const cleanups = registerCleanups();
 function setup(...answers: unknown[]) {
   return configured({}, ...answers);
 }

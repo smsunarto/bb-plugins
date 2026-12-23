@@ -5,10 +5,10 @@
  * session through the webhook listener and the scheduler.
  */
 import { Effect } from "effect";
-import { afterEach, describe, expect, test } from "vitest";
+import { describe, expect, test } from "vitest";
 import { planEntries, readPage } from "../src/server/activities.ts";
 import { Linear } from "../src/server/linear.ts";
-import { PLAN_INTERVAL_MS, threadMirror } from "../src/server/mirror.ts";
+import { PLAN_INTERVAL_MS } from "../src/server/mirror.ts";
 import {
   candidatesFrom,
   MAX_SUGGESTION_CANDIDATES,
@@ -25,18 +25,15 @@ import {
   type EventRow,
   type LinearScript,
   seedWorkspace,
-  startPlugin,
   status,
   threadSdk,
   threadWorld,
   turnEvents,
+  useSessionHarness,
   waitFor,
 } from "./session-fixtures.ts";
 
-const cleanups: Array<() => Promise<void> | void> = [];
-afterEach(async () => {
-  while (cleanups.length > 0) await cleanups.pop()?.();
-});
+const { start, lanes: sessionLanes } = useSessionHarness();
 
 /** A credential in a remote URL, which must never reach Linear. */
 const REMOTE_TOKEN = "ghs_0123456789abcdefghij0123456789abcdef";
@@ -92,8 +89,7 @@ async function routeLanes(
     ...options.script,
     issue: { teamKey: team, ...options.script?.issue },
   });
-  const started = await startPlugin({ services: false, linear, world });
-  cleanups.push(started.stop);
+  const started = await start({ services: false, linear, world });
   const t = Date.now();
   const now = () => t;
   const { store } = started.loaded;
@@ -473,8 +469,7 @@ describe("routing a new session", () => {
       issue: { teamKey: "WEB" },
       suggestions: [{ repositoryFullName: "acme/api", confidence: 0.9 }],
     });
-    const started = await startPlugin({ world, linear });
-    cleanups.push(started.stop);
+    const started = await start({ world, linear });
     await started.deliver(createdEvent(Date.now(), { teamKey: "WEB" }));
     await waitFor(
       () => world.spawns.length,
@@ -489,10 +484,7 @@ describe("routing a new session", () => {
     );
     expect(ack).toBeGreaterThanOrEqual(0);
     expect(routed).toBeGreaterThan(ack);
-    const shown = (await status(started.loaded.harness)) as unknown as {
-      routing: { suggestionConfidence: number; defaultProject: string };
-      sessions: { list: Array<{ projectId: string; route: { rule: string; detail: string } }> };
-    };
+    const shown = await status(started.loaded.harness);
     expect(shown.routing).toMatchObject({
       suggestionConfidence: 0.8,
       defaultProject: "proj_default",
@@ -504,6 +496,19 @@ describe("routing a new session", () => {
     const text = (await started.loaded.harness.behavior.runCli(["status"])).stdout;
     expect(text).toContain("Routing (first rule that picks a project wins):");
     expect(text).toContain("project proj_api (suggestion: acme/api at 0.90)");
+  });
+
+  test("finding 21: a session is routed by the team of the issue Linear returns", async () => {
+    const linear = agentLinear({ issue: { teamKey: "ENG", identifier: "ENG-42" } });
+    const { deliver, world, loaded } = await start({ linear });
+    await deliver(createdEvent(Date.now(), { issue: false }));
+    await waitFor(
+      () => world.spawns.length,
+      (n) => n === 1,
+    );
+    expect(world.spawns[0]!.projectId).toBe("proj_eng");
+    const out = await status(loaded.harness);
+    expect(out.sessions.list[0]?.issue).toBe("ENG-42");
   });
 });
 
@@ -584,63 +589,26 @@ test("r1 finding 4: a plan scoped to another turn is not the root turn's", () =>
 
 /** A running session `s` with thread `th`, and its mirror lane to step by hand. */
 async function planLanes(script: LinearScript = {}) {
-  const world = threadWorld();
-  const linear = agentLinear(script);
-  const started = await startPlugin({ services: false, linear, world });
-  cleanups.push(started.stop);
-  let t = Date.now();
-  const now = () => t;
-  const { store } = started.loaded;
-  store.insertSession(
-    {
-      sessionId: "s",
-      organizationId: "org-1",
-      eventSeq: 1,
-      webhookTimestamp: t,
-      sessionUrl: null,
-      issueId: "issue-1",
-      issueIdentifier: "ENG-42",
-      issueTitle: null,
-      teamKey: "ENG",
-    },
-    t,
-  );
-  store.patchSession(
-    "s",
-    {
-      state: "running",
-      threadId: "th",
-      environmentId: "env",
-      ackDueAt: null,
-      ackAt: t,
-      linksSet: true,
-      issueRead: true,
-      issueChecked: true,
-    },
-    t,
-  );
-  const layer = Linear.layer({ store, now, fetch: linear.fetch } as never);
-  const mirror = threadMirror({ store, now, sdk: threadSdk(world) as never, secrets: () => [] });
-  const run = <A, E>(effect: Effect.Effect<A, E, Linear>) =>
-    Effect.runPromise(effect.pipe(Effect.provide(layer)) as Effect.Effect<A, never>);
+  const x = await sessionLanes(script, threadWorld(), { threadUrl: null });
+  const mirror = x.mirror();
   const add = (event: Omit<EventRow, "seq">) => {
-    appendEvent(world, "th", event);
-    store.notePump("s", t);
+    appendEvent(x.world, "th", event);
+    x.store.notePump("s", x.now());
   };
   return {
-    linear,
-    store,
-    world,
-    advance: (ms: number) => (t += ms),
+    linear: x.linear,
+    store: x.store,
+    world: x.world,
+    advance: x.advance,
     add,
     addPlan: (steps: Array<{ step: string; status?: string }>) => {
       const { seq: _seq, ...event } = planEvent(0, steps);
       add(event);
     },
     mirror,
-    step: () => run(mirror.step(store.session("s")!)),
+    step: () => x.run(mirror.step(x.row())),
     plans: () =>
-      linear
+      x.linear
         .opsNamed("AgentSessionUpdate")
         .map((o) => (o.variables.input as { plan?: unknown }).plan)
         .filter((plan) => plan !== undefined),

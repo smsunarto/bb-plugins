@@ -1,6 +1,7 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
+import { createServer, type IncomingMessage, type Server } from "node:http";
 import { join } from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
+import { describe, expect, test } from "vitest";
 import { OAUTH_SOURCE_RESPONSE } from "../src/server/settings.ts";
 import { createProject } from "./fake-hookdeck-api.mjs";
 import {
@@ -8,22 +9,25 @@ import {
   connectTunnel,
   DAY_MS,
   fakeLinear,
+  freePort,
   HOOKDECK_API,
   type HookdeckApi,
   identityReply,
   killGroup,
   loadPlugin,
   oauthRedirect,
+  readHookdeckCalls as listenRuns,
+  readStatusJson as readStatus,
+  realClock,
+  registerCleanups,
   SECRETS,
   seedInstall,
   sign,
   T0,
+  waitFor,
 } from "./fixtures.ts";
 
-const disposers: Array<() => Promise<void>> = [];
-afterEach(async () => {
-  while (disposers.length > 0) await disposers.pop()?.();
-});
+const disposers = registerCleanups();
 
 async function load(options: Parameters<typeof loadPlugin>[0]) {
   const loaded = await loadPlugin(options);
@@ -55,33 +59,6 @@ async function startInstall(harness: Awaited<ReturnType<typeof load>>["harness"]
   return { ...parsed, state: new URL(parsed.authorizeUrl).searchParams.get("state") ?? "" };
 }
 
-type Status = {
-  oauthCallbackUrl: string | null;
-  oauth: {
-    source: string;
-    error: string | null;
-    listening: boolean;
-    lastCallback: { at: string; ok: boolean; message: string } | null;
-  };
-  hookdeck: { state: { state: string }; lastForward: { status: number } | null };
-};
-const readStatus = async (harness: Awaited<ReturnType<typeof load>>["harness"]) =>
-  JSON.parse((await harness.behavior.runCli(["status", "--json"])).stdout) as Status;
-
-async function until<T>(
-  read: () => Promise<T>,
-  done: (value: T) => boolean,
-  { attempts = 300 } = {},
-): Promise<T> {
-  let value = await read();
-  for (let i = 0; i < attempts && !done(value); i += 1) {
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    value = await read();
-  }
-  if (!done(value)) throw new Error(`condition not met: ${JSON.stringify(value)}`);
-  return value;
-}
-
 /** The fake Hookdeck project, with `config` left out of listed Sources, as Hookdeck may. */
 function withoutListedConfig(project: ReturnType<typeof createProject>): HookdeckApi {
   return {
@@ -97,18 +74,12 @@ function withoutListedConfig(project: ReturnType<typeof createProject>): Hookdec
   };
 }
 
-const realClock = () => ({
-  get now() {
-    return Date.now();
-  },
-});
-
-/** The fake CLI's runs, from its calls.jsonl. */
-const listenRuns = (dir: string) =>
-  readFileSync(join(dir, "calls.jsonl"), "utf8")
-    .trim()
-    .split("\n")
-    .map((line) => JSON.parse(line) as { argv: string[]; pid: number });
+async function listen(server: Server): Promise<number> {
+  const port = await freePort();
+  await new Promise<void>((resolve) => server.listen(port, "127.0.0.1", resolve));
+  disposers.push(() => new Promise<void>((resolve) => server.close(() => resolve())));
+  return port;
+}
 
 describe("bb linear install", () => {
   test(
@@ -144,7 +115,7 @@ describe("bb linear install", () => {
           headers: {},
         }),
       );
-      const shown = await until(
+      const shown = await waitFor(
         () => readStatus(harness),
         (s) => s.oauth.lastCallback !== null && s.hookdeck.lastForward !== null,
       );
@@ -266,10 +237,10 @@ describe("bb linear install", () => {
       const first = await readStatus(harness);
       expect(first.oauth.error).toContain("HTTP 503");
       expect(listenRuns(dir)[0]?.argv[2]).toBe("linear-agent");
-      const ready = await until(
+      const ready = await waitFor(
         () => readStatus(harness),
         (s) => s.oauth.listening && s.hookdeck.state.state === "connected",
-        { attempts: 600 },
+        15_000,
       );
       expect(ready.oauth.error).toBeNull();
       expect(listenRuns(dir).at(-1)?.argv[2]).toBe("linear-agent,linear-agent-oauth");
@@ -359,7 +330,7 @@ describe("bb linear install", () => {
           },
         },
       });
-      const loaded = await load({ fetch: hookdeck.fetch, clock: realClock() });
+      const loaded = await load({ fetch: hookdeck.fetch, clock: realClock });
       const services = ["webhook-listener", "hookdeck-tunnel"].map((name) =>
         loaded.harness.behavior.runService(name),
       );
@@ -370,7 +341,7 @@ describe("bb linear install", () => {
       });
       const dir = join(loaded.bb.storage.experimental_directory(), "hookdeck");
       // Connected on the webhook Source while the OAuth lookup is still held.
-      const early = await until(
+      const early = await waitFor(
         () => readStatus(loaded.harness),
         (s) => s.hookdeck.state.state === "connected",
       );
@@ -388,15 +359,15 @@ describe("bb linear install", () => {
           headers: { "linear-delivery": "while-oauth-pending", "linear-signature": sign(body) },
         }),
       );
-      await until(
-        async () => loaded.store.eventCount(),
+      await waitFor(
+        () => loaded.store.eventCount(),
         (count) => count === 1,
       );
       release();
-      await until(
+      await waitFor(
         () => readStatus(loaded.harness),
         (s) => s.oauth.listening && s.hookdeck.state.state === "connected",
-        { attempts: 600 },
+        15_000,
       );
       expect(listenRuns(dir).map((run) => run.argv[2])).toEqual([
         "linear-agent",
@@ -471,16 +442,16 @@ describe("bb linear install", () => {
       const old = project.connections.find((c) => c.source === oauthSource);
       // Someone deletes the connection; the next check creates a new one.
       project.connections.splice(project.connections.indexOf(old!), 1);
-      const rebound = await until(
+      const rebound = await waitFor(
         () => readStatus(harness),
         (s) => s.oauth.listening && listenRuns(dir).length > runs,
-        { attempts: 600 },
+        15_000,
       );
       expect(rebound.hookdeck.state.state).not.toBe("exited");
       const fresh = project.connections.find((c) => c.source === oauthSource);
       expect(fresh?.id).not.toBe(old?.id);
       expect(listenRuns(dir).at(-1)?.argv[2]).toBe("linear-agent,linear-agent-oauth");
-      await until(
+      await waitFor(
         () => readStatus(harness),
         (s) => s.hookdeck.state.state === "connected",
       );
@@ -492,7 +463,7 @@ describe("bb linear install", () => {
     const { harness, dir } = await connected({});
     const pid = listenRuns(dir).at(-1)?.pid ?? 0;
     killGroup(pid);
-    const exited = await until(
+    const exited = await waitFor(
       () => readStatus(harness),
       (s) => s.hookdeck.state.state === "exited",
     );
@@ -593,6 +564,40 @@ describe("bb linear install", () => {
     const result = await harness.behavior.runCli(["install"]);
     expect(result.exitCode).not.toBe(0);
     expect(result.stderr).toContain("clientId");
+  });
+});
+
+describe("OAuth redirects", () => {
+  test("finding 13: a redirect from the Linear endpoint never carries the client secret on", async () => {
+    const received: string[] = [];
+    const sink = createServer((req: IncomingMessage, res) => {
+      let body = "";
+      req.on("data", (chunk) => (body += chunk));
+      req.on("end", () => {
+        received.push(body);
+        res.end("{}");
+      });
+    });
+    const sinkPort = await listen(sink);
+    const redirector = createServer((_req, res) => {
+      res.writeHead(307, { location: `http://127.0.0.1:${sinkPort}/oauth/token` });
+      res.end();
+    });
+    const redirectPort = await listen(redirector);
+    // Hookdeck's API is the fake; Linear's endpoint is the redirector.
+    const hookdeck = fakeLinear({}).fetch;
+    const { harness, port } = await connected({
+      fetch: (input, init) =>
+        String(input).startsWith(HOOKDECK_API)
+          ? hookdeck(input, init)
+          : globalThis.fetch(input, init),
+      clock: realClock,
+      settings: { linearApiUrl: `http://127.0.0.1:${redirectPort}` },
+    });
+    const { state } = await startInstall(harness);
+    const callback = await oauthRedirect(port, `code=the-code&state=${encodeURIComponent(state)}`);
+    expect(callback.status).toBe(422);
+    expect(received).toHaveLength(0);
   });
 });
 
@@ -881,7 +886,7 @@ describe("bb linear install while Hookdeck changes under it", () => {
       const install = harness.behavior.runCli(["install", "--json"]);
       await reached;
       killGroup(listenRuns(dir).at(-1)?.pid ?? 0);
-      await until(
+      await waitFor(
         () => readStatus(harness),
         (s) => s.hookdeck.state.state === "exited" && !s.oauth.listening,
       );

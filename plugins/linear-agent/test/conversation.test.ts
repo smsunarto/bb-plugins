@@ -9,19 +9,18 @@ import { BURST } from "../src/server/rate-gate.ts";
  */
 import { makeThreadResponse } from "@get-bb/plugin-sdk/testing";
 import { Effect } from "effect";
-import { afterEach, describe, expect, test } from "vitest";
+import { describe, expect, test } from "vitest";
 import { createActivity } from "../src/server/agent-api.ts";
 import { decodePrompted, followUpMarker, questionNotice } from "../src/server/conversation.ts";
-import { Linear } from "../src/server/linear.ts";
-import { HEARTBEAT_MS, threadMirror } from "../src/server/mirror.ts";
-import { linearAgentPlugin } from "../src/server/server.ts";
-import { MIGRATIONS, openStore } from "../src/server/store.ts";
+import { HEARTBEAT_MS } from "../src/server/mirror.ts";
+import { MIGRATIONS } from "../src/server/store.ts";
 import { SECRETS } from "./fixtures.ts";
 import {
   agentLinear,
   appendEvent,
   createdEvent,
   type LinearScript,
+  promptedEvent,
   sessionServices,
   sleep,
   type Started,
@@ -29,62 +28,11 @@ import {
   status,
   threadSdk,
   threadWorld,
+  useSessionHarness,
   waitFor,
 } from "./session-fixtures.ts";
 
-const cleanups: Array<() => Promise<void> | void> = [];
-afterEach(async () => {
-  while (cleanups.length > 0) await cleanups.pop()?.();
-});
-
-async function start(options: Parameters<typeof startPlugin>[0] = {}) {
-  const started = await startPlugin(options);
-  cleanups.push(started.stop);
-  return started;
-}
-
-/** Restarts the plugin on the same store, as a bb reload does, and runs its services. */
-async function restart(started: Started) {
-  const reloaded = await started.loaded.harness.lifecycle.reload(
-    linearAgentPlugin({ fetch: started.linear.fetch, now: () => Date.now() }),
-  );
-  const services = sessionServices(reloaded.harness).map((name) =>
-    reloaded.harness.behavior.runService(name),
-  );
-  cleanups.push(async () => {
-    for (const service of services) service.controller.abort();
-    await Promise.allSettled(services.map((service) => service.done));
-  });
-  return { ...reloaded, store: openStore(reloaded.bb.storage) };
-}
-
-/** A `prompted` event: a follow-up, an answer, or (with `stop`) a stop. */
-function promptedEvent(
-  activityId: string,
-  body: string | null,
-  options: { stop?: boolean; sessionId?: string; at?: number } = {},
-) {
-  const at = options.at ?? Date.now();
-  return JSON.stringify({
-    type: "AgentSessionEvent",
-    action: "prompted",
-    organizationId: "org-1",
-    oauthClientId: "client-123",
-    appUserId: "app-user-1",
-    createdAt: new Date(at).toISOString(),
-    webhookTimestamp: at,
-    webhookId: "webhook-1",
-    agentSession: { id: options.sessionId ?? "session-1", status: "active" },
-    agentActivity: {
-      id: activityId,
-      agentSessionId: options.sessionId ?? "session-1",
-      createdAt: new Date(at).toISOString(),
-      ...(body === null ? {} : { body, content: { type: "prompt", body } }),
-      ...(options.stop ? { signal: "stop" } : {}),
-      user: { id: "user-1", name: "Jane Doe" },
-    },
-  });
-}
+const { cleanups, start, restart, lanes: sessionLanes } = useSessionHarness();
 
 const thread = (status: "active" | "idle" = "active") =>
   makeThreadResponse({ id: "thr_1", status, environmentId: "env_thr_1" });
@@ -1281,57 +1229,9 @@ describe("durability (done-means 5)", () => {
 
 /** One running session `s` on thread `th`, its mirror stepped by hand on a clock tests move. */
 async function lanes(script: LinearScript = {}) {
-  const world = threadWorld();
-  const linear = agentLinear(script);
-  const started = await startPlugin({ services: false, linear, world });
-  cleanups.push(started.stop);
-  let t = Date.now();
-  const now = () => t;
-  const { store } = started.loaded;
-  store.insertSession(
-    {
-      sessionId: "s",
-      organizationId: "org-1",
-      eventSeq: 1,
-      webhookTimestamp: t,
-      sessionUrl: null,
-      issueId: "issue-1",
-      issueIdentifier: "ENG-42",
-      issueTitle: null,
-      teamKey: "ENG",
-    },
-    t,
-  );
-  store.patchSession(
-    "s",
-    {
-      state: "running",
-      threadId: "th",
-      environmentId: "env",
-      threadUrl: "http://bb/threads/th",
-      ackDueAt: null,
-      ackAt: t,
-      linksSet: true,
-      issueRead: true,
-      issueChecked: true,
-    },
-    t,
-  );
-  const layer = Linear.layer({ store, now, fetch: linear.fetch } as never);
-  const mirror = threadMirror({ store, now, sdk: threadSdkFor(world), secrets: () => [] });
-  return {
-    world,
-    linear,
-    store,
-    mirror,
-    row: () => store.session("s")!,
-    advance: (ms: number) => (t += ms),
-    run: <A, E>(effect: Effect.Effect<A, E, Linear>) =>
-      Effect.runPromise(effect.pipe(Effect.provide(layer)) as Effect.Effect<A, never>),
-  };
+  const x = await sessionLanes(script);
+  return { ...x, mirror: x.mirror() };
 }
-
-const threadSdkFor = (world: ReturnType<typeof threadWorld>) => threadSdk(world) as never;
 
 describe("keepalive (done-means 4)", () => {
   test("a long quiet turn gets an ephemeral heartbeat thought before Linear's 30 minutes", async () => {

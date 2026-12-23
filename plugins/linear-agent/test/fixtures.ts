@@ -1,11 +1,15 @@
 import { spawn } from "node:child_process";
 import { createHmac } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
 import { createServer } from "node:net";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
-import { createProject } from "./fake-hookdeck-api.mjs";
+import { afterEach } from "vitest";
+import type { readStatus } from "../src/server/cli.ts";
 import { linearAgentPlugin } from "../src/server/server.ts";
 import { openStore } from "../src/server/store.ts";
+import { createProject } from "./fake-hookdeck-api.mjs";
 
 /** Sentinels: none of these may ever appear in output or logs. */
 export const SECRETS = {
@@ -15,12 +19,44 @@ export const SECRETS = {
 };
 
 /** test/fake-hookdeck.mjs: prints `hookdeck listen` output and forwards deliveries. */
-export const FAKE_HOOKDECK = fileURLToPath(new URL("./fake-hookdeck.mjs", import.meta.url));
+const FAKE_HOOKDECK = fileURLToPath(new URL("./fake-hookdeck.mjs", import.meta.url));
 
 export const T0 = Date.UTC(2026, 11, 4, 12, 0, 0);
 export const DAY_MS = 24 * 60 * 60_000;
 
-export interface FetchCall {
+export const realClock = {
+  get now() {
+    return Date.now();
+  },
+};
+
+export const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+export async function waitFor<T>(
+  read: () => T | Promise<T>,
+  done: (value: T) => boolean,
+  timeoutMs = 8_000,
+): Promise<T> {
+  const until = Date.now() + timeoutMs;
+  let value = await read();
+  while (!done(value) && Date.now() < until) {
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    value = await read();
+  }
+  if (!done(value)) throw new Error(`condition not met: ${JSON.stringify(value)?.slice(0, 2000)}`);
+  return value;
+}
+
+/** Registers a LIFO cleanup stack drained in `afterEach`, returning it. */
+export function registerCleanups() {
+  const cleanups: Array<() => Promise<void> | void> = [];
+  afterEach(async () => {
+    while (cleanups.length > 0) await cleanups.pop()?.();
+  });
+  return cleanups;
+}
+
+interface FetchCall {
   url: string;
   method?: string;
   /** Set when the caller aborted the request before it was answered. */
@@ -245,17 +281,24 @@ export function agentSessionEvent(timestamp: number, overrides: Record<string, u
   });
 }
 
-/** Installs org-1 directly, as a finished OAuth callback would. */
+/** Installs a workspace directly, as a finished OAuth callback would. */
 export function seedInstall(
   store: ReturnType<typeof openStore>,
-  tokens: { accessToken?: string; refreshToken?: string; expiresAt: number },
+  tokens: {
+    accessToken?: string;
+    refreshToken?: string;
+    expiresAt: number;
+    organizationId?: string;
+    organizationName?: string;
+    organizationUrlKey?: string;
+  },
   now: number,
 ) {
   store.putInstallation(
     {
-      organizationId: "org-1",
-      organizationName: "Acme",
-      organizationUrlKey: "acme",
+      organizationId: tokens.organizationId ?? "org-1",
+      organizationName: tokens.organizationName ?? "Acme",
+      organizationUrlKey: tokens.organizationUrlKey ?? "acme",
       appUserId: "app-user-1",
       appUserName: "bb",
       accessToken: tokens.accessToken ?? "access-0",
@@ -268,6 +311,30 @@ export function seedInstall(
 }
 
 type Loaded = Awaited<ReturnType<typeof loadPlugin>>;
+
+export type PluginStatus = Awaited<ReturnType<typeof readStatus>>;
+
+export async function readStatusJson(
+  harness: Loaded["harness"],
+  extraArgs: readonly string[] = [],
+): Promise<PluginStatus> {
+  return JSON.parse(
+    (await harness.behavior.runCli(["status", "--json", ...extraArgs])).stdout,
+  ) as PluginStatus;
+}
+
+/** The fake CLI's runs. A line still being appended has no newline yet; it is left for the next read. */
+export function readHookdeckCalls(dir: string) {
+  return existsSync(join(dir, "calls.jsonl"))
+    ? readFileSync(join(dir, "calls.jsonl"), "utf8")
+        .split("\n")
+        .slice(0, -1)
+        .map(
+          (line) =>
+            JSON.parse(line) as { argv: string[]; hasKey: boolean; envKeys: string[]; pid: number },
+        )
+    : [];
+}
 
 /**
  * Runs the listener and the tunnel (the fake CLI, answered by the fake
@@ -286,23 +353,17 @@ export async function connectTunnel(
     for (const service of services) service.controller.abort();
     await Promise.allSettled(services.map((service) => service.done));
   });
-  for (let i = 0; i < 300; i += 1) {
-    const shown = JSON.parse((await loaded.harness.behavior.runCli(["status", "--json"])).stdout);
-    // Settled: connected, and the OAuth Source either forwarded by this run or failed.
-    const oauthSettled = shown.oauth.listening || shown.oauth.error !== null;
-    if (
-      shown.hookdeck.state.state === "connected" &&
-      shown.listener.state === "listening" &&
-      oauthSettled
-    ) {
-      return {
-        port: shown.listener.port as number,
-        dir: `${loaded.bb.storage.experimental_directory()}/hookdeck`,
-      };
-    }
-    await new Promise((resolve) => setTimeout(resolve, 20));
-  }
-  throw new Error("the tunnel never connected");
+  const shown = await waitFor(
+    () => readStatusJson(loaded.harness),
+    (s) =>
+      s.hookdeck.state.state === "connected" &&
+      s.listener.state === "listening" &&
+      (s.oauth.listening || s.oauth.error !== null),
+  );
+  return {
+    port: shown.listener.state === "listening" ? shown.listener.port : 0,
+    dir: `${loaded.bb.storage.experimental_directory()}/hookdeck`,
+  };
 }
 
 /** Linear's OAuth redirect as `hookdeck listen` forwards it: GET on the listener's path, query unchanged. */

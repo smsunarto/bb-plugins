@@ -7,30 +7,23 @@
  * webhook first, no webhook, and a lost answer whose webhook comes later.
  */
 import { makeThreadResponse } from "@get-bb/plugin-sdk/testing";
-import { afterEach, describe, expect, test } from "vitest";
+import { describe, expect, test } from "vitest";
+import { readStatusJson } from "./fixtures.ts";
 import {
   agentLinear,
   appendEvent,
   createdEvent,
+  promptedEvent,
   sessionServices,
   sleep,
   type Started,
-  startPlugin,
   threadWorld,
   turnEvents,
+  useSessionHarness,
   waitFor,
 } from "./session-fixtures.ts";
 
-const cleanups: Array<() => Promise<void>> = [];
-afterEach(async () => {
-  while (cleanups.length > 0) await cleanups.pop()?.();
-});
-
-async function start(options: Parameters<typeof startPlugin>[0] = {}): Promise<Started> {
-  const started = await startPlugin(options);
-  cleanups.push(started.stop);
-  return started;
-}
+const { cleanups, start } = useSessionHarness();
 
 const cli = async (started: Started, args: string[], ctx: { threadId?: string } = {}) => {
   const result = await started.loaded.harness.behavior.runCli(
@@ -71,29 +64,13 @@ const humanCreated = (sessionId: string) => {
 };
 
 /** A person's follow-up in a session, or with `stop`, their stop. */
-const prompted = (sessionId: string, activityId: string, body: string, stop = false) => {
-  const at = Date.now();
-  return JSON.stringify({
-    type: "AgentSessionEvent",
-    action: "prompted",
-    organizationId: "org-1",
-    oauthClientId: "client-123",
-    appUserId: "app-user-1",
-    createdAt: new Date(at).toISOString(),
-    webhookTimestamp: at,
+const prompted = (sessionId: string, activityId: string, body: string, stop = false) =>
+  promptedEvent(activityId, body, {
+    sessionId,
+    stop,
     webhookId: `webhook-${activityId}`,
-    agentSession: { id: sessionId, status: "active" },
-    agentActivity: {
-      id: activityId,
-      agentSessionId: sessionId,
-      createdAt: new Date(at).toISOString(),
-      body,
-      content: { type: "prompt", body },
-      ...(stop ? { signal: "stop" } : {}),
-      user: { id: "user-7", name: "Jane Doe" },
-    },
+    userId: "user-7",
   });
-};
 
 /** How ingest handled each logged webhook. */
 const outcomes = (started: Started) =>
@@ -141,7 +118,7 @@ describe("bb linear session start", () => {
       addedExternalUrls: [{ label: "bb thread", url: expect.stringContaining("/threads/thr_bb") }],
     });
     expect(linear.issue.stateType).toBe("started");
-    const shown = JSON.parse((await loaded.harness.behavior.runCli(["status", "--json"])).stdout);
+    const shown = await readStatusJson(loaded.harness);
     expect(shown.sessions.list[0]).toMatchObject({
       sessionId: "sess-bb-1",
       origin: "bb",
