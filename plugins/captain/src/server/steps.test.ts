@@ -350,19 +350,6 @@ describe("bb captain ask --steps-file", () => {
     const comment = t.host.tasks.comments.at(-1)?.body ?? "";
     expect(comment).toContain(`1. Sign in to the Convex dashboard — ${DASH}`);
     expect(comment).toContain(`4. Paste the deploy key — secret ${KEY} into .env.local`);
-
-    // A numbered list in a plain ask's detail gets the --steps-file tip.
-    const detail = "1. Sign in at the dashboard.\n2. Create a project.\n3. Store the key.";
-    const plain = await t.as([
-      "ask",
-      "Set up Convex",
-      "--kind",
-      "access",
-      "--detail",
-      detail,
-      "--json",
-    ]);
-    expect(plain.stderr).toContain("give them with --steps-file");
   });
 
   test.each([

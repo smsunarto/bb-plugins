@@ -69,8 +69,6 @@ describe("bb captain ask --kind plan", () => {
     expect(host.tasks.comments.find((c) => c.body.startsWith("Asked:"))?.body).toBe(
       `Asked: Approve the plan for plan asks (a1)\n\n1. Approve\n2. Request changes\n3. Hold\n\n${PLAN}`,
     );
-    // No tip: a plan ask's answers are fixed, so option advice has nothing to say.
-    expect(result.stdout).not.toContain("tip:");
   });
 
   test("keeps the plan's Markdown exactly, so a leading indented code block stays code", async () => {

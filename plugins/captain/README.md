@@ -108,7 +108,7 @@ A manual task of two or more steps goes in as `--steps-file` on an access ask. T
   - Hand-off: the box hands the value straight to the bound request through bb's `threads.interactions.respond`, and keeps the box disabled with "Checking…" until the server reads it submitted; focus then moves to Next or Finish. The box is keyed by the bound request, so a new binding starts empty. The secrets plugin writes the file after: whoever ran the request checks that command's exit status and summary before using the variable.
   - The value never reaches Captain's RPCs, database, answers or task comments. The bound request's banner row is folded into the step while the ask shows, and comes back when the ask is snoozed.
 - A steps ask takes no `--option`, `--url` or `--browser-session`; its steps carry the buttons.
-- A plain ask whose detail lists numbered steps gets a `tip:` to use `--steps-file`; prose is never turned into steps.
+- Prose in a plain ask's detail is never turned into steps.
 
 Long text goes through a file on the calling machine (`--message-file`, `--detail-file`). The stdin flags (`--message-stdin`, `--detail-stdin`) take one line only, as every bb plugin CLI stdin flag does.
 

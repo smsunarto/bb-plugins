@@ -8,7 +8,6 @@ import {
   type CommandDeps,
 } from "./deps.ts";
 import { cliCommand } from "@get-bb/plugin-sdk";
-import { askAdvice } from "../ask-advice.ts";
 import {
   ASK_OPTION_COLUMNS,
   askItem,
@@ -20,7 +19,6 @@ import {
 } from "../asks.ts";
 import { resolveTask, tasksBlocker } from "../crew.ts";
 import { DRIVE_REF, readDriveText } from "./drive.ts";
-import { withoutImages } from "../../contract/item-images.ts";
 import { IMAGES_HELP, placeImages } from "../item-images.ts";
 import { ACTION_OPTIONS } from "../links.ts";
 import { Refusal, render, refuseWith } from "../output.ts";
@@ -154,12 +152,7 @@ export function askCommand(deps: CommandDeps) {
             deps.now(),
             "task" in resolved ? resolved.task?.id : undefined,
           );
-        // Advice for a new ask only; a rerun keeps the ask as first written.
-        const tip =
-          item.state === "open" && typeof detail === "string" && kind !== "plan"
-            ? askAdvice(positionals.text, withoutImages(detail), labels, { steps: steps !== null })
-            : null;
-        return render([item], options.json, tip === null ? notes : [...notes, `tip: ${tip}`]);
+        return render([item], options.json, notes);
       }),
   });
 }

@@ -311,8 +311,8 @@ describe("answering from the banner", () => {
   });
 });
 
-describe("option details and ask advice", () => {
-  test("option details are served, overlong details refused, and poorly-worded asks emit a tip", async () => {
+describe("option details", () => {
+  test("option details are served and overlong details refused", async () => {
     const { host, openAsk, asks } = await bannerHost();
     const bad = await openAsk(
       "Pick the Unity seat",
@@ -334,12 +334,6 @@ describe("option details and ask advice", () => {
     // Only the label counts toward the 12 columns; the first ask has no details at all.
     expect(items[0]).not.toHaveProperty("optionDetails");
     expect(host.tasks.comments.at(-1)?.body ?? "").toContain(`1. Studio (recommended) — ${detail}`);
-
-    const tip = expectCliOk(
-      await openAsk("Retry thr_a4jv5rae68 on main", ["Retry", "Drop"], "It failed."),
-    );
-    expect(tip.stderr).toMatch(/^tip: the ask line names a raw ID/mu);
-    expect((await asks()).map((i) => i["text"])).toContain("Retry thr_a4jv5rae68 on main");
   });
 });
 
