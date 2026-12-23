@@ -1,6 +1,5 @@
-import { authorized, captainFile, readEvidence } from "./evidence-store.ts";
+import { recordImageResult } from "./item-images.ts";
 import { OBLIGATION_OVERDUE_MS } from "./store/outcomes.ts";
-import { previewFile, evidenceFiles } from "./report-files.ts";
 import type { BbPluginApi, ExperimentalPluginRpcHandlersWithContext } from "@get-bb/plugin-sdk";
 import { taskDetailUrl } from "../contract/task-url.ts";
 import { LADDER_ROLES, type LadderRole } from "../contract/ladder.ts";
@@ -260,13 +259,6 @@ function settingsHandlers(deps: CommandDeps, live: LiveCaptain) {
   } satisfies CaptainHandlers;
 }
 
-/** The failure to save, or null for a file the banner shows as a chip and never as an image. */
-async function failureReason(deps: CommandDeps, token: string, id: string, reported: string) {
-  const file = await readEvidence(deps.bb, token, id);
-  if (!file?.previewable) return captainFile(deps.store.native, id) ? null : reported;
-  return file.state === "damaged" ? "damaged on disk" : reported;
-}
-
 function askHandlers(deps: CommandDeps, live: LiveCaptain) {
   function link(
     captainId: string,
@@ -277,67 +269,32 @@ function askHandlers(deps: CommandDeps, live: LiveCaptain) {
     if (!deps.store.native) return taskDetailUrl(item.task);
     return item.issueId ? (deps.tasks.issueUrl?.(captainId, item.issueId, stored) ?? null) : null;
   }
-  const evidenceOf = (
-    captainId: string,
-    { task, issueId, since }: { task: string | null; issueId?: string | undefined; since: number },
-  ) => evidenceFiles(deps, captainId, deps.store.evidenceFor(captainId, task, issueId, since));
   const ownedAsk = (captainId: string, askId: string) => {
     const ask = deps.store.ask(askId);
     return ask !== null && ask.captainId === captainId ? ask : null;
   };
   return {
-    reportPreviewResult: (input, { experimental_caller }) =>
-      asUser(experimental_caller, "Only the user can record preview health", async () => {
-        const { captainId, token, id } = input;
-        live(captainId);
-        const row = authorized(deps.store, captainId, token, id);
-        if (!row) throw new Error("Attachment not in this report");
-        const reason = input.loaded ? null : await failureReason(deps, token, id, input.reason);
-        const changed = deps.store.evidenceError(
-          row.id,
-          reason && `Could not load image: ${reason}`,
-          "preview:" + id,
+    itemImageResult: (input, { experimental_caller }) =>
+      asUser(experimental_caller, "Only the user can record how an image loaded", async () => {
+        live(input.captainId);
+        await recordImageResult(
+          deps,
+          input.captainId,
+          input.id,
+          input.loaded ? null : input.reason,
         );
-        if (changed) {
-          if (reason) deps.bb.log.warn(`Report ${row.id} image ${id} did not load: ${reason}`);
-          deps.bb.rpc.experimental_invalidate([crewTag(captainId)]);
-        }
         return null;
       }),
-    reportPreview: (input, { experimental_caller }) =>
-      asUser(experimental_caller, "Only the user can preview evidence", () => {
-        live(input.captainId);
-        let changed = false;
-        return previewFile(deps, input, (...args) => {
-          const updated = deps.store.evidenceError(...args);
-          changed ||= updated;
-          return updated;
-        }).finally(() => {
-          if (changed) deps.bb.rpc.experimental_invalidate([crewTag(input.captainId)]);
-        });
+    asks: ({ captainId }) => ({
+      items: askItems(deps, captainId).map((item) => {
+        if (item.kind !== "ask") return item;
+        const taskUrl = link(captainId, item, item.ship?.taskUrl);
+        return Object.assign(item, { taskUrl }, item.ship && { ship: { ...item.ship, taskUrl } });
       }),
-    asks: async ({ captainId }) => ({
-      items: await Promise.all(
-        askItems(deps, captainId).map(async (item) => {
-          if (item.kind !== "ask") return item;
-          const taskUrl = link(captainId, item, item.ship?.taskUrl);
-          item.taskUrl = taskUrl;
-          if (item.askKind === "ship") Object.assign(item, await evidenceOf(captainId, item));
-          if (item.ship) item.ship.taskUrl = taskUrl;
-          return item;
-        }),
-      ),
     }),
-    notes: async ({ captainId }) => ({
-      items: await Promise.all(
-        noteItems(deps, captainId, deps.store.captain(captainId)?.homeProjectId ?? null).map(
-          async (item) =>
-            Object.assign(
-              item,
-              { taskUrl: link(captainId, item) },
-              await evidenceOf(captainId, item),
-            ),
-        ),
+    notes: ({ captainId }) => ({
+      items: noteItems(deps, captainId, deps.store.captain(captainId)?.homeProjectId ?? null).map(
+        (item) => Object.assign(item, { taskUrl: link(captainId, item) }),
       ),
     }),
     reopenBrowser: (input, { experimental_caller: caller }) =>
@@ -874,7 +831,7 @@ type RpcName = keyof ExperimentalPluginRpcHandlersWithContext<typeof captainCont
 const RPC_POLICY_OVERRIDES: Partial<Record<RpcName, Policy>> = {
   maintenanceStatus: "allow",
   answerMaintenance: "allow",
-  reportPreviewResult: "record",
+  itemImageResult: "record",
   resolveAsk: "record",
   finishSteps: "record",
   dismiss: "record",

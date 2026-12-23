@@ -38,6 +38,19 @@ const LEGACY_OPTION = "Use the shared Redis cache on every build runner";
 /** An older option with no explanation, so its button holds only the name. */
 const LEGACY_PLAIN = "Skip the shared cache until the runners move to the new pool";
 
+// The SDK's test Markdown shows its source, which holds no images.
+vi.mock(import("@get-bb/plugin-sdk/app"), async (original) => {
+  const { RenderedMarkdown } = await import("../../test/rendered-markdown.ts");
+  const app = await original();
+  const Markdown: typeof app.Markdown = (props) =>
+    props.content.includes("captain-images-") ? (
+      <RenderedMarkdown {...props} />
+    ) : (
+      <app.Markdown {...props} />
+    );
+  return { ...app, Markdown };
+});
+
 // The phone branch: bb's phone breakpoints and a coarse pointer.
 const PHONE_WIDTH = 390;
 A.mockMatchMedia((query) =>
@@ -242,8 +255,7 @@ const grouped = {
       task: LONG_TASK_KEY,
       messageSeq: 42,
       captainProjectId: "proj_plugins",
-      evidence: [{ token: "proof", id: "file" }],
-      detail: "The review passed. See the attached evidence for the complete result.",
+      detail: "The review passed. See the report for the complete result.",
     },
   ],
 };
@@ -1543,150 +1555,177 @@ test.each([390, 1280])(
   },
 );
 
+const SHOT = "The Needs you banner after the fix, with a caption longer than one line of a phone";
+const shot = (id: string, width = 1600, height = 900) =>
+  A.itemImage(id, `${SHOT} ${id}`, width, height, F.CAPTAIN);
+const PAIR = `Before and after, on a phone.\n\n${shot("1")} ${shot("2")}\n\nThe row stays.`;
+/** Every image of the page at its size, with the one failed image's Retry among them. */
+const imageBoxes = (page: Page) =>
+  page.locator("[data-captain-image]").evaluateAll((nodes) =>
+    nodes.map((node) => {
+      const { left, right, top, bottom, width, height } = node.getBoundingClientRect();
+      return { left, right, top, bottom, width, height };
+    }),
+  );
+/** Loads the first image and fails the second for good. */
+async function settleImages(slot: Slot) {
+  vi.spyOn(globalThis, "fetch").mockImplementation(
+    async () => new Response(null, { status: 404, headers: { "Content-Type": "image/png" } }),
+  );
+  fireEvent.load(await slot.findByAltText(`${SHOT} 1`));
+  for (let i = 0; i < 3; i++) {
+    const failing = await slot.findByAltText(`${SHOT} 2`, {}, { timeout: 6_000 });
+    fireEvent.error(failing);
+  }
+  await slot.findByText("Retry");
+}
+
 describe.each([
+  "banner question",
   "banner note",
   "related note",
   "banner ship",
   "overview note",
-  "overview narrow note",
   "overview ship",
-])("%s evidence", (surface) => {
-  test.each([1, 2, 4, 12])("%i tiles fit the touch layout", async (count) => {
-    const evidence = Array.from({ length: count }, (_, i) => ({
-      token: "proof" + i,
-      id: "file" + i,
-    }));
+])("%s images", (surface) => {
+  test("fit a phone and the desktop, loading or not", { timeout: 60_000 }, async () => {
     const overview = surface.startsWith("overview");
     const related = surface === "related note";
-    // The second file fails at once: Captain does not serve its address.
-    const loading = count > 1 ? count - 1 : count;
+    const note = { ...grouped.notes[0]!, noteKind: "blocker" as const, detail: PAIR };
     const queue = surface.endsWith("ship")
-      ? { asks: [{ ...ship, evidence }] }
-      : {
-          asks: related ? grouped.asks : [],
-          notes: [{ ...grouped.notes[0]!, noteKind: "blocker" as const, evidence }],
-        };
-    const reportPreview = vi.fn(({ id }: { id: string }) => ({
-      ...A.previewImage,
-      ...(id === "file1" && { url: "/elsewhere" }),
-    }));
-    const body = await capture(
-      (overview ? renderOverview : renderBanner)(queue, { ...A.previewRpc, reportPreview }),
-      async (slot) => {
-        if (related) await expandNotes();
-        if (overview) {
-          const region = await slot.findByRole("region", { name: "Needs you" });
-          await waitFor(() =>
-            expect(region.querySelector("li button[aria-controls]")).toBeTruthy(),
-          );
-          const row = region.querySelector("li button[aria-controls]")!;
-          if (row.getAttribute("aria-expanded") !== "true") {
-            expect(reportPreview).not.toHaveBeenCalled();
-            fireEvent.click(row);
-          }
-        }
-        await waitFor(() =>
-          expect(slot.getAllByAltText(/^Report evidence/u)).toHaveLength(loading),
+      ? { asks: [{ ...ship, detail: PAIR }] }
+      : surface === "banner question"
+        ? { asks: [{ ...decision, detail: PAIR }] }
+        : { asks: related ? grouped.asks : [], notes: [note] };
+    const render = overview ? renderOverview : renderBanner;
+    const body = await capture(render(queue, A.imageRpc), async (slot) => {
+      if (related) await expandNotes();
+      if (overview) {
+        const region = await slot.findByRole("region", { name: "Needs you" });
+        await waitFor(() => expect(region.querySelector("li button[aria-controls]")).toBeTruthy());
+        const row = region.querySelector("li button[aria-controls]")!;
+        if (row.getAttribute("aria-expanded") !== "true") fireEvent.click(row);
+      }
+      if (surface === "banner note") {
+        await slot.findByAltText(`${SHOT} 1`);
+        fireEvent.click(
+          document.querySelector("[data-detail-box]")!.parentElement!.nextElementSibling!,
         );
-        slot.getAllByAltText(/^Report evidence/u).forEach((img) => fireEvent.load(img));
-        if (count > 1) await slot.findByText("Retry");
-      },
-    );
-    // A 390px phone leaves 335px inside BB's Overview panel.
-    const narrow = surface === "overview narrow note";
-    const width = narrow ? 335 : overview ? PANEL : BANNER;
+      }
+      await settleImages(slot);
+    });
     const style = (await compileCss(body)) + CONTROLS_CSS + TOUCH_TYPE;
-    await withRenderedPage(
-      { viewport: { width: 390, height: 1200 }, touch: true, html: pageHtml(style, body, width) },
-      async (page) => {
-        const report = await page.evaluate<OnelineReport>(onelineProbeScript("document.body"));
-        expect([
-          ...report.wrapped,
-          ...report.overflowing,
-          ...report.hardCut,
-          ...report.clipped.filter((x) => !x.reachable),
-        ]).toEqual([]);
-        if (narrow) {
-          const link = page.getByTestId("note-jump-to-message");
-          expect(await link.getAttribute("title")).toBe("Jump to the Captain’s message");
-          const label = link.getByText("Jump to message", { exact: true });
-          expect(
-            await label.evaluate((el) => {
-              const style = getComputedStyle(el);
-              return [
-                style.whiteSpace,
-                style.textOverflow,
-                el.getBoundingClientRect().height <= Math.ceil(parseFloat(style.lineHeight)),
-              ];
-            }),
-          ).toEqual(["nowrap", "ellipsis", true]);
-          expect(
-            await link.evaluate(
-              (el) => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().height >= 44,
-            ),
-          ).toBe(true);
-        }
-        const controls = page.getByRole("button", {
-          name: /^(Retry|Open) evidence/u,
-        });
-        expect(await controls.count()).toBe(count);
-        expect(
-          await controls.evaluateAll((nodes) =>
-            nodes.every((node) => {
-              const box = node.getBoundingClientRect();
-              return (
-                box.height === 64 &&
-                box.width === 64 &&
-                box.left >= 0 &&
-                box.right <= 390 &&
-                node.scrollWidth <= node.clientWidth
-              );
-            }),
-          ),
-        ).toBe(true);
-        expect(
-          await page.locator("body > div").evaluate((el) => el.scrollWidth <= el.clientWidth),
-        ).toBe(true);
-      },
-    );
+    for (const phone of [true, false]) {
+      const width = phone ? (overview ? PANEL : BANNER) : 760;
+      await withRenderedPage(
+        {
+          viewport: { width: phone ? 390 : 1280, height: 1600 },
+          touch: phone,
+          html: pageHtml(style, body, width),
+        },
+        async (page) => {
+          const report = await page.evaluate<OnelineReport>(onelineProbeScript("document.body"));
+          expect([
+            ...report.wrapped,
+            ...report.overflowing,
+            ...report.hardCut,
+            ...report.clipped.filter((item) => !item.reachable),
+          ]).toEqual([]);
+          const boxes = await imageBoxes(page);
+          expect(boxes).toHaveLength(2);
+          const [one, two] = boxes as [(typeof boxes)[0], (typeof boxes)[0]];
+          // The failed image keeps the shape and size it had while it loaded.
+          expect(two.width).toBeCloseTo(one.width, 0);
+          expect(two.height).toBeCloseTo(one.height, 0);
+          expect(one.width / one.height).toBeCloseTo(16 / 9, 1);
+          expect(one.height).toBeLessThanOrEqual(320);
+          for (const box of boxes) expect(box.right).toBeLessThanOrEqual(phone ? 390 : 1280);
+          if (phone) {
+            expect(two.top).toBeGreaterThanOrEqual(one.bottom);
+            expect(one.width).toBeGreaterThan(250);
+          } else {
+            expect(two.top).toBe(one.top);
+            expect(two.left).toBeGreaterThan(one.right);
+            expect(one.height).toBeGreaterThan(150);
+          }
+        },
+      );
+    }
   });
+});
+
+test("tall, wide and tiny images keep a readable, pressable box", async () => {
+  const sizes = [
+    [780, 1688],
+    [4000, 200],
+    [16, 16],
+    [100, 9000],
+  ] as const;
+  const detail = sizes.map(([w, h], i) => shot(String(i + 1), w, h)).join("\n\n");
+  const body = await capture(
+    renderBanner({ asks: [{ ...decision, detail }] }, A.imageRpc),
+    async (slot) => void (await slot.findByAltText(`${SHOT} 4`)),
+  );
+  const style = (await compileCss(body)) + CONTROLS_CSS + TOUCH_TYPE;
+  await withRenderedPage(
+    { viewport: { width: 390, height: 1600 }, touch: true, html: pageHtml(style, body, BANNER) },
+    async (page) => {
+      const boxes = await imageBoxes(page);
+      expect(boxes.map(({ height }) => Math.round(height))).toEqual([320, 44, 44, 320]);
+      for (const { width, right } of boxes) {
+        expect(width).toBeGreaterThanOrEqual(44);
+        expect(right).toBeLessThanOrEqual(390);
+      }
+    },
+  );
+});
+
+test.each([390, 1280])("a collapsed note never cuts an image, at %i", async (width) => {
+  const detail = Array.from(
+    { length: 6 },
+    (_, i) => `Paragraph ${i} of the note\n\n${shot("1")} ${shot("2")}`,
+  ).join("\n\n");
+  const note = { ...grouped.notes[0]!, detail };
+  const body = await capture(
+    renderBanner({ notes: [note] }, A.imageRpc),
+    async (slot) => void (await slot.findAllByAltText(`${SHOT} 1`)),
+  );
+  const style = (await compileCss(body)) + CONTROLS_CSS + TOUCH_TYPE;
+  await withRenderedPage(
+    {
+      viewport: { width, height: 1200 },
+      touch: width === 390,
+      html: pageHtml(style, body, Math.min(width - 32, 728)),
+    },
+    async (page) => {
+      const box = page.locator("[data-detail-box]");
+      const { top, bottom, line } = await box.evaluate((node) => ({
+        top: node.getBoundingClientRect().top,
+        bottom: node.getBoundingClientRect().bottom,
+        line: Number.parseFloat(getComputedStyle(node).lineHeight),
+      }));
+      expect(bottom - top).toBeCloseTo(5 * line, 0);
+      const boxes = await imageBoxes(page);
+      expect(boxes.some((image) => image.bottom <= bottom + 1)).toBe(true);
+      for (const image of boxes) {
+        expect(Math.abs(image.height - line)).toBeLessThan(1);
+        // Wholly inside the preview, or wholly under it.
+        expect(image.bottom <= bottom + 1 || image.top >= bottom - 1).toBe(true);
+      }
+    },
+  );
 });
 
 test.each([
   [1280, 900],
   [390, 844],
   [390, 480],
-] as const)("queued note keeps five tiles scrollable at %i × %i", async (width, height) => {
-  const evidence = Array.from({ length: 5 }, (_, i) => ({
-    token: `queued-${height}-${i}`,
-    id: "photo" + i,
-  }));
-  const reportPreview = vi.fn(A.previewRpc.reportPreview);
+] as const)("images scroll above a pinned footer at %i × %i", async (width, height) => {
+  const detail = `Check the navigation.\n\n${[1, 2, 3].map((i) => shot(String(i))).join("\n\n")}`;
   const body = await capture(
-    renderBanner(
-      {
-        notes: [
-          F.note("n71", "blocker", {
-            text: "Review the mobile layout",
-            detail: "Check the navigation and confirm the actions are reachable on a short screen.",
-            task: "BBP-119",
-            evidence,
-          }),
-          F.note("n72", "result", {
-            task: "BBP-118",
-            evidence: [{ token: "inactive", id: "inactive" }],
-          }),
-        ],
-      },
-      { ...A.previewRpc, reportPreview },
-    ),
-    async (slot) => {
-      await waitFor(() => expect(slot.getAllByAltText(/^Report evidence/u)).toHaveLength(5));
-      slot.getAllByAltText(/^Report evidence/u).forEach((img) => fireEvent.load(img));
-    },
+    renderBanner({ asks: [{ ...decision, detail }], notes: [F.note("n9", "result")] }, A.imageRpc),
+    async (slot) => void (await slot.findByAltText(`${SHOT} 3`)),
   );
-
-  expect(reportPreview).toHaveBeenCalledTimes(5);
   const style = (await compileCss(body)) + CONTROLS_CSS + TOUCH_TYPE;
   await withRenderedPage(
     {
@@ -1695,29 +1734,23 @@ test.each([
       html: pageHtml(style, body, Math.min(width - 32, 728)),
     },
     async (page) => {
-      const frame = page.locator('[data-captain-fixed="true"]');
+      const frame = page.getByTestId("captain-needs-you");
       const scroll = frame.locator("[data-captain-body]");
-      expect((await scroll.getByText("BBP-119 · Delivered").boundingBox())!.width).toBeGreaterThan(
-        80,
-      );
       const footer = frame.locator("[data-captain-footer]");
-      const tiles = scroll.getByRole("button", { name: /Open evidence/u });
-      expect(await tiles.count()).toBe(5);
-      expect(
-        await tiles.evaluateAll((nodes) =>
-          nodes.map((n) => [n.getBoundingClientRect().width, n.getBoundingClientRect().height]),
-        ),
-      ).toEqual(Array.from({ length: 5 }, () => [64, 64]));
       const pinned = await footer.boundingBox();
-      expect(await footer.evaluate((el) => el.scrollHeight <= el.clientHeight)).toBe(true);
-      expect(await footer.getByRole("button", { name: "Dismiss" }).count()).toBe(1);
-      await scroll.evaluate((el) => (el.scrollTop = el.scrollHeight));
+      expect(await footer.getByRole("button", { name: /Redis/u }).count()).toBeGreaterThan(0);
+      await scroll.evaluate((el) => {
+        el.setAttribute("data-overflow", "");
+        el.scrollTop = el.scrollHeight;
+      });
       expect(
-        await tiles.last().evaluate((el) => {
-          const tile = el.getBoundingClientRect();
-          const body = el.closest("[data-captain-body]")!.getBoundingClientRect();
-          return tile.top >= body.top - 1 && tile.bottom <= body.bottom + 1;
-        }),
+        await page
+          .locator("[data-captain-image]")
+          .last()
+          .evaluate((el) => {
+            const body = el.closest("[data-captain-body]")!.getBoundingClientRect();
+            return el.getBoundingClientRect().bottom <= body.bottom + 1;
+          }),
       ).toBe(true);
       expect(await footer.boundingBox()).toEqual(pinned);
       expect(
@@ -1727,73 +1760,6 @@ test.each([
       ).toBe(true);
     },
   );
-});
-
-test("mixed report chips stay on one line at desktop and short and tall phone sizes", async () => {
-  const names = [
-    "world-18-evidence.txt",
-    "world-18-final-pr.json",
-    "proof.png",
-    "audit-" + "long".repeat(25) + ".json",
-  ];
-  const evidence = names.map((_, i) => ({ token: "mixed", id: String(i) }));
-  const body = await capture(
-    renderBanner(
-      {
-        asks: [],
-        notes: [
-          {
-            ...grouped.notes[0]!,
-            noteKind: "blocker" as const,
-            task: "WORLD-18",
-            text: "Report evidence",
-            detail: "Verification complete.",
-            evidence,
-          },
-        ],
-      },
-      {
-        ...A.previewRpc,
-        reportPreview: ({ id }: { id: string }) =>
-          id === "2"
-            ? A.previewImage
-            : {
-                kind: "file",
-                fileName: names[Number(id)],
-                mime: id === "0" ? "text/plain" : "application/json",
-                size: id === "0" ? null : 4096,
-                url: id === "0" ? null : "/api/v1/plugins/captain/http/evidence?id=" + id,
-                reason: id === "0" ? "unavailable" : "not-image",
-              },
-      },
-    ),
-    async (slot) => {
-      await slot.findByText(names[3]!);
-      fireEvent.load(await slot.findByAltText(/Report evidence/u));
-    },
-  );
-  for (const [width, height] of [
-    [1280, 800],
-    [390, 844],
-    [390, 480],
-  ] as const) {
-    await withRenderedPage(
-      {
-        viewport: { width, height },
-        touch: width === 390,
-        html: pageHtml((await compileCss(body)) + CONTROLS_CSS, body, width - 32),
-      },
-      async (page) => {
-        expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
-          width,
-        );
-        const label = page.getByText(names[3]!);
-        expect(await label.evaluate((el) => getComputedStyle(el).whiteSpace)).toBe("nowrap");
-        if (width === 390)
-          expect((await label.locator("..").boundingBox())!.height).toBeGreaterThanOrEqual(44);
-      },
-    );
-  }
 });
 
 test.each([390, 1280])(

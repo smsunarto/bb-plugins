@@ -1,4 +1,3 @@
-import { ReportPreview } from "./report-preview.tsx";
 /**
  * Ship-ask review surface inside the Needs you banner.
  *
@@ -9,7 +8,7 @@ import { ReportPreview } from "./report-preview.tsx";
 import { parsePullRequestUrl, requestPullRequestReview } from "@bb-plugins/review-request";
 import { useBbNavigate } from "@get-bb/plugin-sdk/app";
 import { useId, useMemo, useRef, useState, type ReactNode } from "react";
-import type { AskItem, Evidence } from "../contract/queue.ts";
+import type { AskItem } from "../contract/queue.ts";
 import {
   FULL_SHA_RE,
   githubCompareUrl,
@@ -19,6 +18,7 @@ import {
   type ShipReviewResult,
   type ShipSummary,
 } from "../contract/ship.ts";
+import { ItemText } from "./item-text.tsx";
 import { BannerButton, DisclosureToggle, StillSkeleton } from "./banner-dismiss.tsx";
 import { TAP, TEXT_ACTION_PRESS, useDisclosureToggle } from "./banner-tokens.ts";
 import { plural, useCaptainQuery } from "./rpc-hooks.ts";
@@ -208,9 +208,7 @@ function isLiveHeadMatched(review: ShipReviewQueryState, summary: ShipSummary | 
 }
 
 function ShipPreviewBody(props: {
-  files: Evidence;
   captainId: string;
-  detail: string;
   preview: ShipSummary | ShipPreview;
   liveHeadMatched: boolean;
   freshness: string;
@@ -218,7 +216,7 @@ function ShipPreviewBody(props: {
   openUrl: (url: string) => boolean;
   onRetry: () => void;
 }) {
-  const { captainId, detail, preview, liveHeadMatched, errorMessage, openUrl, onRetry } = props;
+  const { captainId, preview, liveHeadMatched, errorMessage, openUrl, onRetry } = props;
   const commitCount = "commits" in preview ? preview.commits.length : preview.commitCount;
   const fileCount = "files" in preview ? preview.files.length : preview.fileCount;
   const hasChanges = commitCount > 0 || fileCount > 0;
@@ -234,11 +232,6 @@ function ShipPreviewBody(props: {
           summary={preview}
           errorMessage={errorMessage}
           onRetry={onRetry}
-        />
-        <ReportPreview
-          key={props.files.evidence?.[0]?.token}
-          captainId={captainId}
-          files={props.files}
         />
         {/* The banner's head-moved warning: a tinted line among the evidence, not a nested box. */}
         {preview.headMoved !== null ? (
@@ -285,7 +278,7 @@ function ShipPreviewBody(props: {
             ) : null}
           </div>
         ) : errorMessage !== null ? (
-          <UnavailableRow message={errorMessage} detail={detail} onRetry={onRetry} />
+          <UnavailableRow message={errorMessage} onRetry={onRetry} />
         ) : (
           <p className="m-0 text-xs leading-snug text-muted-foreground">
             No file changes between <code className="font-mono">{preview.targetBranch}</code> and{" "}
@@ -324,13 +317,16 @@ export function ShipAskBody(props: {
       data-testid="captain-ship-ask"
       data-ship-head={head ?? undefined}
     >
+      {item.detail ? (
+        <div data-captain-prose="" className="text-sm leading-relaxed">
+          <ItemText captainId={captainId} content={item.detail} />
+        </div>
+      ) : null}
       {loading ? (
         <ShipSkeleton head={head} verdict={verdict} isPr={item.shipPath === "pr"} />
       ) : preview !== null ? (
         <ShipPreviewBody
-          files={item}
           captainId={captainId}
-          detail={item.detail}
           preview={preview}
           liveHeadMatched={liveHeadMatched}
           freshness={headFreshness(review)}
@@ -341,7 +337,6 @@ export function ShipAskBody(props: {
       ) : (
         <UnavailableRow
           message={errorMessage ?? "Ship review details unavailable"}
-          detail={item.detail}
           onRetry={onRetry}
         />
       )}
@@ -652,8 +647,8 @@ function ShipSkeleton(props: {
   );
 }
 
-function UnavailableRow(props: { message: string; detail: string; onRetry: () => void }) {
-  const { message, detail, onRetry } = props;
+function UnavailableRow(props: { message: string; onRetry: () => void }) {
+  const { message, onRetry } = props;
   return (
     <div className="flex min-w-0 flex-col gap-1" data-testid="ship-unavailable">
       <div className="flex min-w-0 items-center justify-between gap-2 text-xs text-muted-foreground">
@@ -667,9 +662,6 @@ function UnavailableRow(props: { message: string; detail: string; onRetry: () =>
         </span>
         <RetryGhostButton onRetry={onRetry} className="-mr-1.5" />
       </div>
-      {detail.trim() !== "" ? (
-        <p className="m-0 text-xs leading-snug text-muted-foreground">{detail}</p>
-      ) : null}
     </div>
   );
 }

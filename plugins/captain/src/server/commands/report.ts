@@ -472,6 +472,11 @@ export function milestoneCommand(deps: CommandDeps) {
   });
 }
 
+const placing = (images: string[]) =>
+  images.length
+    ? ["", "To show an image in an ask, a note or a ship reason, paste its line there:", ...images]
+    : [];
+
 export function reportShowCommand(deps: CommandDeps) {
   return cliCommand({
     summary: "Read one report from its wake token",
@@ -482,12 +487,15 @@ export function reportShowCommand(deps: CommandDeps) {
       const report = await readReport(deps, captain.threadId, positionals.token ?? "").finally(() =>
         refreshReportReads(deps.bb, captain.threadId),
       );
+      const images = report.attachments.flatMap((a) => a.markdown ?? []);
       return {
         exitCode: 0,
         stdout:
           (options.json
             ? JSON.stringify(report)
-            : [report.body, ...report.attachments.map((a) => a.fetch)].join("\n")) + "\n",
+            : [report.body, ...report.attachments.map((a) => a.fetch), ...placing(images)].join(
+                "\n",
+              )) + "\n",
       };
     },
   });

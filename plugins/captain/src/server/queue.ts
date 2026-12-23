@@ -19,6 +19,7 @@ import {
   type CrewState,
 } from "../contract/rpc.ts";
 import { answerLine } from "../contract/ask-answer.ts";
+import { withImageAddresses } from "../contract/item-images.ts";
 import { toShipPreview } from "../contract/ship.ts";
 import { SNOOZE_DEFAULT_MS, snoozeProblem } from "../contract/snooze.ts";
 import { ANSWER_MAX_ATTEMPTS } from "./asks.ts";
@@ -36,7 +37,7 @@ import {
 import { errorMessage } from "./deadline.ts";
 import { openSessionsOf, type ThreadSessions } from "./links.ts";
 import { ROLE_SPECS } from "./roles.ts";
-import { parseStoredShipSummary } from "./ship-data.ts";
+import { parseStoredShipSummary, shipReason } from "./ship-data.ts";
 import { crewState } from "./status.ts";
 import { actionFields } from "./store/action.ts";
 import { NOTICE, visibleMessageSeq, type Defer } from "./store.ts";
@@ -217,7 +218,11 @@ export function askItems(
         id: ask.id,
         askKind: ask.kind,
         text: ask.text,
-        detail: ask.detail,
+        // The app shows the facts of a ship ask itself, so its text is the Captain's reason alone.
+        detail: withImageAddresses(
+          ask.kind === "ship" ? shipReason(ask.detail) : ask.detail,
+          captainId,
+        ),
         options: ask.options,
         task: ask.taskKey,
         ...(ask.issueId ? { issueId: ask.issueId } : {}),
@@ -342,6 +347,7 @@ export async function crewRead(
         true,
       ),
     );
+  items.push(...failedImages(deps, captainId));
   const secretSteps = await secretStepStates(deps, captainId, items, signal);
   // Hidden after the secret steps read, so a step still finds its bound request.
   return {
@@ -371,6 +377,27 @@ function waitingThreads(
   return own !== null && (isActive(own.status) || store.hasOpenSecretStep(captainId))
     ? [...ids, captainId]
     : ids;
+}
+
+/** One health row for each image that failed to load in the text of an item on the banner. */
+function failedImages(deps: QueueDeps, captainId: string): HealthItem[] {
+  const failed = deps.store.failedItemImages(captainId);
+  if (failed.length === 0) return [];
+  const shown = [
+    ...askItems(deps, captainId).flatMap((item) => (item.kind === "ask" ? [item] : [])),
+    ...noteItems(deps, captainId, null),
+  ];
+  return failed.flatMap(({ id, error }) => {
+    const item = shown.find(({ detail }) => detail.includes(id));
+    if (item === undefined) return [];
+    return healthItem(deps, NOTICE.imageHealth(id), {
+      title: "An image did not load",
+      detail: `Press Retry on it in “${item.text}”. ${error}`,
+      task: item.task,
+      since: item.since,
+      action: null,
+    });
+  });
 }
 
 /** A crew report Tasks gave up delivering: a health row that opens the thread. */
@@ -628,17 +655,18 @@ async function rowProblem(
   const notOurs = `${key} is not on this Captain's banner`;
   const strip = (prefix: string) => (key.startsWith(prefix) ? key.slice(prefix.length) : null);
   const owned = (ok: boolean) => (ok ? null : notOurs);
-  if (strip("health:obligation:") !== null)
-    return owned(overdueItems(deps, captainId, deps.now()).some((row) => row.key === key));
+  const among = (rows: HealthItem[]) => owned(rows.some((row) => row.key === key));
+  if (key.startsWith("health:obligation:")) return among(overdueItems(deps, captainId, deps.now()));
+  if (key.startsWith("health:image:")) return among(failedImages(deps, captainId));
   const answerId = strip("health:answer:");
   if (answerId !== null) {
     const ask = deps.store.ask(answerId);
-    return ask?.captainId === captainId &&
-      ask.answer !== null &&
-      ask.answerDeliveredAt === null &&
-      ask.deliveryAttempts >= ANSWER_MAX_ATTEMPTS
-      ? null
-      : notOurs;
+    return owned(
+      ask?.captainId === captainId &&
+        ask.answer !== null &&
+        ask.answerDeliveredAt === null &&
+        ask.deliveryAttempts >= ANSWER_MAX_ATTEMPTS,
+    );
   }
   const evidenceId = strip("health:evidence:");
   if (evidenceId !== null)
@@ -646,9 +674,7 @@ async function rowProblem(
   const commentId = strip("health:report:");
   if (commentId !== null) {
     const report = deps.store.reportsByComment([commentId]).get(commentId);
-    return report !== undefined && (await isCrewOf(deps, captainId, report.threadId))
-      ? null
-      : notOurs;
+    return owned(report !== undefined && (await isCrewOf(deps, captainId, report.threadId)));
   }
   if (key.startsWith("health:")) return owned(key.startsWith(`health:${captainId}:`));
   if (threadId === undefined || !(await isCrewOf(deps, captainId, threadId))) return notOurs;

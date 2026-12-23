@@ -9,6 +9,7 @@ import {
   PLAN_MAX_BYTES,
   planFeedbackProblem,
 } from "../contract/ask-answer.ts";
+import { withoutImages } from "../contract/item-images.ts";
 import type { BrowserSessionRef, ItemLink } from "../contract/link.ts";
 import { activeTasksTag, asksTag, crewTag } from "../contract/rpc.ts";
 import {
@@ -580,7 +581,7 @@ function askedComment(ask: Ask, options: readonly string[]): string {
           })
           .join("\n"),
     stepLines ?? null,
-    ask.detail,
+    withoutImages(ask.detail),
   ]
     .filter((part) => part !== null)
     .join("\n\n");

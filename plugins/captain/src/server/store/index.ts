@@ -10,6 +10,7 @@ import { captainsTables, taskOwnersTables } from "./captains.ts";
 import { crewTables } from "./crew.ts";
 import { outcomes } from "./outcomes.ts";
 import { issuesTables } from "./issues.ts";
+import { itemImageTables } from "./item-images.ts";
 import { ensureUnnumberedTables, migrationsFor, type Database } from "./migrations.ts";
 import { routinesTables } from "./routines.ts";
 
@@ -74,6 +75,7 @@ export function openStore(bb: Pick<BbPluginApi, "storage">, override?: boolean) 
     ...asksTables(db, native),
     ...noticesTables(db, native),
     ...issuesTables(db, native),
+    ...itemImageTables(db),
     ...roundsTables(db, native),
     ...outcomes(db, native),
     ...routinesTables(db),

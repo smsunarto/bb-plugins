@@ -1,6 +1,6 @@
 import { taskLink } from "../contract/task-url.ts";
 import { TaskUrlLink } from "./task-url-link.tsx";
-import { ReportPreview } from "./report-preview.tsx";
+import { ItemText } from "./item-text.tsx";
 import { createPortal } from "react-dom";
 import { openDeck, closeDeck, useDeck, leaveDeck } from "./triage-deck.tsx";
 /**
@@ -10,7 +10,6 @@ import { openDeck, closeDeck, useDeck, leaveDeck } from "./triage-deck.tsx";
  * other thread, before any other read. bb hides the card while it is empty.
  */
 import {
-  Markdown,
   experimental_useAppPanel as useAppPanel,
   useBbNavigate,
   useComposer,
@@ -56,6 +55,7 @@ import {
   PLAN_FEEDBACK_MAX,
   PLAN_HOLD,
 } from "../contract/ask-answer.ts";
+import { imageCaptions, imageCount } from "../contract/item-images.ts";
 import { HOLD_ANSWER, isShipApproval, isShipCaution, SHIP_ANSWER } from "../contract/ship.ts";
 
 import { surface } from "@bb-plugins/ui/surface";
@@ -127,7 +127,8 @@ const CLOSED_UI = {
   planOpen: false,
   detailOpen: false,
 };
-type PlanControl = { id: string; open: boolean; toggle: () => void };
+/** `holds`: what its text holds besides words, such as `2 images`. */
+type PlanControl = { id: string; open: boolean; holds: string | null; toggle: () => void };
 type QueueReads = ReturnType<typeof useBannerReads>["reads"];
 const ASKS_UNAVAILABLE = "Couldn’t refresh asks";
 
@@ -416,7 +417,7 @@ export function planReserve(content: string, lines: number): PlanReserveLine[] {
     const marker = /^#{1,6}\s+/u.exec(text);
     shown.push({
       at,
-      text: marker ? text.slice(marker[0].length) : text,
+      text: imageCaptions(marker ? text.slice(marker[0].length) : text),
       heading: marker !== null,
     });
   }
@@ -427,15 +428,19 @@ const PLAN_CODE =
   "[&_:not(pre)>code]:rounded-sm! [&_:not(pre)>code]:bg-muted/60! [&_:not(pre)>code]:px-1! [&_:not(pre)>code]:py-0! [&_:not(pre)>code]:text-[0.85em]! [&_:not(pre)>code]:leading-[inherit]! [&_:not(pre)>code]:whitespace-normal! [&_:not(pre)>code]:wrap-anywhere!";
 
 function PlanPreview({
+  captainId,
   id,
   content,
   open,
   expand,
+  holds,
 }: {
+  captainId: string;
   id: string;
   content: string;
   open: boolean;
   expand?: () => void;
+  holds: string | null;
 }) {
   const reserve = useMemo(
     () => planReserve(content, open ? PLAN_OPEN_LINES : PLAN_PREVIEW_LINES),
@@ -459,11 +464,11 @@ function PlanPreview({
         )}
       >
         <div>
-          <Markdown content={content} className={READABLE} />
+          <ItemText captainId={captainId} content={content} className={READABLE} thumbs={!open} />
           <div
             aria-hidden
             data-plan-reserve=""
-            className="invisible hidden [[aria-busy=true]+&]:block"
+            className="invisible hidden [:has(>[aria-busy=true])+&]:block"
           >
             <div className={cn(READABLE, "break-words whitespace-pre-wrap")}>
               {reserve.map((line) => (
@@ -487,12 +492,17 @@ function PlanPreview({
           className={cn(TAP, FOCUS_OUTLINE, "shrink-0 sm:hidden")}
           onClick={expand}
         >
-          Read full plan <Icon name="ArrowUpRight" aria-hidden className="size-3.5!" />
+          {readPlan("Read full plan", holds)}{" "}
+          <Icon name="ArrowUpRight" aria-hidden className="size-3.5!" />
         </CompactButton>
       )}
     </div>
   );
 }
+
+/** What a control that opens the text says it holds, or null without images. */
+const heldImages = (count: number) => (count > 0 ? plural(count, "image") : null);
+const readPlan = (label: string, holds: string | null) => (holds ? `${label} · ${holds}` : label);
 
 /** A pending secret or sudo request's purpose, and where its value goes: never to Captain. */
 function renderFormRequestBody(item: BlockedItem) {
@@ -550,21 +560,27 @@ function renderDetail(model: AskCardModel, content: string, onToggleGone: () => 
     <div
       data-plan-preview={model.plan ? "" : undefined}
       data-captain-prose=""
-      className={cn("min-w-0 text-sm leading-relaxed wrap-anywhere", model.plan && PLAN_CODE)}
+      className={cn(
+        "min-w-0 text-sm leading-relaxed wrap-anywhere [--captain-image-max:min(28rem,50svh)]",
+        model.plan && PLAN_CODE,
+      )}
     >
-      <Markdown content={content} />
+      <ItemText captainId={model.captainId} content={content} />
     </div>
   ) : model.plan ? (
     <PlanPreview
       key={item.key}
+      captainId={model.captainId}
       id={model.plan.id}
       content={content}
       open={model.plan.open}
+      holds={model.plan.holds}
       expand={isPlanAsk(item) ? () => openDeck(model.captainId, item.key) : undefined}
     />
   ) : (
     <Detail
       key={item.key}
+      captainId={model.captainId}
       roomy={actionable(item)}
       open={model.detailOpen}
       setOpen={(detailOpen) => model.patchUi({ detailOpen })}
@@ -750,11 +766,16 @@ function useAskCardModel(args: {
         });
   const kind = item ? bannerKind(item) : undefined;
   const detail = item?.kind === "blocked" ? (item.plan ?? null) : item?.detail;
+  const holds = useMemo(
+    () => (kind === "plan" && detail ? heldImages(imageCount(detail, captainId)) : null),
+    [kind, detail, captainId],
+  );
   const plan: PlanControl | null =
     kind === "plan" && detail
       ? {
           id: `${id}-plan`,
           open: ui.planOpen,
+          holds,
           toggle: () => {
             const el = document.getElementById(`${id}-plan`);
             if (ui.planOpen && el) el.scrollTop = 0;
@@ -863,10 +884,13 @@ function RelatedNotesDisclosure({
               </details>
               {note.detail ? (
                 <div data-captain-prose="" className="min-w-0 [overflow-wrap:anywhere]">
-                  <Markdown content={note.detail} className="min-w-0 text-muted-foreground" />
+                  <ItemText
+                    captainId={captainId}
+                    content={note.detail}
+                    className="min-w-0 text-muted-foreground"
+                  />
                 </div>
               ) : null}
-              <ReportPreview captainId={captainId} files={note} />
               <NoteFooter
                 captainId={captainId}
                 item={note}
@@ -1250,7 +1274,6 @@ function renderPanelHeading(
 }
 
 function renderPanel(state: QueueState, props: QueueProps, card: AskCardModel) {
-  const { captainId } = props;
   const { deck, id, panel, onToggleGone, recordAnswer, focusReturnRef } = state;
   const roomy = actionable(card.item);
   const preview = !deck && isPlanAsk(card.item) && !!card.detail;
@@ -1289,7 +1312,6 @@ function renderPanel(state: QueueState, props: QueueProps, card: AskCardModel) {
         >
           {renderPanelHeading(state, props, card, preview)}
           <QueueBody model={card} onToggleGone={onToggleGone} />
-          {card.item.kind === "note" && <ReportPreview captainId={captainId} files={card.item} />}
         </div>
       </div>
       <div
@@ -1546,7 +1568,7 @@ function PlanToggleButton(p: {
       onKeyDown={p.onKeyDown}
     >
       <Icon name="FileText" aria-hidden data-icon="inline-start" className="size-3.5!" />
-      {p.plan.open ? "Close plan" : "Read plan"}
+      {p.plan.open ? "Close plan" : readPlan("Read plan", p.plan.holds)}
     </Control>
   );
 }
@@ -2387,20 +2409,20 @@ const DETAIL_TEXT = "min-w-0 text-xs leading-snug text-muted-foreground";
  * depth, rather than show a sliver. bb frames a code block or a diagram in a
  * box whose header holds its buttons: the box and header go, and so do the
  * buttons, so none takes Tab; a code block shows its code, a diagram its
- * header's label. A table shows its rows with cells parted by a dot, and an
- * image a thumbnail one line tall. Each is summarised, so More shows (see
- * SUMMARISED).
+ * header's label. A table shows its rows with cells parted by a dot. Each is
+ * summarised, so More shows (see SUMMARISED).
  */
 const PREVIEW =
-  "block max-h-[5lh] overflow-hidden [&_p]:my-0 [&_ul]:my-0 [&_ol]:my-0 [&_li]:my-0 [&_blockquote]:my-0 [&_h1]:my-0 [&_h2]:my-0 [&_h3]:my-0 [&_h4]:my-0 [&_h5]:my-0 [&_h6]:my-0 [&_hr]:my-0 [&_button]:hidden [&_div:has(>div>div>button)]:contents [&_div:has(>div>button)]:contents [&_div:has(>pre)>div]:hidden [&_div:has(>div>div>button)>div~div]:hidden [&_pre]:m-0 [&_pre]:overflow-visible [&_pre]:bg-transparent! [&_pre]:p-0 [&_pre>code]:leading-snug! [&_pre_span]:leading-snug! [&_pre_span]:text-inherit! [&_div:has(>div>table)]:contents [&_div:has(>table)]:contents [&_table]:block [&_table]:border-0 [&_thead]:contents [&_tbody]:contents [&_tr]:block [&_th]:inline [&_th]:border-0 [&_th]:p-0 [&_th]:font-medium [&_td]:inline [&_td]:border-0 [&_td]:p-0 [&_th+th]:before:content-['_·_'] [&_td+td]:before:content-['_·_'] [&_img]:my-0! [&_img]:inline [&_img]:h-[1lh] [&_img]:w-auto [&_img]:align-top!";
+  "block max-h-[5lh] overflow-hidden [&_p]:my-0 [&_ul]:my-0 [&_ol]:my-0 [&_li]:my-0 [&_blockquote]:my-0 [&_h1]:my-0 [&_h2]:my-0 [&_h3]:my-0 [&_h4]:my-0 [&_h5]:my-0 [&_h6]:my-0 [&_hr]:my-0 [&_button]:hidden [&_div:has(>div>div>button)]:contents [&_div:has(>div>button)]:contents [&_div:has(>pre)>div]:hidden [&_div:has(>div>div>button)>div~div]:hidden [&_pre]:m-0 [&_pre]:overflow-visible [&_pre]:bg-transparent! [&_pre]:p-0 [&_pre>code]:leading-snug! [&_pre_span]:leading-snug! [&_pre_span]:text-inherit! [&_div:has(>div>table)]:contents [&_div:has(>table)]:contents [&_table]:block [&_table]:border-0 [&_thead]:contents [&_tbody]:contents [&_tr]:block [&_th]:inline [&_th]:border-0 [&_th]:p-0 [&_th]:font-medium [&_td]:inline [&_td]:border-0 [&_td]:p-0 [&_th+th]:before:content-['_·_'] [&_td+td]:before:content-['_·_']";
 /**
  * Blocks the preview shows only in summary: a code block or diagram, found by
- * its frame's buttons (a diagram draws only once visible), a table, an image.
+ * its frame's buttons (a diagram draws only once visible), or a table.
  */
-const SUMMARISED = "button, table, img";
+const SUMMARISED = "button:not([data-captain-open]), table";
 
 /** The fade stays inside the preview. The disclosure has a separate hit area. */
 function Detail(props: {
+  captainId: string;
   roomy: boolean;
   open: boolean;
   setOpen: (open: boolean) => void;
@@ -2409,7 +2431,12 @@ function Detail(props: {
   /** The user opened the detail. */
   onExpand?: () => void;
 }) {
-  const { content, onToggleGone, onExpand, open, setOpen } = props;
+  const { captainId, roomy, content, onToggleGone, onExpand, open, setOpen } = props;
+  // Only a detail that clips shrinks its images, so only there More has them to show.
+  const images = useMemo(
+    () => (roomy ? 0 : imageCount(content, captainId)),
+    [roomy, content, captainId],
+  );
   const box = useRef<HTMLDivElement>(null);
   const toggle = useDisclosureToggle(
     box,
@@ -2420,7 +2447,7 @@ function Detail(props: {
       const clippedBelow = node.scrollHeight > node.clientHeight + 1;
       const clippedAcross = node.scrollWidth > node.clientWidth + 1;
       node.parentElement?.toggleAttribute("data-preview-fade", clippedBelow);
-      return clippedBelow || clippedAcross || node.querySelector(SUMMARISED) !== null;
+      return images > 0 || clippedBelow || clippedAcross || node.querySelector(SUMMARISED) !== null;
     },
     (node) => node.parentElement?.removeAttribute("data-preview-fade"),
   );
@@ -2434,27 +2461,31 @@ function Detail(props: {
           data-detail-box=""
           data-captain-prose=""
           className={
-            props.roomy
+            roomy
               ? cn(READABLE, !open && PREVIEW, "max-h-none")
-              : cn(DETAIL_BOX, open ? "max-h-[10lh] overflow-y-auto" : PREVIEW)
+              : cn(
+                  DETAIL_BOX,
+                  // An image needs more than ten lines, so its text scrolls with the panel.
+                  open ? images === 0 && "max-h-[10lh] overflow-y-auto" : PREVIEW,
+                )
           }
           onScroll={(event) => {
             if (!open) revealFocusedDetail(event.currentTarget, () => setOpen(true));
           }}
         >
           {/* bb's Markdown fills in after mount: `min-h-lh` keeps a line so the reveal measures it. */}
-          <Markdown
+          <ItemText
+            captainId={captainId}
             content={content}
-            className={cn(
-              props.roomy ? READABLE : DETAIL_TEXT,
-              content.trim() !== "" && "min-h-lh",
-            )}
+            thumbs={!roomy && !open}
+            className={cn(roomy ? READABLE : DETAIL_TEXT, content.trim() !== "" && "min-h-lh")}
           />
         </div>
       </div>
       <DisclosureToggle
         ref={toggle}
         open={open}
+        holds={heldImages(images)}
         // Medium weight sets it apart from the muted detail above it.
         className="font-medium"
         aria-controls={id}

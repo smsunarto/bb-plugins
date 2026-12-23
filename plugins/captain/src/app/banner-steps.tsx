@@ -20,7 +20,8 @@
  * passes its crew read down through `StepRequestsProvider`, so a hidden
  * Overview makes no reads.
  */
-import { Markdown, useBbNavigate, useSdk } from "@get-bb/plugin-sdk/app";
+import { ItemText } from "./item-text.tsx";
+import { useBbNavigate, useSdk } from "@get-bb/plugin-sdk/app";
 import { CompactButton } from "@bb-plugins/ui/button";
 import { Icon } from "@bb-plugins/ui/icon";
 import { Input } from "@bb-plugins/ui/input";
@@ -349,9 +350,11 @@ export function GuidedSteps(props: {
         </h3>
         {/* bb's Markdown fills in after mount: `min-h-lh` keeps a line so the reveal measures it. */}
         {step.body ? (
-          // The body is a paragraph: it wraps, as the one-line rule allows.
+          // The body is a paragraph: it wraps, as the one-line rule allows. A step holds no images,
+          // so no Captain owns any in it.
           <div data-captain-prose="" className="contents">
-            <Markdown
+            <ItemText
+              captainId=""
               content={step.body}
               className="min-h-lh min-w-0 text-sm leading-relaxed text-foreground [&_p]:my-0 [&_ol]:my-0 [&_ul]:my-0"
             />

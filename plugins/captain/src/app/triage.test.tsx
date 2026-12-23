@@ -403,8 +403,10 @@ test.each(["plan", "ship"])(
 
 vi.mock(import("@get-bb/plugin-sdk/app"), async (original) => {
   const { createPortal } = await import("react-dom");
+  const { RenderedMarkdown } = await import("../../test/rendered-markdown.ts");
   return {
     ...(await original()),
+    Markdown: RenderedMarkdown as never,
     experimental_ImageLightbox: (props) =>
       createPortal(
         <dialog open aria-label={props.title}>
@@ -417,16 +419,16 @@ vi.mock(import("@get-bb/plugin-sdk/app"), async (original) => {
   };
 });
 
-test("Ship evidence temporarily owns the modal and isolates its keys", async () => {
+test("An image of a ship question temporarily owns the modal and isolates its keys", async () => {
   overlay();
   const { slot, inputsOf } = A.renderShipBanner(banner, {
-    ask: { evidence: A.previewRefs },
-    rpc: A.previewRpc,
+    ask: { detail: `Why\n\n${A.itemImage("1", "one")}` },
+    rpc: A.imageRpc,
   });
   await U.findId(slot, "captain-needs-you");
   U.clickBtn(slot, "Open review deck");
-  fireEvent.load(await screen.findByAltText("Report evidence 1 of 2"));
-  fireEvent.click(screen.getByRole("button", { name: "Open evidence 1 of 2" }));
+  fireEvent.load(await screen.findByAltText("one"));
+  fireEvent.click(screen.getByRole("button", { name: "Open image: one" }));
   const close = await screen.findByRole("button", { name: "Close viewer" });
   expect(screen.queryByRole("toolbar")).toBeNull();
   act(() => close.focus());

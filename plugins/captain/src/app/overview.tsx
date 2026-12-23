@@ -1,4 +1,4 @@
-import { ReportPreview } from "./report-preview.tsx";
+import { ItemText } from "./item-text.tsx";
 import { openDeck } from "./triage-deck.tsx";
 /**
  * The Overview tab beside a Captain thread: what needs you, its tasks, its
@@ -8,7 +8,6 @@ import { openDeck } from "./triage-deck.tsx";
  */
 import { GuidedSteps, isStepsAsk, StepRequestsProvider, useStepRequests } from "./banner-steps.tsx";
 import {
-  Markdown,
   experimental_Icon as Icon,
   useRealtimeConnectionState,
   experimental_useAppPanel as useAppPanel,
@@ -724,10 +723,7 @@ function StandardAnswer(p: {
         />
       ) : null}
       {item.kind === "note" ? (
-        <>
-          <ReportPreview captainId={captainId} files={item} />
-          <NoteFooter captainId={captainId} item={item} onDismiss={dismiss} />
-        </>
+        <NoteFooter captainId={captainId} item={item} onDismiss={dismiss} />
       ) : null}
       <div className="flex min-w-0 flex-wrap items-center gap-2 empty:hidden">
         {sendingLabel ? (
@@ -796,7 +792,8 @@ function Answer({
         <ShipAskBody item={item} captainId={captainId} review={review} />
       ) : detail ? (
         <div data-captain-prose="" className="contents">
-          <Markdown
+          <ItemText
+            captainId={captainId}
             content={detail}
             className="min-w-0 text-xs leading-4 text-muted-foreground [--foreground:var(--muted-foreground)]"
           />

@@ -21,6 +21,7 @@ import {
   type ShipReviewResult,
   type ShipSummary,
 } from "../src/contract/ship.ts";
+import { storedImage, withImageAddresses } from "../src/contract/item-images.ts";
 import type { Step } from "../src/contract/steps.ts";
 import { clearSessionNotes, stopFormPoll } from "../src/app/banner-actions.tsx";
 import { resetDraftCache } from "../src/app/other-drafts.ts";
@@ -600,33 +601,22 @@ export const ui = {
   change: (el: Element, value: string) => fireEvent.change(el, { target: { value } }),
 };
 
-export const previewRefs = [
-  { token: "first", id: "file1" },
-  { token: "second", id: "file2" },
-];
-export const previewImage = {
-  kind: "image",
-  fileName: "proof.png",
-  url: "/api/v1/plugins/scott-tasks/http/attachments/download?attachmentId=file1",
-  mime: "image/png",
-  size: 68,
-  base64: null,
+/** One of Captain's stored images as an item's text brings it to the app. `id` is one hex digit. */
+export const itemImage = (
+  id: string,
+  caption = "Shot " + id,
+  width = 1600,
+  height = 900,
+  captainId = CAPTAIN,
+) => withImageAddresses(storedImage({ id: id.repeat(64), caption, width, height }), captainId);
+/** Every read Overview makes, answering with nothing. */
+export const EMPTY_OVERVIEW_RPC = {
+  captains: () => ({ ids: [CAPTAIN] }),
+  asks: () => ({ items: [] as QueueItem[] }),
+  notes: () => ({ items: [] }),
+  crew: () => ({ items: [] }),
+  tasks: () => EMPTY_TASKS,
+  routines: () => ({ routines: [], serverTimezone: "UTC" }),
+  drive: () => ({ ...EMPTY_DRIVE, folder: null }),
 };
-export const previewRpc = { reportPreview: () => previewImage, reportPreviewResult: () => null };
-export async function checkPreview({ slot, inputsOf }: ReturnType<typeof renderCaptainBanner>) {
-  const expected = previewRefs.map(({ token, id }) => ({ captainId: CAPTAIN, token, id }));
-  for (let i = 0; i < 2; i++) {
-    const image = await slot.findByRole("img", { name: `Report evidence ${i + 1} of 2` });
-    expect(image.getAttribute("src")).toBe(previewImage.url);
-    expect(inputsOf("reportPreview")).toEqual(expected);
-    fireEvent.load(image);
-    await waitFor(() =>
-      expect(inputsOf("reportPreviewResult")).toContainEqual({ ...expected[i], loaded: true }),
-    );
-  }
-  expect(slot.queryByText(/^Next \(/u)).toBeNull();
-  fireEvent.click(slot.getByRole("button", { name: "Open evidence 1 of 2" }));
-  expect(slot.getAllByRole("img", { name: "Report evidence 1 of 2" })).toHaveLength(2);
-  expect(slot.queryByRole("button", { name: /Preview evidence|Hide preview/u })).toBeNull();
-  expect(inputsOf("reportPreview")).toEqual(expected);
-}
+export const imageRpc = { itemImageResult: () => null };

@@ -9,6 +9,7 @@ import {
   type NoteItem,
   type NoteKind,
 } from "../contract/queue.ts";
+import { withImageAddresses } from "../contract/item-images.ts";
 import type { BrowserSessionRef, ItemLink } from "../contract/link.ts";
 import { asksTag, crewTag, notesTag } from "../contract/rpc.ts";
 import { ASK_TEXT_MAX } from "./asks.ts";
@@ -359,7 +360,7 @@ export const toNoteItem = (note: Note, captainProjectId: string | null): NoteIte
   id: note.id,
   noteKind: note.kind,
   text: note.text,
-  detail: note.detail,
+  detail: withImageAddresses(note.detail, note.captainId),
   task: note.taskKey,
   ...(note.issueId ? { issueId: note.issueId } : {}),
   since: note.postedAt,

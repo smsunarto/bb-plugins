@@ -22,6 +22,7 @@ export const OWNER_TABLES = [
   "write_intents",
   "captain_comments",
   "review_rounds",
+  "item_images",
 ] as const;
 
 type Forward = { from: string; id: string; before: string[]; copy?: string };

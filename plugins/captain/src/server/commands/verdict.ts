@@ -16,6 +16,8 @@ import {
   shipBlockers,
   supersedeShipAsks,
 } from "../asks.ts";
+import { withoutImages } from "../../contract/item-images.ts";
+import { IMAGES_HELP, placeImages } from "../item-images.ts";
 import { resolveTask, tasksOrRefuse } from "../crew.ts";
 import { Refusal, render, type Blocker, type Item } from "../output.ts";
 import type { Captain } from "../registry.ts";
@@ -159,7 +161,8 @@ async function applyVerdict(
   const { field, value, head, reason, shipPlan } = args;
   deps.issues.recordVerdict(task, field, value, head);
   const notes = await maybeAdvanceToReview(deps, captain, task, field, value);
-  if (reason !== null) {
+  if (args.reason !== null) {
+    const reason = withoutImages(args.reason);
     const body = `Verdict: ${field} ${value}${head === null ? "" : ` at ${head}`}. ${reason}`;
     const note = await captainCommentOnce(deps, captain, task.id, body, {
       kind: "verdict",
@@ -223,7 +226,7 @@ export function verdictCommand(deps: CommandDeps) {
       reason: {
         type: "string",
         placeholder: "why",
-        description: "Required with skipped; posted on the task as a comment",
+        description: `Required with skipped; posted on the task as a comment, and shown on the ship ask, in Markdown. With --ship: ${IMAGES_HELP}`,
       },
       head: {
         type: "string",
@@ -241,7 +244,7 @@ export function verdictCommand(deps: CommandDeps) {
     run: ({ positionals, options }, ctx) =>
       runCaptainCommand(deps, "captain verdict", ctx, options, async ({ captain }) => {
         const value = positionals.value.trim().toLowerCase();
-        const reason = options.reason?.trim() || null;
+        let reason = options.reason?.trim() || null;
         const rawHead = options.head?.trim() || null;
         const head = rawHead?.toLowerCase() ?? null;
         const field = parseVerdictField(positionals.role);
@@ -262,6 +265,8 @@ export function verdictCommand(deps: CommandDeps) {
         if (blockers.length > 0 || field === null || !("task" in resolved))
           throw new Refusal(blockers);
         const { task } = resolved;
+        if (options.ship && reason !== null)
+          reason = await placeImages(deps, ctx, captain.threadId, reason);
         return deps.taskGuard(deps.store.taskRef(task), async () => {
           const record =
             field === "review" && value !== "skipped"

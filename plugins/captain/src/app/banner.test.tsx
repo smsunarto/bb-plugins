@@ -430,7 +430,7 @@ test("a ship ask offers no Other…, shows its reviewable work, and opens diffs 
     task: "PLUG-8",
     since: decision.since,
     text: "Ship BBP-155: Direct-ship script follow-ups",
-    detail: `Review passed at ${head}. Ships PR #285 into main. Ship lets the Captain ship it at that head. Hold keeps it open.`,
+    detail: "",
   });
   const liveHead = watchLiveHead();
   const { slot, card } = await renderCard([shipItem], {
@@ -438,7 +438,7 @@ test("a ship ask offers no Other…, shows its reviewable work, and opens diffs 
   });
   U.noBtns(slot, "Other…");
   // Slim preview renders immediately before shipReview resolves.
-  U.noText(card, "Ship lets the Captain ship it", "checks passed");
+  U.noText(card, "checks passed");
   const pathLine = U.byId(slot, "ship-path-line");
   U.hasText(pathLine, "Ships PR #285 into main");
   const prLink = U.link(pathLine, "Open PR #285 on GitHub");
@@ -690,7 +690,6 @@ test.each([
       }),
   ],
   ["table", () => document.createElement("table")],
-  ["image", () => document.createElement("img")],
 ] as const)("a %s block in two lines that fit still offers More", async (kind, block) => {
   const layout = layOut({ lines: 2, content: 2 });
   const { slot, card } = await renderCard();

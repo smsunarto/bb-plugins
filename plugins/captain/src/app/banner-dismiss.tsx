@@ -55,10 +55,13 @@ export const BannerButton = ({
 /** Shared `More` / `Less` plain disclosure button used by Detail and ShipTitle. */
 export const DisclosureToggle = ({
   open,
+  holds,
   className,
   ...rest
 }: Omit<ComponentProps<typeof CompactButton>, "children" | "variant" | "size" | "type"> & {
   open: boolean;
+  /** What More opens besides the rest of the text, such as `2 images`. */
+  holds?: string | null;
 }) => (
   // Plain: an open disclosure turns its ink to foreground, never a selected fill.
   <BannerButton
@@ -69,7 +72,7 @@ export const DisclosureToggle = ({
     className={cn(DISCLOSURE_TOGGLE, className)}
     {...rest}
   >
-    {open ? "Less" : "More"}
+    {open ? "Less" : holds ? `More · ${holds}` : "More"}
     <Icon name={open ? "ChevronUp" : "ChevronDown"} aria-hidden className="size-3!" />
   </BannerButton>
 );

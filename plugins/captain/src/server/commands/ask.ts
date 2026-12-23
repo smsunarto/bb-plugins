@@ -20,6 +20,8 @@ import {
 } from "../asks.ts";
 import { resolveTask, tasksBlocker } from "../crew.ts";
 import { DRIVE_REF, readDriveText } from "./drive.ts";
+import { withoutImages } from "../../contract/item-images.ts";
+import { IMAGES_HELP, placeImages } from "../item-images.ts";
 import { ACTION_OPTIONS } from "../links.ts";
 import { Refusal, render, refuseWith } from "../output.ts";
 import { parseSteps, stepsReport } from "../steps.ts";
@@ -83,7 +85,9 @@ export function askCommand(deps: CommandDeps) {
         placeholder: "answer",
         description: `A button label of ≤${ASK_OPTION_COLUMNS} columns (wide characters count 2) with no ⭐ or other marker, the recommended one first; repeat it. A decision ask needs two or more; a plan ask takes none. Add a one-line detail after |, as "Studio | Uses a team seat"; only the label counts toward the columns`,
       },
-      ...detailOptions("What is blocked and why you recommend the first option"),
+      ...detailOptions(
+        `What is blocked and why you recommend the first option, in Markdown. ${IMAGES_HELP}`,
+      ),
       "plan-file": {
         type: "string",
         placeholder: "path",
@@ -108,10 +112,12 @@ export function askCommand(deps: CommandDeps) {
           options.detail,
           options["detail-file"] ?? options["plan-file"],
           "--detail-stdin",
-        ).catch((e: unknown) => {
-          if (e instanceof Refusal) return e;
-          throw e;
-        });
+        )
+          .then((text) => placeImages(deps, ctx, captain.threadId, text))
+          .catch((e: unknown) => {
+            if (e instanceof Refusal) return e;
+            throw e;
+          });
         const stepsFile = options["steps-file"];
         const steps =
           stepsFile === undefined
@@ -151,7 +157,7 @@ export function askCommand(deps: CommandDeps) {
         // Advice for a new ask only; a rerun keeps the ask as first written.
         const tip =
           item.state === "open" && typeof detail === "string" && kind !== "plan"
-            ? askAdvice(positionals.text, detail, labels, { steps: steps !== null })
+            ? askAdvice(positionals.text, withoutImages(detail), labels, { steps: steps !== null })
             : null;
         return render([item], options.json, tip === null ? notes : [...notes, `tip: ${tip}`]);
       }),
