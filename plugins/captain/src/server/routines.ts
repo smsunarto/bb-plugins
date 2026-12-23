@@ -28,6 +28,7 @@ import {
   type SeedResult,
 } from "./default-routines.ts";
 import { Refusal, refuseWith } from "./output.ts";
+import { sweepFor, type SweepDeps } from "./sweeps.ts";
 import type { Cleanup, RoutineDefaultSeed, Store } from "./store.ts";
 
 /**
@@ -40,6 +41,7 @@ import type { Cleanup, RoutineDefaultSeed, Store } from "./store.ts";
 
 export type RoutinesDeps = {
   driveDir: (id: string) => string | null;
+  issues: SweepDeps["issues"];
   bb: Pick<BbPluginApi, "sdk" | "rpc" | "log" | "server" | "onDispose">;
   store: Store;
   files: InstructionFiles;
@@ -594,6 +596,18 @@ async function ensureLiveCaptainForFire(
   }
 }
 
+/** False only when a default crew sweep read the crew and found nothing for the Captain to judge. */
+async function hasWork(c: Ctx, routine: Routine): Promise<boolean> {
+  const sweep = sweepFor(routine.instruction);
+  if (sweep === undefined) return true;
+  return withDeadline((signal) => sweep(c, routine.captainId, signal), c.threadDeadlineMs).catch(
+    (error: unknown) => {
+      c.bb.log.warn(`crew not read for ${routine.id}, so it runs: ${errorMessage(error)}`);
+      return true;
+    },
+  );
+}
+
 async function sendRoutineWake(
   c: Ctx,
   routine: Routine,
@@ -689,8 +703,10 @@ async function fire(
     });
     if (c.store.maintenance().enabled) return skip("Captain maintenance");
     await ensureLiveCaptainForFire(c, routine, delivery);
-    if (c.delivering.has(routine.id)) return skip("previous delivery in flight");
     const isTest = trigger === "test";
+    if (!isTest && !(await hasWork(c, routine))) return skip("no crew work needs it");
+    requireActive(c);
+    if (c.delivering.has(routine.id)) return skip("previous delivery in flight");
     const wake = `${wakeToken(routine.id)}${JSON.stringify(routine.name)} · ${isTest ? "test" : "scheduled"}`;
     let instruction: string;
     try {

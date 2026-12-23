@@ -272,7 +272,7 @@ export function joinCrew(
 
 /** The Captain's live crew: one `threads.list` walk, plus the crew rows and metadata in parallel. */
 export async function readCrew(
-  deps: Pick<CommandDeps, "bb" | "store" | "issues">,
+  deps: Pick<CommandDeps, "store" | "issues"> & { bb: Pick<BbPluginApi, "sdk"> },
   captainId: string,
   signal?: AbortSignal,
 ): Promise<CrewThread[]> {

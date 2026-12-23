@@ -107,6 +107,7 @@ export async function start(bb: BbPluginApi, options: StartOptions = {}) {
   const issues = createIssues({ bb, store, tasks, now });
   const routines = createRoutines({
     driveDir: registry.driveDir,
+    issues,
     bb,
     store,
     files,

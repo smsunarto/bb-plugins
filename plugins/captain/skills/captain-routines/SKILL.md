@@ -30,7 +30,7 @@ Done when the routine is listed in `bb captain routine list`, the user has its s
 
 - At most 20 routines per Captain. A cron runs at most every 15 minutes: each run is a turn of yours.
 - A new routine waits for its next time. A time missed while bb was down runs once, late.
-- A run that finds the previous one still queued behind your turn is skipped, shown as `skipped: previous run still queued`.
+- A run that finds the previous one still queued behind your turn is skipped, shown as `skipped: previous run still queued`. An unedited **Stuck crew cleanup** or **Rebase crew work** with nothing to check shows `skipped: no crew work needs it`; its test run always reaches you.
 
 ## Examples
 
