@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-/** One preview surface for the path and evidence, separate from the controls. */
+/** A ship ask's facts lie flat on the banner, and each shows once. */
 import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { surface } from "@bb-plugins/ui/surface";
@@ -12,8 +12,6 @@ const { banner } = await A.loadCaptainSlots();
 const TASK = "BBP-282";
 const LONG_TITLE =
   "Convex P0: foundations, auth bridge, CI wiring and size centralisation for every studio surface that reads the new layout";
-const FULL_SHIP = `Ship ${TASK}: ${LONG_TITLE}`;
-const FULL_MERGE = `Merge ${TASK}: ${LONG_TITLE}`;
 const LINK_IDS = ["ship-source-control-link", "ship-jump-to-review"] as const;
 const clip = (verb = "Ship") => `${verb} ${TASK}: ${LONG_TITLE}`.slice(0, 79).trimEnd() + "…";
 const DIRECT: Partial<ShipSummary> = { path: "direct", pr: null };
@@ -75,19 +73,20 @@ const linksGroup = (el: Element) =>
 const expectLinksIn = (group: HTMLElement) =>
   LINK_IDS.forEach((id) => expect(U.byId(group, id)).toBeTruthy());
 
-/** A class token that draws a border: `border`, `border-t`, `border-2`, `border-x-4`… */
-const BORDER_WIDTH = /^(?:[a-z-]+:)*border(?:-[xytrbse])?(?:-\d+|-\[[^\]]+\])?$/u;
+/** A class token that makes a box: a border width, a background, or padding. */
+const BOX =
+  /^(?:[@a-z-]+:)*(?:border(?:-[xytrbse])?(?:-\d+|-\[[^\]]+\])?|bg-.+|p[xytrbse]?-[\d.[].*)$/u;
 const EDGE = surface.edge === undefined ? [] : String(surface.edge).split(/\s+/u).filter(Boolean);
 
 /**
- * Every element of the ask that draws a surface of its own inside the banner
- * card: the ask's wrapper and everything in it, and likewise the title's and
- * the action row's wrappers. Controls are not surfaces.
+ * Every element of the ask that draws a box of its own inside the banner card:
+ * the ask's wrapper and everything in it, and likewise the title's and the
+ * action row's wrappers. Controls and loading lines are not boxes.
  */
 function nestedSurfaces(ask: HTMLElement): string[] {
   const card = ask.closest<HTMLElement>("[data-testid=captain-needs-you]");
   const roots = [
-    ask,
+    ask.parentElement!.parentElement!,
     card?.querySelector<HTMLElement>("[data-testid=ship-title]")?.parentElement,
     card?.querySelector<HTMLElement>("[data-captain-answer-row]"),
   ].filter((r): r is HTMLElement => r != null);
@@ -95,7 +94,7 @@ function nestedSurfaces(ask: HTMLElement): string[] {
   for (const node of roots.flatMap((r) =>
     [r].concat(Array.from(r.querySelectorAll<HTMLElement>("*"))),
   )) {
-    if (node.closest("button, a, [role=dialog]") !== null) continue;
+    if (node.closest("button, a, [role=dialog], .animate-pulse") !== null) continue;
     const slot = node.getAttribute("data-slot");
     if (slot === "badge" || slot === "alert" || slot === "card") {
       found.push(`data-slot=${slot}`);
@@ -103,7 +102,7 @@ function nestedSurfaces(ask: HTMLElement): string[] {
     }
     const tokens = (node.getAttribute("class") ?? "").split(/\s+/u).filter(Boolean);
     const edge = EDGE.length > 0 && EDGE.every((t) => tokens.includes(t));
-    const border = tokens.find((t) => BORDER_WIDTH.test(t));
+    const border = tokens.find((t) => BOX.test(t));
     if (edge || border !== undefined)
       found.push(`${node.tagName.toLowerCase()}.${edge ? "surface-edge" : border}`);
   }
@@ -160,57 +159,73 @@ async function withMockTitleWidth(
   }
 }
 
-describe("ship ask layout", () => {
-  test.each(LAYOUT_CASES)(
-    "%s: one bordered preview groups the evidence",
-    async (name, data, review) => {
-      const slot = renderShip({ data, review });
-      const ask = await U.findId(slot, "captain-ship-ask");
-      await U.findId(slot, "ship-path-line");
-      if (name === "review failed") await U.findId(slot, "ship-error-reason");
-      if (name === "CI failing, head moved") await U.findId(slot, "ship-head-moved");
-      expect(ask.className).toContain("rounded-lg border border-border p-3");
-      expect(nestedSurfaces(ask)).toEqual(["div.border"]);
-      // Where it goes, then the evidence, in reading order.
-      const [where, evidence] = [
-        ask.querySelector('[data-ship-group="where"]')!,
-        ask.querySelector('[data-ship-group="evidence"]')!,
-      ];
-      U.follows(where, evidence);
-      // The links left the ask for its action row.
-      for (const id of LINK_IDS) expect(ask.querySelector(`[data-testid=${id}]`)).toBeNull();
-      // CI shows only when it is not a clean pass, and then among the evidence.
-      const badge = U.queryId(slot, "ship-checks-badge");
-      if (name === "PR, CI passing" || name === "review loading") expect(badge).toBeNull();
-      else expect(badge !== null && evidence.contains(badge)).toBe(true);
-      expect(evidence.contains(U.byId(slot, "ship-work-summary"))).toBe(true);
-    },
-  );
+/** Every place the banner says `fact`, in text a user reads. */
+const times = (slot: ReturnType<typeof renderShip>, fact: string | RegExp) =>
+  (U.byId(slot, "captain-needs-you").textContent ?? "").split(fact).length - 1;
 
-  test("the PR title is one line with its tooltip, path line carries no icon, and facts stay", async () => {
-    const slot = renderShip();
-    const title = await U.findId(slot, "ship-pr-title");
-    expect(title.textContent).toBe("fix(captain): clean up the ship ask banner");
-    // A label, so one line (BBP-286); the layout test checks it in Chromium.
-    expect(title.className).toMatch(/\btruncate\b/u);
-    expect(title.title).toBe("fix(captain): clean up the ship ask banner");
-    expect(U.byId(slot, "ship-path-line").querySelector("[data-icon]")).toBeNull();
-    expect(
-      U.byId(slot, "ship-source-control-link").querySelector('[data-icon="GitPullRequest"]'),
-    ).not.toBeNull();
-    const ask = U.byId(slot, "captain-ship-ask");
-    U.hasText(
-      ask,
-      "Ships PR #402 into main",
+describe("ship ask layout", () => {
+  test.each(LAYOUT_CASES)("%s: the facts have no box", async (name, data, review) => {
+    const slot = renderShip({ data, review });
+    const ask = await U.findId(slot, "captain-ship-ask");
+    await U.findId(slot, "ship-path-line");
+    if (name === "review failed") await U.findId(slot, "ship-error-reason");
+    if (name === "CI failing, head moved") await U.findId(slot, "ship-head-moved");
+    expect(nestedSurfaces(ask)).toEqual([]);
+    // Below the scrolling reason and above the answers, so neither hides the other.
+    expect(ask.closest("[data-captain-body], [data-captain-footer]")).toBeNull();
+    U.follows(U.byId(slot, "ship-title"), ask);
+    U.follows(ask, U.btn(slot, "Don’t ship"));
+    for (const id of LINK_IDS) expect(ask.querySelector(`[data-testid=${id}]`)).toBeNull();
+  });
+
+  test("each fact shows once, across the title, the line under it, the facts and the footer", async () => {
+    const slot = renderShip({ data: summary({ taskTitle: "Ship ask banner layout" }) });
+    await U.findId(slot, "ship-work-summary");
+    await U.findBtn(slot, "View diff");
+    for (const fact of [
+      "Ship ask banner layout",
+      TASK,
+      "Ready to ship",
+      "PR #402",
+      "main",
       HEAD.slice(0, 7),
-      "Review passed · 2 rounds",
+      "Review passed",
+      "2 rounds",
+      /\d+ checks? passed/u,
       "8 files",
       "+2953",
       "−78",
       "View diff",
-    );
-    // Trimmed: the clean CI pass and the commit count.
-    U.noText(ask, "checks passed", /\d+ commits?/u);
+    ])
+      expect([fact, times(slot, fact)]).toEqual([fact, 1]);
+    // Only a tooltip holds the PR's own title: the task's title already says what ships.
+    expect(times(slot, "clean up the ship ask banner")).toBe(0);
+    expect(U.byId(slot, "ship-pr-link").title).toContain("clean up the ship ask banner");
+    for (const gone of ["Pending", "reviewed", /commits?/u]) expect(times(slot, gone)).toBe(0);
+  });
+
+  test("a direct ship names its target, and says it is direct once", async () => {
+    const slot = renderShip({ data: summary(DIRECT) });
+    await U.findId(slot, "ship-work-summary");
+    U.hasText(U.byId(slot, "ship-path-line"), "Direct to main");
+    expect(times(slot, /direct/iu)).toBe(1);
+    expect(times(slot, "PR")).toBe(0);
+  });
+
+  test("trouble shows in its own color beside what still holds", async () => {
+    const [, data] = LAYOUT_CASES[2]!;
+    const slot = renderShip({ data });
+    const checks = await U.findId(slot, "ship-checks-badge");
+    U.hasText(checks, "2 checks failed (lint, test)");
+    expect(checks.className).toContain("text-destructive-text");
+    const moved = await U.findId(slot, "ship-head-moved");
+    U.hasText(moved, "PR moved to eeeeeee after this review");
+    expect(moved.className).toContain("text-warning-text");
+    U.hasText(U.byId(slot, "ship-verdict"), "Review passed");
+    cleanup();
+    const skipped = renderShip({ data: summary({ verdict: "skipped" }) });
+    expect((await U.findId(skipped, "ship-verdict")).className).toContain("text-warning-text");
+    U.hasText(U.byId(skipped, "ship-verdict"), "Review skipped");
   });
 
   test("the links trail the action row, stay unremounted while Don't ship is open, and persist while Sending…", async () => {
@@ -260,32 +275,35 @@ describe("ship ask layout", () => {
 });
 
 describe("shipAskTitle", () => {
-  test("restores a clipped title under Ship or pre-rename Merge, and leaves non-matching text alone", () => {
-    expect(shipAskTitle(clip(), TASK, LONG_TITLE)).toBe(FULL_SHIP);
-    expect(shipAskTitle(clip("Merge"), TASK, LONG_TITLE)).toBe(FULL_MERGE);
-    for (const [text, key, title] of [
-      [`Ship ${TASK}: Short`, TASK, "Short"],
-      ["Ship BBP-1: Cut…", null, "Cut off"],
-      ["Ship BBP-1: Cut…", "BBP-1", undefined],
-      ["Ship BBP-1: Cut…", "BBP-1", "Renamed since"],
-      ["Other BBP-1: Cut…", "BBP-1", "Cut off"],
+  test("is the task's title, whole when the ask cut it, under Ship or pre-rename Merge", () => {
+    expect(shipAskTitle(clip(), TASK, LONG_TITLE)).toBe(LONG_TITLE);
+    expect(shipAskTitle(clip("Merge"), TASK, LONG_TITLE)).toBe(LONG_TITLE);
+    for (const [text, key, title, shown] of [
+      [`Ship ${TASK}: Short`, TASK, "Short", "Short"],
+      ["Ship BBP-1: Cut…", "BBP-1", undefined, "Cut…"],
+      ["Ship BBP-1: Cut…", "BBP-1", "Renamed since", "Cut…"],
+      ["Ship BBP-1: Cut…", null, "Cut off", "Ship BBP-1: Cut…"],
+      ["Other BBP-1: Cut…", "BBP-1", "Cut off", "Other BBP-1: Cut…"],
     ] as const) {
-      expect(shipAskTitle(text, key, title)).toBe(text);
+      expect(shipAskTitle(text, key, title)).toBe(shown);
     }
   });
 });
 
 describe("ship ask layout, round 1", () => {
-  test("extra surfaces are detected", async () => {
+  test("extra boxes are detected", async () => {
     const slot = renderShip();
     const ask = await U.findId(slot, "captain-ship-ask");
     await U.findId(slot, "ship-work-summary");
-    expect(ask.className).toContain("rounded-lg border border-border p-3");
-    expect(nestedSurfaces(ask)).toEqual(["div.border"]);
     expect(EDGE.length).toBeGreaterThan(0);
     ask.classList.add(...EDGE);
     expect(nestedSurfaces(ask)).toEqual(["div.surface-edge"]);
-    ask.classList.remove(...EDGE, "border");
+    ask.classList.remove(...EDGE);
+    for (const box of ["border", "bg-muted/40", "p-3", "px-2.5"]) {
+      ask.classList.add(box);
+      expect(nestedSurfaces(ask)).toEqual([`div.${box}`]);
+      ask.classList.remove(box);
+    }
     // The title's and the action row's wrappers are covered too.
     U.byId(slot, "ship-title").parentElement!.classList.add("border");
     ask
@@ -299,29 +317,29 @@ describe("ship ask layout, round 1", () => {
     [
       "activeTasks restores a clipped title with one-line truncation and zero fallback reads",
       { text: clip(), taskTitle: LONG_TITLE },
-      FULL_SHIP,
+      LONG_TITLE,
       0,
       true,
     ],
     [
       "stored ship.taskTitle restores a clipped title without a read",
       { data: summary({ taskTitle: LONG_TITLE }), text: clip(), readTitle: LONG_TITLE },
-      FULL_SHIP,
+      LONG_TITLE,
       0,
       false,
     ],
     [
       "older asks without stored taskTitle fall back to shipTaskTitle",
       { text: clip(), readTitle: LONG_TITLE },
-      FULL_SHIP,
+      LONG_TITLE,
       1,
       false,
     ],
-    ["an uncut title reads nothing", {}, `Ship ${TASK}: Ship ask banner layout`, 0, false],
+    ["an uncut title reads nothing", {}, "Ship ask banner layout", 0, false],
     [
-      "a pre-rename Merge ask gets its whole title back under its own verb",
+      "a pre-rename Merge ask gets its whole title back too",
       { text: clip("Merge"), taskTitle: LONG_TITLE },
-      FULL_MERGE,
+      LONG_TITLE,
       0,
       false,
     ],
@@ -346,7 +364,7 @@ describe("ship ask layout, round 1", () => {
     await withMockTitleWidth(
       () => ({ scrollWidth: clipped ? 640 : 320, clientWidth: 320 }),
       async (notify) => {
-        const slot = renderShip({ text: FULL_SHIP });
+        const slot = renderShip({ text: `Ship ${TASK}: ${LONG_TITLE}` });
         const card = await U.findId(slot, "captain-needs-you");
         const more = await U.findBtn(slot, "More");
         expect(more.hidden).toBe(false);
@@ -371,18 +389,17 @@ describe("ship ask layout, round 1", () => {
     );
   });
 
-  test("an ask without a cached preview reserves its touch rows while it loads", async () => {
+  test("an ask without a cached preview reserves its rows while it loads", async () => {
     const slot = renderShip({
       data: summary(DIRECT),
       review: () => new Promise<never>(() => {}),
       legacy: true,
     });
-    const loading = await U.findId(slot, "ship-loading");
-    // The path line and the counts row; the links load in the action row.
-    expect(
-      [...loading.querySelectorAll("div")].filter((n) =>
-        n.className.includes("pointer-coarse:h-11"),
-      ),
-    ).toHaveLength(2);
+    const ask = await U.findId(slot, "captain-ship-ask");
+    expect(ask.getAttribute("aria-busy")).toBe("true");
+    // The layout test compares its height with the loaded one in Chromium.
+    expect(U.byId(slot, "ship-path-line").className).toContain("pointer-coarse:h-11");
+    for (const id of ["ship-path-line", "ship-work-summary", "ship-verification-strip"])
+      expect(U.byId(slot, id).querySelector(".animate-pulse"), id).not.toBeNull();
   });
 });

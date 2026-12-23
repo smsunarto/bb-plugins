@@ -225,7 +225,7 @@ export const makeShipAsk = (summary: ShipSummary | null, o: Partial<AskItem> = {
   makeAsk({
     askKind: "ship",
     text: `Ship ${o.task ?? "BBP-282"}: Ship ask banner layout`,
-    detail: "Review passed.",
+    detail: "",
     options: ["Ship", "Hold"],
     task: "BBP-282",
     since: Date.now() - 60_000,

@@ -438,17 +438,14 @@ test("a ship ask offers no Other…, shows its reviewable work, and opens diffs 
   });
   U.noBtns(slot, "Other…");
   // Slim preview renders immediately before shipReview resolves.
-  U.noText(card, "checks passed");
   const pathLine = U.byId(slot, "ship-path-line");
-  U.hasText(pathLine, "Ships PR #285 into main");
+  U.hasText(pathLine, /PR #285\s+into\s+main/u);
   const prLink = U.link(pathLine, "Open PR #285 on GitHub");
   // The same GitHub PR link the in-progress rows use: browser-owned, so bb opens github.com outside bb.
   expect(U.attr(prLink, "data-testid")).toBe("ship-pr-link");
   expectBrowserLink(prLink, PR_285_URL);
   expect(prLink.textContent).toBe("PR #285");
-  U.hasText(card, "Review passed · 1 round", "+135", "−42");
-  // A clean CI pass is the expected case, so the ask does not say it.
-  expect(U.queryId(slot, "ship-checks-badge")).toBeNull();
+  U.hasText(card, "Review passed · 1 round", /\d+ checks? passed/u, "+135", "−42");
   // The counts row has no commit count: View diff opens the PR in Source Control once live head matches.
   U.noText(U.byId(slot, "ship-work-summary"), /commit/u);
 
@@ -526,7 +523,7 @@ test("View diff on a PR opens Source Control only when live head matches; pendin
     [
       () => reviewOf(movedSummary, "moved"),
       async (slot: Slot) =>
-        U.hasText(await U.findId(slot, "ship-head-moved"), "showing reviewed aaaaaaa only"),
+        U.hasText(await U.findId(slot, "ship-head-moved"), "PR moved to bbbbbbb after this review"),
     ],
   ] as const) {
     await withSourceControl(async (taken) => {
@@ -1008,11 +1005,11 @@ test("a ship panel ignores implicit Enter, labels actions with tooltips, submits
 });
 
 test.each([
-  ["passed", null],
+  ["passed", "3 checks passed"],
   ["pending", "1/3 checks pending"],
   ["failed", "1 check failed (Test)"],
 ] as const)(
-  "ship ask says CI only when it is not a clean pass (%s) and keeps Ship primary, unrecommended, on failure",
+  "ship ask says what CI found (%s) and keeps Ship primary, unrecommended, on failure",
   async (status, expectedText) => {
     const summary = directShipSummary({
       reviewRounds: status === "passed" ? 2 : null,
@@ -1037,14 +1034,9 @@ test.each([
       U.byId(slot, "captain-ship-ask"),
       U.byId(slot, "ship-path-line"),
     ];
-    if (expectedText === null) {
-      expect(badge).toBeNull();
-      U.noText(askCard, "checks passed");
-    } else {
-      expect(badge?.getAttribute("data-check-status")).toBe(status);
-      U.hasText(badge!, expectedText);
-    }
-    U.hasText(pathLine, "Ships directly to main, no PR");
+    expect(badge?.getAttribute("data-check-status")).toBe(status);
+    U.hasText(badge!, expectedText);
+    U.hasText(pathLine, /^Direct to\s+main$/u);
     expect(within(pathLine).queryByRole("link")).toBeNull();
     if (status === "passed") {
       U.hasText(askCard, "Review passed · 2 rounds");
@@ -1084,7 +1076,7 @@ test.each([
       headMoved: { currentHead: "9".repeat(40), source: "branch" },
     }),
     "stale",
-    ["Branch moved to 9999999", "showing reviewed 1111111 only"],
+    ["Branch moved to 9999999 after this review", "at 1111111"],
     false,
   ],
   [
@@ -1102,7 +1094,6 @@ test.each([
 ] as const)("%s", async (_name, summary, badgeText, cardTexts, expectRetry) => {
   const { slot } = renderShipAsk(summary);
   const badge = await U.findId(slot, "ship-checks-badge");
-  expect(U.attr(badge, "data-check-stale")).toBe("true");
   U.hasText(badge, badgeText);
   if (cardTexts.length) U.hasText(U.byId(slot, "captain-ship-ask"), ...cardTexts);
   if (expectRetry) expect(U.btn(slot, "Retry")).toBeTruthy();
@@ -1124,7 +1115,6 @@ test("M7/L2/M3: shipReview error marks preview checks stale with visible reason,
   pending.reject(new Error("gh auth expired"));
   U.hasText(await U.findId(slot, "ship-error-reason"), "gh auth expired");
   const checksBadge = U.byId(slot, "ship-checks-badge");
-  expect(U.attr(checksBadge, "data-check-stale")).toBe("true");
   U.hasText(checksBadge, "stale");
   expect(slot.getAllByRole("button", { name: "Retry" }).length).toBeGreaterThanOrEqual(1);
   expectShipCautioned(slot);

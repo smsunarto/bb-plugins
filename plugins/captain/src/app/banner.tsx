@@ -109,7 +109,7 @@ import { cn } from "@bb-plugins/ui/utils";
 import { NO_INPUT } from "./collapsed-storage.ts";
 import { useOverviewOnOpen } from "./overview-default.ts";
 import { plural, useCaptainMutation, useCaptainQuery } from "./rpc-hooks.ts";
-import { ShipAskBody, ShipTitle, TitleWithTaskKey } from "./ship-ask.tsx";
+import { isShipAsk, ShipAskBody, ShipTitle, TitleWithTaskKey } from "./ship-ask.tsx";
 import { ShipLinkGroup } from "./ship-links-card.tsx";
 import { prefillText, useOtherDraft } from "./other-drafts.ts";
 import { itemTitle, revealSnoozed, SnoozeMenu, useDefer } from "./snooze.tsx";
@@ -593,16 +593,6 @@ function renderDetail(model: AskCardModel, content: string, onToggleGone: () => 
 function QueueBody({ model, onToggleGone }: { model: AskCardModel; onToggleGone: () => void }) {
   const { item } = model;
   const isPhone = useMediaQuery(PHONE_BANNER_QUERY);
-  if (model.kind === "ship" && item.kind === "ask") {
-    return (
-      <ShipAskBody
-        key={item.key}
-        captainId={model.captainId}
-        item={item}
-        review={model.shipReview}
-      />
-    );
-  }
   if (item.kind === "blocked" && (item.secret || item.sudo)) return renderFormRequestBody(item);
   const preview = renderSessionView(item, model, isPhone);
   if (!model.detail && !preview) return null;
@@ -611,6 +601,8 @@ function QueueBody({ model, onToggleGone }: { model: AskCardModel; onToggleGone:
       className={cn(
         "col-start-2 min-w-0 max-sm:col-span-2 max-sm:col-start-1",
         model.detail && "flex flex-col gap-2",
+        // The facts below take some of the height, so an image fits whole in what is left.
+        isShipAsk(item) && !model.full && "[--captain-image-max:min(11rem,20svh)]",
         isPlanAsk(item) && !model.full && "min-h-0",
       )}
     >
@@ -866,7 +858,7 @@ function RelatedNotesDisclosure({
         title={label}
         aria-label={label}
       >
-        {isPlanAsk(item) ? count : label}
+        {isPlanAsk(item) || isShipAsk(item) ? count : label}
       </summary>
       {open
         ? notes.map((note) => (
@@ -1107,6 +1099,8 @@ function renderCard(state: QueueState, props: QueueProps, activeModel: AskCardMo
       className={cn(
         FRAME_CLASS_NAME,
         !deck && isPlanAsk(current) && "max-sm:max-h-[min(510px,68dvh)]",
+        // Room for a reason's image above the facts, clear of the thread's own header.
+        !deck && isShipAsk(current) && "max-sm:[@media(min-height:641px)]:max-h-[min(540px,63dvh)]",
         !deck && "h-auto",
         deck
           ? "min-h-0 flex-1 rounded-none bg-popover focus-visible:outline-none"
@@ -1259,6 +1253,7 @@ function renderPanelHeading(
       >
         <Heading
           now={props.now}
+          headed={multiple || deck !== null}
           compact={!deck && multiple}
           model={card}
           related={preview && card.item.related?.length ? related : null}
@@ -1314,6 +1309,23 @@ function renderPanel(state: QueueState, props: QueueProps, card: AskCardModel) {
           <QueueBody model={card} onToggleGone={onToggleGone} />
         </div>
       </div>
+      {card.kind === "ship" && card.item.kind === "ask" ? (
+        // Below the scrolling reason, so what ships stays in view beside its answers.
+        <div
+          ref={observeBannerOverflow}
+          className={cn(
+            PANEL_SCROLL,
+            "shrink-0 [@media(max-height:640px)]:min-h-11 [@media(max-height:640px)]:shrink",
+          )}
+        >
+          <ShipAskBody
+            key={card.item.key}
+            captainId={card.captainId}
+            item={card.item}
+            review={card.shipReview}
+          />
+        </div>
+      ) : null}
       <div
         ref={observeBannerOverflow}
         data-captain-footer=""
@@ -2022,22 +2034,10 @@ export function bannerKind(item: QueueItem): BannerKind {
     : item.askKind;
 }
 
-function headerTitle(item: QueueItem): string {
-  const text = title(item);
-  if (item.kind === "ask" && item.askKind === "ship" && item.task !== null) {
-    const escapedTask = item.task.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
-    const taskPrefixRe = new RegExp(`^(?:Ship|Merge) ${escapedTask}: `, "u");
-    if (taskPrefixRe.test(text)) return text.replace(taskPrefixRe, "");
-    const pr = /^(?:Ship|Merge) PR #\d+\s+·\s+(.+)$/u.exec(text);
-    if (pr?.[1]) return pr[1];
-  }
-  return text;
-}
-
 const previewKind = (item: QueueItem) =>
   item.kind === "ask"
     ? item.askKind === "ship"
-      ? "ship"
+      ? BANNER_KIND_LABEL.ship
       : `${item.askKind} ask`
     : item.kind === "blocked"
       ? "paused crew"
@@ -2096,11 +2096,13 @@ function ActionMetadata({
   reads,
   now,
   related,
+  kindShown,
 }: {
   item: QueueItem;
   reads: QueueReads;
   now: number;
   related: ReactNode;
+  kindShown: boolean;
 }) {
   const supplied = "taskUrl" in item ? item.taskUrl : undefined;
   const href = item.task
@@ -2114,13 +2116,14 @@ function ActionMetadata({
       data-testid="captain-meta"
       className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground"
     >
-      <span className="truncate capitalize" title={previewKind(item)}>
-        {previewKind(item)}
-      </span>
+      {kindShown ? null : (
+        <span className="truncate first-letter:uppercase" title={previewKind(item)}>
+          {previewKind(item)}
+        </span>
+      )}
       {item.task && (
         <>
-          {" "}
-          ·{" "}
+          {kindShown ? null : " · "}
           {href ? (
             <TaskUrlLink
               href={href}
@@ -2157,6 +2160,7 @@ function compactMetadata(item: QueueItem, compact: boolean, reads: QueueReads) {
 }
 function Heading({
   related,
+  headed,
   now,
   compact,
   model,
@@ -2164,6 +2168,8 @@ function Heading({
   onToggleGone,
 }: {
   related: ReactNode;
+  /** The header above says which item this is. */
+  headed: boolean;
   now: number;
   compact: boolean;
   model: AskCardModel;
@@ -2223,23 +2229,37 @@ function Heading({
       ) : (
         headingText
       )}
-      {roomy && <ActionMetadata item={item} reads={reads} now={now} related={related} />}
-      {!item.related?.length && !isPlanAsk(item) ? (
+      {roomy && (
+        <ActionMetadata
+          item={item}
+          reads={reads}
+          now={now}
+          related={related}
+          kindShown={shipAsk && headed}
+        />
+      )}
+      {!item.related?.length && !isPlanAsk(item) && !shipAsk ? (
         <span className="truncate text-xs text-muted-foreground">{deliveryLabel(item)}</span>
       ) : null}
-      {reads.asksError !== undefined ? (
-        <span className="text-muted-foreground" title={reads.asksError}>
-          {ASKS_UNAVAILABLE}
-        </span>
-      ) : null}
-      {reads.crewError ? (
-        <span className="text-destructive" title={reads.crewError}>
-          crew not read
-        </span>
-      ) : null}
+      <ReadProblems reads={reads} />
     </div>
   );
 }
+
+const ReadProblems = ({ reads }: { reads: QueueReads }) => (
+  <>
+    {reads.asksError !== undefined ? (
+      <span className="text-muted-foreground" title={reads.asksError}>
+        {ASKS_UNAVAILABLE}
+      </span>
+    ) : null}
+    {reads.crewError ? (
+      <span className="text-destructive" title={reads.crewError}>
+        crew not read
+      </span>
+    ) : null}
+  </>
+);
 
 /** An ask's status while its answer is on the way to the Captain. */
 export function sendingText(answer: string | null): string {
@@ -2969,7 +2989,7 @@ function TriageHeader({
             className="min-w-0 flex-1 truncate font-medium"
             title={title(current) + " · " + previewMeta(current, now)}
           >
-            {full ? BANNER_KIND_LABEL[bannerKind(current)] : headerTitle(current)}
+            {full || isShipAsk(current) ? BANNER_KIND_LABEL[bannerKind(current)] : title(current)}
           </span>
           {laterChip}
           <span

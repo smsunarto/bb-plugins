@@ -30,7 +30,7 @@ import { observeBannerOverflow } from "./banner.tsx";
 import { shipTitleClipped } from "./ship-ask.tsx";
 import { revealSnoozed } from "./snooze.tsx";
 
-/** A task key long enough that the ship row's `Open <key>` link must clip on a phone. */
+/** A task key long enough that it must clip on a phone. */
 const LONG_TASK_KEY = "GAMESTUDIOPRODUCTIONMONOREPOFOUNDATIONSAUTHBRIDGE-13700";
 const SHIP_NO_KEY = "Approve deployment of the Convex P0 foundations and auth bridge to production";
 /** An option from before options were capped at 12 columns. */
@@ -141,6 +141,14 @@ const shows = (text: string | RegExp) =>
 const BANNER = PHONE_WIDTH - 32;
 const PANEL = PHONE_WIDTH;
 const { ASK, NOTE, TASK_TITLE, ROUTINES, PRESETS, STEPS, decision, ship, health } = F;
+const LONG_BRANCH = "release/2026-12-captain-banner-images-inline-in-the-text-and-flat-ship";
+const LONG_SHIP: ShipSummary = A.makeShipSummary({
+  targetBranch: LONG_BRANCH,
+  pr: { ...A.makeShipSummary().pr!, number: 1_234_567 },
+  files: Array.from({ length: 128 }, (_, i) => A.fileChange(`src/f${i}.ts`, 1, 1)),
+  totalAdditions: 12_953,
+  totalDeletions: 10_078,
+});
 
 const bSurf = (
   label: string,
@@ -344,10 +352,21 @@ const SURFACES: Surface[] = [
     crewSession,
   ),
 
-  ...(["unknown", "matched"] as const).map((liveHead) =>
-    bSurf("head " + liveHead, { asks: [ship] }, new RegExp("Head " + liveHead), [], undefined, {
-      shipReview: () => ({ summary: F.failedChecksSummary, liveHead, unavailableReason: null }),
+  bSurf("head unknown", { asks: [ship] }, /Head not checked/u, [], undefined, {
+    shipReview: () => ({
+      summary: F.failedChecksSummary,
+      liveHead: "unknown",
+      unavailableReason: null,
     }),
+  }),
+  // Every name a ship ask shows, longer than its line.
+  bSurf(
+    "ship ask, long names",
+    { asks: [{ ...ship, task: LONG_TASK_KEY, ship: toShipPreview(LONG_SHIP) }] },
+    /PR #1234567/u,
+    [LONG_BRANCH],
+    undefined,
+    { shipReview: () => ({ summary: LONG_SHIP, liveHead: "matched", unavailableReason: null }) },
   ),
   bSurf("grouped", grouped, ASK, [], expandNotes),
   ovSurf(
@@ -373,9 +392,13 @@ const SURFACES: Surface[] = [
     [],
     expandNotes,
   ),
-  bSurf("stale head", { asks: [ship] }, /Head moved/u, [], undefined, {
+  bSurf("stale head", { asks: [ship] }, /PR moved to/u, [], undefined, {
     shipReview: () => ({
-      summary: { ...F.failedChecksSummary, checksStale: true },
+      summary: {
+        ...F.failedChecksSummary,
+        checksStale: true,
+        headMoved: { currentHead: "e".repeat(40), source: "pr" },
+      },
       liveHead: "moved",
       unavailableReason: null,
     }),
@@ -455,7 +478,7 @@ const SURFACES: Surface[] = [
     "ship ask, review link falls back to a long task",
     { asks: [{ ...ship, task: LONG_TASK_KEY, messageSeq: null }] },
     /Convex P0/u,
-    [`Open ${LONG_TASK_KEY}`, LONG_TASK_KEY],
+    [LONG_TASK_KEY],
   ),
   bSurf("an answer sending", { asks: [{ ...decision, answer: TASK_TITLE }] }, /Sending/u, [
     `Answered "${TASK_TITLE.slice(0, 20)}`,
@@ -681,7 +704,7 @@ const SURFACES: Surface[] = [
 ];
 
 /** The reviewer's ship title that Chromium overflows by one pixel at some width. */
-const OFF_BY_ONE = "Ship GAMESTUDIO-137: update release plan audit";
+const OFF_BY_ONE = "update release plan audit";
 const OFF_BY_ONE_KEY = "ship title, off by one";
 
 let tailwindCompiler: ReturnType<typeof compileTailwind> | undefined;
@@ -802,7 +825,10 @@ beforeAll(async () => {
   for (const surface of SURFACES) markup.set(surface.name, await surface.html());
   markup.set(
     OFF_BY_ONE_KEY,
-    await capture(renderBanner({ asks: [{ ...ship, text: OFF_BY_ONE }] }), () => shows(OFF_BY_ONE)),
+    await capture(
+      renderBanner({ asks: [{ ...ship, text: `Ship ${ship.task}: ${OFF_BY_ONE}` }] }),
+      () => shows(OFF_BY_ONE),
+    ),
   );
   css = (await compileCss([...markup.values()].join("\n"))) + CONTROLS_CSS;
   browser = await chromium.launch();
@@ -958,6 +984,7 @@ const SHIP_SURFACES = [
   ["banner: ship ask", true],
   ["banner: ship ask, two checks failed", false],
   ["banner: ship ask, preview loading", true],
+  ["banner: ship ask, long names", true],
   ["banner: ship ask, a link leads", true],
   ["Overview tab: a ship ask open", true],
   ["Overview tab: a ship ask with a third option open", true],
@@ -1442,10 +1469,11 @@ describe("ship ask placeholders reserve the loaded height", () => {
     const el = await U.findId(slot, "captain-ship-ask");
     if (state === "loaded")
       await waitFor(() =>
-        expect(el.querySelector("[data-testid=ship-work-summary]")).not.toBeNull(),
+        expect(el.querySelector("[data-testid=ship-checks-badge]")).not.toBeNull(),
       );
-    else await U.findId(slot, "ship-loading");
-    const html = el.outerHTML;
+    else expect(el.getAttribute("aria-busy")).toBe("true");
+    // With the container its rows measure.
+    const html = el.parentElement!.outerHTML;
     cleanup();
     return html;
   }
@@ -1652,6 +1680,54 @@ describe.each([
       );
     }
   });
+});
+
+test("a ship ask's facts stay in view under a long reason: two lines, or three on a phone", async () => {
+  const detail = `${PAIR}\n\n${"One more line of the reason.\n\n".repeat(12)}`;
+  const body = await capture(renderBanner({ asks: [{ ...ship, detail }] }, A.imageRpc), (slot) =>
+    U.findId(slot, "ship-checks-badge"),
+  );
+  const style = (await compileCss(body)) + CONTROLS_CSS + TOUCH_TYPE;
+  for (const [width, height, lines] of [
+    [1280, 900, 2],
+    [390, 844, 3],
+    [360, 740, 3],
+  ] as const) {
+    await withRenderedPage(
+      {
+        viewport: { width, height },
+        touch: width < 640,
+        html: pageHtml(style, body, Math.min(width - 32, 720)),
+      },
+      async (page) => {
+        const seen = await page.evaluate(() => {
+          const box = (selector: string) =>
+            document.querySelector(selector)!.getBoundingClientRect();
+          const facts = document.querySelector("[data-testid=captain-ship-ask]")!;
+          const middles = [...facts.querySelectorAll("[data-testid], button")]
+            .filter((el) => el.querySelector("[data-testid]") === null)
+            .map((el) => el.getBoundingClientRect())
+            .map((rect) => Math.round((rect.top + rect.height / 2) / 8));
+          const reason = document.querySelector("[data-captain-body]")!;
+          return {
+            lines: new Set(middles).size,
+            // The scroller above the facts ends before them, and the answers start after.
+            above: box("[data-captain-body]").bottom <= box("[data-testid=captain-ship-ask]").top,
+            below: box("[data-testid=captain-ship-ask]").bottom <= box("[data-captain-footer]").top,
+            whole: facts.closest("[data-overflow]") === null,
+            scrolls: reason.scrollHeight > reason.clientHeight && reason.clientHeight > 100,
+          };
+        });
+        expect(seen, `${width}`).toEqual({
+          lines,
+          above: true,
+          below: true,
+          whole: true,
+          scrolls: true,
+        });
+      },
+    );
+  }
 });
 
 test("tall, wide and tiny images keep a readable, pressable box", async () => {

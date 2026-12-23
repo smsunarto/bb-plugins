@@ -47,7 +47,7 @@ import {
   useDismiss,
   DismissRefusalBar,
 } from "./banner-dismiss.tsx";
-import { ShipAskBody } from "./ship-ask.tsx";
+import { ShipAskBody, shipAskTitle } from "./ship-ask.tsx";
 import { NoteFooter } from "./banner-notes.tsx";
 import {
   ActionButton,
@@ -74,7 +74,7 @@ import { cn } from "@bb-plugins/ui/utils";
 import { Preview } from "./preview.tsx";
 import { NewRoutineButton, RoutinesBody } from "./routines.tsx";
 import { useOtherDraft } from "./other-drafts.ts";
-import { SnoozedList, useOnRevealSnoozed } from "./snooze.tsx";
+import { itemTitle, SnoozedList, useOnRevealSnoozed } from "./snooze.tsx";
 import { TaskRow } from "./task-status.tsx";
 import { SurfaceLive } from "./elapsed.tsx";
 
@@ -587,9 +587,10 @@ function AskRow({
   const open = openAskStore.use(captainId) === item.key;
   const panel = useId();
   const sending = isSending(item);
-  const title = item.kind === "ask" || item.kind === "note" ? item.text : item.title;
+  const ship = item.kind === "ask" && item.askKind === "ship";
+  const title = ship ? shipAskTitle(item.text, item.task, item.ship?.taskTitle) : itemTitle(item);
   const sub = [
-    deliveryLabel(item),
+    ship ? null : deliveryLabel(item),
     item.task,
     sending ? "Sending…" : BANNER_KIND_LABEL[bannerKind(item)],
   ]
@@ -788,9 +789,7 @@ function Answer({
       className="flex min-w-0 flex-col gap-2 ps-8 pe-2 pb-2 text-xs outline-none"
       data-testid="captain-overview-answer"
     >
-      {item.kind === "ask" && item.askKind === "ship" ? (
-        <ShipAskBody item={item} captainId={captainId} review={review} />
-      ) : detail ? (
+      {detail ? (
         <div data-captain-prose="" className="contents">
           <ItemText
             captainId={captainId}
@@ -798,6 +797,9 @@ function Answer({
             className="min-w-0 text-xs leading-4 text-muted-foreground [--foreground:var(--muted-foreground)]"
           />
         </div>
+      ) : null}
+      {item.kind === "ask" && item.askKind === "ship" ? (
+        <ShipAskBody item={item} captainId={captainId} review={review} />
       ) : null}
       {isStepsAsk(item) && !sending ? (
         <GuidedSteps item={item} later={closeLater} onError={setError} />

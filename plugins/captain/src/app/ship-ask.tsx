@@ -8,7 +8,7 @@
 import { parsePullRequestUrl, requestPullRequestReview } from "@bb-plugins/review-request";
 import { useBbNavigate } from "@get-bb/plugin-sdk/app";
 import { useId, useMemo, useRef, useState, type ReactNode } from "react";
-import type { AskItem } from "../contract/queue.ts";
+import type { AskItem, QueueItem } from "../contract/queue.ts";
 import {
   FULL_SHA_RE,
   githubCompareUrl,
@@ -18,7 +18,6 @@ import {
   type ShipReviewResult,
   type ShipSummary,
 } from "../contract/ship.ts";
-import { ItemText } from "./item-text.tsx";
 import { BannerButton, DisclosureToggle, StillSkeleton } from "./banner-dismiss.tsx";
 import { TAP, TEXT_ACTION_PRESS, useDisclosureToggle } from "./banner-tokens.ts";
 import { plural, useCaptainQuery } from "./rpc-hooks.ts";
@@ -26,26 +25,26 @@ import { GithubPrLink } from "./ship-links-card.tsx";
 import { Icon } from "@bb-plugins/ui/icon";
 import { cn } from "@bb-plugins/ui/utils";
 
-/** `Ship KEY: ` or a pre-rename ask's `Merge KEY: `: the verb the server wrote. */
-const SHIP_TEXT_VERB = /^(Ship|Merge) /u;
+export const isShipAsk = (item: QueueItem) => item.kind === "ask" && item.askKind === "ship";
 
 /**
- * The ship ask's title in full. The server cuts `Ship KEY: <title>` (before
- * the rename, `Merge KEY: <title>`) to an ask's 80 characters with a trailing
- * `…`; given that task's whole title, and when the cut text is its start,
- * show the whole one under the same verb.
+ * What a ship ask is about: its task's title. The server writes `Ship KEY: <title>` (before
+ * the rename, `Merge KEY: <title>`), and the line under the title already says it is a ship
+ * ask and names the task. It also cuts that to an ask's 80 characters with a trailing `…`;
+ * given the task's whole title, and when the cut text is its start, show the whole one.
  */
 export function shipAskTitle(
   text: string,
   taskKey: string | null,
-  taskTitle: string | null | undefined,
+  taskTitle?: string | null,
 ): string {
-  if (taskKey === null || taskTitle == null || !text.endsWith("…")) return text;
-  const verb = SHIP_TEXT_VERB.exec(text)?.[1];
-  if (verb === undefined) return text;
-  const full = `${verb} ${taskKey}: ${taskTitle.replace(/\s+/gu, " ").trim()}`;
-  const cut = text.slice(0, -1).trimEnd();
-  return full.length > cut.length && full.startsWith(cut) ? full : text;
+  const prefix = [`Ship ${taskKey}: `, `Merge ${taskKey}: `].find((verb) => text.startsWith(verb));
+  if (prefix === undefined) return text;
+  const own = text.slice(prefix.length);
+  if (taskTitle == null || !own.endsWith("…")) return own;
+  const full = taskTitle.replace(/\s+/gu, " ").trim();
+  const cut = own.slice(0, -1).trimEnd();
+  return full.length > cut.length && full.startsWith(cut) ? full : own;
 }
 
 /** The title is cut: any overflow, even one pixel, hides text that only More shows. */
@@ -93,7 +92,7 @@ export function ShipTitle(props: {
 }) {
   const { captainId, askId, text, taskKey, activeTitle, onToggleGone } = props;
   const fromKnown = shipAskTitle(text, taskKey, activeTitle);
-  const needsRead = fromKnown === text && taskKey !== null && text.endsWith("…");
+  const needsRead = taskKey !== null && fromKnown.endsWith("…");
   const input = useMemo(() => ({ captainId, askId }), [captainId, askId]);
   const read = useCaptainQuery("shipTaskTitle", input, needsRead);
   const shown = needsRead ? shipAskTitle(text, taskKey, read.data?.title) : fromKnown;
@@ -207,229 +206,220 @@ function isLiveHeadMatched(review: ShipReviewQueryState, summary: ShipSummary | 
   );
 }
 
-function ShipPreviewBody(props: {
-  captainId: string;
-  preview: ShipSummary | ShipPreview;
-  liveHeadMatched: boolean;
-  freshness: string;
-  errorMessage: string | null;
-  openUrl: (url: string) => boolean;
-  onRetry: () => void;
-}) {
-  const { captainId, preview, liveHeadMatched, errorMessage, openUrl, onRetry } = props;
-  const commitCount = "commits" in preview ? preview.commits.length : preview.commitCount;
-  const fileCount = "files" in preview ? preview.files.length : preview.fileCount;
-  const hasChanges = commitCount > 0 || fileCount > 0;
-  const onOpenDiff = buildDiffOpener(captainId, preview, liveHeadMatched, openUrl);
-  return (
-    <>
-      <div className={GROUP} data-ship-group="where">
-        <ShipHeaderLine summary={preview} />
-      </div>
-      <div className={GROUP} data-ship-group="evidence">
-        <VerificationStrip
-          freshness={props.freshness}
-          summary={preview}
-          errorMessage={errorMessage}
-          onRetry={onRetry}
-        />
-        {/* The banner's head-moved warning: a tinted line among the evidence, not a nested box. */}
-        {preview.headMoved !== null ? (
-          <p
-            className="m-0 flex min-w-0 items-start gap-1.5 text-xs leading-snug text-warning-text"
-            data-testid="ship-head-moved"
-          >
-            <Icon name="AlertTriangle" aria-hidden className="mt-0.5 size-3.5 shrink-0" />
-            <span className="min-w-0 break-words">
-              {preview.headMoved.source === "pr" ? "PR" : "Branch"} moved to{" "}
-              <code className="font-mono">{shortSha(preview.headMoved.currentHead)}</code>
-              {fileCount > 0
-                ? ` · showing reviewed ${shortSha(preview.head)} only`
-                : ` · reviewed ${shortSha(preview.head)} needs re-review`}
-            </span>
-          </p>
-        ) : null}
-        {/* What changed, on one line at every width: the file count, the line totals, and View diff (delegated to Source Control's PR Review tab or GitHub compare). */}
-        {hasChanges ? (
-          <div
-            className="flex min-w-0 items-center justify-between gap-2 text-xs tabular-nums"
-            data-testid="ship-work-summary"
-          >
-            <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-0.5 text-muted-foreground">
-              <span>
-                {fileCount}
-                {preview.filesTruncated ? "+" : ""} {fileCount === 1 ? "file" : "files"}
-              </span>
-              <span className="inline-flex items-center gap-1.5 font-mono">
-                <span className="text-success-foreground">+{preview.totalAdditions}</span>
-                <span className="text-destructive-text">−{preview.totalDeletions}</span>
-              </span>
-            </div>
-            {onOpenDiff !== null ? (
-              <BannerButton
-                action
-                tone="muted"
-                className="-mr-1.5 h-6 shrink-0 gap-1 px-1.5 text-xs hover:text-foreground"
-                onClick={onOpenDiff}
-              >
-                <Icon name="FileDiff" aria-hidden className="size-3.5!" />
-                <span>View diff</span>
-              </BannerButton>
-            ) : null}
-          </div>
-        ) : errorMessage !== null ? (
-          <UnavailableRow message={errorMessage} onRetry={onRetry} />
-        ) : (
-          <p className="m-0 text-xs leading-snug text-muted-foreground">
-            No file changes between <code className="font-mono">{preview.targetBranch}</code> and{" "}
-            <code className="font-mono">{shortSha(preview.head)}</code>.
-          </p>
-        )}
-      </div>
-    </>
-  );
+/**
+ * What ships, how much of it at which head, and its diff: one line, or two in a narrow card,
+ * where the size and the head go under what ships. The review and the checks take the next line.
+ */
+const FACTS =
+  "grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 @lg:grid-cols-[minmax(0,1fr)_auto_auto]";
+/** The row that holds the PR link and View diff: 44px on touch. */
+const ACTION_ROW = "h-5 pointer-coarse:h-11";
+
+/** What is known of a ship ask: its live review, else what was stored with it, else its verdict. */
+function readFacts(item: AskItem, review: ShipReviewQueryState) {
+  const summary = review.data?.summary ?? null;
+  const preview = summary ?? item.ship ?? null;
+  const loading = preview === null && review.data === undefined && review.error === null;
+  const missing = preview === null && !loading ? "Ship review details unavailable" : null;
+  return {
+    preview,
+    loading,
+    error:
+      review.error?.message ??
+      review.data?.unavailableReason ??
+      preview?.unavailableReason ??
+      missing,
+    head: preview?.head ?? item.head ?? null,
+    verdict: preview?.verdict ?? item.verdict ?? null,
+    headMatched: isLiveHeadMatched(review, summary),
+    headUnknown: !review.isFetching && review.data?.liveHead === "unknown",
+  };
 }
 
-function headFreshness(review: ShipReviewQueryState) {
-  if (review.isFetching) return "refreshing";
-  return review.error ? "unknown" : (review.data?.liveHead ?? "unknown");
-}
+/**
+ * The facts of a ship ask, straight on the panel. The title, the line under it and the
+ * footer say the rest, so each is here once: what ships and where, at which reviewed head,
+ * its size, the review and the checks. Trouble adds a line of its own.
+ */
 export function ShipAskBody(props: {
   captainId: string;
   item: AskItem;
   review: ShipReviewQueryState;
 }) {
   const { captainId, item, review } = props;
-  const navigate = useBbNavigate();
-  const summary = review.data?.summary ?? null;
-  const preview = summary ?? item.ship ?? null;
-  const liveHeadMatched = isLiveHeadMatched(review, summary);
-  const loading = preview === null && review.data === undefined && review.error === null;
-  const errorMessage =
-    review.error?.message ?? review.data?.unavailableReason ?? preview?.unavailableReason ?? null;
-  const head = preview?.head ?? item.head ?? null;
-  const verdict = preview?.verdict ?? item.verdict ?? null;
+  const { openUrl } = useBbNavigate();
+  const facts = readFacts(item, review);
+  const { preview, loading, error, head } = facts;
+  const openDiff = buildDiffOpener(captainId, preview, facts.headMatched, openUrl);
   const onRetry = () => void review.refetch();
-
   return (
-    <div
-      className="col-start-2 flex min-w-0 flex-col gap-3 rounded-lg border border-border p-3 wrap-anywhere"
-      data-testid="captain-ship-ask"
-      data-ship-head={head ?? undefined}
-    >
-      {item.detail ? (
-        <div data-captain-prose="" className="text-sm leading-relaxed">
-          <ItemText captainId={captainId} content={item.detail} />
+    <div className="@container col-start-2 min-w-0 max-sm:col-span-2 max-sm:col-start-1">
+      <div
+        className="flex min-w-0 flex-col gap-1 text-xs leading-5 text-muted-foreground"
+        data-testid="captain-ship-ask"
+        data-ship-head={head ?? undefined}
+        aria-busy={loading}
+        aria-label={loading ? "Loading ship review" : undefined}
+      >
+        <div className={FACTS}>
+          <div className={cn("flex min-w-0 items-center", ACTION_ROW)} data-testid="ship-path-line">
+            {loading ? (
+              <StillSkeleton className="h-3 w-32" />
+            ) : (
+              <ShipPath preview={preview} direct={item.shipPath === "direct"} />
+            )}
+          </div>
+          <div
+            className="flex h-5 min-w-0 items-center gap-2 tabular-nums @max-lg:col-span-2 @max-lg:row-start-2"
+            data-testid="ship-work-summary"
+          >
+            {loading ? <StillSkeleton className="h-3 w-28" /> : null}
+            {preview ? <ShipSize preview={preview} known={error === null} /> : null}
+            {head !== null ? (
+              <span className="shrink-0">
+                at{" "}
+                <span className="font-mono" title={head} data-testid="ship-head-sha">
+                  {shortSha(head)}
+                </span>
+              </span>
+            ) : null}
+          </div>
+          {loading ? <StillSkeleton className="h-3 w-[4.5rem]" /> : null}
+          {openDiff ? (
+            <BannerButton
+              action
+              tone="muted"
+              className="-mr-1.5 h-5 shrink-0 gap-1 px-1.5 text-xs hover:text-foreground"
+              onClick={openDiff}
+            >
+              <Icon name="FileDiff" aria-hidden className="size-3.5!" />
+              <span>View diff</span>
+            </BannerButton>
+          ) : null}
         </div>
-      ) : null}
-      {loading ? (
-        <ShipSkeleton head={head} verdict={verdict} isPr={item.shipPath === "pr"} />
-      ) : preview !== null ? (
-        <ShipPreviewBody
-          captainId={captainId}
-          preview={preview}
-          liveHeadMatched={liveHeadMatched}
-          freshness={headFreshness(review)}
-          errorMessage={errorMessage}
-          openUrl={navigate.openUrl}
-          onRetry={onRetry}
-        />
-      ) : (
-        <UnavailableRow
-          message={errorMessage ?? "Ship review details unavailable"}
-          onRetry={onRetry}
-        />
-      )}
+        <ShipStatuses {...facts} onRetry={onRetry} />
+        {error ? (
+          <div className="flex min-w-0 items-center gap-2 text-warning-text">
+            <p
+              data-captain-prose=""
+              className="m-0 min-w-0 wrap-anywhere"
+              data-testid="ship-error-reason"
+            >
+              {error}
+            </p>
+            <Retry onRetry={onRetry} />
+          </div>
+        ) : null}
+      </div>
     </div>
   );
 }
 
-/** One group of related lines: 4px inside, with more room between groups on desktop. */
-const GROUP = "flex min-w-0 flex-col gap-1";
-
-const RetryGhostButton = ({ onRetry, className }: { onRetry: () => void; className?: string }) => (
+const Retry = ({ onRetry }: { onRetry: () => void }) => (
   <BannerButton
     action
     tone="muted"
-    className={cn("h-6 shrink-0 px-1.5", className)}
+    className={cn(TAP, "h-5 shrink-0 px-1.5 text-xs")}
     onClick={onRetry}
   >
-    <span className="truncate" title="Retry">
-      Retry
-    </span>
+    Retry
   </BannerButton>
 );
 
-/**
- * Where the ask ships: the path in words with the reviewed short sha, and for
- * a PR its title on the next line. Each is one line that truncates, its whole
- * text in its tooltip.
- */
-function ShipHeaderLine({ summary }: { summary: ShipSummary | ShipPreview }) {
-  const { path, pr, targetBranch, head } = summary;
-  const isDirect = path === "direct";
-  const showPr = !isDirect && pr !== null;
-  const where = showPr
-    ? `Ships PR #${pr.number} into ${targetBranch}`
-    : isDirect
-      ? `Ships directly to ${targetBranch}, no PR`
-      : `Target ${targetBranch}`;
-  const headerTitle = `${where} · ${shortSha(head)}${showPr && pr.state === "draft" ? " · Draft" : ""}`;
+/** The review and the checks on one line, then a head that moved since. */
+function ShipStatuses(props: ReturnType<typeof readFacts> & { onRetry: () => void }) {
+  const { preview, loading, error, headUnknown } = props;
+  const verdict = formatVerdict(props.verdict);
+  const rounds = verdict?.tone === "success" ? preview?.reviewRounds : null;
+  const stale = preview !== null && (preview.checksStale || error !== null);
+  const moved = preview?.headMoved;
   return (
-    <div
-      className="flex min-w-0 flex-col gap-0.5 text-xs leading-snug"
-      data-testid="ship-path-line"
-    >
-      {/*
-        On touch every path line is a 44px row, the PR link's target height,
-        so a PR and a direct ship space their lines alike.
-      */}
-      <div className="flex min-w-0 items-center pointer-coarse:min-h-11">
-        <p className="m-0 min-w-0 truncate text-foreground" title={headerTitle}>
-          {showPr ? (
-            <>
-              Ships{" "}
-              <GithubPrLink
-                pr={pr}
-                data-testid="ship-pr-link"
-                className={cn(
-                  TAP,
-                  TEXT_ACTION_PRESS,
-                  "inline-flex items-center rounded-sm font-mono font-medium tabular-nums underline underline-offset-2 decoration-muted-foreground/50 hover:decoration-foreground",
-                )}
-                title={`Open PR #${pr.number} on GitHub: ${pr.title}`}
-              />{" "}
-              into <code className="font-mono">{targetBranch}</code>
-            </>
-          ) : isDirect ? (
-            <>
-              Ships directly to <code className="font-mono">{targetBranch}</code>, no PR
-            </>
-          ) : (
-            <>
-              Target <code className="font-mono">{targetBranch}</code>
-            </>
-          )}
-          <span className="text-muted-foreground">
-            {" · "}
-            <span className="font-mono" title={head} data-testid="ship-head-sha">
-              {shortSha(head)}
-            </span>
-            {showPr && pr.state === "draft" ? " · Draft" : null}
-          </span>
-        </p>
+    <>
+      <div
+        className="flex min-w-0 flex-wrap items-center gap-x-3"
+        data-testid="ship-verification-strip"
+      >
+        {verdict ? (
+          <Status {...verdict} data-testid="ship-verdict">
+            {rounds ? <span className="@max-lg:hidden"> · {plural(rounds, "round")}</span> : null}
+          </Status>
+        ) : null}
+        {loading ? <StillSkeleton className="h-3 w-24" /> : null}
+        {preview ? (
+          <Status
+            {...formatChecks(preview.checks, stale, preview.checksCapturedAt)}
+            data-testid="ship-checks-badge"
+            data-check-status={preview.checks.status}
+          />
+        ) : null}
+        {headUnknown && !error ? (
+          <Status tone="warning" icon="AlertTriangle" label="Head not checked" />
+        ) : null}
+        {!error && (stale || preview?.checks.status === "unavailable") ? (
+          <Retry onRetry={props.onRetry} />
+        ) : null}
       </div>
-      {showPr ? (
-        <p
-          dir="auto"
-          title={pr.title}
-          className="m-0 min-w-0 truncate text-muted-foreground"
-          data-testid="ship-pr-title"
-        >
-          {pr.title}
-        </p>
+      {moved ? (
+        <Status
+          tone="warning"
+          icon="AlertTriangle"
+          label={`${moved.source === "pr" ? "PR" : "Branch"} moved to ${shortSha(moved.currentHead)} after this review`}
+          data-testid="ship-head-moved"
+        />
       ) : null}
-    </div>
+    </>
+  );
+}
+
+/** What ships and where. The branch gives way first; the row's tooltip holds it whole. */
+function ShipPath(props: { preview: ShipSummary | ShipPreview | null; direct: boolean }) {
+  const { preview } = props;
+  if (preview === null)
+    return <span className="truncate">{props.direct ? "Direct ship" : "Pull request"}</span>;
+  const { pr, targetBranch } = preview;
+  const direct = preview.path === "direct";
+  const draft = pr?.state === "draft";
+  return (
+    <span className="flex min-w-0 items-center gap-1 text-foreground">
+      {!direct && pr ? (
+        <>
+          {draft ? "Draft " : null}
+          <GithubPrLink
+            pr={pr}
+            data-testid="ship-pr-link"
+            className={cn(
+              TAP,
+              TEXT_ACTION_PRESS,
+              "inline-flex shrink-0 items-center rounded-sm font-medium tabular-nums underline underline-offset-2 decoration-muted-foreground/50 hover:decoration-foreground",
+            )}
+            title={`Open PR #${pr.number} on GitHub: ${pr.title}`}
+          />{" "}
+        </>
+      ) : null}
+      <span className="shrink-0">{direct ? "Direct to" : pr ? "into" : "Into"}</span>{" "}
+      <span className="min-w-0 truncate font-mono" title={targetBranch}>
+        {targetBranch}
+      </span>
+    </span>
+  );
+}
+
+/** How big the change is. `known`: the review was read, so no files means none changed. */
+function ShipSize({ preview, known }: { preview: ShipSummary | ShipPreview; known: boolean }) {
+  const files = "files" in preview ? preview.files.length : preview.fileCount;
+  const commits = "commits" in preview ? preview.commits.length : preview.commitCount;
+  if (files === 0 && commits === 0) return known ? <span>No file changes</span> : null;
+  return (
+    <>
+      <span>
+        {files}
+        {preview.filesTruncated ? "+" : ""} {files === 1 ? "file" : "files"}
+      </span>
+      <span className="inline-flex items-center gap-1.5 font-mono">
+        <span className="text-success-foreground">+{preview.totalAdditions}</span>
+        <span className="text-destructive-text">−{preview.totalDeletions}</span>
+      </span>
+    </>
   );
 }
 
@@ -448,85 +438,34 @@ const TONE_CLASS: Record<StatusTone, string> = {
   muted: "text-muted-foreground",
 };
 
-/** Review verdict and any CI trouble as tinted icon-and-text statuses, not pills. */
-function VerificationStrip(props: {
-  freshness: string;
-  summary: ShipSummary | ShipPreview;
-  errorMessage: string | null;
-  onRetry: () => void;
-}) {
-  const { summary, errorMessage, onRetry } = props;
-  const verdictStatus = formatVerdict(summary.verdict, summary.reviewRounds);
-  const effectiveStale = summary.checksStale || errorMessage !== null;
-  // CI needs saying only when it is not a clean pass: a fresh all-passed result
-  // is the expected case, so the ask drops it. Failing, pending, stale, missing
-  // and unavailable checks still show, since those are why Ship is not recommended.
-  // The label and its per-check tooltip are built only for a badge that shows.
-  const checkStatus =
-    summary.checks.status !== "passed" || effectiveStale
-      ? formatChecks(summary.checks, effectiveStale, summary.checksCapturedAt)
-      : null;
-  const showRetry = summary.checks.status === "unavailable" || effectiveStale;
-  const freshness = `Head ${props.freshness} · CI ${effectiveStale ? "stale" : summary.checks.status}${summary.checksCapturedAt == null ? "" : " · " + new Date(summary.checksCapturedAt).toLocaleString()}`;
+type StatusDisplay = { tone: StatusTone; icon: string; label: string; tooltip?: string };
+
+/** One fact's state as a tinted icon and text, on one line; the tooltip leads with it whole. */
+function Status({
+  tone,
+  icon,
+  label,
+  tooltip,
+  children,
+  ...rest
+}: StatusDisplay & { children?: ReactNode; "data-testid"?: string; "data-check-status"?: string }) {
   return (
-    <div className="flex min-w-0 flex-col gap-1" data-testid="ship-verification-strip">
-      <span className="truncate text-xs" title={freshness}>
-        {freshness}
+    <span
+      {...rest}
+      className={cn("inline-flex max-w-full min-w-0 items-center gap-1", TONE_CLASS[tone])}
+      title={tooltip === undefined ? label : `${label}\n${tooltip}`}
+    >
+      <Icon name={icon} aria-hidden className="size-3.5 shrink-0" />
+      <span className="min-w-0 truncate">
+        {label}
+        {children}
       </span>
-      <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs leading-snug">
-        {verdictStatus !== null ? (
-          <span
-            className={cn("inline-flex min-w-0 items-center gap-1", TONE_CLASS[verdictStatus.tone])}
-            data-testid="ship-verdict"
-          >
-            <Icon name={verdictStatus.icon} aria-hidden className="size-3.5 shrink-0" />
-            <span>{verdictStatus.label}</span>
-          </span>
-        ) : null}
-        {checkStatus !== null ? (
-          <span
-            className={cn(
-              "inline-flex max-w-full min-w-0 items-center gap-1",
-              TONE_CLASS[checkStatus.tone],
-            )}
-            // The label truncates, so the tooltip leads with it whole.
-            title={
-              checkStatus.tooltip === undefined
-                ? checkStatus.label
-                : `${checkStatus.label}\n${checkStatus.tooltip}`
-            }
-            data-testid="ship-checks-badge"
-            data-check-status={summary.checks.status}
-            data-check-stale={effectiveStale ? "true" : undefined}
-          >
-            <Icon name={checkStatus.icon} aria-hidden className="size-3.5 shrink-0" />
-            <span className="min-w-0 truncate">{checkStatus.label}</span>
-          </span>
-        ) : null}
-        {showRetry ? <RetryGhostButton onRetry={onRetry} className="min-h-11 min-w-14" /> : null}
-      </div>
-      {errorMessage !== null ? (
-        <p className="m-0 text-xs leading-snug text-warning-text" data-testid="ship-error-reason">
-          {errorMessage}
-        </p>
-      ) : null}
-    </div>
+    </span>
   );
 }
 
-type StatusDisplay = { tone: StatusTone; icon: string; label: string; tooltip?: string };
-
-function formatVerdict(
-  verdict: ShipSummary["verdict"],
-  rounds: number | null,
-): StatusDisplay | null {
-  if (verdict === "passed") {
-    return {
-      tone: "success",
-      icon: "Check",
-      label: rounds === null ? "Review passed" : `Review passed · ${plural(rounds, "round")}`,
-    };
-  }
+function formatVerdict(verdict: ShipSummary["verdict"]): StatusDisplay | null {
+  if (verdict === "passed") return { tone: "success", icon: "Check", label: "Review passed" };
   return verdict === "skipped"
     ? { tone: "warning", icon: "AlertTriangle", label: "Review skipped" }
     : null;
@@ -590,78 +529,4 @@ function formatChecks(
     label: `${base.label} (${stamp})`,
     tooltip: base.tooltip ? `${header}\n${base.tooltip}` : header,
   };
-}
-
-/**
- * Before any preview is known (an ask from before previews were cached):
- * the reviewed head and verdict if the queue has them, and placeholders the
- * height of each row the loaded ask draws, so it lands without moving the
- * actions below. Touch rows are 44px like their controls: the path line and
- * the counts row. A PR path reserves its title's line too.
- */
-function ShipSkeleton(props: {
-  head: string | null;
-  verdict: ShipSummary["verdict"];
-  isPr: boolean;
-}) {
-  const { head, verdict, isPr } = props;
-  const verdictStatus = formatVerdict(verdict, null);
-  return (
-    <div
-      className="flex min-w-0 flex-col gap-[inherit]"
-      aria-busy="true"
-      aria-label="Loading ship review"
-      data-testid="ship-loading"
-    >
-      <div className={GROUP}>
-        <div className="flex min-w-0 flex-col gap-0.5 text-xs leading-snug">
-          <div className="flex h-[1lh] items-center gap-1.5 pointer-coarse:h-11">
-            <StillSkeleton className="h-3 w-40" />
-            {head !== null ? (
-              <span className="font-mono text-muted-foreground">{shortSha(head)}</span>
-            ) : null}
-          </div>
-          {isPr ? (
-            <div className="flex h-[1lh] items-center">
-              <StillSkeleton className="h-3 w-48" />
-            </div>
-          ) : null}
-        </div>
-      </div>
-      <div className={GROUP}>
-        <StillSkeleton className="h-4 w-40" />
-        <div className="flex h-[1lh] items-center gap-3 text-xs leading-snug">
-          {verdictStatus !== null ? (
-            <span className={cn("inline-flex items-center gap-1", TONE_CLASS[verdictStatus.tone])}>
-              <Icon name={verdictStatus.icon} aria-hidden className="size-3.5 shrink-0" />
-              {verdictStatus.label}
-            </span>
-          ) : null}
-          <StillSkeleton className="h-3 w-24" />
-        </div>
-        <div className="flex h-6 items-center pointer-coarse:h-11">
-          <StillSkeleton className="h-3 w-36" />
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function UnavailableRow(props: { message: string; onRetry: () => void }) {
-  const { message, onRetry } = props;
-  return (
-    <div className="flex min-w-0 flex-col gap-1" data-testid="ship-unavailable">
-      <div className="flex min-w-0 items-center justify-between gap-2 text-xs text-muted-foreground">
-        <span className="flex min-w-0 items-start gap-1.5">
-          <Icon
-            name="AlertTriangle"
-            aria-hidden
-            className="mt-0.5 size-3.5 shrink-0 text-warning-text"
-          />
-          <span className="break-words">{message}</span>
-        </span>
-        <RetryGhostButton onRetry={onRetry} className="-mr-1.5" />
-      </div>
-    </div>
-  );
 }
