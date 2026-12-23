@@ -397,7 +397,7 @@ export interface StackFrame {
 }
 
 /** The file extensions a trace or log names source files by (a regex alternation). */
-export const CODE_EXTENSIONS = "[cm]?[jt]sx?|py|go|rs|rb|php|cs|swift|kt|kts|java|scala|ex|exs|erl|c|cc|cpp|cxx|h|hpp|m|mm|dart|lua|vue|svelte|astro";
+const CODE_EXTENSIONS = "[cm]?[jt]sx?|py|go|rs|rb|php|cs|swift|kt|kts|java|scala|ex|exs|erl|c|cc|cpp|cxx|h|hpp|m|mm|dart|lua|vue|svelte|astro";
 
 const FRAME_PATTERNS: readonly RegExp[] = [
   // V8 `at fn (path:1:2)` / `at path:1:2`; vitest's ` ❯ path:1:2`
@@ -432,7 +432,7 @@ function servedPath(urlPath: string): string {
 /** Java/Kotlin/Scala `at pkg.Cls.method(Cls.java:12)`: only a file name. */
 const JVM_FRAME = /^\s*at\s+([\w$.<>/]+)\(([\w$.-]+\.(?:java|kt|kts|scala|groovy|clj)):(\d+)\)/;
 /** The JDK, the JVM languages' runtimes, test runners and the frameworks and drivers most traces pass through. */
-export const JVM_LIBRARY =
+const JVM_LIBRARY =
   /^(?:[\w.]+\/)?(?:java|javax|jakarta|jdk|sun|com\.sun|kotlin|kotlinx|scala|org\.junit|junit|org\.testng|org\.opentest4j|org\.apache|org\.gradle|org\.spockframework|io\.kotest|org\.springframework|org\.hibernate|org\.postgresql|com\.mysql|com\.zaxxer|io\.netty|io\.micrometer|reactor|okhttp3|retrofit2|com\.fasterxml|com\.google|org\.eclipse|org\.jboss|io\.undertow|android|androidx|dalvik|com\.android)\./;
 
 const LIBRARY_PATH =

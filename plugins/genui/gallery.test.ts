@@ -77,23 +77,23 @@ describe("gallery", () => {
     }
   });
 
-  // Logs.ui draws the log it Loads: a shorter log is a shorter example.
+  // Tests-junit.ui draws the report it Loads: a shorter report is a shorter example.
   it("fingerprints the files an example reads along with its spec", async () => {
-    const source = await readGallerySpec("Logs.ui");
-    expect(galleryInputs(path.join(import.meta.dirname, "gallery"), source)).toEqual(["data/logs/vitest-run.log"]);
+    const source = await readGallerySpec("Tests-junit.ui");
+    expect(galleryInputs(path.join(import.meta.dirname, "gallery"), source)).toEqual(["data/pytest-junit.xml"]);
     const dir = await mkdtemp(path.join(tmpdir(), "gallery-fingerprint-"));
     try {
-      await mkdir(path.join(dir, "data/logs"), { recursive: true });
-      await writeFile(path.join(dir, "Logs.ui"), source);
-      await writeFile(path.join(dir, "data/logs/vitest-run.log"), "one line\n");
-      const shorter = galleryFingerprint(dir, "Logs.ui");
-      await writeFile(path.join(dir, "data/logs/vitest-run.log"), "one line\ntwo lines\n");
-      expect(galleryFingerprint(dir, "Logs.ui")).not.toBe(shorter);
+      await mkdir(path.join(dir, "data"), { recursive: true });
+      await writeFile(path.join(dir, "Tests-junit.ui"), source);
+      await writeFile(path.join(dir, "data/pytest-junit.xml"), "one line\n");
+      const shorter = galleryFingerprint(dir, "Tests-junit.ui");
+      await writeFile(path.join(dir, "data/pytest-junit.xml"), "one line\ntwo lines\n");
+      expect(galleryFingerprint(dir, "Tests-junit.ui")).not.toBe(shorter);
       // The parser's paths, however they are quoted.
-      await writeFile(path.join(dir, "Quoted.ui"), `Logs(Load('data/logs/vitest-run.log'), "test", 1)`);
-      expect(galleryInputs(dir, await readFile(path.join(dir, "Quoted.ui"), "utf8"))).toEqual(["data/logs/vitest-run.log"]);
+      await writeFile(path.join(dir, "Quoted.ui"), `Tests(Load('data/pytest-junit.xml'))`);
+      expect(galleryInputs(dir, await readFile(path.join(dir, "Quoted.ui"), "utf8"))).toEqual(["data/pytest-junit.xml"]);
       const before = galleryFingerprint(dir, "Quoted.ui");
-      await writeFile(path.join(dir, "data/logs/vitest-run.log"), "one line\n");
+      await writeFile(path.join(dir, "data/pytest-junit.xml"), "one line\n");
       expect(galleryFingerprint(dir, "Quoted.ui")).not.toBe(before);
     } finally {
       await rm(dir, { recursive: true, force: true });

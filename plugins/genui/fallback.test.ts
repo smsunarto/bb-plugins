@@ -103,8 +103,7 @@ Card("Evidence", [
   Compare(["before.png", {path: "after.png"}]),
   Entity("Device", image: "entity.png"), Hotspots("hotspots.png", []),
   OptionCards($picked, [{value: "a", image: "option.png"}]),
-  Acceptance([{name: "Visual", status: "passed", evidence: "acceptance.png"}]),
-  Provenance([{name: "Build", status: "done", evidence: "provenance.png"}])
+  Acceptance([{name: "Visual", status: "passed", evidence: "acceptance.png"}])
 ])`);
     expect(compiled.diagnostics).toEqual([]);
     if (compiled.program === null) throw new Error("compile failed");
@@ -112,7 +111,7 @@ Card("Evidence", [
     expect(evaluated.diagnostics).toEqual([]);
     expect(localImages(evaluated.roots)).toEqual([
       "image.png", "gallery.png", "gallery-object.png", "before.png", "after.png",
-      "entity.png", "hotspots.png", "option.png", "acceptance.png", "provenance.png",
+      "entity.png", "hotspots.png", "option.png", "acceptance.png",
     ]);
   });
 });

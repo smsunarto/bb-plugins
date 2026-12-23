@@ -5,7 +5,6 @@ import { useEffect, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AppBlock } from "./AppBlock";
 import { Code, Snippet } from "./components/code";
-import { Logs } from "./components/Logs";
 import { GalleryFooter } from "./FrameFooter";
 import { UiRuntimeContext, type UiRuntime } from "./runtime";
 import { SlotFence } from "./SlotFence";
@@ -351,13 +350,13 @@ describe("genui sharing", () => {
     expect(screen.getByRole("button", { name: "Download as HTML", hidden: true })).toBeTruthy();
   });
 
-  it("shares a titled top-level Card as the thread URL with one thread subscription across 3 inner blocks", () => {
+  it("shares a titled top-level Card as the thread URL with one thread subscription across its inner blocks", () => {
     const { requests } = installFakeBridge();
     render(
       <SlotFence
         language="ui"
         status="closed"
-        code={`Card("Release check", [Code("const x = 1;", "typescript"), Logs("line 1\\nline 2", "bun test"), Json({"ok": true}), Card("Nested", [Text("Detail")])])`}
+        code={`Card("Release check", [Code("const x = 1;", "typescript"), Json({"ok": true}), Card("Nested", [Text("Detail")])])`}
         index={0}
         message={{
           id: "thr_parent:assistant:2",
@@ -371,7 +370,7 @@ describe("genui sharing", () => {
 
     // One thread subscription for the Card regardless of inner Share-capable blocks.
     expect(mockPageContext.threadSubscribers).toBe(1);
-    // Only one Share button for the whole titled card surface (none on inner Code, Logs, Json, or nested Card).
+    // Only one Share button for the whole titled card surface (none on inner Code, Json, or nested Card).
     const buttons = screen.getAllByRole("button", { name: /Share/ });
     expect(buttons).toHaveLength(1);
     expect(buttons[0]!.getAttribute("aria-label")).toBe("Share Release check");
@@ -482,7 +481,7 @@ describe("genui sharing", () => {
     ]);
   });
 
-  it("shares Code, Snippet, and Logs as text, clips oversized text to 4000 code points, and hides Share when text is empty", () => {
+  it("shares Code and Snippet as text, clips oversized text to 4000 code points, and hides Share when text is empty", () => {
     const { requests } = installFakeBridge();
     const { rerender } = render(
       <UiRuntimeContext value={runtime}>
@@ -524,23 +523,6 @@ describe("genui sharing", () => {
       {
         kind: "share",
         payload: { title: "src/app.ts L3–4", text: "const a = 1;\nconst b = 2;" },
-      },
-    ]);
-
-    requests.length = 0;
-    rerender(
-      <UiRuntimeContext value={runtime}>
-        <Logs props={{ command: "bun test", output: "line 1\nline 2" }} />
-      </UiRuntimeContext>,
-    );
-    // Logs renders only one Share button (output toolbar), not a second one on the command header.
-    const logShareButtons = screen.getAllByRole("button", { name: /Share/ });
-    expect(logShareButtons).toHaveLength(1);
-    fireEvent.click(logShareButtons[0]!);
-    expect(requests).toEqual([
-      {
-        kind: "share",
-        payload: { title: "bun test", text: "line 1\nline 2" },
       },
     ]);
 

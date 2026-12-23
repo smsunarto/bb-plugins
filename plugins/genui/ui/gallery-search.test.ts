@@ -16,8 +16,8 @@ describe("gallery search", () => {
       { name: "Tabs", kind: "prefix", at: 0 },
       { name: "Table", kind: "prefix", at: 0 },
     ]);
-    expect(found.find((match) => match.name === "StackTrace")).toEqual({ name: "StackTrace", kind: "name", at: 1 });
-    expect(names("LOGS")[0]).toBe("Logs");
+    expect(found.find((match) => match.name === "Stack")).toEqual({ name: "Stack", kind: "name", at: 1 });
+    expect(names("JSON")[0]).toBe("Json");
   });
 
   it("finds a group by name, and a component by what it shows or by an example's variant", () => {
@@ -26,7 +26,7 @@ describe("gallery search", () => {
       GALLERY_ORDER.filter((name) => COMPONENTS[name].group === "Dev"),
     );
     expect(names("kanban")).toEqual(["Board"]);
-    expect(names("no-receipt", new Map([["Provenance", ["deploy", "no-receipt"]]]))).toEqual(["Provenance"]);
+    expect(names("funnel", new Map([["Chart", ["area", "funnel"]]]))).toEqual(["Chart"]);
   });
 
   it("finds nothing for a blank query or one nothing matches", () => {

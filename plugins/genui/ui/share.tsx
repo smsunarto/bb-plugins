@@ -8,7 +8,7 @@ import type { AnswerTarget } from "./LiveUi";
 
 /**
  * True inside a top-level titled Card that already owns Share for its surface,
- * so inner Code/Snippet/Logs blocks do not render a second Share button.
+ * so inner Code/Snippet blocks do not render a second Share button.
  */
 const CardShareContext = createContext(false);
 

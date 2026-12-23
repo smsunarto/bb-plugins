@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { gallery, galleryJson, markdown, markdownWithAutoLoads, markdownWithValues } from "./markdown-test-helpers";
+import { gallery, galleryJson, markdown, markdownWithValues } from "./markdown-test-helpers";
 
 // Board, Roadmap, and Status read today from the clock; every case runs on 2026-10-10 at noon.
 function useFixedClock(): void {
@@ -114,48 +114,6 @@ _Side by side, wipe, overlay and the pixel difference with its changed regions s
     expect(out).toContain("_1 entry without a src left out_");
     expect(markdown(`Compare(["only.png"])`)).toBe("**Image comparison** · only the reference so far\n\n1. **Reference** (reference) — `only.png`");
     expect(markdown(`Compare([])`)).toBe("**Image comparison** · no images");
-  });
-});
-
-describe("toMarkdown: Provenance", () => {
-  it("renders a wrong-branch install: the verdict and the mismatch first, then each stage with the wrong fact and both values", () => {
-    const out = markdownWithAutoLoads(gallery("Provenance.ui"));
-    const [head, summary, stages] = out.split("\n\n");
-    expect(head).toBe("🔴 **Installed build is not the requested one**\n- expected branch feat/399 · installed main (wrong from Checkout on)");
-    expect(summary).toBe("5 stages · 6m 17s · requested: branch `feat/399` ✗, device `Sam's iPhone 15 Pro` ✓");
-    expect(stages).toContain("1. ⚠️ **Checkout** — 2s\n   branch `main` ✗ expected `feat/399` · sha `1a68a02` · host `build-mini`");
-    expect(stages).toContain("3. ✅ **Transfer to dev-laptop** — 19s\n   digest `7c41f0d29b8e`");
-    expect(stages).toContain("device `Sam's iPhone 15 Pro` ✓ · UDID `00008130-0011223344556677`");
-    expect(stages).toContain("   Evidence: `data/provenance/devicectl-install.json`");
-  });
-
-  it("renders a chain that stops: unknown after the last receipt, the stages after it without one, no ✓ on a target", () => {
-    const out = markdownWithAutoLoads(gallery("Provenance-no-receipt.ui"));
-    expect(out.startsWith("🟠 **Unknown after Transfer to dev-laptop: no receipt**\n- device Sam's iPhone 15 Pro not confirmed: only Install on iPhone names it, without a receipt\n- No receipt: Install on iPhone (timed out) · Launch")).toBe(true);
-    expect(out).toContain("requested: branch `feat/399` ✓, device `Sam's iPhone 15 Pro` (not confirmed)");
-    expect(out).toContain("3. ✅ **Transfer to dev-laptop** — 21s · last receipt");
-    expect(out).toContain("4. ❔ **Install on iPhone** — no receipt · timed out · 1m 01s\n   build `4712` · host `dev-laptop` · device `Sam's iPhone 15 Pro`\n");
-    expect(out).toContain("   Evidence: `data/provenance/install-timeout.log`\n5. ❔ **Launch** — no receipt");
-  });
-
-  it("renders a matching deploy with its links and evidence", () => {
-    const out = markdownWithAutoLoads(gallery("Provenance-deploy.ui"));
-    expect(out.split("\n\n").slice(0, 2)).toEqual(["🟢 **Deployed revision matches source**\n- sha 44f1d74 at all 4 stages", "4 stages · 1m 10s (3 of 4 timed)"]);
-    expect(out).toContain("4. ✅ **Probe live URL** — 1s\n   sha `44f1d74` · URL [orbit.example.com](https://orbit.example.com/) · http `200`");
-    expect(out).toContain(
-      "   Evidence: `data/provenance/live-probe.txt` · The live page at 393 px: `data/provenance/live-home.jpg` · [orbit.example.com/](https://orbit.example.com/)",
-    );
-  });
-
-  it("renders failures, a running chain, values with backticks, and says what is wrong with unusable input", () => {
-    expect(markdownWithAutoLoads(`Provenance([{name: "Build", status: "done"}, {name: "Install", status: "failed", detail: "ERROR: The developer disk image could not be mounted"}, {name: "Launch"}])`)).toBe(
-      "🔴 **Install failed**\n\n3 stages · 2 with a receipt\n\n1. ✅ **Build**\n2. ❌ **Install** — failed\n   ERROR: The developer disk image could not be mounted\n3. ⚪ **Launch** — not reached",
-    );
-    expect(markdownWithAutoLoads(`Provenance([{name: "Deploy", status: "running", facts: {note: "a \`tick\`"}}])`)).toBe(
-      "🔵 **Deploy: in progress**\n\n1 stage\n\n1. 🔄 **Deploy** — running\n   note `` a `tick` ``",
-    );
-    expect(markdownWithAutoLoads(`Provenance([])`)).toBe("**Provenance** · no stages yet");
-    expect(markdownWithAutoLoads(`Provenance([1, 2])`)).toMatch(/^_\(Provenance needs a list of stages/);
   });
 });
 

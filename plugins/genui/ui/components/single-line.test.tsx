@@ -14,7 +14,6 @@ import { Badge } from "./display";
 import { CAPTION_LINE } from "./inputs";
 import { Heading } from "./kit";
 import { Tabs } from "./layout";
-import { EvidenceItem } from "./Provenance";
 
 vi.mock("@get-bb/plugin-sdk/app", async (importOriginal) => ({
   ...(await importOriginal<typeof PluginSdkApp>()),
@@ -138,11 +137,5 @@ describe("one-line names", () => {
     const host = holder("example.com/build");
     expect(host.hasAttribute("title")).toBe(false);
     expect(host.closest("[title]")?.getAttribute("title")).toBe(url);
-  });
-
-  it("a labelled Provenance link's tooltip holds both the label and the full URL", () => {
-    const url = "https://example.com/build?revision=42";
-    render(<EvidenceItem evidence={{ kind: "url", url, label: `${LONG} build log` }} order={0} />);
-    expect(holder(`${LONG} build log`).title).toBe(`${LONG} build log\n${url}`);
   });
 });

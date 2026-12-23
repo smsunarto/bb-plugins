@@ -18,10 +18,8 @@ import { Carousel, FollowUps, OptionCards, Swatches } from "./components/choose"
 import { Decision, Estimate, Plan } from "./components/decisions";
 import { Callout, Icon, KeyValue, Timeline, Tree } from "./components/content";
 import { Badge, ErrorLine, File, LoadingPlaceholder, Metric, Progress, Steps, Text } from "./components/display";
-import { Dependencies } from "./components/Dependencies";
 import { EditableTable } from "./components/EditableTable";
 import { Findings } from "./components/Findings";
-import { Coverage } from "./components/Coverage";
 import { Environments } from "./components/environments";
 import { Calendar, List, Walkthrough } from "./components/explain";
 import { DateInput, ListEditor, Radio, Rating, Stepper, TextArea } from "./components/fields";
@@ -29,23 +27,18 @@ import { Form } from "./components/form";
 import { Button, ButtonGroup, Checklist, Choice, Input, Select, Slider, Toggle, type GroupedButton } from "./components/inputs";
 import { Card, Details, Divider, Grid, Row, Stack, Tabs } from "./components/layout";
 import { Json } from "./components/Json";
-import { Logs } from "./components/Logs";
 import { MapView } from "./components/Map";
 import { Gauge, SegmentedBar } from "./components/meters";
 import { Video } from "./components/Video";
 import { Image } from "./components/media";
-import { Pipeline } from "./components/Pipeline";
 import { Plugins } from "./components/plugins";
-import { Provenance } from "./components/Provenance";
 import { Entity, Hotspots, Sources } from "./components/references";
 import { SourceLine } from "./components/source";
-import { StackTrace } from "./components/StackTrace";
 import { Table } from "./components/Table";
 import { Tests } from "./components/Tests";
 import { PullRequest } from "./components/pullRequest";
 import { Threads } from "./components/threads";
 import { Board, Roadmap, Status } from "./components/tracking";
-import { Treemap } from "./components/Treemap";
 import { Waterfall } from "./components/Waterfall";
 import { Gallery, ImageSearch } from "./components/webMedia";
 import { Flashcards, Quiz, Timer } from "./components/widgets";
@@ -135,16 +128,9 @@ const RENDERERS: { readonly [N in ComponentName]: ComponentType<{ props: PropsOf
   Roadmap,
   Status,
   Findings,
-  Coverage,
-  Pipeline,
-  Dependencies,
   Benchmark,
   Waterfall,
-  Treemap,
-  Logs,
-  StackTrace,
   Compare,
-  Provenance,
   Plugins,
   Acceptance,
   Handoff,

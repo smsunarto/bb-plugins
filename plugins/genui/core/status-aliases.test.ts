@@ -1,6 +1,5 @@
 import { expect, it } from "vitest";
 import { statusWord } from "./acceptance";
-import { pipelineStatus } from "./pipeline";
 import { health, boardStatus, readRoadmap } from "./tracking";
 import { stepStatus } from "./fields";
 
@@ -14,7 +13,6 @@ it("recognizes work aliases without treating work as verified evidence", () => {
   expect(statusWord("done")?.status).toBe("claimed");
   expect(stepStatus("passed")).toBe("done");
   expect(stepStatus("pending")).toBe("todo");
-  expect(pipelineStatus("todo")?.status).toBe("queued");
   expect(health("pending")).toBe("not-started");
   expect(health("passed")).toBe("done");
   expect(boardStatus("pending")).toBe("todo");

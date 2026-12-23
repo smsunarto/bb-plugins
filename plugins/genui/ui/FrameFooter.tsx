@@ -24,10 +24,10 @@ export interface SourceFile {
 
 /** How the gallery names one example and shows it alone. */
 export interface GalleryExample {
-  /** The file in the plugin's gallery/ folder, e.g. "Provenance-no-receipt.ui". */
+  /** The file in the plugin's gallery/ folder, e.g. "Compare-three.ui". */
   readonly file: string;
   readonly component: string;
-  /** "no-receipt" for Provenance-no-receipt.ui; null for the component's plain example. */
+  /** "three" for Compare-three.ui; null for the component's plain example. */
   readonly variant: string | null;
   /** Shows this example alone; null where it already is. */
   readonly open: (() => void) | null;
@@ -45,7 +45,7 @@ export function variantName(variant: string | null): string {
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
-/** "Provenance, No receipt": how screen readers name an example. */
+/** "Compare, Three": how screen readers name an example. */
 export function exampleTitle(example: GalleryExample): string {
   return `${example.component}, ${variantName(example.variant)}`;
 }

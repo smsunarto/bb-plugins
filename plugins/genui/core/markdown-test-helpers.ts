@@ -79,14 +79,6 @@ export function specMarkdown(source: string, ...files: string[]): string {
   return specToMarkdown(source, data);
 }
 
-/** Renders a gallery spec to markdown, auto-loading every `Load("...")` path from `gallery/`. */
-export function markdownWithAutoLoads(source: string): string {
-  const files = Object.fromEntries(
-    [...source.matchAll(/Load\("([^"]+)"\)/g)].map((match) => [match[1], gallery(match[1])]),
-  );
-  return markdown(source, files);
-}
-
 /** Renders `source` to markdown with BB project answers given as one result or per request. */
 export function markdownWithProject(
   source: string,

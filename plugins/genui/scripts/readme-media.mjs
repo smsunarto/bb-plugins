@@ -36,7 +36,7 @@ const SLIDES = [
   ["Scene-model", "light", "Scene · glTF models lit by an HDR"],
   ["Transcript", "light", "Transcript · aligned word by word, with WER"],
   ["Compare", "dark", "Compare · wipe, blink or pixel difference"],
-  ["Findings", "light", "Findings · ESLint, tsc, SARIF or a review"],
+  ["Findings", "light", "Findings · a code review"],
   ["Shader", "dark", "Shader · raymarched, drag to orbit", 20],
   ["Tests", "dark", "Tests · a vitest, jest or JUnit report"],
   ["Quiz", "light", "Quiz"],

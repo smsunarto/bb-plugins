@@ -17,7 +17,6 @@ import {
   type Run,
 } from "./benchmark";
 import { formatAmount as perfAmount, formatBytes, formatDelta, formatMs, formatPercent as formatChange, formatShare } from "./perf-units";
-import { readTreemap, type TreeNode } from "./treemap";
 import {
   agentsMarkdown,
   handoffMarkdown,
@@ -31,7 +30,6 @@ import {
 import { readWaterfall, type Span } from "./waterfall";
 import { boxSummary, EDGES_ERROR, histogram, leftOutNote, readSample } from "./distribution";
 import { groupByDay, readPlaces } from "./map";
-import { coverageTone, formatPercent, headline, mostUncovered, percent, rangeLabel, readCoverage } from "./coverage";
 import {
   countSeverities,
   readFindings,
@@ -44,17 +42,6 @@ import {
   verdictHeadline,
   type Severity,
 } from "./findings";
-import {
-  GROUP_LABEL,
-  groupOutdated,
-  readDependencies,
-  SEVERITIES as DEPENDENCY_SEVERITIES,
-  splitChange,
-  type OutdatedPackage,
-  type Severity as DependencySeverity,
-  type VulnerablePackage,
-} from "./dependencies";
-import { formatElapsed, jobCountsText, matrixPrefix, readPipeline, STATUS_LABEL, type PipelineJob, type PipelineStatus } from "./pipeline";
 import { componentSpec } from "./catalog";
 import { dayString, readDays } from "./calendarMath";
 import { cardOptions, followUpPrompts, sameColor, tableColumns } from "./choose-logic";
@@ -112,8 +99,6 @@ import {
 import { previewText, threadActivityLabel } from "./thread-activity";
 import { parsePluginClaims, PLUGIN_ACTION_LABEL, pluginRows, type PluginClaim } from "./plugins";
 import { commonDirectory, displayPath, formatDuration, readTestRun, stripAnsi } from "./test-results";
-import { firstError, foldRepeats, readLogs, LOG_LEVELS } from "./logs";
-import { frameRows, memberPlaces, readTrace, relationLabel, type TraceFrame } from "./stack-trace";
 import {
   aheadBehindLabel,
   defaultEnvironments,
@@ -144,15 +129,6 @@ import {
   type Health,
   type RoadmapStatus,
 } from "./tracking";
-import {
-  chainSummary,
-  readProvenance,
-  RECEIPT_LABEL,
-  shortValue,
-  STAGE_STATUS_LABEL,
-  type Evidence as ProvenanceEvidence,
-  type Fact as ProvenanceFact,
-} from "./provenance";
 import { sameCaption, sourceCaption, sourceFileLabel, type SourceCaption } from "./source";
 import { walkNodes, type ComponentNode, type UiNode, type Value } from "./types";
 
@@ -901,19 +877,12 @@ const FORMATTERS: Partial<Record<UiNode["type"], BlockFormatter>> = {
   Environments: (_node, _props, ctx) => environmentsMarkdown(ctx),
   Plugins: (node, _, ctx) => pluginsMarkdown(node, ctx),
   Findings: (_, props, ctx) => findingsMarkdown(props.items, inline(props.title, ctx)),
-  Coverage: (_, props) => coverageMarkdown(props.report),
   Board: (_, props) => boardMarkdown(props.items, props.columns, localDay(new Date())),
   Roadmap: (_, props) => roadmapMarkdown(props.items, localDay(new Date())),
   Status: (_, props) => statusMarkdown(props.items, localDay(new Date())),
   Benchmark: (_, props, ctx) => benchmarkMarkdown(props.results, inline(props.unit, ctx).trim() || null),
   Waterfall: (_, props, ctx) => waterfallMarkdown(props.spans, inline(props.unit, ctx).trim() || null),
-  Treemap: (_, props, ctx) => treemapMarkdown(props.items, inline(props.unit, ctx).trim() || null),
-  Logs: (_, props, ctx) => logsMarkdown(props.output, inline(props.command, ctx).trim(), props.exit),
-  StackTrace: (_, props, ctx) => stackTraceMarkdown(props.trace, inline(props.title, ctx).trim()),
-  Pipeline: (_, props) => pipelineMarkdown(props.run),
-  Dependencies: (_, props) => dependenciesMarkdown(props.report),
   Compare: (_, props) => compareMarkdown(props.images),
-  Provenance: (_, props) => provenanceMarkdown(props.stages, props.expected),
   Acceptance: (_, props) => acceptanceMarkdown(props.criteria, props.columns),
   // Local (bb-plugins): Agent components.
   Handoff: (_, props, ctx) => {
@@ -1026,13 +995,6 @@ export function localImages(roots: readonly UiNode[]): string[] {
       case "OptionCards":
         for (const item of list(node.props.options)) add(fields(item, "value").image);
         break;
-      case "Provenance": {
-        const read = readProvenance(node.props.stages, node.props.expected);
-        if (read.ok) for (const stage of read.provenance.stages) {
-          for (const evidence of stage.evidence) if (evidence.kind === "image") add(evidence.src);
-        }
-        break;
-      }
       case "Acceptance": {
         const read = readAcceptance(node.props.criteria, node.props.columns);
         if (read.ok) for (const criterion of read.report.criteria) {
@@ -1646,7 +1608,7 @@ function environmentGit(environment: EnvironmentInfo): string[] {
 }
 
 // ---------------------------------------------------------------------------
-// Findings and Coverage
+// Findings
 
 const SEVERITY_DOTS: Record<Severity, string> = { critical: "🔴", high: "🔴", medium: "🟠", low: "🔵", info: "⚪" };
 
@@ -1665,7 +1627,7 @@ function escapeProse(text: string): string {
 function findingsMarkdown(items: Value | undefined, title: string): string {
   const read = readFindings(items);
   if (!read.ok) return `_(${read.error})_`;
-  const { findings, scale, tool, review } = read.report;
+  const { findings, scale, review } = read.report;
   const counts = countSeverities(findings);
   const summary =
     findings.length === 0
@@ -1675,7 +1637,7 @@ function findingsMarkdown(items: Value | undefined, title: string): string {
           .join(" · ");
   const subject = review?.subject == null ? null : `${review.subject} review`;
   const heading = title !== "" ? title : (subject ?? (findings.length === 1 ? "1 finding" : `${findings.length} findings`));
-  const header = [`**${heading}**`, summary, tool ?? ""].filter((part) => part !== "").join(" — ");
+  const header = `**${heading}** — ${summary}`;
   const verdict = verdictHeadline(read.report);
   const verdictLine = verdict === null ? "" : `${{ good: "🟢", warn: "🟠", bad: "🔴" }[verdict.tone]} **${verdict.text}**`;
   const statuses = statusCounts(findings)
@@ -1691,47 +1653,6 @@ function findingsMarkdown(items: Value | undefined, title: string): string {
     return `- ${where}${severityLabel(item.severity, scale)}: ${escapeProse(item.title)}${rule}${status}`;
   });
   return paragraphs([header, verdictLine, statuses, lines.join("\n"), moreLine(lines.length, sorted.length, "finding")]);
-}
-
-/** Uncovered ranges a Coverage row lists before "…". */
-const COVERAGE_RANGES = 8;
-
-/** The headline percentage with its tone, the other metrics, then the files with uncovered lines, most first. */
-function coverageMarkdown(report: Value | undefined): string {
-  const read = readCoverage(report);
-  if (!read.ok) return `_(${read.error})_`;
-  const { total, unit, files } = read.report;
-  const main = headline(total, unit);
-  const value = percent(main);
-  const tones: Record<string, string> = { good: "🟢", warn: "🟠", bad: "🔴" };
-  const lead =
-    value === null || main === null
-      ? `**Coverage** — nothing to cover`
-      : `**Coverage** — ${tones[coverageTone(value)]} **${formatPercent(value)}** of ${unit} (${main.covered.toLocaleString("en-US")} of ${main.total.toLocaleString("en-US")})`;
-  const others = (["statements", "branches", "functions"] as const)
-    .filter((metric) => !(metric === "statements" && unit === "statements"))
-    .flatMap((metric) => {
-      const share = percent(total[metric]);
-      return share === null ? [] : [`${metric} ${formatPercent(share)}`];
-    });
-  const common = commonDirectory(files.map((file) => file.path));
-  const missing = mostUncovered(files, unit).filter((file) => file.missed > 0);
-  const shown = missing.slice(0, MARKDOWN_ROWS);
-  const rows = shown.map((file) => {
-    const share = percent(headline(file, unit));
-    const ranges =
-      file.uncovered === null
-        ? ""
-        : `: ${file.uncovered.slice(0, COVERAGE_RANGES).map(rangeLabel).join(", ")}${file.uncovered.length > COVERAGE_RANGES ? ", …" : ""}`;
-    return [`\`${displayPath(file.path, null, common)}\``, share === null ? "—" : formatPercent(share), `${file.missed.toLocaleString("en-US")}${ranges}`];
-  });
-  const covered = files.length - missing.length;
-  return paragraphs([
-    [lead, ...others].join(" · "),
-    rows.length === 0 ? "" : table(["File", unit === "lines" ? "Lines" : "Statements", `Uncovered ${unit}`], rows),
-    moreLine(shown.length, missing.length, "file"),
-    covered > 0 && missing.length > 0 ? `_${covered} more ${covered === 1 ? "file" : "files"} fully covered_` : "",
-  ]);
 }
 
 /** Cards listed per Board column before "… and N more". */
@@ -1947,267 +1868,6 @@ function waterfallMarkdown(spans: Value | undefined, unit: string | null): strin
   return paragraphs([header.join(" · "), shown.map((span) => spanLine(span, onPath.has(span.index))).join("\n"), moreLine(shown.length, data.spans.length, "row")]);
 }
 
-/** Children a Treemap rendering lists per level. */
-const TREEMAP_TOP = 15;
-const TREEMAP_INNER = 5;
-
-/** A treemap as a nested list: the largest groups with size and share, and the largest items inside each. */
-function treemapMarkdown(items: Value | undefined, unit: string | null): string {
-  const read = readTreemap(items, unit);
-  if (!read.ok) return `_(${read.error})_`;
-  const { root, unit: shownUnit } = read.treemap;
-  if (root.value <= 0) return "**Treemap** · nothing to show";
-  const line = (node: TreeNode, depth: number) => `${"  ".repeat(depth)}- ${node.name} — ${perfAmount(node.value, shownUnit)} (${formatShare(node.value, root.value)})`;
-  const lines = root.children.slice(0, TREEMAP_TOP).flatMap((node) => [
-    line(node, 0),
-    ...node.children.slice(0, TREEMAP_INNER).map((child) => line(child, 1)),
-    ...(node.children.length > TREEMAP_INNER ? [`  - _… and ${node.children.length - TREEMAP_INNER} more_`] : []),
-  ]);
-  const name = root.name === "" ? "" : ` · ${root.name}`;
-  return paragraphs([
-    `**Treemap**${name} · ${perfAmount(root.value, shownUnit)} · ${root.children.length} ${root.children.length === 1 ? "item" : "items"}`,
-    lines.join("\n"),
-    moreLine(Math.min(root.children.length, TREEMAP_TOP), root.children.length, "item"),
-  ]);
-}
-
-/** Errors (an error and its causes) a StackTrace's markdown lists, and frames per error. */
-const TRACE_SECTIONS = 6;
-const TRACE_FRAMES = 12;
-/** Lines from the end of a Logs output its markdown shows. */
-const LOG_TAIL = 30;
-const LOG_LINE_CHARS = 300;
-
-/** `fn (path:line:col)`, paths relative to what the app's frames share; a runtime frame as printed (`Array.map (<anonymous>)`). */
-function traceFrameLine(frame: TraceFrame, common: string): string {
-  const location = frame.location;
-  if (location === null) return frame.text.replace(/^at\s+/, "");
-  const where = `${displayPath(location.path, null, common)}:${location.line}${location.column === null ? "" : `:${location.column}`}`;
-  return frame.fn === null ? where : `${frame.fn} (${where})`;
-}
-
-/**
- * An error and its causes: per error a line with its type and message, then a
- * block with the rest of the message and its frames (innermost first, the
- * first frame of the app's own code marked `→`, dependency runs folded).
- */
-function stackTraceMarkdown(value: Value | undefined, title: string): string {
-  const read = readTrace(value);
-  if (!read.ok) return `_(${read.error})_`;
-  const { sections } = read.trace;
-  const common = commonDirectory(
-    sections.flatMap((s) => s.frames.flatMap((f) => (f.app && f.location?.linkable ? [f.location.path.replace(/^file:\/\//, "")] : []))),
-  );
-  const places = memberPlaces(sections);
-  const parts = sections.slice(0, TRACE_SECTIONS).map((section, index) => {
-    const label = relationLabel(section.relation, places[index]);
-    const [first, ...rest] = section.message.split("\n");
-    const type = section.type === "" ? "" : `**${section.type}**`;
-    const head = `${label === "" ? "" : `${label}: `}${type}${first === "" ? "" : `${type === "" ? "" : ": "}${first}`}` || "**Error**";
-    const marked = section.frames.findIndex((f) => f.app);
-    const rows = frameRows(section.frames, new Set());
-    const lines = rows
-      .slice(0, TRACE_FRAMES)
-      .map((row) =>
-        row.type === "fold"
-          ? `  … ${row.count} library frames`
-          : `${row.index === marked ? "→" : " "} ${traceFrameLine(section.frames[row.index], common)}`,
-      );
-    if (rows.length > TRACE_FRAMES) lines.push(`  … ${rows.length - TRACE_FRAMES} more`);
-    if (section.omitted > 0) lines.push(`  … ${section.omitted} more as in ${read.trace.language === "java" ? "the error above" : "the cause"}`);
-    const body = [...rest, ...(rest.length > 0 && lines.length > 0 ? [""] : []), ...lines];
-    const fields = section.fields.map(([key, text]) => `${key} ${text}`).join(" · ");
-    return paragraphs([fields === "" ? head : `${head}  \n${fields}`, body.length === 0 ? "" : fence(body.join("\n"), "")]);
-  });
-  return paragraphs([title === "" ? "" : `**${title}**`, ...parts, moreLine(Math.min(sections.length, TRACE_SECTIONS), sections.length, "error")]);
-}
-
-/** A command's output: the command, exit code and counts, the last lines (where a failure usually is, repeats folded), and the first error when it is earlier. */
-function logsMarkdown(value: Value | undefined, command: string, exit: Value | undefined): string {
-  const read = readLogs(value);
-  if (!read.ok) return `_(${read.error})_`;
-  const { lines, counts, context, utc } = read.output;
-  const clip = (text: string) => (text.length > LOG_LINE_CHARS ? `${text.slice(0, LOG_LINE_CHARS - 1)}…` : text);
-  const nouns: Record<string, string> = { fatal: "fatal", error: "error", warn: "warning" };
-  const facts = [
-    command === "" ? "**Output**" : command.includes("`") ? `\`\` $ ${command} \`\`` : `\`$ ${command}\``,
-    finite(exit) ? `${exit === 0 ? TONE_DOTS.good : TONE_DOTS.bad} exit ${exit}` : "",
-    `${lines.length} ${lines.length === 1 ? "line" : "lines"}`,
-    ...LOG_LEVELS.filter((level) => Object.hasOwn(nouns, level) && counts[level] > 0).map(
-      (level) => `${counts[level]} ${nouns[level]}${counts[level] === 1 || level === "fatal" ? "" : "s"}`,
-    ),
-    ...context.map(([key, text]) => `${key} ${text}`),
-    utc ? "times UTC" : "",
-  ].filter((fact) => fact !== "");
-  if (lines.length === 0) return paragraphs([facts.join(" · "), "_No output._"]);
-  const earlier = Math.max(0, lines.length - LOG_TAIL);
-  const tail = foldRepeats(lines, lines.slice(earlier).map((_, offset) => earlier + offset)).map(
-    (row) => `${clip(lines[row.index].text)}${row.count > 1 ? `  (× ${row.count})` : ""}`,
-  );
-  const error = firstError(lines);
-  return paragraphs([
-    facts.join(" · "),
-    earlier > 0 ? `_… ${earlier} earlier ${earlier === 1 ? "line" : "lines"}_` : "",
-    fence(tail.join("\n"), "text"),
-    error !== -1 && error < earlier ? `First error, line ${lines[error].number}: \`${clip(lines[error].text).replace(/`/g, "'")}\`` : "",
-  ]);
-}
-
-// ---------------------------------------------------------------------------
-// Pipeline and Dependencies
-
-const PIPELINE_DOTS: Record<PipelineStatus, string> = {
-  failure: "🔴",
-  in_progress: "🟡",
-  queued: "⏳",
-  cancelled: "⚫",
-  success: "🟢",
-  neutral: "⚪",
-  skipped: "⚪",
-};
-
-/** Jobs a stage lists before "… and N more"; failed and running jobs are always listed. */
-const PIPELINE_STAGE_JOBS = 15;
-
-/** `label` linked to `url` where it is a web link, else as text. */
-function maybeLink(label: string, url: string | null): string {
-  const parsed = url === null ? null : webUrl(url, ["https:", "http:"]);
-  return parsed === null ? escapeProse(label) : link(label, parsed);
-}
-
-/** `- 🔴 [job](url) — 5m 53s — failed at step 14 "Test build" (1m 25s)`, its message below. */
-function pipelineJobLine(job: PipelineJob, label: string): string {
-  const time = job.status === "in_progress" ? (job.ms === null ? "running" : `running ${formatElapsed(job.ms)}`) : job.ms === null ? "" : formatElapsed(job.ms);
-  const step = job.failedStep < 0 ? null : job.steps[job.failedStep];
-  const running = job.steps.find((candidate) => candidate.status === "in_progress");
-  const where =
-    step !== null
-      ? `failed at ${step.number === null ? "" : `step ${step.number} `}"${step.name}"${step.ms === null ? "" : ` (${formatElapsed(step.ms)})`}`
-      : running !== undefined
-        ? `at "${running.name}"`
-        : "";
-  const parts = [`- ${PIPELINE_DOTS[job.status]} ${maybeLink(label, job.url)}`, job.detail ?? "", time, where].filter((part) => part !== "");
-  const message = job.message ?? step?.message ?? null;
-  return `${parts.join(" — ")}${message === null ? "" : `\n  ${escapeProse(message.split("\n")[0])}`}`;
-}
-
-/** A CI run: its state, branch, commit and time, then its jobs by stage (or a PR's checks by workflow) with the failing step. */
-function pipelineMarkdown(value: Value | undefined): string {
-  const read = readPipeline(value);
-  if (!read.ok) return `_(${read.error})_`;
-  const run = read.run;
-  const title = run.title ?? run.name ?? (run.source === "checks" ? "Checks" : "Pipeline");
-  const sha = run.sha === null ? "" : `\`${run.sha.slice(0, 7)}\``;
-  const facts = [
-    `${PIPELINE_DOTS[run.status]} ${STATUS_LABEL[run.status]}${run.detail === null ? "" : ` (${run.detail})`}`,
-    run.title !== null && run.name !== null ? escapeProse(run.name) : "",
-    run.branch === null ? sha : `\`${run.branch}\`${sha === "" ? "" : ` @ ${sha}`}`,
-    run.event?.replace(/_/g, " ") ?? "",
-    run.ms === null ? "" : formatElapsed(run.ms),
-  ].filter((part) => part !== "");
-  const noun = run.source === "checks" ? "check" : "job";
-  const header = `**${maybeLink(title, run.url)}** — ${facts.join(" · ")}`;
-  if (run.jobCount === 0) return `${header}\n\nNo ${noun}s.`;
-  const counts = `${run.jobCount} ${noun}${run.jobCount === 1 ? "" : "s"}: ${jobCountsText(run.counts, " · ")}`;
-  const many = run.stages.length > 1;
-  const stages = run.stages.map((stage, index) => {
-    const self = stage.jobs.length === 1 && stage.jobs[0].name === stage.name;
-    const matrix = stage.name === null ? matrixPrefix(stage.jobs.map((job) => job.name)) : null;
-    const label = self ? null : (stage.name ?? matrix?.label ?? (many ? `Stage ${index + 1}` : null));
-    // Jobs arrive failures first; the rest are cut past the page.
-    const pressing = stage.jobs.filter((job) => job.status === "failure" || job.status === "in_progress").length;
-    const shown = stage.jobs.slice(0, Math.max(PIPELINE_STAGE_JOBS, pressing));
-    const lines = shown.map((job) => pipelineJobLine(job, job.name.slice(matrix?.length ?? 0)));
-    const rest = stage.jobs.length - shown.length;
-    if (rest > 0) lines.push(`- … and ${rest} more ${noun}${rest === 1 ? "" : "s"}`);
-    const meta = [`${stage.jobs.length} ${noun}${stage.jobs.length === 1 ? "" : "s"}`, stage.ms === null || stage.ms === 0 ? "" : formatElapsed(stage.ms)].filter((part) => part !== "");
-    return label === null ? lines.join("\n") : `${PIPELINE_DOTS[stage.status]} **${escapeProse(label)}** (${meta.join(" · ")}):\n${lines.join("\n")}`;
-  });
-  return paragraphs([`${header}\n${counts}`, ...stages]);
-}
-
-const DEPENDENCY_DOTS: Record<DependencySeverity, string> = { critical: "🔴", high: "🔴", moderate: "🟠", low: "⚪", info: "⚪" };
-
-/** Vulnerable packages, and outdated packages per group, a Dependencies rendering lists. */
-const DEPENDENCY_ROWS = 25;
-
-const DEPENDENCY_SOURCE: Record<string, string> = { npm: "npm outdated", pnpm: "pnpm outdated", pip: "pip list --outdated" };
-
-/** `to` with the part that changed from `from` in bold: 4.**18.1**. */
-function changedVersion(from: string, to: string): string {
-  const [same, changed] = splitChange(from, to);
-  return changed === "" ? same : `${same}**${changed}**`;
-}
-
-function vulnerableLine(item: VulnerablePackage): string {
-  const reach =
-    item.direct === true ? "direct" : item.pulledInBy.length > 0 ? `via ${item.pulledInBy.join(", ")}` : item.direct === false ? "transitive" : "";
-  const first = item.advisories[0];
-  const advisory =
-    first === undefined
-      ? item.through.length > 0
-        ? `through ${item.through.join(", ")}`
-        : ""
-      : `${maybeLink(first.title, first.url)}${item.advisories.length > 1 ? ` (+${item.advisories.length - 1} more)` : ""}`;
-  const target = item.fix === null || item.fix.name === null ? "" : ` ${item.fix.name}${item.fix.version === null ? "" : ` ${item.fix.version}`}`;
-  const fix = item.fix === null ? "no fix yet" : `fix:${target === "" ? " available" : target}${item.fix.major ? " (semver-major)" : ""}`;
-  const head = `- ${DEPENDENCY_DOTS[item.severity]} **${item.severity}** \`${item.name}\`${item.range === null ? "" : ` ${item.range}`}`;
-  return [head, reach, advisory, fix].filter((part) => part !== "").join(" — ");
-}
-
-function outdatedLine(item: OutdatedPackage): string {
-  const tags = [
-    item.type === "dev" || item.type === "optional" || item.type === "peer" ? item.type : "",
-    item.deprecated ? "deprecated" : "",
-    item.breaking ? "0.x: may break" : "",
-    item.severity ?? "",
-  ].filter((tag) => tag !== "");
-  const suffix = `${tags.length === 0 ? "" : ` (${tags.join(", ")})`}${item.note === null ? "" : ` — ${escapeProse(item.note)}`}`;
-  if (item.current === null) {
-    const versions = [item.wanted === null ? "" : `wants ${item.wanted}`, item.latest === null || item.latest === item.wanted ? "" : `latest ${item.latest}`].filter((part) => part !== "");
-    return `- \`${item.name}\` — not installed${versions.length === 0 ? "" : ` (${versions.join(", ")})`}${suffix}`;
-  }
-  const wanted = item.wanted !== null && item.wanted !== item.current && item.wanted !== item.latest ? item.wanted : null;
-  const steps = [item.current];
-  if (wanted !== null) steps.push(`${changedVersion(item.current, wanted)} (wanted)`);
-  if (item.latest !== null) steps.push(`${changedVersion(wanted ?? item.current, item.latest)}${item.ahead ? " (older than installed)" : ""}`);
-  return `- \`${item.name}\` ${steps.join(" → ")}${suffix}`;
-}
-
-/** A dependency report: vulnerabilities by severity with their fixes, then outdated packages by semver bump. */
-function dependenciesMarkdown(value: Value | undefined): string {
-  const read = readDependencies(value);
-  if (!read.ok) return `_(${read.error})_`;
-  const report = read.report;
-  const vulnerable = DEPENDENCY_SEVERITIES.some((severity) => report.severities[severity] > 0);
-  const parts: string[] = [];
-  if (vulnerable) {
-    const strip = DEPENDENCY_SEVERITIES.filter((severity) => report.severities[severity] > 0)
-      .map((severity) => `${DEPENDENCY_DOTS[severity]} ${report.severities[severity]} ${severity}`)
-      .join(" · ");
-    const scanned = report.scanned === null ? "" : ` (${report.scanned} dependencies scanned)`;
-    parts.push(`**Vulnerabilities**${report.auditSource === null ? "" : ` — ${report.auditSource}`}: ${strip}${scanned}`);
-    const more = moreLine(Math.min(report.vulnerable.length, DEPENDENCY_ROWS), report.vulnerable.length, "package");
-    parts.push([...report.vulnerable.slice(0, DEPENDENCY_ROWS).map(vulnerableLine), ...(more === "" ? [] : [more])].join("\n"));
-  } else if (report.auditSource !== null) {
-    parts.push(`**Vulnerabilities** — ${report.auditSource}: none found${report.scanned === null ? "" : ` in ${report.scanned} dependencies`}.`);
-  }
-  if (report.outdated.length > 0) {
-    const groups = groupOutdated(report.outdated);
-    const source = report.source === null ? "" : (DEPENDENCY_SOURCE[report.source] ?? "");
-    const summary = groups.map((group) => `${group.packages.length} ${GROUP_LABEL[group.key].toLowerCase()}`).join(" · ");
-    parts.push(`**Outdated**${source === "" ? "" : ` — ${source}`}: ${report.outdated.length} ${report.outdated.length === 1 ? "package" : "packages"} (${summary})`);
-    for (const group of groups) {
-      const lines = group.packages.slice(0, DEPENDENCY_ROWS).map(outdatedLine);
-      const more = moreLine(lines.length, group.packages.length, "package");
-      parts.push([`${GROUP_LABEL[group.key]} (${group.packages.length}):`, ...lines, ...(more === "" ? [] : [more])].join("\n"));
-    }
-  } else if (report.source !== null || !vulnerable) {
-    parts.push(report.auditSource === null ? "**Dependencies** — every dependency is on its latest version." : "Every dependency is on its latest version.");
-  }
-  return paragraphs(parts);
-}
-
 /** Plain text with the characters markdown would read as emphasis, code or links escaped. */
 function plainMarkdown(text: string): string {
   return text.replace(/[*_`[\]\\<>]/g, "\\$&");
@@ -2304,72 +1964,6 @@ function compareMarkdown(value: Value | undefined): string {
     read.ignored > 0 ? `_${read.ignored} ${read.ignored === 1 ? "entry" : "entries"} without a src left out_` : "",
     others.length === 0 ? "" : "_Side by side, wipe, overlay and the pixel difference with its changed regions show in BB._",
   ]);
-}
-
-/** A value as a code span, its fence longer than any backtick run inside. */
-function provenanceCode(value: string): string {
-  const longest = (value.match(/`+/g) ?? []).reduce((max, run) => Math.max(max, run.length), 0);
-  const ticks = "`".repeat(longest + 1);
-  return longest === 0 ? `${ticks}${value}${ticks}` : `${ticks} ${value} ${ticks}`;
-}
-
-const PROVENANCE_MARKS: Readonly<Record<string, string>> = { done: "✅", failed: "❌", running: "🔄", none: "❔", waiting: "⏳", "not-reached": "⚪", skipped: "⏭️" };
-
-/** `branch `main` ✗ expected `feat/399``, a URL as a link. */
-function provenanceFact(fact: ProvenanceFact, requested: boolean): string {
-  const url = fact.key === "url" ? webUrl(fact.value, ["https:", "http:"]) : null;
-  const value = url === null ? provenanceCode(fact.short) : link(fact.short, url);
-  if (fact.check === null) return `${escapeProse(fact.label)} ${value}${requested && fact.confirmed ? " ✓" : ""}`;
-  const other = fact.check.kind === "expected" ? `expected ${provenanceCode(shortValue(fact.key, fact.check.expected))}` : `was ${provenanceCode(shortValue(fact.key, fact.check.previous))}`;
-  return `${escapeProse(fact.label)} ${value} ✗ ${other}`;
-}
-
-function provenanceEvidence(evidence: ProvenanceEvidence): string {
-  const label = evidence.label === null ? "" : `${escapeProse(evidence.label)}: `;
-  switch (evidence.kind) {
-    case "url": {
-      const url = webUrl(evidence.url, ["https:", "http:"]);
-      return url === null ? `${label}${provenanceCode(evidence.url)}` : link(evidence.label ?? evidence.url.replace(/^https?:\/\//, ""), url);
-    }
-    case "image":
-      return `${label === "" ? "image: " : label}${provenanceCode(evidence.src)}`;
-    case "file":
-      return `${label}${provenanceCode(evidence.line === null ? evidence.path : `${evidence.path}:${evidence.line}`)}`;
-    case "text":
-      return `${label}${provenanceCode(evidence.text.replace(/\s*\n\s*/g, " "))}`;
-  }
-}
-
-/** A provenance chain: the verdict and what is wrong first, then each stage with its outcome, facts (wrong ones with both values) and evidence. */
-function provenanceMarkdown(stages: Value | undefined, expected: Value | undefined): string {
-  const read = readProvenance(stages, expected);
-  if (!read.ok) return `_(${read.error})_`;
-  const chain = read.provenance;
-  if (chain.stages.length === 0) return "**Provenance** · no stages yet";
-  const { verdict } = chain;
-  const requested = new Set(chain.expected.map((fact) => fact.key));
-  const head = [`${TONE_DOTS[verdict.tone]} **${escapeProse(verdict.title)}**`, ...verdict.lines.map((line) => `- ${escapeProse(line.text)}`)].join("\n");
-  const wanted =
-    chain.expected.length === 0
-      ? ""
-      : ` · requested: ${chain.expected
-          .map((fact) => {
-            const wrong = chain.mismatches.some((mismatch) => mismatch.key === fact.key && mismatch.check.kind === "expected");
-            return `${escapeProse(fact.label)} ${provenanceCode(fact.short)} ${wrong ? "✗" : fact.confirmed ? "✓" : "(not confirmed)"}`;
-          })
-          .join(", ")}`;
-  const lines = chain.stages.map((stage, index) => {
-    const wrong = stage.facts.some((fact) => fact.check !== null);
-    const mark = stage.receipt === "receipt" ? (stage.status === "done" && wrong ? "⚠️" : PROVENANCE_MARKS[stage.status]) : PROVENANCE_MARKS[stage.receipt];
-    const state = stage.receipt === "receipt" ? (stage.status === "done" ? "" : STAGE_STATUS_LABEL[stage.status].toLowerCase()) : RECEIPT_LABEL[stage.receipt];
-    const meta = [state, stage.note ?? "", stage.ms === null ? "" : formatElapsed(stage.ms), stage.last ? "last receipt" : ""].filter((part) => part !== "");
-    const out = [`${index + 1}. ${mark} **${escapeProse(stage.name)}**${meta.length === 0 ? "" : ` — ${meta.map(escapeProse).join(" · ")}`}`];
-    if (stage.facts.length > 0) out.push(`   ${stage.facts.map((fact) => provenanceFact(fact, requested.has(fact.key))).join(" · ")}`);
-    if (stage.detail !== null) out.push(`   ${escapeProse(stage.detail.replace(/\s*\n\s*/g, " "))}`);
-    if (stage.evidence.length > 0) out.push(`   Evidence: ${stage.evidence.map(provenanceEvidence).join(" · ")}`);
-    return out.join("\n");
-  });
-  return paragraphs([head, `${escapeProse(chainSummary(chain))}${wanted}`, lines.join("\n")]);
 }
 
 /** A check as one glyph: checked results filled, a claim 💬, nothing run ⚪, n/a ➖. */

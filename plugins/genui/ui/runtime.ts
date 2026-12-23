@@ -132,7 +132,7 @@ export function useAnswers(): Answers {
 
 /**
  * The node key of the nearest Button or question component (Form, Plan,
- * Decision, FollowUps, List, Findings, Dependencies, Pipeline): a question's
+ * Decision, FollowUps, List, Findings): a question's
  * id, and a lone Button's. "" outside every one.
  */
 export const NodeKeyContext = createContext("");

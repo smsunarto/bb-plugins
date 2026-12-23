@@ -605,45 +605,13 @@ export const COMPONENTS = {
     params: [{ name: "value", kind: "any" }, label],
     summary: "collapsible JSON explorer; Load() a big file instead of retyping it",
   },
-  // Dev: what tools print, read from the file the agent saved (Load), never
-  // retyped: logs, errors, findings, CI runs, coverage, dependencies, timings.
-  Logs: {
-    group: "Dev",
-    params: [
-      { name: "output", kind: "any" },
-      { name: "command", kind: "string", optional: true },
-      { name: "exit", kind: "number", optional: true },
-    ],
-    summary: "Load a log or command output; exit: its exit code",
-  },
-  StackTrace: {
-    group: "Dev",
-    params: [{ name: "trace", kind: "any" }, { name: "title", kind: "string", optional: true }],
-    summary: "an error and its stack, any language",
-  },
+  // Dev: review findings, and measurements read from the file the agent saved (Load).
   Findings: {
     group: "Dev",
     proseStreaming: true,
     keyed: true,
     params: [{ name: "items", kind: "any" }, { name: "title", kind: "string", optional: true }],
-    summary: "review/lint/type errors [{severity, title, file?, line?, detail?, fix?, status?: open|fixed|confirmed|rejected}] or a Load()ed lint/tsc report",
-  },
-  Coverage: {
-    group: "Dev",
-    params: [{ name: "report", kind: "any" }],
-    summary: "a Load()ed coverage report",
-  },
-  Dependencies: {
-    group: "Dev",
-    keyed: true,
-    params: [{ name: "report", kind: "any" }],
-    summary: "[{name, current, latest}] or a Load()ed npm/pip report",
-  },
-  Pipeline: {
-    group: "Dev",
-    keyed: true,
-    params: [{ name: "run", kind: "any" }],
-    summary: "a CI run: [{name, status, jobs?}] or a Load()ed gh run",
+    summary: "review findings, lint or type errors [{severity, title, file?, line?, detail?, fix?, status?: open|fixed|confirmed|rejected}]",
   },
   Benchmark: {
     group: "Dev",
@@ -654,11 +622,6 @@ export const COMPONENTS = {
     group: "Dev",
     params: [{ name: "spans", kind: "any" }, { name: "unit", kind: "string", optional: true }],
     summary: "timings [{name, start, duration, depth?}] or a Load()ed HAR",
-  },
-  Treemap: {
-    group: "Dev",
-    params: [{ name: "items", kind: "any" }, { name: "unit", kind: "string", optional: true }],
-    summary: "sizes [{path, size}] or a Load()ed du/esbuild report",
   },
   // Manage: planning and tracking, plus BB's own environments.
   Board: {
@@ -714,12 +677,6 @@ export const COMPONENTS = {
     group: "Evidence",
     params: [{ name: "images", kind: "list" }],
     summary: "a visual difference vs a reference or before/after: [src | {src, label?}], reference first; wipe, blink, pixel diff",
-  },
-  Provenance: {
-    group: "Evidence",
-    params: [{ name: "stages", kind: "list" }, { name: "expected", kind: "any", optional: true }],
-    summary:
-      "which build/revision is really installed or deployed where: [{name, status, facts?: {branch, sha, build, device}}], source to live; expected flags mismatches",
   },
   Plugins: {
     group: "Evidence",

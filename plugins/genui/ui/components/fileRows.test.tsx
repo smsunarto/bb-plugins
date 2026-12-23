@@ -10,7 +10,6 @@ import { AnswersContext, UiRuntimeContext, type UiRuntime } from "../runtime";
 import type { Props } from "../values";
 import { Acceptance } from "./Acceptance";
 import { Findings } from "./Findings";
-import { Provenance } from "./Provenance";
 
 // BB draws icons, links and markdown; here each is a plain element.
 vi.mock("@get-bb/plugin-sdk/app", async (importOriginal) => ({
@@ -186,26 +185,5 @@ describe("Acceptance's file evidence", () => {
     const box = container.querySelector('[title="data/acceptance/coil-gate.json"]')!;
     expect(box.tagName).toBe("DIV");
     expect(icons(box)).toEqual(["FileText"]);
-  });
-});
-
-describe("Provenance's file evidence", () => {
-  /** The evidence frame of the one stage, opened. */
-  function frame(path: string): Element {
-    render(Provenance, { stages: [{ name: "Build on build-mini", status: "done", evidence: path }] });
-    press("Build on build-mini");
-    return container.querySelector(`[title="${path}"]`)!.closest(".rounded-lg")!;
-  }
-
-  it("ends its header with the open button, the one file icon", () => {
-    const evidence = frame("logs/xcodebuild-2811.log");
-    expect(icons(evidence)).toEqual(["FileText"]);
-    expect(evidence.querySelector('button[aria-label="Open logs/xcodebuild-2811.log"]')).not.toBeNull();
-  });
-
-  it("leads with a plain file icon where BB can't open the file", () => {
-    const evidence = frame("/var/log/xcodebuild-2811.log");
-    expect(icons(evidence)).toEqual(["FileText"]);
-    expect(evidence.querySelector("button")).toBeNull();
   });
 });

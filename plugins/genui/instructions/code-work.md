@@ -4,15 +4,11 @@ After a task, say in prose what you did, what you found and what is left. Show a
 - Handoff accepts done, partial, blocked and in_progress. Each tried item accepts done, partial, failed, skipped and in_progress. Both also accept running for in_progress and passed for done.
 - the reply that hands work back → Handoff (the story; its checks stay in Acceptance beside it), not KeyValue or status lines
 - what still blocks and on whom → Waiting; bb child threads → Threads
-- Steps for a plan; Agents for delegated work; Logs for output; Retries for attempts
+- Steps for a plan; Agents for delegated work; Retries for attempts
 - tests → Tests: `vitest run --reporter=json --outputFile=$BB_THREAD_STORAGE/tests.json`, `jest --json --outputFile=…`, JUnit XML
-- a build, server or command log → Logs(Load(log), command, exit code): `cmd > $BB_THREAD_STORAGE/build.log 2>&1`
-- an error with a stack → StackTrace(Load(…)) from `cmd 2> $BB_THREAD_STORAGE/crash.txt`, or StackTrace(the error text)
-- lint, type errors, a code review → Findings: `eslint -f json`, `tsc --noEmit --pretty false`, SARIF, `ruff check --output-format json`; a review as [{severity, title, file, line, detail, fix}]
-- coverage → Coverage(Load(…)): `vitest run --coverage --coverage.reporter=lcov --coverage.reportsDirectory=$BB_THREAD_STORAGE/cov`, then cov/lcov.info; or coverage-summary.json
-- outdated or vulnerable packages → Dependencies: `npm outdated --json --long`, `npm audit --json`, `pip list --outdated --format=json`
-- a CI run → Pipeline: `gh run view <id> --json name,displayTitle,status,conclusion,event,headBranch,headSha,url,createdAt,updatedAt,jobs`
-- timings you measured (before/after, A vs B) → Benchmark([{name, before, after, unit}]) or Load(`hyperfine --export-json`); a page load → Waterfall(Load(a HAR)); what takes space → Treemap(Load(`du -k -d 2 <dir>` or an esbuild metafile))
+- a log, stack trace, CI run, coverage, dependency or other tool output → say what it shows, with the lines that prove it in Snippet(path, from, to) of the saved file, or the rows that matter in a Table
+- a code review, or the lint or type errors that need a fix → Findings([{severity, title, file, line, detail, fix}])
+- timings you measured (before/after, A vs B) → Benchmark([{name, before, after, unit}]) or Load(`hyperfine --export-json`); a page load → Waterfall(Load(a HAR))
 - an API response → Json(Load(…)) from `curl -s -o`
 - code you changed → Changes() in the reply that hands it off, committed or not, even when prose or a screenshot also describes it; a commit → Changes(sha from `git rev-parse --short <branch>`); this branch's commits → Commits(); subthreads → Threads()
 - pull requests → Source Control's card, never a ui block: the `::source-control` card already shows this branch's; for others you name (a stack, merge sweep, review fan-out, any repo) write one `::source-control{pr="owner/repo#123"}` line per pull request, outside any ui fence
@@ -22,7 +18,7 @@ After a task, say in prose what you did, what you found and what is left. Show a
 {{components}}
 Examples:
 ```ui
-Card("npm run build fails", [Logs(Load("$BB_THREAD_STORAGE/build.log"), "npm run build", 2), Findings(Load("$BB_THREAD_STORAGE/tsc.txt"))])
+Card("npm run build fails", [Snippet("$BB_THREAD_STORAGE/build.log", 41, 48)])
 ```
 ```ui
 Handoff("Add CSV export", status: "blocked", tried: ["Export the current view", {text: "50,000-row reports", status: "failed", note: "out of memory"}], questions: ["Export large reports on the server?"], actions: [Button("Build the server export"), Button("Ship small exports")])

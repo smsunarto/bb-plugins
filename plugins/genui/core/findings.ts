@@ -1,16 +1,12 @@
-// What `Findings` shows, from the shapes it takes: a hand-written list
+// What `Findings` shows: a list
 // (`[{severity, title, file?, line?, column?, detail?, fix?, rule?, url?,
-// status?, owner?, round?}]`), a review (`{game? | subject?, verdict,
+// status?, owner?, round?}]`) or a review (`{game? | subject?, verdict,
 // findings: [{severity: P0–P3, area, issue, evidence, fix, status?}],
-// evidence?, artifacts?}`), ESLint's JSON formatter (`-f json` and
-// `-f json-with-metadata`), SARIF 2.1 (semgrep, CodeQL,
-// eslint-formatter-sarif…), `tsc --noEmit --pretty false` text, Ruff's JSON,
-// oxlint's JSON and Biome's JSON reporter. Also how they sort and group, a
-// review finding's lifecycle (open → fixed by its owner → confirmed by the
-// reviewer, or rejected, deferred, won't fix), the fix as a patch where a
-// tool gives edits, and the messages "Fix this" and "Fix all" send. Pure: no
-// React, no DOM.
-import { count, fieldsOf, listOf, plainLines, positiveInteger, reportPath, str, type Fields } from "./fields";
+// evidence?, artifacts?}`). Also how they sort and group, a review finding's
+// lifecycle (open → fixed by its owner → confirmed by the reviewer, or
+// rejected, deferred, won't fix), and the messages "Fix this" and "Fix all"
+// send. Pure: no React, no DOM.
+import { fieldsOf, listOf, positiveInteger, reportPath, str, type Fields } from "./fields";
 import type { Value } from "./types";
 
 export type Severity = "critical" | "high" | "medium" | "low" | "info";
@@ -41,21 +37,9 @@ export function severityCount(severity: Severity, scale: SeverityScale, n: numbe
   return `${n} ${label}${plural ? "s" : ""}`;
 }
 
-/** A position in a file: a 0-based character offset, or a 1-based line and column. */
-export type FilePosition = { readonly offset: number } | { readonly line: number; readonly column: number };
-
-/** Replace the text from `start` up to (not including) `end` with `text`. */
-export interface TextEdit {
-  readonly start: FilePosition;
-  readonly end: FilePosition;
-  readonly text: string;
-}
-
 export type Fix =
   | { readonly kind: "patch"; readonly patch: string }
   | { readonly kind: "code"; readonly code: string }
-  /** Edits a tool gave without the file's text; a patch once the file is read (editsPatch). */
-  | { readonly kind: "edits"; readonly edits: readonly TextEdit[] }
   /** A reviewer's proposed fix in prose (a review's `fix`). */
   | { readonly kind: "proposal"; readonly text: string };
 
@@ -78,16 +62,11 @@ export interface Finding {
   readonly column: number | null;
   readonly endLine: number | null;
   readonly endColumn: number | null;
-  /** Markdown, or plain text (tsc's indented message chains) when `detailIsText`. */
+  /** Markdown. */
   readonly detail: string | null;
-  readonly detailIsText: boolean;
   readonly fix: Fix | null;
-  /** What the fix does, in the tool's words ("Replace with `cond is None`"). */
-  readonly fixNote: string | null;
   readonly rule: string | null;
   readonly url: string | null;
-  /** The code at the location as the tool quoted it (SARIF `region.snippet`), for when the file can't be read. */
-  readonly snippet: string | null;
   /** The reviewer's evidence for the finding (markdown). */
   readonly evidence: string | null;
   /** The finding's id in its review ("F3", "P1-2"). */
@@ -120,8 +99,6 @@ export interface Review {
 }
 
 export interface FindingsReport {
-  /** The tool that produced it ("ESLint", "tsc", "semgrep"…); null for a hand-written list. */
-  readonly tool: string | null;
   readonly scale: SeverityScale;
   readonly findings: readonly Finding[];
   /** List items without a title, left out. */
@@ -132,7 +109,7 @@ export interface FindingsReport {
 
 export type FindingsResult = { readonly ok: true; readonly report: FindingsReport } | { readonly ok: false; readonly error: string };
 
-const SHAPE_HINT = "Findings needs a list of {severity, title}, ESLint or Ruff JSON, SARIF, or tsc --pretty false output";
+const SHAPE_HINT = "Findings needs a list of {severity, title} or a review {verdict, findings}";
 
 // ---------------------------------------------------------------------------
 // Severity words
@@ -232,14 +209,6 @@ function statusOf(value: Value | undefined): FindingStatus | null {
   return word === undefined ? null : (STATUS_WORDS[word] ?? "open");
 }
 
-/** SARIF / GitHub code scanning `security-severity` (CVSS-like 0–10) as a severity. */
-function securitySeverity(score: number): Severity {
-  if (score >= 9) return "critical";
-  if (score >= 7) return "high";
-  if (score >= 4) return "medium";
-  return score > 0 ? "low" : "info";
-}
-
 // ---------------------------------------------------------------------------
 // One finding
 
@@ -251,12 +220,9 @@ function finding(fields: Partial<Finding> & { severity: Severity; title: string 
     endLine: null,
     endColumn: null,
     detail: null,
-    detailIsText: false,
     fix: null,
-    fixNote: null,
     rule: null,
     url: null,
-    snippet: null,
     evidence: null,
     id: null,
     status: null,
@@ -346,438 +312,21 @@ function fromList(items: readonly Value[]): FindingsReport {
     // P0–P3 win over risk words, which win over lint words.
     if (read.scale === "priority" || (read.scale === "risk" && scale === "lint")) scale = read.scale;
   }
-  return { tool: null, scale, findings, ignored };
-}
-
-// ---------------------------------------------------------------------------
-// ESLint
-
-/** The docs page of an ESLint rule, for the core rules and the common plugins. */
-function eslintRuleUrl(rule: string): string | null {
-  if (/^[a-z-]+$/.test(rule)) return `https://eslint.org/docs/latest/rules/${rule}`;
-  const scoped = /^(@[\w-]+(?:\/[\w-]+)?|[\w-]+)\/([\w-]+)$/.exec(rule);
-  if (scoped === null) return null;
-  const [, plugin, name] = scoped;
-  switch (plugin) {
-    case "@typescript-eslint":
-      return `https://typescript-eslint.io/rules/${name}`;
-    case "@stylistic":
-      return `https://eslint.style/rules/${name}`;
-    case "react-hooks":
-      return `https://react.dev/reference/eslint-plugin-react-hooks/lints/${name}`;
-    case "react":
-      return `https://github.com/jsx-eslint/eslint-plugin-react/blob/master/docs/rules/${name}.md`;
-    case "import":
-      return `https://github.com/import-js/eslint-plugin-import/blob/main/docs/rules/${name}.md`;
-    case "jsx-a11y":
-      return `https://github.com/jsx-eslint/eslint-plugin-jsx-a11y/blob/main/docs/rules/${name}.md`;
-    case "unicorn":
-      return `https://github.com/sindresorhus/eslint-plugin-unicorn/blob/main/docs/rules/${name}.md`;
-    default:
-      return null;
-  }
-}
-
-function isEslintResults(value: Value | undefined): value is readonly Value[] {
-  if (!Array.isArray(value)) return false;
-  const first = fieldsOf(value[0]);
-  return first !== null && typeof first.filePath === "string" && Array.isArray(first.messages);
-}
-
-function eslintEdit(fix: Fields | null): TextEdit | null {
-  const range = listOf(fix?.range);
-  const start = count(range[0]);
-  const end = count(range[1]);
-  const text = fix?.text;
-  if (start === null || end === null || end < start || typeof text !== "string") return null;
-  return { start: { offset: start }, end: { offset: end }, text };
-}
-
-function fromEslint(results: readonly Value[], docs: Fields | null): FindingsReport {
-  const findings: Finding[] = [];
-  for (const result of results) {
-    const file = fieldsOf(result);
-    const path = str(file?.filePath);
-    if (file === null || path === null) continue;
-    const source = typeof file.source === "string" ? file.source : null;
-    for (const raw of listOf(file.messages)) {
-      const message = fieldsOf(raw);
-      const title = str(message?.message);
-      if (message === null || title === null) continue;
-      const rule = str(message.ruleId);
-      const fatal = message.fatal === true;
-      let edit = eslintEdit(fieldsOf(message.fix));
-      let fixNote: string | null = null;
-      if (edit === null) {
-        // A suggestion is the fix ESLint offers but won't apply on its own.
-        const suggestion = fieldsOf(listOf(message.suggestions)[0]);
-        edit = eslintEdit(fieldsOf(suggestion?.fix));
-        if (edit !== null) fixNote = str(suggestion?.desc);
-      }
-      const shown = path.replace(/\\/g, "/");
-      const fix: Fix | null =
-        edit === null ? null : source !== null ? patchFix(source, shown, [edit]) : { kind: "edits", edits: [edit] };
-      const meta = rule === null ? null : fieldsOf(docs?.[rule]);
-      findings.push(
-        finding({
-          severity: fatal ? "high" : (severityOf(message.severity) ?? "medium"),
-          title: title.trim(),
-          file: reportPath(path),
-          line: positiveInteger(message.line),
-          column: positiveInteger(message.column),
-          endLine: positiveInteger(message.endLine),
-          endColumn: positiveInteger(message.endColumn),
-          detail: str(fieldsOf(meta?.docs)?.description),
-          fix,
-          fixNote,
-          rule,
-          url: str(fieldsOf(meta?.docs)?.url) ?? (rule === null ? null : eslintRuleUrl(rule)),
-        }),
-      );
-    }
-  }
-  return { tool: "ESLint", scale: "lint", findings, ignored: 0 };
-}
-
-/** A patch fix from edits and the file's text, or the edits as they are when they don't apply. */
-function patchFix(source: string, path: string, edits: readonly TextEdit[]): Fix {
-  const patch = editsPatch(source, path, edits);
-  return patch === null ? { kind: "edits", edits } : { kind: "patch", patch };
-}
-
-// ---------------------------------------------------------------------------
-// SARIF 2.1
-
-function sarifText(message: Fields | null, rule: Fields | null): string | null {
-  if (message === null) return null;
-  let text = str(message.text) ?? str(message.markdown);
-  const id = str(message.id);
-  if (text === null && id !== null) text = str(fieldsOf(fieldsOf(rule?.messageStrings)?.[id])?.text);
-  if (text === null) return null;
-  const args = listOf(message.arguments);
-  return text
-    .replace(/\{(\d+)\}/g, (whole, index: string) => str(args[Number(index)]) ?? whole)
-    .replace(/\[([^\]]+)\]\(\d+\)/g, "$1");
-}
-
-function sarifUri(location: Fields | null, run: Fields): string | null {
-  if (location === null) return null;
-  let uri = str(location.uri);
-  const index = count(location.index);
-  if (uri === null && index !== null) {
-    uri = str(fieldsOf(fieldsOf(listOf(run.artifacts)[index])?.location)?.uri);
-  }
-  if (uri === null) return null;
-  const base = str(location.uriBaseId);
-  const baseUri = base === null ? null : str(fieldsOf(fieldsOf(run.originalUriBaseIds)?.[base])?.uri);
-  if (baseUri !== null && baseUri.startsWith("file://") && !/^[a-z]+:/i.test(uri)) {
-    uri = `${baseUri.endsWith("/") ? baseUri : `${baseUri}/`}${uri}`;
-  }
-  return reportPath(uri.startsWith("file://") ? uri : safeDecode(uri));
-}
-
-function safeDecode(text: string): string {
-  try {
-    return decodeURIComponent(text);
-  } catch {
-    return text;
-  }
-}
-
-/** A SARIF region as a start and end position: lines and columns, else character offsets. */
-function sarifRange(region: Fields | null): { start: FilePosition; end: FilePosition } | null {
-  if (region === null) return null;
-  const startLine = positiveInteger(region.startLine);
-  if (startLine !== null) {
-    const startColumn = positiveInteger(region.startColumn) ?? 1;
-    const endLine = positiveInteger(region.endLine) ?? startLine;
-    const endColumn = positiveInteger(region.endColumn);
-    return {
-      start: { line: startLine, column: startColumn },
-      // No end column: the region runs to the end of its last line.
-      end: endColumn === null ? { line: endLine + 1, column: 1 } : { line: endLine, column: endColumn },
-    };
-  }
-  const offset = count(region.charOffset);
-  if (offset === null) return null;
-  return { start: { offset }, end: { offset: offset + (count(region.charLength) ?? 0) } };
-}
-
-/** The first fix's edits to the finding's own file (the first artifact it changes). */
-function sarifFix(fixes: Value | undefined): { fix: Fix | null; note: string | null } {
-  const first = fieldsOf(listOf(fixes)[0]);
-  if (first === null) return { fix: null, note: null };
-  const edits: TextEdit[] = [];
-  for (const raw of listOf(fieldsOf(listOf(first.artifactChanges)[0])?.replacements)) {
-    const replacement = fieldsOf(raw);
-    const range = sarifRange(fieldsOf(replacement?.deletedRegion));
-    if (range === null) continue;
-    const inserted = fieldsOf(replacement?.insertedContent)?.text;
-    edits.push({ ...range, text: typeof inserted === "string" ? inserted : "" });
-  }
-  return { fix: edits.length === 0 ? null : { kind: "edits", edits }, note: sarifText(fieldsOf(first.description), null) };
-}
-
-function fromSarif(log: Fields): FindingsReport {
-  const findings: Finding[] = [];
-  const tools = new Set<string>();
-  let risk = false;
-  for (const rawRun of listOf(log.runs)) {
-    const run = fieldsOf(rawRun);
-    if (run === null) continue;
-    const driver = fieldsOf(fieldsOf(run.tool)?.driver);
-    const name = str(driver?.name);
-    if (name !== null) tools.add(name);
-    const rules = listOf(driver?.rules).map(fieldsOf);
-    const byId = new Map<string, Fields>();
-    for (const rule of rules) {
-      const id = str(rule?.id);
-      if (rule !== null && id !== null) byId.set(id, rule);
-    }
-    for (const rawResult of listOf(run.results)) {
-      const result = fieldsOf(rawResult);
-      if (result === null) continue;
-      const kind = str(result.kind) ?? "fail";
-      if (kind === "pass" || kind === "notApplicable") continue;
-      if (listOf(result.suppressions).length > 0) continue;
-      const ruleId = str(result.ruleId) ?? str(fieldsOf(result.rule)?.id);
-      const ruleIndex = count(result.ruleIndex) ?? count(fieldsOf(result.rule)?.index);
-      const rule = (ruleId === null ? null : byId.get(ruleId)) ?? (ruleIndex === null ? null : rules[ruleIndex]) ?? null;
-      const text = sarifText(fieldsOf(result.message), rule);
-      const shortDescription = str(fieldsOf(rule?.shortDescription)?.text);
-      const fullTitle = text ?? shortDescription ?? ruleId;
-      if (fullTitle === null) continue;
-      const [titleLine, ...rest] = fullTitle.trim().split("\n");
-      const scoreText = str(fieldsOf(result.properties)?.["security-severity"]) ?? str(fieldsOf(rule?.properties)?.["security-severity"]);
-      const score = scoreText === null ? null : Number(scoreText);
-      const level =
-        str(result.level) ?? str(fieldsOf(rule?.defaultConfiguration)?.level) ?? (kind === "informational" ? "note" : "warning");
-      let severity = severityOf(level) ?? "medium";
-      if (score !== null && Number.isFinite(score)) {
-        severity = securitySeverity(score);
-        risk = true;
-      }
-      const physical = fieldsOf(fieldsOf(listOf(result.locations)[0])?.physicalLocation);
-      const region = fieldsOf(physical?.region);
-      const help = str(fieldsOf(rule?.help)?.markdown) ?? str(fieldsOf(rule?.help)?.text) ?? str(fieldsOf(rule?.fullDescription)?.text);
-      const restText = rest.join("\n").trim();
-      const detail = [restText, help !== null && help.trim() !== titleLine!.trim() ? help.trim() : ""].filter((part) => part !== "").join("\n\n");
-      const { fix, note } = sarifFix(result.fixes);
-      findings.push(
-        finding({
-          severity,
-          title: titleLine!.trim(),
-          file: sarifUri(fieldsOf(physical?.artifactLocation), run),
-          line: positiveInteger(region?.startLine),
-          column: positiveInteger(region?.startColumn),
-          endLine: positiveInteger(region?.endLine),
-          endColumn: positiveInteger(region?.endColumn),
-          detail: detail === "" ? null : detail,
-          fix,
-          fixNote: note,
-          rule: ruleId ?? str(rule?.id),
-          url: str(rule?.helpUri),
-          snippet: str(fieldsOf(region?.snippet)?.text),
-        }),
-      );
-    }
-  }
-  return { tool: tools.size === 0 ? "SARIF" : [...tools].join(", "), scale: risk ? "risk" : "lint", findings, ignored: 0 };
-}
-
-// ---------------------------------------------------------------------------
-// tsc
-
-/** `--pretty false`: `src/a.ts(12,5): error TS2322: …`; pretty without colours: `src/a.ts:12:5 - error TS2322: …`. */
-const TSC_LOCATED = /^(.+?)(?:\((\d+),(\d+)\): | ?:(\d+):(\d+) - )(error|warning|message) (TS\d+): ?(.*)$/;
-const TSC_GLOBAL = /^(error|warning|message) (TS\d+): ?(.*)$/;
-/** Pretty output's code frame (`12   const a…`, `   ~~~~`) and its closing count. */
-const TSC_NOISE = /^\s*\d+\s{2,}|^\s*~+\s*$|^Found \d+ errors?\b|^\s*$/;
-
-/** Whether `text` reads as tsc's diagnostics (or tsc's empty output). */
-function isTscText(text: string): boolean {
-  if (text.trim() === "") return true;
-  return plainLines(text).some((line) => TSC_LOCATED.test(line) || TSC_GLOBAL.test(line));
-}
-
-function fromTsc(text: string): FindingsReport {
-  const findings: Finding[] = [];
-  let current: { finding: Finding; detail: string[] } | null = null;
-  const flush = () => {
-    if (current === null) return;
-    const detail = current.detail.join("\n").trimEnd();
-    findings.push(detail === "" ? current.finding : { ...current.finding, detail, detailIsText: true });
-    current = null;
-  };
-  for (const line of plainLines(text)) {
-    const located = TSC_LOCATED.exec(line);
-    const global = located === null ? TSC_GLOBAL.exec(line) : null;
-    if (located !== null) {
-      flush();
-      current = {
-        finding: finding({
-          severity: severityOf(located[6]) ?? "high",
-          title: located[8]!.trim(),
-          file: reportPath(located[1]!.trim()),
-          line: Number(located[2] ?? located[4]),
-          column: Number(located[3] ?? located[5]),
-          rule: located[7]!,
-        }),
-        detail: [],
-      };
-    } else if (global !== null) {
-      flush();
-      current = { finding: finding({ severity: severityOf(global[1]) ?? "high", title: global[3]!.trim(), rule: global[2]! }), detail: [] };
-    } else if (current !== null && /^\s/.test(line) && !TSC_NOISE.test(line)) {
-      // Message chains: each level indented two more spaces under the first line.
-      current.detail.push(line.replace(/^ {2}/, ""));
-    }
-  }
-  flush();
-  return { tool: "tsc", scale: "lint", findings, ignored: 0 };
-}
-
-// ---------------------------------------------------------------------------
-// Ruff
-
-function isRuff(value: readonly Value[]): boolean {
-  const first = fieldsOf(value[0]);
-  return first !== null && typeof first.filename === "string" && fieldsOf(first.location) !== null && "code" in first;
-}
-
-function ruffPosition(value: Value | undefined): FilePosition | null {
-  const location = fieldsOf(value);
-  const line = positiveInteger(location?.row);
-  const column = positiveInteger(location?.column);
-  return line === null || column === null ? null : { line, column };
-}
-
-function fromRuff(items: readonly Value[]): FindingsReport {
-  const findings: Finding[] = [];
-  for (const raw of items) {
-    const item = fieldsOf(raw);
-    const title = str(item?.message);
-    if (item === null || title === null) continue;
-    const start = fieldsOf(item.location);
-    const end = fieldsOf(item.end_location);
-    const fixFields = fieldsOf(item.fix);
-    const edits: TextEdit[] = [];
-    for (const rawEdit of listOf(fixFields?.edits)) {
-      const edit = fieldsOf(rawEdit);
-      const from = ruffPosition(edit?.location);
-      const to = ruffPosition(edit?.end_location);
-      if (from !== null && to !== null) edits.push({ start: from, end: to, text: typeof edit?.content === "string" ? edit.content : "" });
-    }
-    const code = str(item.code);
-    findings.push(
-      finding({
-        // Ruff reports every violation as an error; syntax errors have no code.
-        severity: severityOf(item.severity) ?? "high",
-        title: title.trim(),
-        file: reportPath(str(item.filename)!),
-        line: positiveInteger(start?.row),
-        column: positiveInteger(start?.column),
-        endLine: positiveInteger(end?.row),
-        endColumn: positiveInteger(end?.column),
-        fix: edits.length === 0 ? null : { kind: "edits", edits },
-        fixNote: str(fixFields?.message),
-        rule: code,
-        url: str(item.url),
-      }),
-    );
-  }
-  return { tool: "Ruff", scale: "lint", findings, ignored: 0 };
-}
-
-// ---------------------------------------------------------------------------
-// oxlint and Biome (`{diagnostics: [...]}`)
-
-function fromOxlint(diagnostics: readonly Value[]): FindingsReport {
-  const findings: Finding[] = [];
-  for (const raw of diagnostics) {
-    const item = fieldsOf(raw);
-    const title = str(item?.message);
-    if (item === null || title === null) continue;
-    const span = fieldsOf(fieldsOf(listOf(item.labels)[0])?.span);
-    const line = positiveInteger(span?.line);
-    const column = positiveInteger(span?.column);
-    const length = count(span?.length);
-    const help = str(item.help);
-    findings.push(
-      finding({
-        severity: severityOf(item.severity) ?? "medium",
-        title: title.trim(),
-        file: str(item.filename) === null ? null : reportPath(str(item.filename)!),
-        line,
-        column,
-        endLine: line,
-        endColumn: column !== null && length !== null && length > 0 ? column + length : null,
-        detail: help,
-        rule: str(item.code),
-        url: str(item.url),
-      }),
-    );
-  }
-  return { tool: "oxlint", scale: "lint", findings, ignored: 0 };
-}
-
-function fromBiome(diagnostics: readonly Value[]): FindingsReport {
-  const findings: Finding[] = [];
-  for (const raw of diagnostics) {
-    const item = fieldsOf(raw);
-    const title = str(item?.description) ?? str(item?.message);
-    if (item === null || title === null) continue;
-    const location = fieldsOf(item.location);
-    const path = str(location?.path) ?? str(fieldsOf(location?.path)?.file);
-    const start = fieldsOf(location?.start);
-    const end = fieldsOf(location?.end);
-    const category = str(item.category);
-    const rule = category?.startsWith("lint/") ? category.split("/").pop()! : category;
-    findings.push(
-      finding({
-        severity: severityOf(item.severity) ?? "medium",
-        title: title.trim(),
-        file: path === null ? null : reportPath(path),
-        line: positiveInteger(start?.line),
-        column: positiveInteger(start?.column),
-        endLine: positiveInteger(end?.line),
-        endColumn: positiveInteger(end?.column),
-        rule,
-        // Biome's docs pages are the rule name in kebab case: noExplicitAny → no-explicit-any.
-        url: category?.startsWith("lint/") ? `https://biomejs.dev/linter/rules/${rule!.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}/` : null,
-      }),
-    );
-  }
-  return { tool: "Biome", scale: "lint", findings, ignored: 0 };
+  return { scale, findings, ignored };
 }
 
 // ---------------------------------------------------------------------------
 
-/** The findings `value` describes: a list, or one of the tool outputs above. */
+/** The findings `value` describes: a list, or a review holding one. */
 export function readFindings(value: Value | undefined): FindingsResult {
-  if (typeof value === "string") {
-    if (!isTscText(value)) return { ok: false, error: `${SHAPE_HINT}; this text has no "file(line,col): error TS…" lines` };
-    return { ok: true, report: fromTsc(value) };
-  }
   if (Array.isArray(value)) {
-    if (value.length === 0) return { ok: true, report: { tool: null, scale: "lint", findings: [], ignored: 0 } };
-    if (isEslintResults(value)) return { ok: true, report: fromEslint(value, null) };
-    if (isRuff(value)) return { ok: true, report: fromRuff(value) };
+    if (value.length === 0) return { ok: true, report: { scale: "lint", findings: [], ignored: 0 } };
     const report = fromList(value);
     if (report.findings.length === 0) return { ok: false, error: "Findings items need a title (and a severity)" };
     return { ok: true, report };
   }
   const object = fieldsOf(value);
   if (object === null) return { ok: false, error: SHAPE_HINT };
-  if (Array.isArray(object.runs)) return { ok: true, report: fromSarif(object) };
-  if (isEslintResults(object.results) || (Array.isArray(object.results) && fieldsOf(object.metadata) !== null)) {
-    return { ok: true, report: fromEslint(listOf(object.results), fieldsOf(fieldsOf(object.metadata)?.rulesMeta)) };
-  }
-  if (Array.isArray(object.diagnostics)) {
-    const first = fieldsOf(object.diagnostics[0]);
-    if (first !== null && ("category" in first || fieldsOf(first.location) !== null)) return { ok: true, report: fromBiome(object.diagnostics) };
-    return { ok: true, report: fromOxlint(object.diagnostics) };
-  }
   const review = reviewOf(object);
   for (const key of ["findings", "items", "issues"]) {
     const items = object[key];
@@ -786,7 +335,7 @@ export function readFindings(value: Value | undefined): FindingsResult {
     return !read.ok || review === null ? read : { ok: true, report: { ...read.report, review } };
   }
   // A verdict without findings: a clean review.
-  if (review?.verdict != null) return { ok: true, report: { tool: null, scale: "lint", findings: [], ignored: 0, review } };
+  if (review?.verdict != null) return { ok: true, report: { scale: "lint", findings: [], ignored: 0, review } };
   return { ok: false, error: SHAPE_HINT };
 }
 
@@ -1072,123 +621,4 @@ export function fixAllMessage(
     ...lines,
     ...(more > 0 ? [`… and ${more} more`] : []),
   ].join("\n");
-}
-
-// ---------------------------------------------------------------------------
-// Fixes as patches
-
-/** Character offset of each line's start. */
-function lineStarts(source: string): number[] {
-  const starts = [0];
-  for (let index = source.indexOf("\n"); index !== -1; index = source.indexOf("\n", index + 1)) starts.push(index + 1);
-  return starts;
-}
-
-function toOffset(position: FilePosition, starts: readonly number[], length: number): number | null {
-  if ("offset" in position) {
-    const { offset } = position;
-    return Number.isInteger(offset) && offset >= 0 && offset <= length ? offset : null;
-  }
-  if (!Number.isInteger(position.line) || !Number.isInteger(position.column) || position.line < 1 || position.column < 1) return null;
-  if (position.line === starts.length + 1 && position.column === 1) return length;
-  const start = starts[position.line - 1];
-  if (start === undefined) return null;
-  const next = starts[position.line] ?? length + 1;
-  // Columns past the line's end clamp to it (before its newline).
-  return Math.min(start + position.column - 1, next - 1, length);
-}
-
-/** Lines of context around each change in a fix's patch. */
-const PATCH_CONTEXT = 2;
-
-/** Diff lines carry CR as content. A final LF terminates the preceding
- * line, while an absent LF needs a marker outside the hunk's line count. */
-function patchLines(text: string): string[] {
-  if (!text) return [];
-  const lines = text.split("\n");
-  if (text.endsWith("\n")) lines.pop();
-  else lines[lines.length - 1] += "\n\\ No newline at end of file";
-  return lines;
-}
-
-/**
- * A unified patch for `edits` applied to `source` (the file at `path`), one
- * hunk per run of nearby changes; null when an edit falls outside the file
- * or edits overlap.
- */
-export function editsPatch(source: string, path: string, edits: readonly TextEdit[]): string | null {
-  const starts = lineStarts(source);
-  const resolved: { start: number; end: number; text: string }[] = [];
-  for (const edit of edits) {
-    const start = toOffset(edit.start, starts, source.length);
-    const end = toOffset(edit.end, starts, source.length);
-    if (start === null || end === null || end < start) return null;
-    resolved.push({ start, end, text: edit.text });
-  }
-  if (resolved.length === 0) return null;
-  resolved.sort((a, b) => a.start - b.start);
-  for (let index = 1; index < resolved.length; index++) if (resolved[index]!.start < resolved[index - 1]!.end) return null;
-
-  const lineOf = (offset: number) => {
-    let low = 0;
-    let high = starts.length - 1;
-    while (low < high) {
-      const middle = (low + high + 1) >> 1;
-      if (starts[middle]! <= offset) low = middle;
-      else high = middle - 1;
-    }
-    return low; // 0-based
-  };
-  const oldLines = patchLines(source);
-  const lastLine = Math.max(0, oldLines.length - 1);
-  // Runs of edits whose touched lines are within 2 × context of each other share a hunk.
-  const clusters: { first: number; last: number; edits: typeof resolved }[] = [];
-  for (const edit of resolved) {
-    const first = Math.min(lineOf(edit.start), lastLine);
-    // Consuming a newline can join the next line to a partial first line.
-    const last = Math.min(lineOf(edit.end), lastLine);
-    const previous = clusters.at(-1);
-    if (previous !== undefined && first - previous.last <= PATCH_CONTEXT * 2) {
-      previous.last = Math.max(previous.last, last);
-      previous.edits.push(edit);
-    } else clusters.push({ first, last, edits: [edit] });
-  }
-  const hunks: string[] = [];
-  let shift = 0;
-  for (const cluster of clusters) {
-    const from = Math.max(0, cluster.first - PATCH_CONTEXT);
-    const regionStart = starts[cluster.first]!;
-    const regionEnd = starts[cluster.last + 1] ?? source.length;
-    let changed = "";
-    let cursor = regionStart;
-    for (const edit of cluster.edits) {
-      changed += source.slice(cursor, edit.start) + edit.text;
-      cursor = edit.end;
-    }
-    changed += source.slice(cursor, regionEnd);
-    const removed = oldLines.slice(cluster.first, cluster.last + 1);
-    const added = patchLines(changed);
-    // A whole-line deletion or replacement can leave the following line
-    // intact. Use it as context instead of showing it as another edit.
-    while (removed.length > 1 && removed.at(-1) === added.at(-1)) {
-      removed.pop();
-      added.pop();
-    }
-    const before = oldLines.slice(from, cluster.first);
-    const next = cluster.first + removed.length;
-    const after = oldLines.slice(next, next + PATCH_CONTEXT);
-    const oldCount = before.length + removed.length + after.length;
-    const newCount = before.length + added.length + after.length;
-    hunks.push(
-      [
-        `@@ -${from + (oldCount ? 1 : 0)},${oldCount} +${from + shift + (newCount ? 1 : 0)},${newCount} @@`,
-        ...before.map((line) => ` ${line}`),
-        ...removed.map((line) => `-${line}`),
-        ...added.map((line) => `+${line}`),
-        ...after.map((line) => ` ${line}`),
-      ].join("\n"),
-    );
-    shift += added.length - removed.length;
-  }
-  return [`--- a/${path}`, `+++ b/${path}`, ...hunks].join("\n");
 }

@@ -63,14 +63,14 @@ const icon = createElement(
 /** A dialog, popover, or drawer surface, which Monokai remaps --state-active under. */
 const inPopover = (html: string) => `<div class="bg-popover" style="padding: 8px">${html}</div>`;
 
-/** genui Treemap's breadcrumb (Treemap.tsx), built from the kit's real
+/** A breadcrumb of link Buttons, built from the kit's real
  * components: each crumb but the last is BreadcrumbLink asChild around a link
  * Button, so the button carries BreadcrumbLink's own classes, such as its
  * transition-colors. `id` marks the crumb at `target`. */
-const treemapCrumbs = (id: string, names: string[], target: number) =>
+const linkCrumbs = (id: string, names: string[], target: number) =>
   createElement(
     Breadcrumb,
-    { "aria-label": "Treemap level", className: "min-w-0" },
+    { "aria-label": "Level", className: "min-w-0" },
     createElement(
       BreadcrumbList,
       { className: "min-w-0 items-baseline gap-x-1 gap-y-0 text-[length:inherit] sm:gap-x-1" },
@@ -251,18 +251,18 @@ const cases: Case[] = [
     id: "link-destructive",
     node: createElement(Button, { variant: "link", className: "text-destructive" }, "Remove"),
   },
-  // genui Treemap's breadcrumb: an inline link 4px from its separator. Its
+  // An inline link 4px from its breadcrumb separator. Its
   // press must leave the separator alone.
   {
     id: "link-in-breadcrumb",
-    node: treemapCrumbs("link-in-breadcrumb", ["All", "src", "components"], 1),
+    node: linkCrumbs("link-in-breadcrumb", ["All", "src", "components"], 1),
     wrap: heading,
   },
   // A crumb too long for a row that clips: the press shows on the part left
   // on screen, and paints nothing past the row's edge.
   {
     id: "link-in-breadcrumb-clipped",
-    node: treemapCrumbs(
+    node: linkCrumbs(
       "link-in-breadcrumb-clipped",
       ["All", "packages-with-a-long-generated-name", "src"],
       1,

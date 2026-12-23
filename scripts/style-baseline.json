@@ -170,26 +170,6 @@
     "source": "props.selected === position ? \"border-foreground\" : \"border-[rgb(255_0_80)]\","
   },
   {
-    "file": "plugins/genui/ui/components/Coverage.tsx",
-    "rule": "edge-opacity",
-    "source": "<div className=\"flex min-w-0 items-center gap-2 border-b border-border/60 pb-1 text-[11px] leading-4 text-muted-foreground\">"
-  },
-  {
-    "file": "plugins/genui/ui/components/Coverage.tsx",
-    "rule": "edge-opacity",
-    "source": "<li ref={rise} className=\"min-w-0 border-b border-border/50 last:border-b-0\">"
-  },
-  {
-    "file": "plugins/genui/ui/components/Coverage.tsx",
-    "rule": "edge-opacity",
-    "source": "<li ref={rise} className=\"min-w-0 border-b border-border/50 last:border-b-0\">"
-  },
-  {
-    "file": "plugins/genui/ui/components/Coverage.tsx",
-    "rule": "edge-opacity",
-    "source": "<ul className={cn(\"m-0 flex min-w-0 list-none flex-col p-0\", depth > 0 && \"border-t border-border/50\")}>"
-  },
-  {
     "file": "plugins/genui/ui/components/EditableTable.tsx",
     "rule": "edge-opacity",
     "source": "className=\"relative grid min-w-0 grid-cols-1 gap-2 rounded-lg bg-surface-recessed py-3 pl-3 pr-10 @lg:items-center @lg:rounded-none @lg:border-b @lg:border-border/60 @lg:bg-transparent @lg:px-0 @lg:py-1 @lg:[grid-template-columns:var(--cols)] @lg:last:border-b-0\""
@@ -215,39 +195,9 @@
     "source": "className=\"flex min-w-0 flex-col border-t border-border/60 pt-2\""
   },
   {
-    "file": "plugins/genui/ui/components/Logs.tsx",
-    "rule": "arbitrary-edge",
-    "source": "run.inverse && \"rounded-[2px] bg-[color-mix(in_oklch,currentColor_18%,transparent)]\","
-  },
-  {
-    "file": "plugins/genui/ui/components/Logs.tsx",
-    "rule": "arbitrary-edge",
-    "source": "run.match && \"rounded-[2px] bg-warning/40 text-foreground\","
-  },
-  {
-    "file": "plugins/genui/ui/components/Logs.tsx",
-    "rule": "raw-color",
-    "source": "className={cn(\"sticky left-0 z-[1] shrink-0 select-none bg-surface-recessed pl-2 pr-2 text-right tabular-nums text-muted-foreground/60\", bad && \"bg-[color-mix(in_oklch,var(--destructive)_6%,var(--surface-recessed))]\")}"
-  },
-  {
-    "file": "plugins/genui/ui/components/Logs.tsx",
-    "rule": "raw-color",
-    "source": "run.inverse && \"rounded-[2px] bg-[color-mix(in_oklch,currentColor_18%,transparent)]\","
-  },
-  {
     "file": "plugins/genui/ui/components/Map.tsx",
     "rule": "raw-color",
     "source": "return group < DAY_COLORS.length ? color : `color-mix(in oklch, ${color} 50%, var(--background))`;"
-  },
-  {
-    "file": "plugins/genui/ui/components/Pipeline.tsx",
-    "rule": "edge-opacity",
-    "source": "<section key={id} aria-label={`${job.name}, steps`} className=\"flex min-w-0 flex-col gap-1 border-t border-border/60 pt-2\">"
-  },
-  {
-    "file": "plugins/genui/ui/components/Provenance.tsx",
-    "rule": "edge-opacity",
-    "source": "{cut > 0 ? <p className=\"m-0 border-b border-border/60 px-3 py-1 text-[11px] leading-5 text-muted-foreground\">{formatNumber(cut)} earlier lines</p> : null}"
   },
   {
     "file": "plugins/genui/ui/components/Tests.tsx",
@@ -263,36 +213,6 @@
     "file": "plugins/genui/ui/components/Tests.tsx",
     "rule": "raw-color",
     "source": "segment.inverse && \"rounded-[2px] bg-[color-mix(in_oklch,currentColor_18%,transparent)]\","
-  },
-  {
-    "file": "plugins/genui/ui/components/Treemap.tsx",
-    "rule": "arbitrary-edge",
-    "source": "<span aria-hidden className=\"size-2 shrink-0 rounded-[2px]\" style={{ background: tint(index, 70) }} />"
-  },
-  {
-    "file": "plugins/genui/ui/components/Treemap.tsx",
-    "rule": "arbitrary-edge",
-    "source": "\"absolute overflow-hidden rounded-[3px] transition-[filter] duration-150 hover:brightness-[0.96] dark:hover:brightness-[1.12]\","
-  },
-  {
-    "file": "plugins/genui/ui/components/Treemap.tsx",
-    "rule": "edge-opacity",
-    "source": "<li key={child.path} className=\"flex min-w-0 flex-col gap-1 border-b border-border/50 py-2 last:border-b-0\">"
-  },
-  {
-    "file": "plugins/genui/ui/components/Treemap.tsx",
-    "rule": "raw-color",
-    "source": "\"color-mix(in oklab, var(--color-timeline-accent, var(--primary)) 50%, var(--success))\","
-  },
-  {
-    "file": "plugins/genui/ui/components/Treemap.tsx",
-    "rule": "raw-color",
-    "source": "\"color-mix(in oklab, var(--warning) 45%, var(--destructive))\","
-  },
-  {
-    "file": "plugins/genui/ui/components/Treemap.tsx",
-    "rule": "raw-color",
-    "source": "return `color-mix(in oklab, ${color} ${group < GROUP_COLORS.length ? amount : Math.round(amount * 0.6)}%, var(--background))`;"
   },
   {
     "file": "plugins/genui/ui/components/Waterfall.tsx",

@@ -1,4 +1,4 @@
-// Units for performance data (Benchmark, Waterfall, Treemap): what a unit word
+// Units for performance data (Benchmark, Waterfall): what a unit word
 // measures, values auto-scaled to the unit a person would read them in
 // (0.0277 ms → 27.7 µs, 349438 B → 341 KB), signed deltas, and axis ticks;
 // and the one field reader their parsers share. Pure, shared by the renderers

@@ -140,8 +140,8 @@ The internals behind [the README](../README.md): how agents learn the language, 
    (`ui/answerSheet.ts`, pure rules in `core/answers.ts`). A question is a
    run of choice Buttons (no action: the label is the answer; `Send(text)`:
    that text), a Form, a Plan's Approve, a Decision's option, a FollowUps
-   prompt, the replying rows of a List, or a Findings, Dependencies or
-   Pipeline action. Choices are single-select toggles (`aria-pressed`): a
+   prompt, the replying rows of a List, or a Findings
+   action. Choices are single-select toggles (`aria-pressed`): a
    pick stages its answer, picking it again withdraws it, a sibling
    switches; a Set beside a Send runs at once. A Form's first field edit
    stages the whole Form as one `Label: answer` line per field
@@ -201,7 +201,7 @@ The internals behind [the README](../README.md): how agents learn the language, 
    dropped on a control that acts (a Button, a List row): the glyph at its
    end already shows it, or it would promise another action; a picked choice
    shows a check in front instead. Hints hold still under reduced motion.
-   This covers Buttons (Decision's, Dependencies' and Pipeline's too), List
+   This covers Buttons (Decision's too), List
    rows, FollowUps, Form's Send, Plan's Approve, the Findings fix buttons,
    Entity's link, Waterfall's Open and Board cards. `Set` changes only the
    block, so it gets neither. A block shares one tooltip provider
@@ -389,27 +389,17 @@ the instructions list it.
   `retired`), as links. Tests
   renders a list, a vitest/jest JSON report or a JUnit XML report (`Load`
   reads `.xml` as JUnit), Json any value as a collapsible tree.
-- Dev: the agent saves what a tool printed to `$BB_THREAD_STORAGE` and
-  Loads it; each component knows that tool's exact format.
-  - Logs: a log or command output (ANSI, levels from any common format,
-    JSON-line records, filters, search, folded repeats, tail first).
-  - StackTrace: an error and its causes in JS, Python, Java/Kotlin, Go,
-    Rust, .NET, Ruby or Swift, with the code at the failing frame.
-  - Findings: a review list, ESLint JSON, SARIF, `tsc` output, Ruff, oxlint
-    or Biome JSON, with the code at each finding, tool fixes as diffs and
-    "Fix this" / "Fix all"; a review's verdict and each finding's lifecycle
-    (open, fixed but unconfirmed, confirmed, rejected with counter-evidence,
-    deferred to an owner).
-  - Coverage: istanbul summary, lcov, coverage.py JSON or Go profiles, with
-    the uncovered lines shown in the code.
-  - Dependencies: npm/pnpm outdated, npm/pnpm audit or pip outdated, grouped
-    by semver bump and severity.
-  - Pipeline: `gh run view` or `gh pr checks` JSON, or stages, with the
-    failed step of a failed job.
+- Dev: review findings and measurements. A linter's report, a log, a stack
+  trace, a CI run, coverage and dependency reports have no component: the
+  agent reads them and shows the lines or rows that matter.
+  - Findings: a list or a review the agent writes, with the code at each
+    finding, patches as diffs and "Fix this" / "Fix all"; a review's verdict
+    and each finding's lifecycle (open, fixed but unconfirmed, confirmed,
+    rejected with counter-evidence, deferred to an owner).
   - Benchmark (before/after, hyperfine, vitest bench, every run of a
     repeated experiment; rows measured under different conditions read "not
-    comparable"), Waterfall (spans, a HAR, a Chrome trace) and Treemap
-    (sizes, an esbuild metafile, `du`).
+    comparable") and Waterfall (spans, a HAR, a Chrome trace), read from
+    the file the tool saved to `$BB_THREAD_STORAGE`.
 - Manage: Board (a list, `bb tasks list --json`, `gh issue/pr list
   --json`), Roadmap (a Gantt), Status (project health), Plan (steps the
   user approves in one message), Decision (a weighted matrix whose weights
@@ -426,10 +416,6 @@ the instructions list it.
   - Compare: a reference and a result image side by side, wiped, blinked
     or as a pixel difference with changed regions, zoomed together; it says
     when sizes or capture conditions differ.
-  - Provenance: the chain from source to what is installed or deployed,
-    each stage with its facts and receipt; facts that differ from what was
-    asked for, or between stages, are flagged, and the chain says where its
-    receipts stop.
   - Plugins: the BB plugins a handoff says it installed, reloaded or
     removed (`project_plugins`, the SDK's plugin list), each beside its name,
     version, source and status as BB has them now. The reply supplies only
@@ -492,8 +478,8 @@ also says, for each tool-backed component, the commands that save the file
 it reads.
 
 Every picture a component shows (Image, ImageSearch, Gallery, Entity,
-Hotspots, OptionCards, Compare, Acceptance and Provenance evidence) opens in
-one full-screen viewer (`ui/components/viewer.tsx`): a press on the picture,
+Hotspots, OptionCards, Compare and Acceptance evidence) opens in one
+full-screen viewer (`ui/components/viewer.tsx`): a press on the picture,
 or, where pressing it already does something (Hotspots' pins, an option
 card's selection, an Entity card's detail, Compare's wipe), an expand button
 at its corner (Compare's in its zoom controls). The viewer fits the picture,

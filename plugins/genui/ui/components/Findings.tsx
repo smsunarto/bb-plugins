@@ -1,11 +1,11 @@
-// Review, lint and type findings as a code-scanning panel reads them: the
+// Review findings as a code-scanning panel reads them: the
 // count per severity as a strip, then the findings by file (or by area, or
 // by severity), most severe first. A review leads with its verdict and what
 // is still open, counts its findings per status (open, fixed and awaiting
 // confirmation, confirmed, rejected, deferred) and filters to the unresolved
 // ones. A finding opens to its detail, the reviewer's evidence, where it
 // stands, the code at its line with the column underlined, the fix (a diff
-// where the tool gave edits) and its rule's docs; "Fix this" and "Fix all"
+// when it is a patch) and its rule's docs; "Fix this" and "Fix all"
 // put the work still to fix in the user's message. Long reports page in.
 import { useContext, useMemo, type ReactNode } from "react";
 import { Markdown, UrlLink } from "@get-bb/plugin-sdk/app";
@@ -14,7 +14,6 @@ import { Icon } from "@bb-plugins/ui/icon";
 import { cn } from "@/lib/utils";
 import {
   countSeverities,
-  editsPatch,
   fixAllMessage,
   fixThisMessage,
   groupByArea,
@@ -40,7 +39,7 @@ import {
   type VerdictTone,
 } from "../../core/findings";
 import { commonDirectory, displayPath } from "../../core/test-results";
-import { CardDepthContext, NodeKeyContext, sentFor, useAnswers, useUiRuntime, type TextFile } from "../runtime";
+import { CardDepthContext, NodeKeyContext, sentFor, useAnswers, useUiRuntime } from "../runtime";
 import { propsKey, usePersistedState } from "../usePersistedState";
 import { formatNumber, optionalText, TONE_BADGE, TONE_DOT, TONE_TEXT, type Props, type Tone } from "../values";
 import { actionIntent, sendEffect } from "./action-logic";
@@ -103,7 +102,7 @@ const STATUS_STYLE: Record<FindingStatus, { label: string; tone: Tone }> = {
 
 const VERDICT_ICON: Record<VerdictTone, string> = { good: "CircleCheck", warn: "AlertTriangle", bad: "CircleX" };
 
-/** A tool's message with its `code spans` (Ruff, Biome, reviews) in monospace. */
+/** A message with its `code spans` in monospace. */
 export function ToolText({ text }: { text: string }) {
   return text.split(/(`[^`\n]+`)/).map((part, index) =>
     index % 2 === 1 ? (
@@ -243,7 +242,7 @@ function SendButton({ message, label, icon, primary = false }: { message: string
 // ---------------------------------------------------------------------------
 // One finding
 
-function FixView({ finding, path, file }: { finding: Finding; path: string; file: TextFile | null }) {
+function FixView({ finding }: { finding: Finding }) {
   const fix = finding.fix;
   if (fix === null) return null;
   if (fix.kind === "proposal") {
@@ -254,27 +253,17 @@ function FixView({ finding, path, file }: { finding: Finding; path: string; file
       </div>
     );
   }
-  let body: ReactNode;
-  if (fix.kind === "patch") body = <Diff props={{ patch: fix.patch }} />;
-  else if (fix.kind === "code") body = <Code props={{ code: fix.code, language: /\.([a-z0-9]+)$/i.exec(finding.file ?? "")?.[1] ?? null }} />;
-  else if (file === null) body = null;
-  else {
-    const patch = file.ok ? editsPatch(file.text, path, fix.edits) : null;
-    body = patch === null ? null : <Diff props={{ patch }} />;
-  }
-  if (body === null && finding.fixNote === null) return null;
   return (
     <div className="flex min-w-0 flex-col gap-1">
       <span className="flex min-w-0 items-center gap-1 text-xs leading-5 text-muted-foreground">
         <Icon name="EditFile" aria-hidden className="size-3.5 shrink-0" />
         <span className="font-medium text-foreground">Fix</span>
-        {finding.fixNote === null ? null : (
-          <span className="min-w-0 [overflow-wrap:anywhere]">
-            · <ToolText text={finding.fixNote} />
-          </span>
-        )}
       </span>
-      {body}
+      {fix.kind === "patch" ? (
+        <Diff props={{ patch: fix.patch }} />
+      ) : (
+        <Code props={{ code: fix.code, language: /\.([a-z0-9]+)$/i.exec(finding.file ?? "")?.[1] ?? null }} />
+      )}
     </div>
   );
 }
@@ -318,11 +307,7 @@ function FindingBody({ finding, scale }: { finding: Finding; scale: SeverityScal
           <Icon name="Copy" className="size-3.5" />
         </IconButton>
       </div>
-      {finding.detail === null ? null : finding.detailIsText ? (
-        <pre className="m-0 whitespace-pre-wrap font-mono text-[11.5px] leading-5 text-muted-foreground [overflow-wrap:anywhere]">{finding.detail}</pre>
-      ) : (
-        <Markdown content={finding.detail} className={PROSE} />
-      )}
+      {finding.detail === null ? null : <Markdown content={finding.detail} className={PROSE} />}
       {finding.status === null ? null : <LifecycleView finding={finding} />}
       {finding.evidence === null ? null : (
         <div className="flex min-w-0 flex-col gap-1">
@@ -335,7 +320,6 @@ function FindingBody({ finding, scale }: { finding: Finding; scale: SeverityScal
           path={finding.file}
           file={file}
           tone={SEVERITY_STYLE[finding.severity].tone}
-          snippet={finding.snippet}
           mark={{
             start: finding.line,
             end: finding.endLine !== null && finding.endLine >= finding.line && finding.endLine - finding.line < 12 ? finding.endLine : finding.line,
@@ -343,7 +327,7 @@ function FindingBody({ finding, scale }: { finding: Finding; scale: SeverityScal
           }}
         />
       ) : null}
-      <FixView finding={finding} path={shown ?? "file"} file={file} />
+      <FixView finding={finding} />
       {needsFix(finding) ? (
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <SendButton message={fixThisMessage(finding, shown)} label="Fix this" icon="EditFile" />
@@ -627,7 +611,7 @@ export function Findings({ props }: { props: Props }) {
 
   if (!result.ok) return <ErrorLine message={result.error} />;
   const report = result.report;
-  const { scale, tool, review } = report;
+  const { scale, review } = report;
   const verdict = verdictHeadline(report);
   const total = `${formatNumber(findings.length)} ${findings.length === 1 ? "finding" : "findings"}`;
   const subjectHeading = review?.subject == null ? null : `${review.subject} review`;
@@ -640,7 +624,7 @@ export function Findings({ props }: { props: Props }) {
             <h3 className="m-0 text-[17px] font-semibold leading-6 text-foreground">{title ?? subjectHeading ?? "No findings"}</h3>
             <p className="m-0 flex items-center gap-1 text-xs leading-5 text-muted-foreground">
               <Icon name="CircleCheck" aria-hidden className="size-3.5 text-success" />
-              {verdict !== null ? `${verdict.text.replace(/: nothing open$/, "")}: no findings.` : tool === null ? "Nothing to fix." : `${tool} reported nothing.`}
+              {verdict !== null ? `${verdict.text.replace(/: nothing open$/, "")}: no findings.` : "Nothing to fix."}
             </p>
           </div>
         </CardDepthContext>
@@ -649,7 +633,7 @@ export function Findings({ props }: { props: Props }) {
   }
 
   const heading = title ?? subjectHeading ?? total;
-  const caption = [heading === total ? null : total, tool === title ? null : tool, files > 0 ? `${formatNumber(files)} ${files === 1 ? "file" : "files"}` : null]
+  const caption = [heading === total ? null : total, files > 0 ? `${formatNumber(files)} ${files === 1 ? "file" : "files"}` : null]
     .filter((part) => part !== null)
     .join(" · ");
   // Page across groups: the first `shown` findings in the current order, regrouped.

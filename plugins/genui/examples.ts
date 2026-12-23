@@ -55,18 +55,10 @@ const DATA_PREVIEW_CHARS = 600;
 const SOURCES: Partial<Record<ComponentName, string>> = {
   Tests: instructionText.read("sources/tests"),
   Json: instructionText.read("sources/json"),
-  Logs: instructionText.read("sources/logs"),
-  StackTrace: instructionText.read("sources/stacktrace"),
-  Findings: instructionText.read("sources/findings"),
-  Coverage: instructionText.read("sources/coverage"),
-  Dependencies: instructionText.read("sources/dependencies"),
-  Pipeline: instructionText.read("sources/pipeline"),
   Benchmark: instructionText.read("sources/benchmark"),
   Waterfall: instructionText.read("sources/waterfall"),
-  Treemap: instructionText.read("sources/treemap"),
   Board: instructionText.read("sources/board"),
   Acceptance: instructionText.read("sources/acceptance"),
-  Provenance: instructionText.read("sources/provenance"),
 };
 
 export function isComponentName(name: string): name is ComponentName {

@@ -1,5 +1,5 @@
-// Unified UI micro-kit shared by performance (Benchmark, Waterfall, Treemap),
-// code-health (Findings, Coverage, Logs, StackTrace, Acceptance, Provenance),
+// Unified UI micro-kit shared by performance (Benchmark, Waterfall),
+// code-health (Findings, Acceptance),
 // and project (Changes, Commits, Threads, Environments, Plugins) components.
 import {
   createContext,
@@ -750,21 +750,18 @@ function Placeholder({ rows, label }: { rows: number; label: string }) {
  * The lines of `path` around `mark`, numbered as in the file, the marked
  * lines tinted with a bar in the gutter and the marked column underlined.
  * The file is read through `runtime.readText`; while it loads the excerpt
- * holds its height. Where it can't be read, one quiet line says why (and the
- * tool's own `snippet` shows instead when there is one).
+ * holds its height. Where it can't be read, one quiet line says why.
  */
 export function CodeExcerpt({
   path,
   file,
   mark,
   tone,
-  snippet = null,
 }: {
   path: string;
   file: TextFile | null;
   mark: ExcerptMark;
   tone: MarkTone;
-  snippet?: string | null;
 }) {
   const shownPath = useShownPath()(path);
   const marked = mark.end - mark.start + 1;
@@ -790,24 +787,12 @@ export function CodeExcerpt({
   }
   if (!file.ok) {
     return (
-      <div className="flex min-w-0 flex-col gap-2">
-        <p className="m-0 flex min-w-0 items-start gap-1 text-xs leading-5 text-muted-foreground">
-          <Icon name="FileQuestion" aria-hidden className="mt-0.5 size-3.5 shrink-0" />
-          <span className="min-w-0 [overflow-wrap:anywhere]">
-            Couldn't show {shownPath}:{mark.start}: {file.error}
-          </span>
-        </p>
-        {snippet === null
-          ? null
-          : frame(
-              <ExcerptLines
-                lines={snippet.replace(/\n$/, "").split("\n")}
-                first={mark.start}
-                mark={mark}
-                tone={tone}
-              />,
-            )}
-      </div>
+      <p className="m-0 flex min-w-0 items-start gap-1 text-xs leading-5 text-muted-foreground">
+        <Icon name="FileQuestion" aria-hidden className="mt-0.5 size-3.5 shrink-0" />
+        <span className="min-w-0 [overflow-wrap:anywhere]">
+          Couldn't show {shownPath}:{mark.start}: {file.error}
+        </span>
+      </p>
     );
   }
   const all = file.text.split(/\r?\n/);
