@@ -57,7 +57,7 @@ Before and after on a phone:
 ```
 
 - **Sources:** an absolute path on the calling machine (`<…>` around one with spaces), or a report's image. `bb captain report show <token>` prints the exact text for each report image. A web address, a missing file, a file that is not an image, one over 10 MiB, or an image inside a sentence, list, quote, table or inline code is refused by name before anything is posted. To show image syntax as text, put it in a fenced code block. At most 12 images fit in one item.
-- **Layout:** an image goes on a line of its own and shows up to the width of the text. Images on one line, or on lines in a row, sit side by side where they fit. Beside a question's text and buttons the first image shrinks, to 7rem at the least, so that it shows whole. The alt text is the caption and tooltip, and a click opens bb's viewer.
+- **Layout:** an image goes on a line of its own and shows up to the width of the text. Images on one line, or on lines in a row, sit side by side where they fit. An image is at most 20rem high, 7rem on a phone and 28rem in the review deck, and scrolls with the text where it does not fit. A closed plan ends before its first image and says how many there are. The alt text is the caption and tooltip, and a click opens bb's viewer.
 - **Other text** goes to bb's Markdown as written, other images included. A list that an image splits is drawn as two lists.
 - **Storage:** Captain keeps its own copy under the plugin's storage, so deleting the original changes nothing. Copies no open item shows are removed after 30 days, or sooner past 256 MB.
 

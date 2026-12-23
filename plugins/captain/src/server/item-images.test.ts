@@ -184,7 +184,24 @@ test.each([
   ["a long caption on one", `![${"a".repeat(1200)}](/a b.png)`, "/a b.png)"],
   ["a caption over two lines", "![a\nb](/shots/after.png)", "line of its own"],
   ["a reference to a path", "Look: ![Shot][1]\n\n[1]: /shots/after.png", '"![Shot][1]"'],
-  ["a short reference to a path", "![Shot]\n\n[shot]: ./after.png", '"![Shot]"'],
+  ["an image after backslashes", "\\\\![x](/shots/after.png)", "![x](/shots/after.png)"],
+  ["an open bracket in a caption", "![x [y](/shots/after.png)", '"![x [y](/shots/after.png)"'],
+  [
+    "a stored image typed by hand",
+    `![x [y](captain-image:${"b".repeat(64)}-9x9)`,
+    '"![x [y](captain-image:',
+  ],
+  [
+    "an address typed by hand",
+    `![x](/api/v1/plugins/captain/http/image?captainId=x&id=${"b".repeat(64)}&w=9&h=9)`,
+    "/api/v1/plugins/captain/http/image?",
+  ],
+  [
+    "an image after a list's code",
+    "- ```\n  ![in](/no.png)\n  ```\n\n![x](/a b.png)",
+    '"![x](/a b.png)"',
+  ],
+  ["an image after Windows lines", "vec![1]\r\n\r\n![x](/a b.png)", '"![x](/a b.png)"'],
   ["an HTML image", 'Look: <img alt="x" src="/shots/after.png">', "<img alt="],
   ["an image in inline code", "Write `![x](/shots/after.png)`", "put it in a ``` block"],
   ["an indented image", "- a\n\n    ![x](/shots/after.png)", "line of its own"],
@@ -206,7 +223,8 @@ test.each([
 
 test("an image shown as code is text, and the text may be placed again as printed", async () => {
   const s = await session();
-  const code = "Write:\n\n```md\nSee ![x](/nowhere.png)\n![y](/nowhere.png)\n```\n\n";
+  const code =
+    "Write:\n\n```md\nSee ![x](/nowhere.png)\n![y](/nowhere.png)\n```\n\n- ```\n  ![z](/nowhere.png)\n  ```\n\n";
   expectCliOk(await s.as([...ASK, "--detail", `${code}![Shot](/shots/after.png)`]));
   const { detail } = await s.ask();
   expect(detail).toContain(code);
@@ -238,7 +256,7 @@ test("an image is served to its own Captain alone, and only while its bytes are 
 test("ordinary text that looks like an image or HTML is posted as it is", async () => {
   const s = await session();
   const text =
-    "Map<string>, an <img> tag, vec![1, 2] and ![0][1].\n\n![x] [y](/z)\n\n[x]: https://a.example/a.png";
+    "Map<string>, an <img> tag, vec![1, 2].\n\nSee [a](/b).\n\nWow! [y](/z)\n\n[x]: https://a.example/a.png";
   expectCliOk(await s.as([...ASK, "--detail", text]));
   expect(s.host.server.store.ask("a1")!.detail).toBe(text);
 });
@@ -278,7 +296,7 @@ test("an unchanged image is not sent again, but its reader is checked each time"
   const again = () => s.fetch(address!, { headers: { "If-None-Match": etag } });
   for (const other of [`"${"0".repeat(64)}"`, etag.slice(1, -1), `"x${etag.slice(1)}`])
     expect((await s.fetch(address!, { headers: { "If-None-Match": other } })).status).toBe(200);
-  for (const same of [`W/${etag}`, `"x", W/${etag}`])
+  for (const same of [`W/${etag}`, `"x", W/${etag}`, ` ${etag} , "x"`])
     expect((await s.fetch(address!, { headers: { "If-None-Match": same } })).status).toBe(304);
   const second = await again();
   expect([second.status, (await second.arrayBuffer()).byteLength]).toEqual([304, 0]);

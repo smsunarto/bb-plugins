@@ -327,25 +327,23 @@ export function ShipTrouble({ item, review }: Omit<ShipFacts, "captainId">) {
   const wrong = readStatuses(facts).statuses.filter(({ tone }) => tone !== "success");
   if (facts.error === null && wrong.length === 0) return null;
   return (
-    <div className="@container min-w-0 shrink-0">
-      <div
-        className="flex min-w-0 flex-wrap items-center gap-x-3 text-xs leading-5"
-        data-testid="ship-trouble"
-      >
-        {wrong.map((status) => (
-          <Status key={status["data-testid"]} {...status} />
-        ))}
-        {facts.error === null ? null : (
-          <p
-            data-captain-prose=""
-            className="m-0 line-clamp-2 min-w-0 wrap-anywhere text-warning-text"
-            data-testid="ship-error-reason"
-            title={facts.error}
-          >
-            {facts.error}
-          </p>
-        )}
-      </div>
+    <div
+      className="flex min-w-0 flex-wrap items-center gap-x-3 text-xs leading-5"
+      data-testid="ship-trouble"
+    >
+      {wrong.map((status) => (
+        <Status key={status["data-testid"]} {...status} />
+      ))}
+      {facts.error === null ? null : (
+        <p
+          data-captain-prose=""
+          className="m-0 line-clamp-2 min-w-0 wrap-anywhere text-warning-text"
+          data-testid="ship-error-reason"
+          title={facts.error}
+        >
+          {facts.error}
+        </p>
+      )}
     </div>
   );
 }

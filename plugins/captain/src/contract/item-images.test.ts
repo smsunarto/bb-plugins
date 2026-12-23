@@ -23,6 +23,10 @@ test.each([
   "![x](https://a.example/a.png) <img src=/a.png>\n\n- ```mermaid\n  A[/one/]-->B\n  ```",
   `See ${image("a")}, \`${image("b")}\` and [it](${image("c").slice(4)}`,
   `~~~\n${image("a")}\n\`\`\`\n${image("b")}\n~~~`,
+  `- \`\`\`\n  ${image("a")}\n  \`\`\``,
+  `10. \`\`\`md\n    \`\`\` x\n${"    "}${image("a")}`,
+  image("a [b] c").replaceAll("\\", ""),
+  image("x").replace("[x]", "[x [y]"),
   `\`\`\`\`md\n\`\`\`\n${image("a")}\n\`\`\` x\n\`\`\`\``,
   image("x", "thr_other"),
   image("x", "thr_ME"),
@@ -30,13 +34,13 @@ test.each([
   image("x").replace(")", "&next=1)"),
   `${image("a")} ${image("b", "thr_other")}`,
 ])("text that draws none of this Captain's images is one piece, as written: %j", (text) => {
-  expect(itemPieces(text, ME)).toEqual([{ at: 0, text }]);
+  expect(itemPieces(text, ME)).toEqual([{ text }]);
   expect(hasImages(text, ME)).toBe(false);
 });
 
 test("no Captain owns no image", () => {
   const text = image("x", "");
-  expect(itemPieces(text, "")).toEqual([{ at: 0, text }]);
+  expect(itemPieces(text, "")).toEqual([{ text }]);
 });
 
 test("images on one line, or on lines in a row, share a row between the texts around them", () => {
@@ -51,13 +55,21 @@ test("every other line keeps its characters and its place", () => {
   expect(kept).toEqual(["\tOne  \r", "- `x`\r\n\r", `\`\`\`\n${image("c")}`]);
 });
 
-test("each image knows where it starts, so two copies of one differ", () => {
-  const text = `Ab\n${image("a")} ${image("a")}`;
-  const [, row] = itemPieces(text, ME);
-  expect("images" in row! && row.images.map(({ at }) => text.slice(at))).toEqual([
-    `${image("a")} ${image("a")}`,
-    image("a"),
-  ]);
+test.each([
+  "- ```mermaid\n  A[/one/]-->B\n  ```",
+  "1. - ~~~\n     x\n     ~~~",
+  "- ```\n  the item ends, and the fence with it\n\nWords",
+])("a fence that opens on a list marker's line leaves the image after it alone: %j", (list) => {
+  expect(pieces(`${list}\n${image("a")}`)).toEqual([list, ["a"]]);
+});
+
+test("each image has its own key, which a failure saved for another one keeps", () => {
+  const keys = (failed: { id: string }[]) =>
+    itemPieces(`Ab\n${image("a", ME, failed)} ${image("a", ME, failed)}`, ME).flatMap((piece) =>
+      "images" in piece ? piece.images.map(({ key }) => key) : [],
+    );
+  expect(new Set(keys([])).size).toBe(2);
+  expect(keys([{ id: ID }])).toEqual(keys([]));
 });
 
 test("a caption keeps every character, and none of them mean anything", () => {

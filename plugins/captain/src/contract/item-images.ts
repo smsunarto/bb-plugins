@@ -6,7 +6,8 @@
 
 /** Its bound keeps every match to linear time, whatever the text. */
 const CAPTION_MAX = 300;
-const CAPTION = String.raw`!\[((?:\\.|[^\\\]\n]){0,${CAPTION_MAX}})\]`;
+/** Only a caption that `escapeCaption` wrote. */
+const CAPTION = String.raw`!\[((?:\\[\\[\]${"`"}<]|[^\\[\]${"`"}<\n]){0,${CAPTION_MAX}})\]`;
 const ROUTE = "/api/v1/plugins/captain/http/image?";
 const STORED = new RegExp(
   String.raw`${CAPTION}\(captain-image:([0-9a-f]{64})-(\d{1,6})x(\d{1,6})\)`,
@@ -28,8 +29,8 @@ export type ItemImage = {
   height: number;
   /** A page saved that it could not show this image. */
   failed: boolean;
-  /** Where it starts in the text, which tells two copies of one image apart. */
-  at: number;
+  /** Its place among the text's images and its address, which tell two copies apart. */
+  key: string;
 };
 
 /** Backslashes keep a caption from closing the image, or starting code or HTML. */
@@ -48,17 +49,23 @@ export const withoutImages = (text: string) =>
     caption ? `[image: ${unescapeMarkdown(caption)}]` : "[image]",
   );
 
-const FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/su;
+/** A code fence's marks, with the list markers it may open after. */
+const FENCE = /^((?: {0,3}(?:[-*+]|\d{1,9}[.)])[ \t]+)*) {0,3}(`{3,}|~{3,})(.*)$/su;
 
-/** The lines of `text`, and whether each is outside a code fence at its top level. */
+/** The lines of `text`, and whether each is outside a code fence. */
 function linesOf(text: string) {
   let fence = "";
+  /** How far in the text of the fence's list item starts. The fence ends with the item. */
+  let inset = 0;
   return text.split("\n").map((line) => {
-    const [, marks = "", info = ""] = FENCE.exec(line) ?? [];
+    if (line.trim() !== "" && line.search(/\S/u) < inset) fence = "";
     const outside = fence === "";
-    const opens = outside && !(marks.startsWith("`") && info.includes("`"));
-    if (opens) fence = marks;
-    else if (marks.startsWith(fence) && info.trim() === "") fence = "";
+    if (outside) inset = 0;
+    const [, item = "", marks = "", info = ""] = FENCE.exec(line.slice(inset)) ?? [];
+    if (outside && !(marks.startsWith("`") && info.includes("`"))) {
+      fence = marks;
+      inset = marks ? item.length : 0;
+    } else if (item === "" && marks.startsWith(fence) && info.trim() === "") fence = "";
     return { line, prose: fence === "" && outside };
   });
 }
@@ -102,42 +109,43 @@ export const withImageAddresses = (
       )
     : text;
 
-/** A part of an item's text, by where it starts: Markdown for bb, or a row of images. */
-export type ItemPiece = { at: number } & ({ text: string } | { images: ItemImage[] });
+/** A part of an item's text: Markdown for bb, or a row of images. */
+export type ItemPiece = { text: string } | { images: ItemImage[] };
 
 /** `content` split where this Captain's images are. The text between them is as written. */
 export function itemPieces(content: string, captainId: string): ItemPiece[] {
-  if (!content.includes(`](${ROUTE}captainId=${captainId}&`)) return [{ at: 0, text: content }];
+  if (!content.includes(`](${ROUTE}captainId=${captainId}&`)) return [{ text: content }];
   const pieces: ItemPiece[] = [];
-  let at = 0;
+  let count = 0;
   for (const { line, prose } of linesOf(content)) {
     const found = prose ? imagesOn(line, ADDRESSED) : [];
     const mine = found.length > 0 && found.every(([, , owner]) => owner === captainId);
     const last = pieces.at(-1);
     if (mine) {
-      const start = at;
-      const images = found.map((image) => readImage(image, start + image.index));
+      const images = found.map((image) => readImage(image, count++));
       if (last && "images" in last) last.images.push(...images);
-      else pieces.push({ at, images });
+      else pieces.push({ images });
     } else if (last && "text" in last) last.text += `\n${line}`;
-    else pieces.push({ at, text: line });
-    at += line.length + 1;
+    else pieces.push({ text: line });
   }
   return pieces.length === 1 ? pieces : pieces.filter((p) => "images" in p || p.text.trim() !== "");
 }
 
-const readImage = (
+function readImage(
   [, caption, captainId, id, width, height, failed]: RegExpExecArray,
-  at: number,
-): ItemImage => ({
-  id: id!,
-  src: address(captainId!, id!, width!, height!),
-  caption: unescapeMarkdown(caption!),
-  width: Math.max(1, Number(width)),
-  height: Math.max(1, Number(height)),
-  failed: failed !== undefined,
-  at,
-});
+  place: number,
+): ItemImage {
+  const src = address(captainId!, id!, width!, height!);
+  return {
+    id: id!,
+    src,
+    caption: unescapeMarkdown(caption!),
+    width: Math.max(1, Number(width)),
+    height: Math.max(1, Number(height)),
+    failed: failed !== undefined,
+    key: `${place} ${src}`,
+  };
+}
 
 /** Whether an item's text draws an image. */
 export const hasImages = (text: string | null | undefined, captainId: string) =>

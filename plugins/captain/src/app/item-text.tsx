@@ -138,8 +138,11 @@ function useImage(captainId: string, { id, src, failed: savedFailure }: ItemImag
   };
 }
 
-/** The tallest an image gets. A banner measures the room it has beside the text and buttons. */
-const TALLEST = "min(var(--captain-image-max, 20rem), var(--captain-image-room, 32svh))";
+/** The tallest an image gets. A click shows it at its full size. */
+const TALLEST = "var(--captain-image-max)";
+/** One height for each surface, whatever text comes with the image. */
+const IMAGE_MAX =
+  "[--captain-image-max:var(--captain-deck-image-max,20rem)] max-md:[--captain-image-max:var(--captain-deck-image-max,7rem)]";
 /**
  * The box an image will fill, known before it loads. Images in a row share its width by
  * shape, so they stand at one height, and each wraps once it would be under 10rem tall.
@@ -159,8 +162,9 @@ function InlineImage(props: {
   captainId: string;
   image: ItemImage;
   open: (button: HTMLButtonElement) => void;
+  onReady: () => void;
 }) {
-  const { captainId, image, open } = props;
+  const { captainId, image, open, onReady } = props;
   const { placed, ready, whole, failed, retry, onLoad, onError } = useImage(captainId, image);
   const caption = image.caption || "Image";
   return (
@@ -178,7 +182,10 @@ function InlineImage(props: {
           className={cn("m-0! block size-full max-w-none object-contain", !whole && "invisible")}
           src={image.src}
           alt={caption}
-          onLoad={onLoad}
+          onLoad={() => {
+            onLoad();
+            onReady();
+          }}
           onError={onError}
         />
       )}
@@ -217,33 +224,38 @@ export function ItemText(props: {
 }) {
   const { captainId, content, className, reserve } = props;
   const pieces = useMemo(() => itemPieces(content, captainId), [content, captainId]);
-  /** Where the image in the lightbox starts. */
-  const [active, select] = useState<number | null>(null);
+  /** The `key` of the image in the lightbox. */
+  const [active, select] = useState<string | null>(null);
+  /** The `key` of each image that has loaded, which the lightbox can step to. */
+  const [ready, setReady] = useState<ReadonlySet<string>>(() => new Set());
   const opener = useRef<HTMLButtonElement>(null);
   // One element for each text, so opening an image draws none of them again.
   const drawn = useMemo(
     () =>
-      pieces.map((piece) =>
+      pieces.map((piece, index) =>
         "text" in piece ? (
-          <Fragment key={piece.at}>
+          // oxlint-disable-next-line react/no-array-index-key -- a text's pieces have no other name
+          <Fragment key={index}>
             <Markdown content={piece.text} className={className} />
             {reserve?.(piece.text)}
           </Fragment>
         ) : (
           <div
-            key={piece.at}
+            // oxlint-disable-next-line react/no-array-index-key -- as above
+            key={index}
             data-captain-images=""
             className="flex min-w-0 flex-wrap items-start gap-2"
           >
             {piece.images.map((image) => (
               <InlineImage
-                key={image.at}
+                key={image.key}
                 captainId={captainId}
                 image={image}
                 open={(button) => {
                   opener.current = button;
-                  select(image.at);
+                  select(image.key);
                 }}
+                onReady={() => setReady((all) => new Set(all).add(image.key))}
               />
             ))}
           </div>
@@ -256,13 +268,15 @@ export function ItemText(props: {
       ? []
       : pieces
           .flatMap((piece) => ("text" in piece ? [] : piece.images))
-          .filter((image) => known.has(image.src) || image.at === active);
-  const pos = steps.findIndex(({ at }) => at === active);
+          .filter(({ key }) => ready.has(key) || key === active);
+  const pos = steps.findIndex(({ key }) => key === active);
   const shown = steps[pos];
+  // A new text without it closes the lightbox for good.
+  if (active !== null && !shown) select(null);
   useDeckPreview(shown !== undefined);
   return (
     <>
-      <div className="flex min-w-0 flex-col gap-2">{drawn}</div>
+      <div className={cn("flex min-w-0 flex-col gap-2", IMAGE_MAX)}>{drawn}</div>
       {shown ? (
         <div>
           <span hidden data-captain-lightbox="" />
@@ -276,8 +290,8 @@ export function ItemText(props: {
             navigationStatus={`${pos + 1} / ${steps.length}`}
             previousDisabled={pos === 0}
             nextDisabled={pos === steps.length - 1}
-            onPrevious={() => select(steps[pos - 1]?.at ?? active)}
-            onNext={() => select(steps[pos + 1]?.at ?? active)}
+            onPrevious={() => select(steps[pos - 1]?.key ?? active)}
+            onNext={() => select(steps[pos + 1]?.key ?? active)}
             onClose={() => {
               select(null);
               requestAnimationFrame(() => opener.current?.focus());

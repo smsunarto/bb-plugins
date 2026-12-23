@@ -27,7 +27,7 @@ import * as A from "../../test/app-fixtures.ts";
 import * as F from "../../test/oneline-fixtures.ts";
 import { openAdopt } from "./adopt.tsx";
 import { observeBannerOverflow } from "./banner.tsx";
-import { shipTitleClipped } from "./ship-ask.tsx";
+import { shipAskTitle, shipTitleClipped } from "./ship-ask.tsx";
 import { revealSnoozed } from "./snooze.tsx";
 
 /** A task key long enough that it must clip on a phone. */
@@ -751,7 +751,7 @@ async function withRenderedPage<T>(
     // The inner preview establishes its scroll boundary before the body measures.
     if (o.html.includes("data-captain-body")) {
       await page.evaluate(
-        `Array.from(document.querySelectorAll("[data-captain-body],[data-captain-footer],[data-plan-preview]")).reverse().forEach(${String(observeBannerOverflow)})`,
+        `Array.from(document.querySelectorAll("[data-captain-body],[data-captain-trouble],[data-captain-footer],[data-plan-preview]")).reverse().forEach(${String(observeBannerOverflow)})`,
       );
       await page.evaluate(
         () =>
@@ -1647,11 +1647,11 @@ describe.each([
           expect(two.width).toBeCloseTo(one.width, 0);
           expect(two.height).toBeCloseTo(one.height, 0);
           expect(one.width / one.height).toBeCloseTo(16 / 9, 1);
-          expect(one.height).toBeLessThanOrEqual(320);
+          expect(one.height).toBeLessThanOrEqual(phone ? 112 : 320);
           for (const box of boxes) expect(box.right).toBeLessThanOrEqual(phone ? 390 : 1280);
           if (phone) {
             expect(two.top).toBeGreaterThanOrEqual(one.bottom);
-            expect(one.width).toBeGreaterThan(250);
+            expect(one.width).toBeGreaterThan(190);
           } else {
             expect(two.top).toBe(one.top);
             expect(two.left).toBeGreaterThan(one.right);
@@ -1694,14 +1694,12 @@ test("a ship ask's facts come before its reason: two lines, or three on a phone"
             // Nothing to scroll before the facts are read, and the buttons never move.
             whole: facts.getBoundingClientRect().bottom <= box("[data-captain-body]").bottom,
             first: facts.getBoundingClientRect().bottom <= box("[data-captain-prose]").top,
-            image: box("[data-captain-image]").bottom <= box("[data-captain-body]").bottom,
           };
         });
         expect(seen, `${width}`).toEqual({
           lines,
           whole: true,
           first: true,
-          image: true,
         });
       },
     );
@@ -1712,9 +1710,9 @@ test("a ship ask's facts come before its reason: two lines, or three on a phone"
 const paneOf = (width: number, height: number) => (width < 768 ? height : height - 96);
 const inPane = (body: string, width: number, height: number) =>
   `<div data-thread-window style="container-type:size;height:${paneOf(width, height)}px">${body}</div>`;
-/** What is left of that above bb's composer, and below a phone's header. */
+/** What is left of that above bb's composer while you type, and below a phone's header. */
 const roomOf = (width: number, height: number) =>
-  paneOf(width, height) - (width < 768 ? 144 + 48 : 156);
+  paneOf(width, height) - (width < 768 ? 180 + 48 : 156);
 const troubled = (over: Partial<typeof F.failedChecksSummary>) => ({
   ...A.imageRpc,
   shipReview: () => ({
@@ -1732,47 +1730,58 @@ test.each([
   [390, 480],
   [844, 390],
   [740, 360],
-] as const)("at %i × %i, no height hides what is wrong or the answers", async (width, height) => {
-  for (const [over, notes] of [
-    [{}, []],
-    [SEVERAL, []],
-    [SEVERAL, [F.note("n9", "result")]],
-  ] as const) {
-    const body = await capture(
-      renderBanner({ asks: [{ ...ship, detail: PAIR }], notes: [...notes] }, troubled(over)),
-      (slot) => waitFor(() => U.hasText(U.byId(slot, "ship-checks-badge"), "failed")),
-    );
-    const style = (await compileCss(body)) + CONTROLS_CSS + TOUCH_TYPE;
-    // The sidebar takes its share of a wide screen.
-    const box = width < 768 ? width - 32 : 476;
-    await withRenderedPage(
-      {
-        viewport: { width, height },
-        touch: true,
-        html: pageHtml(style, inPane(body, width, height), box),
-      },
-      async (page) => {
-        const seen = await page.evaluate(() => {
-          const box = (selector: string) =>
-            document.querySelector(selector)!.getBoundingClientRect();
-          const [frame, trouble, footer, ship] = [
-            "[data-testid=captain-needs-you]",
-            "[data-testid=ship-trouble]",
-            "[data-captain-footer]",
-            "[data-captain-ship-answers]",
-          ].map(box) as [DOMRect, DOMRect, DOMRect, DOMRect];
-          return {
-            wrong: trouble.top >= frame.top && trouble.bottom <= footer.top,
-            ship: ship.bottom <= Math.min(footer.bottom, frame.bottom),
-            height: frame.height,
-          };
-        });
-        expect(seen).toMatchObject({ wrong: true, ship: true });
-        expect(seen.height).toBeLessThanOrEqual(roomOf(width, height));
-      },
-    );
-  }
-});
+] as const)(
+  "at %i × %i, no height hides what is wrong or the answers",
+  { timeout: 60_000 },
+  async (width, height) => {
+    for (const [over, notes] of [
+      [{}, []],
+      [SEVERAL, []],
+      [SEVERAL, [F.note("n9", "result", { task: "BBP-900" })]],
+    ] as const) {
+      const body = await capture(
+        renderBanner({ asks: [{ ...ship, detail: PAIR }], notes: [...notes] }, troubled(over)),
+        (slot) => waitFor(() => U.hasText(U.byId(slot, "ship-checks-badge"), "failed")),
+      );
+      const style = (await compileCss(body)) + CONTROLS_CSS + TOUCH_TYPE;
+      // The sidebar takes its share of a wide screen.
+      const box = width < 768 ? width - 32 : 476;
+      await withRenderedPage(
+        {
+          viewport: { width, height },
+          touch: true,
+          html: pageHtml(style, inPane(body, width, height), box),
+        },
+        async (page) => {
+          const seen = await page.evaluate(() => {
+            const box = (selector: string) =>
+              document.querySelector(selector)!.getBoundingClientRect();
+            const [frame, trouble, footer, ship] = [
+              "[data-testid=captain-needs-you]",
+              "[data-captain-trouble]",
+              "[data-captain-footer]",
+              "[data-captain-ship-answers]",
+            ].map(box) as [DOMRect, DOMRect, DOMRect, DOMRect];
+            return {
+              wrong: trouble.top >= frame.top && trouble.bottom <= footer.top,
+              ship: ship.bottom <= Math.min(footer.bottom, frame.bottom),
+              height: frame.height,
+              lines: trouble.height / 20,
+              title: document.querySelector("[data-captain-title]")?.textContent,
+            };
+          });
+          expect(seen).toMatchObject({ wrong: true, ship: true });
+          // The header row says what ships, as the body may have no room for it.
+          expect(seen.title).toBe(
+            notes.length > 0 ? shipAskTitle(ship.text, ship.task) : undefined,
+          );
+          expect(seen.lines).toBeGreaterThanOrEqual(over === SEVERAL ? 2 : 1);
+          expect(seen.height).toBeLessThanOrEqual(roomOf(width, height));
+        },
+      );
+    }
+  },
+);
 
 test("tall, wide and tiny images keep a readable, pressable box", async () => {
   const sizes = [
@@ -1791,7 +1800,7 @@ test("tall, wide and tiny images keep a readable, pressable box", async () => {
     { viewport: { width: 390, height: 1600 }, touch: true, html: pageHtml(style, body, BANNER) },
     async (page) => {
       const boxes = await imageBoxes(page);
-      expect(boxes.map(({ height }) => Math.round(height))).toEqual([320, 44, 44, 320]);
+      expect(boxes.map(({ height }) => Math.round(height))).toEqual([112, 44, 44, 112]);
       for (const { width, right } of boxes) {
         expect(width).toBeGreaterThanOrEqual(44);
         expect(right).toBeLessThanOrEqual(390);
@@ -1800,101 +1809,42 @@ test("tall, wide and tiny images keep a readable, pressable box", async () => {
   );
 });
 
-describe.each([
-  [1920, 1080],
-  [390, 844],
-  // An iPhone 16 without its safe areas.
-  [393, 759],
-] as const)("at %i × %i, the first image is whole before any scroll", (width, height) => {
-  // Each shape that Review tried, after a text of three lines on a phone.
-  const words =
-    "The row keeps its place while the images load, and the caption says what each one shows.";
-  test.each([
-    ["wide", 1280, 720],
-    ["short", 700, 460],
-    ["tall", 480, 960],
-  ] as const)("%s", async (_, w, h) => {
-    const detail = `${words}\n\n${shot("1", w, h)} ${shot("2", w, h)}\n\nThe row stays.`;
-    const queues = {
-      note: { notes: [{ ...grouped.notes[0]!, detail }] },
-      answer: { notes: [F.note("n9", "answer", { detail })] },
-      decision: { asks: [{ ...decision, detail }] },
-      "decision with others": {
+test.each([
+  [1280, 900, 320],
+  [844, 390, 320],
+  [390, 844, 112],
+] as const)(
+  "at %i × %i, an image is %i high however much text comes first",
+  { timeout: 60_000 },
+  async (width, height, tall) => {
+    for (const lines of [0, 1, 40]) {
+      const detail = `${"One more line.\n\n".repeat(lines)}${shot("1")}\n\nThe row stays.`;
+      const queue = {
         asks: [{ ...decision, detail }],
-        notes: [F.note("n9", "result")],
-      },
-      ship: { asks: [{ ...ship, detail }] },
-      "ship with trouble and others": {
-        asks: [{ ...ship, detail }],
-        notes: [F.note("n9", "result")],
-      },
-      plan: { asks: [{ ...playtest, detail }] },
-    };
-    for (const [name, queue] of Object.entries(queues)) {
-      const rpc = name.includes("trouble") ? troubled(SEVERAL) : A.imageRpc;
-      const body = await capture(renderBanner(queue, rpc), async (slot) => {
-        await slot.findByAltText(`${SHOT} 1`);
-        if (name.includes("trouble")) await U.findId(slot, "ship-head-moved");
-        if (name === "plan" && width > 640)
-          fireEvent.click(slot.getByRole("button", { name: "Read plan" }));
-      });
-      // On a phone a plan opens in the deck, which the test below measures.
-      if (name === "plan" && width < 640) continue;
+        notes: [F.note("n9", "result", { task: "BBP-900" })],
+      };
+      const body = await capture(
+        renderBanner(queue, A.imageRpc),
+        async (slot) => void (await slot.findByAltText(`${SHOT} 1`)),
+      );
       const style = (await compileCss(body)) + CONTROLS_CSS + TOUCH_TYPE;
+      const box = width < 768 ? width - 32 : 640;
       await withRenderedPage(
         {
           viewport: { width, height },
-          touch: width < 640,
-          html: pageHtml(style, inPane(body, width, height), Math.min(width - 32, 728)),
+          touch: width !== 1280,
+          html: pageHtml(style, inPane(body, width, height), box),
         },
         async (page) => {
-          const seen = await page.evaluate(
-            (room) => {
-              const image = document.querySelector("[data-captain-image]")!;
-              const rect = image.getBoundingClientRect();
-              // A strip under a fade is not whole.
-              const fade = (el: Element) =>
-                Number(
-                  /100% - (\d+)px/u.exec((el as HTMLElement).style?.maskImage ?? "")?.[1] ?? 0,
-                );
-              const cut = [...document.querySelectorAll("*")].filter(
-                (el) =>
-                  el.contains(image) &&
-                  getComputedStyle(el).overflowY !== "visible" &&
-                  (el.getBoundingClientRect().bottom - fade(el) < rect.bottom ||
-                    el.getBoundingClientRect().top > rect.top),
-              );
-              const footer = document.querySelector("[data-captain-footer]")!;
-              return {
-                cut: cut.map((el) => [
-                  el.id,
-                  Math.round(el.getBoundingClientRect().bottom - rect.bottom),
-                  Math.round(el.getBoundingClientRect().height),
-                  Math.round(rect.height),
-                  footer.clientHeight,
-                ]),
-                readable: Math.round(rect.height) >= 112,
-                answers: [
-                  ...footer.querySelectorAll(
-                    "[data-captain-answers] button, [data-captain-ship-answers] button",
-                  ),
-                ].every(
-                  (button) =>
-                    button.getBoundingClientRect().bottom <=
-                    footer.getBoundingClientRect().bottom + 1,
-                ),
-                page:
-                  document.querySelector("[data-testid=captain-needs-you]")!.clientHeight <= room,
-              };
-            },
-            roomOf(width, height),
-          );
-          expect(seen, name).toEqual({ cut: [], readable: true, answers: true, page: true });
+          const [image] = await imageBoxes(page);
+          expect(Math.round(image!.height), `${lines}`).toBe(tall);
+          const frame = await page.getByTestId("captain-needs-you").boundingBox();
+          expect(frame!.height).toBeLessThanOrEqual(roomOf(width, height));
         },
       );
     }
-  });
-});
+  },
+);
 
 test.each([
   [1280, 900],

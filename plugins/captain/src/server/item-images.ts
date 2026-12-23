@@ -111,45 +111,17 @@ async function reportBytes(deps: CommandDeps, captainId: string, token: string, 
       );
 }
 
+/** What looks like an image: `![…](…)` or `![…][…]` in one paragraph, or HTML with a source. */
+const LEFT =
+  /!\[(?:(?!!\[|\n[ \t\r]*\n)[\s\S])*?\](?:\((?:[^()\n]|\([^()\n]*\))*\)?|\[[^\]\n]*\])|<img\s[^>]{0,2000}?\bsrc\s*=[^>]{0,2000}>?/iu;
+
 /**
- * The first image outside a code fence that has no line of its own or that `IMAGE` cannot
- * read: a path with a bare space, a reference to a path, or HTML. An unreadable one comes
- * first, as it is the one to fix.
+ * The first image outside a code fence with no line of its own, or that `IMAGE` cannot read,
+ * such as a path with a bare space. An unreadable one comes first, as it is the one to fix.
  */
 function misplacedImage(text: string): string | null {
   const prose = mapImages(proseOf(text), IMAGE, () => "");
-  const unread = prose.replace(IMAGE, " ");
-  const paths = new Set(
-    [...unread.matchAll(/^ {0,3}\[([^\]\n]+)\]:[ \t]*(?![a-z][a-z0-9+.-]+:)\S/gimu)].map(
-      ([, label]) => label!.toLowerCase(),
-    ),
-  );
-  /** Open brackets of this paragraph: where each starts, and whether it opens an image. */
-  let open: { at: number; image: boolean }[] = [];
-  for (const { 0: mark, 1: label, index } of unread.matchAll(
-    /\\[\s\S]|!?\[|\](?:\(|\[([^\]\n]*)\])?|\n[ \t]*\n/gu,
-  )) {
-    if (mark.startsWith("\\")) continue;
-    if (mark.endsWith("\n")) open = [];
-    else if (mark.endsWith("[")) open.push({ at: index, image: mark === "![" });
-    else if (mark.startsWith("]")) {
-      const start = open.pop();
-      if (!start?.image) continue;
-      const end = index + mark.length;
-      if (mark === "](")
-        return (
-          unread.slice(start.at, end) + /^(?:\([^()\n]*\)|[^()\n])*\)?/u.exec(unread.slice(end))![0]
-        );
-      if (paths.size === 0) continue;
-      const named = label || unread.slice(start.at + 2, index);
-      if (paths.has(named.toLowerCase())) return unread.slice(start.at, end);
-    }
-  }
-  return (
-    /<img\s[^>]{0,2000}?\bsrc\s*=[^>]{0,2000}>?/iu.exec(unread)?.[0] ??
-    prose.match(IMAGE)?.[0] ??
-    null
-  );
+  return (LEFT.exec(prose.replace(IMAGE, " ")) ?? LEFT.exec(prose))?.[0] ?? null;
 }
 
 /**
@@ -251,8 +223,9 @@ export function registerItemImages(bb: CommandDeps["bb"], store: CommandDeps["st
     // A browser asks each time, so access is checked each time, and keeps the bytes it has.
     const headers = { ETag: `"${id}"`, "Cache-Control": "private, no-cache" };
     // A proxy that compresses marks the tag weak.
-    const held = c.req.header("If-None-Match")?.split(/\s*,\s*(?:W\/)?|^W\//u);
-    if (held?.includes(headers.ETag)) return new Response(null, { status: 304, headers });
+    const held = c.req.header("If-None-Match")?.split(",") ?? [];
+    if (held.some((tag) => tag.trim().replace(/^W\//u, "") === headers.ETag))
+      return new Response(null, { status: 304, headers });
     const { buffer, byteOffset, length } = bytes as Buffer<ArrayBuffer>;
     return new Response(head ? null : new Uint8Array(buffer, byteOffset, length), {
       headers: {

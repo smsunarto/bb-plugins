@@ -373,6 +373,43 @@ test("the lightbox steps through the item's loaded images and returns focus", as
   expect(view.status).not.toHaveBeenCalled();
 });
 
+test("the lightbox can step to an image that loads while it is open", async () => {
+  // Both have one address, and only the second copy loads.
+  const view = mount(`${itemImage("1", "one")}\n\nand\n\n${itemImage("1", "again")}`);
+  fireEvent.load(await find(view, "one"));
+  fireEvent.click(view.slot.getByRole("button", { name: "Open image: one" }));
+  expect(view.slot.queryByText("1 / 2")).toBeNull();
+  fireEvent.load(await find(view, "again"));
+  expect(await view.slot.findByText("1 / 2")).toBeTruthy();
+});
+
+test("a new text closes the lightbox, and none opens it again", async () => {
+  vi.spyOn(globalThis, "fetch").mockImplementation(lost);
+  const texts = [ONE, "Only words", ONE];
+  function Surface() {
+    const [at, setAt] = useState(0);
+    return (
+      <>
+        <button type="button" onClick={() => setAt(at + 1)}>
+          Edit
+        </button>
+        <ItemText captainId={CAPTAIN} content={texts[at]!} />
+      </>
+    );
+  }
+  const slot = A.renderCaptainSlot({ component: Surface } as never, {} as never, {
+    rpc: A.imageRpc as never,
+  });
+  fireEvent.load(await slot.findByAltText("one"));
+  fireEvent.click(slot.getByRole("button", { name: "Open image: one" }));
+  expect(await slot.findByRole("dialog")).toBeTruthy();
+  fireEvent.click(slot.getByText("Edit"));
+  await waitFor(() => expect(slot.queryByRole("dialog")).toBeNull());
+  fireEvent.click(slot.getByText("Edit"));
+  fireEvent.load(await slot.findByAltText("one"));
+  expect(slot.queryByRole("dialog")).toBeNull();
+});
+
 test("everything but this Captain's images is bb's Markdown to draw", async () => {
   const before = `Look\n\n![x](https://a.example/a.png)\n${itemImage("1", "x").replace(CAPTAIN, "thr_other")}`;
   const after = `<b>One</b>\n\n\`\`\`\n${itemImage("3", "code")}\n\`\`\``;
@@ -443,15 +480,22 @@ test.each([
   },
 );
 
-test("a plan's loading stand-in follows each text, not its images", async () => {
-  const detail = `# Plan\n\n${itemImage("1", "one")}\n\nSteps`;
+test("a closed plan ends before its first image and says how many come", async () => {
+  const detail = `# Plan\n\n${itemImage("1", "one")}\n\nSteps\n\n${itemImage("2", "two")}`;
   const { slot } = A.renderCaptainBanner(banner, {
     asks: [{ ...A.makeAsk(), askKind: "plan", options: [], detail }],
     rpc: A.imageRpc,
   });
-  await slot.findByAltText("one");
-  const reserves = [...document.querySelectorAll("[data-plan-reserve]")];
-  expect(reserves.map((node) => node.textContent)).toEqual(["Plan", "Steps"]);
+  expect(await slot.findByText("The plan goes on with 2 images")).toBeTruthy();
+  const reserves = () =>
+    [...document.querySelectorAll("[data-plan-reserve]")].map((node) => node.textContent);
+  expect(reserves()).toEqual(["Plan"]);
+  expect(slot.queryByAltText("one")).toBeNull();
+  fireEvent.click(slot.getByRole("button", { name: "Read plan" }));
+  expect(await slot.findByAltText("two")).toBeTruthy();
+  expect(slot.queryByText(/goes on with/u)).toBeNull();
+  // The stand-ins hold the height of the text, as each image holds its own.
+  expect(reserves()).toEqual(["Plan", "Steps"]);
 });
 
 test("a related note shows its images in its own text", async () => {
