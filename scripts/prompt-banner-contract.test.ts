@@ -31,6 +31,8 @@ import {
 } from "../plugins/t3-composer/src/prompt-stack-banner-style";
 
 installDom();
+// jsdom has no scrollIntoView, which Captain's banner calls as a row opens.
+Element.prototype.scrollIntoView ??= () => {};
 const { act, cleanup, fireEvent, waitFor } = await import("@testing-library/react");
 const { loadPluginApp, renderSlot } = await import("@get-bb/plugin-sdk/testing/app");
 
@@ -159,7 +161,10 @@ interface ThemeSpec {
 
 interface RenderedPluginMarkup {
   readonly captainIdleHtml: string;
+  /** Two lists, with a question open: its options, Other…, Later and Show more. */
   readonly captainAskHtml: string;
+  /** A plan question open, with the clock and Read plan beside its answers. */
+  readonly captainPlanHtml: string;
   readonly stripSummaryHtml: string;
   readonly prWatchHtml: string;
   readonly rpivTodoHtml: string;
@@ -224,6 +229,7 @@ function renderCaptainBanner(
   contract: unknown,
   threadId: string,
   items: unknown[],
+  notes: unknown[] = [],
 ) {
   return renderSlot(banner as never, {} as never, {
     experimental_rpcContract: contract as never,
@@ -233,6 +239,7 @@ function renderCaptainBanner(
       captains: () => ({ ids: [threadId] }),
       asks: () => ({ items }),
       crew: () => ({ items: [] }),
+      notes: () => ({ items: notes }),
     } as never,
   });
 }
@@ -289,7 +296,8 @@ async function renderRealPluginBanners(): Promise<RenderedPluginMarkup> {
     captainIdle.unmount();
     cleanup();
 
-    // 2. Real Captain NeedsYouBanner (active ask with 2 tabs, More detail button, and Read plan)
+    // 2. Real Captain NeedsYouBanner: a question open beside a closed row and a second list,
+    // then a plan question on its own.
     const now = Date.now();
     const ask1 = {
       kind: "ask",
@@ -317,44 +325,54 @@ async function renderRealPluginBanners(): Promise<RenderedPluginMarkup> {
       askKind: "improve",
       text: "Follow up on hover tokens",
     };
-    // First render a Plan ask alone to capture the real Read plan button markup cleanly.
-    const captainPlanAsk = renderCaptainBanner(
+    const note = {
+      kind: "note",
+      key: "note:n1",
+      id: "n1",
+      noteKind: "result",
+      text: "Banner hover tokens landed",
+      detail: "",
+      task: "BBP-135",
+      since: now - 60_000,
+      messageSeq: null,
+      captainProjectId: "proj_guard",
+      seenAt: null,
+      expiresAt: now + 60 * 60_000,
+      snoozedUntil: null,
+      skipOrder: null,
+    };
+    const captainAsk = renderCaptainBanner(
       captainBanner,
       captainContract,
-      "thr_guard_cap_plan",
-      [
-        {
-          ...ask1,
-          key: "ask:a3",
-          id: "a3",
-          askKind: "decision",
-          text: "Approve the plan · Unify prompt banners",
-          detail: "# Plan\n\nStep 1\nStep 2\nStep 3\nStep 4\nStep 5\nStep 6\nStep 7\nStep 8",
-        },
-      ],
+      "thr_guard_cap_ask",
+      [ask1, ask2],
+      [note],
     );
-    const realReadPlan = await captainPlanAsk.findByRole("button", { name: "Read plan" });
-    const realReadPlanHtml = realReadPlan.outerHTML;
-    captainPlanAsk.unmount();
-    cleanup();
-
-    const captainAsk = renderCaptainBanner(captainBanner, captainContract, "thr_guard_cap_ask", [
-      ask1,
-      ask2,
-    ]);
-    await captainAsk.findByRole("button", { name: "Next item" });
-    // Un-hide the real More button (hidden in jsdom because jsdom has 0 layout height)
-    // so Chromium can render and hover the real More button and pill.
-    const moreBtn = [...captainAsk.container.querySelectorAll("button[aria-expanded]")].find((b) =>
-      /More|Less/.test(b.textContent ?? ""),
+    fireEvent.click(
+      await captainAsk.findByRole("button", { name: /^Approve unified banner plan/ }),
     );
-    moreBtn?.removeAttribute("hidden");
-    const answersHost = captainAsk.container.querySelector("[data-captain-answers]");
-    if (answersHost) {
-      answersHost.insertAdjacentHTML("beforeend", realReadPlanHtml);
-    }
+    await captainAsk.findByRole("button", { name: "Other…" });
+    // jsdom lays nothing out, so Show more never learns the text is long. Show it, so Chromium
+    // can hover the real one.
+    captainAsk.container.querySelector("[data-captain-more]")!.removeAttribute("hidden");
     const captainAskHtml = captainAsk.container.innerHTML;
     captainAsk.unmount();
+    cleanup();
+
+    const captainPlan = renderCaptainBanner(captainBanner, captainContract, "thr_guard_cap_plan", [
+      {
+        ...ask1,
+        key: "ask:a3",
+        id: "a3",
+        askKind: "plan",
+        text: "Unify prompt banners",
+        options: ["Approve", "Request changes", "Hold"],
+        detail: "# Plan\n\nStep 1\nStep 2\nStep 3\nStep 4\nStep 5\nStep 6\nStep 7\nStep 8",
+      },
+    ]);
+    await captainPlan.findByRole("button", { name: "Read plan" });
+    const captainPlanHtml = captainPlan.container.innerHTML;
+    captainPlan.unmount();
     cleanup();
 
     // 3. Real Source Control StripSummary (Local branch + scott/bbp-135)
@@ -569,6 +587,7 @@ async function renderRealPluginBanners(): Promise<RenderedPluginMarkup> {
     return {
       captainIdleHtml,
       captainAskHtml,
+      captainPlanHtml,
       stripSummaryHtml,
       prWatchHtml,
       rpivTodoHtml,
@@ -599,7 +618,8 @@ async function bundlePromptStackTagger(): Promise<string> {
 async function compileRealTailwindCss(html: string): Promise<string> {
   const tokens = new Set<string>();
   for (const match of html.matchAll(/class="([^"]+)"/g)) {
-    for (const token of match[1]!.split(/\s+/)) {
+    const classes = match[1]!.replaceAll("&amp;", "&").replaceAll("&gt;", ">");
+    for (const token of classes.split(/\s+/)) {
       if (token) tokens.add(token);
     }
   }
@@ -666,10 +686,17 @@ function buildBodyMarkup(plugins: RenderedPluginMarkup): string {
             </section>
           </div>
 
-          <!-- REAL Plugin: Captain active ask with real tabs, More, and Read plan -->
+          <!-- REAL Plugin: Captain's lists, with a question open -->
           <div data-bb-plugin-root="" data-bb-plugin="captain" class="contents">
             <section data-card-kind="captain-ask" aria-label="captain" class="rounded-lg border border-border bg-surface-raised-solid empty:hidden">
               ${plugins.captainAskHtml}
+            </section>
+          </div>
+
+          <!-- REAL Plugin: Captain with a plan question open -->
+          <div data-bb-plugin-root="" data-bb-plugin="captain" class="contents">
+            <section data-card-kind="captain-plan" aria-label="captain" class="rounded-lg border border-border bg-surface-raised-solid empty:hidden">
+              ${plugins.captainPlanHtml}
             </section>
           </div>
 
@@ -940,15 +967,14 @@ async function assertHoverAndFocusContract(page: Page, themeName: string): Promi
   expect(interactiveHoverFills.size, `${themeName} shared hover fill`).toBe(1);
   const sharedToggleHoverBg = [...interactiveHoverFills][0]!;
 
-  // Small header controls (Captain Overview, Captain inactive ask tab, PrWatch Open on GitHub,
-  // Unwatch) and PR watch check-details ACTION must all share the exact toggle hover fill,
+  // Small header controls (Captain Overview on both its banners, PrWatch Open on GitHub, Unwatch) and PR watch check-details ACTION must all share the exact toggle hover fill,
   // use the same inset hairline Light hover edge, and stay borderless in Dark even under an
   // opposite OS colorScheme.
   const smallControls: readonly { name: string; selector: string; onPopover?: boolean }[] = [
     { name: "captain-overview", selector: '[data-card-kind="captain-idle"] button' },
     {
-      name: "captain-inactive-tab",
-      selector: '[data-card-kind="captain-ask"] button[aria-label="Next item"]',
+      name: "captain-list-overview",
+      selector: '[data-card-kind="captain-ask"] button[aria-label="Overview"]',
     },
     {
       name: "pr-watch-open-github",
@@ -992,25 +1018,42 @@ async function assertHoverAndFocusContract(page: Page, themeName: string): Promi
     }
   }
 
-  // Active Captain ask tab must keep its selected fill on hover in every theme (never darken
-  // or get replaced by the inactive hover fill).
-  const activeTabSel = '[data-card-kind="captain-ask"] [data-captain-position]';
-  const readActiveTab = () =>
+  // Captain's selected tab keeps its fill on hover in every theme (never darkened or replaced by
+  // the hover fill). Another tab answers the pointer with its ink alone.
+  const tabSel = (state: string) =>
+    `[data-card-kind="captain-ask"] [role="tab"][data-state="${state}"]`;
+  const readTab = (state: string) =>
     page.evaluate((sel) => {
       const cs = getComputedStyle(document.querySelector(sel)!);
-      return { bg: cs.backgroundColor, shadow: cs.boxShadow };
-    }, activeTabSel);
-  const activeTabRest = await readActiveTab();
-  await page.hover(activeTabSel);
-  const activeTabHover = await readActiveTab();
-  expect(activeTabHover.bg, `${themeName}:captain-active-tab keeps selected fill on hover`).toBe(
-    activeTabRest.bg,
+      return { bg: cs.backgroundColor, shadow: cs.boxShadow, ink: cs.color };
+    }, tabSel(state));
+  const activeTabRest = await readTab("active");
+  await page.hover(tabSel("active"));
+  const activeTabHover = await readTab("active");
+  expect(activeTabHover, `${themeName}:captain-active-tab keeps its look on hover`).toEqual(
+    activeTabRest,
+  );
+  expect(activeTabRest.bg, `${themeName}:captain-active-tab is filled`).not.toBe(
+    "rgba(0, 0, 0, 0)",
   );
   expect(
     activeTabHover.bg,
-    `${themeName}:captain-active-tab distinct from inactive hover fill`,
+    `${themeName}:captain-active-tab distinct from the hover fill`,
   ).not.toBe(sharedToggleHoverBg);
-  expect(activeTabHover.shadow, `${themeName}:captain-active-tab no hover shadow`).toBe("none");
+  // `shadow-none` computes to clear layers, not to "none".
+  expect(activeTabHover.shadow, `${themeName}:captain-active-tab no hover shadow`).toMatch(
+    /^(?:none|(?:rgba\(0, 0, 0, 0\) 0px 0px 0px 0px(?:, )?)+)$/,
+  );
+  const otherTabRest = await readTab("inactive");
+  await page.hover(tabSel("inactive"));
+  const otherTabHover = await readTab("inactive");
+  expect(otherTabRest.ink, `${themeName}:captain-inactive-tab quieter at rest`).not.toBe(
+    activeTabRest.ink,
+  );
+  expect(otherTabHover, `${themeName}:captain-inactive-tab hover is its ink alone`).toEqual({
+    ...otherTabRest,
+    ink: activeTabRest.ink,
+  });
 
   await assertCaptainBodyHover(page, themeName, sharedToggleHoverBg);
   await assertBannerFocusAndFlatRows(page, themeName);
@@ -1027,6 +1070,7 @@ async function assertCaptainBodyHover(page: Page, themeName: string, sharedToggl
         const cs = getComputedStyle(el);
         return {
           bg: cs.backgroundColor,
+          ink: cs.color,
           shadow: cs.boxShadow,
           borderColor: cs.borderTopColor,
           hasVisibleBorder: cs.borderTopWidth !== "0px" && cs.borderTopColor !== "rgba(0, 0, 0, 0)",
@@ -1041,49 +1085,53 @@ async function assertCaptainBodyHover(page: Page, themeName: string, sharedToggl
     return { before, after };
   }
 
-  // Real Captain More pill and Read plan / Revise / Later / Other… buttons inside bg-popover:
-  // never receive TOGGLE_ATTR, use the exact shared hover fill, never darken in any theme,
-  // and always show a visible hover cue: fill lightens in Dark; in Light, bordered controls
-  // keep white fill and strengthen their single border without adding an inset edge, while
-  // borderless Other… gets the inset hairline (and stays borderless in Dark).
+  // A closed row, and an open item's buttons, inside bg-popover: never receive TOGGLE_ATTR, use
+  // the exact shared hover fill, never darken in any theme, and always show a visible hover cue:
+  // fill lightens in Dark; in Light, bordered controls keep white fill and strengthen their
+  // single border without adding an inset edge, while borderless ones get the inset hairline
+  // (and stay borderless in Dark).
+  const inAsk = page.locator('[data-card-kind="captain-ask"]');
+  const inPlan = page.locator('[data-card-kind="captain-plan"]');
   const askBodyControls: readonly {
     name: string;
     locator: ReturnType<Page["locator"]>;
     bordered: boolean;
   }[] = [
     {
-      name: "captain-more",
-      locator: page
-        .locator('[data-card-kind="captain-ask"] button[aria-expanded]')
-        .filter({ hasText: /More|Less/ })
-        .first(),
-      // A plain text disclosure (BBP-295): the button itself lightens, with no border.
+      name: "captain-row",
+      locator: inAsk.locator('[data-captain-item]:not([data-open]) button[aria-expanded="false"]'),
       bordered: false,
     },
     {
-      name: "captain-read-plan",
-      locator: page
-        .locator('[data-card-kind="captain-ask"] button[aria-expanded]')
-        .filter({ hasText: /Read plan/ })
-        .first(),
-      bordered: true,
-    },
-    {
       name: "captain-revise",
-      locator: page
-        .locator('[data-card-kind="captain-ask"] [data-captain-answers] button')
-        .filter({ hasText: /^Revise$/ })
-        .first(),
+      locator: inAsk.locator("[data-captain-answers] button").filter({ hasText: /^Revise$/ }),
       bordered: true,
     },
     {
       name: "captain-later",
-      locator: page.locator('[data-card-kind="captain-ask"] button[data-captain-snooze]').first(),
-      bordered: true,
+      locator: inAsk.locator("button[data-captain-snooze]"),
+      bordered: false,
     },
     {
       name: "captain-other",
-      locator: page.locator('[data-card-kind="captain-ask"] button[aria-label="Other…"]').first(),
+      locator: inAsk.locator("[data-captain-answers] button").filter({ hasText: /^Other…$/ }),
+      bordered: false,
+    },
+    {
+      name: "captain-plan-changes",
+      locator: inPlan
+        .locator("[data-captain-answers] button")
+        .filter({ hasText: /^Request changes$/ }),
+      bordered: true,
+    },
+    {
+      name: "captain-plan-clock",
+      locator: inPlan.locator("button[data-captain-snooze]"),
+      bordered: true,
+    },
+    {
+      name: "captain-read-plan",
+      locator: inPlan.locator("[data-captain-answers] button").filter({ hasText: /^Read plan$/ }),
       bordered: false,
     },
   ];
@@ -1133,11 +1181,24 @@ async function assertCaptainBodyHover(page: Page, themeName: string, sharedToggl
     }
   }
 
+  // Show more is a chevron over the end of the text: its ink answers the pointer, with no fill.
+  const more = await hoverMetrics(inAsk.locator("[data-captain-more]"));
+  expect(more.after.ink, `${themeName}:captain-more ink answers the pointer`).not.toBe(
+    more.before.ink,
+  );
+  const drawn = ({ bg, shadow, hasVisibleBorder }: typeof more.after) => ({
+    bg,
+    shadow,
+    hasVisibleBorder,
+  });
+  expect(drawn(more.after), `${themeName}:captain-more hover is its ink alone`).toEqual(
+    drawn(more.before),
+  );
+
   // Primary Captain ask option (Approve) must strictly lighten (never darken) in every theme.
-  const captainApprove = page
-    .locator('[data-card-kind="captain-ask"] [data-captain-answers] button')
-    .filter({ hasText: /^Approve/ })
-    .first();
+  const captainApprove = inAsk
+    .locator("[data-captain-answers] button")
+    .filter({ hasText: /^Approve/ });
   expect(
     await captainApprove.getAttribute(TOGGLE_ATTR),
     `${themeName}:captain-approve untagged`,
@@ -1240,6 +1301,9 @@ interface CardMetric {
   values: (TextStyleMetric & { text: string })[];
 }
 
+/** Captain's banner with items: its header is tabs, with no icon before them. */
+const CAPTAIN_LISTS: ReadonlySet<string> = new Set(["captain-ask", "captain-plan"]);
+
 /** Checks one rendered banner card's frame, icon, label, and values. */
 function assertCardMetric(
   themeName: string,
@@ -1252,14 +1316,14 @@ function assertCardMetric(
   expect(m.radius, at).toBe("8px");
   expect(m.minHeight, at).toBe("32px");
   expect(m.restAncestorViolations, `${at} flat rest ancestors`).toEqual([]);
-  if (m.kind !== "core-queue" && m.kind !== "captain-ask") {
+  if (m.kind !== "core-queue" && !CAPTAIN_LISTS.has(m.kind)) {
     expect(m.iconLeft, `${at} has icon`).not.toBeNull();
   }
   if (m.iconLeft !== null) {
     expect(m.iconAnim, `${at} icon anim`).toBe("none");
     expect(m.iconMask, `${at} icon mask`).toBe("none");
-    expect(m.iconLeft, `${at} icon left`).toBe(12);
     expect(m.iconWidth, `${at} icon width`).toBe(14);
+    expect(m.iconLeft, `${at} icon left`).toBe(12);
     expect(m.textLeft, `${at} label inset`).toBe(32);
   }
   expect(m.labelText, `${at} has label`).not.toBeNull();
@@ -1353,12 +1417,16 @@ async function assertThemeBannerContract(
   });
 
   const report = await page.evaluate((cardAttr) => {
+    const lists = new Set(["captain-ask", "captain-plan"]);
     const findLabel = (card: Element, kind: string): Element | null => {
       switch (kind) {
         case "captain-idle":
-          return card.querySelector("[data-bb-plugin='captain'] span[id]");
+          return (
+            [...card.querySelectorAll("span")].find((s) => s.textContent === "All clear") ?? null
+          );
         case "captain-ask":
-          return card.querySelector("[data-captain-title]");
+        case "captain-plan":
+          return card.querySelector('[role="tab"][data-state="active"] > span');
         case "core-plan":
           return card.querySelector("#plan-label");
         case "core-todo":
@@ -1391,6 +1459,9 @@ async function assertThemeBannerContract(
 
     const findValues = (card: Element, kind: string): Element[] => {
       switch (kind) {
+        case "captain-ask":
+        case "captain-plan":
+          return [...card.querySelectorAll('[role="tab"] > span:nth-child(2)')];
         case "core-bg-1":
         case "core-bg-2":
           return [...card.querySelectorAll("[data-t3-prompt-stack-value]:not(#bg-model-badge)")];
@@ -1420,7 +1491,7 @@ async function assertThemeBannerContract(
         anim: tcs.animationName,
       };
     };
-    // Walk from each banner's label (or Captain ask's tablist row) up to the card
+    // Walk from each banner's label (or Captain's row of tabs) up to the card
     // and ensure every intermediate wrapper is transparent, borderless, and shadowless at rest.
     const restAncestorViolationsOf = (start: Element | null, card: Element): string[] => {
       const violations: string[] = [];
@@ -1445,7 +1516,7 @@ async function assertThemeBannerContract(
       // Presence and geometry come from the glyph itself; shine and mask from its motion
       // wrapper (bb 0.52 ActivityMotion puts .bb-motion-shine on span[data-icon-root]).
       const icon =
-        kind === "core-queue" || kind === "captain-ask"
+        kind === "core-queue" || lists.has(kind)
           ? null
           : card.querySelector("svg, img, [data-icon]");
       const iconMotion = icon?.closest("[data-icon-root]") ?? icon;
@@ -1454,9 +1525,8 @@ async function assertThemeBannerContract(
       const iconStyle = iconMotion ? textStyle(iconMotion) : null;
       const labelStyle = label ? textStyle(label) : null;
       const walkStart =
-        kind === "captain-ask"
-          ? (card.querySelector("[data-captain-navigation]")?.parentElement ?? null)
-          : label;
+        // The selected tab has a fill of its own.
+        lists.has(kind) ? card.querySelector('[role="tablist"]') : label;
       return {
         kind,
         label: card.getAttribute("aria-label"),
@@ -1523,7 +1593,7 @@ async function assertThemeBannerContract(
     };
   }, CARD_ATTR);
 
-  expect(report.cardMetrics.length, theme.name).toBe(12);
+  expect(report.cardMetrics.length, theme.name).toBe(13);
 
   // Every visible card shares identical frame, surface fill, and ::after hairline.
   const shadows = new Set(report.cardMetrics.map((m) => m.afterShadow));
@@ -1542,8 +1612,8 @@ async function assertThemeBannerContract(
   }
   expect(expectedLabelColor, theme.name).not.toBe(expectedValueColor);
 
-  // The Captain banner's header holds only tabs (BBP-281): no counts to check.
   const kindsWithValues = new Set([
+    ...CAPTAIN_LISTS,
     "core-bg-1",
     "core-bg-2",
     "core-context-strip",

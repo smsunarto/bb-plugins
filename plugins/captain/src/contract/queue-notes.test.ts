@@ -1,10 +1,8 @@
 import { describe, expect, test } from "vitest";
 import {
-  collapseNotes,
   needsUser,
   nextWake,
   NOTE_SEEN_TTL_MS,
-  NOTE_TAB_LIMIT,
   NOTE_TTL_MS,
   orderQueue,
   type AskItem,
@@ -46,36 +44,6 @@ describe("notes in the queue", () => {
       note("n4", "answer", 2),
     ];
     expect(keys(orderQueue(items, 10))).toEqual(["note:n3", "note:n4", "note:n2", "note:n1"]);
-  });
-
-  test("the first three notes are tabs; the rest collapse into a count until expanded", () => {
-    expect(NOTE_TAB_LIMIT).toBe(3);
-    const items = orderQueue(
-      [ask("a1", "decision", 1), ...[2, 3, 4, 5, 6].map((at) => note(`n${at}`, "answer", at))],
-      10,
-    );
-    const collapsed = collapseNotes(items, { expanded: false });
-    expect(keys(collapsed.shown)).toEqual(["ask:a1", "note:n2", "note:n3", "note:n4"]);
-    expect(collapsed.hidden).toBe(2);
-    expect(collapsed.notes).toBe(5);
-    expect(collapseNotes(items, { expanded: true })).toEqual({ shown: items, hidden: 0, notes: 5 });
-    // A selected note past the limit stays on show.
-    const selected = collapseNotes(items, { expanded: false, selected: "note:n6" });
-    expect(keys(selected.shown)).toContain("note:n6");
-    expect(selected.hidden).toBe(1);
-    // Exactly the limit collapses nothing; asks never collapse.
-    const three = orderQueue(
-      [
-        ...[1, 2, 3, 4, 5].map((at) => ask(`a${at}`, "decision", at)),
-        ...[6, 7, 8].map((at) => note(`n${at}`, "result", at)),
-      ],
-      10,
-    );
-    expect(collapseNotes(three, { expanded: false })).toEqual({
-      shown: three,
-      hidden: 0,
-      notes: 3,
-    });
   });
 });
 

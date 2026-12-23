@@ -171,7 +171,7 @@
       "id": "captain/composer-banner-clip",
       "defect": "bb's PluginComposerBanners wraps chrome: 'card' plugin banners in <PromptStackCard ariaLabel={pluginId} className='empty:hidden'> without overflow-hidden, so opaque expanded child surfaces bleed past the 8px rounded corners.",
       "verifiedOn": "0.50.1",
-      "manual": "Remove overflow-hidden rounded-lg from frameClassName in plugins/captain/src/app/banner.tsx once PluginComposerBanners adds overflow-hidden.",
+      "manual": "Remove overflow-hidden rounded-lg from FRAME in plugins/captain/src/app/banner-list.tsx once PluginComposerBanners adds overflow-hidden.",
       "probe": {
         "needed": null,
         "fixed": null

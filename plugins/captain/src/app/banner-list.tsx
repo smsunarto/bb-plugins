@@ -1,0 +1,1084 @@
+/**
+ * The banner on a Captain's thread: what needs the user, what is running, and what is news, as
+ * lists you answer on. One row opens at a time, in place. A change that passed everything ships
+ * from its row; anything else opens first.
+ */
+import {
+  experimental_useAppPanel as useAppPanel,
+  useBbNavigate,
+  useSdk,
+} from "@get-bb/plugin-sdk/app";
+import { Icon } from "@bb-plugins/ui/icon";
+import { surface } from "@bb-plugins/ui/surface";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@bb-plugins/ui/tabs";
+import { cn } from "@bb-plugins/ui/utils";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefCallback,
+} from "react";
+import {
+  age,
+  deliveryLabel,
+  groupQueue,
+  isNote,
+  isSending,
+  needsUser,
+  type AskItem,
+  type BlockedItem,
+  type HealthItem,
+  type prepareQueue,
+  type QueueItem,
+} from "../contract/queue.ts";
+import type { CaptainTaskItem } from "../contract/rpc.ts";
+import { HOLD_ANSWER, SHIP_ANSWER, type ShipHold } from "../contract/ship.ts";
+import { useFormPollOwner, useSplitLayoutReader } from "./banner-actions.tsx";
+import {
+  BANNER_CONTROL,
+  BannerButton,
+  DismissRefusalBar,
+  FOOT_BAR,
+  StillSkeleton,
+  useDismiss,
+  type ItemRead,
+} from "./banner-dismiss.tsx";
+import { useSeeNote } from "./banner-notes.tsx";
+import { Fact, ROW_END, ROW_GRID, RowLine } from "./banner-row.tsx";
+import { isStepsAsk } from "./banner-steps.tsx";
+import { BANNER_PRIMARY, FOCUS_OUTLINE, SMALL_BOX } from "./banner-tokens.ts";
+import {
+  bannerIcon,
+  bannerTitle,
+  hasBlocker,
+  itemActions,
+  keepFocusIn,
+  useItemCommands,
+  useShipHold,
+} from "./item-controls.tsx";
+import { OpenItem, OpenMeta, useItemUi, type OpenItemProps } from "./open-item.tsx";
+import { OVERVIEW_TAB } from "./overview-default.ts";
+import { plural, useCaptainMutation } from "./rpc-hooks.ts";
+import { isShipAsk } from "./ship-ask.tsx";
+import { revealSnoozed, SnoozeMenu } from "./snooze.tsx";
+import { RunningRow } from "./task-status.tsx";
+
+/** A read that failed: what is missing, why, and how to read it again. */
+export type ReadProblem = { text: string; reason: string; retry: () => void; retrying: boolean };
+
+export type BannerListProps = {
+  captainId: string;
+  prepared: ReturnType<typeof prepareQueue>;
+  /** The active tasks, or undefined until their first read. */
+  tasks: readonly CaptainTaskItem[] | undefined;
+  problems: readonly ReadProblem[];
+  refetch: (read: ItemRead) => void;
+  snoozed: number;
+  now: number;
+};
+
+/** How long a refusal stays: long enough to read, and past the refresh that shows the new facts. */
+const BRIEFLY_MS = 10_000;
+/** A click this soon after rows moved was aimed at the row that stood there before. */
+const SETTLE_MS = 500;
+const NOTHING: ReadonlySet<string> = new Set();
+const NO_STOPS: ReadonlyMap<string, string> = new Map();
+
+/** A value that goes back to `rest` after a while. */
+function useBriefly<T>(rest: T): [T, (value: T) => void] {
+  const [value, setValue] = useState(rest);
+  useEffect(() => {
+    if (Object.is(value, rest)) return;
+    const timer = setTimeout(() => setValue(rest), BRIEFLY_MS);
+    return () => clearTimeout(timer);
+  }, [value, rest]);
+  return [value, setValue];
+}
+
+/** Which row is open, kept across a remount of the pane. */
+type Chosen = [string | null, (key: string | null) => void];
+function useSelectedKey(captainId: string): Chosen {
+  const storageKey = `captain.banner.selected.${captainId}`;
+  const [selected, setSelected] = useState(() => {
+    try {
+      return window.sessionStorage.getItem(storageKey);
+    } catch {
+      return null;
+    }
+  });
+  const select = useCallback(
+    (key: string | null) => {
+      setSelected(key);
+      try {
+        if (key === null) window.sessionStorage.removeItem(storageKey);
+        else window.sessionStorage.setItem(storageKey, key);
+      } catch {
+        // Storage off or full: the row stays open as long as this pane.
+      }
+    },
+    [storageKey],
+  );
+  return [selected, select];
+}
+
+/** Focus goes to `home` when a part of the banner that holds it leaves the page. */
+function useFocusReturn(home: HTMLElement | null): RefCallback<HTMLElement> {
+  const lost = useRef(false);
+  useLayoutEffect(() => {
+    if (!lost.current) return;
+    lost.current = false;
+    // Something else may have taken focus already.
+    if (document.activeElement === document.body) home?.focus({ preventScroll: true });
+  });
+  return useCallback(
+    (node: HTMLElement | null) =>
+      node
+        ? () => {
+            if (node.contains(document.activeElement)) lost.current = true;
+          }
+        : undefined,
+    [],
+  );
+}
+
+/** Fades the edge of a list that has more past it. */
+function fadeEdges(viewport: HTMLElement | null) {
+  const content = viewport?.firstElementChild;
+  if (!viewport || !content || typeof ResizeObserver === "undefined") return;
+  const sync = () => {
+    const { scrollHeight, clientHeight, scrollTop } = viewport;
+    const above = Math.min(16, scrollTop);
+    const below = Math.min(16, Math.max(0, scrollHeight - clientHeight - scrollTop));
+    viewport.style.maskImage =
+      above > 1 || below > 1
+        ? `linear-gradient(transparent, black ${above}px, black calc(100% - ${below}px), transparent)`
+        : "";
+  };
+  viewport.addEventListener("scroll", sync, { passive: true });
+  const sizes = new ResizeObserver(sync);
+  sizes.observe(viewport);
+  sizes.observe(content);
+  return () => {
+    sizes.disconnect();
+    viewport.removeEventListener("scroll", sync);
+  };
+}
+
+type TabId = "needs" | "running" | "updates";
+const TAB_LABEL: Record<TabId, string> = {
+  needs: "Needs you",
+  running: "Running",
+  updates: "Updates",
+};
+
+/** The queue as the banner's lists, with answers the server holds but the read does not show yet. */
+function useLists({ captainId, prepared, tasks, refetch }: BannerListProps) {
+  const [recorded, setRecorded] = useState<ReadonlyMap<string, string>>(() => new Map());
+  const dismissal = useDismiss(captainId, prepared.items, { labelOf: bannerTitle, refetch });
+  const { shown } = dismissal;
+  const { needs, updates } = useMemo(() => {
+    const items = shown.map((item) =>
+      item.kind === "ask" && item.answer === null && recorded.has(item.id)
+        ? { ...item, answer: recorded.get(item.id)! }
+        : item,
+    );
+    return {
+      needs: groupQueue(items.filter(needsUser)),
+      updates: items.filter((item) => !needsUser(item)),
+    };
+  }, [shown, recorded]);
+  const running = useMemo(() => {
+    const asked = new Set(
+      needs.flatMap((item) => (item.kind === "ask" && isShipAsk(item) ? [item.task] : [])),
+    );
+    // A task that only waits to ship shows once, as its question.
+    return (tasks ?? []).filter((task) => !(task.ready && asked.has(task.key)));
+  }, [needs, tasks]);
+  const onAnswered = useCallback(
+    (askId: string, answer: string) => setRecorded((prev) => new Map(prev).set(askId, answer)),
+    [],
+  );
+  return { needs, updates, running, dismissal, recorded, onAnswered };
+}
+
+/** Ships changes on one click: the server reads each again and leaves out any that no longer pass. */
+function useOneClickShip(
+  captainId: string,
+  root: HTMLElement | null,
+  onAnswered: (askId: string, answer: string) => void,
+  onFailed: (message: string) => void,
+) {
+  const { mutate } = useCaptainMutation("shipReady");
+  const [shipping, setShipping] = useState(NOTHING);
+  /** Why the server left one out, until its refreshed facts say so themselves. */
+  const [stops, setStops] = useBriefly(NO_STOPS);
+  const [said, say] = useState("");
+  const ship = async (askIds: readonly string[]) => {
+    keepFocusIn(root);
+    setShipping((cur) => new Set([...cur, ...askIds]));
+    try {
+      const { results } = await mutate({ captainId, askIds: [...askIds] });
+      const stopped = results.filter(({ state }) => state === "stopped");
+      for (const { askId, state } of results)
+        if (state !== "stopped") onAnswered(askId, SHIP_ANSWER);
+      setStops(new Map(stopped.map(({ askId, reason }) => [askId, reason ?? "Not shipped"])));
+      const sent = results.length - stopped.length;
+      say(
+        [
+          sent > 0 ? `${plural(sent, "change")} sent to ship` : "",
+          stopped.length > 0 ? `${plural(stopped.length, "change")} not shipped` : "",
+        ]
+          .filter(Boolean)
+          .join(", "),
+      );
+    } catch (error) {
+      onFailed(`Couldn’t ship: ${(error as Error).message}`);
+    } finally {
+      setShipping((cur) => new Set([...cur].filter((id) => !askIds.includes(id))));
+    }
+  };
+  return { ship, shipping, stops, said };
+}
+
+const FRAME = cn(
+  // A size container, so rows fold by the banner's width (`@lg`), not the window's.
+  "@container flex min-w-0 flex-col text-xs text-foreground",
+  // workaround:captain/composer-banner-clip
+  // bb's `chrome: "card"` owns the frame and its edge but does not clip what is inside it.
+  "overflow-hidden rounded-lg",
+  FOCUS_OUTLINE,
+  // bb's thread window is a size container, so `100cqh` is its height: leave room for bb's
+  // composer at its tallest, as while you type, and on a phone for its header.
+  "max-h-[min(34rem,var(--room))] [--room:max(8.625rem,100cqh_-_11.125rem)] max-md:[--room:max(8.25rem,100cqh_-_15.5rem)]",
+);
+
+/**
+ * The list on show: the one the user picked, else Updates while one is open there (`reading`),
+ * else the first that has anything in it.
+ */
+function useTab(lists: Record<TabId, readonly unknown[]>, reading: boolean) {
+  const tabs = (["needs", "running", "updates"] as const).filter((id) => lists[id].length > 0);
+  const [picked, pick] = useState<TabId | null>(null);
+  // The first thing to need the user brings its list forward, unless something is being read.
+  const waiting = lists.needs.length > 0;
+  const [waited, setWaited] = useState(waiting);
+  if (waited !== waiting) {
+    setWaited(waiting);
+    if (waiting) pick(picked === "running" ? "needs" : null);
+  }
+  const wanted = picked ?? (reading ? "updates" : null);
+  return { tabs, tab: wanted !== null && tabs.includes(wanted) ? wanted : tabs[0], pick };
+}
+
+/** Which ship questions one click may ship, as their rows report it. */
+function useReady() {
+  const [ready, setReady] = useState(NOTHING);
+  const onReady = useCallback((askId: string, isReady: boolean) => {
+    setReady((cur) => {
+      if (cur.has(askId) === isReady) return cur;
+      const next = new Set(cur);
+      if (isReady) next.add(askId);
+      else next.delete(askId);
+      return next;
+    });
+  }, []);
+  return { ready, onReady };
+}
+
+/** Runs a row's one-click answer, unless the row only just slid under the pointer. */
+function useSettled(items: readonly QueueItem[]): (run: () => void) => void {
+  const layoutKey = items.map(({ key }) => key).join(" ");
+  const movedAt = useRef(0);
+  const seenLayout = useRef(layoutKey);
+  useLayoutEffect(() => {
+    // Rows added at the end move nothing.
+    if (!layoutKey.startsWith(seenLayout.current)) movedAt.current = Date.now();
+    seenLayout.current = layoutKey;
+  }, [layoutKey]);
+  return useCallback((run) => {
+    if (Date.now() - movedAt.current >= SETTLE_MS) run();
+  }, []);
+}
+
+/**
+ * The row that is open. A lone item that has to be read opens by itself, and stays open when
+ * others join it; a change that passed stays one row. `auto` is the lone one, which cannot close.
+ */
+function useOpenRow(
+  captainId: string,
+  needs: readonly QueueItem[],
+  shown: boolean,
+  chosen: Chosen,
+) {
+  const [selected, select] = chosen;
+  const lone = needs.length === 1 ? needs[0] : undefined;
+  const { hold } = useShipHold(captainId, lone);
+  let auto: string | null = null;
+  if (shown && lone !== undefined && !isSending(lone)) {
+    const ship = lone.kind === "ask" && isShipAsk(lone);
+    // Reading a review again must not close what the last read opened.
+    const read = !ship || hold || (hold === undefined && selected === lone.key);
+    if (read) auto = lone.key;
+  }
+  useLayoutEffect(() => {
+    if (auto !== null) select(auto);
+  }, [auto, select]);
+  return { open: auto ?? selected, auto };
+}
+
+export function BannerList(props: BannerListProps) {
+  const { captainId, tasks, problems, snoozed, now } = props;
+  const [root, setRoot] = useState<HTMLElement | null>(null);
+  const lists = useLists(props);
+  const { needs, updates, running, dismissal, recorded, onAnswered } = lists;
+  // A closed row's own button can open a crew thread's form too.
+  useFormPollOwner();
+  const [notice, setNotice] = useBriefly<string | null>(null);
+  const oneClick = useOneClickShip(captainId, root, onAnswered, setNotice);
+  const chosen = useSelectedKey(captainId);
+  const [selected, select] = chosen;
+  const { tabs, tab, pick } = useTab(
+    lists,
+    updates.some(({ key }) => key === selected),
+  );
+  const { ready, onReady } = useReady();
+  const see = useSeeNote(captainId);
+  const focusReturnRef = useFocusReturn(root);
+  const { open, auto } = useOpenRow(captainId, needs, tab === "needs", chosen);
+  const items = tab === "updates" ? updates : needs;
+  const state = useItemUi(open, setNotice);
+  const settled = useSettled(items);
+
+  const taskUrlOf = (key: string) => tasks?.find((task) => task.key === key)?.taskUrl;
+  const sentState = (item: QueueItem) => {
+    if (item.kind !== "ask") return null;
+    if (recorded.has(item.id)) return "sent";
+    return isSending(item) || oneClick.shipping.has(item.id) ? "sending" : null;
+  };
+  const row = (item: QueueItem, index: number) => {
+    const sent = sentState(item);
+    return (
+      <Row
+        key={item.key}
+        {...{ captainId, item, now, root, state, taskUrlOf, onAnswered, onReady, focusReturnRef }}
+        first={index === 0}
+        open={open === item.key && sent === null}
+        closable={item.key !== auto}
+        sent={sent}
+        stop={item.kind === "ask" ? oneClick.stops.get(item.id) : undefined}
+        onToggle={() => {
+          if (open !== item.key) see(item);
+          select(open === item.key ? null : item.key);
+        }}
+        onShip={(askId) => settled(() => void oneClick.ship([askId]))}
+        onHurry={settled}
+        onNotice={setNotice}
+        onSeen={see}
+        onDismiss={(each) => {
+          keepFocusIn(root);
+          void dismissal.dismiss(each);
+        }}
+      />
+    );
+  };
+  const frame = {
+    ref: setRoot,
+    tabIndex: -1,
+    "data-bb-plugin": "captain",
+    "data-bb-plugin-scope-captain": "",
+  };
+  const strips = (
+    <>
+      <ProblemStrip problems={problems} alone={tab === undefined} stripRef={focusReturnRef} />
+      <DismissRefusalBar refused={dismissal.refused} />
+      {notice === null ? null : <Notice>{notice}</Notice>}
+    </>
+  );
+  if (tab === undefined) {
+    return (
+      // The same element as with items, so focus on the banner outlasts its last one.
+      <section {...frame} data-captain-empty={captainId} className={cn(FRAME, "empty:hidden")}>
+        {problems.length === 0 && tasks !== undefined ? (
+          <AllClear snoozed={<SnoozedChip captainId={captainId} count={snoozed} />} />
+        ) : null}
+        {strips}
+      </section>
+    );
+  }
+  const shipIds = [...ready].filter((id) => !oneClick.shipping.has(id));
+  const counts: Record<TabId, number> = {
+    needs: needs.filter((item) => !isSending(item)).length,
+    running: running.length,
+    updates: updates.length,
+  };
+  return (
+    <section
+      {...frame}
+      aria-label={`Captain: ${tabs.map((id) => `${counts[id]} ${TAB_LABEL[id].toLowerCase()}`).join(", ")}`}
+      data-testid="captain-needs-you"
+      data-captain-review={captainId}
+      className={FRAME}
+    >
+      <Tabs
+        value={tab}
+        onValueChange={(next) => pick(next as TabId)}
+        className="flex min-h-0 min-w-0 flex-col"
+      >
+        <div className="flex h-9 min-w-0 shrink-0 items-center justify-between gap-1.5 px-1.5 max-md:h-11 pointer-coarse:h-11">
+          <ListTabs tabs={tabs} counts={counts} />
+          <div className="flex shrink-0 items-center gap-0.5">
+            {tab === "needs" ? (
+              <ShipReadyButton
+                ready={shipIds.length}
+                shipping={oneClick.shipping.size}
+                onShip={() => settled(() => void oneClick.ship(shipIds))}
+              />
+            ) : null}
+            <SnoozedChip
+              captainId={captainId}
+              count={snoozed}
+              className={shipIds.length > 1 ? "@max-lg:hidden" : undefined}
+            />
+            <OverviewIcon className="@max-lg:hidden" />
+          </div>
+        </div>
+        <TabsContent
+          value={tab}
+          className={cn(surface.divider, "mt-0 flex min-h-0 min-w-0 flex-col bg-popover")}
+        >
+          {tab === "running" ? (
+            <Rows
+              count={running.length}
+              opened={false}
+              className="flex flex-col @lg:grid @lg:grid-cols-[minmax(0,1fr)_auto]"
+            >
+              {running.map((task, index) => (
+                <RunningRow
+                  key={task.key}
+                  task={task}
+                  divider={index > 0}
+                  rowRef={focusReturnRef}
+                />
+              ))}
+            </Rows>
+          ) : (
+            <Rows key={tab} count={items.length} opened={items.some(({ key }) => key === open)}>
+              {items.map(row)}
+            </Rows>
+          )}
+        </TabsContent>
+      </Tabs>
+      {strips}
+      <output className="sr-only">{oneClick.said}</output>
+    </section>
+  );
+}
+
+function ListTabs(props: { tabs: readonly TabId[]; counts: Record<TabId, number> }) {
+  const { tabs, counts } = props;
+  return (
+    <TabsList className="h-auto min-w-0 gap-0.5 rounded-none bg-transparent p-0">
+      {tabs.map((id) => (
+        <TabsTrigger
+          key={id}
+          value={id}
+          className="group/tab h-6 min-w-0 flex-none shrink px-2 text-xs @max-lg:gap-1 @max-lg:px-1.5 data-[state=active]:bg-(--surface-selected) data-[state=active]:shadow-none max-md:h-8 pointer-coarse:h-8"
+        >
+          <span className="min-w-0 truncate">{TAB_LABEL[id]}</span>
+          {counts[id] > 0 ? (
+            // On the narrowest phones the words come first; the tab's name keeps its count.
+            <span className="shrink-0 font-normal text-muted-foreground tabular-nums @max-[19.5rem]:group-data-[state=inactive]/tab:sr-only">
+              {counts[id]}
+            </span>
+          ) : null}
+        </TabsTrigger>
+      ))}
+    </TabsList>
+  );
+}
+
+/** Why a row's one-click answer did not go. */
+const Notice = ({ children }: { children: string }) => (
+  <p
+    role="alert"
+    className={cn(FOOT_BAR, surface.divider, "m-0 items-start py-2 text-destructive-text")}
+  >
+    <Icon name="AlertTriangle" aria-hidden className="mt-px size-3.5 shrink-0" />
+    <span data-captain-prose="" className="min-w-0 flex-1 break-words">
+      {children}
+    </span>
+  </p>
+);
+
+/** Ships every change that is ready, once there are two or more. */
+function ShipReadyButton(props: { ready: number; shipping: number; onShip: () => void }) {
+  const { ready, shipping, onShip } = props;
+  if (ready < 2 && shipping < 2) return null;
+  return (
+    <BannerButton
+      action
+      size="xs"
+      variant="outline"
+      className={cn(HEAD_BUTTON, "px-2.5")}
+      disabled={shipping > 0}
+      title="Ship every change that passed review and its checks. Each is checked once more first."
+      onClick={onShip}
+    >
+      {shipping > 0 ? (
+        `Sending ${shipping}…`
+      ) : (
+        // One text run, so the button's gap does not split it.
+        <span>
+          Ship {ready}
+          <span className="@max-lg:sr-only"> ready</span>
+        </span>
+      )}
+    </BannerButton>
+  );
+}
+
+/** A button beside the tabs, as tall as they are. */
+const HEAD_BUTTON = cn(SMALL_BOX, "h-6 text-xs max-md:h-8 pointer-coarse:h-8");
+
+/** Rows a list shows before the rest fold: a wide pane's rows are one line, a narrow one's two. */
+const WIDE_ROWS = 7;
+const NARROW_ROWS = 5;
+
+/** The list's scroller. A long list shows its first rows and a chevron for the rest. */
+function Rows(props: {
+  count: number;
+  opened: boolean;
+  /** The list's own layout. */
+  className?: string;
+  children: ReactNode;
+}) {
+  const { count, opened, className = "flex flex-col", children } = props;
+  const [expanded, setExpanded] = useState(false);
+  const id = useId();
+  const long = count > NARROW_ROWS;
+  const folded = long && !expanded && !opened;
+  const wideToo = count > WIDE_ROWS;
+  const handle = (
+    <button
+      type="button"
+      aria-expanded={!folded}
+      aria-controls={id}
+      aria-label={folded ? `Show all ${count}` : "Show fewer"}
+      title={folded ? `Show all ${count}` : "Show fewer"}
+      className={cn(
+        FOCUS_OUTLINE,
+        "flex h-9 w-full items-end justify-center text-muted-foreground hover:text-foreground max-md:h-11 pointer-coarse:h-11",
+        !wideToo && "@lg:hidden",
+        folded
+          ? "absolute inset-x-0 bottom-0 bg-linear-to-b from-popover/0 to-popover to-80%"
+          : cn(surface.divider, "items-center"),
+      )}
+      onClick={() => setExpanded(folded)}
+    >
+      <Icon name={folded ? "ChevronDown" : "ChevronUp"} aria-hidden className="size-4" />
+    </button>
+  );
+  return (
+    <div className="relative flex min-h-0 min-w-0 flex-col">
+      <div
+        ref={fadeEdges}
+        data-captain-body=""
+        className={cn(
+          "min-h-0 min-w-0 scroll-py-1 overflow-y-auto overscroll-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
+          folded && "max-h-[20.5rem]",
+          folded && (wideToo ? "@lg:max-h-69" : "@lg:max-h-none"),
+        )}
+      >
+        <div>
+          <ul id={id} className={cn("m-0 list-none p-0", className)}>
+            {children}
+          </ul>
+          {long && expanded && !opened ? handle : null}
+        </div>
+      </div>
+      {folded ? handle : null}
+    </div>
+  );
+}
+
+type RowProps = Omit<OpenItemProps, "item"> & {
+  item: QueueItem;
+  first: boolean;
+  open: boolean;
+  /** False for a lone item, which stays open. */
+  closable: boolean;
+  /** Its answer is on the way to the Captain, or has reached the server. */
+  sent: "sending" | "sent" | null;
+  /** Why the server just refused to ship it. */
+  stop: string | undefined;
+  onToggle: () => void;
+  onReady: (askId: string, ready: boolean) => void;
+  onShip: (askId: string) => void;
+  onHurry: (run: () => void) => void;
+  onNotice: (message: string | null) => void;
+};
+
+/** One item: its row, or, opened, everything about it. */
+function Row(props: RowProps) {
+  const { item, first, open, sent, focusReturnRef, captainId, now, taskUrlOf } = props;
+  const body = useId();
+  const node = useRef<HTMLLIElement>(null);
+  const toggled = useRef(false);
+  useLayoutEffect(() => {
+    // A row opened near the bottom would show only its title.
+    if (open) node.current?.scrollIntoView({ block: "nearest" });
+    // Its row and its open title are two buttons: focus goes from the pressed one to the other.
+    if (!toggled.current) return;
+    toggled.current = false;
+    node.current
+      ?.querySelector<HTMLElement>("[data-captain-toggle]")
+      ?.focus({ preventScroll: true });
+  }, [open]);
+  const onToggle = () => {
+    toggled.current = true;
+    props.onToggle();
+  };
+  const shown = { ...props, onToggle, body };
+  const ref = useCallback(
+    (each: HTMLLIElement | null) => {
+      node.current = each;
+      return focusReturnRef(each);
+    },
+    [focusReturnRef],
+  );
+  return (
+    <li
+      ref={ref}
+      data-captain-item={item.key}
+      data-open={open ? "" : undefined}
+      className={cn("group/item min-w-0", !first && surface.divider)}
+    >
+      {sent !== null ? (
+        <SentRow item={item} sent={sent} />
+      ) : open ? (
+        <OpenHead {...shown} />
+      ) : item.kind === "ask" && isShipAsk(item) ? (
+        <ShipRow {...shown} item={item} />
+      ) : item.kind === "blocked" || (item.kind === "health" && item.action !== null) ? (
+        <ActionRow {...shown} item={item} />
+      ) : (
+        <PlainRow {...shown} />
+      )}
+      {open ? (
+        <div id={body} className="flex min-w-0 flex-col gap-3">
+          <OpenMeta
+            {...{ captainId, item, now, taskUrlOf }}
+            icon={<OpenGlyph captainId={captainId} item={item} />}
+          />
+          <OpenItem {...props} />
+        </div>
+      ) : null}
+    </li>
+  );
+}
+type ShownRow = RowProps & { body: string };
+
+const glyph = (item: QueueItem, tone = bannerIcon(item).tone) => (
+  <Icon name={bannerIcon(item).name} aria-hidden className={cn("size-3.5 shrink-0", tone)} />
+);
+
+/** Green ships in one click, amber needs a look first, and neither is known until its review loads. */
+const shipTone = (hold: ShipHold | null | undefined) =>
+  hold === undefined ? undefined : hold === null ? "text-success-foreground" : "text-warning-text";
+
+/** An opened item's glyph: beside its title, or in a narrow pane beside its task. */
+function OpenGlyph({ captainId, item }: Pick<ShownRow, "captainId" | "item">) {
+  const { hold } = useShipHold(captainId, item);
+  return glyph(item, item.kind === "ask" && isShipAsk(item) ? shipTone(hold) : undefined);
+}
+
+function OpenHead({ captainId, item, closable, onToggle, body }: ShownRow) {
+  const title = bannerTitle(item);
+  const className =
+    "flex w-full min-w-0 items-center gap-2.5 px-3.5 pt-3 pb-0.5 text-start text-base font-semibold tracking-tight";
+  const inside = (
+    <>
+      <span className="flex @max-lg:hidden">
+        <OpenGlyph captainId={captainId} item={item} />
+      </span>
+      <span
+        data-captain-title=""
+        title={title}
+        className="min-w-0 flex-1 truncate [unicode-bidi:plaintext]"
+      >
+        {title}
+      </span>
+    </>
+  );
+  if (!closable) return <h3 className={cn(className, "m-0")}>{inside}</h3>;
+  return (
+    <button
+      type="button"
+      data-captain-toggle=""
+      aria-expanded
+      aria-controls={body}
+      className={cn(FOCUS_OUTLINE, className, "max-md:min-h-11 pointer-coarse:min-h-11")}
+      onClick={onToggle}
+    >
+      {inside}
+      <Icon name="ChevronUp" aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+    </button>
+  );
+}
+
+/** A row that opens. `end` is its own button, which answers without opening it. */
+function OpeningRow(
+  props: ShownRow & {
+    icon: ReactNode;
+    fact: ReactNode;
+    dim?: boolean;
+    end?: ReactNode;
+    /** Shown over the fact while the pointer is on the row. */
+    hover?: ReactNode;
+  },
+) {
+  const { item, body, onToggle, icon, fact, dim, end, hover } = props;
+  const [toggle, setToggle] = useState<HTMLButtonElement | null>(null);
+  // A refresh can take the row's own button away, as when a change no longer passes.
+  const endRef = useFocusReturn(toggle);
+  return (
+    <div className="relative flex min-w-0 items-stretch pe-2">
+      <button
+        ref={setToggle}
+        type="button"
+        data-captain-toggle=""
+        aria-expanded={false}
+        aria-controls={body}
+        className={cn(BANNER_CONTROL, FOCUS_OUTLINE, "flex min-w-0 flex-1 items-center gap-2.5")}
+        onClick={onToggle}
+      >
+        <span className={ROW_GRID}>
+          <RowLine
+            icon={icon}
+            title={bannerTitle(item)}
+            taskKey={item.task}
+            fact={fact}
+            dim={dim}
+            factClassName={
+              hover === undefined
+                ? undefined
+                : "@lg:group-hover/item:invisible @lg:group-has-[[data-state=open]]/item:invisible"
+            }
+          />
+        </span>
+        {end === undefined ? (
+          <span className={cn(ROW_END, "pe-1.5")}>
+            <Icon name="ChevronRight" aria-hidden className="size-3.5 text-muted-foreground" />
+          </span>
+        ) : null}
+      </button>
+      {end === undefined ? null : (
+        <span ref={endRef} className={cn(ROW_END, "ms-2.5")}>
+          {end}
+        </span>
+      )}
+      {hover === undefined ? null : (
+        <span
+          ref={endRef}
+          className="absolute inset-y-0 end-17 hidden items-center gap-0.5 @lg:group-hover/item:flex @lg:has-[[data-state=open]]:flex"
+        >
+          {hover}
+        </span>
+      )}
+    </div>
+  );
+}
+
+const ROW_BUTTON = cn(
+  SMALL_BOX,
+  "h-6.5 px-2.5 text-xs max-md:h-8.5 max-md:px-3 pointer-coarse:h-8.5",
+);
+
+function ShipRow(props: ShownRow & { item: AskItem }) {
+  const { captainId, item, root, stop, onReady, onShip, onHurry, onNotice, onDismiss } = props;
+  const { hold: read, preview } = useShipHold(captainId, item);
+  const hold: ShipHold | null | undefined =
+    stop === undefined ? read : (read ?? { reason: stop, failed: false });
+  const ready = hold === null;
+  const { id } = item;
+  useEffect(() => {
+    onReady(id, ready);
+    return () => onReady(id, false);
+  }, [id, ready, onReady]);
+  const commands = useItemCommands(captainId, item.key, root, onNotice);
+  if (hold)
+    return (
+      <OpeningRow
+        {...props}
+        icon={glyph(item, shipTone(hold))}
+        fact={<Fact tone={hold.failed ? "bad" : "warn"}>{hold.reason}</Fact>}
+      />
+    );
+  return (
+    <OpeningRow
+      {...props}
+      icon={glyph(item, shipTone(hold))}
+      fact={
+        preview === null ? (
+          <StillSkeleton className="h-2 w-16" />
+        ) : (
+          <span className="flex shrink-0 items-center gap-1.5 font-mono text-2xs tabular-nums">
+            <span className="text-success-foreground">+{preview.totalAdditions}</span>
+            <span className="text-destructive-text">−{preview.totalDeletions}</span>
+          </span>
+        )
+      }
+      end={
+        <BannerButton
+          size="xs"
+          variant="default"
+          className={cn(BANNER_PRIMARY, ROW_BUTTON)}
+          disabled={!ready}
+          title={ready ? undefined : "Checking the change"}
+          aria-label={`Ship ${item.task ?? bannerTitle(item)}`}
+          // Enter on a row just reached by keyboard must not ship.
+          onKeyDown={(event) => event.key === "Enter" && event.preventDefault()}
+          onClick={() => onShip(id)}
+        >
+          Ship
+        </BannerButton>
+      }
+      hover={
+        ready ? (
+          <>
+            <SnoozeMenu
+              onSnooze={commands.later}
+              onDismiss={() => onDismiss(item)}
+              trigger={
+                <BannerButton
+                  action
+                  tone="muted"
+                  className={cn(SMALL_BOX, "size-6.5 px-0 pointer-coarse:size-8.5")}
+                  aria-label={`Remind me later about ${item.task ?? bannerTitle(item)}`}
+                  title="Remind me later, or dismiss"
+                >
+                  <Icon name="Clock" aria-hidden className="size-3.5!" />
+                </BannerButton>
+              }
+            />
+            <BannerButton
+              action
+              tone="muted"
+              className={ROW_BUTTON}
+              onClick={() => onHurry(() => void commands.answer(id, HOLD_ANSWER))}
+            >
+              Don’t ship
+            </BannerButton>
+          </>
+        ) : undefined
+      }
+    />
+  );
+}
+
+/** What a row says about its item, unless a blocker is folded into it: that comes first. */
+const RowFact = ({ item, children }: { item: QueueItem; children: string }) =>
+  hasBlocker(item) ? <Fact tone="warn">Blocker</Fact> : <Fact>{children}</Fact>;
+
+const BLOCKED_FACT = { approval: "Approval", question: "Question", plan: "Plan" } as const;
+function blockedFact(item: BlockedItem): string {
+  if (item.secret) return plural(item.secret.count ?? item.secret.names.length, "secret");
+  if (item.sudo) return "Password";
+  if (item.plan) return "Plan";
+  const kind = item.interactionKind.toLowerCase();
+  const known = (["approval", "question", "plan"] as const).find((each) => kind.includes(each));
+  return known ? BLOCKED_FACT[known] : "Form";
+}
+
+/** A paused crew thread, or a Captain problem: its one way forward is on the row. */
+function ActionRow(props: ShownRow & { item: BlockedItem | HealthItem }) {
+  const { captainId, item, root, onNotice, onHurry } = props;
+  const navigate = useBbNavigate();
+  const sdk = useSdk();
+  const layout = useSplitLayoutReader();
+  const commands = useItemCommands(captainId, item.key, root, onNotice);
+  const actions = itemActions(item, { ...commands, navigate, sdk, layout, captainId, root });
+  // A crew thread's form, rather than a browser it also holds open.
+  const action = actions.find((each) => !each.direct) ?? actions[0];
+  const label = item.kind === "health" && action?.label.startsWith("Retry") ? "Retry" : "Open";
+  return (
+    <OpeningRow
+      {...props}
+      icon={glyph(item)}
+      fact={
+        item.kind === "blocked" ? (
+          <RowFact item={item}>{blockedFact(item)}</RowFact>
+        ) : (
+          <Fact tone="warn">{deliveryLabel(item)}</Fact>
+        )
+      }
+      end={
+        action === undefined ? undefined : (
+          <BannerButton
+            size="xs"
+            variant="outline"
+            className={ROW_BUTTON}
+            title={action.tooltip ?? action.label}
+            aria-label={`${action.label}: ${bannerTitle(item)}`}
+            onClick={() => onHurry(action.run)}
+          >
+            {label}
+          </BannerButton>
+        )
+      }
+    />
+  );
+}
+
+function plainFact(item: QueueItem, now: number): string {
+  if (isStepsAsk(item)) {
+    const done = item.stepProgress?.outcomes.filter((each) => each != null).length ?? 0;
+    return `${done} of ${plural(item.steps.length, "step")}`;
+  }
+  if (item.kind === "ask") {
+    if (item.askKind === "plan") return "Plan";
+    if (item.askKind === "access") return "Access";
+    return plural(item.options.length, "option");
+  }
+  return item.since === null ? "" : `${age(now, item.since)} ago`;
+}
+
+function PlainRow(props: ShownRow) {
+  const { item, now } = props;
+  return (
+    <OpeningRow
+      {...props}
+      icon={glyph(item)}
+      fact={<RowFact item={item}>{plainFact(item, now)}</RowFact>}
+      dim={isNote(item) && item.seenAt !== null}
+    />
+  );
+}
+
+/** An answered item, still in its place so nothing moves under the pointer. */
+function SentRow({ item, sent }: { item: QueueItem; sent: "sending" | "sent" }) {
+  return (
+    <div className="flex min-w-0 pe-2" data-captain-sent={sent}>
+      <span className={ROW_GRID}>
+        <RowLine
+          icon={glyph(item, "text-muted-foreground")}
+          title={bannerTitle(item)}
+          taskKey={item.task}
+          fact={
+            <output className="flex min-w-0 items-center gap-1 text-muted-foreground">
+              {sent === "sent" ? (
+                <Icon name="Check" aria-hidden className="size-3 shrink-0" />
+              ) : null}
+              <Fact>{sent === "sent" ? "Sent" : "Sending…"}</Fact>
+            </output>
+          }
+          dim
+        />
+      </span>
+      <span className={cn(ROW_END, "ms-2.5")} />
+    </div>
+  );
+}
+
+/** What is snoozed, and the way back to it: the Overview's Snoozed list. */
+function SnoozedChip(props: { captainId: string; count: number; className?: string }) {
+  const { captainId, count, className } = props;
+  const panel = useAppPanel();
+  if (count === 0) return null;
+  const label = `${count} snoozed: open the list`;
+  return (
+    <BannerButton
+      action
+      tone="muted"
+      data-testid="captain-later-chip"
+      aria-label={label}
+      title={label}
+      className={cn(HEAD_BUTTON, "gap-1 px-2 font-normal tabular-nums", className)}
+      onClick={() => {
+        revealSnoozed(captainId);
+        panel.openTab({ tab: OVERVIEW_TAB });
+      }}
+    >
+      <Icon name="Clock" aria-hidden className="size-3.5!" />
+      {count}
+    </BannerButton>
+  );
+}
+
+function OverviewIcon({ className }: { className?: string }) {
+  const panel = useAppPanel();
+  return (
+    <BannerButton
+      action
+      tone="muted"
+      aria-label="Overview"
+      title="Open Overview"
+      className={cn(HEAD_BUTTON, "px-2", className)}
+      onClick={() => panel.openTab({ tab: OVERVIEW_TAB })}
+    >
+      <Icon name="LayoutList" aria-hidden className="size-3.5!" />
+    </BannerButton>
+  );
+}
+
+/** The banner as a single line, inset like the other cards above the composer. */
+const LONE_LINE = "flex min-w-0 shrink-0 items-center gap-1.5 ps-3 pe-1.5";
+
+function AllClear({ snoozed }: { snoozed: ReactNode }) {
+  return (
+    <div className={cn(LONE_LINE, "h-9 max-md:h-11 pointer-coarse:h-11")}>
+      <Icon name="Check" aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+      <span className="min-w-0 flex-1 truncate font-medium">All clear</span>
+      {snoozed}
+      <OverviewIcon />
+    </div>
+  );
+}
+
+/** One line for every read that failed, so an empty list is never mistaken for an empty queue. */
+function ProblemStrip(props: {
+  problems: readonly ReadProblem[];
+  alone: boolean;
+  /** A retry that works takes the strip away, with the Retry button that has focus. */
+  stripRef: RefCallback<HTMLElement>;
+}) {
+  const { problems, alone, stripRef } = props;
+  if (problems.length === 0) return null;
+  const retrying = problems.some((problem) => problem.retrying);
+  const text = problems.map((problem) => problem.text).join(" · ");
+  return (
+    <div
+      ref={stripRef}
+      data-captain-read-problem=""
+      className={cn(
+        LONE_LINE,
+        "min-h-9 text-muted-foreground",
+        !alone && cn(surface.divider, "gap-2.5 ps-3.5"),
+      )}
+    >
+      <Icon name="AlertTriangle" aria-hidden className="size-3.5 shrink-0 text-warning-text" />
+      <output
+        className="min-w-0 flex-1 truncate"
+        title={problems.map((problem) => `${problem.text}: ${problem.reason}`).join("\n")}
+      >
+        {text}
+      </output>
+      <BannerButton
+        action
+        tone="muted"
+        className={cn("shrink-0 px-2", retrying && "opacity-50")}
+        // Not `disabled`, which would drop the focus of whoever just pressed it.
+        aria-disabled={retrying}
+        onClick={() => !retrying && problems.forEach((problem) => problem.retry())}
+      >
+        {retrying ? "Retrying…" : "Retry"}
+      </BannerButton>
+      {alone ? <OverviewIcon /> : null}
+    </div>
+  );
+}

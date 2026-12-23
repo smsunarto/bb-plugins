@@ -23,7 +23,7 @@ import { useHeaderHint } from "./header-hints.ts";
 import { useMemo } from "react";
 import { DEFAULT_ICON_GLYPH, type CaptainIcon } from "../contract/icon.ts";
 import type { CrewRosterMember, CrewState } from "../contract/rpc.ts";
-import { CAPTAIN_OVERVIEW_TAB } from "./banner.tsx";
+import { OVERVIEW_TAB } from "./overview-default.ts";
 import { NO_INPUT } from "./collapsed-storage.ts";
 import { plural, useCaptainKeyedQuery, useCaptainQuery } from "./rpc-hooks.ts";
 import { useIsCompactViewport } from "@bb-plugins/ui/hooks/use-compact-viewport";
@@ -297,7 +297,7 @@ function ResolvedHeaderPublisher(props: {
               ariaLabel: "Open Captain Overview",
               title: "Open Captain Overview",
               testId: "captain-hb-overview",
-              onClick: () => panel.openTab({ tab: CAPTAIN_OVERVIEW_TAB }),
+              onClick: () => panel.openTab({ tab: OVERVIEW_TAB }),
             }),
           ]
         : []),

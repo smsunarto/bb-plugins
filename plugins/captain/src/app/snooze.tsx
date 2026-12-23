@@ -99,22 +99,51 @@ export function useOnRevealSnoozed(captainId: string, onReveal: () => void): voi
  * current as the menu opens, so an item that arrives meanwhile is not the one
  * snoozed.
  */
-export function SnoozeMenu(props: { onSnooze: (until: number) => void; trigger: ReactNode }) {
-  const { onSnooze, trigger } = props;
+export function SnoozeMenu(props: {
+  onSnooze: (until: number) => void;
+  /** Adds Dismiss: take the item off the banner without an answer. */
+  onDismiss?: () => void;
+  trigger: ReactNode;
+}) {
+  const { onSnooze, onDismiss, trigger } = props;
   const [now, setNow] = useState(Date.now);
   const [picking, setPicking] = useState(false);
   const target = useRef(onSnooze);
+  const dismiss = useRef(onDismiss);
+  const button = useRef<HTMLButtonElement>(null);
+  // The surface around the item, which takes focus when the item leaves with the menu or dialog.
+  const home = useRef<HTMLElement | null>(null);
+  const gone = useRef(false);
+  useEffect(() => {
+    gone.current = false;
+    return () => {
+      gone.current = true;
+    };
+  }, []);
+  const comeBack = () => {
+    if (gone.current && document.activeElement === document.body)
+      home.current?.focus({ preventScroll: true });
+  };
   return (
     <>
       <DropdownMenu
         onOpenChange={(open) => {
           if (!open) return;
           target.current = onSnooze;
+          dismiss.current = onDismiss;
+          home.current = button.current?.closest("[data-bb-plugin-scope-captain]") ?? null;
           setNow(Date.now);
         }}
       >
-        <DropdownMenuTrigger asChild>{trigger}</DropdownMenuTrigger>
-        <DropdownMenuContent align="start" mobileTitle="Remind me later" className="min-w-52">
+        <DropdownMenuTrigger ref={button} asChild>
+          {trigger}
+        </DropdownMenuTrigger>
+        <DropdownMenuContent
+          align="start"
+          mobileTitle="Remind me later"
+          className="min-w-52"
+          onCloseAutoFocus={comeBack}
+        >
           {snoozePresets(now).map((preset) => (
             <DropdownMenuItem
               key={preset.id}
@@ -137,11 +166,24 @@ export function SnoozeMenu(props: { onSnooze: (until: number) => void; trigger: 
             <Icon name="Calendar" aria-hidden className="size-4" />
             Pick a time…
           </DropdownMenuItem>
+          {onDismiss === undefined ? null : (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
+                data-captain-dismiss=""
+                className="pointer-coarse:min-h-11"
+                onSelect={() => dismiss.current?.()}
+              >
+                Dismiss
+              </DropdownMenuItem>
+            </>
+          )}
         </DropdownMenuContent>
       </DropdownMenu>
       {picking ? (
         <PickTimeDialog
           onClose={() => setPicking(false)}
+          onGone={comeBack}
           onSnooze={(until) => {
             setPicking(false);
             target.current(until);
@@ -153,8 +195,13 @@ export function SnoozeMenu(props: { onSnooze: (until: number) => void; trigger: 
 }
 
 /** Snooze until a local date and time; tomorrow 9 AM to start. */
-export function PickTimeDialog(props: { onSnooze: (until: number) => void; onClose: () => void }) {
-  const { onSnooze, onClose } = props;
+export function PickTimeDialog(props: {
+  onSnooze: (until: number) => void;
+  onClose: () => void;
+  /** The dialog has left the page, and focus with it. */
+  onGone?: () => void;
+}) {
+  const { onSnooze, onClose, onGone } = props;
   const id = useId();
   const [opened] = useState(Date.now);
   // The clock as of the last edit: the problem line and Snooze judge the time typed against it.
@@ -166,7 +213,11 @@ export function PickTimeDialog(props: { onSnooze: (until: number) => void; onClo
   const problem = snoozeProblem(until, edited.at);
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="sm:max-w-sm" data-testid="captain-snooze-pick">
+      <DialogContent
+        className="sm:max-w-sm"
+        data-testid="captain-snooze-pick"
+        onCloseAutoFocus={onGone}
+      >
         <DialogHeader>
           <DialogTitle>Remind me later</DialogTitle>
           <DialogDescription>It leaves Needs you until then, in your time zone.</DialogDescription>

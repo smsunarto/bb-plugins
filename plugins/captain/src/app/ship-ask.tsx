@@ -7,7 +7,7 @@
  */
 import { parsePullRequestUrl, requestPullRequestReview } from "@bb-plugins/review-request";
 import { useBbNavigate } from "@get-bb/plugin-sdk/app";
-import { useId, useMemo, useRef, useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import type { AskItem, QueueItem } from "../contract/queue.ts";
 import {
   FULL_SHA_RE,
@@ -18,9 +18,9 @@ import {
   type ShipReviewResult,
   type ShipSummary,
 } from "../contract/ship.ts";
-import { BannerButton, DisclosureToggle, StillSkeleton } from "./banner-dismiss.tsx";
-import { TAP, TEXT_ACTION_PRESS, useDisclosureToggle } from "./banner-tokens.ts";
-import { plural, useCaptainQuery } from "./rpc-hooks.ts";
+import { BannerButton, StillSkeleton } from "./banner-dismiss.tsx";
+import { SMALL_BOX, TAP, TEXT_ACTION_PRESS } from "./banner-tokens.ts";
+import { plural } from "./rpc-hooks.ts";
 import { GithubPrLink } from "./ship-links-card.tsx";
 import { Icon } from "@bb-plugins/ui/icon";
 import { cn } from "@bb-plugins/ui/utils";
@@ -45,102 +45,6 @@ export function shipAskTitle(
   const full = taskTitle.replace(/\s+/gu, " ").trim();
   const cut = own.slice(0, -1).trimEnd();
   return full.length > cut.length && full.startsWith(cut) ? full : own;
-}
-
-/** The title is cut: any overflow, even one pixel, hides text that only More shows. */
-export function shipTitleClipped(node: HTMLElement): boolean {
-  return node.scrollWidth > node.clientWidth;
-}
-
-/** One line: the title truncates first, and the key after it keeps up to 40% of the row. */
-export function TitleWithTaskKey(props: {
-  taskKey: string;
-  className?: string;
-  children: ReactNode;
-}) {
-  return (
-    <div
-      className={cn("flex min-w-0 items-baseline gap-1.5", props.className)}
-      data-testid="captain-title-row"
-    >
-      {props.children}
-      <span
-        data-testid="captain-task-key"
-        className="max-w-2/5 shrink-0 truncate font-mono text-2xs text-muted-foreground"
-        title={props.taskKey}
-      >
-        {props.taskKey}
-      </span>
-    </div>
-  );
-}
-
-/**
- * The ship ask's title, on one line; a longer one truncates and shows More,
- * which opens it in full. A cut title takes the task's whole title from
- * `activeTitle` (`activeTasks` or the snapshot's stored `taskTitle`), or falls
- * back to one `shipTaskTitle` read for older asks stored without `taskTitle`.
- */
-export function ShipTitle(props: {
-  captainId: string;
-  askId: string;
-  text: string;
-  taskKey: string | null;
-  /** The task's whole title from `activeTasks` or the stored ship snapshot, when known. */
-  activeTitle: string | undefined;
-  onToggleGone: () => void;
-}) {
-  const { captainId, askId, text, taskKey, activeTitle, onToggleGone } = props;
-  const fromKnown = shipAskTitle(text, taskKey, activeTitle);
-  const needsRead = taskKey !== null && fromKnown.endsWith("…");
-  const input = useMemo(() => ({ captainId, askId }), [captainId, askId]);
-  const read = useCaptainQuery("shipTaskTitle", input, needsRead);
-  const shown = needsRead ? shipAskTitle(text, taskKey, read.data?.title) : fromKnown;
-  const [open, setOpen] = useState(false);
-  const titleRef = useRef<HTMLParagraphElement>(null);
-  const toggleRef = useDisclosureToggle(titleRef, open, shown, onToggleGone, shipTitleClipped);
-  const id = useId();
-  const titleNode = (
-    <p
-      ref={titleRef}
-      id={id}
-      dir="auto"
-      data-testid="ship-title"
-      title={shown}
-      // More, below, shows the whole title.
-      data-captain-disclosed=""
-      className={cn(
-        "m-0 text-sm sm:text-base tracking-tight leading-snug font-semibold text-foreground",
-        "w-full max-sm:col-start-1 max-sm:row-start-1",
-        open ? "wrap-anywhere" : "truncate",
-      )}
-    >
-      {shown}
-    </p>
-  );
-  return (
-    <div
-      className={cn(
-        "flex min-w-0 flex-col items-start",
-        // On narrow touch screens the collapsed title and More share one tap target.
-        !open && "max-sm:pointer-coarse:grid max-sm:pointer-coarse:grid-cols-1",
-      )}
-    >
-      {titleNode}
-      <DisclosureToggle
-        ref={toggleRef}
-        open={open}
-        title={shown}
-        aria-controls={id}
-        className={cn(
-          "font-normal max-sm:ml-0 max-sm:px-0",
-          !open &&
-            "max-sm:pointer-coarse:col-start-1 max-sm:pointer-coarse:row-start-1 max-sm:pointer-coarse:h-auto max-sm:pointer-coarse:min-h-11 max-sm:pointer-coarse:w-full max-sm:pointer-coarse:justify-start max-sm:pointer-coarse:pt-5",
-        )}
-        onClick={() => setOpen((value) => !value)}
-      />
-    </div>
-  );
 }
 
 export type ShipReviewQueryState = {
@@ -236,14 +140,14 @@ function readFacts(item: AskItem, review: ShipReviewQueryState) {
   };
 }
 
-type ShipFacts = { captainId: string; item: AskItem; review: ShipReviewQueryState };
+type ShipFactsProps = { captainId: string; item: AskItem; review: ShipReviewQueryState };
 
 /**
  * The facts of a ship ask, straight on the panel. The title, the line under it and the
  * footer say the rest, so each is here once: what ships and where, at which reviewed head,
  * its size, and what passed. `ShipTrouble` holds what did not.
  */
-export function ShipAskBody({ captainId, item, review }: ShipFacts) {
+export function ShipAskBody({ captainId, item, review }: ShipFactsProps) {
   const { openUrl } = useBbNavigate();
   const facts = readFacts(item, review);
   const { preview, loading, error, head } = facts;
@@ -321,8 +225,8 @@ export function ShipAskBody({ captainId, item, review }: ShipFacts) {
   );
 }
 
-/** What is not right with the change. It sits beside the answers, outside the text that scrolls. */
-export function ShipTrouble({ item, review }: Omit<ShipFacts, "captainId">) {
+/** What is not right with the change. It sits beside the answers, where nothing scrolls. */
+export function ShipTrouble({ item, review }: Omit<ShipFactsProps, "captainId">) {
   const facts = readFacts(item, review);
   const wrong = readStatuses(facts).statuses.filter(({ tone }) => tone !== "success");
   if (facts.error === null && wrong.length === 0) return null;
@@ -345,6 +249,125 @@ export function ShipTrouble({ item, review }: Omit<ShipFacts, "captainId">) {
         </p>
       )}
     </div>
+  );
+}
+
+/** The line under an opened ship question's title: how big the change is and what passed. */
+export function ShipFacts({ item, review }: Omit<ShipFactsProps, "captainId">) {
+  const facts = readFacts(item, review);
+  const { preview, loading, error, head } = facts;
+  return (
+    <span
+      // A narrow pane shows the whole size; a long task key beside it gives way.
+      className="flex min-w-0 items-center gap-3 @max-lg:shrink-0"
+      data-testid="captain-ship-ask"
+      data-ship-head={head ?? undefined}
+      aria-busy={loading}
+      aria-label={loading ? "Loading ship review" : undefined}
+    >
+      <span
+        className="flex shrink-0 items-center gap-2 tabular-nums"
+        data-testid="ship-work-summary"
+      >
+        {loading ? <StillSkeleton className="h-3 w-28" /> : null}
+        {preview ? <ShipSize preview={preview} known={error === null} /> : null}
+      </span>
+      {readStatuses(facts)
+        .statuses.filter(({ tone }) => tone === "success")
+        .map((status) => (
+          <span key={status["data-testid"]} className="flex min-w-0 @max-lg:hidden">
+            <Status {...status} />
+          </span>
+        ))}
+    </span>
+  );
+}
+
+/** Everything that speaks against shipping, one line each, above the reason to ship. */
+export function ShipProblems({ item, review }: Omit<ShipFactsProps, "captainId">) {
+  const facts = readFacts(item, review);
+  const { statuses, retry } = readStatuses(facts);
+  const wrong = statuses.filter(({ tone }) => tone !== "success");
+  if (facts.error === null && wrong.length === 0) return null;
+  const waiting = facts.preview?.checks.status;
+  return (
+    <div className="flex min-w-0 flex-col gap-1 text-sm" data-testid="ship-trouble">
+      {wrong.map((status) => (
+        <Status key={status["data-testid"]} {...status} />
+      ))}
+      {facts.error === null ? null : (
+        <p
+          data-captain-prose=""
+          className="m-0 line-clamp-2 min-w-0 wrap-anywhere text-warning-text"
+          data-testid="ship-error-reason"
+          title={facts.error}
+        >
+          {facts.error}
+        </p>
+      )}
+      {retry || waiting === "failed" || waiting === "pending" ? (
+        <BannerButton
+          action
+          tone="muted"
+          className={cn(SMALL_BOX, "self-start px-0 text-xs", review.isFetching && "opacity-50")}
+          // Not `disabled`, which would drop the focus of whoever just pressed it.
+          aria-disabled={review.isFetching}
+          onClick={() => !review.isFetching && void review.refetch()}
+        >
+          {review.isFetching ? "Checking…" : "Retry checks"}
+        </BannerButton>
+      ) : null}
+    </div>
+  );
+}
+
+const QUIET_LINK = cn(
+  TAP,
+  TEXT_ACTION_PRESS,
+  "inline-flex h-8 min-w-0 items-center gap-1.5 rounded-md px-3 text-xs font-medium text-muted-foreground no-underline hover:text-foreground",
+);
+
+/** Where an opened ship question's change can be read: its PR on GitHub, and its diff. */
+export function ShipLinks({ captainId, item, review }: ShipFactsProps) {
+  const { openUrl } = useBbNavigate();
+  const facts = readFacts(item, review);
+  const { preview } = facts;
+  if (preview === null) return null;
+  const openDiff = buildDiffOpener(captainId, preview, facts.headMatched, openUrl);
+  const { pr, targetBranch, head } = preview;
+  const where = `into ${targetBranch} at ${shortSha(head)}`;
+  return (
+    <>
+      {preview.path !== "direct" && pr !== null ? (
+        <GithubPrLink
+          pr={pr}
+          data-testid="ship-pr-link"
+          className={cn(QUIET_LINK, "tabular-nums")}
+          title={`Open ${pr.state === "draft" ? "draft " : ""}PR #${pr.number} on GitHub: ${pr.title}, ${where}`}
+        >
+          <Icon name="GitPullRequest" aria-hidden className="size-3.5 shrink-0" />#{pr.number}
+        </GithubPrLink>
+      ) : (
+        <span
+          className="min-w-0 truncate px-3 text-xs leading-8 text-muted-foreground"
+          title={`Ships directly ${where}, no pull request`}
+        >
+          Direct to {targetBranch}
+        </span>
+      )}
+      {openDiff ? (
+        <BannerButton
+          action
+          tone="muted"
+          size="sm"
+          className="h-8 px-3 text-xs hover:text-foreground"
+          onClick={openDiff}
+        >
+          <Icon name="FileDiff" aria-hidden className="size-3.5!" />
+          View diff
+        </BannerButton>
+      ) : null}
+    </>
   );
 }
 

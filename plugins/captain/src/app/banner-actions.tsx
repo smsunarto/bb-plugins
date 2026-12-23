@@ -1,4 +1,3 @@
-import { leaveDeck } from "./triage-deck.tsx";
 /**
  * The direct actions a banner item carries for a manual step: open its link,
  * open the browser-automation session the user acts in, or go to a pending
@@ -204,7 +203,6 @@ export function openThreadForm(
   navigate: Pick<Navigate, "toThread">,
   layout: () => SplitLayout,
 ): void {
-  leaveDeck(threadId);
   stopFormPoll();
   navigate.toThread(threadId, { split: true });
   let waited = 0;
@@ -447,10 +445,7 @@ function formAction(item: BlockedItem, ctx: DirectContext): DirectAction | null 
       // The banner's own thread's composer holds the Captain's own pending forms;
       // null outside one, so the thread opens instead of looking elsewhere on the page.
       const composer = own ? (ctx.root?.closest("[data-app-composer]") ?? null) : null;
-      if (composer !== null && focusPendingForm(composer, target)) {
-        leaveDeck();
-        return;
-      }
+      if (composer !== null && focusPendingForm(composer, target)) return;
       openThreadForm(item.threadId, target, ctx.navigate, ctx.layout ?? (() => null));
     },
   });
@@ -469,7 +464,6 @@ const ENDED_ON_OPEN = "Opened the thread beside this one, but its browser sessio
 async function openBrowser(browser: BrowserSessionRef, ctx: DirectContext): Promise<void> {
   if (sessionNoteStore.get(browser.sessionId).opening) return;
   noteSession(browser.sessionId, { opening: true });
-  leaveDeck(browser.threadId);
   ctx.navigate.toThread(browser.threadId, { split: true });
   try {
     const signal = AbortSignal.timeout(SESSION_READ_MS * 2);

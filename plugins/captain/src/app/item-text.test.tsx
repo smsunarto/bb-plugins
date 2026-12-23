@@ -410,6 +410,44 @@ test("a new text closes the lightbox, and none opens it again", async () => {
   expect(slot.queryByRole("dialog")).toBeNull();
 });
 
+test("an open image owns the keys, and closing it answers nothing", async () => {
+  const { slot, inputsOf } = A.renderShipBanner(banner, {
+    ask: { detail: `Why\n\n${itemImage("1", "one")}` },
+    rpc: A.imageRpc,
+  });
+  fireEvent.load(await slot.findByAltText("one"));
+  A.ui.clickBtn(slot, "Open image: one");
+  const viewer = await slot.findByRole("dialog", { name: "one" });
+  const close = A.ui.btn(viewer, "Close");
+  act(() => close.focus());
+  for (const key of ["1", "e", "j", "ArrowRight", "Enter"]) A.ui.key(close, key);
+  // The question stays as it was behind the image.
+  expect(A.ui.openKey()).toBe("ask:a1");
+  fireEvent.click(close);
+  await waitFor(() => expect(slot.queryByRole("dialog")).toBeNull());
+  await waitFor(() => A.ui.focused(A.ui.btn(slot, "Open image: one")));
+  for (const method of ["resolveAsk", "shipReady", "defer", "dismiss"])
+    expect(inputsOf(method)).toEqual([]);
+});
+
+test("an image left open does not open again on the next question", async () => {
+  const asks = ["one", "two"].map((name, i) =>
+    A.makeAsk({ id: `a${i + 1}`, text: name, detail: itemImage(String(i + 1), name) }),
+  );
+  const { slot } = A.renderCaptainBanner(banner, { asks: () => [...asks], rpc: A.imageRpc });
+  await A.ui.findId(slot, "captain-needs-you");
+  A.ui.toggleRow("ask:a1");
+  fireEvent.load(await slot.findByAltText("one"));
+  A.ui.clickBtn(slot, "Open image: one");
+  await slot.findByRole("dialog", { name: "one" });
+  // The first is answered elsewhere, and the one left opens by itself.
+  asks.shift();
+  await act(() => slot.experimental_invalidateRpc(null));
+  await slot.findByAltText("two");
+  expect(A.ui.openKey()).toBe("ask:a2");
+  expect(slot.queryByRole("dialog")).toBeNull();
+});
+
 test("everything but this Captain's images is bb's Markdown to draw", async () => {
   const before = `Look\n\n![x](https://a.example/a.png)\n${itemImage("1", "x").replace(CAPTAIN, "thr_other")}`;
   const after = `<b>One</b>\n\n\`\`\`\n${itemImage("3", "code")}\n\`\`\``;
@@ -465,26 +503,25 @@ const NOTE = {
 };
 
 test.each([
-  ["a note", { notes: [NOTE] }],
-  ["a question", { asks: [{ ...A.makeAsk(), detail: NOTE.detail }] }],
-] as const)(
-  "%s shows its images at reading size at once, with nothing to open",
-  async (_, queue) => {
-    const observer = A.mockResizeObserver();
-    const { slot } = A.renderCaptainBanner(banner, { ...(queue as object), rpc: A.imageRpc });
-    const frame = (await slot.findByAltText("one")).closest<HTMLElement>("[data-captain-image]")!;
-    expect(frame.style.maxHeight).toContain("--captain-image-max");
-    expect(frame.closest("[data-detail-box]")!.className).toMatch(/max-h-none/u);
-    observer.notify();
-    expect(slot.queryByRole("button", { name: /^More/u })).toBeNull();
-  },
-);
+  ["an update", { notes: [NOTE] }, NOTE.key],
+  ["a question", { asks: [{ ...A.makeAsk(), detail: NOTE.detail }] }, "ask:a1"],
+] as const)("%s shows its images at reading size as soon as it is open", async (_, queue, key) => {
+  const { slot } = A.renderCaptainBanner(banner, { ...(queue as object), rpc: A.imageRpc });
+  await A.ui.findId(slot, "captain-needs-you");
+  if (A.ui.openKey() !== key) A.ui.toggleRow(key);
+  const frame = (await slot.findByAltText("one")).closest<HTMLElement>("[data-captain-image]")!;
+  expect(frame.style.maxHeight).toContain("--captain-image-max");
+  // The banner says how tall that is; without it an image takes the size meant for a page.
+  expect(frame.closest("[class*='--captain-image-max:']")).not.toBeNull();
+});
 
 test("a closed plan ends before its first image and says how many come", async () => {
   const detail = `# Plan\n\n${itemImage("1", "one")}\n\nSteps\n\n${itemImage("2", "two")}`;
   const { slot } = A.renderCaptainBanner(banner, {
     asks: [{ ...A.makeAsk(), askKind: "plan", options: [], detail }],
     rpc: A.imageRpc,
+    // Read plan opens it here.
+    sidePanel: false,
   });
   expect(await slot.findByText("The plan goes on with 2 images")).toBeTruthy();
   const reserves = () =>
@@ -504,19 +541,18 @@ test("a closed plan that starts with an image shows no empty box", async () => {
       { ...A.makeAsk(), askKind: "plan", options: [], detail: `${itemImage("1", "one")}\n\nSteps` },
     ],
     rpc: A.imageRpc,
+    sidePanel: false,
   });
   expect(await slot.findByText("The plan goes on with 1 image")).toBeTruthy();
-  const box = slot.container.querySelector("[data-plan-preview]")!;
-  expect(box.className.split(" ")).toContain("hidden");
+  expect(slot.container.querySelector("[data-captain-text]")).toBeNull();
   fireEvent.click(slot.getByRole("button", { name: "Read plan" }));
   expect(await slot.findByAltText("one")).toBeTruthy();
-  expect(box.className.split(" ")).not.toContain("hidden");
 });
 
 test("a related note shows its images in its own text", async () => {
   const { slot } = A.renderCaptainBanner(banner, {
     asks: [{ ...A.makeAsk(), task: "BBP-12" }],
-    notes: [NOTE],
+    notes: [{ ...NOTE, noteKind: "blocker", expiresAt: null }],
     rpc: A.imageRpc,
   });
   fireEvent.click(await slot.findByText(/related note/u));

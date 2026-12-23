@@ -1,5 +1,4 @@
 import { ItemText } from "./item-text.tsx";
-import { openDeck } from "./triage-deck.tsx";
 /**
  * The Overview tab beside a Captain thread: what needs you, its tasks, its
  * routines and the Drive, as stacked sections that collapse. Asks come from the banner's own
@@ -40,7 +39,6 @@ import {
 } from "../contract/queue.ts";
 import type { CaptainTaskItem, DriveFileItem } from "../contract/rpc.ts";
 import {
-  BannerButton as DeckButton,
   ErrorAlert,
   StillSkeleton,
   TapButton,
@@ -54,7 +52,6 @@ import {
   ActionList,
   BANNER_KIND_LABEL,
   ItemAnswerEditor,
-  TAP,
   bannerIcon,
   bannerKind,
   isPlanAsk,
@@ -64,8 +61,8 @@ import {
   sendingText,
   useItemCommands,
   useNow,
-} from "./banner.tsx";
-import { FOCUS_OUTLINE } from "./banner-tokens.ts";
+} from "./item-controls.tsx";
+import { FOCUS_OUTLINE, TAP } from "./banner-tokens.ts";
 import { createKeyedStore, NO_INPUT, useStoredThreadState } from "./collapsed-storage.ts";
 import { useCaptainQuery } from "./rpc-hooks.ts";
 import { EmptyState } from "@bb-plugins/ui/empty-state";
@@ -183,15 +180,6 @@ export function OverviewTab({ threadId }: ExperimentalThreadTabProps) {
               <DismissRefusalBar refused={dismissal.refused} />
               <SnoozedList captainId={threadId} items={snoozed} now={now} />
             </ReadState>,
-            grouped.length ? (
-              <DeckButton
-                action
-                title="Open review deck"
-                onClick={(event) => openDeck(threadId, null, event.currentTarget)}
-              >
-                Review
-              </DeckButton>
-            ) : null,
           )}
           {section(
             "tasks",

@@ -533,6 +533,30 @@ export const captainContract = defineRpcContract({
       .strict(),
     output: resolveOutput,
   },
+  /**
+   * Ship on one click, from a banner row or Ship N ready. Each change is read again first, and one
+   * that no longer passes `shipHold` stays open with the reason. The rest are answered Ship as
+   * `resolveAsk` does.
+   */
+  shipReady: {
+    experimental_description:
+      "Answer Ship to several Captain ship questions as the banner's Ship N ready does. Each change is read again first; one with a new commit, or whose review or checks no longer pass, is left open and named with the reason.",
+    input: z.object({ captainId: threadId, askIds: z.array(askId).min(1).max(50) }).strict(),
+    output: z
+      .object({
+        results: z.array(
+          z
+            .object({
+              askId,
+              state: z.enum(["answered", "undelivered", "stopped"]),
+              /** Why it did not ship, or did not reach the Captain yet; null when it did. */
+              reason: z.string().nullable(),
+            })
+            .strict(),
+        ),
+      })
+      .strict(),
+  },
   moveSteps: {
     experimental_description:
       "Save a Captain steps ask's progress: the step shown and one step's outcome (opened, done or chose). A secret step's sent is recorded by the crew read once its bound request is submitted. Carries no secret value.",

@@ -40,6 +40,22 @@ bb captain status [--since <cursor>] [--all]
 
 The Overview's Tasks list shows only the Captain's own open tasks: ones it created with `create` (in one of its repos), dispatched crew on once the thread started, or claimed with `claim`; `release` drops a mistaken claim. Crew the background check adopts as children count as dispatched. Tasks records no creator, so Captain keeps that record in its `task_owners` table. A task with no owner belongs to nobody until a Captain claims or dispatches it.
 
+## The banner
+
+The banner on a Captain's thread is up to three lists, each a tab that exists only while it has something in it:
+
+- **Needs you:** questions, blockers, paused crew and Captain problems. A row opens in place, one at a time, with its text and every way to answer. A lone item opens by itself.
+- **Running:** the Captain's active tasks, with how far along each is (Plan, Build, Review, Merge). A task whose ship question is open shows there instead.
+- **Updates:** answers and results that ask for nothing. Opening one marks it seen.
+
+A change ships from its row, without opening it, when its review passed, its checks passed on the reviewed commit, and nothing blocks its task. A draft pull request counts; so does a direct ship with no CI. Any other change says why in its row ("2 checks failed", "New commit") and has to be opened first; Ship there is still the user's own call. With two or more changes ready, **Ship N ready** ships them all.
+
+Both send `shipReady`, and the server reads each change again from GitHub before it records Ship. One that no longer passes stays open with the reason.
+
+**Read plan** opens a plan question's whole text in the side panel, in a Plan tab beside the thread.
+
+## Asks
+
 An ask's options are button labels, ≤12 columns each (wide characters count 2), with no ⭐/markers; the reasoning goes in `--detail-file`.
 
 ### Images in the text
@@ -57,11 +73,11 @@ Before and after on a phone:
 ```
 
 - **Sources:** an absolute path on the calling machine (`<…>` around one with spaces), or a report's image. `bb captain report show <token>` prints the exact text for each report image. A web address, a missing file, a file that is not an image, one over 10 MiB, or an image inside a sentence, list, quote, table or inline code is refused by name before anything is posted. To show image syntax as text, put it in a fenced code block. At most 12 images fit in one item.
-- **Layout:** an image goes on a line of its own and shows up to the width of the text. Images on one line, or on lines in a row, sit side by side where they fit. An image is at most 20rem high, 7rem on a phone and 28rem in the review deck, and scrolls with the text where it does not fit. A closed plan ends before its first image and says how many there are. The alt text is the caption and tooltip, and a click opens bb's viewer.
+- **Layout:** an image goes on a line of its own and shows up to the width of the text. Images on one line, or on lines in a row, sit side by side where they fit. An image is at most 20rem high, 7rem on a phone and 28rem in the Plan tab, and scrolls with the text where it does not fit. A closed plan ends before its first image and says how many there are. The alt text is the caption and tooltip, and a click opens bb's viewer.
 - **Other text** goes to bb's Markdown as written, other images included. A list that an image splits is drawn as two lists.
 - **Storage:** Captain keeps its own copy under the plugin's storage, so deleting the original changes nothing. Copies no open item shows are removed after 30 days, or sooner past 256 MB.
 
-A plan ask (`--kind plan`) asks the user to approve a plan before work starts. Its plan is Markdown read from `--plan-file` (at most 64 KB, not empty), in place of `--detail`; it takes no `--option`, since its answers are always **Approve**, **Request changes** and **Hold**. The banner shows the plan clamped, with Read plan to open it, and the three buttons (keys 1 to 3; Enter never approves). Request changes opens a box for what should change: Ctrl- or ⌘-Enter sends, Escape cancels, and empty feedback is refused. The answer and its feedback are stored together and sent to the Captain as:
+A plan ask (`--kind plan`) asks the user to approve a plan before work starts. Its plan is Markdown read from `--plan-file` (at most 64 KB, not empty), in place of `--detail`; it takes no `--option`, since its answers are always **Approve**, **Request changes** and **Hold**. The banner shows the start of the plan, Read plan, and the three buttons (Enter never approves). Request changes opens a box for what should change: Ctrl- or ⌘-Enter sends, Escape cancels, and empty feedback is refused. The answer and its feedback are stored together and sent to the Captain as:
 
 ```
 [captain] a8 answered "Request changes" · PLUG-19 Approve the plan for plan asks
@@ -76,7 +92,7 @@ When a crew thread waits in bb's plan mode, its row shows that plan inline (from
 
 ### Guided steps
 
-A manual task of two or more steps goes in as `--steps-file` on an access ask. The banner shows one step at a time: "Step 2 of 4", a progress bar, the step's title and Markdown body, its one control, and Back / Next. Next unlocks once the step is done. Progress is saved on the server, so a reload or another device resumes at the same step. The last step's Finish answers the ask with one line, such as `Finished 4 steps: 1 done · 2 done · 3 chose EU · 4 CONVEX_DEPLOY_KEY sent`. Every outcome is in the answer whole: the step caps keep the longest one under the answer limit, one-line surfaces preview it, and `bb captain ask show` prints it in full and lists each step's outcome. Nothing else answers an open steps ask: `bb captain ask resolve` and the answer box refuse it and list the steps not done.
+A manual task of two or more steps goes in as `--steps-file` on an access ask. The banner lists every step. The one under way is open, with its Markdown body and its one control. Done and a choice open the next step; an opened link or a sent secret waits for Next, since there may be more to do there. A done step opens again on a click, and no step can be skipped. Progress is saved on the server, so a reload or another device resumes at the same step. Finish shows once every step is done, and answers the ask with one line, such as `Finished 4 steps: 1 done · 2 done · 3 chose EU · 4 CONVEX_DEPLOY_KEY sent`. Every outcome is in the answer whole: the step caps keep the longest one under the answer limit, one-line surfaces preview it, and `bb captain ask show` prints it in full and lists each step's outcome. Nothing else answers an open steps ask: `bb captain ask resolve` and the answer box refuse it and list the steps not done.
 
 `--steps-file` takes a path on the calling machine, or `drive:<path>` for a file in the Captain's Drive, such as `drive:crew/BBP-12-steps.json`.
 
@@ -99,13 +115,13 @@ A manual task of two or more steps goes in as `--steps-file` on an access ask. T
 ```
 
 - 1 to 12 steps. A title is one line of ≤80 characters; a body is Markdown of ≤2000.
-- `link`: an `https:` URL (nothing else, loopback included, and no spaces), an optional `label` and `bbBrowser`. The steps file and the button check it the same way. The step unlocks once the page observably opened; when `window.open` returns nothing (a blocked pop-up) or the page opens through bb's own route (`bbBrowser`), which cannot confirm it, the step says so, offers the page as a plain link and waits for Done. Already done also unlocks it.
+- `link`: an `https:` URL (nothing else, loopback included, and no spaces), an optional `label` and `bbBrowser`. The steps file and the button check it the same way. The step is done once the page observably opened; when `window.open` returns nothing (a blocked pop-up) or the page opens through bb's own route (`bbBrowser`), which cannot confirm it, the step says so, offers the page as a plain link and waits for Done. Already done also marks it.
 - `confirm`: a Done button, with an optional `label`.
 - `choice`: 2 to 4 options, each one line of ≤32 characters with no `"`; the pick is recorded.
 - `secret`: a variable `name` and the dotenv file `env` it goes to. The step fills the one `bb secret request <name> --write-env <env>` bound to it.
-  - Binding: run the request in the background from the checkout root of the Captain or the task's crew thread, then `bb captain ask bind aN --step N` from that thread (the Captain binds a crew's with `--thread <crew>`). The server checks the request is pending (or already submitted through bb's own form, which binds it as `sent`; pass `--interaction <id>`, which a plain bind names when it finds no pending request), in the Captain's or the task's crew thread, for that one variable alone, and writes the file `env` resolves to in that checkout; no step of any ask, now or before, may hold it. The binding is stored on the ask with the request's host and absolute dotenv path, and never changes; the box shows that destination ("Goes to Dev PC · /home/…/.env.local") and bind prints it. Nothing binds on its own: an unbound step says it is waiting for the request.
-  - Status: the crew read reads each bound request by its id, within its deadline. Pending shows the masked box; not read yet shows the same box disabled with "Checking…" and Retry, and rechecks after 2, 5, 15 and 30 s; submitted (through the box or bb's own form) records `sent`; cancelled or gone records the binding cancelled, and a new bind replaces it.
-  - Hand-off: the box hands the value straight to the bound request through bb's `threads.interactions.respond`, and keeps the box disabled with "Checking…" until the server reads it submitted; focus then moves to Next or Finish. The box is keyed by the bound request, so a new binding starts empty. The secrets plugin writes the file after: whoever ran the request checks that command's exit status and summary before using the variable.
+  - Binding: run the request in the background from the checkout root of the Captain or the task's crew thread, then `bb captain ask bind aN --step N` from that thread (the Captain binds a crew's with `--thread <crew>`). The server checks the request is pending (or already submitted through bb's own form, which binds it as `sent`; pass `--interaction <id>`, which a plain bind names when it finds no pending request), in the Captain's or the task's crew thread, for that one variable alone, and writes the file `env` resolves to in that checkout; no step of any ask, now or before, may hold it. The binding is stored on the ask with the request's host and absolute dotenv path, and never changes; the box shows that destination ("CONVEX_DEPLOY_KEY goes to Dev PC · /home/…/.env.local") and bind prints it. Nothing binds on its own: an unbound step says it is waiting for the request.
+  - Status: the crew read reads each bound request by its id, within its deadline. Pending shows the masked box; not read yet shows the same box disabled, "Checking the secret request…" and Retry, and rechecks after 2, 5, 15 and 30 s; submitted (through the box or bb's own form) records `sent`; cancelled or gone records the binding cancelled, and a new bind replaces it.
+  - Hand-off: the box hands the value straight to the bound request through bb's `threads.interactions.respond`, and keeps the box disabled until the server reads it submitted; focus then moves to Next or Finish. The box is keyed by the bound request, so a new binding starts empty. The secrets plugin writes the file after: whoever ran the request checks that command's exit status and summary before using the variable.
   - The value never reaches Captain's RPCs, database, answers or task comments. The bound request's banner row is folded into the step while the ask shows, and comes back when the ask is snoozed.
 - A steps ask takes no `--option`, `--url` or `--browser-session`; its steps carry the buttons.
 - Prose in a plain ask's detail is never turned into steps.
@@ -116,12 +132,12 @@ Run `bb captain --help` for every option. Every command takes `--json`.
 
 ## Dismiss
 
-Every banner item has a Dismiss button beside Remind me later. What it does depends on the item:
+Dismiss is the last entry of an item's Later menu; a blocker has **Got it** instead, and an update leaves on its own. What it does depends on the item:
 
 - **An ask** (decision, ship, access, improve, plan or guided steps) closes as dismissed: "not now", never an answer. It is stored as the `Dismissed` answer by `user` with its own `dismissedAt`, so a typed answer of the same word stays an ordinary answer. `ask show` reports it as `dismissed`. A dismissed ship ask is never Ship approval, and no later answer is taken on it.
 - **A crew row** (a crew thread's pending approval, question, form, secret or sudo request) is only hidden. Captain never answers, denies or cancels the interaction; the crew thread's own form still works. The dismissal is keyed to the interaction's id: it holds while that interaction stays pending, however its request changes, and a new interaction shows as usual.
 - **A health row** is hidden by its key, which already names its condition. An answer that never reached the Captain can be dismissed only while its row shows, after the last retry failed.
-- **A note** is taken off the banner, as before.
+- **A note** is taken off the banner.
 
 Dismiss hides the item and sends the request immediately. If the server refuses, the view shows the reason and refreshes the queue so any unresolved item returns.
 
@@ -151,8 +167,8 @@ Only the user can dismiss, and only on a running Captain. The server refuses a D
 These checks stop cooperative clients' mistakes, not a hostile caller. bb gives a plugin no authenticated caller:
 
 - The calling thread is request metadata the CLI reports. A call that drops `BB_THREAD_ID` reads as the user's terminal.
-- An RPC handler sees only `client` or `plugin`, and the bb app, the `bb` CLI and every agent shell are all `client`. These RPC methods act for any client: `resolveAsk`, `dismiss`, `setLadder`, `defer`, `adopt`, `newCaptain`, `setIcon`, `routineAction` and `saveRoutine`. Any agent can reach them with `bb plugin rpc call captain <method>`.
-- So an ask's `answeredBy` of `user` means the answer did not come from the CLI in a thread: the banner, the user's terminal, or any client that calls `resolveAsk`. It does not prove the user clicked.
+- An RPC handler sees only `client` or `plugin`, and the bb app, the `bb` CLI and every agent shell are all `client`. These RPC methods act for any client: `resolveAsk`, `shipReady`, `dismiss`, `setLadder`, `defer`, `adopt`, `newCaptain`, `setIcon`, `routineAction` and `saveRoutine`. Any agent can reach them with `bb plugin rpc call captain <method>`.
+- So an ask's `answeredBy` of `user` means the answer did not come from the CLI in a thread: the banner, the user's terminal, or any client that calls `resolveAsk` or `shipReady`. It does not prove the user clicked.
 - `ask bind` trusts the same thread context: the request it binds is the calling thread's, or the `--thread` the Captain names. A call that claims another thread could bind that thread's request; the secret step shows the bound request's host and full dotenv path beside the box, so the user sees a wrong destination before typing.
 - The `crew/` limit binds only `drive write`. Since bb 0.51.0 (#7994), bb's sandbox lets a workspace-write agent session write only its workspace and its own thread storage, so sandboxed crew cannot write the Drive by path. A process bb does not sandbox, such as a full-access session or the user's terminal, still can.
 

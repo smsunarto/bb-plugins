@@ -13,7 +13,7 @@ import { experimental_useRpcMutation as useRpcMutation } from "@get-bb/plugin-sd
 import { useMemo, type ComponentProps, type ReactNode } from "react";
 import type { QueueItem } from "../contract/queue.ts";
 import { captainContract } from "../contract/rpc.ts";
-import { DISCLOSURE_TOGGLE, TAP, TEXT_ACTION_PRESS } from "./banner-tokens.ts";
+import { TAP, TEXT_ACTION_PRESS } from "./banner-tokens.ts";
 import { createKeyedStore } from "./collapsed-storage.ts";
 
 /** Shared touch-safe banner control surface classes (interactive + text-action press). */
@@ -50,28 +50,6 @@ export const BannerButton = ({
     className={cn(action ? BANNER_ACTION : BANNER_CONTROL, className)}
     {...rest}
   />
-);
-
-/** Shared `More` / `Less` plain disclosure button used by Detail and ShipTitle. */
-export const DisclosureToggle = ({
-  open,
-  className,
-  ...rest
-}: Omit<ComponentProps<typeof CompactButton>, "children" | "variant" | "size" | "type"> & {
-  open: boolean;
-}) => (
-  // Plain: an open disclosure turns its ink to foreground, never a selected fill.
-  <BannerButton
-    action
-    variant="plain"
-    hidden
-    aria-expanded={open}
-    className={cn(DISCLOSURE_TOGGLE, className)}
-    {...rest}
-  >
-    {open ? "Less" : "More"}
-    <Icon name={open ? "ChevronUp" : "ChevronDown"} aria-hidden className="size-3!" />
-  </BannerButton>
 );
 
 /** Reduced-motion-safe skeleton placeholder shared across Captain surfaces. */
@@ -144,45 +122,29 @@ const readOf = (key: string): ItemRead =>
       : "crew";
 
 /** Keep note links and buttons on the same bordered profile. */
-const DISMISS_ACTION = cn(
+const NOTE_ACTION = cn(
   BANNER_ACTION,
-  "shrink-0 whitespace-nowrap text-muted-foreground hover:text-foreground max-sm:w-full max-sm:justify-center",
+  "max-w-full min-w-0 shrink-0 text-xs! whitespace-nowrap text-muted-foreground hover:text-foreground max-sm:w-full max-sm:justify-center max-sm:px-1!",
 );
-const NOTE_ACTION = cn(DISMISS_ACTION, "min-w-0 max-w-full text-xs! max-sm:px-1!");
 export const NOTE_LINK = cn(
   borderedButtonVariants({ variant: "outline", size: "sm" }),
   NOTE_ACTION,
   "no-underline",
 );
 
-export const DismissButton = ({
-  onDismiss,
-  quiet = false,
-  note = false,
-  className,
-}: {
-  onDismiss: () => void;
-  /** Borderless, like the ship row's Later and links. */
-  quiet?: boolean;
-  note?: boolean;
-  className?: string;
-}) => {
-  const Control = note ? BorderedButton : CompactButton;
-  return (
-    <Control
-      type="button"
-      size="sm"
-      variant={quiet ? "ghost" : "outline"}
-      className={cn(note ? NOTE_ACTION : DISMISS_ACTION, className)}
-      title="Dismiss — take this off the banner"
-      data-captain-dismiss=""
-      onClick={onDismiss}
-    >
-      <Icon name="Check" aria-hidden data-icon="inline-start" className="size-3.5!" />
-      <span>Dismiss</span>
-    </Control>
-  );
-};
+export const DismissButton = ({ onDismiss }: { onDismiss: () => void }) => (
+  <BorderedButton
+    type="button"
+    size="sm"
+    variant="outline"
+    className={NOTE_ACTION}
+    data-captain-dismiss=""
+    onClick={onDismiss}
+  >
+    <Icon name="Check" aria-hidden data-icon="inline-start" className="size-3.5!" />
+    <span title="Take this off the banner">Dismiss</span>
+  </BorderedButton>
+);
 
 /** Hide in-flight items across every view, even if a read refreshes during the send. */
 export function useDismiss(
@@ -248,7 +210,7 @@ export function useDismiss(
   return { dismiss, refused: state.refused, shown };
 }
 
-const FOOT_BAR = cn("flex min-h-8 min-w-0 gap-1.5 bg-popover px-3 text-xs max-sm:px-2.5");
+export const FOOT_BAR = cn("flex min-h-8 min-w-0 gap-1.5 bg-popover px-3 text-xs max-sm:px-2.5");
 
 export function DismissRefusalBar({ refused }: { refused: readonly DismissRefusal[] }) {
   if (!refused.length) return null;

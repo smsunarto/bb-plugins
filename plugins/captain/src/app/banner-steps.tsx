@@ -1,10 +1,12 @@
 /**
- * Guided steps: a steps ask walked one step at a time in the banner. Each
- * step shows its title, its Markdown body and the one control it needs: a
- * link to open, a Done button, a choice, or a masked box that fills a pending
- * `bb secret request`. Next unlocks once the step is done; the last step's
- * Finish answers the ask. Progress is saved on the server, so a reload or
- * another device resumes at the same step.
+ * Guided steps: a steps ask as a list. The step under way is open: its
+ * Markdown body and the one control it needs, which is a link to open, a Done
+ * button, a choice, or a masked box that fills a pending `bb secret request`.
+ * Done and a choice open the next step; a step with something left to do
+ * elsewhere, such as a page just opened, waits for Next. A step already done
+ * opens again on a click. Finish answers the ask once every step is done.
+ * Progress is saved on the server, so a reload or another device resumes at
+ * the same step.
  *
  * A secret never touches Captain: the box hands its value straight to the
  * one request the server bound to this step (`bb captain ask bind`), through
@@ -54,9 +56,15 @@ import {
   type StepOutcome,
   type StepProgress,
 } from "../contract/steps.ts";
-import { BANNER_PRIMARY, TAP, TEXT_ACTION_PRESS } from "./banner-tokens.ts";
+import {
+  BANNER_PRIMARY,
+  FOCUS_OUTLINE,
+  TAP,
+  TEXT_ACTION_PRESS,
+  TOUCH_ROW,
+} from "./banner-tokens.ts";
 import { SnoozeMenu } from "./snooze.tsx";
-import { BANNER_CONTROL, BannerButton, DismissButton } from "./banner-dismiss.tsx";
+import { BANNER_CONTROL, BannerButton } from "./banner-dismiss.tsx";
 
 export type StepsAsk = AskItem & { steps: Step[] };
 
@@ -115,76 +123,67 @@ function valueProblem(value: string): string | null {
 }
 
 /**
- * The progress the banner shows: the last move it made, until the server's
- * read changes, which then wins. `saved` is the last progress a move's reply
- * returned, which a failed move rolls back to.
+ * The progress the banner shows: the user's own moves while any is on its way, then the last
+ * reply until the server's read changes, which wins from there. Without the first part, a slow
+ * reply to one step would undo the next one on screen.
  */
 function useProgress(item: StepsAsk) {
   const server = item.stepProgress ?? startProgress(item.steps);
   const serverKey = JSON.stringify(server);
-  const [overlay, setOverlay] = useState<{
-    over: string;
-    local?: StepProgress;
-    saved?: StepProgress;
-  } | null>(null);
-  const cur = overlay?.over === serverKey ? overlay : null;
-  const setLocal = (local: StepProgress | null) =>
-    setOverlay((prev) => ({
-      over: serverKey,
-      saved: prev?.over === serverKey ? prev.saved : undefined,
-      ...(local ? { local } : {}),
-    }));
+  const read = useRef(serverKey);
+  useEffect(() => {
+    read.current = serverKey;
+  });
+  const [own, setOwn] = useState<StepProgress | null>(null);
+  const [saved, setSaved] = useState<{ over: string; progress: StepProgress } | null>(null);
+  const moves = useRef(0);
+  const settled = useRef(0);
   return {
-    progress: cur?.local ?? cur?.saved ?? server,
-    setLocal,
-    setSaved: (saved: StepProgress) => setOverlay({ over: serverKey, local: saved, saved }),
-    rollback: () => setLocal(null),
+    progress: own ?? (saved?.over === serverKey ? saved.progress : server),
+    /** Shows `next` at once, and returns what to call with the reply, or with null when refused. */
+    move: (next: StepProgress) => {
+      const turn = ++moves.current;
+      setOwn(next);
+      return (reply: StepProgress | null) => {
+        // Replies can land out of order: an older one must not take the list back.
+        if (reply !== null && turn > settled.current) {
+          settled.current = turn;
+          setSaved({ over: read.current, progress: reply });
+        }
+        // The last move's outcome settles them all: the server refuses to skip a step.
+        if (turn === moves.current) setOwn(null);
+      };
+    },
   };
 }
 
-const STEP_ROW = "col-start-2 flex min-w-0 flex-col gap-2 max-sm:col-span-2 max-sm:col-start-1";
-const BUTTON = cn(BANNER_CONTROL, "max-sm:justify-center");
+const BUTTON = cn(BANNER_CONTROL, "h-8 px-3 max-sm:justify-center");
 const PRIMARY = BANNER_PRIMARY;
-const nextNavMeta = (
-  last: boolean,
-  busy: "move" | "finish" | null,
-  ready: boolean,
-  complete: boolean,
-) => ({
-  label: last ? (busy === "finish" ? "Finishing…" : "Finish") : "Next",
-  icon: last ? "Check" : "ChevronRight",
-  disabled: !(last ? complete : ready) || busy !== null,
-  locked: ready ? undefined : `Unlocks once ${last ? "every" : "this"} step is done`,
-});
-
-const SEGMENT = { current: "bg-foreground", done: "bg-foreground/45", todo: "bg-border" } as const;
 
 function StepButton(
-  p: ComponentProps<typeof CompactButton> & { primary?: boolean; icon?: string; endIcon?: string },
+  p: ComponentProps<typeof CompactButton> & { primary?: boolean; icon?: string },
 ) {
-  const { primary, icon, endIcon, className, children, ...rest } = p;
+  const { primary, icon, className, children, ...rest } = p;
   return (
     <CompactButton size="sm" className={cn(BUTTON, primary && PRIMARY, className)} {...rest}>
       {icon ? (
         <Icon name={icon} aria-hidden data-icon="inline-start" className="size-3.5!" />
       ) : null}
       {children}
-      {endIcon ? (
-        <Icon name={endIcon} aria-hidden data-icon="inline-end" className="size-3.5!" />
-      ) : null}
     </CompactButton>
   );
 }
 
-function useStepDirection(at: number) {
-  // Forget a local move when progress leaves its target, even if a refresh later returns there.
-  const [localMove, setLocalMove] = useState<{ at: number; direction: "forward" | "back" }>();
-  if (localMove && localMove.at !== at) setLocalMove(undefined);
-  return [localMove?.direction, setLocalMove] as const;
-}
+/** A step's mark: done, under way, or still to come. */
+const STEP_MARK = {
+  done: { icon: "Check", tone: "text-success-foreground", said: "Done" },
+  now: { icon: "Circle", tone: "text-foreground", said: "Now" },
+  todo: { icon: "Circle", tone: "text-muted-foreground", said: "To do" },
+} as const;
+const STEP_LINE = "flex min-h-7 w-full min-w-0 items-center gap-3 text-start text-sm";
 
 /**
- * The stepper for one steps ask. `later` is the banner's Remind me later and
+ * The list for one steps ask. `later` is the banner's Remind me later and
  * `onDismiss` its Dismiss (none in the Overview); `onError` shows a refusal
  * under the item (never with a secret in it).
  */
@@ -195,80 +194,83 @@ export function GuidedSteps(props: {
   onError: (message: string | null) => void;
 }) {
   const { item, later, onDismiss, onError } = props;
-  const id = useId();
   const { steps } = item;
-  const { progress, setLocal, setSaved, rollback } = useProgress(item);
+  const { progress, move: show } = useProgress(item);
   const at = Math.min(progress.at, steps.length - 1);
-  const step = steps[at] as Step;
-  const outcome = progress.outcomes[at] ?? null;
   const last = at === steps.length - 1;
+  const outcomeOf = (index: number) => progress.outcomes[index] ?? null;
+  const ready = outcomeOf(at) !== null;
+  const complete = stepsComplete(steps, progress);
+  /** The first step not done yet: nothing past it opens, so none is skipped. */
+  const reach = steps.findIndex((_, index) => outcomeOf(index) === null);
   const move = useCaptainMutation("moveSteps");
   const finish = useCaptainMutation("finishSteps");
-  const [busy, setBusy] = useState<"move" | "finish" | null>(null);
-  const [direction, setLocalMove] = useStepDirection(at);
-  // A move by Back or Next takes focus to the new step's title; a first render does not.
+  const [busy, setBusy] = useState(false);
+  // The user's own move takes focus to the opened step's title; a refresh does not.
   const moved = useRef(false);
-  const focusTitle = (node: HTMLHeadingElement | null) => {
+  const focusTitle = (node: HTMLElement | null) => {
     if (node === null || !moved.current) return;
     moved.current = false;
     node.focus({ preventScroll: true });
   };
-
   const root = useRef<HTMLElement>(null);
-  const nextButton = useRef<HTMLButtonElement>(null);
+  const onward = useRef<HTMLButtonElement>(null);
+
   const save = async (next: { at: number; mark?: { index: number; outcome: StepOutcome } }) => {
     // Show `progress` after `next` at once, as the server will save it.
-    setLocal({
+    const settle = show({
       ...progress,
       at: next.at,
       outcomes: steps.map((_, index) =>
-        next.mark?.index === index ? next.mark.outcome : (progress.outcomes[index] ?? null),
+        next.mark?.index === index ? next.mark.outcome : outcomeOf(index),
       ),
     });
     onError(null);
     try {
       const reply = await move.mutate({ askId: item.id, ...next });
-      setSaved(reply.progress);
+      settle(reply.progress);
       return true;
     } catch (error) {
-      setLocalMove(undefined);
-      rollback();
+      // Back on the step before, with focus if the refused one had it.
+      if (root.current?.contains(document.activeElement)) moved.current = true;
+      settle(null);
       onError((error as Error).message);
       return false;
     }
   };
   /**
-   * Record the step's outcome. The control the user pressed may go away with
-   * it (Done becomes a done line), so focus moves on to Next or Finish rather
-   * than falling to the page.
+   * Record the step's outcome, and open the next step when this one is over:
+   * an opened page still has something to do on it. The pressed control may go
+   * away, so focus moves on with the user rather than falling to the page.
    */
   const mark = (value: StepOutcome) => {
-    const saving = save({ at, mark: { index: at, outcome: value } });
-    // After the click's render, which may have removed the pressed control.
-    window.setTimeout(() => {
-      const a = document.activeElement;
-      if (!a || a === document.body || !root.current?.contains(a)) nextButton.current?.focus();
-    }, 0);
+    const next = value.kind === "opened" || last ? at : at + 1;
+    moved.current = next !== at;
+    const saving = save({ at: next, mark: { index: at, outcome: value } });
+    if (next === at) {
+      // After the click's render, which may have removed the pressed control.
+      window.setTimeout(() => {
+        const a = document.activeElement;
+        if (!a || a === document.body || !root.current?.contains(a)) onward.current?.focus();
+      }, 0);
+    }
     return saving;
   };
   const go = (to: number) => {
-    setLocalMove({ at: to, direction: to < at ? "back" : "forward" });
     moved.current = true;
-    setBusy("move");
-    void save({ at: to }).finally(() => setBusy(null));
+    void save({ at: to });
   };
   const onFinish = async () => {
-    setBusy("finish");
+    setBusy(true);
     onError(null);
     try {
       await finish.mutate({ askId: item.id });
     } catch (error) {
       onError((error as Error).message);
     } finally {
-      setBusy(null);
+      setBusy(false);
     }
   };
-  const ready = outcome !== null;
   // Set when a local submit took focus with it; spent once the step is done.
   const refocus = useRef(false);
   useEffect(() => {
@@ -283,138 +285,149 @@ export function GuidedSteps(props: {
         a.disabled &&
         root.current?.contains(a))
     ) {
-      nextButton.current?.focus();
+      onward.current?.focus();
     }
   }, [ready]);
 
   const doneCount = progress.outcomes.filter((each) => each != null).length;
-  const next = nextNavMeta(last, busy, ready, stepsComplete(steps, progress));
-  const stepNavClass = cn(
-    TEXT_ACTION_PRESS,
-    "ml-auto shrink-0 whitespace-nowrap max-sm:ml-0",
-    onDismiss === undefined && "max-sm:col-span-full",
-  );
   return (
     <section
       ref={root}
-      aria-labelledby={`${id}-title`}
+      aria-label={`${doneCount} of ${steps.length} steps done`}
       data-captain-steps=""
-      className={cn(STEP_ROW, "gap-3")}
+      className="flex min-w-0 flex-col gap-3"
     >
-      {/* "Step 2 of 4" and one segment per step: the current one solid, done ones dimmer. */}
-      <div className="flex min-w-0 items-center gap-2">
-        <span className="shrink-0 text-2xs font-medium text-muted-foreground tabular-nums">
-          Step {at + 1} of {steps.length}
-          <span className="sr-only">, {doneCount} done</span>
-        </span>
-        <div aria-hidden className="flex min-w-0 flex-1 items-center gap-0.5">
-          {steps.map((each, index) => {
-            const state =
-              index === at ? "current" : progress.outcomes[index] != null ? "done" : "todo";
-            return (
-              <span
-                // oxlint-disable-next-line react/no-array-index-key -- a step's position in the fixed list is its identity.
-                key={`step-${index}`}
-                title={each.title}
-                data-step-segment={state}
-                className={cn(
-                  "h-1 min-w-1 flex-1 rounded-full transition-colors duration-200 motion-reduce:transition-none",
-                  SEGMENT[state],
-                )}
-              />
-            );
-          })}
-        </div>
-      </div>
-      <div
-        key={at}
-        data-step-direction={direction ?? "forward"}
-        className={cn(
-          // Reserved height: short steps keep the card still as you move through.
-          "flex min-h-16 min-w-0 flex-col gap-1.5",
-          direction &&
-            "transition-[opacity,translate] duration-200 ease-out starting:opacity-0 motion-reduce:transition-opacity motion-reduce:starting:translate-x-0",
-          direction &&
-            (direction === "forward" ? "starting:translate-x-2" : "starting:-translate-x-2"),
-        )}
-      >
-        <h3
-          id={`${id}-title`}
-          ref={focusTitle}
-          tabIndex={-1}
-          dir="auto"
-          title={step.title}
-          className="m-0 truncate text-sm leading-snug font-medium text-foreground outline-none"
-        >
-          {step.title}
-        </h3>
-        {/* bb's Markdown fills in after mount: `min-h-lh` keeps a line so the reveal measures it. */}
-        {step.body ? (
-          // The body is a paragraph: it wraps, as the one-line rule allows. A step holds no images,
-          // so no Captain owns any in it.
-          <div data-captain-prose="" className="contents">
-            <ItemText
-              captainId=""
-              content={step.body}
-              className="min-h-lh min-w-0 text-sm leading-relaxed text-foreground [&_p]:my-0 [&_ol]:my-0 [&_ul]:my-0"
-            />
-          </div>
+      <ol className="m-0 flex min-w-0 list-none flex-col p-0">
+        {steps.map((step, index) => {
+          const now = index === at;
+          const state = now ? "now" : outcomeOf(index) === null ? "todo" : "done";
+          const { icon, tone, said } = STEP_MARK[state];
+          const line = (
+            <>
+              <span aria-hidden className={cn("relative flex shrink-0", tone)}>
+                <Icon name={icon} className="size-3.5" />
+                {now ? (
+                  <span className="absolute inset-0 m-auto size-1 rounded-full bg-current" />
+                ) : null}
+              </span>
+              <span className="sr-only">{said}: </span>
+              <span className="min-w-0 truncate">{step.title}</span>
+            </>
+          );
+          return (
+            <li
+              // oxlint-disable-next-line react/no-array-index-key -- a step's position in the fixed list is its identity.
+              key={`step-${index}`}
+              data-step={state}
+              aria-current={now ? "step" : undefined}
+              className="min-w-0"
+            >
+              {now ? (
+                <h3
+                  ref={focusTitle}
+                  tabIndex={-1}
+                  dir="auto"
+                  title={step.title}
+                  className={cn(STEP_LINE, "m-0 font-medium text-foreground outline-none")}
+                >
+                  {line}
+                </h3>
+              ) : state === "done" || index === reach ? (
+                <button
+                  type="button"
+                  dir="auto"
+                  title={`Go to: ${step.title}`}
+                  className={cn(
+                    STEP_LINE,
+                    TOUCH_ROW,
+                    FOCUS_OUTLINE,
+                    "rounded-sm text-muted-foreground hover:text-foreground",
+                  )}
+                  onClick={() => go(index)}
+                >
+                  {line}
+                </button>
+              ) : (
+                <p
+                  dir="auto"
+                  title={step.title}
+                  className={cn(STEP_LINE, "m-0 text-muted-foreground")}
+                >
+                  {line}
+                </p>
+              )}
+              {now ? (
+                <div className="flex min-w-0 flex-col gap-2 ps-6.5 pt-0.5 pb-2">
+                  {step.body ? (
+                    // The body is a paragraph: it wraps, as the one-line rule allows. A step holds
+                    // no images, so no Captain owns any in it.
+                    <div data-captain-prose="" className="contents">
+                      <ItemText
+                        captainId=""
+                        content={step.body}
+                        className="min-h-lh min-w-0 text-sm leading-relaxed text-foreground [&_ol]:my-0 [&_p]:my-0 [&_ul]:my-0"
+                      />
+                    </div>
+                  ) : null}
+                  <StepControl
+                    ask={item}
+                    index={index}
+                    action={step.action}
+                    outcome={outcomeOf(index)}
+                    onMark={mark}
+                    onError={onError}
+                    onSubmitted={(hadFocus) => {
+                      // The pressed Send goes disabled and the browser drops its focus; once the
+                      // step is sent, focus moves to Next or Finish.
+                      refocus.current = hadFocus;
+                    }}
+                  />
+                  {ready && !last ? (
+                    <StepButton
+                      ref={onward}
+                      primary
+                      className="self-start max-sm:w-full"
+                      onClick={() => go(at + 1)}
+                    >
+                      Next
+                    </StepButton>
+                  ) : null}
+                </div>
+              ) : null}
+            </li>
+          );
+        })}
+      </ol>
+      <div data-captain-step-nav="" className="flex min-w-0 items-center gap-1.5">
+        {complete ? (
+          <StepButton
+            ref={last ? onward : undefined}
+            primary={last}
+            variant={last ? "default" : "outline"}
+            icon="Check"
+            disabled={busy}
+            onClick={() => void onFinish()}
+          >
+            {busy ? "Finishing…" : "Finish"}
+          </StepButton>
         ) : null}
-        <StepControl
-          ask={item}
-          index={at}
-          action={step.action}
-          outcome={outcome}
-          onMark={mark}
-          onError={onError}
-          onSubmitted={(hadFocus) => {
-            // The pressed Send goes disabled and the browser drops its focus; once the step
-            // is sent, focus moves to Next or Finish.
-            refocus.current = hadFocus;
-          }}
-        />
-      </div>
-      {/* Back, Next or Finish, then Remind me later and Dismiss. */}
-      <div
-        data-captain-step-nav=""
-        className="flex min-w-0 flex-wrap items-center gap-1.5 max-sm:grid max-sm:grid-cols-2"
-      >
-        <StepButton
-          variant="outline"
-          icon="ChevronLeft"
-          className={TEXT_ACTION_PRESS}
-          disabled={at === 0 || busy !== null}
-          onClick={() => go(at - 1)}
-        >
-          Back
-        </StepButton>
-        <StepButton
-          ref={nextButton}
-          variant={ready ? "default" : "outline"}
-          primary={ready}
-          endIcon={next.icon}
-          disabled={next.disabled}
-          aria-description={next.locked}
-          onClick={() => (last ? void onFinish() : go(at + 1))}
-        >
-          {next.label}
-        </StepButton>
         <SnoozeMenu
           onSnooze={later}
+          onDismiss={onDismiss}
           trigger={
             <StepButton
               variant="ghost"
               tone="muted"
               icon="Clock"
-              className={stepNavClass}
-              title="Remind me later — pick when it comes back"
+              className={cn(TEXT_ACTION_PRESS, !complete && "-ms-3")}
+              aria-label="Remind me later"
+              title={onDismiss ? "Remind me later, or dismiss" : "Remind me later"}
               data-captain-snooze=""
             >
-              <span>Remind me later</span>
+              Later
             </StepButton>
           }
         />
-        {onDismiss === undefined ? null : <DismissButton onDismiss={onDismiss} />}
       </div>
     </section>
   );
@@ -470,7 +483,7 @@ function StepControl(props: {
                 variant={chosen ? "default" : "outline"}
                 primary={chosen}
                 icon={chosen ? "Check" : undefined}
-                className="h-auto min-h-7 max-w-full min-w-0 py-1 text-left max-sm:grow"
+                className="max-w-full min-w-0 text-left max-sm:grow"
                 onClick={() => onMark({ kind: "chose", option })}
               >
                 <span className="min-w-0 truncate" title={option}>
@@ -671,7 +684,7 @@ function SecretBox(props: {
         {SENT_TEXT(action)}
       </StepNote>
     );
-  // Checking keeps the same form, disabled, so the card holds its height and Back and Finish stay put.
+  // Checking keeps the same form, disabled, so nothing under it moves.
   return (
     <SecretForm
       key={`${index}:${live.threadId}:${live.interaction}`}
@@ -782,72 +795,65 @@ function SecretForm(props: {
       className="flex min-w-0 flex-col gap-1.5"
       autoComplete="off"
     >
-      <label htmlFor={`${formId}-value`} className="text-2xs font-medium text-muted-foreground">
-        {action.name}
-      </label>
-      <div className="flex min-w-0 items-center gap-1.5 max-sm:grid max-sm:grid-cols-[minmax(0,1fr)_auto]">
-        <Input
-          id={`${formId}-value`}
-          type={shown ? "text" : "password"}
-          autoComplete="off"
-          spellCheck={false}
-          autoCapitalize="off"
-          autoCorrect="off"
-          data-1p-ignore=""
-          data-lpignore="true"
-          value={value}
-          disabled={disabled}
-          aria-invalid={problem !== null}
-          aria-describedby={`${formId}-note`}
-          onChange={(event) => setValue(event.target.value)}
-          className={cn(TAP, "h-7 min-w-0 flex-1 font-mono text-xs")}
-        />
-        <BannerButton
-          size="sm"
-          tone="muted"
-          aria-pressed={shown}
-          aria-label={shown ? "Hide value" : "Show value"}
-          className="shrink-0 px-1.5"
-          onClick={() => setShown((current) => !current)}
+      <div data-captain-secret-actions="" className="flex min-w-0 items-center gap-1.5">
+        <div className="relative flex w-full max-w-88 min-w-0">
+          <Input
+            type={shown ? "text" : "password"}
+            autoComplete="off"
+            spellCheck={false}
+            autoCapitalize="off"
+            autoCorrect="off"
+            data-1p-ignore=""
+            data-lpignore="true"
+            value={value}
+            disabled={disabled}
+            aria-label={action.name}
+            aria-invalid={problem !== null}
+            aria-describedby={`${formId}-note`}
+            onChange={(event) => {
+              setProblem(null);
+              setValue(event.target.value);
+            }}
+            className={cn(TAP, "h-8 min-w-0 flex-1 pe-9 font-mono text-xs max-md:pe-11")}
+          />
+          <BannerButton
+            action
+            size="sm"
+            tone="muted"
+            aria-pressed={shown}
+            aria-label={shown ? "Hide value" : "Show value"}
+            className="absolute inset-y-0 end-0 h-full w-8 px-0"
+            onClick={() => setShown((current) => !current)}
+          >
+            <Icon name={shown ? "EyeOff" : "Eye"} aria-hidden className="size-3.5!" />
+          </BannerButton>
+        </div>
+        {/* One button either way, so checking moves nothing. */}
+        <StepButton
+          type={checking ? "button" : "submit"}
+          primary={!checking}
+          variant={checking ? "outline" : "default"}
+          className="shrink-0"
+          disabled={sending}
+          onClick={checking ? onRetry : undefined}
         >
-          <Icon name={shown ? "EyeOff" : "Eye"} aria-hidden className="size-3.5!" />
-        </BannerButton>
+          {sending ? "Sending…" : checking ? "Retry" : "Send"}
+        </StepButton>
       </div>
-      <p
+      <output
         id={`${formId}-note`}
         data-captain-secret-destination=""
         data-captain-prose=""
-        className="m-0 min-w-0 text-2xs leading-snug wrap-anywhere text-muted-foreground"
-      >
-        {`Goes to ${where}. Captain never sees it.`}
-      </p>
-      {/* Send and Retry share one row at every width, so checking adds no line and
-          Back and Finish below stay put. */}
-      <div
-        data-captain-secret-actions=""
-        className="flex min-w-0 flex-wrap items-center gap-1.5 max-sm:grid max-sm:grid-cols-[minmax(0,1fr)_auto]"
-      >
-        <StepButton type="submit" primary icon="Lock" className="min-w-0" disabled={disabled}>
-          <span className="min-w-0 truncate">
-            {sending ? "Sending…" : checking ? "Checking…" : "Send to secret request"}
-          </span>
-        </StepButton>
-        {checking ? (
-          <>
-            <output className="sr-only">Checking the secret request…</output>
-            <StepButton
-              variant="ghost"
-              tone="muted"
-              className={TEXT_ACTION_PRESS}
-              onClick={onRetry}
-            >
-              Retry
-            </StepButton>
-          </>
-        ) : problem === null ? null : (
-          <span className="min-w-0 text-2xs text-destructive max-sm:col-span-2">{problem}</span>
+        className={cn(
+          "block min-w-0 text-xs leading-snug wrap-anywhere",
+          problem === null ? "text-muted-foreground" : "text-destructive-text",
         )}
-      </div>
+      >
+        {problem ??
+          (checking
+            ? "Checking the secret request…"
+            : `${action.name} goes to ${where}. Captain never sees it.`)}
+      </output>
     </form>
   );
 }

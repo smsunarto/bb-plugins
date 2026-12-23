@@ -167,14 +167,6 @@ export const shipReviewLinkSchema = z.discriminatedUnion("kind", [
 ]);
 export type ShipReviewLink = z.infer<typeof shipReviewLinkSchema>;
 
-export const shipLinksSchema = z
-  .object({
-    sourceControl: shipSourceControlLinkSchema.nullable(),
-    review: shipReviewLinkSchema.nullable(),
-  })
-  .strict();
-export type ShipLinks = z.infer<typeof shipLinksSchema>;
-
 /**
  * Internal BB route to Source Control's version control page for a `ChangeKey`,
  * matching `plugins/source-control/src/core/review.ts`'s `reviewPath` + bb's
@@ -326,16 +318,6 @@ export function buildReviewLink(input: ReviewLinkInput): ShipReviewLink | null {
   return null;
 }
 
-/** Combined Source Control + Jump-to-review links for a ship ask. */
-export function buildShipLinks(
-  input: ReviewLinkInput & { summary: SourceControlSource },
-): ShipLinks {
-  return {
-    sourceControl: buildSourceControlLink(input.summary),
-    review: buildReviewLink(input),
-  };
-}
-
 const shipCommonFields = {
   path: shipPathSchema.nullable(),
   head: z.string().regex(FULL_SHA_RE),
@@ -439,3 +421,41 @@ export const shipReviewResultSchema = z
   })
   .strict();
 export type ShipReviewResult = z.infer<typeof shipReviewResultSchema>;
+
+/**
+ * Why a change cannot ship on one click, in the few words a row has; null when it can. The
+ * banner offers Ship on a row, and Ship N ready, by this rule, and the server applies it again
+ * to a fresh read before it records the answer. Ship on an opened question stays the user's own
+ * call, whatever this says.
+ */
+export type ShipHold = { reason: string; failed: boolean };
+
+const holdFor = (reason: string, failed = false): ShipHold => ({ reason, failed });
+
+export function shipHold(review: ShipReviewResult): ShipHold | null {
+  const { summary, liveHead } = review;
+  if (summary === null || (review.unavailableReason ?? summary.unavailableReason) !== null)
+    return holdFor("Couldn’t load");
+  if (summary.headMoved !== null || liveHead === "moved") return holdFor("New commit");
+  if (summary.verdict !== "passed")
+    return holdFor(summary.verdict === "skipped" ? "Review skipped" : "Not reviewed");
+  return checksHold(summary, liveHead === "matched") ?? pullRequestHold(summary);
+}
+
+function checksHold(summary: ShipSummary, headMatched: boolean): ShipHold | null {
+  const { status, failed } = summary.checks;
+  if (status === "failed")
+    return holdFor(`${failed} ${failed === 1 ? "check" : "checks"} failed`, true);
+  if (status === "pending") return holdFor("Checks running");
+  if (summary.checksStale || status === "unavailable") return holdFor("Checks not read");
+  if (!headMatched) return holdFor("Commit not checked");
+  // A direct ship often has no CI at all. On a pull request, none may mean none has started.
+  return status === "none" && summary.path !== "direct" ? holdFor("No checks yet") : null;
+}
+
+function pullRequestHold({ path, pr }: ShipSummary): ShipHold | null {
+  if (path === "direct") return null;
+  if (pr === null) return holdFor("No pull request");
+  // A draft is no reason: most changes ship from one.
+  return pr.state === "merged" || pr.state === "closed" ? holdFor(`Already ${pr.state}`) : null;
+}

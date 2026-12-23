@@ -31,9 +31,8 @@ import {
 import { localDateTimeValue } from "../contract/snooze.ts";
 import type { RoutineDraft, RoutinePreset, RoutineRow } from "../contract/rpc.ts";
 import { ErrorAlert, StillSkeleton, TapButton } from "./banner-dismiss.tsx";
-import { TAP } from "./banner.tsx";
+import { TAP, TOUCH_ROW as OPTION } from "./banner-tokens.ts";
 import { createKeyedStore, NO_INPUT } from "./collapsed-storage.ts";
-import { TOUCH_ROW as OPTION } from "./banner-tokens.ts";
 import { useCaptainMutation, useCaptainQuery } from "./rpc-hooks.ts";
 import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
 import { Card, CardContent } from "@bb-plugins/ui/card";

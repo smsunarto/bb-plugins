@@ -16,7 +16,7 @@ test("every CLI and RPC entry has an explicit maintenance policy", async () => {
     [
       rpcPolicies,
       "retryObligation|adopt|newCaptain|reopenBrowser|routineAction|saveRoutine",
-      "resolveAsk|dismiss|finishSteps|itemImageResult",
+      "resolveAsk|shipReady|dismiss|finishSteps|itemImageResult",
       "maintenanceStatus|answerMaintenance|setLadder|setHidden|seeNote|moveSteps|defer|setIcon|ladders|captains|hiddenCaptains|homeProjects|asks|notes|crew|crewRoster|tasks|activeTasks|drive|needsYou|crewOf|adoptOptions|icons|captainIcons|routines|routinePresets|routineRuns|shipReview|shipTaskTitle",
     ],
   ] as const;

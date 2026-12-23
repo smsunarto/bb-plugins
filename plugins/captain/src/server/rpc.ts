@@ -26,6 +26,7 @@ import {
 import { adoptFromMenu, adoptOptions, crewOf } from "./adopt.ts";
 import { routinePresets } from "./default-routines.ts";
 import { dismissAsk, finishSteps, moveSteps, resolveAsk } from "./asks.ts";
+import { shipReady } from "./ship-ready.ts";
 import { createIdleLinker } from "./ship-links.ts";
 import { dismissNote, noteItems, seeNote } from "./notes.ts";
 import type { CommandDeps } from "./commands/deps.ts";
@@ -336,6 +337,13 @@ function askHandlers(deps: CommandDeps, live: LiveCaptain) {
             ({ state, notes: warnings }) => ({ state, warnings }),
           ),
         "answer it in the banner",
+      ),
+    shipReady: ({ captainId, askIds }, { experimental_caller: caller }) =>
+      asUser(
+        caller,
+        "only the user ships a change",
+        async () => ({ results: await shipReady(deps, live(captainId), askIds) }),
+        "ship it in the banner",
       ),
     moveSteps: ({ askId, at, mark }, { experimental_caller: caller }) =>
       asUser(caller, "only the user walks a steps ask", () => ({
@@ -833,6 +841,7 @@ const RPC_POLICY_OVERRIDES: Partial<Record<RpcName, Policy>> = {
   answerMaintenance: "allow",
   itemImageResult: "record",
   resolveAsk: "record",
+  shipReady: "record",
   finishSteps: "record",
   dismiss: "record",
   reopenBrowser: "freeze",

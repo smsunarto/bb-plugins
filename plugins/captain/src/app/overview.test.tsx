@@ -251,7 +251,7 @@ test("rows and cards open their targets, and without an external target ↗ show
   expect(noExt.inspection.experimental_panelCalls).toEqual([{ method: "selectTab", key: "info" }]);
 });
 
-test("a steps ask opens the same stepper as the banner, with no Other…", async () => {
+test("a steps ask opens the same list of steps as the banner, with no Other…", async () => {
   const stepsAsk = ask({
     id: "a9",
     askKind: "access",
@@ -264,11 +264,17 @@ test("a steps ask opens the same stepper as the banner, with no Other…", async
   });
   const { openAsk, expectRpc } = render({ ...seeded, asks: [stepsAsk] });
   const answer = await openAsk(/Set up the Convex project/u);
-  U.hasText(answer, "Step 1 of 2");
+  const states = () =>
+    [...answer.querySelectorAll("[data-captain-steps] li")].map((each) =>
+      U.attr(each, "data-step"),
+    );
+  expect(states()).toEqual(["now", "todo"]);
+  U.hasText(answer, "Create a project named game-studio", "Pick the region");
   expect(U.queryBtn(answer, "Other…")).toBeNull();
   U.clickBtn(answer, "Done");
+  expect(states()).toEqual(["done", "now"]);
   await expectRpc("moveSteps", [
-    { askId: "a9", at: 0, mark: { index: 0, outcome: { kind: "done" } } },
+    { askId: "a9", at: 1, mark: { index: 0, outcome: { kind: "done" } } },
   ]);
 });
 

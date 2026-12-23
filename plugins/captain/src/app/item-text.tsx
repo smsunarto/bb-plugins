@@ -23,7 +23,6 @@ import { usePageVisible } from "./banner-actions.tsx";
 import { FOCUS_OUTLINE } from "./banner-tokens.ts";
 import { SurfaceLive } from "./elapsed.tsx";
 import { useCaptainMutation } from "./rpc-hooks.ts";
-import { useDeckPreview } from "./triage-deck.tsx";
 
 /** Images this page has shown, which the browser paints again at once. */
 const known = new Set<string>();
@@ -138,11 +137,10 @@ function useImage(captainId: string, { id, src, failed: savedFailure }: ItemImag
   };
 }
 
-/** The tallest an image gets. A click shows it at its full size. */
+/** The tallest an image gets, whatever text comes with it. A click shows it at its full size. */
 const TALLEST = "var(--captain-image-max)";
-/** One height for each surface, whatever text comes with the image. */
 const IMAGE_MAX =
-  "[--captain-image-max:var(--captain-deck-image-max,20rem)] max-md:[--captain-image-max:var(--captain-deck-image-max,7rem)]";
+  "[--captain-image-max:var(--captain-page-image-max,20rem)] max-md:[--captain-image-max:var(--captain-page-image-max,7rem)]";
 /**
  * The box an image will fill, known before it loads. Images in a row share its width by
  * shape, so they stand at one height, and each wraps once it would be under 10rem tall.
@@ -273,7 +271,6 @@ export function ItemText(props: {
   const shown = steps[pos];
   // A new text without it closes the lightbox for good.
   if (active !== null && !shown) select(null);
-  useDeckPreview(shown !== undefined);
   return (
     <>
       <div className={cn("flex min-w-0 flex-col gap-2", IMAGE_MAX)}>{drawn}</div>
