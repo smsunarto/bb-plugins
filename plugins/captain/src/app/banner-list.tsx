@@ -903,7 +903,10 @@ function OpeningRow(
       {end === undefined ? null : (
         <span
           ref={endRef}
-          className={cn(ROW_END, "pointer-events-none relative ms-2.5 *:pointer-events-auto")}
+          className={cn(
+            ROW_END,
+            "pointer-events-none relative ms-2.5 [&>button]:pointer-events-auto",
+          )}
         >
           {end}
         </span>
@@ -912,7 +915,7 @@ function OpeningRow(
         // In a lane of its own in a wide row, always there and clear of Ship. A narrow row has no
         // room for one: it opens first. A mouse presses only what it sees, so the kit's wider
         // target is for a finger alone.
-        <span className="pointer-events-none absolute inset-y-0 end-49 flex w-6.5 items-center justify-center *:pointer-events-auto">
+        <span className="pointer-events-none absolute inset-y-0 end-49 flex w-6.5 items-center justify-center [&>button]:pointer-events-auto">
           {dismiss}
         </span>
       ) : null}

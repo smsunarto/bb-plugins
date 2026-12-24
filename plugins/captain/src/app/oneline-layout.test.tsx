@@ -1548,9 +1548,11 @@ describe("Dismiss has a place of its own", () => {
               expect(view.x + view.width - box.x - box.width, at).toBeGreaterThanOrEqual(43.5);
           }
           // No answer is within a finger's width of it.
-          for (const answer of await row
+          const answers = await row
             .locator("[data-captain-steps] button, [data-captain-answers] :is(button, a)")
-            .all()) {
+            .all();
+          expect(answers.length, at).toBeGreaterThan(0);
+          for (const answer of answers) {
             const other = (await answer.boundingBox())!;
             expect(other.y - box.y - box.height, at).toBeGreaterThanOrEqual(8);
           }
