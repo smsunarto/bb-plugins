@@ -1617,6 +1617,31 @@ describe("Dismiss has a place of its own", () => {
     60_000,
   );
 
+  test("a finger on a wide touch screen never presses the one it cannot see", () =>
+    withRenderedPage(
+      {
+        viewport: { width: 1024, height: 1366 },
+        touch: true,
+        html: pageHtml(css + TOUCH_TYPE, drawn("banner: every kind, closed"), 728),
+      },
+      async (page) => {
+        const under = await page
+          .locator("[data-captain-item]:not(:has([data-captain-sent])) [data-captain-dismiss]")
+          .evaluateAll((all) =>
+            all.map((el) => {
+              el.scrollIntoView({ block: "center" });
+              const { x, y, width, height } = el.getBoundingClientRect();
+              const hit = document.elementFromPoint(x + width / 2, y + height / 2);
+              return [getComputedStyle(el).opacity, el.contains(hit)];
+            }),
+          );
+        expect(under.length).toBeGreaterThan(8);
+        expect(under.every(([opacity, pressed]) => opacity === "0" && pressed === false)).toBe(
+          true,
+        );
+      },
+    ));
+
   test("a phone's closed row leaves it to the open one, except an update", async () => {
     const shown = (name: string) =>
       onPhone(drawn(`banner: ${name}`), BANNER, async (page) => {
