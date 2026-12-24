@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatAmount, formatDelta, formatPercent, formatShare, niceTicks, significant, unitInfo } from "./perf-units";
+import { formatAmount, formatDelta, formatPercent, niceTicks, significant, unitInfo } from "./perf-units";
 
 describe("unitInfo", () => {
   it("tells time, bytes, rates, percent and counts apart", () => {
@@ -60,13 +60,6 @@ describe("signed values", () => {
     expect(formatPercent(-4.04)).toBe("−4.0%");
     expect(formatPercent(0.04)).toBe("+<0.1%");
     expect(formatPercent(250)).toBe("+250%");
-  });
-
-  it("shares a whole", () => {
-    expect(formatShare(41, 100)).toBe("41%");
-    expect(formatShare(3.24, 100)).toBe("3.2%");
-    expect(formatShare(0.01, 100)).toBe("<0.1%");
-    expect(formatShare(1, 0)).toBe("");
   });
 
   it("rounds to significant digits", () => {

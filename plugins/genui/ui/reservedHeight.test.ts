@@ -37,16 +37,14 @@ describe("persistedCache", () => {
   it("loads lazily from localStorage and debounces writes", () => {
     vi.useFakeTimers();
     const storage = new Map<string, string>([["k", "seed"]]);
-    const origStorage = globalThis.localStorage;
-    const origWindow = globalThis.window;
-    Object.defineProperty(globalThis, "localStorage", {
-      configurable: true,
-      value: {
-        getItem: (key: string) => storage.get(key) ?? null,
-        setItem: (key: string, value: string) => storage.set(key, value),
-      },
+    const setItem = vi.fn((key: string, value: string) => {
+      storage.set(key, value);
     });
-    Object.defineProperty(globalThis, "window", { configurable: true, value: { setTimeout } });
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem,
+    });
+    vi.stubGlobal("window", { setTimeout });
     try {
       const read = vi.fn((raw: string | null) => ({ text: raw ?? "" }));
       const cache = persistedCache("k", read, (value) => value.text);
@@ -56,12 +54,12 @@ describe("persistedCache", () => {
       cache.store().text = "updated";
       cache.save();
       cache.save();
-      expect(storage.get("k")).toBe("seed");
+      expect(setItem).not.toHaveBeenCalled();
       vi.advanceTimersByTime(500);
-      expect(storage.get("k")).toBe("updated");
+      expect(setItem).toHaveBeenCalledTimes(1);
+      expect(setItem).toHaveBeenCalledWith("k", "updated");
     } finally {
-      Object.defineProperty(globalThis, "localStorage", { configurable: true, value: origStorage });
-      Object.defineProperty(globalThis, "window", { configurable: true, value: origWindow });
+      vi.unstubAllGlobals();
       vi.useRealTimers();
     }
   });

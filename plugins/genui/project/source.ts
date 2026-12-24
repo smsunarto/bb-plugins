@@ -359,14 +359,17 @@ export function createProjectSource(bb: BbPluginApi, storage: SnapshotStorage = 
    * has done something since (`stamp`: its last activity). A failed read
    * keeps what was read before.
    */
-  const messages = new LruMap<string, { stamp: number; message: LastMessage | null }>(MESSAGE_CACHE);
+  const messages = new Map<string, { stamp: number; message: LastMessage | null }>();
   async function latestMessage(threadId: string, stamp: number): Promise<LastMessage | null> {
     const cached = messages.get(threadId);
     if (cached !== undefined && cached.stamp === stamp) return cached.message;
     const answer = await sdk.threads.output({ threadId }).catch(() => null);
     if (answer === null) return cached?.message ?? null;
     const message = lastMessage(answer.output);
+    messages.delete(threadId);
     messages.set(threadId, { stamp, message });
+    // Oldest reads go first once the cache is full.
+    if (messages.size > MESSAGE_CACHE) messages.delete(messages.keys().next().value as string);
     return message;
   }
 

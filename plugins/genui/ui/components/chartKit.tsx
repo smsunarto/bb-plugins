@@ -10,6 +10,7 @@ import {
   type CSSProperties,
   type PointerEvent,
   type ReactNode,
+  type Ref,
   type SVGProps,
 } from "react";
 import { cn } from "@/lib/utils";
@@ -275,14 +276,14 @@ export function TooltipRow({ color, name, value }: { color?: string; name: strin
 }
 
 /** The pointer's position inside the element handling the event. */
-export function localPoint(event: PointerEvent<Element>): [number, number] {
+function localPoint(event: PointerEvent<Element>): [number, number] {
   const box = event.currentTarget.getBoundingClientRect();
   return [event.clientX - box.left, event.clientY - box.top];
 }
 
 /** A focusable SVG plot frame shared by interactive charts. */
 interface InteractivePlotProps {
-  frameRef: (element: HTMLDivElement | null) => () => void;
+  frameRef: Ref<HTMLDivElement>;
   width: number;
   height: number;
   summary: string;
@@ -290,7 +291,7 @@ interface InteractivePlotProps {
   onKey: (key: string) => boolean;
   onClear: () => void;
   tooltip?: ReactNode;
-  children: ReactNode;
+  children: () => ReactNode;
 }
 
 export function InteractivePlot({ frameRef, width, height, summary, onProbe, onKey, onClear, tooltip, children }: InteractivePlotProps) {
@@ -315,7 +316,7 @@ export function InteractivePlot({ frameRef, width, height, summary, onProbe, onK
         else if (onKey(event.key)) event.preventDefault();
       }}
     >
-      {width === 0 ? null : <svg width={width} height={height} aria-hidden className="block overflow-visible">{children}</svg>}
+      {width === 0 ? null : <svg width={width} height={height} aria-hidden className="block overflow-visible">{children()}</svg>}
       {width === 0 ? null : tooltip}
     </div>
   );

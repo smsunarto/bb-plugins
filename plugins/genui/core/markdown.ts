@@ -43,7 +43,7 @@ import {
   type Severity,
 } from "./findings";
 import { componentSpec } from "./catalog";
-import { DAY_MS, dayString, MONTHS, readDays } from "./calendarMath";
+import { dayString, MONTHS, readDays } from "./calendarMath";
 import { cardOptions, followUpPrompts, sameColor, tableColumns } from "./choose-logic";
 import { keyValuePairs } from "./content-model";
 import {
@@ -120,7 +120,6 @@ import {
   healthSummary,
   itemDays,
   localDay,
-  parseDay,
   readBoard,
   readRoadmap,
   readStatus,
@@ -1132,8 +1131,11 @@ const MONTH_LONG = new Intl.DateTimeFormat("en-US", { month: "long", year: "nume
 
 /** `yyyy-mm-dd` as a UTC midnight, so no timezone moves the day; null for anything else. */
 function calendarDate(value: Value | undefined): Date | null {
-  const day = parseDay(value);
-  return day === null ? null : new Date(day * DAY_MS);
+  const match = typeof value === "string" ? /^\s*(\d{4})-(\d{1,2})-(\d{1,2})(?:$|[T\s])/.exec(value) : null;
+  if (match === null) return null;
+  const [year, month, day] = [Number(match[1]), Number(match[2]), Number(match[3])];
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return date.getUTCMonth() === month - 1 && date.getUTCDate() === day ? date : null;
 }
 
 /** A Calendar as its events by month: `**October 2026**` then `- Fri 9 — RC 1` lines. */

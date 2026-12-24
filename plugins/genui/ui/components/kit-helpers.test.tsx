@@ -18,6 +18,21 @@ vi.mock("@get-bb/plugin-sdk/app", async (importOriginal) => ({
 let container: HTMLDivElement;
 let root: Root;
 
+function pointerEvent(
+  type: "pointermove" | "pointerdown" | "pointerout",
+  init: { clientX?: number; clientY?: number; pointerType: string },
+) {
+  const event = new MouseEvent(type, {
+    bubbles: true,
+    cancelable: true,
+    clientX: init.clientX ?? 0,
+    clientY: init.clientY ?? 0,
+    relatedTarget: null,
+  });
+  Object.defineProperty(event, "pointerType", { value: init.pointerType });
+  return event;
+}
+
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   container = document.createElement("div");
@@ -32,13 +47,13 @@ afterEach(() => {
 });
 
 describe("shared tree and kit helpers", () => {
-  it("useTreeFocus moves roving focus with ArrowDown/ArrowUp/Home/End and TreeIndentGuides offsets guides", () => {
-    const rows = [
+  it("useTreeFocus moves roving focus with arrows/Home/End, clamps ends, falls back on removal, and TreeIndentGuides offsets guides", () => {
+    const initialRows = [
       { id: "a", depth: 0 },
       { id: "b", depth: 1 },
       { id: "c", depth: 2 },
     ];
-    function Demo() {
+    function Demo({ rows }: { rows: readonly { id: string; depth: number }[] }) {
       const { tabStop, rowRef, setFocused, moveFocus } = useTreeFocus(rows, (row) => row.id);
       return (
         <div role="tree">
@@ -61,7 +76,7 @@ describe("shared tree and kit helpers", () => {
         </div>
       );
     }
-    act(() => root.render(<Demo />));
+    act(() => root.render(<Demo rows={initialRows} />));
     const items = [...container.querySelectorAll<HTMLDivElement>('[role="treeitem"]')];
     expect(items.map((el) => el.tabIndex)).toEqual([0, -1, -1]);
     expect(items[2]!.querySelectorAll("span[aria-hidden]").length).toBe(2);
@@ -71,28 +86,50 @@ describe("shared tree and kit helpers", () => {
 
     act(() => items[0]!.focus());
     act(() => {
+      items[0]!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }));
+    });
+    expect(document.activeElement).toBe(items[0]);
+    act(() => {
       items[0]!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
     });
     expect(document.activeElement).toBe(items[1]);
     act(() => {
-      items[1]!.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true }));
+      items[1]!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }));
+    });
+    expect(document.activeElement).toBe(items[0]);
+    act(() => {
+      items[0]!.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true }));
+    });
+    expect(document.activeElement).toBe(items[2]);
+    act(() => {
+      items[2]!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
     });
     expect(document.activeElement).toBe(items[2]);
     act(() => {
       items[2]!.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true }));
     });
     expect(document.activeElement).toBe(items[0]);
+    act(() => {
+      items[0]!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+    });
+    expect(document.activeElement).toBe(items[1]);
+
+    // When the focused row disappears, the tab stop falls back to the first row.
+    act(() => root.render(<Demo rows={[initialRows[0]!, initialRows[2]!]} />));
+    const remaining = [...container.querySelectorAll<HTMLDivElement>('[role="treeitem"]')];
+    expect(remaining.map((el) => el.tabIndex)).toEqual([0, -1]);
   });
 
-  it("InteractivePlot handles pointer probes, mouse leave, arrow keys, and Escape", () => {
+  it("InteractivePlot skips children and tooltip at width 0, probes pointer coordinates, clears on mouse leave and blur, and prevents default only for handled keys", () => {
     const probes: [number, number, string][] = [];
     const keys: string[] = [];
     const onClear = vi.fn();
-    function Demo() {
+    const renderChildren = vi.fn(() => <circle cx={10} cy={10} r={4} />);
+    function Demo({ width }: { width: number }) {
       return (
         <InteractivePlot
-          frameRef={() => () => {}}
-          width={200}
+          frameRef={() => {}}
+          width={width}
           height={100}
           summary="Test plot"
           onProbe={(x, y, pointerType) => probes.push([x, y, pointerType])}
@@ -103,21 +140,86 @@ describe("shared tree and kit helpers", () => {
           onClear={onClear}
           tooltip={<output>Tip</output>}
         >
-          <circle cx={10} cy={10} r={4} />
+          {renderChildren}
         </InteractivePlot>
       );
     }
-    act(() => root.render(<Demo />));
+
+    act(() => root.render(<Demo width={0} />));
+    expect(renderChildren).not.toHaveBeenCalled();
+    expect(container.querySelector("svg")).toBeNull();
+    expect(container.querySelector("output")).toBeNull();
+
+    act(() => root.render(<Demo width={200} />));
+    expect(renderChildren).toHaveBeenCalledTimes(1);
     const plot = container.querySelector<HTMLDivElement>('[role="group"]')!;
     expect(plot.querySelector("svg")?.getAttribute("width")).toBe("200");
     expect(plot.querySelector("output")?.textContent).toBe("Tip");
 
-    act(() => {
-      plot.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
-      plot.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    vi.spyOn(plot, "getBoundingClientRect").mockReturnValue({
+      x: 40,
+      y: 25,
+      left: 40,
+      top: 25,
+      right: 240,
+      bottom: 125,
+      width: 200,
+      height: 100,
+      toJSON: () => ({}),
     });
-    expect(keys).toEqual(["ArrowRight"]);
+
+    act(() => {
+      plot.dispatchEvent(
+        pointerEvent("pointermove", { clientX: 110, clientY: 60, pointerType: "mouse" }),
+      );
+      plot.dispatchEvent(
+        pointerEvent("pointerdown", { clientX: 90, clientY: 50, pointerType: "touch" }),
+      );
+    });
+    expect(probes).toEqual([
+      [70, 35, "mouse"],
+      [50, 25, "touch"],
+    ]);
+
+    // Touch leave must not clear; mouse leave and blur must clear.
+    act(() => {
+      plot.dispatchEvent(pointerEvent("pointerout", { pointerType: "touch" }));
+    });
+    expect(onClear).toHaveBeenCalledTimes(0);
+
+    act(() => {
+      plot.dispatchEvent(pointerEvent("pointerout", { pointerType: "mouse" }));
+    });
     expect(onClear).toHaveBeenCalledTimes(1);
+
+    act(() => plot.focus());
+    act(() => plot.blur());
+    expect(onClear).toHaveBeenCalledTimes(2);
+
+    const handled = new KeyboardEvent("keydown", {
+      key: "ArrowRight",
+      bubbles: true,
+      cancelable: true,
+    });
+    const unhandled = new KeyboardEvent("keydown", {
+      key: "a",
+      bubbles: true,
+      cancelable: true,
+    });
+    const escape = new KeyboardEvent("keydown", {
+      key: "Escape",
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => {
+      plot.dispatchEvent(handled);
+      plot.dispatchEvent(unhandled);
+      plot.dispatchEvent(escape);
+    });
+    expect(keys).toEqual(["ArrowRight", "a"]);
+    expect(handled.defaultPrevented).toBe(true);
+    expect(unhandled.defaultPrevented).toBe(false);
+    expect(onClear).toHaveBeenCalledTimes(3);
   });
 
   it("useOpenUrl dispatches an openUrl runtime action", () => {
