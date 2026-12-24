@@ -3,12 +3,13 @@
 // print into one card/item shape, and the calendar maths they share. Dates are
 // whole days (days since 1970-01-01, UTC), so no timezone ever moves a due
 // date; "today" is always passed in, never read from the clock here.
+import { DAY_MS, dayLabel as fullDay, dayString as isoDay, utcDay } from "./calendarMath";
 import { fieldsOf as record, trimmedStr as str, webUrl } from "./fields";
 import type { Value } from "./types";
 
-export type Read<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: string };
+export { fullDay, isoDay };
 
-const DAY_MS = 86_400_000;
+export type Read<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: string };
 
 /** A field of a loaded or written object: absent fields are undefined. */
 type Field = Value | undefined;
@@ -24,11 +25,7 @@ function plural(count: number, noun: string): string {
 export function parseDay(value: Field): number | null {
   if (typeof value !== "string") return null;
   const match = /^\s*(\d{4})-(\d{1,2})-(\d{1,2})(?:$|[T\s])/.exec(value);
-  if (match === null) return null;
-  const [year, month, day] = [Number(match[1]), Number(match[2]), Number(match[3])];
-  const date = new Date(Date.UTC(year, month - 1, day));
-  if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) return null;
-  return date.getTime() / DAY_MS;
+  return match === null ? null : utcDay(Number(match[1]), Number(match[2]), Number(match[3]));
 }
 
 /** The user's calendar day at `now` (their wall clock), as a day number. */
@@ -40,25 +37,14 @@ function utc(day: number): Date {
   return new Date(day * DAY_MS);
 }
 
-/** `2026-10-10`. */
-export function isoDay(day: number): string {
-  return utc(day).toISOString().slice(0, 10);
-}
-
 const SHORT = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
 const LONG = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
 const MONTH = new Intl.DateTimeFormat("en-US", { month: "short", timeZone: "UTC" });
 const MONTH_YEAR = new Intl.DateTimeFormat("en-US", { month: "short", year: "numeric", timeZone: "UTC" });
-const WEEKDAY = new Intl.DateTimeFormat("en-US", { weekday: "short", month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
 
 /** "Oct 10", with the year when it isn't `today`'s year. */
 export function formatDay(day: number, today: number): string {
   return (utc(day).getUTCFullYear() === utc(today).getUTCFullYear() ? SHORT : LONG).format(utc(day));
-}
-
-/** "Sat, Oct 10, 2026": the exact date, for titles. */
-export function fullDay(day: number): string {
-  return WEEKDAY.format(utc(day));
 }
 
 /** "Oct 1 – Oct 20" (or one date when both are the same day). */

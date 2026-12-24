@@ -42,7 +42,7 @@ import { CodeExcerpt, Disclosure, ReportPathsContext, Segmented, useFileOpener, 
 import { ErrorLine } from "./display";
 import { CAPTION, FOCUS_RING } from "./inputs";
 import { useImageUrl } from "./media";
-import { CHART_DRAW_MS, FADE, RISE, SMOOTH_HEIGHT_CLASS, useEntrance, useSmoothHeight, type Entrance } from "./motion";
+import { FADE, GROW_X, RISE, SMOOTH_HEIGHT_CLASS, useEntrance, useSmoothHeight } from "./motion";
 import { useGroupPicture, ViewerGroup } from "./viewer";
 import { Button } from "@bb-plugins/ui/button";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
@@ -53,8 +53,6 @@ import { IconButton, WithTooltip } from "./iconButton";
 const PAGE = 30;
 /** Places a "needs you" item names before "and N more". */
 const NEEDS_PLACES = 2;
-
-const GROW_X: Entrance = { keyframes: [{ transform: "scaleX(0)" }, { transform: "scaleX(1)" }], duration: CHART_DRAW_MS };
 
 const ACCENT = "var(--color-timeline-accent,var(--primary))";
 

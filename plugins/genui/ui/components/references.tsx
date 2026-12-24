@@ -35,6 +35,7 @@ import { KeyValue } from "./content";
 import { keyValuePairs } from "../../core/content-model";
 import { ErrorLine, Prose } from "./display";
 import { ActionHint, CAPTION, FOCUS_RING } from "./inputs";
+import { useOpenUrl } from "./kit";
 import { decodedSize, useHeightHold, useReadImage } from "./media";
 import { FADE, reducedMotion, RISE, SMOOTH_HEIGHT_CLASS, useEntrance, useSmoothHeight } from "./motion";
 import {
@@ -72,12 +73,6 @@ function usePicture(src: string): Picture {
   if (loadImage === null) return { status: "error", error: `Images can't be shown here: ${ref.src}` };
   if (image === null) return { status: "loading" };
   return image.ok ? { status: "ready", url: image.url } : { status: "error", error: `Couldn't show ${ref.src}: ${image.error}` };
-}
-
-/** Opens `href` through the runtime's OpenUrl action, which owns the scheme check and the user's browser choice. */
-function useOpenUrl(): (href: string) => void {
-  const { run } = useUiRuntime();
-  return (href) => void run([{ kind: "action", type: "openUrl", url: href }]);
 }
 
 /** The number on a source, pin or list row. */

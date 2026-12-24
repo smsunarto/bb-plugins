@@ -8,7 +8,7 @@ import { finiteNumber, formatNumber, isObject, list, optionalText, text, tone, t
 import { formatValue, mouseLeave, sliceColor, TONE_STROKE } from "./chartKit";
 import { dialPoint, intensity, percentages } from "./chartMath";
 import { ErrorLine } from "./display";
-import { CHART_DRAW_MS, useEntrance, type Entrance } from "./motion";
+import { CHART_DRAW_MS, GROW_X, useEntrance } from "./motion";
 
 const DIAL_WIDTH = 200;
 const DIAL_STROKE = 14;
@@ -79,11 +79,6 @@ export function Gauge({ props }: { props: PropsOf<"Gauge"> }) {
   );
 }
 
-/** The bar grows from the left on mount; later shares slide. */
-const GROW_X: Entrance = {
-  keyframes: [{ transform: "scaleX(0)" }, { transform: "scaleX(1)" }],
-  duration: CHART_DRAW_MS,
-};
 /** An explicit neutral part reads as the quiet remainder. */
 const NEUTRAL_PART = "color-mix(in oklch, var(--muted-foreground) 45%, var(--background))";
 

@@ -37,6 +37,12 @@ export const RISE: Entrance = {
 /** Charts and other drawn data. */
 export const CHART_DRAW_MS = 1800;
 
+/** Horizontal bars and reveal masks grow from the left on mount. */
+export const GROW_X: Entrance = {
+  keyframes: [{ transform: "scaleX(0)" }, { transform: "scaleX(1)" }],
+  duration: CHART_DRAW_MS,
+};
+
 const STAGGER_MS = 30;
 /** Items after this many start together, so a long table never trickles in (the last lands by 420 ms). */
 const STAGGER_STEPS = 6;

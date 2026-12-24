@@ -6,11 +6,11 @@
 // highlights, so the card neither shrinks nor grows when the code arrives.
 // Kept in localStorage: a fresh page has no highlighted code yet.
 import { type RefObject, useLayoutEffect } from "react";
+import { persistedCache } from "./reservedHeight";
 
 const STORAGE_KEY = "bb.genui.codeHeights";
 /** Line counts remembered; longer blocks reach the frame's height cap anyway. */
 const MAX_LINES = 40;
-const PERSIST_MS = 500;
 
 /** Body heights the viewer drew, by line count. */
 export class CodeHeights {
@@ -69,21 +69,8 @@ export class CodeHeights {
   }
 }
 
-let shared: CodeHeights | null = null;
-let persistTimer: number | undefined;
-
-function heights(): CodeHeights {
-  if (shared === null) {
-    let raw: string | null = null;
-    try {
-      raw = localStorage.getItem(STORAGE_KEY);
-    } catch {
-      // Storage unavailable: heights are learned again on each page.
-    }
-    shared = CodeHeights.read(raw);
-  }
-  return shared;
-}
+const persisted = persistedCache(STORAGE_KEY, (raw) => CodeHeights.read(raw), (store) => store.serialize());
+const heights = persisted.store;
 
 /**
  * A pulsing skeleton: bb 0.51's `animate-pulse`, or 0.52's activity motion
@@ -128,14 +115,7 @@ export function useCodeHeight(body: RefObject<HTMLDivElement | null>, lines: num
     const drawn = new ResizeObserver(() => {
       if (box.style.height !== "" || loading() || box.querySelector("diffs-container") === null) return;
       if (!store.record(lines, box.offsetHeight)) return;
-      persistTimer ??= window.setTimeout(() => {
-        persistTimer = undefined;
-        try {
-          localStorage.setItem(STORAGE_KEY, store.serialize());
-        } catch {
-          // Storage full or unavailable: the heights hold for this page only.
-        }
-      }, PERSIST_MS);
+      persisted.save();
     });
     content.observe(box, { childList: true, subtree: true });
     drawn.observe(box);

@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { HeightStore } from "./reservedHeight";
+import { describe, expect, it, vi } from "vitest";
+import { HeightStore, persistedCache } from "./reservedHeight";
 
 describe("HeightStore", () => {
   it("gives a block's height back only at about the width it settled at", () => {
@@ -30,5 +30,39 @@ describe("HeightStore", () => {
     expect([read.get("a"), read.get("b"), read.get("c")]).toEqual([100, null, null]);
     expect(HeightStore.read("{not json").get("a")).toBeNull();
     expect(HeightStore.read(null).get("a")).toBeNull();
+  });
+});
+
+describe("persistedCache", () => {
+  it("loads lazily from localStorage and debounces writes", () => {
+    vi.useFakeTimers();
+    const storage = new Map<string, string>([["k", "seed"]]);
+    const origStorage = globalThis.localStorage;
+    const origWindow = globalThis.window;
+    Object.defineProperty(globalThis, "localStorage", {
+      configurable: true,
+      value: {
+        getItem: (key: string) => storage.get(key) ?? null,
+        setItem: (key: string, value: string) => storage.set(key, value),
+      },
+    });
+    Object.defineProperty(globalThis, "window", { configurable: true, value: { setTimeout } });
+    try {
+      const read = vi.fn((raw: string | null) => ({ text: raw ?? "" }));
+      const cache = persistedCache("k", read, (value) => value.text);
+      expect(read).not.toHaveBeenCalled();
+      expect(cache.store().text).toBe("seed");
+      expect(read).toHaveBeenCalledTimes(1);
+      cache.store().text = "updated";
+      cache.save();
+      cache.save();
+      expect(storage.get("k")).toBe("seed");
+      vi.advanceTimersByTime(500);
+      expect(storage.get("k")).toBe("updated");
+    } finally {
+      Object.defineProperty(globalThis, "localStorage", { configurable: true, value: origStorage });
+      Object.defineProperty(globalThis, "window", { configurable: true, value: origWindow });
+      vi.useRealTimers();
+    }
   });
 });

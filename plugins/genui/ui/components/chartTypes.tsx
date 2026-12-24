@@ -3,7 +3,7 @@
 // palette, readout and entrance motion as Chart.tsx; every value is reachable
 // by pointer, tap and arrow keys, and a summary carries it to screen readers.
 // Geometry lives in chartMath.ts, the statistics in core/distribution.ts.
-import { useId, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { useId, useState } from "react";
 import { cn } from "@/lib/utils";
 import { ACCENT, formatNumber } from "../values";
 import { boxSummary, EDGES_ERROR, histogram, leftOutNote, readSample, type BoxSummary } from "../../core/distribution";
@@ -19,7 +19,7 @@ import {
   formatValue,
   GROW,
   GROW_STAGGER_STEPS,
-  mouseLeave,
+  InteractivePlot,
   NO_DATA,
   SeriesLegend,
   SweepMask,
@@ -43,33 +43,11 @@ import {
   valueRange,
 } from "./chartMath";
 import { ErrorLine } from "./display";
-import { FOCUS_RING } from "./inputs";
 import { CHART_DRAW_MS, FADE, useEntrance, type Entrance } from "./motion";
 
 const PAD_TOP = 8;
 const PAD_BOTTOM = 22;
 const PAD_RIGHT = 8;
-/** A focusable plot: a quiet ring for keyboard focus only. */
-const PLOT = cn("relative w-full min-w-0 rounded-sm", FOCUS_RING);
-
-/** The pointer's position inside the element handling the event. */
-function localPoint(event: PointerEvent<Element>): [number, number] {
-  const box = event.currentTarget.getBoundingClientRect();
-  return [event.clientX - box.left, event.clientY - box.top];
-}
-
-/** Arrow-key handling shared by the plots: Escape clears, other keys move or pass through. */
-function handleKeys(
-  event: KeyboardEvent,
-  move: (key: string) => boolean,
-  clear: () => void,
-): void {
-  if (event.key === "Escape") {
-    clear();
-    return;
-  }
-  if (move(event.key)) event.preventDefault();
-}
 
 // ——— Scatter ———
 
@@ -146,126 +124,113 @@ export function ScatterChart({ labels, series, unit }: { labels: string[]; serie
     .filter(Boolean)
     .join("; ")}. Arrow keys read each point.`;
 
-  const probe = (event: PointerEvent<HTMLDivElement>) => {
-    const [x, y] = localPoint(event);
-    const reach = event.pointerType === "mouse" ? REACH_MOUSE : REACH_TOUCH;
-    const found = nearestPoint(screen, x, y, reach);
-    if (found !== null || event.pointerType === "mouse") setActive(found);
-  };
-
   return (
     <div className="flex min-w-0 flex-col gap-3">
       <SeriesLegend series={series} swatch="dot" />
-      <div
-        ref={frame}
-        tabIndex={0}
-        role="group"
-        aria-label={summary}
-        className={PLOT}
-        style={{ height }}
-        onPointerMove={probe}
-        onPointerDown={probe}
-        onPointerLeave={mouseLeave(() => setActive(null))}
-        onBlur={() => setActive(null)}
-        onKeyDown={(event) =>
-          handleKeys(
-            event,
-            (key) => {
-              const next = stepGrid(key, 0, active ?? (key === "ArrowLeft" || key === "End" ? points.length : -1), 1, points.length);
-              if (next === null) return false;
-              setActive(Math.min(points.length - 1, Math.max(0, next[1])));
-              return true;
-            },
-            () => setActive(null),
+      <InteractivePlot
+        frameRef={frame}
+        width={width}
+        height={height}
+        summary={summary}
+        onProbe={(x, y, pointerType) => {
+          const reach = pointerType === "mouse" ? REACH_MOUSE : REACH_TOUCH;
+          const found = nearestPoint(screen, x, y, reach);
+          if (found !== null || pointerType === "mouse") setActive(found);
+        }}
+        onKey={(key) => {
+          const next = stepGrid(key, 0, active ?? (key === "ArrowLeft" || key === "End" ? points.length : -1), 1, points.length);
+          if (next === null) return false;
+          setActive(Math.min(points.length - 1, Math.max(0, next[1])));
+          return true;
+        }}
+        onClear={() => setActive(null)}
+        tooltip={
+          shown === null ? null : (
+            <ChartTooltip
+              x={screen[active!]![0]}
+              top={screen[active!]![1] - DOT_RADIUS}
+              bottom={screen[active!]![1] + DOT_RADIUS}
+              width={width}
+            >
+              <div className="mb-1 font-medium text-foreground">x {formatNumber(shown.x)}</div>
+              <TooltipRow
+                color={named ? series[shown.series]!.color : undefined}
+                name={series[shown.series]!.name || "y"}
+                value={formatValue(shown.y, unit)}
+              />
+            </ChartTooltip>
           )
         }
       >
-        {width === 0 ? null : (
-          <svg width={width} height={height} aria-hidden className="block overflow-visible">
-            {yScale.ticks.map((tick, index) => (
-              <g key={`y${tick}`}>
-                <line
-                  x1={padLeft}
-                  x2={width - PAD_RIGHT}
-                  y1={py(tick)}
-                  y2={py(tick)}
-                  stroke="var(--border)"
-                  strokeOpacity={index === 0 ? 1 : 0.55}
-                  strokeDasharray={index === 0 ? undefined : "2 3"}
-                />
-                <text x={padLeft - 10} y={py(tick)} textAnchor="end" dominantBaseline="middle" className={AXIS_TEXT}>
-                  {yLabels[index]}
-                </text>
-              </g>
-            ))}
-            {xScale.ticks.map((tick, index) => (
-              <g key={`x${tick}`}>
-                {index === 0 ? null : (
-                  <line
-                    x1={px(tick)}
-                    x2={px(tick)}
-                    y1={PAD_TOP}
-                    y2={PAD_TOP + SCATTER_HEIGHT}
-                    stroke="var(--border)"
-                    strokeOpacity={0.4}
-                    strokeDasharray="2 3"
-                  />
-                )}
-                {(!sparse || index === 0 || (index === xLabels.length - 1 && xLabelWidth * 2 <= plotWidth)) && <text
-                  x={px(tick)}
-                  y={height - 6}
-                  textAnchor={index === 0 ? "start" : index === xScale.ticks.length - 1 ? "end" : "middle"}
-                  className={AXIS_TEXT}
-                >
-                  {xLabels[index]}
-                </text>}
-              </g>
-            ))}
-            {shown === null ? null : (
-              <g stroke="var(--muted-foreground)" strokeOpacity={0.45} strokeDasharray="3 3">
-                <line x1={padLeft} x2={screen[active!]![0]} y1={screen[active!]![1]} y2={screen[active!]![1]} />
-                <line x1={screen[active!]![0]} x2={screen[active!]![0]} y1={screen[active!]![1]} y2={PAD_TOP + SCATTER_HEIGHT} />
-              </g>
-            )}
-            {points.map((point, index) => (
-              <Dot
-                key={`${point.series}:${point.index}`}
-                cx={screen[index]![0]}
-                cy={screen[index]![1]}
-                r={DOT_RADIUS}
-                fill={series[point.series]!.color}
-                // Dots arrive left to right, like a line drawing itself.
-                delay={((point.x - xScale.min) / (xScale.max - xScale.min || 1)) * 900}
-              />
-            ))}
-            {shown === null ? null : (
-              <circle
-                cx={screen[active!]![0]}
-                cy={screen[active!]![1]}
-                r={DOT_RADIUS + 3}
-                fill="none"
-                stroke={series[shown.series]!.color}
-                strokeWidth={2}
-              />
-            )}
-          </svg>
-        )}
-        {shown === null || width === 0 ? null : (
-          <ChartTooltip
-            x={screen[active!]![0]}
-            top={screen[active!]![1] - DOT_RADIUS}
-            bottom={screen[active!]![1] + DOT_RADIUS}
-            width={width}
-          >
-            <div className="mb-1 font-medium text-foreground">x {formatNumber(shown.x)}</div>
-            <TooltipRow
-              color={named ? series[shown.series]!.color : undefined}
-              name={series[shown.series]!.name || "y"}
-              value={formatValue(shown.y, unit)}
+        {yScale.ticks.map((tick, index) => (
+          <g key={`y${tick}`}>
+            <line
+              x1={padLeft}
+              x2={width - PAD_RIGHT}
+              y1={py(tick)}
+              y2={py(tick)}
+              stroke="var(--border)"
+              strokeOpacity={index === 0 ? 1 : 0.55}
+              strokeDasharray={index === 0 ? undefined : "2 3"}
             />
-          </ChartTooltip>
+            <text x={padLeft - 10} y={py(tick)} textAnchor="end" dominantBaseline="middle" className={AXIS_TEXT}>
+              {yLabels[index]}
+            </text>
+          </g>
+        ))}
+        {xScale.ticks.map((tick, index) => (
+          <g key={`x${tick}`}>
+            {index === 0 ? null : (
+              <line
+                x1={px(tick)}
+                x2={px(tick)}
+                y1={PAD_TOP}
+                y2={PAD_TOP + SCATTER_HEIGHT}
+                stroke="var(--border)"
+                strokeOpacity={0.4}
+                strokeDasharray="2 3"
+              />
+            )}
+            {(!sparse || index === 0 || (index === xLabels.length - 1 && xLabelWidth * 2 <= plotWidth)) && (
+              <text
+                x={px(tick)}
+                y={height - 6}
+                textAnchor={index === 0 ? "start" : index === xScale.ticks.length - 1 ? "end" : "middle"}
+                className={AXIS_TEXT}
+              >
+                {xLabels[index]}
+              </text>
+            )}
+          </g>
+        ))}
+        {shown === null ? null : (
+          <g stroke="var(--muted-foreground)" strokeOpacity={0.45} strokeDasharray="3 3">
+            <line x1={padLeft} x2={screen[active!]![0]} y1={screen[active!]![1]} y2={screen[active!]![1]} />
+            <line x1={screen[active!]![0]} x2={screen[active!]![0]} y1={screen[active!]![1]} y2={PAD_TOP + SCATTER_HEIGHT} />
+          </g>
         )}
-      </div>
+        {points.map((point, index) => (
+          <Dot
+            key={`${point.series}:${point.index}`}
+            cx={screen[index]![0]}
+            cy={screen[index]![1]}
+            r={DOT_RADIUS}
+            fill={series[point.series]!.color}
+            // Dots arrive left to right, like a line drawing itself.
+            delay={((point.x - xScale.min) / (xScale.max - xScale.min || 1)) * 900}
+          />
+        ))}
+        {shown === null ? null : (
+          <circle
+            cx={screen[active!]![0]}
+            cy={screen[active!]![1]}
+            r={DOT_RADIUS + 3}
+            fill="none"
+            stroke={series[shown.series]!.color}
+            strokeWidth={2}
+          />
+        )}
+      </InteractivePlot>
     </div>
   );
 }
@@ -318,12 +283,6 @@ export function RadarChart({ labels, series, unit }: { labels: string[]; series:
     )
     .join("; ")}. Arrow keys read each axis.`;
 
-  const probe = (event: PointerEvent<HTMLDivElement>) => {
-    const [x, y] = localPoint(event);
-    const angle = Math.atan2(x - cx, cy - y);
-    const turn = (angle + Math.PI * 2) % (Math.PI * 2);
-    setActive(Math.round((turn / (Math.PI * 2)) * axes) % axes);
-  };
   const labelAt = (axis: number) => {
     const angle = (axis / axes) * Math.PI * 2;
     const [x, y] = radarPoint(cx, cy, radius + RADAR_LABEL_GAP, axis, axes, 1);
@@ -341,139 +300,131 @@ export function RadarChart({ labels, series, unit }: { labels: string[]; series:
   return (
     <div className="flex min-w-0 flex-col gap-3">
       <SeriesLegend series={series} />
-      <div
-        ref={frame}
-        tabIndex={0}
-        role="group"
-        aria-label={summary}
-        className={PLOT}
-        style={{ height }}
-        onPointerMove={probe}
-        onPointerDown={probe}
-        onPointerLeave={mouseLeave(() => setActive(null))}
-        onBlur={() => setActive(null)}
-        onKeyDown={(event) =>
-          handleKeys(
-            event,
-            (key) => {
-              // Round the dial: right and down go clockwise, left and up back.
-              const step = key === "ArrowRight" || key === "ArrowDown" ? 1 : key === "ArrowLeft" || key === "ArrowUp" ? -1 : 0;
-              if (step === 0 && key !== "Home" && key !== "End") return false;
-              setActive(key === "Home" ? 0 : key === "End" ? axes - 1 : (((active ?? (step > 0 ? -1 : 0)) + step) % axes + axes) % axes);
-              return true;
-            },
-            () => setActive(null),
+      <InteractivePlot
+        frameRef={frame}
+        width={width}
+        height={height}
+        summary={summary}
+        onProbe={(x, y) => {
+          const angle = Math.atan2(x - cx, cy - y);
+          const turn = (angle + Math.PI * 2) % (Math.PI * 2);
+          setActive(Math.round((turn / (Math.PI * 2)) * axes) % axes);
+        }}
+        onKey={(key) => {
+          // Round the dial: right and down go clockwise, left and up back.
+          const step = key === "ArrowRight" || key === "ArrowDown" ? 1 : key === "ArrowLeft" || key === "ArrowUp" ? -1 : 0;
+          if (step === 0 && key !== "Home" && key !== "End") return false;
+          setActive(key === "Home" ? 0 : key === "End" ? axes - 1 : ((((active ?? (step > 0 ? -1 : 0)) + step) % axes) + axes) % axes);
+          return true;
+        }}
+        onClear={() => setActive(null)}
+        tooltip={
+          active === null ? null : (
+            <ChartTooltip x={labelAt(active).x} top={labelAt(active).y - 14} bottom={labelAt(active).y + 14} width={width}>
+              <div className="mb-1 font-medium text-foreground">{labels[active]}</div>
+              {series.map((entry) => {
+                const value = entry.values[active] ?? null;
+                return (
+                  <TooltipRow
+                    key={entry.name}
+                    color={entry.color}
+                    name={entry.name || "Value"}
+                    value={value === null ? "—" : formatValue(value, unit)}
+                  />
+                );
+              })}
+            </ChartTooltip>
           )
         }
       >
-        {width === 0 ? null : (
-          <svg width={width} height={height} aria-hidden className="block overflow-visible">
-            {scale.ticks.slice(1).map((tick) => (
-              <path
-                key={tick}
-                d={ring(ratio(tick))}
-                fill="none"
-                stroke="var(--border)"
-                strokeOpacity={tick === scale.max ? 1 : 0.6}
-                strokeDasharray={tick === scale.max ? undefined : "2 3"}
-              />
-            ))}
-            {labels.map((_, axis) => {
-              const [x, y] = radarPoint(cx, cy, radius, axis, axes, 1);
+        {scale.ticks.slice(1).map((tick) => (
+          <path
+            key={tick}
+            d={ring(ratio(tick))}
+            fill="none"
+            stroke="var(--border)"
+            strokeOpacity={tick === scale.max ? 1 : 0.6}
+            strokeDasharray={tick === scale.max ? undefined : "2 3"}
+          />
+        ))}
+        {labels.map((_, axis) => {
+          const [x, y] = radarPoint(cx, cy, radius, axis, axes, 1);
+          return (
+            <line
+              key={axis}
+              x1={cx}
+              y1={cy}
+              x2={x}
+              y2={y}
+              stroke={axis === active ? "var(--muted-foreground)" : "var(--border)"}
+              strokeOpacity={axis === active ? 0.6 : 0.8}
+            />
+          );
+        })}
+        {series.map((entry, seriesIndex) => (
+          <ChartPath
+            key={entry.name || seriesIndex}
+            d={`${labels.map((_, axis) => `${axis === 0 ? "M" : "L"}${at(entry, axis).join(",")}`).join(" ")} Z`}
+            fill={entry.color}
+            fillOpacity={0.14}
+            stroke={entry.color}
+            strokeWidth={2}
+            strokeLinejoin="round"
+            entrance={{ ...RADAR_GROW, delay: seriesIndex * 120 }}
+            style={{ transformBox: "view-box", transformOrigin: `${cx}px ${cy}px` }}
+          />
+        ))}
+        {/* Over the shapes, haloed in the background color so lines never cross the numbers. */}
+        {scale.ticks.slice(1).map((tick) => (
+          <text
+            key={`t${tick}`}
+            x={cx + 4}
+            y={radarPoint(cx, cy, radius, 0, axes, ratio(tick))[1]}
+            dominantBaseline="hanging"
+            stroke="var(--background)"
+            strokeWidth={3}
+            strokeLinejoin="round"
+            paintOrder="stroke"
+            className={cn(AXIS_TEXT, "text-[9.5px]")}
+          >
+            {withUnit(COMPACT_FORMAT.format(tick), unit)}
+          </text>
+        ))}
+        {active === null
+          ? null
+          : series.map((entry, seriesIndex) => {
+              const [x, y] = at(entry, active);
               return (
-                <line
-                  key={axis}
-                  x1={cx}
-                  y1={cy}
-                  x2={x}
-                  y2={y}
-                  stroke={axis === active ? "var(--muted-foreground)" : "var(--border)"}
-                  strokeOpacity={axis === active ? 0.6 : 0.8}
+                <circle
+                  key={seriesIndex}
+                  cx={x}
+                  cy={y}
+                  r={4}
+                  fill={entry.color}
+                  stroke="var(--background)"
+                  strokeWidth={2}
                 />
               );
             })}
-            {series.map((entry, seriesIndex) => (
-              <ChartPath
-                key={entry.name || seriesIndex}
-                d={`${labels.map((_, axis) => `${axis === 0 ? "M" : "L"}${at(entry, axis).join(",")}`).join(" ")} Z`}
-                fill={entry.color}
-                fillOpacity={0.14}
-                stroke={entry.color}
-                strokeWidth={2}
-                strokeLinejoin="round"
-                entrance={{ ...RADAR_GROW, delay: seriesIndex * 120 }}
-                style={{ transformBox: "view-box", transformOrigin: `${cx}px ${cy}px` }}
-              />
-            ))}
-            {/* Over the shapes, haloed in the background color so lines never cross the numbers. */}
-            {scale.ticks.slice(1).map((tick) => (
-              <text
-                key={`t${tick}`}
-                x={cx + 4}
-                y={radarPoint(cx, cy, radius, 0, axes, ratio(tick))[1]}
-                dominantBaseline="hanging"
-                stroke="var(--background)"
-                strokeWidth={3}
-                strokeLinejoin="round"
-                paintOrder="stroke"
-                className={cn(AXIS_TEXT, "text-[9.5px]")}
-              >
-                {withUnit(COMPACT_FORMAT.format(tick), unit)}
-              </text>
-            ))}
-            {active === null
-              ? null
-              : series.map((entry, seriesIndex) => {
-                  const [x, y] = at(entry, active);
-                  return (
-                    <circle
-                      key={seriesIndex}
-                      cx={x}
-                      cy={y}
-                      r={4}
-                      fill={entry.color}
-                      stroke="var(--background)"
-                      strokeWidth={2}
-                    />
-                  );
-                })}
-            {labels.map((label, axis) => {
-              const place = labelAt(axis);
-              return (
-                <text
-                  key={axis}
-                  x={place.x}
-                  y={place.y}
-                  textAnchor={place.anchor}
-                  dominantBaseline={place.baseline}
-                  className={cn(
-                    "text-[11px]",
-                    axis === active ? "fill-foreground font-medium" : "fill-muted-foreground",
-                  )}
-                >
-                  {clip(label, place.chars)}
-                </text>
-              );
-            })}
-          </svg>
-        )}
-        {active === null || width === 0 ? null : (
-          <ChartTooltip x={labelAt(active).x} top={labelAt(active).y - 14} bottom={labelAt(active).y + 14} width={width}>
-            <div className="mb-1 font-medium text-foreground">{labels[active]}</div>
-            {series.map((entry) => {
-              const value = entry.values[active] ?? null;
-              return (
-                <TooltipRow
-                  key={entry.name}
-                  color={entry.color}
-                  name={entry.name || "Value"}
-                  value={value === null ? "—" : formatValue(value, unit)}
-                />
-              );
-            })}
-          </ChartTooltip>
-        )}
-      </div>
+        {labels.map((label, axis) => {
+          const place = labelAt(axis);
+          return (
+            <text
+              key={axis}
+              x={place.x}
+              y={place.y}
+              textAnchor={place.anchor}
+              dominantBaseline={place.baseline}
+              className={cn(
+                "text-[11px]",
+                axis === active ? "fill-foreground font-medium" : "fill-muted-foreground",
+              )}
+            >
+              {clip(label, place.chars)}
+            </text>
+          );
+        })}
+      </InteractivePlot>
     </div>
   );
 }
@@ -619,141 +570,126 @@ export function HeatmapChart({ labels, series, unit }: { labels: string[]; serie
     )
     .join("; ")}. Arrow keys read each cell.`;
 
-  const probe = (event: PointerEvent<HTMLDivElement>) => {
-    const [x, y] = localPoint(event);
-    const col = Math.floor((x - padLeft) / cellWidth);
-    const row = Math.floor(y / cellHeight);
-    if (col >= 0 && col < cols && row >= 0 && row < rows) setActive([row, col]);
-    else if (event.pointerType === "mouse") setActive(null);
-  };
-
   return (
     <div className="flex min-w-0 flex-col gap-2">
-      <div
-        ref={frame}
-        tabIndex={0}
-        role="group"
-        aria-label={summary}
-        className={PLOT}
-        style={{ height }}
-        onPointerMove={probe}
-        onPointerDown={probe}
-        onPointerLeave={mouseLeave(() => setActive(null))}
-        onBlur={() => setActive(null)}
-        onKeyDown={(event) =>
-          handleKeys(
-            event,
-            (key) => {
-              const next = stepGrid(key, active?.[0] ?? 0, active?.[1] ?? 0, rows, cols);
-              if (next === null) return false;
-              // The first key press lands on the first cell rather than moving past it.
-              setActive(active === null ? [0, 0] : next);
-              return true;
-            },
-            () => setActive(null),
+      <InteractivePlot
+        frameRef={frame}
+        width={width}
+        height={height}
+        summary={summary}
+        onProbe={(x, y, pointerType) => {
+          const col = Math.floor((x - padLeft) / cellWidth);
+          const row = Math.floor(y / cellHeight);
+          if (col >= 0 && col < cols && row >= 0 && row < rows) setActive([row, col]);
+          else if (pointerType === "mouse") setActive(null);
+        }}
+        onKey={(key) => {
+          const next = stepGrid(key, active?.[0] ?? 0, active?.[1] ?? 0, rows, cols);
+          if (next === null) return false;
+          // The first key press lands on the first cell rather than moving past it.
+          setActive(active === null ? [0, 0] : next);
+          return true;
+        }}
+        onClear={() => setActive(null)}
+        tooltip={
+          active === null ? null : (
+            <ChartTooltip
+              x={padLeft + active[1] * cellWidth + cellWidth / 2}
+              top={active[0] * cellHeight}
+              bottom={(active[0] + 1) * cellHeight}
+              width={width}
+            >
+              <div className="mb-1 font-medium text-foreground">{columnName(active[1])}</div>
+              <TooltipRow
+                color={value(active[0], active[1]) === null ? undefined : heatColor(t(value(active[0], active[1])!))}
+                name={rowNames[active[0]] || "Value"}
+                value={value(active[0], active[1]) === null ? "—" : formatValue(value(active[0], active[1])!, unit)}
+              />
+            </ChartTooltip>
           )
         }
       >
-        {width === 0 ? null : (
-          <svg width={width} height={height} aria-hidden className="block overflow-visible">
-            <defs>
-              <SweepMask id={maskId} width={width} height={gridHeight} />
-            </defs>
-            {rowNames.map((name, row) =>
-              name === "" ? null : (
-                <text
-                  key={row}
-                  x={padLeft - 10}
-                  y={row * cellHeight + cellHeight / 2}
-                  textAnchor="end"
-                  dominantBaseline="middle"
-                  className={cn("text-[11px]", active?.[0] === row ? "fill-foreground" : "fill-muted-foreground")}
-                >
-                  {clip(name, rowChars)}
-                </text>
-              ),
-            )}
-            <g mask={`url(#${maskId})`}>
-              {series.map((_, row) =>
-                Array.from({ length: cols }, (_, col) => {
-                  const cell = value(row, col);
-                  const x = padLeft + col * cellWidth;
-                  const y = row * cellHeight;
-                  const shade = cell === null ? 0 : t(cell);
-                  const compact = cell === null ? "" : COMPACT_FORMAT.format(cell);
-                  // Numbers print in the cell when they fit: values are read, not only seen as color.
-                  const fits = cell !== null && compact.length * CHAR_WIDTH + 8 <= cellWidth - 2 && cellHeight >= 20;
-                  return (
-                    <g key={`${row}:${col}`}>
-                      <rect
-                        x={x + 1}
-                        y={y + 1}
-                        width={Math.max(0, cellWidth - 2)}
-                        height={cellHeight - 2}
-                        rx={3}
-                        fill={cell === null ? "color-mix(in oklch, var(--muted-foreground) 7%, transparent)" : heatColor(shade)}
-                        className="transition-[fill] duration-300 motion-reduce:transition-none"
-                      />
-                      {fits ? (
-                        <text
-                          x={x + cellWidth / 2}
-                          y={y + cellHeight / 2}
-                          textAnchor="middle"
-                          dominantBaseline="central"
-                          className="text-[10.5px] tabular-nums"
-                          fill={shade > 0.55 ? "var(--background)" : "var(--foreground)"}
-                        >
-                          {compact}
-                        </text>
-                      ) : null}
-                    </g>
-                  );
-                }),
-              )}
-            </g>
-            {active === null ? null : (
-              <rect
-                x={padLeft + active[1] * cellWidth + 0.5}
-                y={active[0] * cellHeight + 0.5}
-                width={Math.max(0, cellWidth - 1)}
-                height={cellHeight - 1}
-                rx={3.5}
-                fill="none"
-                stroke="var(--foreground)"
-                strokeWidth={1.5}
-              />
-            )}
-            {Array.from({ length: cols }, (_, col) =>
-              col % labelEvery === 0 ? (
-                <text
-                  key={col}
-                  x={padLeft + col * cellWidth + cellWidth / 2}
-                  y={height - 6}
-                  textAnchor="middle"
-                  className={cn(AXIS_TEXT, active?.[1] === col && "fill-foreground")}
-                >
-                  {clip(labels[col] ?? "", labelChars)}
-                </text>
-              ) : null,
-            )}
-          </svg>
+        <defs>
+          <SweepMask id={maskId} width={width} height={gridHeight} />
+        </defs>
+        {rowNames.map((name, row) =>
+          name === "" ? null : (
+            <text
+              key={row}
+              x={padLeft - 10}
+              y={row * cellHeight + cellHeight / 2}
+              textAnchor="end"
+              dominantBaseline="middle"
+              className={cn("text-[11px]", active?.[0] === row ? "fill-foreground" : "fill-muted-foreground")}
+            >
+              {clip(name, rowChars)}
+            </text>
+          ),
         )}
-        {active === null || width === 0 ? null : (
-          <ChartTooltip
-            x={padLeft + active[1] * cellWidth + cellWidth / 2}
-            top={active[0] * cellHeight}
-            bottom={(active[0] + 1) * cellHeight}
-            width={width}
-          >
-            <div className="mb-1 font-medium text-foreground">{columnName(active[1])}</div>
-            <TooltipRow
-              color={value(active[0], active[1]) === null ? undefined : heatColor(t(value(active[0], active[1])!))}
-              name={rowNames[active[0]] || "Value"}
-              value={value(active[0], active[1]) === null ? "—" : formatValue(value(active[0], active[1])!, unit)}
-            />
-          </ChartTooltip>
+        <g mask={`url(#${maskId})`}>
+          {series.map((_, row) =>
+            Array.from({ length: cols }, (_, col) => {
+              const cell = value(row, col);
+              const x = padLeft + col * cellWidth;
+              const y = row * cellHeight;
+              const shade = cell === null ? 0 : t(cell);
+              const compact = cell === null ? "" : COMPACT_FORMAT.format(cell);
+              // Numbers print in the cell when they fit: values are read, not only seen as color.
+              const fits = cell !== null && compact.length * CHAR_WIDTH + 8 <= cellWidth - 2 && cellHeight >= 20;
+              return (
+                <g key={`${row}:${col}`}>
+                  <rect
+                    x={x + 1}
+                    y={y + 1}
+                    width={Math.max(0, cellWidth - 2)}
+                    height={cellHeight - 2}
+                    rx={3}
+                    fill={cell === null ? "color-mix(in oklch, var(--muted-foreground) 7%, transparent)" : heatColor(shade)}
+                    className="transition-[fill] duration-300 motion-reduce:transition-none"
+                  />
+                  {fits ? (
+                    <text
+                      x={x + cellWidth / 2}
+                      y={y + cellHeight / 2}
+                      textAnchor="middle"
+                      dominantBaseline="central"
+                      className="text-[10.5px] tabular-nums"
+                      fill={shade > 0.55 ? "var(--background)" : "var(--foreground)"}
+                    >
+                      {compact}
+                    </text>
+                  ) : null}
+                </g>
+              );
+            }),
+          )}
+        </g>
+        {active === null ? null : (
+          <rect
+            x={padLeft + active[1] * cellWidth + 0.5}
+            y={active[0] * cellHeight + 0.5}
+            width={Math.max(0, cellWidth - 1)}
+            height={cellHeight - 1}
+            rx={3.5}
+            fill="none"
+            stroke="var(--foreground)"
+            strokeWidth={1.5}
+          />
         )}
-      </div>
+        {Array.from({ length: cols }, (_, col) =>
+          col % labelEvery === 0 ? (
+            <text
+              key={col}
+              x={padLeft + col * cellWidth + cellWidth / 2}
+              y={height - 6}
+              textAnchor="middle"
+              className={cn(AXIS_TEXT, active?.[1] === col && "fill-foreground")}
+            >
+              {clip(labels[col] ?? "", labelChars)}
+            </text>
+          ) : null,
+        )}
+      </InteractivePlot>
       <div aria-hidden className="flex items-center justify-end gap-2 text-[10.5px] tabular-nums text-muted-foreground">
         <span>{withUnit(COMPACT_FORMAT.format(range.min), unit)}</span>
         <span
@@ -844,111 +780,96 @@ export function HistogramChart({ labels, series, unit }: { labels: string[]; ser
     )
     .join("; ")}. Arrow keys read each bin.`;
 
-  const probe = (event: PointerEvent<HTMLDivElement>) => {
-    const [x] = localPoint(event);
-    const bin = edges.findIndex((edge, index) => index < bins && x >= px(edge) && x < px(edges[index + 1]!));
-    if (bin >= 0) setActive(bin);
-    else if (event.pointerType === "mouse") setActive(null);
-  };
-
   return (
     <div className="flex min-w-0 flex-col gap-3">
       <SeriesLegend series={series} />
-      <div
-        ref={frame}
-        tabIndex={0}
-        role="group"
-        aria-label={summary}
-        className={PLOT}
-        style={{ height }}
-        onPointerMove={probe}
-        onPointerDown={probe}
-        onPointerLeave={mouseLeave(() => setActive(null))}
-        onBlur={() => setActive(null)}
-        onKeyDown={(event) =>
-          handleKeys(
-            event,
-            (key) => {
-              const next = stepGrid(key, 0, active ?? 0, 1, bins);
-              if (next === null) return false;
-              // The first key press lands on the first bin rather than moving past it.
-              setActive(active === null ? 0 : next[1]);
-              return true;
-            },
-            () => setActive(null),
+      <InteractivePlot
+        frameRef={frame}
+        width={width}
+        height={height}
+        summary={summary}
+        onProbe={(x, _y, pointerType) => {
+          const bin = edges.findIndex((edge, index) => index < bins && x >= px(edge) && x < px(edges[index + 1]!));
+          if (bin >= 0) setActive(bin);
+          else if (pointerType === "mouse") setActive(null);
+        }}
+        onKey={(key) => {
+          const next = stepGrid(key, 0, active ?? 0, 1, bins);
+          if (next === null) return false;
+          // The first key press lands on the first bin rather than moving past it.
+          setActive(active === null ? 0 : next[1]);
+          return true;
+        }}
+        onClear={() => setActive(null)}
+        tooltip={
+          active === null || active >= bins ? null : (
+            <ChartTooltip
+              x={(px(edges[active]!) + px(edges[active + 1]!)) / 2}
+              top={py(Math.max(...counts.map((own) => own[active]!)))}
+              bottom={base}
+              width={width}
+            >
+              <div className="mb-1 font-medium text-foreground">{range(active)}</div>
+              {samples.map((sample, group) => (
+                <TooltipRow
+                  key={group}
+                  color={named ? series[group]!.color : undefined}
+                  name={named ? sample.name : "Count"}
+                  value={formatNumber(counts[group]![active]!)}
+                />
+              ))}
+            </ChartTooltip>
           )
         }
       >
-        {width === 0 ? null : (
-          <svg width={width} height={height} aria-hidden className="block overflow-visible">
-            {ticks.map((tick, index) => (
-              <g key={`y${tick}`}>
-                <line
-                  x1={padLeft}
-                  x2={width - PAD_RIGHT}
-                  y1={py(tick)}
-                  y2={py(tick)}
-                  stroke="var(--border)"
-                  strokeOpacity={index === 0 ? 1 : 0.55}
-                  strokeDasharray={index === 0 ? undefined : "2 3"}
-                />
-                <text x={padLeft - 10} y={py(tick)} textAnchor="end" dominantBaseline="middle" className={AXIS_TEXT}>
-                  {formatNumber(tick)}
-                </text>
-              </g>
-            ))}
-            {shownEdges.map((index) => (
-              <text
-                key={`x${index}`}
-                x={px(edges[index]!)}
-                y={height - 6}
-                textAnchor={index === 0 ? "start" : index === bins ? "end" : "middle"}
-                className={AXIS_TEXT}
-              >
-                {edgeLabels[index]}
-              </text>
-            ))}
-            {counts.map((own, group) =>
-              own.map((count, bin) => {
-                if (count === 0) return null;
-                const from = px(edges[bin]!) + BIN_GAP / 2;
-                const span = Math.max(1, px(edges[bin + 1]!) - BIN_GAP / 2 - from);
-                const gap = groups > 1 && span / groups > 4 * BIN_GAP ? BIN_GAP : 0;
-                const barWidth = (span - gap * (groups - 1)) / groups;
-                return (
-                  <ChartPath
-                    key={`${group}:${bin}`}
-                    d={barPath(from + group * (barWidth + gap), barWidth, base, py(count))}
-                    fill={series[group]!.color}
-                    opacity={active === null || active === bin ? 1 : 0.35}
-                    // Grows from the baseline, left to right.
-                    entrance={{ ...GROW, delay: Math.min(bin, GROW_STAGGER_STEPS) * 40 }}
-                    style={{ transformBox: "view-box", transformOrigin: `0 ${base}px` }}
-                  />
-                );
-              }),
-            )}
-          </svg>
-        )}
-        {active === null || active >= bins || width === 0 ? null : (
-          <ChartTooltip
-            x={(px(edges[active]!) + px(edges[active + 1]!)) / 2}
-            top={py(Math.max(...counts.map((own) => own[active]!)))}
-            bottom={base}
-            width={width}
+        {ticks.map((tick, index) => (
+          <g key={`y${tick}`}>
+            <line
+              x1={padLeft}
+              x2={width - PAD_RIGHT}
+              y1={py(tick)}
+              y2={py(tick)}
+              stroke="var(--border)"
+              strokeOpacity={index === 0 ? 1 : 0.55}
+              strokeDasharray={index === 0 ? undefined : "2 3"}
+            />
+            <text x={padLeft - 10} y={py(tick)} textAnchor="end" dominantBaseline="middle" className={AXIS_TEXT}>
+              {formatNumber(tick)}
+            </text>
+          </g>
+        ))}
+        {shownEdges.map((index) => (
+          <text
+            key={`x${index}`}
+            x={px(edges[index]!)}
+            y={height - 6}
+            textAnchor={index === 0 ? "start" : index === bins ? "end" : "middle"}
+            className={AXIS_TEXT}
           >
-            <div className="mb-1 font-medium text-foreground">{range(active)}</div>
-            {samples.map((sample, group) => (
-              <TooltipRow
-                key={group}
-                color={named ? series[group]!.color : undefined}
-                name={named ? sample.name : "Count"}
-                value={formatNumber(counts[group]![active]!)}
+            {edgeLabels[index]}
+          </text>
+        ))}
+        {counts.map((own, group) =>
+          own.map((count, bin) => {
+            if (count === 0) return null;
+            const from = px(edges[bin]!) + BIN_GAP / 2;
+            const span = Math.max(1, px(edges[bin + 1]!) - BIN_GAP / 2 - from);
+            const gap = groups > 1 && span / groups > 4 * BIN_GAP ? BIN_GAP : 0;
+            const barWidth = (span - gap * (groups - 1)) / groups;
+            return (
+              <ChartPath
+                key={`${group}:${bin}`}
+                d={barPath(from + group * (barWidth + gap), barWidth, base, py(count))}
+                fill={series[group]!.color}
+                opacity={active === null || active === bin ? 1 : 0.35}
+                // Grows from the baseline, left to right.
+                entrance={{ ...GROW, delay: Math.min(bin, GROW_STAGGER_STEPS) * 40 }}
+                style={{ transformBox: "view-box", transformOrigin: `0 ${base}px` }}
               />
-            ))}
-          </ChartTooltip>
+            );
+          }),
         )}
-      </div>
+      </InteractivePlot>
       <LeftOut note={note} />
     </div>
   );
@@ -1021,160 +942,145 @@ export function BoxChart({ labels, series, unit }: { labels: string[]; series: S
     })
     .join("; ")}. Arrow keys read each group.`;
 
-  const probe = (event: PointerEvent<HTMLDivElement>) => {
-    const [, y] = localPoint(event);
-    const row = Math.floor(y / BOX_ROW);
-    if (row >= 0 && row < rows) setActive(row);
-    else if (event.pointerType === "mouse") setActive(null);
-  };
-
   return (
     <div className="flex min-w-0 flex-col gap-3">
-      <div
-        ref={frame}
-        tabIndex={0}
-        role="group"
-        aria-label={summary}
-        className={PLOT}
-        style={{ height }}
-        onPointerMove={probe}
-        onPointerDown={probe}
-        onPointerLeave={mouseLeave(() => setActive(null))}
-        onBlur={() => setActive(null)}
-        onKeyDown={(event) =>
-          handleKeys(
-            event,
-            (key) => {
-              const next = stepGrid(key, active ?? 0, 0, rows, 1);
-              if (next === null) return false;
-              // The first key press lands on the first group rather than moving past it.
-              setActive(active === null ? 0 : next[0]);
-              return true;
-            },
-            () => setActive(null),
+      <InteractivePlot
+        frameRef={frame}
+        width={width}
+        height={height}
+        summary={summary}
+        onProbe={(_x, y, pointerType) => {
+          const row = Math.floor(y / BOX_ROW);
+          if (row >= 0 && row < rows) setActive(row);
+          else if (pointerType === "mouse") setActive(null);
+        }}
+        onKey={(key) => {
+          const next = stepGrid(key, active ?? 0, 0, rows, 1);
+          if (next === null) return false;
+          // The first key press lands on the first group rather than moving past it.
+          setActive(active === null ? 0 : next[0]);
+          return true;
+        }}
+        onClear={() => setActive(null)}
+        tooltip={
+          shown === null || active === null ? null : (
+            <ChartTooltip x={px(shown.median)} top={cy(active) - BOX_HEIGHT / 2} bottom={cy(active) + BOX_HEIGHT / 2} width={width}>
+              <div className="mb-1 font-medium text-foreground">{samples[active]!.name || "Values"}</div>
+              <TooltipRow name="n" value={formatNumber(shown.n)} />
+              <TooltipRow name="Min" value={formatValue(shown.min, unit)} />
+              <TooltipRow name="Q1" value={formatValue(shown.q1, unit)} />
+              <TooltipRow name="Median" value={formatValue(shown.median, unit)} />
+              <TooltipRow name="Q3" value={formatValue(shown.q3, unit)} />
+              <TooltipRow name="Max" value={formatValue(shown.max, unit)} />
+              {shown.outliers.length === 0 ? null : (
+                <TooltipRow
+                  name={`${shown.outliers.length} ${shown.outliers.length === 1 ? "outlier" : "outliers"}`}
+                  value={`${shown.outliers
+                    .slice(0, OUTLIERS_LISTED)
+                    .map((value) => formatValue(value, unit))
+                    .join(", ")}${shown.outliers.length > OUTLIERS_LISTED ? ", …" : ""}`}
+                />
+              )}
+            </ChartTooltip>
           )
         }
       >
-        {width === 0 ? null : (
-          <svg width={width} height={height} aria-hidden className="block overflow-visible">
-            <defs>
-              <SweepMask id={maskId} width={width} height={plotHeight} />
-            </defs>
-            {scale.ticks.map((tick, index) => (
-              <g key={tick}>
-                <line
-                  x1={px(tick)}
-                  x2={px(tick)}
-                  y1={0}
-                  y2={plotHeight}
-                  stroke="var(--border)"
-                  strokeOpacity={index === 0 ? 1 : 0.55}
-                  strokeDasharray={index === 0 ? undefined : "2 3"}
-                />
-                <text
-                  x={px(tick)}
-                  y={height - 6}
-                  textAnchor={index === scale.ticks.length - 1 ? "end" : "middle"}
-                  className={AXIS_TEXT}
-                >
-                  {axisNumber(tick, unit)}
-                </text>
-              </g>
-            ))}
-            {samples.map((sample, row) => (
-              <g key={row}>
-                {sample.name === "" ? null : (
-                  <text
-                    x={padLeft - 10}
-                    y={cy(row)}
-                    textAnchor="end"
-                    dominantBaseline="middle"
-                    className={cn("text-[11px]", active === row ? "fill-foreground" : "fill-muted-foreground")}
-                  >
-                    {clip(sample.name, rowChars)}
-                  </text>
-                )}
-                <text x={width} y={cy(row)} textAnchor="end" dominantBaseline="middle" className={AXIS_TEXT}>
-                  {counts[row]}
-                </text>
-              </g>
-            ))}
-            <g mask={`url(#${maskId})`}>
-              {boxes.map((box, row) => {
-                if (box === null) return null;
-                const color = series[row]!.color;
-                const y = cy(row);
-                const top = y - BOX_HEIGHT / 2;
-                const bottom = y + BOX_HEIGHT / 2;
-                const caps = `M${px(box.low)},${y - WHISKER_CAP / 2} V${y + WHISKER_CAP / 2} M${px(box.high)},${y - WHISKER_CAP / 2} V${y + WHISKER_CAP / 2}`;
-                return (
-                  <g
-                    key={row}
-                    opacity={active === null || active === row ? 1 : 0.35}
-                    className="transition-opacity duration-150 motion-reduce:transition-none"
-                  >
-                    <ChartPath
-                      d={`M${px(box.low)},${y} H${px(box.q1)} M${px(box.q3)},${y} H${px(box.high)} ${caps}`}
-                      fill="none"
-                      stroke={color}
-                      strokeWidth={1.5}
-                      strokeLinecap="round"
-                      entrance={FADE}
-                    />
-                    <ChartPath
-                      d={roundedBox(px(box.q1), Math.max(px(box.q3), px(box.q1) + 1), top, bottom)}
-                      fill={color}
-                      fillOpacity={0.18}
-                      stroke={color}
-                      strokeWidth={1.5}
-                      entrance={FADE}
-                    />
-                    <ChartPath
-                      d={`M${px(box.median)},${top} V${bottom}`}
-                      fill="none"
-                      stroke={color}
-                      strokeWidth={2.5}
-                      strokeLinecap="round"
-                      entrance={FADE}
-                    />
-                    {box.outliers.map((value, index) => (
-                      <circle
-                        key={index}
-                        cx={px(value)}
-                        cy={y}
-                        r={OUTLIER_RADIUS}
-                        fill="var(--background)"
-                        stroke={color}
-                        strokeWidth={1.5}
-                      />
-                    ))}
-                  </g>
-                );
-              })}
-            </g>
-          </svg>
-        )}
-        {shown === null || active === null || width === 0 ? null : (
-          <ChartTooltip x={px(shown.median)} top={cy(active) - BOX_HEIGHT / 2} bottom={cy(active) + BOX_HEIGHT / 2} width={width}>
-            <div className="mb-1 font-medium text-foreground">{samples[active]!.name || "Values"}</div>
-            <TooltipRow name="n" value={formatNumber(shown.n)} />
-            <TooltipRow name="Min" value={formatValue(shown.min, unit)} />
-            <TooltipRow name="Q1" value={formatValue(shown.q1, unit)} />
-            <TooltipRow name="Median" value={formatValue(shown.median, unit)} />
-            <TooltipRow name="Q3" value={formatValue(shown.q3, unit)} />
-            <TooltipRow name="Max" value={formatValue(shown.max, unit)} />
-            {shown.outliers.length === 0 ? null : (
-              <TooltipRow
-                name={`${shown.outliers.length} ${shown.outliers.length === 1 ? "outlier" : "outliers"}`}
-                value={`${shown.outliers
-                  .slice(0, OUTLIERS_LISTED)
-                  .map((value) => formatValue(value, unit))
-                  .join(", ")}${shown.outliers.length > OUTLIERS_LISTED ? ", …" : ""}`}
-              />
+        <defs>
+          <SweepMask id={maskId} width={width} height={plotHeight} />
+        </defs>
+        {scale.ticks.map((tick, index) => (
+          <g key={tick}>
+            <line
+              x1={px(tick)}
+              x2={px(tick)}
+              y1={0}
+              y2={plotHeight}
+              stroke="var(--border)"
+              strokeOpacity={index === 0 ? 1 : 0.55}
+              strokeDasharray={index === 0 ? undefined : "2 3"}
+            />
+            <text
+              x={px(tick)}
+              y={height - 6}
+              textAnchor={index === scale.ticks.length - 1 ? "end" : "middle"}
+              className={AXIS_TEXT}
+            >
+              {axisNumber(tick, unit)}
+            </text>
+          </g>
+        ))}
+        {samples.map((sample, row) => (
+          <g key={row}>
+            {sample.name === "" ? null : (
+              <text
+                x={padLeft - 10}
+                y={cy(row)}
+                textAnchor="end"
+                dominantBaseline="middle"
+                className={cn("text-[11px]", active === row ? "fill-foreground" : "fill-muted-foreground")}
+              >
+                {clip(sample.name, rowChars)}
+              </text>
             )}
-          </ChartTooltip>
-        )}
-      </div>
+            <text x={width} y={cy(row)} textAnchor="end" dominantBaseline="middle" className={AXIS_TEXT}>
+              {counts[row]}
+            </text>
+          </g>
+        ))}
+        <g mask={`url(#${maskId})`}>
+          {boxes.map((box, row) => {
+            if (box === null) return null;
+            const color = series[row]!.color;
+            const y = cy(row);
+            const top = y - BOX_HEIGHT / 2;
+            const bottom = y + BOX_HEIGHT / 2;
+            const caps = `M${px(box.low)},${y - WHISKER_CAP / 2} V${y + WHISKER_CAP / 2} M${px(box.high)},${y - WHISKER_CAP / 2} V${y + WHISKER_CAP / 2}`;
+            return (
+              <g
+                key={row}
+                opacity={active === null || active === row ? 1 : 0.35}
+                className="transition-opacity duration-150 motion-reduce:transition-none"
+              >
+                <ChartPath
+                  d={`M${px(box.low)},${y} H${px(box.q1)} M${px(box.q3)},${y} H${px(box.high)} ${caps}`}
+                  fill="none"
+                  stroke={color}
+                  strokeWidth={1.5}
+                  strokeLinecap="round"
+                  entrance={FADE}
+                />
+                <ChartPath
+                  d={roundedBox(px(box.q1), Math.max(px(box.q3), px(box.q1) + 1), top, bottom)}
+                  fill={color}
+                  fillOpacity={0.18}
+                  stroke={color}
+                  strokeWidth={1.5}
+                  entrance={FADE}
+                />
+                <ChartPath
+                  d={`M${px(box.median)},${top} V${bottom}`}
+                  fill="none"
+                  stroke={color}
+                  strokeWidth={2.5}
+                  strokeLinecap="round"
+                  entrance={FADE}
+                />
+                {box.outliers.map((value, index) => (
+                  <circle
+                    key={index}
+                    cx={px(value)}
+                    cy={y}
+                    r={OUTLIER_RADIUS}
+                    fill="var(--background)"
+                    stroke={color}
+                    strokeWidth={1.5}
+                  />
+                ))}
+              </g>
+            );
+          })}
+        </g>
+      </InteractivePlot>
       <LeftOut note={note} />
     </div>
   );

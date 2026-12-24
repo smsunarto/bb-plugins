@@ -2,7 +2,7 @@
 // images (the first is the reference), their labels and capture conditions,
 // which conditions differ between two of them, and how a candidate of another
 // size is fitted onto the reference. Pure.
-import { isPlainObject } from "./evaluate";
+import { isPlainObject } from "./fields";
 import type { Value } from "./types";
 
 export interface CompareImage {

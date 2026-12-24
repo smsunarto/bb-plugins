@@ -4,7 +4,7 @@
 // reading and date maths live in core/tracking.ts; this file only draws.
 // Wide and narrow layouts switch on the frame's own width (container
 // queries), so a row opens at its final height without measuring first.
-import { useContext, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Markdown } from "@get-bb/plugin-sdk/app";
 import { Icon } from "@bb-plugins/ui/icon";
 import { cn } from "@/lib/utils";
@@ -37,15 +37,14 @@ import {
   type RoadmapItem,
   type RoadmapStatus,
 } from "../../core/tracking";
-import { CardDepthContext, useUiRuntime } from "../runtime";
 import { usePersistedState, propsKey } from "../usePersistedState";
 import { formatNumber, TONE_BADGE, TONE_DOT, TONE_TEXT, type Props, type Tone } from "../values";
 import { actionIntent } from "./action-logic";
 import { CHAR_WIDTH, useWidth } from "./chartKit";
 import { ErrorLine } from "./display";
 import { ActionHint, FOCUS_RING } from "./inputs";
-import { CHART_DRAW_MS, EASE_OUT_EXPO, FADE, RISE, useEntrance, type Entrance } from "./motion";
-import { QuietLine, ShowAll } from "./kit";
+import { EASE_OUT_EXPO, GROW_X, RISE, useEntrance } from "./motion";
+import { Frame, QuietLine, ShowAll, useOpenUrl } from "./kit";
 import { Button } from "@bb-plugins/ui/button";
 import { Badge } from "@bb-plugins/ui/badge";
 import { Item, ItemGroup } from "@bb-plugins/ui/item";
@@ -61,8 +60,6 @@ const STATUS_ROWS = 30;
 /** Labels a card shows before "+N". */
 const CARD_LABELS = 3;
 
-const GROW_X: Entrance = { keyframes: [{ transform: "scaleX(0)" }, { transform: "scaleX(1)" }], duration: CHART_DRAW_MS };
-
 const ACCENT_BG = "bg-[var(--color-timeline-accent,var(--primary))]";
 const ACCENT_TEXT = "text-[var(--color-timeline-accent,var(--primary))]";
 
@@ -74,31 +71,6 @@ const SMALL_PROSE =
 function useToday(): number {
   const [today] = useState(() => localDay(new Date()));
   return today;
-}
-
-/** Opens `href` through the runtime's OpenUrl action, which owns the scheme check and the user's browser choice. */
-function useOpenUrl(): (href: string) => void {
-  const { run } = useUiRuntime();
-  return (href) => void run([{ kind: "action", type: "openUrl", url: href }]);
-}
-
-/** The outermost component draws the frame; inside a Card it sits flat. */
-function Frame({ label, children }: { label: string; children: ReactNode }) {
-  const depth = useContext(CardDepthContext);
-  const fade = useEntrance<HTMLDivElement>(FADE);
-  const body = (
-    <div ref={fade} className="@container flex min-w-0 flex-col gap-3">
-      {children}
-    </div>
-  );
-  if (depth > 0) return <div aria-label={label} className="min-w-0 text-sm text-foreground">{body}</div>;
-  return (
-    <CardDepthContext value={1}>
-      <section aria-label={label} className="min-w-0 text-sm text-foreground">
-        {body}
-      </section>
-    </CardDepthContext>
-  );
 }
 
 function Heading({ title, meta }: { title: string; meta: ReactNode }) {
@@ -1095,10 +1067,8 @@ const STRIP_FILL: Record<Health, string> = {
   done: TONE_DOT.info,
 };
 
-const FILL: Entrance = { keyframes: [{ transform: "scaleX(0)" }, { transform: "scaleX(1)" }], duration: CHART_DRAW_MS };
-
 function HealthBar({ item }: { item: HealthItem }) {
-  const fill = useEntrance<HTMLDivElement>(FILL);
+  const fill = useEntrance<HTMLDivElement>(GROW_X);
   if (item.progress === null) return <span className="text-xs leading-5 text-muted-foreground/70">—</span>;
   const tone = item.status === null ? "neutral" : HEALTH_TONE[item.status];
   return (

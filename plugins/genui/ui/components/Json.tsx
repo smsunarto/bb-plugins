@@ -2,13 +2,14 @@
 // scalars coloured by type, every value and path one click (or key) from the
 // clipboard. Rows follow the ARIA tree pattern with one roving tab stop; only
 // open containers render children, and long ones page in a hundred at a time.
-import { useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
+import { useMemo, useState, type KeyboardEvent, type MouseEvent } from "react";
 import type { Value } from "../../core/types";
 import { Icon } from "@bb-plugins/ui/icon";
 import { cn } from "@/lib/utils";
 import { useUiRuntime } from "../runtime";
 import { formatNumber, optionalText, type Props } from "../values";
 import { FOCUS_RING } from "./inputs";
+import { TREE_INDENT, TreeChevron, TreeIndentGuides, useTreeFocus } from "./kit";
 import {
   CHILD_PAGE,
   copyText,
@@ -24,12 +25,8 @@ import { FADE, SMOOTH_HEIGHT_CLASS, useEntrance, useSmoothHeight } from "./motio
 import { ShareActionButton } from "../share";
 import { IconButton } from "./iconButton";
 
-/** Per tree level, in px. */
-const INDENT = 16;
 /** Row padding before the chevron, in px. */
 const ROW_PAD = 8;
-/** Half the 14px chevron slot: where a level's guide line runs. */
-const GUIDE_OFFSET = ROW_PAD + 7;
 
 /** Scalar colours by type; containers draw their own brackets. */
 const SCALAR_CLASS: Record<JsonKind, string> = {
@@ -101,8 +98,6 @@ export function Json({ props }: { props: Props }) {
   const [open, setOpen] = useState<ReadonlyMap<string, boolean>>(new Map());
   const [pages, setPages] = useState<ReadonlyMap<string, number>>(new Map());
   const [fullStrings, setFullStrings] = useState<ReadonlySet<string>>(new Set());
-  const [focused, setFocused] = useState<string | null>(null);
-  const rowRefs = useRef(new Map<string, HTMLDivElement>());
 
   // A lone container under the root (and down) opens by default; the user's own toggles win.
   const defaults = useMemo(() => defaultOpen(value), [value]);
@@ -111,7 +106,7 @@ export function Json({ props }: { props: Props }) {
   // `open`, `pages` and the defaults are the only inputs besides the value.
   const rows = useMemo(() => visibleRows(value, isOpen, shown), [value, open, pages, defaults]);
   const rootKind = jsonKind(value);
-  const tabStop = rows.some((row) => row.id === focused) ? focused : (rows[0]?.id ?? null);
+  const { focused, setFocused, tabStop, rowRef, focusRow, moveFocus } = useTreeFocus(rows, (row) => row.id);
 
   const copy = (text: string) => void run([{ kind: "action", type: "copy", text }]);
   const setRowOpen = (id: string, next: boolean) => setOpen((previous) => new Map(previous).set(id, next));
@@ -123,11 +118,6 @@ export function Json({ props }: { props: Props }) {
     });
   const showMore = (row: Extract<JsonRow, { type: "more" }>) =>
     setPages((previous) => new Map(previous).set(row.parent, row.shown + CHILD_PAGE));
-  const focusRow = (row: JsonRow | undefined) => {
-    if (row === undefined) return;
-    setFocused(row.id);
-    rowRefs.current.get(row.id)?.focus();
-  };
 
   const activate = (row: JsonRow) => {
     if (row.type === "more") showMore(row);
@@ -144,20 +134,12 @@ export function Json({ props }: { props: Props }) {
       event.preventDefault();
       return;
     }
+    if (moveFocus(event.key, index)) {
+      event.preventDefault();
+      return;
+    }
     const container = row.type === "value" && row.children > 0;
     switch (event.key) {
-      case "ArrowDown":
-        focusRow(rows[index + 1]);
-        break;
-      case "ArrowUp":
-        focusRow(rows[index - 1]);
-        break;
-      case "Home":
-        focusRow(rows[0]);
-        break;
-      case "End":
-        focusRow(rows[rows.length - 1]);
-        break;
       case "ArrowRight": {
         const next = rows[index + 1];
         if (container && !isOpen(row.id)) setRowOpen(row.id, true);
@@ -233,10 +215,7 @@ export function Json({ props }: { props: Props }) {
             return (
               <div
                 key={row.id}
-                ref={(element) => {
-                  if (element === null) rowRefs.current.delete(row.id);
-                  else rowRefs.current.set(row.id, element);
-                }}
+                ref={rowRef(row.id)}
                 role="treeitem"
                 aria-level={row.depth + 1}
                 aria-setsize={row.type === "value" ? row.siblings : undefined}
@@ -251,24 +230,11 @@ export function Json({ props }: { props: Props }) {
                 className={cn(
                   "group relative flex min-h-6 min-w-0 shrink-0 cursor-pointer items-start gap-1 max-md:items-center pointer-coarse:items-center max-md:min-h-11 pointer-coarse:min-h-11 pr-1 hover:bg-muted/60 focus-visible:bg-muted/60 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring",
                 )}
-                style={{ paddingLeft: row.depth * INDENT + ROW_PAD }}
+                style={{ paddingLeft: row.depth * TREE_INDENT + ROW_PAD }}
               >
-                {Array.from({ length: row.depth }, (_, level) => (
-                  <span
-                    key={level}
-                    aria-hidden
-                    className="pointer-events-none absolute inset-y-0 w-px bg-border"
-                    style={{ left: level * INDENT + GUIDE_OFFSET }}
-                  />
-                ))}
+                <TreeIndentGuides depth={row.depth} rowPad={ROW_PAD} />
                 <span aria-hidden className="flex h-6 w-3.5 shrink-0 items-center justify-center text-muted-foreground">
-                  {container ? (
-                    <Icon
-                      name="ChevronRight"
-                      aria-hidden
-                      className={cn("size-3 transition-transform duration-150 motion-reduce:transition-none", rowOpen && "rotate-90")}
-                    />
-                  ) : null}
+                  {container ? <TreeChevron open={rowOpen} /> : null}
                 </span>
                 {row.type === "more" ? (
                   <span className="py-0.5 font-sans text-xs text-muted-foreground group-hover:text-foreground">

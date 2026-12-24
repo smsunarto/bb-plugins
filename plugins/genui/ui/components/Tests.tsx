@@ -2,22 +2,19 @@
 // failure open with its message and the frame that matters, and the tests
 // that passed or were skipped folded by file or suite. Built for real runs:
 // collapsed groups mount nothing, and long lists page in with "N more".
-import { createContext, useContext, useId, useMemo, useState, type ReactNode } from "react";
-import { toast } from "sonner";
+import { useContext, useMemo, useState, type ReactNode } from "react";
 import { Icon } from "@bb-plugins/ui/icon";
 import { cn } from "@/lib/utils";
 import {
   ansiLines,
   commonDirectory,
   countsText,
-  displayPath,
   firstAppFrame,
   formatDuration,
   groupTests,
   readTestRun,
   libraryFrame,
   stripAnsi,
-  workspacePath,
   type AnsiColor,
   type AnsiSegment,
   type StackFrame,
@@ -28,9 +25,9 @@ import {
 import { CardDepthContext, useUiRuntime } from "../runtime";
 import { formatNumber, optionalText, type Props } from "../values";
 import { ErrorLine } from "./display";
-import { useWorkspaceRoot } from "./kit";
+import { Chevron, Disclosure as KitDisclosure, ReportPathsContext, useFileOpener, useShownPath, useWorkspaceRoot } from "./kit";
 import { CAPTION, FOCUS_RING } from "./inputs";
-import { CHART_DRAW_MS, FADE, RISE, SMOOTH_HEIGHT_CLASS, useEntrance, useSmoothHeight, type Entrance } from "./motion";
+import { FADE, GROW_X, RISE, useEntrance } from "./motion";
 import { Button } from "@bb-plugins/ui/button";
 import { IconButton, WithTooltip } from "./iconButton";
 import { Badge } from "@bb-plugins/ui/badge";
@@ -44,8 +41,6 @@ const TEST_PAGE = 100;
 /** Lines of a failure message shown before "N more lines". */
 const MESSAGE_LINES = 40;
 
-const GROW_X: Entrance = { keyframes: [{ transform: "scaleX(0)" }, { transform: "scaleX(1)" }], duration: CHART_DRAW_MS };
-
 const ANSI_CLASS: Record<AnsiColor, string> = {
   red: "text-destructive",
   green: "text-success",
@@ -56,22 +51,12 @@ const ANSI_CLASS: Record<AnsiColor, string> = {
   dim: "text-muted-foreground",
 };
 
-/** How paths read and open in this run. */
-interface Paths {
-  readonly root: string | null;
-  readonly common: string;
-}
-
-const PathsContext = createContext<Paths>({ root: null, common: "" });
-
 /** A `file:line` that opens the file in BB where it can, else plain text. */
 function FileLink({ path, line, className }: { path: string; line: number | null; className?: string }) {
-  const { openFile } = useUiRuntime();
-  const { root, common } = useContext(PathsContext);
-  const shown = displayPath(path, root, common);
+  const shown = useShownPath()(path);
   const label = line === null ? shown : `${shown}:${line}`;
-  const target = workspacePath(path, root);
-  if (openFile === null || target === null) {
+  const file = useFileOpener(path);
+  if (file === null) {
     return (
       <span className={cn("min-w-0 truncate font-mono text-[11px]", className)} title={path}>
         {label}
@@ -79,27 +64,21 @@ function FileLink({ path, line, className }: { path: string; line: number | null
     );
   }
   return (
-    <WithTooltip tip={`Open ${target}`}>
-    <button
-      type="button"
-      onClick={async (event) => {
-        event.stopPropagation();
-        let opened = false;
-        try {
-          opened = await openFile(target, line ?? undefined);
-        } catch {
-          opened = false;
-        }
-        if (!opened) toast.error(`Couldn't open ${target}`);
-      }}
-      className={cn(
-        "min-w-0 cursor-pointer truncate rounded-sm text-left font-mono text-[11px] text-primary underline-offset-2 hover:underline",
-        FOCUS_RING,
-        className,
-      )}
-    >
-      {label}
-    </button>
+    <WithTooltip tip={`Open ${file.target}`}>
+      <button
+        type="button"
+        onClick={(event) => {
+          event.stopPropagation();
+          void file.open(line);
+        }}
+        className={cn(
+          "min-w-0 cursor-pointer truncate rounded-sm text-left font-mono text-[11px] text-primary underline-offset-2 hover:underline",
+          FOCUS_RING,
+          className,
+        )}
+      >
+        {label}
+      </button>
     </WithTooltip>
   );
 }
@@ -115,19 +94,6 @@ function StatusMark({ status, className }: { status: TestCase["status"]; classNa
     <svg viewBox="0 0 16 16" aria-hidden className={cn("size-3.5 shrink-0 text-muted-foreground", className)}>
       <circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" strokeWidth="1.5" strokeDasharray="2.6 2.1" />
     </svg>
-  );
-}
-
-function Chevron({ open }: { open: boolean }) {
-  return (
-    <Icon
-      name="ChevronRight"
-      aria-hidden
-      className={cn(
-        "size-3.5 shrink-0 text-muted-foreground transition-transform duration-200 group-hover:text-foreground motion-reduce:transition-none",
-        open && "rotate-90",
-      )}
-    />
   );
 }
 
@@ -174,7 +140,7 @@ type MessageItem = { readonly type: "line"; readonly index: number; readonly lin
  * runtime frames folded into one row that opens on click.
  */
 function Message({ text }: { text: string }) {
-  const { root, common } = useContext(PathsContext);
+  const { root, common } = useContext(ReportPathsContext);
   const base = root !== null ? `${root.replace(/\/+$/, "")}/` : common;
   const [all, setAll] = useState(false);
   const [unfolded, setUnfolded] = useState<ReadonlySet<number>>(new Set());
@@ -269,23 +235,13 @@ function Message({ text }: { text: string }) {
 
 /** An icon that opens a frame's file, where BB can open it; nothing elsewhere (the line already names it). */
 function OpenFrame({ path, line }: { path: string; line: number }) {
-  const { openFile } = useUiRuntime();
-  const { root } = useContext(PathsContext);
-  const target = workspacePath(path, root);
-  if (openFile === null || target === null) return null;
+  const file = useFileOpener(path);
+  if (file === null) return null;
   return (
     <IconButton
-      label={`Open ${target} at line ${line}`}
-      tooltip={`Open ${target}:${line}`}
-      onClick={async () => {
-        let opened = false;
-        try {
-          opened = await openFile(target, line ?? undefined);
-        } catch {
-          opened = false;
-        }
-        if (!opened) toast.error(`Couldn't open ${target}`);
-      }}
+      label={`Open ${file.target} at line ${line}`}
+      tooltip={`Open ${file.target}:${line}`}
+      onClick={() => void file.open(line)}
       className="-my-[3px] size-5"
     >
       <Icon name="FileText" className="size-3" />
@@ -309,36 +265,11 @@ function Disclosure({
   children: () => ReactNode;
   className?: string;
 }) {
-  const id = useId();
   const [open, setOpen] = useState(defaultOpen);
-  const [mounted, setMounted] = useState(defaultOpen);
-  if (open && !mounted) setMounted(true);
-  const { outer, inner } = useSmoothHeight<HTMLDivElement, HTMLDivElement>();
   return (
-    <div ref={outer} className={cn("min-w-0", SMOOTH_HEIGHT_CLASS, className)}>
-      <div ref={inner} className="flex min-w-0 flex-col">
-        <button
-          type="button"
-          id={`${id}-header`}
-          aria-expanded={open}
-          aria-controls={`${id}-body`}
-          aria-label={label}
-          onClick={() => setOpen((value) => !value)}
-          className={cn("group flex w-full min-w-0 cursor-pointer items-start gap-2 rounded-md text-left max-md:items-center pointer-coarse:items-center max-md:min-h-11 pointer-coarse:min-h-11 touch-manipulation", FOCUS_RING)}
-        >
-          {header(open)}
-        </button>
-        <div
-          id={`${id}-body`}
-          role="region"
-          aria-labelledby={`${id}-header`}
-          hidden={!open}
-          className={cn("min-w-0 flex-col", open ? "flex" : "hidden")}
-        >
-          {mounted ? children() : null}
-        </div>
-      </div>
-    </div>
+    <KitDisclosure open={open} onToggle={() => setOpen((value) => !value)} header={header(open)} label={label} className={className}>
+      {children}
+    </KitDisclosure>
   );
 }
 
@@ -357,10 +288,10 @@ function Detail({ detail }: { detail: string | null }) {
 function Failure({ test }: { test: TestCase }) {
   const rise = useEntrance<HTMLLIElement>(RISE);
   const { run } = useUiRuntime();
-  const { root, common } = useContext(PathsContext);
+  const shownPath = useShownPath();
   const suite = test.suite !== null && test.suite !== test.file ? test.suite : null;
   const copy = () => {
-    const where = test.file === null ? "" : `\n${displayPath(test.file, root, common)}${test.line === null ? "" : `:${test.line}`}`;
+    const where = test.file === null ? "" : `\n${shownPath(test.file)}${test.line === null ? "" : `:${test.line}`}`;
     const message = test.message === null ? "" : `\n\n${stripAnsi(test.message)}`;
     void run([{ kind: "action", type: "copy", text: `${test.name}${where}${message}` }]);
   };
@@ -502,8 +433,8 @@ function GroupTests({ tests }: { tests: readonly TestCase[] }) {
 
 function Group({ group }: { group: TestGroup }) {
   const rise = useEntrance<HTMLLIElement>(RISE);
-  const { root, common } = useContext(PathsContext);
-  const label = group.file !== null && group.label === group.file ? displayPath(group.file, root, common) : group.label;
+  const shownPath = useShownPath();
+  const label = group.file !== null && group.label === group.file ? shownPath(group.file) : group.label;
   const status = group.counts.passed > 0 ? "passed" : "skipped";
   const summary = countsText(group.counts);
   return (
@@ -657,7 +588,7 @@ export function Tests({ props }: { props: Props }) {
         <p className="m-0 text-xs leading-5 text-muted-foreground">No tests ran.</p>
       </div>
     ) : (
-      <PathsContext value={paths}>
+      <ReportPathsContext value={paths}>
         <div className="flex min-w-0 flex-col gap-4">
           <Summary run={run} title={title} />
           {failures.length > 0 ? <Failures failures={failures} /> : null}
@@ -665,7 +596,7 @@ export function Tests({ props }: { props: Props }) {
             <Groups groups={groups} heading={failures.length > 0 ? "Passed and skipped" : run.counts.skipped > 0 ? "By file" : "Passed"} />
           ) : null}
         </div>
-      </PathsContext>
+      </ReportPathsContext>
     );
   if (depth > 0)
     return (

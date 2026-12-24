@@ -17,7 +17,7 @@ import { TONE_STROKE } from "./chartKit";
 import { ErrorLine } from "./display";
 import { WithTooltip } from "./iconButton";
 import { ActionHint, FOCUS_RING } from "./inputs";
-import { CHART_DRAW_MS, SMOOTH_HEIGHT_CLASS, useEntrance, useSmoothHeight, type Entrance } from "./motion";
+import { GROW_X, SMOOTH_HEIGHT_CLASS, useEntrance, useSmoothHeight } from "./motion";
 import { Frame, gridLines, Heading, Quiet, useOpenUrl } from "./kit";
 import { useReviewLinks } from "../reviewLinks";
 
@@ -26,8 +26,6 @@ const ROW_PAGE = 60;
 /** Indent per nesting level, capped so deep traces keep room for their names. */
 const INDENT_PX = 12;
 const MAX_INDENT_LEVELS = 6;
-
-const GROW_X: Entrance = { keyframes: [{ transform: "scaleX(0)" }, { transform: "scaleX(1)" }], duration: CHART_DRAW_MS };
 
 const PHASE_COLOR: Record<PhaseName, string> = {
   blocked: "color-mix(in oklab, var(--muted-foreground) 40%, var(--background))",
