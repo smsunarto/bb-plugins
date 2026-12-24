@@ -239,7 +239,8 @@ function useOneClickShip(
     } catch (error) {
       onFailed(`Couldn’t ship: ${(error as Error).message}`);
     } finally {
-      setShipping((cur) => new Set([...cur].filter((id) => !askIds.includes(id))));
+      const done = new Set(askIds);
+      setShipping((cur) => new Set([...cur].filter((id) => !done.has(id))));
     }
   };
   return { ship, shipping, stops, said };
