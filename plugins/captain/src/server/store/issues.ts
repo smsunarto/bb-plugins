@@ -1,4 +1,3 @@
-import { PREVIEW_FAILED } from "../../contract/preview.ts";
 import { activeIssueThreadSql } from "./issue-thread-status.ts";
 import { referenceColumns, sqlOps } from "./references.ts";
 import { parseRole, type Role } from "../roles.ts";
@@ -151,35 +150,6 @@ const issueThreadValues = (b: IssueThread) => [
   b.bbProjectId ?? null,
 ];
 
-function evidenceFailures(raw: string | null | undefined): Record<string, string> {
-  if (!raw) return {};
-  if (!raw.startsWith('{"')) return { metadata: raw };
-  // Earlier builds stored a single plain-text failure.
-  try {
-    return JSON.parse(raw) as Record<string, string>;
-  } catch {
-    return { metadata: raw };
-  }
-}
-
-function evidenceQueries({ all, get }: Pick<ReturnType<typeof sqlOps>, "all" | "get">) {
-  return {
-    failedEvidence: () =>
-      all<{ id: number; token: string | null; error: string }>(
-        "SELECT id,lookup_token AS token,evidence_error AS error FROM crew_reports INDEXED BY report_evidence_error WHERE evidence_error IS NOT NULL",
-        [],
-      ).map((row) => ({
-        id: row.id,
-        token: row.token,
-        failures: evidenceFailures(row.error),
-      })),
-    reportPayload: (id: string) =>
-      get<{ body: string }>(
-        "SELECT json_extract(payload_json, '$.body') AS body FROM write_intents WHERE operation_id=?",
-        [id],
-      )?.body,
-  };
-}
 function reportTables(
   db: Database,
   { run, get, all }: ReturnType<typeof sqlOps>,
@@ -197,10 +167,13 @@ function reportTables(
   ]);
   db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS report_token ON crew_reports(lookup_token);
  CREATE INDEX IF NOT EXISTS report_evidence_error ON crew_reports(captain_id) WHERE evidence_error IS NOT NULL;
- CREATE INDEX IF NOT EXISTS report_files ON crew_reports(captain_id,created_at) WHERE notify=1 AND declared IS NOT NULL;
+ DROP INDEX IF EXISTS report_files;
  CREATE UNIQUE INDEX IF NOT EXISTS report_submission ON crew_reports(submission);
  CREATE TABLE IF NOT EXISTS pending_reports(submission TEXT PRIMARY KEY, prior TEXT NOT NULL);
- UPDATE crew_reports SET lookup_token=lower(hex(randomblob(16))) WHERE lookup_token IS NULL;`);
+ UPDATE crew_reports SET lookup_token=lower(hex(randomblob(16))) WHERE lookup_token IS NULL;
+ -- Builds before BBP-162 kept a failure for each file too, for the previews they showed.
+ UPDATE crew_reports SET evidence_error=json_extract(evidence_error,'$.metadata')
+  WHERE evidence_error LIKE '{"%' AND json_valid(evidence_error);`);
   const cols = `report_hash AS bodyHash,declared,lookup_token AS token,id, thread_id AS threadId, ${idColumn} AS taskId, ${keyColumn} AS taskKey,
     ${commentColumn} AS commentId, first_line AS firstLine, notify, created_at AS createdAt,
     delivery_state AS deliveryState, delivery_reason AS deliveryReason,
@@ -228,18 +201,6 @@ function reportTables(
     `SELECT id FROM crew_reports WHERE ${pendingWake} AND next_attempt_at >= 0 ORDER BY next_attempt_at LIMIT 1`,
   );
   return {
-    evidenceFor(captainId: string, task: string | null, issueId: string | undefined, at: number) {
-      if (!task || (idColumn === "linear_issue_id" && !issueId)) return undefined;
-      const rows = all<{ token: string; id: string }>(
-        `SELECT lookup_token AS token,files.value AS id
-         FROM crew_reports r,json_each(CASE WHEN json_valid(r.declared) THEN r.declared END) files
-         WHERE captain_id=? AND ${issueId ? idColumn : keyColumn}=? AND notify=1
-           AND declared IS NOT NULL AND created_at<=? AND files.type='text'
-         ORDER BY created_at DESC,r.id DESC,files.key LIMIT 12`,
-        [captainId, issueId ?? task, at],
-      );
-      return rows.length ? rows : undefined;
-    },
     latestReviewReport(captainId: string, taskId: string, threadId: string) {
       return get<RawReport>(
         `${from} AND captain_id=? AND ${idColumn}=? AND thread_id=? AND notify=1 ORDER BY id DESC LIMIT 1`,
@@ -267,33 +228,17 @@ function reportTables(
     finishReport(key: string) {
       run("DELETE FROM pending_reports WHERE submission=?", [key]);
     },
-    // Each check owns one failure. Only a repeat of that same check can clear it.
-    evidenceError(id: number, error: string | null, check = "metadata"): boolean {
-      const prior = get<{ error: string | null }>(
-        "SELECT evidence_error AS error FROM crew_reports WHERE id=?",
-        [id],
-      )?.error;
-      if (!prior && !error) return false;
-      const failures = evidenceFailures(prior);
-      if (error === null) delete failures[check];
-      else failures[check] = error;
-      const next = Object.keys(failures).length ? JSON.stringify(failures) : null;
-      if (prior === next) return false;
-      return run("UPDATE crew_reports SET evidence_error=? WHERE id=?", [next, id]).changes > 0;
-    },
-    ...evidenceQueries({ all, get }),
+    evidenceError: (id: number, error: string | null): boolean =>
+      run("UPDATE crew_reports SET evidence_error=? WHERE id=? AND evidence_error IS NOT ?", [
+        error,
+        id,
+        error,
+      ]).changes > 0,
     missingEvidence: (captainId: string) =>
       all<RawReport & { error: string }>(
         `SELECT ${cols}, evidence_error AS error FROM crew_reports WHERE ${idColumn} IS NOT NULL AND captain_id=? AND evidence_error IS NOT NULL`,
         [captainId],
-      ).map((row) => {
-        // Each preview keeps its own reason; the banner says one thing for all of them.
-        const messages = Object.entries(evidenceFailures(row.error)).map(([check, error]) =>
-          check.startsWith("preview:") ? PREVIEW_FAILED : error,
-        );
-        row.error = [...new Set(messages)].join(" ");
-        return row;
-      }),
+      ),
     reportsByComment: (commentIds: readonly string[]): Map<string, CrewReport> =>
       new Map(
         byComment.all(idList(commentIds)).map((row) => [row.commentId ?? "", toCrewReport(row)]),

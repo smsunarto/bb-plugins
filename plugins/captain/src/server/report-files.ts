@@ -1,20 +1,9 @@
-import {
-  captainFile,
-  authorized,
-  evidenceRecord,
-  localEvidence,
-  mimeFor,
-  raster,
-  readEvidence,
-} from "./evidence-store.ts";
+import { localEvidence, mimeFor, raster } from "./evidence-store.ts";
+import { imageInfo, reportImage } from "./item-images.ts";
 import { z } from "zod";
 import { createHash } from "node:crypto";
-import { PREVIEW_LIMIT } from "../contract/preview.ts";
-import type { Evidence, EvidenceRef } from "../contract/queue.ts";
-
 import { tasksFor, type TasksAttachment } from "./tasks-client.ts";
 import type { CommandDeps } from "./commands/deps.ts";
-import { parseColumn } from "./store/references.ts";
 import { refuseWith } from "./output.ts";
 
 // Local Tasks adds dimensions only at unsized inline attachment destinations.
@@ -107,67 +96,41 @@ function resolveAttachment(row: ReportRow, files: TasksAttachment[], id: string)
   return describe(matches[0]!);
 }
 
-export function readReport(deps: ReportDeps, captainId: string, token: string) {
-  return loadReport(deps, captainId, token, deps.store.evidenceError);
-}
-
-async function loadReport(
-  deps: ReportDeps,
-  captainId: string,
-  token: string,
-  evidenceError: ReportDeps["store"]["evidenceError"],
-  requestedId?: string,
-) {
+export async function readReport(deps: ReportDeps, captainId: string, token: string) {
   const row = deps.store.reportByToken(captainId, token);
   if (!row)
     refuseWith(
       "Missing or unknown report token. A legacy wake without a token is ambiguous.",
       "check reports[] by thread and comment ID with bb captain task show <key> --json",
     );
-
-  // A preview owns only its metadata check, including transient reads of the report.
-  const check = requestedId === undefined ? "metadata" : "metadata:" + requestedId;
   const failed = (error: unknown): never => {
     const reason = error instanceof Error ? error.message : "Report evidence unavailable";
-    // Never persist a caller-supplied key unless the submission declared it.
-    if (
-      requestedId === undefined ||
-      (row.declared && parseColumn(row.declared, z.array(z.string()))?.includes(requestedId))
-    )
-      evidenceError(row.id, reason, check);
+    deps.store.evidenceError(row.id, reason);
     refuseWith(reason, "restore the attachment and retry bb captain report show " + token);
   };
   const { body, ids, files, commentId } = await verifyReport(deps, captainId, row).catch(failed);
-  if (requestedId !== undefined && !ids.includes(requestedId))
-    throw new Error("Attachment not in this report");
-  const selected = requestedId === undefined ? ids : [requestedId];
-  const mirrored = new Map<string, ReturnType<typeof describe>>();
-  if (!deps.store.native && requestedId === undefined) {
-    for (const id of selected) {
-      const local = await localEvidence(deps.bb, token, id);
-      if (local) {
-        const file = describe({
-          id,
-          fileName: local.fileName,
-          mime: local.mime,
-          sizeBytes: local.size,
-          isImage: local.isImage,
-        });
-        file.fetch = evidenceUrl(captainId, token, id);
-        mirrored.set(id, file);
-      }
-    }
+  const attachments = [];
+  for (const id of ids) {
+    const local = await localEvidence(deps.bb, token, id);
+    const file =
+      local && !deps.store.native
+        ? {
+            ...describe({
+              id,
+              fileName: local.fileName,
+              mime: local.mime,
+              sizeBytes: local.size,
+              isImage: local.isImage,
+            }),
+            fetch: evidenceUrl(captainId, token, id),
+          }
+        : attempt(() => resolveAttachment(row, files, id), failed);
+    // Only a file Captain still holds can go into an item's text.
+    const markdown =
+      local && imageInfo(local.bytes) ? { markdown: reportImage(token, id, local.fileName) } : {};
+    attachments.push({ ...file, ...markdown });
   }
-  const attachments = selected.map((id) => {
-    try {
-      const local = mirrored.get(id);
-      if (local) return local;
-      return resolveAttachment(row, files, id);
-    } catch (error) {
-      return failed(error);
-    }
-  });
-  if (row.evidenceError) evidenceError(row.id, null, check);
+  deps.store.evidenceError(row.id, null);
   return {
     token,
     taskId: row.taskId,
@@ -179,101 +142,13 @@ async function loadReport(
   };
 }
 
-function evidenceUrl(captainId: string, token: string, id: string) {
-  return "/api/v1/plugins/captain/http/evidence?" + new URLSearchParams({ captainId, token, id });
-}
-async function unavailableFile(deps: ReportDeps, captainId: string, row: ReportRow, id: string) {
-  const body = deps.store.native
-    ? row.commentId
-      ? deps.store.reportPayload(row.commentId)
-      : null
-    : await verifyReport(deps, captainId, row).then(
-        (r) => r.body,
-        () => null,
-      );
-  const fileName =
-    body?.match(new RegExp("^[ \t]*Attachments:[ \t]*" + id + "[ \t]+([^\r\n]+)", "mu"))?.[1] ?? id;
-  return {
-    kind: "file",
-    fileName,
-    mime: mimeFor(fileName),
-    size: null,
-    url: null,
-    reason: "unavailable",
-  } as const;
-}
-/**
- * A note's or an ask's files. It describes those that show as chips, so the banner can lay
- * out before it reads any. It drops the files of a report whose declared list does not
- * parse: none of them could load.
- */
-export async function evidenceFiles(
-  deps: ReportDeps,
-  captainId: string,
-  refs: EvidenceRef[] | undefined,
-): Promise<Evidence> {
-  if (!refs) return {};
-  const files = refs.flatMap(({ token, id }) => {
-    const row = authorized(deps.store, captainId, token, id);
-    return row ? [{ row, token, id }] : [];
-  });
-  const chips = files.map(async ({ row, token, id }) => {
-    const file =
-      (await evidenceRecord(deps.bb, token, id)) ??
-      // Only a native report keeps its files' names here once they are gone.
-      (deps.store.native ? await unavailableFile(deps, captainId, row, id) : null);
-    if (!file || ("previewable" in file && file.previewable)) return null;
-    const { fileName, mime, size } = file;
-    return { fileName, mime, size };
-  });
-  return {
-    evidence: files.map(({ token, id }) => ({ token, id })),
-    evidenceChips: await Promise.all(chips),
-  };
-}
-/** A damaged image is still an image to the banner, so it keeps its saved failure and a Retry. */
-function shownFile(stored: Awaited<ReturnType<typeof readEvidence>>, owned: boolean) {
-  return stored?.state === "intact" || (owned && stored?.previewable) ? stored : undefined;
-}
-export async function previewFile(
-  deps: ReportDeps,
-  input: { captainId: string; token: string; id: string },
-  evidenceError = deps.store.evidenceError,
-) {
-  const { captainId, token, id } = input;
-  const row = authorized(deps.store, captainId, token, id);
-  if (!row) throw new Error("Attachment not in this report");
-  const owned = captainFile(deps.store.native, id);
-  const stored = await readEvidence(deps.bb, token, id);
-  const local = shownFile(stored, owned);
-  const clear = (key: string) => {
-    if (row.evidenceError) evidenceError(row.id, null, key + ":" + id);
-  };
-  if (local || owned) {
-    clear("metadata");
-    clear("download");
+function attempt<T>(run: () => T, failed: (error: unknown) => never) {
+  try {
+    return run();
+  } catch (error) {
+    return failed(error);
   }
-  if (!local && owned) {
-    clear("preview");
-    return unavailableFile(deps, captainId, row, id);
-  }
-  const file =
-    local ?? (await loadReport(deps, captainId, token, evidenceError, id)).attachments[0]!;
-  const { fileName, mime, isImage } = file;
-  const size = "size" in file ? file.size : file.sizeBytes;
-  const url = local
-    ? evidenceUrl(captainId, token, id)
-    : "/api/v1/plugins/scott-tasks/http/attachments/download?attachmentId=" +
-      encodeURIComponent(id);
-  if (isImage && raster(mime) && size && size <= PREVIEW_LIMIT)
-    return { kind: "image", fileName, mime, size, url, base64: null } as const;
-  clear("preview");
-  return {
-    kind: "file",
-    fileName,
-    mime,
-    size,
-    url,
-    reason: !isImage || !raster(mime) ? "not-image" : size === null ? "unavailable" : "too-large",
-  } as const;
 }
+
+const evidenceUrl = (captainId: string, token: string, id: string) =>
+  "/api/v1/plugins/captain/http/evidence?" + new URLSearchParams({ captainId, token, id });

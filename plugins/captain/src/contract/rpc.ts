@@ -1,4 +1,4 @@
-import { PREVIEW_LIMIT, previewFailure } from "./preview.ts";
+import { previewFailure } from "./preview.ts";
 import { taskUrlField } from "./task-url.ts";
 /**
  * The app ↔ server contract for the Needs you banner. Reads are tagged; the
@@ -66,7 +66,7 @@ export const ADOPT_TITLE_MAX = 200;
 /** A thread's crew record, for the Adopt menu item: which Captain it is crew of, on a task. */
 export const crewOfTag = (threadId: string) => `crew-of:${threadId}`;
 
-const previewResult = z.strictObject({ captainId: threadId, token: z.string(), id: z.string() });
+const imageResult = z.strictObject({ captainId: threadId, id: z.string().max(64) });
 
 /** Later and Skip may write only these `notices` keys; the check's own keys stay its own. */
 export const DEFERRABLE_KEY = /^(ask|blocked|health):[A-Za-z0-9_:.-]{1,200}$/u;
@@ -719,36 +719,13 @@ export const captainContract = defineRpcContract({
     output: shipReviewResultSchema,
     tags: ({ captainId }) => [asksTag(captainId)],
   },
-  reportPreviewResult: {
-    // A failure without a reason comes from an app bundle older than BBP-157, still open
-    // in some client. Its header checks reject good images, so it is refused.
+  /** Whether the user's browser showed an image of an item's text, and if not, why. */
+  itemImageResult: {
     input: z.discriminatedUnion("loaded", [
-      previewResult.extend({ loaded: z.literal(true) }),
-      previewResult.extend({ loaded: z.literal(false), reason: previewFailure }),
+      imageResult.extend({ loaded: z.literal(true) }),
+      imageResult.extend({ loaded: z.literal(false), reason: previewFailure }),
     ]),
     output: z.null(),
-  },
-  reportPreview: {
-    input: z.strictObject({ captainId: threadId, token: z.string(), id: z.string() }),
-    output: z.discriminatedUnion("kind", [
-      z.object({
-        kind: z.literal("image"),
-        fileName: z.string(),
-        mime: z.enum(["image/png", "image/jpeg", "image/gif", "image/webp"]),
-        size: z.number().int().positive().max(PREVIEW_LIMIT),
-        url: z.string(),
-        // Always null. App bundles from before BBP-157, still open in a client, read it.
-        base64: z.null(),
-      }),
-      z.object({
-        kind: z.literal("file"),
-        fileName: z.string(),
-        mime: z.string(),
-        size: z.number().nullable(),
-        url: z.string().nullable(),
-        reason: z.enum(["not-image", "too-large", "unavailable"]),
-      }),
-    ]),
   },
   /** Fallback whole task title for older ship asks opened before `taskTitle` was stored on `ship_data`. */
   shipTaskTitle: {

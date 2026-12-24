@@ -1,6 +1,5 @@
-import { previewFile } from "./report-files.ts";
 import { expect, test, vi } from "vitest";
-import { writeDrive, crewSpawns, newCaptain } from "../../test/test-host.ts";
+import { writeDrive, crewSpawns, newCaptain, png } from "../../test/test-host.ts";
 import { bound, openTestAsk, refusal, uuid, v2Session } from "../../test/tasks-v2-fake.ts";
 import {
   nativeRounds,
@@ -586,50 +585,15 @@ test("native retries keep the token until tell and verify exact attachment owner
   }
 });
 
-test("native legacy files heal locally and retain exact names", async () => {
-  const { host, dispatch, ok, store, captainId, reloadAndPass } = await setup();
-  const thread = await dispatch("BBP-3");
-  const id = uuid(81);
-  const fileName = "world-18 final pr.json";
-  await ok(
-    ["report", "BBP-3", "--body", "Final: done\nAttachments: " + id + " " + fileName],
-    thread,
-  );
-  const row = store.reportsOfTask(uuid(3))[0]!;
-  const input = { captainId, token: row.token!, id };
-  for (const key of ["metadata", "download"]) store.evidenceError(row.id, "same", key + ":" + id);
-  expect(store.missingEvidence(captainId)[0]?.error).toBe("same");
-  await reloadAndPass();
-  const current = host.server.store;
-  expect(current.missingEvidence(captainId)).toEqual([]);
-  const calls = () =>
-    host
-      .currentHarness()
-      .inspection.sdk.callsTo("plugins.callRpc")
-      .filter(([a]) => (a as { pluginId: string }).pluginId === "linear-agent");
-  await expect(host.callRpc("reportPreview", input)).resolves.toEqual({
-    kind: "file",
-    fileName,
-    mime: "application/json",
-    size: null,
-    url: null,
-    reason: "unavailable",
-  });
-  await host.callRpc("reportPreviewResult", { ...input, loaded: false, reason: "HTTP 404" });
-  expect(current.missingEvidence(captainId)).toEqual([]);
-  expect(calls()).toEqual([]);
-});
-
-test("native attachments upload once and previews need no remote reads", async () => {
+test("native attachments upload once, and report show offers the images among them", async () => {
   let n = 80;
   const calls = vi.fn((method: string) => ({
     ok: true,
     value: method === "dataUpload" ? "https://uploads.linear.app/test" : { id: uuid(++n) },
   }));
-  const { host, dispatch, fail, ok, store, captainId, tasks } = await setup({ linear: calls });
+  const { host, dispatch, fail, ok, store, v2 } = await setup({ linear: calls });
   const thread = await dispatch("BBP-3");
-  const { bb } = host;
-  const bytes = Buffer.from("89504e470d0a1a0a", "hex");
+  const bytes = png();
   host.harness.inspection.sdk.stub("files.read", async ({ path }: { path: string }) => ({
     path,
     sha256: "",
@@ -668,21 +632,19 @@ test("native attachments upload once and previews need no remote reads", async (
   const rows = store.reportsOfTask(uuid(3));
   expect(rows).toHaveLength(1);
   const token = rows[0]!.token!;
-  const load = (i: number) => previewFile({ bb, tasks, store }, { captainId, token, id: uuid(i) });
-  expect(await load(81)).toMatchObject({ kind: "image", base64: null });
-  expect(await load(82)).toMatchObject({ kind: "file", reason: "not-image" });
-  expect(await load(83)).toMatchObject({ kind: "file", reason: "too-large" });
-  for (const i of [81, 82, 83])
-    await host.callRpc("reportPreviewResult", {
-      captainId,
-      token,
-      id: uuid(i),
-      loaded: false,
-      reason: "decode failed",
-    });
-  expect(JSON.parse(store.reportByToken(captainId, token)!.evidenceError!)).toEqual({
-    ["preview:" + uuid(81)]: "Could not load image: decode failed",
-  });
+  v2.attachments.set(
+    uuid(3),
+    ["screen.png", "proof.txt", "big.png"].map((fileName, i) => ({
+      id: uuid(81 + i),
+      fileName,
+      commentId: rows[0]!.commentId,
+    })),
+  );
+  const { stdout } = await ok(["report", "show", token]);
+  expect(stdout.match(/^!\[.*$/gmu)).toEqual([
+    `![screen.png](report:${token}/${uuid(81)})`,
+    `![big.png](report:${token}/${uuid(83)})`,
+  ]);
   expect(calls).not.toHaveBeenCalled();
 });
 test.each(["partial upload", "retry after prune"])("native retention: %s", async (scenario) => {

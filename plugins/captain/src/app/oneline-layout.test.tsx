@@ -27,10 +27,10 @@ import * as A from "../../test/app-fixtures.ts";
 import * as F from "../../test/oneline-fixtures.ts";
 import { openAdopt } from "./adopt.tsx";
 import { observeBannerOverflow } from "./banner.tsx";
-import { shipTitleClipped } from "./ship-ask.tsx";
+import { shipAskTitle, shipTitleClipped } from "./ship-ask.tsx";
 import { revealSnoozed } from "./snooze.tsx";
 
-/** A task key long enough that the ship row's `Open <key>` link must clip on a phone. */
+/** A task key long enough that it must clip on a phone. */
 const LONG_TASK_KEY = "GAMESTUDIOPRODUCTIONMONOREPOFOUNDATIONSAUTHBRIDGE-13700";
 const SHIP_NO_KEY = "Approve deployment of the Convex P0 foundations and auth bridge to production";
 /** An option from before options were capped at 12 columns. */
@@ -128,6 +128,14 @@ const shows = (text: string | RegExp) =>
 const BANNER = PHONE_WIDTH - 32;
 const PANEL = PHONE_WIDTH;
 const { ASK, NOTE, TASK_TITLE, ROUTINES, PRESETS, STEPS, decision, ship, health } = F;
+const LONG_BRANCH = "release/2026-12-captain-banner-images-inline-in-the-text-and-flat-ship";
+const LONG_SHIP: ShipSummary = A.makeShipSummary({
+  targetBranch: LONG_BRANCH,
+  pr: { ...A.makeShipSummary().pr!, number: 1_234_567 },
+  files: Array.from({ length: 128 }, (_, i) => A.fileChange(`src/f${i}.ts`, 1, 1)),
+  totalAdditions: 12_953,
+  totalDeletions: 10_078,
+});
 
 const bSurf = (
   label: string,
@@ -242,8 +250,7 @@ const grouped = {
       task: LONG_TASK_KEY,
       messageSeq: 42,
       captainProjectId: "proj_plugins",
-      evidence: [{ token: "proof", id: "file" }],
-      detail: "The review passed. See the attached evidence for the complete result.",
+      detail: "The review passed. See the report for the complete result.",
     },
   ],
 };
@@ -332,10 +339,21 @@ const SURFACES: Surface[] = [
     crewSession,
   ),
 
-  ...(["unknown", "matched"] as const).map((liveHead) =>
-    bSurf("head " + liveHead, { asks: [ship] }, new RegExp("Head " + liveHead), [], undefined, {
-      shipReview: () => ({ summary: F.failedChecksSummary, liveHead, unavailableReason: null }),
+  bSurf("head unknown", { asks: [ship] }, /Head not checked/u, [], undefined, {
+    shipReview: () => ({
+      summary: F.failedChecksSummary,
+      liveHead: "unknown",
+      unavailableReason: null,
     }),
+  }),
+  // Every name a ship ask shows, longer than its line.
+  bSurf(
+    "ship ask, long names",
+    { asks: [{ ...ship, task: LONG_TASK_KEY, ship: toShipPreview(LONG_SHIP) }] },
+    /PR #1234567/u,
+    [LONG_BRANCH],
+    undefined,
+    { shipReview: () => ({ summary: LONG_SHIP, liveHead: "matched", unavailableReason: null }) },
   ),
   bSurf("grouped", grouped, ASK, [], expandNotes),
   ovSurf(
@@ -361,9 +379,13 @@ const SURFACES: Surface[] = [
     [],
     expandNotes,
   ),
-  bSurf("stale head", { asks: [ship] }, /Head moved/u, [], undefined, {
+  bSurf("stale head", { asks: [ship] }, /PR moved to/u, [], undefined, {
     shipReview: () => ({
-      summary: { ...F.failedChecksSummary, checksStale: true },
+      summary: {
+        ...F.failedChecksSummary,
+        checksStale: true,
+        headMoved: { currentHead: "e".repeat(40), source: "pr" },
+      },
       liveHead: "moved",
       unavailableReason: null,
     }),
@@ -443,7 +465,7 @@ const SURFACES: Surface[] = [
     "ship ask, review link falls back to a long task",
     { asks: [{ ...ship, task: LONG_TASK_KEY, messageSeq: null }] },
     /Convex P0/u,
-    [`Open ${LONG_TASK_KEY}`, LONG_TASK_KEY],
+    [LONG_TASK_KEY],
   ),
   bSurf("an answer sending", { asks: [{ ...decision, answer: TASK_TITLE }] }, /Sending/u, [
     `Answered "${TASK_TITLE.slice(0, 20)}`,
@@ -669,7 +691,7 @@ const SURFACES: Surface[] = [
 ];
 
 /** The reviewer's ship title that Chromium overflows by one pixel at some width. */
-const OFF_BY_ONE = "Ship GAMESTUDIO-137: update release plan audit";
+const OFF_BY_ONE = "update release plan audit";
 const OFF_BY_ONE_KEY = "ship title, off by one";
 
 let tailwindCompiler: ReturnType<typeof compileTailwind> | undefined;
@@ -729,7 +751,7 @@ async function withRenderedPage<T>(
     // The inner preview establishes its scroll boundary before the body measures.
     if (o.html.includes("data-captain-body")) {
       await page.evaluate(
-        `Array.from(document.querySelectorAll("[data-captain-body],[data-captain-footer],[data-plan-preview]")).reverse().forEach(${String(observeBannerOverflow)})`,
+        `Array.from(document.querySelectorAll("[data-captain-body],[data-captain-trouble],[data-captain-footer],[data-plan-preview]")).reverse().forEach(${String(observeBannerOverflow)})`,
       );
       await page.evaluate(
         () =>
@@ -790,7 +812,10 @@ beforeAll(async () => {
   for (const surface of SURFACES) markup.set(surface.name, await surface.html());
   markup.set(
     OFF_BY_ONE_KEY,
-    await capture(renderBanner({ asks: [{ ...ship, text: OFF_BY_ONE }] }), () => shows(OFF_BY_ONE)),
+    await capture(
+      renderBanner({ asks: [{ ...ship, text: `Ship ${ship.task}: ${OFF_BY_ONE}` }] }),
+      () => shows(OFF_BY_ONE),
+    ),
   );
   css = (await compileCss([...markup.values()].join("\n"))) + CONTROLS_CSS;
   browser = await chromium.launch();
@@ -946,6 +971,7 @@ const SHIP_SURFACES = [
   ["banner: ship ask", true],
   ["banner: ship ask, two checks failed", false],
   ["banner: ship ask, preview loading", true],
+  ["banner: ship ask, long names", true],
   ["banner: ship ask, a link leads", true],
   ["Overview tab: a ship ask open", true],
   ["Overview tab: a ship ask with a third option open", true],
@@ -1430,10 +1456,11 @@ describe("ship ask placeholders reserve the loaded height", () => {
     const el = await U.findId(slot, "captain-ship-ask");
     if (state === "loaded")
       await waitFor(() =>
-        expect(el.querySelector("[data-testid=ship-work-summary]")).not.toBeNull(),
+        expect(el.querySelector("[data-testid=ship-checks-badge]")).not.toBeNull(),
       );
-    else await U.findId(slot, "ship-loading");
-    const html = el.outerHTML;
+    else expect(el.getAttribute("aria-busy")).toBe("true");
+    // With the container its rows measure.
+    const html = el.parentElement!.outerHTML;
     cleanup();
     return html;
   }
@@ -1543,150 +1570,298 @@ test.each([390, 1280])(
   },
 );
 
+const SHOT = "The Needs you banner after the fix, with a caption longer than one line of a phone";
+const shot = (id: string, width = 1600, height = 900) =>
+  A.itemImage(id, `${SHOT} ${id}`, width, height, F.CAPTAIN);
+const PAIR = `Before and after, on a phone.\n\n${shot("1")} ${shot("2")}\n\nThe row stays.`;
+/** Every image of the page at its size, with the one failed image's Retry among them. */
+const imageBoxes = (page: Page) =>
+  page.locator("[data-captain-image]").evaluateAll((nodes) =>
+    nodes.map((node) => {
+      const { left, right, top, bottom, width, height } = node.getBoundingClientRect();
+      return { left, right, top, bottom, width, height };
+    }),
+  );
+/** Loads the first image and fails the second for good. */
+async function settleImages(slot: Slot) {
+  vi.spyOn(globalThis, "fetch").mockImplementation(
+    async () => new Response(null, { status: 404, headers: { "Content-Type": "image/png" } }),
+  );
+  fireEvent.load(await slot.findByAltText(`${SHOT} 1`));
+  for (let i = 0; i < 3; i++) {
+    const failing = await slot.findByAltText(`${SHOT} 2`, {}, { timeout: 6_000 });
+    fireEvent.error(failing);
+  }
+  await slot.findByText("Retry");
+}
+
 describe.each([
+  "banner question",
   "banner note",
   "related note",
   "banner ship",
   "overview note",
-  "overview narrow note",
   "overview ship",
-])("%s evidence", (surface) => {
-  test.each([1, 2, 4, 12])("%i tiles fit the touch layout", async (count) => {
-    const evidence = Array.from({ length: count }, (_, i) => ({
-      token: "proof" + i,
-      id: "file" + i,
-    }));
+])("%s images", (surface) => {
+  test("fit a phone and the desktop, loading or not", { timeout: 60_000 }, async () => {
     const overview = surface.startsWith("overview");
     const related = surface === "related note";
-    // The second file fails at once: Captain does not serve its address.
-    const loading = count > 1 ? count - 1 : count;
+    const note = { ...grouped.notes[0]!, noteKind: "blocker" as const, detail: PAIR };
     const queue = surface.endsWith("ship")
-      ? { asks: [{ ...ship, evidence }] }
-      : {
-          asks: related ? grouped.asks : [],
-          notes: [{ ...grouped.notes[0]!, noteKind: "blocker" as const, evidence }],
-        };
-    const reportPreview = vi.fn(({ id }: { id: string }) => ({
-      ...A.previewImage,
-      ...(id === "file1" && { url: "/elsewhere" }),
-    }));
-    const body = await capture(
-      (overview ? renderOverview : renderBanner)(queue, { ...A.previewRpc, reportPreview }),
-      async (slot) => {
-        if (related) await expandNotes();
-        if (overview) {
-          const region = await slot.findByRole("region", { name: "Needs you" });
-          await waitFor(() =>
-            expect(region.querySelector("li button[aria-controls]")).toBeTruthy(),
-          );
-          const row = region.querySelector("li button[aria-controls]")!;
-          if (row.getAttribute("aria-expanded") !== "true") {
-            expect(reportPreview).not.toHaveBeenCalled();
-            fireEvent.click(row);
-          }
-        }
-        await waitFor(() =>
-          expect(slot.getAllByAltText(/^Report evidence/u)).toHaveLength(loading),
-        );
-        slot.getAllByAltText(/^Report evidence/u).forEach((img) => fireEvent.load(img));
-        if (count > 1) await slot.findByText("Retry");
-      },
-    );
-    // A 390px phone leaves 335px inside BB's Overview panel.
-    const narrow = surface === "overview narrow note";
-    const width = narrow ? 335 : overview ? PANEL : BANNER;
+      ? { asks: [{ ...ship, detail: PAIR }] }
+      : surface === "banner question"
+        ? { asks: [{ ...decision, detail: PAIR }] }
+        : { asks: related ? grouped.asks : [], notes: [note] };
+    const render = overview ? renderOverview : renderBanner;
+    const body = await capture(render(queue, A.imageRpc), async (slot) => {
+      if (related) await expandNotes();
+      if (overview) {
+        const region = await slot.findByRole("region", { name: "Needs you" });
+        await waitFor(() => expect(region.querySelector("li button[aria-controls]")).toBeTruthy());
+        const row = region.querySelector("li button[aria-controls]")!;
+        if (row.getAttribute("aria-expanded") !== "true") fireEvent.click(row);
+      }
+      await settleImages(slot);
+    });
     const style = (await compileCss(body)) + CONTROLS_CSS + TOUCH_TYPE;
-    await withRenderedPage(
-      { viewport: { width: 390, height: 1200 }, touch: true, html: pageHtml(style, body, width) },
-      async (page) => {
-        const report = await page.evaluate<OnelineReport>(onelineProbeScript("document.body"));
-        expect([
-          ...report.wrapped,
-          ...report.overflowing,
-          ...report.hardCut,
-          ...report.clipped.filter((x) => !x.reachable),
-        ]).toEqual([]);
-        if (narrow) {
-          const link = page.getByTestId("note-jump-to-message");
-          expect(await link.getAttribute("title")).toBe("Jump to the Captain’s message");
-          const label = link.getByText("Jump to message", { exact: true });
-          expect(
-            await label.evaluate((el) => {
-              const style = getComputedStyle(el);
-              return [
-                style.whiteSpace,
-                style.textOverflow,
-                el.getBoundingClientRect().height <= Math.ceil(parseFloat(style.lineHeight)),
-              ];
-            }),
-          ).toEqual(["nowrap", "ellipsis", true]);
-          expect(
-            await link.evaluate(
-              (el) => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().height >= 44,
-            ),
-          ).toBe(true);
-        }
-        const controls = page.getByRole("button", {
-          name: /^(Retry|Open) evidence/u,
-        });
-        expect(await controls.count()).toBe(count);
-        expect(
-          await controls.evaluateAll((nodes) =>
-            nodes.every((node) => {
-              const box = node.getBoundingClientRect();
-              return (
-                box.height === 64 &&
-                box.width === 64 &&
-                box.left >= 0 &&
-                box.right <= 390 &&
-                node.scrollWidth <= node.clientWidth
-              );
-            }),
-          ),
-        ).toBe(true);
-        expect(
-          await page.locator("body > div").evaluate((el) => el.scrollWidth <= el.clientWidth),
-        ).toBe(true);
-      },
-    );
+    for (const phone of [true, false]) {
+      const width = phone ? (overview ? PANEL : BANNER) : 760;
+      await withRenderedPage(
+        {
+          viewport: { width: phone ? 390 : 1280, height: 1600 },
+          touch: phone,
+          html: pageHtml(style, body, width),
+        },
+        async (page) => {
+          const report = await page.evaluate<OnelineReport>(onelineProbeScript("document.body"));
+          expect([
+            ...report.wrapped,
+            ...report.overflowing,
+            ...report.hardCut,
+            ...report.clipped.filter((item) => !item.reachable),
+          ]).toEqual([]);
+          const boxes = await imageBoxes(page);
+          expect(boxes).toHaveLength(2);
+          const [one, two] = boxes as [(typeof boxes)[0], (typeof boxes)[0]];
+          // The failed image keeps the shape and size it had while it loaded.
+          expect(two.width).toBeCloseTo(one.width, 0);
+          expect(two.height).toBeCloseTo(one.height, 0);
+          expect(one.width / one.height).toBeCloseTo(16 / 9, 1);
+          expect(one.height).toBeLessThanOrEqual(phone ? 112 : 320);
+          for (const box of boxes) expect(box.right).toBeLessThanOrEqual(phone ? 390 : 1280);
+          if (phone) {
+            expect(two.top).toBeGreaterThanOrEqual(one.bottom);
+            expect(one.width).toBeGreaterThan(190);
+          } else {
+            expect(two.top).toBe(one.top);
+            expect(two.left).toBeGreaterThan(one.right);
+            expect(one.height).toBeGreaterThan(150);
+          }
+        },
+      );
+    }
   });
 });
+
+test("a ship ask's facts come before its reason: two lines, or three on a phone", async () => {
+  const detail = `${PAIR}\n\n${"One more line of the reason.\n\n".repeat(12)}`;
+  const body = await capture(renderBanner({ asks: [{ ...ship, detail }] }, A.imageRpc), (slot) =>
+    U.findId(slot, "ship-checks-badge"),
+  );
+  const style = (await compileCss(body)) + CONTROLS_CSS + TOUCH_TYPE;
+  for (const [width, height, lines] of [
+    [1280, 900, 2],
+    [390, 844, 3],
+    [360, 740, 3],
+  ] as const) {
+    await withRenderedPage(
+      {
+        viewport: { width, height },
+        touch: width < 640,
+        html: pageHtml(style, body, Math.min(width - 32, 720)),
+      },
+      async (page) => {
+        const seen = await page.evaluate(() => {
+          const box = (selector: string) =>
+            document.querySelector(selector)!.getBoundingClientRect();
+          const facts = document.querySelector("[data-testid=captain-ship-ask]")!;
+          const middles = [...facts.querySelectorAll("[data-testid], button")]
+            .filter((el) => el.querySelector("[data-testid]") === null)
+            .map((el) => el.getBoundingClientRect())
+            .map((rect) => Math.round((rect.top + rect.height / 2) / 8));
+          return {
+            lines: new Set(middles).size,
+            // Nothing to scroll before the facts are read, and the buttons never move.
+            whole: facts.getBoundingClientRect().bottom <= box("[data-captain-body]").bottom,
+            first: facts.getBoundingClientRect().bottom <= box("[data-captain-prose]").top,
+          };
+        });
+        expect(seen, `${width}`).toEqual({
+          lines,
+          whole: true,
+          first: true,
+        });
+      },
+    );
+  }
+});
+
+/** What bb gives a thread: all of a phone, and under two bars from 768px. */
+const paneOf = (width: number, height: number) => (width < 768 ? height : height - 96);
+const inPane = (body: string, width: number, height: number) =>
+  `<div data-thread-window style="container-type:size;height:${paneOf(width, height)}px">${body}</div>`;
+/** What is left of that above bb's composer while you type, and below a phone's header. */
+const roomOf = (width: number, height: number) =>
+  width < 768 ? Math.max(132, height - 200 - 48) : Math.max(138, paneOf(width, height) - 178);
+const troubled = (over: Partial<typeof F.failedChecksSummary>) => ({
+  ...A.imageRpc,
+  shipReview: () => ({
+    summary: { ...F.failedChecksSummary, ...over },
+    unavailableReason: null,
+  }),
+});
+const SEVERAL = {
+  verdict: "skipped",
+  headMoved: { currentHead: "e".repeat(40), source: "pr" },
+} as const;
+
+test.each([
+  [390, 600],
+  [390, 480],
+  [844, 390],
+  [740, 360],
+] as const)(
+  "at %i × %i, no height hides what is wrong or the answers",
+  { timeout: 60_000 },
+  async (width, height) => {
+    for (const [over, notes] of [
+      [{}, []],
+      [SEVERAL, []],
+      [SEVERAL, [F.note("n9", "result", { task: "BBP-900" })]],
+      [SEVERAL, [F.note("n9", "result", { task: "BBP-900", snoozedUntil: Date.now() + 9e8 })]],
+    ] as const) {
+      const body = await capture(
+        renderBanner({ asks: [{ ...ship, detail: PAIR }], notes: [...notes] }, troubled(over)),
+        (slot) => waitFor(() => U.hasText(U.byId(slot, "ship-checks-badge"), "failed")),
+      );
+      const style = (await compileCss(body)) + CONTROLS_CSS + TOUCH_TYPE;
+      // The sidebar takes its share of a wide screen.
+      const box = width < 768 ? width - 32 : 476;
+      await withRenderedPage(
+        {
+          viewport: { width, height },
+          touch: true,
+          html: pageHtml(style, inPane(body, width, height), box),
+        },
+        async (page) => {
+          const seen = await page.evaluate(() => {
+            const box = (selector: string) =>
+              document.querySelector(selector)!.getBoundingClientRect();
+            const [frame, trouble, footer, ship] = [
+              "[data-testid=captain-needs-you]",
+              "[data-captain-trouble]",
+              "[data-captain-footer]",
+              "[data-captain-ship-answers]",
+            ].map(box) as [DOMRect, DOMRect, DOMRect, DOMRect];
+            return {
+              wrong: trouble.top >= frame.top && trouble.bottom <= footer.top,
+              ship: ship.bottom <= Math.min(footer.bottom, frame.bottom),
+              height: frame.height,
+              lines: trouble.height / 20,
+              title: document.querySelector("[data-captain-title]")?.textContent,
+              body: box("[data-captain-body]").height,
+              fade: document.querySelector<HTMLElement>("[data-captain-trouble]")!.style.maskImage,
+              cut:
+                trouble.height < document.querySelector("[data-captain-trouble]")!.scrollHeight - 1,
+            };
+          });
+          expect(seen).toMatchObject({ wrong: true, ship: true });
+          // The header row says what ships, as the body may have no room for it.
+          const several = notes.some((note) => !note.snoozedUntil);
+          expect(seen.title).toBe(several ? shipAskTitle(ship.text, ship.task) : undefined);
+          if (!several) expect(seen.body).toBeGreaterThanOrEqual(24);
+          expect(seen.lines).toBeGreaterThanOrEqual(1);
+          expect(seen.fade !== "").toBe(seen.cut);
+          expect(seen.height).toBeLessThanOrEqual(roomOf(width, height));
+        },
+      );
+    }
+  },
+);
+
+test("tall, wide and tiny images keep a readable, pressable box", async () => {
+  const sizes = [
+    [780, 1688],
+    [4000, 200],
+    [16, 16],
+    [100, 9000],
+  ] as const;
+  const detail = sizes.map(([w, h], i) => shot(String(i + 1), w, h)).join("\n\n");
+  const body = await capture(
+    renderBanner({ asks: [{ ...decision, detail }] }, A.imageRpc),
+    async (slot) => void (await slot.findByAltText(`${SHOT} 4`)),
+  );
+  const style = (await compileCss(body)) + CONTROLS_CSS + TOUCH_TYPE;
+  await withRenderedPage(
+    { viewport: { width: 390, height: 1600 }, touch: true, html: pageHtml(style, body, BANNER) },
+    async (page) => {
+      const boxes = await imageBoxes(page);
+      expect(boxes.map(({ height }) => Math.round(height))).toEqual([112, 44, 44, 112]);
+      for (const { width, right } of boxes) {
+        expect(width).toBeGreaterThanOrEqual(44);
+        expect(right).toBeLessThanOrEqual(390);
+      }
+    },
+  );
+});
+
+test.each([
+  [1280, 900, 320],
+  [844, 390, 320],
+  [390, 844, 112],
+] as const)(
+  "at %i × %i, an image is %i high however much text comes first",
+  { timeout: 60_000 },
+  async (width, height, tall) => {
+    for (const lines of [0, 1, 40]) {
+      const detail = `${"One more line.\n\n".repeat(lines)}${shot("1")}\n\nThe row stays.`;
+      const queue = {
+        asks: [{ ...decision, detail }],
+        notes: [F.note("n9", "result", { task: "BBP-900" })],
+      };
+      const body = await capture(
+        renderBanner(queue, A.imageRpc),
+        async (slot) => void (await slot.findByAltText(`${SHOT} 1`)),
+      );
+      const style = (await compileCss(body)) + CONTROLS_CSS + TOUCH_TYPE;
+      const box = width < 768 ? width - 32 : 640;
+      await withRenderedPage(
+        {
+          viewport: { width, height },
+          touch: width !== 1280,
+          html: pageHtml(style, inPane(body, width, height), box),
+        },
+        async (page) => {
+          const [image] = await imageBoxes(page);
+          expect(Math.round(image!.height), `${lines}`).toBe(tall);
+          const frame = await page.getByTestId("captain-needs-you").boundingBox();
+          expect(frame!.height).toBeLessThanOrEqual(roomOf(width, height));
+        },
+      );
+    }
+  },
+);
 
 test.each([
   [1280, 900],
   [390, 844],
   [390, 480],
-] as const)("queued note keeps five tiles scrollable at %i × %i", async (width, height) => {
-  const evidence = Array.from({ length: 5 }, (_, i) => ({
-    token: `queued-${height}-${i}`,
-    id: "photo" + i,
-  }));
-  const reportPreview = vi.fn(A.previewRpc.reportPreview);
+] as const)("images scroll above a pinned footer at %i × %i", async (width, height) => {
+  const detail = `Check the navigation.\n\n${[1, 2, 3].map((i) => shot(String(i))).join("\n\n")}`;
   const body = await capture(
-    renderBanner(
-      {
-        notes: [
-          F.note("n71", "blocker", {
-            text: "Review the mobile layout",
-            detail: "Check the navigation and confirm the actions are reachable on a short screen.",
-            task: "BBP-119",
-            evidence,
-          }),
-          F.note("n72", "result", {
-            task: "BBP-118",
-            evidence: [{ token: "inactive", id: "inactive" }],
-          }),
-        ],
-      },
-      { ...A.previewRpc, reportPreview },
-    ),
-    async (slot) => {
-      await waitFor(() => expect(slot.getAllByAltText(/^Report evidence/u)).toHaveLength(5));
-      slot.getAllByAltText(/^Report evidence/u).forEach((img) => fireEvent.load(img));
-    },
+    renderBanner({ asks: [{ ...decision, detail }], notes: [F.note("n9", "result")] }, A.imageRpc),
+    async (slot) => void (await slot.findByAltText(`${SHOT} 3`)),
   );
-
-  expect(reportPreview).toHaveBeenCalledTimes(5);
   const style = (await compileCss(body)) + CONTROLS_CSS + TOUCH_TYPE;
   await withRenderedPage(
     {
@@ -1695,29 +1870,23 @@ test.each([
       html: pageHtml(style, body, Math.min(width - 32, 728)),
     },
     async (page) => {
-      const frame = page.locator('[data-captain-fixed="true"]');
+      const frame = page.getByTestId("captain-needs-you");
       const scroll = frame.locator("[data-captain-body]");
-      expect((await scroll.getByText("BBP-119 · Delivered").boundingBox())!.width).toBeGreaterThan(
-        80,
-      );
       const footer = frame.locator("[data-captain-footer]");
-      const tiles = scroll.getByRole("button", { name: /Open evidence/u });
-      expect(await tiles.count()).toBe(5);
-      expect(
-        await tiles.evaluateAll((nodes) =>
-          nodes.map((n) => [n.getBoundingClientRect().width, n.getBoundingClientRect().height]),
-        ),
-      ).toEqual(Array.from({ length: 5 }, () => [64, 64]));
       const pinned = await footer.boundingBox();
-      expect(await footer.evaluate((el) => el.scrollHeight <= el.clientHeight)).toBe(true);
-      expect(await footer.getByRole("button", { name: "Dismiss" }).count()).toBe(1);
-      await scroll.evaluate((el) => (el.scrollTop = el.scrollHeight));
+      expect(await footer.getByRole("button", { name: /Redis/u }).count()).toBeGreaterThan(0);
+      await scroll.evaluate((el) => {
+        el.setAttribute("data-overflow", "");
+        el.scrollTop = el.scrollHeight;
+      });
       expect(
-        await tiles.last().evaluate((el) => {
-          const tile = el.getBoundingClientRect();
-          const body = el.closest("[data-captain-body]")!.getBoundingClientRect();
-          return tile.top >= body.top - 1 && tile.bottom <= body.bottom + 1;
-        }),
+        await page
+          .locator("[data-captain-image]")
+          .last()
+          .evaluate((el) => {
+            const body = el.closest("[data-captain-body]")!.getBoundingClientRect();
+            return el.getBoundingClientRect().bottom <= body.bottom + 1;
+          }),
       ).toBe(true);
       expect(await footer.boundingBox()).toEqual(pinned);
       expect(
@@ -1727,73 +1896,6 @@ test.each([
       ).toBe(true);
     },
   );
-});
-
-test("mixed report chips stay on one line at desktop and short and tall phone sizes", async () => {
-  const names = [
-    "world-18-evidence.txt",
-    "world-18-final-pr.json",
-    "proof.png",
-    "audit-" + "long".repeat(25) + ".json",
-  ];
-  const evidence = names.map((_, i) => ({ token: "mixed", id: String(i) }));
-  const body = await capture(
-    renderBanner(
-      {
-        asks: [],
-        notes: [
-          {
-            ...grouped.notes[0]!,
-            noteKind: "blocker" as const,
-            task: "WORLD-18",
-            text: "Report evidence",
-            detail: "Verification complete.",
-            evidence,
-          },
-        ],
-      },
-      {
-        ...A.previewRpc,
-        reportPreview: ({ id }: { id: string }) =>
-          id === "2"
-            ? A.previewImage
-            : {
-                kind: "file",
-                fileName: names[Number(id)],
-                mime: id === "0" ? "text/plain" : "application/json",
-                size: id === "0" ? null : 4096,
-                url: id === "0" ? null : "/api/v1/plugins/captain/http/evidence?id=" + id,
-                reason: id === "0" ? "unavailable" : "not-image",
-              },
-      },
-    ),
-    async (slot) => {
-      await slot.findByText(names[3]!);
-      fireEvent.load(await slot.findByAltText(/Report evidence/u));
-    },
-  );
-  for (const [width, height] of [
-    [1280, 800],
-    [390, 844],
-    [390, 480],
-  ] as const) {
-    await withRenderedPage(
-      {
-        viewport: { width, height },
-        touch: width === 390,
-        html: pageHtml((await compileCss(body)) + CONTROLS_CSS, body, width - 32),
-      },
-      async (page) => {
-        expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
-          width,
-        );
-        const label = page.getByText(names[3]!);
-        expect(await label.evaluate((el) => getComputedStyle(el).whiteSpace)).toBe("nowrap");
-        if (width === 390)
-          expect((await label.locator("..").boundingBox())!.height).toBeGreaterThanOrEqual(44);
-      },
-    );
-  }
 });
 
 test.each([390, 1280])(
@@ -1968,20 +2070,21 @@ test("the mounted RAM-335 preview clears its fade at the bottom and after conten
       clientHeight: { get: readViewport },
       scrollHeight: { get: readHeight },
     });
+    const fades = () => !/^$|100% - 0px/u.test(preview.style.maskImage);
     observer.notify();
     expect(readHeight).toHaveBeenCalledTimes(1);
     expect(readViewport).toHaveBeenCalledTimes(1);
-    expect(preview.hasAttribute("data-fade")).toBe(true);
+    expect(fades()).toBe(true);
     preview.scrollTop = 274;
     fireEvent.scroll(preview);
-    expect(preview.hasAttribute("data-fade")).toBe(false);
+    expect(fades()).toBe(false);
     preview.scrollTop = 0;
     fireEvent.scroll(preview);
-    expect(preview.hasAttribute("data-fade")).toBe(true);
+    expect(fades()).toBe(true);
     height = 222;
     observer.notify();
     expect(preview.hasAttribute("data-overflow")).toBe(false);
-    expect(preview.hasAttribute("data-fade")).toBe(false);
+    expect(fades()).toBe(false);
     slot.unmount();
   } finally {
     cleanup();
@@ -2041,9 +2144,12 @@ test.each([
             }),
           );
           expect(chips).toEqual(Array.from({ length: 6 }, () => ({ compact: true, fits: true })));
-          expect(await preview.getAttribute("data-fade")).toBe("");
+          // How far the text fades at the top and at the bottom.
+          const fades = () =>
+            preview.evaluate((el) => el.style.maskImage.match(/\d+(?=px)/gu)!.map(Number));
+          expect(await fades()).toEqual([0, 16]);
           await preview.evaluate((el) => (el.scrollTop = el.scrollHeight));
-          await page.waitForSelector("[data-plan-preview]:not([data-fade])");
+          await expect.poll(fades).toEqual([16, 0]);
         }
         if (!touch) return;
         const button = (name: string) => page.getByRole("button", { name, exact: true });

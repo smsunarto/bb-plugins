@@ -2,14 +2,11 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, writeFile, rename, readdir, stat, rm, realpath } from "node:fs/promises";
 import { join, resolve, sep } from "node:path";
 import { z } from "zod";
-import { PREVIEW_FAILED, PREVIEW_LIMIT } from "../contract/preview.ts";
 import type { CommandDeps } from "./commands/deps.ts";
 import { parseColumn } from "./store/references.ts";
 
 type BB = CommandDeps["bb"];
 type Store = CommandDeps["store"];
-// Captain v1 IDs never belong to the Tasks attachment store.
-export const captainFile = (native: boolean, id: string) => native || id.startsWith("cap_");
 export const maxFile = 10 * 1024 * 1024;
 export const digest = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
 const safe = (s: string) => /^[a-zA-Z0-9_-]{1,200}$/u.test(s);
@@ -31,20 +28,13 @@ export function raster(
 ): mime is "image/png" | "image/jpeg" | "image/webp" | "image/gif" {
   return /^image\/(png|jpeg|gif|webp)$/u.test(mime);
 }
-function matches(bytes: Buffer, mime: string) {
+/** What an image's first bytes say it is, whatever its name says. */
+export function imageType(bytes: Buffer) {
   const hex = bytes.subarray(0, 12).toString("hex");
-  switch (mime) {
-    case "image/png":
-      return hex.startsWith("89504e470d0a1a0a");
-    case "image/jpeg":
-      return hex.startsWith("ffd8ff");
-    case "image/gif":
-      return /^474946383[79]61/u.test(hex);
-    case "image/webp":
-      return /^52494646.{8}57454250/u.test(hex);
-    default:
-      return false;
-  }
+  if (hex.startsWith("89504e470d0a1a0a")) return "image/png";
+  if (hex.startsWith("ffd8ff")) return "image/jpeg";
+  if (/^474946383[79]61/u.test(hex)) return "image/gif";
+  return /^52494646.{8}57454250/u.test(hex) ? "image/webp" : null;
 }
 const types: Record<string, string> = {
   png: "image/png",
@@ -89,42 +79,22 @@ export function authorized(store: Store, captainId: string, token: string, id: s
     ? row
     : undefined;
 }
-async function readRecord(bb: BB, token: string, id: string) {
+export async function localEvidence(bb: BB, token: string, id: string) {
   if (!safe(token) || !safe(id)) return;
   try {
     const dir = await root(bb);
     const path = async (ext: string) =>
       pathInside(dir, await realpath(pathInside(dir, token, id + ext)));
     const meta = metadata.parse(JSON.parse(await readFile(await path(".json"), "utf8")));
+    const bin = await path(".bin");
+    if ((await stat(bin)).size !== meta.size) return;
+    const bytes = await readFile(bin);
+    if (digest(bytes) !== meta.sha256) return;
     const mime = mimeFor(meta.fileName);
-    const previewable = raster(mime) && meta.size <= PREVIEW_LIMIT;
-    return { meta: { ...meta, mime, isImage: raster(mime), previewable }, path };
+    return { ...meta, bytes, mime, isImage: imageType(bytes) === mime };
   } catch {
     return;
   }
-}
-/** What a stored file says it is, without reading its bytes. */
-export const evidenceRecord = async (bb: BB, token: string, id: string) =>
-  (await readRecord(bb, token, id))?.meta;
-/** A stored file, or its record alone when the bytes on disk no longer match it. */
-export async function readEvidence(bb: BB, token: string, id: string) {
-  const record = await readRecord(bb, token, id);
-  if (!record) return;
-  const { meta, path } = record;
-  const read = async () => {
-    const bin = await path(".bin");
-    return (await stat(bin)).size === meta.size ? readFile(bin) : null;
-  };
-  const bytes = await read().catch(() => null);
-  if (bytes?.length !== meta.size || digest(bytes) !== meta.sha256)
-    return { ...meta, state: "damaged" } as const;
-  const isImage = matches(bytes, meta.mime);
-  const previewable = isImage && meta.previewable;
-  return { ...meta, state: "intact", bytes, isImage, previewable } as const;
-}
-export async function localEvidence(bb: BB, token: string, id: string) {
-  const file = await readEvidence(bb, token, id);
-  return file?.state === "intact" ? file : undefined;
 }
 export async function mirror(
   bb: BB,
@@ -185,21 +155,6 @@ export async function prune(bb: BB, keep: string, store?: Store) {
       break;
     await rm(report.path, { recursive: true, force: true });
     total -= report.size;
-  }
-}
-/**
- * Drops saved failures that no longer describe the file. Builds before BBP-157 saved a
- * preview failure without a reason whenever a proxy dropped Content-Length, so one of
- * those on an intact image is stale. A failure with a reason is always kept.
- */
-export async function healEvidence(bb: BB, store: Store) {
-  for (const row of store.failedEvidence()) {
-    for (const [key, error] of Object.entries(row.failures)) {
-      const [, check, id] = /^(preview|metadata|download):(.+)$/u.exec(key) ?? [];
-      if (!id || (check === "preview" && error !== PREVIEW_FAILED)) continue;
-      const intact = !!row.token && !!(await localEvidence(bb, row.token, id))?.previewable;
-      if (intact === (check === "preview")) store.evidenceError(row.id, null, key);
-    }
   }
 }
 export function registerEvidence(bb: BB, store: Store) {

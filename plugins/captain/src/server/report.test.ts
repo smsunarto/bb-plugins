@@ -866,31 +866,6 @@ test("tell advances the missing-role fallback obligation across reload at frozen
   expect(new Set(s.wakes().map((w) => w.text.split(" ").at(-1))).size).toBe(2);
 });
 
-test("client preview errors survive metadata reads, reload and other files loading", async () => {
-  const s = await reportHost();
-  const files = ["one", "two"].map((id) => ({ id, fileName: id + ".png" }));
-  s.tasks.attachments.set(s.tasks.tasks[0]!.id, files);
-  await ok(s.report("Final: screenshots\nAttachments: one one.png\nAttachments: two two.png"));
-  const token = s.reports()[0]!.token!;
-  const result = (id: string, loaded: boolean) =>
-    s.rpc("reportPreviewResult", {
-      captainId: s.captainId,
-      token,
-      id,
-      loaded,
-      ...(loaded ? {} : { reason: "HTTP 404" }),
-    });
-  await expect(result("foreign", false)).rejects.toThrow();
-  await result("one", false);
-  await result("two", false);
-  await s.host.reload();
-  await ok(s.as(["report", "show", token]));
-  await result("two", true);
-  expect(s.host.server.store.missingEvidence(s.captainId)).toHaveLength(1);
-  await result("one", true);
-  expect(s.host.server.store.missingEvidence(s.captainId)).toEqual([]);
-});
-
 test("undeliverable and evidence alerts are independently dismissible", async () => {
   const s = await reportHost();
   s.host.updateThread(s.crew, { status: "idle", updatedAt: 20000 });
@@ -931,49 +906,24 @@ test("missing evidence uses the partial Captain index for either task schema", a
   }
 });
 
-test("preview health invalidates crew only on a durable error transition", async () => {
-  const s = await reportHost();
-  const taskId = s.tasks.tasks[0]!.id;
-  const file = {
-    id: "proof",
-    fileName: "proof.png",
-    mime: "image/png",
-    sizeBytes: 68,
-    isImage: true,
-  };
-  s.tasks.attachments.set(taskId, [file]);
-  await ok(s.report("Final: done\nAttachments: proof proof.png"));
-  const input = { captainId: s.captainId, token: s.reports()[0]!.token!, id: file.id };
-  const preview = () => s.rpc("reportPreview", input);
-  const outcome = (loaded: boolean) =>
-    s.rpc("reportPreviewResult", {
-      ...input,
-      loaded,
-      ...(loaded ? {} : { reason: "decode failed" }),
-    });
-  const start = s.invalidations().length;
-  const changes = () =>
-    s
-      .invalidations()
-      .slice(start)
-      .filter((tag) => tag === crewTag(s.captainId)).length;
-  expect(await preview()).toMatchObject({ kind: "image", size: 68, mime: file.mime, base64: null });
-  await outcome(true);
-  expect(changes()).toBe(0);
-  await outcome(false);
-  await outcome(false);
-  await preview();
-  expect(changes()).toBe(1);
-  await outcome(true);
-  expect(changes()).toBe(2);
-  s.tasks.attachments.clear();
-  await expect(preview()).rejects.toThrow(/Missing/u);
-  await expect(preview()).rejects.toThrow(/Missing/u);
-  expect(changes()).toBe(3);
-  s.tasks.attachments.set(taskId, [file]);
-  await preview();
-  expect(changes()).toBe(4);
-});
+test.each([
+  [{ metadata: "Missing attachment", "preview:one": "Could not load image" }, "Missing attachment"],
+  [{ "preview:one": "Could not load image: HTTP 404" }, undefined],
+  ["Plain text", "Plain text"],
+])(
+  "of the failures an earlier build saved, only the report's own is kept: %j",
+  async (old, kept) => {
+    const s = await reportHost();
+    await ok(s.report());
+    s.host.bb.storage
+      .database()
+      .prepare("UPDATE crew_reports SET evidence_error=?")
+      .run(typeof old === "string" ? old : JSON.stringify(old));
+    await s.host.reload();
+    const [row] = s.host.server.store.missingEvidence(s.captainId);
+    expect(row?.error).toBe(kept);
+  },
+);
 
 test("unresolved delivery survives reads and reload, with one targeted retry and idempotent ack", async () => {
   const { host, report, as, passAt, rpc, captainId, wakes } = await reportHost();
@@ -1158,36 +1108,24 @@ test("overdue reads join notice state without individual lookups for dismissed r
   }
 });
 
-test("a missing attachment fails only its preview while report show still checks every file", async () => {
+test("a missing attachment is one saved failure until report show finds every file", async () => {
   const s = await reportHost();
   const task = s.tasks.tasks[0]!.id;
-  const a = { id: "a", fileName: "a.png", sizeBytes: 68 };
-  const b = { id: "b", fileName: "b.png", sizeBytes: 68 };
-  s.tasks.attachments.set(task, [a, b]);
+  const files = ["a", "b"].map((id) => ({ id, fileName: id + ".png", sizeBytes: 68 }));
+  s.tasks.attachments.set(task, files);
   await ok(s.report("Final: screenshots\nAttachments: a a.png\nAttachments: b b.png"));
-  const token = s.reports()[0]!.token!;
-  const preview = (id: string) => s.rpc("reportPreview", { captainId: s.captainId, token, id });
-  const health = () => JSON.parse(s.store.reportByToken(s.captainId, token)!.evidenceError ?? "{}");
-  s.tasks.attachments.set(task, [a]);
-  await expect(preview("b")).rejects.toThrow(/Missing/u);
-  await expect(preview("a")).resolves.toMatchObject({
-    kind: "image",
-    size: 68,
-    mime: "image/png",
-    base64: null,
-  });
-  await expect(preview("other")).rejects.toThrow(/not in this report/u);
-  expect(health()).toEqual({ "metadata:b": expect.stringContaining("attachment: b") });
-  await fail(s.as(["report", "show", token]), "expired");
-  expect(health()).toHaveProperty("metadata");
-  s.tasks.attachments.set(task, [b]);
-  await expect(preview("a")).rejects.toThrow(/Missing/u);
-  await preview("b");
-  expect(Object.keys(health()).sort()).toEqual(["metadata", "metadata:a"]);
-  s.tasks.attachments.set(task, [a, b]);
-  await ok(s.as(["report", "show", token]));
-  expect(Object.keys(health())).toEqual(["metadata:a"]);
-  await preview("a");
+  const show = ["report", "show", s.reports()[0]!.token!];
+  const changes = () => s.invalidations().filter((tag) => tag === crewTag(s.captainId)).length;
+  s.tasks.attachments.set(task, files.slice(0, 1));
+  await fail(s.as(show), "attachment: b");
+  expect(s.store.missingEvidence(s.captainId)).toMatchObject([
+    { error: expect.stringContaining("attachment: b") },
+  ]);
+  expect(changes()).toBeGreaterThan(0);
+  s.tasks.attachments.set(task, files);
+  const { stdout } = await ok(s.as(show));
+  // Tasks holds the files, so there is nothing here to place.
+  expect(stdout).not.toContain("](report:");
   expect(s.store.missingEvidence(s.captainId)).toEqual([]);
 });
 test("local report validates all files before posting and only serves verified declared bytes", async () => {
@@ -1260,46 +1198,21 @@ test("pruning expires old reports and removes the oldest excess without evicting
   await prune(host.bb, "current");
   expect((await readdir(root)).sort()).toEqual(["current", "recent"]);
 });
-test.each(["retry", "preview"])("v1 retention after pruning: %s", async (action) => {
+test("v1 retention after pruning: a retry posts nothing twice", async () => {
   const s = await reportHost();
   const path = writeDrive(s.host, "uploads", "proof.txt", "hello");
   const post = () => s.report("Final: proof", ["--attach", path]);
   await ok(post());
   await ok(post());
   expect(s.tasks.comments).toHaveLength(1);
-  const token = s.reports()[0]!.token!;
-  const id = JSON.parse(s.store.reportByToken(s.captainId, token)!.declared!)[0];
-  const preview = () => s.rpc("reportPreview", { captainId: s.captainId, token, id });
-  expect(await preview()).toMatchObject({ kind: "file", reason: "not-image" });
   const { utimes, readdir } = await import("node:fs/promises");
-  await utimes(join(s.host.bb.storage.experimental_directory(), "evidence", token), 0, 0);
+  const root = join(s.host.bb.storage.experimental_directory(), "evidence");
+  await utimes(join(root, s.reports()[0]!.token!), 0, 0);
   await (await import("./evidence-store.ts")).prune(s.host.bb, "next");
-  if (action === "retry") {
-    await ok(post());
-    expect(s.reports()).toHaveLength(1);
-    expect(await readdir(join(s.host.bb.storage.experimental_directory(), "evidence"))).toEqual([]);
-    expect(s.tasks.comments).toHaveLength(1);
-  } else {
-    const row = s.store.reportByToken(s.captainId, token)!;
-    for (const key of ["metadata", "download", "preview"])
-      s.store.evidenceError(row.id, "stale", key + ":" + id);
-    expect(await preview()).toEqual({
-      kind: "file",
-      reason: "unavailable",
-      fileName: "proof.txt",
-      mime: "text/plain",
-      size: null,
-      url: null,
-    });
-    await s.rpc("reportPreviewResult", {
-      captainId: s.captainId,
-      token,
-      id,
-      loaded: false,
-      reason: "HTTP 404",
-    });
-    expect(s.store.reportByToken(s.captainId, token)!.evidenceError).toBeNull();
-  }
+  await ok(post());
+  expect(s.reports()).toHaveLength(1);
+  expect(await readdir(root)).toEqual([]);
+  expect(s.tasks.comments).toHaveLength(1);
 });
 test.each([false, true])("lost attachment reply eviction %s", async (evict) => {
   const s = await reportHost();

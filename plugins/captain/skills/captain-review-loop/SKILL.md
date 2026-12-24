@@ -32,7 +32,7 @@ bb captain round update <task> --head <sha> --data '{"findings":[{"id":"F1","sev
 bb captain round update <task> --head <sha> --data '{"dispositions":{"F1":"Fixed, retry retains the answer"},"checkEvidence":["Captain ran bun test, 42 passed"]}'
 ```
 
-- **If Review reports `Final: 0 findings`:** check that its head equals the implementer's head, then record `bb captain verdict <task> review passed --head <sha> --report <token>`. Add `--ship` when the change is ready to ship: its PR is open, or for `direct ship` its branch is pushed. `--ship` needs the full 40-hex `--head` and classifies the ship path automatically; `--reason` is optional.
+- **If Review reports `Final: 0 findings`:** check that its head equals the implementer's head, then record `bb captain verdict <task> review passed --head <sha> --report <token>`. Add `--ship` when the change is ready to ship: its PR is open, or for `direct ship` its branch is pushed. `--ship` needs the full 40-hex `--head` and classifies the ship path automatically. The banner already shows the PR, target, head, review, checks and size, so give `--reason` only for what the user cannot see there, such as a tradeoff or, for a UI change, its images (see “When a result is visual” in your instructions).
 - **If Review reports findings:** check each against the code, inline or through a background subagent, then record `bb captain verdict <task> review findings --head <sha> --report <token>`.
 - **When `--ship` opens the ship ask:** that ask is your message to the user. End the turn with one line in the thread that points at the banner, or none.
 

@@ -208,10 +208,9 @@ test("stepping keeps a CSS deck with a scrollable body and pinned footer, withou
     expect(card.classList.contains("h-auto")).toBe(true);
     expect(card.getAttribute("data-captain-fixed")).toBe("true");
     expect(body.className).toContain("overflow-y-auto");
-    expect(body.className).toContain("[@media(max-height:640px)]:min-h-[min(5.5rem,50%)]");
-    expect(footer.className).toContain("shrink-0");
-    expect(footer.className).toContain("[@media(max-height:640px)]:shrink");
-    expect(footer.className).toContain("[@media(max-height:640px)]:min-h-0");
+    // The body gives way before the buttons do.
+    expect(body.className).toContain("flex-[1_999999_auto]");
+    expect(footer.className).toContain("min-h-0");
     expect(footer.className).toContain("overflow-y-auto");
     expect(footer.className).toContain("[scrollbar-width:none]");
     expect(body.nextElementSibling).toBe(footer);

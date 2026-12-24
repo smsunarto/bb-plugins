@@ -187,7 +187,7 @@ export function ShipLinkGroup(props: {
                 <span className="sm:hidden">Review</span>
               </>
             ) : (
-              `Open ${review.taskKey}`
+              "Open task"
             )}
           </span>
         </ReviewAnchor>

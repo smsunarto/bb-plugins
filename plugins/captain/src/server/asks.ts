@@ -9,6 +9,7 @@ import {
   PLAN_MAX_BYTES,
   planFeedbackProblem,
 } from "../contract/ask-answer.ts";
+import { withoutImages } from "../contract/item-images.ts";
 import type { BrowserSessionRef, ItemLink } from "../contract/link.ts";
 import { activeTasksTag, asksTag, crewTag } from "../contract/rpc.ts";
 import {
@@ -529,6 +530,10 @@ function openAskNotes(
       );
     return notes;
   }
+  return keptNotes(existing, options, draft);
+}
+function keptNotes(existing: Ask, options: readonly string[], draft: AskDraft): string[] {
+  const notes: string[] = [];
   const kept = (when: boolean, what: string, rest: string) => {
     if (when) notes.push(`note: ${existing.id} is already open, so it keeps its ${what}; ${rest}`);
   };
@@ -542,12 +547,20 @@ function openAskNotes(
     "steps",
     "open a new ask to change them",
   );
+  const detail = typeof draft.detail === "string" ? draft.detail : existing.detail;
   kept(
-    existing.kind === "plan" &&
-      typeof draft.detail === "string" &&
-      draft.detail !== existing.detail,
+    existing.kind === "plan" && detail !== existing.detail,
     "plan",
     "the new plan file was ignored",
+  );
+  kept(
+    existing.kind !== "plan" && detail.trim() !== existing.detail,
+    "text",
+    `the new --detail was ignored. To replace it, ${
+      existing.steps === null && existing.kind !== "ship"
+        ? `run \`bb captain ask resolve ${existing.id} --answer Replaced\``
+        : "ask the user to dismiss it"
+    }, then ask again`,
   );
   return notes;
 }
@@ -580,7 +593,7 @@ function askedComment(ask: Ask, options: readonly string[]): string {
           })
           .join("\n"),
     stepLines ?? null,
-    ask.detail,
+    withoutImages(ask.detail),
   ]
     .filter((part) => part !== null)
     .join("\n\n");

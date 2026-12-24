@@ -9,9 +9,11 @@ import {
   type NoteItem,
   type NoteKind,
 } from "../contract/queue.ts";
+import { withImageAddresses } from "../contract/item-images.ts";
 import type { BrowserSessionRef, ItemLink } from "../contract/link.ts";
 import { asksTag, crewTag, notesTag } from "../contract/rpc.ts";
 import { ASK_TEXT_MAX } from "./asks.ts";
+import type { CommandDeps } from "./commands/deps.ts";
 import { CREW_TASK_KEY } from "./crew.ts";
 import { Refusal, type Blocker, type Item, refuseWith } from "./output.ts";
 import {
@@ -144,6 +146,9 @@ export function openNotes(bb: Pick<BbPluginApi, "storage">, native = false) {
     `SELECT ${columns} FROM notes WHERE ${visible} AND captain_id = ? AND kind = ? AND ${native ? "linear_issue_id" : "task_key"} IS ? AND text = ?
        AND ${ON_BANNER} ORDER BY rowid DESC LIMIT 1`,
   );
+  const imageTexts = db.prepare<[number, number], { detail: string }>(
+    `SELECT detail FROM notes WHERE ${ON_BANNER} AND instr(detail, 'captain-image:')`,
+  );
   const openBlockers = db.prepare<[string], { count: number }>(
     `SELECT COUNT(*) AS count FROM notes
      WHERE ${visible} AND captain_id = ? AND kind = 'blocker' AND dismissed_at IS NULL`,
@@ -176,6 +181,9 @@ export function openNotes(bb: Pick<BbPluginApi, "storage">, native = false) {
     note: (id: string): Note | null => maybeNote(select.get(id.trim().toLowerCase())),
     onBannerOf: (captainId: string, now: number): Note[] =>
       onBanner.all(captainId, ...windows(now)).map(toNote),
+    /** The text of every note on any Captain's banner that shows an image. */
+    imageTexts: (now: number): string[] =>
+      imageTexts.all(...windows(now)).map(({ detail }) => detail),
     openBlockerCount: (captainId: string): number => openBlockers.get(captainId)?.count ?? 0,
     unlinkedOf: (captainId: string, now: number): Note[] =>
       unlinked.all(captainId, ...windows(now)).map(toNote),
@@ -353,13 +361,17 @@ export function seeNote(deps: NoteDeps, captainId: string, address: string): Not
   return deps.notes.note(note.id) ?? note;
 }
 
-export const toNoteItem = (note: Note, captainProjectId: string | null): NoteItem => ({
+const toNoteItem = (
+  note: Note,
+  captainProjectId: string | null,
+  failed: readonly { id: string }[],
+): NoteItem => ({
   kind: "note",
   key: `note:${note.id}`,
   id: note.id,
   noteKind: note.kind,
   text: note.text,
-  detail: note.detail,
+  detail: withImageAddresses(note.detail, note.captainId, failed),
   task: note.taskKey,
   ...(note.issueId ? { issueId: note.issueId } : {}),
   since: note.postedAt,
@@ -374,11 +386,15 @@ export const toNoteItem = (note: Note, captainProjectId: string | null): NoteIte
 
 /** The banner's notes: undismissed and unexpired, oldest first. */
 export const noteItems = (
-  deps: Pick<NoteDeps, "notes" | "now">,
+  deps: Pick<CommandDeps, "notes" | "now" | "store">,
   captainId: string,
   captainProjectId: string | null,
-): NoteItem[] =>
-  deps.notes.onBannerOf(captainId, deps.now()).map((note) => toNoteItem(note, captainProjectId));
+): NoteItem[] => {
+  const failed = deps.store.failedItemImages(captainId);
+  return deps.notes
+    .onBannerOf(captainId, deps.now())
+    .map((note) => toNoteItem(note, captainProjectId, failed));
+};
 
 export const noteCliItem = (note: Note, state: string): Item => ({
   id: note.id,

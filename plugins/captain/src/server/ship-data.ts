@@ -84,6 +84,35 @@ export type ShipClassification =
   | (ShipBase & { ok: true; path: "direct"; pr: null; crewBranch: string })
   | { ok: false; blockers: Blocker[] };
 
+const CONSEQUENCE = "Ship lets the Captain ship it at that head. Hold keeps it open.";
+
+/** The text stored with a ship ask, which the CLI prints. `shipReason` reads the reason back out. */
+function shipDetail(
+  ship: ClassifiedShip,
+  verdict: string,
+  head: string,
+  reason: string | null,
+): string {
+  const path =
+    ship.path === "pr"
+      ? `Ships PR #${ship.pr.number} into ${ship.targetBranch}.`
+      : `Ships directly to ${ship.targetBranch}, no PR.`;
+  return [`Review ${verdict} at ${head}. ${path}`, reason, CONSEQUENCE]
+    .filter((part) => part !== null)
+    .join("\n\n");
+}
+
+/**
+ * The Captain's own words in a ship ask's text, "" when it gave none. Builds before BBP-162 joined
+ * the parts with spaces.
+ */
+export function shipReason(detail: string): string {
+  const generated =
+    /^Review \S+ at [0-9a-f]+\.\s+Ships (?:PR #\d+ into \S+\.|directly to \S+, no PR\.)(?=\s|$)/u;
+  const text = detail.replace(generated, "").trim();
+  return text.endsWith(CONSEQUENCE) ? text.slice(0, -CONSEQUENCE.length).trim() : text;
+}
+
 export type ShipPrepared =
   | { ok: true; classified: ClassifiedShip; detail: string; summary: ShipSummary }
   | { ok: false; blockers: Blocker[] };
@@ -1275,18 +1304,7 @@ export function createShipService(provider: ShipDataProvider) {
             undefined,
             input.bbProjectId,
           ));
-        const pathLine =
-          classified.path === "pr"
-            ? `Ships PR #${classified.pr.number} into ${classified.targetBranch}.`
-            : `Ships directly to ${classified.targetBranch}, no PR.`;
-        const detail = [
-          `Review ${input.verdict} at ${head}.`,
-          pathLine,
-          input.reason,
-          "Ship lets the Captain ship it at that head. Hold keeps it open.",
-        ]
-          .filter((part) => part !== null)
-          .join(" ");
+        const detail = shipDetail(classified, input.verdict, head, input.reason);
         const summary = await captureSnapshot(
           deps,
           { ...input, captainId: captain.threadId, head, classified },

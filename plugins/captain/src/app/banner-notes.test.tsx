@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, configure, cleanup, fireEvent, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import { type NoteItem, type NoteKind, type QueueItem } from "../contract/queue.ts";
 import { notesTag } from "../contract/rpc.ts";
@@ -7,11 +7,9 @@ import * as A from "../../test/app-fixtures.ts";
 
 const { CAPTAIN, ui: U } = A;
 const { banner, overview } = await A.loadCaptainSlots();
-const { clearPreviewCache } = await import("./report-preview.tsx");
 
 afterEach(() => {
   A.cleanupBannerTest();
-  clearPreviewCache();
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
@@ -241,56 +239,10 @@ test("the header shows progress and the toolbar names the counts", async () => {
   expect(U.attr(card, "aria-label")).toBe("Needs you, 2 items, 2 updates");
 });
 
-test("evidence previews are requested on mount, and a failed call saves nothing", async () => {
-  const evidence = [{ token: "one", id: "file" }];
-  const reportPreview = vi.fn(() => {
-    throw new Error("expired");
-  });
-  const { inputsOf } = A.renderCaptainBanner(banner, {
-    notes: [{ ...result, evidence }],
-    rpc: { ...A.previewRpc, reportPreview },
-  });
-  await waitFor(() => expect(reportPreview).toHaveBeenCalledTimes(1));
-  await U.settle();
-  // The server refused the read itself, so it keeps its own record of why.
-  expect(inputsOf("reportPreviewResult")).toEqual([]);
-});
-
-test("note previews open a gallery inline", async () => {
-  await A.checkPreview(
-    A.renderCaptainBanner(banner, {
-      notes: [{ ...result, evidence: A.previewRefs }],
-      rpc: A.previewRpc,
-    }),
-  );
-});
-test.each([false, true])(
-  "a rejected health update leaves the loaded preview intact (expanded=%s)",
-  async (next) => {
-    const healthRefs = A.previewRefs.map((ref) => ({ ...ref, token: ref.token + String(next) }));
-    const pending = A.deferred<null>();
-    const { slot, inputsOf } = A.renderCaptainBanner(banner, {
-      notes: [{ ...result, evidence: healthRefs }],
-      rpc: { ...A.previewRpc, reportPreviewResult: () => pending.promise },
-    });
-    const image = await slot.findByRole("img", { name: "Report evidence 1 of 2" });
-    fireEvent.load(image);
-    await waitFor(() => expect(inputsOf("reportPreviewResult")).toHaveLength(1));
-    if (next) fireEvent.click(slot.getByRole("button", { name: "Open evidence 1 of 2" }));
-    await act(async () => {
-      pending.reject(new Error("offline"));
-      await pending.promise.catch(() => undefined);
-    });
-    expect(slot.queryByText(/Preview unavailable/u)).toBeNull();
-    expect(slot.getAllByRole("img", { name: "Report evidence 1 of 2" })).toHaveLength(next ? 2 : 1);
-    expect(inputsOf("reportPreviewResult")).toHaveLength(1);
-  },
-);
-
-test("opening grouped notes records seen once and preserves detail, jump and evidence", async () => {
+test("opening grouped notes records seen once and preserves detail, jump and images", async () => {
   const { slot, inputsOf, card } = await render(
     [{ ...decision, task: "BBP-12" }],
-    [{ ...answer, task: "BBP-12", evidence: [{ token: "one", id: "file" }] }],
+    [{ ...answer, task: "BBP-12", detail: A.itemImage("1") }],
   );
   const summary = await slot.findByText(/related note/u);
   U.noText(card, "Tasks reads use one index");
@@ -299,7 +251,7 @@ test("opening grouped notes records seen once and preserves detail, jump and evi
   fireEvent.click(summary);
   await expectSeen(inputsOf, "n1");
   U.hasText(card, "Tasks reads use one index");
-  await waitFor(() => expect(inputsOf("reportPreview")).toHaveLength(1));
+  expect(await slot.findByAltText("Shot 1")).toBeTruthy();
   expect(U.byId(card, "note-jump-to-message")).toBeTruthy();
   fireEvent.click(summary);
   await waitFor(() => expect(U.queryId(card, "note-jump-to-message")).toBeNull());
@@ -307,111 +259,17 @@ test("opening grouped notes records seen once and preserves detail, jump and evi
   await expectSeen(inputsOf, "n1");
 });
 
-// The SDK test lightbox renders only an image. Exercise its callbacks across a portal.
-vi.mock(import("@get-bb/plugin-sdk/app"), async (original) => {
-  const { createPortal } = await import("react-dom");
-  return {
-    ...(await original()),
-    experimental_ImageLightbox: (props) =>
-      createPortal(
-        <dialog open aria-label={props.title}>
-          <img src={props.imageSrc ?? undefined} alt={props.imageAlt} />
-          {props.hasMultipleImages && (
-            <>
-              <button type="button" onClick={props.onPrevious} disabled={props.previousDisabled}>
-                Previous
-              </button>
-              <button type="button" onClick={props.onNext} disabled={props.nextDisabled}>
-                Next
-              </button>
-            </>
-          )}
-          <button type="button" onClick={props.onClose}>
-            Close
-          </button>
-        </dialog>,
-        document.body,
-      ),
-  };
-});
-
-test("gallery shows the tiles' own images, skips failed ones, and restores focus", async () => {
-  const evidence = Array.from({ length: 5 }, (_, i) => ({ id: "file" + i, token: "token" + i }));
-  let refused = true;
-  const reportPreview = vi.fn(({ id }: { id: string }) => ({
-    ...A.previewImage,
-    // An address Captain does not serve fails at once.
-    url: id === "file1" && refused ? "/elsewhere" : A.previewImage.url + id,
-  }));
-  const { slot, inputsOf } = A.renderCaptainBanner(banner, {
-    asks: [{ ...decision, task: "BBP-12" }],
-    notes: [{ ...answer, task: "BBP-12", evidence }],
-    rpc: { ...A.previewRpc, reportPreview },
-  });
-  fireEvent.click(await slot.findByText(/related note/u));
-  fireEvent.load(await slot.findByAltText("Report evidence 1 of 5"));
-  fireEvent.load(await slot.findByAltText("Report evidence 5 of 5"));
-  await slot.findByText("Retry");
-  const opener = slot.getByLabelText("Open evidence 1 of 5");
-  fireEvent.click(opener);
-  const dialog = slot.getByRole("dialog");
-  const sources = slot
-    .getAllByAltText("Report evidence 1 of 5")
-    .map((img) => img.getAttribute("src"));
-  expect(sources).toEqual([A.previewImage.url + "file0", A.previewImage.url + "file0"]);
-  const next = slot.getByRole("button", { name: "Next" });
-  act(() => next.focus());
-  expect(document.activeElement).toBe(next);
-  await U.settle();
-  expect(inputsOf("resolveAsk")).toEqual([]);
-  expect(inputsOf("defer")).toEqual([]);
-  fireEvent.click(next);
-  expect(dialog.getAttribute("aria-label")).toBe("Evidence 5 of 5");
-  fireEvent.click(slot.getByText("Previous"));
-  expect(dialog.getAttribute("aria-label")).toBe("Evidence 1 of 5");
-  fireEvent.click(slot.getByText("Close"));
-  await waitFor(() => expect(document.activeElement).toBe(opener));
-  refused = false;
-  fireEvent.click(slot.getByLabelText("Retry evidence 2 of 5"));
-  fireEvent.load(await slot.findByAltText("Report evidence 2 of 5"));
-  expect(reportPreview).toHaveBeenCalledTimes(6);
-  expect(slot.getByLabelText("Open evidence 1 of 5")).toBe(opener);
-  act(() => opener.focus());
-  U.clickBtn(slot, /^Redis/u);
-  await waitFor(() => expect(inputsOf("resolveAsk")).toMatchObject([{ answer: "Redis" }]));
-});
-
-test("StrictMode starts once and a remount reuses successfully decoded evidence", async () => {
-  const options = {
-    notes: [{ ...result, evidence: [{ token: "strict", id: "photo" }] }],
-    rpc: A.previewRpc,
-  };
-  configure({ reactStrictMode: true });
-  try {
-    const first = A.renderCaptainBanner(banner, options);
-    fireEvent.load(await first.slot.findByAltText("Report evidence 1 of 1"));
-    expect(first.inputsOf("reportPreview")).toHaveLength(1);
-    first.slot.unmount();
-    const second = A.renderCaptainBanner(banner, options);
-    await second.slot.findByAltText("Report evidence 1 of 1");
-    expect(second.inputsOf("reportPreview")).toEqual([]);
-  } finally {
-    configure({ reactStrictMode: false });
-  }
-});
-
 test.each([false, true])("return to closed related notes, explicit close %s", async (close) => {
-  const { slot, inputsOf } = A.renderCaptainBanner(banner, {
+  const { slot } = A.renderCaptainBanner(banner, {
     asks: [{ ...decision, task: "BBP-12" }],
     notes: [
-      { ...answer, task: "BBP-12", evidence: [{ token: "pending", id: "file" }] },
+      { ...answer, task: "BBP-12" },
       { ...result, task: "BBP-99" },
     ],
-    rpc: { ...A.previewRpc, reportPreview: () => new Promise(() => {}) },
   });
   const summary = await slot.findByText(/related note/u);
   fireEvent.click(summary);
-  await waitFor(() => expect(inputsOf("reportPreview")).toHaveLength(1));
+  await slot.findByText(answer.detail);
   if (close) {
     fireEvent.click(summary);
     await waitFor(() =>
@@ -425,63 +283,31 @@ test.each([false, true])("return to closed related notes, explicit close %s", as
   const restored = await slot.findByText(/related note/u);
   await U.settle(30);
   expect(restored.closest("details")!.open).toBe(false);
-  expect(inputsOf("reportPreview")).toHaveLength(1);
+  expect(slot.queryByText(answer.detail)).toBeNull();
   fireEvent.click(restored);
-  await waitFor(() => expect(inputsOf("reportPreview")).toHaveLength(2));
+  await slot.findByText(answer.detail);
 });
 
-test.each([false, true])(
-  "related note returns closed after refusal with cached image %s",
-  async (ready) => {
-    const request = A.deferred<never>();
-    const { slot, inputsOf } = A.renderCaptainBanner(banner, {
-      asks: [{ ...decision, task: "BBP-12" }],
-      notes: [{ ...answer, task: "BBP-12", evidence: [{ token: "pending", id: "file" }] }],
-      rpc: {
-        dismiss: () => request.promise,
-        ...A.previewRpc,
-        reportPreview: () => (ready ? A.previewImage : new Promise(() => {})),
-      },
-    });
-    const summary = await slot.findByText(/related note/u);
-    fireEvent.click(summary);
-    await waitFor(() => expect(inputsOf("reportPreview")).toHaveLength(1));
-    if (ready) fireEvent.load(await slot.findByAltText("Report evidence 1 of 1"));
-    const dismiss = Array.from(summary.closest("details")!.querySelectorAll("button")).find(
-      (b) => b.textContent === "Dismiss",
-    )!;
-    fireEvent.click(dismiss);
-    await waitFor(() => expect(slot.queryByText(/related note/u)).toBeNull());
-    request.reject(new Error("Still open"));
-    const restored = await slot.findByText(/related note/u);
-    await U.settle(40);
-    expect(restored.closest("details")!.open).toBe(false);
-    expect(inputsOf("reportPreview")).toHaveLength(1);
-    expect(restored.closest("details")!.querySelector("img")).toBeNull();
-    fireEvent.click(restored);
-    if (ready) await slot.findByAltText("Report evidence 1 of 1");
-    await waitFor(() => expect(inputsOf("reportPreview")).toHaveLength(ready ? 1 : 2));
-  },
-);
-test("file chips only link local evidence and never send a failed image outcome", async () => {
-  const url = "/api/v1/plugins/captain/http/evidence?captainId=c&token=t&id=one";
-  const evidence = ["one", "two", "three"].map((id) => ({ token: "t", id }));
-  const { slot, inputsOf } = A.renderCaptainBanner(banner, {
-    notes: [{ ...result, evidence }],
-    rpc: {
-      ...A.previewRpc,
-      reportPreview: ({ id }: { id: string }) => ({
-        kind: "file",
-        fileName: id + ".json",
-        mime: "application/json",
-        size: id === "two" ? null : 4096,
-        url: id === "one" ? url : id === "two" ? null : "https://uploads.linear.app/file",
-        reason: id === "two" ? "unavailable" : "not-image",
-      }),
-    },
+test("a related note returns closed after its Dismiss is refused", async () => {
+  const request = A.deferred<never>();
+  const { slot } = A.renderCaptainBanner(banner, {
+    asks: [{ ...decision, task: "BBP-12" }],
+    notes: [{ ...answer, task: "BBP-12" }],
+    rpc: { dismiss: () => request.promise },
   });
-  expect((await slot.findByText("one.json")).closest("a")?.getAttribute("href")).toBe(url);
-  for (const file of ["two.json", "three.json"])
-    expect((await slot.findByText(file)).closest("a")).toBeNull();
-  expect(inputsOf("reportPreviewResult")).toEqual([]);
+  const summary = await slot.findByText(/related note/u);
+  fireEvent.click(summary);
+  await slot.findByText(answer.detail);
+  const dismiss = Array.from(summary.closest("details")!.querySelectorAll("button")).find(
+    (b) => b.textContent === "Dismiss",
+  )!;
+  fireEvent.click(dismiss);
+  await waitFor(() => expect(slot.queryByText(/related note/u)).toBeNull());
+  request.reject(new Error("Still open"));
+  const restored = await slot.findByText(/related note/u);
+  await U.settle(40);
+  expect(restored.closest("details")!.open).toBe(false);
+  expect(slot.queryByText(answer.detail)).toBeNull();
+  fireEvent.click(restored);
+  await slot.findByText(answer.detail);
 });

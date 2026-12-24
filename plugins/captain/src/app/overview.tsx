@@ -1,4 +1,4 @@
-import { ReportPreview } from "./report-preview.tsx";
+import { ItemText } from "./item-text.tsx";
 import { openDeck } from "./triage-deck.tsx";
 /**
  * The Overview tab beside a Captain thread: what needs you, its tasks, its
@@ -8,7 +8,6 @@ import { openDeck } from "./triage-deck.tsx";
  */
 import { GuidedSteps, isStepsAsk, StepRequestsProvider, useStepRequests } from "./banner-steps.tsx";
 import {
-  Markdown,
   experimental_Icon as Icon,
   useRealtimeConnectionState,
   experimental_useAppPanel as useAppPanel,
@@ -48,7 +47,7 @@ import {
   useDismiss,
   DismissRefusalBar,
 } from "./banner-dismiss.tsx";
-import { ShipAskBody } from "./ship-ask.tsx";
+import { ShipAskBody, shipAskTitle, ShipTrouble } from "./ship-ask.tsx";
 import { NoteFooter } from "./banner-notes.tsx";
 import {
   ActionButton,
@@ -75,7 +74,7 @@ import { cn } from "@bb-plugins/ui/utils";
 import { Preview } from "./preview.tsx";
 import { NewRoutineButton, RoutinesBody } from "./routines.tsx";
 import { useOtherDraft } from "./other-drafts.ts";
-import { SnoozedList, useOnRevealSnoozed } from "./snooze.tsx";
+import { itemTitle, SnoozedList, useOnRevealSnoozed } from "./snooze.tsx";
 import { TaskRow } from "./task-status.tsx";
 import { SurfaceLive } from "./elapsed.tsx";
 
@@ -588,9 +587,10 @@ function AskRow({
   const open = openAskStore.use(captainId) === item.key;
   const panel = useId();
   const sending = isSending(item);
-  const title = item.kind === "ask" || item.kind === "note" ? item.text : item.title;
+  const ship = item.kind === "ask" && item.askKind === "ship";
+  const title = ship ? shipAskTitle(item.text, item.task, item.ship?.taskTitle) : itemTitle(item);
   const sub = [
-    deliveryLabel(item),
+    ship ? null : deliveryLabel(item),
     item.task,
     sending ? "Sending…" : BANNER_KIND_LABEL[bannerKind(item)],
   ]
@@ -724,10 +724,7 @@ function StandardAnswer(p: {
         />
       ) : null}
       {item.kind === "note" ? (
-        <>
-          <ReportPreview captainId={captainId} files={item} />
-          <NoteFooter captainId={captainId} item={item} onDismiss={dismiss} />
-        </>
+        <NoteFooter captainId={captainId} item={item} onDismiss={dismiss} />
       ) : null}
       <div className="flex min-w-0 flex-wrap items-center gap-2 empty:hidden">
         {sendingLabel ? (
@@ -794,13 +791,18 @@ function Answer({
     >
       {item.kind === "ask" && item.askKind === "ship" ? (
         <ShipAskBody item={item} captainId={captainId} review={review} />
-      ) : detail ? (
+      ) : null}
+      {detail ? (
         <div data-captain-prose="" className="contents">
-          <Markdown
+          <ItemText
+            captainId={captainId}
             content={detail}
             className="min-w-0 text-xs leading-4 text-muted-foreground [--foreground:var(--muted-foreground)]"
           />
         </div>
+      ) : null}
+      {item.kind === "ask" && item.askKind === "ship" ? (
+        <ShipTrouble item={item} review={review} />
       ) : null}
       {isStepsAsk(item) && !sending ? (
         <GuidedSteps item={item} later={closeLater} onError={setError} />

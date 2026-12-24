@@ -212,7 +212,7 @@ test.each([
 
 test("plan expansion and editing release the fixed deck, stepping restores it", async () => {
   const { card } = await mount();
-  expect(card.className).toContain("min(460px,55dvh)");
+  expect(card.className).toContain("min(460px,55dvh,var(--room))");
   expect(card.querySelector("[data-captain-title]")?.className).toContain("font-medium");
   const fixed = () => card.getAttribute("data-captain-fixed");
   expect(fixed()).toBe("true");
@@ -263,6 +263,24 @@ test("deck steps through items, isolates feedback and restores the banner", asyn
   U.hasText(deck, "Second");
   U.key(deck, "Escape");
   await waitFor(() => U.focused(screen.getByTestId("captain-needs-you")));
+});
+test("a lightbox left open does not open again on the next item", async () => {
+  overlay();
+  const asks = ["one", "two"].map((name, i) =>
+    makeAsk({ id: `a${i + 1}`, text: name, detail: A.itemImage(String(i + 1), name) }),
+  );
+  const { slot } = A.renderCaptainBanner(banner, { asks, rpc: A.imageRpc });
+  await U.findId(slot, "captain-needs-you");
+  U.clickBtn(slot, "Open review deck");
+  const deck = within(await screen.findByRole("dialog")).getByRole("toolbar");
+  fireEvent.load(await within(deck).findByAltText("one"));
+  U.clickBtn(deck, "Open image: one");
+  // The deck steps aside for the viewer, and the queue may move on meanwhile.
+  const viewer = () => deck.querySelector("[data-captain-lightbox]");
+  expect(viewer()).toBeTruthy();
+  U.clickBtn(deck, "Next item");
+  await within(deck).findByAltText("two");
+  expect(viewer()).toBeNull();
 });
 test.each(["command", "overview", "button"])("open the registered deck via %s", async (source) => {
   overlay();
@@ -403,8 +421,10 @@ test.each(["plan", "ship"])(
 
 vi.mock(import("@get-bb/plugin-sdk/app"), async (original) => {
   const { createPortal } = await import("react-dom");
+  const { RenderedMarkdown } = await import("../../test/rendered-markdown.ts");
   return {
     ...(await original()),
+    Markdown: RenderedMarkdown as never,
     experimental_ImageLightbox: (props) =>
       createPortal(
         <dialog open aria-label={props.title}>
@@ -417,16 +437,16 @@ vi.mock(import("@get-bb/plugin-sdk/app"), async (original) => {
   };
 });
 
-test("Ship evidence temporarily owns the modal and isolates its keys", async () => {
+test("An image of a ship question temporarily owns the modal and isolates its keys", async () => {
   overlay();
   const { slot, inputsOf } = A.renderShipBanner(banner, {
-    ask: { evidence: A.previewRefs },
-    rpc: A.previewRpc,
+    ask: { detail: `Why\n\n${A.itemImage("1", "one")}` },
+    rpc: A.imageRpc,
   });
   await U.findId(slot, "captain-needs-you");
   U.clickBtn(slot, "Open review deck");
-  fireEvent.load(await screen.findByAltText("Report evidence 1 of 2"));
-  fireEvent.click(screen.getByRole("button", { name: "Open evidence 1 of 2" }));
+  fireEvent.load(await screen.findByAltText("one"));
+  fireEvent.click(screen.getByRole("button", { name: "Open image: one" }));
   const close = await screen.findByRole("button", { name: "Close viewer" });
   expect(screen.queryByRole("toolbar")).toBeNull();
   act(() => close.focus());

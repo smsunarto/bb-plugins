@@ -108,7 +108,8 @@ describe("the ship ask's links in its action row", () => {
       "task",
       "/plugins/scott-tasks/tasks/task/BBP-185",
     ]);
-    U.hasText(taskLink, "Open BBP-185");
+    U.hasText(taskLink, "Open task");
+    expect(taskLink.title).toContain("BBP-185");
     expectNavigates(
       slot,
       [scLink, taskLink],

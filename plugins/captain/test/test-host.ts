@@ -1745,3 +1745,12 @@ export function expectUsesIndex(
   if (typeof forbid === "string") expect(detail).not.toContain(forbid);
   else if (forbid) expect(detail).not.toMatch(forbid);
 }
+
+/** The start of a PNG of the given size, which is all that Captain or a layout reads of one. */
+export function png(width = 800, height = 450, tail = ""): Buffer {
+  const bytes = Buffer.alloc(33);
+  bytes.write("89504e470d0a1a0a0000000d49484452", "hex");
+  bytes.writeUInt32BE(width, 16);
+  bytes.writeUInt32BE(height, 20);
+  return Buffer.concat([bytes, Buffer.from(tail)]);
+}

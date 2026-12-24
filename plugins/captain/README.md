@@ -42,6 +42,25 @@ The Overview's Tasks list shows only the Captain's own open tasks: ones it creat
 
 An ask's options are button labels, ≤12 columns each (wide characters count 2), with no ⭐/markers; the reasoning goes in `--detail-file`.
 
+### Images in the text
+
+The detail of `ask`, `post` and `verdict --ship --reason` shows Markdown images where they are written. Nothing else adds images or files to an item.
+
+```md
+The empty state now names the next step:
+
+![Empty review page](/home/me/shots/empty.png)
+
+Before and after on a phone:
+
+![Before](report:<token>/<id>) ![After](report:<token>/<id>)
+```
+
+- **Sources:** an absolute path on the calling machine (`<…>` around one with spaces), or a report's image. `bb captain report show <token>` prints the exact text for each report image. A web address, a missing file, a file that is not an image, one over 10 MiB, or an image inside a sentence, list, quote, table or inline code is refused by name before anything is posted. To show image syntax as text, put it in a fenced code block. At most 12 images fit in one item.
+- **Layout:** an image goes on a line of its own and shows up to the width of the text. Images on one line, or on lines in a row, sit side by side where they fit. An image is at most 20rem high, 7rem on a phone and 28rem in the review deck, and scrolls with the text where it does not fit. A closed plan ends before its first image and says how many there are. The alt text is the caption and tooltip, and a click opens bb's viewer.
+- **Other text** goes to bb's Markdown as written, other images included. A list that an image splits is drawn as two lists.
+- **Storage:** Captain keeps its own copy under the plugin's storage, so deleting the original changes nothing. Copies no open item shows are removed after 30 days, or sooner past 256 MB.
+
 A plan ask (`--kind plan`) asks the user to approve a plan before work starts. Its plan is Markdown read from `--plan-file` (at most 64 KB, not empty), in place of `--detail`; it takes no `--option`, since its answers are always **Approve**, **Request changes** and **Hold**. The banner shows the plan clamped, with Read plan to open it, and the three buttons (keys 1 to 3; Enter never approves). Request changes opens a box for what should change: Ctrl- or ⌘-Enter sends, Escape cancels, and empty feedback is refused. The answer and its feedback are stored together and sent to the Captain as:
 
 ```

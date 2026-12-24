@@ -9,6 +9,7 @@ import {
 } from "./deps.ts";
 import { cliCommand } from "@get-bb/plugin-sdk";
 import { NOTE_KINDS, type NoteKind } from "../../contract/queue.ts";
+import { IMAGES_HELP, placeImages } from "../item-images.ts";
 import { ACTION_OPTIONS, actionFlags, parseAction, refuseActionOn } from "../links.ts";
 import { dismissNote, noteCliItem, postNote } from "../notes.ts";
 import { render } from "../output.ts";
@@ -61,7 +62,7 @@ export function postCommand(deps: CommandDeps) {
         description: "The task it is about, shown on the note; optional",
       },
       ...detailOptions(
-        "The full note, in Markdown; the banner shows it under the line, expandable",
+        `The full note, in Markdown; the banner shows it under the line, expandable. ${IMAGES_HELP}`,
       ),
       ...ACTION_OPTIONS,
       ...CAPTAIN_JSON_OPTIONS,
@@ -80,12 +81,17 @@ export function postCommand(deps: CommandDeps) {
           input.options.kind,
           { kind: "blocker", noun: "a blocker note" },
         );
-        const detail = await textOption(
+        const detail = await placeImages(
           deps,
           ctx,
-          input.options.detail,
-          input.options["detail-file"],
-          "--detail-stdin",
+          captain.threadId,
+          await textOption(
+            deps,
+            ctx,
+            input.options.detail,
+            input.options["detail-file"],
+            "--detail-stdin",
+          ),
         );
         const { note, state } = postNote(deps, captain.threadId, {
           kind: input.options.kind as NoteKind,
