@@ -8,6 +8,12 @@ import type { ReactNode } from "react";
 /** The box around a `RowLine`: a button or a link. */
 export const ROW_GRID =
   "grid min-w-0 flex-1 grid-cols-[auto_auto_minmax(0,1fr)] items-center gap-x-2.5 gap-y-px py-2 ps-3.5 max-md:gap-y-0.5 max-md:py-2.5 text-start @lg:h-10 @lg:grid-cols-[0.875rem_minmax(0,1fr)_5.875rem_7.125rem] @lg:py-0";
+/**
+ * In Needs you a wide row has one more lane, for Dismiss, between the task and the fact: the
+ * fact's track is wider by it, and `DISMISS_LANE` keeps the fact out of it.
+ */
+export const ASK_GRID = cn(ROW_GRID, "@lg:grid-cols-[0.875rem_minmax(0,1fr)_5.875rem_9.375rem]");
+export const DISMISS_LANE = "@lg:ps-9";
 /** The last lane: a button, or a chevron that says the row opens. */
 export const ROW_END = "flex min-w-13.5 shrink-0 items-center justify-end";
 
@@ -31,10 +37,9 @@ export function RowLine(props: {
   fact: ReactNode;
   /** Done with: sent, or read before. */
   dim?: boolean;
-  taskClassName?: string;
   factClassName?: string;
 }) {
-  const { icon, title, taskKey, fact, dim = false, taskClassName, factClassName } = props;
+  const { icon, title, taskKey, fact, dim = false, factClassName } = props;
   return (
     <>
       <span className="row-start-2 flex @lg:row-start-1">{icon}</span>
@@ -51,10 +56,7 @@ export function RowLine(props: {
       {taskKey === null ? null : (
         <span
           title={taskKey}
-          className={cn(
-            "col-start-2 row-start-2 max-w-[14ch] truncate font-mono text-2xs text-muted-foreground @lg:col-start-3 @lg:row-start-1",
-            taskClassName,
-          )}
+          className="col-start-2 row-start-2 max-w-[14ch] truncate font-mono text-2xs text-muted-foreground @lg:col-start-3 @lg:row-start-1"
         >
           {taskKey}
         </span>

@@ -28,7 +28,7 @@ import {
   useSessionState,
   useSplitLayoutReader,
 } from "./banner-actions.tsx";
-import { BannerButton } from "./banner-dismiss.tsx";
+import { BannerButton, type Press } from "./banner-dismiss.tsx";
 import { GuidedSteps, isStepsAsk } from "./banner-steps.tsx";
 import { FOCUS_OUTLINE, LINK_REACH, PROSE, useDisclosureToggle } from "./banner-tokens.ts";
 import {
@@ -91,7 +91,9 @@ export type OpenItemProps = {
   /** The task's page, for an item that carries no link of its own. */
   taskUrlOf: (key: string) => string | null | undefined;
   onSeen: (item: QueueItem) => void;
-  onDismiss: (item: QueueItem) => void;
+  onDismiss: (item: QueueItem, press?: Press) => void;
+  /** Tells of what the item itself no longer shows. */
+  onNotice?: (message: string) => void;
   /** The server holds this answer; the refreshed list may still be on its way. */
   onAnswered: (askId: string, answer: string) => void;
   focusReturnRef: RefCallback<HTMLElement>;
@@ -99,13 +101,13 @@ export type OpenItemProps = {
 
 /** Everything an opened item can do, and what came of it. */
 function useOpenItem(props: Omit<OpenItemProps, "onDismiss">) {
-  const { captainId, item, root, state, onAnswered } = props;
+  const { captainId, item, root, state, onAnswered, onNotice } = props;
   const { patch } = state;
   const navigate = useBbNavigate();
   const sdk = useSdk();
   const [draft, setDraft] = useOtherDraft(captainId, item.key);
   const setError = (error: string | null) => patch({ error });
-  const commands = useItemCommands(captainId, item.key, root, setError);
+  const commands = useItemCommands(captainId, item.key, root, setError, onNotice);
   const { review, caution } = useShipAskReview(captainId, item);
   const browser = itemBrowser(item);
   const session = useSessionState(browser);
@@ -178,7 +180,7 @@ export function OpenItem(props: OpenItemProps) {
 }
 
 function OpenAny(props: BodyProps) {
-  const { captainId, item, model, onSeen, onDismiss } = props;
+  const { captainId, item, model, onSeen, onDismiss, onNotice, onAnswered } = props;
   const { review, commands, setError, session } = model;
   const plan = item.kind === "blocked" ? (item.plan ?? null) : null;
   const text = item.kind === "blocked" ? plan : item.detail;
@@ -217,8 +219,11 @@ function OpenAny(props: BodyProps) {
         <GuidedSteps
           item={item}
           later={commands.later}
-          finish={commands.finish}
+          captainId={captainId}
+          home={props.root}
           onError={setError}
+          onWarning={onNotice}
+          onAnswered={onAnswered}
         />
       ) : null}
     </Layout>

@@ -56,7 +56,7 @@ export function PlanTab({
         <Plan
           captainId={threadId}
           item={plan}
-          open={live !== undefined && !isSending(live)}
+          listed={live !== undefined}
           refetch={() => void asks.refetch()}
         />
       ) : asks.data !== undefined ? (
@@ -85,18 +85,29 @@ export function PlanTab({
 
 const noop = () => {};
 
-function Plan(props: { captainId: string; item: AskItem; open: boolean; refetch: () => void }) {
-  const { captainId, item, refetch } = props;
+/** What became of a plan that no longer waits, as far as this page knows. */
+function closedState(item: AskItem, listed: boolean, dismissed: boolean): string {
+  if (dismissed) return "Dismissed";
+  // It left the queue unanswered here, so it was closed or replaced from somewhere else.
+  if (!isSending(item)) return "No longer waiting";
+  return listed ? sendingText(item.answer) : "Answered";
+}
+
+/** `listed`: it is still in the queue, open or with its answer on the way. */
+function Plan(props: { captainId: string; item: AskItem; listed: boolean; refetch: () => void }) {
+  const { captainId, item, listed, refetch } = props;
   const [root, setRoot] = useState<HTMLElement | null>(null);
   const covers = useIsCompactViewport();
   const now = useNow([]);
   const state = useItemUi(item.key);
   const items = useMemo(() => [item], [item]);
-  const { dismiss, refused, shown } = useDismiss(captainId, items, {
+  const { dismiss, isDismissed, refused } = useDismiss(captainId, items, {
     labelOf: bannerTitle,
     refetch,
   });
-  const open = props.open && shown.length > 0;
+  const dismissed = isDismissed(item.key);
+  const open = listed && !isSending(item) && !dismissed;
+  const refusals = refused.filter(({ key }) => key === item.key);
   const answers = covers && open;
   return (
     <>
@@ -130,18 +141,14 @@ function Plan(props: { captainId: string; item: AskItem; open: boolean; refetch:
             </span>
           )}
           <span className="shrink-0 tabular-nums">
-            {open
-              ? `${age(now, item.since)} ago`
-              : isSending(item)
-                ? sendingText(item.answer)
-                : "Answered"}
+            {open ? `${age(now, item.since)} ago` : closedState(item, listed, dismissed)}
           </span>
         </div>
         <div data-captain-prose="">
           <ItemText captainId={captainId} content={item.detail} className={PROSE} />
         </div>
       </div>
-      {covers ? <DismissRefusalBar refused={refused} /> : null}
+      {covers ? <DismissRefusalBar refused={refusals} /> : null}
       {answers ? (
         <PlanAnswers
           {...{ captainId, item, now, root, state }}

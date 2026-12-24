@@ -63,6 +63,7 @@ import {
   TEXT_ACTION_PRESS,
   TOUCH_ROW,
 } from "./banner-tokens.ts";
+import { markAnswered, sendAnswer } from "./item-controls.tsx";
 import { SnoozeMenu } from "./snooze.tsx";
 import { BANNER_CONTROL, BannerButton } from "./banner-dismiss.tsx";
 
@@ -180,20 +181,26 @@ const STEP_MARK = {
   now: { icon: "Circle", tone: "text-foreground", said: "Now" },
   todo: { icon: "Circle", tone: "text-muted-foreground", said: "To do" },
 } as const;
+/** The answer shown for a finished list until the server's own line comes. */
+const FINISHED = "Finished";
 const STEP_LINE = "flex min-h-7 w-full min-w-0 items-center gap-3 text-start text-sm";
 
 /**
- * The list for one steps ask. `later` is the surface's Remind me later and `finish` sends the
- * answer once every step is done; `onError` shows a refusal under the item (never with a secret
- * in it).
+ * The list for one steps ask. `later` is the surface's Remind me later, `home` takes focus when
+ * the item leaves, and `onError` shows a refusal under the item (never with a secret in it).
+ * `onWarning` says that the Captain could not be reached, and `onAnswered` that the server holds
+ * the answer.
  */
 export function GuidedSteps(props: {
   item: StepsAsk;
   later: (until?: number) => void;
-  finish: (askId: string) => void;
+  captainId: string;
+  home: HTMLElement | null;
   onError: (message: string | null) => void;
+  onWarning?: (message: string) => void;
+  onAnswered?: (askId: string, answer: string) => void;
 }) {
-  const { item, later, finish, onError } = props;
+  const { item, later, captainId, home, onError, onWarning = onError, onAnswered } = props;
   const { steps } = item;
   const { progress, move: show } = useProgress(item);
   const at = Math.min(progress.at, steps.length - 1);
@@ -204,6 +211,10 @@ export function GuidedSteps(props: {
   /** The first step not done yet: nothing past it opens, so none is skipped. */
   const reach = steps.findIndex((_, index) => outcomeOf(index) === null);
   const move = useCaptainMutation("moveSteps");
+  // The server words the real answer, from what each step came to.
+  const finish = useCaptainMutation("finishSteps", ({ askId }, cache) =>
+    cache.update("asks", { captainId }, markAnswered(askId, FINISHED)),
+  );
   // The user's own move takes focus to the opened step's title; a refresh does not.
   const moved = useRef(false);
   const focusTitle = (node: HTMLElement | null) => {
@@ -257,6 +268,15 @@ export function GuidedSteps(props: {
   const go = (to: number) => {
     moved.current = true;
     void save({ at: to });
+  };
+  const onFinish = async () => {
+    const held = await sendAnswer(
+      () => finish.mutate({ askId: item.id }),
+      home,
+      onError,
+      onWarning,
+    );
+    if (held) onAnswered?.(item.id, FINISHED);
   };
   // Set when a local submit took focus with it; spent once the step is done.
   const refocus = useRef(false);
@@ -392,7 +412,7 @@ export function GuidedSteps(props: {
             primary={last}
             variant={last ? "default" : "outline"}
             icon="Check"
-            onClick={() => finish(item.id)}
+            onClick={() => void onFinish()}
           >
             Finish
           </StepButton>

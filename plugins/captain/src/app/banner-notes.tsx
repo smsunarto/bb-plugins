@@ -5,7 +5,7 @@
 import { useCallback, useRef } from "react";
 import type { NoteItem, QueueItem } from "../contract/queue.ts";
 import { buildReviewLink } from "../contract/ship.ts";
-import { DismissButton } from "./banner-dismiss.tsx";
+import { DismissButton, type Press } from "./banner-dismiss.tsx";
 import { useCaptainMutation } from "./rpc-hooks.ts";
 import { ReviewLinkItem } from "./ship-links-card.tsx";
 
@@ -41,7 +41,7 @@ export function NoteFooter({
 }: {
   captainId: string;
   item: NoteItem;
-  onDismiss: (noteId: string) => void;
+  onDismiss: (noteId: string, press: Press) => void;
   onJump?: () => void;
 }) {
   const link = buildReviewLink({
@@ -59,7 +59,7 @@ export function NoteFooter({
       <DismissButton
         of={item.text}
         className="h-7 max-sm:w-full"
-        onDismiss={() => onDismiss(item.id)}
+        onDismiss={(press) => onDismiss(item.id, press)}
       />
       {link === null ? (
         // The link's height on a phone, where it gets its own cell.

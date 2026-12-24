@@ -136,11 +136,13 @@ describe("shipping from a row", () => {
     view.server.asks = view.server.asks.slice(1);
     await refresh(view);
     await waitFor(() => expect(rows(view)).toEqual(["ask:a2", "ask:a3"]));
-    U.clickBtn(view.slot, "Ship BBP-2");
-    U.clickBtn(view.slot, "Ship 2 ready");
-    expect(view.inputsOf("shipReady")).toEqual([]);
+    U.mouse(U.btn(view.slot, "Ship BBP-2"));
+    U.mouse(U.btn(view.slot, "Ship 2 ready"));
+    U.mouse(U.btn(row(view, "ask:a2"), "Don’t ship"));
     await U.settle(550);
-    U.clickBtn(view.slot, "Ship BBP-2");
+    U.mouse(U.btn(view.slot, "Ship BBP-2"), 2);
+    expect(["shipReady", "resolveAsk"].map(view.inputsOf)).toEqual([[], []]);
+    U.mouse(U.btn(view.slot, "Ship BBP-2"));
     await waitFor(() => expect(view.of("shipReady")).toHaveLength(1));
   });
 
@@ -151,7 +153,7 @@ describe("shipping from a row", () => {
     view.server.asks = [...view.server.asks, decision(9)];
     await refresh(view);
     await waitFor(() => expect(rows(view)).toHaveLength(3));
-    U.clickBtn(view.slot, "Ship BBP-2");
+    U.mouse(U.btn(view.slot, "Ship BBP-2"));
     await waitFor(() => expect(view.of("shipReady")).toHaveLength(1));
   });
 

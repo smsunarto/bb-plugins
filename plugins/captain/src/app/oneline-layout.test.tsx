@@ -944,6 +944,8 @@ async function withRenderedPage<T>(
     viewport: { width: number; height: number };
     touch: boolean;
     noPointer?: boolean;
+    /** A laptop with a touch screen: its mouse leads, and a finger can tap. */
+    hybrid?: boolean;
     deviceScaleFactor?: number;
     html: string;
   },
@@ -951,12 +953,14 @@ async function withRenderedPage<T>(
 ): Promise<T> {
   // Chromium defaults to a mouse. Override its primary pointer for the
   // no-input case, and assert the effective media query in the test.
-  const pointerless = o.noPointer
-    ? await chromium.launch({
-        args: ["--blink-settings=primaryPointerType=1,availablePointerTypes=1"],
-      })
-    : null;
-  const context = await (pointerless ?? browser).newContext({
+  const settings = o.noPointer
+    ? "primaryPointerType=1,availablePointerTypes=1"
+    : o.hybrid
+      ? "primaryPointerType=4,availablePointerTypes=6,primaryHoverType=2,availableHoverTypes=2"
+      : null;
+  const own =
+    settings === null ? null : await chromium.launch({ args: [`--blink-settings=${settings}`] });
+  const context = await (own ?? browser).newContext({
     viewport: o.viewport,
     ...(o.touch && {
       hasTouch: true,
@@ -968,10 +972,14 @@ async function withRenderedPage<T>(
     const page = await context.newPage();
     await page.setContent(o.html);
     expect(await page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(o.touch);
+    if (o.hybrid)
+      expect(
+        await page.evaluate(() => matchMedia("(any-pointer: coarse) and (hover: hover)").matches),
+      ).toBe(true);
     return await use(page);
   } finally {
     await context.close();
-    await pointerless?.close();
+    await own?.close();
   }
 }
 
@@ -1126,6 +1134,8 @@ type RowLanes = {
   /** The right edge of its button, or of the chevron that says it opens. */
   button: number | null;
   chevron: number | null;
+  /** The left edge of the X that dismisses it. */
+  dismiss: number | null;
   height: number;
   /** How far apart the middles of what one line holds are. */
   spread: number;
@@ -1156,10 +1166,10 @@ const readLanes = (page: Page): Promise<RowLanes[]> =>
       const ends = [
         ...li.querySelectorAll("button:not([aria-expanded]), a:not(:has([data-captain-title]))"),
       ]
-        // Dismiss shows for the pointer alone, over the task's lane.
-        .filter((el) => getComputedStyle(el).opacity !== "0")
+        .filter((el) => el.querySelector('[data-icon="X"]') === null)
         .map((el) => el.getBoundingClientRect())
         .filter((box) => box.width > 0);
+      const cross = li.querySelector('[data-icon="X"]')?.closest("button")?.getBoundingClientRect();
       const chevron = li.querySelector('[data-icon="ChevronRight"]')?.getBoundingClientRect();
       return {
         key: li.getAttribute("data-captain-item") ?? title.nextElementSibling!.textContent!,
@@ -1170,6 +1180,7 @@ const readLanes = (page: Page): Promise<RowLanes[]> =>
         button:
           ends.length === 0 ? null : round(Math.max(...ends.map((box) => box.right)) - frame.left),
         chevron: chevron ? round(chevron.right - frame.left) : null,
+        dismiss: cross && cross.width > 0 ? round(cross.left - frame.left) : null,
         height: li.getBoundingClientRect().height,
         spread: round(Math.max(...middles) - Math.min(...middles)),
         stacked,
@@ -1219,7 +1230,7 @@ describe.each(["every kind, closed", "updates, closed", "every task under way"])
           ...(oneLine ? ["fact" as const] : []),
         ] as const)
           expect(lanesOf(rows, lane), lane).toHaveLength(1);
-        for (const lane of ["button", "chevron"] as const)
+        for (const lane of ["button", "chevron", "dismiss"] as const)
           expect(lanesOf(rows, lane).length, lane).toBeLessThanOrEqual(1);
       },
       60_000,
@@ -1537,7 +1548,9 @@ describe("Dismiss has a place of its own", () => {
               expect(view.x + view.width - box.x - box.width, at).toBeGreaterThanOrEqual(43.5);
           }
           // No answer is within a finger's width of it.
-          for (const answer of await row.locator("[data-captain-answers] button").all()) {
+          for (const answer of await row
+            .locator("[data-captain-steps] button, [data-captain-answers] :is(button, a)")
+            .all()) {
             const other = (await answer.boundingBox())!;
             expect(other.y - box.y - box.height, at).toBeGreaterThanOrEqual(8);
           }
@@ -1547,108 +1560,230 @@ describe("Dismiss has a place of its own", () => {
     60_000,
   );
 
-  test.each([720, 511, BANNER, 288])(
-    "on a closed row %ipx wide, for the pointer: nothing moves, wraps or is covered",
-    async (width) => {
-      await withRenderedPage(
-        {
-          viewport: { width: width < 500 ? width + 32 : 1280, height: 1600 },
-          touch: false,
-          html: pageHtml(css + TOUCH_TYPE, drawn("banner: every kind, closed"), width),
-        },
-        async (page) => {
-          page.setDefaultTimeout(5_000);
-          // The whole list, so no row waits under the fold.
-          await page.addStyleTag({
-            content: `[data-captain-review], [data-captain-body] { max-height: none !important }
-              button[aria-label^="Show all"] { display: none !important }`,
+  const closed = <T,>(width: number, by: Pointer, use: (page: Page) => Promise<T>) =>
+    withRenderedPage(
+      {
+        viewport: { width: width < 500 ? width + 32 : 1280, height: 1600 },
+        touch: by === "a finger",
+        hybrid: by === "a finger beside a mouse",
+        html: pageHtml(css + TOUCH_TYPE, drawn("banner: every kind, closed"), width),
+      },
+      async (page) => {
+        page.setDefaultTimeout(5_000);
+        // The whole list, so no row waits under the fold.
+        await page.addStyleTag({
+          content: `[data-captain-review], [data-captain-body] { max-height: none !important }
+            button[aria-label^="Show all"] { display: none !important }`,
+        });
+        return use(page);
+      },
+    );
+  type Pointer = "a mouse" | "a finger" | "a finger beside a mouse";
+  const openRows = (page: Page) =>
+    page.locator("[data-captain-item]:not(:has([data-captain-sent]))").all();
+
+  // Either side of the width where a row folds, and a phone.
+  test.each<[number, Pointer]>([
+    [720, "a mouse"],
+    [512, "a finger"],
+    [512, "a finger beside a mouse"],
+    [511, "a finger beside a mouse"],
+    [511, "a mouse"],
+    [BANNER, "a finger"],
+  ])(
+    "anywhere on a closed row %ipx wide, %s opens it or presses a button that was in sight",
+    async (width, by) =>
+      closed(width, by, async (page) => {
+        // Nothing here answers a click, so each says only what it landed on.
+        await page.evaluate(() => {
+          const pressed: (string | null)[] = [];
+          Object.assign(window, { pressed });
+          addEventListener("click", ({ target }) => {
+            const button = (target as Element).closest("button");
+            pressed.push(
+              button &&
+                (button.ariaExpanded === null ? button.ariaLabel || button.textContent : "opens"),
+            );
           });
-          const rows = page.locator("[data-captain-item]:not(:has([data-captain-sent]))");
-          expect(await rows.count()).toBeGreaterThan(8);
-          for (const row of await rows.all()) {
-            const key = await row.getAttribute("data-captain-item");
-            // The words and buttons on show, and where each stands.
-            const read = () =>
-              row.evaluate((li) => {
-                // From the row itself: the list may scroll to bring it under the pointer.
-                const { top } = li.getBoundingClientRect();
-                return [...li.querySelectorAll("*")]
-                  .map((el, nth) => {
-                    const { x, y, width: w, height } = el.getBoundingClientRect();
-                    const { visibility } = getComputedStyle(el);
-                    const counts =
-                      el.matches("button, [data-captain-title], [title], [data-icon]") &&
-                      !el.matches("[data-captain-toggle], [data-captain-dismiss]") &&
-                      visibility !== "hidden" &&
-                      w > 0;
-                    return { nth, of: el.textContent, x, y: y - top, width: w, height, counts };
-                  })
-                  .filter(({ counts }) => counts);
-              });
-            const button = row.locator("[data-captain-dismiss]");
-            const opacity = () => button.evaluate((el) => getComputedStyle(el).opacity);
-            await page.mouse.move(0, 1500);
-            expect(await opacity(), `${key}, at rest`).toBe("0");
-            const rest = await read();
-            const height = (await row.boundingBox())!.height;
-            await row.hover({ position: { x: 40, y: 12 } });
-            expect(await opacity(), key!).toBe("1");
-            const over = await read();
-            expect((await row.boundingBox())!.height, key!).toBe(height);
-            for (const each of over) {
-              const before = rest.find(({ nth }) => nth === each.nth);
-              // What a ready change alone gains: its clock and Don’t ship.
-              if (before !== undefined) expect(each, key!).toEqual(before);
+        });
+        const pressedNow = () =>
+          page.evaluate(() =>
+            (window as never as { pressed: (string | null)[] }).pressed.splice(0),
+          );
+        // Playwright's own touch would make the finger the page's first pointer.
+        const cdp = await page.context().newCDPSession(page);
+        const press = async (x: number, y: number) => {
+          if (by === "a mouse") return page.mouse.click(x, y);
+          await cdp.send("Input.dispatchTouchEvent", {
+            type: "touchStart",
+            touchPoints: [{ x, y }],
+          });
+          await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+        };
+        const rows = await openRows(page);
+        expect(rows.length).toBeGreaterThan(8);
+        let presses = 0;
+        let taps = 0;
+        for (const row of rows) {
+          await page.mouse.move(0, 1500);
+          const inSight = await row.evaluate((li) =>
+            [...li.querySelectorAll<HTMLElement>("button:not([aria-expanded])")]
+              .filter((el) =>
+                el.checkVisibility({ opacityProperty: true, visibilityProperty: true }),
+              )
+              .map((el) => el.ariaLabel || el.textContent),
+          );
+          expect(inSight.some((name) => name!.startsWith("Dismiss"))).toBe(width >= 512);
+          const box = (await row.boundingBox())!;
+          const key = await row.getAttribute("data-captain-item");
+          for (let x = box.x + 8; x < box.x + box.width - 8; x += by === "a mouse" ? 29 : 53) {
+            const y = box.y + box.height * [0.25, 0.5, 0.75][taps++ % 3]!;
+            await press(x, y);
+            const landed = await pressedNow();
+            presses += landed.length;
+            for (const name of landed) {
+              // A ready change also shows its clock and Don’t ship to a mouse; not Dismiss's doing.
+              if (name === "Don’t ship" || name?.startsWith("Remind me later")) continue;
+              expect(["opens", ...inSight], `${key} at ${Math.round(x - box.x)}`).toContain(name);
             }
-            const at = (await button.boundingBox())!;
-            const box = { ...at, y: at.y - (await row.boundingBox())!.y };
-            expect(
-              over.filter((each) => meet(box, each)),
-              `${key}, covered`,
-            ).toEqual([]);
-            // Nor does it answer for more than it shows: beside it, a click opens a row.
-            const beyond = await button.evaluate((el) => {
-              const { x, y, width: w, height: h } = el.getBoundingClientRect();
-              return [y - 2, y - 8, y + h + 2, y + h + 8].map((to) =>
-                el.contains(document.elementFromPoint(x + w / 2, to)),
-              );
-            });
-            expect(beyond, key!).toEqual([false, false, false, false]);
-            // It is under the pointer that goes to it, and Ship is well away.
-            await button.click({ trial: true });
-            for (const each of over.filter(({ of }) => of === "Ship"))
-              expect(each.x - box.x - box.width, key!).toBeGreaterThanOrEqual(24);
           }
-        },
-      );
-    },
+        }
+        expect(taps).toBeGreaterThan(50);
+        expect(presses).toBe(taps);
+      }),
     60_000,
   );
 
-  test("a finger on a wide touch screen never presses the one it cannot see", () =>
-    withRenderedPage(
-      {
-        viewport: { width: 1024, height: 1366 },
-        touch: true,
-        html: pageHtml(css + TOUCH_TYPE, drawn("banner: every kind, closed"), 728),
-      },
-      async (page) => {
-        const under = await page
-          .locator("[data-captain-item]:not(:has([data-captain-sent])) [data-captain-dismiss]")
-          .evaluateAll((all) =>
-            all.map((el) => {
-              el.scrollIntoView({ block: "center" });
-              const { x, y, width, height } = el.getBoundingClientRect();
-              const hit = document.elementFromPoint(x + width / 2, y + height / 2);
-              return [getComputedStyle(el).opacity, el.contains(hit)];
-            }),
-          );
-        expect(under.length).toBeGreaterThan(8);
-        expect(under.every(([opacity, pressed]) => opacity === "0" && pressed === false)).toBe(
-          true,
+  test.each([720, 512, 511, BANNER, 288])(
+    "on a closed row %ipx wide it leaves every word its room, and nothing moves for the pointer",
+    async (width) =>
+      closed(width, "a mouse", async (page) => {
+        for (const row of await openRows(page)) {
+          const key = (await row.getAttribute("data-captain-item"))!;
+          // The words and buttons on show, and where each stands.
+          const read = () =>
+            row.evaluate((li) => {
+              // From the row itself: the list may scroll to bring it under the pointer.
+              const { top } = li.getBoundingClientRect();
+              return [...li.querySelectorAll("button, [data-captain-title], [title], [data-icon]")]
+                .filter((el) => !el.matches("[data-captain-toggle]"))
+                .map((el, nth) => {
+                  const { x, y, width: w, height } = el.getBoundingClientRect();
+                  const { visibility } = getComputedStyle(el);
+                  const of = el.textContent || el.getAttribute("title") || "";
+                  return { nth, of, visibility, x, y: y - top, width: w, height };
+                })
+                .filter((each) => each.visibility !== "hidden" && each.width > 0);
+            });
+          await page.mouse.move(0, 1500);
+          const rest = await read();
+          const height = (await row.boundingBox())!.height;
+          await row.hover({ position: { x: 40, y: 12 } });
+          const over = await read();
+          expect((await row.boundingBox())!.height, key).toBe(height);
+          for (const each of over) {
+            const before = rest.find(({ nth }) => nth === each.nth);
+            // What a ready change alone gains: its clock and Don’t ship.
+            if (before !== undefined) expect(each, key).toEqual(before);
+          }
+          const button = row.locator("[data-captain-dismiss]");
+          expect(await button.isVisible(), key).toBe(width >= 512);
+          if (width < 512) continue;
+          const box = rest.find(({ of }) => of === "Dismiss")!;
+          const others = rest.filter((each) => each !== box && each.width > 0);
+          const inside = (each: Box) => each.x >= box.x && each.x + each.width <= box.x + box.width;
+          expect(
+            others.filter((each) => !inside(each) && meet(box, each)),
+            `${key}, covered`,
+          ).toEqual([]);
+          for (const each of rest.filter(({ of }) => of === "Ship"))
+            expect(each.x - box.x - box.width, key).toBeGreaterThanOrEqual(100);
+          // A mouse presses no more than it sees.
+          const beyond = await button.evaluate((el) => {
+            const { left, right, top, bottom } = el.getBoundingClientRect();
+            const y = (top + bottom) / 2;
+            const x = (left + right) / 2;
+            return [
+              [left - 3, y],
+              [right + 3, y],
+              [x, top - 3],
+              [x, bottom + 3],
+            ].some(([atX, atY]) => el.contains(document.elementFromPoint(atX!, atY!)));
+          });
+          expect(beyond, key).toBe(false);
+        }
+        const whole = await page.getByText("2 checks failed", { exact: true }).evaluateAll((all) =>
+          all.map((el) => {
+            const cell = el.closest(".truncate") ?? el;
+            return cell.scrollWidth <= cell.clientWidth;
+          }),
         );
+        expect(whole.length).toBeGreaterThan(0);
+        expect(whole.every(Boolean), "2 checks failed").toBe(true);
+      }),
+    60_000,
+  );
+
+  test("the keyboard reaches a closed row's, with a ring nothing cuts", () =>
+    closed(720, "a mouse", async (page) => {
+      // The theme names the ring's color.
+      await page.addStyleTag({ content: ":root { --ring: white }" });
+      const row = (await openRows(page))[1]!;
+      await row.locator("[data-captain-toggle]").focus();
+      const button = row.locator("[data-captain-dismiss]");
+      for (let i = 0; i < 4 && !(await button.evaluate((el) => el === document.activeElement)); i++)
+        await page.keyboard.press("Tab");
+      const ring = await button.evaluate((el) => {
+        // The kit draws its ring as a 2px shadow around the button.
+        const box = el.getBoundingClientRect();
+        const li = el.closest("li")!.getBoundingClientRect();
+        return {
+          focused: el === document.activeElement && el.matches(":focus-visible"),
+          ringed: getComputedStyle(el).boxShadow.includes("0px 0px 0px 2px"),
+          whole: box.top - 2 >= li.top && box.bottom + 2 <= li.bottom,
+        };
+      });
+      expect(ring).toEqual({ focused: true, ringed: true, whole: true });
+    }));
+
+  test("a refusal is read whole on a phone, over a long open item", async () => {
+    const { body, style } = await openMarkup(
+      { asks: [{ ...decision, detail: LONG_TEXT }, ship] },
+      decision.key,
+      async () => {
+        U.dismiss(ship.key);
+        await waitFor(() =>
+          expect(document.querySelector("[data-captain-dismiss-failed]")).not.toBeNull(),
+        );
+        if (U.openKey() !== decision.key) U.toggleRow(decision.key);
       },
-    ));
+      {
+        ...reviews,
+        dismiss: () => Promise.reject(new Error("another device already answered this question")),
+      },
+    );
+    for (const size of [
+      [390, 844],
+      [320, 568],
+    ] as const)
+      await inThread(body, style, size, async (page) => {
+        const seen = await page.evaluate(() => {
+          const line = document.querySelector("[data-captain-dismiss-failed]")!;
+          const text = document.createRange();
+          text.selectNodeContents(line);
+          const { top, bottom, height } = text.getBoundingClientRect();
+          let whole = true;
+          for (let up = line.parentElement; up !== null; up = up.parentElement) {
+            if (getComputedStyle(up).overflowY === "visible") continue;
+            const edge = up.getBoundingClientRect();
+            whole &&= top >= edge.top - 0.5 && bottom <= edge.bottom + 0.5;
+          }
+          return { whole, lines: Math.round(height / 16) };
+        });
+        expect(seen.whole, size.join("×")).toBe(true);
+        expect(seen.lines).toBeGreaterThanOrEqual(2);
+      });
+  }, 30_000);
 
   test("a phone's closed row leaves it to the open one, except an update", async () => {
     const shown = (name: string) =>

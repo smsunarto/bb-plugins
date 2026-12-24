@@ -793,7 +793,13 @@ function Answer({
         <ShipTrouble item={item} review={review} />
       ) : null}
       {isStepsAsk(item) && !sending ? (
-        <GuidedSteps item={item} later={closeLater} finish={commands.finish} onError={setError} />
+        <GuidedSteps
+          item={item}
+          captainId={captainId}
+          later={closeLater}
+          home={root}
+          onError={setError}
+        />
       ) : (
         <StandardAnswer
           dismiss={dismiss}

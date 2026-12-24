@@ -77,11 +77,14 @@ export type DismissRefusal = { key: string; label: string; reason: string };
 
 type DismissState = {
   sending: ReadonlySet<string>;
+  /** What the server took off, for a page still showing one. */
+  gone: ReadonlySet<string>;
   refused: readonly DismissRefusal[];
 };
 
 const EMPTY_DISMISS: DismissState = {
   sending: new Set(),
+  gone: new Set(),
   refused: [],
 };
 const dismissStore = createKeyedStore<DismissState>(EMPTY_DISMISS);
@@ -116,39 +119,40 @@ const readOf = (key: string): ItemRead =>
       ? "asks"
       : "crew";
 
-/** Keep note links and buttons on the same bordered profile. */
-const NOTE_ACTION = cn(
-  BANNER_ACTION,
-  "max-w-full min-w-0 shrink-0 text-xs! whitespace-nowrap text-muted-foreground hover:text-foreground max-sm:w-full max-sm:justify-center max-sm:px-1!",
-);
 export const NOTE_LINK = cn(
   borderedButtonVariants({ variant: "outline", size: "sm" }),
-  NOTE_ACTION,
-  "no-underline",
+  BANNER_ACTION,
+  "max-w-full min-w-0 shrink-0 text-xs! whitespace-nowrap text-muted-foreground hover:text-foreground max-sm:w-full max-sm:justify-center max-sm:px-1! no-underline",
 );
+
+/** What a click says of itself: how many came in a row at one place, or 0 from the keyboard. */
+export type Press = { detail: number };
 
 /** Takes one item off the banner without an answer. Quieter than any answer, wherever it stands. */
 export const DismissButton = ({
   of,
+  bare = false,
   onDismiss,
   className,
   ...rest
 }: Pick<ComponentProps<typeof BannerButton>, "className" | "onKeyDown"> & {
   /** The item, in the few words that tell it from the others on show. */
   of: string;
-  onDismiss: () => void;
+  /** An X, where a lane has no room for the word. */
+  bare?: boolean;
+  onDismiss: (press: Press) => void;
 }) => (
   <BannerButton
     action
     tone="muted"
     className={cn("px-2.5 text-xs", className)}
     aria-label={`Dismiss ${of}`}
-    title="Take this off the banner"
+    title={bare ? "Dismiss" : "Take this off the banner"}
     data-captain-dismiss=""
     onClick={onDismiss}
     {...rest}
   >
-    Dismiss
+    {bare ? <Icon name="X" aria-hidden className="size-3.5!" /> : "Dismiss"}
   </BannerButton>
 );
 
@@ -190,6 +194,7 @@ export function useDismiss(
     const { key } = item;
     if (dismissStore.get(captainId).sending.has(key)) return;
     dismissStore.update(captainId, (s) => ({
+      ...s,
       sending: new Set(s.sending).add(key),
       refused: s.refused.filter((notice) => notice.key !== key),
     }));
@@ -199,6 +204,7 @@ export function useDismiss(
         key,
         ...(item.kind === "blocked" ? { threadId: item.threadId } : {}),
       });
+      dismissStore.update(captainId, (s) => ({ ...s, gone: new Set(s.gone).add(key) }));
     } catch (error) {
       setRefused(captainId, [
         ...dismissStore.get(captainId).refused,
@@ -213,10 +219,14 @@ export function useDismiss(
       });
     }
   }
-  return { dismiss, refused: state.refused, shown };
+  const isDismissed = (key: string) => state.sending.has(key) || state.gone.has(key);
+  return { dismiss, isDismissed, refused: state.refused, shown };
 }
 
-export const FOOT_BAR = cn("flex min-h-8 min-w-0 gap-1.5 bg-popover px-3 text-xs max-sm:px-2.5");
+export const FOOT_BAR = cn(
+  // The list above it scrolls; a message never gives up a line.
+  "flex min-h-8 min-w-0 shrink-0 gap-1.5 bg-popover px-3 text-xs max-sm:px-2.5",
+);
 
 export function DismissRefusalBar({ refused }: { refused: readonly DismissRefusal[] }) {
   if (!refused.length) return null;

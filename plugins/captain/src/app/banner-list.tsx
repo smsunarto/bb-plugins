@@ -48,10 +48,11 @@ import {
   FOOT_BAR,
   StillSkeleton,
   useDismiss,
+  type Press,
   type ItemRead,
 } from "./banner-dismiss.tsx";
 import { useSeeNote } from "./banner-notes.tsx";
-import { Fact, ROW_END, ROW_GRID, RowLine } from "./banner-row.tsx";
+import { ASK_GRID, DISMISS_LANE, Fact, ROW_END, ROW_GRID, RowLine } from "./banner-row.tsx";
 import { isStepsAsk } from "./banner-steps.tsx";
 import { BANNER_PRIMARY, FOCUS_OUTLINE, SMALL_BOX } from "./banner-tokens.ts";
 import {
@@ -88,6 +89,7 @@ export type BannerListProps = {
 const BRIEFLY_MS = 10_000;
 /** A click this soon after rows moved was aimed at the row that stood there before. */
 const SETTLE_MS = 500;
+const keyOf = ({ key }: QueueItem) => key;
 const NOTHING: ReadonlySet<string> = new Set();
 const NO_STOPS: ReadonlyMap<string, string> = new Map();
 
@@ -148,23 +150,27 @@ function useFocusReturn(home: HTMLElement | null): RefCallback<HTMLElement> {
   );
 }
 
-/** Keyboard focus goes from an item that is leaving to another one's title, or to the banner. */
-function useFocusMove(root: HTMLElement | null): (key: string | undefined) => void {
-  const target = useRef<string | undefined>(undefined);
+/** Focus goes from an item that is leaving to the first of `keys` that opens, or to the banner. */
+function useFocusMove(root: HTMLElement | null): (keys: readonly string[]) => void {
+  const targets = useRef<readonly string[]>([]);
   useLayoutEffect(() => {
-    const key = target.current;
-    if (key === undefined) return;
-    target.current = undefined;
-    [...(root?.querySelectorAll<HTMLElement>("[data-captain-item]") ?? [])]
-      .find((row) => row.dataset["captainItem"] === key)
-      ?.querySelector<HTMLElement>("[data-captain-toggle]")
-      ?.focus();
+    if (targets.current.length === 0) return;
+    const rows = [...(root?.querySelectorAll<HTMLElement>("[data-captain-item]") ?? [])];
+    for (const key of targets.current) {
+      const row = rows.find((each) => each.dataset["captainItem"] === key);
+      // An item whose answer is being sent has no title to press.
+      const title = row?.querySelector<HTMLElement>("[data-captain-toggle]");
+      if (!title) continue;
+      title.focus();
+      break;
+    }
+    targets.current = [];
   });
   return useCallback(
-    (key) => {
+    (keys) => {
       if (!root?.contains(document.activeElement)) return;
       root.focus();
-      target.current = key;
+      targets.current = keys;
     },
     [root],
   );
@@ -289,6 +295,12 @@ const FRAME = cn(
 function useTab(lists: Record<TabId, readonly unknown[]>, reading: boolean) {
   const tabs = (["needs", "running", "updates"] as const).filter((id) => lists[id].length > 0);
   const [picked, pick] = useState<TabId | null>(null);
+  /** How often the user chose a list; one also comes forward on its own. */
+  const [picks, setPicks] = useState(0);
+  const onPick = (id: TabId) => {
+    pick(id);
+    setPicks((n) => n + 1);
+  };
   // The first thing to need the user brings its list forward, unless something is being read.
   const waiting = lists.needs.length > 0;
   const [waited, setWaited] = useState(waiting);
@@ -297,7 +309,7 @@ function useTab(lists: Record<TabId, readonly unknown[]>, reading: boolean) {
     if (waiting) pick(picked === "running" ? "needs" : null);
   }
   const wanted = picked ?? (reading ? "updates" : null);
-  return { tabs, tab: wanted !== null && tabs.includes(wanted) ? wanted : tabs[0], pick };
+  return { tabs, tab: wanted !== null && tabs.includes(wanted) ? wanted : tabs[0], picks, onPick };
 }
 
 /** Which ship questions one click may ship, as their rows report it. */
@@ -315,21 +327,25 @@ function useReady() {
   return { ready, onReady };
 }
 
+/** Runs what a press asks for, unless the user did not mean it for that row. */
+type Settled = (press: Press, run: () => void) => void;
 /**
- * Runs a row's one-click answer or Dismiss, unless the row only just slid under the pointer: so
- * a double click takes one item off, never the next, and never one it only meant to open.
+ * Two presses are not meant for the row they land on: the second of a double click, and one just
+ * after the row slid under the pointer. A press from the keyboard is always meant.
  */
-function useSettled(items: readonly QueueItem[], open: string | null): (run: () => void) => void {
-  const layoutKey = [open, ...items.map(({ key }) => key)].join(" ");
-  const movedAt = useRef(0);
-  const seenLayout = useRef(layoutKey);
+function useSettled(picks: number, items: readonly QueueItem[]): Settled {
+  const layoutKey = items.map(({ key }) => key).join(" ");
+  const movedAt = useRef(Number.NEGATIVE_INFINITY);
+  const seen = useRef({ picks, layoutKey });
   useLayoutEffect(() => {
-    // Rows added at the end move nothing.
-    if (!layoutKey.startsWith(seenLayout.current)) movedAt.current = Date.now();
-    seenLayout.current = layoutKey;
-  }, [layoutKey]);
-  return useCallback((run) => {
-    if (Date.now() - movedAt.current >= SETTLE_MS) run();
+    const before = seen.current;
+    seen.current = { picks, layoutKey };
+    // A list the user chose is what they press in, and rows added at the end move nothing.
+    if (before.picks === picks && !`${layoutKey} `.startsWith(`${before.layoutKey} `))
+      movedAt.current = performance.now();
+  }, [picks, layoutKey]);
+  return useCallback(({ detail }, run) => {
+    if (detail === 0 || (detail === 1 && performance.now() - movedAt.current >= SETTLE_MS)) run();
   }, []);
 }
 
@@ -370,7 +386,7 @@ export function BannerList(props: BannerListProps) {
   const oneClick = useOneClickShip(captainId, root, onAnswered, setNotice);
   const chosen = useSelectedKey(captainId);
   const [selected, select] = chosen;
-  const { tabs, tab, pick } = useTab(
+  const { tabs, tab, picks, onPick } = useTab(
     lists,
     updates.some(({ key }) => key === selected),
   );
@@ -380,7 +396,7 @@ export function BannerList(props: BannerListProps) {
   const { open, auto } = useOpenRow(captainId, needs, tab === "needs", chosen);
   const items = tab === "updates" ? updates : needs;
   const state = useItemUi(open, setNotice);
-  const settled = useSettled(items, open);
+  const settled = useSettled(picks, items);
   const moveFocus = useFocusMove(root);
 
   const taskUrlOf = (key: string) => tasks?.find((task) => task.key === key)?.taskUrl;
@@ -404,15 +420,21 @@ export function BannerList(props: BannerListProps) {
           if (open !== item.key) see(item);
           select(open === item.key ? null : item.key);
         }}
-        onShip={(askId) => settled(() => void oneClick.ship([askId]))}
+        onShip={(askId, press) => settled(press, () => void oneClick.ship([askId]))}
         onHurry={settled}
         onNotice={setNotice}
         onSeen={see}
-        onDismiss={(each) => {
-          // A note folded into this row leaves the row where it is.
-          if (each.key === item.key) moveFocus((items[index + 1] ?? items[index - 1])?.key);
-          else keepFocusIn(root);
-          void dismissal.dismiss(each);
+        onDismiss={(each, press) => {
+          const run = () => {
+            // A note folded into this row leaves the row where it is.
+            if (each.key !== item.key) keepFocusIn(root);
+            else
+              moveFocus([...items.slice(index + 1), ...items.slice(0, index).reverse()].map(keyOf));
+            void dismissal.dismiss(each);
+          };
+          // Losing one update too many costs nothing, so they clear as fast as they are pressed.
+          if (press !== undefined && needsUser(each)) settled(press, run);
+          else run();
         }}
       />
     );
@@ -457,7 +479,7 @@ export function BannerList(props: BannerListProps) {
     >
       <Tabs
         value={tab}
-        onValueChange={(next) => pick(next as TabId)}
+        onValueChange={(next) => onPick(next as TabId)}
         className="flex min-h-0 min-w-0 flex-col"
       >
         <div className="flex h-9 min-w-0 shrink-0 items-center justify-between gap-1.5 px-1.5 max-md:h-11 pointer-coarse:h-11">
@@ -467,7 +489,7 @@ export function BannerList(props: BannerListProps) {
               <ShipReadyButton
                 ready={shipIds.length}
                 shipping={oneClick.shipping.size}
-                onShip={() => settled(() => void oneClick.ship(shipIds))}
+                onShip={(press) => settled(press, () => void oneClick.ship(shipIds))}
               />
             ) : null}
             <SnoozedChip
@@ -547,7 +569,11 @@ const Notice = ({ children }: { children: string }) => (
 );
 
 /** Ships every change that is ready, once there are two or more. */
-function ShipReadyButton(props: { ready: number; shipping: number; onShip: () => void }) {
+function ShipReadyButton(props: {
+  ready: number;
+  shipping: number;
+  onShip: (press: Press) => void;
+}) {
   const { ready, shipping, onShip } = props;
   if (ready < 2 && shipping < 2) return null;
   return (
@@ -649,8 +675,8 @@ type RowProps = Omit<OpenItemProps, "item"> & {
   stop: string | undefined;
   onToggle: () => void;
   onReady: (askId: string, ready: boolean) => void;
-  onShip: (askId: string) => void;
-  onHurry: (run: () => void) => void;
+  onShip: (askId: string, press: Press) => void;
+  onHurry: Settled;
   onNotice: (message: string | null) => void;
 };
 
@@ -741,7 +767,7 @@ const nameOf = (item: QueueItem) => item.task ?? bannerTitle(item);
  * any of the text, and at the far end from the answers. The chevron keeps the corner a closed row
  * has it in, so pressing there twice opens and closes.
  */
-function OpenHead({ captainId, item, closable, onToggle, onHurry, onDismiss, body }: ShownRow) {
+function OpenHead({ captainId, item, closable, onToggle, onDismiss, body }: ShownRow) {
   const title = bannerTitle(item);
   const className = cn(
     FOCUS_OUTLINE,
@@ -798,7 +824,7 @@ function OpenHead({ captainId, item, closable, onToggle, onHurry, onDismiss, bod
           // A finger that aims for the chevron has 44px of its own.
           closable && "max-md:me-2.5 pointer-coarse:me-2.5",
         )}
-        onDismiss={() => onHurry(() => onDismiss(item))}
+        onDismiss={(press) => onDismiss(item, press)}
       />
     </div>
   );
@@ -815,21 +841,29 @@ function OpeningRow(
     hover?: ReactNode;
   },
 ) {
-  const { item, body, onToggle, icon, fact, dim, hover, onHurry, onDismiss } = props;
+  const { item, body, onToggle, icon, fact, dim, hover, onDismiss } = props;
   const [toggle, setToggle] = useState<HTMLButtonElement | null>(null);
   // A refresh can take the row's own button away, as when a change no longer passes.
   const endRef = useFocusReturn(toggle);
-  const dismiss = (className?: string) => (
+  // An update has nothing to answer, so Dismiss is its one button.
+  const asks = needsUser(item);
+  const dismiss = (
     <DismissButton
       of={nameOf(item)}
-      className={cn(ROW_BUTTON, className)}
+      bare={asks}
+      className={
+        asks
+          ? cn(
+              SMALL_BOX,
+              "size-6.5 px-0 @max-lg:hidden pointer-fine:after:hidden pointer-coarse:size-8.5",
+            )
+          : ROW_BUTTON
+      }
       onKeyDown={noEnter}
-      onDismiss={() => onHurry(() => onDismiss(item))}
+      onDismiss={(press) => onDismiss(item, press)}
     />
   );
-  // An update has nothing to answer, so Dismiss is its one button and always shows.
-  const asks = needsUser(item);
-  const end = asks ? props.end : dismiss();
+  const end = asks ? props.end : dismiss;
   return (
     <div className="relative flex min-w-0 items-stretch pe-2">
       <button
@@ -838,24 +872,23 @@ function OpeningRow(
         data-captain-toggle=""
         aria-expanded={false}
         aria-controls={body}
-        className={cn(BANNER_CONTROL, FOCUS_OUTLINE, "flex min-w-0 flex-1 items-center gap-2.5")}
+        // All of the row that is no other button opens it, the space around those included.
+        className={cn(
+          BANNER_CONTROL,
+          FOCUS_OUTLINE,
+          "flex min-w-0 flex-1 items-center gap-2.5 before:absolute before:inset-0",
+        )}
         onClick={onToggle}
       >
-        <span className={ROW_GRID}>
+        <span className={asks ? ASK_GRID : ROW_GRID}>
           <RowLine
             icon={icon}
             title={bannerTitle(item)}
             taskKey={item.task}
             fact={fact}
             dim={dim}
-            taskClassName={
-              asks
-                ? "@lg:group-hover/item:invisible @lg:group-has-focus-visible/item:invisible"
-                : undefined
-            }
             factClassName={cn(
-              // A narrow row has no lane to lend Dismiss, so its fact always leaves the room.
-              asks && "pe-23 @lg:pe-0 pointer-coarse:pe-0",
+              asks && DISMISS_LANE,
               hover !== undefined &&
                 "@lg:group-hover/item:invisible @lg:group-has-[[data-state=open]]/item:invisible",
             )}
@@ -868,19 +901,19 @@ function OpeningRow(
         ) : null}
       </button>
       {end === undefined ? null : (
-        <span ref={endRef} className={cn(ROW_END, "ms-2.5")}>
+        <span
+          ref={endRef}
+          className={cn(ROW_END, "pointer-events-none relative ms-2.5 *:pointer-events-auto")}
+        >
           {end}
         </span>
       )}
       {asks ? (
-        // Over the task's lane in a wide row, and well clear of Ship in both. It shows for the
-        // pointer and for keyboard focus, and goes at once, or it would fade out over the task's key.
-        // A phone opens the row instead, and no finger presses it while it is unseen. The kit would
-        // spread its target over the title and the next row, so that is off.
-        <span className="pointer-events-none absolute end-24 bottom-1.5 flex items-center max-md:bottom-2 @lg:inset-y-0 @lg:end-49 @lg:w-23.5 @max-lg:pointer-coarse:hidden">
-          {dismiss(
-            "pointer-events-auto opacity-0 transition-none after:hidden any-pointer-coarse:pointer-events-none any-pointer-coarse:group-hover/item:pointer-events-auto group-hover/item:opacity-100 group-has-focus-visible/item:opacity-100 @max-lg:h-4 @lg:-ms-2.5",
-          )}
+        // In a lane of its own in a wide row, always there and clear of Ship. A narrow row has no
+        // room for one: it opens first. A mouse presses only what it sees, so the kit's wider
+        // target is for a finger alone.
+        <span className="pointer-events-none absolute inset-y-0 end-49 flex w-6.5 items-center justify-center *:pointer-events-auto">
+          {dismiss}
         </span>
       ) : null}
       {hover === undefined ? null : (
@@ -948,7 +981,7 @@ function ShipRow(props: ShownRow & { item: AskItem }) {
           title={ready ? undefined : "Checking the change"}
           aria-label={`Ship ${nameOf(item)}`}
           onKeyDown={noEnter}
-          onClick={() => onShip(id)}
+          onClick={(event) => onShip(id, event)}
         >
           Ship
         </BannerButton>
@@ -974,7 +1007,7 @@ function ShipRow(props: ShownRow & { item: AskItem }) {
               action
               tone="muted"
               className={ROW_BUTTON}
-              onClick={() => onHurry(() => void commands.answer(id, HOLD_ANSWER))}
+              onClick={(event) => onHurry(event, () => void commands.answer(id, HOLD_ANSWER))}
             >
               Don’t ship
             </BannerButton>
@@ -1029,7 +1062,7 @@ function ActionRow(props: ShownRow & { item: BlockedItem | HealthItem }) {
             className={ROW_BUTTON}
             title={action.tooltip ?? action.label}
             aria-label={`${action.label}: ${bannerTitle(item)}`}
-            onClick={() => onHurry(action.run)}
+            onClick={(event) => onHurry(event, action.run)}
           >
             {label}
           </BannerButton>
@@ -1068,7 +1101,7 @@ function PlainRow(props: ShownRow) {
 function SentRow({ item, sent }: { item: QueueItem; sent: "sending" | "sent" }) {
   return (
     <div className="flex min-w-0 pe-2" data-captain-sent={sent}>
-      <span className={ROW_GRID}>
+      <span className={ASK_GRID}>
         <RowLine
           icon={glyph(item, "text-muted-foreground")}
           title={bannerTitle(item)}
@@ -1082,6 +1115,7 @@ function SentRow({ item, sent }: { item: QueueItem; sent: "sending" | "sent" }) 
             </output>
           }
           dim
+          factClassName={DISMISS_LANE}
         />
       </span>
       <span className={cn(ROW_END, "ms-2.5")} />

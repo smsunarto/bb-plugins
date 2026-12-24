@@ -135,10 +135,14 @@ Run `bb captain --help` for every option. Every command takes `--json`.
 Every item in the banner has a **Dismiss** button, apart from its answers and quieter than them:
 
 - **Open:** beside the title, for every kind of item. A plan has it beside the title in its tab too, where the tab covers the banner, as on a phone.
-- **A closed row in Needs you:** it shows while the pointer or keyboard focus is on the row. On a phone, open the row first.
-- **A closed row in Updates:** always. An update also leaves on its own.
+- **A closed row in Needs you:** an X in a lane of its own, always there and clear of Ship. A row in a banner narrower than 32rem, as on a phone, has none: open it first.
+- **A closed row in Updates:** the word, at the end of the row. An update also leaves on its own.
 
-On a closed row, a click or Space dismisses. Enter does not, so a row just reached by keyboard is not lost, and neither does a click within half a second of the rows moving. An item whose answer is being sent has no Dismiss.
+Nothing on a row appears or moves for Dismiss when the pointer comes, so a click or tap anywhere else on a closed row opens it. On a closed row, Space dismisses and Enter does not, so a row just reached by keyboard is not lost. An item whose answer is being sent has no Dismiss.
+
+In Needs you, two clicks are dropped because they were meant for another row: the second click of a double click, and one within half a second of the rows moving on their own. The same holds for Ship and the other buttons on a closed row. A key press always counts, and so does any click on an update's Dismiss.
+
+Where a plan's tab stays open after a Dismiss, it reads "Dismissed". A plan closed from another device reads "No longer waiting", since the tab cannot tell how.
 
 What it does depends on the item:
 
