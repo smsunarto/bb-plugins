@@ -303,6 +303,8 @@ type RenderBannerOptions = {
   sdk?: unknown;
   openUrl?: (url: string) => boolean;
   context?: { projectId?: string; threadId?: string };
+  /** False when the thread has no side panel to open a tab in. */
+  sidePanel?: boolean;
   panelTabs?: unknown;
   sidebarSplitLayout?: unknown;
   pluginId?: string;
@@ -358,7 +360,7 @@ export function renderCaptainBanner(banner: CaptainSlots["banner"], o: RenderBan
     {},
     {
       composer: { scope },
-      experimental_panel: { openTab: () => true },
+      experimental_panel: { openTab: () => o.sidePanel ?? true },
       openUrl: o.openUrl ?? (() => true),
       rpc: buildBannerRpc(o) as never,
       ...(o.unchecked && { experimental_rpcContract: undefined }),
@@ -599,6 +601,34 @@ export const ui = {
   key: (el: Element, key: string, init?: KeyboardEventInit) =>
     fireEvent.keyDown(el, { key, ...init }),
   change: (el: Element, value: string) => fireEvent.change(el, { target: { value } }),
+  /** An item's row in the banner's list, open or not. */
+  row: (key: string) =>
+    document.querySelector<HTMLElement>(`li[data-captain-item="${key}"]`) ??
+    expect.fail(`no row for ${key}`),
+  /** The key of the row that is open, or null. */
+  openKey: () =>
+    document.querySelector("li[data-captain-item][data-open]")?.getAttribute("data-captain-item") ??
+    null,
+  /** Opens a closed row, or closes an open one. */
+  toggleRow: (key: string) =>
+    fireEvent.click(
+      ui.row(key).querySelector("button[aria-expanded]") ?? expect.fail(`${key} does not toggle`),
+    ),
+  /** Shows one of the banner's lists. Radix's tabs listen for the press, not the click. */
+  pickTab: (r: Root, name: Name) =>
+    fireEvent.mouseDown(qOf(r).getByRole("tab", { name }), { button: 0 }),
+  /** Every button and link an open item answers with, in order, by its text or else its name. */
+  answerNames: (root: ParentNode = document) =>
+    [...root.querySelectorAll("[data-captain-answers] :is(button, a)")].map(
+      (el) => el.textContent || el.getAttribute("aria-label"),
+    ),
+  /** Opens an item's Remind me later menu by keyboard and picks one of its lines. */
+  pickLater: (r: Root, line: RegExp) => {
+    const trigger = ui.btn(r, /^Remind me later/u);
+    act(() => trigger.focus());
+    ui.openTrigger(trigger);
+    fireEvent.click(within(document.body).getByRole("menuitem", { name: line }));
+  },
 };
 
 /** One of Captain's stored images as an item's text brings it to the app. `id` is one hex digit. */

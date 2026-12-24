@@ -158,6 +158,16 @@ function readImage(
   };
 }
 
+/** An item's text up to its first image, and how many images it has. */
+export function beforeImages(text: string, captainId: string) {
+  const pieces = itemPieces(text, captainId);
+  const [first] = pieces;
+  return {
+    start: first && "text" in first ? first.text : "",
+    images: pieces.flatMap((piece) => ("images" in piece ? piece.images : [])).length,
+  };
+}
+
 /** Whether an item's text draws an image. */
 export const hasImages = (text: string | null | undefined, captainId: string) =>
   !!text && itemPieces(text, captainId).some((piece) => "images" in piece);

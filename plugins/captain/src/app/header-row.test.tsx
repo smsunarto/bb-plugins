@@ -11,7 +11,7 @@ import type { ExperimentalThreadHeaderRowProps } from "@get-bb/plugin-sdk/app";
 import type { CaptainIcon } from "../contract/icon.ts";
 import type { CrewRoster, CrewRosterMember } from "../contract/rpc.ts";
 import type { AdoptData } from "./adopt.tsx";
-import { CAPTAIN_OVERVIEW_TAB } from "./banner.tsx";
+import { OVERVIEW_TAB } from "./overview-default.ts";
 import { CAPTAIN_SEGMENT_PRIORITY } from "./header-row.tsx";
 // The shared strip that draws the published segments, as bb shows it.
 import { HeaderStatusBar } from "../../../kitchen-sink/src/app/header-bar/status-bar.tsx";
@@ -202,7 +202,7 @@ test("captain thread publishes crew dropdown and conditional Overview action", a
   act(() => resolved.slots.action?.onClick?.());
   expect(slot.inspection.experimental_panelCalls.at(-1)).toMatchObject({
     method: "openTab",
-    options: { tab: CAPTAIN_OVERVIEW_TAB },
+    options: { tab: OVERVIEW_TAB },
   });
 });
 

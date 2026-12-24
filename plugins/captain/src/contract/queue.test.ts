@@ -71,9 +71,15 @@ describe("the Needs you order", () => {
     expect(nextWake(items, 500)).toBeNull();
   });
 
-  test("an answer still sending stays in the queue, behind the items that need an answer", () => {
-    const items = [ask("a1", "access", 1, { answer: "Grant" }), ask("a2", "improve", 2)];
-    expect(keys(orderQueue(items, 100))).toEqual(["ask:a2", "ask:a1"]);
+  test("an answer still sending keeps its place, so no row moves under the pointer", () => {
+    const items = [ask("a1", "access", 1), ask("a2", "decision", 2), ask("a3", "improve", 3)];
+    const before = keys(orderQueue(items, 100));
+    for (const { id } of items) {
+      const sent = items.map((item) =>
+        ask(item.id, item.askKind, item.since!, { answer: item.id === id ? "Yes" : null }),
+      );
+      expect(keys(orderQueue(sent, 100)), id).toEqual(before);
+    }
   });
 });
 

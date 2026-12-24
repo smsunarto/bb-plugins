@@ -156,8 +156,6 @@ const INFORM_KINDS: ReadonlySet<NoteKind> = new Set(["answer", "result"]);
 export const NOTE_TTL_MS = 24 * 60 * 60_000;
 /** …or this long after the user first saw it, whichever comes first. */
 export const NOTE_SEEN_TTL_MS = 60 * 60_000;
-/** Note tabs the banner shows before the rest collapse into `+N more`. */
-export const NOTE_TAB_LIMIT = 3;
 
 export const noteIdSchema = z.string().regex(/^n\d+$/u);
 
@@ -310,10 +308,10 @@ function isExpired(item: QueueItem, now: number): boolean {
 }
 
 /**
- * The queue as the banner walks it: items under Later and expired notes
+ * The queue as the banner lists it: items under Later and expired notes
  * hidden, skipped items behind the rest in the order they were skipped, notes
- * behind every ask, even a skipped one, and answers still sending last, so the
- * next item shows while they go.
+ * behind every ask, even a skipped one. An answer still sending keeps its place,
+ * so no row moves under the pointer.
  */
 export function orderQueue(items: readonly QueueItem[], now: number): QueueItem[] {
   const rank = (item: QueueItem) =>
@@ -324,7 +322,6 @@ export function orderQueue(items: readonly QueueItem[], now: number): QueueItem[
     )
     .toSorted(
       (a, b) =>
-        Number(isSending(a)) - Number(isSending(b)) ||
         Number(isImageHealth(a)) - Number(isImageHealth(b)) ||
         Number(isNote(a)) - Number(isNote(b)) ||
         (a.skipOrder ?? 0) - (b.skipOrder ?? 0) ||
@@ -353,27 +350,6 @@ export function nextWake(items: readonly QueueItem[], now: number): number | nul
     return end !== null && end > now ? [end] : [];
   });
   return ends.length === 0 ? null : Math.min(...ends);
-}
-
-/**
- * The tabs the banner shows: every item that is not a note, then the first
- * `NOTE_TAB_LIMIT` notes unless `expanded`, plus the selected note wherever it
- * sits. `hidden` is how many notes the `+N more` chip stands for; `notes` is
- * how many there are in all.
- */
-export function collapseNotes(
-  items: readonly QueueItem[],
-  options: { expanded: boolean; selected?: string | null },
-): { shown: QueueItem[]; hidden: number; notes: number } {
-  const notes = items.filter(isNote).length;
-  if (options.expanded) return { shown: [...items], hidden: 0, notes };
-  let seen = 0;
-  const shown = items.filter((item) => {
-    if (item.kind !== "note") return true;
-    seen += 1;
-    return seen <= NOTE_TAB_LIMIT || item.key === options.selected;
-  });
-  return { shown, hidden: items.length - shown.length, notes };
 }
 
 /** Rows the Overview's Needs you shows before `Show N more`. */

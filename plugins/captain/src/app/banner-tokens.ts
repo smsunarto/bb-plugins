@@ -5,16 +5,23 @@ import { useLayoutEffect, useRef, type RefObject } from "react";
 export const TAP =
   "max-md:min-h-11 max-md:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11";
 
+/**
+ * Undoes `TAP`'s box on a control drawn smaller than 44px, such as a button inside a row: the kit
+ * already spreads a button's touch area to 44px around it.
+ */
+export const SMALL_BOX =
+  "max-md:min-h-0 max-md:min-w-0 pointer-coarse:min-h-0 pointer-coarse:min-w-0";
+
+/** The same spread for a link in a line of text, which the kit leaves out. */
+export const LINK_REACH =
+  "relative max-md:after:absolute max-md:after:-inset-x-1 max-md:after:-top-2 max-md:after:-bottom-6 pointer-coarse:after:absolute pointer-coarse:after:-inset-x-1 pointer-coarse:after:-top-2 pointer-coarse:after:-bottom-6";
+
 /** A phone or touch screen row gets 44px height, Apple's minimum. */
 export const TOUCH_ROW = "max-md:min-h-11 pointer-coarse:min-h-11";
 
 /** High-contrast primary banner button fill and visible focus ring. */
 export const BANNER_PRIMARY =
   "bg-(--foreground) text-background focus-visible:outline-2 focus-visible:outline-offset-1! focus-visible:outline-(--foreground) focus-visible:outline-solid";
-
-/** Scrollable strip with hidden native scrollbars. */
-export const HORIZONTAL_SCROLL =
-  "overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden";
 
 /**
  * A visible keyboard outline for a plugin-drawn control that sets
@@ -33,15 +40,6 @@ export const FOCUS_OUTLINE =
  */
 export const TEXT_ACTION_PRESS =
   "transition-[color,opacity,background-color] active:text-foreground active:opacity-75 active:duration-0 data-[monokai-pressed]:text-foreground data-[monokai-pressed]:opacity-75 data-[monokai-pressed]:duration-0 motion-reduce:transition-none";
-
-/**
- * A More/Less disclosure under text it opens: plain ink with its chevron,
- * starting where the text starts. Pair it with TAP, `surface.bannerHover`
- * (hover lightens) and TEXT_ACTION_PRESS (press dims, never fills), on a
- * `CompactButton` of variant `plain`, whose ink turns foreground while open.
- * Each call site sets its weight.
- */
-export const DISCLOSURE_TOGGLE = "-ml-1.5 h-6 gap-1 self-start px-1.5 text-xs [&[hidden]]:hidden";
 
 /**
  * Show a More/Less toggle only while `box` overflows or needs disclosure (`measure(node)`).
@@ -81,3 +79,7 @@ export function useDisclosureToggle(
   }, [box, onToggleGone, open, content]);
   return toggle;
 }
+
+/** An item’s own words, or a plan’s. A table keeps its words whole and scrolls sideways, as bb lets it. */
+export const PROSE =
+  "min-w-0 text-sm leading-relaxed text-foreground wrap-anywhere [&_td]:wrap-break-word [&_th]:wrap-break-word";

@@ -93,7 +93,7 @@ export const STEPS: Step[] = [
 ];
 export const steps = ask("a5", { askKind: "access", options: [], steps: STEPS });
 
-const shipSummary: ShipSummary = makeShipSummary({
+export const shipSummary: ShipSummary = makeShipSummary({
   repo: "smsunarto/game-studio-production-monorepo",
   crewBranch: "scott/gamestudio-137-convex-p0-foundations-auth-bridge-schema",
   pr: {
@@ -311,7 +311,7 @@ export function rpcFor(
     }),
     seeNote: () => ({ seenAt: NOW }),
     moveSteps: () => ({ progress: { at: 0, outcomes: STEPS.map(() => null) } }),
-    shipReview: () => ({ summary: shipSummary, unavailableReason: null }),
+    shipReview: () => ({ summary: shipSummary, unavailableReason: null, liveHead: "matched" }),
     shipTaskTitle: () => ({ title: TASK_TITLE }),
     ...overrides,
   };

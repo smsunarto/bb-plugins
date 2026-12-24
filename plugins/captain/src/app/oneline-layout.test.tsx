@@ -1,33 +1,34 @@
 // @vitest-environment jsdom
 /**
- * The one-line rule (BBP-286): on a 390px touch phone, every title, header,
+ * The one-line rule (BBP-286): on a touch phone, 390px or 320px wide, every title, header,
  * label, row name, status, button label and chip in Captain's UI stays on one
  * line and truncates; only paragraph text, marked `data-captain-prose`, wraps.
  *
  * jsdom has no layout, so this renders each real surface with long fixture
- * text, compiles Tailwind v4 for the classes it uses (as the in-progress
- * layout test does), loads the markup with the UI kit's `controls.css` into a
- * touch Chromium, and runs `onelineProbe` over it. Each surface also names
- * labels its fixture must actually clip, so the check cannot pass vacuously,
- * and every clipped label must keep its whole text in a tooltip, an
- * accessible name or a marked disclosure.
+ * text, compiles Tailwind v4 for the classes it uses, loads the markup with
+ * the UI kit's `controls.css` into a touch Chromium, and runs `onelineProbe`
+ * over it. Each surface also names labels its fixture must actually clip, so
+ * the check cannot pass vacuously, and every clipped label must keep its whole
+ * text in a tooltip, an accessible name or a marked disclosure.
+ *
+ * The rest of the file measures the banner's own layout in the same browser: rows whose
+ * lanes line up, answers that stay in view, and images that leave them room.
  */
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
+import { act, fireEvent, waitFor } from "@testing-library/react";
 import { chromium, type Browser, type Page } from "playwright";
 import { compile as compileTailwind } from "tailwindcss";
-import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
 import { onelineProbeScript, type OnelineReport } from "../../test/oneline-probe.ts";
+import type { AskItem } from "../contract/queue.ts";
 import { captainContract, type AdoptOptions, type CaptainTaskItem } from "../contract/rpc.ts";
-import { toShipPreview, type ShipSummary } from "../contract/ship.ts";
+import { toShipPreview, type ShipReviewResult, type ShipSummary } from "../contract/ship.ts";
 import * as A from "../../test/app-fixtures.ts";
 import * as F from "../../test/oneline-fixtures.ts";
 import { openAdopt } from "./adopt.tsx";
-import { observeBannerOverflow } from "./banner.tsx";
-import { shipAskTitle, shipTitleClipped } from "./ship-ask.tsx";
 import { revealSnoozed } from "./snooze.tsx";
 
 /** A task key long enough that it must clip on a phone. */
@@ -56,12 +57,20 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
 const require = createRequire(import.meta.url);
 const U = A.ui;
 const {
+  app,
   banner,
   overview: tab,
   crewModels,
   captainIcons,
   adoptOverlay: overlay,
 } = await A.loadCaptainSlots();
+
+/** scripts/phone-layout.ts, typed here: it is a Bun script, which this package's types leave out. */
+type PhoneLayoutIssue = { kind: string; element: string; detail: string };
+const { phoneLayoutScript, uniqueIssues } = await vi.importActual<{
+  phoneLayoutScript: (rootSelector: string) => string;
+  uniqueIssues: (issues: PhoneLayoutIssue[]) => PhoneLayoutIssue[];
+}>("../../../../scripts/phone-layout.ts");
 
 const sdk = {
   pluginId: "captain",
@@ -92,6 +101,8 @@ type Surface = {
   html: () => Promise<string>;
   /** Text of labels the fixture must clip: each proves the rule is checked here. */
   clips: string[];
+  /** A cut label its tooltip says in other words: how it starts, and what the tooltip must hold. */
+  reworded?: [label: string, tooltip: string];
 };
 
 /** Settle every pending read, then the markup of the page, portals included. */
@@ -100,7 +111,8 @@ async function capture(slot: Slot, ready: (slot: Slot) => Promise<unknown>): Pro
   await act(() => U.settle(50));
   const html = document.body.innerHTML;
   slot.unmount();
-  cleanup();
+  // The next capture must not open what this one left open.
+  A.cleanupBannerTest();
   return html;
 }
 
@@ -136,34 +148,107 @@ const LONG_SHIP: ShipSummary = A.makeShipSummary({
   totalAdditions: 12_953,
   totalDeletions: 10_078,
 });
+const LONG_DIRECT: ShipSummary = { ...LONG_SHIP, path: "direct", pr: null };
+/** Options with what each means, and one older without. */
+const EXPLAINED = {
+  options: [LEGACY_OPTION, "SQLite local", LEGACY_PLAIN],
+  optionDetails: [
+    "One cache every runner shares, so a dependency downloads once",
+    "Each runner keeps its own cache on disk",
+    null,
+  ],
+};
+const UPDATES = [
+  F.note("n1", "answer"),
+  F.note("n2", "result", { task: LONG_TASK_KEY, messageSeq: null }),
+  F.note("n4", "result", { task: null, seenAt: F.NOW }),
+];
 
+type Step = (slot: Slot) => unknown;
+/** Opens a row. A question on its own is open already. */
+const open =
+  (key: string): Step =>
+  async () => {
+    await waitFor(() => U.row(key));
+    if (U.openKey() !== key) U.toggleRow(key);
+    await waitFor(() => expect(U.openKey()).toBe(key));
+  };
+/** Opens an answer or a result, which is on its own list. */
+const openUpdate =
+  (key: string): Step =>
+  async (slot) => {
+    await slot.findByRole("tab", { name: /^Updates/u });
+    U.pickTab(slot, /^Updates/u);
+    await open(key)(slot);
+  };
+
+/**
+ * A banner surface. `then` brings it to the state to measure, `text` is something that state
+ * shows, and `clips` are the labels too long for a phone.
+ */
 const bSurf = (
   label: string,
   queue: Queue,
   text: string | RegExp,
   clips: string[],
-  then?: (s: Slot) => Promise<unknown> | void,
+  then?: Step,
   ov?: Overrides,
 ): Surface => ({
   name: `banner: ${label}`,
   width: BANNER,
   clips,
-  html: () => capture(renderBanner(queue, ov), async (s) => (await shows(text), await then?.(s))),
+  html: () => capture(renderBanner(queue, ov), async (s) => (await then?.(s), await shows(text))),
 });
-const askSurf = (label: string, item: NonNullable<Queue["asks"]>[number], ...extra: string[]) =>
-  bSurf(label, { asks: [item] }, ASK, [ASK, ...extra]);
+type Ask = NonNullable<Queue["asks"]>[number];
+/** One question, open. */
+const askSurf = (label: string, item: Ask, ...extra: string[]) =>
+  bSurf(label, { asks: [item] }, ASK, [ASK, ...extra], open(item.key));
 const crewSurf = (
   label: string,
   item: NonNullable<Queue["crew"]>[number],
   text: RegExp,
   ...clips: string[]
-) => bSurf(label, { crew: [item] }, text, clips);
+) => bSurf(label, { crew: [item] }, text, clips, open(item.key));
 const stepSurf = (label: string, at: number, ...extra: string[]) =>
   bSurf(
     `guided steps, ${label}`,
-    { asks: [{ ...F.steps, stepProgress: { at, outcomes: STEPS.map(() => null) } }] },
+    {
+      asks: [
+        {
+          ...F.steps,
+          stepProgress: {
+            at,
+            outcomes: STEPS.map((_, index) => (index < at ? { kind: "done" as const } : null)),
+          },
+        },
+      ],
+    },
     STEPS[at]!.title,
-    [STEPS[at]!.title, ...extra],
+    [...STEPS.map((step) => step.title), ...extra],
+    open(F.steps.key),
+  );
+/** A ship question, open, and what its live review says. */
+const shipSurf = (
+  label: string,
+  item: AskItem,
+  text: string | RegExp,
+  clips: string[],
+  review?: Partial<ShipReviewResult>,
+) =>
+  bSurf(
+    `ship ask, ${label}`,
+    { asks: [item] },
+    text,
+    clips,
+    open(item.key),
+    review && {
+      shipReview: () => ({
+        summary: null,
+        liveHead: "matched",
+        unavailableReason: null,
+        ...review,
+      }),
+    },
   );
 const ovSurf = (
   label: string,
@@ -254,6 +339,8 @@ const grouped = {
     },
   ],
 };
+/** A blocker shares its question's row; an answer or a result is on a list of its own. */
+const withBlocker = { ...grouped, notes: [{ ...grouped.notes[0]!, noteKind: "blocker" as const }] };
 const expandNotes = async () => {
   await shows(/related note/u);
   const disclosure = document.querySelector("details")!;
@@ -261,17 +348,24 @@ const expandNotes = async () => {
   await waitFor(() => expect(disclosure.querySelector("[data-captain-answer-row]")).not.toBeNull());
 };
 test.each([
-  { surface: "Overview", render: renderOverview, state: "pending" },
-  { surface: "Overview", render: renderOverview, state: "failed" },
-  { surface: "Banner", render: renderBanner, state: "failed" },
-])("asks and notes render in $surface with crew $state", async ({ render, state }) => {
+  { surface: "Overview", state: "pending" },
+  { surface: "Overview", state: "failed" },
+  // The banner's first paint waits for every read, so it has nothing to show while one is pending.
+  { surface: "Banner", state: "failed" },
+])("asks and notes render in $surface with crew $state", async ({ surface, state }) => {
+  const banner = surface === "Banner";
+  const render = banner ? renderBanner : renderOverview;
   await capture(
-    render(grouped, {
+    render(banner ? withBlocker : grouped, {
       crew: () =>
         state === "pending" ? new Promise(() => {}) : Promise.reject(new Error("offline")),
     }),
-    async () => {
+    async (slot) => {
       await shows(ASK);
+      if (banner) {
+        await shows("Couldn’t load crew");
+        await open(decision.key)(slot);
+      }
       await shows(/related note/u);
     },
   );
@@ -304,11 +398,11 @@ test.each([
 ])("Banner and Overview agree on $name", async ({ queue, count }) => {
   const override = count === 2 ? crewSession : undefined;
   await capture(renderBanner(queue, override), async (s) => {
-    await s.findByRole("toolbar", {
-      name: `Needs you, ${count} ${count === 1 ? "item" : "items"}`,
-    });
+    const tab = await s.findByRole("tab", { name: /^Needs you/u });
+    await waitFor(() => expect(tab.textContent).toBe(`Needs you${count}`));
+    expect(document.querySelectorAll("[data-captain-item]")).toHaveLength(count);
     if (count === 2) {
-      fireEvent.click(s.getByRole("button", { name: "Next item" }));
+      await open("note:n31")(s);
       await shows("Open browser");
     }
   });
@@ -323,6 +417,75 @@ test.each([
     }
   });
 });
+
+const failedShip = {
+  ...ship,
+  id: "a71",
+  key: "ask:a71",
+  ship: toShipPreview(F.failedChecksSummary),
+};
+const reviews: Overrides = {
+  shipReview: ({ askId }: { askId: string }) => ({
+    summary: askId === failedShip.id ? F.failedChecksSummary : F.shipSummary,
+    liveHead: "matched",
+    unavailableReason: null,
+  }),
+};
+/** Every kind that needs the user, each on its own task, so none is grouped under another. */
+const EVERY_KIND: Queue = {
+  asks: [
+    F.access,
+    ship,
+    failedShip,
+    F.plan,
+    { ...decision, task: LONG_TASK_KEY },
+    { ...decision, id: "a72", key: "ask:a72", answer: TASK_TITLE },
+    F.steps,
+    F.improve,
+    health,
+  ],
+  crew: [F.secret, F.sudo, F.planRequest, F.form],
+  notes: [F.note("n3", "blocker", { task: "GAMESTUDIO-140" })],
+};
+const closedRows = async () => {
+  await waitFor(() => expect(document.querySelectorAll("[data-captain-item]")).toHaveLength(14));
+  await shows("2 checks failed");
+};
+
+/** Tasks under way, in every state a crew can be in. */
+const ip = (
+  key: string,
+  crew: CaptainTaskItem["crew"],
+  o?: Partial<CaptainTaskItem>,
+): CaptainTaskItem => A.makeTaskItem({ key, title: TASK_TITLE, updatedAt: F.NOW, crew, ...o });
+const idle = (threadId: string, since: number) =>
+  A.makeCrew("idle", "Implement", threadId, { since, reportedAt: since });
+const work = (threadId: string, role: "Implement" | "Review", since: number) =>
+  A.makeCrew("working", role, threadId, { since });
+const ready = { status: "in_review" as const, ready: true };
+const IP_TASKS = [
+  ip("GAMESTUDIO-137", idle("thr_a", F.NOW), {
+    ...ready,
+    pullRequests: [U.pr(1234), U.pr(1235)],
+  }),
+  ip("GAMESTUDIO-138", null, { ...ready, pullRequests: [U.pr(1236)] }),
+  ip("GAMESTUDIO-139", idle("thr_c", F.NOW - 6 * F.DAY)),
+  ip("GAMESTUDIO-140", work("thr_d", "Review", F.NOW - 3_725_000), { status: "in_review" }),
+  ip("GAMESTUDIO-141", A.makeCrew("needs-input", "Implement", "thr_e")),
+  ip("GAMESTUDIO-142", null),
+  ip("GAMESTUDIO-144", A.makeCrew("errored", "Implement", "thr_err")),
+  ip("GAMESTUDIO-145", A.makeCrew("idle", "Implement", "thr_idle")),
+  ip("GAMESTUDIO-146", A.makeCrew("working", "Implement", "thr_missing", { since: null })),
+  ip("GAMESTUDIO-143", work("thr_h", "Implement", F.NOW - 89_000)),
+];
+const LONG_KEY_TASKS = [
+  ip("WORKSPACEMOBILEAPP-1234", idle("thr_f", F.NOW - 6 * F.DAY)),
+  ip("WORKSPACEMOBILEAPP-1235", idle("thr_g", F.NOW), { ...ready, pullRequests: [U.pr(1237)] }),
+];
+const activeTasks = (tasks: CaptainTaskItem[]): Overrides => ({
+  activeTasks: () => ({ ...A.EMPTY_TASKS, tasks, total: tasks.length }),
+});
+
 const SURFACES: Surface[] = [
   ovSurf("crew unavailable", {}, [], () => shows(/crew unavailable/u), {
     crew: () => Promise.reject(new Error("crew unavailable · " + TASK_TITLE)),
@@ -339,23 +502,194 @@ const SURFACES: Surface[] = [
     crewSession,
   ),
 
-  bSurf("head unknown", { asks: [ship] }, /Head not checked/u, [], undefined, {
-    shipReview: () => ({
-      summary: F.failedChecksSummary,
-      liveHead: "unknown",
-      unavailableReason: null,
-    }),
-  }),
-  // Every name a ship ask shows, longer than its line.
+  bSurf("every kind, closed", EVERY_KIND, "Sending", [ASK, LONG_TASK_KEY], closedRows, reviews),
   bSurf(
-    "ship ask, long names",
-    { asks: [{ ...ship, task: LONG_TASK_KEY, ship: toShipPreview(LONG_SHIP) }] },
-    /PR #1234567/u,
-    [LONG_BRANCH],
-    undefined,
-    { shipReview: () => ({ summary: LONG_SHIP, liveHead: "matched", unavailableReason: null }) },
+    "three lists, changes to ship at once and a snoozed one",
+    {
+      asks: [
+        { ...ship, id: "a61", key: "ask:a61" },
+        { ...ship, id: "a62", key: "ask:a62" },
+        { ...ship, id: "a63", key: "ask:a63" },
+        { ...decision, snoozedUntil: F.NOW + F.DAY },
+      ],
+      notes: [F.note("n1", "answer"), F.note("n2", "result", { seenAt: F.NOW })],
+    },
+    /Ship 3/u,
+    [TASK_TITLE],
   ),
-  bSurf("grouped", grouped, ASK, [], expandNotes),
+  bSurf("updates, closed", { notes: UPDATES }, NOTE, [NOTE], async (s) => {
+    await s.findByRole("tab", { name: /^Updates/u });
+    U.pickTab(s, /^Updates/u);
+  }),
+  bSurf("every task under way", {}, TASK_TITLE, [TASK_TITLE], undefined, activeTasks(IP_TASKS)),
+  bSurf(
+    "tasks with long keys",
+    {},
+    "WORKSPACEMOBILEAPP",
+    [TASK_TITLE, "WORKSPACEMOBILEAPP-1234"],
+    undefined,
+    activeTasks(LONG_KEY_TASKS),
+  ),
+  bSurf(
+    "all clear, with a snoozed question",
+    { asks: [{ ...decision, snoozedUntil: F.NOW + F.DAY }] },
+    "All clear",
+    [],
+    undefined,
+    activeTasks([]),
+  ),
+  bSurf(
+    "reads that failed",
+    { asks: [decision] },
+    "Couldn’t load crew",
+    ["Couldn’t load crew · Couldn’t load updates"],
+    undefined,
+    {
+      crew: () => Promise.reject(new Error("offline")),
+      notes: () => Promise.reject(new Error("offline")),
+      activeTasks: () => Promise.reject(new Error("offline")),
+    },
+  ),
+  bSurf(
+    "a ship that did not go",
+    { asks: [ship, decision] },
+    "Couldn’t ship",
+    [ASK],
+    async (s) => {
+      const button = await U.findBtn(s, `Ship ${F.KEY}`);
+      await waitFor(() => expect(button.disabled).toBe(false));
+      fireEvent.click(button);
+      await shows("Couldn’t ship");
+    },
+    { shipReady: () => Promise.reject(new Error(`the server refused: ${TASK_TITLE}`)) },
+  ),
+  shipSurf("clean", ship, /Convex P0/u, ["Convex P0"]),
+  shipSurf("head unknown", ship, /Head not checked/u, [], {
+    summary: F.failedChecksSummary,
+    liveHead: "unknown",
+  }),
+  // Every name a ship question shows, longer than its line.
+  shipSurf(
+    "long names",
+    { ...ship, task: LONG_TASK_KEY, ship: toShipPreview(LONG_SHIP) },
+    /#1234567/u,
+    [LONG_TASK_KEY],
+    { summary: LONG_SHIP },
+  ),
+  {
+    ...shipSurf(
+      "direct to a long branch",
+      { ...ship, shipPath: "direct", ship: toShipPreview(LONG_DIRECT) },
+      "Direct to release",
+      [`Direct to ${LONG_BRANCH}`],
+      { summary: LONG_DIRECT },
+    ),
+    reworded: ["Direct to release", `Ships directly into ${LONG_BRANCH}`],
+  },
+  shipSurf("stale head", ship, /PR moved to/u, [], {
+    summary: {
+      ...F.failedChecksSummary,
+      checksStale: true,
+      headMoved: { currentHead: "e".repeat(40), source: "pr" },
+    },
+    liveHead: "moved",
+  }),
+  shipSurf("key not in its text", { ...ship, text: SHIP_NO_KEY }, /Approve deployment/u, [
+    SHIP_NO_KEY,
+  ]),
+  shipSurf(
+    "two checks failed",
+    failedShip,
+    /checks failed/u,
+    ["2 checks failed (Build and validate"],
+    { summary: F.failedChecksSummary },
+  ),
+  bSurf(
+    "ship ask, preview loading",
+    { asks: [{ ...ship, ship: null }] },
+    /Convex P0/u,
+    [],
+    open(ship.key),
+    { shipReview: () => new Promise(() => {}) },
+  ),
+  shipSurf(
+    "a link leads",
+    {
+      ...ship,
+      link: { url: "https://example.com/preview", label: "Open preview", bbBrowser: false },
+    },
+    /Open preview/u,
+    [],
+  ),
+  bSurf("ship ask, its reason being typed", { asks: [ship] }, /Convex P0/u, [], async (s) => {
+    await open(ship.key)(s);
+    fireEvent.click(await U.findBtn(s, "Don’t ship"), { shiftKey: true });
+    await s.findByRole("textbox");
+    await U.findBtn(s, "View diff");
+  }),
+  shipSurf("a third option", { ...ship, options: ["Ship", "Hold", LEGACY_OPTION] }, LEGACY_OPTION, [
+    LEGACY_OPTION,
+  ]),
+  bSurf("grouped", withBlocker, ASK, [ASK], async (s) => {
+    await open(decision.key)(s);
+    await expandNotes();
+  }),
+  askSurf("decision ask", decision),
+  // The key sits beneath the title; a long one truncates too, its whole text in the tooltip.
+  askSurf("decision ask, long task key", { ...decision, task: LONG_TASK_KEY }, LONG_TASK_KEY),
+  askSurf(
+    "an older ask with long options",
+    F.ask("a8", { options: [LEGACY_OPTION, "SQLite local"] }),
+    LEGACY_OPTION,
+  ),
+  askSurf("options and what each means", F.ask("a9", EXPLAINED), LEGACY_OPTION, LEGACY_PLAIN),
+  askSurf("access ask with a link", F.access),
+  askSurf("improve ask", F.improve),
+  askSurf("plan ask", F.plan),
+  bSurf("plan ask, Request changes open", { asks: [F.plan] }, ASK, [ASK], async (s) => {
+    await open(F.plan.key)(s);
+    await U.clickFound(s, "Request changes");
+    // The plan stays at hand while what to change in it is typed.
+    await s.findByRole("textbox");
+    await U.findBtn(s, "Read plan");
+  }),
+  bSurf("decision ask, Other… open", { asks: [decision] }, ASK, [ASK], async (s) => {
+    await open(decision.key)(s);
+    await U.clickFound(s, "Other…");
+  }),
+  stepSurf("a link", 0),
+  stepSurf("a confirm", 1, F.CONFIRM_LABEL),
+  stepSurf("a choice", 2),
+  stepSurf("a secret", 3),
+  crewSurf("secret request", F.secret, /CONVEX_PRODUCTION/u, "Implement needs secrets"),
+  crewSurf("sudo approval", F.sudo, /Implement needs sudo/u, "Implement needs sudo"),
+  crewSurf("crew plan", F.planRequest, /waits for your review/u),
+  crewSurf("crew form", F.form, /Implement needs you/u, "Implement needs you"),
+  bSurf(
+    "health",
+    {
+      asks: [
+        {
+          ...health,
+          action: { kind: "retry-obligation", obligationKind: "report", obligationId: "r1" },
+        },
+      ],
+    },
+    health.title,
+    [health.title],
+    open(health.key),
+  ),
+  bSurf("answer note", { notes: UPDATES }, NOTE, [NOTE], openUpdate("note:n1")),
+  // No message yet, so the link opens the task: a long key must stay on one line and end in an
+  // ellipsis, its whole name in the tooltip.
+  bSurf(
+    "result note, its link falls back to a long task",
+    { notes: UPDATES },
+    `Open ${LONG_TASK_KEY}`,
+    [NOTE, `Open ${LONG_TASK_KEY}`],
+    openUpdate("note:n2"),
+  ),
+  bSurf("blocker note", { notes: [F.note("n3", "blocker")] }, NOTE, [NOTE], open("note:n3")),
   ovSurf(
     "grouped",
     {
@@ -379,71 +713,6 @@ const SURFACES: Surface[] = [
     [],
     expandNotes,
   ),
-  bSurf("stale head", { asks: [ship] }, /PR moved to/u, [], undefined, {
-    shipReview: () => ({
-      summary: {
-        ...F.failedChecksSummary,
-        checksStale: true,
-        headMoved: { currentHead: "e".repeat(40), source: "pr" },
-      },
-      liveHead: "moved",
-      unavailableReason: null,
-    }),
-  }),
-  askSurf("decision ask", decision),
-  // The key sits beneath the title; a long one truncates too, its whole text in the tooltip.
-  askSurf("decision ask, long task key", { ...decision, task: LONG_TASK_KEY }, LONG_TASK_KEY),
-  askSurf(
-    "an older ask with long options",
-    F.ask("a8", { options: [LEGACY_OPTION, "SQLite local"] }),
-    LEGACY_OPTION,
-  ),
-  askSurf("access ask with a link", F.access),
-  askSurf("improve ask", F.improve),
-  askSurf("plan ask", F.plan),
-  askSurf("guided steps", F.steps, STEPS[0]!.title),
-  stepSurf("a choice", 2),
-  stepSurf("a secret", 3),
-  stepSurf("a confirm", 1, F.CONFIRM_LABEL),
-  bSurf("ship ask", { asks: [ship] }, /Convex P0/u, ["Convex P0"]),
-  // A ship ask whose text omits its key: the key follows the title in metadata.
-  bSurf(
-    "ship ask, key not in its text",
-    { asks: [{ ...ship, text: SHIP_NO_KEY }] },
-    /Approve deployment/u,
-    [SHIP_NO_KEY],
-  ),
-  bSurf(
-    "ship ask, two checks failed",
-    { asks: [{ ...ship, ship: toShipPreview(F.failedChecksSummary) }] },
-    /checks failed/u,
-    ["2 checks failed (Build and validate"],
-    undefined,
-    { shipReview: () => ({ summary: F.failedChecksSummary, unavailableReason: null }) },
-  ),
-  bSurf(
-    "ship ask, preview loading",
-    { asks: [{ ...ship, ship: null }] },
-    /Convex P0/u,
-    [],
-    undefined,
-    {
-      shipReview: () => new Promise(() => {}),
-    },
-  ),
-  bSurf(
-    "ship ask, a link leads",
-    {
-      asks: [
-        {
-          ...ship,
-          link: { url: "https://example.com/preview", label: "Open preview", bbBrowser: false },
-        },
-      ],
-    },
-    /Open preview/u,
-    [],
-  ),
   ovSurf("a ship ask open", { asks: [ship] }, [], async (s) => {
     fireEvent.click((await s.findAllByText(/Convex P0/u))[0]!);
     await U.findBtn(s, "Don’t ship");
@@ -459,58 +728,6 @@ const SURFACES: Surface[] = [
       await U.findId(s, "ship-work-summary");
     },
   ),
-  // No review message yet, so the review link opens the task: a long key
-  // must stay one line and end in an ellipsis, its whole name in the tooltip.
-  bSurf(
-    "ship ask, review link falls back to a long task",
-    { asks: [{ ...ship, task: LONG_TASK_KEY, messageSeq: null }] },
-    /Convex P0/u,
-    [LONG_TASK_KEY],
-  ),
-  bSurf("an answer sending", { asks: [{ ...decision, answer: TASK_TITLE }] }, /Sending/u, [
-    `Answered "${TASK_TITLE.slice(0, 20)}`,
-  ]),
-  crewSurf("secret request", F.secret, /CONVEX_PRODUCTION/u, "Implement needs secrets"),
-  crewSurf("sudo approval", F.sudo, /Implement needs sudo/u, "Implement needs sudo"),
-  crewSurf("crew plan", F.planRequest, /waits for your review/u),
-  crewSurf("crew form", F.form, /Implement needs you/u, "Implement needs you"),
-  bSurf(
-    "health",
-    {
-      asks: [
-        {
-          ...health,
-          action: { kind: "retry-obligation", obligationKind: "report", obligationId: "r1" },
-        },
-      ],
-    },
-    health.title,
-    [health.title],
-  ),
-  ...(["answer", "result", "blocker"] as const).map((k, i) =>
-    bSurf(`${k} note`, { notes: [F.note(`n${i + 1}`, k)] }, NOTE, [NOTE]),
-  ),
-  bSurf(
-    "many items, Other… open",
-    {
-      asks: [decision, F.ask("a7", { text: `${ASK.slice(0, 70)} second` })],
-      notes: [
-        F.note("n1", "answer"),
-        F.note("n2", "result"),
-        F.note("n4", "result"),
-        F.note("n5", "result"),
-      ],
-    },
-    ASK,
-    [ASK, NOTE],
-    async (s) => {
-      await U.clickFound(s, "Other…");
-      await expandNotes();
-    },
-  ),
-  bSurf("all clear, in progress open", {}, "Captain", [], (s) =>
-    U.findId(s, "captain-in-progress-list"),
-  ),
   ovSurf(
     "Needs you, Tasks, Routines and Drive",
     { asks: [decision, ship, F.steps], crew: [health, F.secret] },
@@ -525,12 +742,7 @@ const SURFACES: Surface[] = [
       asks: [
         {
           ...decision,
-          options: [LEGACY_OPTION, "SQLite local", LEGACY_PLAIN],
-          optionDetails: [
-            "One cache every runner shares, so a dependency downloads once",
-            "Each runner keeps its own cache on disk",
-            null,
-          ],
+          ...EXPLAINED,
         },
         { ...F.improve, key: "ask:a9", id: "a9", snoozedUntil: F.NOW + F.DAY },
       ],
@@ -690,9 +902,12 @@ const SURFACES: Surface[] = [
   },
 ];
 
-/** The reviewer's ship title that Chromium overflows by one pixel at some width. */
-const OFF_BY_ONE = "update release plan audit";
-const OFF_BY_ONE_KEY = "ship title, off by one";
+/** bb's type scale (apps/app/src/components/ui/theme.css), where it differs from Tailwind's. */
+const BB_TYPE = `@theme {
+  --text-2xs: 0.625rem; --text-2xs--line-height: 0.875rem;
+  --text-sm: 0.8125rem;
+  --text-base: 0.9375rem; --text-base--line-height: 1.375rem;
+}`;
 
 let tailwindCompiler: ReturnType<typeof compileTailwind> | undefined;
 
@@ -703,7 +918,7 @@ async function compileCss(html: string): Promise<string> {
       .filter(Boolean),
   );
   tailwindCompiler ??= compileTailwind(
-    `@import "tailwindcss";\n@theme inline { --color-background: var(--background); --text-2xs: 0.625rem; --text-2xs--line-height: 0.875rem; }`,
+    `@import "tailwindcss";\n@theme inline { --color-background: var(--background); }\n${BB_TYPE}`,
     {
       loadStylesheet: async (id) => {
         if (id !== "tailwindcss") throw new Error(`Unexpected stylesheet import: ${id}`);
@@ -716,8 +931,13 @@ async function compileCss(html: string): Promise<string> {
 }
 
 const CONTROLS_CSS = readFileSync(resolve(ROOT, "packages/ui/src/controls.css"), "utf8");
-/** bb's touch type scale (14px body text, 11px small labels), as a phone computes it. */
-const TOUCH_TYPE = `@media (pointer: coarse) { :root { --text-xs: 0.875rem; --text-2xs: 0.6875rem; } }`;
+/** On a phone bb sets its type larger (theme.css). */
+const TOUCH_TYPE = `@media (max-width: 767px) and (pointer: coarse) { :root {
+  --text-2xs: 0.6875rem; --text-2xs--line-height: 0.9375rem;
+  --text-xs: 0.875rem; --text-xs--line-height: 1.25rem;
+  --text-sm: 0.9375rem; --text-sm--line-height: 1.375rem;
+  --text-base: 1rem; --text-base--line-height: 1.5rem;
+} }`;
 
 async function withRenderedPage<T>(
   o: {
@@ -747,19 +967,6 @@ async function withRenderedPage<T>(
   try {
     const page = await context.newPage();
     await page.setContent(o.html);
-    // Attach production refs to the static markup in React's child-first order.
-    // The inner preview establishes its scroll boundary before the body measures.
-    if (o.html.includes("data-captain-body")) {
-      await page.evaluate(
-        `Array.from(document.querySelectorAll("[data-captain-body],[data-captain-trouble],[data-captain-footer],[data-plan-preview]")).reverse().forEach(${String(observeBannerOverflow)})`,
-      );
-      await page.evaluate(
-        () =>
-          new Promise<void>((resolve) =>
-            requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
-          ),
-      );
-    }
     expect(await page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(o.touch);
     return await use(page);
   } finally {
@@ -807,168 +1014,545 @@ const pageHtml = (
 ) =>
   `<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><style>${style}</style></head><body style="${bodyStyle}"><div style="${boxStyle}" data-bb-plugin="captain">${body}</div></body></html>`;
 
+/** Why a surface could not be drawn: its own test says so, and the others still run. */
+const undrawn = new Map<string, unknown>();
+const drawn = (name: string): string => {
+  if (undrawn.has(name)) throw undrawn.get(name);
+  return markup.get(name) ?? expect.fail(`no surface named ${name}`);
+};
+
 beforeAll(async () => {
   checkFixtures();
-  for (const surface of SURFACES) markup.set(surface.name, await surface.html());
-  markup.set(
-    OFF_BY_ONE_KEY,
-    await capture(
-      renderBanner({ asks: [{ ...ship, text: `Ship ${ship.task}: ${OFF_BY_ONE}` }] }),
-      () => shows(OFF_BY_ONE),
-    ),
-  );
+  // Every clock reads NOW, however long the surfaces take to draw. Only Date is faked.
+  vi.useFakeTimers({ toFake: ["Date"], now: F.NOW });
+  for (const { name, html } of SURFACES) {
+    try {
+      markup.set(name, await html());
+    } catch (error) {
+      undrawn.set(name, error);
+      A.cleanupBannerTest();
+    }
+  }
+  vi.useRealTimers();
   css = (await compileCss([...markup.values()].join("\n"))) + CONTROLS_CSS;
   browser = await chromium.launch();
 }, 120_000);
 
 afterAll(async () => void (await browser?.close()));
 
-/** A touch page at phone width holding `body`, with the compiled CSS, handed to `use`. */
-const onPhone = <T,>(body: string, width: number, use: (page: Page) => Promise<T>): Promise<T> =>
+/** A touch page as wide as a phone, holding `body` in `width`, handed to `use`. */
+const onPhone = <T,>(
+  body: string,
+  width: number,
+  use: (page: Page) => Promise<T>,
+  phone = PHONE_WIDTH,
+): Promise<T> =>
   withRenderedPage(
     {
-      viewport: { width: PHONE_WIDTH, height: 1600 },
+      viewport: { width: phone, height: 1600 },
       touch: true,
       html: pageHtml(css + TOUCH_TYPE, body, width),
     },
     use,
   );
 
-const probe = (surface: Surface): Promise<OnelineReport> =>
-  onPhone(markup.get(surface.name)!, surface.width, (p) =>
-    p.evaluate(onelineProbeScript("document.body")),
+/** Every control in Captain's UI that a finger reaches in under 44 by 44 px, or whose box spills. */
+const layoutIssues = async (page: Page): Promise<string[]> => {
+  const issues = await page.evaluate<string>(phoneLayoutScript('[data-bb-plugin="captain"]'));
+  return uniqueIssues(JSON.parse(issues) as PhoneLayoutIssue[]).map(
+    ({ kind, element, detail }) => `${kind} ${element}: ${detail}`,
+  );
+};
+
+/** How far what the banner's list holds runs past its edge, if it does. */
+const sideways = (page: Page): Promise<number[]> =>
+  page
+    .locator("[data-captain-body]")
+    .evaluateAll((lists) =>
+      lists.map((el) => el.scrollWidth - el.clientWidth).filter((past) => past > 0),
+    );
+
+describe.each([390, 320])("on a %ipx touch phone, Captain's labels stay on one line", (phone) => {
+  // The Overview and the settings keep to the phone they were made for.
+  const shown = SURFACES.filter(({ name }) => phone === PHONE_WIDTH || name.startsWith("banner"));
+  test.each(shown)(
+    "$name",
+    async ({ name, width, clips, reworded }) =>
+      onPhone(
+        drawn(name),
+        width - (PHONE_WIDTH - phone),
+        async (page) => {
+          const r = await page.evaluate<OnelineReport>(onelineProbeScript("document.body"));
+          const fmt = (xs: { text: string; where: string }[]) =>
+            xs.map((e) => `${e.text} (${e.where})`);
+          expect(r.checked).toBeGreaterThan(0);
+          expect(
+            r.wrapped.map((e) => `${e.lines} lines: ${e.text} (${e.where})`),
+            "non-paragraph text wraps",
+          ).toEqual([]);
+          expect(fmt(r.overflowing), "text runs past the box that clips it").toEqual([]);
+          for (const text of clips)
+            expect(
+              r.clipped.some((e) => e.text.includes(text.slice(0, 30))),
+              `the fixture clips "${text.slice(0, 30)}…"`,
+            ).toBe(true);
+          expect(fmt(r.hardCut), "clipped text cut off with no ellipsis or fade").toEqual([]);
+          const unnamed = r.clipped.filter((e) => !e.reachable);
+          expect(
+            fmt(unnamed.filter((e) => !(reworded && e.text.startsWith(reworded[0])))),
+            "clipped text with no tooltip, accessible name or disclosure",
+          ).toEqual([]);
+          if (reworded)
+            expect(await page.getByText(reworded[0]).getAttribute("title")).toContain(reworded[1]);
+          if (!name.startsWith("banner")) return;
+          expect(await layoutIssues(page)).toEqual([]);
+          // The list scrolls, so the probe lets its text run past the edge: nothing may.
+          expect(await sideways(page), "wider than the list").toEqual([]);
+        },
+        phone,
+      ),
+    60_000,
+  );
+});
+
+/** One row's lanes, from the banner's left edge, and its lines. */
+type RowLanes = {
+  key: string;
+  icon: number;
+  title: number;
+  task: number | null;
+  /** Where the fact ends, which is where the last lane starts. */
+  fact: number;
+  /** The right edge of its button, or of the chevron that says it opens. */
+  button: number | null;
+  chevron: number | null;
+  height: number;
+  /** How far apart the middles of what one line holds are. */
+  spread: number;
+  /** The title is above the rest. */
+  stacked: boolean;
+  /** The title has room for its first ten characters. */
+  readable: boolean;
+};
+const readLanes = (page: Page): Promise<RowLanes[]> =>
+  page.evaluate(() => {
+    const frame = document
+      .querySelector("[data-testid=captain-needs-you]")!
+      .getBoundingClientRect();
+    const round = (n: number) => Math.round(n * 2) / 2;
+    return [...document.querySelectorAll<HTMLElement>("[data-captain-body] li")].map((li) => {
+      const title = li.querySelector<HTMLElement>("[data-captain-title]")!;
+      const cells = [...title.parentElement!.children].filter((el) => el !== title);
+      const [icon, ...rest] = cells.map((el) => el.getBoundingClientRect());
+      const fact = rest.at(-1)!;
+      const task = rest.length > 1 ? rest[0]! : null;
+      const at = title.getBoundingClientRect();
+      const start = document.createRange();
+      start.setStart(title.firstChild!, 0);
+      start.setEnd(title.firstChild!, 10);
+      const line = [icon!, ...(task ? [task] : []), fact];
+      const stacked = at.bottom <= Math.min(...line.map((box) => box.top)) + 1;
+      const middles = (stacked ? line : [at, ...line]).map((box) => (box.top + box.bottom) / 2);
+      const ends = [
+        ...li.querySelectorAll("button:not([aria-expanded]), a:not(:has([data-captain-title]))"),
+      ]
+        .map((el) => el.getBoundingClientRect())
+        .filter((box) => box.width > 0);
+      const chevron = li.querySelector('[data-icon="ChevronRight"]')?.getBoundingClientRect();
+      return {
+        key: li.getAttribute("data-captain-item") ?? title.nextElementSibling!.textContent!,
+        icon: round(icon!.left - frame.left),
+        title: round(at.left - frame.left),
+        task: task && round(task.left - frame.left),
+        fact: round(fact.right - frame.left),
+        button:
+          ends.length === 0 ? null : round(Math.max(...ends.map((box) => box.right)) - frame.left),
+        chevron: chevron ? round(chevron.right - frame.left) : null,
+        height: li.getBoundingClientRect().height,
+        spread: round(Math.max(...middles) - Math.min(...middles)),
+        stacked,
+        readable: at.width >= start.getBoundingClientRect().width - 0.5,
+      };
+    });
+  });
+/** Every value a lane takes over the rows that have it: one, when the lane lines up. */
+const lanesOf = (rows: RowLanes[], lane: keyof RowLanes) => [
+  ...new Set(rows.map((row) => row[lane]).filter((at) => at !== null)),
+];
+
+describe.each(["every kind, closed", "updates, closed", "every task under way"])(
+  "%s: the lanes line up",
+  (name) => {
+    test.each([
+      [720, "mouse"],
+      // A row folds by the banner's own width: 32rem holds one line, a pixel less does not.
+      [512, "mouse"],
+      [511, "mouse"],
+      [BANNER, "touch"],
+      [320 - 32, "touch"],
+    ] as const)(
+      "at %ipx with a %s",
+      async (width, pointer) => {
+        const touch = pointer === "touch";
+        const rows = await withRenderedPage(
+          {
+            viewport: { width: touch ? width + 32 : 1280, height: 1600 },
+            touch,
+            html: pageHtml(css + TOUCH_TYPE, drawn(`banner: ${name}`), width),
+          },
+          readLanes,
+        );
+        const oneLine = width >= 512;
+        expect(rows.length).toBeGreaterThan(2);
+        for (const row of rows) {
+          expect(row, row.key).toMatchObject({ stacked: !oneLine, readable: true });
+          expect(row.spread, `${row.key}: its line is level`).toBeLessThanOrEqual(1);
+          if (oneLine) expect(row.height, row.key).toBeLessThanOrEqual(41);
+          if (touch) expect(row.height, row.key).toBeGreaterThanOrEqual(44);
+        }
+        for (const lane of [
+          "icon",
+          "title",
+          "task",
+          ...(oneLine ? ["fact" as const] : []),
+        ] as const)
+          expect(lanesOf(rows, lane), lane).toHaveLength(1);
+        for (const lane of ["button", "chevron"] as const)
+          expect(lanesOf(rows, lane).length, lane).toBeLessThanOrEqual(1);
+      },
+      60_000,
+    );
+  },
+);
+
+test.each([
+  [1280, 720, "mouse"],
+  [390, BANNER, "touch"],
+  [320, 288, "touch"],
+] as const)(
+  "at %ipx a task under way shows its crew's state, its clock and its PR",
+  async (viewport, width, pointer) => {
+    const touch = pointer === "touch";
+    await withRenderedPage(
+      {
+        viewport: { width: viewport, height: 1600 },
+        touch,
+        html: pageHtml(css + TOUCH_TYPE, drawn("banner: every task under way"), width),
+      },
+      async (page) => {
+        const rows = await page.evaluate(() => {
+          const shown = (el: Element | null) => el !== null && el.getBoundingClientRect().width > 0;
+          return [...document.querySelectorAll<HTMLElement>("[data-captain-body] li")].map((li) => {
+            const crew = li.querySelector<HTMLElement>('button[aria-label$=" thread"]');
+            return {
+              key: li.querySelector("[data-captain-title]")!.nextElementSibling!.textContent!,
+              status: li.querySelector("[data-icon]")?.getAttribute("data-icon") ?? null,
+              // The clock, or without one the arrow that says the button leaves.
+              crew:
+                crew &&
+                (crew.innerText.trim() ||
+                  ([...crew.querySelectorAll("[data-icon]")]
+                    .find(shown)
+                    ?.getAttribute("data-icon") ??
+                    "nothing")),
+              name: crew?.getAttribute("aria-label") ?? null,
+              titled: crew === null || crew.title.startsWith(crew.getAttribute("aria-label")!),
+              pr: shown(li.querySelector("[data-testid=captain-task-pr-link]")),
+              more: shown(li.querySelector("[data-testid=captain-task-pr-overflow]")),
+              overflow: li.scrollWidth - li.clientWidth,
+            };
+          });
+        });
+        expect(rows.map(({ key, status, crew }) => [key.slice(-3), status, crew])).toEqual([
+          ["137", "GitMerge", "ArrowUpRight"],
+          ["138", "GitMerge", null],
+          ["139", "Clock", "6d"],
+          ["140", "Eye", "1h 02m"],
+          ["141", "MessageQuestion", "ArrowUpRight"],
+          // No crew yet: Tasks' own glyph, which is no icon.
+          ["142", null, null],
+          ["144", "AlertTriangle", "ArrowUpRight"],
+          ["145", "MessageSquare", "ArrowUpRight"],
+          ["146", "Play", "ArrowUpRight"],
+          ["143", "Play", "1m 29s"],
+        ]);
+        for (const row of rows) {
+          expect(row, row.key).toMatchObject({ titled: true, overflow: 0 });
+          if (row.name !== null)
+            expect(row.name).toMatch(/^[A-Z][a-z]+( [A-Z]?[a-z]+)?: open .+ thread$/u);
+          expect(row.pr, row.key).toBe(/13[78]$/u.test(row.key));
+          // A narrow row leaves the other PRs to the page it opens.
+          expect(row.more, row.key).toBe(row.key.endsWith("137") && !touch);
+        }
+      },
+    );
+  },
+  60_000,
+);
+
+/** What bb gives a thread: all of a phone, and under two bars from 768px. */
+const paneOf = (width: number, height: number) => (width < 768 ? height : height - 96);
+const inPane = (body: string, width: number, height: number) =>
+  `<div data-thread-window style="container-type:size;height:${paneOf(width, height)}px">${body}</div>`;
+/** What is left of that above bb's composer, and below a phone's header. */
+const roomOf = ([width, height]: readonly [number, number]) =>
+  width < 768 ? Math.max(132, height - 200 - 48) : Math.max(138, paneOf(width, height) - 178);
+/** The banner as wide as its thread: under the sidebar's share on a phone held sideways. */
+const inThread = <T,>(
+  body: string,
+  style: string,
+  [width, height]: readonly [number, number],
+  use: (page: Page) => Promise<T>,
+) =>
+  withRenderedPage(
+    {
+      viewport: { width, height },
+      touch: width < 1000,
+      html: pageHtml(
+        style,
+        inPane(body, width, height),
+        width >= 640 && width < 1000 ? 476 : Math.min(width - 32, 728),
+      ),
+    },
+    use,
   );
 
-describe("on a 390px touch phone, Captain's labels stay on one line", () => {
-  test.each(SURFACES)(
-    "$name",
-    async (surface) => {
-      const r = await probe(surface);
-      const fmt = (xs: { text: string; where: string }[]) =>
-        xs.map((e) => `${e.text} (${e.where})`);
-      expect(r.checked).toBeGreaterThan(0);
-      expect(
-        r.wrapped.map((e) => `${e.lines} lines: ${e.text} (${e.where})`),
-        "non-paragraph text wraps",
-      ).toEqual([]);
-      expect(fmt(r.overflowing), "text set to truncate spills past its parent instead").toEqual([]);
-      for (const text of surface.clips)
-        expect(
-          r.clipped.some((e) => e.text.includes(text.slice(0, 30))),
-          `the fixture clips "${text.slice(0, 30)}…"`,
-        ).toBe(true);
-      expect(fmt(r.hardCut), "clipped text cut off with no ellipsis or fade").toEqual([]);
-      expect(
-        fmt(r.clipped.filter((e) => !e.reachable)),
-        "clipped text with no tooltip, accessible name or disclosure",
-      ).toEqual([]);
+/** The open item's text, trouble, first image and answers, as they stand in the banner. */
+const readOpen = (page: Page) =>
+  page.evaluate(() => {
+    const box = (selector: string) => document.querySelector(selector)?.getBoundingClientRect();
+    const frame = box("[data-testid=captain-needs-you]")!;
+    const list = document.querySelector<HTMLElement>("[data-captain-body]")!;
+    const view = list.getBoundingClientRect();
+    const answers = document.querySelector<HTMLElement>("[data-captain-answers]")!;
+    const controls = [...answers.querySelectorAll("button, a, textarea")]
+      .map((el) => el.getBoundingClientRect())
+      .filter(({ width }) => width > 0);
+    const line = answers.getBoundingClientRect().top;
+    /** In view: inside the list, and above the answers that stay in front of it. */
+    const clear = (rect: DOMRect | undefined) =>
+      rect === undefined
+        ? undefined
+        : rect.top >= view.top - 0.5 && rect.bottom <= Math.min(view.bottom, line) + 0.5;
+    return {
+      height: frame.height,
+      scrolls: list.scrollHeight > list.clientHeight + 1,
+      sideways: [list, answers].some((el) => el.scrollWidth > el.clientWidth),
+      answers: controls.every((c) => c.top >= view.top && c.bottom <= view.bottom + 0.5),
+      answersTop: line,
+      trouble: clear(box("[data-testid=ship-trouble]")),
+      image: clear(box("[data-captain-image]")),
+      textEnd: (box("[data-captain-text]")?.bottom ?? 0) <= line,
+    };
+  });
+/** Brings the open item to one end of the list, as a finger would. */
+const scrollItem = (page: Page, block: ScrollLogicalPosition) =>
+  page.evaluate(
+    (to) => document.querySelector("[data-captain-item][data-open]")!.scrollIntoView({ block: to }),
+    block,
+  );
+/** The answers, and what is wrong, that cannot be scrolled into the list whole with nothing in front. */
+const outOfReach = (page: Page) =>
+  page.evaluate(() => {
+    const list = document.querySelector("[data-captain-body]")!;
+    const parts = [
+      ...document.querySelectorAll("[data-testid=ship-trouble] > *"),
+      ...document.querySelectorAll("[data-captain-answers] :is(button, a, textarea)"),
+    ];
+    return parts
+      .filter((el) => {
+        el.scrollIntoView({ block: "nearest" });
+        const box = el.getBoundingClientRect();
+        const view = list.getBoundingClientRect();
+        const front = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+        const whole = box.top >= view.top - 0.5 && box.bottom <= view.bottom + 0.5;
+        return !whole || !el.contains(front);
+      })
+      .map((el) => el.textContent || el.getAttribute("aria-label"));
+  });
+/** Below 34rem of window height there is no room to keep the answers in front of the text. */
+const pins = (height: number) => height > 544;
+
+const SHOT = "The Needs you banner after the fix, with a caption longer than one line of a phone";
+const shot = (id: string, width = 1600, height = 900) =>
+  A.itemImage(id, `${SHOT} ${id}`, width, height, F.CAPTAIN);
+const PAIR = `Before and after, on a phone.\n\n${shot("1")} ${shot("2")}\n\nThe row stays.`;
+const LONG_TEXT =
+  "One more line of the reason, long enough to take two lines on a phone.\n\n".repeat(20);
+/** Shows the whole of a long text. jsdom lays nothing out, so its chevron is there but hidden. */
+const readWhole = () =>
+  fireEvent.click(document.querySelector<HTMLElement>("[data-captain-more]")!);
+
+/** The keyboard's ring on the first answer: solid, 2px or more, and cut by nothing around it. */
+const focusRing = async (page: Page) => {
+  await page.keyboard.press("Tab");
+  return page.evaluate(() => {
+    const answer = document.querySelector<HTMLElement>("[data-captain-answers] button")!;
+    answer.focus({ focusVisible: true } as FocusOptions);
+    const { outlineStyle, outlineWidth, outlineOffset } = getComputedStyle(answer);
+    const reach = Number.parseFloat(outlineWidth) + Number.parseFloat(outlineOffset);
+    const box = answer.getBoundingClientRect();
+    let whole = true;
+    for (let up = answer.parentElement; up !== null; up = up.parentElement) {
+      if (getComputedStyle(up).overflowX === "visible") continue;
+      const edge = up.getBoundingClientRect();
+      whole &&= box.left - reach >= edge.left && box.right + reach <= edge.right;
+      whole &&= box.top - reach >= edge.top && box.bottom + reach <= edge.bottom;
+    }
+    return { solid: outlineStyle === "solid", wide: Number.parseFloat(outlineWidth) >= 2, whole };
+  });
+};
+
+/** The banner over `queue` with the item `key` open, and the styles it needs. */
+async function openMarkup(queue: Queue, key: string, then?: Step, ov?: Overrides) {
+  const update = queue.notes?.find((note) => note.key === key && note.noteKind !== "blocker");
+  const body = await capture(renderBanner(queue, ov), async (slot) => {
+    await (update ? openUpdate(key) : open(key))(slot);
+    await then?.(slot);
+  });
+  return { body, style: (await compileCss(body)) + CONTROLS_CSS + TOUCH_TYPE };
+}
+
+describe("an open item's answers stay in view", () => {
+  const long = { detail: LONG_TEXT };
+  test.each<[string, Queue, string, Step?]>([
+    ["a question", { asks: [decision] }, decision.key],
+    [
+      "a question, its long text open",
+      { asks: [{ ...decision, ...long }] },
+      decision.key,
+      readWhole,
+    ],
+    [
+      "a question with three images",
+      { asks: [{ ...decision, detail: [1, 2, 3].map((i) => shot(String(i))).join("\n\n") }] },
+      decision.key,
+    ],
+    [
+      "a ship question, its long reason open",
+      { asks: [{ ...ship, ...long }] },
+      ship.key,
+      readWhole,
+    ],
+    ["a plan", { asks: [{ ...F.plan, ...long }] }, F.plan.key],
+    ["a plan read in place", { asks: [{ ...F.plan, ...long }] }, F.plan.key, readWhole],
+    ["a Captain problem", { asks: [health] }, health.key],
+    ["a crew thread's secret", { crew: [F.secret] }, F.secret.key],
+    [
+      "one of many",
+      { ...EVERY_KIND, asks: [...EVERY_KIND.asks!, { ...F.improve, id: "a90", key: "ask:a90" }] },
+      "ask:a90",
+    ],
+  ])(
+    "%s",
+    async (_, queue, key, then) => {
+      const { body, style } = await openMarkup(queue, key, then, { ...A.imageRpc, ...reviews });
+      for (const size of [
+        [1280, 900],
+        [390, 844],
+        [390, 600],
+        [390, 480],
+        // A phone held sideways.
+        [844, 390],
+        [740, 360],
+      ] as const) {
+        const at = size.join("×");
+        await inThread(body, style, size, async (page) => {
+          // As the banner does when a row opens.
+          await scrollItem(page, "nearest");
+          const first = await readOpen(page);
+          expect(first.height, at).toBeLessThanOrEqual(roomOf(size));
+          expect(first.sideways, at).toBe(false);
+          if (pins(size[1])) {
+            expect(first.answers, `${at}, as it opens`).toBe(true);
+            await scrollItem(page, "end");
+            const last = await readOpen(page);
+            // The text ends above them, and reading it moved nothing from under the finger.
+            expect([last.answers, last.textEnd], `${at}, read to the end`).toEqual([true, true]);
+            if (Object.values(queue).flat().length === 1)
+              expect(last.answersTop, at).toBeCloseTo(first.answersTop, 0);
+          }
+          expect(await outOfReach(page), at).toEqual([]);
+          expect(await focusRing(page), at).toEqual({ solid: true, wide: true, whole: true });
+        });
+      }
     },
     60_000,
   );
 });
 
-test("banner CSS avoids universal shrink selectors", () => {
-  expect(css).not.toMatch(/>\s*\*\s*\{\s*flex-shrink:\s*0/u);
+const troubled = (over: Partial<ShipSummary>): Overrides => ({
+  ...A.imageRpc,
+  shipReview: () => ({
+    summary: { ...F.failedChecksSummary, ...over },
+    liveHead: "moved",
+    unavailableReason: null,
+  }),
 });
+const SEVERAL: Partial<ShipSummary> = {
+  verdict: "skipped",
+  headMoved: { currentHead: "e".repeat(40), source: "pr" },
+};
+test("no window is too low to see what is wrong with a change, and to answer", async () => {
+  for (const [over, notes] of [
+    [{}, []],
+    [SEVERAL, [F.note("n9", "result")]],
+  ] as const) {
+    const { body, style } = await openMarkup(
+      { asks: [{ ...ship, detail: PAIR }], notes: [...notes] },
+      ship.key,
+      (slot) => waitFor(() => U.hasText(U.byId(slot, "ship-checks-badge"), "failed")),
+      troubled(over),
+    );
+    for (const size of [
+      [1280, 900],
+      [390, 600],
+      [390, 480],
+      [844, 390],
+      [740, 360],
+    ] as const)
+      await inThread(body, style, size, async (page) => {
+        const at = size.join("×");
+        const seen = await readOpen(page);
+        expect(seen.height, at).toBeLessThanOrEqual(roomOf(size));
+        if (pins(size[1])) expect(seen, at).toMatchObject({ trouble: true, answers: true });
+        expect(await outOfReach(page), at).toEqual([]);
+      });
+  }
+}, 60_000);
 
-test.each([
-  [1280, 900],
-  [390, 844],
-  [390, 480],
-] as const)(
-  "banner at %i × %i keeps actions reachable",
-  async (width, height) => {
-    for (const name of ["decision ask", "ship ask", "plan ask", "health", "answer note"]) {
-      const body = markup.get("banner: " + name)!;
-      const touch = width === 390;
-      await withRenderedPage(
-        {
-          viewport: { width, height },
-          touch,
-          html: pageHtml(css + TOUCH_TYPE, body, Math.min(width - 32, 720)),
-        },
-        async (page) => {
-          const frame = page.locator("[data-testid=captain-needs-you]");
-          const roomy = name.endsWith("ask");
-          const metrics = await frame.evaluate((el) => {
-            const content = el.querySelector<HTMLElement>("[data-captain-body]")!;
-            const footer = el.querySelector<HTMLElement>("[data-captain-footer]")!;
-            const option = footer.querySelector<HTMLButtonElement>("[data-captain-answers] button");
-            option?.focus();
-            const outline = option && getComputedStyle(option);
-            const top = footer.getBoundingClientRect().top;
-            content.scrollTop = content.scrollHeight;
-            return {
-              ring: outline && [
-                outline.outlineStyle,
-                parseFloat(outline.outlineWidth),
-                parseFloat(outline.outlineOffset),
-              ],
-              scrollModes: [content, footer].map((node) => [
-                getComputedStyle(node).overflowY,
-                node.scrollHeight > node.clientHeight ? "auto" : "visible",
-              ]),
-              pinned: footer.getBoundingClientRect().top === top,
-              height: el.clientHeight,
-              body: content.clientHeight,
-              footer: footer.clientHeight,
-              overflow: [el, content, footer].some((e) => e.scrollWidth > e.clientWidth),
-              small: [...footer.querySelectorAll("button")]
-                .filter((b) => b.offsetWidth && (b.offsetHeight < 44 || b.offsetWidth < 44))
-                .map((b) => b.textContent),
-            };
-          });
-          for (const [actual, expected] of metrics.scrollModes) expect(actual, name).toBe(expected);
-          if (roomy) {
-            expect(metrics.ring?.[0], name).toBe("solid");
-            expect(Number(metrics.ring?.[1])).toBeGreaterThanOrEqual(2);
-            expect(Number(metrics.ring?.[1]) + Number(metrics.ring?.[2])).toBeLessThanOrEqual(0);
-          }
-          expect(metrics, name).toMatchObject({
-            overflow: false,
-            pinned: true,
-            ...(touch ? { small: [] } : {}),
-          });
-          expect(metrics.height).toBeLessThanOrEqual(
-            touch && name === "plan ask"
-              ? Math.min(510, Math.ceil(height * 0.68))
-              : Math.ceil(height * 0.55),
-          );
-          expect(metrics.body, name).toBeGreaterThan(0);
-          if (!touch && !roomy) {
-            const footer = frame.locator("[data-captain-footer]");
-            if (name === "health")
-              expect(await footer.getByRole("button", { name: "Retry wake" }).count()).toBe(1);
-            expect(
-              await footer.evaluate((el) => {
-                el.scrollTop = 10;
-                return [
-                  getComputedStyle(el).overflowY,
-                  el.scrollTop,
-                  el.scrollHeight - el.clientHeight,
-                ];
-              }),
-            ).toEqual(["visible", 0, 0]);
-          }
-          if (roomy)
-            expect(metrics.footer, name).toBeLessThanOrEqual(
-              Math.min(258, Math.ceil(height * 0.3)),
-            );
-          expect(metrics.footer, name).toBeGreaterThanOrEqual(touch ? 44 : 20);
-          expect(await frame.locator("[data-testid=captain-meta]").count()).toBe(roomy ? 1 : 0);
-          if (roomy)
-            expect(await frame.locator("[data-testid=captain-task-key]").first().innerText()).toBe(
-              F.KEY,
-            );
-        },
-      );
-    }
-  },
-  60_000,
-);
+test("a ship question's facts are one line, above its reason", async () => {
+  const { body, style } = await openMarkup(
+    { asks: [{ ...ship, detail: PAIR }] },
+    ship.key,
+    (slot) => U.findId(slot, "ship-work-summary"),
+  );
+  for (const size of [
+    [1280, 900],
+    [390, 844],
+    [360, 740],
+  ] as const)
+    await inThread(body, style, size, async (page) => {
+      const seen = await page.evaluate(() => {
+        const meta = document.querySelector("[data-testid=captain-meta]")!;
+        const parts = [...meta.querySelectorAll("a, [data-testid=ship-work-summary] > *")];
+        const middles = parts
+          .map((el) => el.getBoundingClientRect())
+          .map(({ top, height }) => Math.round((top + height / 2) / 4));
+        const text = document.querySelector("[data-captain-text]")!.getBoundingClientRect();
+        return {
+          parts: parts.length,
+          lines: new Set(middles).size,
+          above: meta.getBoundingClientRect().bottom <= text.top,
+        };
+      });
+      expect(seen, size.join("×")).toEqual({ parts: 3, lines: 1, above: true });
+    });
+}, 30_000);
 
+/** Surfaces that hold a ship question's answers, and whether the Captain recommends Ship. */
 const SHIP_SURFACES = [
-  ["banner: ship ask", true],
+  ["banner: ship ask, clean", true],
   ["banner: ship ask, two checks failed", false],
   ["banner: ship ask, preview loading", true],
   ["banner: ship ask, long names", true],
@@ -982,8 +1566,8 @@ test.each([
   [1280, 900, 720],
   [390, 844, 390],
   [393, 852, 393, INSETS],
-  [390, 480, 390],
-  // Narrower than any supported phone.
+  [320, 568, 320],
+  // Narrower than any supported phone, for the Overview: the banner's row also holds the clock.
   [240, 844, 240],
   // A side panel dragged narrow beside a desktop thread.
   [1280, 900, 291],
@@ -993,25 +1577,23 @@ test.each([
   async (width, height, panel, bodyStyle) => {
     const touch = width < 640;
     for (const [name] of SHIP_SURFACES) {
+      const inBanner = name.startsWith("banner");
       // Three 44px targets with whole labels need more room than this.
-      if (width === 240 && name.includes("third option")) continue;
+      if (width === 240 && (inBanner || name.includes("third option"))) continue;
+      const box = inBanner ? Math.min(width - 32, panel) : panel;
       await withRenderedPage(
         {
           viewport: { width, height },
           touch,
-          html: pageHtml(
-            css + TOUCH_TYPE,
-            markup.get(name)!,
-            name.startsWith("banner") ? Math.min(width - 32, panel) : panel,
-            bodyStyle,
-          ),
+          html: pageHtml(css + TOUCH_TYPE, drawn(name), box, bodyStyle),
         },
         async (page) => {
           const row = page.locator("[data-captain-ship-answers]");
           const { buttons, spill, pageSpill } = await row.evaluate((el) => ({
             spill: el.scrollWidth - el.clientWidth,
             pageSpill: document.documentElement.scrollWidth - innerWidth,
-            buttons: [...el.querySelectorAll("button")].map((b) => {
+            // The banner's clock, an icon alone, is the row's last.
+            buttons: [...el.querySelectorAll("button:not([data-captain-snooze])")].map((b) => {
               const r = b.getBoundingClientRect();
               const texts = [...b.querySelectorAll<HTMLElement>("span:not(.sr-only)")].filter(
                 (span) => span.textContent !== "",
@@ -1021,7 +1603,7 @@ test.each([
               return {
                 texts: texts.map((span) => span.textContent),
                 clipped: texts.some((span) => span.scrollWidth > span.clientWidth),
-                titled: (b.title || label.title) !== "",
+                titled: ((b as HTMLElement).title || label.title) !== "",
                 top: r.top,
                 left: r.left,
                 right: r.right,
@@ -1042,7 +1624,7 @@ test.each([
           expect(ship!.top, name).toBe(hold!.top);
           expect(ship!.height, name).toBe(hold!.height);
           expect(ship!.right, name).toBeLessThan(hold!.left);
-          if (name.startsWith("banner")) expect(ship!.width, name).toBeCloseTo(hold!.width, 1);
+          if (inBanner && box < 512) expect(ship!.width, name).toBeCloseTo(hold!.width, 1);
           expect([ship!.clipped, hold!.clipped], name).toEqual([false, false]);
           expect([spill, pageSpill], name).toEqual([0, 0]);
           for (const b of buttons) {
@@ -1052,8 +1634,10 @@ test.each([
               ellipsis: ["nowrap", "ellipsis"],
             });
             expect(b.lines, name).toBeLessThan(1.5);
-            if (touch) expect(Math.min(b.width, b.height), name).toBeGreaterThanOrEqual(44);
+            if (touch && !inBanner)
+              expect(Math.min(b.width, b.height), name).toBeGreaterThanOrEqual(44);
           }
+          if (touch && inBanner) expect(await layoutIssues(page), name).toEqual([]);
         },
       );
     }
@@ -1061,20 +1645,23 @@ test.each([
   60_000,
 );
 
-test("under bb Monokai Dark, Ship is filled with the foreground at rest, focused, and pressed, and lightens on hover", async () => {
+test("under bb Monokai Dark, Ship is filled with the foreground at rest, focused and pressed, and lightens on hover", async () => {
   const theme = readFileSync(resolve(ROOT, "plugins/monokai/themes/bb-monokai.css"), "utf8");
-  for (const [name, recommended] of SHIP_SURFACES)
+  // A closed row's Ship says it by its place alone.
+  for (const [name, recommended] of [
+    ...SHIP_SURFACES,
+    ["banner: every kind, closed", false],
+  ] as const)
     await withRenderedPage(
       {
         viewport: { width: 1280, height: 900 },
         touch: false,
-        html: pageHtml(css + theme, markup.get(name)!, 720).replace(
-          "<html>",
-          '<html class="dark">',
-        ),
+        html: pageHtml(css + theme, drawn(name), 720).replace("<html>", '<html class="dark">'),
       },
       async (page) => {
-        const ship = page.locator("[data-captain-ship-answers] button").first();
+        const ship = page
+          .locator("[data-captain-ship-answers] button, button:enabled[aria-label^='Ship ']")
+          .first();
         const fill = () =>
           ship.evaluate((el) => {
             const probe = document.createElement("i");
@@ -1115,397 +1702,109 @@ test("under bb Monokai Dark, Ship is filled with the foreground at rest, focused
     );
 }, 60_000);
 
-test("long task keys truncate below the title with a tooltip", async () =>
-  onPhone(markup.get("banner: decision ask, long task key")!, BANNER, async (page) => {
+test("a touch screen as wide as a desktop gives every control a finger's room too", async () => {
+  for (const { name } of SURFACES.filter(({ name }) => name.startsWith("banner")))
+    await withRenderedPage(
+      {
+        viewport: { width: 1024, height: 1366 },
+        touch: true,
+        html: pageHtml(css + TOUCH_TYPE, drawn(name), 728),
+      },
+      async (page) => expect(await layoutIssues(page), name).toEqual([]),
+    );
+}, 60_000);
+
+test("a long task key truncates below the title, with a tooltip that names it whole", () =>
+  onPhone(drawn("banner: decision ask, long task key"), BANNER, async (page) => {
     const key = page.locator("[data-testid=captain-task-key]");
-    expect(await key.getAttribute("title")).toBe(LONG_TASK_KEY);
+    expect(await key.evaluate((el) => el.closest("[title]")!.getAttribute("title"))).toContain(
+      LONG_TASK_KEY,
+    );
     expect(await key.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true);
   }));
-describe("the probe and the ship title's More", () => {
-  test("the probe reports a hard cut, and a title holding only the text's start", async () => {
-    const start = "A".repeat(40);
-    const nowrap = "width:60px;white-space:nowrap;overflow:hidden";
-    const report = await onPhone(
-      `<p style="${nowrap};text-overflow:clip" title="${start}">${start} missing suffix</p>
-       <p style="${nowrap};text-overflow:ellipsis" title="${start} kept suffix">${start} kept suffix</p>`,
-      PANEL,
-      (p) => p.evaluate<OnelineReport>(onelineProbeScript("document.body")),
-    );
-    expect(report.clipped.map((e) => [e.text, e.marked, e.reachable])).toEqual([
-      [`${start} missing suffix`, false, false],
-      [`${start} kept suffix`, true, true],
-    ]);
-    expect(report.hardCut.map((e) => e.text)).toEqual([`${start} missing suffix`]);
-  });
 
-  test("More shows when the title overflows by a single pixel", async () => {
-    const result = await onPhone(markup.get(OFF_BY_ONE_KEY)!, BANNER, (page) =>
-      page.evaluate((clippedSource) => {
-        const clipped = new Function(`return ${clippedSource}`)() as (node: HTMLElement) => boolean;
-        const title = document.querySelector<HTMLElement>("[data-testid=ship-title]")!;
-        const range = document.createRange();
-        range.selectNodeContents(title);
-        const natural = Math.ceil(range.getBoundingClientRect().width);
-        // Narrow the title until Chromium reports exactly one pixel of overflow.
-        for (let w = natural + 2; w > natural - 4; w -= 0.25) {
-          title.style.width = `${w}px`;
-          if (title.scrollWidth - title.clientWidth === 1) {
-            return {
-              text: title.textContent,
-              scrollWidth: title.scrollWidth,
-              clientWidth: title.clientWidth,
-              clipped: clipped(title),
-            };
-          }
+test("the probe reports a hard cut, and a tooltip that holds only the text's start", async () => {
+  const start = "A".repeat(40);
+  const nowrap = "width:60px;white-space:nowrap;overflow:hidden";
+  const report = await onPhone(
+    `<p style="${nowrap};text-overflow:clip" title="${start}">${start} missing suffix</p>
+     <p style="${nowrap};text-overflow:ellipsis" title="${start} kept suffix">${start} kept suffix</p>
+     <p style="${nowrap};text-overflow:ellipsis;display:flex" title="${start} in a row">${start} in a row</p>
+     <p style="${nowrap};text-overflow:ellipsis" title="${start}: why\n${start} too: why">${start} · ${start} too</p>
+     <div style="width:60px;overflow:hidden;display:flex"><b style="flex:none">${start} past the edge</b></div>
+     <p style="width:20px;position:relative">B<i style="position:absolute;inset:-12px"></i></p>`,
+    PANEL,
+    (p) => p.evaluate<OnelineReport>(onelineProbeScript("document.body")),
+  );
+  expect(report.clipped.map((e) => [e.text, e.marked, e.reachable])).toEqual([
+    [`${start} missing suffix`, false, false],
+    [`${start} kept suffix`, true, true],
+    // A flex box draws no ellipsis, whatever its `text-overflow` says.
+    [`${start} in a row`, false, true],
+    [`${start} · ${start} too`.slice(0, 80), true, true],
+  ]);
+  expect(report.hardCut.map((e) => e.text)).toEqual([
+    `${start} missing suffix`,
+    `${start} in a row`,
+  ]);
+  // Text that does not truncate is cut where the box around it ends.
+  expect(report.overflowing.map((e) => e.text)).toEqual([`${start} past the edge`]);
+  // A touch area drawn past a small button is no overflow of its words.
+  expect(report.checked).toBe(6);
+});
+
+describe("a ship question holds its height while its review loads", () => {
+  const heightOf = (page: Page, selector: string) =>
+    page.evaluate((each) => document.querySelector(each)!.getBoundingClientRect().height, selector);
+  test.each([
+    ["a PR", {}],
+    ["a direct ship", { path: "direct", pr: null }],
+  ] as [string, Partial<ShipSummary>][])(
+    "%s",
+    async (_, over) => {
+      // An older question, which stored no preview: nothing is known of its change yet. Its links
+      // come with the review, so only the lines above its answers hold still.
+      const queue = { asks: [{ ...ship, ship: null }, decision] };
+      const summary = { ...F.shipSummary, ...over };
+      const loading: Overrides = { shipReview: () => new Promise(() => {}) };
+      const loaded: Overrides = {
+        shipReview: () => ({ summary, liveHead: "matched", unavailableReason: null }),
+      };
+      const row = `[data-captain-item="${ship.key}"]`;
+      for (const [selector, then] of [
+        [row, () => shows("Convex P0")],
+        ["[data-testid=captain-meta]", open(ship.key)],
+      ] as const) {
+        const heights: number[][] = [];
+        for (const [rpc, ready] of [
+          [loading, () => U.row(ship.key).querySelector(".animate-pulse") !== null],
+          [loaded, () => shows("12953")],
+        ] as const) {
+          const body = await capture(renderBanner(queue, rpc), async (slot) => {
+            await waitFor(() => U.row(ship.key));
+            await then(slot);
+            expect(await ready()).not.toBe(false);
+          });
+          const style = (await compileCss(body)) + CONTROLS_CSS + TOUCH_TYPE;
+          const measured: number[] = [];
+          for (const size of [
+            [393, 852],
+            [1280, 900],
+          ] as const)
+            await inThread(
+              body,
+              style,
+              size,
+              async (page) => void measured.push(await heightOf(page, selector)),
+            );
+          heights.push(measured);
         }
-        return null;
-      }, String(shipTitleClipped)),
-    );
-    expect(result).toEqual({
-      text: OFF_BY_ONE,
-      scrollWidth: (result?.clientWidth ?? -1) + 1,
-      clientWidth: expect.any(Number),
-      clipped: true,
-    });
-  });
-});
-
-// ---------------------------------------------------------------------------
-// In-progress phone row layout & 44px touch targets (folded from in-progress-layout.test.tsx)
-// ---------------------------------------------------------------------------
-describe("in-progress phone row layout", () => {
-  const ip = (
-    key: string,
-    crew: CaptainTaskItem["crew"],
-    o?: Partial<CaptainTaskItem>,
-  ): CaptainTaskItem => A.makeTaskItem({ key, title: TASK_TITLE, updatedAt: F.NOW, crew, ...o });
-  const idle = (threadId: string, since: number) =>
-    A.makeCrew("idle", "Implement", threadId, { since, reportedAt: since });
-  const work = (threadId: string, role: "Implement" | "Review", since: number) =>
-    A.makeCrew("working", role, threadId, { since });
-  const ready = { status: "in_review" as const, ready: true };
-  const IP_TASKS = [
-    ip("GAMESTUDIO-137", idle("thr_a", F.NOW), {
-      ...ready,
-      pullRequests: [U.pr(1234), U.pr(1235)],
-    }),
-    ip("GAMESTUDIO-138", null, { ...ready, pullRequests: [U.pr(1236)] }),
-    ip("GAMESTUDIO-139", idle("thr_c", F.NOW - 6 * F.DAY)),
-    ip("GAMESTUDIO-140", work("thr_d", "Review", F.NOW - 3_725_000), { status: "in_review" }),
-    ip("GAMESTUDIO-141", A.makeCrew("needs-input", "Implement", "thr_e")),
-    ip("GAMESTUDIO-142", null),
-    ip("GAMESTUDIO-144", A.makeCrew("errored", "Implement", "thr_err")),
-    ip("GAMESTUDIO-145", A.makeCrew("idle", "Implement", "thr_idle")),
-    ip("GAMESTUDIO-146", A.makeCrew("working", "Implement", "thr_missing", { since: null })),
-    ip("GAMESTUDIO-143", work("thr_h", "Implement", F.NOW - 89_000)),
-  ];
-  const LONG_KEY_TASKS = [
-    ip("WORKSPACEMOBILEAPP-1234", idle("thr_f", F.NOW - 6 * F.DAY)),
-    ip("WORKSPACEMOBILEAPP-1235", work("thr_g", "Review", F.NOW - 43_500_000), {
-      status: "in_review",
-    }),
-  ];
-
-  async function renderList(tasks: CaptainTaskItem[]): Promise<string> {
-    const { slot } = A.renderCaptainBanner(banner, { tasks });
-    const html = (await U.findId(slot, "captain-in-progress-list")).outerHTML;
-    slot.unmount();
-    cleanup();
-    return html;
-  }
-
-  let [listHtml, longKeyHtml, listCss] = ["", "", ""];
-  beforeAll(async () => {
-    // Render the crew clocks at NOW, so the elapsed labels do not depend on how
-    // long the run took to get here. Only Date is faked: polling stays real.
-    vi.useFakeTimers({ toFake: ["Date"] });
-    vi.setSystemTime(F.NOW);
-    try {
-      listHtml = await renderList(IP_TASKS);
-      longKeyHtml = await renderList(LONG_KEY_TASKS);
-    } finally {
-      vi.useRealTimers();
-    }
-    listCss = (await compileCss(listHtml + longKeyHtml)) + CONTROLS_CSS;
-  }, 120_000);
-
-  const measureRows = (width: number, list = listHtml, touch = true) =>
-    withRenderedPage(
-      {
-        viewport: { width: width + 32, height: 900 },
-        touch,
-        html: pageHtml(
-          listCss + TOUCH_TYPE,
-          list,
-          width,
-          "margin:0;padding:16px;font-family:sans-serif",
-          `width:${width}px`,
-        ),
-      },
-      (page) =>
-        page.evaluate(() => {
-          const rect = (el: Element) => el.getBoundingClientRect();
-          const shown = (el: Element) => {
-            const r = rect(el);
-            return r.width > 0 && r.height > 0;
-          };
-          // A glyph is an svg, or the test Icon's data-icon span; measure the glyph, not its wrapper.
-          const GLYPH = "svg, [data-icon]";
-          return [...document.querySelectorAll("[data-testid=captain-in-progress-list] li")].map(
-            (li) => {
-              const [key, title] = [
-                ...li.querySelector("[data-testid=captain-task-row-line]")!.children,
-              ] as HTMLElement[];
-              const probeEl = Object.assign(document.createElement("span"), {
-                textContent: title!.textContent!.slice(0, 10),
-              });
-              Object.assign(probeEl.style, {
-                font: getComputedStyle(title!).font,
-                whiteSpace: "pre",
-                position: "absolute",
-              });
-              document.body.append(probeEl);
-              const titlePrefixWidth = rect(probeEl).width;
-              probeEl.remove();
-              const boxes = [...[...li.children].filter(shown), key!, title!].map(rect);
-              const crewBtn = [...li.querySelectorAll("button")].find((b) =>
-                (b.getAttribute("aria-label") ?? "").endsWith(" thread"),
-              );
-              const crewRect = crewBtn ? rect(crewBtn) : undefined;
-              const leadGlyph = li.querySelector(`:scope > a > span:first-child :is(${GLYPH})`);
-              const crewGlyphs = crewBtn ? [...crewBtn.querySelectorAll(GLYPH)].filter(shown) : [];
-              const pr = li.querySelector('[data-testid="captain-task-pr-link"]');
-              const smallTargets = [...li.querySelectorAll("a, button")]
-                .map((t) => [t, rect(t)] as const)
-                .filter(
-                  ([, r]) => (r.width > 0 || r.height > 0) && (r.width < 43.5 || r.height < 43.5),
-                )
-                .map(([t, r]) => `${t.textContent} ${Math.round(r.width)}x${Math.round(r.height)}`);
-              return {
-                key: key!.textContent!,
-                height: rect(li).height,
-                sharedBand:
-                  Math.min(...boxes.map((r) => r.bottom)) - Math.max(...boxes.map((r) => r.top)),
-                crew:
-                  !crewBtn || !crewRect || crewRect.width === 0
-                    ? null
-                    : {
-                        width: crewRect.width,
-                        height: crewRect.height,
-                        name: crewBtn.getAttribute("aria-label")!,
-                        title: crewBtn.getAttribute("title")!,
-                        glyphs: crewGlyphs.length,
-                        icon: crewGlyphs[0]?.getAttribute("data-icon") ?? null,
-                        label: crewBtn.innerText.replace(/\s+/gu, " ").trim(),
-                      },
-                statusIcon: leadGlyph?.getAttribute("data-icon"),
-                linkText: (li.querySelector("a") as HTMLElement).innerText,
-                leadGlyph: leadGlyph !== null && shown(leadGlyph),
-                overflow: li.scrollWidth - li.clientWidth,
-                prVisible: pr !== null && shown(pr) && rect(pr).right <= rect(li).right,
-                keyOverflow: getComputedStyle(key!).textOverflow,
-                keyTooltip: key!.getAttribute("title"),
-                keyClipped: key!.scrollWidth > key!.clientWidth + 0.5,
-                titleWidth: rect(title!).width,
-                titlePrefixWidth,
-                smallTargets,
-              };
-            },
-          );
-        }),
-    );
-
-  function expectReadableRows(
-    rows: Awaited<ReturnType<typeof measureRows>>,
-    tasks: CaptainTaskItem[],
-    touch = true,
-  ): void {
-    expect(rows.map((r) => r.key)).toEqual(tasks.map((t) => t.key));
-    for (const [i, row] of rows.entries()) {
-      expect(row.sharedBand, `${row.key} sits on one line`).toBeGreaterThan(4);
-      expect(row.height, `${row.key} row height`).toBeLessThan(touch ? 50 : 36);
-      expect(row.overflow, `${row.key} overflows its row`).toBeLessThanOrEqual(0);
-      expect(row.keyClipped, `${row.key} key is whole`).toBe(false);
-      expect(
-        row.titleWidth,
-        `${row.key} title shows its first ten characters (${row.titlePrefixWidth}px)`,
-      ).toBeGreaterThanOrEqual(row.titlePrefixWidth - 0.5);
-      // A mouse needs no 44px floor; only touch layouts grow their hit areas.
-      if (touch) expect(row.smallTargets, `${row.key} hit areas under 44px`).toEqual([]);
-      expect(row.leadGlyph).toBe(true);
-      expect(row.linkText.replace(/\s/gu, "")).toBe(
-        (row.key + tasks[i]!.title).replace(/\s/gu, ""),
-      );
-      if (tasks[i]!.crew === null) continue;
-      expect(row.crew, `${row.key} shows its crew button`).not.toBeNull();
-      expect(row.crew!.name).toMatch(/^[A-Z][a-z]+( [A-Z]?[a-z]+)?: open .+ thread$/u);
-      expect(row.crew!.title.startsWith(row.crew!.name)).toBe(true);
-      if (touch) {
-        expect(row.crew!.width).toBeGreaterThanOrEqual(44);
-        expect(row.crew!.height).toBeGreaterThanOrEqual(44);
-      }
-      if (row.crew!.label === "") {
-        expect(row.crew!.glyphs).toBe(1);
-        expect(row.crew!.icon).toBe("ArrowUpRight");
-      } else {
-        expect(row.crew!.glyphs).toBe(0);
-        expect(row.crew!.label).toMatch(/^(now|\d+[dhms]( \d+[ms])?)$/u);
-      }
-    }
-  }
-
-  test.each([
-    ["320px phone", 288],
-    ["iPhone SE", 343],
-    ["iPhone 16", 361],
-    ["iPhone 17 Pro Max", 408],
-  ] as const)(
-    "on a %s every in-progress row is one line with a readable title and 44px targets",
-    async (_label, width) => expectReadableRows(await measureRows(width), IP_TASKS),
-    60_000,
-  );
-
-  test.each([
-    [1280, false],
-    [390, true],
-    [358, true],
-    [335, true],
-  ] as const)(
-    "at %ipx the left icon carries status and the crew control shows only time or an arrow",
-    async (viewport, touch) => {
-      const width = viewport - 32;
-      const rows = await measureRows(width, listHtml, touch);
-      expectReadableRows(rows, IP_TASKS, touch);
-      const row = (key: number) => rows.find((r) => r.key === `GAMESTUDIO-${key}`)!;
-      expect(rows.map((r) => r.statusIcon)).toEqual([
-        "GitMerge",
-        "GitMerge",
-        "Clock",
-        "Eye",
-        "MessageQuestion",
-        null,
-        "AlertTriangle",
-        "MessageSquare",
-        "Play",
-        "Play",
-      ]);
-      for (const key of [137, 141, 144, 145, 146]) expect(row(key).crew!.icon).toBe("ArrowUpRight");
-      if (width < 336) {
-        for (const key of [139, 140, 143]) expect(row(key).crew!.icon).toBe("ArrowUpRight");
-      } else {
-        expect(row(143).crew!.label).toBe("1m 29s");
-        expect(row(140).crew!.label).toMatch(/^\d+h \d+m$/u);
-        expect(row(139).crew!.label).toBe("6d");
+        const [before, after] = heights as [number[], number[]];
+        for (const [index, height] of before.entries())
+          expect(Math.abs(height - after[index]!), selector).toBeLessThanOrEqual(1);
       }
     },
-    60_000,
-  );
-
-  test.each([320, 335, 358, 390, 1280])(
-    "at %ipx a long key yields to the crew and PR controls without overflowing",
-    async (viewport) => {
-      const key = "WORKSPACEMOBILE-137";
-      const list = await renderList([{ ...IP_TASKS[0]!, key }]);
-      const row = (await measureRows(viewport - 32, list, viewport < 1280))[0]!;
-      expect(row.overflow).toBe(0);
-      expect(row.leadGlyph).toBe(true);
-      expect(row.prVisible).toBe(true);
-      expect(row.crew?.icon).toBe("ArrowUpRight");
-      if (viewport < 1280) expect(row.smallTargets).toEqual([]);
-      expect(row.titleWidth).toBeGreaterThanOrEqual(row.titlePrefixWidth - 0.5);
-      expect(row.keyOverflow).toBe("ellipsis");
-      expect(row.keyTooltip).toBe(key);
-      if (viewport >= 390) expect(row.keyClipped).toBe(false);
-    },
-    60_000,
-  );
-
-  test.each([
-    ["iPhone SE", 343],
-    ["iPhone 16", 361],
-  ] as const)(
-    "on a %s a long key keeps ten title characters and the state label gives way",
-    async (_label, width) =>
-      expectReadableRows(await measureRows(width, longKeyHtml), LONG_KEY_TASKS),
-    60_000,
-  );
-});
-
-// ---------------------------------------------------------------------------
-// Ship ask loading placeholder heights (folded from ship-ask-heights.test.tsx)
-// ---------------------------------------------------------------------------
-describe("ship ask placeholders reserve the loaded height", () => {
-  afterEach(() => cleanup());
-
-  const heightSummary = (o: Partial<ShipSummary> = {}): ShipSummary =>
-    A.makeShipSummary({
-      files: Array.from({ length: 3 }, (_, i) => A.fileChange(`src/f${i}.ts`, 1, 1)),
-      totalAdditions: 3,
-      totalDeletions: 3,
-      checks: A.makeShipChecks({ passed: 1, items: [] }),
-      ...o,
-    });
-
-  async function askMarkup(data: ShipSummary, state: "loading" | "loaded"): Promise<string> {
-    const { slot } = A.renderShipBanner(banner, {
-      summary: data,
-      preview: null,
-      ask: { text: "Ship BBP-282: Heights" },
-      pendingReview: state === "loading",
-    });
-    const el = await U.findId(slot, "captain-ship-ask");
-    if (state === "loaded")
-      await waitFor(() =>
-        expect(el.querySelector("[data-testid=ship-checks-badge]")).not.toBeNull(),
-      );
-    else expect(el.getAttribute("aria-busy")).toBe("true");
-    // With the container its rows measure.
-    const html = el.parentElement!.outerHTML;
-    cleanup();
-    return html;
-  }
-
-  const DEVICES = [
-    { name: "phone touch", width: 393, height: 852, touch: true, askWidth: 341 },
-    { name: "desktop mouse", width: 1280, height: 900, touch: false, askWidth: 720 },
-  ];
-
-  const layOut = async (d: (typeof DEVICES)[number], html: string): Promise<number> =>
-    withRenderedPage(
-      {
-        viewport: { width: d.width, height: d.height },
-        touch: d.touch,
-        deviceScaleFactor: d.touch ? 3 : undefined,
-        html: pageHtml(
-          (await compileCss(html)) + CONTROLS_CSS,
-          html,
-          d.askWidth,
-          "margin:0;font-family:sans-serif",
-          `width:${d.askWidth}px;font-family:sans-serif`,
-        ),
-      },
-      (p) =>
-        p.evaluate(
-          () =>
-            document.querySelector("[data-testid=captain-ship-ask]")!.getBoundingClientRect()
-              .height,
-        ),
-    );
-
-  test.each([
-    ["a PR", heightSummary()],
-    ["a direct ship", heightSummary({ path: "direct", pr: null })],
-  ])(
-    "%s without a cached preview: the placeholder matches the loaded ask on phone and desktop",
-    async (_name, data) => {
-      const [loading, loaded] = [await askMarkup(data, "loading"), await askMarkup(data, "loaded")];
-      for (const device of DEVICES) {
-        expect(
-          Math.abs((await layOut(device, loading)) - (await layOut(device, loaded))),
-          device.name,
-        ).toBeLessThanOrEqual(1);
-      }
-    },
+    30_000,
   );
 });
 
@@ -1553,12 +1852,14 @@ test.each([390, 1280])(
         html: pageHtml(style, html, Math.min(width - 32, 728)),
       },
       async (page) => {
-        const section = page.locator("section[data-bb-plugin=captain]");
+        // The lists have a section of their own, under it.
+        const notice = "section[data-bb-plugin=captain]:not([data-testid=captain-needs-you])";
+        const section = page.locator(notice);
         expect(await section.getByRole("button").allTextContents()).toEqual(["Approve", "Reject"]);
         expect(await section.locator("strong").innerText()).toBe("Captain maintenance is on");
         expect(await section.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
         const report = await page.evaluate<OnelineReport>(
-          onelineProbeScript('document.querySelector("section[data-bb-plugin=captain]")'),
+          onelineProbeScript(`document.querySelector("${notice}")`),
         );
         expect(report.checked).toBeGreaterThanOrEqual(4);
         expect(report.wrapped).toEqual([]);
@@ -1568,12 +1869,9 @@ test.each([390, 1280])(
       },
     );
   },
+  30_000,
 );
 
-const SHOT = "The Needs you banner after the fix, with a caption longer than one line of a phone";
-const shot = (id: string, width = 1600, height = 900) =>
-  A.itemImage(id, `${SHOT} ${id}`, width, height, F.CAPTAIN);
-const PAIR = `Before and after, on a phone.\n\n${shot("1")} ${shot("2")}\n\nThe row stays.`;
 /** Every image of the page at its size, with the one failed image's Retry among them. */
 const imageBoxes = (page: Page) =>
   page.locator("[data-captain-image]").evaluateAll((nodes) =>
@@ -1614,6 +1912,7 @@ describe.each([
         : { asks: related ? grouped.asks : [], notes: [note] };
     const render = overview ? renderOverview : renderBanner;
     const body = await capture(render(queue, A.imageRpc), async (slot) => {
+      if (!overview) await open(related ? decision.key : (queue.asks[0]?.key ?? note.key))(slot);
       if (related) await expandNotes();
       if (overview) {
         const region = await slot.findByRole("region", { name: "Needs you" });
@@ -1663,132 +1962,6 @@ describe.each([
   });
 });
 
-test("a ship ask's facts come before its reason: two lines, or three on a phone", async () => {
-  const detail = `${PAIR}\n\n${"One more line of the reason.\n\n".repeat(12)}`;
-  const body = await capture(renderBanner({ asks: [{ ...ship, detail }] }, A.imageRpc), (slot) =>
-    U.findId(slot, "ship-checks-badge"),
-  );
-  const style = (await compileCss(body)) + CONTROLS_CSS + TOUCH_TYPE;
-  for (const [width, height, lines] of [
-    [1280, 900, 2],
-    [390, 844, 3],
-    [360, 740, 3],
-  ] as const) {
-    await withRenderedPage(
-      {
-        viewport: { width, height },
-        touch: width < 640,
-        html: pageHtml(style, body, Math.min(width - 32, 720)),
-      },
-      async (page) => {
-        const seen = await page.evaluate(() => {
-          const box = (selector: string) =>
-            document.querySelector(selector)!.getBoundingClientRect();
-          const facts = document.querySelector("[data-testid=captain-ship-ask]")!;
-          const middles = [...facts.querySelectorAll("[data-testid], button")]
-            .filter((el) => el.querySelector("[data-testid]") === null)
-            .map((el) => el.getBoundingClientRect())
-            .map((rect) => Math.round((rect.top + rect.height / 2) / 8));
-          return {
-            lines: new Set(middles).size,
-            // Nothing to scroll before the facts are read, and the buttons never move.
-            whole: facts.getBoundingClientRect().bottom <= box("[data-captain-body]").bottom,
-            first: facts.getBoundingClientRect().bottom <= box("[data-captain-prose]").top,
-          };
-        });
-        expect(seen, `${width}`).toEqual({
-          lines,
-          whole: true,
-          first: true,
-        });
-      },
-    );
-  }
-});
-
-/** What bb gives a thread: all of a phone, and under two bars from 768px. */
-const paneOf = (width: number, height: number) => (width < 768 ? height : height - 96);
-const inPane = (body: string, width: number, height: number) =>
-  `<div data-thread-window style="container-type:size;height:${paneOf(width, height)}px">${body}</div>`;
-/** What is left of that above bb's composer while you type, and below a phone's header. */
-const roomOf = (width: number, height: number) =>
-  width < 768 ? Math.max(132, height - 200 - 48) : Math.max(138, paneOf(width, height) - 178);
-const troubled = (over: Partial<typeof F.failedChecksSummary>) => ({
-  ...A.imageRpc,
-  shipReview: () => ({
-    summary: { ...F.failedChecksSummary, ...over },
-    unavailableReason: null,
-  }),
-});
-const SEVERAL = {
-  verdict: "skipped",
-  headMoved: { currentHead: "e".repeat(40), source: "pr" },
-} as const;
-
-test.each([
-  [390, 600],
-  [390, 480],
-  [844, 390],
-  [740, 360],
-] as const)(
-  "at %i × %i, no height hides what is wrong or the answers",
-  { timeout: 60_000 },
-  async (width, height) => {
-    for (const [over, notes] of [
-      [{}, []],
-      [SEVERAL, []],
-      [SEVERAL, [F.note("n9", "result", { task: "BBP-900" })]],
-      [SEVERAL, [F.note("n9", "result", { task: "BBP-900", snoozedUntil: Date.now() + 9e8 })]],
-    ] as const) {
-      const body = await capture(
-        renderBanner({ asks: [{ ...ship, detail: PAIR }], notes: [...notes] }, troubled(over)),
-        (slot) => waitFor(() => U.hasText(U.byId(slot, "ship-checks-badge"), "failed")),
-      );
-      const style = (await compileCss(body)) + CONTROLS_CSS + TOUCH_TYPE;
-      // The sidebar takes its share of a wide screen.
-      const box = width < 768 ? width - 32 : 476;
-      await withRenderedPage(
-        {
-          viewport: { width, height },
-          touch: true,
-          html: pageHtml(style, inPane(body, width, height), box),
-        },
-        async (page) => {
-          const seen = await page.evaluate(() => {
-            const box = (selector: string) =>
-              document.querySelector(selector)!.getBoundingClientRect();
-            const [frame, trouble, footer, ship] = [
-              "[data-testid=captain-needs-you]",
-              "[data-captain-trouble]",
-              "[data-captain-footer]",
-              "[data-captain-ship-answers]",
-            ].map(box) as [DOMRect, DOMRect, DOMRect, DOMRect];
-            return {
-              wrong: trouble.top >= frame.top && trouble.bottom <= footer.top,
-              ship: ship.bottom <= Math.min(footer.bottom, frame.bottom),
-              height: frame.height,
-              lines: trouble.height / 20,
-              title: document.querySelector("[data-captain-title]")?.textContent,
-              body: box("[data-captain-body]").height,
-              fade: document.querySelector<HTMLElement>("[data-captain-trouble]")!.style.maskImage,
-              cut:
-                trouble.height < document.querySelector("[data-captain-trouble]")!.scrollHeight - 1,
-            };
-          });
-          expect(seen).toMatchObject({ wrong: true, ship: true });
-          // The header row says what ships, as the body may have no room for it.
-          const several = notes.some((note) => !note.snoozedUntil);
-          expect(seen.title).toBe(several ? shipAskTitle(ship.text, ship.task) : undefined);
-          if (!several) expect(seen.body).toBeGreaterThanOrEqual(24);
-          expect(seen.lines).toBeGreaterThanOrEqual(1);
-          expect(seen.fade !== "").toBe(seen.cut);
-          expect(seen.height).toBeLessThanOrEqual(roomOf(width, height));
-        },
-      );
-    }
-  },
-);
-
 test("tall, wide and tiny images keep a readable, pressable box", async () => {
   const sizes = [
     [780, 1688],
@@ -1797,11 +1970,12 @@ test("tall, wide and tiny images keep a readable, pressable box", async () => {
     [100, 9000],
   ] as const;
   const detail = sizes.map(([w, h], i) => shot(String(i + 1), w, h)).join("\n\n");
-  const body = await capture(
-    renderBanner({ asks: [{ ...decision, detail }] }, A.imageRpc),
-    async (slot) => void (await slot.findByAltText(`${SHOT} 4`)),
+  const { body, style } = await openMarkup(
+    { asks: [{ ...decision, detail }] },
+    decision.key,
+    (slot) => slot.findByAltText(`${SHOT} 4`),
+    A.imageRpc,
   );
-  const style = (await compileCss(body)) + CONTROLS_CSS + TOUCH_TYPE;
   await withRenderedPage(
     { viewport: { width: 390, height: 1600 }, touch: true, html: pageHtml(style, body, BANNER) },
     async (page) => {
@@ -1813,11 +1987,30 @@ test("tall, wide and tiny images keep a readable, pressable box", async () => {
       }
     },
   );
+}, 30_000);
+
+test("on a phone, a plan's images are as wide as its text in the Plan tab", async () => {
+  const planTab = app.tabs.find(({ id }) => id === "plan")!;
+  const asks = [{ ...F.plan, detail: `Why.\n\n${shot("1")}\n\nThe steps.` }];
+  const props = { threadId: F.CAPTAIN, environment: null, params: { askId: F.plan.id } };
+  const body = await capture(renderIn(planTab, props, F.rpcFor({ asks }, A.imageRpc)), (slot) =>
+    slot.findByAltText(`${SHOT} 1`),
+  );
+  const style = (await compileCss(body)) + CONTROLS_CSS + TOUCH_TYPE;
+  await withRenderedPage(
+    { viewport: { width: 390, height: 844 }, touch: true, html: pageHtml(style, body, PANEL) },
+    async (page) => {
+      const [image] = await imageBoxes(page);
+      // The panel's width, less 16px on each side.
+      expect(Math.round(image!.width)).toBe(PANEL - 32);
+    },
+  );
 });
 
 test.each([
   [1280, 900, 320],
-  [844, 390, 320],
+  // As wide as the text, which is less than 20rem high.
+  [844, 390, 252],
   [390, 844, 112],
 ] as const)(
   "at %i × %i, an image is %i high however much text comes first",
@@ -1825,94 +2018,35 @@ test.each([
   async (width, height, tall) => {
     for (const lines of [0, 1, 40]) {
       const detail = `${"One more line.\n\n".repeat(lines)}${shot("1")}\n\nThe row stays.`;
-      const queue = {
-        asks: [{ ...decision, detail }],
-        notes: [F.note("n9", "result", { task: "BBP-900" })],
-      };
-      const body = await capture(
-        renderBanner(queue, A.imageRpc),
-        async (slot) => void (await slot.findByAltText(`${SHOT} 1`)),
+      const { body, style } = await openMarkup(
+        { asks: [{ ...decision, detail }], notes: [F.note("n9", "result")] },
+        decision.key,
+        (slot) => slot.findByAltText(`${SHOT} 1`),
+        A.imageRpc,
       );
-      const style = (await compileCss(body)) + CONTROLS_CSS + TOUCH_TYPE;
-      const box = width < 768 ? width - 32 : 640;
-      await withRenderedPage(
-        {
-          viewport: { width, height },
-          touch: width !== 1280,
-          html: pageHtml(style, inPane(body, width, height), box),
-        },
-        async (page) => {
-          const [image] = await imageBoxes(page);
-          expect(Math.round(image!.height), `${lines}`).toBe(tall);
-          const frame = await page.getByTestId("captain-needs-you").boundingBox();
-          expect(frame!.height).toBeLessThanOrEqual(roomOf(width, height));
-        },
-      );
+      await inThread(body, style, [width, height], async (page) => {
+        const [image] = await imageBoxes(page);
+        expect(Math.round(image!.height), `${lines}`).toBe(tall);
+        const seen = await readOpen(page);
+        expect(seen.height).toBeLessThanOrEqual(roomOf([width, height]));
+        // The text is not cut at the image, and scrolls under the answers.
+        if (height > 544) expect(seen).toMatchObject({ answers: true });
+      });
     }
   },
 );
 
-test.each([
-  [1280, 900],
-  [390, 844],
-  [390, 480],
-] as const)("images scroll above a pinned footer at %i × %i", async (width, height) => {
-  const detail = `Check the navigation.\n\n${[1, 2, 3].map((i) => shot(String(i))).join("\n\n")}`;
-  const body = await capture(
-    renderBanner({ asks: [{ ...decision, detail }], notes: [F.note("n9", "result")] }, A.imageRpc),
-    async (slot) => void (await slot.findByAltText(`${SHOT} 3`)),
-  );
-  const style = (await compileCss(body)) + CONTROLS_CSS + TOUCH_TYPE;
-  await withRenderedPage(
-    {
-      viewport: { width, height },
-      touch: width === 390,
-      html: pageHtml(style, body, Math.min(width - 32, 728)),
-    },
-    async (page) => {
-      const frame = page.getByTestId("captain-needs-you");
-      const scroll = frame.locator("[data-captain-body]");
-      const footer = frame.locator("[data-captain-footer]");
-      const pinned = await footer.boundingBox();
-      expect(await footer.getByRole("button", { name: /Redis/u }).count()).toBeGreaterThan(0);
-      await scroll.evaluate((el) => {
-        el.setAttribute("data-overflow", "");
-        el.scrollTop = el.scrollHeight;
-      });
-      expect(
-        await page
-          .locator("[data-captain-image]")
-          .last()
-          .evaluate((el) => {
-            const body = el.closest("[data-captain-body]")!.getBoundingClientRect();
-            return el.getBoundingClientRect().bottom <= body.bottom + 1;
-          }),
-      ).toBe(true);
-      expect(await footer.boundingBox()).toEqual(pinned);
-      expect(
-        await frame.evaluate(
-          (el) => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight + 1,
-        ),
-      ).toBe(true);
-    },
-  );
-});
-
 test.each([390, 1280])(
-  "multi-item result fits the content at %i",
+  "a short result is as tall as its words at %ipx",
   async (width) => {
-    sessionStorage.removeItem(`captain.banner.selected.${F.CAPTAIN}`);
     const note = F.note("n52", "result", {
       task: "BBP-321",
       text: "Build complete",
       detail: "All checks passed.",
     });
-    const body = await capture(renderBanner({ asks: [decision], notes: [note] }), async (slot) => {
-      await shows(ASK);
-      fireEvent.click(slot.getByRole("button", { name: "Next item" }));
-      await shows(note.detail);
-    });
-    const style = (await compileCss(body)) + CONTROLS_CSS + TOUCH_TYPE;
+    const { body, style } = await openMarkup({ asks: [decision], notes: [note] }, note.key, () =>
+      shows(note.detail),
+    );
     await withRenderedPage(
       {
         viewport: { width, height: width === 390 ? 844 : 900 },
@@ -1921,89 +2055,18 @@ test.each([390, 1280])(
         html: pageHtml(style, body, Math.min(width - 32, 720)),
       },
       async (page) => {
-        const frame = page.locator('[data-captain-fixed="true"]');
         expect(await page.evaluate(() => matchMedia("(pointer:none)").matches)).toBe(
           width === 1280,
         );
-        expect(await frame.evaluate((el) => el.clientHeight)).toBeLessThan(200);
-        const region = frame.locator("[data-captain-body]");
-        expect(
-          await region.evaluate((el) => el.clientHeight - el.firstElementChild!.clientHeight),
-        ).toBeLessThanOrEqual(1);
+        const seen = await readOpen(page);
+        expect(seen).toMatchObject({ scrolls: false, sideways: false, answers: true });
+        // The tabs, the title, the task, one line of text and the link: 44px rows for a finger.
+        expect(seen.height).toBeLessThan(width === 390 ? 220 : 200);
       },
     );
   },
   30_000,
 );
-test("resizing a stacked footer restores visible overflow once it fits", async () => {
-  await withRenderedPage(
-    {
-      viewport: { width: 390, height: 480 },
-      touch: true,
-      html: pageHtml(css + TOUCH_TYPE, markup.get("banner: decision ask")!, 358),
-    },
-    async (page) => {
-      const footer = page.locator("[data-captain-footer]");
-      expect(await footer.evaluate((el) => getComputedStyle(el).overflowY)).toBe("auto");
-      await footer.evaluate((el) => (el.scrollTop = el.scrollHeight));
-      expect(await footer.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
-      await page.setViewportSize({ width: 1280, height: 900 });
-      await page.waitForFunction(
-        () =>
-          getComputedStyle(document.querySelector("[data-captain-footer]")!).overflowY ===
-          "visible",
-      );
-    },
-  );
-}, 30_000);
-
-test.each([1, 4])("Delivered 1/2 uses only complete preview lines (%i copies)", async (copies) => {
-  sessionStorage.removeItem(`captain.banner.selected.${F.CAPTAIN}`);
-  const text = "Feedback calibration verification";
-  const detail =
-    "26 active records including 17 notes. All nine highlights reviewed. Eight fit on the standard sheet and the...";
-  const body = await capture(
-    renderBanner({
-      notes: [
-        F.note("n81", "result", {
-          task: null,
-          text,
-          detail: detail.repeat(copies),
-          since: F.NOW - F.HOUR,
-        }),
-        F.note("n82", "result", { task: null, text: "Another result" }),
-      ],
-    }),
-    async (slot) => {
-      await slot.findByText(text);
-    },
-  );
-  const style = (await compileCss(body)) + CONTROLS_CSS + TOUCH_TYPE;
-  await withRenderedPage(
-    { viewport: { width: 390, height: 844 }, touch: true, html: pageHtml(style, body, 358) },
-    async (page) => {
-      const frame = page.getByTestId("captain-needs-you");
-      expect(await frame.locator("[data-captain-position]").innerText()).toBe("1 / 2");
-      expect((await frame.locator("[data-captain-title]").boundingBox())!.width).toBeGreaterThan(
-        175,
-      );
-      const box = frame.locator("[data-detail-box]");
-      const sizes = await box.evaluate((el) => ({
-        lines: el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight),
-        overflow: el.scrollHeight > el.clientHeight + 1,
-      }));
-      expect(sizes.overflow).toBe(copies > 1);
-      expect(sizes.lines).toBeCloseTo(copies > 1 ? 5 : Math.round(sizes.lines), 1);
-      const footer = frame.locator("[data-captain-footer]");
-      expect(
-        (await footer.boundingBox())!.y -
-          (await box.boundingBox())!.y -
-          (await box.boundingBox())!.height,
-      ).toBeLessThanOrEqual(5);
-      expect(await footer.evaluate((el) => el.scrollHeight <= el.clientHeight)).toBe(true);
-    },
-  );
-});
 
 const playtest = {
   ...F.plan,
@@ -2037,234 +2100,162 @@ function renderPlaytestLists() {
   }
 }
 
-async function playtestPage(related: boolean) {
-  const notes = related
-    ? [
-        F.note("n73", "result", {
-          task: playtest.task,
-          text: "Related playtest notes",
-          detail: playtest.detail,
-        }),
-      ]
-    : [];
-  const html = await capture(renderBanner({ asks: [playtest], notes }), async () => {
-    await shows(playtest.text);
-    if (related) await expandNotes();
-    renderPlaytestLists();
-  });
-  // Start closed while retaining the mounted note for native toggles in Chromium.
-  return html.replace(' open=""', "");
-}
-
-test("the mounted RAM-335 preview clears its fade at the bottom and after content shrinks", async () => {
-  const previous = globalThis.ResizeObserver;
-  const observer = A.mockResizeObserver();
-  try {
-    const slot = renderBanner({ asks: [playtest] });
-    await shows(playtest.text);
-    const preview = document.querySelector<HTMLElement>("[data-plan-preview]")!;
-    let height = 496;
-    const readHeight = vi.fn(() => height);
-    const readViewport = vi.fn(() => 222);
-    Object.defineProperties(preview, {
-      clientHeight: { get: readViewport },
-      scrollHeight: { get: readHeight },
-    });
-    const fades = () => !/^$|100% - 0px/u.test(preview.style.maskImage);
-    observer.notify();
-    expect(readHeight).toHaveBeenCalledTimes(1);
-    expect(readViewport).toHaveBeenCalledTimes(1);
-    expect(fades()).toBe(true);
-    preview.scrollTop = 274;
-    fireEvent.scroll(preview);
-    expect(fades()).toBe(false);
-    preview.scrollTop = 0;
-    fireEvent.scroll(preview);
-    expect(fades()).toBe(true);
-    height = 222;
-    observer.notify();
-    expect(preview.hasAttribute("data-overflow")).toBe(false);
-    expect(fades()).toBe(false);
-    slot.unmount();
-  } finally {
-    cleanup();
-    vi.stubGlobal("ResizeObserver", previous);
-  }
-});
+/** The playtest plan open, with a blocker on the same task folded into it or not. */
+const playtestMarkup = (related: boolean) =>
+  openMarkup(
+    {
+      asks: [playtest],
+      notes: related
+        ? [F.note("n73", "blocker", { task: playtest.task, detail: playtest.detail })]
+        : [],
+    },
+    playtest.key,
+    async () => {
+      if (related) await expandNotes();
+      renderPlaytestLists();
+      // Closed, with the note still drawn, for Chromium to open.
+      document.querySelector("details")?.removeAttribute("open");
+    },
+  );
 
 test.each([
   [390, 844, 0, 0],
   [393, 852, 59, 34],
-  [390, 480, 0, 0],
+  [390, 600, 0, 0],
   [1280, 900, 0, 0],
 ] as const)(
-  "RAM-335 plan at %i × %i gives priority to the preview",
+  "the RAM-335 plan at %i × %i shows its start, and every answer whole",
   async (width, height, top, bottom) => {
-    const body = await playtestPage(false);
+    const { body, style } = await playtestMarkup(false);
     const touch = width < 640;
     await withRenderedPage(
       {
         viewport: { width, height },
         touch,
         html: pageHtml(
-          css + TOUCH_TYPE,
-          body,
+          style,
+          inPane(body, width, height - top - bottom),
           Math.min(width - 32, 720),
           `margin:0;padding:${top}px 0 ${bottom}px`,
         ),
       },
       async (page) => {
-        const preview = page.locator("[data-plan-preview]");
-        const footer = page.locator("[data-captain-footer]");
         expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
-        expect(
-          await page
-            .locator(
-              "[data-captain-panel],[data-captain-body],[data-plan-preview],[data-captain-footer]",
-            )
-            .evaluateAll((nodes) => nodes.every((n) => n.scrollWidth <= n.clientWidth)),
-        ).toBe(true);
-        if (height === 480) {
-          expect(await preview.isVisible()).toBe(false);
-        } else {
-          const chips = await preview.locator("li code").evaluateAll((nodes) =>
-            nodes.map((node) => {
-              const style = getComputedStyle(node);
-              const line = getComputedStyle(node.parentElement!);
-              return {
-                compact:
-                  parseFloat(style.fontSize) < parseFloat(line.fontSize) &&
-                  style.paddingBlock === "0px" &&
-                  style.paddingInline === "4px",
-                fits:
-                  parseFloat(style.lineHeight) <= parseFloat(line.lineHeight) &&
-                  style.overflowWrap === "anywhere" &&
-                  style.whiteSpace === "normal",
-              };
-            }),
-          );
-          expect(chips).toEqual(Array.from({ length: 6 }, () => ({ compact: true, fits: true })));
-          // How far the text fades at the top and at the bottom.
-          const fades = () =>
-            preview.evaluate((el) => el.style.maskImage.match(/\d+(?=px)/gu)!.map(Number));
-          expect(await fades()).toEqual([0, 16]);
-          await preview.evaluate((el) => (el.scrollTop = el.scrollHeight));
-          await expect.poll(fades).toEqual([16, 0]);
-        }
-        if (!touch) return;
-        const button = (name: string) => page.getByRole("button", { name, exact: true });
-        expect(await button("Read plan").count()).toBe(0);
-        expect(await button("Read full plan").isVisible()).toBe(true);
-        const [approve, changes, hold] = await Promise.all(
-          ["Approve", "Request changes", "Hold"].map((name) => button(name).boundingBox()),
+        const seen = await readOpen(page);
+        expect(seen).toMatchObject({ sideways: false, answers: true });
+        const text = page.locator("[data-captain-text]");
+        expect(await text.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+        // A phone shows its first 13rem; a wide pane holds all of it.
+        if (touch) expect((await text.boundingBox())!.height).toBe(208);
+        else expect(await text.evaluate((el) => el.scrollHeight - el.clientHeight)).toBe(0);
+        const chips = await text.locator("li code").evaluateAll((nodes) =>
+          nodes.map((node) => {
+            const style = getComputedStyle(node);
+            const line = getComputedStyle(node.parentElement!);
+            return {
+              compact:
+                parseFloat(style.fontSize) < parseFloat(line.fontSize) &&
+                style.paddingBlock === "0px" &&
+                style.paddingInline === "4px",
+              fits:
+                parseFloat(style.lineHeight) <= parseFloat(line.lineHeight) &&
+                style.overflowWrap === "anywhere" &&
+                style.whiteSpace === "normal",
+            };
+          }),
         );
-        expect(approve!.width).toBe((await footer.boundingBox())!.width);
-        expect(changes!.y).toBe(hold!.y);
-        expect(changes!.x + changes!.width).toBeLessThan(hold!.x);
-        const styles = await Promise.all(
-          ["Remind me later", "Dismiss"].map((name) =>
-            button(name).evaluate((el) => [
-              getComputedStyle(el).backgroundColor,
-              getComputedStyle(el).borderWidth,
-            ]),
+        expect(chips).toEqual(Array.from({ length: 6 }, () => ({ compact: true, fits: true })));
+        if (!touch) return;
+        const answers = (await page.locator("[data-captain-answers]").boundingBox())!;
+        const inner = answers.width - 28;
+        const [approve, changes, hold, later, read] = await Promise.all(
+          ["Approve", "Request changes", "Hold", "Remind me later", "Read plan"].map(
+            async (name) => (await page.getByRole("button", { name }).boundingBox())!,
           ),
         );
-        expect(styles[0]).toEqual(styles[1]);
-        expect(
-          await page
-            .locator("[data-captain-panel] button:visible")
-            .evaluateAll((nodes) =>
-              nodes.every(
-                (n) =>
-                  n.getBoundingClientRect().height >= 44 && n.getBoundingClientRect().width >= 44,
-              ),
-            ),
-        ).toBe(true);
-        if (height > 640) {
-          const box = (await preview.boundingBox())!;
-          expect(box.height).toBeGreaterThanOrEqual(180);
-          expect(box.height).toBeGreaterThan((await footer.boundingBox())!.height);
-          expect(
-            await preview.evaluate(
-              (el) =>
-                el.closest("[data-captain-body]")!.clientHeight >=
-                el.closest("[data-captain-body]")!.scrollHeight,
-            ),
-          ).toBe(true);
-        }
+        // Approve leads on a line of its own, and so does Read plan, last.
+        expect([approve!.width, read!.width]).toEqual([inner, inner]);
+        expect([hold!.y, later!.y]).toEqual([changes!.y, changes!.y]);
+        expect(changes!.x + changes!.width).toBeLessThan(hold!.x);
+        expect(hold!.x + hold!.width).toBeLessThan(later!.x);
+        expect(later!.x + later!.width).toBeCloseTo(approve!.x + inner, 0);
+        expect(approve!.y).toBeLessThan(changes!.y);
+        expect(read!.y).toBeGreaterThan(changes!.y);
+        expect(await layoutIssues(page)).toEqual([]);
       },
     );
   },
-  30000,
+  30_000,
 );
 
 test.each([
-  [390, 844, 0, 0],
-  [393, 852, 59, 34],
-  [1280, 900, 0, 0],
+  [390, 844],
+  [1280, 600],
 ] as const)(
-  "RAM-335 related note scrolls independently of the footer at %i × %i",
-  async (width, height, top, bottom) => {
-    const html = await playtestPage(true);
-    const style = (await compileCss(html)) + CONTROLS_CSS + TOUCH_TYPE;
-    await withRenderedPage(
-      {
-        viewport: { width, height },
-        touch: width < 640,
-        html: pageHtml(
-          style,
-          html,
-          Math.min(width - 32, 720),
-          `margin:0;padding:${top}px 0 ${bottom}px`,
-        ),
-      },
-      async (page) => {
-        const body = page.locator("[data-captain-body]");
-        const footer = page.locator("[data-captain-footer]");
-        const preview = page.locator("[data-plan-preview]");
-        const summary = body.locator('summary[aria-label="Pending · 1 related note"]');
-        const pinned = await footer.boundingBox();
-        const initial = await preview.boundingBox();
-        const mode = () => body.evaluate((el) => getComputedStyle(el).overflowY);
-        expect(await mode()).toBe("visible");
-        if (width < 640) {
-          expect(initial!.height).toBeGreaterThanOrEqual(200);
-          expect(pinned!.height).toBe(146);
-        }
-        await summary.click();
-        await expect.poll(mode).toBe("auto");
-        expect(await body.getAttribute("data-overflow")).toBe("");
-        const bottomEdge = await body.evaluate((el) => {
-          el.scrollTop = el.scrollHeight;
-          return el.getBoundingClientRect().bottom;
-        });
-        expect(await body.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
-        expect(bottomEdge).toBeLessThanOrEqual(pinned!.y);
-        expect(await footer.boundingBox()).toEqual(pinned);
-        const end = width < 640 ? page.getByRole("button", { name: "Read full plan" }) : preview;
-        const box = (await end.boundingBox())!;
-        expect(box.y + box.height).toBeLessThanOrEqual(bottomEdge + 1);
-        await end.click({ trial: true });
-        await summary.click();
-        await expect.poll(mode).toBe("visible");
-        expect(await preview.boundingBox()).toEqual(initial);
-
-        // A row can mount empty, grow without resizing its flex parent, then disappear.
-        await body.evaluate(async (el) => {
-          el.firstElementChild!.append(document.createElement("div"));
-          await new Promise<void>((resolve) =>
-            requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
-          );
-        });
-        expect(await mode()).toBe("visible");
-        await body.evaluate((el) =>
-          el.firstElementChild!.lastElementChild!.setAttribute("style", "min-height:800px"),
-        );
-        await expect.poll(mode).toBe("auto");
-        await body.evaluate((el) => el.firstElementChild!.lastElementChild!.remove());
-        await expect.poll(mode).toBe("visible");
-      },
-    );
+  "at %i × %i a note folded into a plan opens above its answers, which stay put",
+  async (width, height) => {
+    const { body, style } = await playtestMarkup(true);
+    await inThread(body, style, [width, height], async (page) => {
+      const answers = page.locator("[data-captain-answers]");
+      const room = roomOf([width, height]);
+      const before = await readOpen(page);
+      expect(before).toMatchObject({ answers: true, sideways: false });
+      const summary = page.locator('summary[aria-label="Pending · 1 related note"]');
+      await summary.click();
+      const after = await readOpen(page);
+      expect(after).toMatchObject({ answers: true, scrolls: true, sideways: false });
+      expect(after.height).toBeLessThanOrEqual(room);
+      const pinned = await answers.boundingBox();
+      await scrollItem(page, "end");
+      expect(await answers.boundingBox()).toEqual(pinned);
+      // The whole note is above the answers now.
+      const note = (await page.locator("details").boundingBox())!;
+      expect(note.y + note.height).toBeLessThanOrEqual(pinned!.y);
+      expect(await outOfReach(page)).toEqual([]);
+      await summary.click();
+      expect((await readOpen(page)).height).toBe(before.height);
+    });
   },
-  30000,
+  30_000,
 );
+
+test("the list fades at the edge that has more past it, and only there", async () => {
+  const previous = globalThis.ResizeObserver;
+  const observer = A.mockResizeObserver();
+  try {
+    const slot = renderBanner({ asks: [playtest] });
+    await shows(playtest.text);
+    const list = document.querySelector<HTMLElement>("[data-captain-body]")!;
+    let height = 496;
+    const readHeight = vi.fn(() => height);
+    const readViewport = vi.fn(() => 222);
+    Object.defineProperties(list, {
+      clientHeight: { get: readViewport },
+      scrollHeight: { get: readHeight },
+    });
+    /** How far it fades at the top and at the bottom. */
+    const fades = () => (list.style.maskImage.match(/\d+(?=px)/gu) ?? []).map(Number);
+    observer.notify();
+    // A resize reads its size once: a second read would lay the page out again.
+    expect([readHeight.mock.calls.length, readViewport.mock.calls.length]).toEqual([1, 1]);
+    expect(fades()).toEqual([0, 16]);
+    list.scrollTop = 100;
+    fireEvent.scroll(list);
+    expect(fades()).toEqual([16, 16]);
+    list.scrollTop = 274;
+    fireEvent.scroll(list);
+    expect(fades()).toEqual([16, 0]);
+    list.scrollTop = 0;
+    height = 222;
+    observer.notify();
+    expect(list.style.maskImage).toBe("");
+    slot.unmount();
+  } finally {
+    A.cleanupBannerTest();
+    vi.stubGlobal("ResizeObserver", previous);
+  }
+});
+
+test("the banner's styles hold no rule that shrinks every child", () => {
+  expect(css).not.toMatch(/>\s*\*\s*\{\s*flex-shrink:\s*0/u);
+});

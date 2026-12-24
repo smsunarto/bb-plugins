@@ -6,7 +6,6 @@ vi.mock(import("./rounds.ts"), async (original) => ({
 import { describe, expect, test, vi } from "vitest";
 import {
   buildReviewLink,
-  buildShipLinks,
   buildSourceControlLink,
   derivePrChangeKey,
   githubCompareUrl,
@@ -175,14 +174,15 @@ async function shipAskSession(
       turn(id, seq, ask.askedAt + dStart, ask.askedAt + dEnd, text, x),
     firstAsk: async () => (await rpc<{ items: AskItem[] }>("asks", { captainId })).items[0]!,
     review: () => rpc<ShipReviewResult>("shipReview", { captainId, askId: "a1" }),
-    links: (item: AskItem, summary: ShipReviewResult["summary"]) =>
-      buildShipLinks({
+    links: (item: AskItem, summary: ShipReviewResult["summary"]) => ({
+      sourceControl: buildSourceControlLink(summary),
+      review: buildReviewLink({
         captainId,
         captainProjectId: item.captainProjectId,
         messageSeq: item.messageSeq,
         taskKey: item.task,
-        summary,
       }),
+    }),
     idle: (lastAssistantText?: string) =>
       host.emitThread(
         "thread.idle",
@@ -341,10 +341,8 @@ describe("ship-links pure helpers, URL encoding, and schemas", () => {
     });
     expect([MESSAGE_SEQ_NONE, null, 0].map(visibleMessageSeq)).toEqual([null, null, 0]);
     expect(buildReviewLink({ ...base, messageSeq: MESSAGE_SEQ_NONE })).toEqual(taskLink("BBP-185"));
-    expect(buildShipLinks({ ...base, messageSeq: null, taskKey: null, summary: null })).toEqual({
-      sourceControl: null,
-      review: null,
-    });
+    expect(buildSourceControlLink(null)).toBeNull();
+    expect(buildReviewLink({ ...base, messageSeq: null, taskKey: null })).toBeNull();
     const target = { askId: "a1", taskKey: "BBP-185" };
     expect(
       ["Ready to ship BBP-185 (ask a1).", "Ask a10 is waiting", "See BBP-1850 for context"].map(

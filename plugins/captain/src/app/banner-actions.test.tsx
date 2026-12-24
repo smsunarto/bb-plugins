@@ -242,15 +242,17 @@ const blockedCard = (row: BlockedItem, opts?: Parameters<typeof render>[1]) =>
   renderCard({ crew: [row] }, opts);
 const deskCard = (sdk: unknown) => renderCard({ asks: [localAsk("desktop")] }, { sdk });
 
-const ACCESS_BUTTONS = ["DoneRecommended", "Can't now", "Remind me later", "Dismiss", "Other…"];
+const ACCESS_BUTTONS = ["DoneRecommended", "Can't now", "Other…", "Later"];
 
 test("an access link opens without answering and Done still answers", async () => {
   const open = spyOpen();
   const { slot, card, of } = await renderCard({ asks: [signIn] });
   const link = U.btn(slot, "Sign in to Linear linear.app");
-  expect(U.buttonNames(card)).toEqual(["Sign in to Linearlinear.app", ...ACCESS_BUTTONS]);
-  expect(link.closest("[data-captain-answers]")?.className).toContain("flex-col");
-  expect(link.className).toContain("w-full");
+  expect(U.answerNames(card)).toEqual(["Sign in to Linearlinear.app", ...ACCESS_BUTTONS]);
+  // The link leads: it has a row of its own above the answers, all of a phone's width.
+  expect(link.parentElement!.children).toHaveLength(1);
+  U.tokens(link, "max-sm:w-full bg-(--foreground)");
+  expect(U.btn(slot, "Done Recommended").className).not.toContain("bg-(--foreground)");
   expect(U.attr(link, "aria-description")).toBe("Opens linear.app");
 
   fireEvent.click(link);
@@ -289,7 +291,7 @@ test("a link that is not https or loopback http gives no button and never opens"
 });
 
 test("access ask without link, blocker note link, colliding label, and look-alike host", async () => {
-  expect(U.buttonNames((await renderCard({ asks: [plainAccess as QueueItem] })).card)).toEqual(
+  expect(U.answerNames((await renderCard({ asks: [plainAccess as QueueItem] })).card)).toEqual(
     ACCESS_BUTTONS,
   );
   cleanup();
@@ -302,14 +304,14 @@ test("access ask without link, blocker note link, colliding label, and look-alik
       }),
     ],
   });
-  expect(U.buttonNames(noteView.card).slice(0, 2)).toEqual(["Sign in to Expoexpo.dev", "Dismiss"]);
+  expect(U.answerNames(noteView.card)).toEqual(["Sign in to Expoexpo.dev", "Got it"]);
   U.clickBtn(noteView.slot, /Sign in to Expo/u);
   expectOpened(open, "https://expo.dev/login");
   cleanup();
 
   const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
   const dup = await renderCard({ asks: [withLink({ label: "Done" })] });
-  expect(U.buttonNames(dup.card).slice(0, 2)).toEqual(["Donelinear.app", "DoneRecommended"]);
+  expect(U.answerNames(dup.card)).toEqual(["Donelinear.app", ...ACCESS_BUTTONS]);
   expect(error.mock.calls.flat().join(" ")).not.toContain("same key");
   cleanup();
 
@@ -557,10 +559,29 @@ test("task-linked and blocked-crew browser sessions offer Open browser", async (
     interactionKind: "user_question",
     browser: browserRef("desktop"),
   });
-  expect(U.buttonNames((await renderCard({ crew: [row] }, { sdk })).card).slice(0, 2)).toEqual([
+  expect(U.answerNames((await renderCard({ crew: [row] }, { sdk })).card)).toEqual([
     "Open browser",
     "Open thread",
+    "Remind me later",
   ]);
+});
+
+test("a closed row's own button goes straight to the waiting form, not to a browser held open too", async () => {
+  const form = mountSecret(pane("pane-2"));
+  const secret = secretRow("thr_crew", "Implement", { browser: browserRef("desktop") });
+  const { sdk, revealTab } = desktopSdk(() => [listed("desktop")]);
+  const { slot, card } = await renderCard(
+    { crew: [secret, crewRow({ key: "blocked:pint_ok", interactionKind: "approval" })] },
+    { sdk, ...CREW_PANE },
+  );
+  expect(U.openKey()).toBeNull();
+  U.hasText(U.row(secret.key), "2 secrets");
+  U.hasText(U.row("blocked:pint_ok"), "Approval");
+  U.clickBtn(card, /^Go to secret form: Implement needs secrets/u);
+  expectSplit(slot);
+  await U.waitFocused(form.input);
+  expect(U.openKey()).toBeNull();
+  expect(revealTab).not.toHaveBeenCalled();
 });
 
 test("Open browser waits for one recheck at a time, showing it is opening", async () => {
@@ -681,16 +702,17 @@ test("the preview collapses when the banner turns compact, until the user picks"
   }
 });
 
-test("the selected item survives the pane remounting when a split opens", async () => {
+test("the open row survives the pane remounting when a split opens", async () => {
   const asks = [
     plainAccess as QueueItem,
     { ...plainAccess, key: "ask:a8", id: "a8", text: "Second ask" } as QueueItem,
   ];
-  const first = await renderCard({ asks });
-  fireEvent.click(first.slot.getByRole("button", { name: "Next item" }));
-  U.hasText(first.slot.getByRole("toolbar"), "Second ask");
+  await renderCard({ asks });
+  expect(U.openKey()).toBeNull();
+  U.toggleRow("ask:a8");
   cleanup();
-  U.hasText((await renderCard({ asks })).slot.getByRole("toolbar"), "Second ask");
+  await renderCard({ asks });
+  expect(U.openKey()).toBe("ask:a8");
 });
 
 test.each([

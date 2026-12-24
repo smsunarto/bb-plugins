@@ -1,77 +1,15 @@
-import { TaskUrlLink } from "./task-url-link.tsx";
-import { openTitle } from "../contract/task-url.ts";
-/**
- * The ship ask's two links, a quiet group that trails the banner's answer
- * row and stays while that row swaps for the answer box or Sending…:
- * 1. Source Control / GitHub link:
- *    - PR path: opens bb's Source Control review page via a deterministic `gh:` key
- *      (or GitHub PR URL if no deterministic key exists).
- *    - Direct path: opens GitHub compare pinned at `<targetBranch>...<head>`.
- * 2. Jump-to-review link:
- *    - Scrolls the Captain thread to its persisted presenting message (`#msg=<seq>`),
- *      using the Captain thread's own project id.
- *    - Falls back to opening the task detail page in Tasks when no message is persisted.
- */
+/** The links an item carries out of the banner: the Captain's message, its task, or a PR on GitHub. */
 import { UrlLink, type UrlLinkProps } from "@get-bb/plugin-sdk/app";
+import { Icon } from "@bb-plugins/ui/icon";
 import type { ReactNode, Ref } from "react";
-import type { AskItem } from "../contract/queue.ts";
 import {
-  buildShipLinks,
-  sourceControlLinkTitle,
   threadMessageUrl,
-  type ShipPreview,
   type ShipPullRequestLink,
   type ShipReviewLink,
-  type ShipSourceControlLink,
-  type ShipSummary,
 } from "../contract/ship.ts";
-import { BANNER_ACTION, NOTE_LINK } from "./banner-dismiss.tsx";
-import { Icon } from "@bb-plugins/ui/icon";
-import { cn } from "@bb-plugins/ui/utils";
-
-/**
- * A quiet link beside the ship row, the height of the row's Later: muted ink
- * that turns foreground on hover, 44px on touch, and a label that truncates
- * on one line with its whole text in the tooltip.
- */
-const ROW_LINK = cn(
-  BANNER_ACTION,
-  "inline-flex h-7 max-w-full min-w-0 items-center gap-1.5 rounded px-2 max-sm:pl-0 text-xs font-medium text-muted-foreground no-underline hover:text-foreground focus-visible:outline-1",
-);
-
-function SourceControlLinkItem(props: { sourceControl: ShipSourceControlLink; isPr: boolean }) {
-  const { sourceControl, isPr } = props;
-  const isChange = sourceControl.kind === "change";
-  const heading = isChange ? "Source Control" : isPr ? "GitHub" : "GitHub compare";
-  // The PR number or range repeats the path line above, so the row names only
-  // where the link goes; the tooltip keeps the whole target.
-  const title = sourceControlLinkTitle(sourceControl, isPr);
-  return (
-    <UrlLink
-      href={sourceControl.href}
-      data-testid="ship-source-control-link"
-      data-link-kind={sourceControl.kind}
-      title={title}
-      className={ROW_LINK}
-    >
-      <Icon
-        name={isPr ? "GitPullRequest" : "GitBranch"}
-        aria-hidden
-        className="size-3.5 shrink-0"
-      />
-      {isChange || isPr ? (
-        <span className="min-w-0 truncate">{heading}</span>
-      ) : (
-        // A phone says Compare: the icon and arrow already say it opens GitHub.
-        <span className="min-w-0 truncate">
-          <span className="max-sm:hidden">{heading}</span>
-          <span className="sm:hidden">Compare</span>
-        </span>
-      )}
-      {isChange ? null : <Icon name="ExternalLink" aria-hidden className="size-3 shrink-0" />}
-    </UrlLink>
-  );
-}
+import { openTitle } from "../contract/task-url.ts";
+import { NOTE_LINK } from "./banner-dismiss.tsx";
+import { TaskUrlLink } from "./task-url-link.tsx";
 
 /** Where a review link goes, the icon that says so, and its default tooltip. */
 function reviewDestination(review: ShipReviewLink): {
@@ -88,20 +26,16 @@ function reviewDestination(review: ShipReviewLink): {
     : { href: review.href, icon: "FileText", title: openTitle(review.taskKey, review.href) };
 }
 
-/**
- * The one anchor both review links render: the destination, its icon, the
- * review kind and the tooltip. A message link may name its own tooltip; a
- * task link always says which task it opens. Callers give the label and look.
- */
-function ReviewAnchor(props: {
+/** Jump to the Captain's message, or open the task when no message is known. */
+export function ReviewLinkItem(props: {
   review: ShipReviewLink;
+  label: string;
   testId: string;
+  /** A message link's own tooltip; a task link always says which task it opens. */
   title?: string;
-  className: string;
   onClick?: () => void;
-  children: ReactNode;
 }) {
-  const { review, testId, title, className, onClick, children } = props;
+  const { review, label, testId, title, onClick } = props;
   const destination = reviewDestination(review);
   return (
     <TaskUrlLink
@@ -110,89 +44,13 @@ function ReviewAnchor(props: {
       data-review-kind={review.kind}
       title={review.kind === "message" ? (title ?? destination.title) : destination.title}
       onClick={onClick}
-      className={className}
-    >
-      <Icon name={destination.icon} aria-hidden className="size-3.5 shrink-0" />
-      {children}
-    </TaskUrlLink>
-  );
-}
-
-/**
- * Jump to the Captain's message, or open the task when no message is known,
- * as banner notes show it: notes pass their own label and test id.
- */
-export function ReviewLinkItem(props: {
-  review: ShipReviewLink;
-  label: string;
-  testId: string;
-  title?: string;
-  onClick?: () => void;
-}) {
-  const { review, label, testId, title, onClick } = props;
-  return (
-    <ReviewAnchor
-      review={review}
-      testId={testId}
-      title={title}
-      onClick={onClick}
       className={NOTE_LINK}
     >
+      <Icon name={destination.icon} aria-hidden className="size-3.5 shrink-0" />
       <span className="min-w-0 truncate">
         {review.kind === "message" ? label : `Open ${review.taskKey}`}
       </span>
-    </ReviewAnchor>
-  );
-}
-
-/**
- * The ship ask's Source Control and review links as one quiet group, or
- * nothing when neither is known. The banner renders it after the answer row,
- * and keeps it there while that row swaps for the answer box or Sending…, so
- * the review stays one tap away while the user writes why not to ship. Each
- * label truncates rather than wraps; on a phone the review link says Review.
- */
-export function ShipLinkGroup(props: {
-  captainId: string;
-  item: Pick<AskItem, "messageSeq" | "captainProjectId" | "task" | "shipPath" | "taskUrl">;
-  preview: ShipSummary | ShipPreview | null;
-}) {
-  const { captainId, item, preview } = props;
-  const { sourceControl, review } = buildShipLinks({
-    captainId,
-    captainProjectId: item.captainProjectId,
-    messageSeq: item.messageSeq,
-    taskKey: item.task,
-    taskUrl: item.taskUrl === undefined ? preview?.taskUrl : item.taskUrl,
-    summary: preview,
-  });
-  if (sourceControl === null && review === null) return null;
-  const isPr =
-    item.shipPath === "pr" ||
-    (preview !== null && preview.path !== "direct" && preview.pr !== null);
-  return (
-    <div
-      data-captain-ship-links=""
-      className="ml-auto flex max-w-full min-w-0 flex-wrap items-center justify-end gap-1 max-sm:contents"
-    >
-      {sourceControl !== null ? (
-        <SourceControlLinkItem sourceControl={sourceControl} isPr={isPr} />
-      ) : null}
-      {review !== null ? (
-        <ReviewAnchor review={review} testId="ship-jump-to-review" className={ROW_LINK}>
-          <span className="min-w-0 truncate">
-            {review.kind === "message" ? (
-              <>
-                <span className="max-sm:hidden">Jump to review</span>
-                <span className="sm:hidden">Review</span>
-              </>
-            ) : (
-              "Open task"
-            )}
-          </span>
-        </ReviewAnchor>
-      ) : null}
-    </div>
+    </TaskUrlLink>
   );
 }
 

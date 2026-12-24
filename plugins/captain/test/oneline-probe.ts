@@ -30,9 +30,9 @@ export type OnelineReport = {
   /** Non-paragraph text on more than one line. */
   wrapped: OnelineText[];
   /**
-   * Text set to truncate whose box runs past the nearest ancestor that clips,
-   * so it is cut or spills instead of showing an ellipsis: usually a flex
-   * item missing `min-w-0`.
+   * Text that runs past the nearest ancestor that clips, so it is cut or
+   * spills instead of showing an ellipsis: usually a flex item missing
+   * `min-w-0`.
    */
   overflowing: OnelineText[];
   /** Non-paragraph text that is clipped to one line. */
@@ -79,13 +79,21 @@ function onelineProbe(root: Element): OnelineReport {
     const testId = el.closest("[data-testid]")?.getAttribute("data-testid");
     return `${el.tagName.toLowerCase()}${data}${testId ? ` in ${testId}` : ""}`;
   }
-  /** Lines a set of text boxes spans: boxes that overlap vertically share a line. */
-  function countLines(texts: Text[]): number {
-    const rects = texts.flatMap((t) => {
+  /** The boxes a set of texts draws. */
+  function textBoxes(texts: Text[]): DOMRect[] {
+    return texts.flatMap((t) => {
       const r = document.createRange();
       r.selectNodeContents(t);
       return [...r.getClientRects()].filter((b) => b.width > 0.5 && b.height > 0.5);
     });
+  }
+  function spills(el: HTMLElement, texts: Text[]): boolean {
+    const box = el.getBoundingClientRect();
+    return textBoxes(texts).some((b) => b.right > box.right + 0.5 || b.left < box.left - 0.5);
+  }
+  /** Lines a set of text boxes spans: boxes that overlap vertically share a line. */
+  function countLines(texts: Text[]): number {
+    const rects = textBoxes(texts);
     const bands: { top: number; bottom: number }[] = [];
     for (const rect of rects.sort((a, b) => a.top - b.top)) {
       const band = bands.find(
@@ -113,7 +121,8 @@ function onelineProbe(root: Element): OnelineReport {
       const named = collapse(
         [...own, ...ids.map((id) => document.getElementById(id)?.textContent ?? "")].join(" "),
       );
-      if (named.includes(text)) return true;
+      // A line of several facts, `one · two`, may name each in its own words.
+      if (text.split(" · ").every((part) => named.includes(part))) return true;
       if (
         at.matches(controls) &&
         !at.hasAttribute("aria-label") &&
@@ -127,7 +136,9 @@ function onelineProbe(root: Element): OnelineReport {
   }
   /** Clipped text that ends in an ellipsis or fades out under a mask, on it or a near ancestor. */
   function marksCut(el: HTMLElement): boolean {
-    if (getComputedStyle(el).textOverflow === "ellipsis") return true;
+    // A flex or grid box cuts its text without the ellipsis it asks for.
+    const { display, textOverflow } = getComputedStyle(el);
+    if (textOverflow === "ellipsis" && !/flex|grid/u.test(display)) return true;
     for (
       let at: HTMLElement | null = el, depth = 0;
       at !== null && at !== root && depth < 4;
@@ -139,9 +150,8 @@ function onelineProbe(root: Element): OnelineReport {
     }
     return false;
   }
-  /** Text set to truncate that runs past the nearest ancestor that clips; a scroll region does not count. */
-  function overflowsClip(el: HTMLElement): boolean {
-    if (getComputedStyle(el).textOverflow !== "ellipsis") return false;
+  /** Text that runs past the nearest ancestor that clips; a scroll region does not count. */
+  function overflowsClip(el: HTMLElement, texts: Text[]): boolean {
     let clip: HTMLElement | null = null;
     for (let at = el.parentElement; at !== null && at !== root; at = at.parentElement) {
       if (getComputedStyle(at).overflowX !== "visible") {
@@ -151,9 +161,13 @@ function onelineProbe(root: Element): OnelineReport {
     }
     // A scroll region, such as the queue's tab strip, shows the rest on scroll.
     if (clip !== null && /auto|scroll/u.test(getComputedStyle(clip).overflowX)) return false;
-    const box = el.getBoundingClientRect();
     const outer = (clip ?? root).getBoundingClientRect();
-    return box.right > outer.right + 1 || box.left < outer.left - 1;
+    const past = (box: DOMRect) => box.right > outer.right + 1 || box.left < outer.left - 1;
+    // Text set to truncate shows no ellipsis inside a box that runs past. Any other text is cut
+    // where the ancestor ends, unless that one draws the ellipsis.
+    return getComputedStyle(el).textOverflow === "ellipsis"
+      ? past(el.getBoundingClientRect())
+      : clip !== null && clip !== el && !marksCut(clip) && textBoxes(texts).some(past);
   }
 
   /** Every non-paragraph text node under `root`, grouped by the element that lays out its lines. */
@@ -180,8 +194,12 @@ function onelineProbe(root: Element): OnelineReport {
     if (undrawn(container)) continue;
     report.checked += 1;
     const text = collapse(container.textContent ?? "");
-    // Any overflow hides text, even one pixel.
-    const clipped = container.scrollWidth > container.clientWidth;
+    // Any overflow hides text, even one pixel. A box that clips nothing is measured by its words:
+    // the kit's wider touch area, drawn past a small button, is no overflow of them.
+    const clipped =
+      getComputedStyle(container).overflowX === "visible"
+        ? spills(container, texts)
+        : container.scrollWidth > container.clientWidth;
     const entry: OnelineText = {
       text: text.slice(0, 80),
       lines: countLines(texts),
@@ -193,7 +211,7 @@ function onelineProbe(root: Element): OnelineReport {
     if (entry.lines > 1) report.wrapped.push(entry);
     else if (entry.clipped) report.clipped.push(entry);
     if (entry.clipped && !entry.marked) report.hardCut.push(entry);
-    if (overflowsClip(container)) report.overflowing.push(entry);
+    if (overflowsClip(container, texts)) report.overflowing.push(entry);
   }
   return report;
 }

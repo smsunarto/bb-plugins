@@ -1,34 +1,26 @@
-import { TriageOverlay, openDeck } from "./triage-deck.tsx";
 import { definePluginApp, experimental_THREAD_ACTION_GROUPS } from "@get-bb/plugin-sdk/app";
 import { ADOPT_ICON, ADOPT_LABEL, AdoptOverlay, adoptItem, useAdoptData } from "./adopt.tsx";
-import { CAPTAIN_OVERVIEW_TAB, NeedsYouBanner } from "./banner.tsx";
+import { NeedsYouBanner } from "./banner.tsx";
 import { CAPTAIN_HEADER_ROW_ORDER, CaptainHeaderRow } from "./header-row.tsx";
 import { HIDE_ICON, HIDE_TITLE, hideItem, useHideData } from "./hide.tsx";
 import { CaptainIconSettings } from "./icon-settings.tsx";
 // workaround:captain/panel-new-tab-intent begin
+// oxlint-disable-next-line import/no-duplicates -- its own import, so the block leaves whole.
 import { watchNewTabClicks } from "./overview-default.ts";
 // workaround:captain/panel-new-tab-intent end
+import { OVERVIEW_TAB } from "./overview-default.ts";
 import { OverviewTab, useOverviewVisible } from "./overview.tsx";
+import { PLAN_TAB } from "./plan-tab-id.ts";
+import { PlanTab } from "./plan-tab.tsx";
 import { linearDesktop } from "./task-url-link.tsx";
 import { CrewModelsSettings, TaskLinkSettings } from "./settings.tsx";
 
 /**
- * Registers the Needs you banner, the Overview tab, the crew model ladders and
+ * Registers the Needs you banner, the Overview and Plan tabs, the crew model ladders and
  * Captain icons in Captain's settings, and Adopt into Captain in every thread menu.
  * Each Captain's own menu also gets Hide or Unhide for the sidebar's Shelved group.
  */
 export default definePluginApp((app) => {
-  const review = (id: string | null) =>
-    id ? document.querySelector<HTMLElement>(`[data-captain-review="${CSS.escape(id)}"]`) : null;
-  app.slots.experimental_appOverlay({ id: "triage", component: TriageOverlay });
-  app.commands.register({
-    id: "open-triage-deck",
-    title: "Captain: Open triage deck",
-    isAvailable: ({ threadId }) => !!review(threadId),
-    run: ({ threadId }) => {
-      if (threadId) openDeck(threadId, null, review(threadId));
-    },
-  });
   // workaround:captain/panel-new-tab-intent begin
   app.contentScripts.register({
     id: "new-tab-intent",
@@ -61,10 +53,19 @@ export default definePluginApp((app) => {
   });
   // A Captain's asks, tasks and Drive beside its thread; hidden on every other thread.
   app.slots.experimental_tab({
-    ...CAPTAIN_OVERVIEW_TAB,
+    ...OVERVIEW_TAB,
     title: "Overview",
     icon: "LayoutList",
     component: OverviewTab,
+    layout: "flush",
+    useVisible: useOverviewVisible,
+  });
+  // A plan beside the thread it waits in, opened by the banner's Read plan.
+  app.slots.experimental_tab({
+    ...PLAN_TAB,
+    title: "Plan",
+    icon: "FileText",
+    component: PlanTab,
     layout: "flush",
     useVisible: useOverviewVisible,
   });

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { act, cleanup, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import ts from "typescript";
 import { afterEach, expect, test, vi } from "vitest";
 import type { NoteItem, QueueItem } from "../contract/queue.ts";
@@ -10,7 +10,8 @@ import * as A from "../../test/app-fixtures.ts";
 const { CAPTAIN, EMPTY_TASKS, deferred, ui: U } = A;
 const { banner, crewModels, captainIcons } = await A.loadCaptainSlots();
 const NOW = Date.now();
-HTMLElement.prototype.animate ??= (() => ({ cancel: () => {} })) as never;
+/** Where the row left open is kept across a reload. */
+const SELECTED = `captain.banner.selected.${CAPTAIN}`;
 
 const decision: QueueItem = A.makeAsk({ since: NOW - 5 * 60_000 });
 const sampleNote: NoteItem = A.makeNote({
@@ -53,14 +54,9 @@ async function mountDeferredAll() {
   return { slot, ...d, resolveEmpty };
 }
 
-test("cold load and reload stay blank until asks arrive, then render immediately", async () => {
-  const animate = vi.spyOn(HTMLElement.prototype, "animate");
-  for (const warm of [false, true]) {
-    if (warm)
-      window.localStorage.setItem(
-        `captain:banner-layout:${CAPTAIN}`,
-        JSON.stringify({ askCount: 1, height: 423, hasHeader: true }),
-      );
+test("a first load and a reload with a row left open stay blank until asks arrive, then show at once", async () => {
+  for (const reload of [false, true]) {
+    if (reload) window.sessionStorage.setItem(SELECTED, decision.key);
     const captains = deferred<{ ids: string[] }>();
     const asks = deferred<{ items: QueueItem[] }>();
     const slot = mount(CAPTAIN, { captains: () => captains.promise, asks: () => asks.promise });
@@ -72,15 +68,14 @@ test("cold load and reload stay blank until asks arrive, then render immediately
     expectBlank(slot);
     await act(async () => asks.resolve({ items: [decision] }));
     await U.findId(slot, "captain-needs-you");
-    expect(animate).not.toHaveBeenCalled();
+    expect(U.openKey()).toBe(decision.key);
     cleanup();
   }
 });
 
-test("switching away and back during a pending read shows no stale card or entrance", async () => {
+test("switching away and back during a pending read shows no stale card", async () => {
   const [captainA, captainB] = ["thr_captain_a", "thr_captain_b"];
   const asksA = deferred<{ items: QueueItem[] }>();
-  const animate = vi.spyOn(HTMLElement.prototype, "animate");
   const slot = mount(captainB, {
     captains: () => ({ ids: [captainA, captainB] }),
     asks: ({ captainId }: { captainId: string }) =>
@@ -94,11 +89,10 @@ test("switching away and back during a pending read shows no stale card or entra
   // Leave captainA before it loads and return to already-loaded captainB.
   await switchTo(slot, captainB);
   await U.findId(slot, "captain-needs-you");
-  expect(animate).not.toHaveBeenCalled();
+  U.hasText(slot.container, "Pick the cache backend");
 });
 
-test("a late first note appears without animating", async () => {
-  const animate = vi.spyOn(HTMLElement.prototype, "animate");
+test("a late first note shows once it arrives, never All clear before it", async () => {
   const { slot, notes, resolveEmpty } = await mountDeferredAll();
 
   // Resolve asks, crew, and activeTasks empty and wait for React/Query to settle while notes stays pending.
@@ -106,8 +100,53 @@ test("a late first note appears without animating", async () => {
   expectBlank(slot);
   await act(async () => notes.resolve({ items: [sampleNote] }));
   await slot.findByText("Only note in queue");
-  expect(animate).not.toHaveBeenCalled();
 });
+
+test("the queue is not called clear until the tasks are read too", async () => {
+  const { slot, resolveEmpty } = await mountDeferredAll();
+  await resolveEmpty("asks", "crew", "notes");
+  U.noText(slot.container, "All clear");
+  await resolveEmpty("activeTasks");
+  await slot.findByText("All clear");
+});
+
+test.each([
+  ["activeTasks", "tasks"],
+  ["asks", "questions"],
+] as const)(
+  "retrying a first read of %s that failed keeps the banner, its reason and focus on Retry",
+  async (method, what) => {
+    const second = deferred<unknown>();
+    let reads = 0;
+    const slot = mount(CAPTAIN, {
+      notes: () => ({ items: [sampleNote] }),
+      [method]: () => {
+        reads += 1;
+        if (reads === 1) throw new Error("no connection");
+        return second.promise;
+      },
+    });
+    const card = await U.findId(slot, "captain-needs-you");
+    const strip = () => card.querySelector<HTMLElement>("[data-captain-read-problem]")!;
+    U.hasText(strip(), `Couldn’t load ${what}`);
+    const retry = U.btn(strip(), "Retry");
+    act(() => retry.focus());
+    fireEvent.click(retry);
+    await waitFor(() => expect(retry.textContent).toBe("Retrying…"));
+    // The read is still out: what was on show stays, and a second press asks for nothing more.
+    await act(() => U.settle(50));
+    fireEvent.click(retry);
+    U.hasText(strip(), `Couldn’t load ${what}`);
+    U.hasText(card, "Only note in queue");
+    U.focused(retry);
+    expect(reads).toBe(2);
+
+    await act(async () => second.resolve(method === "asks" ? { items: [decision] } : EMPTY_TASKS));
+    await waitFor(() => expect(strip()).toBeNull());
+    U.hasText(card, method === "asks" ? "Pick the cache backend" : "Only note in queue");
+    expect(card.contains(document.activeElement)).toBe(true);
+  },
+);
 
 test("makes zero localStorage reads on a non-Captain thread even when storage has other keys", async () => {
   window.localStorage.setItem("bb:theme", "dark");
@@ -182,69 +221,36 @@ test("rendered Captain loaders and every JSX animate-pulse/Skeleton honour prefe
   expect(violations).toEqual([]);
 });
 
-test("stepping keeps a CSS deck with a scrollable body and pinned footer, without layout animation", async () => {
-  const animate = vi.spyOn(HTMLElement.prototype, "animate");
+test("an opened row scrolls inside the banner with its answers in reach, and nothing is measured", async () => {
   const { slot } = A.renderCaptainBanner(banner, {
     asks: [
       A.makeAsk(),
-      A.makeAsk({
-        id: "a2",
-        text: "Next",
-        detail: "Long detail ".repeat(30),
-        options: ["First", "Second", "Third", "Fourth"],
-      }),
+      A.makeAsk({ id: "a2", text: "Next", detail: "Long detail ".repeat(30), options: ["Third"] }),
     ],
   });
   const card = await U.findId(slot, "captain-needs-you");
-  const measure = vi.spyOn(card, "getBoundingClientRect").mockClear();
+  const measure = vi.spyOn(card, "getBoundingClientRect");
   const body = card.querySelector<HTMLElement>("[data-captain-body]")!;
-  const footer = card.querySelector("[data-captain-footer]")!;
-  const next = U.btn(slot, "Next item");
-  body.scrollTo = vi.fn();
-  const scrollFooter = vi.fn();
-  Object.assign(footer, { scrollTo: scrollFooter });
-  const checkDeck = () => {
-    expect(card.style.height).toBe("");
-    expect(card.classList.contains("h-auto")).toBe(true);
-    expect(card.getAttribute("data-captain-fixed")).toBe("true");
-    expect(body.className).toContain("overflow-y-auto");
-    // The body gives way before the buttons do.
-    expect(body.className).toContain("flex-[1_999999_auto]");
-    expect(footer.className).toContain("min-h-0");
-    expect(footer.className).toContain("overflow-y-auto");
-    expect(footer.className).toContain("[scrollbar-width:none]");
-    expect(body.nextElementSibling).toBe(footer);
-    expect(U.btn(slot, "Next item")).toBe(next);
-    expect(footer.contains(U.btn(slot, "Dismiss"))).toBe(true);
-    expect(body.querySelector("h3")?.className).toContain("font-semibold");
-    expect(card.className).not.toContain("220px");
-    expect(footer.className).toContain("max-h-[min(258px,30dvh)]");
-  };
-  expect(animate).not.toHaveBeenCalled();
-  checkDeck();
-  U.clickBtn(slot, "Next item");
-  checkDeck();
-  expect(footer.contains(U.btn(slot, "Third"))).toBe(true);
-  U.clickBtn(slot, "Previous item");
-  checkDeck();
-  expect(body.scrollTo).toHaveBeenCalledTimes(2);
-  expect(scrollFooter).toHaveBeenCalledTimes(2);
-  expect(measure).not.toHaveBeenCalled();
-  expect(animate).toHaveBeenCalledTimes(2);
-  for (const [frames, options] of animate.mock.calls) {
-    expect(frames).toEqual([
-      { transform: expect.stringContaining("translate3d"), opacity: 0 },
-      { transform: "translate3d(0,0,0)", opacity: 1 },
-    ]);
-    expect(options).toMatchObject({ duration: 180 });
+  const scrolled = vi.spyOn(Element.prototype, "scrollIntoView");
+  for (const key of ["ask:a1", "ask:a2"]) {
+    U.toggleRow(key);
+    // The list scrolls inside the frame; the answers stick to its bottom edge.
+    expect(card.querySelector("[data-captain-body]")).toBe(body);
+    U.tokens(body, "overflow-y-auto min-h-0 [scrollbar-width:none]");
+    const answers = U.row(key).querySelector("[data-captain-answers]")!;
+    expect(body.contains(answers)).toBe(true);
+    U.tokens(answers, "sticky bottom-0 bg-popover");
+    // A row opened near the bottom comes into view.
+    expect(scrolled.mock.contexts.at(-1)).toBe(U.row(key));
   }
+  expect(card.style.height).toBe("");
+  expect(measure).not.toHaveBeenCalled();
 });
 
 test.each(["notes", "crew", "asks"] as const)(
-  "reload restores a selected note without flashing another card when %s settles last",
+  "a reload brings back the note left open, and nothing else first, when %s settles last",
   async (last) => {
-    const animate = vi.spyOn(HTMLElement.prototype, "animate");
-    window.sessionStorage.setItem("captain.banner.selected." + CAPTAIN, sampleNote.key);
+    window.sessionStorage.setItem(SELECTED, sampleNote.key);
     const { slot, asks, notes, crew, resolveEmpty } = await mountDeferredAll();
     await resolveEmpty("activeTasks");
     const settle = {
@@ -261,7 +267,7 @@ test.each(["notes", "crew", "asks"] as const)(
       expectBlank(slot);
     }
     await act(async () => settle[last]());
-    await slot.findByText("Only note in queue");
-    expect(animate).not.toHaveBeenCalled();
+    await waitFor(() => expect(U.openKey()).toBe(sampleNote.key));
+    U.hasText(U.row(sampleNote.key), "Notes loaded last.");
   },
 );

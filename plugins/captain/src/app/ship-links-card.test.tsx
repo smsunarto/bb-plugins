@@ -1,14 +1,17 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent } from "@testing-library/react";
+import { fireEvent } from "@testing-library/react";
 import { afterEach, describe, expect, test } from "vitest";
-import type { AskItem } from "../contract/queue.ts";
-import { sourceControlReviewUrl, type ShipSummary } from "../contract/ship.ts";
+import type { AskItem, NoteItem } from "../contract/queue.ts";
+import type { ShipSummary } from "../contract/ship.ts";
 import * as A from "../../test/app-fixtures.ts";
 
 const { CAPTAIN, SHIP_HEAD: HEAD, ui: U } = A;
 const { banner } = await A.loadCaptainSlots();
 const CAPTAIN_PROJECT = "proj_captain_home";
-const OTHER_SPLIT_PROJECT = "proj_other_split";
+/** The project of the pane beside the Captain's, which a link must never use. */
+const context = { projectId: "proj_other_split", threadId: CAPTAIN };
+const TASK_PAGE = "/plugins/scott-tasks/tasks/task/BBP-185";
+const LINEAR = "https://linear.app/acme/issue/NEW-185";
 const BASE_PR = {
   ...A.makeShipSummary().pr!,
   number: 297,
@@ -17,168 +20,132 @@ const BASE_PR = {
 };
 const makeSummary = (overrides: Partial<ShipSummary> = {}): ShipSummary =>
   A.makeShipSummary({ crewBranch: "scott/bbp-185", pr: BASE_PR, ...overrides });
+const DIRECT = { path: "direct", pr: null } as const;
+/** What the change is compared with is the commit it was reviewed on, not a branch that moves. */
+const COMPARE = `https://github.com/smsunarto/bb-plugins/compare/${"b".repeat(40)}...${HEAD}`;
 
-afterEach(cleanup);
+afterEach(A.cleanupBannerTest);
 
-const renderShipBanner = (
+/** The banner with one ship question, opened. */
+async function openShip(
   summary: ShipSummary | null,
-  options: {
-    itemOverrides?: Partial<AskItem>;
-    routeProjectId?: string;
-    pendingReview?: boolean;
-  } = {},
-) =>
-  A.renderShipBanner(banner, {
-    summary,
-    ask: {
-      text: "Ship BBP-185?",
-      task: "BBP-185",
-      captainProjectId: CAPTAIN_PROJECT,
-      ...options.itemOverrides,
-    },
-    context: { projectId: options.routeProjectId ?? OTHER_SPLIT_PROJECT, threadId: CAPTAIN },
-    pendingReview: options.pendingReview,
-  }).slot;
-
-function expectNavigates(
-  slot: ReturnType<typeof renderShipBanner>,
-  links: HTMLElement[],
-  urls: string[],
+  options: { ask?: Partial<AskItem>; pendingReview?: boolean } = {},
 ) {
-  for (const link of links) fireEvent.click(link);
-  U.openUrls(slot, ...urls);
+  const { slot } = A.renderShipBanner(banner, {
+    summary,
+    ask: { text: "Ship BBP-185?", task: "BBP-185", ...options.ask },
+    context,
+    pendingReview: options.pendingReview,
+  });
+  await U.findId(slot, "captain-needs-you");
+  if (U.openKey() === null) U.toggleRow("ask:a1");
+  await U.findBtn(slot, "Don’t ship");
+  return slot;
 }
 
-describe("the ship ask's links in its action row", () => {
-  test("renders immediate links during pending first render using Captain's own projectId (not split route projectId) and navigates on click", async () => {
-    const key = "gh:smsunarto/bb-plugins:smsunarto:scott/bbp-185";
-    const slot = renderShipBanner(makeSummary({ sourceControlKey: key }), {
-      pendingReview: true,
-      routeProjectId: OTHER_SPLIT_PROJECT,
-      itemOverrides: { messageSeq: 42, captainProjectId: CAPTAIN_PROJECT },
-    });
+async function openNote(o: Partial<NoteItem>) {
+  const { slot } = A.renderCaptainBanner(banner, {
+    notes: [A.makeNote({ captainProjectId: CAPTAIN_PROJECT, ...o })],
+    context,
+  });
+  await U.findId(slot, "captain-needs-you");
+  U.toggleRow("note:n1");
+  return slot;
+}
 
-    const scLink = await U.findId(slot, "ship-source-control-link");
-    expect(U.attr(scLink, "href")).toBe(sourceControlReviewUrl(key));
-    U.hasText(scLink, "Source Control");
-    // The PR repeats the path line, so the row names only where the link goes.
-    U.noText(scLink, "PR #297");
-    expect(U.attr(scLink, "title")).toBe("Open PR #297 in Source Control");
-    expect(scLink.closest("[data-captain-ship-footer]")).not.toBeNull();
-
-    const jumpLink = await U.findId(slot, "ship-jump-to-review");
-    const msgHref = `/projects/${CAPTAIN_PROJECT}/threads/${CAPTAIN}#msg=42`;
-    expect([U.attr(jumpLink, "data-review-kind"), U.attr(jumpLink, "href")]).toEqual([
-      "message",
-      msgHref,
+describe("an opened ship question's links", () => {
+  test("a PR's links work from the stored preview, before its review is read", async () => {
+    const slot = await openShip(makeSummary(), { pendingReview: true });
+    const pr = U.link(slot, "Open PR #297 on GitHub");
+    expect([U.attr(pr, "href"), U.attr(pr, "target"), pr.textContent]).toEqual([
+      BASE_PR.url,
+      "_blank",
+      "#297",
     ]);
-    U.hasText(jumpLink, "Jump to review");
-
-    // Keyboard focus stays on the link elements when focused.
-    for (const link of [scLink, jumpLink]) {
+    expect(pr.title).toBe(
+      `Open PR #297 on GitHub: ${BASE_PR.title}, into main at ${HEAD.slice(0, 7)}`,
+    );
+    const task = U.link(slot, "BBP-185");
+    expect(U.attr(task, "href")).toBe(TASK_PAGE);
+    for (const link of [pr, task]) {
       link.focus();
       U.focused(link);
     }
-
-    // Click behavior triggers BB navigation intents for both links.
-    expectNavigates(slot, [scLink, jumpLink], [sourceControlReviewUrl(key), msgHref]);
+    // The browser owns the GitHub link. Until the head is known to match, the diff is the
+    // reviewed commits'.
+    fireEvent.click(task);
+    U.clickBtn(slot, "View diff");
+    U.openUrls(slot, TASK_PAGE, COMPARE);
   });
 
-  test("Direct ship ask renders pinned GitHub compare link and falls back to task detail page when no message is persisted", async () => {
-    const compareHref = `https://github.com/smsunarto/bb-plugins/compare/release%2F1.0...${HEAD}`;
-    const slot = renderShipBanner(
-      makeSummary({
-        path: "direct",
-        pr: null,
-        targetBranch: "release/1.0",
-        crewBranch: "scott/direct-fix",
-      }),
-    );
-
-    const scLink = await U.findId(slot, "ship-source-control-link");
-    expect([U.attr(scLink, "data-link-kind"), U.attr(scLink, "href")]).toEqual([
-      "external",
-      compareHref,
-    ]);
-    U.hasText(scLink, "GitHub compare");
-    expect(U.attr(scLink, "title")).toBe(`Compare release/1.0...${HEAD.slice(0, 7)} on GitHub`);
-
-    const taskLink = await U.findId(slot, "ship-jump-to-review");
-    expect([U.attr(taskLink, "data-review-kind"), U.attr(taskLink, "href")]).toEqual([
-      "task",
-      "/plugins/scott-tasks/tasks/task/BBP-185",
-    ]);
-    U.hasText(taskLink, "Open task");
-    expect(taskLink.title).toContain("BBP-185");
-    expectNavigates(
-      slot,
-      [scLink, taskLink],
-      [compareHref, "/plugins/scott-tasks/tasks/task/BBP-185"],
-    );
-  });
-
-  test.each([
-    [
-      "PR ask without Source Control key shows GitHub heading (not GitHub compare)",
+  test("a PR that Source Control cannot name keeps the same link to GitHub", async () => {
+    const slot = await openShip(
       makeSummary({
         sourceControlKey: null,
         pr: { ...BASE_PR, headBranch: null, headOwner: null },
       }),
-      "pr" as const,
-      "GitHub",
-      "GitHub compare",
-      "Open PR #297 on GitHub",
-    ],
-    [
-      "direct ship shows GitHub compare heading",
-      makeSummary({ path: "direct", pr: null, sourceControlKey: null }),
-      "direct" as const,
-      "GitHub compare",
-      null,
-      `Compare main...${HEAD.slice(0, 7)} on GitHub`,
-    ],
-  ])("%s", async (_name, summary, shipPath, expectedText, absentText, expectedTitle) => {
-    const slot = renderShipBanner(summary, { itemOverrides: { shipPath } });
-    const link = await U.findId(slot, "ship-source-control-link");
-    U.hasText(link, expectedText);
-    if (absentText !== null) U.noText(link, absentText);
-    expect(U.attr(link, "title")).toBe(expectedTitle);
+    );
+    expect(U.attr(U.link(slot, "Open PR #297 on GitHub"), "href")).toBe(BASE_PR.url);
   });
 
-  test("omits the review link when task and messageSeq are absent, and omits both links when summary is unavailable", async () => {
-    const onlySc = renderShipBanner(makeSummary({ sourceControlKey: null }), {
-      itemOverrides: { task: null, messageSeq: null },
+  test("a direct ship names its target, and its diff is pinned to the reviewed commits", async () => {
+    const slot = await openShip(makeSummary({ ...DIRECT, targetBranch: "release/1.0" }));
+    expect(U.queryId(slot, "ship-pr-link")).toBeNull();
+    expect(slot.getByText("Direct to release/1.0").title).toBe(
+      `Ships directly into release/1.0 at ${HEAD.slice(0, 7)}, no pull request`,
+    );
+    U.clickBtn(slot, "View diff");
+    U.openUrls(slot, COMPARE);
+  });
+
+  test("a change nothing is known of has no links, and its answers stay", async () => {
+    const slot = await openShip(null, { ask: { task: null } });
+    expect(slot.queryAllByRole("link")).toEqual([]);
+    expect(U.answerNames()).toEqual(["Ship", "Don’t ship", "Remind me later"]);
+    U.hasText(U.byId(slot, "ship-error-reason"), "ship snapshot unavailable");
+  });
+
+  test.each([
+    ["links its task in Linear", LINEAR, "Open NEW-185 in Linear app (Ctrl-click for web)"],
+    ["whose task has no page names it without a link", null, null],
+  ])("a change %s, and keeps its own links", async (_, taskUrl, title) => {
+    const slot = await openShip(makeSummary({ ...DIRECT, taskUrl }), {
+      ask: { task: "NEW-185", taskUrl },
     });
-    await U.findId(onlySc, "ship-path-line");
-    expect(U.byId(onlySc, "ship-source-control-link")).toBeTruthy();
-    expect(U.queryId(onlySc, "ship-jump-to-review")).toBeNull();
-    cleanup();
-
-    const none = renderShipBanner(null, { itemOverrides: { task: null, messageSeq: null } });
-    // Later still closes the row, and neither ship link renders.
-    expect(await U.findBtn(none, "Remind me later")).toBeTruthy();
-    expect(U.queryId(none, "ship-source-control-link")).toBeNull();
-    expect(U.queryId(none, "ship-jump-to-review")).toBeNull();
+    const key = U.byId(slot, "captain-task-key");
+    expect(key.textContent).toBe("NEW-185");
+    const link = key.closest("a");
+    expect([U.attr(link, "href") ?? null, U.attr(link, "title") ?? null]).toEqual([taskUrl, title]);
+    U.clickBtn(slot, "View diff");
+    U.openUrls(slot, COMPARE);
   });
 });
 
-test("native task links retain the pinned compare target and name Linear", async () => {
-  const taskUrl = "https://linear.app/acme/issue/NEW-185";
-  const slot = renderShipBanner(makeSummary({ path: "direct", pr: null, taskUrl }), {
-    itemOverrides: { task: "NEW-185", taskUrl },
+describe("an update's link", () => {
+  test("opens the message in the Captain's own project, not the one beside it", async () => {
+    const slot = await openNote({ messageSeq: 42, task: "BBP-185" });
+    const link = U.byId(slot, "note-jump-to-message");
+    const href = `/projects/${CAPTAIN_PROJECT}/threads/${CAPTAIN}#msg=42`;
+    expect([U.attr(link, "data-review-kind"), U.attr(link, "href")]).toEqual(["message", href]);
+    U.hasText(link, "Open message");
+    expect(link.title).toBe("Jump to the Captain’s message");
+    fireEvent.click(link);
+    U.openUrls(slot, href);
   });
-  const link = await U.findId(slot, "ship-jump-to-review");
-  expect([U.attr(link, "href"), U.attr(link, "title")]).toEqual([
-    taskUrl,
-    "Open NEW-185 in Linear app (Ctrl-click for web)",
-  ]);
-  expect(U.attr(await U.findId(slot, "ship-source-control-link"), "href")).toContain("/compare/");
-});
 
-test("excluded native history keeps the change link without a legacy review link", async () => {
-  const slot = renderShipBanner(makeSummary({ path: "direct", pr: null, taskUrl: null }), {
-    itemOverrides: { taskUrl: null },
+  test.each([
+    ["BBP-185", {}, TASK_PAGE, "Open BBP-185 in Tasks"],
+    ["NEW-185", { taskUrl: LINEAR }, LINEAR, "Open NEW-185 in Linear app (Ctrl-click for web)"],
+  ])("opens %s until its message is known, and names where", async (task, own, href, title) => {
+    const slot = await openNote({ task, ...own });
+    const link = U.byId(slot, "note-open-task");
+    expect([U.attr(link, "data-review-kind"), U.attr(link, "href")]).toEqual(["task", href]);
+    U.hasText(link, `Open ${task}`);
+    expect(link.title).toBe(title);
   });
-  await U.findId(slot, "ship-source-control-link");
-  expect(U.queryId(slot, "ship-jump-to-review")).toBeNull();
+
+  test("is left out when neither its message nor its task has a page", async () => {
+    const slot = await openNote({ task: "NEW-185", taskUrl: null });
+    expect(slot.queryAllByRole("link")).toEqual([]);
+  });
 });

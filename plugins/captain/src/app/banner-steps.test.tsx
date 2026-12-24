@@ -87,7 +87,13 @@ const state = (status: SecretStepState["status"], interaction = "pint_key"): Sec
  * says of each bound step, and `server.progress` the ask's saved progress;
  * a test changes them as the server would, then refetches.
  */
-function render(item: AskItem, crew: QueueItem[] = [], secretSteps: SecretStepState[] = []) {
+function render(
+  item: AskItem,
+  crew: QueueItem[] = [],
+  secretSteps: SecretStepState[] = [],
+  /** Answers a move in the server's place, or refuses it. */
+  onMove?: () => Promise<StepProgress>,
+) {
   const responds: unknown[] = [];
   const server = {
     progress: item.stepProgress ?? { at: 0, outcomes: STEPS.map(() => null) },
@@ -101,6 +107,7 @@ function render(item: AskItem, crew: QueueItem[] = [], secretSteps: SecretStepSt
     rpc: {
       crew: () => ({ items: server.crew, secretSteps: server.secretSteps }),
       moveSteps: async (input: MoveInput) => {
+        if (onMove !== undefined) return { progress: await onMove() };
         const outcomes = [...server.progress.outcomes];
         if (input.mark) outcomes[input.mark.index] = input.mark.outcome as never;
         server.progress = { ...server.progress, at: input.at, outcomes };
@@ -150,51 +157,121 @@ const waitEnabled = (slot: Slot, timeout?: number) =>
 const move = (at: number, index: number, outcome: Record<string, unknown>) => [
   { askId: "a7", at, mark: { index, outcome } },
 ];
-/** Select the steps ask's tab once the queue has rendered it. */
-const openAskCard = (slot: Slot) =>
-  fireEvent.click(slot.getByRole("button", { name: "Next item" }));
+/** Each step's state in order, as the list draws it. */
+const states = () =>
+  [...document.querySelectorAll("[data-captain-steps] li")].map((step) =>
+    U.attr(step, "data-step"),
+  );
+const waitStates = (...expected: string[]) => waitFor(() => expect(states()).toEqual(expected));
+const step = (index: number) =>
+  document.querySelectorAll<HTMLElement>("[data-captain-steps] li")[index]!;
+/** The open step's title has focus, so a screen reader hears it. */
+const titleFocused = (index: number) => U.focused(step(index).querySelector("h3"));
 
 async function fillAndSend(slot: Slot, focusSend = false) {
   U.change(await slot.findByLabelText(SECRET), VALUE);
-  const send = U.btn(slot, /Send to secret request/u);
+  const send = U.btn(slot, "Send");
   if (focusSend) act(() => send.focus());
   act(() => send.click());
 }
 
-test("one step at a time: Next unlocks once done, Done focuses Next, and Back returns", async () => {
+test("the list shows every step, and only the one under way has its body and control", async () => {
+  const { slot } = render(stepsAsk());
+  await slot.findByText("Use the team account.");
+  expect(states()).toEqual(["now", "todo", "todo", "todo"]);
+  STEPS.forEach(({ title }, index) => U.hasText(step(index), title));
+  expect(U.attr(step(0), "aria-current")).toBe("step");
+  expect(slot.getByRole("region", { name: "0 of 4 steps done" })).toBeDefined();
+  // Nothing past it opens yet, so no step is skipped, and there is nothing to finish.
+  for (const index of [1, 2, 3]) expect(step(index).querySelector("button, input")).toBeNull();
+  U.noBtns(slot, "Next", "Finish");
+});
+
+test("Done and a choice move on at once, an opened page waits for Next, and a done step goes back", async () => {
   const opened = vi.spyOn(window, "open").mockReturnValue({ opener: window } as unknown as Window);
   const { slot, inputsOf } = render(stepsAsk());
-  await slot.findByText("Step 1 of 4");
-  expect(slot.getByText("Sign in to the Convex dashboard")).toBeDefined();
-  expect(slot.queryByText("Create a project named game-studio")).toBeNull();
-  const next = U.btn(slot, /Next/u);
-  expect([next.disabled, U.btn(slot, /Back/u).disabled]).toEqual([true, true]);
-
-  U.clickBtn(slot, /Open dashboard/u);
-  await U.rpcInputs(inputsOf, "moveSteps", move(0, 0, { kind: "opened" }));
+  await U.clickFound(slot, /Open dashboard/u);
   expect(opened).toHaveBeenCalledWith("https://dashboard.example.dev/login", "_blank");
-  await waitFor(() => expect(next.disabled).toBe(false));
+  // The page still has something to do on it.
+  const next = await U.findBtn(slot, "Next");
+  expect(states()).toEqual(["now", "todo", "todo", "todo"]);
+  U.hasText(step(0), "Opened");
   fireEvent.click(next);
-  await slot.findByText("Step 2 of 4");
-  expect(slot.getByText("Create a project named game-studio")).toBeDefined();
-  expect(slot.container.querySelector("[data-step-direction]")?.className).toContain(
-    "starting:translate-x-2",
-  );
-  // Focus moves to the new step's title, so a screen reader hears it.
-  await waitFor(() =>
-    expect(document.activeElement?.textContent).toBe("Create a project named game-studio"),
-  );
+  expect(states()).toEqual(["done", "now", "todo", "todo"]);
+  titleFocused(1);
 
-  // Done moves focus on to Next, so the keyboard never drops to the page.
   const done = U.btn(slot, "Done");
   act(() => done.focus());
   fireEvent.click(done);
-  await U.waitFocused(U.btn(slot, /Next/u));
-  expect((document.activeElement as HTMLButtonElement).disabled).toBe(false);
+  expect(states()).toEqual(["done", "done", "now", "todo"]);
+  titleFocused(2);
+  U.clickBtn(slot, "EU");
+  expect(states()).toEqual(["done", "done", "done", "now"]);
+  titleFocused(3);
+  await U.rpcInputs(inputsOf, "moveSteps", [
+    { askId: "a7", at: 0, mark: { index: 0, outcome: { kind: "opened" } } },
+    { askId: "a7", at: 1 },
+    { askId: "a7", at: 2, mark: { index: 1, outcome: { kind: "done" } } },
+    { askId: "a7", at: 3, mark: { index: 2, outcome: { kind: "chose", option: "EU" } } },
+  ]);
 
-  U.clickBtn(slot, /Back/u);
-  await slot.findByText("Step 1 of 4");
-  expect(slot.getByText("Opened")).toBeDefined();
+  U.clickBtn(slot, /Pick the deployment region/u);
+  expect(states()).toEqual(["done", "done", "now", "todo"]);
+  titleFocused(2);
+  expect(U.attr(U.btn(slot, "EU"), "aria-pressed")).toBe("true");
+  // The step left behind is the next one to do, so it can be opened again.
+  U.clickBtn(slot, /Paste the deploy key/u);
+  expect(states()).toEqual(["done", "done", "done", "now"]);
+});
+
+test.each([
+  ["in order", [0, 1]],
+  ["the newer one first", [1, 0]],
+] as const)(
+  "two steps finished quickly both stay done when the replies come %s",
+  async (_name, order) => {
+    const steps: Step[] = ["One", "Two", "Three"].map((title) => ({
+      title,
+      action: { kind: "confirm" },
+    }));
+    const replies = [A.deferred<StepProgress>(), A.deferred<StepProgress>()];
+    const done = { kind: "done" } as const;
+    const saved: StepProgress[] = [
+      { at: 1, outcomes: [done, null, null] },
+      { at: 2, outcomes: [done, done, null] },
+    ];
+    const { slot, inputsOf } = render(
+      stepsAsk({ at: 0, outcomes: [null, null, null] }, steps),
+      [],
+      [],
+      () => replies[inputsOf("moveSteps").length - 1]!.promise,
+    );
+    await U.clickFound(slot, "Done");
+    U.clickBtn(slot, "Done");
+    await waitFor(() => expect(inputsOf("moveSteps")).toHaveLength(2));
+    expect(states()).toEqual(["done", "done", "now"]);
+    for (const index of order) {
+      await act(async () => (replies[index]!.resolve(saved[index]!), await U.settle()));
+      expect(states()).toEqual(["done", "done", "now"]);
+      titleFocused(2);
+    }
+  },
+);
+
+test("a step the server refuses opens again with the reason, and keeps focus", async () => {
+  const { slot } = render(
+    stepsAsk({ at: 1, outcomes: [{ kind: "done" }, null, null, null] }),
+    [],
+    [],
+    () => Promise.reject(new Error("This question was already answered")),
+  );
+  const done = await U.findBtn(slot, "Done");
+  act(() => done.focus());
+  fireEvent.click(done);
+  await slot.findByText("This question was already answered");
+  expect(states()).toEqual(["done", "now", "todo", "todo"]);
+  titleFocused(1);
+  expect(U.btn(slot, "Done")).toBeDefined();
 });
 
 test.each([
@@ -232,10 +309,10 @@ test.each([
     ]);
   }
   expect(inputsOf("moveSteps")).toEqual([]);
-  expect(U.btn(slot, /Next/u).disabled).toBe(true);
+  U.noBtns(slot, "Next");
   U.clickBtn(slot, "Done");
-  await U.rpcInputs(inputsOf, "moveSteps", move(0, 0, { kind: "done" }));
-  if (!bbBrowser) await slot.findByText("Done");
+  await U.rpcInputs(inputsOf, "moveSteps", move(1, 0, { kind: "done" }));
+  expect(states()).toEqual(["done", "now", "todo", "todo"]);
 });
 
 test.each([
@@ -266,29 +343,33 @@ test("a reload resumes at the step the server saved; Already done reads Done, no
   const resumed = render(
     stepsAsk({ at: 2, outcomes: [{ kind: "opened" }, { kind: "done" }, null, null] }),
   ).slot;
-  await resumed.findByText("Step 3 of 4");
-  expect(resumed.getByText("Pick the deployment region")).toBeDefined();
-  expect(U.attr(U.btn(resumed, "EU"), "aria-pressed")).toBe("false");
+  expect(U.attr(await U.findBtn(resumed, "EU"), "aria-pressed")).toBe("false");
+  expect(states()).toEqual(["done", "done", "now", "todo"]);
   A.cleanupBannerTest();
 
   const { slot } = render(stepsAsk());
   await U.clickFound(slot, "Already done");
-  await slot.findByText("Done");
-  expect(slot.queryByText("Opened")).toBeNull();
+  expect(states()).toEqual(["done", "now", "todo", "todo"]);
+  U.clickBtn(slot, /Sign in to the Convex dashboard/u);
+  U.hasText(step(0), "Done");
+  U.noText(step(0), "Opened");
 });
 
 test("the secret box shows destination, hands value only to bound request, and Finish answers once sent", async () => {
   const { slot, calls, responds, inputsOf } = renderSent();
-  await slot.findByText("Step 4 of 4");
-  const finish = U.btn(slot, /Finish/u);
-  expect(finish.disabled).toBe(true);
   const box = (await slot.findByLabelText(SECRET)) as HTMLInputElement;
+  expect(states()).toEqual(["done", "done", "done", "now"]);
+  U.noBtns(slot, /Finish/u);
+  expect(box.type).toBe("password");
+  U.clickBtn(slot, "Show value");
+  expect(box.type).toBe("text");
+  U.clickBtn(slot, "Hide value");
   expect(box.type).toBe("password");
   expect(slot.container.querySelector("[data-captain-secret-destination]")?.textContent).toBe(
-    "Goes to Dev PC · /home/u/game-studio/.env.local. Captain never sees it.",
+    `${SECRET} goes to Dev PC · /home/u/game-studio/.env.local. Captain never sees it.`,
   );
-  // The request's own row is folded into the step: no second card for it.
-  expect(slot.queryByRole("button", { name: "Previous item" })).toBeNull();
+  // The request is folded into the step: it has no row of its own.
+  expect(document.querySelectorAll("[data-captain-item]")).toHaveLength(1);
   // Typing shortcut letters in the box neither defers nor answers.
   act(() => box.focus());
   U.focused(box);
@@ -305,8 +386,7 @@ test("the secret box shows destination, hands value only to bound request, and F
   expect(inputsOf("defer")).toEqual([]);
   expect(JSON.stringify(calls)).not.toContain(VALUE);
   expect(slot.container.innerHTML).not.toContain(VALUE);
-  await waitFor(() => expect(finish.disabled).toBe(false));
-  fireEvent.click(finish);
+  await U.clickFound(slot, "Finish");
   await U.rpcInputs(inputsOf, "finishSteps", [{ askId: "a7" }]);
 });
 
@@ -319,7 +399,7 @@ test("after hand-off and while unread, the step says checking with box disabled 
   // The box stays, emptied and disabled, until the server reads the request.
   expect(secretInput(handed.slot).value).toBe("");
   expect(secretInput(handed.slot).disabled).toBe(true);
-  expect(U.btn(handed.slot, /Finish/u).disabled).toBe(true);
+  U.noBtns(handed.slot, "Finish");
   A.cleanupBannerTest();
 
   const unread = render(stepsAsk(boundAt(3)), [secretRequest]).slot;
@@ -342,18 +422,17 @@ test("a status still checking rechecks on its own and via Retry without swapping
   const { slot, server } = renderSecret("checking");
   await slot.findByText(CHECKING);
   const form = slot.container.querySelector("[data-captain-secret-step]");
-  const actions = form?.querySelector("[data-captain-secret-actions]");
-  // Retry sits beside Send in one row, two columns on a phone: checking adds no line.
-  expect(U.btn(slot, "Retry").parentElement).toBe(actions);
-  expect(actions?.className).toContain("max-sm:grid-cols-[minmax(0,1fr)_auto]");
-  expect(actions?.className).not.toContain("max-sm:grid-cols-1");
+  const actions = form!.querySelector("[data-captain-secret-actions]")!;
+  // One button, Retry or Send, beside the box: checking adds no line and moves nothing.
+  const button = U.btn(slot, "Retry");
+  const shape = [...actions.children];
+  expect(shape.at(-1)).toBe(button);
   server.secretSteps = [state("pending")];
-  U.clickBtn(slot, "Retry");
+  fireEvent.click(button);
   await waitEnabled(slot, RECHECK_MS[0] - 500);
-  // The very same nodes, now enabled: nothing was swapped in or out.
   expect(slot.container.querySelector("[data-captain-secret-step]")).toBe(form);
-  expect(form?.querySelector("[data-captain-secret-actions]")).toBe(actions);
-  expect(actions?.children).toHaveLength(1);
+  expect([...actions.children]).toEqual(shape);
+  expect(U.btn(slot, "Send")).toBe(button);
 }, 10_000);
 
 test.each([
@@ -394,7 +473,7 @@ test.each([
 test("a new binding clears old text, and an empty value is refused before spending the request", async () => {
   const { slot, server, responds } = renderSecret("pending", EMPTY_OUTCOMES);
   await slot.findByLabelText(SECRET);
-  U.clickBtn(slot, /Send to secret request/u);
+  U.clickBtn(slot, "Send");
   await slot.findByText(/Enter a value/u);
   expect(responds).toEqual([]);
 
@@ -418,10 +497,14 @@ test.each([
   const { slot, responds } = hasBound
     ? renderSecret("pending", EMPTY_OUTCOMES, [otherRequest, secretRequest])
     : render(stepsAsk({ at: 3, outcomes: EMPTY_OUTCOMES }), [otherRequest]);
-  await slot.findByRole("button", { name: "Next item" });
-  // The request row sorts ahead of an access ask: pick the ask.
-  openAskCard(slot);
-  expect(slot.getByText(/\d \/ 2/u)).toBeDefined();
+  await U.findId(slot, "captain-needs-you");
+  // The other request keeps its own row, ahead of the question.
+  const rows = [...document.querySelectorAll("[data-captain-item]")];
+  expect(rows.map((row) => U.attr(row, "data-captain-item"))).toEqual([
+    "blocked:pint_other",
+    "ask:a7",
+  ]);
+  U.toggleRow("ask:a7");
   if (!hasBound) {
     await slot.findByText(/Waiting for the request/u);
     expect(slot.queryByLabelText(SECRET)).toBeNull();
@@ -434,19 +517,21 @@ test.each([
   }
 });
 
-test("remote progress after Next never replays the local transition", async () => {
+test("a step moved on another device shows here, and leaves focus where the user has it", async () => {
   const { slot, server } = render(stepsAsk({ at: 0, outcomes: DONE_THREE }));
-  await slot.findByText("Step 1 of 4");
-  const stepClasses = () => slot.container.querySelector("[data-step-direction]")!.className;
-  U.clickBtn(slot, /Next/u);
-  await slot.findByText("Step 2 of 4");
-  expect(stepClasses()).toContain("starting:translate-x-2");
+  await U.clickFound(slot, "Next");
+  titleFocused(1);
+  const elsewhere = document.body.appendChild(document.createElement("textarea"));
+  act(() => elsewhere.focus());
   await act(() => slot.experimental_invalidateRpc(null));
-  await U.settle(80);
-  for (const at of [2, 1]) {
+  for (const [at, expected] of [
+    [2, ["done", "done", "now", "todo"]],
+    [1, ["done", "now", "done", "todo"]],
+  ] as const) {
     server.progress = { ...server.progress, at };
     await act(() => slot.experimental_invalidateRpc(null));
-    await slot.findByText(`Step ${at + 1} of 4`);
-    expect(stepClasses()).not.toContain("starting:");
+    await waitStates(...expected);
+    U.focused(elsewhere);
   }
+  elsewhere.remove();
 });
