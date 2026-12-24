@@ -1606,6 +1606,14 @@ describe("Dismiss has a place of its own", () => {
               over.filter((each) => meet(box, each)),
               `${key}, covered`,
             ).toEqual([]);
+            // Nor does it answer for more than it shows: beside it, a click opens a row.
+            const beyond = await button.evaluate((el) => {
+              const { x, y, width: w, height: h } = el.getBoundingClientRect();
+              return [y - 2, y - 8, y + h + 2, y + h + 8].map((to) =>
+                el.contains(document.elementFromPoint(x + w / 2, to)),
+              );
+            });
+            expect(beyond, key!).toEqual([false, false, false, false]);
             // It is under the pointer that goes to it, and Ship is well away.
             await button.click({ trial: true });
             for (const each of over.filter(({ of }) => of === "Ship"))

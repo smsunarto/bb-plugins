@@ -875,10 +875,11 @@ function OpeningRow(
       {asks ? (
         // Over the task's lane in a wide row, and well clear of Ship in both. It shows for the
         // pointer and for keyboard focus, and goes at once, or it would fade out over the task's key.
-        // A phone opens the row instead, and no finger presses it while it is unseen.
+        // A phone opens the row instead, and no finger presses it while it is unseen. The kit would
+        // spread its target over the title and the next row, so that is off.
         <span className="pointer-events-none absolute end-24 bottom-1.5 flex items-center max-md:bottom-2 @lg:inset-y-0 @lg:end-49 @lg:w-23.5 @max-lg:pointer-coarse:hidden">
           {dismiss(
-            "pointer-events-auto opacity-0 transition-none any-pointer-coarse:pointer-events-none any-pointer-coarse:group-hover/item:pointer-events-auto group-hover/item:opacity-100 group-has-focus-visible/item:opacity-100 @max-lg:h-4 @lg:-ms-2.5",
+            "pointer-events-auto opacity-0 transition-none after:hidden any-pointer-coarse:pointer-events-none any-pointer-coarse:group-hover/item:pointer-events-auto group-hover/item:opacity-100 group-has-focus-visible/item:opacity-100 @max-lg:h-4 @lg:-ms-2.5",
           )}
         </span>
       ) : null}
