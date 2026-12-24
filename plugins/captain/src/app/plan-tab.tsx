@@ -21,7 +21,7 @@ import {
   TapButton,
   useDismiss,
 } from "./banner-dismiss.tsx";
-import { PROSE } from "./banner-tokens.ts";
+import { PROSE, SMALL_BOX } from "./banner-tokens.ts";
 import { bannerTitle, isPlanAsk, keepFocusIn, sendingText, useNow } from "./item-controls.tsx";
 import { ItemText } from "./item-text.tsx";
 import { PlanAnswers, useItemUi } from "./open-item.tsx";
@@ -115,7 +115,7 @@ function Plan(props: { captainId: string; item: AskItem; open: boolean; refetch:
           {answers ? (
             <DismissButton
               of={item.task ?? item.text}
-              className="-my-2 -me-2.5"
+              className={cn(SMALL_BOX, "h-6 -me-2.5")}
               onDismiss={() => {
                 keepFocusIn(root);
                 void dismiss(item);
