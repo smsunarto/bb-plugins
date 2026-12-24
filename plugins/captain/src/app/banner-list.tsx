@@ -662,12 +662,8 @@ function Row(props: RowProps) {
         <SentRow item={item} sent={sent} />
       ) : open ? (
         <OpenHead {...shown} />
-      ) : item.kind === "ask" && isShipAsk(item) ? (
-        <ShipRow {...shown} item={item} />
-      ) : item.kind === "blocked" || (item.kind === "health" && item.action !== null) ? (
-        <ActionRow {...shown} item={item} />
       ) : (
-        <PlainRow {...shown} />
+        <ClosedRow {...shown} />
       )}
       {open ? (
         <div id={body} className="flex min-w-0 flex-col gap-3">
@@ -682,6 +678,15 @@ function Row(props: RowProps) {
   );
 }
 type ShownRow = RowProps & { body: string };
+
+/** A row by what can be done from it: ship the change, take the one way forward, or just open it. */
+function ClosedRow(props: ShownRow) {
+  const { item } = props;
+  if (item.kind === "ask" && isShipAsk(item)) return <ShipRow {...props} item={item} />;
+  if (item.kind === "blocked" || (item.kind === "health" && item.action !== null))
+    return <ActionRow {...props} item={item} />;
+  return <PlainRow {...props} />;
+}
 
 const glyph = (item: QueueItem, tone = bannerIcon(item).tone) => (
   <Icon name={bannerIcon(item).name} aria-hidden className={cn("size-3.5 shrink-0", tone)} />
