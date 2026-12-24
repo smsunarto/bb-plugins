@@ -56,7 +56,11 @@ export function NoteFooter({
       data-captain-answer-row=""
       className="flex min-w-0 items-center gap-1.5 max-sm:grid max-sm:w-full max-sm:grid-cols-2 max-sm:gap-1"
     >
-      <DismissButton onDismiss={() => onDismiss(item.id)} />
+      <DismissButton
+        of={item.text}
+        className="h-7 max-sm:w-full"
+        onDismiss={() => onDismiss(item.id)}
+      />
       {link === null ? (
         // The link's height on a phone, where it gets its own cell.
         <span aria-hidden data-note-link-slot="" className="max-sm:h-8" />

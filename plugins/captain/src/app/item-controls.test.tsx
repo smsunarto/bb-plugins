@@ -144,15 +144,13 @@ test("opening and closing a row keeps focus on the button that does it", async (
   }
 });
 
-/** Dismiss and Remind me later over a server that drops the item, with `left` others behind it. */
+/** Remind me later over a server that drops the item, with `left` others behind it. */
 async function openWith(left: number) {
   const items = [plan, ...[second].slice(0, left)] as QueueItem[];
-  const drop = () => void items.shift();
   const view = A.renderCaptainBanner(banner, {
     asks: () => [...items],
     rpc: {
-      dismiss: () => (drop(), { dismissedAt: Date.now() }),
-      defer: () => (drop(), { snoozedUntil: null, skipOrder: null }),
+      defer: () => (items.shift(), { snoozedUntil: null, skipOrder: null }),
     },
   });
   await U.findId(view.slot, "captain-needs-you");
@@ -162,17 +160,12 @@ async function openWith(left: number) {
 const gone = () =>
   waitFor(() => expect(document.querySelector(`[data-captain-item="${plan.key}"]`)).toBeNull());
 
-test.each([
-  { name: "Dismiss", line: /^Dismiss/u, method: "dismiss", left: 1 },
-  { name: "Dismiss", line: /^Dismiss/u, method: "dismiss", left: 0 },
-  { name: "a time", line: /^In 1 hour/u, method: "defer", left: 1 },
-  { name: "a time", line: /^In 1 hour/u, method: "defer", left: 0 },
-])("picking $name from the menu keeps focus in the banner, with $left left", async (each) => {
-  const { inputsOf } = await openWith(each.left);
-  U.pickLater(U.row(plan.key), each.line);
+test.each([1, 0])("a time from the menu keeps focus in the banner, with %i left", async (left) => {
+  const { inputsOf } = await openWith(left);
+  U.pickLater(U.row(plan.key), /^In 1 hour/u);
   await gone();
   await waitFor(focusInBanner);
-  expect(inputsOf(each.method)).toHaveLength(1);
+  expect(inputsOf("defer")).toHaveLength(1);
 });
 
 test("snoozing from Pick a time keeps focus in the banner", async () => {
@@ -185,23 +178,35 @@ test("snoozing from Pick a time keeps focus in the banner", async () => {
   expect(inputsOf("defer")).toHaveLength(1);
 });
 
-test("Got it on a blocker keeps focus in the banner, down to All clear", async () => {
+test("Dismiss moves focus to the next item, then the one before, down to All clear", async () => {
   const blockers = ["n1", "n2", "n3"].map((id) =>
     A.makeNote({ id, noteKind: "blocker", text: `Blocker ${id}` }),
   );
   const { slot, inputsOf } = A.renderCaptainBanner(banner, {
     notes: () => [...blockers],
-    rpc: { dismiss: () => (blockers.shift(), { dismissedAt: Date.now() }) },
+    rpc: {
+      dismiss: ({ key }: { key: string }) => {
+        blockers.splice(
+          blockers.findIndex((note) => note.key === key),
+          1,
+        );
+        return { dismissedAt: Date.now() };
+      },
+    },
   });
   const card = await U.findId(slot, "captain-needs-you");
-  for (const id of ["n1", "n2", "n3"]) {
-    if (U.openKey() !== `note:${id}`) U.toggleRow(`note:${id}`);
-    const gotIt = U.btn(card, "Got it");
-    act(() => gotIt.focus());
-    fireEvent.click(gotIt);
-    await waitFor(() => expect(card.querySelector(`[data-captain-item="note:${id}"]`)).toBeNull());
-    U.focused(card);
-  }
+  const gone = (key: string) => waitFor(() => expect(rowOf(key)).toBeNull());
+  const rowOf = (key: string) => card.querySelector(`[data-captain-item="${key}"]`);
+  U.toggleRow("note:n2");
+  U.dismiss("note:n2");
+  await gone("note:n2");
+  // The next one's title, never its Dismiss: a second press must not take that one off too.
+  U.focused(U.row("note:n3").querySelector("button[aria-expanded]"));
+  U.dismiss("note:n3");
+  await gone("note:n3");
+  // The one left opened by itself, so there is no button to its title.
+  U.focused(U.row("note:n1").querySelector("h3"));
+  U.dismiss("note:n1");
   await waitFor(() => U.hasText(card, "All clear"));
   U.focused(card);
   expect(inputsOf("dismiss")).toHaveLength(3);

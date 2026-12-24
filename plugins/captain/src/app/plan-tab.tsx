@@ -13,13 +13,20 @@ import { surface } from "@bb-plugins/ui/surface";
 import { cn } from "@bb-plugins/ui/utils";
 import { useMemo, useState } from "react";
 import { age, isSending, type AskItem } from "../contract/queue.ts";
-import { ErrorAlert, StillSkeleton, TapButton } from "./banner-dismiss.tsx";
+import {
+  DismissButton,
+  DismissRefusalBar,
+  ErrorAlert,
+  StillSkeleton,
+  TapButton,
+  useDismiss,
+} from "./banner-dismiss.tsx";
 import { PROSE } from "./banner-tokens.ts";
-import { isPlanAsk, sendingText, useNow } from "./item-controls.tsx";
+import { bannerTitle, isPlanAsk, keepFocusIn, sendingText, useNow } from "./item-controls.tsx";
 import { ItemText } from "./item-text.tsx";
 import { PlanAnswers, useItemUi } from "./open-item.tsx";
 import { planAskId } from "./plan-tab-id.ts";
-import { useCaptainMutation, useCaptainQuery } from "./rpc-hooks.ts";
+import { useCaptainQuery } from "./rpc-hooks.ts";
 
 export function PlanTab({
   threadId,
@@ -46,7 +53,12 @@ export function PlanTab({
       className="@container flex h-full min-h-0 min-w-0 flex-col text-sm [--captain-page-image-max:28rem]"
     >
       {plan !== undefined ? (
-        <Plan captainId={threadId} item={plan} open={live !== undefined && !isSending(live)} />
+        <Plan
+          captainId={threadId}
+          item={plan}
+          open={live !== undefined && !isSending(live)}
+          refetch={() => void asks.refetch()}
+        />
       ) : asks.data !== undefined ? (
         <EmptyState message="This plan no longer waits for you." className="m-4" />
       ) : asks.error !== null ? (
@@ -73,13 +85,19 @@ export function PlanTab({
 
 const noop = () => {};
 
-function Plan(props: { captainId: string; item: AskItem; open: boolean }) {
-  const { captainId, item, open } = props;
+function Plan(props: { captainId: string; item: AskItem; open: boolean; refetch: () => void }) {
+  const { captainId, item, refetch } = props;
   const [root, setRoot] = useState<HTMLElement | null>(null);
   const covers = useIsCompactViewport();
   const now = useNow([]);
   const state = useItemUi(item.key);
-  const { mutate: dismiss } = useCaptainMutation("dismiss");
+  const items = useMemo(() => [item], [item]);
+  const { dismiss, refused, shown } = useDismiss(captainId, items, {
+    labelOf: bannerTitle,
+    refetch,
+  });
+  const open = props.open && shown.length > 0;
+  const answers = covers && open;
   return (
     <>
       <div
@@ -87,12 +105,24 @@ function Plan(props: { captainId: string; item: AskItem; open: boolean }) {
         tabIndex={-1}
         className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-6 py-5 outline-none [scrollbar-width:none] @max-md:px-4 [&::-webkit-scrollbar]:hidden"
       >
-        <h2
-          title={item.text}
-          className="m-0 truncate text-base font-semibold tracking-tight text-foreground"
-        >
-          {item.text}
-        </h2>
+        <div className="flex min-w-0 items-center gap-1.5">
+          <h2
+            title={item.text}
+            className="m-0 min-w-0 flex-1 truncate text-base font-semibold tracking-tight text-foreground"
+          >
+            {item.text}
+          </h2>
+          {answers ? (
+            <DismissButton
+              of={item.task ?? item.text}
+              className="-my-2 -me-2.5"
+              onDismiss={() => {
+                keepFocusIn(root);
+                void dismiss(item);
+              }}
+            />
+          ) : null}
+        </div>
         <div className="flex min-w-0 items-center gap-3 pt-0.5 pb-4 text-xs text-muted-foreground">
           {item.task === null ? null : (
             <span className="min-w-0 truncate font-mono text-2xs" title={item.task}>
@@ -111,17 +141,13 @@ function Plan(props: { captainId: string; item: AskItem; open: boolean }) {
           <ItemText captainId={captainId} content={item.detail} className={PROSE} />
         </div>
       </div>
-      {covers && open ? (
+      {covers ? <DismissRefusalBar refused={refused} /> : null}
+      {answers ? (
         <PlanAnswers
           {...{ captainId, item, now, root, state }}
           taskUrlOf={() => undefined}
           onSeen={noop}
           onAnswered={noop}
-          onDismiss={() =>
-            void dismiss({ captainId, key: item.key }).catch((error: Error) =>
-              state.patch({ error: error.message }),
-            )
-          }
           focusReturnRef={noop}
           className={cn(
             surface.divider,

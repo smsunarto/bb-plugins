@@ -379,12 +379,18 @@ export function useItemCommands(
   // Mark the cached ask answered before the server replies, except when retrying. A refused
   // answer opens again as it was: a typed one is kept as the item's draft.
   const retry = useCaptainMutation("retryObligation");
-  const resolve = useCaptainMutation("resolveAsk", ({ askId, answer }, cache) => {
-    if (answer === undefined) return;
-    cache.update("asks", { captainId }, (cur) => ({
+  const answered =
+    (askId: string, answer: string) =>
+    <T extends QueueItem>(cur: { items: T[] }) => ({
       items: cur.items.map((i) => (i.kind === "ask" && i.id === askId ? { ...i, answer } : i)),
-    }));
+    });
+  const resolve = useCaptainMutation("resolveAsk", ({ askId, answer }, cache) => {
+    if (answer !== undefined) cache.update("asks", { captainId }, answered(askId, answer));
   });
+  // The server words the real answer, from what each step came to.
+  const finishing = useCaptainMutation("finishSteps", ({ askId }, cache) =>
+    cache.update("asks", { captainId }, answered(askId, "Finished")),
+  );
   const defer = useDefer(captainId);
   const fail = (failure: unknown) => setError((failure as Error).message);
   /**
@@ -417,6 +423,12 @@ export function useItemCommands(
     retryWake: (obligationKind: "report" | "routine", obligationId: string) =>
       void retry.mutate({ captainId, obligationKind, obligationId }).catch(fail),
     answer,
+    /** Answer a steps ask whose every step is done. */
+    finish: (askId: string) => {
+      keepFocusIn(root);
+      setError(null);
+      void finishing.mutate({ askId }).catch(fail);
+    },
     /** Snooze the item on show until `until`; an hour when omitted. */
     later: (until?: number) => runDefer((itemKey) => defer.later(itemKey, until)),
     fail,

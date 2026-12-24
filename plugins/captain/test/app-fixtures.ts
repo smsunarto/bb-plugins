@@ -542,6 +542,9 @@ const checkText = (node: Node, parts: Name[], want: boolean) => {
   }
 };
 
+/** How far `ui.dismiss` has moved the clock on, so each press is later than the last. */
+let clockAhead = 0;
+
 export const ui = {
   undoNode: (root: ParentNode = document) => root.querySelector("[data-captain-undo]"),
   btn: (r: Root, name: Name) => qOf(r).getByRole("button", { name }) as HTMLButtonElement,
@@ -614,6 +617,22 @@ export const ui = {
     fireEvent.click(
       ui.row(key).querySelector("button[aria-expanded]") ?? expect.fail(`${key} does not toggle`),
     ),
+  /** An item's own Dismiss, on its row or beside its open title. */
+  dismissBtn: (key: string): HTMLButtonElement => {
+    const button = ui.row(key).querySelector<HTMLButtonElement>("[data-captain-dismiss]");
+    expect(button?.textContent).toBe("Dismiss");
+    return button!;
+  },
+  /** Presses an item's Dismiss, long enough after the rows last moved to count. */
+  dismiss: (key: string) => {
+    const button = ui.dismissBtn(key);
+    clockAhead += 1_000;
+    const at = Date.now() + clockAhead;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(at);
+    act(() => button.focus());
+    fireEvent.click(button);
+    clock.mockRestore();
+  },
   /** Shows one of the banner's lists. Radix's tabs listen for the press, not the click. */
   pickTab: (r: Root, name: Name) =>
     fireEvent.mouseDown(qOf(r).getByRole("tab", { name }), { button: 0 }),

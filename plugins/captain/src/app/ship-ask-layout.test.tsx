@@ -250,7 +250,7 @@ describe("an opened ship question", () => {
     expect(U.buttonNames(answers)).toEqual(["Ship", "Don’t ship", "Remind me later"]);
     // The clock is an icon: its name and its tooltip say what it does.
     const later = U.btn(slot, "Remind me later");
-    expect([later.textContent, later.title]).toEqual(["", "Remind me later, or dismiss"]);
+    expect([later.textContent, later.title]).toEqual(["", "Remind me later"]);
     for (const link of [U.byId(slot, "ship-pr-link"), U.btn(slot, "View diff")])
       expect(answers.contains(link)).toBe(false);
     // Shift-click opens the answer box with the option in it, in place of the answers. What the

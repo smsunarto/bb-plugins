@@ -183,17 +183,17 @@ const STEP_MARK = {
 const STEP_LINE = "flex min-h-7 w-full min-w-0 items-center gap-3 text-start text-sm";
 
 /**
- * The list for one steps ask. `later` is the banner's Remind me later and
- * `onDismiss` its Dismiss (none in the Overview); `onError` shows a refusal
- * under the item (never with a secret in it).
+ * The list for one steps ask. `later` is the surface's Remind me later and `finish` sends the
+ * answer once every step is done; `onError` shows a refusal under the item (never with a secret
+ * in it).
  */
 export function GuidedSteps(props: {
   item: StepsAsk;
   later: (until?: number) => void;
-  onDismiss?: () => void;
+  finish: (askId: string) => void;
   onError: (message: string | null) => void;
 }) {
-  const { item, later, onDismiss, onError } = props;
+  const { item, later, finish, onError } = props;
   const { steps } = item;
   const { progress, move: show } = useProgress(item);
   const at = Math.min(progress.at, steps.length - 1);
@@ -204,8 +204,6 @@ export function GuidedSteps(props: {
   /** The first step not done yet: nothing past it opens, so none is skipped. */
   const reach = steps.findIndex((_, index) => outcomeOf(index) === null);
   const move = useCaptainMutation("moveSteps");
-  const finish = useCaptainMutation("finishSteps");
-  const [busy, setBusy] = useState(false);
   // The user's own move takes focus to the opened step's title; a refresh does not.
   const moved = useRef(false);
   const focusTitle = (node: HTMLElement | null) => {
@@ -259,17 +257,6 @@ export function GuidedSteps(props: {
   const go = (to: number) => {
     moved.current = true;
     void save({ at: to });
-  };
-  const onFinish = async () => {
-    setBusy(true);
-    onError(null);
-    try {
-      await finish.mutate({ askId: item.id });
-    } catch (error) {
-      onError((error as Error).message);
-    } finally {
-      setBusy(false);
-    }
   };
   // Set when a local submit took focus with it; spent once the step is done.
   const refocus = useRef(false);
@@ -405,15 +392,13 @@ export function GuidedSteps(props: {
             primary={last}
             variant={last ? "default" : "outline"}
             icon="Check"
-            disabled={busy}
-            onClick={() => void onFinish()}
+            onClick={() => finish(item.id)}
           >
-            {busy ? "Finishing…" : "Finish"}
+            Finish
           </StepButton>
         ) : null}
         <SnoozeMenu
           onSnooze={later}
-          onDismiss={onDismiss}
           trigger={
             <StepButton
               variant="ghost"
@@ -421,7 +406,7 @@ export function GuidedSteps(props: {
               icon="Clock"
               className={cn(TEXT_ACTION_PRESS, !complete && "-ms-3")}
               aria-label="Remind me later"
-              title={onDismiss ? "Remind me later, or dismiss" : "Remind me later"}
+              title="Remind me later"
               data-captain-snooze=""
             >
               Later

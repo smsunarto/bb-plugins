@@ -1156,6 +1156,8 @@ const readLanes = (page: Page): Promise<RowLanes[]> =>
       const ends = [
         ...li.querySelectorAll("button:not([aria-expanded]), a:not(:has([data-captain-title]))"),
       ]
+        // Dismiss shows for the pointer alone, over the task's lane.
+        .filter((el) => getComputedStyle(el).opacity !== "0")
         .map((el) => el.getBoundingClientRect())
         .filter((box) => box.width > 0);
       const chevron = li.querySelector('[data-icon="ChevronRight"]')?.getBoundingClientRect();
@@ -1479,6 +1481,152 @@ describe("an open item's answers stay in view", () => {
     },
     60_000,
   );
+});
+
+/** Boxes that share any ground, a rounding pixel aside. */
+const meet = (a: Box, b: Box) =>
+  a.x < b.x + b.width - 0.5 &&
+  b.x < a.x + a.width - 0.5 &&
+  a.y < b.y + b.height - 0.5 &&
+  b.y < a.y + a.height - 0.5;
+type Box = { x: number; y: number; width: number; height: number };
+
+describe("Dismiss has a place of its own", () => {
+  test.each<[string, Queue, string]>([
+    ["a question", { asks: [decision] }, decision.key],
+    ["access", { asks: [F.access] }, F.access.key],
+    ["an improvement", { asks: [F.improve] }, F.improve.key],
+    ["a plan", { asks: [{ ...F.plan, detail: LONG_TEXT }] }, F.plan.key],
+    ["guided steps", { asks: [F.steps] }, F.steps.key],
+    ["a ship question", { asks: [ship] }, ship.key],
+    ["a crew thread's form", { crew: [F.sudo] }, F.sudo.key],
+    ["a Captain problem", { asks: [health] }, health.key],
+    ["a blocker", { notes: [F.note("n3", "blocker")] }, "note:n3"],
+    ["an update", { notes: [F.note("n1", "answer")] }, "note:n1"],
+    ["one of many", EVERY_KIND, ship.key],
+  ])(
+    "beside the open title: %s",
+    async (_, queue, key) => {
+      const { body, style } = await openMarkup(queue, key, undefined, {
+        ...A.imageRpc,
+        ...reviews,
+      });
+      for (const size of [
+        [1280, 900],
+        [390, 844],
+        [320, 568],
+      ] as const) {
+        const at = size.join("×");
+        await inThread(body, style, size, async (page) => {
+          await scrollItem(page, "nearest");
+          const row = page.locator("[data-captain-item][data-open]");
+          const button = row.locator("[data-captain-dismiss]").first();
+          const box = (await button.boundingBox())!;
+          const view = (await page.locator("[data-captain-body]").boundingBox())!;
+          expect(await button.textContent(), at).toBe("Dismiss");
+          expect(box.y, `${at}, in view as it opens`).toBeGreaterThanOrEqual(view.y);
+          expect(box.y + box.height, at).toBeLessThanOrEqual(view.y + view.height);
+          const title = (await row.locator("[data-captain-title]").boundingBox())!;
+          expect(meet(box, title), `${at}, over the title`).toBe(false);
+          const chevron = row.locator('[data-icon="ChevronUp"]').first();
+          if ((await row.locator("button[data-captain-toggle]").count()) > 0) {
+            const mark = (await chevron.boundingBox())!;
+            expect(mark.x, at).toBeGreaterThan(box.x + box.width);
+            // A finger that closes the row has 44px beside Dismiss to do it in.
+            if (size[0] < 768)
+              expect(view.x + view.width - box.x - box.width, at).toBeGreaterThanOrEqual(43.5);
+          }
+          // No answer is within a finger's width of it.
+          for (const answer of await row.locator("[data-captain-answers] button").all()) {
+            const other = (await answer.boundingBox())!;
+            expect(other.y - box.y - box.height, at).toBeGreaterThanOrEqual(8);
+          }
+        });
+      }
+    },
+    60_000,
+  );
+
+  test.each([720, 511, BANNER, 288])(
+    "on a closed row %ipx wide, for the pointer: nothing moves, wraps or is covered",
+    async (width) => {
+      await withRenderedPage(
+        {
+          viewport: { width: width < 500 ? width + 32 : 1280, height: 1600 },
+          touch: false,
+          html: pageHtml(css + TOUCH_TYPE, drawn("banner: every kind, closed"), width),
+        },
+        async (page) => {
+          page.setDefaultTimeout(5_000);
+          // The whole list, so no row waits under the fold.
+          await page.addStyleTag({
+            content: `[data-captain-review], [data-captain-body] { max-height: none !important }
+              button[aria-label^="Show all"] { display: none !important }`,
+          });
+          const rows = page.locator("[data-captain-item]:not(:has([data-captain-sent]))");
+          expect(await rows.count()).toBeGreaterThan(8);
+          for (const row of await rows.all()) {
+            const key = await row.getAttribute("data-captain-item");
+            // The words and buttons on show, and where each stands.
+            const read = () =>
+              row.evaluate((li) => {
+                // From the row itself: the list may scroll to bring it under the pointer.
+                const { top } = li.getBoundingClientRect();
+                return [...li.querySelectorAll("*")]
+                  .map((el, nth) => {
+                    const { x, y, width: w, height } = el.getBoundingClientRect();
+                    const { visibility } = getComputedStyle(el);
+                    const counts =
+                      el.matches("button, [data-captain-title], [title], [data-icon]") &&
+                      !el.matches("[data-captain-toggle], [data-captain-dismiss]") &&
+                      visibility !== "hidden" &&
+                      w > 0;
+                    return { nth, of: el.textContent, x, y: y - top, width: w, height, counts };
+                  })
+                  .filter(({ counts }) => counts);
+              });
+            const button = row.locator("[data-captain-dismiss]");
+            const opacity = () => button.evaluate((el) => getComputedStyle(el).opacity);
+            await page.mouse.move(0, 1500);
+            expect(await opacity(), `${key}, at rest`).toBe("0");
+            const rest = await read();
+            const height = (await row.boundingBox())!.height;
+            await row.hover({ position: { x: 40, y: 12 } });
+            expect(await opacity(), key!).toBe("1");
+            const over = await read();
+            expect((await row.boundingBox())!.height, key!).toBe(height);
+            for (const each of over) {
+              const before = rest.find(({ nth }) => nth === each.nth);
+              // What a ready change alone gains: its clock and Don’t ship.
+              if (before !== undefined) expect(each, key!).toEqual(before);
+            }
+            const at = (await button.boundingBox())!;
+            const box = { ...at, y: at.y - (await row.boundingBox())!.y };
+            expect(
+              over.filter((each) => meet(box, each)),
+              `${key}, covered`,
+            ).toEqual([]);
+            // It is under the pointer that goes to it, and Ship is well away.
+            await button.click({ trial: true });
+            for (const each of over.filter(({ of }) => of === "Ship"))
+              expect(each.x - box.x - box.width, key!).toBeGreaterThanOrEqual(24);
+          }
+        },
+      );
+    },
+    60_000,
+  );
+
+  test("a phone's closed row leaves it to the open one, except an update", async () => {
+    const shown = (name: string) =>
+      onPhone(drawn(`banner: ${name}`), BANNER, async (page) => {
+        const buttons = await page.locator("[data-captain-dismiss]").all();
+        expect(buttons.length).toBeGreaterThan(1);
+        return Promise.all(buttons.map((each) => each.isVisible()));
+      });
+    expect(new Set(await shown("every kind, closed"))).toEqual(new Set([false]));
+    expect(new Set(await shown("updates, closed"))).toEqual(new Set([true]));
+  }, 60_000);
 });
 
 const troubled = (over: Partial<ShipSummary>): Overrides => ({

@@ -22,10 +22,17 @@ const PLAN = A.makeAsk({
   task: "BBP-147",
 });
 
-function renderTab(params: unknown, o: { compact?: boolean; asks?: () => QueueItem[] } = {}) {
+function renderTab(
+  params: unknown,
+  o: {
+    compact?: boolean;
+    asks?: () => QueueItem[];
+    rpc?: Record<string, (...args: never[]) => unknown>;
+  } = {},
+) {
   const slot = A.renderCaptainSlot(planTab, { threadId: A.CAPTAIN, environment: null, params }, {
     pluginId: "captain",
-    rpc: A.buildBannerRpc({ asks: o.asks ?? [PLAN] }) as never,
+    rpc: A.buildBannerRpc({ asks: o.asks ?? [PLAN], rpc: o.rpc }) as never,
     ...(o.compact && {
       wrapper: ({ children }: { children: React.ReactNode }) => (
         <CompactViewportOverrideProvider isCompactViewport>
@@ -44,7 +51,7 @@ test("the tab shows the plan its opener named, and leaves the answers to the ban
   slot.getByRole("heading", { name: PLAN.text });
   U.hasText(slot.container, "BBP-147");
   U.noText(slot.container, "Another plan.");
-  U.noBtns(slot, "Approve", "Hold");
+  U.noBtns(slot, "Approve", "Hold", /^Dismiss/u);
 });
 
 test("where the tab covers the thread, as on a phone, it takes the answer itself", async () => {
@@ -52,6 +59,26 @@ test("where the tab covers the thread, as on a phone, it takes the answer itself
   const slot = renderTab({ askId: "a3" }, { compact: true });
   await U.clickFound(slot, "Approve");
   await U.expectRpc(slot, "resolveAsk", [{ askId: "a3", answer: "Approve" }]);
+  restore();
+});
+
+test("on a phone the tab dismisses the plan beside its title, and a refusal brings that back", async () => {
+  const restore = A.mockMatchMedia(true);
+  const reply = A.deferred<never>();
+  const slot = renderTab({ askId: "a3" }, { compact: true, rpc: { dismiss: () => reply.promise } });
+  const button = await U.findBtn(slot, "Dismiss BBP-147");
+  U.follows(button, U.btn(slot, "Approve"));
+  act(() => button.focus());
+  act(() => button.click());
+  await U.expectRpc(slot, "dismiss", [{ captainId: A.CAPTAIN, key: PLAN.key }]);
+  // It leaves at once, with its answers; the text stays for whoever is reading it.
+  U.noBtns(slot, /^Dismiss/u, "Approve");
+  slot.getByText(PLAN.detail!);
+  expect(slot.container.contains(document.activeElement)).toBe(true);
+  reply.reject(new Error("a3 was already answered"));
+  await U.findBtn(slot, "Dismiss BBP-147");
+  U.hasText(slot.container, `Couldn't dismiss ${PLAN.text}: a3 was already answered`);
+  expect(U.inputsOf(slot, "resolveAsk")).toEqual([]);
   restore();
 });
 

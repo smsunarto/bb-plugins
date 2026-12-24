@@ -132,7 +132,15 @@ Run `bb captain --help` for every option. Every command takes `--json`.
 
 ## Dismiss
 
-Dismiss is the last entry of an item's Later menu; a blocker has **Got it** instead, and an update leaves on its own. What it does depends on the item:
+Every item in the banner has a **Dismiss** button, apart from its answers and quieter than them:
+
+- **Open:** beside the title, for every kind of item. A plan has it beside the title in its tab too, where the tab covers the banner, as on a phone.
+- **A closed row in Needs you:** it shows while the pointer or keyboard focus is on the row. On a phone, open the row first.
+- **A closed row in Updates:** always. An update also leaves on its own.
+
+On a closed row, a click or Space dismisses. Enter does not, so a row just reached by keyboard is not lost, and neither does a click within half a second of the rows moving. An item whose answer is being sent has no Dismiss.
+
+What it does depends on the item:
 
 - **An ask** (decision, ship, access, improve, plan or guided steps) closes as dismissed: "not now", never an answer. It is stored as the `Dismissed` answer by `user` with its own `dismissedAt`, so a typed answer of the same word stays an ordinary answer. `ask show` reports it as `dismissed`. A dismissed ship ask is never Ship approval, and no later answer is taken on it.
 - **A crew row** (a crew thread's pending approval, question, form, secret or sudo request) is only hidden. Captain never answers, denies or cancels the interaction; the crew thread's own form still works. The dismissal is keyed to the interaction's id: it holds while that interaction stays pending, however its request changes, and a new interaction shows as usual.

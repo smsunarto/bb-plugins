@@ -1,10 +1,5 @@
 import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
-import {
-  BorderedButton,
-  Button,
-  CompactButton,
-  borderedButtonVariants,
-} from "@bb-plugins/ui/button";
+import { Button, CompactButton, borderedButtonVariants } from "@bb-plugins/ui/button";
 import { Icon } from "@bb-plugins/ui/icon";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { surface } from "@bb-plugins/ui/surface";
@@ -132,18 +127,29 @@ export const NOTE_LINK = cn(
   "no-underline",
 );
 
-export const DismissButton = ({ onDismiss }: { onDismiss: () => void }) => (
-  <BorderedButton
-    type="button"
-    size="sm"
-    variant="outline"
-    className={NOTE_ACTION}
+/** Takes one item off the banner without an answer. Quieter than any answer, wherever it stands. */
+export const DismissButton = ({
+  of,
+  onDismiss,
+  className,
+  ...rest
+}: Pick<ComponentProps<typeof BannerButton>, "className" | "onKeyDown"> & {
+  /** The item, in the few words that tell it from the others on show. */
+  of: string;
+  onDismiss: () => void;
+}) => (
+  <BannerButton
+    action
+    tone="muted"
+    className={cn("px-2.5 text-xs", className)}
+    aria-label={`Dismiss ${of}`}
+    title="Take this off the banner"
     data-captain-dismiss=""
     onClick={onDismiss}
+    {...rest}
   >
-    <Icon name="Check" aria-hidden data-icon="inline-start" className="size-3.5!" />
-    <span title="Take this off the banner">Dismiss</span>
-  </BorderedButton>
+    Dismiss
+  </BannerButton>
 );
 
 /** Hide in-flight items across every view, even if a read refreshes during the send. */

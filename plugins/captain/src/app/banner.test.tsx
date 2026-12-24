@@ -379,7 +379,7 @@ test("an opened item's task link and age follow its title, and each option's det
     { ...decision, optionDetails: ["Shared across workers", null, null] },
   ]);
   const meta = U.byId(slot, "captain-meta");
-  expect(meta.parentElement?.previousElementSibling?.textContent).toBe("Pick the cache backend");
+  U.follows(slot.getByRole("heading", { name: "Pick the cache backend" }), meta);
   U.hasText(meta, "PLUG-8", "40m ago");
   expect(U.byId(slot, "captain-task-key").closest("a")).toBeTruthy();
   const answers = card.querySelector("[data-captain-answers]")!;
@@ -393,23 +393,22 @@ test("an opened item's task link and age follow its title, and each option's det
   expect(redis.title).toContain("Redis — Shared across workers");
 });
 
-test("answers and Later use plain labels, and Dismiss is the last thing in Later's menu", async () => {
-  const { slot, inputsOf } = await renderCard();
+test("answers and Later use plain labels, and Later's menu holds only times", async () => {
+  const { slot } = await renderCard();
   ["Redis", "SQLite", "No cache"].forEach((name) => {
     const button = U.btn(slot, new RegExp(name, "u"));
     expect(button.textContent).not.toMatch(/\d/u);
   });
-  U.noBtns(slot, "Skip", "Dismiss");
+  U.noBtns(slot, "Skip");
   const later = U.btn(slot, "Remind me later");
-  expect(later.title).toBe("Remind me later, or dismiss");
+  expect(later.title).toBe("Remind me later");
   expect(later.textContent).toBe("Later");
   act(() => later.focus());
   U.key(later, "Enter");
-  const dismiss = within(document.body).getAllByRole("menuitem").at(-1)!;
-  expect(dismiss.textContent).toBe("Dismiss");
-  fireEvent.click(dismiss);
-  await U.rpcInputs(inputsOf, "dismiss", [{ captainId: CAPTAIN, key: "ask:a1" }]);
-  expect(inputsOf("defer")).toEqual([]);
+  const lines = within(document.body).getAllByRole("menuitem");
+  expect(lines.length).toBeGreaterThan(4);
+  expect(lines.at(-1)!.textContent).toBe("Pick a time…");
+  expect(lines.filter((line) => /dismiss/iu.test(line.textContent ?? ""))).toEqual([]);
 });
 
 test("Other… answers in words without firing shortcuts; an ask already answered offers no answers", async () => {

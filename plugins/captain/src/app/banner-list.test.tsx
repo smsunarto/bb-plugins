@@ -272,13 +272,13 @@ describe("tabs", () => {
       asks: () => server.asks,
       notes: [A.makeNote({ text: "Done with the sweep", detail: "Two rows left." })],
     });
-    await U.clickFound(slot, /Done with the sweep/u);
+    await U.clickFound(slot, /^Done with the sweep/u);
     const updates = slot.getByRole("tab", { name: /Updates/u });
     server.asks = [decision(1)];
     await act(() => slot.experimental_invalidateRpc(null));
     await slot.findByRole("tab", { name: /Needs you/u });
     expect(updates.getAttribute("aria-selected")).toBe("true");
-    U.btn(slot.container.querySelector<HTMLElement>("[data-open]")!, /Done with the sweep/u);
+    U.btn(slot.container.querySelector<HTMLElement>("[data-open]")!, /^Done with the sweep/u);
   });
 
   test("a task that only waits to ship shows once, as its question", async () => {

@@ -98,7 +98,7 @@ export type OpenItemProps = {
 };
 
 /** Everything an opened item can do, and what came of it. */
-function useOpenItem(props: OpenItemProps) {
+function useOpenItem(props: Omit<OpenItemProps, "onDismiss">) {
   const { captainId, item, root, state, onAnswered } = props;
   const { patch } = state;
   const navigate = useBbNavigate();
@@ -164,7 +164,8 @@ type OpenModel = ReturnType<typeof useOpenItem>;
 /** Under the title, the row's own indent: everything else lines up with the title. */
 const INDENT = "ps-9.5 pe-3.5 @max-lg:ps-3.5";
 
-type ModelProps = OpenItemProps & { model: OpenModel };
+type ModelProps = Omit<OpenItemProps, "onDismiss"> & { model: OpenModel };
+type BodyProps = OpenItemProps & { model: OpenModel };
 
 export function OpenItem(props: OpenItemProps) {
   const { item } = props;
@@ -176,7 +177,7 @@ export function OpenItem(props: OpenItemProps) {
   );
 }
 
-function OpenAny(props: ModelProps) {
+function OpenAny(props: BodyProps) {
   const { captainId, item, model, onSeen, onDismiss } = props;
   const { review, commands, setError, session } = model;
   const plan = item.kind === "blocked" ? (item.plan ?? null) : null;
@@ -216,7 +217,7 @@ function OpenAny(props: ModelProps) {
         <GuidedSteps
           item={item}
           later={commands.later}
-          onDismiss={() => onDismiss(item)}
+          finish={commands.finish}
           onError={setError}
         />
       ) : null}
@@ -249,7 +250,7 @@ function BrowserSession(props: {
 }
 
 /** A plan, whole in the side panel where there is one; the answers stay here either way. */
-function OpenPlan(props: ModelProps & { item: AskItem }) {
+function OpenPlan(props: BodyProps & { item: AskItem }) {
   const { captainId, item, root, model, onSeen, onDismiss } = props;
   const tab = usePlanTab(item.id);
   const [whole, setWhole] = useState(false);
@@ -363,7 +364,9 @@ function Footer(props: FooterProps) {
 }
 
 /** A plan's answers alone, for the Plan tab where it covers the banner. */
-export function PlanAnswers(props: OpenItemProps & { item: AskItem; className?: string }) {
+export function PlanAnswers(
+  props: Omit<OpenItemProps, "onDismiss"> & { item: AskItem; className?: string },
+) {
   const model = useOpenItem(props);
   return <Footer {...props} model={model} answers={<PlanButtons {...props} model={model} />} />;
 }
@@ -579,17 +582,12 @@ const ROW = "flex min-w-0 flex-wrap items-center gap-1.5 max-sm:gap-2";
 const TRAILING = "ms-auto -me-3 flex min-w-0 items-center @max-lg:-ms-3";
 const ANSWER = "h-8 px-3";
 
-/** Remind me later, and the way out that is no answer. A ship or plan row shows the clock alone. */
-function Later(props: {
-  onLater: (until: number) => void;
-  onDismiss: () => void;
-  label?: boolean;
-}) {
-  const { onLater, onDismiss, label = false } = props;
+/** Remind me later. A ship or plan row shows the clock alone. */
+function Later(props: { onLater: (until: number) => void; label?: boolean }) {
+  const { onLater, label = false } = props;
   return (
     <SnoozeMenu
       onSnooze={onLater}
-      onDismiss={onDismiss}
       trigger={
         <BannerButton
           action
@@ -598,7 +596,7 @@ function Later(props: {
           tone={label ? "muted" : undefined}
           className={cn(ANSWER, !label && "w-8 px-0")}
           aria-label="Remind me later"
-          title="Remind me later, or dismiss"
+          title="Remind me later"
           data-captain-snooze=""
         >
           <Icon name="Clock" aria-hidden data-icon="inline-start" className="size-3.5!" />
@@ -627,7 +625,7 @@ const answerButton = (
 
 /** A plan's fixed answers: Approve leads, and Request changes takes what a phone has left. */
 function PlanButtons(props: ModelProps & { children?: ReactNode }) {
-  const { item, model, onDismiss, children } = props;
+  const { model, children } = props;
   return (
     <div className={ROW}>
       {model.actions.map((action, index) =>
@@ -638,7 +636,7 @@ function PlanButtons(props: ModelProps & { children?: ReactNode }) {
           index === 0 ? "max-sm:w-full" : index === 1 ? "max-sm:flex-1" : undefined,
         ),
       )}
-      <Later onLater={model.commands.later} onDismiss={() => onDismiss(item)} />
+      <Later onLater={model.commands.later} />
       {children ? (
         <div className={cn(TRAILING, "max-sm:mx-0 max-sm:w-full")}>{children}</div>
       ) : null}
@@ -648,11 +646,9 @@ function PlanButtons(props: ModelProps & { children?: ReactNode }) {
 
 /** Every other kind's buttons. */
 function Answers(props: ModelProps & { ship: AskItem | null }) {
-  const { captainId, item, model, ship, onSeen, onDismiss } = props;
+  const { captainId, item, model, ship, onSeen } = props;
   const { actions, commands, review } = model;
-  const later = (label = false) => (
-    <Later label={label} onLater={commands.later} onDismiss={() => onDismiss(item)} />
-  );
+  const later = (label = false) => <Later label={label} onLater={commands.later} />;
   if (isNote(item)) {
     const link = buildReviewLink({
       captainId,
@@ -664,19 +660,6 @@ function Answers(props: ModelProps & { ship: AskItem | null }) {
     return (
       <div className={cn(ROW, "empty:hidden")}>
         {actions.map((action) => answerButton(props, model, action))}
-        {item.noteKind === "blocker" ? (
-          <BannerButton
-            action
-            size="sm"
-            variant="outline"
-            className={ANSWER}
-            title="Got it — take this off the banner"
-            onClick={() => onDismiss(item)}
-          >
-            <Icon name="Check" aria-hidden data-icon="inline-start" className="size-3.5!" />
-            Got it
-          </BannerButton>
-        ) : null}
         {link === null ? null : (
           <ReviewLinkItem
             review={link}

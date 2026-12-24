@@ -31,9 +31,10 @@ export function RowLine(props: {
   fact: ReactNode;
   /** Done with: sent, or read before. */
   dim?: boolean;
+  taskClassName?: string;
   factClassName?: string;
 }) {
-  const { icon, title, taskKey, fact, dim = false, factClassName } = props;
+  const { icon, title, taskKey, fact, dim = false, taskClassName, factClassName } = props;
   return (
     <>
       <span className="row-start-2 flex @lg:row-start-1">{icon}</span>
@@ -50,7 +51,10 @@ export function RowLine(props: {
       {taskKey === null ? null : (
         <span
           title={taskKey}
-          className="col-start-2 row-start-2 max-w-[14ch] truncate font-mono text-2xs text-muted-foreground @lg:col-start-3 @lg:row-start-1"
+          className={cn(
+            "col-start-2 row-start-2 max-w-[14ch] truncate font-mono text-2xs text-muted-foreground @lg:col-start-3 @lg:row-start-1",
+            taskClassName,
+          )}
         >
           {taskKey}
         </span>

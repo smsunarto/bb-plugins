@@ -20,6 +20,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type KeyboardEvent,
   type ReactNode,
   type RefCallback,
 } from "react";
@@ -42,6 +43,7 @@ import { useFormPollOwner, useSplitLayoutReader } from "./banner-actions.tsx";
 import {
   BANNER_CONTROL,
   BannerButton,
+  DismissButton,
   DismissRefusalBar,
   FOOT_BAR,
   StillSkeleton,
@@ -143,6 +145,28 @@ function useFocusReturn(home: HTMLElement | null): RefCallback<HTMLElement> {
           }
         : undefined,
     [],
+  );
+}
+
+/** Keyboard focus goes from an item that is leaving to another one's title, or to the banner. */
+function useFocusMove(root: HTMLElement | null): (key: string | undefined) => void {
+  const target = useRef<string | undefined>(undefined);
+  useLayoutEffect(() => {
+    const key = target.current;
+    if (key === undefined) return;
+    target.current = undefined;
+    [...(root?.querySelectorAll<HTMLElement>("[data-captain-item]") ?? [])]
+      .find((row) => row.dataset["captainItem"] === key)
+      ?.querySelector<HTMLElement>("[data-captain-toggle]")
+      ?.focus();
+  });
+  return useCallback(
+    (key) => {
+      if (!root?.contains(document.activeElement)) return;
+      root.focus();
+      target.current = key;
+    },
+    [root],
   );
 }
 
@@ -291,9 +315,12 @@ function useReady() {
   return { ready, onReady };
 }
 
-/** Runs a row's one-click answer, unless the row only just slid under the pointer. */
-function useSettled(items: readonly QueueItem[]): (run: () => void) => void {
-  const layoutKey = items.map(({ key }) => key).join(" ");
+/**
+ * Runs a row's one-click answer or Dismiss, unless the row only just slid under the pointer: so
+ * a double click takes one item off, never the next, and never one it only meant to open.
+ */
+function useSettled(items: readonly QueueItem[], open: string | null): (run: () => void) => void {
+  const layoutKey = [open, ...items.map(({ key }) => key)].join(" ");
   const movedAt = useRef(0);
   const seenLayout = useRef(layoutKey);
   useLayoutEffect(() => {
@@ -353,7 +380,8 @@ export function BannerList(props: BannerListProps) {
   const { open, auto } = useOpenRow(captainId, needs, tab === "needs", chosen);
   const items = tab === "updates" ? updates : needs;
   const state = useItemUi(open, setNotice);
-  const settled = useSettled(items);
+  const settled = useSettled(items, open);
+  const moveFocus = useFocusMove(root);
 
   const taskUrlOf = (key: string) => tasks?.find((task) => task.key === key)?.taskUrl;
   const sentState = (item: QueueItem) => {
@@ -381,7 +409,9 @@ export function BannerList(props: BannerListProps) {
         onNotice={setNotice}
         onSeen={see}
         onDismiss={(each) => {
-          keepFocusIn(root);
+          // A note folded into this row leaves the row where it is.
+          if (each.key === item.key) moveFocus((items[index + 1] ?? items[index - 1])?.key);
+          else keepFocusIn(root);
           void dismissal.dismiss(each);
         }}
       />
@@ -703,12 +733,22 @@ function OpenGlyph({ captainId, item }: Pick<ShownRow, "captainId" | "item">) {
   return glyph(item, item.kind === "ask" && isShipAsk(item) ? shipTone(hold) : undefined);
 }
 
-function OpenHead({ captainId, item, closable, onToggle, body }: ShownRow) {
+/** The few words that tell an item's own buttons from its neighbours'. */
+const nameOf = (item: QueueItem) => item.task ?? bannerTitle(item);
+
+/**
+ * An opened item's title, and Dismiss beside it: in the same place for every kind, in view before
+ * any of the text, and at the far end from the answers. The chevron keeps the corner a closed row
+ * has it in, so pressing there twice opens and closes.
+ */
+function OpenHead({ captainId, item, closable, onToggle, onHurry, onDismiss, body }: ShownRow) {
   const title = bannerTitle(item);
-  const className =
-    "flex w-full min-w-0 items-center gap-2.5 px-3.5 pt-3 pb-0.5 text-start text-base font-semibold tracking-tight";
+  const className = cn(
+    FOCUS_OUTLINE,
+    "col-span-full row-start-1 grid min-w-0 grid-cols-subgrid items-center px-3.5 pt-3 pb-0.5 text-start text-base font-semibold tracking-tight max-md:min-h-11 pointer-coarse:min-h-11",
+  );
   const inside = (
-    <>
+    <span className="flex min-w-0 items-center gap-2.5">
       <span className="flex @max-lg:hidden">
         <OpenGlyph captainId={captainId} item={item} />
       </span>
@@ -719,21 +759,48 @@ function OpenHead({ captainId, item, closable, onToggle, body }: ShownRow) {
       >
         {title}
       </span>
-    </>
+    </span>
   );
-  if (!closable) return <h3 className={cn(className, "m-0")}>{inside}</h3>;
   return (
-    <button
-      type="button"
-      data-captain-toggle=""
-      aria-expanded
-      aria-controls={body}
-      className={cn(FOCUS_OUTLINE, className, "max-md:min-h-11 pointer-coarse:min-h-11")}
-      onClick={onToggle}
+    <div
+      className={cn(
+        "grid min-w-0 gap-x-1.5",
+        closable ? "grid-cols-[minmax(0,1fr)_auto_auto]" : "grid-cols-[minmax(0,1fr)_auto] pe-1",
+      )}
     >
-      {inside}
-      <Icon name="ChevronUp" aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-    </button>
+      {closable ? (
+        <button
+          type="button"
+          data-captain-toggle=""
+          aria-expanded
+          aria-controls={body}
+          className={className}
+          onClick={onToggle}
+        >
+          {inside}
+          <Icon
+            name="ChevronUp"
+            aria-hidden
+            className="col-start-3 size-3.5 text-muted-foreground"
+          />
+        </button>
+      ) : (
+        // Focus comes here when the item before it is dismissed.
+        <h3 data-captain-toggle="" tabIndex={-1} className={cn(className, "m-0")}>
+          {inside}
+        </h3>
+      )}
+      <DismissButton
+        of={nameOf(item)}
+        className={cn(
+          ROW_BUTTON,
+          "col-start-2 row-start-1 mt-2.5 self-start",
+          // A finger that aims for the chevron has 44px of its own.
+          closable && "max-md:me-2.5 pointer-coarse:me-2.5",
+        )}
+        onDismiss={() => onHurry(() => onDismiss(item))}
+      />
+    </div>
   );
 }
 
@@ -748,10 +815,21 @@ function OpeningRow(
     hover?: ReactNode;
   },
 ) {
-  const { item, body, onToggle, icon, fact, dim, end, hover } = props;
+  const { item, body, onToggle, icon, fact, dim, hover, onHurry, onDismiss } = props;
   const [toggle, setToggle] = useState<HTMLButtonElement | null>(null);
   // A refresh can take the row's own button away, as when a change no longer passes.
   const endRef = useFocusReturn(toggle);
+  const dismiss = (className?: string) => (
+    <DismissButton
+      of={nameOf(item)}
+      className={cn(ROW_BUTTON, className)}
+      onKeyDown={noEnter}
+      onDismiss={() => onHurry(() => onDismiss(item))}
+    />
+  );
+  // An update has nothing to answer, so Dismiss is its one button and always shows.
+  const asks = needsUser(item);
+  const end = asks ? props.end : dismiss();
   return (
     <div className="relative flex min-w-0 items-stretch pe-2">
       <button
@@ -770,11 +848,17 @@ function OpeningRow(
             taskKey={item.task}
             fact={fact}
             dim={dim}
-            factClassName={
-              hover === undefined
-                ? undefined
-                : "@lg:group-hover/item:invisible @lg:group-has-[[data-state=open]]/item:invisible"
+            taskClassName={
+              asks
+                ? "@lg:group-hover/item:invisible @lg:group-has-focus-visible/item:invisible"
+                : undefined
             }
+            factClassName={cn(
+              // A narrow row has no lane to lend Dismiss, so its fact always leaves the room.
+              asks && "pe-23 @lg:pe-0 pointer-coarse:pe-0",
+              hover !== undefined &&
+                "@lg:group-hover/item:invisible @lg:group-has-[[data-state=open]]/item:invisible",
+            )}
           />
         </span>
         {end === undefined ? (
@@ -788,6 +872,16 @@ function OpeningRow(
           {end}
         </span>
       )}
+      {asks ? (
+        // Over the task's lane in a wide row, and well clear of Ship in both. It shows for the
+        // pointer and for keyboard focus, and goes at once, or it would fade out over the task's key.
+        // A phone opens the row instead.
+        <span className="pointer-events-none absolute end-24 bottom-1.5 flex items-center max-md:bottom-2 @lg:inset-y-0 @lg:end-49 @lg:w-23.5 @max-lg:pointer-coarse:hidden">
+          {dismiss(
+            "opacity-0 transition-none group-hover/item:pointer-events-auto group-hover/item:opacity-100 group-has-focus-visible/item:opacity-100 @max-lg:h-4 @lg:-ms-2.5",
+          )}
+        </span>
+      ) : null}
       {hover === undefined ? null : (
         <span
           ref={endRef}
@@ -800,13 +894,18 @@ function OpeningRow(
   );
 }
 
+/** Enter on a row just reached by keyboard must not ship or dismiss it; Space and a click do. */
+const noEnter = (event: KeyboardEvent) => {
+  if (event.key === "Enter") event.preventDefault();
+};
+
 const ROW_BUTTON = cn(
   SMALL_BOX,
   "h-6.5 px-2.5 text-xs max-md:h-8.5 max-md:px-3 pointer-coarse:h-8.5",
 );
 
 function ShipRow(props: ShownRow & { item: AskItem }) {
-  const { captainId, item, root, stop, onReady, onShip, onHurry, onNotice, onDismiss } = props;
+  const { captainId, item, root, stop, onReady, onShip, onHurry, onNotice } = props;
   const { hold: read, preview } = useShipHold(captainId, item);
   const hold: ShipHold | null | undefined =
     stop === undefined ? read : (read ?? { reason: stop, failed: false });
@@ -846,9 +945,8 @@ function ShipRow(props: ShownRow & { item: AskItem }) {
           className={cn(BANNER_PRIMARY, ROW_BUTTON)}
           disabled={!ready}
           title={ready ? undefined : "Checking the change"}
-          aria-label={`Ship ${item.task ?? bannerTitle(item)}`}
-          // Enter on a row just reached by keyboard must not ship.
-          onKeyDown={(event) => event.key === "Enter" && event.preventDefault()}
+          aria-label={`Ship ${nameOf(item)}`}
+          onKeyDown={noEnter}
           onClick={() => onShip(id)}
         >
           Ship
@@ -859,14 +957,13 @@ function ShipRow(props: ShownRow & { item: AskItem }) {
           <>
             <SnoozeMenu
               onSnooze={commands.later}
-              onDismiss={() => onDismiss(item)}
               trigger={
                 <BannerButton
                   action
                   tone="muted"
                   className={cn(SMALL_BOX, "size-6.5 px-0 pointer-coarse:size-8.5")}
-                  aria-label={`Remind me later about ${item.task ?? bannerTitle(item)}`}
-                  title="Remind me later, or dismiss"
+                  aria-label={`Remind me later about ${nameOf(item)}`}
+                  title="Remind me later"
                 >
                   <Icon name="Clock" aria-hidden className="size-3.5!" />
                 </BannerButton>
