@@ -408,7 +408,7 @@ export function TaskRow({ task }: { task: CaptainTaskItem }) {
   return (
     <li
       className={cn(
-        "group/task flex min-w-0 flex-wrap items-center",
+        "group/task @container/task flex min-w-0 flex-wrap items-center",
         // A finger-sized Continue fills its row, so keep it off the next one's.
         crew?.state === "stopped" && "max-md:py-0.75 pointer-coarse:py-0.75",
       )}
@@ -436,8 +436,8 @@ export function TaskRow({ task }: { task: CaptainTaskItem }) {
           >
             {task.title}
           </span>
-          {/* Its place on a phone goes to the title. */}
-          <span className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums max-md:sr-only">
+          {/* Its place on a phone, or in the narrowest panel, goes to the title. */}
+          <span className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums max-md:sr-only @max-2xs/task:sr-only">
             {task.key}
           </span>
         </TaskLink>
