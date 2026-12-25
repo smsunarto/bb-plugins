@@ -16,7 +16,7 @@ import {
   type Context,
   type Run,
 } from "./benchmark";
-import { formatAmount as perfAmount, formatBytes, formatDelta, formatMs, formatPercent as formatChange, formatShare } from "./perf-units";
+import { formatAmount as perfAmount, formatBytes, formatDelta, formatMs, formatPercent as formatChange } from "./perf-units";
 import {
   agentsMarkdown,
   handoffMarkdown,
@@ -43,7 +43,7 @@ import {
   type Severity,
 } from "./findings";
 import { componentSpec } from "./catalog";
-import { dayString, readDays } from "./calendarMath";
+import { dayString, MONTHS, readDays } from "./calendarMath";
 import { cardOptions, followUpPrompts, sameColor, tableColumns } from "./choose-logic";
 import { keyValuePairs } from "./content-model";
 import {
@@ -392,8 +392,6 @@ function conversion(ratio: number): string {
   return `${Number(percent.toFixed(Math.abs(percent) < 10 ? 1 : 0))}%`;
 }
 
-const MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-
 /**
  * A CalendarHeatmap as text: its total and busiest day, then each day when
  * there are up to two weeks of them, else a row per month. Dates stay
@@ -424,7 +422,7 @@ function calendarMarkdown(label: string, days: Value | undefined): string {
       [...months].map(([month, within]) => {
         const top = busiest(within);
         return [
-          `${MONTH_NAMES[Number(month.slice(5)) - 1] ?? month} ${month.slice(0, 4)}`,
+          `${MONTHS[Number(month.slice(5)) - 1] ?? month} ${month.slice(0, 4)}`,
           total(within.map((date) => sums.get(date)!)),
           within.filter((date) => sums.get(date)! > 0).length,
           `${top} (${sums.get(top)})`,
@@ -582,6 +580,11 @@ function listComponentMarkdown(items: Value | undefined, ctx: MarkdownContext): 
     .join("\n");
 }
 
+function choiceSelectMarkdown(node: UiNode, props: Readonly<Record<string, Value>>, ctx: MarkdownContext): string {
+  const { label, value } = field(node, ctx);
+  return labelled(label, `${inline(value, ctx) || "—"} (${list(props.options).map((o) => inline(o, ctx)).join(", ")})`);
+}
+
 /**
  * Rich per-component markdown serializers. Standard containers (`Stack`, `Grid`,
  * `Form`, `Carousel`), bound scalar inputs (`Stepper`, `Input`, `TextArea`,
@@ -694,14 +697,8 @@ const FORMATTERS: Partial<Record<UiNode["type"], BlockFormatter>> = {
     const { label, value } = field(node, ctx);
     return labelled(label, value === true ? "on" : "off");
   },
-  Choice: (node, props, ctx) => {
-    const { label, value } = field(node, ctx);
-    return labelled(label, `${inline(value, ctx) || "—"} (${list(props.options).map((o) => inline(o, ctx)).join(", ")})`);
-  },
-  Select: (node, props, ctx) => {
-    const { label, value } = field(node, ctx);
-    return labelled(label, `${inline(value, ctx) || "—"} (${list(props.options).map((o) => inline(o, ctx)).join(", ")})`);
-  },
+  Choice: choiceSelectMarkdown,
+  Select: choiceSelectMarkdown,
   Radio: (node, props, ctx) => {
     const { label, value } = field(node, ctx);
     const options = list(props.options).map((item) => {

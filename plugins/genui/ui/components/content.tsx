@@ -18,6 +18,7 @@ import {
   type TreeRow,
 } from "../../core/content-model";
 import { ErrorLine, Prose } from "./display";
+import { TREE_INDENT, TreeChevron, TreeIndentGuides, useTreeFocus } from "./kit";
 import { FADE, RISE, SMOOTH_HEIGHT_CLASS, useEntrance, useSmoothHeight } from "./motion";
 
 /** A faint wash of the tone behind the note, and the icon that names it. */
@@ -185,12 +186,8 @@ export function Timeline({ props }: { props: Props }) {
   );
 }
 
-/** Per tree level, in px. */
-const INDENT = 16;
 /** Row padding before the chevron, in px. */
 const ROW_PAD = 4;
-/** Half the 14px chevron slot: where a level's guide line runs. */
-const GUIDE_OFFSET = ROW_PAD + 7;
 
 /**
  * A collapsible file or outline tree. Rows are flat treeitems (level, set
@@ -212,22 +209,16 @@ export function Tree({ props }: { props: Props }) {
   }, [roots]);
   /** The user's own opens and closes, which win over the defaults. */
   const [toggled, setToggled] = useState<ReadonlyMap<string, boolean>>(new Map());
-  const [focused, setFocused] = useState<string | null>(null);
-  const rowRefs = useRef(new Map<string, HTMLDivElement>());
+
+  const isOpen = (id: string) => toggled.get(id) ?? defaults.has(id);
+  const rows = roots.length === 0 ? [] : visibleRows(roots, isOpen);
+  const { setFocused, tabStop, rowRef, focusRow, moveFocus } = useTreeFocus(rows, (row) => row.item.id);
 
   if (roots.length === 0) {
     return items.length === 0 ? null : <ErrorLine message='Tree items need paths like "src/a.ts" or {label}' />;
   }
 
-  const isOpen = (id: string) => toggled.get(id) ?? defaults.has(id);
-  const rows = visibleRows(roots, isOpen);
-  const tabStop = rows.some((row) => row.item.id === focused) ? focused : rows[0].item.id;
   const setOpen = (id: string, open: boolean) => setToggled((previous) => new Map(previous).set(id, open));
-  const focusRow = (row: TreeRow | undefined) => {
-    if (row === undefined) return;
-    setFocused(row.item.id);
-    rowRefs.current.get(row.item.id)?.focus();
-  };
 
   const activate = async (row: TreeRow) => {
     const { item } = row;
@@ -246,21 +237,13 @@ export function Tree({ props }: { props: Props }) {
   };
 
   const onKeyDown = (event: KeyboardEvent, index: number) => {
+    if (moveFocus(event.key, index)) {
+      event.preventDefault();
+      return;
+    }
     const row = rows[index];
     const { item } = row;
     switch (event.key) {
-      case "ArrowDown":
-        focusRow(rows[index + 1]);
-        break;
-      case "ArrowUp":
-        focusRow(rows[index - 1]);
-        break;
-      case "Home":
-        focusRow(rows[0]);
-        break;
-      case "End":
-        focusRow(rows[rows.length - 1]);
-        break;
       case "ArrowRight":
         if (!item.folder) break;
         if (!isOpen(item.id)) setOpen(item.id, true);
@@ -297,10 +280,7 @@ export function Tree({ props }: { props: Props }) {
           return (
             <div
               key={item.id}
-              ref={(element) => {
-                if (element === null) rowRefs.current.delete(item.id);
-                else rowRefs.current.set(item.id, element);
-              }}
+              ref={rowRef(item.id)}
               role="treeitem"
               aria-level={row.depth + 1}
               aria-setsize={row.siblings}
@@ -315,27 +295,11 @@ export function Tree({ props }: { props: Props }) {
                 "relative flex h-7 min-w-0 shrink-0 select-none items-center gap-1 rounded-md pr-1 text-[13px] leading-5 text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
                 interactive && "cursor-pointer hover:bg-muted/60",
               )}
-              style={{ paddingLeft: row.depth * INDENT + ROW_PAD }}
+              style={{ paddingLeft: row.depth * TREE_INDENT + ROW_PAD }}
             >
-              {Array.from({ length: row.depth }, (_, level) => (
-                <span
-                  key={level}
-                  aria-hidden
-                  className="pointer-events-none absolute inset-y-0 w-px bg-border"
-                  style={{ left: level * INDENT + GUIDE_OFFSET }}
-                />
-              ))}
+              <TreeIndentGuides depth={row.depth} rowPad={ROW_PAD} />
               <span aria-hidden className="flex size-3.5 shrink-0 items-center justify-center text-muted-foreground">
-                {item.folder ? (
-                  <HostIcon
-                    name="ChevronRight"
-                    aria-hidden
-                    className={cn(
-                      "size-3 transition-transform duration-150 motion-reduce:transition-none",
-                      open && "rotate-90",
-                    )}
-                  />
-                ) : null}
+                {item.folder ? <TreeChevron open={open} /> : null}
               </span>
               <HostIcon
                 name={item.folder ? (open ? "FolderOpen" : "Folder") : "File"}

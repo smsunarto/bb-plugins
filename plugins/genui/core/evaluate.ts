@@ -4,6 +4,7 @@ import { CONSTANTS, FORBIDDEN_PROPERTIES, LIMITS, type ComponentName, type Compo
 import { validateCheckListRuntime } from "./checks";
 import { DiagnosticList, type Pos } from "./diagnostics";
 import { dataKey, languageOf, loadsReached, snippetLines, snippetRangeError, type LoadedData, type SnippetShown } from "./data";
+import { finite, isPlainObject, type PlainObject } from "./fields";
 import { isSourced } from "./source";
 import type { Action, Binding, ComponentNode, Diagnostic, FunctionValue, PropsOf, UiNode, UiState, Value } from "./types";
 import {
@@ -81,18 +82,6 @@ function isList(value: Value): value is readonly Value[] {
   return Array.isArray(value);
 }
 
-type PlainObject = { readonly [key: string]: Value };
-
-/** Local (bb-plugins): an interpreter-made UI node. */
-function isUiNode(value: Value): boolean {
-  return typeof value === "object" && value !== null && !Array.isArray(value) && (value as { kind?: unknown }).kind === "node";
-}
-
-/** A spec-language or loaded-data object, as opposed to interpreter-made nodes, actions and bindings. */
-export function isPlainObject(value: Value): value is PlainObject {
-  return kindOf(value) === "object";
-}
-
 function isNode(value: Value): value is UiNode {
   return kindOf(value) === "node";
 }
@@ -103,11 +92,6 @@ function isAction(value: Value): value is Action {
 
 function truthy(value: Value): boolean {
   return value !== null && value !== false && value !== 0 && value !== "";
-}
-
-/** Non-finite arithmetic results become null. */
-function finite(value: number): number | null {
-  return Number.isFinite(value) ? value : null;
 }
 
 function checkString(text: string, pos: Pos): string {
@@ -497,7 +481,7 @@ class Interpreter {
 
   /** Local (bb-plugins): whether `value` holds a question's Card, or a node that does, without looking inside nodes. */
   private reachesQuestion(value: Value): boolean {
-    if (isUiNode(value)) return this.questionCards.has(value as UiNode) || this.holdsQuestion.has(value as UiNode);
+    if (isNode(value)) return this.questionCards.has(value) || this.holdsQuestion.has(value);
     if (!Array.isArray(value) && !isPlainObject(value)) return false;
     const known = this.reaches.get(value);
     if (known !== undefined) return known;
@@ -530,12 +514,12 @@ class Interpreter {
   /** Local (bb-plugins): a prop value with the questions it reaches lifted; arrays keep their nesting, data its values. */
   private liftValue(value: Value): Value {
     if (!this.reachesQuestion(value)) return value;
-    if (isUiNode(value)) return this.liftNode(value as UiNode)[0] ?? value;
+    if (isNode(value)) return this.liftNode(value)[0] ?? value;
     if (!Array.isArray(value) && !isPlainObject(value)) return value;
     const known = this.liftedValues.get(value);
     if (known !== undefined) return known;
     const lifted: Value = Array.isArray(value)
-      ? value.flatMap((item): Value[] => (isUiNode(item) ? [...this.liftNode(item as UiNode)] : [this.liftValue(item)]))
+      ? value.flatMap((item): Value[] => (isNode(item) ? [...this.liftNode(item)] : [this.liftValue(item)]))
       : Object.fromEntries(Object.entries(value).map(([key, item]) => [key, this.liftValue(item)]));
     this.liftedValues.set(value, lifted);
     return lifted;

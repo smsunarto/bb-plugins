@@ -72,11 +72,11 @@ export class HeightStore {
   }
 }
 
-/** A HeightStore kept in localStorage under `storageKey`: read on first use, written at most every PERSIST_MS. */
-export function persistedStore(storageKey: string, max = MAX_BLOCKS) {
-  let shared: HeightStore | null = null;
+/** A store kept in localStorage under `storageKey`: read on first use, written at most every PERSIST_MS. */
+export function persistedCache<T>(storageKey: string, read: (raw: string | null) => T, serialize: (value: T) => string) {
+  let shared: T | null = null;
   let timer: number | undefined;
-  const store = (): HeightStore => {
+  const store = (): T => {
     if (shared === null) {
       let raw: string | null = null;
       try {
@@ -84,7 +84,7 @@ export function persistedStore(storageKey: string, max = MAX_BLOCKS) {
       } catch {
         // Storage unavailable: nothing is remembered across pages.
       }
-      shared = HeightStore.read(raw, max);
+      shared = read(raw);
     }
     return shared;
   };
@@ -95,13 +95,18 @@ export function persistedStore(storageKey: string, max = MAX_BLOCKS) {
       timer ??= window.setTimeout(() => {
         timer = undefined;
         try {
-          localStorage.setItem(storageKey, store().serialize());
+          localStorage.setItem(storageKey, serialize(store()));
         } catch {
           // Storage full or unavailable: the sizes hold for this page only.
         }
       }, PERSIST_MS);
     },
   };
+}
+
+/** A HeightStore kept in localStorage under `storageKey`: read on first use, written at most every PERSIST_MS. */
+export function persistedStore(storageKey: string, max = MAX_BLOCKS) {
+  return persistedCache(storageKey, (raw) => HeightStore.read(raw, max), (store) => store.serialize());
 }
 
 const blocks = persistedStore(STORAGE_KEY);

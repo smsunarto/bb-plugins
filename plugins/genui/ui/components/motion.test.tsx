@@ -177,6 +177,14 @@ describe("entrances", () => {
     expect(motion.FADE.duration).toBeLessThanOrEqual(250);
     expect(motion.RISE.duration).toBeLessThanOrEqual(250);
   });
+
+  it("grows horizontal bars and masks from scaleX(0) to scaleX(1)", async () => {
+    const motion = await load();
+    expect(motion.GROW_X).toEqual({
+      keyframes: [{ transform: "scaleX(0)" }, { transform: "scaleX(1)" }],
+      duration: motion.CHART_DRAW_MS,
+    });
+  });
 });
 
 describe("springs", () => {

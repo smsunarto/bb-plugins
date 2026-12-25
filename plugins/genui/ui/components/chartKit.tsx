@@ -10,12 +10,14 @@ import {
   type CSSProperties,
   type PointerEvent,
   type ReactNode,
+  type Ref,
   type SVGProps,
 } from "react";
 import { cn } from "@/lib/utils";
 import { ACCENT, finiteNumber, formatNumber, isObject, tone, type Tone } from "../values";
 import type { Value } from "../../core/types";
-import { CHART_DRAW_MS, EASE_OUT_EXPO, FADE, useEntrance, type Entrance } from "./motion";
+import { FOCUS_RING } from "./inputs";
+import { CHART_DRAW_MS, EASE_OUT_EXPO, FADE, GROW_X, useEntrance, type Entrance } from "./motion";
 
 /** Series colors in order: the accent, its quiet counterpart, then the tones. */
 export const PALETTE = [
@@ -98,14 +100,9 @@ export function Marker(props: Omit<SVGProps<SVGCircleElement>, "ref">) {
   return <circle ref={ref} {...props} />;
 }
 
-const SWEEP: Entrance = {
-  keyframes: [{ transform: "scaleX(0)" }, { transform: "scaleX(1)" }],
-  duration: CHART_DRAW_MS,
-};
-
 /** Reveals what it masks left to right, once: the sweep of grid charts. */
 export function SweepMask({ id, width, height }: { id: string; width: number; height: number }) {
-  const ref = useEntrance<SVGRectElement>(SWEEP);
+  const ref = useEntrance<SVGRectElement>(GROW_X);
   return (
     <mask id={id} maskUnits="userSpaceOnUse" x={0} y={0} width={width} height={height}>
       <rect
@@ -274,6 +271,53 @@ export function TooltipRow({ color, name, value }: { color?: string; name: strin
         <span className="truncate" title={name}>{name}</span>
       </span>
       <span className="font-medium tabular-nums text-foreground">{value}</span>
+    </div>
+  );
+}
+
+/** The pointer's position inside the element handling the event. */
+function localPoint(event: PointerEvent<Element>): [number, number] {
+  const box = event.currentTarget.getBoundingClientRect();
+  return [event.clientX - box.left, event.clientY - box.top];
+}
+
+/** A focusable SVG plot frame shared by interactive charts. */
+interface InteractivePlotProps {
+  frameRef: Ref<HTMLDivElement>;
+  width: number;
+  height: number;
+  summary: string;
+  onProbe: (x: number, y: number, pointerType: string) => void;
+  onKey: (key: string) => boolean;
+  onClear: () => void;
+  tooltip?: ReactNode;
+  children: () => ReactNode;
+}
+
+export function InteractivePlot({ frameRef, width, height, summary, onProbe, onKey, onClear, tooltip, children }: InteractivePlotProps) {
+  const probe = (event: PointerEvent<HTMLDivElement>) => {
+    const [x, y] = localPoint(event);
+    onProbe(x, y, event.pointerType);
+  };
+  return (
+    <div
+      ref={frameRef}
+      tabIndex={0}
+      role="group"
+      aria-label={summary}
+      className={cn("relative w-full min-w-0 rounded-sm", FOCUS_RING)}
+      style={{ height }}
+      onPointerMove={probe}
+      onPointerDown={probe}
+      onPointerLeave={mouseLeave(onClear)}
+      onBlur={onClear}
+      onKeyDown={(event) => {
+        if (event.key === "Escape") onClear();
+        else if (onKey(event.key)) event.preventDefault();
+      }}
+    >
+      {width === 0 ? null : <svg width={width} height={height} aria-hidden className="block overflow-visible">{children()}</svg>}
+      {width === 0 ? null : tooltip}
     </div>
   );
 }

@@ -20,7 +20,7 @@ import {
   TONE_TEXT,
   type Props,
 } from "../values";
-import { CHART_DRAW_MS, EASE_OUT_EXPO, FADE, RISE, useEntrance, type Entrance } from "./motion";
+import { EASE_OUT_EXPO, FADE, GROW_X, RISE, useEntrance } from "./motion";
 import { Badge as BadgeView } from "@bb-plugins/ui/badge";
 import { Progress as ProgressBar } from "@bb-plugins/ui/progress";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
@@ -143,14 +143,8 @@ export function File({ props }: { props: Props }) {
   );
 }
 
-/** The fill grows from the left on mount; later value changes slide. */
-const FILL: Entrance = {
-  keyframes: [{ transform: "scaleX(0)" }, { transform: "scaleX(1)" }],
-  duration: CHART_DRAW_MS,
-};
-
 export function Progress({ props }: { props: Props }) {
-  const fill = useEntrance<HTMLDivElement>(FILL);
+  const fill = useEntrance<HTMLDivElement>(GROW_X);
   const value = finiteNumber(props.value) ?? 0;
   const explicitMax = finiteNumber(props.max);
   const max = explicitMax ?? 100;

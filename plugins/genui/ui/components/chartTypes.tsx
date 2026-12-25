@@ -3,7 +3,7 @@
 // palette, readout and entrance motion as Chart.tsx; every value is reachable
 // by pointer, tap and arrow keys, and a summary carries it to screen readers.
 // Geometry lives in chartMath.ts, the statistics in core/distribution.ts.
-import { useId, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { useId, useState } from "react";
 import { cn } from "@/lib/utils";
 import { ACCENT, formatNumber } from "../values";
 import { boxSummary, EDGES_ERROR, histogram, leftOutNote, readSample, type BoxSummary } from "../../core/distribution";
@@ -19,7 +19,7 @@ import {
   formatValue,
   GROW,
   GROW_STAGGER_STEPS,
-  mouseLeave,
+  InteractivePlot,
   NO_DATA,
   SeriesLegend,
   SweepMask,
@@ -43,33 +43,11 @@ import {
   valueRange,
 } from "./chartMath";
 import { ErrorLine } from "./display";
-import { FOCUS_RING } from "./inputs";
-import { CHART_DRAW_MS, FADE, useEntrance, type Entrance } from "./motion";
+import { CHART_DRAW_MS, FADE, GROW_X, useEntrance, type Entrance } from "./motion";
 
 const PAD_TOP = 8;
 const PAD_BOTTOM = 22;
 const PAD_RIGHT = 8;
-/** A focusable plot: a quiet ring for keyboard focus only. */
-const PLOT = cn("relative w-full min-w-0 rounded-sm", FOCUS_RING);
-
-/** The pointer's position inside the element handling the event. */
-function localPoint(event: PointerEvent<Element>): [number, number] {
-  const box = event.currentTarget.getBoundingClientRect();
-  return [event.clientX - box.left, event.clientY - box.top];
-}
-
-/** Arrow-key handling shared by the plots: Escape clears, other keys move or pass through. */
-function handleKeys(
-  event: KeyboardEvent,
-  move: (key: string) => boolean,
-  clear: () => void,
-): void {
-  if (event.key === "Escape") {
-    clear();
-    return;
-  }
-  if (move(event.key)) event.preventDefault();
-}
 
 // ——— Scatter ———
 
@@ -146,42 +124,46 @@ export function ScatterChart({ labels, series, unit }: { labels: string[]; serie
     .filter(Boolean)
     .join("; ")}. Arrow keys read each point.`;
 
-  const probe = (event: PointerEvent<HTMLDivElement>) => {
-    const [x, y] = localPoint(event);
-    const reach = event.pointerType === "mouse" ? REACH_MOUSE : REACH_TOUCH;
-    const found = nearestPoint(screen, x, y, reach);
-    if (found !== null || event.pointerType === "mouse") setActive(found);
-  };
-
   return (
     <div className="flex min-w-0 flex-col gap-3">
       <SeriesLegend series={series} swatch="dot" />
-      <div
-        ref={frame}
-        tabIndex={0}
-        role="group"
-        aria-label={summary}
-        className={PLOT}
-        style={{ height }}
-        onPointerMove={probe}
-        onPointerDown={probe}
-        onPointerLeave={mouseLeave(() => setActive(null))}
-        onBlur={() => setActive(null)}
-        onKeyDown={(event) =>
-          handleKeys(
-            event,
-            (key) => {
-              const next = stepGrid(key, 0, active ?? (key === "ArrowLeft" || key === "End" ? points.length : -1), 1, points.length);
-              if (next === null) return false;
-              setActive(Math.min(points.length - 1, Math.max(0, next[1])));
-              return true;
-            },
-            () => setActive(null),
+      <InteractivePlot
+        frameRef={frame}
+        width={width}
+        height={height}
+        summary={summary}
+        onProbe={(x, y, pointerType) => {
+          const reach = pointerType === "mouse" ? REACH_MOUSE : REACH_TOUCH;
+          const found = nearestPoint(screen, x, y, reach);
+          if (found !== null || pointerType === "mouse") setActive(found);
+        }}
+        onKey={(key) => {
+          const next = stepGrid(key, 0, active ?? (key === "ArrowLeft" || key === "End" ? points.length : -1), 1, points.length);
+          if (next === null) return false;
+          setActive(Math.min(points.length - 1, Math.max(0, next[1])));
+          return true;
+        }}
+        onClear={() => setActive(null)}
+        tooltip={
+          shown === null || width === 0 ? null : (
+            <ChartTooltip
+              x={screen[active!]![0]}
+              top={screen[active!]![1] - DOT_RADIUS}
+              bottom={screen[active!]![1] + DOT_RADIUS}
+              width={width}
+            >
+              <div className="mb-1 font-medium text-foreground">x {formatNumber(shown.x)}</div>
+              <TooltipRow
+                color={named ? series[shown.series]!.color : undefined}
+                name={series[shown.series]!.name || "y"}
+                value={formatValue(shown.y, unit)}
+              />
+            </ChartTooltip>
           )
         }
       >
-        {width === 0 ? null : (
-          <svg width={width} height={height} aria-hidden className="block overflow-visible">
+        {() => (
+          <>
             {yScale.ticks.map((tick, index) => (
               <g key={`y${tick}`}>
                 <line
@@ -211,14 +193,16 @@ export function ScatterChart({ labels, series, unit }: { labels: string[]; serie
                     strokeDasharray="2 3"
                   />
                 )}
-                {(!sparse || index === 0 || (index === xLabels.length - 1 && xLabelWidth * 2 <= plotWidth)) && <text
-                  x={px(tick)}
-                  y={height - 6}
-                  textAnchor={index === 0 ? "start" : index === xScale.ticks.length - 1 ? "end" : "middle"}
-                  className={AXIS_TEXT}
-                >
-                  {xLabels[index]}
-                </text>}
+                {(!sparse || index === 0 || (index === xLabels.length - 1 && xLabelWidth * 2 <= plotWidth)) && (
+                  <text
+                    x={px(tick)}
+                    y={height - 6}
+                    textAnchor={index === 0 ? "start" : index === xScale.ticks.length - 1 ? "end" : "middle"}
+                    className={AXIS_TEXT}
+                  >
+                    {xLabels[index]}
+                  </text>
+                )}
               </g>
             ))}
             {shown === null ? null : (
@@ -248,24 +232,9 @@ export function ScatterChart({ labels, series, unit }: { labels: string[]; serie
                 strokeWidth={2}
               />
             )}
-          </svg>
+          </>
         )}
-        {shown === null || width === 0 ? null : (
-          <ChartTooltip
-            x={screen[active!]![0]}
-            top={screen[active!]![1] - DOT_RADIUS}
-            bottom={screen[active!]![1] + DOT_RADIUS}
-            width={width}
-          >
-            <div className="mb-1 font-medium text-foreground">x {formatNumber(shown.x)}</div>
-            <TooltipRow
-              color={named ? series[shown.series]!.color : undefined}
-              name={series[shown.series]!.name || "y"}
-              value={formatValue(shown.y, unit)}
-            />
-          </ChartTooltip>
-        )}
-      </div>
+      </InteractivePlot>
     </div>
   );
 }
@@ -318,12 +287,6 @@ export function RadarChart({ labels, series, unit }: { labels: string[]; series:
     )
     .join("; ")}. Arrow keys read each axis.`;
 
-  const probe = (event: PointerEvent<HTMLDivElement>) => {
-    const [x, y] = localPoint(event);
-    const angle = Math.atan2(x - cx, cy - y);
-    const turn = (angle + Math.PI * 2) % (Math.PI * 2);
-    setActive(Math.round((turn / (Math.PI * 2)) * axes) % axes);
-  };
   const labelAt = (axis: number) => {
     const angle = (axis / axes) * Math.PI * 2;
     const [x, y] = radarPoint(cx, cy, radius + RADAR_LABEL_GAP, axis, axes, 1);
@@ -341,33 +304,45 @@ export function RadarChart({ labels, series, unit }: { labels: string[]; series:
   return (
     <div className="flex min-w-0 flex-col gap-3">
       <SeriesLegend series={series} />
-      <div
-        ref={frame}
-        tabIndex={0}
-        role="group"
-        aria-label={summary}
-        className={PLOT}
-        style={{ height }}
-        onPointerMove={probe}
-        onPointerDown={probe}
-        onPointerLeave={mouseLeave(() => setActive(null))}
-        onBlur={() => setActive(null)}
-        onKeyDown={(event) =>
-          handleKeys(
-            event,
-            (key) => {
-              // Round the dial: right and down go clockwise, left and up back.
-              const step = key === "ArrowRight" || key === "ArrowDown" ? 1 : key === "ArrowLeft" || key === "ArrowUp" ? -1 : 0;
-              if (step === 0 && key !== "Home" && key !== "End") return false;
-              setActive(key === "Home" ? 0 : key === "End" ? axes - 1 : (((active ?? (step > 0 ? -1 : 0)) + step) % axes + axes) % axes);
-              return true;
-            },
-            () => setActive(null),
+      <InteractivePlot
+        frameRef={frame}
+        width={width}
+        height={height}
+        summary={summary}
+        onProbe={(x, y) => {
+          const angle = Math.atan2(x - cx, cy - y);
+          const turn = (angle + Math.PI * 2) % (Math.PI * 2);
+          setActive(Math.round((turn / (Math.PI * 2)) * axes) % axes);
+        }}
+        onKey={(key) => {
+          // Round the dial: right and down go clockwise, left and up back.
+          const step = key === "ArrowRight" || key === "ArrowDown" ? 1 : key === "ArrowLeft" || key === "ArrowUp" ? -1 : 0;
+          if (step === 0 && key !== "Home" && key !== "End") return false;
+          setActive(key === "Home" ? 0 : key === "End" ? axes - 1 : ((((active ?? (step > 0 ? -1 : 0)) + step) % axes) + axes) % axes);
+          return true;
+        }}
+        onClear={() => setActive(null)}
+        tooltip={
+          active === null || width === 0 ? null : (
+            <ChartTooltip x={labelAt(active).x} top={labelAt(active).y - 14} bottom={labelAt(active).y + 14} width={width}>
+              <div className="mb-1 font-medium text-foreground">{labels[active]}</div>
+              {series.map((entry) => {
+                const value = entry.values[active] ?? null;
+                return (
+                  <TooltipRow
+                    key={entry.name}
+                    color={entry.color}
+                    name={entry.name || "Value"}
+                    value={value === null ? "—" : formatValue(value, unit)}
+                  />
+                );
+              })}
+            </ChartTooltip>
           )
         }
       >
-        {width === 0 ? null : (
-          <svg width={width} height={height} aria-hidden className="block overflow-visible">
+        {() => (
+          <>
             {scale.ticks.slice(1).map((tick) => (
               <path
                 key={tick}
@@ -455,25 +430,9 @@ export function RadarChart({ labels, series, unit }: { labels: string[]; series:
                 </text>
               );
             })}
-          </svg>
+          </>
         )}
-        {active === null || width === 0 ? null : (
-          <ChartTooltip x={labelAt(active).x} top={labelAt(active).y - 14} bottom={labelAt(active).y + 14} width={width}>
-            <div className="mb-1 font-medium text-foreground">{labels[active]}</div>
-            {series.map((entry) => {
-              const value = entry.values[active] ?? null;
-              return (
-                <TooltipRow
-                  key={entry.name}
-                  color={entry.color}
-                  name={entry.name || "Value"}
-                  value={value === null ? "—" : formatValue(value, unit)}
-                />
-              );
-            })}
-          </ChartTooltip>
-        )}
-      </div>
+      </InteractivePlot>
     </div>
   );
 }
@@ -483,11 +442,7 @@ export function RadarChart({ labels, series, unit }: { labels: string[]; series:
 const FUNNEL_STAGGER_MS = 90;
 
 function FunnelBar({ width, color, index }: { width: number; color: string; index: number }) {
-  const ref = useEntrance<HTMLDivElement>({
-    keyframes: [{ transform: "scaleX(0)" }, { transform: "scaleX(1)" }],
-    duration: CHART_DRAW_MS,
-    delay: index * FUNNEL_STAGGER_MS,
-  });
+  const ref = useEntrance<HTMLDivElement>({ ...GROW_X, delay: index * FUNNEL_STAGGER_MS });
   return (
     <div
       ref={ref}
@@ -619,43 +574,47 @@ export function HeatmapChart({ labels, series, unit }: { labels: string[]; serie
     )
     .join("; ")}. Arrow keys read each cell.`;
 
-  const probe = (event: PointerEvent<HTMLDivElement>) => {
-    const [x, y] = localPoint(event);
-    const col = Math.floor((x - padLeft) / cellWidth);
-    const row = Math.floor(y / cellHeight);
-    if (col >= 0 && col < cols && row >= 0 && row < rows) setActive([row, col]);
-    else if (event.pointerType === "mouse") setActive(null);
-  };
-
   return (
     <div className="flex min-w-0 flex-col gap-2">
-      <div
-        ref={frame}
-        tabIndex={0}
-        role="group"
-        aria-label={summary}
-        className={PLOT}
-        style={{ height }}
-        onPointerMove={probe}
-        onPointerDown={probe}
-        onPointerLeave={mouseLeave(() => setActive(null))}
-        onBlur={() => setActive(null)}
-        onKeyDown={(event) =>
-          handleKeys(
-            event,
-            (key) => {
-              const next = stepGrid(key, active?.[0] ?? 0, active?.[1] ?? 0, rows, cols);
-              if (next === null) return false;
-              // The first key press lands on the first cell rather than moving past it.
-              setActive(active === null ? [0, 0] : next);
-              return true;
-            },
-            () => setActive(null),
+      <InteractivePlot
+        frameRef={frame}
+        width={width}
+        height={height}
+        summary={summary}
+        onProbe={(x, y, pointerType) => {
+          const col = Math.floor((x - padLeft) / cellWidth);
+          const row = Math.floor(y / cellHeight);
+          if (col >= 0 && col < cols && row >= 0 && row < rows) setActive([row, col]);
+          else if (pointerType === "mouse") setActive(null);
+        }}
+        onKey={(key) => {
+          const next = stepGrid(key, active?.[0] ?? 0, active?.[1] ?? 0, rows, cols);
+          if (next === null) return false;
+          // The first key press lands on the first cell rather than moving past it.
+          setActive(active === null ? [0, 0] : next);
+          return true;
+        }}
+        onClear={() => setActive(null)}
+        tooltip={
+          active === null || width === 0 ? null : (
+            <ChartTooltip
+              x={padLeft + active[1] * cellWidth + cellWidth / 2}
+              top={active[0] * cellHeight}
+              bottom={(active[0] + 1) * cellHeight}
+              width={width}
+            >
+              <div className="mb-1 font-medium text-foreground">{columnName(active[1])}</div>
+              <TooltipRow
+                color={value(active[0], active[1]) === null ? undefined : heatColor(t(value(active[0], active[1])!))}
+                name={rowNames[active[0]] || "Value"}
+                value={value(active[0], active[1]) === null ? "—" : formatValue(value(active[0], active[1])!, unit)}
+              />
+            </ChartTooltip>
           )
         }
       >
-        {width === 0 ? null : (
-          <svg width={width} height={height} aria-hidden className="block overflow-visible">
+        {() => (
+          <>
             <defs>
               <SweepMask id={maskId} width={width} height={gridHeight} />
             </defs>
@@ -736,24 +695,9 @@ export function HeatmapChart({ labels, series, unit }: { labels: string[]; serie
                 </text>
               ) : null,
             )}
-          </svg>
+          </>
         )}
-        {active === null || width === 0 ? null : (
-          <ChartTooltip
-            x={padLeft + active[1] * cellWidth + cellWidth / 2}
-            top={active[0] * cellHeight}
-            bottom={(active[0] + 1) * cellHeight}
-            width={width}
-          >
-            <div className="mb-1 font-medium text-foreground">{columnName(active[1])}</div>
-            <TooltipRow
-              color={value(active[0], active[1]) === null ? undefined : heatColor(t(value(active[0], active[1])!))}
-              name={rowNames[active[0]] || "Value"}
-              value={value(active[0], active[1]) === null ? "—" : formatValue(value(active[0], active[1])!, unit)}
-            />
-          </ChartTooltip>
-        )}
-      </div>
+      </InteractivePlot>
       <div aria-hidden className="flex items-center justify-end gap-2 text-[10.5px] tabular-nums text-muted-foreground">
         <span>{withUnit(COMPACT_FORMAT.format(range.min), unit)}</span>
         <span
@@ -844,43 +788,50 @@ export function HistogramChart({ labels, series, unit }: { labels: string[]; ser
     )
     .join("; ")}. Arrow keys read each bin.`;
 
-  const probe = (event: PointerEvent<HTMLDivElement>) => {
-    const [x] = localPoint(event);
-    const bin = edges.findIndex((edge, index) => index < bins && x >= px(edge) && x < px(edges[index + 1]!));
-    if (bin >= 0) setActive(bin);
-    else if (event.pointerType === "mouse") setActive(null);
-  };
-
   return (
     <div className="flex min-w-0 flex-col gap-3">
       <SeriesLegend series={series} />
-      <div
-        ref={frame}
-        tabIndex={0}
-        role="group"
-        aria-label={summary}
-        className={PLOT}
-        style={{ height }}
-        onPointerMove={probe}
-        onPointerDown={probe}
-        onPointerLeave={mouseLeave(() => setActive(null))}
-        onBlur={() => setActive(null)}
-        onKeyDown={(event) =>
-          handleKeys(
-            event,
-            (key) => {
-              const next = stepGrid(key, 0, active ?? 0, 1, bins);
-              if (next === null) return false;
-              // The first key press lands on the first bin rather than moving past it.
-              setActive(active === null ? 0 : next[1]);
-              return true;
-            },
-            () => setActive(null),
+      <InteractivePlot
+        frameRef={frame}
+        width={width}
+        height={height}
+        summary={summary}
+        onProbe={(x, _y, pointerType) => {
+          const bin = edges.findIndex((edge, index) => index < bins && x >= px(edge) && x < px(edges[index + 1]!));
+          if (bin >= 0) setActive(bin);
+          else if (pointerType === "mouse") setActive(null);
+        }}
+        onKey={(key) => {
+          const next = stepGrid(key, 0, active ?? 0, 1, bins);
+          if (next === null) return false;
+          // The first key press lands on the first bin rather than moving past it.
+          setActive(active === null ? 0 : next[1]);
+          return true;
+        }}
+        onClear={() => setActive(null)}
+        tooltip={
+          active === null || active >= bins || width === 0 ? null : (
+            <ChartTooltip
+              x={(px(edges[active]!) + px(edges[active + 1]!)) / 2}
+              top={py(Math.max(...counts.map((own) => own[active]!)))}
+              bottom={base}
+              width={width}
+            >
+              <div className="mb-1 font-medium text-foreground">{range(active)}</div>
+              {samples.map((sample, group) => (
+                <TooltipRow
+                  key={group}
+                  color={named ? series[group]!.color : undefined}
+                  name={named ? sample.name : "Count"}
+                  value={formatNumber(counts[group]![active]!)}
+                />
+              ))}
+            </ChartTooltip>
           )
         }
       >
-        {width === 0 ? null : (
-          <svg width={width} height={height} aria-hidden className="block overflow-visible">
+        {() => (
+          <>
             {ticks.map((tick, index) => (
               <g key={`y${tick}`}>
                 <line
@@ -928,27 +879,9 @@ export function HistogramChart({ labels, series, unit }: { labels: string[]; ser
                 );
               }),
             )}
-          </svg>
+          </>
         )}
-        {active === null || active >= bins || width === 0 ? null : (
-          <ChartTooltip
-            x={(px(edges[active]!) + px(edges[active + 1]!)) / 2}
-            top={py(Math.max(...counts.map((own) => own[active]!)))}
-            bottom={base}
-            width={width}
-          >
-            <div className="mb-1 font-medium text-foreground">{range(active)}</div>
-            {samples.map((sample, group) => (
-              <TooltipRow
-                key={group}
-                color={named ? series[group]!.color : undefined}
-                name={named ? sample.name : "Count"}
-                value={formatNumber(counts[group]![active]!)}
-              />
-            ))}
-          </ChartTooltip>
-        )}
-      </div>
+      </InteractivePlot>
       <LeftOut note={note} />
     </div>
   );
@@ -1021,42 +954,51 @@ export function BoxChart({ labels, series, unit }: { labels: string[]; series: S
     })
     .join("; ")}. Arrow keys read each group.`;
 
-  const probe = (event: PointerEvent<HTMLDivElement>) => {
-    const [, y] = localPoint(event);
-    const row = Math.floor(y / BOX_ROW);
-    if (row >= 0 && row < rows) setActive(row);
-    else if (event.pointerType === "mouse") setActive(null);
-  };
-
   return (
     <div className="flex min-w-0 flex-col gap-3">
-      <div
-        ref={frame}
-        tabIndex={0}
-        role="group"
-        aria-label={summary}
-        className={PLOT}
-        style={{ height }}
-        onPointerMove={probe}
-        onPointerDown={probe}
-        onPointerLeave={mouseLeave(() => setActive(null))}
-        onBlur={() => setActive(null)}
-        onKeyDown={(event) =>
-          handleKeys(
-            event,
-            (key) => {
-              const next = stepGrid(key, active ?? 0, 0, rows, 1);
-              if (next === null) return false;
-              // The first key press lands on the first group rather than moving past it.
-              setActive(active === null ? 0 : next[0]);
-              return true;
-            },
-            () => setActive(null),
+      <InteractivePlot
+        frameRef={frame}
+        width={width}
+        height={height}
+        summary={summary}
+        onProbe={(_x, y, pointerType) => {
+          const row = Math.floor(y / BOX_ROW);
+          if (row >= 0 && row < rows) setActive(row);
+          else if (pointerType === "mouse") setActive(null);
+        }}
+        onKey={(key) => {
+          const next = stepGrid(key, active ?? 0, 0, rows, 1);
+          if (next === null) return false;
+          // The first key press lands on the first group rather than moving past it.
+          setActive(active === null ? 0 : next[0]);
+          return true;
+        }}
+        onClear={() => setActive(null)}
+        tooltip={
+          shown === null || active === null || width === 0 ? null : (
+            <ChartTooltip x={px(shown.median)} top={cy(active) - BOX_HEIGHT / 2} bottom={cy(active) + BOX_HEIGHT / 2} width={width}>
+              <div className="mb-1 font-medium text-foreground">{samples[active]!.name || "Values"}</div>
+              <TooltipRow name="n" value={formatNumber(shown.n)} />
+              <TooltipRow name="Min" value={formatValue(shown.min, unit)} />
+              <TooltipRow name="Q1" value={formatValue(shown.q1, unit)} />
+              <TooltipRow name="Median" value={formatValue(shown.median, unit)} />
+              <TooltipRow name="Q3" value={formatValue(shown.q3, unit)} />
+              <TooltipRow name="Max" value={formatValue(shown.max, unit)} />
+              {shown.outliers.length === 0 ? null : (
+                <TooltipRow
+                  name={`${shown.outliers.length} ${shown.outliers.length === 1 ? "outlier" : "outliers"}`}
+                  value={`${shown.outliers
+                    .slice(0, OUTLIERS_LISTED)
+                    .map((value) => formatValue(value, unit))
+                    .join(", ")}${shown.outliers.length > OUTLIERS_LISTED ? ", …" : ""}`}
+                />
+              )}
+            </ChartTooltip>
           )
         }
       >
-        {width === 0 ? null : (
-          <svg width={width} height={height} aria-hidden className="block overflow-visible">
+        {() => (
+          <>
             <defs>
               <SweepMask id={maskId} width={width} height={plotHeight} />
             </defs>
@@ -1152,29 +1094,9 @@ export function BoxChart({ labels, series, unit }: { labels: string[]; series: S
                 );
               })}
             </g>
-          </svg>
+          </>
         )}
-        {shown === null || active === null || width === 0 ? null : (
-          <ChartTooltip x={px(shown.median)} top={cy(active) - BOX_HEIGHT / 2} bottom={cy(active) + BOX_HEIGHT / 2} width={width}>
-            <div className="mb-1 font-medium text-foreground">{samples[active]!.name || "Values"}</div>
-            <TooltipRow name="n" value={formatNumber(shown.n)} />
-            <TooltipRow name="Min" value={formatValue(shown.min, unit)} />
-            <TooltipRow name="Q1" value={formatValue(shown.q1, unit)} />
-            <TooltipRow name="Median" value={formatValue(shown.median, unit)} />
-            <TooltipRow name="Q3" value={formatValue(shown.q3, unit)} />
-            <TooltipRow name="Max" value={formatValue(shown.max, unit)} />
-            {shown.outliers.length === 0 ? null : (
-              <TooltipRow
-                name={`${shown.outliers.length} ${shown.outliers.length === 1 ? "outlier" : "outliers"}`}
-                value={`${shown.outliers
-                  .slice(0, OUTLIERS_LISTED)
-                  .map((value) => formatValue(value, unit))
-                  .join(", ")}${shown.outliers.length > OUTLIERS_LISTED ? ", …" : ""}`}
-              />
-            )}
-          </ChartTooltip>
-        )}
-      </div>
+      </InteractivePlot>
       <LeftOut note={note} />
     </div>
   );

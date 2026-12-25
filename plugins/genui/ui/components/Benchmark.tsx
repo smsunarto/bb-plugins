@@ -38,19 +38,16 @@ import {
 import { formatAmount, formatDelta, formatPercent, niceTicks, unitInfo } from "../../core/perf-units";
 import { propsKey, usePersistedState } from "../usePersistedState";
 import { ACCENT, optionalText, TONE_BADGE, TONE_TEXT, type Props, type Tone } from "../values";
-import { useWidth } from "./chartKit";
+import { GROW, useWidth } from "./chartKit";
 import { ErrorLine } from "./display";
 import { FOCUS_RING } from "./inputs";
-import { CHART_DRAW_MS, RISE, useEntrance, type Entrance } from "./motion";
+import { GROW_X, RISE, useEntrance } from "./motion";
 import { Frame, gridLines, Heading, Quiet } from "./kit";
 
 /** Rows shown before "Show N more". */
 const ROW_PAGE = 30;
 /** Run dots drawn per command; past this, an even sample of them. */
 const MAX_DOTS = 300;
-
-const GROW_X: Entrance = { keyframes: [{ transform: "scaleX(0)" }, { transform: "scaleX(1)" }], duration: CHART_DRAW_MS };
-const GROW_Y: Entrance = { keyframes: [{ transform: "scaleY(0)" }, { transform: "scaleY(1)" }], duration: CHART_DRAW_MS };
 
 const VERDICT_TONE: Record<Verdict, Tone> = { better: "good", worse: "bad", same: "neutral" };
 const VERDICT_FILL: Record<Verdict, string> = {
@@ -736,7 +733,7 @@ function RunRecordRow({
 /** One metric across the runs in table order: a bar per measured run (the best in the good tone), × for a run that did not measure, a gap between groups. */
 function MetricChart({ metric, cohorts }: { metric: MetricColumn; cohorts: readonly Cohort[] }) {
   const [ref, width] = useWidth<HTMLDivElement>();
-  const grow = useEntrance<SVGGElement>(GROW_Y);
+  const grow = useEntrance<SVGGElement>(GROW);
   const slots = cohorts.flatMap((cohort, group) => cohort.runs.map((run, index) => ({ run, cohort, gapBefore: group > 0 && index === 0 })));
   const measured = slots.flatMap(({ run }) => (run.status === "ok" && Object.hasOwn(run.values, metric.key) ? [run.values[metric.key]] : []));
   const low = Math.min(...measured);

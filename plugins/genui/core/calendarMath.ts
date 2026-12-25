@@ -3,8 +3,8 @@
 // time zone ever moving one across midnight. No DOM: testable in node.
 import { finite as finiteNumber, isObject } from "./fields";
 
-const DAY_MS = 86_400_000;
-const MONTHS = [
+export const DAY_MS = 86_400_000;
+export const MONTHS = [
   "Jan",
   "Feb",
   "Mar",
@@ -26,12 +26,8 @@ const DAY_FORMAT = new Intl.DateTimeFormat("en-US", {
   timeZone: "UTC",
 });
 
-/** A real calendar date written `yyyy-mm-dd` as its day number; anything else is null. */
-export function parseDay(value: unknown): number | null {
-  if (typeof value !== "string") return null;
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value.trim());
-  if (match === null) return null;
-  const [year, month, day] = [Number(match[1]), Number(match[2]), Number(match[3])];
+/** Whole UTC day number for `(year, month, day)` if it is a real calendar date; else null. */
+export function utcDay(year: number, month: number, day: number): number | null {
   const date = new Date(Date.UTC(year, month - 1, day));
   // Date.UTC rolls 2026-02-30 over to March and maps years below 100 into the 1900s.
   if (
@@ -41,6 +37,13 @@ export function parseDay(value: unknown): number | null {
   )
     return null;
   return date.getTime() / DAY_MS;
+}
+
+/** A real calendar date written `yyyy-mm-dd` as its day number; anything else is null. */
+export function parseDay(value: unknown): number | null {
+  if (typeof value !== "string") return null;
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value.trim());
+  return match === null ? null : utcDay(Number(match[1]), Number(match[2]), Number(match[3]));
 }
 
 /** The `yyyy-mm-dd` of a day number. */

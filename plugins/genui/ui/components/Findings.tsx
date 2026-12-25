@@ -61,15 +61,13 @@ import {
 import { Code, Diff } from "./code";
 import { ErrorLine } from "./display";
 import { ActionGlyph, ActionHint, FOCUS_RING } from "./inputs";
-import { CHART_DRAW_MS, FADE, RISE, useEntrance, type Entrance } from "./motion";
+import { FADE, GROW_X, RISE, useEntrance } from "./motion";
 import { keepTyping } from "../keepTyping";
 import { Badge } from "@bb-plugins/ui/badge";
 import { IconButton, WithTooltip } from "./iconButton";
 
 /** Findings shown before "Show N more", and how many each click adds. */
 const FINDING_PAGE = 25;
-
-const GROW_X: Entrance = { keyframes: [{ transform: "scaleX(0)" }, { transform: "scaleX(1)" }], duration: CHART_DRAW_MS };
 
 const SEVERITY_STYLE: Record<Severity, { icon: string; ink: string; fill: string; tone: MarkTone }> = {
   critical: { icon: "AlertCircle", ink: "text-destructive", fill: "bg-destructive", tone: "bad" },
@@ -618,7 +616,7 @@ export function Findings({ props }: { props: Props }) {
 
   if (findings.length === 0) {
     return (
-      <ReportFrame depth={depth} label={title ?? subjectHeading ?? "Findings"}>
+      <ReportFrame label={title ?? subjectHeading ?? "Findings"}>
         <CardDepthContext value={depth + 1}>
           <div className="flex min-w-0 flex-col gap-1">
             <h3 className="m-0 text-[17px] font-semibold leading-6 text-foreground">{title ?? subjectHeading ?? "No findings"}</h3>
@@ -652,7 +650,7 @@ export function Findings({ props }: { props: Props }) {
   const unresolved = findings.filter((item) => !isResolved(item)).length;
 
   return (
-    <ReportFrame depth={depth} label={heading}>
+    <ReportFrame label={heading}>
       {resolver}
       <CardDepthContext value={depth + 1}>
         <ReportPathsContext value={paths}>

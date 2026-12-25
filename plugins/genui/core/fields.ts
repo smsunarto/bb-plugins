@@ -174,12 +174,6 @@ export function listOf(value: Value | undefined): readonly Value[] {
   return Array.isArray(value) ? value : [];
 }
 
-/** Text lines of a report with `\r\n` and ANSI colour codes gone. */
-export function plainLines(text: string): string[] {
-  // eslint-disable-next-line no-control-regex
-  return text.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "").split(/\r?\n/);
-}
-
 /** `file://` URIs as paths (percent-decoded), Windows separators as `/`; other paths as given. */
 export function reportPath(raw: string): string {
   let path = raw.trim();

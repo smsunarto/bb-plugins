@@ -184,15 +184,6 @@ export function formatBytes(bytes: number, digits = 3): string {
   return formatAmount(bytes, "B", digits);
 }
 
-/** A share of a whole: "41%", "3.2%", "<0.1%". */
-export function formatShare(part: number, whole: number): string {
-  if (!(whole > 0) || !(part >= 0)) return "";
-  const percent = (part / whole) * 100;
-  if (percent === 0) return "0%";
-  if (percent < 0.1) return "<0.1%";
-  return percent < 10 ? `${percent.toFixed(1)}%` : `${Math.round(percent)}%`;
-}
-
 /** The step of a nice axis (1, 2 or 5 × 10ⁿ) splitting `span` into about `count` parts. */
 export function niceStep(span: number, count = 5): number {
   if (!(span > 0)) return 1;
