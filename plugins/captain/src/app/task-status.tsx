@@ -401,17 +401,18 @@ export function TaskRow({ task }: { task: CaptainTaskItem }) {
   const crewStatus = onCaptain ? "waiting on Captain" : crew ? CREW_LABEL[crew.state] : "";
   const sub = crew === null ? status : `${status} · ${role} ${crewStatus}`;
   const destination = taskLink(task.key, task.taskUrl);
-  const tooltip = [
-    taskOpenTitle(task, destination),
-    `${task.key} ${task.title}`,
-    `${sub}${waitingLine(task)}`,
-    task.report,
-  ]
+  const tooltip = [`${task.key} ${task.title}`, `${sub}${waitingLine(task)}`, task.report]
     .filter(Boolean)
     .join("\n");
   const going = useContinue(crew?.threadId ?? "");
   return (
-    <li className="group/task flex min-w-0 flex-wrap items-center">
+    <li
+      className={cn(
+        "group/task flex min-w-0 flex-wrap items-center",
+        // A finger-sized Continue fills its row, so keep it off the next one's.
+        crew?.state === "stopped" && "max-md:py-0.75 pointer-coarse:py-0.75",
+      )}
+    >
       <Item
         asChild
         size="xs"
@@ -420,11 +421,19 @@ export function TaskRow({ task }: { task: CaptainTaskItem }) {
           "max-md:min-h-11 min-w-0 flex-1 flex-nowrap items-center text-start no-underline",
         )}
       >
-        <TaskLink href={destination} title={tooltip} aria-description={sub}>
-          <span className="flex shrink-0">
+        {/* The link's own title names where it opens, and TaskUrlLink adds the app shortcut to it. */}
+        <TaskLink
+          href={destination}
+          title={taskOpenTitle(task, destination) ?? tooltip}
+          aria-description={sub}
+        >
+          <span className="flex shrink-0" title={sub}>
             <TaskGlyph task={task} />
           </span>
-          <span className="min-w-0 flex-1 truncate leading-5 text-foreground [unicode-bidi:plaintext]">
+          <span
+            title={tooltip}
+            className="min-w-0 flex-1 truncate leading-5 text-foreground [unicode-bidi:plaintext]"
+          >
             {task.title}
           </span>
           {/* Its place on a phone goes to the title. */}

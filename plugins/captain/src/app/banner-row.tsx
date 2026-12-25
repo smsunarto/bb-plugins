@@ -7,7 +7,7 @@ import type { ReactNode } from "react";
 
 /** The box around a `RowLine`: a button or a link. */
 export const ROW_GRID =
-  "grid min-w-0 flex-1 grid-cols-[auto_auto_minmax(0,1fr)] items-center gap-x-2.5 gap-y-px py-2 ps-3.5 max-md:gap-y-0.5 max-md:py-2.5 text-start @lg:h-10 @lg:grid-cols-[0.875rem_minmax(0,1fr)_5.875rem_7.125rem] @lg:py-0";
+  "grid min-w-0 flex-1 grid-cols-[auto_auto_minmax(0,1fr)] items-center gap-x-2.5 gap-y-px py-2 ps-3.5 max-md:gap-y-0.5 max-md:py-2.5 text-start @lg:h-10 @lg:grid-cols-[0.875rem_minmax(0,1fr)_5.875rem_8rem] @lg:py-0";
 /**
  * In Needs you a wide row has one more lane, for Dismiss, between the task and the fact: the
  * fact's track is wider by it, and `DISMISS_LANE` keeps the fact out of it.

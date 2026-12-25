@@ -2,7 +2,6 @@
 import { cn } from "@bb-plugins/ui/utils";
 import { useMemo, useState } from "react";
 import { BannerButton } from "./banner-dismiss.tsx";
-import { TOUCH_ROW } from "./banner-tokens.ts";
 import { useCaptainKeyedQuery, useCaptainMutation, useCaptainQuery } from "./rpc-hooks.ts";
 
 /** A stop square in a ring, drawn like Tasks' status rings. */
@@ -80,7 +79,7 @@ function Strip({ captain, threadId }: { captain: string; threadId: string }) {
       data-bb-plugin-scope-captain=""
       data-testid="captain-stopped"
     >
-      <div className={cn("flex min-h-8 min-w-0 items-center gap-2 ps-3 pe-1 text-xs", TOUCH_ROW)}>
+      <div className={"flex min-h-8 min-w-0 items-center gap-2 py-1 ps-3 pe-1 text-xs"}>
         <StoppedGlyph className="size-3.5" />
         <span className="shrink-0 font-medium text-foreground">Stopped</span>
         <span className="min-w-0 flex-1 truncate text-muted-foreground" title={note}>
