@@ -100,8 +100,7 @@ function Plan(props: { captainId: string; item: AskItem; listed: boolean; refetc
   const covers = useIsCompactViewport();
   const now = useNow([]);
   const state = useItemUi(item.key);
-  const items = useMemo(() => [item], [item]);
-  const { dismiss, isDismissed, refused } = useDismiss(captainId, items, {
+  const { dismiss, isDismissed, refused } = useDismiss(captainId, [item], {
     labelOf: bannerTitle,
     refetch,
   });

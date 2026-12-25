@@ -1586,11 +1586,13 @@ describe("Dismiss has a place of its own", () => {
 
   // Either side of the width where a row folds, and a phone.
   test.each<[number, Pointer]>([
+    [1200, "a finger beside a mouse"],
     [720, "a mouse"],
     [512, "a finger"],
     [512, "a finger beside a mouse"],
     [511, "a finger beside a mouse"],
     [511, "a mouse"],
+    [360, "a finger beside a mouse"],
     [BANNER, "a finger"],
   ])(
     "anywhere on a closed row %ipx wide, %s opens it or presses a button that was in sight",
@@ -1644,8 +1646,6 @@ describe("Dismiss has a place of its own", () => {
             const landed = await pressedNow();
             presses += landed.length;
             for (const name of landed) {
-              // A ready change also shows its clock and Don’t ship to a mouse; not Dismiss's doing.
-              if (name === "Don’t ship" || name?.startsWith("Remind me later")) continue;
               expect(["opens", ...inSight], `${key} at ${Math.round(x - box.x)}`).toContain(name);
             }
           }
@@ -1683,11 +1683,7 @@ describe("Dismiss has a place of its own", () => {
           await row.hover({ position: { x: 40, y: 12 } });
           const over = await read();
           expect((await row.boundingBox())!.height, key).toBe(height);
-          for (const each of over) {
-            const before = rest.find(({ nth }) => nth === each.nth);
-            // What a ready change alone gains: its clock and Don’t ship.
-            if (before !== undefined) expect(each, key).toEqual(before);
-          }
+          expect(over, key).toEqual(rest);
           const button = row.locator("[data-captain-dismiss]");
           expect(await button.isVisible(), key).toBe(width >= 512);
           if (width < 512) continue;

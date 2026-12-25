@@ -21,6 +21,7 @@ import {
   useRef,
   useState,
   type KeyboardEvent,
+  type MouseEvent,
   type ReactNode,
   type RefCallback,
 } from "react";
@@ -38,7 +39,7 @@ import {
   type QueueItem,
 } from "../contract/queue.ts";
 import type { CaptainTaskItem } from "../contract/rpc.ts";
-import { HOLD_ANSWER, SHIP_ANSWER, type ShipHold } from "../contract/ship.ts";
+import { SHIP_ANSWER, type ShipHold } from "../contract/ship.ts";
 import { useFormPollOwner, useSplitLayoutReader } from "./banner-actions.tsx";
 import {
   BANNER_CONTROL,
@@ -68,7 +69,7 @@ import { OpenItem, OpenMeta, useItemUi, type OpenItemProps } from "./open-item.t
 import { OVERVIEW_TAB } from "./overview-default.ts";
 import { plural, useCaptainMutation } from "./rpc-hooks.ts";
 import { isShipAsk } from "./ship-ask.tsx";
-import { revealSnoozed, SnoozeMenu } from "./snooze.tsx";
+import { revealSnoozed } from "./snooze.tsx";
 import { RunningRow } from "./task-status.tsx";
 
 /** A read that failed: what is missing, why, and how to read it again. */
@@ -312,6 +313,12 @@ function useTab(lists: Record<TabId, readonly unknown[]>, reading: boolean) {
   return { tabs, tab: wanted !== null && tabs.includes(wanted) ? wanted : tabs[0], picks, onPick };
 }
 
+/** The items on show: none in Running, so a list that takes its place by itself counts as moved. */
+const itemsOf = (
+  tab: TabId | undefined,
+  { needs, updates }: Record<"needs" | "updates", QueueItem[]>,
+) => (tab === "needs" ? needs : tab === "updates" ? updates : []);
+
 /** Which ship questions one click may ship, as their rows report it. */
 function useReady() {
   const [ready, setReady] = useState(NOTHING);
@@ -394,7 +401,7 @@ export function BannerList(props: BannerListProps) {
   const see = useSeeNote(captainId);
   const focusReturnRef = useFocusReturn(root);
   const { open, auto } = useOpenRow(captainId, needs, tab === "needs", chosen);
-  const items = tab === "updates" ? updates : needs;
+  const items = itemsOf(tab, lists);
   const state = useItemUi(open, setNotice);
   const settled = useSettled(picks, items);
   const moveFocus = useFocusMove(root);
@@ -686,7 +693,10 @@ function Row(props: RowProps) {
   const body = useId();
   const node = useRef<HTMLLIElement>(null);
   const toggled = useRef(false);
+  /** When it opened, until the first press meant for what that brought. */
+  const openedAt = useRef<number | null>(null);
   useLayoutEffect(() => {
+    openedAt.current = open ? performance.now() : null;
     // A row opened near the bottom would show only its title.
     if (open) node.current?.scrollIntoView({ block: "nearest" });
     // Its row and its open title are two buttons: focus goes from the pressed one to the other.
@@ -699,6 +709,19 @@ function Row(props: RowProps) {
   const onToggle = () => {
     toggled.current = true;
     props.onToggle();
+  };
+  // Opening slides the list, so the second click of a double click can land on an answer that was
+  // not there for the first. Dismiss has a guard of its own.
+  const dropStray = (event: MouseEvent) => {
+    const at = openedAt.current;
+    if (at === null || event.detail === 0) return;
+    if ((event.target as Element).closest("[data-captain-dismiss]")) return;
+    if (event.detail === 1 && performance.now() - at >= SETTLE_MS) {
+      openedAt.current = null;
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
   };
   const shown = { ...props, onToggle, body };
   const ref = useCallback(
@@ -713,7 +736,7 @@ function Row(props: RowProps) {
       ref={ref}
       data-captain-item={item.key}
       data-open={open ? "" : undefined}
-      className={cn("group/item min-w-0", !first && surface.divider)}
+      className={cn("min-w-0", !first && surface.divider)}
     >
       {sent !== null ? (
         <SentRow item={item} sent={sent} />
@@ -723,7 +746,7 @@ function Row(props: RowProps) {
         <ClosedRow {...shown} />
       )}
       {open ? (
-        <div id={body} className="flex min-w-0 flex-col gap-3">
+        <div id={body} className="flex min-w-0 flex-col gap-3" onClickCapture={dropStray}>
           <OpenMeta
             {...{ captainId, item, now, taskUrlOf }}
             icon={<OpenGlyph captainId={captainId} item={item} />}
@@ -837,11 +860,9 @@ function OpeningRow(
     fact: ReactNode;
     dim?: boolean;
     end?: ReactNode;
-    /** Shown over the fact while the pointer is on the row. */
-    hover?: ReactNode;
   },
 ) {
-  const { item, body, onToggle, icon, fact, dim, hover, onDismiss } = props;
+  const { item, body, onToggle, icon, fact, dim, onDismiss } = props;
   const [toggle, setToggle] = useState<HTMLButtonElement | null>(null);
   // A refresh can take the row's own button away, as when a change no longer passes.
   const endRef = useFocusReturn(toggle);
@@ -887,11 +908,7 @@ function OpeningRow(
             taskKey={item.task}
             fact={fact}
             dim={dim}
-            factClassName={cn(
-              asks && DISMISS_LANE,
-              hover !== undefined &&
-                "@lg:group-hover/item:invisible @lg:group-has-[[data-state=open]]/item:invisible",
-            )}
+            factClassName={asks ? DISMISS_LANE : undefined}
           />
         </span>
         {end === undefined ? (
@@ -919,14 +936,6 @@ function OpeningRow(
           {dismiss}
         </span>
       ) : null}
-      {hover === undefined ? null : (
-        <span
-          ref={endRef}
-          className="absolute inset-y-0 end-17 hidden items-center gap-0.5 @lg:group-hover/item:flex @lg:has-[[data-state=open]]:flex"
-        >
-          {hover}
-        </span>
-      )}
     </div>
   );
 }
@@ -942,7 +951,7 @@ const ROW_BUTTON = cn(
 );
 
 function ShipRow(props: ShownRow & { item: AskItem }) {
-  const { captainId, item, root, stop, onReady, onShip, onHurry, onNotice } = props;
+  const { captainId, item, stop, onReady, onShip } = props;
   const { hold: read, preview } = useShipHold(captainId, item);
   const hold: ShipHold | null | undefined =
     stop === undefined ? read : (read ?? { reason: stop, failed: false });
@@ -952,7 +961,6 @@ function ShipRow(props: ShownRow & { item: AskItem }) {
     onReady(id, ready);
     return () => onReady(id, false);
   }, [id, ready, onReady]);
-  const commands = useItemCommands(captainId, item.key, root, onNotice);
   if (hold)
     return (
       <OpeningRow
@@ -988,34 +996,6 @@ function ShipRow(props: ShownRow & { item: AskItem }) {
         >
           Ship
         </BannerButton>
-      }
-      hover={
-        ready ? (
-          <>
-            <SnoozeMenu
-              onSnooze={commands.later}
-              trigger={
-                <BannerButton
-                  action
-                  tone="muted"
-                  className={cn(SMALL_BOX, "size-6.5 px-0 pointer-coarse:size-8.5")}
-                  aria-label={`Remind me later about ${nameOf(item)}`}
-                  title="Remind me later"
-                >
-                  <Icon name="Clock" aria-hidden className="size-3.5!" />
-                </BannerButton>
-              }
-            />
-            <BannerButton
-              action
-              tone="muted"
-              className={ROW_BUTTON}
-              onClick={(event) => onHurry(event, () => void commands.answer(id, HOLD_ANSWER))}
-            >
-              Don’t ship
-            </BannerButton>
-          </>
-        ) : undefined
       }
     />
   );
