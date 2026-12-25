@@ -3,10 +3,11 @@
  * directory on disk, and in-memory stand-ins for the Tasks and push RPCs that
  * record what they were sent. Not imported by the server.
  */
-import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import type { BbPluginApi, MessageDispatchHookDecision } from "@get-bb/plugin-sdk";
 import {
   createFakePluginHost,
   makeHostResponse,
+  makeMessageDispatchHookContext,
   makePluginAgentConfigurationContext,
   makeThreadResponse,
 } from "@get-bb/plugin-sdk/testing";
@@ -390,6 +391,11 @@ function createFakeHostState(opt: FakeOptions, root: string) {
       next: () => ++serial,
       folderLimit: 64,
       server: null as Awaited<ReturnType<typeof start>> | null,
+      /** Captain's own `message.dispatch` hook, as bb runs it before a plugin's send. */
+      dispatch: async (
+        _thread: Thread,
+        _sender: string | null,
+      ): Promise<MessageDispatchHookDecision | undefined> => undefined,
     },
     root,
     storageRoot: join(root, "thread-storage"),
@@ -997,13 +1003,15 @@ function createThreadsLifecycleSdk(s: FakeHostState): FakeSdk["threads"] {
       return requireThread(s, threadId);
     },
     send: async ({ threadId, input, mode, sendAt, senderThreadId }) => {
-      const held = s.int.server?.store.holdsDispatch(threadId);
+      const target = s.threads.get(threadId);
+      const decision = target && (await s.int.dispatch(target, senderThreadId ?? null));
+      const held = decision?.action === "wait";
       await s.threadHolds.send;
       if (s.sendFails.has(threadId)) throw new Error(`thread ${threadId} is busy`);
       if (senderThreadId !== undefined && s.refusedSenders.has(senderThreadId))
         throw httpError("sender is not a valid parent", undefined, "parent_thread_invalid");
       if (s.threadFaults.send !== null) throw s.threadFaults.send;
-      const target = s.threads.get(threadId);
+      if (decision?.action === "reject") throw httpError(`HTTP 409: ${decision.message}`, 409);
       if (target && disabledProviderIds(s).has(target.providerId))
         throw httpError(
           `HTTP 409: Provider "${target.providerId}" is disabled. Enable it in Settings → Providers to start a new turn.`,
@@ -1023,6 +1031,7 @@ function createThreadsLifecycleSdk(s: FakeHostState): FakeSdk["threads"] {
       if (mode === "queue-if-active" && s.busy.has(threadId))
         return queued(enqueue(threadId, text, { kind: "turn" }));
       mapPush(s.events, threadId, { type: "message", createdAt: s.now(), data: { text } });
+      mapPush(s.events, threadId, { type: "client/turn/requested", createdAt: s.now(), data: {} });
       if (s.loseSendReply.delete(threadId)) throw new Error("reply lost after acceptance");
       return { ok: true, delivery: "sent" };
     },
@@ -1226,6 +1235,15 @@ function hostHelpers(s: FakeHostState, cur: () => ReturnType<typeof createFakePl
       return (s.threads.set(t.id, t), t);
     },
     updateThread: (id: string, patch: Partial<Thread>) => patchThread(s, id, patch),
+    /** The user presses Stop on a running thread; or bb cuts the turn off for another `reason`. */
+    stopThread: (threadId: string, reason = "manual-stop") => {
+      mapPush(s.events, threadId, {
+        type: "system/thread/interrupted",
+        createdAt: s.now(),
+        data: { reason },
+      });
+      patchThread(s, threadId, { status: "idle", updatedAt: s.now() });
+    },
     addTask: (key: string, ov?: Partial<Omit<FakeTask, "key">>) => addFakeTask(s, key, ov),
     attach: (t: string, th: string, p: string) => attachTaskThread(s, t, th, p),
     report: (key: string, threadId: string, body = "Final: done") =>
@@ -1271,6 +1289,17 @@ export async function captainHost(options: FakeOptions = {}) {
     sdk: createFakeSdk(state),
   });
   let current = host;
+  state.int.dispatch = async (thread, senderThreadId) =>
+    current.harness.inspection.registrations.hooks["message.dispatch"]?.(
+      makeMessageDispatchHookContext({
+        thread: makeThreadResponse(thread as never),
+        attempt: thread.status === "active" ? "join-turn" : "start-turn",
+        initiator: senderThreadId === null ? "user" : "agent",
+        senderThreadId,
+        origin: "plugin",
+        originPluginId: "captain",
+      }),
+    );
   entry.dispose = () => current.harness.lifecycle.dispose();
   const startOptions: StartOptions = {
     ...options,

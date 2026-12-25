@@ -68,6 +68,7 @@ type State = {
   waiting?: Promise<{ items: QueueItem[] }>;
   resolveAsk?: (input: unknown) => unknown;
   dismiss?: () => unknown;
+  continueCrew?: () => unknown;
 };
 
 function render(
@@ -112,6 +113,7 @@ function render(
       dismiss: () => state.dismiss?.() ?? { dismissedAt: NOW },
       crew: read("crew", () => state.waiting ?? { items: state.crew ?? [] }),
       seeNote: () => ({ seen: 1 }),
+      continueCrew: () => state.continueCrew?.() ?? { state: "continued" },
       notes: read("notes", () => ({ items: state.notes ?? [] })),
       defer: () => ({ snoozedUntil: null, skipOrder: null }),
     },
@@ -135,12 +137,12 @@ function render(
 const seeded: State = {
   asks: [decision, ship],
   tasks: [
-    tRow("BBP-44", "Fix the sidebar", crew("working", "Review", "thr_busy"), {
+    tRow("BBP-54", "Fix the sidebar", crew("working", "Review", "thr_busy"), {
       status: "in_review",
       ready: true,
     }),
     task(),
-    tRow("BBP-43", "Cache the builds", null, { status: "todo" }),
+    tRow("BBP-53", "Cache the builds", null, { status: "todo" }),
   ],
   files: [file("CAPTAIN.md"), file("CREW.md"), file("briefs/BBP-43.md")],
 };
@@ -203,18 +205,18 @@ test("Needs you, Tasks and Drive list their items with counts, sublines, and plu
 
   const tasks = await section("Tasks");
   await within(tasks).findByText("Fix the sidebar");
-  U.hasText(tasks, "Tasks3", "BBP-43 Cache the builds");
+  U.hasText(tasks, "Tasks3", "Cache the buildsBBP-53");
   // One line a task: the status and crew state are in the row's tooltip, not under it.
-  const rowTitle = (k: string) => U.attr(U.link(tasks, new RegExp(`^${k} `, "u")), "title");
-  expect(rowTitle("BBP-44")).toBe("BBP-44 Fix the sidebar\nReady to ship · Review working");
+  const rowTitle = (k: string) => U.attr(U.link(tasks, new RegExp(` ${k}$`, "u")), "title");
+  expect(rowTitle("BBP-54")).toBe("BBP-54 Fix the sidebar\nReady to ship · Review working");
   expect(rowTitle("GAME-5")).toBe("GAME-5 Verify Unity builds\nIn progress · Implement idle");
-  expect(rowTitle("BBP-43")).toBe("BBP-43 Cache the builds\nTodo");
-  U.noText(tasks, "Ready to ship", "In progress");
-  expect(U.attr(U.link(tasks, /BBP-44 Fix the sidebar/u), "href")).toBe(
-    "/plugins/scott-tasks/tasks/task/BBP-44",
+  expect(rowTitle("BBP-53")).toBe("BBP-53 Cache the builds\nTodo");
+  U.noText(tasks, "In progress");
+  expect(U.attr(U.link(tasks, /Fix the sidebar BBP-54/u), "href")).toBe(
+    "/plugins/scott-tasks/tasks/task/BBP-54",
   );
   // A task without crew has no thread link.
-  expect(U.queryBtn(slot, /BBP-43's/u)).toBeNull();
+  expect(U.queryBtn(slot, /BBP-53's/u)).toBeNull();
 
   const drive = await section("Drive");
   await U.findBtn(drive, "Open briefs/BBP-43.md");
@@ -224,14 +226,14 @@ test("Needs you, Tasks and Drive list their items with counts, sublines, and plu
 test("rows and cards open their targets, and without an external target ↗ shows Info", async () => {
   const { slot } = render(seeded);
   for (const name of [
-    "Open BBP-44's Review thread, working",
+    "Open BBP-54's Review thread, working",
     "Open briefs/BBP-43.md",
     "Open the Drive folder",
   ]) {
     await U.clickFound(slot, name);
   }
   expect(slot.inspection.navigateCalls).toEqual([
-    { method: "toThread", threadId: "thr_busy" },
+    { method: "toThread", threadId: "thr_busy", options: { split: true } },
     {
       method: "experimental_openFilePreview",
       options: {
@@ -339,13 +341,13 @@ test("ask and crew changes refresh Needs you and Tasks (order and crew state)", 
 
   const { q: tasks } = await sec("Tasks");
   await tasks.findByText("Review the cache");
-  const rowNames = () => tasks.getAllByRole("link").map((r) => r.textContent?.slice(0, 6));
+  const rowNames = () => tasks.getAllByRole("link").map((r) => r.textContent?.slice(-6));
   expect(rowNames()).toEqual(["BBP-43", "GAME-5"]);
   // The server orders ready to ship first, then in review.
   state.tasks = [{ ...work, ready: true, crew: crew("working", "Implement", "thr_crew1") }, review];
   await invalidate(crewTag(CAPTAIN));
   await waitFor(() => expect(rowNames()).toEqual(["GAME-5", "BBP-43"]));
-  expect(U.attr(U.link(tasks, /^GAME-5 /u), "title")).toBe(
+  expect(U.attr(U.link(tasks, / GAME-5$/u), "title")).toBe(
     "GAME-5 Verify Unity builds\nReady to ship · Implement working",
   );
 });
@@ -363,7 +365,7 @@ test("a crew that errored or needs input names its state and puts status in the 
   const button = await U.findBtn(slot, "Open BBP-50's Review thread, errored");
   expect(U.btn(slot, "Open BBP-51's Implement thread, needs input")).toBeTruthy();
   expect(U.btn(slot, "Open BBP-52's Implement thread, idle")).toBeTruthy();
-  const link = U.link(slot, "BBP-50 Verify Unity builds");
+  const link = U.link(slot, "Verify Unity builds BBP-50");
   expect(U.attr(link, "title")).toBe(tooltip);
   // Button takes no title; hovering it shows the nearest ancestor's.
   expect(U.attr(button.closest("[title]"), "title")).toBe(tooltip);
@@ -423,7 +425,7 @@ test("retrying unavailable crew, failed first read, and failed refresh keep or r
   crewView.state.crewError = null;
   crewView.state.tasks = seeded.tasks;
   U.clickBtn(crewEl, "Retry");
-  await U.findBtn(crewEl, "Open BBP-44's Review thread, working");
+  await U.findBtn(crewEl, "Open BBP-54's Review thread, working");
   expect(crewQ.queryByText(/Crew unavailable/u)).toBeNull();
   cleanup();
 
@@ -763,10 +765,10 @@ test("a working crew row ticks its elapsed time; reported waits on Captain unles
   expect(clock.textContent).toMatch(/^1m 0\ds$/u);
   const before = clock.textContent;
   await waitFor(() => expect(clock.textContent).not.toBe(before), { timeout: 2_500 });
-  expect(
-    U.btn(tasksSection, "Open BBP-61's Implement thread, waiting on Captain").className,
-  ).toContain("text-timeline-accent");
-  U.hasText(tasksSection, "10m ago");
+  U.hasText(U.btn(tasksSection, "Open BBP-61's Implement thread, waiting on Captain"), "10m");
+  const group = (name: string) => within(tasksSection).getByRole("region", { name });
+  U.hasText(group("Working"), "Port the build");
+  U.hasText(group("With the Captain"), "Fix the flake");
   cleanup();
 
   const readySection = await render({
@@ -777,10 +779,8 @@ test("a working crew row ticks its elapsed time; reported waits on Captain unles
       }),
     ],
   }).section("Tasks");
-  expect(
-    (await U.findBtn(readySection, "Open BBP-62's Review thread, idle")).className,
-  ).not.toContain("text-timeline-accent");
-  U.noText(readySection, "waiting on Captain", "ago");
+  await U.findBtn(readySection, "Open BBP-62's Review thread, idle");
+  U.noText(readySection, "waiting on Captain", "10m");
 });
 
 test("a pending crew read cannot claim an empty queue", async () => {
@@ -817,3 +817,120 @@ test.each(["pending", "failed"])(
     if (state === "failed") await q.findByText(/crew unavailable/u);
   },
 );
+
+const CREW_OF: Record<string, CaptainTaskItem["crew"]> = {
+  working: crew("working", "Implement", "thr_1", { since: NOW - 60_000 }),
+  paused: crew("needs-input", "Implement", "thr_2"),
+  reported: reportedCrew("Review", "thr_3"),
+  errored: crew("errored", "Implement", "thr_4"),
+  stopped: crew("stopped", "Implement", "thr_5"),
+};
+/** One task for each way a task can stand, and the group it belongs in. */
+const PLACES: [group: string, key: string, over: Partial<CaptainTaskItem>][] = [
+  ["Working", "BBP-1", { crew: CREW_OF["working"] }],
+  ["Working", "BBP-2", { crew: CREW_OF["paused"] }],
+  ["With the Captain", "BBP-3", { crew: CREW_OF["reported"] }],
+  ["With the Captain", "BBP-4", { crew: CREW_OF["errored"] }],
+  ["With the Captain", "BBP-5", { crew: null, status: "in_review" }],
+  ["Ready to ship", "BBP-6", { crew: null, status: "in_review", ready: true }],
+  ["Stopped", "BBP-7", { crew: CREW_OF["stopped"] }],
+  ["Not started", "BBP-8", { crew: null, status: "todo" }],
+  ["Not started", "BBP-9", { crew: null, status: "backlog" }],
+  ["Parked follow-ups", "BBP-10", { crew: null, status: "backlog", parked: true }],
+];
+const GROUPS = [...new Set(PLACES.map(([group]) => group))];
+const places = PLACES.map(([, key, over]) => task({ key, title: `Task ${key}`, ...over }));
+const askedTask = task({ key: "BBP-43", title: "Task BBP-43", crew: null, status: "in_progress" });
+const inGroups = (section: HTMLElement) =>
+  within(section)
+    .getAllByRole("region")
+    .map((el) => {
+      const links = within(el).queryAllByRole("link");
+      const keys = links.map((link) => /BBP-\d+$/u.exec(link.textContent ?? "")?.[0]);
+      return [U.attr(el, "aria-label")].concat(keys as string[]);
+    });
+
+test("every task is in one place, Needs you included, and an answered one moves to its group", async () => {
+  const { state, sec, invalidate } = render({ asks: [decision], tasks: [...places, askedTask] });
+  const { el, q } = await sec("Tasks");
+  await q.findByText("Task BBP-1");
+  U.hasText((await sec("Needs you")).el, "Needs you1");
+  U.hasText(el, `Tasks${places.length}`);
+  expect(q.queryByText("Task BBP-43")).toBeNull();
+  // Parked follow-ups start folded: their count shows, their rows do not.
+  U.hasText(U.btn(el, /Parked follow-ups/u), "1");
+  expect(U.expanded(U.btn(el, /Parked follow-ups/u))).toBe("false");
+  fireEvent.click(U.btn(el, /Parked follow-ups/u));
+  expect(inGroups(el)).toEqual(
+    GROUPS.map((group) =>
+      [group].concat(PLACES.filter(([g]) => g === group).map(([, key]) => key)),
+    ),
+  );
+
+  state.asks = [];
+  await invalidate(asksTag(CAPTAIN));
+  await q.findByText("Task BBP-43");
+  U.hasText(el, `Tasks${places.length + 1}`);
+  expect(inGroups(el)[1]).toEqual(["With the Captain", "BBP-3", "BBP-4", "BBP-5", "BBP-43"]);
+});
+
+test("empty groups are not drawn, and a folded one stays folded across a remount", async () => {
+  const seed = { tasks: places.filter((each) => ["BBP-1", "BBP-10"].includes(each.key)) };
+  const first = (await render(seed).sec("Tasks")).el;
+  await U.findBtn(first, /^Working/u);
+  expect(inGroups(first).map(([name]) => name)).toEqual(["Working", "Parked follow-ups"]);
+  fireEvent.click(U.btn(first, /^Working/u));
+  fireEvent.click(U.btn(first, /^Parked/u));
+  cleanup();
+  const again = (await render(seed).sec("Tasks")).el;
+  expect(U.expanded(await U.findBtn(again, /^Working/u))).toBe("false");
+  expect(U.expanded(U.btn(again, /^Parked/u))).toBe("true");
+});
+
+test("with every open task in Needs you, Tasks says so", async () => {
+  const { q, el } = await render({ asks: [decision], tasks: [askedTask] }).sec("Tasks");
+  await q.findByText("Every open task is in Needs you.");
+  U.hasText(el, "Tasks0");
+});
+
+test("a row's report shows on hover, and its thread opens beside the Captain", async () => {
+  const { slot, sec } = render({
+    tasks: [
+      task({
+        key: "BBP-7",
+        title: "Scale",
+        crew: CREW_OF["stopped"],
+        report: "Blocked: Pick a unit",
+      }),
+    ],
+  });
+  const { el } = await sec("Tasks");
+  const link = await waitFor(() => U.link(el, "Scale BBP-7"));
+  expect(U.attr(link, "title")).toBe(
+    "BBP-7 Scale\nIn progress · Implement stopped\nBlocked: Pick a unit",
+  );
+  fireEvent.click(U.btn(el, "Open BBP-7's Implement thread, stopped"));
+  U.toThread(slot, "thr_5", { split: true });
+});
+
+test("Continue on a stopped row sends once, and a refusal says why and can be tried again", async () => {
+  let refuse = true;
+  const { sec, expectRpc } = render({
+    tasks: [task({ key: "BBP-7", crew: CREW_OF["stopped"] })],
+    continueCrew: () => {
+      if (refuse) throw new Error("the machine is offline");
+      return { state: "continued" };
+    },
+  });
+  const { el, q } = await sec("Tasks");
+  const press = () => fireEvent.click(U.btn(el, "Continue BBP-7's Implement thread"));
+  await U.findBtn(el, "Continue BBP-7's Implement thread");
+  press();
+  press();
+  await q.findByText("Couldn’t continue: the machine is offline");
+  await expectRpc("continueCrew", [{ threadId: "thr_5" }]);
+  refuse = false;
+  press();
+  await expectRpc("continueCrew", [{ threadId: "thr_5" }, { threadId: "thr_5" }]);
+  expect(q.queryByText(/Couldn’t continue/u)).toBeNull();
+});

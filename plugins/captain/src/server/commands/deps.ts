@@ -37,6 +37,8 @@ export type CommandDeps = {
   captainsDir: string;
   /** Run the background check soon, such as after a failed answer send; never waits for it. */
   wakeCheck: () => void;
+  /** Stopped crew threads being continued now, whose next message `holdStopped` lets through. */
+  continuing: Set<string>;
   /** Serializes starts on one task across `dispatch` and the rate-limit fallback. */
   taskGuard: TaskGuard;
   /** Scheduled messages to a Captain, scheduled by bb Automations. */

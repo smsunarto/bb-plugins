@@ -423,6 +423,8 @@ function collectStalls(
   for (const member of joinCrew(deps, threads, rows, metaByThread)) {
     const due = member.crewRole?.reportDueSince ?? null;
     if (due === null) continue;
+    // Unread, not moving: neither a wake nor a fresh clock.
+    if (member.thread.stopped === undefined) continue;
     const key = NOTICE.stall(member.thread.id, due);
     if (!eligibleStall(deps.store, member, now)) {
       // Seen moving again before its wake: the next stall starts a fresh clock.
@@ -610,7 +612,9 @@ async function sendInstructionChanges(
   signal: AbortSignal,
 ): Promise<void> {
   try {
-    const served = deps.store.servedOf([captain.threadId, ...threads.map((thread) => thread.id)]);
+    // A notice would start a turn: stopped crew gets the change once the user continues it.
+    const told = threads.filter((thread) => thread.stopped === false);
+    const served = deps.store.servedOf([captain.threadId, ...told.map((thread) => thread.id)]);
     const changes = pendingChanges(deps.files, served);
     // Plain bb archival leaves the Captain row live, so ask bb, and only when there is news for it.
     const own = changes.findIndex((change) => change.threadId === captain.threadId);

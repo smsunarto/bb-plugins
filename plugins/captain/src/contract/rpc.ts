@@ -77,7 +77,7 @@ export const DISMISSABLE_KEY = /^(?:(?:ask|blocked|health):[A-Za-z0-9_:.-]{1,200
 export const CAPTAIN_NAME_MAX = 80;
 
 /** What a task's crew thread is doing, as the Overview's Tasks rows and header row label it. */
-export const CREW_STATES = ["working", "needs-input", "errored", "idle"] as const;
+export const CREW_STATES = ["working", "needs-input", "errored", "stopped", "idle"] as const;
 export type CrewState = (typeof CREW_STATES)[number];
 
 /** One live crew member as the Captain/Crew thread header row lists it. */
@@ -119,6 +119,10 @@ const captainTask = z
     status: z.string(),
     /** Its review passed or was skipped: it waits only on shipping. */
     ready: z.boolean(),
+    /** A low-priority follow-up not started: filed for later. Absent from older servers. */
+    parked: z.boolean().optional(),
+    /** The first line of its latest report. */
+    report: z.string().optional(),
     /** The crew thread on it, the live one first; null when none is attached. */
     crew: z
       .object({
@@ -600,6 +604,11 @@ export const captainContract = defineRpcContract({
       })
       .strict(),
     output: z.object({ dismissedAt: z.number() }).strict(),
+  },
+  /** Start a crew thread the user stopped again; `already` when it no longer is. */
+  continueCrew: {
+    input: z.object({ threadId }).strict(),
+    output: z.object({ state: z.enum(["continued", "already"]) }).strict(),
   },
   /**
    * Ask the crew thread that owns an ended browser session to open a new one

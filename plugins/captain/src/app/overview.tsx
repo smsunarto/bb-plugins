@@ -72,7 +72,7 @@ import { Preview } from "./preview.tsx";
 import { NewRoutineButton, RoutinesBody } from "./routines.tsx";
 import { useOtherDraft } from "./other-drafts.ts";
 import { itemTitle, SnoozedList, useOnRevealSnoozed } from "./snooze.tsx";
-import { TaskRow } from "./task-status.tsx";
+import { TASK_GROUPS, taskGroup, TaskRow, type TaskGroup } from "./task-status.tsx";
 import { SurfaceLive } from "./elapsed.tsx";
 
 /** Shown only on a live Captain's thread: one shared, cached read of the Captain ids. */
@@ -81,8 +81,20 @@ export function useOverviewVisible({ threadId }: ExperimentalThreadTabProps): bo
 }
 
 type SectionId = "needs" | "tasks" | "routines" | "drive";
-type Collapsed = Record<SectionId, boolean>;
-const OPEN: Collapsed = { needs: false, tasks: false, routines: false, drive: false };
+type Collapsed = Record<SectionId | TaskGroup, boolean>;
+/** Everything open but the parked follow-ups, which are filed to be out of the way. */
+const OPEN: Collapsed = {
+  needs: false,
+  tasks: false,
+  routines: false,
+  drive: false,
+  working: false,
+  captain: false,
+  ready: false,
+  stopped: false,
+  todo: false,
+  parked: true,
+};
 
 const formatCount = (listing: { total: number; truncated: boolean } | undefined) =>
   listing === undefined ? undefined : `${listing.total}${listing.truncated ? "+" : ""}`;
@@ -126,6 +138,10 @@ export function OverviewTab({ threadId }: ExperimentalThreadTabProps) {
     [asks.data, crew.data, now],
   );
   const { data: listed } = tasks;
+  // A task in Needs you is the user's to act on, and is listed there alone.
+  const asked = (listed?.tasks ?? []).filter((task) =>
+    grouped.some((item) => item.task === task.key),
+  );
   const { data: drived } = drive;
   const openDrive = useOpenDrive(drived?.folder ?? null);
   const stepRequests = useStepRequests(crew, asks);
@@ -186,14 +202,16 @@ export function OverviewTab({ threadId }: ExperimentalThreadTabProps) {
           {section(
             "tasks",
             "Tasks",
-            formatCount(listed),
+            formatCount(listed && { ...listed, total: listed.total - asked.length }),
             <ReadState
               read={tasks}
               rows={3}
               line
               partialProblem={listed?.crewError ? `Crew unavailable · ${listed.crewError}` : null}
             >
-              {listed === undefined ? null : <TasksBody listing={listed} />}
+              {listed === undefined ? null : (
+                <TasksBody listing={listed} asked={asked} collapsed={collapsed} toggle={toggle} />
+              )}
             </ReadState>,
           )}
           {section(
@@ -244,12 +262,23 @@ export function OverviewTab({ threadId }: ExperimentalThreadTabProps) {
   );
 }
 
-/** The task rows, a line for each part that could not be read alongside them, and what they leave out. */
+/**
+ * The tasks by who acts next, a line for each part that could not be read alongside them, and what
+ * they leave out.
+ */
 function TasksBody({
   listing,
+  asked,
+  collapsed,
+  toggle,
 }: {
   listing: { tasks: CaptainTaskItem[]; total: number; truncated: boolean; unavailable: string[] };
+  /** Its tasks that Needs you lists. */
+  asked: readonly CaptainTaskItem[];
+  collapsed: Collapsed;
+  toggle: (id: TaskGroup) => void;
 }) {
+  const rest = listing.tasks.filter((task) => !asked.includes(task));
   const more = overflowLabel(listing.tasks.length, listing.total, listing.truncated, "Tasks");
   const notice =
     listing.unavailable.length === 0
@@ -274,16 +303,58 @@ function TasksBody({
           />
         ) : null
       ) : (
-        <ul className="m-0 flex list-none flex-col p-0">
-          {listing.tasks.map((task) => (
-            <TaskRow key={task.key} task={task} />
-          ))}
-        </ul>
+        TASK_GROUPS.map(([id, title]) => (
+          <TaskGroupRows
+            key={id}
+            title={title}
+            tasks={rest.filter((task) => taskGroup(task) === id)}
+            collapsed={collapsed[id]}
+            onToggle={() => toggle(id)}
+          />
+        ))
       )}
+      {rest.length === 0 && listing.tasks.length > 0 ? (
+        <EmptyState message="Every open task is in Needs you." className="m-2" />
+      ) : null}
       {more === null ? null : (
         <p className="m-0 px-2 py-1 text-xs leading-4 text-muted-foreground">{more}</p>
       )}
     </>
+  );
+}
+
+/** One group under its quiet heading; nothing when it is empty. */
+function TaskGroupRows(p: {
+  title: string;
+  tasks: readonly CaptainTaskItem[];
+  collapsed: boolean;
+  onToggle: () => void;
+}) {
+  const body = useId();
+  if (p.tasks.length === 0) return null;
+  return (
+    <section aria-label={p.title} className="flex min-w-0 flex-col">
+      <Item asChild size="xs" className={cn(TAP, "min-w-0")}>
+        <button
+          type="button"
+          aria-expanded={!p.collapsed}
+          aria-controls={body}
+          className="text-xs text-muted-foreground"
+          onClick={p.onToggle}
+        >
+          <Icon
+            name={p.collapsed ? "ChevronRight" : "ChevronDown"}
+            aria-hidden
+            className="size-4 shrink-0"
+          />
+          <span className="truncate">{p.title}</span>
+          <span className="tabular-nums">{p.tasks.length}</span>
+        </button>
+      </Item>
+      <ul id={body} hidden={p.collapsed} className="m-0 flex list-none flex-col p-0">
+        {p.collapsed ? null : p.tasks.map((task) => <TaskRow key={task.key} task={task} />)}
+      </ul>
+    </section>
   );
 }
 
@@ -426,7 +497,7 @@ const subscribeOnline = (onChange: () => void) => {
 const useBrowserOnline = () => useSyncExternalStore(subscribeOnline, () => navigator.onLine);
 
 /** Which sections are collapsed, kept per thread in this browser. */
-function useCollapsed(threadId: string): [Collapsed, (id: SectionId) => void] {
+function useCollapsed(threadId: string): [Collapsed, (id: keyof Collapsed) => void] {
   const [collapsed, setCollapsed] = useStoredThreadState(
     "overview",
     threadId,
@@ -434,7 +505,7 @@ function useCollapsed(threadId: string): [Collapsed, (id: SectionId) => void] {
     OPEN,
   );
   const toggle = useCallback(
-    (id: SectionId) => setCollapsed((cur) => ({ ...cur, [id]: !cur[id] })),
+    (id: keyof Collapsed) => setCollapsed((cur) => ({ ...cur, [id]: !cur[id] })),
     [setCollapsed],
   );
   // The banner's Later chip shows the snoozed list, which sits under Needs you.
@@ -450,12 +521,12 @@ function parseCollapsed(raw: unknown): Collapsed {
   if (raw === null || typeof raw !== "object") return OPEN;
   const s = raw as Partial<Collapsed> & { threads?: unknown };
   // Tasks took the place of Threads: a collapsed Threads stays collapsed.
-  return {
-    needs: s.needs === true,
-    tasks: s.tasks === true || s.threads === true,
-    routines: s.routines === true,
-    drive: s.drive === true,
-  };
+  const own = Object.entries(OPEN).map(([id, closed]) => {
+    const stored = s[id as keyof Collapsed];
+    return [id, typeof stored === "boolean" ? stored : closed];
+  });
+  const kept = Object.fromEntries(own) as Collapsed;
+  return { ...kept, tasks: kept.tasks || s.threads === true };
 }
 
 function Section(p: {

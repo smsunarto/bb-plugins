@@ -163,6 +163,48 @@ describe("tasks", () => {
     expect(await crewRow()).toMatchObject({ since: 50_000, reportedAt: 50_000 });
   });
 
+  test("a low-priority task not started is parked and ranks last; one under way is not", async () => {
+    const s = await overviewHost();
+    s.own("BBPLUGINS-1", { status: "backlog", priority: "low" });
+    s.own("BBPLUGINS-2", { status: "backlog", priority: "none" });
+    s.own("BBPLUGINS-3", { status: "in_progress", priority: "low" });
+    expect((await s.tasks()).tasks.map((task) => [task.key, task.parked ?? false])).toEqual([
+      ["BBPLUGINS-3", false],
+      ["BBPLUGINS-2", false],
+      ["BBPLUGINS-1", true],
+    ]);
+  });
+
+  test("a task carries its newest report's first line, read once for the whole list", async () => {
+    const { host, dispatch, tasks, asJson } = await overviewHost();
+    const threads: string[] = [];
+    for (const n of [1, 2]) {
+      host.addTask(`BBPLUGINS-${n}`, { status: "in_progress" });
+      threads.push(await dispatch(`BBPLUGINS-${n}`));
+    }
+    for (const body of ["Blocked: Pick a unit\n\nDetail", "Final: Scaled\n\nMore"]) {
+      host.setNow(host.now() + 1_000);
+      await asJson(["report", "BBPLUGINS-1", "--body", body], threads[0]);
+    }
+    const lines = async () =>
+      Object.fromEntries((await tasks()).tasks.map((task) => [task.key, task.report]));
+    expect(await lines()).toEqual({ "BBPLUGINS-1": "Final: Scaled", "BBPLUGINS-2": undefined });
+  });
+
+  test("a task's stopped thread speaks for it before an idle one, and a working one before both", async () => {
+    const { host, captainId, dispatch, tasks } = await overviewHost();
+    writeDrive(host, captainId, "repos/BBPLUGINS.md", "Repo: org/a");
+    host.addTask("BBPLUGINS-1", { status: "in_progress" });
+    const stopped = await dispatch("BBPLUGINS-1");
+    const idle = await dispatch("BBPLUGINS-1", "Review", ["--base-branch", "x"]);
+    host.stopThread(stopped);
+    host.updateThread(idle, { status: "idle" });
+    const crew = async () => (await tasks()).tasks[0]?.crew;
+    expect(await crew()).toMatchObject({ threadId: stopped, state: "stopped" });
+    host.updateThread(idle, { status: "active" });
+    expect(await crew()).toMatchObject({ threadId: idle, state: "working" });
+  });
+
   test("pages past Tasks' page size, ranks all rows, and distinguishes exact page vs read bound", async () => {
     const s1 = await overviewHost();
     for (let i = 1; i <= 600; i += 1) s1.own(`BBPLUGINS-${i}`, { status: "backlog" });

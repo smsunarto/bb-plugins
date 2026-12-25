@@ -704,7 +704,7 @@ function healthActions(item: Extract<QueueItem, { kind: "health" }>, ctx: Action
     {
       label: "Open thread",
       primary: true,
-      run: () => ctx.navigate.toThread(action.threadId),
+      run: () => ctx.navigate.toThread(action.threadId, { split: true }),
     },
   ];
 }

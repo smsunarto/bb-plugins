@@ -46,6 +46,7 @@ import {
   reconcileCrewMember,
   spawnCrew,
 } from "../spawn.ts";
+import { continueFix, STOPPED_REASON } from "../stopped.ts";
 import {
   delegateTask,
   TasksError,
@@ -327,6 +328,12 @@ async function planUnit(
   flags: Flags,
 ) {
   const unit = requires(task, role, crew, flags.baseBranch, flags.bbProjectId);
+  const stopped = crewOnTask(crew, task, role).find((member) => member.thread.stopped);
+  if (stopped !== undefined)
+    unit.blockers.push({
+      reason: `${task.key}'s ${ROLE_SPECS[role].label} thread ${stopped.thread.id} is stopped: ${STOPPED_REASON}`,
+      fix: `${continueFix(stopped.thread.id)}; when they asked for a new thread, archive this one first`,
+    });
   const existing = checkCheckout(ctx.deps, ctx.captain, crew, unit, flags);
   if (!existing && !unit.blockers.length) await planUnitRung(ctx, unit);
   return unit;

@@ -249,6 +249,7 @@ function isCandidate(
   if (
     !errored &&
     (thread.status !== "idle" ||
+      thread.stopped !== false ||
       thread.hasPendingInteraction ||
       !AGY_PROVIDERS.has(thread.providerId) ||
       deps.store.agyJudgedAt(thread.id) === thread.updatedAt)
@@ -673,10 +674,18 @@ async function restartOrRetryFallback(
   fallback: Fallback,
   role: LadderRole,
   passCrew: readonly CrewThread[] | null,
-): Promise<string> {
+): Promise<string | null> {
   const { deps, captain, reads, signal } = pass;
   const nativeTask = await fallbackTask(pass, fallback);
   const crew = passCrew ?? (await readCrew(deps, captain.threadId, signal));
+  const failed = crew.find((member) => member.thread.id === fallback.failedThreadId);
+  if (failed?.thread.stopped === undefined && failed?.thread.status === "idle")
+    throw new Error("not known whether the user stopped it");
+  if (failed?.thread.stopped) {
+    // The user ran it again and stopped it: it is theirs, and a later rate limit is judged anew.
+    deps.store.dropFallback(fallback.failedThreadId);
+    return null;
+  }
   const existing = findExistingFallbackRestart(deps, captain.threadId, crew, fallback, role);
   if (
     fallback.bbProjectId != null &&
@@ -745,6 +754,7 @@ async function advance(
     if (fallback.newThreadId === null) {
       const threadId = await restartOrRetryFallback(pass, fallback, role, passCrew);
       signal?.throwIfAborted();
+      if (threadId === null) return;
       deps.store.setFallbackThread(fallback.failedThreadId, threadId);
     }
     if (!fallback.archived) {

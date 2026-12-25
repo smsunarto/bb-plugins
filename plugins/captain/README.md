@@ -29,6 +29,7 @@ bb captain verdict PLUG-14 review skipped --reason "Docs only"
 bb captain tell PLUG-14 --role Implement --message-file findings.md
 bb captain tell --all --rule --message "Never push to main."
 bb captain tell --stalled --message-file nudge.md
+bb captain tell PLUG-14 --continue [--message-file next.md]
 bb captain ask "Pick the Unity account" --task PLUG-19 --option Studio --option Personal --detail-file why.md
 bb captain ask --kind plan "Approve the plan for plan asks" --task PLUG-19 --plan-file plan.md
 bb captain ask "Set up the Convex project and deploy key" --kind access --task PLUG-21 --detail-file why.md --steps-file steps.json
@@ -40,12 +41,22 @@ bb captain status [--since <cursor>] [--all]
 
 The Overview's Tasks list shows only the Captain's own open tasks: ones it created with `create` (in one of its repos), dispatched crew on once the thread started, or claimed with `claim`; `release` drops a mistaken claim. Crew the background check adopts as children count as dispatched. Tasks records no creator, so Captain keeps that record in its `task_owners` table. A task with no owner belongs to nobody until a Captain claims or dispatches it.
 
+The list is grouped by who acts next: Working, With the Captain, Ready to ship, Stopped, Not started, and Parked follow-ups (low priority and not started, folded until opened). A task that Needs you names is listed only there. Each group folds, and stays that way per Captain in that browser. Hover a row for the first line of its task's latest report. A row's clock or arrow opens its crew thread beside the Captain, as the Running tab and the header's crew menu do.
+
+## Crew the user stopped
+
+A crew thread whose turn the user stopped reads **Stopped** in Overview, the banner, the crew menu and `bb captain status`, and only the user starts it again: with **Continue** above its message box or on its Overview row, by typing in it, or by asking the Captain, which then runs `bb captain tell <task> --continue`.
+
+- **How it is known:** bb records why each turn was cut off. A thread is stopped while its newest turn event is an interruption by hand (`manual-stop`), so nothing is stored, a server restart changes nothing, and a crash or a restart mid-turn never reads as Stopped. bb does not record who pressed Stop, so `bb thread stop` from an agent counts too.
+- **What is held:** the stall wake, `tell` (refused with the reason; `--all` lists what it skipped), rules and instruction changes (they wait for its next message), the rate-limit restart, `dispatch` on the same task and role, and the daily crew sweeps. Behind them, Captain's `message.dispatch` hook refuses any agent's or plugin's message that would start a turn, and makes bb's own notices wait. When a thread's events cannot be read, nothing is started until they can.
+- **What goes around it:** bb asks no hook about **Send now** on a queued message or about an edited message.
+
 ## The banner
 
 The banner on a Captain's thread is up to three lists, each a tab that exists only while it has something in it:
 
 - **Needs you:** questions, blockers, paused crew and Captain problems. A row opens in place, one at a time, with its text and every way to answer. A lone item opens by itself.
-- **Running:** the Captain's active tasks, with how far along each is (Plan, Build, Review, Merge). A task whose ship question is open shows there instead.
+- **Running:** the Captain's active tasks, with how far along each is (Plan, Build, Review, Merge). A task whose ship question is open shows there instead. Tasks whose thread the user stopped come last, marked Stopped and left out of the count.
 - **Updates:** answers and results that ask for nothing. Opening one marks it seen.
 
 A change ships from its row, without opening it, when its review passed, its checks passed on the reviewed commit, and nothing blocks its task. A draft pull request counts; so does a direct ship with no CI. Any other change says why in its row ("2 checks failed", "New commit") and has to be opened first; Ship there is still the user's own call. With two or more changes ready, **Ship N ready** ships them all.

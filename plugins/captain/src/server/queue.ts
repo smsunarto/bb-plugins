@@ -318,7 +318,9 @@ export async function crewRead(
         ),
       );
     const comment = member.rows[0]?.lastNotifyingComment;
-    if (state === "undeliverable" && comment)
+    // A stopped thread's lost report still needs the user.
+    const lost = comment?.delivery.state === "undeliverable";
+    if (lost && (state === "undeliverable" || state === "stopped"))
       items.push(reportHealth(deps, member.thread.id, task, comment));
   }
   for (const row of deps.store.missingEvidence(captainId))
@@ -538,12 +540,13 @@ const ROSTER_STATE_RANK: Readonly<Record<CrewState, number>> = {
   "needs-input": 0,
   errored: 1,
   working: 2,
-  idle: 3,
+  stopped: 3,
+  idle: 4,
 };
 
 /**
  * The Captain's identity and live unarchived crew for the thread header row,
- * ordered by attention priority (needs-input, errored, working, idle) then most
+ * ordered by attention priority (needs-input, errored, working, stopped, idle) then most
  * recently updated. Reuses the shared crew read; when Tasks is unavailable,
  * members still render with their thread title, role and live state.
  */

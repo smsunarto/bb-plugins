@@ -21,6 +21,7 @@ export const ROW_STATES = [
   "undeliverable",
   "stalled",
   "ready",
+  "stopped",
   "working",
   "waiting",
   "idle",
@@ -231,6 +232,7 @@ function askRow(ask: Ask): StatusRow {
 export function crewState(member: CrewThread, now: number): RowState {
   const { thread, crewRole } = member;
   if (thread.hasPendingInteraction) return "blocked";
+  if (thread.stopped) return "stopped";
   if (thread.status === "error" || member.held) return "failed";
   if (member.rows[0]?.lastNotifyingComment?.delivery.state === "undeliverable")
     return "undeliverable";
@@ -256,6 +258,8 @@ function commandAllowanceSpent(member: CrewThread, now: number): boolean {
 export function eligibleStall(store: Store, member: CrewThread, now: number) {
   return (
     crewState(member, now) === "stalled" &&
+    // Not known is not a stall: the user may have stopped it.
+    member.thread.stopped === false &&
     !member.rows.some(({ task }) => store.openAsksOnTask(store.taskRef(task)).length > 0)
   );
 }
@@ -307,6 +311,9 @@ function threadNotes(member: CrewThread, input: StatusInput, state: ReturnType<t
       parts.push(backgroundActivity(thread));
       break;
     }
+    case "stopped":
+      parts.push("stopped by the user, who alone continues it");
+      break;
     case "stalled":
       since = member.crewRole?.reportDueSince ?? since;
       parts.push(

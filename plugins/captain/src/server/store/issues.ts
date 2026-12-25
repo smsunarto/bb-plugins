@@ -190,6 +190,11 @@ function reportTables(
   const latest = db.prepare<[string], RawReport>(
     `${from} AND thread_id ${IN_IDS} AND notify = 1 ORDER BY thread_id DESC, ${idColumn} DESC, created_at DESC, id DESC`,
   );
+  // SQLite takes the bare columns from the row that holds the max.
+  const latestLines = db.prepare<[string], { task: string; line: string }>(
+    `SELECT ${idColumn} AS task, first_line AS line, max(created_at) FROM crew_reports
+     WHERE ${idColumn} ${IN_IDS} AND notify = 1 AND first_line IS NOT NULL GROUP BY ${idColumn}`,
+  );
   const byId = db.prepare<[number], RawReport>(`${from} AND id = ?`);
   const ofTask = db.prepare<[string], RawReport>(
     `${from} AND ${idColumn} = ? ORDER BY created_at, id`,
@@ -277,6 +282,9 @@ function reportTables(
       }
       return [...seen.values()];
     },
+    /** Each task's newest report's first line, by task id. */
+    latestReportLines: (taskIds: readonly string[]): Map<string, string> =>
+      new Map(latestLines.all(idList(taskIds)).map(({ task, line }) => [task, line])),
     setReportFirstLine: (id: number, firstLine: string): void => {
       run(
         `UPDATE crew_reports SET first_line = ? WHERE ${idColumn} IS NOT NULL AND id = ? AND first_line IS NULL`,
