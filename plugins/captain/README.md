@@ -132,7 +132,19 @@ Run `bb captain --help` for every option. Every command takes `--json`.
 
 ## Dismiss
 
-Dismiss is the last entry of an item's Later menu; a blocker has **Got it** instead, and an update leaves on its own. What it does depends on the item:
+Every item in the banner has a **Dismiss** button, apart from its answers and quieter than them:
+
+- **Open:** beside the title, for every kind of item. A plan has it beside the title in its tab too, where the tab covers the banner, as on a phone.
+- **A closed row in Needs you:** an X in a lane of its own, always there and clear of Ship. A row in a banner narrower than 32rem, as on a phone, has none: open it first.
+- **A closed row in Updates:** the word, at the end of the row. An update also leaves on its own.
+
+Nothing on a row appears or moves for Dismiss when the pointer comes, so a click or tap anywhere else on a closed row opens it. On a closed row, Space dismisses and Enter does not, so a row just reached by keyboard is not lost. An item whose answer is being sent has no Dismiss.
+
+In Needs you, two clicks are dropped because they were meant for another row: the second click of a double click, and one within half a second of the rows moving on their own. The same holds for Ship and the other buttons on a closed row. A key press always counts, and so does any click on an update's Dismiss.
+
+Where a plan's tab stays open after a Dismiss, it reads "Dismissed". A plan closed from another device reads "No longer waiting", since the tab cannot tell how.
+
+What it does depends on the item:
 
 - **An ask** (decision, ship, access, improve, plan or guided steps) closes as dismissed: "not now", never an answer. It is stored as the `Dismissed` answer by `user` with its own `dismissedAt`, so a typed answer of the same word stays an ordinary answer. `ask show` reports it as `dismissed`. A dismissed ship ask is never Ship approval, and no later answer is taken on it.
 - **A crew row** (a crew thread's pending approval, question, form, secret or sudo request) is only hidden. Captain never answers, denies or cancels the interaction; the crew thread's own form still works. The dismissal is keyed to the interaction's id: it holds while that interaction stays pending, however its request changes, and a new interaction shows as usual.

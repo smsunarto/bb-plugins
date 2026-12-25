@@ -48,7 +48,7 @@ import {
   usePageVisible,
   type DirectContext,
 } from "./banner-actions.tsx";
-import { BANNER_ACTION, BANNER_CONTROL } from "./banner-dismiss.tsx";
+import { BANNER_ACTION, BANNER_CONTROL, type Press } from "./banner-dismiss.tsx";
 import { NoteFooter, useSeeNote } from "./banner-notes.tsx";
 import { BANNER_PRIMARY, TAP } from "./banner-tokens.ts";
 import { ItemText } from "./item-text.tsx";
@@ -144,7 +144,7 @@ export function useShipHold(captainId: string, item: QueueItem | undefined) {
 type RelatedNotesProps = {
   captainId: string;
   item: QueueItem;
-  dismiss: (note: QueueItem) => void;
+  dismiss: (note: QueueItem, press: Press) => void;
 };
 
 export function RelatedNotes(props: RelatedNotesProps) {
@@ -205,7 +205,7 @@ function RelatedNotesDisclosure({
               <NoteFooter
                 captainId={captainId}
                 item={note}
-                onDismiss={() => dismiss(note)}
+                onDismiss={(_, press) => dismiss(note, press)}
                 onJump={() => see(note)}
               />
             </div>
@@ -366,6 +366,35 @@ export function ActionList({
   );
 }
 
+/** Marks an ask answered in the cached list, before the server replies. */
+export const markAnswered =
+  (askId: string, answer: string) =>
+  <T extends QueueItem>(cur: { items: T[] }) => ({
+    items: cur.items.map((i) => (i.kind === "ask" && i.id === askId ? { ...i, answer } : i)),
+  });
+
+/**
+ * Sends one answer. True once the server holds it, even if the Captain could not be reached:
+ * `warn` says so, since the item has moved on by then. `setError` tells of a refusal.
+ */
+export async function sendAnswer(
+  send: () => Promise<{ state: string; warnings: string[] }>,
+  root: HTMLElement | null,
+  setError: (value: string | null) => void,
+  warn: (value: string) => void,
+): Promise<boolean> {
+  keepFocusIn(root);
+  setError(null);
+  try {
+    const { state, warnings } = await send();
+    if (state === "undelivered") warn(warnings.join("; "));
+    return true;
+  } catch (failure) {
+    setError((failure as Error).message);
+    return false;
+  }
+}
+
 /**
  * Answer and Later for the item on show. Each keeps keyboard focus on
  * the banner when the clicked button unmounts, and reports a failure inline.
@@ -375,15 +404,14 @@ export function useItemCommands(
   key: string | null,
   root: HTMLElement | null,
   setError: (value: string | null) => void,
+  /** Shows that an answer the server holds did not reach the Captain. */
+  warn: (value: string) => void = setError,
 ) {
   // Mark the cached ask answered before the server replies, except when retrying. A refused
   // answer opens again as it was: a typed one is kept as the item's draft.
   const retry = useCaptainMutation("retryObligation");
   const resolve = useCaptainMutation("resolveAsk", ({ askId, answer }, cache) => {
-    if (answer === undefined) return;
-    cache.update("asks", { captainId }, (cur) => ({
-      items: cur.items.map((i) => (i.kind === "ask" && i.id === askId ? { ...i, answer } : i)),
-    }));
+    if (answer !== undefined) cache.update("asks", { captainId }, markAnswered(askId, answer));
   });
   const defer = useDefer(captainId);
   const fail = (failure: unknown) => setError((failure as Error).message);
@@ -392,22 +420,18 @@ export function useItemCommands(
    * ask's Request changes carries `feedback`. Returns true once the server
    * holds the answer, even if sending it on failed.
    */
-  const answer = async (askId: string, text?: string, feedback?: string): Promise<boolean> => {
-    keepFocusIn(root);
-    setError(null);
-    try {
-      const result = await resolve.mutate(
-        text === undefined
-          ? { askId }
-          : { askId, answer: text, ...(feedback === undefined ? {} : { feedback }) },
-      );
-      if (result.state === "undelivered") setError(result.warnings.join("; "));
-      return true;
-    } catch (failure) {
-      fail(failure);
-      return false;
-    }
-  };
+  const answer = (askId: string, text?: string, feedback?: string): Promise<boolean> =>
+    sendAnswer(
+      () =>
+        resolve.mutate(
+          text === undefined
+            ? { askId }
+            : { askId, answer: text, ...(feedback === undefined ? {} : { feedback }) },
+        ),
+      root,
+      setError,
+      warn,
+    );
   const runDefer = (op: (itemKey: string) => Promise<unknown>) => {
     if (key === null) return;
     keepFocusIn(root);

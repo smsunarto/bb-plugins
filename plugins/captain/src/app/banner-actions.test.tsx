@@ -268,14 +268,14 @@ test("a bb-browser link goes to bb's openUrl, and falls back to the default brow
   const open = spyOpen();
   const bb = withLink({ bbBrowser: true });
   const first = await renderCard({ asks: [bb] }, { openUrl: () => true });
-  U.clickBtn(first.slot, /Sign in to Linear/u);
+  U.clickBtn(first.slot, /^Sign in to Linear/u);
   U.openUrls(first.slot, "https://linear.app/login");
   expect(open).not.toHaveBeenCalled();
   cleanup();
 
   U.clickBtn(
     (await renderCard({ asks: [bb] }, { openUrl: () => false })).slot,
-    /Sign in to Linear/u,
+    /^Sign in to Linear/u,
   );
   expectOpened(open, "https://linear.app/login");
 });
@@ -304,7 +304,7 @@ test("access ask without link, blocker note link, colliding label, and look-alik
       }),
     ],
   });
-  expect(U.answerNames(noteView.card)).toEqual(["Sign in to Expoexpo.dev", "Got it"]);
+  expect(U.answerNames(noteView.card)).toEqual(["Sign in to Expoexpo.dev"]);
   U.clickBtn(noteView.slot, /Sign in to Expo/u);
   expectOpened(open, "https://expo.dev/login");
   cleanup();

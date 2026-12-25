@@ -66,9 +66,11 @@ test("a question and a blocker need the user; an answer and a result are updates
   expect(rows(view)).toEqual([decision.key, blocker.key]);
   showUpdates(view);
   expect(rows(view)).toEqual([answer.key, result.key]);
-  // Neither opens by itself, and there is no one press that clears them all.
+  // Neither opens by itself. Each has a Dismiss of its own, and no one press clears them all.
   expect(U.openKey()).toBeNull();
-  U.noBtns(view.card, /Dismiss/u);
+  expect(within(view.card).getAllByRole("button", { name: /Dismiss/u })).toEqual(
+    [answer, result].map(({ key }) => U.dismissBtn(key)),
+  );
 });
 
 test("an opened update shows its text and only the link to its message", async () => {
@@ -79,7 +81,7 @@ test("an opened update shows its text and only the link to its message", async (
   U.hasText(row, "Tasks reads use one index", "The Overview and the banner share");
   expect(U.answerNames(row)).toEqual(["Open message"]);
   expect(U.attr(U.byId(row, "note-jump-to-message"), "href")).toBe(MESSAGE);
-  U.noBtns(row, /Remind me later/u, /Other/u, /Got it/u);
+  U.noBtns(row, /Remind me later/u, /Other/u);
 });
 
 test("until its message is known an update links its task, and one with neither has no buttons", async () => {
@@ -92,17 +94,17 @@ test("until its message is known an update links its task, and one with neither 
   expect(U.answerNames()).toEqual([]);
 });
 
-test("a blocker takes Got it, and the question left alone then opens by itself", async () => {
+test("a blocker takes Dismiss, and the question left alone then opens by itself", async () => {
   const blockers = [{ ...blocker, messageSeq: 42 }, note("n4", "blocker", "Expo is signed out")];
   const view = await render([decision], [...blockers]);
   U.toggleRow(blocker.key);
-  expect(U.answerNames()).toEqual(["Got it", "Open message"]);
-  U.clickBtn(view.card, "Got it");
+  expect(U.answerNames()).toEqual(["Open message"]);
+  U.dismiss(blocker.key);
   await waitFor(() => expect(rows(view)).toEqual([decision.key, "note:n4"]));
   // Two are left, so nothing opens on its own.
   expect(U.openKey()).toBeNull();
   U.toggleRow("note:n4");
-  U.clickBtn(view.card, "Got it");
+  U.dismiss("note:n4");
   await waitFor(() => expect(U.openKey()).toBe(decision.key));
   expect(view.inputsOf("dismiss")).toEqual([
     { captainId: CAPTAIN, key: "note:n3" },
@@ -162,11 +164,11 @@ test("an update still open from before is seen when its long text is opened whol
 });
 
 test.each([
-  ["Dismiss", /^Dismiss/u, "dismiss"],
-  ["Remind me later", /^In 1 hour/u, "defer"],
+  ["Dismiss", () => U.dismiss(decision.key), "dismiss"],
+  ["Remind me later", () => U.pickLater(U.row(decision.key), /^In 1 hour/u), "defer"],
 ] as const)(
   "%s on the last question shows the updates, and marks none seen",
-  async (_name, line, method) => {
+  async (_name, press, method) => {
     const asks = [decision];
     const view = A.renderCaptainBanner(banner, {
       asks: () => [...asks],
@@ -177,7 +179,7 @@ test.each([
       },
     });
     const card = await U.findId(view.slot, "captain-needs-you");
-    U.pickLater(U.row(decision.key), line);
+    press();
     await waitFor(() => expect(tabs({ ...view, card })).toEqual(["Updates1"]));
     expect(rows({ ...view, card })).toEqual([answer.key]);
     expect(U.openKey()).toBeNull();

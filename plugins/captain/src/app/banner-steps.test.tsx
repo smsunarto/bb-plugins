@@ -7,7 +7,7 @@ import { RECHECK_MS } from "./banner-steps.tsx";
 import * as A from "../../test/app-fixtures.ts";
 
 const U = A.ui;
-const { banner } = await A.loadCaptainSlots();
+const { banner, overview } = await A.loadCaptainSlots();
 afterEach(() => (A.cleanupBannerTest(), vi.restoreAllMocks()));
 
 const NOW = Date.now();
@@ -534,4 +534,54 @@ test("a step moved on another device shows here, and leaves focus where the user
     U.focused(elsewhere);
   }
   elsewhere.remove();
+});
+
+const ALL_DONE = stepsAsk({ at: 3, outcomes: STEPS.map(() => ({ kind: "done" })) });
+const LOST = { state: "undelivered", warnings: ["Couldn’t reach the Captain; it retries"] };
+
+test.each([
+  ["reached the Captain", { state: "answered", warnings: [] }, null],
+  ["did not reach the Captain", LOST, LOST.warnings[0]!],
+])("Finish moves the row on to Sent when it %s", async (_, result, warning) => {
+  const reply = A.deferred<unknown>();
+  // The list keeps the ask unanswered until its next read, which never comes here.
+  const { slot } = A.renderCaptainBanner(banner, {
+    asks: () => [ALL_DONE],
+    rpc: { finishSteps: () => reply.promise },
+  });
+  await U.clickFound(slot, "Finish");
+  await waitFor(() => U.hasText(U.row(ALL_DONE.key), "Sending…"));
+  reply.resolve(result);
+  await waitFor(() => U.hasText(U.row(ALL_DONE.key), "Sent"));
+  U.noText(U.row(ALL_DONE.key), "Sending…");
+  if (warning === null) expect(slot.queryByText(LOST.warnings[0]!)).toBeNull();
+  else await slot.findByText(warning);
+});
+
+test("an answer that did not reach the Captain says so as well", async () => {
+  const { slot } = A.renderCaptainBanner(banner, {
+    asks: () => [A.makeAsk()],
+    rpc: { resolveAsk: () => LOST },
+  });
+  await U.clickFound(slot, /^Redis/u);
+  await slot.findByText(LOST.warnings[0]!);
+});
+
+test("a refused Finish brings the steps back with the reason", async () => {
+  const { slot } = A.renderCaptainBanner(banner, {
+    asks: () => [ALL_DONE],
+    rpc: { finishSteps: () => Promise.reject(new Error("a7 was dismissed")) },
+  });
+  await U.clickFound(slot, "Finish");
+  await slot.findByText(/a7 was dismissed/u);
+  await U.findBtn(slot, "Finish");
+});
+
+test("the Overview shows Finish's warning too", async () => {
+  const tab = A.renderCaptainOverview(overview, {
+    rpc: A.buildBannerRpc({ asks: [ALL_DONE], rpc: { finishSteps: () => LOST } }),
+  });
+  await U.clickFound(tab, new RegExp(ALL_DONE.text, "u"));
+  await U.clickFound(tab, "Finish");
+  await tab.findByText(LOST.warnings[0]!);
 });

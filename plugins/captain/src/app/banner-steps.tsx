@@ -63,6 +63,7 @@ import {
   TEXT_ACTION_PRESS,
   TOUCH_ROW,
 } from "./banner-tokens.ts";
+import { markAnswered, sendAnswer } from "./item-controls.tsx";
 import { SnoozeMenu } from "./snooze.tsx";
 import { BANNER_CONTROL, BannerButton } from "./banner-dismiss.tsx";
 
@@ -180,20 +181,26 @@ const STEP_MARK = {
   now: { icon: "Circle", tone: "text-foreground", said: "Now" },
   todo: { icon: "Circle", tone: "text-muted-foreground", said: "To do" },
 } as const;
+/** The answer shown for a finished list until the server's own line comes. */
+const FINISHED = "Finished";
 const STEP_LINE = "flex min-h-7 w-full min-w-0 items-center gap-3 text-start text-sm";
 
 /**
- * The list for one steps ask. `later` is the banner's Remind me later and
- * `onDismiss` its Dismiss (none in the Overview); `onError` shows a refusal
- * under the item (never with a secret in it).
+ * The list for one steps ask. `later` is the surface's Remind me later, `home` takes focus when
+ * the item leaves, and `onError` shows a refusal under the item (never with a secret in it).
+ * `onWarning` says that the Captain could not be reached, and `onAnswered` that the server holds
+ * the answer.
  */
 export function GuidedSteps(props: {
   item: StepsAsk;
   later: (until?: number) => void;
-  onDismiss?: () => void;
+  captainId: string;
+  home: HTMLElement | null;
   onError: (message: string | null) => void;
+  onWarning?: (message: string) => void;
+  onAnswered?: (askId: string, answer: string) => void;
 }) {
-  const { item, later, onDismiss, onError } = props;
+  const { item, later, captainId, home, onError, onWarning = onError, onAnswered } = props;
   const { steps } = item;
   const { progress, move: show } = useProgress(item);
   const at = Math.min(progress.at, steps.length - 1);
@@ -204,8 +211,10 @@ export function GuidedSteps(props: {
   /** The first step not done yet: nothing past it opens, so none is skipped. */
   const reach = steps.findIndex((_, index) => outcomeOf(index) === null);
   const move = useCaptainMutation("moveSteps");
-  const finish = useCaptainMutation("finishSteps");
-  const [busy, setBusy] = useState(false);
+  // The server words the real answer, from what each step came to.
+  const finish = useCaptainMutation("finishSteps", ({ askId }, cache) =>
+    cache.update("asks", { captainId }, markAnswered(askId, FINISHED)),
+  );
   // The user's own move takes focus to the opened step's title; a refresh does not.
   const moved = useRef(false);
   const focusTitle = (node: HTMLElement | null) => {
@@ -261,15 +270,13 @@ export function GuidedSteps(props: {
     void save({ at: to });
   };
   const onFinish = async () => {
-    setBusy(true);
-    onError(null);
-    try {
-      await finish.mutate({ askId: item.id });
-    } catch (error) {
-      onError((error as Error).message);
-    } finally {
-      setBusy(false);
-    }
+    const held = await sendAnswer(
+      () => finish.mutate({ askId: item.id }),
+      home,
+      onError,
+      onWarning,
+    );
+    if (held) onAnswered?.(item.id, FINISHED);
   };
   // Set when a local submit took focus with it; spent once the step is done.
   const refocus = useRef(false);
@@ -405,15 +412,13 @@ export function GuidedSteps(props: {
             primary={last}
             variant={last ? "default" : "outline"}
             icon="Check"
-            disabled={busy}
             onClick={() => void onFinish()}
           >
-            {busy ? "Finishing…" : "Finish"}
+            Finish
           </StepButton>
         ) : null}
         <SnoozeMenu
           onSnooze={later}
-          onDismiss={onDismiss}
           trigger={
             <StepButton
               variant="ghost"
@@ -421,7 +426,7 @@ export function GuidedSteps(props: {
               icon="Clock"
               className={cn(TEXT_ACTION_PRESS, !complete && "-ms-3")}
               aria-label="Remind me later"
-              title={onDismiss ? "Remind me later, or dismiss" : "Remind me later"}
+              title="Remind me later"
               data-captain-snooze=""
             >
               Later

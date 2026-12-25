@@ -99,17 +99,11 @@ export function useOnRevealSnoozed(captainId: string, onReveal: () => void): voi
  * current as the menu opens, so an item that arrives meanwhile is not the one
  * snoozed.
  */
-export function SnoozeMenu(props: {
-  onSnooze: (until: number) => void;
-  /** Adds Dismiss: take the item off the banner without an answer. */
-  onDismiss?: () => void;
-  trigger: ReactNode;
-}) {
-  const { onSnooze, onDismiss, trigger } = props;
+export function SnoozeMenu(props: { onSnooze: (until: number) => void; trigger: ReactNode }) {
+  const { onSnooze, trigger } = props;
   const [now, setNow] = useState(Date.now);
   const [picking, setPicking] = useState(false);
   const target = useRef(onSnooze);
-  const dismiss = useRef(onDismiss);
   const button = useRef<HTMLButtonElement>(null);
   // The surface around the item, which takes focus when the item leaves with the menu or dialog.
   const home = useRef<HTMLElement | null>(null);
@@ -130,7 +124,6 @@ export function SnoozeMenu(props: {
         onOpenChange={(open) => {
           if (!open) return;
           target.current = onSnooze;
-          dismiss.current = onDismiss;
           home.current = button.current?.closest("[data-bb-plugin-scope-captain]") ?? null;
           setNow(Date.now);
         }}
@@ -166,18 +159,6 @@ export function SnoozeMenu(props: {
             <Icon name="Calendar" aria-hidden className="size-4" />
             Pick a time…
           </DropdownMenuItem>
-          {onDismiss === undefined ? null : (
-            <>
-              <DropdownMenuSeparator />
-              <DropdownMenuItem
-                data-captain-dismiss=""
-                className="pointer-coarse:min-h-11"
-                onSelect={() => dismiss.current?.()}
-              >
-                Dismiss
-              </DropdownMenuItem>
-            </>
-          )}
         </DropdownMenuContent>
       </DropdownMenu>
       {picking ? (

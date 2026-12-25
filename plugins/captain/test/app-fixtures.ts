@@ -614,6 +614,20 @@ export const ui = {
     fireEvent.click(
       ui.row(key).querySelector("button[aria-expanded]") ?? expect.fail(`${key} does not toggle`),
     ),
+  /** An item's own Dismiss, on its row or beside its open title: the word, or an X that says it. */
+  dismissBtn: (key: string): HTMLButtonElement => {
+    const button = ui.row(key).querySelector<HTMLButtonElement>("[data-captain-dismiss]");
+    expect(button?.textContent || button?.title).toBe("Dismiss");
+    return button!;
+  },
+  /** Presses an item's Dismiss from the keyboard, which always counts. */
+  dismiss: (key: string) => {
+    const button = ui.dismissBtn(key);
+    act(() => button.focus());
+    fireEvent.click(button);
+  },
+  /** A mouse click, the `nth` in a row at one place. Without one, `fireEvent.click` is a key's. */
+  mouse: (button: HTMLElement, nth = 1) => fireEvent.click(button, { detail: nth }),
   /** Shows one of the banner's lists. Radix's tabs listen for the press, not the click. */
   pickTab: (r: Root, name: Name) =>
     fireEvent.mouseDown(qOf(r).getByRole("tab", { name }), { button: 0 }),
