@@ -1,0 +1,152 @@
+/**
+ * Double taps on the banner's rows, in Chromium with a finger. Opening or closing a row slides the
+ * list, so what is under the finger for the second tap is known only where there is layout.
+ */
+import { readdirSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { chromium, type Browser, type Page } from "playwright";
+import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { build, type Rollup } from "vite";
+import { compileClasses, CONTROLS_CSS, ROOT, TOUCH_TYPE } from "../../test/browser-css.ts";
+
+const CAPTAIN = resolve(ROOT, "plugins/captain");
+
+/** The page's script: the banner and its fixtures, which only name `vitest` for their checks. */
+async function bundle(): Promise<string> {
+  const built = (await build({
+    configFile: false,
+    root: CAPTAIN,
+    logLevel: "error",
+    resolve: { tsconfigPaths: true },
+    define: { __BB_PLUGIN_ID__: '"captain"', "process.env.NODE_ENV": '"test"' },
+    plugins: [
+      {
+        name: "no-vitest",
+        enforce: "pre",
+        resolveId: (id) => (id === "vitest" ? "\0vitest" : undefined),
+        load: (id) => (id === "\0vitest" ? "export const expect = null, vi = null;" : undefined),
+      },
+    ],
+    build: {
+      write: false,
+      minify: false,
+      lib: { entry: "test/browser-banner.ts", formats: ["iife"], name: "page" },
+    },
+  })) as Rollup.RollupOutput[];
+  const chunk = built.flatMap(({ output }) => output).find(({ type }) => type === "chunk");
+  return (chunk as Rollup.OutputChunk).code;
+}
+
+/** Every word of the sources that draw the banner: its classes are among them. */
+const words = ["plugins/captain/src/app", "packages/ui/src"].flatMap((dir) =>
+  readdirSync(resolve(ROOT, dir))
+    .filter((name) => /(?<!\.test)\.tsx?$/u.test(name))
+    .flatMap((name) => readFileSync(resolve(ROOT, dir, name), "utf8").split(/[\s"'`]+/u)),
+);
+
+let browser: Browser;
+let script: string;
+let css: string;
+beforeAll(async () => {
+  [browser, script, css] = await Promise.all([
+    chromium.launch(),
+    bundle(),
+    compileClasses(words).then((classes) => classes + CONTROLS_CSS + TOUCH_TYPE),
+  ]);
+}, 120_000);
+afterAll(async () => void (await browser?.close()));
+
+const ROWS = ["ask:a1", "ask:a2", "ask:a3", "ask:a4"];
+
+/**
+ * `low`: a window where the list scrolls, open or closed, so its rows keep their place at the top.
+ * `end`: how far along a closed row is short of its Ship, and over an open title's Dismiss.
+ */
+describe.each([
+  { width: 360, low: 480, end: 0.75 },
+  { width: 728, low: 400, end: 0.88 },
+])("in a banner $width px wide", ({ width, low, end }) => {
+  /** The banner over a composer, as bb places it: a taller one grows upward until it has to scroll. */
+  async function openPage(height: number): Promise<Page> {
+    const context = await browser.newContext({
+      viewport: { width: width < 500 ? 392 : 1024, height },
+      hasTouch: true,
+      isMobile: true,
+    });
+    const page = await context.newPage();
+    page.setDefaultTimeout(20_000);
+    const body = `<!doctype html><meta name="viewport" content="width=device-width"><style>${css}
+      body { margin: 0; height: 100vh; display: flex; flex-direction: column; justify-content: end;
+        align-items: center; padding-bottom: 150px; box-sizing: border-box }
+      body > div { width: ${width}px }</style><body>`;
+    // A page of some site, so the banner has storage.
+    await page.route("**/*", (route) => route.fulfill({ contentType: "text/html", body }));
+    await page.goto("http://captain.test/");
+    await page.addScriptTag({ content: script });
+    return page;
+  }
+
+  /** Two taps `gap` ms apart on a fresh banner, and what they came to. */
+  async function doubleTap(
+    page: Page,
+    at: { target: string; across?: number; gap: number; open?: string },
+  ) {
+    const { target, across = 0.5, gap, open } = at;
+    await page.evaluate(() => window.captain.mount());
+    await page.locator('[aria-label="Ship BBP-2"]:enabled').waitFor();
+    // A key's click, which is no tap to follow.
+    if (open !== undefined)
+      await page
+        .locator(`[data-captain-item="${open}"] [data-captain-toggle]`)
+        .evaluate((toggle: HTMLElement) => toggle.click());
+    await page.locator(target).scrollIntoViewIfNeeded();
+    const box = (await page.locator(target).boundingBox())!;
+    const point = { x: box.x + box.width * across, y: box.y + box.height / 2 };
+    const cdp = await page.context().newCDPSession(page);
+    // Each tap carries its own time, so the gap is what it says however long the page takes.
+    const tap = async (timestamp: number) => {
+      const touch = (type: "touchStart" | "touchEnd", touchPoints: (typeof point)[]) =>
+        cdp.send("Input.dispatchTouchEvent", { type, touchPoints, timestamp });
+      await touch("touchStart", [point]);
+      await touch("touchEnd", []);
+    };
+    const start = Date.now() / 1000 - 1;
+    await tap(start);
+    await page.waitForFunction((was) => window.captain.state().open !== was, open ?? null);
+    const under = await page.evaluate(({ x, y }) => {
+      const button = document.elementFromPoint(x, y)?.closest("button");
+      return button?.ariaLabel || button?.textContent || "";
+    }, point);
+    await tap(start + gap / 1000);
+    await page.waitForTimeout(50);
+    await cdp.detach();
+    return { under, ...(await page.evaluate(() => window.captain.state())) };
+  }
+
+  test.each([844, low])(
+    "in a window %ipx high the second tap does nothing",
+    async (height) => {
+      const page = await openPage(height);
+      const under: string[] = [];
+      for (const key of ["ask:a1", "ask:a2"]) {
+        const target = `[data-captain-item="${key}"] [data-icon="ChevronUp"]`;
+        const came = await doubleTap(page, { target, gap: 450, open: key });
+        expect(came, `the chevron of ${key}`).toMatchObject({ sent: [], open: null });
+        under.push(came.under);
+      }
+      for (const key of ROWS)
+        for (const across of [0.15, 0.4, end]) {
+          const target = `[data-captain-item="${key}"]`;
+          const came = await doubleTap(page, { target, across, gap: 300 });
+          expect(came, `${key} at ${across}`).toMatchObject({ sent: [], open: key });
+          under.push(came.under);
+        }
+      // Each was there to be pressed.
+      if (height === low)
+        for (const name of [/^Ship BBP-1$/u, /^Dismiss/u, /^(?:Don’t ship|Redis)/u])
+          expect(under).toContainEqual(expect.stringMatching(name));
+      await page.context().close();
+    },
+    120_000,
+  );
+});

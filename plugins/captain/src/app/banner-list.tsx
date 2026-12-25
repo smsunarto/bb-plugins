@@ -90,6 +90,8 @@ export type BannerListProps = {
 const BRIEFLY_MS = 10_000;
 /** A click this soon after rows moved was aimed at the row that stood there before. */
 const SETTLE_MS = 500;
+/** About a finger's width: two presses this near each other are aimed at one place. */
+const FINGER_PX = 44;
 const keyOf = ({ key }: QueueItem) => key;
 const NOTHING: ReadonlySet<string> = new Set();
 const NO_STOPS: ReadonlyMap<string, string> = new Map();
@@ -357,6 +359,26 @@ function useSettled(picks: number, items: readonly QueueItem[]): Settled {
 }
 
 /**
+ * Opening or closing a row slides the list, so the second press of a double tap lands on whatever
+ * has come under the finger: same place, moments later. That one is dropped. A press meant for
+ * another control lands somewhere else, and one from the keyboard is always meant.
+ */
+function useDropSecondPress() {
+  const toggled = useRef({ x: 0, y: 0, at: Number.NEGATIVE_INFINITY });
+  return useCallback((event: MouseEvent) => {
+    const { detail, clientX: x, clientY: y, timeStamp: at } = event;
+    if (detail === 0) return;
+    const last = toggled.current;
+    if (at - last.at < SETTLE_MS && Math.hypot(x - last.x, y - last.y) < FINGER_PX) {
+      event.preventDefault();
+      event.stopPropagation();
+    } else if ((event.target as Element).closest("button[data-captain-toggle]")) {
+      toggled.current = { x, y, at };
+    }
+  }, []);
+}
+
+/**
  * The row that is open. A lone item that has to be read opens by itself, and stays open when
  * others join it; a change that passed stays one row. `auto` is the lone one, which cannot close.
  */
@@ -405,6 +427,7 @@ export function BannerList(props: BannerListProps) {
   const state = useItemUi(open, setNotice);
   const settled = useSettled(picks, items);
   const moveFocus = useFocusMove(root);
+  const dropSecondPress = useDropSecondPress();
 
   const taskUrlOf = (key: string) => tasks?.find((task) => task.key === key)?.taskUrl;
   const sentState = (item: QueueItem) => {
@@ -483,6 +506,7 @@ export function BannerList(props: BannerListProps) {
       data-testid="captain-needs-you"
       data-captain-review={captainId}
       className={FRAME}
+      onClickCapture={dropSecondPress}
     >
       <Tabs
         value={tab}
@@ -693,10 +717,7 @@ function Row(props: RowProps) {
   const body = useId();
   const node = useRef<HTMLLIElement>(null);
   const toggled = useRef(false);
-  /** When it opened, until the first press meant for what that brought. */
-  const openedAt = useRef<number | null>(null);
   useLayoutEffect(() => {
-    openedAt.current = open ? performance.now() : null;
     // A row opened near the bottom would show only its title.
     if (open) node.current?.scrollIntoView({ block: "nearest" });
     // Its row and its open title are two buttons: focus goes from the pressed one to the other.
@@ -709,19 +730,6 @@ function Row(props: RowProps) {
   const onToggle = () => {
     toggled.current = true;
     props.onToggle();
-  };
-  // Opening slides the list, so the second click of a double click can land on an answer that was
-  // not there for the first. Dismiss has a guard of its own.
-  const dropStray = (event: MouseEvent) => {
-    const at = openedAt.current;
-    if (at === null || event.detail === 0) return;
-    if ((event.target as Element).closest("[data-captain-dismiss]")) return;
-    if (event.detail === 1 && performance.now() - at >= SETTLE_MS) {
-      openedAt.current = null;
-      return;
-    }
-    event.preventDefault();
-    event.stopPropagation();
   };
   const shown = { ...props, onToggle, body };
   const ref = useCallback(
@@ -746,7 +754,7 @@ function Row(props: RowProps) {
         <ClosedRow {...shown} />
       )}
       {open ? (
-        <div id={body} className="flex min-w-0 flex-col gap-3" onClickCapture={dropStray}>
+        <div id={body} className="flex min-w-0 flex-col gap-3">
           <OpenMeta
             {...{ captainId, item, now, taskUrlOf }}
             icon={<OpenGlyph captainId={captainId} item={item} />}

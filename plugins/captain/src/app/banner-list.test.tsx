@@ -180,13 +180,23 @@ describe("shipping from a row", () => {
   });
 
   test("a click just after the user chose Needs you counts, whatever joined it meanwhile", async () => {
+    const pass = stopClock();
     const view = render([ship(1), ship(2)]);
     await waitFor(() => expect(U.btn(view.slot, "Ship BBP-1").disabled).toBe(false));
     view.server.tasks = [A.makeTaskItem()];
     await refresh(view);
     await view.slot.findByRole("tab", { name: /^Running/u });
     U.pickTab(view.slot, /^Running/u);
+    pass(550);
+    // The oldest comes first, so it moves every row down.
+    const oldest = ship(9);
+    view.reviews.set("a9", oldest.review);
+    view.server.asks = [{ ...oldest.item, since: 1 }, ...view.server.asks];
+    await refresh(view);
+    const needs = view.slot.getByRole("tab", { name: /^Needs you/u });
+    await waitFor(() => expect(needs.textContent).toContain("3"));
     U.pickTab(view.slot, /^Needs you/u);
+    expect(rows(view)).toEqual(["ask:a9", "ask:a1", "ask:a2"]);
     U.mouse(await U.findBtn(view.slot, "Ship BBP-1"));
     await waitFor(() => expect(view.of("shipReady")).toHaveLength(1));
   });
@@ -219,55 +229,139 @@ describe("shipping from a row", () => {
   test("Don’t ship and Later wait in the opened row; the closed one has neither", async () => {
     const view = render([ship(1), ship(2)]);
     await waitFor(() => expect(U.btn(view.slot, "Ship BBP-1").disabled).toBe(false));
-    const names = () =>
-      within(row(view, "ask:a1"))
-        .getAllByRole("button")
-        .map((el) => el.getAttribute("aria-label"));
-    expect(names()).toEqual([null, "Ship BBP-1", "Dismiss BBP-1"]);
+    const item = row(view, "ask:a1");
+    for (const name of [/^Change 1/u, "Ship BBP-1", "Dismiss BBP-1"]) U.btn(item, name);
+    expect(within(item).getAllByRole("button")).toHaveLength(3);
     U.toggleRow("ask:a1");
-    expect(names()).toContain("Remind me later");
-    U.clickBtn(row(view, "ask:a1"), "Don’t ship");
+    U.btn(item, "Remind me later");
+    U.clickBtn(item, "Don’t ship");
     await waitFor(() =>
       expect(view.inputsOf("resolveAsk")).toEqual([{ askId: "a1", answer: "Hold" }]),
     );
   });
 });
 
-describe("opening rows", () => {
-  test("the second click of a double click answers nothing in the row the first one opened", async () => {
+/** When and where the first press of each test below lands. */
+const FIRST = { x: 100, at: 10_000 };
+const toggleOf = (item: HTMLElement) =>
+  item.querySelector<HTMLElement>("button[data-captain-toggle]")!;
+
+describe("the second press of a double tap", () => {
+  const nothingSent = (view: View) =>
+    expect(["resolveAsk", "shipReady", "dismiss"].flatMap(view.inputsOf)).toEqual([]);
+  /** Two ready changes, long after the rows came. */
+  const ready = async () => {
     const pass = stopClock();
     const view = render([ship(1), ship(2)]);
     await waitFor(() => expect(U.btn(view.slot, "Ship BBP-1").disabled).toBe(false));
-    const item = row(view, "ask:a1");
-    U.mouse(item.querySelector<HTMLElement>("[data-captain-toggle]")!);
-    const answers = [/^Ship/u, "Don’t ship"].map((name) => U.btn(item, name));
-    // A finger's second tap may say it is a first one.
-    for (const nth of [2, 1]) for (const answer of answers) U.mouse(answer, nth);
     pass(550);
-    for (const answer of answers) U.mouse(answer, 2);
+    return { view, item: row(view, "ask:a1") };
+  };
+  // A finger's second tap says it is a first one, or a second.
+  const presses = [100, 300, 450].flatMap((ms) => [1, 2].map((nth) => [ms, nth] as const));
+
+  test.each(presses)("after opening a row, %i ms on, detail %i", async (ms, nth) => {
+    const { view, item } = await ready();
+    U.mouse(toggleOf(item), 1, FIRST);
+    expect(U.openKey()).toBe("ask:a1");
+    const second = { x: FIRST.x + 10, at: FIRST.at + ms };
+    for (const name of [/^Change 1/u, /^Dismiss/u, /^Ship/u, "Don’t ship", "View diff"])
+      U.mouse(U.btn(item, name), nth, second);
     await U.settle();
-    expect(view.inputsOf("resolveAsk")).toEqual([]);
-    U.mouse(U.btn(item, "Don’t ship"));
+    expect(U.openKey()).toBe("ask:a1");
+    nothingSent(view);
+    U.openUrls(view.slot);
+    U.mouse(U.btn(item, "Don’t ship"), nth, { ...FIRST, at: FIRST.at + 600 });
     await waitFor(() =>
       expect(view.inputsOf("resolveAsk")).toEqual([{ askId: "a1", answer: "Hold" }]),
     );
   });
 
-  test("a question that opens by itself, once it is alone, takes no click meant for the one before", async () => {
-    stopClock();
-    const view = render([], [decision(1), decision(2)]);
-    await U.findBtn(view.slot, /Question 1/u);
-    U.mouse(U.dismissBtn("ask:a1"));
-    const answer = await U.findBtn(row(view, "ask:a2"), /^Redis/u);
-    U.mouse(answer, 2);
-    U.mouse(answer);
+  test.each(presses)("after closing a row, %i ms on, detail %i", async (ms, nth) => {
+    const { view, item } = await ready();
+    U.toggleRow("ask:a1");
+    U.mouse(toggleOf(item), 1, FIRST);
+    expect(U.openKey()).toBeNull();
+    const second = { x: FIRST.x + 10, at: FIRST.at + ms };
+    for (const name of [/^Change 1/u, "Ship BBP-1", "Dismiss BBP-1"])
+      U.mouse(U.btn(item, name), nth, second);
+    U.mouse(U.btn(view.slot, "Ship 2 ready"), nth, second);
     await U.settle();
-    expect(view.inputsOf("resolveAsk")).toEqual([]);
-    // A key is always meant.
-    fireEvent.click(answer);
-    await waitFor(() => expect(view.of("resolveAsk")).toHaveLength(1));
+    expect(U.openKey()).toBeNull();
+    nothingSent(view);
+    U.mouse(toggleOf(item), nth, { ...FIRST, at: FIRST.at + 600 });
+    expect(U.openKey()).toBe("ask:a1");
   });
 
+  test("after closing a row, Ship counts 600 ms on", async () => {
+    const { view, item } = await ready();
+    U.toggleRow("ask:a1");
+    U.mouse(toggleOf(item), 1, FIRST);
+    U.mouse(U.btn(item, "Ship BBP-1"), 1, { ...FIRST, at: FIRST.at + 600 });
+    await waitFor(() => expect(view.of("shipReady")).toHaveLength(1));
+  });
+});
+
+describe("a press the user means counts at once", () => {
+  const answered = (view: View, answer: string) =>
+    waitFor(() => expect(view.inputsOf("resolveAsk")).toEqual([{ askId: "a1", answer }]));
+
+  test.each<[string, RegExp, (view: View) => unknown]>([
+    ["Ship", /^Ship/u, (view) => answered(view, "Ship")],
+    ["Don’t ship", /^Don’t ship/u, (view) => answered(view, "Hold")],
+    ["Dismiss", /^Dismiss/u, (view) => waitFor(() => expect(view.of("dismiss")).toHaveLength(1))],
+    [
+      "View diff",
+      /^View diff/u,
+      ({ slot }) => expect(slot.inspection.navigateCalls).toHaveLength(1),
+    ],
+    ["an option", /^Redis/u, (view) => answered(view, "Redis")],
+    ["Other…", /^Other/u, ({ slot }) => slot.getByRole("textbox")],
+  ])("on %s, 100 ms after its row opened", async (_, name, counted) => {
+    const pass = stopClock();
+    const view = /Redis|Other/u.test(name.source)
+      ? render([], [decision(1), decision(2)])
+      : render([ship(1), ship(2)]);
+    await U.findBtn(view.slot, /^(?:Change|Question) 1/u);
+    await waitFor(() => expect(view.slot.queryByTitle("Checking the change")).toBeNull());
+    pass(550);
+    const item = row(view, "ask:a1");
+    U.mouse(toggleOf(item), 1, FIRST);
+    U.mouse(U.btn(item, name), 1, { x: FIRST.x + 60, at: FIRST.at + 100 });
+    await counted(view);
+  });
+
+  test("on an item that opens by itself: alone from the start, or the last one left", async () => {
+    const first = render([], [decision(1)]);
+    U.mouse(await U.findBtn(first.slot, /^Redis/u));
+    await answered(first, "Redis");
+    A.cleanupBannerTest();
+
+    const pass = stopClock();
+    const view = render([], [decision(2), decision(1)]);
+    await U.findBtn(view.slot, /^Question 2/u);
+    pass(550);
+    view.server.asks = [decision(1)];
+    U.mouse(U.dismissBtn("ask:a2"));
+    U.mouse(await U.findBtn(row(view, "ask:a1"), /^Redis/u));
+    await answered(view, "Redis");
+  });
+
+  test("on an open row, back from another list", async () => {
+    const view = render([], [decision(1), decision(2)]);
+    await U.findBtn(view.slot, /^Question 1/u);
+    view.server.tasks = [A.makeTaskItem()];
+    await refresh(view);
+    await view.slot.findByRole("tab", { name: /^Running/u });
+    U.mouse(toggleOf(row(view, "ask:a1")));
+    U.pickTab(view.slot, /^Running/u);
+    U.pickTab(view.slot, /^Needs you/u);
+    U.mouse(U.btn(row(view, "ask:a1"), /^Redis/u));
+    await answered(view, "Redis");
+  });
+});
+
+describe("opening rows", () => {
   test("one row is open at a time, and a second press closes it", async () => {
     const view = render([], [decision(1), decision(2)]);
     const first = await U.findBtn(view.slot, /Question 1/u);
