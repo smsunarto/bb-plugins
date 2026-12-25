@@ -1311,11 +1311,12 @@ describe("rate-limit fallback on an Antigravity quota turn left idle", () => {
         fallbackCheck: { holdReadDeadlineMs: 300, holdReadsBudgetMs: 400 },
       },
     });
-    for (let n = 2; n <= 16; n++)
+    // More than the hold checks take at once, and one fewer than the reads of who was stopped do.
+    for (let n = 2; n <= 7; n++)
       await dispatchIdleTurn(host, as, `BBPLUGINS-${n}`, `dc${n}-t1`, AGY_QUOTA_TEXT, 0);
     await runPasses(host);
     const held = [...host.threads.keys()].filter((id) => fb(id)?.heldSeq != null);
-    expect(held).toHaveLength(16);
+    expect(held).toHaveLength(7);
 
     const stalling = await dispatchIdleTurn(host, as, "BBPLUGINS-17", "dd17-t1", "Still on it.");
     // Every held thread was opened since its last check, and its events read hangs.
@@ -1374,6 +1375,19 @@ describe("rate-limit fallback on an Antigravity quota turn left idle", () => {
     touchThread(host, failed, "active");
     await runPasses(host);
     expect([spawns(host).length - before, archivedAt(host, failed)]).toEqual([0, null]);
+  });
+
+  test("a failed thread still stopping, its events unread, is neither replaced nor archived", async () => {
+    const { host, failed, fb } = await rateLimited(ALL_READY);
+    host.spawn.mode = "refuse";
+    await runPasses(host);
+    host.spawn.mode = "ok";
+    const before = spawns(host).length;
+    host.updateThread(failed, { status: "stopping", updatedAt: host.now() + 1 });
+    host.eventsFail.add(failed);
+    await runPasses(host);
+    expect([spawns(host).length - before, archivedAt(host, failed)]).toEqual([0, null]);
+    expect(fb(failed)).toMatchObject({ newThreadId: null });
   });
 
   test("a thread Captain itself moves to another model never reads as stopped", async () => {

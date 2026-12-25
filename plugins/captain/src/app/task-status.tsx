@@ -15,7 +15,7 @@ import { ROW_END, ROW_GRID, RowLine } from "./banner-row.tsx";
 import { FOCUS_OUTLINE, TAP } from "./banner-tokens.ts";
 import { GithubPrLink, githubPrLinkName } from "./ship-links-card.tsx";
 import { CrewClock } from "./elapsed.tsx";
-import { ContinueButton, ContinueError, StoppedGlyph, useContinue } from "./stopped.tsx";
+import { Continue, StoppedGlyph } from "./stopped.tsx";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -34,13 +34,10 @@ export const CREW_LABEL: Readonly<Record<CrewState, string>> = {
   idle: "idle",
 };
 
-/** The crew button's glyph: a warning for a crew that errored or needs input, else a thread. */
-export const CREW_GLYPH: Readonly<Record<CrewState, { icon: string; tone: string }>> = {
+/** The mark of a crew thread that needs a person; any other gets a plain thread's. */
+const CREW_GLYPH: Partial<Record<CrewState, { icon: string; tone: string }>> = {
   errored: { icon: "AlertTriangle", tone: "text-destructive" },
   "needs-input": { icon: "MessageQuestion", tone: "text-warning-text" },
-  working: { icon: "MessageSquare", tone: "text-muted-foreground" },
-  stopped: { icon: "Square", tone: "text-muted-foreground" },
-  idle: { icon: "MessageSquare", tone: "text-muted-foreground" },
 };
 
 const STATUS_LABEL: Readonly<Record<string, string>> = {
@@ -161,7 +158,7 @@ function bannerCrewIcon(task: CaptainTaskItem, crew: NonNullable<CaptainTaskItem
   if (isWaitingOnShip(task)) return "GitMerge";
   if (taskWaitingOn(task) === "captain") return "Clock";
   if (crew.state === "working") return crew.role === "Review" ? "Eye" : "Play";
-  return CREW_GLYPH[crew.state].icon;
+  return CREW_GLYPH[crew.state]?.icon ?? "MessageSquare";
 }
 
 /** Who the crew waits on, said in a row's tooltip; empty when it waits on no one. */
@@ -384,7 +381,9 @@ function TaskGlyph({ task }: { task: CaptainTaskItem }) {
   // Idle crew is the Captain's to move, whether or not it has reported.
   const icon = crew.state === "idle" ? "Clock" : bannerCrewIcon(task, crew);
   const moving = crew.state === "working" || taskWaitingOn(task) === "captain";
-  const tone = moving ? "text-timeline-accent" : CREW_GLYPH[crew.state].tone;
+  const tone = moving
+    ? "text-timeline-accent"
+    : (CREW_GLYPH[crew.state]?.tone ?? "text-muted-foreground");
   return <Icon name={icon} aria-hidden className={cn("size-4", tone)} />;
 }
 
@@ -404,7 +403,6 @@ export function TaskRow({ task }: { task: CaptainTaskItem }) {
   const tooltip = [`${task.key} ${task.title}`, `${sub}${waitingLine(task)}`, task.report]
     .filter(Boolean)
     .join("\n");
-  const going = useContinue(crew?.threadId ?? "");
   return (
     <li
       className={cn(
@@ -461,10 +459,11 @@ export function TaskRow({ task }: { task: CaptainTaskItem }) {
         </span>
       )}
       {crew?.state === "stopped" ? (
-        <>
-          <ContinueButton {...going} label={`Continue ${task.key}'s ${role} thread`} />
-          <ContinueError error={going.error} />
-        </>
+        <Continue
+          key={crew.threadId}
+          threadId={crew.threadId}
+          label={`Continue ${task.key}'s ${role} thread`}
+        />
       ) : null}
     </li>
   );

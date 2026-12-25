@@ -313,7 +313,7 @@ function TasksBody({
           />
         ))
       )}
-      {rest.length === 0 && listing.tasks.length > 0 ? (
+      {rest.length === 0 && listing.tasks.length > 0 && more === null ? (
         <EmptyState message="Every open task is in Needs you." className="m-2" />
       ) : null}
       {more === null ? null : (
@@ -334,7 +334,7 @@ function TaskGroupRows(p: {
   if (p.tasks.length === 0) return null;
   return (
     <section aria-label={p.title} className="flex min-w-0 flex-col">
-      <Item asChild size="xs" className={cn(TAP, "min-w-0")}>
+      <Item asChild size="xs" className={cn(TAP, "min-w-0 flex-nowrap")}>
         <button
           type="button"
           aria-expanded={!p.collapsed}
@@ -347,8 +347,10 @@ function TaskGroupRows(p: {
             aria-hidden
             className="size-4 shrink-0"
           />
-          <span className="truncate">{p.title}</span>
-          <span className="tabular-nums">{p.tasks.length}</span>
+          <span className="min-w-0 truncate" title={p.title}>
+            {p.title}
+          </span>
+          <span className="shrink-0 tabular-nums">{p.tasks.length}</span>
         </button>
       </Item>
       <ul id={body} hidden={p.collapsed} className="m-0 flex list-none flex-col p-0">

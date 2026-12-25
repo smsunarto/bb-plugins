@@ -486,7 +486,50 @@ const activeTasks = (tasks: CaptainTaskItem[]): Overrides => ({
   activeTasks: () => ({ ...A.EMPTY_TASKS, tasks, total: tasks.length }),
 });
 
+const STOPPED = "Overview tab: a stopped task whose Continue failed, and a parked one";
+const refuseContinue = () => Promise.reject(new Error(`the machine is offline · ${ASK}`));
+const pressContinue = async (slot: Slot) => {
+  await U.clickFound(slot, /^Continue/u);
+  await shows(/Couldn’t continue/u);
+};
+/** A crew thread its Captain, by its long name, leaves alone. */
+const strip = (): Slot =>
+  A.renderCaptainBanner(banner, {
+    threadId: "thr_crew",
+    rpc: {
+      crewOf: () => ({ thr_crew: F.CAPTAIN }),
+      crewRoster: () => ({
+        captain: { threadId: F.CAPTAIN, name: TASK_TITLE, icon: { kind: "default" } },
+        members: [
+          {
+            threadId: "thr_crew",
+            title: TASK_TITLE,
+            role: "Implement",
+            task: F.KEY,
+            taskTitle: TASK_TITLE,
+            state: "stopped",
+            updatedAt: F.NOW,
+          },
+        ],
+      }),
+      continueCrew: refuseContinue,
+    },
+  }).slot;
+
 const SURFACES: Surface[] = [
+  {
+    name: "banner: the strip on a stopped thread, after a Continue that failed",
+    width: BANNER,
+    clips: [TASK_TITLE],
+    html: () => capture(strip(), pressContinue),
+  },
+  {
+    ...ovSurf(STOPPED, {}, [TASK_TITLE], pressContinue, {
+      tasks: () => ({ ...A.EMPTY_TASKS, tasks: F.STOPPED_TASKS, total: 2 }),
+      continueCrew: refuseContinue,
+    }),
+    name: STOPPED,
+  },
   ovSurf("crew unavailable", {}, [], () => shows(/crew unavailable/u), {
     crew: () => Promise.reject(new Error("crew unavailable · " + TASK_TITLE)),
   }),
@@ -1122,6 +1165,15 @@ describe.each([390, 320])("on a %ipx touch phone, Captain's labels stay on one l
     60_000,
   );
 });
+
+test("a task group's heading keeps one line where it does not fit", () =>
+  onPhone(drawn(STOPPED), 120, async (page) => {
+    const heading = page.getByRole("button", { name: /^Parked follow-ups/u });
+    const lines = await page.evaluate<OnelineReport>(onelineProbeScript("document.body"));
+    expect(await heading.locator("[title='Parked follow-ups']").count()).toBe(1);
+    expect(lines.clipped.map((e) => e.text)).toContain("Parked follow-ups");
+    expect((await heading.boundingBox())!.height).toBeLessThan(48);
+  }));
 
 /** One row's lanes, from the banner's left edge, and its lines. */
 type RowLanes = {

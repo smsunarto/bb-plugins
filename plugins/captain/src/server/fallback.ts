@@ -39,6 +39,7 @@ import {
   SpawnError,
 } from "./spawn.ts";
 import { reportedSince } from "./status.ts";
+import { isStopped } from "./stopped.ts";
 import { NOTICE, type Fallback } from "./store.ts";
 import type { CrewRow } from "./issues.ts";
 import { tasksFor, type TasksTask } from "./tasks-client.ts";
@@ -679,9 +680,11 @@ async function restartOrRetryFallback(
   const nativeTask = await fallbackTask(pass, fallback);
   const crew = passCrew ?? (await readCrew(deps, captain.threadId, signal));
   const failed = crew.find((member) => member.thread.id === fallback.failedThreadId);
-  if (failed?.thread.stopped === undefined && failed?.thread.status === "idle")
-    throw new Error("not known whether the user stopped it");
-  if (failed?.thread.stopped) {
+  const stopped = failed
+    ? (failed.thread.stopped ?? (await isStopped(deps.bb, failed.thread)))
+    : false;
+  if (stopped === undefined) throw new Error("not known whether the user stopped it");
+  if (stopped) {
     // The user ran it again and stopped it: it is theirs, and a later rate limit is judged anew.
     deps.store.dropFallback(fallback.failedThreadId);
     return null;

@@ -1,7 +1,7 @@
 import { isNotFound } from "./audience.ts";
 import type { LegacyEvidence } from "./store/cutover.ts";
 import { ALL_STATUSES, type CrewRow } from "./tasks-client.ts";
-import { sleep } from "./deadline.ts";
+import { mapLimit, sleep } from "./deadline.ts";
 import { PENDING_QUEUE_STATES, wakeToken } from "./routines.ts";
 import { contract, type Failure, type Result } from "./tasks-v2-contract.ts";
 import { linearUrl } from "../contract/task-url.ts";
@@ -139,9 +139,10 @@ async function recover(d: CommandDeps) {
   const evidence = await legacyEvidence(d, groups);
   const outstanding = outstandingReports(d, groups, evidence);
   for (const { captain, crew } of groups) {
-    for (const { id } of crew)
-      // One bb no longer has is `deliver`'s to settle.
-      if (await readStopped(d.bb, id).catch(() => false)) stopped.add(id);
+    await mapLimit(crew, 4, async ({ id }) => {
+      // Unread counts as stopped; one bb no longer has is `deliver`'s to settle.
+      if (await readStopped(d.bb, id).catch((error) => !isNotFound(error))) stopped.add(id);
+    });
     for (const [id, ids] of assignedTasks(
       crew,
       evidence,

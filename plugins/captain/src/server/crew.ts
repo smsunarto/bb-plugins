@@ -10,7 +10,13 @@ import { PLAN_MAX_BYTES } from "../contract/ask-answer.ts";
 import type { CommandDeps } from "./commands/deps.ts";
 import { createKeyedLock, mapLimit, withDeadline } from "./deadline.ts";
 import { roleLadder } from "./ladder.ts";
-import { readStopped, withStopped, type ListedThread } from "./stopped.ts";
+import {
+  CONTINUE_TOKEN,
+  isQueuedContinue,
+  readStopped,
+  withStopped,
+  type ListedThread,
+} from "./stopped.ts";
 import { Refusal, refuseWith, type Blocker } from "./output.ts";
 import type { Captain } from "./registry.ts";
 import { parseDispatchRoles, parseRole, ROLE_SPECS, roleOfPreset, type Role } from "./roles.ts";
@@ -126,20 +132,17 @@ export type CrewThread = {
 const PAGE = 200;
 const CREW_READ_DEADLINE_MS = 10_000;
 
-/** A Captain's children, live ones marked when the user stopped them (`stopped.ts`). */
-export async function listChildren(
+/** A Captain's live children, each marked when the user stopped it (`stopped.ts`). */
+export const listCrew = async (
   bb: Pick<BbPluginApi, "sdk">,
   captainId: string,
-  archived: boolean,
   signal?: AbortSignal,
-): Promise<ListedThread[]> {
-  const rows = await listRows(bb, captainId, archived, signal);
-  return archived ? rows : withStopped(bb, rows, signal);
-}
+): Promise<ListedThread[]> =>
+  withStopped(bb, captainId, await listChildren(bb, captainId, false, signal), signal);
 
-/** Fetch small crews in one call. For a full page, pin membership before
+/** A Captain's children. Fetch small crews in one call. For a full page, pin membership before
  * reading the rest so changes in list order cannot shift a child past an offset. */
-async function listRows(
+export async function listChildren(
   bb: Pick<BbPluginApi, "sdk">,
   captainId: string,
   archived: boolean,
@@ -288,7 +291,7 @@ export async function readCrew(
   captainId: string,
   signal?: AbortSignal,
 ): Promise<CrewThread[]> {
-  const threads = await listChildren(deps.bb, captainId, false, signal);
+  const threads = await listCrew(deps.bb, captainId, signal);
   const ids = threads.map((thread) => thread.id);
   const [rows, metaByThread] = await Promise.all([
     deps.issues.read(ids, undefined, signal, captainId),
@@ -576,51 +579,42 @@ export async function steerCrew(
   return { rules: unseen.length, queued };
 }
 
-/**
- * Send a stopped crew thread the message that continues it, past
- * `holdStopped`. One bb queued, as for a machine that is away, keeps its pass
- * until the thread runs (`thread.active`).
- */
-async function sendContinuing(
-  deps: Pick<CommandDeps, "continuing">,
-  threadId: string,
-  send: () => Promise<{ queued: boolean }>,
-): Promise<void> {
-  deps.continuing.add(threadId);
-  let queued = false;
-  try {
-    ({ queued } = await send());
-  } finally {
-    if (!queued) deps.continuing.delete(threadId);
-  }
-}
-
 const continues = createKeyedLock();
+/** `queued`: bb holds it, as while the stop settles or the machine is away. `already`: not stopped now. */
+export type Continued = "continued" | "queued" | "already";
 
 /**
- * Start a stopped crew thread again with one message, or do nothing when it is
- * no longer stopped. One at a time per thread: a second press, from this window
- * or another, finds the thread asked for a turn already and sends nothing.
+ * Start a stopped crew thread again with one message, past `holdStopped`. One
+ * at a time per thread: a second press, from this window or another, finds the
+ * first one queued or the thread asked for a turn, and sends nothing.
  */
 export function continueStopped(
-  deps: Pick<CommandDeps, "bb" | "store" | "files" | "continuing">,
+  deps: Pick<CommandDeps, "bb" | "store" | "files" | "now">,
   captain: Pick<Captain, "threadId" | "name">,
   threadId: string,
   body: string,
   options: { asUser?: boolean } = {},
-): Promise<boolean> {
+): Promise<Continued> {
   return continues(threadId, async () => {
-    if (!(await readStopped(deps.bb, threadId))) return false;
-    await sendContinuing(deps, threadId, () => steerCrew(deps, captain, threadId, body, options));
-    return true;
+    // The queue first: a message leaves it only for the turn the event log then shows.
+    const rows = await withDeadline(
+      (signal) => deps.bb.sdk.threads.queuedMessages.list({ threadId, signal }),
+      CREW_READ_DEADLINE_MS,
+    );
+    if (rows.some(isQueuedContinue)) return "queued";
+    if (!(await readStopped(deps.bb, threadId))) return "already";
+    const text = `${CONTINUE_TOKEN} ${body}`;
+    const { queued } = await steerCrew(deps, captain, threadId, text, options);
+    deps.store.setReportDue(threadId, deps.now());
+    return queued ? "queued" : "continued";
   });
 }
 
 /** The user's Continue on a crew thread they stopped. */
 export async function continueCrew(
-  deps: Pick<CommandDeps, "bb" | "store" | "files" | "registry" | "continuing">,
+  deps: Pick<CommandDeps, "bb" | "store" | "files" | "registry" | "now">,
   threadId: string,
-): Promise<{ state: "continued" | "already" }> {
+): Promise<{ state: Continued }> {
   const thread = await withDeadline(
     (signal) => deps.bb.sdk.threads.get({ threadId, signal }),
     CREW_READ_DEADLINE_MS,
@@ -629,8 +623,7 @@ export async function continueCrew(
   if (captain === null || thread.archivedAt !== null)
     refuseWith(`${threadId} is not live crew`, "open it and send it a message");
   const text = deps.files.read("continue");
-  const sent = await continueStopped(deps, captain, threadId, text, { asUser: true });
-  return { state: sent ? "continued" : "already" };
+  return { state: await continueStopped(deps, captain, threadId, text, { asUser: true }) };
 }
 
 /** bb statuses of a thread with a turn running or about to run. */

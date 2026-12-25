@@ -258,8 +258,6 @@ function commandAllowanceSpent(member: CrewThread, now: number): boolean {
 export function eligibleStall(store: Store, member: CrewThread, now: number) {
   return (
     crewState(member, now) === "stalled" &&
-    // Not known is not a stall: the user may have stopped it.
-    member.thread.stopped === false &&
     !member.rows.some(({ task }) => store.openAsksOnTask(store.taskRef(task)).length > 0)
   );
 }
@@ -326,6 +324,8 @@ function threadNotes(member: CrewThread, input: StatusInput, state: ReturnType<t
       if (row?.lastNotifyingComment)
         parts.push(`reported ${age(input.now, ms(row.lastNotifyingComment.createdAt))} ago`);
   }
+  if (thread.stopped === undefined && thread.archivedAt === null)
+    parts.push("could not read whether the user stopped it");
   return { parts, since };
 }
 function threadRow(

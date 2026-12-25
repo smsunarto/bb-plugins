@@ -1,4 +1,4 @@
-import { ensureColumns, IN_IDS } from "./store/migrations.ts";
+import { ensureColumns, idList, IN_IDS } from "./store/migrations.ts";
 import { visibleReference, referenceColumns } from "./store/references.ts";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import {
@@ -226,8 +226,7 @@ export function openNotes(bb: Pick<BbPluginApi, "storage">, native = false) {
     dismiss: (id: string, by: NoteDismisser, at: number): boolean =>
       dismissStmt.run(at, by, id).changes === 1,
     /** How many of these notes this was the first sight of. */
-    see: (ids: readonly string[], at: number): number =>
-      seeStmt.run(at, JSON.stringify(ids)).changes,
+    see: (ids: readonly string[], at: number): number => seeStmt.run(at, idList(ids)).changes,
     setMessageSeqOnce: (id: string, messageSeq: number): boolean =>
       setSeqStmt.run(messageSeq, id).changes === 1,
   };
@@ -358,9 +357,11 @@ export function dismissNote(deps: NoteDeps, captainId: string, address: string, 
  * Returns how many it was the first sight of.
  */
 export function seeNotes(deps: NoteDeps, captainId: string, addresses: readonly string[]): number {
-  const notes = addresses.map((address) => noteOrRefuse(deps.notes, captainId, address));
+  const notes = [...new Set(addresses)].map((address) =>
+    noteOrRefuse(deps.notes, captainId, address),
+  );
   const ids = notes.flatMap((note) => (note.kind === "blocker" ? [] : [note.id]));
-  const seen = deps.notes.see(ids, deps.now());
+  const seen = ids.length === 0 ? 0 : deps.notes.see(ids, deps.now());
   if (seen > 0) deps.bb.rpc.experimental_invalidate([notesTag(captainId)]);
   return seen;
 }

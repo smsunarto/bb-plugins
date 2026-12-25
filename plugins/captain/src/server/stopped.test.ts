@@ -162,7 +162,7 @@ describe("nothing but the user wakes stopped crew", () => {
       ]),
     );
     expect(JSON.stringify(all.json.results)).toContain(THEIRS);
-    await as(["tell", "--stalled", "--message", "Report"]);
+    expectCliOk(await as(["tell", "--stalled", "--message", "Report"]));
     expectCliOk(await as(["tell", crewId, "--if-stalled", "--message", "Report"]));
     const rule = await asJson(["tell", "--all", "--rule", "--message", "Use bun"]);
     expect(rule.json.results).toContainEqual(
@@ -213,34 +213,16 @@ describe("nothing but the user wakes stopped crew", () => {
   });
 
   test("bb's dispatch checkpoint holds everyone but the user", async () => {
-    const { host, crewId, hook, stop, state } = await setup();
+    const { host, crewId, hook, stop } = await setup();
     expect(await hook({ attempt: "join-turn" })).toEqual({ action: "proceed" });
     stop();
-    const row = { initiator: "agent" as const };
-    // `bb thread tell` from any agent, and another plugin's message with no sender.
+    // `bb thread tell` from any agent is refused, so the agent learns why.
     expect(await hook()).toMatchObject({
       action: "reject",
       message: expect.stringContaining(THEIRS),
     });
-    expect(
-      await hook({
-        initiator: "user",
-        senderThreadId: null,
-        origin: "plugin",
-        originPluginId: "automations",
-      }),
-    ).toMatchObject({ action: "reject" });
-    // bb's own notices, and a row queued before the stop, wait for the user.
-    expect(await hook({ initiator: "system", senderThreadId: null })).toMatchObject({
-      action: "wait",
-    });
-    expect(await hook({ queuedMessages: [row] })).toMatchObject({ action: "wait" });
-    // The user types in the thread, or sends from a terminal.
-    for (const origin of [null, "cli"] as const)
-      expect(await hook({ initiator: "user", senderThreadId: null, origin })).toEqual({
-        action: "proceed",
-      });
     // Unread is not a yes, and is asked again.
+    host.updateThread(crewId, { updatedAt: host.now() + 1 });
     host.eventsFail.add(crewId);
     expect(await hook()).toMatchObject({ action: "wait", recheckAt: expect.any(Number) });
     host.eventsFail.clear();
@@ -252,8 +234,101 @@ describe("nothing but the user wakes stopped crew", () => {
     ).toEqual({ action: "proceed" });
     // An idle thread the user did not stop is the Captain's to move.
     host.events.get(crewId)!.push({ type: "turn/started", createdAt: host.now(), data: {} });
+    host.updateThread(crewId, { updatedAt: host.now() + 2 });
     expect(await hook()).toEqual({ action: "proceed" });
-    expect(await state()).toBeDefined();
+  });
+
+  const person = { initiator: "user", senderThreadId: null, origin: null, originPluginId: null };
+  const agent = { ...person, initiator: "agent", senderThreadId: "thr_other" };
+  const notice = { ...person, initiator: "system" };
+  const plugin = { ...person, originPluginId: "agentation" };
+  const inline = { kind: "inline" };
+  const row = (author: object, over: object = {}) => ({
+    ...author,
+    state: "waiting",
+    payload: inline,
+    content: [{ type: "text", text: "Go on", mentions: [] }],
+    ...over,
+  });
+  test.each([
+    ["the user, typing in bb", person, "proceed"],
+    ["the user, at a terminal", { ...person, origin: "cli" }, "proceed"],
+    ["another agent", agent, "reject"],
+    ["bb itself", notice, "wait"],
+    ["a plugin's follow-up, which bb gives no origin", plugin, "wait"],
+    ["a plugin's own send", { ...plugin, origin: "plugin" }, "wait"],
+    ["a script", { ...person, origin: "sdk" }, "wait"],
+    ["a queued agent's message", { queuedMessages: [row(agent)] }, "wait"],
+    ["a queued retry", { queuedMessages: [row(person, { payload: { kind: "retry" } })] }, "wait"],
+    [
+      "a queued group with no person in it",
+      { initiator: "mixed", senderThreadId: "mixed", queuedMessages: [row(agent), row(notice)] },
+      "wait",
+    ],
+    [
+      "a queued group with the user's message in it",
+      { initiator: "mixed", senderThreadId: "mixed", queuedMessages: [row(agent), row(person)] },
+      "proceed",
+    ],
+  ] as [string, object, string][])("a message from %s: %s", async (_, message, action) => {
+    const { hook, stop } = await setup();
+    stop();
+    expect(await hook(message)).toMatchObject({ action });
+  });
+});
+
+describe("a stop that cannot be read", () => {
+  /** Idle crew that owes a report and has moved, so its events must be read again. */
+  const idle = async () => {
+    const s = await setup();
+    s.host.updateThread(s.crewId, { status: "idle", updatedAt: s.host.now() + 1 });
+    return s;
+  };
+
+  test("a named tell waits out a slow read, and tells crew the user did not stop", async () => {
+    const { host, as, told } = await idle();
+    host.eventsDelay.ms = 1_000;
+    expectCliOk(await as(["tell", TASK, "--message", "Rebase"]));
+    expect(told()).toHaveLength(1);
+  });
+
+  test("a slow read lands for the next check, which then wakes for the stall", async () => {
+    const { host, captainId, crewId, pass } = await idle();
+    host.eventsDelay.ms = 1_000;
+    await pass();
+    await new Promise((resolve) => setTimeout(resolve, 1_100));
+    await pass();
+    await pass(STALL_WAKE_AFTER_MS);
+    expect(sentTexts(host, captainId).at(-1)).toContain(crewId);
+  });
+
+  test("status and --stalled say it is not known, and a tell and a dispatch are refused", async () => {
+    const { host, as, crewId, told, asJson } = await idle();
+    host.eventsFail.add(crewId);
+    const unread = "could not read whether the user stopped it";
+    expect((await as(["status"])).stdout).toContain(unread);
+    const stalled = await asJson(["tell", "--stalled", "--message", "Report"]);
+    expect(stalled.json.results).toEqual([
+      expect.objectContaining({ id: crewId, state: "skipped", reason: unread }),
+    ]);
+    const threads = host.threads.size;
+    for (const args of [
+      ["tell", TASK, "--message", "Rebase"],
+      ["dispatch", TASK, "--role", "Implement", "--again"],
+    ]) {
+      const refused = await as(args);
+      expect(refused.exitCode).not.toBe(0);
+      expect(refused.stderr + refused.stdout).toContain(unread);
+    }
+    expect([told(), host.threads.size]).toEqual([[], threads]);
+  });
+
+  test("the checkpoint answers from the list's read of the same thread", async () => {
+    const { host, crewId, state, stop, hook } = await setup();
+    stop();
+    await state();
+    host.eventsFail.add(crewId);
+    expect(await hook()).toMatchObject({ action: "reject" });
   });
 });
 
@@ -321,15 +396,73 @@ describe("the user continues it", () => {
     expect(told().at(-1)).toContain("Skip the docs");
   });
 
-  test("a Continue bb had to queue keeps its way in until the thread runs", async () => {
-    const { host, crewId, stop, hook, proceed } = await setup();
+  describe("while the stop settles or the machine is away, bb queues it", () => {
+    const queued = async () => {
+      const s = await setup();
+      s.stop();
+      s.host.updateThread(s.crewId, { status: "stopping" });
+      const drain = () => s.hook({ queuedMessages: s.host.queued.get(s.crewId) as never });
+      return { ...s, rows: () => s.host.queued.get(s.crewId) ?? [], drain };
+    };
+
+    test("two presses, and --continue, queue one message, which starts the turn", async () => {
+      const { asJson, rows, drain, proceed } = await queued();
+      expect(await Promise.all([proceed(), proceed()])).toEqual([
+        { state: "queued" },
+        { state: "queued" },
+      ]);
+      expect((await asJson(["tell", TASK, "--continue"])).json.results[0]).toMatchObject({
+        state: "queued",
+      });
+      expect(rows()).toHaveLength(1);
+      expect(await drain()).toEqual({ action: "proceed" });
+    });
+
+    test("it opens no way in for anyone else, queued or deleted, and can be pressed again", async () => {
+      const { host, crewId, rows, hook, proceed } = await queued();
+      await proceed();
+      expect(await hook()).toMatchObject({ action: "reject" });
+      host.queued.delete(crewId);
+      host.updateThread(crewId, { status: "idle", updatedAt: host.now() + 1 });
+      expect(await hook()).toMatchObject({ action: "reject" });
+      expect(await proceed()).toEqual({ state: "continued" });
+      expect(rows()).toEqual([]);
+    });
+
+    test("it still goes through after a restart", async () => {
+      const { host, proceed, drain } = await queued();
+      await proceed();
+      await host.reload();
+      expect(await drain()).toEqual({ action: "proceed" });
+    });
+
+    test("one bb gave up on does not stand in for the next press", async () => {
+      const { rows, proceed } = await queued();
+      await proceed();
+      Object.assign(rows()[0]!, { state: "failed_exhausted" });
+      await proceed();
+      expect(rows()).toHaveLength(2);
+    });
+  });
+
+  test("its report is due again, so a later stall is told again", async () => {
+    const { host, captainId, crewId, pass, stop, proceed } = await setup();
+    const idleAt = (at: number) => host.updateThread(crewId, { status: "idle", updatedAt: at });
+    const stalls = () =>
+      sentTexts(host, captainId).filter((text) => text.includes("stalled")).length;
+    idleAt(host.now() + 1);
+    await pass();
+    await pass(STALL_WAKE_AFTER_MS);
+    expect(stalls()).toBe(1);
     stop();
-    host.harness.sdk.stub("threads.send", async () => ({ ok: true, delivery: "queued" }) as never);
     await proceed();
-    const row = { queuedMessages: [{}], initiator: "user", origin: "plugin" } as const;
-    expect(await hook(row as never)).toEqual({ action: "proceed" });
-    await host.emitThread("thread.active", { id: crewId });
-    expect(await hook(row as never)).toMatchObject({ action: "wait" });
+    host.updateThread(crewId, { status: "active", updatedAt: host.now() + 2 });
+    host.events.get(crewId)!.push({ type: "turn/started", createdAt: host.now(), data: {} });
+    await pass(60_000);
+    idleAt(host.now() + 3);
+    await pass();
+    await pass(STALL_WAKE_AFTER_MS);
+    expect(stalls()).toBe(2);
   });
 });
 

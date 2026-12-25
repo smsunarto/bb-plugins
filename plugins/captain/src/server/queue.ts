@@ -28,7 +28,7 @@ import {
   crewThreadState,
   isActive,
   joinCrew,
-  listChildren,
+  listCrew,
   readInteractions,
   type CrewThread,
   type ListedThread,
@@ -83,7 +83,7 @@ export function readCrewSnapshot(
   deps: Pick<QueueDeps, "bb" | "issues">,
   captainId: string,
 ): CrewSnapshot {
-  const threads = listChildren(deps.bb, captainId, false, AbortSignal.timeout(READ_DEADLINE_MS));
+  const threads = listCrew(deps.bb, captainId, AbortSignal.timeout(READ_DEADLINE_MS));
   const deniedProjects = new Map<string, string>();
   const read = threads.then(async (listed) => {
     if (listed.length === 0) return { rows: [] as CrewRow[], error: null };

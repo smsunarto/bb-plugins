@@ -12,48 +12,60 @@ export const StoppedGlyph = ({ className }: { className?: string }) => (
   </svg>
 );
 
-/** One press at a time, and busy until the thread reads as running, which takes this away. */
-export function useContinue(threadId: string) {
+/** Continue on a stopped thread, and what came of a press that did not start it, on a line below. */
+export function Continue({
+  threadId,
+  label,
+}: {
+  threadId: string;
+  /** Names the thread where several could be meant. */ label?: string;
+}) {
   const { mutate } = useCaptainMutation("continueCrew");
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [note, setNote] = useState<{ text: string; failed: boolean } | null>(null);
+  const settle = (text: string | null, failed = false) => {
+    setBusy(false);
+    setNote(text === null ? null : { text, failed });
+  };
   const run = () => {
     if (busy) return;
     setBusy(true);
-    setError(null);
-    mutate({ threadId }).catch((failure: Error) => {
-      setBusy(false);
-      setError(`Couldn’t continue: ${failure.message}`);
-    });
+    setNote(null);
+    mutate({ threadId }).then(
+      ({ state }) => {
+        // `continued` stays busy until the thread reads as running, which takes this away.
+        if (state === "queued") settle("Queued: it continues as soon as the thread can run");
+        else if (state === "already") settle(null);
+      },
+      (failure: Error) => settle(`Couldn’t continue: ${failure.message}`, true),
+    );
   };
-  return { busy, error, run };
-}
-
-export const ContinueButton = (props: {
-  busy: boolean;
-  run: () => void;
-  /** Names the thread where several could be meant. */
-  label?: string;
-}) => (
-  <BannerButton
-    action
-    variant="outline"
-    className="shrink-0 px-2.5"
-    aria-label={props.label}
-    aria-disabled={props.busy}
-    onClick={props.run}
-  >
-    {props.busy ? "Continuing…" : "Continue"}
-  </BannerButton>
-);
-
-/** Why a Continue failed. A message, so it wraps. */
-export const ContinueError = ({ error }: { error: string | null }) =>
-  error === null ? null : (
-    <output className="block basis-full px-3 pb-2 text-xs break-words text-destructive">
-      {error}
-    </output>
+  return (
+    <>
+      <BannerButton
+        action
+        variant="outline"
+        className="shrink-0 px-2.5 text-xs"
+        aria-label={label}
+        aria-disabled={busy}
+        onClick={run}
+      >
+        {busy ? "Continuing…" : "Continue"}
+      </BannerButton>
+      {note === null ? null : (
+        <output
+          data-captain-prose=""
+          className={cn(
+            "block basis-full px-3 pb-2 text-xs break-words",
+            note.failed ? "text-destructive" : "text-muted-foreground",
+          )}
+        >
+          {note.text}
+        </output>
+      )}
+    </>
   );
+}
 
 /** Above a stopped crew thread's message box; nothing on any other thread. */
 export function StoppedStrip({ threadId }: { threadId: string }) {
@@ -70,7 +82,6 @@ function CrewStrip({ captainId, threadId }: { captainId: string; threadId: strin
 }
 
 function Strip({ captain, threadId }: { captain: string; threadId: string }) {
-  const { busy, error, run } = useContinue(threadId);
   const note = `${captain} will leave it until you continue`;
   return (
     <section
@@ -79,15 +90,14 @@ function Strip({ captain, threadId }: { captain: string; threadId: string }) {
       data-bb-plugin-scope-captain=""
       data-testid="captain-stopped"
     >
-      <div className={"flex min-h-8 min-w-0 items-center gap-2 py-1 ps-3 pe-1 text-xs"}>
+      <div className="flex min-h-8 min-w-0 flex-wrap items-center gap-x-2 py-1 ps-3 pe-1 text-xs">
         <StoppedGlyph className="size-3.5" />
         <span className="shrink-0 font-medium text-foreground">Stopped</span>
         <span className="min-w-0 flex-1 truncate text-muted-foreground" title={note}>
           {note}
         </span>
-        <ContinueButton busy={busy} run={run} />
+        <Continue threadId={threadId} />
       </div>
-      <ContinueError error={error} />
     </section>
   );
 }

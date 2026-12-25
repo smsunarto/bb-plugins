@@ -30,7 +30,7 @@ import { shipReady } from "./ship-ready.ts";
 import { createIdleLinker } from "./ship-links.ts";
 import { dismissNote, noteItems, seeNotes } from "./notes.ts";
 import type { CommandDeps } from "./commands/deps.ts";
-import { continueCrew, isActive, listChildren } from "./crew.ts";
+import { continueCrew, isActive, listCrew } from "./crew.ts";
 import { askToReopen } from "./links.ts";
 import { sleep, createKeyedPass, errorMessage, pollSignature, withDeadline } from "./deadline.ts";
 import { DEFAULT_LADDERS, roleLadder } from "./ladder.ts";
@@ -555,7 +555,7 @@ function createCrewWatch(deps: CommandDeps, opts: WatchOptions, lifetime: AbortC
       async () => {
         try {
           const [threads, pending] = await Promise.all([
-            listChildren(bb, captainId, false, signal),
+            listCrew(bb, captainId, signal),
             ownPendingShape(bb, captainId, signal),
           ]);
           if (signal.aborted) return null;

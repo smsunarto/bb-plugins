@@ -18,7 +18,7 @@ import {
   ownerRoute,
   isActive,
   readCrew,
-  listChildren,
+  listCrew,
   recordCrewTasks,
   ruleLine,
   continueStopped,
@@ -31,7 +31,7 @@ import type { Captain } from "../registry.ts";
 import { parseRole, ROLE_SPECS, type Role } from "../roles.ts";
 import { disabledProviderRefusal, readProviderCatalog, type CatalogViews } from "../rung-checks.ts";
 import { eligibleStall } from "../status.ts";
-import { continueFix, STOPPED_REASON } from "../stopped.ts";
+import { stopBlocker } from "../stopped.ts";
 import type { CrewRule } from "../store.ts";
 import { withDeadline, mapLimit, errorMessage } from "../deadline.ts";
 import { adoptionContract } from "../adopt.ts";
@@ -138,7 +138,7 @@ export function tellCommand(deps: CommandDeps) {
       rule: {
         type: "boolean",
         description:
-          "Append the message to CREW.md as a rule for every crew thread; idle crew get it atop their next message; owes no report",
+          "Append the message to CREW.md as a rule for every crew thread; idle and stopped crew get it atop their next message; owes no report",
       },
       message: {
         type: "string",
@@ -203,7 +203,9 @@ export function tellCommand(deps: CommandDeps) {
         const needsSend = chosen.some(
           (m) =>
             rule === null ||
-            (!deps.store.ruleSeen(m.thread.id, rule.id) && isActive(m.thread.status)),
+            (!deps.store.ruleSeen(m.thread.id, rule.id) &&
+              !m.thread.stopped &&
+              isActive(m.thread.status)),
         );
         const catalog = needsSend ? await readProviderCatalog(deps.bb) : null;
         const reads = scopeReads(deps, captain);
@@ -344,7 +346,7 @@ function stallGuard(deps: CommandDeps, captain: Captain, enabled: boolean) {
               status: fresh.status,
               hasPendingInteraction: fresh.hasPendingInteraction,
             }
-          : (await listChildren(deps.bb, captain.threadId, false)).find((t) => t.id === id);
+          : (await listCrew(deps.bb, captain.threadId)).find((t) => t.id === id);
       return !!thread && eligibleStall(deps.store, { ...member, thread }, deps.now());
     } catch {
       return false;
@@ -387,7 +389,7 @@ async function tellMember(
   const { taskKey, label } = memberLabels(member);
   const skipped = skipTellItem(deps, member, taskKey, label, rule, catalog);
   if (skipped !== null) return skipped;
-  const held = heldTell(member.thread);
+  const held = await stopBlocker(deps.bb, member.thread);
   if (held !== null) {
     if (named) throw new Refusal([held]);
     return {
@@ -457,14 +459,6 @@ const memberLabels = (member: CrewThread) => ({
   label: member.role === null ? "-" : ROLE_SPECS[member.role].label,
 });
 
-/** Why the Captain may not tell this thread anything now, or null. */
-const heldTell = ({ id, stopped }: CrewThread["thread"]): Blocker | null =>
-  stopped === false
-    ? null
-    : stopped
-      ? { reason: STOPPED_REASON, fix: continueFix(id) }
-      : { reason: "could not read whether the user stopped it", fix: "run the command again" };
-
 /** `--continue`: the user asked, through the Captain, for a thread they stopped to go on. */
 async function continueMember(
   deps: CommandDeps,
@@ -477,10 +471,10 @@ async function continueMember(
   const { id } = member.thread;
   const refused = skipTellItem(deps, member, taskKey, label, null, catalog);
   if (refused !== null) return refused;
-  if (!(await continueStopped(deps, captain, id, text)))
-    return { id, ok: true, state: "skipped", detail: `${taskKey}  ${label}  not stopped` };
-  markReportDue(deps, captain.threadId, member);
-  return { id, ok: true, state: "continued", detail: `${taskKey}  ${label}` };
+  const state = await continueStopped(deps, captain, id, text);
+  return state === "already"
+    ? { id, ok: true, state: "skipped", detail: `${taskKey}  ${label}  not stopped` }
+    : { id, ok: true, state, detail: `${taskKey}  ${label}` };
 }
 
 /** Exactly one of targets, `--stalled` and `--all` names the crew; a rule is for all of them. */

@@ -189,6 +189,15 @@ describe("tasks", () => {
     const lines = async () =>
       Object.fromEntries((await tasks()).tasks.map((task) => [task.key, task.report]));
     expect(await lines()).toEqual({ "BBPLUGINS-1": "Final: Scaled", "BBPLUGINS-2": undefined });
+    // Two in one millisecond: the later one. Then a newest with no line yet: none, not an older one.
+    await asJson(["report", "BBPLUGINS-1", "--body", "Final: Rounded"], threads[0]);
+    expect(await lines()).toMatchObject({ "BBPLUGINS-1": "Final: Rounded" });
+    host
+      .database()
+      .exec(
+        "UPDATE crew_reports SET first_line = NULL WHERE id = (SELECT max(id) FROM crew_reports)",
+      );
+    expect((await lines())["BBPLUGINS-1"]).toBeUndefined();
   });
 
   test("a task's stopped thread speaks for it before an idle one, and a working one before both", async () => {

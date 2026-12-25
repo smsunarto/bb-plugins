@@ -893,6 +893,14 @@ test("with every open task in Needs you, Tasks says so", async () => {
   U.hasText(el, "Tasks0");
 });
 
+test("with more tasks than are listed, Tasks says only that", async () => {
+  const { q } = await render({ asks: [decision], tasks: [askedTask], tasksTotal: 140 }).sec(
+    "Tasks",
+  );
+  await q.findByText("139 more in Tasks");
+  expect(q.queryByText("Every open task is in Needs you.")).toBeNull();
+});
+
 test("a row's report shows on hover, and its thread opens beside the Captain", async () => {
   const { slot, sec } = render({
     tasks: [
@@ -933,4 +941,25 @@ test("Continue on a stopped row sends once, and a refusal says why and can be tr
   press();
   await expectRpc("continueCrew", [{ threadId: "thr_5" }, { threadId: "thr_5" }]);
   expect(q.queryByText(/Couldn’t continue/u)).toBeNull();
+});
+
+test.each([
+  ["already", null],
+  ["queued", "Queued: it continues as soon as the thread can run"],
+])("a Continue answered %s can be pressed again", async (state, says) => {
+  const { sec, expectRpc } = render({
+    tasks: [task({ key: "BBP-7", crew: CREW_OF["stopped"] })],
+    continueCrew: () => ({ state }),
+  });
+  const { el, q } = await sec("Tasks");
+  const press = async () =>
+    fireEvent.click(await U.findBtn(el, "Continue BBP-7's Implement thread"));
+  await press();
+  await expectRpc("continueCrew", [{ threadId: "thr_5" }]);
+  await waitFor(() =>
+    expect(U.btn(el, "Continue BBP-7's Implement thread").textContent).toBe("Continue"),
+  );
+  if (says !== null) await q.findByText(says);
+  await press();
+  await expectRpc("continueCrew", [{ threadId: "thr_5" }, { threadId: "thr_5" }]);
 });

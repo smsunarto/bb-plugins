@@ -605,10 +605,10 @@ export const captainContract = defineRpcContract({
       .strict(),
     output: z.object({ dismissedAt: z.number() }).strict(),
   },
-  /** Start a crew thread the user stopped again; `already` when it no longer is. */
+  /** Start a crew thread the user stopped again: at once, once bb can (`queued`), or not, as it no longer is (`already`). */
   continueCrew: {
     input: z.object({ threadId }).strict(),
-    output: z.object({ state: z.enum(["continued", "already"]) }).strict(),
+    output: z.object({ state: z.enum(["continued", "queued", "already"]) }).strict(),
   },
   /**
    * Ask the crew thread that owns an ended browser session to open a new one
@@ -622,7 +622,7 @@ export const captainContract = defineRpcContract({
   },
   /** Record once that the user had these notes open on a visible banner; starts their seen expiry. */
   seeNote: {
-    input: z.object({ captainId: threadId, noteIds: z.array(noteId).min(1) }).strict(),
+    input: z.object({ captainId: threadId, noteIds: z.array(noteId).min(1).max(200) }).strict(),
     output: z.object({ seen: z.number().int().nonnegative() }).strict(),
   },
   needsYou: {

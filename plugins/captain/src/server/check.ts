@@ -5,7 +5,7 @@ import { isNotFound } from "./audience.ts";
 import type { CommandDeps } from "./commands/deps.ts";
 import {
   joinCrew,
-  listChildren,
+  listCrew,
   listCrewMetadata,
   steer,
   type CrewMetadata,
@@ -522,7 +522,7 @@ async function checkCaptain(
 ): Promise<{ crew: number }> {
   const now = deps.now();
   await surfaceOverdue(deps, captain, signal, now, overdueMs);
-  const threads = await listChildren(deps.bb, captain.threadId, false, signal);
+  const threads = await listCrew(deps.bb, captain.threadId, signal);
   signal.throwIfAborted();
   for (const thread of threads) seenLiveThreadIds.add(thread.id);
   // Before any Tasks read, so a Tasks outage does not hold back the notice.

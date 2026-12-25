@@ -126,7 +126,6 @@ export async function start(bb: BbPluginApi, options: StartOptions = {}) {
     captainsDir: options.captainsDir ?? join(homedir(), CAPTAINS_FOLDER),
     obligationOverdueMs: options.obligationOverdueMs,
     wakeCheck: () => check.poke(),
-    continuing: new Set(),
     taskGuard: createTaskGuard(),
     routines,
     ship: createShipService(options.shipData ?? createShipDataProvider()),
@@ -138,7 +137,6 @@ export async function start(bb: BbPluginApi, options: StartOptions = {}) {
       ? { action: "wait", reason: "Waiting for Captain handoff", recheckAt: Date.now() + 30000 }
       : holdStopped(deps, message),
   );
-  bb.events.on("thread.active", ({ thread }) => void deps.continuing.delete(thread.id));
   const check = createCheck(deps, {
     pokeDebounceMs: options.pokeDebounceMs,
     obligationOverdueMs: options.obligationOverdueMs,
