@@ -553,7 +553,7 @@ export const ruleLine = (text: string): string => `- ${text.replace(/\n/gu, "\n 
  * rule added since reaches it only this way. The rules are marked received
  * only after the send succeeds. `told` is a rule the body itself carries, so
  * the top block leaves it out. The message goes out from the Captain thread,
- * or as the user's own with `asUser`. `continues` opens it with the marker of
+ * or as the user's own with `asUser`. `asContinue` opens it with the marker of
  * a Continue, and puts the rules below the body.
  * Resolves to how many rules the block carried, and whether bb queued the message.
  */
@@ -562,9 +562,9 @@ export async function steerCrew(
   captain: Pick<Captain, "threadId" | "name">,
   threadId: string,
   body: string,
-  options: { told?: CrewRule | undefined; asUser?: boolean; continues?: boolean } = {},
+  options: { told?: CrewRule | undefined; asUser?: boolean; asContinue?: boolean } = {},
 ): Promise<{ rules: number; queued: boolean }> {
-  const { told, asUser = false, continues = false } = options;
+  const { told, asUser = false, asContinue = false } = options;
   const unseen = deps.store
     .unseenRules(captain.threadId, threadId)
     .filter((rule) => rule.id !== told?.id);
@@ -577,7 +577,7 @@ export async function steerCrew(
             rules: unseen.map((rule) => ruleLine(rule.text)).join("\n"),
           }),
         ];
-  const parts = continues ? [`${CONTINUE_TOKEN} ${body}`, ...rules] : [...rules, body];
+  const parts = asContinue ? [`${CONTINUE_TOKEN} ${body}`, ...rules] : [...rules, body];
   const text = parts.join("\n\n---\n\n");
   const { queued } = await steer(deps.bb, threadId, text, asUser ? null : captain.threadId);
   // The highest id this send carried, not the newest now: a rule added meanwhile stays unseen.
@@ -639,7 +639,7 @@ export function continueStopped(
     if (rows.some(isQueuedContinue)) return { state: "queued", sent: false };
     if (!(await readStopped(deps.bb, threadId))) return { state: "already", sent: false };
     const body = message || deps.files.read("continue");
-    const { queued } = await steerCrew(deps, captain, threadId, body, { asUser, continues: true });
+    const { queued } = await steerCrew(deps, captain, threadId, body, { asUser, asContinue: true });
     markReportDue(deps, captain.threadId, threadId, member);
     return { state: queued ? "queued" : "continued", sent: true };
   });

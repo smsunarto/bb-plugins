@@ -138,7 +138,7 @@ export function tellCommand(deps: CommandDeps) {
       rule: {
         type: "boolean",
         description:
-          "Append the message to CREW.md as a rule for every crew thread; idle and stopped crew get it atop their next message; owes no report",
+          "Append the message to CREW.md as a rule for every crew thread; idle and stopped crew get it with their next message; owes no report",
       },
       message: {
         type: "string",
