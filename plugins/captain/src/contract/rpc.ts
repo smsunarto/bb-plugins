@@ -611,10 +611,10 @@ export const captainContract = defineRpcContract({
       .strict(),
     output: z.object({ state: z.enum(["sent", "already"]) }).strict(),
   },
-  /** Record once that the user had a note open on a visible banner; starts its seen expiry. */
+  /** Record once that the user had these notes open on a visible banner; starts their seen expiry. */
   seeNote: {
-    input: z.object({ captainId: threadId, noteId }).strict(),
-    output: z.object({ seenAt: z.number().nullable() }).strict(),
+    input: z.object({ captainId: threadId, noteIds: z.array(noteId).min(1) }).strict(),
+    output: z.object({ seen: z.number().int().nonnegative() }).strict(),
   },
   needsYou: {
     experimental_description:

@@ -28,7 +28,7 @@ import { routinePresets } from "./default-routines.ts";
 import { dismissAsk, finishSteps, moveSteps, resolveAsk } from "./asks.ts";
 import { shipReady } from "./ship-ready.ts";
 import { createIdleLinker } from "./ship-links.ts";
-import { dismissNote, noteItems, seeNote } from "./notes.ts";
+import { dismissNote, noteItems, seeNotes } from "./notes.ts";
 import type { CommandDeps } from "./commands/deps.ts";
 import { isActive, listChildren } from "./crew.ts";
 import { askToReopen } from "./links.ts";
@@ -302,9 +302,9 @@ function askHandlers(deps: CommandDeps, live: LiveCaptain) {
       asUser(caller, "only the user can ask crew to reopen a browser", () =>
         askToReopen(deps, input.captainId, input.threadId, input.sessionId),
       ),
-    seeNote: ({ captainId, noteId }, { experimental_caller: caller }) =>
+    seeNote: ({ captainId, noteIds }, { experimental_caller: caller }) =>
       asUser(caller, "only the user can see a note", () => ({
-        seenAt: seeNote(deps, captainId, noteId).seenAt,
+        seen: seeNotes(deps, captainId, noteIds),
       })),
     dismiss: ({ captainId, key, threadId }, { experimental_caller: caller }) =>
       asUser(caller, "only the user can dismiss a banner item", async () => {

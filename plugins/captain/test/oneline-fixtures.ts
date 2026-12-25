@@ -309,7 +309,7 @@ export function rpcFor(
       files: FILES,
       folder: { hostId: "host_server", path: "/storage/thr_captain" },
     }),
-    seeNote: () => ({ seenAt: NOW }),
+    seeNote: () => ({ seen: 1 }),
     moveSteps: () => ({ progress: { at: 0, outcomes: STEPS.map(() => null) } }),
     shipReview: () => ({ summary: shipSummary, unavailableReason: null, liveHead: "matched" }),
     shipTaskTitle: () => ({ title: TASK_TITLE }),

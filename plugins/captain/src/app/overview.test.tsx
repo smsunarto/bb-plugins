@@ -67,6 +67,7 @@ type State = {
   notes?: QueueItem[];
   waiting?: Promise<{ items: QueueItem[] }>;
   resolveAsk?: (input: unknown) => unknown;
+  dismiss?: () => unknown;
 };
 
 function render(
@@ -108,7 +109,9 @@ function render(
       moveSteps: (arg: { at: number; mark?: { index: number; outcome: unknown } }) => ({
         progress: { at: arg.at, outcomes: [arg.mark?.index === 0 ? arg.mark.outcome : null, null] },
       }),
+      dismiss: () => state.dismiss?.() ?? { dismissedAt: NOW },
       crew: read("crew", () => state.waiting ?? { items: state.crew ?? [] }),
+      seeNote: () => ({ seen: 1 }),
       notes: read("notes", () => ({ items: state.notes ?? [] })),
       defer: () => ({ snoozedUntil: null, skipOrder: null }),
     },
@@ -632,6 +635,42 @@ test("snoozed asks and crew fold under Snoozed with wake times, Unsnooze, and Un
     { captainId: CAPTAIN, key: "ask:a1", action: "later", until: null },
     { captainId: CAPTAIN, key: "ask:a2", action: "later", until: null },
   ]);
+});
+
+test("a task's updates folded under its question are seen in one write", async () => {
+  const ids = ["n1", "n2"];
+  const notes = ids.map((id) => A.makeNote({ id, key: `note:${id}`, task: "BBP-43" }));
+  const { slot, expectRpc } = render({ asks: [decision], notes });
+  fireEvent.click((await slot.findByText(/2 related notes/u)).closest("summary")!);
+  await expectRpc("seeNote", [{ captainId: CAPTAIN, noteIds: ids }]);
+});
+
+test.each([
+  ["pending", false],
+  ["failed", true],
+])("snoozed rows and a refused Dismiss show while the crew read is %s", async (_name, failed) => {
+  const crewRead = A.deferred<{ items: QueueItem[] }>();
+  const state: Partial<State> = {
+    ...(failed ? { failing: new Set(["crew"]) } : { waiting: crewRead.promise }),
+    // Each case has its own ask: which one is open outlives a remount.
+    asks: [ask({ id: failed ? "a8" : "a7", key: failed ? "ask:a8" : "ask:a7" }), snoozed(ship)],
+    dismiss: () => {
+      state.asks = [snoozed(ship)];
+      throw new Error("it was already answered");
+    },
+  };
+  const { sec, invalidate, openAsk } = render(state);
+  const { el, q } = await sec("Needs you");
+  await U.findBtn(el, /Snoozed\s*1/u);
+  U.clickBtn(await openAsk(/Pick the cache backend/u), "Dismiss");
+  invalidate(asksTag(CAPTAIN));
+  await q.findByText(/^Couldn't dismiss .*it was already answered/u);
+  await waitFor(() => expect(q.queryByRole("button", { name: /Pick the cache/u })).toBeNull());
+  // No row is left to show, and the unread crew keeps the section from claiming that nothing is.
+  expect(q.queryByText("Nothing needs you.")).toBeNull();
+  expect(q.getByText(/^Couldn't dismiss/u)).toBeTruthy();
+  await U.findBtn(el, /Snoozed\s*1/u);
+  await act(async () => crewRead.resolve({ items: [] }));
 });
 
 test.each([

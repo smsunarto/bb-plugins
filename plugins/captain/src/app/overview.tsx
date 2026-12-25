@@ -163,23 +163,25 @@ export function OverviewTab({ threadId }: ExperimentalThreadTabProps) {
             "needs",
             "Needs you",
             needs.data === undefined ? undefined : grouped.length,
-            <ReadState read={needs} rows={2}>
-              {needs.partial ? <Placeholder rows={1} line={false} cards={false} /> : null}
-              {grouped.length === 0 ? (
-                <EmptyState message="Nothing needs you." className="m-2" />
-              ) : (
-                <StepRequestsProvider value={stepRequests}>
-                  <NeedsYouRows
-                    captainId={threadId}
-                    items={grouped}
-                    now={now}
-                    dismiss={dismissal.dismiss}
-                  />
-                </StepRequestsProvider>
-              )}
+            <>
+              <ReadState read={needs} rows={2}>
+                {needs.partial ? <Placeholder rows={1} line={false} cards={false} /> : null}
+                {grouped.length === 0 ? (
+                  <EmptyState message="Nothing needs you." className="m-2" />
+                ) : (
+                  <StepRequestsProvider value={stepRequests}>
+                    <NeedsYouRows
+                      captainId={threadId}
+                      items={grouped}
+                      now={now}
+                      dismiss={dismissal.dismiss}
+                    />
+                  </StepRequestsProvider>
+                )}
+              </ReadState>
               <DismissRefusalBar refused={dismissal.refused} />
               <SnoozedList captainId={threadId} items={snoozed} now={now} />
-            </ReadState>,
+            </>,
           )}
           {section(
             "tasks",
