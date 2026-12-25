@@ -1,8 +1,12 @@
 /** What the user sees of crew they stopped: its mark, its Continue, and the strip in its thread. */
 import { cn } from "@bb-plugins/ui/utils";
 import { useMemo, useState } from "react";
+import type { CaptainTaskItem } from "../contract/rpc.ts";
 import { BannerButton } from "./banner-dismiss.tsx";
 import { useCaptainKeyedQuery, useCaptainMutation, useCaptainQuery } from "./rpc-hooks.ts";
+
+/** Whether the user stopped the thread that speaks for a task: it is no longer running. */
+export const isStopped = (task: CaptainTaskItem): boolean => task.crew?.state === "stopped";
 
 /** A stop square in a ring, drawn like Tasks' status rings. */
 export const StoppedGlyph = ({ className }: { className?: string }) => (

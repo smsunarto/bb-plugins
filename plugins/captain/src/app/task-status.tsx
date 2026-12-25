@@ -15,7 +15,7 @@ import { ROW_END, ROW_GRID, RowLine } from "./banner-row.tsx";
 import { FOCUS_OUTLINE, TAP } from "./banner-tokens.ts";
 import { GithubPrLink, githubPrLinkName } from "./ship-links-card.tsx";
 import { CrewClock } from "./elapsed.tsx";
-import { Continue, StoppedGlyph } from "./stopped.tsx";
+import { Continue, isStopped, StoppedGlyph } from "./stopped.tsx";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -73,9 +73,6 @@ export function activeWorkTasks(tasks: readonly CaptainTaskItem[] | undefined): 
     .filter((task) => task.status === "in_progress" || task.status === "in_review")
     .sort((a, b) => Number(isStopped(a)) - Number(isStopped(b)));
 }
-
-/** Whether the user stopped the thread that speaks for a task: it is no longer running. */
-export const isStopped = (task: CaptainTaskItem): boolean => task.crew?.state === "stopped";
 
 /** Who acts next on a task that is not in Needs you, in the order Overview lists them. */
 export const TASK_GROUPS = [

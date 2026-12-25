@@ -69,7 +69,8 @@ import { OVERVIEW_TAB } from "./overview-default.ts";
 import { plural, useCaptainMutation } from "./rpc-hooks.ts";
 import { isShipAsk } from "./ship-ask.tsx";
 import { revealSnoozed, SnoozeMenu } from "./snooze.tsx";
-import { isStopped, RunningRow } from "./task-status.tsx";
+import { RunningRow } from "./task-status.tsx";
+import { isStopped } from "./stopped.tsx";
 
 /** A read that failed: what is missing, why, and how to read it again. */
 export type ReadProblem = { text: string; reason: string; retry: () => void; retrying: boolean };
