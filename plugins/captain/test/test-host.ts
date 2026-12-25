@@ -1148,7 +1148,7 @@ const createThreadsInspectSdk = (s: FakeHostState): FakeSdk["threads"] => ({
         throw new Error("event limit must be 1 to 100");
       if (s.eventsFail.has(threadId)) throw new Error(`events of ${threadId} failed`);
       if (s.eventsHang.has(threadId)) await waitGate(NEVER, signal);
-      if (s.eventsDelay.ms > 0) await new Promise((r) => setTimeout(r, s.eventsDelay.ms));
+      if (s.eventsDelay.ms > 0) await waitGate(sleep(s.eventsDelay.ms), signal);
       const rows = listOf(s.events, threadId)
         .map((ev, i) =>
           Object.assign({ id: `evt_${i}`, threadId, seq: i, scope: { kind: "thread" } }, ev),

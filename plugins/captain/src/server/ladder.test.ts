@@ -1311,12 +1311,12 @@ describe("rate-limit fallback on an Antigravity quota turn left idle", () => {
         fallbackCheck: { holdReadDeadlineMs: 300, holdReadsBudgetMs: 400 },
       },
     });
-    // More than the hold checks take at once, and one fewer than the reads of who was stopped do.
-    for (let n = 2; n <= 7; n++)
+    // Far more than any limit on reads at once, each with a read that never answers.
+    for (let n = 2; n <= 16; n++)
       await dispatchIdleTurn(host, as, `BBPLUGINS-${n}`, `dc${n}-t1`, AGY_QUOTA_TEXT, 0);
     await runPasses(host);
     const held = [...host.threads.keys()].filter((id) => fb(id)?.heldSeq != null);
-    expect(held).toHaveLength(7);
+    expect(held).toHaveLength(16);
 
     const stalling = await dispatchIdleTurn(host, as, "BBPLUGINS-17", "dd17-t1", "Still on it.");
     // Every held thread was opened since its last check, and its events read hangs.

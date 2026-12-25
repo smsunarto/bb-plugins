@@ -23,22 +23,18 @@ export function Continue({
   const { mutate } = useCaptainMutation("continueCrew");
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<{ text: string; failed: boolean } | null>(null);
-  const settle = (text: string | null, failed = false) => {
-    setBusy(false);
-    setNote(text === null ? null : { text, failed });
-  };
-  const run = () => {
+  const run = async () => {
     if (busy) return;
     setBusy(true);
     setNote(null);
-    mutate({ threadId }).then(
-      ({ state }) => {
-        // `continued` stays busy until the thread reads as running, which takes this away.
-        if (state === "queued") settle("Queued: it continues as soon as the thread can run");
-        else if (state === "already") settle(null);
-      },
-      (failure: Error) => settle(`Couldn’t continue: ${failure.message}`, true),
-    );
+    try {
+      const { state } = await mutate({ threadId });
+      if (state === "queued")
+        setNote({ text: "Queued: it continues as soon as the thread can run", failed: false });
+    } catch (failure) {
+      setNote({ text: `Couldn’t continue: ${(failure as Error).message}`, failed: true });
+    }
+    setBusy(false);
   };
   return (
     <>
@@ -48,7 +44,7 @@ export function Continue({
         className="shrink-0 px-2.5 text-xs"
         aria-label={label}
         aria-disabled={busy}
-        onClick={run}
+        onClick={() => void run()}
       >
         {busy ? "Continuing…" : "Continue"}
       </BannerButton>
@@ -56,7 +52,7 @@ export function Continue({
         <output
           data-captain-prose=""
           className={cn(
-            "block basis-full px-3 pb-2 text-xs break-words",
+            "block basis-full pe-3 pb-2 text-xs break-words",
             note.failed ? "text-destructive" : "text-muted-foreground",
           )}
         >

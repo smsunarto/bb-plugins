@@ -553,7 +553,8 @@ export const ruleLine = (text: string): string => `- ${text.replace(/\n/gu, "\n 
  * rule added since reaches it only this way. The rules are marked received
  * only after the send succeeds. `told` is a rule the body itself carries, so
  * the top block leaves it out. The message goes out from the Captain thread,
- * or as the user's own with `asUser`.
+ * or as the user's own with `asUser`. `continues` opens it with the marker of
+ * a Continue, and puts the rules below the body.
  * Resolves to how many rules the block carried, and whether bb queued the message.
  */
 export async function steerCrew(
@@ -561,22 +562,57 @@ export async function steerCrew(
   captain: Pick<Captain, "threadId" | "name">,
   threadId: string,
   body: string,
-  { told, asUser = false }: { told?: CrewRule | undefined; asUser?: boolean } = {},
+  options: { told?: CrewRule | undefined; asUser?: boolean; continues?: boolean } = {},
 ): Promise<{ rules: number; queued: boolean }> {
+  const { told, asUser = false, continues = false } = options;
   const unseen = deps.store
     .unseenRules(captain.threadId, threadId)
     .filter((rule) => rule.id !== told?.id);
-  const text =
+  const rules =
     unseen.length === 0
-      ? body
-      : `${deps.files.read("rules-unseen", {
-          captain: JSON.stringify(captain.name),
-          rules: unseen.map((rule) => ruleLine(rule.text)).join("\n"),
-        })}\n\n---\n\n${body}`;
+      ? []
+      : [
+          deps.files.read("rules-unseen", {
+            captain: JSON.stringify(captain.name),
+            rules: unseen.map((rule) => ruleLine(rule.text)).join("\n"),
+          }),
+        ];
+  const parts = continues ? [`${CONTINUE_TOKEN} ${body}`, ...rules] : [...rules, body];
+  const text = parts.join("\n\n---\n\n");
   const { queued } = await steer(deps.bb, threadId, text, asUser ? null : captain.threadId);
   // The highest id this send carried, not the newest now: a rule added meanwhile stays unseen.
   deps.store.markRulesSeen(threadId, Math.max(told?.id ?? 0, ...unseen.map((rule) => rule.id)));
   return { rules: unseen.length, queued };
+}
+
+/** A message sent now owes a report from now. Crew with no record yet starts one from `member`. */
+export function markReportDue(
+  deps: Pick<CommandDeps, "store" | "now">,
+  captainId: string,
+  threadId: string,
+  member: CrewThread | undefined,
+): void {
+  const now = deps.now();
+  const role = member?.role ?? null;
+  if (deps.store.crewRole(threadId) !== null || member === undefined || role === null) {
+    deps.store.setReportDue(threadId, now);
+    return;
+  }
+  const wrote = deps.store.transaction(() => {
+    const inserted = deps.store.backfillCrewRole({
+      threadId,
+      captainId,
+      role,
+      reportDueSince: now,
+      contractSent: true,
+    });
+    // A report posted before backfill already used the initial obligation.
+    deps.store.setReportDue(threadId, now);
+    return inserted;
+  });
+  // Crew attached outside dispatch: its tasks are this Captain's, as a dispatch's are.
+  // A pending adoption records its task itself once the attach succeeds.
+  if (wrote) recordCrewTasks(deps, captainId, member.rows);
 }
 
 const continues = createKeyedLock();
@@ -592,27 +628,26 @@ export function continueStopped(
   deps: Pick<CommandDeps, "bb" | "store" | "files" | "now">,
   captain: Pick<Captain, "threadId" | "name">,
   threadId: string,
-  body: string,
-  options: { asUser?: boolean } = {},
-): Promise<Continued> {
+  { message = "", member, asUser }: { message?: string; member?: CrewThread; asUser?: boolean },
+): Promise<{ state: Continued; sent: boolean }> {
   return continues(threadId, async () => {
     // The queue first: a message leaves it only for the turn the event log then shows.
     const rows = await withDeadline(
       (signal) => deps.bb.sdk.threads.queuedMessages.list({ threadId, signal }),
       CREW_READ_DEADLINE_MS,
     );
-    if (rows.some(isQueuedContinue)) return "queued";
-    if (!(await readStopped(deps.bb, threadId))) return "already";
-    const text = `${CONTINUE_TOKEN} ${body}`;
-    const { queued } = await steerCrew(deps, captain, threadId, text, options);
-    deps.store.setReportDue(threadId, deps.now());
-    return queued ? "queued" : "continued";
+    if (rows.some(isQueuedContinue)) return { state: "queued", sent: false };
+    if (!(await readStopped(deps.bb, threadId))) return { state: "already", sent: false };
+    const body = message || deps.files.read("continue");
+    const { queued } = await steerCrew(deps, captain, threadId, body, { asUser, continues: true });
+    markReportDue(deps, captain.threadId, threadId, member);
+    return { state: queued ? "queued" : "continued", sent: true };
   });
 }
 
 /** The user's Continue on a crew thread they stopped. */
 export async function continueCrew(
-  deps: Pick<CommandDeps, "bb" | "store" | "files" | "registry" | "now">,
+  deps: Pick<CommandDeps, "bb" | "store" | "files" | "registry" | "now" | "issues">,
   threadId: string,
 ): Promise<{ state: Continued }> {
   const thread = await withDeadline(
@@ -622,8 +657,13 @@ export async function continueCrew(
   const captain = deps.registry.get(thread.parentThreadId ?? "");
   if (captain === null || thread.archivedAt !== null)
     refuseWith(`${threadId} is not live crew`, "open it and send it a message");
-  const text = deps.files.read("continue");
-  return { state: await continueStopped(deps, captain, threadId, text, { asUser: true }) };
+  // Only crew with no record yet needs its task and preset read, to start one.
+  const member =
+    deps.store.crewRole(threadId) === null
+      ? (await readCrew(deps, captain.threadId)).find((m) => m.thread.id === threadId)
+      : undefined;
+  const { state } = await continueStopped(deps, captain, threadId, { member, asUser: true });
+  return { state };
 }
 
 /** bb statuses of a thread with a turn running or about to run. */

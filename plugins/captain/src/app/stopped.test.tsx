@@ -44,7 +44,8 @@ function render(over: { crewOf?: string | null; reply?: () => unknown } = {}) {
 }
 
 test("a stopped thread says who leaves it alone, and Continue sends once and goes when it runs", async () => {
-  const { slot, inputsOf, moved } = render();
+  const reply = A.deferred<{ state: string }>();
+  const { slot, inputsOf, moved } = render({ reply: () => reply.promise });
   const el = await waitFor(() => strip(slot.container) ?? expect.fail("no strip"));
   U.hasText(el, "Stopped", "Kitchen will leave it until you continue");
   const button = U.btn(el, "Continue");
@@ -52,6 +53,9 @@ test("a stopped thread says who leaves it alone, and Continue sends once and goe
   fireEvent.click(button);
   await U.rpcInputs(inputsOf, "continueCrew", [{ threadId: CREW }]);
   U.hasText(el, "Continuing…");
+  // Stopped again before it is seen to run, it can be pressed again.
+  await act(async () => reply.resolve({ state: "continued" }));
+  await waitFor(() => U.btn(el, "Continue"));
   await moved("working");
   await waitFor(() => expect(strip(slot.container)).toBeNull());
   // Stopped again: a new strip, ready to press.

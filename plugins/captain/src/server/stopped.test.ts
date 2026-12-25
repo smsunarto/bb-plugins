@@ -1,9 +1,12 @@
-import { describe, expect, test } from "vitest";
+import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import { describe, expect, test, vi } from "vitest";
 import { makeMessageDispatchHookContext, makeThreadResponse } from "@get-bb/plugin-sdk/testing";
 import type { CrewRoster } from "../contract/rpc.ts";
 import { STALL_WAKE_AFTER_MS } from "./check.ts";
+import { withStopped } from "./stopped.ts";
 import {
   captainSession,
+  deferred,
   expectCliOk,
   fireRoutine,
   PLUGIN_CALLER,
@@ -56,6 +59,47 @@ async function setup() {
       ),
   };
 }
+
+describe("reading a whole crew", () => {
+  /** Threads whose reads never answer until released, then one that answers at once. */
+  const crewOf = (slow: number) => {
+    const gate = deferred();
+    const list = vi.fn(async ({ threadId }: { threadId: string }) => {
+      if (threadId !== "thr_quick") await gate.promise;
+      return [{ type: "system/thread/interrupted", data: { reason: "manual-stop" } }];
+    });
+    const bb = { sdk: { threads: { events: { list } } } } as unknown as Pick<BbPluginApi, "sdk">;
+    const ids = [...Array.from({ length: slow }, (_, n) => `thr_slow${n}`), "thr_quick"];
+    const rows = ids.map((id) => makeThreadResponse({ id, status: "idle", updatedAt: 1 }));
+    const read = async () =>
+      (await withStopped(bb, "thr_captain", rows as never)).map((thread) => thread.stopped);
+    return { gate, list, read };
+  };
+
+  test.each([9, 16])(
+    "%i slow reads hide no other thread, hold the list no longer than its wait, and are made once",
+    async (slow) => {
+      vi.useFakeTimers();
+      try {
+        const { gate, list, read } = crewOf(slow);
+        const unread = Array.from({ length: slow }, () => undefined);
+        for (let pass = 0; pass < 2; pass += 1) {
+          const answer = read();
+          await vi.advanceTimersByTimeAsync(500);
+          expect(await answer).toEqual([...unread, true]);
+          expect(list).toHaveBeenCalledTimes(slow + 1);
+        }
+        gate.resolve();
+        await vi.advanceTimersByTimeAsync(0);
+        // Everything is known now, so the list neither reads nor waits.
+        expect(await read()).toEqual([...unread.map(() => true), true]);
+        expect([list.mock.calls.length, vi.getTimerCount()]).toEqual([slow + 1, 0]);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+});
 
 describe("what reads as stopped", () => {
   test("crew the user stopped reads Stopped, through a reload, and never as stalled", async () => {
@@ -171,7 +215,8 @@ describe("nothing but the user wakes stopped crew", () => {
     expect(told()).toEqual([]);
     await proceed();
     expect(told()).toHaveLength(1);
-    expect(told()[0]).toMatch(/Use bun[\s\S]*Continue where you stopped/u);
+    // The Continue's marker opens the message, so the rule comes below.
+    expect(told()[0]).toMatch(/^\[captain\] continue · [\s\S]*stopped\.[\s\S]*Use bun/u);
   });
 
   test("changed instructions wait for it, and a repeat dispatch is refused", async () => {
@@ -242,12 +287,16 @@ describe("nothing but the user wakes stopped crew", () => {
   const agent = { ...person, initiator: "agent", senderThreadId: "thr_other" };
   const notice = { ...person, initiator: "system" };
   const plugin = { ...person, originPluginId: "agentation" };
+  const captain = { ...person, origin: "plugin", originPluginId: "captain" };
+  const text = (value: string) => [{ type: "text", text: value, mentions: [] }];
+  const CONTINUES = text(`[captain] continue · ${CONTINUE}`);
+  const QUOTES = text("Finding: `[captain] continue ·` is matched anywhere");
   const inline = { kind: "inline" };
   const row = (author: object, over: object = {}) => ({
     ...author,
     state: "waiting",
     payload: inline,
-    content: [{ type: "text", text: "Go on", mentions: [] }],
+    content: text("Go on"),
     ...over,
   });
   test.each([
@@ -258,6 +307,19 @@ describe("nothing but the user wakes stopped crew", () => {
     ["a plugin's follow-up, which bb gives no origin", plugin, "wait"],
     ["a plugin's own send", { ...plugin, origin: "plugin" }, "wait"],
     ["a script", { ...person, origin: "sdk" }, "wait"],
+    ["Captain, quoting the marker", { ...captain, input: { text: QUOTES[0]!.text } }, "wait"],
+    ["a Continue", { ...captain, input: { text: CONTINUES[0]!.text } }, "proceed"],
+    [
+      "Captain's queue, quoting the marker",
+      { queuedMessages: [row(captain, { content: QUOTES })] },
+      "wait",
+    ],
+    ["a queued Continue", { queuedMessages: [row(captain, { content: CONTINUES })] }, "proceed"],
+    [
+      "an automatic retry of a Continue",
+      { queuedMessages: [row(captain, { content: CONTINUES, payload: { kind: "retry" } })] },
+      "wait",
+    ],
     ["a queued agent's message", { queuedMessages: [row(agent)] }, "wait"],
     ["a queued retry", { queuedMessages: [row(person, { payload: { kind: "retry" } })] }, "wait"],
     [
@@ -292,14 +354,40 @@ describe("a stop that cannot be read", () => {
     expect(told()).toHaveLength(1);
   });
 
-  test("a slow read lands for the next check, which then wakes for the stall", async () => {
-    const { host, captainId, crewId, pass } = await idle();
-    host.eventsDelay.ms = 1_000;
-    await pass();
-    await new Promise((resolve) => setTimeout(resolve, 1_100));
-    await pass();
-    await pass(STALL_WAKE_AFTER_MS);
-    expect(sentTexts(host, captainId).at(-1)).toContain(crewId);
+  test("bb's dispatch checkpoint, which bb asks one message at a time, gives up on it soon", async () => {
+    const { host, crewId, hook } = await idle();
+    host.eventsHang.add(crewId);
+    const from = performance.now();
+    expect(await hook()).toMatchObject({ action: "wait", recheckAt: expect.any(Number) });
+    expect(performance.now() - from).toBeLessThan(2_000);
+  });
+
+  test("a stall nudge is not sent once the thread has moved and is unread", async () => {
+    const { host, as, crewId, told } = await idle();
+    const read = host.harness.inspection.sdk.callsTo("threads.events.list").length;
+    // It moves after the crew was read, and before the last look at it.
+    Object.defineProperty(host.threadHolds, "get", {
+      get: () => {
+        if (host.harness.inspection.sdk.callsTo("threads.events.list").length === read) return null;
+        host.updateThread(crewId, { updatedAt: host.now() + 5 });
+        host.eventsFail.add(crewId);
+        return null;
+      },
+    });
+    const nudge = await as(["tell", crewId, "--if-stalled", "--message", "Report"]);
+    expectCliOk(nudge);
+    expect([nudge.stdout, told()]).toEqual([expect.stringContaining("No longer eligible"), []]);
+  });
+
+  test("a rule waits for a thread still stopping, as for one the user stopped", async () => {
+    const { host, asJson, crewId, told } = await idle();
+    host.updateThread(crewId, { status: "stopping" });
+    host.eventsFail.add(crewId);
+    const rule = await asJson(["tell", "--all", "--rule", "--message", "Use bun"]);
+    expect(rule.json.results).toContainEqual(
+      expect.objectContaining({ id: crewId, state: "queued" }),
+    );
+    expect(told()).toEqual([]);
   });
 
   test("status and --stalled say it is not known, and a tell and a dispatch are refused", async () => {
@@ -418,6 +506,25 @@ describe("the user continues it", () => {
       expect(await drain()).toEqual({ action: "proceed" });
     });
 
+    test("a word added to a Continue already queued is refused, not lost", async () => {
+      const { as, rows, proceed } = await queued();
+      await proceed();
+      const added = await as(["tell", TASK, "--continue", "--message", "Skip the docs"]);
+      expect(added.exitCode).not.toBe(0);
+      expect(added.stderr).toContain("this message was not sent");
+      expect(rows()).toHaveLength(1);
+    });
+
+    test("a queued message that quotes the marker does not stand in for a Continue", async () => {
+      const { host, crewId, rows, proceed } = await queued();
+      await proceed();
+      const quote = "Finding: `[captain] continue ·` is matched anywhere";
+      Object.assign(rows()[0]!, { content: [{ type: "text", text: quote, mentions: [] }] });
+      expect(await proceed()).toEqual({ state: "queued" });
+      expect(rows()).toHaveLength(2);
+      expect(sentTexts(host, crewId)).toHaveLength(2);
+    });
+
     test("it opens no way in for anyone else, queued or deleted, and can be pressed again", async () => {
       const { host, crewId, rows, hook, proceed } = await queued();
       await proceed();
@@ -444,6 +551,21 @@ describe("the user continues it", () => {
       expect(rows()).toHaveLength(2);
     });
   });
+
+  test.each(["the button", "--continue"])(
+    "crew with no record yet gets one from %s, and owes a report",
+    async (by) => {
+      const { host, as, crewId, stop, proceed } = await setup();
+      stop();
+      host.bb.storage.database().prepare("DELETE FROM crew_roles WHERE thread_id=?").run(crewId);
+      if (by === "the button") await proceed();
+      else expectCliOk(await as(["tell", crewId, "--continue"]));
+      expect(host.server.store.crewRole(crewId)).toMatchObject({
+        role: "implement",
+        reportDueSince: host.now(),
+      });
+    },
+  );
 
   test("its report is due again, so a later stall is told again", async () => {
     const { host, captainId, crewId, pass, stop, proceed } = await setup();

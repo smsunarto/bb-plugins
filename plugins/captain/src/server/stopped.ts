@@ -4,7 +4,7 @@ import type {
   MessageDispatchHookDecision,
 } from "@get-bb/plugin-sdk";
 import type { CommandDeps } from "./commands/deps.ts";
-import { mapLimit, withDeadline } from "./deadline.ts";
+import { withDeadline } from "./deadline.ts";
 import type { Blocker } from "./output.ts";
 
 /**
@@ -24,14 +24,9 @@ export type ListedThread = Row & { stopped?: boolean };
 type Stoppable = Pick<Row, "id" | "status" | "updatedAt" | "parentThreadId">;
 
 const READ_DEADLINE_MS = 10_000;
-const LIST_WAIT_MS = 500;
-/** bb asks this hook about one message at a time, for every thread it has. */
-const HOOK_WAIT_MS = 3_000;
-const READS_AT_ONCE = 8;
+/** What a crew list and bb's hook, which it asks one message at a time, wait for their reads. */
+const WAIT_MS = 500;
 const RECHECK_MS = 30_000;
-
-/** Statuses a stopped thread can have; bb records the stop before the turn has ended. */
-const canBeStopped = (status: string) => status === "idle" || status === "stopping";
 
 /** Whether the user stopped the thread and nothing has asked it for a turn since. Throws when unread. */
 export function readStopped(bb: Sdk, threadId: string): Promise<boolean> {
@@ -65,15 +60,18 @@ function readsOf(bb: Sdk): Map<string, Read> {
   return reads;
 }
 
-/** `readStopped`, made once until the thread moves; a failed read is `undefined` and made again. */
-export async function isStopped(bb: Sdk, thread: Stoppable): Promise<boolean | undefined> {
-  if (!canBeStopped(thread.status)) return false;
-  const reads = readsOf(bb);
+/** The thread's read, started unless one was since it last moved. */
+function readOf(bb: Sdk, thread: Stoppable): Read {
+  const captainId = thread.parentThreadId;
   const at = `${thread.status}:${thread.updatedAt}`;
+  // bb records a stop before the turn has ended; no other status can be a stopped thread's.
+  if (thread.status !== "idle" && thread.status !== "stopping")
+    return { captainId, at, stopped: false, done: Promise.resolve(false) };
+  const reads = readsOf(bb);
   const last = reads.get(thread.id);
-  if (last?.at === at) return last.done;
+  if (last?.at === at) return last;
   const read: Read = {
-    captainId: thread.parentThreadId,
+    captainId,
     at,
     done: readStopped(bb, thread.id).then(
       (stopped) => (read.stopped = stopped),
@@ -84,13 +82,16 @@ export async function isStopped(bb: Sdk, thread: Stoppable): Promise<boolean | u
     ),
   };
   reads.set(thread.id, read);
-  return read.done;
+  return read;
 }
+
+/** `readStopped`, made once until the thread moves; a failed read is `undefined` and made again. */
+export const isStopped = (bb: Sdk, thread: Stoppable) => readOf(bb, thread).done;
 
 /**
  * Mark each of a Captain's live threads the user stopped. Reads that outlast
- * `LIST_WAIT_MS` leave their threads unknown for this list and land for the
- * next one, so a slow thread holds up neither the crew nor the background check.
+ * `WAIT_MS` leave their threads unknown for this list and land for the next
+ * one, so a slow thread holds up neither the crew nor the background check.
  */
 export async function withStopped(
   bb: Sdk,
@@ -102,19 +103,12 @@ export async function withStopped(
   const live = new Set(threads.map((thread) => thread.id));
   for (const [id, read] of reads)
     if (read.captainId === captainId && !live.has(id)) reads.delete(id);
-  const answer = ({ id, status, updatedAt }: Row) => {
-    if (!canBeStopped(status)) return false;
-    const read = reads.get(id);
-    return read?.at === `${status}:${updatedAt}` ? read.stopped : undefined;
-  };
-  const unread = threads.filter((thread) => answer(thread) === undefined);
-  if (unread.length > 0)
-    await withDeadline(
-      () => mapLimit(unread, READS_AT_ONCE, (thread) => isStopped(bb, thread), signal),
-      LIST_WAIT_MS,
-      signal,
-    ).catch(() => signal?.throwIfAborted());
-  return threads.map((thread) => Object.assign({}, thread, { stopped: answer(thread) }));
+  const crew = threads.map((thread) => ({ thread, read: readOf(bb, thread) }));
+  if (crew.some(({ read }) => read.stopped === undefined))
+    await withDeadline(() => Promise.all(crew.map(({ read }) => read.done)), WAIT_MS, signal).catch(
+      () => signal?.throwIfAborted(),
+    );
+  return crew.map(({ thread, read }) => Object.assign({}, thread, { stopped: read.stopped }));
 }
 
 const STOPPED_REASON = "the user stopped it, and only they can continue it";
@@ -130,7 +124,7 @@ export async function stopBlocker(bb: Sdk, thread: ListedThread): Promise<Blocke
     : { reason: "could not read whether the user stopped it", fix: "run the command again" };
 }
 
-/** Marks every Continue message, after any waiting rule, so one is known inline, queued or after a restart. */
+/** Opens every Continue, which is how one is known: inline, queued or after a restart. */
 export const CONTINUE_TOKEN = "[captain] continue ·";
 
 type QueuedMessage = MessageDispatchHookContext["queuedMessages"][number];
@@ -148,12 +142,14 @@ const fromUser = (message: Author) =>
   message.payload?.kind !== "retry";
 
 const isContinue = (originPluginId: string | null, text: string) =>
-  originPluginId === "captain" && text.includes(CONTINUE_TOKEN);
+  originPluginId === "captain" && text.startsWith(CONTINUE_TOKEN);
 
-/** Whether this queued message is a Continue that will still be tried. */
-export const isQueuedContinue = (row: QueuedMessage) =>
-  row.state !== "failed_exhausted" &&
-  row.content.some((block) => block.type === "text" && isContinue(row.originPluginId, block.text));
+/** Whether this queued message is a Continue that will still be tried, and no automatic retry. */
+export const isQueuedContinue = ({ state, payload, originPluginId, content }: QueuedMessage) =>
+  state !== "failed_exhausted" &&
+  payload.kind !== "retry" &&
+  content[0]?.type === "text" &&
+  isContinue(originPluginId, content[0].text);
 
 /**
  * Hold every message that would start a turn on a stopped crew thread, unless
@@ -173,10 +169,10 @@ export async function holdStopped(
   if (
     continues ||
     message.attempt !== "start-turn" ||
-    deps.registry.get(thread.parentThreadId ?? "") === null
+    deps.registry.get(thread.parentThreadId) === null
   )
     return { action: "proceed" };
-  const stopped = await withDeadline(() => isStopped(deps.bb, thread), HOOK_WAIT_MS).catch(
+  const stopped = await withDeadline(() => isStopped(deps.bb, thread), WAIT_MS).catch(
     () => undefined,
   );
   if (stopped === false) return { action: "proceed" };
