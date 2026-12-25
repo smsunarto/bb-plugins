@@ -318,6 +318,21 @@ test("every external acknowledgement can be lost in either direction", async () 
   expect(host.server.store.heldComments()).toEqual([]);
   expect(host.tasks.comments.filter((c) => c.body.includes("saved"))).toHaveLength(1);
 });
+test("recover leaves crew the user stopped alone, tells the rest, and tells it once continued", async () => {
+  const f = await fixture();
+  await toV2(f);
+  f.host.stopThread(f.thread);
+  // Unread is not a no: the first try holds it too, and goes on.
+  f.host.eventsFail.add(f.thread);
+  const first = await f.ok("recover");
+  expect([first.sent, first.stopped]).toEqual([[f.captainId], [f.thread]]);
+  f.host.eventsFail.clear();
+  expect(await f.ok("recover")).toMatchObject({ sent: [], stopped: [f.thread] });
+  f.host.events
+    .get(f.thread)!
+    .push({ type: "client/turn/requested", createdAt: f.host.now(), data: {} });
+  expect(await f.ok("recover")).toMatchObject({ sent: [f.thread], stopped: [] });
+});
 test("drain and intervening edits fail closed", async () => {
   const { host, thread, sql, ok, out, freeze, path, read } = await fixture();
   host.updateThread(thread, { status: "active" });

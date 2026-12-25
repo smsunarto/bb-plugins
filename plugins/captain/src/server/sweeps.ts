@@ -77,6 +77,8 @@ async function crewNeedsCleanup(deps: SweepDeps, captainId: string, signal: Abor
     switch (crewState(member, deps.now())) {
       case "working":
       case "waiting":
+      // The user's to continue.
+      case "stopped":
         return false;
       case "idle":
         // A child on no task, such as a side chat, owes no report.

@@ -16,6 +16,7 @@ import { createRoutines } from "./routines.ts";
 import { registerRpc } from "./rpc.ts";
 import { createShipDataProvider, createShipService, type ShipDataProvider } from "./ship-data.ts";
 import { createTaskGuard } from "./spawn.ts";
+import { holdStopped } from "./stopped.ts";
 import { openNotes } from "./notes.ts";
 import { openStore } from "./store.ts";
 import { selectTasksClient } from "./tasks-v2.ts";
@@ -91,13 +92,6 @@ export async function start(bb: BbPluginApi, options: StartOptions = {}) {
   registerItemImages(bb, store);
   const tasksMode = store.native ? "v2" : "v1";
   const warn = (message: string) => bb.log.warn(message);
-  // BB queues assignment notices even for muted children. Hold ordinary dispatch
-  // through delivery. Explicit Send-now of the verified continuation bypasses hooks.
-  bb.experimental_hooks.on("message.dispatch", ({ thread }) =>
-    store.holdsDispatch(thread.id)
-      ? { action: "wait", reason: "Waiting for Captain handoff", recheckAt: Date.now() + 30000 }
-      : { action: "proceed" },
-  );
   const notes = openNotes(bb, store.native);
   const registry = createRegistry(store);
   const drive = createDrive();
@@ -136,6 +130,13 @@ export async function start(bb: BbPluginApi, options: StartOptions = {}) {
     routines,
     ship: createShipService(options.shipData ?? createShipDataProvider()),
   };
+  // BB queues assignment notices even for muted children. Hold ordinary dispatch
+  // through delivery. Explicit Send-now of the verified continuation bypasses hooks.
+  bb.experimental_hooks.on("message.dispatch", (message) =>
+    store.holdsDispatch(message.thread.id)
+      ? { action: "wait", reason: "Waiting for Captain handoff", recheckAt: Date.now() + 30000 }
+      : holdStopped(deps, message),
+  );
   const check = createCheck(deps, {
     pokeDebounceMs: options.pokeDebounceMs,
     obligationOverdueMs: options.obligationOverdueMs,

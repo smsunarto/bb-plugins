@@ -169,7 +169,7 @@ function RelatedNotesDisclosure({
       className="col-span-full min-w-0 text-xs"
       onToggle={(event) => {
         setOpen(event.currentTarget.open);
-        if (event.currentTarget.open) notes.forEach(see);
+        if (event.currentTarget.open) see(...notes);
       }}
     >
       <summary
@@ -704,7 +704,7 @@ function healthActions(item: Extract<QueueItem, { kind: "health" }>, ctx: Action
     {
       label: "Open thread",
       primary: true,
-      run: () => ctx.navigate.toThread(action.threadId),
+      run: () => ctx.navigate.toThread(action.threadId, { split: true }),
     },
   ];
 }

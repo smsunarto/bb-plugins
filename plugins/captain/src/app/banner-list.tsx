@@ -70,6 +70,7 @@ import { plural, useCaptainMutation } from "./rpc-hooks.ts";
 import { isShipAsk } from "./ship-ask.tsx";
 import { revealSnoozed, SnoozeMenu } from "./snooze.tsx";
 import { RunningRow } from "./task-status.tsx";
+import { isStopped } from "./stopped.tsx";
 
 /** A read that failed: what is missing, why, and how to read it again. */
 export type ReadProblem = { text: string; reason: string; retry: () => void; retrying: boolean };
@@ -466,7 +467,8 @@ export function BannerList(props: BannerListProps) {
   const shipIds = [...ready].filter((id) => !oneClick.shipping.has(id));
   const counts: Record<TabId, number> = {
     needs: needs.filter((item) => !isSending(item)).length,
-    running: running.length,
+    // Crew the user stopped is listed last, and is not running.
+    running: running.filter((task) => !isStopped(task)).length,
     updates: updates.length,
   };
   return (

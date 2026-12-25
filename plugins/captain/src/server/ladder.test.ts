@@ -1311,6 +1311,7 @@ describe("rate-limit fallback on an Antigravity quota turn left idle", () => {
         fallbackCheck: { holdReadDeadlineMs: 300, holdReadsBudgetMs: 400 },
       },
     });
+    // Far more than any limit on reads at once, each with a read that never answers.
     for (let n = 2; n <= 16; n++)
       await dispatchIdleTurn(host, as, `BBPLUGINS-${n}`, `dc${n}-t1`, AGY_QUOTA_TEXT, 0);
     await runPasses(host);
@@ -1334,17 +1335,72 @@ describe("rate-limit fallback on an Antigravity quota turn left idle", () => {
 
   test("a judged idle thread costs no events read until its updatedAt moves", async () => {
     const { host, store, failed } = await agyQuotaIdle(ALL_READY, { lastText: "Reporting now." });
-    const readFailed = () =>
-      host.logs().filter((e) => e.message.includes(`events of ${failed} failed`)).length;
+    const reads = () =>
+      host.harness.inspection.sdk
+        .callsTo("threads.events.list")
+        .filter(([args]) => (args as { threadId: string }).threadId === failed).length;
     await runPasses(host);
     expect(store.agyJudgedAt(failed)).toBe(host.now());
-    // Any events read now fails and is logged; an unchanged thread must not read.
-    host.eventsFail.add(failed);
+    const before = reads();
     await runPasses(host);
-    expect(readFailed()).toBe(0);
+    expect(reads()).toBe(before);
     touchThread(host, failed);
     await runPasses(host);
-    expect([readFailed(), spawns(host).length]).toEqual([1, 1]);
+    expect([reads() > before, spawns(host).length]).toEqual([true, 1]);
+  });
+
+  test("a quota turn the user stopped starts no replacement, and neither does an unread one", async () => {
+    for (const unread of [false, true]) {
+      const { host, failed } = await agyQuotaIdle(ALL_READY);
+      if (unread) host.eventsFail.add(failed);
+      else host.stopThread(failed);
+      host.updateThread(failed, { updatedAt: host.now() + 1 });
+      await runPasses(host);
+      expect([spawns(host).length, archivedAt(host, failed)]).toEqual([1, null]);
+    }
+  });
+
+  test("a failed thread the user ran again and stopped is theirs: its open fallback is dropped", async () => {
+    const { host, failed, fb } = await rateLimited(ALL_READY);
+    host.spawn.mode = "refuse";
+    await runPasses(host);
+    expect(fb(failed)).toMatchObject({ newThreadId: null });
+    host.spawn.mode = "ok";
+    host.setNow(host.now() + 1_000);
+    host.stopThread(failed);
+    const before = spawns(host).length;
+    await runPasses(host);
+    expect(fb(failed)).toBeNull();
+    // Continued, and running again: still theirs.
+    touchThread(host, failed, "active");
+    await runPasses(host);
+    expect([spawns(host).length - before, archivedAt(host, failed)]).toEqual([0, null]);
+  });
+
+  test("a failed thread still stopping, its events unread, is neither replaced nor archived", async () => {
+    const { host, failed, fb } = await rateLimited(ALL_READY);
+    host.spawn.mode = "refuse";
+    await runPasses(host);
+    host.spawn.mode = "ok";
+    const before = spawns(host).length;
+    host.updateThread(failed, { status: "stopping", updatedAt: host.now() + 1 });
+    host.eventsFail.add(failed);
+    await runPasses(host);
+    expect([spawns(host).length - before, archivedAt(host, failed)]).toEqual([0, null]);
+    expect(fb(failed)).toMatchObject({ newThreadId: null });
+  });
+
+  test("a thread Captain itself moves to another model never reads as stopped", async () => {
+    const { host, as, failed } = await agyQuotaIdle(ALL_READY);
+    await runPasses(host);
+    expect(archivedAt(host, failed)).not.toBeNull();
+    const { rows } = json<StatusRows>((await as(["status", "--all", "--json"])).stdout);
+    expect(rows.map((row) => [row.thread, row.state])).toEqual(
+      expect.arrayContaining([
+        [lastCrew(host), "working"],
+        [failed, "archived"],
+      ]),
+    );
   });
 });
 

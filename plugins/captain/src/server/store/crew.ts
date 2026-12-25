@@ -369,6 +369,9 @@ function fallbackTables({ run, get, all }: Ops, native: boolean) {
         failedThreadId,
       ]);
     },
+    /** Forget a fallback that has started nothing. */
+    dropFallback: (failedThreadId: string): void =>
+      void run(`DELETE FROM fallbacks ${whereRow} AND new_thread_id IS NULL`, [failedThreadId]),
     setFallbackArchived: (failedThreadId: string): void => setCol("archived", failedThreadId, 1),
     setFallbackWoke: (failedThreadId: string, at: number): void =>
       setCol("woke_at", failedThreadId, at),

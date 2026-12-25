@@ -21,6 +21,7 @@ export const ROW_STATES = [
   "undeliverable",
   "stalled",
   "ready",
+  "stopped",
   "working",
   "waiting",
   "idle",
@@ -231,6 +232,7 @@ function askRow(ask: Ask): StatusRow {
 export function crewState(member: CrewThread, now: number): RowState {
   const { thread, crewRole } = member;
   if (thread.hasPendingInteraction) return "blocked";
+  if (thread.stopped) return "stopped";
   if (thread.status === "error" || member.held) return "failed";
   if (member.rows[0]?.lastNotifyingComment?.delivery.state === "undeliverable")
     return "undeliverable";
@@ -253,12 +255,17 @@ function commandAllowanceSpent(member: CrewThread, now: number): boolean {
   return member.commandSeenAt !== null && now - member.commandSeenAt >= COMMAND_ALLOWANCE_MS;
 }
 
-export function eligibleStall(store: Store, member: CrewThread, now: number) {
+/** Stalled, with no ask open on its task, whether or not its stop could be read. */
+export function looksStalled(store: Store, member: CrewThread, now: number) {
   return (
     crewState(member, now) === "stalled" &&
     !member.rows.some(({ task }) => store.openAsksOnTask(store.taskRef(task)).length > 0)
   );
 }
+
+/** Stalled, and known not to be stopped: the only crew a stall nudge may go to. */
+export const eligibleStall = (store: Store, member: CrewThread, now: number) =>
+  member.thread.stopped === false && looksStalled(store, member, now);
 
 /** Whether the thread posted a notifying comment at or after the report-due mark. */
 export function reportedSince(member: CrewThread, due: number): boolean {
@@ -307,6 +314,9 @@ function threadNotes(member: CrewThread, input: StatusInput, state: ReturnType<t
       parts.push(backgroundActivity(thread));
       break;
     }
+    case "stopped":
+      parts.push("stopped by the user, who alone continues it");
+      break;
     case "stalled":
       since = member.crewRole?.reportDueSince ?? since;
       parts.push(
@@ -319,6 +329,8 @@ function threadNotes(member: CrewThread, input: StatusInput, state: ReturnType<t
       if (row?.lastNotifyingComment)
         parts.push(`reported ${age(input.now, ms(row.lastNotifyingComment.createdAt))} ago`);
   }
+  if (thread.stopped === undefined && thread.archivedAt === null)
+    parts.push("could not read whether the user stopped it");
   return { parts, since };
 }
 function threadRow(

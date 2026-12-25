@@ -15,7 +15,7 @@ test("every CLI and RPC entry has an explicit maintenance policy", async () => {
     ],
     [
       rpcPolicies,
-      "retryObligation|adopt|newCaptain|reopenBrowser|routineAction|saveRoutine",
+      "retryObligation|adopt|newCaptain|continueCrew|reopenBrowser|routineAction|saveRoutine",
       "resolveAsk|shipReady|dismiss|finishSteps|itemImageResult",
       "maintenanceStatus|answerMaintenance|setLadder|setHidden|seeNote|moveSteps|defer|setIcon|ladders|captains|hiddenCaptains|homeProjects|asks|notes|crew|crewRoster|tasks|activeTasks|drive|needsYou|crewOf|adoptOptions|icons|captainIcons|routines|routinePresets|routineRuns|shipReview|shipTaskTitle",
     ],
@@ -73,6 +73,7 @@ test("every CLI and RPC entry has an explicit maintenance policy", async () => {
       role: "implement",
       task: { kind: "existing", key: "TEST-1" },
     },
+    continueCrew: { threadId: captainId },
     reopenBrowser: {
       captainId,
       threadId: captainId,

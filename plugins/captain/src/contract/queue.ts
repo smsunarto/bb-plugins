@@ -402,7 +402,7 @@ export function age(now: number, since: number): string {
 
 /** The crew fields telemetry reads; `since` and `reportedAt` are absent from older servers. */
 export type CrewActivity = {
-  state: "working" | "needs-input" | "errored" | "idle";
+  state: "working" | "needs-input" | "errored" | "stopped" | "idle";
   /** When its current stretch began: its last tell from the Captain or its last report, whichever is later. */
   since?: number | null;
   /** When it last posted a report; null when it never has. */

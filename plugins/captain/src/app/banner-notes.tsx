@@ -10,19 +10,28 @@ import { useCaptainMutation } from "./rpc-hooks.ts";
 import { ReviewLinkItem } from "./ship-links-card.tsx";
 
 /**
- * Tell the server once that the user saw a note, which starts its seen
- * expiry. Call it only when the user opens the note or follows its link.
+ * Tell the server once that the user saw these notes, which starts their seen
+ * expiry. Call it only when the user opens the notes or follows one's link.
  * Blockers never expire, so they are never marked.
  */
-export function useSeeNote(captainId: string): (item: QueueItem | undefined) => void {
+export function useSeeNote(captainId: string): (...items: (QueueItem | undefined)[]) => void {
   const { mutate } = useCaptainMutation("seeNote");
   const sent = useRef(new Set<string>());
   return useCallback(
-    (item: QueueItem | undefined) => {
-      if (item?.kind !== "note" || item.noteKind === "blocker") return;
-      if (item.seenAt !== null || sent.current.has(item.id)) return;
-      sent.current.add(item.id);
-      void mutate({ captainId, noteId: item.id }).catch(() => sent.current.delete(item.id));
+    (...items: (QueueItem | undefined)[]) => {
+      const noteIds = items.flatMap((item) =>
+        item?.kind === "note" &&
+        item.noteKind !== "blocker" &&
+        item.seenAt === null &&
+        !sent.current.has(item.id)
+          ? [item.id]
+          : [],
+      );
+      if (noteIds.length === 0) return;
+      for (const id of noteIds) sent.current.add(id);
+      void mutate({ captainId, noteIds }).catch(() => {
+        for (const id of noteIds) sent.current.delete(id);
+      });
     },
     [captainId, mutate],
   );

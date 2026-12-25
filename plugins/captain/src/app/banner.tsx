@@ -1,7 +1,8 @@
 /**
  * The banner above a Captain's composer. bb mounts composer banners on every thread, so this
- * reads one shared, cached list of Captain ids and renders nothing on any other thread, before
- * any other read. On a Captain's it reads the queue and the tasks, and `BannerList` draws them.
+ * reads one shared, cached list of Captain ids first. On a Captain's it then reads the queue and
+ * the tasks, and `BannerList` draws them. On any other it asks only whether the thread is crew the
+ * user stopped, and otherwise renders nothing.
  */
 import { useComposer, useRealtimeConnectionState } from "@get-bb/plugin-sdk/app";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -14,6 +15,7 @@ import { NO_INPUT } from "./collapsed-storage.ts";
 import { useNow } from "./item-controls.tsx";
 import { useOverviewOnOpen } from "./overview-default.ts";
 import { useCaptainMutation, useCaptainQuery } from "./rpc-hooks.ts";
+import { StoppedStrip } from "./stopped.tsx";
 import { activeWorkTasks } from "./task-status.tsx";
 
 export function NeedsYouBanner() {
@@ -139,6 +141,9 @@ function CaptainGate({ threadId }: { threadId: string }) {
       {isCaptain && captains.data?.maintenance && <MaintenanceBanner />}
       <OverviewOnOpen threadId={threadId} isCaptain={isCaptain} />
       {isCaptain && <Banner key={threadId} captainId={threadId} />}
+      {isCaptain === false && captains.data!.ids.length > 0 && (
+        <StoppedStrip key={threadId} threadId={threadId} />
+      )}
     </>
   );
 }
