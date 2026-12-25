@@ -49,7 +49,7 @@ A crew thread whose turn the user stopped reads **Stopped** in Overview, the ban
 
 - **How it is known:** bb records why each turn was cut off. A thread is stopped while its newest turn event is an interruption by hand (`manual-stop`), so nothing is stored, a server restart changes nothing, and a crash or a restart mid-turn never reads as Stopped. bb does not record who pressed Stop, so `bb thread stop` from an agent counts too.
 - **What is held:** the stall wake, `tell` (refused with the reason; `--all` lists what it skipped), rules and instruction changes (they wait for its next message), the rate-limit restart, `dispatch` on the same task and role, and the daily crew sweeps. Behind them, Captain's `message.dispatch` hook lets only a message a person typed start a turn. It refuses another agent's message with the reason, and makes a plugin's, a script's and bb's own wait.
-- **A Continue bb has to queue**, while the stop settles or the machine is away, is known by its opening words, `[captain] continue ·`, so it still goes through after a restart, lets nobody else in, and is not queued twice.
+- **A Continue bb has to queue**, while the stop settles or the machine is away, is known by the words `[captain] continue ·` in Captain's own message, so it still goes through after a restart, lets nobody else in, and is not queued twice.
 - **When a thread's events cannot be read**, nothing is started on it until they can: `tell` and `dispatch` wait up to 10 seconds and then say so, and so does `bb captain status`.
 - **What goes around it:** bb asks no hook about **Send now** on a queued message or about an edited message.
 

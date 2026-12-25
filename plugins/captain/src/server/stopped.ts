@@ -50,26 +50,30 @@ export function readStopped(bb: Sdk, threadId: string): Promise<boolean> {
   }, READ_DEADLINE_MS);
 }
 
-type Read = { at: string; stopped?: boolean; done: Promise<boolean | undefined> };
-/** Reads made, per bb connection and Captain, for the `updatedAt` every stop and turn moves. */
-const known = new WeakMap<object, Map<string | null, Map<string, Read>>>();
+type Read = {
+  captainId: string | null;
+  at: string;
+  stopped?: boolean;
+  done: Promise<boolean | undefined>;
+};
+/** Reads made, per bb connection and thread, for the `updatedAt` every stop and turn moves. */
+const known = new WeakMap<object, Map<string, Read>>();
 
-function readsOf(bb: Sdk, captainId: string | null): Map<string, Read> {
-  const captains = known.get(bb.sdk) ?? new Map<string | null, Map<string, Read>>();
-  known.set(bb.sdk, captains);
-  const reads = captains.get(captainId) ?? new Map<string, Read>();
-  captains.set(captainId, reads);
+function readsOf(bb: Sdk): Map<string, Read> {
+  const reads = known.get(bb.sdk) ?? new Map<string, Read>();
+  known.set(bb.sdk, reads);
   return reads;
 }
 
 /** `readStopped`, made once until the thread moves; a failed read is `undefined` and made again. */
 export async function isStopped(bb: Sdk, thread: Stoppable): Promise<boolean | undefined> {
   if (!canBeStopped(thread.status)) return false;
-  const reads = readsOf(bb, thread.parentThreadId);
+  const reads = readsOf(bb);
   const at = `${thread.status}:${thread.updatedAt}`;
   const last = reads.get(thread.id);
   if (last?.at === at) return last.done;
   const read: Read = {
+    captainId: thread.parentThreadId,
     at,
     done: readStopped(bb, thread.id).then(
       (stopped) => (read.stopped = stopped),
@@ -94,9 +98,10 @@ export async function withStopped(
   threads: readonly Row[],
   signal?: AbortSignal,
 ): Promise<ListedThread[]> {
-  const reads = readsOf(bb, captainId);
+  const reads = readsOf(bb);
   const live = new Set(threads.map((thread) => thread.id));
-  for (const id of reads.keys()) if (!live.has(id)) reads.delete(id);
+  for (const [id, read] of reads)
+    if (read.captainId === captainId && !live.has(id)) reads.delete(id);
   const answer = ({ id, status, updatedAt }: Row) => {
     if (!canBeStopped(status)) return false;
     const read = reads.get(id);
@@ -125,7 +130,7 @@ export async function stopBlocker(bb: Sdk, thread: ListedThread): Promise<Blocke
     : { reason: "could not read whether the user stopped it", fix: "run the command again" };
 }
 
-/** Opens every Continue message, which is how one is known: inline, queued or after a restart. */
+/** Marks every Continue message, after any waiting rule, so one is known inline, queued or after a restart. */
 export const CONTINUE_TOKEN = "[captain] continue ·";
 
 type QueuedMessage = MessageDispatchHookContext["queuedMessages"][number];
