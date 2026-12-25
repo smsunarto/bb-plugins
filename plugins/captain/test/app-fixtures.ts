@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/react";
+import { act, cleanup, createEvent, fireEvent, waitFor, within } from "@testing-library/react";
 import { expect, vi } from "vitest";
 import { loadPluginApp, renderSlot, type RenderSlotOptions } from "@get-bb/plugin-sdk/testing/app";
 import {
@@ -542,6 +542,14 @@ const checkText = (node: Node, parts: Name[], want: boolean) => {
   }
 };
 
+const places = new WeakMap<Element, number>();
+let lastPlace = 0;
+/** jsdom puts every element at 0, 0: give each its own spot, far from the others. */
+const placeOf = (el: Element): number => {
+  if (!places.has(el)) places.set(el, (lastPlace += 1_000));
+  return places.get(el)!;
+};
+
 export const ui = {
   undoNode: (root: ParentNode = document) => root.querySelector("[data-captain-undo]"),
   btn: (r: Root, name: Name) => qOf(r).getByRole("button", { name }) as HTMLButtonElement,
@@ -626,8 +634,19 @@ export const ui = {
     act(() => button.focus());
     fireEvent.click(button);
   },
-  /** A mouse click, the `nth` in a row at one place. Without one, `fireEvent.click` is a key's. */
-  mouse: (button: HTMLElement, nth = 1) => fireEvent.click(button, { detail: nth }),
+  /**
+   * A pointer's click, the `nth` in a row at one place. Each element has a place of its own unless
+   * told `x`; `at` is the time of the press. Without a detail, `fireEvent.click` is a key's.
+   */
+  mouse: (
+    button: HTMLElement,
+    nth = 1,
+    { x = placeOf(button), at }: { x?: number; at?: number } = {},
+  ) => {
+    const click = createEvent.click(button, { detail: nth, clientX: x });
+    if (at !== undefined) Object.defineProperty(click, "timeStamp", { value: at });
+    return fireEvent(button, click);
+  },
   /** Shows one of the banner's lists. Radix's tabs listen for the press, not the click. */
   pickTab: (r: Root, name: Name) =>
     fireEvent.mouseDown(qOf(r).getByRole("tab", { name }), { button: 0 }),

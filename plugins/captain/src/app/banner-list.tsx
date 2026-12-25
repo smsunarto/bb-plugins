@@ -21,6 +21,7 @@ import {
   useRef,
   useState,
   type KeyboardEvent,
+  type MouseEvent,
   type ReactNode,
   type RefCallback,
 } from "react";
@@ -38,7 +39,7 @@ import {
   type QueueItem,
 } from "../contract/queue.ts";
 import type { CaptainTaskItem } from "../contract/rpc.ts";
-import { HOLD_ANSWER, SHIP_ANSWER, type ShipHold } from "../contract/ship.ts";
+import { SHIP_ANSWER, type ShipHold } from "../contract/ship.ts";
 import { useFormPollOwner, useSplitLayoutReader } from "./banner-actions.tsx";
 import {
   BANNER_CONTROL,
@@ -68,7 +69,7 @@ import { OpenItem, OpenMeta, useItemUi, type OpenItemProps } from "./open-item.t
 import { OVERVIEW_TAB } from "./overview-default.ts";
 import { plural, useCaptainMutation } from "./rpc-hooks.ts";
 import { isShipAsk } from "./ship-ask.tsx";
-import { revealSnoozed, SnoozeMenu } from "./snooze.tsx";
+import { revealSnoozed } from "./snooze.tsx";
 import { RunningRow } from "./task-status.tsx";
 
 /** A read that failed: what is missing, why, and how to read it again. */
@@ -89,6 +90,8 @@ export type BannerListProps = {
 const BRIEFLY_MS = 10_000;
 /** A click this soon after rows moved was aimed at the row that stood there before. */
 const SETTLE_MS = 500;
+/** About a finger's width: two presses this near each other are aimed at one place. */
+const FINGER_PX = 44;
 const keyOf = ({ key }: QueueItem) => key;
 const NOTHING: ReadonlySet<string> = new Set();
 const NO_STOPS: ReadonlyMap<string, string> = new Map();
@@ -312,6 +315,12 @@ function useTab(lists: Record<TabId, readonly unknown[]>, reading: boolean) {
   return { tabs, tab: wanted !== null && tabs.includes(wanted) ? wanted : tabs[0], picks, onPick };
 }
 
+/** The items on show: none in Running, so a list that takes its place by itself counts as moved. */
+const itemsOf = (
+  tab: TabId | undefined,
+  { needs, updates }: Record<"needs" | "updates", QueueItem[]>,
+) => (tab === "needs" ? needs : tab === "updates" ? updates : []);
+
 /** Which ship questions one click may ship, as their rows report it. */
 function useReady() {
   const [ready, setReady] = useState(NOTHING);
@@ -346,6 +355,26 @@ function useSettled(picks: number, items: readonly QueueItem[]): Settled {
   }, [picks, layoutKey]);
   return useCallback(({ detail }, run) => {
     if (detail === 0 || (detail === 1 && performance.now() - movedAt.current >= SETTLE_MS)) run();
+  }, []);
+}
+
+/**
+ * Opening or closing a row slides the list, so the second press of a double tap lands on whatever
+ * has come under the finger: same place, moments later. That one is dropped. A press meant for
+ * another control lands somewhere else, and one from the keyboard is always meant.
+ */
+function useDropSecondPress() {
+  const toggled = useRef({ x: 0, y: 0, at: Number.NEGATIVE_INFINITY });
+  return useCallback((event: MouseEvent) => {
+    const { detail, clientX: x, clientY: y, timeStamp: at } = event;
+    if (detail === 0) return;
+    const last = toggled.current;
+    if (at - last.at < SETTLE_MS && Math.hypot(x - last.x, y - last.y) < FINGER_PX) {
+      event.preventDefault();
+      event.stopPropagation();
+    } else if ((event.target as Element).closest("button[data-captain-toggle]")) {
+      toggled.current = { x, y, at };
+    }
   }, []);
 }
 
@@ -394,10 +423,11 @@ export function BannerList(props: BannerListProps) {
   const see = useSeeNote(captainId);
   const focusReturnRef = useFocusReturn(root);
   const { open, auto } = useOpenRow(captainId, needs, tab === "needs", chosen);
-  const items = tab === "updates" ? updates : needs;
+  const items = itemsOf(tab, lists);
   const state = useItemUi(open, setNotice);
   const settled = useSettled(picks, items);
   const moveFocus = useFocusMove(root);
+  const dropSecondPress = useDropSecondPress();
 
   const taskUrlOf = (key: string) => tasks?.find((task) => task.key === key)?.taskUrl;
   const sentState = (item: QueueItem) => {
@@ -476,6 +506,7 @@ export function BannerList(props: BannerListProps) {
       data-testid="captain-needs-you"
       data-captain-review={captainId}
       className={FRAME}
+      onClickCapture={dropSecondPress}
     >
       <Tabs
         value={tab}
@@ -713,7 +744,7 @@ function Row(props: RowProps) {
       ref={ref}
       data-captain-item={item.key}
       data-open={open ? "" : undefined}
-      className={cn("group/item min-w-0", !first && surface.divider)}
+      className={cn("min-w-0", !first && surface.divider)}
     >
       {sent !== null ? (
         <SentRow item={item} sent={sent} />
@@ -837,11 +868,9 @@ function OpeningRow(
     fact: ReactNode;
     dim?: boolean;
     end?: ReactNode;
-    /** Shown over the fact while the pointer is on the row. */
-    hover?: ReactNode;
   },
 ) {
-  const { item, body, onToggle, icon, fact, dim, hover, onDismiss } = props;
+  const { item, body, onToggle, icon, fact, dim, onDismiss } = props;
   const [toggle, setToggle] = useState<HTMLButtonElement | null>(null);
   // A refresh can take the row's own button away, as when a change no longer passes.
   const endRef = useFocusReturn(toggle);
@@ -887,11 +916,7 @@ function OpeningRow(
             taskKey={item.task}
             fact={fact}
             dim={dim}
-            factClassName={cn(
-              asks && DISMISS_LANE,
-              hover !== undefined &&
-                "@lg:group-hover/item:invisible @lg:group-has-[[data-state=open]]/item:invisible",
-            )}
+            factClassName={asks ? DISMISS_LANE : undefined}
           />
         </span>
         {end === undefined ? (
@@ -919,14 +944,6 @@ function OpeningRow(
           {dismiss}
         </span>
       ) : null}
-      {hover === undefined ? null : (
-        <span
-          ref={endRef}
-          className="absolute inset-y-0 end-17 hidden items-center gap-0.5 @lg:group-hover/item:flex @lg:has-[[data-state=open]]:flex"
-        >
-          {hover}
-        </span>
-      )}
     </div>
   );
 }
@@ -942,7 +959,7 @@ const ROW_BUTTON = cn(
 );
 
 function ShipRow(props: ShownRow & { item: AskItem }) {
-  const { captainId, item, root, stop, onReady, onShip, onHurry, onNotice } = props;
+  const { captainId, item, stop, onReady, onShip } = props;
   const { hold: read, preview } = useShipHold(captainId, item);
   const hold: ShipHold | null | undefined =
     stop === undefined ? read : (read ?? { reason: stop, failed: false });
@@ -952,7 +969,6 @@ function ShipRow(props: ShownRow & { item: AskItem }) {
     onReady(id, ready);
     return () => onReady(id, false);
   }, [id, ready, onReady]);
-  const commands = useItemCommands(captainId, item.key, root, onNotice);
   if (hold)
     return (
       <OpeningRow
@@ -988,34 +1004,6 @@ function ShipRow(props: ShownRow & { item: AskItem }) {
         >
           Ship
         </BannerButton>
-      }
-      hover={
-        ready ? (
-          <>
-            <SnoozeMenu
-              onSnooze={commands.later}
-              trigger={
-                <BannerButton
-                  action
-                  tone="muted"
-                  className={cn(SMALL_BOX, "size-6.5 px-0 pointer-coarse:size-8.5")}
-                  aria-label={`Remind me later about ${nameOf(item)}`}
-                  title="Remind me later"
-                >
-                  <Icon name="Clock" aria-hidden className="size-3.5!" />
-                </BannerButton>
-              }
-            />
-            <BannerButton
-              action
-              tone="muted"
-              className={ROW_BUTTON}
-              onClick={(event) => onHurry(event, () => void commands.answer(id, HOLD_ANSWER))}
-            >
-              Don’t ship
-            </BannerButton>
-          </>
-        ) : undefined
       }
     />
   );

@@ -15,18 +15,16 @@
  * lanes line up, answers that stay in view, and images that leave them room.
  */
 import { readFileSync } from "node:fs";
-import { createRequire } from "node:module";
-import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { resolve } from "node:path";
 import { act, fireEvent, waitFor } from "@testing-library/react";
 import { chromium, type Browser, type Page } from "playwright";
-import { compile as compileTailwind } from "tailwindcss";
 import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
 import { onelineProbeScript, type OnelineReport } from "../../test/oneline-probe.ts";
 import type { AskItem } from "../contract/queue.ts";
 import { captainContract, type AdoptOptions, type CaptainTaskItem } from "../contract/rpc.ts";
 import { toShipPreview, type ShipReviewResult, type ShipSummary } from "../contract/ship.ts";
 import * as A from "../../test/app-fixtures.ts";
+import { compileCss, CONTROLS_CSS, ROOT, TOUCH_TYPE } from "../../test/browser-css.ts";
 import * as F from "../../test/oneline-fixtures.ts";
 import { openAdopt } from "./adopt.tsx";
 import { revealSnoozed } from "./snooze.tsx";
@@ -53,8 +51,6 @@ A.mockMatchMedia((query) =>
   ),
 );
 
-const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
-const require = createRequire(import.meta.url);
 const U = A.ui;
 const {
   app,
@@ -902,43 +898,6 @@ const SURFACES: Surface[] = [
   },
 ];
 
-/** bb's type scale (apps/app/src/components/ui/theme.css), where it differs from Tailwind's. */
-const BB_TYPE = `@theme {
-  --text-2xs: 0.625rem; --text-2xs--line-height: 0.875rem;
-  --text-sm: 0.8125rem;
-  --text-base: 0.9375rem; --text-base--line-height: 1.375rem;
-}`;
-
-let tailwindCompiler: ReturnType<typeof compileTailwind> | undefined;
-
-async function compileCss(html: string): Promise<string> {
-  const tokens = new Set(
-    [...html.matchAll(/class="([^"]+)"/gu)]
-      .flatMap(([, c]) => c!.replaceAll("&amp;", "&").replaceAll("&gt;", ">").split(/\s+/u))
-      .filter(Boolean),
-  );
-  tailwindCompiler ??= compileTailwind(
-    `@import "tailwindcss";\n@theme inline { --color-background: var(--background); }\n${BB_TYPE}`,
-    {
-      loadStylesheet: async (id) => {
-        if (id !== "tailwindcss") throw new Error(`Unexpected stylesheet import: ${id}`);
-        const tailwindPath = require.resolve("tailwindcss/index.css");
-        return { path: tailwindPath, base: ROOT, content: readFileSync(tailwindPath, "utf8") };
-      },
-    },
-  );
-  return (await tailwindCompiler).build([...tokens]);
-}
-
-const CONTROLS_CSS = readFileSync(resolve(ROOT, "packages/ui/src/controls.css"), "utf8");
-/** On a phone bb sets its type larger (theme.css). */
-const TOUCH_TYPE = `@media (max-width: 767px) and (pointer: coarse) { :root {
-  --text-2xs: 0.6875rem; --text-2xs--line-height: 0.9375rem;
-  --text-xs: 0.875rem; --text-xs--line-height: 1.25rem;
-  --text-sm: 0.9375rem; --text-sm--line-height: 1.375rem;
-  --text-base: 1rem; --text-base--line-height: 1.5rem;
-} }`;
-
 async function withRenderedPage<T>(
   o: {
     viewport: { width: number; height: number };
@@ -1586,11 +1545,13 @@ describe("Dismiss has a place of its own", () => {
 
   // Either side of the width where a row folds, and a phone.
   test.each<[number, Pointer]>([
+    [1200, "a finger beside a mouse"],
     [720, "a mouse"],
     [512, "a finger"],
     [512, "a finger beside a mouse"],
     [511, "a finger beside a mouse"],
     [511, "a mouse"],
+    [360, "a finger beside a mouse"],
     [BANNER, "a finger"],
   ])(
     "anywhere on a closed row %ipx wide, %s opens it or presses a button that was in sight",
@@ -1644,8 +1605,6 @@ describe("Dismiss has a place of its own", () => {
             const landed = await pressedNow();
             presses += landed.length;
             for (const name of landed) {
-              // A ready change also shows its clock and Don’t ship to a mouse; not Dismiss's doing.
-              if (name === "Don’t ship" || name?.startsWith("Remind me later")) continue;
               expect(["opens", ...inSight], `${key} at ${Math.round(x - box.x)}`).toContain(name);
             }
           }
@@ -1683,11 +1642,7 @@ describe("Dismiss has a place of its own", () => {
           await row.hover({ position: { x: 40, y: 12 } });
           const over = await read();
           expect((await row.boundingBox())!.height, key).toBe(height);
-          for (const each of over) {
-            const before = rest.find(({ nth }) => nth === each.nth);
-            // What a ready change alone gains: its clock and Don’t ship.
-            if (before !== undefined) expect(each, key).toEqual(before);
-          }
+          expect(over, key).toEqual(rest);
           const button = row.locator("[data-captain-dismiss]");
           expect(await button.isVisible(), key).toBe(width >= 512);
           if (width < 512) continue;
