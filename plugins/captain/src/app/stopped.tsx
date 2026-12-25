@@ -52,7 +52,7 @@ export function Continue({
         <output
           data-captain-prose=""
           className={cn(
-            "block basis-full pe-3 pb-2 text-xs break-words",
+            "block basis-full px-3 pb-2 text-xs break-words",
             note.failed ? "text-destructive" : "text-muted-foreground",
           )}
         >
@@ -86,8 +86,8 @@ function Strip({ captain, threadId }: { captain: string; threadId: string }) {
       data-bb-plugin-scope-captain=""
       data-testid="captain-stopped"
     >
-      <div className="flex min-h-8 min-w-0 flex-wrap items-center gap-x-2 py-1 ps-3 pe-1 text-xs">
-        <StoppedGlyph className="size-3.5" />
+      <div className="flex min-h-8 min-w-0 flex-wrap items-center gap-x-2 py-1 pe-1 text-xs">
+        <StoppedGlyph className="ms-3 size-3.5" />
         <span className="shrink-0 font-medium text-foreground">Stopped</span>
         <span className="min-w-0 flex-1 truncate text-muted-foreground" title={note}>
           {note}
