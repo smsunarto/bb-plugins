@@ -11,6 +11,7 @@ import { planSteps, replay } from "./cutover-steps.ts";
 import { steer } from "./crew.ts";
 import { unwrap } from "./native-bindings.ts";
 import { parseStoredShipSummary } from "./ship-data.ts";
+import { readStopped } from "./stopped.ts";
 import { schema, type Manifest } from "./store/references.ts";
 
 const frozen = (d: CommandDeps) => {
@@ -121,11 +122,15 @@ async function recover(d: CommandDeps) {
   const index = d.store.verifiedIndex();
   if (!index) throw new Error("missing manifest");
   const sent: string[] = [];
-  const once = (id: string, kind: string, message: string) =>
-    deliver(d, id, kind, message, async (text) => {
+  const stopped = new Set<string>();
+  const once = async (id: string, kind: string, message: string) => {
+    // Crew the user stopped hears on the first recover after they continue it.
+    if (stopped.has(id)) return;
+    await deliver(d, id, kind, message, async (text) => {
       await steer(d.bb, id, text, null);
       sent.push(id);
     });
+  };
   const kind = forward ? "switch" : "rollback";
   const notice = forward
     ? "Linear v2. Use --issue <uuid> for ambiguity. "
@@ -134,6 +139,9 @@ async function recover(d: CommandDeps) {
   const evidence = await legacyEvidence(d, groups);
   const outstanding = outstandingReports(d, groups, evidence);
   for (const { captain, crew } of groups) {
+    for (const { id } of crew)
+      // One bb no longer has is `deliver`'s to settle.
+      if (await readStopped(d.bb, id).catch(() => false)) stopped.add(id);
     for (const [id, ids] of assignedTasks(
       crew,
       evidence,
@@ -151,7 +159,7 @@ async function recover(d: CommandDeps) {
         );
     }
   }
-  return { tasksMode, sent, resumed: await resumeSchedules(d) };
+  return { tasksMode, sent, stopped: [...stopped], resumed: await resumeSchedules(d) };
 }
 
 export type Action = "inventory" | "switch" | "rollback" | "recover" | "canary";
