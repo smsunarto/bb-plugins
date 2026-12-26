@@ -590,12 +590,11 @@ test("a read-only catalog disables a skill file's edits, and Ctrl+S saves nothin
   editor.unmount();
 });
 
+const GUARD_BLOCK_REASON =
+  "Leftover backup folder(s) sit beside source/ in /data/plugins/agent-instructions (.source-backup-aaaaaa).";
+
 const refuseEdits = () => {
-  throw new experimental_PluginRpcRefusal(
-    readOnlyRefusal(
-      "Leftover backup folder(s) sit beside source/ in /data/plugins/agent-instructions (.source-backup-aaaaaa).",
-    ),
-  );
+  throw new experimental_PluginRpcRefusal(readOnlyRefusal(GUARD_BLOCK_REASON));
 };
 
 /**
@@ -603,7 +602,7 @@ const refuseEdits = () => {
  * block `clear()` lifts; the listing reports the block only once refetched.
  */
 function refusingServer(overrides: Record<string, (input: never) => unknown> = {}) {
-  const reason = "source/ awaits restore from a backup. Reload to retry.";
+  const reason = GUARD_BLOCK_REASON;
   let block: { blocked?: string; readOnly?: boolean } = {};
   const fake = server({
     catalog: () => listing(block),
@@ -662,7 +661,7 @@ test("a restore refused as read-only says so briefly beside the row", async () =
   const deleted = await tab.findByRole("region", { name: "Recently deleted" });
   fireEvent.click(within(deleted).getByRole("button", { name: "Restore" }));
   await within(deleted).findByText("Not saved: read-only.");
-  expect(within(deleted).queryByText(/awaits restore/)).toBeNull();
+  expect(within(deleted).queryByText(/Leftover backup/)).toBeNull();
   tab.unmount();
 });
 
@@ -863,7 +862,7 @@ test("a sidebar refusal notice scrolls into view again once the read-only block 
   HTMLElement.prototype.scrollIntoView = function (this: HTMLElement) {
     scrolled.push(this);
   };
-  const reason = "source/ awaits restore from a backup. Reload to retry.";
+  const reason = GUARD_BLOCK_REASON;
   const refuse = {
     "+ New skill": async (tab: Awaited<ReturnType<typeof sidebar>>) => {
       fireEvent.click(await tab.findByRole("button", { name: "+ New skill" }));
@@ -1031,7 +1030,7 @@ test("a refetch with unchanged data re-renders nothing in the sidebar, editor, o
 // With only the sidebar open nothing remounts, so the sidebar's own fetch must lift a rules
 // refusal: after the refetch that follows it fails, an unchanged state keeps its identity.
 test("a rules refusal in the sidebar lifts on a later unchanged fetch after a failed one", async () => {
-  const reason = "source/ awaits restore from a backup. Reload to retry.";
+  const reason = GUARD_BLOCK_REASON;
   const state: {
     revision: number;
     rules: typeof storedRules;

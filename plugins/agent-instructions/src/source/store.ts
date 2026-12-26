@@ -98,11 +98,12 @@ function backupGuardMessage(args: {
   const backupList = backups.join(", ");
   if (sourcePresent && hasRestoreMarker) {
     return (
-      `Leftover backup folder(s) (${backupList}) and a restore marker (${restorePendingPath}) sit beside source/ in ${pluginDir}. ` +
-      `${restorePendingPath} names the backup that was being restored. ${GUARD_HELD} ` +
+      `Leftover backup folder(s) (${backupList}) and a restore marker (${restorePendingPath}) sit beside source/ in ${pluginDir}. ${GUARD_HELD} ` +
       `Agents keep source/'s rules meanwhile. ` +
-      `To restore that backup, move ${sourceDir} away, move the backup named in ${restorePendingPath} to ${sourceDir}, delete any remaining backups and ${restorePendingPath}, and reload the plugin. ` +
-      `To keep source/ instead, delete the backup folder(s) and ${restorePendingPath} and reload the plugin.`
+      `Open ${restorePendingPath} and check its "state": ` +
+      `if "state" is "restore", move ${sourceDir} away, move the named backup to ${sourceDir}, delete any remaining backups and ${restorePendingPath}, and reload the plugin; ` +
+      `if "state" is "drop", keep ${sourceDir}, delete the backup folder(s) and ${restorePendingPath}, and reload the plugin; ` +
+      `if ${restorePendingPath} is empty, unreadable, or names nothing, choose the right backup or ${sourceDir} by hand (keep ${sourceDir}, or move ${sourceDir} away and move the chosen backup to ${sourceDir}), delete any remaining backups and ${restorePendingPath}, and reload the plugin.`
     );
   }
   if (sourcePresent) {
@@ -115,9 +116,10 @@ function backupGuardMessage(args: {
   }
   if (hasRestoreMarker) {
     return (
-      `source/ is missing in ${pluginDir}, and leftover backup folder(s) (${backupList}) and a restore marker (${restorePendingPath}) are present. ` +
-      `${restorePendingPath} names the backup that was being restored. ${GUARD_HELD} ` +
-      `To restore that backup, move the backup named in ${restorePendingPath} to ${sourceDir}, delete any remaining backups and ${restorePendingPath}, and reload the plugin. ` +
+      `source/ is missing in ${pluginDir}, and leftover backup folder(s) (${backupList}) and a restore marker (${restorePendingPath}) are present. ${GUARD_HELD} ` +
+      `Open ${restorePendingPath} and check its "state": ` +
+      `if "state" is "restore" or "drop" (with source/ missing, the backup is the only copy, so restore it), move the named backup to ${sourceDir}, delete any remaining backups and ${restorePendingPath}, and reload the plugin; ` +
+      `if ${restorePendingPath} is empty, unreadable, or names nothing, choose the right backup by hand, move it to ${sourceDir}, delete any remaining backups and ${restorePendingPath}, and reload the plugin. ` +
       `To start empty on purpose, delete every backup and ${restorePendingPath}, move ${legacyDbPath} (if present) out of ${pluginDir}, and reload the plugin.`
     );
   }
@@ -388,7 +390,8 @@ class FileSourceStore {
       this.blockSource(
         `source/ sits beside ${legacyDbPath} in ${this.pluginDir}, so boot cannot confirm source/ holds the complete catalog. ${GUARD_HELD} ` +
           `Agents keep source/'s rules meanwhile. ` +
-          `Confirm ${this.sourceDir} holds the right catalog, move ${legacyDbPath} out of ${this.pluginDir}, and reload the plugin.`,
+          `Confirm ${this.sourceDir} holds the right catalog, move ${legacyDbPath} out of ${this.pluginDir}, and reload the plugin. ` +
+          `If ${this.sourceDir} is empty or not the right catalog, restore ${this.sourceDir} from a backup or another machine's mirror first, then move ${legacyDbPath} out of ${this.pluginDir} and reload the plugin.`,
       );
       return;
     }

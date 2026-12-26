@@ -200,7 +200,8 @@ test("a save refused because the store turned read-only reverts the edit and say
 
 test("a rules refusal gives focus to Add rule once the block clears", async () => {
   const { slot, saves, server } = await page([browser], {
-    refuseSaves: "source/ awaits restore. Reload to retry.",
+    refuseSaves:
+      "Leftover backup folder(s) sit beside source/ in /data/plugins/agent-instructions (.source-backup-aaaaaa).",
   });
   fireEvent.click(slot.getByRole("switch", { name: "Browser review enabled" }));
   await waitFor(() => expect(saves).toHaveLength(1), { timeout: 2000 });
@@ -227,7 +228,8 @@ test("a refetch that fails after a refusal keeps the rules read-only until one s
   let failing = false;
   let failed = 0;
   const { slot, saves, server } = await page([browser], {
-    refuseSaves: "source/ awaits restore. Reload to retry.",
+    refuseSaves:
+      "Leftover backup folder(s) sit beside source/ in /data/plugins/agent-instructions (.source-backup-aaaaaa).",
     fetched: async () => {
       if (!failing) return;
       failed += 1;
