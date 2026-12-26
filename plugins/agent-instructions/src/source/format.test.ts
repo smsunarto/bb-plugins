@@ -4,7 +4,6 @@ import {
   compareOrdered,
   parseDocFile,
   parseRuleFile,
-  sanitizeDocId,
   serializeDocFile,
   serializeRuleFile,
 } from "./format.ts";
@@ -61,12 +60,6 @@ describe("doc format", () => {
     expect(parsed.name).toBe("notes");
     expect(parsed.enabled).toBe(true);
     expect(parsed.body).toBe(spoofedBody);
-  });
-
-  test("sanitizes legacy doc ids cleanly", () => {
-    expect(sanitizeDocId("imported:shared")).toBe("shared");
-    expect(sanitizeDocId("doc_abc123")).toBe("doc_abc123");
-    expect(sanitizeDocId("weird:name/with spaces")).toBe("weird-name-with-spaces");
   });
 });
 

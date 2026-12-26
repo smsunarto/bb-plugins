@@ -197,9 +197,9 @@ class MirrorSyncManager {
     }
   }
 
-  /** Throws while migration is blocked: nothing mirror-syncs into or out of a blocked `source/`. */
+  /** Throws while the source guard blocks boot: nothing mirror-syncs into or out of a blocked `source/`. */
   private assertSyncAllowed(): void {
-    const blocked = this.store.migrationBlocked();
+    const blocked = this.store.blocked();
     if (blocked) throw new Error(`Mirror sync blocked: ${blocked}`);
   }
 
@@ -214,8 +214,7 @@ class MirrorSyncManager {
     const { hostId, hostSlug, serverBefore, snapshotManifest, plan, fetched } = args;
     const extraConflictPushes: string[] = [];
     const serverAfterPull = await this.store.withLock(async () => {
-      // A block raised while this reconcile fetched (say a failed migrate swap) must stop the
-      // pull before it writes into a source/ that awaits restore.
+      // Re-check inside the lock so a blocked store never writes into source/.
       this.assertSyncAllowed();
       await this.store.reloadUnlocked("disk");
       const currentServer = this.store.manifest();
@@ -511,7 +510,7 @@ class MirrorSyncManager {
       this.disposed ||
       !this.started ||
       effectiveSignal?.aborted ||
-      this.store.migrationBlocked() !== null
+      this.store.blocked() !== null
     ) {
       return;
     }

@@ -44,17 +44,6 @@ export type ParsedRule = {
   order: number | undefined;
 };
 
-/** Maps a legacy doc/rule id (such as `imported:shared`) to a portable filename stem. */
-export function sanitizeDocId(raw: string): string {
-  const withoutImported = raw.startsWith("imported:") ? raw.slice("imported:".length) : raw;
-  const cleaned = withoutImported
-    .replace(/[^a-zA-Z0-9._-]+/g, "-")
-    .replace(/^[^a-zA-Z0-9]+/, "")
-    .replace(/-+$/g, "")
-    .slice(0, 80);
-  return cleaned || "doc";
-}
-
 /** Strips at most one blank separator line immediately after a frontmatter block. */
 function bodyAfterFrontmatter(rest: string): string {
   if (rest.startsWith("\r\n")) return rest.slice(2);

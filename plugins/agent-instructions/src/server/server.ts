@@ -20,7 +20,6 @@ import { add } from "./command/add.ts";
 import { catalogCommand } from "./command/catalog.ts";
 import { editCommands } from "./command/edit.ts";
 import { list } from "./command/list.ts";
-import { migrateCommand } from "./command/migrate.ts";
 import { pathCommand } from "./command/path.ts";
 import { preview } from "./command/preview.ts";
 import { publishCommand, publishFindings } from "./command/publish.ts";
@@ -92,12 +91,7 @@ async function startPlugin(
   const devinDir = resolveDevinDir({ devinDir: devinDirOption });
   async function publishDevinNow(): Promise<DevinPublishReport> {
     // With no Devin config to write, the catalog is never even read for it.
-    if (
-      devinDir === null ||
-      devinDispose.signal.aborted ||
-      store.migrationBlocked() !== null ||
-      store.restoreBlocked() !== null
-    ) {
+    if (devinDir === null || devinDispose.signal.aborted || store.blocked() !== null) {
       return { status: "skipped", reason: "disabled", devinDir: null };
     }
     const report = await publishDevin({
@@ -148,7 +142,6 @@ async function startPlugin(
       commands: {
         path: pathCommand(ctx),
         sync: syncCommand(ctx),
-        migrate: migrateCommand(ctx),
         list: list(ctx),
         add: add(ctx),
         remove: remove(ctx),
@@ -207,8 +200,8 @@ async function startPlugin(
         rulesRevision: event.rulesRevision,
       });
     }
-    // Nothing publishes or mirror-syncs while migration is blocked (enforced in publisher & sync too).
-    if (store.migrationBlocked() !== null) return;
+    // Nothing publishes or mirror-syncs while the source guard blocks boot (enforced in publisher & sync too).
+    if (store.blocked() !== null) return;
     if (event.catalogChanged || event.rulesChanged) {
       publishDevinInBackground();
     }
@@ -253,10 +246,9 @@ async function startPlugin(
   });
 
   await store.load();
-  // With source/ absent until a backup is restored, there is nothing to watch.
-  if (store.restoreBlocked() === null) store.startWatch();
-  // Converges whatever an earlier run left, unless a partial migration state was detected.
-  if (store.migrationBlocked() === null) {
+  // Skip watching and publishing while the source guard blocks boot.
+  if (store.blocked() === null) {
+    store.startWatch();
     publishInBackground();
     publishDevinInBackground();
   }
