@@ -514,18 +514,18 @@ test("overview and sidebar surface sync conflicts, and editor footer shows path 
 test("the overview says when publishing is blocked, and still shows the catalog", async () => {
   const fake = server({
     catalog: () =>
-      listing({ blocked: "Interrupted migration backups sit beside source/.", published: null }),
+      listing({ blocked: "Leftover backup folder(s) sit beside source/.", published: null }),
   });
   const overview = await page("global", fake);
   await overview.findByText("Publishing and mirror sync are blocked");
-  overview.getByText("Interrupted migration backups sit beside source/.");
+  overview.getByText("Leftover backup folder(s) sit beside source/.");
   await overview.findByText("/data/plugins/agent-instructions/source");
   expect(overview.queryByText(/Not published since bb started/)).toBeNull();
   overview.unmount();
 });
 
 test("the sidebar shows the block in place of the publish state and disables Publish", async () => {
-  const reason = "Interrupted migration backups sit beside source/. Keep the right copy.";
+  const reason = "Leftover backup folder(s) sit beside source/. Confirm source/ and reload.";
   const fake = server({
     catalog: () => listing({ blocked: reason, readOnly: true, published: null }),
     rules: () => ({ revision: 2_000_000, rules: storedRules, blocked: reason, readOnly: true }),
@@ -546,7 +546,11 @@ test("the sidebar shows the block in place of the publish state and disables Pub
 
 test("a read-only catalog disables the doc editor's edits", async () => {
   const fake = server({
-    catalog: () => listing({ blocked: "source/ awaits restore. Reload to retry.", readOnly: true }),
+    catalog: () =>
+      listing({
+        blocked: "Leftover backup folder(s) sit beside source/. Reload after resolving.",
+        readOnly: true,
+      }),
   });
   const editor = await page("global/docs/doc_shared", fake);
   await editor.findByText("instructions/doc_shared.md");
@@ -563,7 +567,11 @@ test("a read-only catalog disables the doc editor's edits", async () => {
 
 test("a read-only catalog disables a skill file's edits, and Ctrl+S saves nothing", async () => {
   const fake = server({
-    catalog: () => listing({ blocked: "source/ awaits restore. Reload to retry.", readOnly: true }),
+    catalog: () =>
+      listing({
+        blocked: "Leftover backup folder(s) sit beside source/. Reload after resolving.",
+        readOnly: true,
+      }),
   });
   const editor = await page("global/skills/dev/scripts/run.sh", fake);
   const text = await editor.findByRole("textbox", { name: "scripts/run.sh" });
@@ -585,7 +593,7 @@ test("a read-only catalog disables a skill file's edits, and Ctrl+S saves nothin
 const refuseEdits = () => {
   throw new experimental_PluginRpcRefusal(
     readOnlyRefusal(
-      "source/ awaits restore from /data/plugins/agent-instructions/.source-backup-aaaaaa.",
+      "Leftover backup folder(s) sit beside source/ in /data/plugins/agent-instructions (.source-backup-aaaaaa).",
     ),
   );
 };

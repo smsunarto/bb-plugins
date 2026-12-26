@@ -308,7 +308,7 @@ async function collect(
 }
 
 /** The global text agents get: enabled docs in order, or null when there are none. */
-export function globalText(docs: ReturnType<PublishSource["docs"]>): string | null {
+function globalText(docs: ReturnType<PublishSource["docs"]>): string | null {
   const text = docs
     .filter((d) => d.enabled && d.body.trim().length > 0)
     .map((d) => d.body.trim())

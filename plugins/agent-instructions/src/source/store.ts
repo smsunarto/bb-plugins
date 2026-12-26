@@ -68,12 +68,65 @@ const MIGRATION_MARKER_FILE = "migration.json";
 const LEGACY_DB_FILE = "data.db";
 const BACKUP_PREFIX = ".source-backup-";
 const RESTORE_MARKER_FILE = "restore-pending.json";
+const GUARD_HELD =
+  "Publishing, mirror sync, and edits stay blocked so an empty or wrong catalog never replaces the published one.";
 const UNCHANGED_RELOAD: ReloadOutcome = {
   changed: false,
   catalogChanged: false,
   rulesChanged: false,
   manifestChanged: false,
 };
+
+function backupGuardMessage(args: {
+  pluginDir: string;
+  sourceDir: string;
+  legacyDbPath: string;
+  restorePendingPath: string;
+  backups: readonly string[];
+  sourcePresent: boolean;
+  hasRestoreMarker: boolean;
+}): string {
+  const {
+    pluginDir,
+    sourceDir,
+    legacyDbPath,
+    restorePendingPath,
+    backups,
+    sourcePresent,
+    hasRestoreMarker,
+  } = args;
+  const backupList = backups.join(", ");
+  if (sourcePresent && hasRestoreMarker) {
+    return (
+      `Leftover backup folder(s) (${backupList}) and a restore marker (${restorePendingPath}) sit beside source/ in ${pluginDir}. ` +
+      `${restorePendingPath} names the backup that was being restored. ${GUARD_HELD} ` +
+      `Agents keep source/'s rules meanwhile. ` +
+      `To restore that backup, move ${sourceDir} away, move the backup named in ${restorePendingPath} to ${sourceDir}, delete any remaining backups and ${restorePendingPath}, and reload the plugin. ` +
+      `To keep source/ instead, delete the backup folder(s) and ${restorePendingPath} and reload the plugin.`
+    );
+  }
+  if (sourcePresent) {
+    return (
+      `Leftover backup folder(s) sit beside source/ in ${pluginDir} (${backupList}). ${GUARD_HELD} ` +
+      `Agents keep source/'s rules meanwhile. ` +
+      `To keep source/, delete the backup folder(s) and reload the plugin. ` +
+      `To use a backup instead, move ${sourceDir} away, move the right backup to ${sourceDir}, delete any remaining backups, and reload the plugin.`
+    );
+  }
+  if (hasRestoreMarker) {
+    return (
+      `source/ is missing in ${pluginDir}, and leftover backup folder(s) (${backupList}) and a restore marker (${restorePendingPath}) are present. ` +
+      `${restorePendingPath} names the backup that was being restored. ${GUARD_HELD} ` +
+      `To restore that backup, move the backup named in ${restorePendingPath} to ${sourceDir}, delete any remaining backups and ${restorePendingPath}, and reload the plugin. ` +
+      `To start empty on purpose, delete every backup and ${restorePendingPath}, move ${legacyDbPath} (if present) out of ${pluginDir}, and reload the plugin.`
+    );
+  }
+  return (
+    `source/ is missing in ${pluginDir}, and leftover backup folder(s) are present (${backupList}). ${GUARD_HELD} ` +
+    `To restore a backup, move the right backup to ${sourceDir}, delete any remaining backups, and reload the plugin. ` +
+    `To start empty on purpose, delete every backup, move ${legacyDbPath} (if present) out of ${pluginDir}, and reload the plugin.`
+  );
+}
 
 async function readPersistedRevisions(
   revisionsPath: string,
@@ -182,10 +235,7 @@ class FileSourceStore {
   readonly sourceDir: string;
   readonly tmpDir: string;
 
-  private readonly markerPath: string;
-  private readonly legacyDbPath: string;
   private readonly revisionsPath: string;
-  private readonly restorePendingPath: string;
   private readonly trash: TrashStore;
   private readonly caches = createSourceLoadCaches();
 
@@ -195,10 +245,10 @@ class FileSourceStore {
   private booted = false;
   /**
    * Non-null when boot's source guard detected a state where publishing, mirror sync, or edits
-   * could overwrite the published catalog with an empty or wrong one (for example, `source/` is
-   * missing while `migration.json` and `data.db` are present, or a leftover backup folder /
-   * restore marker sits in `pluginDir`). Boot still serves a present `source/` read-only so
-   * agents keep their rules until the operator resolves it and reloads.
+   * could overwrite the published catalog with an empty or wrong one (for example, `data.db`
+   * exists without both `source/` and `migration.json`, or a leftover backup folder / restore
+   * marker sits in `pluginDir`). Boot still serves a present `source/` read-only so agents keep
+   * their rules until the operator resolves it and reloads.
    */
   private blockedReason: string | null = null;
 
@@ -235,10 +285,7 @@ class FileSourceStore {
     this.pluginDir = join(bb.server.experimental_dataDir, "plugins", bb.pluginId);
     this.sourceDir = join(this.pluginDir, "source");
     this.tmpDir = join(this.pluginDir, ".tmp");
-    this.markerPath = join(this.pluginDir, MIGRATION_MARKER_FILE);
     this.revisionsPath = join(this.pluginDir, "revisions.json");
-    this.restorePendingPath = join(this.pluginDir, RESTORE_MARKER_FILE);
-    this.legacyDbPath = join(this.pluginDir, LEGACY_DB_FILE);
     this.trash = new TrashStore(join(this.pluginDir, "trash"), this.tmpDir);
   }
 
@@ -287,75 +334,76 @@ class FileSourceStore {
 
   /**
    * Guards against publishing an empty or wrong catalog over the published one, without reading
-   * `data.db` or deleting/moving any leftover files:
+   * `data.db` or `restore-pending.json` or deleting/moving any leftover files:
    * - Leftover backup folders (`.source-backup-*`) or a restore marker (`restore-pending.json`)
    *   block publishing, mirror sync, and edits until the operator resolves them.
-   * - Missing `source/` while `migration.json` and `data.db` are both present blocks publishing,
+   * - Any `data.db` present without both `source/` and `migration.json` blocks publishing,
    *   mirror sync, and edits without creating `source/`.
    */
   private async checkSourceGuard(): Promise<void> {
     const entries = await readdir(this.pluginDir).catch((): string[] => []);
     const sourcePresent = await pathExists(this.sourceDir);
+    const legacyDbPath = join(this.pluginDir, LEGACY_DB_FILE);
+    const restorePendingPath = join(this.pluginDir, RESTORE_MARKER_FILE);
+    const hasRestoreMarker = entries.includes(RESTORE_MARKER_FILE);
     const backups = entries
       .filter((e) => e.startsWith(BACKUP_PREFIX))
       .sort()
       .map((e) => join(this.pluginDir, e));
-    const hasRestoreMarker = entries.includes(RESTORE_MARKER_FILE);
-    const held =
-      "Publishing, mirror sync, and edits stay blocked so an empty or wrong catalog never replaces the published one.";
 
-    if (backups.length > 0 || hasRestoreMarker) {
-      const markerNote = hasRestoreMarker ? ` and ${this.restorePendingPath}` : "";
-      const items = [
-        ...(backups.length === 0 ? [] : [`leftover backup(s): ${backups.join(", ")}`]),
-        ...(hasRestoreMarker ? [`restore marker: ${this.restorePendingPath}`] : []),
-      ].join("; ");
-
-      if (backups.length > 0 && sourcePresent) {
-        this.blockSource(
-          `Leftover backup folder(s) sit beside source/ in ${this.pluginDir} (${items}). ${held} ` +
-            `Agents keep source/'s rules meanwhile. ` +
-            `To keep source/, delete the backup folder(s)${markerNote} and reload the plugin. ` +
-            `To use a backup instead, move ${this.sourceDir} away, move the right backup to ${this.sourceDir}, delete any remaining backups${markerNote}, and reload the plugin.`,
-        );
-        return;
-      }
-      if (backups.length > 0) {
-        this.blockSource(
-          `source/ is missing in ${this.pluginDir}, and leftover backup folder(s) are present (${items}). ${held} ` +
-            `To restore a backup, move the right backup to ${this.sourceDir}, delete any remaining backups${markerNote}, and reload the plugin. ` +
-            `To start empty on purpose, delete every backup${markerNote}, move ${this.legacyDbPath} (if present) out of ${this.pluginDir}, and reload the plugin.`,
-        );
-        return;
-      }
-      if (sourcePresent) {
-        this.blockSource(
-          `A leftover restore marker (${this.restorePendingPath}) sits beside source/ in ${this.pluginDir}. ${held} ` +
-            `Agents keep source/'s rules meanwhile. ` +
-            `Confirm ${this.sourceDir} holds the right catalog, delete ${this.restorePendingPath}, and reload the plugin.`,
-        );
-        return;
-      }
+    if (backups.length > 0) {
       this.blockSource(
-        `source/ is missing in ${this.pluginDir}, and a leftover restore marker (${this.restorePendingPath}) is present. ${held} ` +
-          `To put source/ back, restore ${this.sourceDir} from a backup or another machine's mirror, delete ${this.restorePendingPath}, and reload the plugin. ` +
-          `To start empty on purpose, delete ${this.restorePendingPath}, move ${this.legacyDbPath} (if present) out of ${this.pluginDir}, and reload the plugin.`,
+        backupGuardMessage({
+          pluginDir: this.pluginDir,
+          sourceDir: this.sourceDir,
+          legacyDbPath,
+          restorePendingPath,
+          backups,
+          sourcePresent,
+          hasRestoreMarker,
+        }),
       );
       return;
     }
 
-    if (
-      !sourcePresent &&
-      (await pathExists(this.markerPath)) &&
-      (await pathExists(this.legacyDbPath))
-    ) {
+    if (hasRestoreMarker) {
       this.blockSource(
-        `source/ is missing in ${this.pluginDir}, while ${this.markerPath} and ${this.legacyDbPath} are still present. ` +
-          `Publishing, mirror sync, and edits stay blocked so an empty catalog never replaces the published one. ` +
-          `To put source/ back, restore ${this.sourceDir} from a backup or another machine's mirror and reload the plugin. ` +
-          `To start empty on purpose, move ${this.legacyDbPath} out of ${this.pluginDir} and reload the plugin.`,
+        sourcePresent
+          ? `A leftover restore marker (${restorePendingPath}) sits beside source/ in ${this.pluginDir}. ${GUARD_HELD} ` +
+              `Agents keep source/'s rules meanwhile. ` +
+              `Confirm ${this.sourceDir} holds the right catalog, delete ${restorePendingPath}, and reload the plugin.`
+          : `source/ is missing in ${this.pluginDir}, and a leftover restore marker (${restorePendingPath}) is present. ${GUARD_HELD} ` +
+              `To put source/ back, restore ${this.sourceDir} from a backup or another machine's mirror, delete ${restorePendingPath}, and reload the plugin. ` +
+              `To start empty on purpose, delete ${restorePendingPath}, move ${legacyDbPath} (if present) out of ${this.pluginDir}, and reload the plugin.`,
       );
+      return;
     }
+
+    if (!(await pathExists(legacyDbPath))) return;
+    const markerPath = join(this.pluginDir, MIGRATION_MARKER_FILE);
+    const hasMigrationMarker = await pathExists(markerPath);
+    if (sourcePresent && hasMigrationMarker) return;
+
+    if (sourcePresent) {
+      this.blockSource(
+        `source/ sits beside ${legacyDbPath} in ${this.pluginDir}, so boot cannot confirm source/ holds the complete catalog. ${GUARD_HELD} ` +
+          `Agents keep source/'s rules meanwhile. ` +
+          `Confirm ${this.sourceDir} holds the right catalog, move ${legacyDbPath} out of ${this.pluginDir}, and reload the plugin.`,
+      );
+      return;
+    }
+
+    const legacyList = hasMigrationMarker ? `${markerPath} and ${legacyDbPath}` : legacyDbPath;
+    const verb = hasMigrationMarker ? "are" : "is";
+    const moveDbIfUnmarked = hasMigrationMarker
+      ? ""
+      : `, move ${legacyDbPath} out of ${this.pluginDir},`;
+    this.blockSource(
+      `source/ is missing in ${this.pluginDir}, while ${legacyList} ${verb} still present. ` +
+        `Publishing, mirror sync, and edits stay blocked so an empty catalog never replaces the published one. ` +
+        `To put source/ back, restore ${this.sourceDir} from a backup or another machine's mirror${moveDbIfUnmarked} and reload the plugin. ` +
+        `To start empty on purpose, move ${legacyDbPath} out of ${this.pluginDir} and reload the plugin.`,
+    );
   }
 
   /** Loads a present `source/` once, read-only, while the source guard blocks boot. */

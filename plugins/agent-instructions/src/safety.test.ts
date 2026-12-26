@@ -15,6 +15,7 @@ import { publishesSettled } from "./catalog/publish.ts";
 import hostEntry from "./host.ts";
 import plugin from "./server/server.ts";
 import { isReadOnlyRefusal } from "./shared/block.ts";
+import { ANYWHERE } from "./shared/rules.ts";
 import { syncHostMethods } from "./sync/host-contract.ts";
 import {
   conflictPathFor,
@@ -234,6 +235,49 @@ test("#7: unparseable rules/*.md file is preserved when adding or saving another
   expect(await readFile(brokenPath, "utf8")).toBe("---\ninvalid: [\n---\nhi\n");
 });
 
+// #8: Partial source/ beside data.db without migration.json must not silently truncate published catalog.
+test("#8: partial source/ beside data.db without migration.json blocks without truncating published catalog", async () => {
+  const dataDir = await makeTemp("safety-8-server-");
+  const pluginDir = join(dataDir, "plugins/agent-instructions");
+  const sourceDir = join(pluginDir, "source");
+  const dbPath = join(pluginDir, "data.db");
+  await writeText(dbPath, "legacy-db-placeholder-never-opened");
+
+  // Pre-seed a partial source/ with only 1 file and NO migration.json, plus an existing published skill link.
+  await writeText(join(sourceDir, "instructions/doc_1.md"), "Doc 1 body.\n");
+  const fakeTree = join(pluginDir, "skill-trees/alpha/existing");
+  await writeText(join(fakeTree, "SKILL.md"), "---\nname: alpha\ndescription: Alpha\n---\n");
+  await mkdir(join(dataDir, "skills"), { recursive: true });
+  await symlink(
+    "../plugins/agent-instructions/skill-trees/alpha/existing",
+    join(dataDir, "skills/alpha"),
+  );
+
+  let current = await bootAgain(dataDir);
+  await new Promise((r) => setTimeout(r, 150));
+  await publishesSettled(dataDir, "agent-instructions");
+
+  // Must NOT silently unlink alpha from user-tier skills, and must not write migration.json.
+  expect(existsSync(join(dataDir, "skills/alpha"))).toBe(true);
+  expect(existsSync(join(pluginDir, "migration.json"))).toBe(false);
+
+  const { blocked, readOnly } = await blockOfInstance(current);
+  expect(readOnly).toBe(true);
+  expect(blocked).not.toContain("migration.json");
+  expect(blocked).toContain(
+    `Confirm ${sourceDir} holds the right catalog, move ${dbPath} out of ${pluginDir}, and reload the plugin.`,
+  );
+  expect((await current.harness.behavior.runCli(["publish"])).exitCode).not.toBe(0);
+  expect((await current.harness.behavior.runCli(["add", "nope"])).exitCode).not.toBe(0);
+  expect(existsSync(join(dataDir, "skills/alpha"))).toBe(true);
+
+  // Following the printed step (move data.db out of pluginDir and reload) lifts the block.
+  await fsPromises.rename(dbPath, join(dataDir, "data.db.moved"));
+  current = await reboot(dataDir, current);
+  expect(await blockOfInstance(current)).toEqual({ blocked: undefined, readOnly: undefined });
+  expect((await current.harness.behavior.runCli(["publish"])).exitCode).toBe(0);
+});
+
 // #19: readSyncFile refuses symlinks via O_NOFOLLOW and enforces post-read size cap.
 test("#19: readSyncFile enforces O_NOFOLLOW and MAX_SYNC_FILE_BYTES", async () => {
   const dir = await makeTemp("safety-19-");
@@ -269,16 +313,67 @@ test("#20: conflictPathFor bounds length <= 512, avoids nesting, and disambiguat
   expect(nested.match(/dev-mac-\d{8}-\d{6}/g)?.length).toBe(1);
 });
 
-// R2 #7: While the source guard blocks boot, NO trigger (onChange disk edit, CLI publish, CLI sync, or mirror-sync service) may publish or mirror-sync.
+// R2 #3: Unreadable/corrupt data.db with missing source/ and no migration.json must block without opening data.db or unlinking live user-tier entries.
+test("R2 #3: unreadable legacy data.db with missing source/ blocks publishing and preserves user-tier links", async () => {
+  const dataDir = await makeTemp("r2-3-corrupt-db-");
+  const pluginDir = join(dataDir, "plugins/agent-instructions");
+  const sourceDir = join(pluginDir, "source");
+  const dbPath = join(pluginDir, "data.db");
+  await mkdir(pluginDir, { recursive: true });
+  // Corrupt SQLite file (invalid header), missing source/, no migration.json.
+  await writeFile(dbPath, "not a valid sqlite database header", "utf8");
+
+  const fakeTree = join(pluginDir, "skill-trees/alpha/existing");
+  await writeText(join(fakeTree, "SKILL.md"), "---\nname: alpha\ndescription: Alpha\n---\n");
+  await mkdir(join(dataDir, "skills"), { recursive: true });
+  await symlink(
+    "../plugins/agent-instructions/skill-trees/alpha/existing",
+    join(dataDir, "skills/alpha"),
+  );
+  const fakeAgents = join(pluginDir, "agents-md/existing.md");
+  await writeText(fakeAgents, "Existing global doc.\n");
+  await symlink("plugins/agent-instructions/agents-md/existing.md", join(dataDir, "AGENTS.md"));
+
+  let current = await bootAgain(dataDir);
+  await new Promise((r) => setTimeout(r, 150));
+  await publishesSettled(dataDir, "agent-instructions");
+
+  expect(existsSync(sourceDir)).toBe(false);
+  expect(existsSync(join(dataDir, "skills/alpha"))).toBe(true);
+  expect(existsSync(join(dataDir, "AGENTS.md"))).toBe(true);
+
+  const { blocked, readOnly } = await blockOfInstance(current);
+  expect(readOnly).toBe(true);
+  expect(blocked).not.toContain("migration.json");
+  expect(blocked).toContain(
+    `To start empty on purpose, move ${dbPath} out of ${pluginDir} and reload the plugin.`,
+  );
+
+  // Explicit CLI publish and edits must also be refused while blocked.
+  expect((await current.harness.behavior.runCli(["publish"])).exitCode).not.toBe(0);
+  expect((await current.harness.behavior.runCli(["add", "blocked"])).exitCode).not.toBe(0);
+  expect(existsSync(sourceDir)).toBe(false);
+  expect(existsSync(join(dataDir, "skills/alpha"))).toBe(true);
+  expect(existsSync(join(dataDir, "AGENTS.md"))).toBe(true);
+
+  // Following the printed start-empty step lifts the block.
+  await fsPromises.rename(dbPath, join(dataDir, "data.db.moved"));
+  current = await reboot(dataDir, current);
+  expect(await blockOfInstance(current)).toEqual({ blocked: undefined, readOnly: undefined });
+  expect(existsSync(sourceDir)).toBe(true);
+});
+
+// R2 #7: While the source guard blocks boot on partial source/ + data.db without migration.json,
+// NO trigger (onChange disk edit, CLI publish, CLI sync, or mirror-sync service) may publish or mirror-sync.
 test("R2 #7: blocked source guard prevents publish and mirror sync across all triggers (onChange, CLI, mirror-sync)", async () => {
   const dataDir = await makeTemp("r2-7-blocked-");
   const hostDataDir = await makeTemp("r2-7-host-");
   const pluginDir = join(dataDir, "plugins/agent-instructions");
   await mkdir(pluginDir, { recursive: true });
+  await writeText(join(pluginDir, "data.db"), "legacy-db-placeholder-never-opened");
 
-  // Partial source/ beside a leftover backup + existing published skill link.
+  // Original R2 #7 fixture: partial source/ with no migration.json + existing published skill link.
   await writeText(join(pluginDir, "source/instructions/doc_1.md"), "Partial doc.\n");
-  await writeText(join(pluginDir, ".source-backup-aaaaaa/instructions/doc_1.md"), "Backup doc.\n");
   const fakeTree = join(pluginDir, "skill-trees/alpha/existing");
   await writeText(join(fakeTree, "SKILL.md"), "---\nname: alpha\ndescription: Alpha\n---\n");
   await mkdir(join(dataDir, "skills"), { recursive: true });
@@ -768,8 +863,9 @@ test("R5 #4: a drop marker with source/ missing restores, or starts empty only e
   await writeText(markerPath, JSON.stringify({ backup: ".source-backup-bbbbbb", state: "drop" }));
   let current = await bootAgain(dataDir);
   const { blocked } = await blockOfInstance(current);
+  expect(blocked).toContain(`${markerPath} names the backup that was being restored.`);
   expect(blocked).toContain(
-    `To restore a backup, move the right backup to ${sourceDir}, delete any remaining backups and ${markerPath}, and reload the plugin.`,
+    `To restore that backup, move the backup named in ${markerPath} to ${sourceDir}, delete any remaining backups and ${markerPath}, and reload the plugin.`,
   );
   expect(blocked).toContain(
     `To start empty on purpose, delete every backup and ${markerPath}, move ${dbPath} (if present) out of ${pluginDir}, and reload the plugin.`,
@@ -819,6 +915,117 @@ test("R5 #6: a missing source/ without data.db starts empty as before", async ()
   expect(await blockOfInstance(current)).toEqual({ blocked: undefined, readOnly: undefined });
   expect(existsSync(sourceDir)).toBe(true);
 });
+
+// R4 #7: All three data.db-without-migration.json states (partial source/, unreadable data.db
+// with missing source/, empty source/) block publishing, mirror sync, and edits while keeping
+// the published user-tier catalog intact.
+const unmigratedDbStates: Record<
+  string,
+  { sourcePresent: boolean; seed: (pluginDir: string) => Promise<void> }
+> = {
+  "a partial source/ without migration.json": {
+    sourcePresent: true,
+    seed: async (pluginDir) => {
+      await writeText(join(pluginDir, "data.db"), "legacy-db-placeholder-never-opened");
+      await writeText(join(pluginDir, "source/instructions/doc_1.md"), "Partial doc.\n");
+    },
+  },
+  "an unreadable legacy data.db": {
+    sourcePresent: false,
+    seed: async (pluginDir) => {
+      await writeFile(join(pluginDir, "data.db"), "not a valid sqlite database header", "utf8");
+    },
+  },
+  "an empty source/ alongside data.db without migration.json": {
+    sourcePresent: true,
+    seed: async (pluginDir) => {
+      await writeText(join(pluginDir, "data.db"), "legacy-db-placeholder-never-opened");
+      for (const dir of ["instructions", "rules", "skills"]) {
+        await mkdir(join(pluginDir, "source", dir), { recursive: true });
+      }
+    },
+  },
+};
+for (const [state, { sourcePresent, seed }] of Object.entries(unmigratedDbStates)) {
+  test(`R4 #7: ${state} blocks publishing, mirror sync, and edits and preserves published catalog`, async () => {
+    const dataDir = await makeTemp(`r4-7-${state.split(" ")[1]}-`);
+    const pluginDir = join(dataDir, "plugins/agent-instructions");
+    const sourceDir = join(pluginDir, "source");
+    const dbPath = join(pluginDir, "data.db");
+    await mkdir(pluginDir, { recursive: true });
+    await seed(pluginDir);
+
+    // Pre-seed published user-tier links that must survive boot.
+    const fakeTree = join(pluginDir, "skill-trees/alpha/existing");
+    await writeText(join(fakeTree, "SKILL.md"), "---\nname: alpha\ndescription: Alpha\n---\n");
+    await mkdir(join(dataDir, "skills"), { recursive: true });
+    await symlink(
+      "../plugins/agent-instructions/skill-trees/alpha/existing",
+      join(dataDir, "skills/alpha"),
+    );
+    const fakeAgents = join(pluginDir, "agents-md/existing.md");
+    await writeText(fakeAgents, "Existing global doc.\n");
+    await symlink("plugins/agent-instructions/agents-md/existing.md", join(dataDir, "AGENTS.md"));
+
+    let current = await bootAgain(dataDir);
+    await publishesSettled(dataDir, "agent-instructions");
+    const rpc = current.harness.behavior;
+
+    const rules = (await rpc.callRpc("rules", null)) as {
+      revision: number;
+      blocked?: string;
+      readOnly?: boolean;
+    };
+    expect(rules.blocked).toBeDefined();
+    expect(rules.blocked).not.toContain("migration.json");
+    expect(rules.readOnly).toBe(true);
+    const listing = (await rpc.callRpc("catalog", null)) as {
+      blocked?: string;
+      readOnly?: boolean;
+    };
+    expect(listing.blocked).toBe(rules.blocked);
+    expect(listing.readOnly).toBe(true);
+
+    if (sourcePresent) {
+      expect(rules.blocked).toContain(
+        `Confirm ${sourceDir} holds the right catalog, move ${dbPath} out of ${pluginDir}, and reload the plugin.`,
+      );
+    } else {
+      expect(existsSync(sourceDir)).toBe(false);
+      expect(rules.blocked).toContain(
+        `To put source/ back, restore ${sourceDir} from a backup or another machine's mirror, move ${dbPath} out of ${pluginDir}, and reload the plugin.`,
+      );
+      expect(rules.blocked).toContain(
+        `To start empty on purpose, move ${dbPath} out of ${pluginDir} and reload the plugin.`,
+      );
+    }
+
+    // Edits, publishing, and mirror sync are refused and published catalog survives.
+    const saveErr = await rpc
+      .callRpc("saveRules", {
+        revision: rules.revision,
+        rules: [{ id: "rule_ok", name: "Ok", enabled: true, instructions: "Hi.", when: ANYWHERE }],
+      })
+      .catch((error: unknown) => error);
+    expect(isReadOnlyRefusal(saveErr)).toBe(true);
+    const createErr = await rpc
+      .callRpc("changeCatalog", { op: "createDoc", name: "New doc" })
+      .catch((error: unknown) => error);
+    expect(isReadOnlyRefusal(createErr)).toBe(true);
+    expect((await rpc.runCli(["add", "From the CLI"])).exitCode).not.toBe(0);
+    expect((await rpc.runCli(["publish"])).exitCode).not.toBe(0);
+    expect((await rpc.runCli(["sync"])).exitCode).not.toBe(0);
+    expect(existsSync(join(dataDir, "skills/alpha"))).toBe(true);
+    expect(existsSync(join(dataDir, "AGENTS.md"))).toBe(true);
+    expect(existsSync(sourceDir)).toBe(sourcePresent);
+
+    // Moving data.db out of pluginDir and reloading lifts the block.
+    await fsPromises.rename(dbPath, join(dataDir, "data.db.moved"));
+    current = await reboot(dataDir, current);
+    expect(await blockOfInstance(current)).toEqual({ blocked: undefined, readOnly: undefined });
+    expect((await current.harness.behavior.runCli(["publish"])).exitCode).toBe(0);
+  });
+}
 
 // --- Source-guard tests (missing source/ with migration.json + data.db, leftover backups, restore markers, fresh install) ---
 
@@ -916,6 +1123,15 @@ test("guard: missing source/ with migration.json and data.db blocks without touc
   expect(sha256Bytes(await readFile(dbPath))).toBe(dbShaBefore);
   expect(sha256Bytes(await readFile(markerPath))).toBe(markerShaBefore);
   expect(await bb.storage.kv.get("state")).toEqual(legacyKv);
+  // The file watcher must never start while blocked (F8).
+  expect(harness.inspection.logEntries.some((l) => l.message.includes("source folder watch"))).toBe(
+    false,
+  );
+
+  // Stop the blocked instance and its background service before reloading (F6).
+  service.controller.abort();
+  await service.done;
+  await harness.lifecycle.dispose();
 
   // Following step 1 (put source/ back and reload) lifts the block and resumes normal operation.
   await fsPromises.rename(backupCopy, sourceDir);
@@ -1037,15 +1253,23 @@ test("guard: leftover backup folder and restore-pending.json together block with
       expect(readOnly).toBe(true);
       expect(blocked).toContain(backupDir);
       expect(blocked).toContain(markerPath);
+      expect(blocked).toContain(`${markerPath} names the backup that was being restored.`);
       expect(blocked).toContain(
-        `To keep source/, delete the backup folder(s) and ${markerPath} and reload the plugin.`,
+        `To restore that backup, move ${sourceDir} away, move the backup named in ${markerPath} to ${sourceDir}, delete any remaining backups and ${markerPath}, and reload the plugin.`,
+      );
+      expect(blocked).toContain(
+        `To keep source/ instead, delete the backup folder(s) and ${markerPath} and reload the plugin.`,
+      );
+      // Restoring the marker's backup is offered before keeping source/ (F7).
+      expect(blocked!.indexOf("To restore that backup")).toBeLessThan(
+        blocked!.indexOf("To keep source/ instead"),
       );
       expect(existsSync(backupDir)).toBe(true);
       expect(await readFile(markerPath, "utf8")).toBe(rawMarker);
       expect((await current.harness.behavior.runCli(["publish"])).exitCode).not.toBe(0);
       expect((await current.harness.behavior.runCli(["add", "nope"])).exitCode).not.toBe(0);
 
-      // Follow printed step to keep source/.
+      // Follow printed step to keep source/ instead.
       await removeTree(backupDir);
       await fsPromises.rm(markerPath);
       current = await reboot(dataDir, current);
@@ -1069,6 +1293,10 @@ test("guard: leftover backup folder and restore-pending.json together block with
       expect(readOnly).toBe(true);
       expect(blocked).toContain(backupDir);
       expect(blocked).toContain(markerPath);
+      expect(blocked).toContain(`${markerPath} names the backup that was being restored.`);
+      expect(blocked).toContain(
+        `To restore that backup, move the backup named in ${markerPath} to ${sourceDir}, delete any remaining backups and ${markerPath}, and reload the plugin.`,
+      );
       expect(existsSync(sourceDir)).toBe(false);
       expect(existsSync(backupDir)).toBe(true);
       expect(await readFile(markerPath, "utf8")).toBe(rawMarker);
