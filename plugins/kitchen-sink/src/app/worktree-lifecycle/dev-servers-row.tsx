@@ -6,10 +6,10 @@ import {
   useBbNavigate,
   type ExperimentalThreadInfoProps,
 } from "@get-bb/plugin-sdk/app";
-import { QueryClientProvider } from "@tanstack/react-query";
-import { useState } from "react";
+import { QueryClientProvider, useMutationState } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Button } from "@bb-plugins/ui/button";
+import { Spinner } from "@bb-plugins/ui/spinner";
 import { StatusDot } from "@bb-plugins/ui/status-dot";
 import type { DevServer } from "../../shared/worktree-lifecycle.ts";
 import { queryClient } from "../query.ts";
@@ -33,8 +33,14 @@ function useThreadDevServers(threadId: string, environmentId: string | null) {
     refetchIntervalInBackground: false,
   });
 
-  const [stoppingPort, setStoppingPort] = useState<number | null>(null);
+  // Read from the shared client, so the card and the Info tab agree and a reopened card remembers.
+  const mutationKey = ["stopDevServer", threadId];
+  const stoppingPorts = useMutationState({
+    filters: { mutationKey, status: "pending" },
+    select: ({ state }) => (state.variables as { port: number }).port,
+  });
   const stopMutation = useRpcMutation("stopDevServer", {
+    mutationKey,
     onSuccess: (result) => {
       if (result.stopped) {
         toast.success(`Stopped server on port ${result.port}`);
@@ -49,12 +55,10 @@ function useThreadDevServers(threadId: string, environmentId: string | null) {
         description: error.message,
       });
     },
-    onSettled: () => setStoppingPort(null),
   });
 
   const stop = (server: DevServer) => {
-    if (stoppingPort !== null) return;
-    setStoppingPort(server.port);
+    if (stoppingPorts.includes(server.port)) return;
     stopMutation.mutate({
       threadId,
       port: server.port,
@@ -65,7 +69,7 @@ function useThreadDevServers(threadId: string, environmentId: string | null) {
 
   return {
     servers: query.data?.servers ?? [],
-    stoppingPort,
+    stoppingPorts,
     stop,
   };
 }
@@ -90,14 +94,14 @@ function StopGlyph() {
   );
 }
 
-/** Stops one server, in the context card and the Info tab alike. */
+/** Stops one server, in the context card and the Info tab alike. Only the Info tab passes `stopping`. */
 function StopServerButton({
   port,
-  stopping,
+  stopping = false,
   onStop,
 }: {
   port: number;
-  stopping: boolean;
+  stopping?: boolean;
   onStop: () => void;
 }) {
   return (
@@ -122,32 +126,43 @@ export function DevServersCardRows({
   environmentId: string;
 }) {
   const navigate = useBbNavigate();
-  const { servers, stoppingPort, stop } = useThreadDevServers(threadId, environmentId);
+  const { servers, stoppingPorts, stop } = useThreadDevServers(threadId, environmentId);
   if (servers.length === 0) return null;
 
   return (
     <>
-      {servers.map((server) => (
-        <CardRow
-          key={server.port}
-          leading={<StatusDot tone="success" size="sm" />}
-          label={<span className="truncate font-mono">{`localhost:${server.port}`}</span>}
-          trailing={
-            <span className="truncate font-mono text-[11px] text-muted-foreground">
-              {server.command}
-            </span>
-          }
-          title={`${server.url} (${server.command}, PID ${server.pid})`}
-          onClick={() => openServerUrl(navigate, server.url)}
-          action={
-            <StopServerButton
-              port={server.port}
-              stopping={stoppingPort === server.port}
-              onStop={() => stop(server)}
-            />
-          }
-        />
-      ))}
+      {servers.map((server) => {
+        const stopping = stoppingPorts.includes(server.port);
+        return (
+          <CardRow
+            key={server.port}
+            leading={<StatusDot tone="success" size="sm" />}
+            label={<span className="truncate font-mono">{`localhost:${server.port}`}</span>}
+            trailing={
+              stopping ? (
+                <>
+                  <span className="sr-only">Stopping</span>
+                  <Spinner className="-mr-0.5 size-4" />
+                </>
+              ) : (
+                <span className="truncate font-mono text-[11px] text-muted-foreground">
+                  {server.command}
+                </span>
+              )
+            }
+            title={`${server.url} (${server.command}, PID ${server.pid})`}
+            // bb hides `action` until the row is hovered or focused, so a stopping row shows its
+            // spinner in `trailing` instead. It opens nothing: the second click of a double-click
+            // on Stop would land on the row.
+            onClick={stopping ? undefined : () => openServerUrl(navigate, server.url)}
+            action={
+              stopping ? undefined : (
+                <StopServerButton port={server.port} onStop={() => stop(server)} />
+              )
+            }
+          />
+        );
+      })}
     </>
   );
 }
@@ -197,7 +212,7 @@ function DevServersInfoRowBody({
   environmentId: string;
 }) {
   const navigate = useBbNavigate();
-  const { servers, stoppingPort, stop } = useThreadDevServers(threadId, environmentId);
+  const { servers, stoppingPorts, stop } = useThreadDevServers(threadId, environmentId);
   if (servers.length === 0) return null;
 
   return (
@@ -222,7 +237,7 @@ function DevServersInfoRowBody({
             </Button>
             <StopServerButton
               port={server.port}
-              stopping={stoppingPort === server.port}
+              stopping={stoppingPorts.includes(server.port)}
               onStop={() => stop(server)}
             />
           </div>
