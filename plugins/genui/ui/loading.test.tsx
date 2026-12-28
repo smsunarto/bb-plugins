@@ -659,6 +659,30 @@ describe("Environments", () => {
     ...PULL,
     pullRequest: null,
   };
+  it("waits for a thread that joins a row, instead of calling it unread for a frame", async () => {
+    vi.useFakeTimers();
+    let threadIds = ["thr_joined_a"];
+    const { container, getByRole } = card({
+      project_environment: () => ({ ...detail({ ...PULL, pullRequest: null }), threadIds }),
+      statusForThread: ({ keys }: { keys: string[] }) =>
+        keys.includes("thr_joined_b") ? held() : { thr_joined_a: NO_PULL },
+    });
+    await pass(200);
+    expect(container.textContent).toContain("no PR");
+    const drawn: (string | null)[] = [];
+    const watch = new MutationObserver((records) => {
+      for (const { addedNodes } of records)
+        for (const node of addedNodes) drawn.push(node.textContent);
+    });
+    watch.observe(container, { childList: true, subtree: true });
+    threadIds = ["thr_joined_a", "thr_joined_b"];
+    fireEvent.click(getByRole("button", { name: "Refresh" }));
+    await pass(200);
+    watch.disconnect();
+    expect(waits(container, READING)).not.toBeNull();
+    expect(drawn.join()).not.toContain("PR unknown");
+  });
+
   /**
    * Two rows. The first is on the block's own thread, whose row (`own`) is in
    * before the environments are, and on another thread, which `other` answers.
@@ -887,6 +911,160 @@ describe("a retired PullRequest", () => {
     const { container } = block('PullRequest(["acme/app#7"])', { rpc: { statusForThread: held } });
     expect(container.textContent).toContain("acme/app#7");
     expect(shimmer(container)).not.toBeNull();
+  });
+});
+
+describe("Retry of a pull request", () => {
+  const NO_PULL = {
+    state: "change",
+    key: "gh:1",
+    branch: "feat",
+    pullRequest: null,
+    line: "Unpushed",
+    chips: [],
+    tone: "neutral",
+    sort: 3,
+    forge: { state: "read", at: 1 },
+  };
+  const FOUND = {
+    ...NO_PULL,
+    pullRequest: { number: 7, title: "Fix", url: "https://github.com/a/b/pull/7", state: "open" },
+  };
+  const ENVIRONMENT = {
+    id: "env_1",
+    name: null,
+    kind: "worktree",
+    provider: null,
+    path: "/w",
+    branch: "feat",
+    defaultBranch: "main",
+    base: "main",
+    git: true,
+    life: "ready",
+    current: false,
+    threads: [],
+    threadCounts: { total: 1, live: 1, running: 0, needsInput: 0 },
+    activeAt: 1,
+    updatedAt: 1,
+    detail: null,
+  };
+  const pass = (ms: number) => act(async () => vi.advanceTimersByTimeAsync(ms));
+
+  describe.each([
+    ["Environments", "Environments()", /PR unknown: retry/, "Reading the pull request"],
+    ["PullRequest", "PullRequest()", /^Retry$/, "Loading the pull request"],
+  ])("in %s", (name, code, button, label) => {
+    /** The block's thread is stuck; in Environments another one on its branch has answered. */
+    const stuck = async (test: string, refresh?: (input: unknown) => unknown) => {
+      vi.useFakeTimers();
+      const thread = `thr_retry_${name}_${test}`;
+      const other = `${thread}_other`;
+      const rows: Record<string, unknown> = { [thread]: { state: "pending" }, [other]: NO_PULL };
+      const asked: unknown[] = [];
+      const slot = block(code, {
+        thread,
+        rpc: {
+          project_environments: () => ({
+            ok: true,
+            environments: [ENVIRONMENT],
+            threadsTruncated: false,
+            fetchedAt: Date.now(),
+          }),
+          project_environment: () => ({
+            ok: true,
+            id: "env_1",
+            threadIds: [other, thread],
+            fetchedAt: 1,
+            pull: { ok: false, message: "Not read yet" },
+            checkout: {
+              ok: true,
+              branch: "feat",
+              checkout: "branch",
+              head: "abc",
+              defaultBranch: "main",
+              base: "main",
+              onBase: false,
+              ahead: 1,
+              behind: 0,
+              uncommitted: { files: 0, additions: 0, deletions: 0, complete: true },
+            },
+          }),
+          statusForThread: ({ keys }: { keys: string[] }) =>
+            Object.fromEntries(keys.map((key) => [key, rows[key]])),
+          ...(refresh === undefined
+            ? {}
+            : {
+                refreshThread: (input: unknown) => {
+                  asked.push(input);
+                  return refresh(input);
+                },
+              }),
+        },
+      });
+      await pass(200);
+      await pass(16_000);
+      const retry = () => slot.queryByRole("button", { name: button });
+      const press = async () => {
+        fireEvent.click(retry()!);
+        await pass(200);
+      };
+      await press();
+      return {
+        ...slot,
+        thread,
+        rows,
+        asked,
+        retry,
+        press,
+        waiting: () => waits(slot.container, label),
+      };
+    };
+
+    it("has Source Control read the unanswered thread, and settles on its new row", async () => {
+      let done!: (value: unknown) => void;
+      const { container, thread, rows, asked, retry, waiting, experimental_invalidateRpc } =
+        await stuck("reads", () => new Promise((resolve) => (done = resolve)));
+      expect(asked).toEqual([{ threadId: thread, reprobe: true }]);
+      await pass(20_000);
+      expect(waiting()).not.toBeNull();
+      expect(retry()).toBeNull();
+      rows[thread] = FOUND;
+      await act(async () => done({ ok: true }));
+      await pass(200);
+      expect(waiting()).toBeNull();
+      expect(container.textContent).toContain("#7");
+      // That Retry is over: a row read anew later is waited for again.
+      rows[thread] = { state: "pending" };
+      await experimental_invalidateRpc([threadTag(thread)], "source-control");
+      await pass(200);
+      expect(waiting()).not.toBeNull();
+    });
+
+    it("says at once that the call failed, and asks again on the next Retry", async () => {
+      const { asked, retry, press, waiting } = await stuck("fails", () => {
+        throw new Error("no gh");
+      });
+      expect(waiting()).toBeNull();
+      expect(retry()).not.toBeNull();
+      await press();
+      expect(asked).toHaveLength(2);
+    });
+
+    it("says at once that a row is still no answer after the call", async () => {
+      const { retry, waiting } = await stuck("stays", () => ({ ok: true }));
+      expect(waiting()).toBeNull();
+      expect(retry()).not.toBeNull();
+    });
+
+    it("waits for the row again when Source Control has no such call", async () => {
+      const { thread, rows, retry, press, waiting } = await stuck("old");
+      expect(waiting()).not.toBeNull();
+      await pass(16_000);
+      rows[thread] = FOUND;
+      await press();
+      expect(waiting()).toBeNull();
+      expect(retry()).toBeNull();
+    });
   });
 });
 

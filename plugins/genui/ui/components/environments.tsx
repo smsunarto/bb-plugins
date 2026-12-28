@@ -6,7 +6,7 @@
 // each thread line its own thread. Read-only: nothing here changes a checkout.
 // It polls, with backoff, only while visible and while a thread runs.
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from "react";
-import { experimental_useRpcKeyedQuery as useRpcKeyedQuery, UrlLink, useBbNavigate, useRpc } from "@get-bb/plugin-sdk/app";
+import { experimental_PluginRpcCallError as PluginRpcCallError, experimental_useRpcKeyedQuery as useRpcKeyedQuery, experimental_useRpcMutation as useRpcMutation, UrlLink, useBbNavigate, useRpc } from "@get-bb/plugin-sdk/app";
 import { Icon } from "@bb-plugins/ui/icon";
 import { cn } from "@/lib/utils";
 import {
@@ -631,12 +631,18 @@ const STATUS_TONE: Record<StatusTone, Tone> = { neutral: "neutral", warning: "wa
 /** How long a fact waits for Source Control's rows without hearing anything new. */
 const GIVE_UP_MS = 15_000;
 
+/** What bb answers when Source Control is missing, or too old to know a call or its input. */
+const NO_SUCH_CALL = new Set(["unknown_method", "invalid_input", "plugin_not_found", "plugin_not_running"]);
+const noSuchCall = (error: unknown) => error instanceof PluginRpcCallError && NO_SUCH_CALL.has(error.code);
+
 /**
  * Source Control's rows for threads, whose checkout is on `branch` when that
  * is known. Only these threads' rows that aren't answers yet count, missing or
  * still being read: `waiting` while they are on their way (bb asks once the
- * component is on the page, so its first frame waits too), then `failure` when
- * a read failed or nothing changed for GIVE_UP_MS.
+ * component is on the page, so the first frame with a thread waits too), then
+ * `failure` when a read failed or nothing changed for GIVE_UP_MS. `retry` has
+ * Source Control read those threads now. A row that is no answer even then
+ * won't become one by waiting, so it is a failure at once.
  */
 export function useThreadStatuses(threadIds: readonly string[], branch: string | null = null) {
   const rows = useRpcKeyedQuery({
@@ -646,30 +652,45 @@ export function useThreadStatuses(threadIds: readonly string[], branch: string |
     keys: threadIds,
     enabled: threadIds.length > 0,
   });
-  const [asked, setAsked] = useState(false);
-  useEffect(() => setAsked(true), []);
+  const refresh = useRpcMutation({ pluginId: SOURCE_CONTROL_PLUGIN_ID, contract: sourceControlContract, method: "refreshThread" });
+  const ids = threadIds.join();
+  const [askedFor, setAskedFor] = useState("");
+  useEffect(() => setAskedFor(ids), [ids]);
   const [gaveUpOn, setGaveUpOn] = useState<string | null>(null);
+  const [retrying, setRetrying] = useState(false);
+  /** Set once a Retry has run its course, until every row is an answer. */
+  const [retried, setRetried] = useState<{ readonly error: string | null } | null>(null);
   const statuses = parseThreadStatuses(rows.data);
-  const missing = threadIds.some((id) => !Object.hasOwn(rows.data ?? {}, id));
-  const pending = threadIds.some((id) => statusPending(statuses[id], branch));
-  const asking = rows.isFetching || !asked;
-  const heard = missing || pending ? JSON.stringify(threadIds.map((id) => statuses[id] ?? null)) : "";
+  const pending = threadIds.filter((id) => statusPending(statuses[id], branch));
+  const unanswered = threadIds.filter((id) => !Object.hasOwn(rows.data ?? {}, id) || pending.includes(id));
+  const heard = unanswered.length > 0 ? JSON.stringify(threadIds.map((id) => statuses[id] ?? null)) : "";
+  const asking = rows.isFetching || askedFor !== ids;
   // Source Control announces a pending row once it has read it; a missing one comes only with a read.
-  const coming = asking || (pending && rows.error === null);
-  const waiting = heard !== "" && coming && gaveUpOn !== heard;
+  const coming = asking || (pending.length > 0 && rows.error === null);
+  const listening = heard !== "" && !retrying && retried === null && coming && gaveUpOn !== heard;
+  const waiting = listening || (heard !== "" && retrying);
   useEffect(() => {
-    if (!waiting) return;
+    if (heard === "") setRetried(null);
+    if (!listening) return;
     const timer = setTimeout(() => setGaveUpOn(heard), GIVE_UP_MS);
     return () => clearTimeout(timer);
-  }, [waiting, heard]);
+  }, [listening, heard, retried]);
+  const retry = async () => {
+    setGaveUpOn(null);
+    setRetried(null);
+    setRetrying(true);
+    const calls = await Promise.allSettled(unanswered.map((threadId) => refresh.mutate({ threadId, reprobe: true })));
+    await rows.refetch();
+    const errors = calls.flatMap((call) => (call.status === "rejected" ? [call.reason as Error] : []));
+    // Without the call, all there is to do is wait for the rows again.
+    if (!errors.some(noSuchCall)) setRetried({ error: errors[0]?.message ?? null });
+    setRetrying(false);
+  };
   return {
     statuses,
     waiting,
-    failure: heard === "" || waiting ? null : (rows.error?.message ?? "it hasn't read this yet"),
-    retry: () => {
-      setGaveUpOn(null);
-      void rows.refetch();
-    },
+    failure: heard === "" || waiting ? null : (retried?.error ?? rows.error?.message ?? "it hasn't read this yet"),
+    retry: () => void retry(),
   };
 }
 
