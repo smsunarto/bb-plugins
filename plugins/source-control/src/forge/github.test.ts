@@ -18,9 +18,20 @@ const repo = { owner: "acme", name: "api" };
 test.each([
   "You are not logged into any GitHub hosts. To log in, run: gh auth login",
   "You are not logged into any accounts on github.com",
+  'Hostname "github.com" not found among authenticated GitHub hosts',
   "github.com\n  X Failed to log in to github.com account mira (keyring)",
 ])("nobody is signed in when gh says so: %s", async (stderr) => {
   expect(await readAccounts(async () => ({ code: 1, stdout: "", stderr }))).toEqual([]);
+});
+
+test("an older gh's refused token is a failed read that says how to sign in", async () => {
+  const stderr = `github.com
+  X github.com: authentication failed
+  - The github.com token in ~/.config/gh/hosts.yml is no longer valid.
+  - To re-authenticate, run: gh auth login -h github.com`;
+  await expect(readAccounts(async () => ({ code: 1, stdout: "", stderr }))).rejects.toThrow(
+    "GitHub CLI is not signed in. Run `gh auth login`.",
+  );
 });
 
 const TIMED_OUT = "github.com\n  X Timeout trying to log in to github.com account mira (keyring)";

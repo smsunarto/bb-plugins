@@ -83,8 +83,11 @@ export function classifyFailure(result: RunResult): GhError {
 const ACCOUNT =
   /(Logged|Failed to log) in to github\.com (?:account|as) ([A-Za-z0-9][A-Za-z0-9_-]*)(?: \(([^)]*)\))?/;
 const ACTIVE = /Active account: (true|false)/;
-/** `gh auth status` saying nobody is signed in: no login, or only ones whose token stopped working. */
-const SIGNED_OUT = /not logged in|Failed to log in/i;
+/**
+ * `gh auth status` saying nobody is signed in: no login, or only ones whose token stopped
+ * working. Before 2.40, gh signed in to another host only says github.com was "not found".
+ */
+const SIGNED_OUT = /not logged in|not found among authenticated|Failed to log in/i;
 
 /**
  * The signed-in github.com logins in `gh auth status` output, the active one
