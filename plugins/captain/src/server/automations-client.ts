@@ -148,6 +148,13 @@ export function createAutomationsClient(bb: Pick<BbPluginApi, "sdk">) {
       call("automations_run", target, z.looseObject({ run: runSchema })),
     delete: (target: AutomationTarget) =>
       call("automations_delete", target, z.looseObject({ ok: z.literal(true) })),
+    /** Every automation in a project, whoever made it. */
+    listNames: (projectId: string) =>
+      call(
+        "automations_list",
+        { projectId },
+        z.array(z.looseObject({ id: z.string(), name: z.string().default("") })),
+      ),
     /** Captain's automations in a project: script rows that name a routine. */
     async listRoutineAutomations(
       projectId: string,

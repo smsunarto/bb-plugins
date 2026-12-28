@@ -237,18 +237,21 @@ export type FakeAutomation = {
   trigger: { triggerType: string; cron?: string; timezone?: string; runAt?: number };
   execution: { mode: string; script?: string; env?: Record<string, string> };
   runs: { id: string; trigger: "schedule" | "manual" }[];
+  /** A cron's next run, when a test cares. */
+  nextRunAt?: number;
+  running?: boolean;
 };
 
-const autoStatus = ({ id, enabled, trigger }: FakeAutomation) => ({
+const autoStatus = ({ id, enabled, trigger, nextRunAt, running }: FakeAutomation) => ({
   id,
   enabled,
-  nextRunAt: enabled ? (trigger.runAt ?? 1_900_000_000_000) : null,
+  nextRunAt: enabled ? (trigger.runAt ?? nextRunAt ?? 1_900_000_000_000) : null,
   lastRunAt: null,
-  lastRunStatus: null,
+  lastRunStatus: running ? "running" : null,
   lastError: null,
 });
 const autoWithExec = (r: FakeAutomation) =>
-  Object.assign(autoStatus(r), { execution: r.execution });
+  Object.assign(autoStatus(r), { name: r.name, execution: r.execution });
 
 /** bb Automations as Captain calls it: create, update, get, pause, resume, run, delete, list. */
 function fakeAutomations(now: () => number = Date.now) {
@@ -440,6 +443,11 @@ function createFakeHostState(opt: FakeOptions, root: string) {
       /** Runs before bb creates a crew thread, as its server's own checks do. */
       beforeCreate: undefined as (() => Promise<void> | void) | undefined,
       onSpawn: undefined as ((threadId: string) => Promise<void> | void) | undefined,
+    },
+    /** Runs around every call Captain makes to bb. Throwing before it is a refusal, after it a lost answer. */
+    sdkGate: {
+      before: null as null | ((path: string) => void),
+      after: null as null | ((path: string) => void),
     },
     pushes: [] as { method: string; input: unknown }[],
     sent: [] as { threadId: string; text: string; mode: string; senderThreadId?: string }[],
@@ -1048,6 +1056,14 @@ function createThreadsLifecycleSdk(s: FakeHostState): FakeSdk["threads"] {
           `queued message ${id} not found`,
         );
         mapFilter(s.queued, threadId, (e) => e !== row);
+        const timeline = s.timelines.get(threadId);
+        s.timelines.set(threadId, {
+          ...timeline,
+          rows: [
+            ...(timeline?.rows ?? []),
+            { kind: "conversation", role: "user", text: row.text },
+          ] as FakeTimeline["rows"],
+        });
         s.released.push({
           threadId,
           marked: s.metadata.has(metaKey(threadId, "genui")),
@@ -1155,12 +1171,15 @@ const createThreadsInspectSdk = (s: FakeHostState): FakeSdk["threads"] => ({
         createdAt,
         input: [{ type: "text" as const, text: (data as { text: string }).text, mentions: [] }],
       })),
-  list: async ({ parentThreadId, archived, threadIds, offset = 0, limit } = {} as never) => {
+  list: async (
+    { projectId, parentThreadId, archived, threadIds, offset = 0, limit } = {} as never,
+  ) => {
     await s.threadHolds.list;
     if (s.threadFaults.list !== null) throw s.threadFaults.list;
     return [...s.threads.values()]
       .filter(
         (t) =>
+          (projectId === undefined || t.projectId === projectId) &&
           (parentThreadId === undefined || t.parentThreadId === parentThreadId) &&
           (threadIds === undefined || threadIds.includes(t.id)) &&
           (archived === undefined || (t.archivedAt !== null) === archived),
@@ -1285,6 +1304,29 @@ const createFakeSdk = (s: FakeHostState): FakeSdk => ({
   },
 });
 
+/** Every function of an SDK, at any depth, between `gate.before` and `gate.after`. */
+function gated<T extends object>(sdk: T, gate: FakeHostState["sdkGate"], path = ""): T {
+  return Object.fromEntries(
+    Object.entries(sdk).map(([key, value]) => {
+      const name = `${path}${key}`;
+      if (typeof value === "function")
+        return [
+          key,
+          async (...args: unknown[]) => {
+            // An RPC to another plugin goes by its method, such as `automations_create`.
+            const { method } = (args[0] ?? {}) as { method?: string };
+            const call = name === "plugins.callRpc" ? String(method) : name;
+            gate.before?.(call);
+            const result = await value(...args);
+            gate.after?.(call);
+            return result;
+          },
+        ];
+      return [key, value && typeof value === "object" ? gated(value, gate, `${name}.`) : value];
+    }),
+  ) as T;
+}
+
 function hostHelpers(s: FakeHostState, cur: () => ReturnType<typeof createFakePluginHost>) {
   const insp = () => cur().harness.inspection;
   const beh = () => cur().harness.behavior;
@@ -1349,7 +1391,7 @@ export async function captainHost(options: FakeOptions = {}) {
     pluginId: "captain",
     dataDir: root,
     agentSkillIds: manifestSkillIds(),
-    sdk: createFakeSdk(state),
+    sdk: gated(createFakeSdk(state), state.sdkGate),
   });
   let current = host;
   state.int.dispatch = async (thread, senderThreadId, text) =>
@@ -1392,6 +1434,17 @@ export async function captainHost(options: FakeOptions = {}) {
     }
     current = await current.harness.lifecycle.reload(boot);
   }
+  /** The plugin as a bb reload builds it: started while this one still finishes its calls. */
+  const startNext = () => {
+    const next = createFakePluginHost({
+      pluginId: "captain",
+      dataDir: root,
+      agentSkillIds: manifestSkillIds(),
+      sdk: createFakeSdk(state),
+    });
+    // Both have the one `data.db`; each fake host would open its own.
+    return start({ ...next.bb, storage: current.bb.storage }, startOptions);
+  };
   const { int: _int, ...exposed } = state;
   return {
     ...host,
@@ -1402,6 +1455,7 @@ export async function captainHost(options: FakeOptions = {}) {
       return server;
     },
     reload,
+    startNext,
   };
 }
 
@@ -1421,6 +1475,28 @@ export async function newCaptain(
   if (r.exitCode !== 0) throw new Error(`captain new failed: ${r.stdout}${r.stderr}`);
   const id = parseCliJson(r.stdout).results[0]?.["id"];
   if (typeof id !== "string") throw new Error("captain new printed no id");
+  return id;
+}
+
+/**
+ * Put a Captain where one started between BBP-292 and BBP-205 is: in a bb
+ * project of its own, with its Drive and repos as that project's folders and
+ * its routines' automations there too. Returns the project's id.
+ */
+export async function giveOwnProject(host: CaptainHost, captainId: string): Promise<string> {
+  const { registry, store } = host.server;
+  const captain = registry.get(captainId)!;
+  const slug = captain.name.toLowerCase();
+  const path = join(host.captainsDir, slug);
+  const id = `proj_cap_${slug}`;
+  fs.mkdirSync(path, { recursive: true });
+  host.createdProjects.set(path, { id, name: `${captain.name} Captain`, hostId: SERVER_HOST });
+  host.updateThread(captainId, { projectId: id });
+  registry.put({ ...captain, homeProjectId: id, ownProject: true });
+  for (const { automationId } of store.routinesOf(captainId))
+    if (automationId !== null) host.automations.rows.get(automationId)!.projectId = id;
+  const repos = captain.repos.map((repo) => repo.bbProjectId);
+  expectCliOk(await host.runCli(["new", "--name", captain.name, "--repo", repos.join(",")]));
   return id;
 }
 
