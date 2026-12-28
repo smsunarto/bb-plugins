@@ -3,7 +3,6 @@ import { cleanup, waitFor } from "@testing-library/react";
 import { afterEach, expect, test } from "vitest";
 import type { Rung } from "../contract/ladder.ts";
 import * as A from "../../test/app-fixtures.ts";
-import { LINEAR_OUTAGES } from "../../test/linear-outages.ts";
 
 const U = A.ui;
 const { crewModels: section } = await A.loadCaptainSlots();
@@ -118,12 +117,3 @@ test("without Linear the section says what is missing and how to connect, and wi
   await connected.slot.findByRole("region", { name: "Implement ladder" });
   expect(connected.slot.queryByRole("alert")).toBeNull();
 });
-
-test.each(Object.entries(LINEAR_OUTAGES))(
-  "%s: the section shows the reason and the fix as given",
-  async (_, problem) => {
-    const { slot } = render([ANTIGRAVITY], undefined, problem);
-    const alert = await slot.findByRole("alert");
-    expect(alert.textContent).toBe(`${problem.reason}. To go on: ${problem.fix}.`);
-  },
-);

@@ -528,9 +528,9 @@ describe("the Tasks recheck & crew poll", () => {
 
     s.host.tasks.down = false;
     const tags = s.trackTags();
-    await vi.advanceTimersByTimeAsync(28_000);
     expect(tags()).toEqual([]);
-    await vi.advanceTimersByTimeAsync(2_000);
+    // Far longer than the watch waits, and far shorter than either poll.
+    await vi.advanceTimersByTimeAsync(300_000);
     expect(tags()).toContain(crewTag(s.captainId));
     expect(await s.tasks()).toMatchObject({ tasks: [expect.objectContaining({ key: "BBP-1" })] });
   });

@@ -57,6 +57,6 @@ export const LINEAR_OUTAGES = {
   unavailable: {
     reason:
       "Captain cannot reach Linear right now: the Tasks plugin did not answer (Linear Tasks: unavailable)",
-    fix: "retry shortly; if it goes on, check with bb plugin list that scott-tasks and linear-agent run",
+    fix: "retry shortly; if it goes on, check with bb plugin list that scott-tasks and linear-agent run, and that scott-tasks has backend linear",
   },
 } as const;

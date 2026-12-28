@@ -464,21 +464,21 @@ test("delegate-only update ignores an explicitly undefined status", async () => 
 const lookupByKey = parse("getTaskByKey", { ...bound, consistency: "fresh", taskKey: "BBP-3" });
 const byKey = () => client.getTaskByKey(lookupByKey);
 
-test.each([
-  ["unavailable", 2], // The second one asks whether Tasks is still set to Linear.
-  ["invalid_response", 1],
-] as const)("wire %s leaves concurrent reads and writes alone", async (code, versions) => {
-  await eq(client.version({}), version);
-  const read = fake.defer("v2GetTask");
-  const pending = client.getTask(get);
-  fake.fail("v2GetTaskByKey", code);
-  await err(byKey(), code);
-  read.resolve({ ok: true, task: fake.tasks[0], snapshot: stamp });
-  await match(pending, { ok: true });
-  await match(client.createComment(post), { ok: true });
-  await match(client.createTask(create), { ok: true });
-  expect(fake.calls.filter((m) => m === "version")).toHaveLength(versions);
-});
+test.each(["unavailable", "invalid_response"] as const)(
+  "wire %s leaves concurrent reads and writes alone",
+  async (code) => {
+    await eq(client.version({}), version);
+    const read = fake.defer("v2GetTask");
+    const pending = client.getTask(get);
+    fake.fail("v2GetTaskByKey", code);
+    await err(byKey(), code);
+    read.resolve({ ok: true, task: fake.tasks[0], snapshot: stamp });
+    await match(pending, { ok: true });
+    await match(client.createComment(post), { ok: true });
+    await match(client.createTask(create), { ok: true });
+    expect(fake.calls.filter((m) => m === "version")).toHaveLength(1);
+  },
+);
 
 test.each(["HTTP 503: plugin_not_running", "fetch failed"])(
   "%s requires negotiation but allows writes",
@@ -507,6 +507,21 @@ test("404 keeps writes closed until a read observes a new generation", async () 
   await match(client.getTask(get), { ok: true });
   await match(client.createComment(post), { ok: true });
 });
+
+test.each(["plugin_not_found", "plugin_not_running"])(
+  "a write bb refuses with %s was not made, and the next call negotiates again",
+  async (code) => {
+    await match(client.getTask(get), { ok: true });
+    over("v2CreateComment", () => {
+      throw Object.assign(new Error("HTTP 503"), { code });
+    });
+    await err(client.createComment(post), "unavailable", "no_write");
+    fake.overrides.delete("v2CreateComment");
+    fake.calls = [];
+    await match(client.createComment(post), { ok: true });
+    expect(fake.calls).toEqual(["version", "v2CreateComment"]);
+  },
+);
 
 test("only the missing method's success reopens writes in the same generation", async () => {
   await match(client.getTask(get), { ok: true });

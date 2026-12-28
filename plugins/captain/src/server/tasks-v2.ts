@@ -56,7 +56,10 @@ function faulted(fault: Fault, failure: Failure): Failure {
   return failure;
 }
 
-/** bb refused the call itself: the plugin is not installed, or it is disabled or failed to start. */
+/**
+ * bb refused the call itself: the plugin is not installed, or it is disabled or
+ * failed to start. bb looks the plugin up before it runs anything, so nothing was written.
+ */
 function pluginGone(cause: unknown): Fault | undefined {
   const code =
     typeof cause === "object" && cause !== null && "code" in cause ? cause.code : undefined;
@@ -215,12 +218,13 @@ async function send(
     signal.throwIfAborted();
     return await attempt();
   } catch (cause) {
-    const code = transportCode(deadline.signal.aborted, signal.aborted, write);
     const gone = pluginGone(cause);
-    if (gone === undefined)
-      return failed(code, method + " failed: " + code, write && submitted, cause);
-    const message = `the Tasks plugin (scott-tasks) is ${gone === "missing" ? "not installed" : "not running"}`;
-    return faulted(gone, failed(code, message, write && submitted, cause));
+    if (gone !== undefined) {
+      const message = `the Tasks plugin (scott-tasks) is ${gone === "missing" ? "not installed" : "not running"}`;
+      return faulted(gone, failed("unavailable", message, false, cause));
+    }
+    const code = transportCode(deadline.signal.aborted, signal.aborted, write);
+    return failed(code, method + " failed: " + code, write && submitted, cause);
   } finally {
     clearTimeout(timer);
     signal.removeEventListener("abort", onAbort);
@@ -329,8 +333,9 @@ export function selectTasksClient(
   function handleFailure(method: Method, result: Failure) {
     const local = Object.hasOwn(result, "cause");
     const { code } = result.error;
-    if (local && code === "unavailable" && isMissingRpc(result)) {
-      if (faultOf(result.error) === undefined) faulted("version", result);
+    const gone = faultOf(result.error) !== undefined;
+    if (local && code === "unavailable" && !gone && isMissingRpc(result)) {
+      faulted("version", result);
       blockedGeneration ??= generation;
       reset(blocked ?? method);
     } else if (
@@ -339,12 +344,6 @@ export function selectTasksClient(
     ) {
       reset(blocked);
     }
-  }
-  /** Tasks set back to local while Captain runs answers every method "unavailable", for good. */
-  async function leftLinear(result: Failure, signal: AbortSignal) {
-    if (result.error.code !== "unavailable" || Object.hasOwn(result, "cause")) return false;
-    const version = await send(wire, "version", {}, signal);
-    return version.ok && "major" in version && version.major === 1;
   }
   async function dispatch(method: Method, input: Input<Method>, signal: AbortSignal) {
     const result = await send(wire, method, input, signal);
@@ -355,10 +354,7 @@ export function selectTasksClient(
     if (!result.ok) {
       for (const listen of failureListeners) listen(result.error, input);
       handleFailure(method, result);
-      if (!(await leftLinear(result, signal))) return result;
-      // The next call negotiates, so it finds Tasks back on Linear too.
-      ready = false;
-      return faulted("not_linear", result);
+      return result;
     }
     if ("snapshot" in result) {
       const next = result.snapshot.generation;

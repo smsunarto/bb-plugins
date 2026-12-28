@@ -49,6 +49,14 @@ test.each(Object.keys(LINEAR_OUTAGES) as Outage[])(
     expect(await problem()).toBeNull();
 
     let end = STARTS[outage](v2);
+    if (outage === "Tasks not set to Linear") {
+      // Set back to local while Captain runs, Tasks only answers "unavailable" until a reload.
+      const { fix: check } = LINEAR_OUTAGES.unavailable;
+      expect(check).toContain("that scott-tasks has backend linear");
+      expect((await fail("task show BBP-3")).stderr).toContain(check);
+      expect(await problem()).toMatchObject({ fix: check });
+      await host.reload();
+    }
     expect((await fail("task show BBP-3")).stderr).toContain(`${reason}; fix: ${fix}`);
     if (outage === "Tasks reloaded") {
       // The next call works, so settings needs a reload of its own to fail.

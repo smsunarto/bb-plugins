@@ -6,7 +6,7 @@ import type { Store } from "./store.ts";
 import type { Intent } from "./store/journal.ts";
 import { pause, unwrap, type Bindings, type Scope } from "./native-bindings.ts";
 import { contract, type Input, type Result, type Failure } from "./tasks-v2-contract.ts";
-import type { TasksClientV2 } from "./tasks-v2.ts";
+import { faultOf, type TasksClientV2 } from "./tasks-v2.ts";
 import { reportFirstLine } from "./reports.ts";
 
 type Payload =
@@ -145,7 +145,7 @@ export function nativeWrites(
       if (result.error.code !== "not_found") failure(i, result);
       return null;
     };
-    const send = async () => {
+    const send = async (left: number) => {
       const delegate = "task" in p && (await client.supports("delegate-app", signal));
       bindings.current(scope);
       const result =
@@ -171,7 +171,11 @@ export function nativeWrites(
             );
       if (result.ok) return commit(i, p, "task" in result ? result.task : result.comment);
       if (result.error.outcome !== "unknown" && result.error.code !== "timeout") {
-        if (["invalid_input", "conflict"].includes(result.error.code))
+        // A task bb refused before the first attempt reached Tasks is not there. Replaying it
+        // in the background would add a second one beside the caller's retry.
+        const fault = faultOf(result.error);
+        const refused = "task" in p && left === 2 && (fault === "missing" || fault === "stopped");
+        if (refused || ["invalid_input", "conflict"].includes(result.error.code))
           store.finishIntent(i, "abandoned", null, now());
         failure(i, result);
       }
@@ -184,7 +188,7 @@ export function nativeWrites(
     }
     for (let left = fresh ? 2 : 1; left > 0; left--) {
       signal?.throwIfAborted();
-      const confirmed = (await send()) ?? (await read());
+      const confirmed = (await send(left)) ?? (await read());
       if (confirmed) return confirmed;
     }
     pause(`write still pending ${id}`);

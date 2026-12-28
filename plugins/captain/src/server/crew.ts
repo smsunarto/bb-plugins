@@ -382,7 +382,7 @@ const OUTAGES: Partial<Record<string, string>> = {
 };
 
 const CHECK_PLUGINS =
-  "if it goes on, check with bb plugin list that scott-tasks and linear-agent run";
+  "if it goes on, check with bb plugin list that scott-tasks and linear-agent run, and that scott-tasks has backend linear";
 
 function tasksFix(error: TasksError): string {
   switch (problem(error)) {
