@@ -164,6 +164,25 @@ export function questionClosed(sent: readonly SentAnswer[] | null, question: str
  */
 export const CardDepthContext = createContext(0);
 
+/** The calls of a streaming block whose arguments are still arriving, as the node keys they make (core/streaming.ts). */
+export const OpenCallsContext = createContext<ReadonlySet<string>>(new Set());
+
+/** Whether `node`'s own call is one of them. */
+export function isHalfWritten(open: ReadonlySet<string>, node: { readonly key: string }): boolean {
+  // Nodes made in a `map` share the call's key and add their index.
+  return open.has(node.key.split("#", 1)[0]);
+}
+
+/**
+ * True inside a component whose own call is still arriving: what it lacks is
+ * not yet an error or a missing result. False once that call has closed, even
+ * while later parts of the block stream.
+ */
+export const HalfWrittenContext = createContext(false);
+
+/** True under a section heading (a Details that shows evidence), so what it titles needs no name of its own. */
+export const SectionTitleContext = createContext(false);
+
 /** True inside a Table cell, where Badges render as a status dot plus text. */
 export const InTableContext = createContext(false);
 

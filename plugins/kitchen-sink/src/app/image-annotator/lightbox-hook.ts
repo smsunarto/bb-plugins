@@ -1,5 +1,8 @@
 /**
- * DOM hack: an "Annotate" button in bb's image lightbox.
+ * The Annotate button, on bb's image lightbox and on the full-screen views
+ * other plugins announce (`bridge.ts`): one button, look and `A` shortcut.
+ *
+ * DOM hack: the lightbox's half.
  *
  * bb has no slot in its lightbox (`apps/app/src/components/ui/image-lightbox.tsx`),
  * which every core image surface opens: timeline attachments, markdown images,
@@ -16,6 +19,7 @@
  * child of body), one document query at mount, no geometry reads.
  */
 
+import { listenForViewers, type AnnotatableViewer } from "./bridge.ts";
 import type { AnnotateRequest } from "./request.ts";
 import { containRect } from "./travel.ts";
 import { isTyping } from "./typing.ts";
@@ -25,27 +29,39 @@ const CLOSE = 'button[aria-label="Close image preview"], button[aria-label="Clos
 const MARK = "data-ks-annotate";
 /** On the button while there is no thread to send to. */
 const OFF = "data-ks-annotate-off";
+/** On the button in an announced view, whose close button is in a row rather than placed. */
+const INLINE = "data-ks-annotate-inline";
 const STYLE_MARK = "data-ks-annotate-style";
 const SVG = "http://www.w3.org/2000/svg";
 
 /**
  * The button takes bb's close-button classes for colour, radius and hover,
  * so it follows bb's lightbox chrome. These rules only widen it to fit its
- * label and set it left of the close button (44px wide, 8px gap).
+ * label and set it left of the close button (44px wide, 8px gap). An
+ * announced view lays it out there itself. The name is doubled to outrank the
+ * one-class rules of whichever plugin the close button came from.
  */
 const CSS = `
-[${MARK}] {
+[${MARK}][${MARK}] {
   width: auto;
   height: 2.75rem;
   min-width: 2.75rem;
   padding-inline: 0.875rem 1rem;
   gap: 0.5rem;
+  border: 0;
   right: calc(max(0.5rem, env(safe-area-inset-right)) + 3.25rem);
   font-size: 0.875rem;
   font-weight: 500;
 }
-[${MARK}][${OFF}],
-[role="dialog"]:has(video) [${MARK}] {
+[${MARK}][${INLINE}] {
+  right: auto;
+}
+[${MARK}][${MARK}] > svg {
+  width: 18px;
+  height: 18px;
+}
+[${MARK}][${MARK}][${OFF}],
+[role="dialog"]:has(video) [${MARK}][${MARK}] {
   display: none;
 }
 `;
@@ -90,8 +106,8 @@ export interface Availability {
 }
 
 /**
- * Keep the Annotate button on every open lightbox until `signal` aborts.
- * `open` receives the shown image after the lightbox has been closed.
+ * Keep the Annotate button on every open lightbox and announced view until
+ * `signal` aborts. `open` receives the shown image after the view has closed.
  * Returns the disposer, which removes the button, the style and every listener.
  */
 export function mountLightboxAnnotate(
@@ -104,12 +120,12 @@ export function mountLightboxAnnotate(
   if (!owner || signal.aborted) return () => {};
   // Narrowed once here, so the closures below see a window too.
   const view = owner;
-  /** Each decorated lightbox and the controller that removes its listeners. */
+  /** Each decorated view and the controller that removes its listeners. */
   const decorated = new Map<Element, AbortController>();
 
   /** `clicked`: the image grows from the lightbox; a shortcut opens the editor at once. */
-  function annotate(dialog: Element, clicked: boolean): void {
-    if (!availability.get() || dialog.querySelector("video")) return;
+  function annotateLightbox(dialog: Element, clicked: boolean): void {
+    if (dialog.querySelector("video")) return;
     const image = dialog.querySelector("img");
     const close = dialog.querySelector<HTMLButtonElement>(CLOSE);
     if (!image || !close) return;
@@ -126,10 +142,42 @@ export function mountLightboxAnnotate(
     open({ src, alt, from, size });
   }
 
-  function decorate(dialog: Element): void {
-    if (decorated.has(dialog)) return;
+  /** As `annotateLightbox`, for an announced view, which stays open until its picture is read. */
+  async function annotateViewer(viewer: AnnotatableViewer, clicked: boolean): Promise<void> {
+    const picture = await viewer.picture();
+    if (!picture || viewer.signal.aborted || signal.aborted) return;
+    viewer.close.click();
+    open({ ...picture, from: clicked ? picture.from : undefined });
+  }
+
+  function decorateLightbox(dialog: Element): void {
     const close = dialog.querySelector<HTMLButtonElement>(CLOSE);
-    if (!close) return;
+    if (close) decorate(dialog, close, (clicked) => annotateLightbox(dialog, clicked));
+  }
+
+  function decorateViewer(viewer: AnnotatableViewer): void {
+    if (viewer.signal.aborted) return;
+    let reading: Promise<void> | null = null;
+    const annotate = (clicked: boolean) => {
+      reading ??= annotateViewer(viewer, clicked).finally(() => (reading = null));
+    };
+    const button = decorate(viewer.dialog, viewer.close, annotate);
+    // Announced again: decorated already, and released by the first announcement's listener.
+    if (button === null) return;
+    button.setAttribute(INLINE, "");
+    viewer.signal.addEventListener("abort", () => release(viewer.dialog), {
+      once: true,
+      signal: decorated.get(viewer.dialog)?.signal,
+    });
+  }
+
+  /** Put the button before `close` and bind `A` on `dialog`; null when it has them already. */
+  function decorate(
+    dialog: Element,
+    close: HTMLButtonElement,
+    annotate: (clicked: boolean) => void,
+  ): HTMLButtonElement | null {
+    if (decorated.has(dialog)) return null;
     const controller = new view.AbortController();
     decorated.set(dialog, controller);
     const button = document.createElement("button");
@@ -144,7 +192,7 @@ export function mountLightboxAnnotate(
       "click",
       (event) => {
         event.stopPropagation();
-        annotate(dialog, true);
+        if (availability.get()) annotate(true);
       },
       { signal: controller.signal },
     );
@@ -157,18 +205,19 @@ export function mountLightboxAnnotate(
         if (key.key.toLowerCase() !== "a" || isTyping(key.target)) return;
         if (!availability.get() || dialog.querySelector("video")) return;
         key.preventDefault();
-        annotate(dialog, false);
+        annotate(false);
       },
       { signal: controller.signal },
     );
     close.before(button);
+    return button;
   }
 
   /** Undo `decorate`; a lightbox React moves is released and decorated again, so it keeps one button. */
   function release(dialog: Element): void {
     decorated.get(dialog)?.abort();
     decorated.delete(dialog);
-    dialog.querySelector(`:scope > [${MARK}]`)?.remove();
+    dialog.querySelector(`[${MARK}]`)?.remove();
   }
 
   function isLightbox(node: Node): node is Element {
@@ -178,7 +227,7 @@ export function mountLightboxAnnotate(
   const observer = new view.MutationObserver((records) => {
     for (const record of records) {
       for (const node of record.removedNodes) if (isLightbox(node)) release(node);
-      for (const node of record.addedNodes) if (isLightbox(node)) decorate(node);
+      for (const node of record.addedNodes) if (isLightbox(node)) decorateLightbox(node);
     }
   });
 
@@ -190,7 +239,7 @@ export function mountLightboxAnnotate(
   const unsubscribe = availability.subscribe(() => {
     const off = !availability.get();
     for (const dialog of decorated.keys()) {
-      dialog.querySelector(`:scope > [${MARK}]`)?.toggleAttribute(OFF, off);
+      dialog.querySelector(`[${MARK}]`)?.toggleAttribute(OFF, off);
     }
   });
 
@@ -201,13 +250,16 @@ export function mountLightboxAnnotate(
     unsubscribe();
     observer.disconnect();
     signal.removeEventListener("abort", dispose);
+    listening.abort();
     for (const dialog of decorated.keys()) release(dialog);
     for (const button of document.querySelectorAll(`[${MARK}]`)) button.remove();
     style.remove();
   }
   signal.addEventListener("abort", dispose);
   observer.observe(document.body, { childList: true });
-  for (const child of document.body.children) if (isLightbox(child)) decorate(child);
+  for (const child of document.body.children) if (isLightbox(child)) decorateLightbox(child);
+  const listening = new view.AbortController();
+  listenForViewers(view, listening.signal, decorateViewer);
   return dispose;
 }
 

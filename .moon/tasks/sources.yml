@@ -1,0 +1,21 @@
+$schema: "https://moonrepo.dev/schemas/v2/tasks.json"
+
+taskOptions:
+  outputStyle: buffer-only-failure
+
+# Workspace libraries export source. Pass its hash down the graph without
+# compiling a library, running its tests, or serializing unrelated checks.
+tasks:
+  sources:
+    command: noop
+    inputs:
+      - "**/*"
+      - "!{test,tests,docs}/**"
+      - "!**/*.{test,spec}.*"
+      - "!{CHANGELOG.md,README.md}"
+    deps:
+      - target: "^:sources"
+        cacheStrategy: hash
+    options:
+      internal: true
+      priority: critical

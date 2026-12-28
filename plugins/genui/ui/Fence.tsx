@@ -212,6 +212,7 @@ function UiFence({
       threadId={threadId}
       blockKey={stateKey}
       streaming={!complete}
+      open={complete ? undefined : shown.open}
     />
   );
 }

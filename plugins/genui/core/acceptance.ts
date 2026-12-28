@@ -522,6 +522,31 @@ export function readAcceptance(value: Field, columnsParam?: Field): AcceptanceRe
 // ---------------------------------------------------------------------------
 // Saying it
 
+/**
+ * Rows a list of criteria shows before "Show all": about 300px on a desktop,
+ * so a reply's pictures, checks and changed files are all near the first screen.
+ */
+export const FIRST_CRITERIA = 6;
+
+/** What the reader must not miss: a required criterion that failed, is blocked or was not tested. */
+function mustShow({ required, own }: Criterion): boolean {
+  return required && !own.notApplicable && (own.status === "failed" || own.status === "blocked" || own.status === "untested");
+}
+
+/**
+ * The rows a collapsed list shows (the first ones, then every later one the
+ * reader must not miss) and the ones it holds back. Showing `first` then
+ * `rest` only ever appends: a criterion streaming in, or "Show all", never
+ * moves or removes a row already on screen.
+ */
+export function splitCriteria(criteria: readonly Criterion[]): { readonly first: readonly Criterion[]; readonly rest: readonly Criterion[] } {
+  const later = criteria.slice(FIRST_CRITERIA);
+  return {
+    first: [...criteria.slice(0, FIRST_CRITERIA), ...later.filter(mustShow)],
+    rest: later.filter((criterion) => !mustShow(criterion)),
+  };
+}
+
 /** A criterion is a gap when it isn't passed (n/a ones aren't gaps). */
 export function isGap(criterion: Criterion): boolean {
   return !criterion.own.notApplicable && criterion.own.status !== "passed";
@@ -608,6 +633,8 @@ export interface Verdict {
   readonly tone: "good" | "warn" | "bad" | "neutral";
   /** "3 of 8 criteria proven". */
   readonly proven: string;
+  /** What `proven` counts: "criteria", "required criterion". */
+  readonly noun: string;
   /** Required criteria per status (n/a ones aside). */
   readonly counts: StatusCounts;
   /** "2 failing", "1 blocked", "2 only claimed", worst first, non-zero only. */
@@ -690,7 +717,8 @@ export function acceptanceVerdict(report: AcceptanceReport): Verdict {
   return {
     headline,
     tone,
-    proven: headline === "Done" ? `all ${plural(required, noun[0]!, noun[1]!)} proven` : proven,
+    proven: headline === "Done" ? `${required === 1 ? "" : "all "}${plural(required, noun[0]!, noun[1]!)} proven` : proven,
+    noun: noun[required === 1 ? 0 : 1]!,
     counts,
     parts,
     cells,
