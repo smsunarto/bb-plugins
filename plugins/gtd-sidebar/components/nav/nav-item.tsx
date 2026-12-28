@@ -38,13 +38,7 @@ export function useDestination(item: Item, actions: Actions, active: boolean) {
 
 /** The colored dot for a badge, on a menu row or a More button. */
 export function BadgeDot({ tone }: { tone?: string }) {
-  return (
-    <span
-      className="gtd-menu-dot size-1.5 shrink-0 rounded-full bg-primary"
-      data-tone={tone}
-      aria-hidden
-    />
-  );
+  return <span className="gtd-menu-dot" data-tone={tone} aria-hidden />;
 }
 
 /** A destination in either More menu: its icon, name and badge dot, then `children`. */

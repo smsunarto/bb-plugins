@@ -150,11 +150,7 @@ export function useRailOptions() {
     const options = (
       <>
         {failure && (
-          // Sticks to the menu's edge, above the compact sheet's bottom fade.
-          <div
-            role="alert"
-            className="sticky bottom-0 shrink-0 truncate bg-popover px-2 py-1.5 text-sm max-md:pb-6"
-          >
+          <div role="alert" className="gtd-rail-failure">
             {failure}
           </div>
         )}

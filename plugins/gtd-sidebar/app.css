@@ -1045,6 +1045,10 @@ button.gtd-nested-disclosure svg {
 .gtd-rail-menu {
   scrollbar-width: none;
 }
+/* Fits the failure line whole. */
+.gtd-rail-menu:has(.gtd-rail-row) {
+  min-width: 15rem;
+}
 .gtd-rail-menu::-webkit-scrollbar {
   display: none;
 }
@@ -1090,6 +1094,34 @@ button.gtd-nested-disclosure svg {
   background: var(--state-hover);
   color: var(--foreground);
 }
+.gtd-menu-shortcut {
+  flex-shrink: 0;
+  margin-left: auto;
+  font-size: var(--text-xs);
+  line-height: var(--text-xs--line-height);
+  white-space: nowrap;
+}
+/* Sticks to the menu's edge, above the compact sheet's bottom fade. It never
+   widens the menu, so the pins stay put when it shows. */
+.gtd-rail-failure {
+  width: 0;
+  min-width: 100%;
+  position: sticky;
+  bottom: 0;
+  flex-shrink: 0;
+  overflow: hidden;
+  padding: 6px 8px;
+  background: var(--popover);
+  font-size: var(--text-sm);
+  line-height: var(--text-sm--line-height);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@media (max-width: 767px) {
+  .gtd-rail-failure {
+    padding-bottom: 24px;
+  }
+}
 /* The pin sits beside its row's menu item, so light the whole row from here. */
 @media (hover: hover) {
   .gtd-rail-pin:hover {
@@ -1127,6 +1159,13 @@ button.gtd-nested-disclosure svg {
 .gtd-tile[aria-busy="true"],
 .gtd-tile:disabled {
   opacity: 0.6;
+}
+.gtd-menu-dot {
+  flex-shrink: 0;
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background: var(--primary);
 }
 .gtd-menu-dot[data-tone="warning"] {
   background: var(--attention);

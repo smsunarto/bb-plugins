@@ -180,7 +180,7 @@ const More = memo(function More({
         alignOffset={offset}
         sticky="always"
         mobileTitle="More"
-        className="gtd-rail-menu min-w-60"
+        className="gtd-rail-menu"
       >
         {items.map((item) => {
           const on = pinned(item.id);
@@ -191,11 +191,7 @@ const More = memo(function More({
                 aria-current={item.id === activeItemId ? "page" : undefined}
                 onSelect={() => actions.activate(item.id, { target: "current" })}
               >
-                {item.shortcut && (
-                  <span className="ml-auto shrink-0 text-xs whitespace-nowrap">
-                    {item.shortcut.label}
-                  </span>
-                )}
+                {item.shortcut && <span className="gtd-menu-shortcut">{item.shortcut.label}</span>}
               </NavMenuItem>
               <Tip
                 label={on ? "Unpin from rail" : "Pin to rail"}
