@@ -1,174 +1,251 @@
 # Captain
 
-Captain makes a bb thread a long-lived director: it starts a pinned Claude Code thread with its own Drive, rules and repos, and briefs crew threads on Tasks tasks. The user sees a Needs you banner above a Captain's composer, an Overview tab beside its thread (Needs you, Tasks, Routines, Drive), a Captain glyph and Needs you count on its sidebar row, `Adopt into Captain…` in every thread menu, a `New Captain directing <project>` button on GTD Sidebar project headers, and Crew models and Captain icons sections in its settings. Everything is also reachable through `bb captain …`.
+Captain makes a bb thread a long-lived director. It has its own Drive, rules and repos, and runs crew threads on Linear issues, its tasks. The user sees a banner above the Captain's composer (Needs you, Running, Updates), an Overview tab beside the thread, a crew menu under the thread header, a Captains shelf with a Needs you count in the sidebar, a Stopped strip on crew they stopped, `Adopt into Captain…` in thread menus, and Captain settings. Everything else goes through `bb captain …`.
 
 ## Sub-features
 
-- `captain-new-cli` starts a Captain with `bb captain new`: a pinned thread titled with the name, in a shared `Captains` project, with empty `CAPTAIN.md`, `CREW.md` and `NOTES.md` in its Drive. A rerun with a live name converges it (`state: exists`) and starts no turn.
-- `captain-new-sidebar` opens the `New Captain` dialog from a GTD Sidebar project header's `New Captain directing <project>` button, checks Name and Repos, shows Captain's refusals, and opens the started or converged Captain's thread.
-- `captain-sidebar-lead` shows a Captain's own icon (default glyph, a bb icon name, or a picture) in place of the globe on its sidebar row, labelled `Captain`.
-- `captain-sidebar-count` shows a Captain row's Needs you count, labelled `<n> needs you`.
-- `captain-stays-open` shows Snooze and Settle disabled on a Captain's sidebar row and in its menu, with the reason `Captain threads stay open`.
-- `captain-banner` renders the Needs you queue above a Captain's composer only: `All clear` with an `Overview` button when empty, else tabs `Needs you <n>`, `Running <n>` and `Updates <n>` (each only while it has items) over rows that open in place. An open question has option buttons (the first marked recommended), `Other…` and a `Later` menu (snooze presets, `Pick a time…`, `Dismiss`).
-- `captain-ship-row` ships a change that passed its review and checks from its row, or every such change with `Ship <n> ready`. The server reads each again first; one that changed stays open with the reason. <!-- unverified: needs a reviewed task and GitHub; driven only with mocked RPC replies and in tests -->
-- `captain-plan-tab` opens a plan question's whole text in a `Plan` side-panel tab from `Read plan`.
-- `captain-answer` answers an ask from the banner, the Overview, or `bb captain ask resolve`. The answer is recorded and sent to the Captain.
-- `captain-overview` is the `Overview` panel tab, shown only on a live Captain's thread, with collapsible `Needs you`, `Tasks`, `Routines` and `Drive` sections whose collapsed state persists per thread.
-- `captain-overview-default` lands the side panel on Overview when it is opened generically on a Captain thread.
-- `captain-drive` lists Drive files as cards in Overview, opens one in a file preview, and reads and writes them with `bb captain drive read|write`.
-- `captain-routines-ui` creates, edits, pauses, resumes, tests and deletes routines from Overview's Routines section.
-- `captain-routines-cli` does the same with `bb captain routine add|list|show|update|pause|resume|run|remove`.
-- `captain-adopt` brings an existing thread into a Captain's crew on a new or existing task from `Adopt into Captain…` in a thread menu.
-- `captain-crew-models` edits each role's model ladder under **Settings → Plugins → Captain → Crew models**.
-- `captain-icons` sets a Captain's sidebar icon by name or picture under **Captain icons**, or by name with `bb captain icon`.
-- `captain-cli-ops` covers the rest of the CLI: `repo add|remove`, `status`, `dispatch` (with `--dry-run`), `verdict`, `tell`, `ask`, `archive`.
-- `captain-archive` releases the crew and archives the Captain. Overview, the banner and the sidebar icon go away, and its routines pause.
-- `captain-instructions` gives Captain threads `captain.md`, the Drive's `CAPTAIN.md` and the skills `captain-brief`, `captain-review-loop`, `captain-routines` and `captain-ship`. Crew threads get `crew.md`, their role contract and `CREW.md`, and Review crew also get `captain-review-lenses`. Captain registers no agent tools.
-- `captain-background` runs the `check` service, which wakes a Captain once per crew thread stalled for 15 minutes, retries undelivered answers, and restarts a rate-limited crew thread on the next ladder rung. It also runs the `routines` maintenance service.
-- `captain-live-notices` tells live threads when `CAPTAIN.md`, `CREW.md`, or a role file changes (a diff or the full text), attaches CREW.md rules a crew thread has not yet received to crew messages, and tells the Captain when no ladder rung is left. <!-- unverified: only the unseen-rules part was driven (stand-in) -->
+Started and kept:
+
+- `captain-new` starts a Captain with `bb captain new` or the sidebar's `New Captain` dialog, or converges the live one with that name.
+- `captain-switch-model` moves an idle Captain, its Drive and its queue to another provider and model.
+- `captain-sidebar` lists Captains on their own shelf with a Needs you count, keeps Settle and Snooze disabled, and hides one into a `Shelved` group.
+- `captain-repos` adds, binds and removes repos, each with a Linear team or unbound.
+- `captain-archive` releases the crew, archives the Captain and pauses its routines.
+
+Needs the user:
+
+- `captain-banner` shows up to three tabs, each only while it has items, or `All clear`. A closed row reads icon, title, task, how it stands, button, X. One row opens at a time, in place, and a lone item opens by itself.
+- `captain-row-buttons` names the next step on each Needs you row: `Ship`, `Review`, `Answer`, `Start` or `Resume`, `View`, `Open`, `Retry`.
+- `captain-answer` answers from the banner, the Overview or `ask resolve`, and tells the Captain.
+- `captain-plan` shows a plan in a `Plan` side-panel tab and takes Approve, Request changes with feedback, or Hold.
+- `captain-steps` walks guided steps one at a time and answers with their outcomes.
+- `captain-dismiss` takes any item off the banner; `captain-snooze` hides it until a time.
+- `captain-ship` ships a ready change from its row, or all of them with `Ship <n> ready`. <!-- unverified: needs a pull request on GitHub -->
+- `captain-stray-press` drops the second press of a double tap, and a press just after rows moved.
+
+Crew and tasks:
+
+- `captain-overview` has `Needs you`, `Tasks`, `Routines` and `Drive` sections. Tasks are grouped by who acts next: `Working`, `With the Captain`, `Ready to ship`, `Stopped`, `Not started`, `Parked follow-ups` (folded). A task in Needs you is listed only there.
+- `captain-adopt` brings an existing thread into the crew from its menu or `dispatch --thread`.
+- `captain-tell` steers crew, and adds rules to `CREW.md`.
+- `captain-stopped` leaves crew the user stopped alone until the user continues it.
+- `captain-split` opens crew beside the Captain on desktop, from Overview, Running and the crew menu.
+- `captain-reports` posts crew milestones and reports, and wakes the Captain on a report.
+
+Kept in the background:
+
+- `captain-drive` lists Drive files as cards and reads and writes them from the CLI.
+- `captain-routines` runs scheduled messages, from Overview or the CLI. A new Captain starts with four default ones.
+- `captain-settings` edits each role's model ladder and each Captain's icon.
+- `captain-maintenance` freezes task writes on the whole server, and recovers after.
+- `captain-instructions` gives Captains and crew their text and skills, and sends live threads a diff when a plugin update changes it.
+- `captain-check` wakes a Captain for crew stalled 15 minutes and restarts rate-limited crew on the next rung. <!-- unverified: needs a 15-minute wait or a real rate limit -->
 
 ## How to get to it (user POV)
 
-- **Start a Captain:** run `bb captain new --name <name> --repo <project>`, or, with GTD Sidebar and two or more projects in view, choose `New Captain directing <project>` (the anchor glyph) on a project group header. Headless Chrome shows that button without hover.
-- **A Captain's thread:** choose its sidebar row, which leads with the Captain glyph. The Needs you banner sits above the composer.
-- **Overview:** choose `Overview` in the banner's `All clear` line, or the side panel's `Show overview panel` tab button (open the panel with bb's `Show right panel (Ctrl + \)` button in the thread header).
-- **Adopt:** right-click any non-Captain thread row, or focus it and press `Shift+F10`, or open the thread header's `Thread actions` menu, then choose `Adopt into Captain…`. The item appears only while a live Captain exists.
-- **Settings:** open **Settings → Plugins → Captain** (`/settings/plugins/captain`) for **Crew models** and **Captain icons**. Captain has no plugin settings schema: `"$TB" plugin config captain --json` prints `"schema": {}`.
-- **CLI:** use `bb captain --help`, which lists `new`, `archive`, `repo add|remove`, `drive read|write`, `dispatch`, `verdict`, `tell`, `ask`, `ask resolve`, `ask show`, `status`, `routine add|list|show|update|pause|resume|run|remove` and `icon`. Every command takes `--json`. A success prints `{ ok, results: [{ id, ok, state, … }] }`, except `status`, which prints `{ ok, cursor, counts, rows }`. A refusal exits 1 and prints `{"ok":false,"error":{"code":"refused",…},"blockers":[{"reason","fix"}]}` on stdout and the same blockers as text on stderr. `routine fire` is left out of the list and only the automation calls it, though `routine fire --help` still prints.
+- **Start a Captain:** choose `New Captain` in the sidebar rail's `More` menu, or run `bb captain new --name <name> --repo <project> [--team <key> | --unbound]`.
+- **Its thread:** choose its row on the sidebar's `Captains` shelf. While its crew waits on a question, the row sits on `Next Action` instead.
+- **Overview:** choose the `Overview` icon in the banner, `Overview` under the thread header while the side panel is closed, or the side panel's `Show overview panel` button. On a phone, where the banner has no icon, use the header.
+- **Crew:** choose `<n> crew` under the Captain's header, or the clock or arrow on a Running or Overview row. A crew thread's `Back to <Captain>` returns.
+- **Adopt, Hide:** right-click a row, focus it and press `Shift+F10`, or open the header's `Thread actions`. `Adopt into Captain…` is on ordinary threads while a Captain is live; `Hide` and `Unhide` are on Captains.
+- **Settings:** `/settings/plugins/captain`, sections `Task links` (not on a phone or in the native apps), `Crew models` and `Captain icons`.
+- **CLI:** `bb captain --help` lists every command, and `bb captain <command> --help` its options. Add `--json` for `{ ok, results }`, or `{ ok: false, error, blockers }` with exit 1.
 
 ## Driving it with agent-browser
 
 Preconditions:
 
-- The doctor passes with `--plugin captain --plugin scott-tasks --plugin gtd-sidebar`. Captain refuses `new` and `repo add` while Tasks (`scott-tasks`) does not answer, and refuses `routine add` while bb's built-in Automations does not answer. Without Push notifications, `new` prints a warning and continues. <!-- unverified: from source; these refusals need Tasks or Automations stopped -->
-- **`bb captain new` itself is paid and writes the server's home directory.** `new` (and the sidebar dialog's `Start Captain`, which runs the same server path) spawns the thread with provider `claude-code` and permission mode `full` fixed in code, sends its first message at once, runs `mkdir -p $HOME/Captains`, and makes the test `Captains` project point at it. A rerun that converges runs the same steps, so it is not free either. Never run `new` or a filled `Start Captain` in a verification run.
-- **Use the seeded stand-in Captain instead (test only, not `bb captain new`).** It is a fake-provider thread registered straight into Captain's test database, so every turn sent to it is free. Steps marked **(stand-in)** were driven against it on bb 0.50.1. Register the fake agent first ([SKILL.md](../SKILL.md) **Free agent turns**), write `ready` into `$EV/reply.md`, then:
+- **Doctor.** It passes with `--plugin captain --plugin scott-tasks --plugin gtd-sidebar`.
+- **Nothing here reaches the user's Linear or costs a turn.** The instance holds no Linear or provider login. `bb captain new` always starts on Claude Code, whose first turn fails as not logged in, and setup then moves the Captain to a local agent. If a login was provisioned on this instance, skip `new`.
+- **Local agent.** Register linear-agent's scripted agent as in [SKILL.md](../SKILL.md) **Free agent turns**, with these values. It answers `Done: <last line>`; a last line of `[slow 60]` keeps the turn running and `[ask]` asks the user a question.
 
   ```bash
-  FAKE=acp-verify-fake
-  FX="$BB_THREAD_STORAGE/verify/$RUN-fixtures"; mkdir -p "$FX/Captains"
-  for n in alpha beta; do git init -q "$FX/verify-$n" && git -C "$FX/verify-$n" commit -q --allow-empty -m init
-    "$TB" project create --name "verify-$n" --root "$FX/verify-$n" --json | jq -r '.project.id // .id'; done   # <alpha-id>, <beta-id>
-  "$TB" project create --name verify-Captains --root "$FX/Captains" --json | jq -r '.project.id // .id'   # <home-id>
-  "$TB" thread spawn --project <alpha-id> --provider "$FAKE" --title "Alpha fixture one" --prompt hello --json | jq -r '.thread.id // .id'   # <alpha-one-id>
-  "$TB" thread spawn --project <beta-id> --provider "$FAKE" --title "Beta fixture one" --prompt hello --json | jq -r '.thread.id // .id'
-  "$TB" thread spawn --project <home-id> --environment "$FX/Captains" --provider "$FAKE" --permission-mode full --pinned \
-    --title verify-captain --prompt "You are a test Captain. Reply ready." --json | jq -r '.thread.id // .id'   # <captain-id>
-  "$TB" thread show <captain-id> --json | jq -r .thread.status          # wait until idle: the first fake turn has finished
-  D="$INST/data/thread-storage/<captain-id>"; mkdir -p "$D"; : > "$D/CAPTAIN.md"; : > "$D/CREW.md"; : > "$D/NOTES.md"   # the Drive new would create
-  "$TB" plugin disable captain
-  P="$INST/data/plugins/captain"; mkdir -p "$EV/captain-db-before"
-  for f in data.db data.db-wal data.db-shm; do [ -e "$P/$f" ] && cp -p "$P/$f" "$EV/captain-db-before/"; done   # not data.db.bak-*
-  NOW=$(($(date +%s)*1000))
-  sqlite3 "$P/data.db" "INSERT INTO captains (thread_id, name, home_project_id, created_at) VALUES ('<captain-id>', 'verify-captain', '<home-id>', $NOW);
-    INSERT INTO notices (key, first_seen, sent_at) VALUES ('title-suffix:<captain-id>', $NOW, $NOW);"
-  "$TB" plugin enable captain
-  "$TB" captain repo add <alpha-id> --captain <captain-id> --json      # Captain's own link path: state added, creates a Tasks project
-  for n in Implement Review; do "$TB" tasks preset create --name $n --provider "$FAKE" --model acp-default --reasoning medium --permission full --json; done
+  {id: "verify-script", displayName: "verify script (local, no model)",
+   command: "<repo root>/plugins/linear-agent/scripts/fake-agent.mjs", env: {FAKE_AGENT_LOG: "<$EV>/script-agent.jsonl"}}
   ```
 
-  - These are the rows `new` writes (`captains`, its `title-suffix` notice, and `captain_repos` through `repo add`). Every thread Captain can message (the Captain and both fixture threads) runs on the fake provider. The `Implement` and `Review` presets exist only so adopt and `dispatch --dry-run` stop refusing `Tasks has no Implement preset`; `new` would create them on `claude-code`.
-  - **What the stand-in lacks.** `thread spawn` cannot set `pluginMetadata.captain` or `originPluginId`, which only Captain's own spawn sets. So the stand-in gets no Captain instructions (`captain.md`, `CAPTAIN.md`, skills), its sidebar row shows no Captain icon, and Settle and Snooze stay enabled on it. Steps that need those stay marked.
-  - **Restore.** Remove routines while the Captain is live, run `captain archive`, then `plugin disable captain`, delete `data.db-wal` and `data.db-shm`, copy the backed-up files back, and `plugin enable captain`. Delete the presets (`"$TB" tasks preset delete <id>`), the three projects, and `$FX`. Delete the Tasks projects `repo add` made through the RPC, since the CLI has none: find each id with `"$TB" tasks project list --json`, then `"$TB" plugin rpc call scott-tasks deleteProject --input-file <file holding {"projectId":"<id>","force":true}> --json`, which prints `{"ok":true,"deleted":true}`.
+- **Projects and helpers.** Load the helpers in every later shell, after `current.env`:
 
-- **Every `"$TB" captain` call needs `--captain`.** `"$TB"` strips the `BB_*` environment, so the call has no calling thread. Without the flag Captain refuses with `not run from a bb thread; fix: run it in the Captain thread, or pass --captain <thread-id>`, and with a name or id that is not a live Captain, `no live Captain is "<value>"`. `new`, `ask resolve` and `ask show` take no `--captain`. The name works in place of the id (`--captain verify-captain`).
+  ```bash
+  FX="$BB_THREAD_STORAGE/verify/$RUN-fixtures"; mkdir -p "$FX"
+  for n in alpha beta; do git init -q "$FX/verify-$n" && git -C "$FX/verify-$n" commit -q --allow-empty -m init
+    "$TB" project create --name "verify-$n" --root "$FX/verify-$n" --json >/dev/null; done
+  cat > "$EV/captain.sh" <<'SH'
+  FX="$BB_THREAD_STORAGE/verify/$RUN-fixtures"; D="$INST/src/plugins/scott-tasks"
+  B='[data-testid="captain-needs-you"]'; O='[data-testid="captain-overview"]'   # banner, Overview
+  ab() { agent-browser --session "$RUN" "$@"; }
+  cap() { "$TB" captain "$@" --captain verify-captain; }
+  ask() { "$TB" captain ask show "$1" --json | jq -c '.results[0] | {state, answer, feedback, answeredBy}'; }
+  as() { .agents/skills/verify-bb-plugins/scripts/as-thread.sh "$@"; }           # as <thread> <cwd> <bb args…>
+  menu() { ab focus "[data-gtd-row=\"$1\"] a[data-sidebar-thread-id]"; ab press Shift+F10; ab find role menuitem click --name "$2"; }
+  SH
+  . "$EV/captain.sh"
+  ```
 
-- **Refusals before any change (free).** `new` checks everything before it writes or spawns, so these are safe: `"$TB" captain new --name verify-refuse --json` refuses with `a Captain directs at least one repo`; `"$TB" captain new --name verify-refuse --repo verify-nope --json` refuses with `no bb project is "verify-nope"`; `"$TB" captain new --json` fails `missing required options: --name`. Each exits 1. Never add a valid `--repo` to a check: that starts a Captain.
-- **CLI with no Captain (free).** `"$TB" captain status` refuses with `not run from a bb thread`. `"$TB" captain status --all --captain verify-nope`, `routine list`, `drive read` and `icon` with that `--captain` refuse with `no live Captain is "verify-nope"`. `"$TB" captain ask show a1 --json` and `"$TB" captain ask resolve a1 --answer Red --json` refuse with `no ask a1`.
+- **Without Linear (free).** Run this before the next step, which would let it start a Captain: `"$TB" captain new --name verify-captain --repo verify-alpha` refuses and says how to connect Linear, and Captain settings shows the same alert above Crew models.
+- **Stand-in Linear.** Load scott-tasks with the fixture its own conformance check uses. It answers in memory as one team, `OPS`, with tasks `OPS-1` to `OPS-3`:
 
-- **Start and converge (`captain-new-cli`).** <!-- unverified: `new` and its converge both spawn or touch a claude-code Captain and write ~/Captains --> `"$TB" captain new --name verify-captain --repo <alpha-id> --json | jq '.results[0] | {id, state, homeProjectId, repos, warnings}'` prints state `started`; a rerun prints `exists` with the same id. `"$TB" captain drive read CREW.md --captain <captain-id>` exits 0 with empty output **(stand-in)**.
-- **Not a Captain (free).** Open a fixture thread with `agent-browser --session "$RUN" open "$URL/threads/<alpha-one-id>"`; bb redirects to `/projects/<alpha-id>/threads/<alpha-one-id>`. `agent-browser --session "$RUN" eval 'JSON.stringify({banner: !!document.querySelector("[data-testid=captain-needs-you]"), allClear: document.body.innerText.includes("All clear"), overview: !!document.querySelector("[data-testid=captain-overview]")})'` prints all three `false`, also while a Captain is live. `agent-browser --session "$RUN" find role button click --name "Show right panel (Ctrl + \\)"` opens the side panel on bb's `New tab` with no `Show overview panel` button; close it with `Hide right panel (Ctrl + \)`. With no live Captain, the row menu (focus the row link, `press Shift+F10`, `snapshot -i -c -s '[role=menu]'`) lists `Settle`, `Snooze until tomorrow`, `Open in split`, `Copy link`, `Pin`, `Mark unread` (`Mark read` on a thread with an unread reply), `Notifications, All activity`, `Rename`, `Regenerate title` and `Delete`, and no `Adopt into Captain…`. With a live Captain it gains `Adopt into Captain…` above `Delete` **(stand-in)**.
-- **Sidebar lead and stays open.** <!-- unverified: needs a Captain started by `new`; the stand-in has no originPluginId, so its row shows no icon and Settle/Snooze stay enabled --> Run `agent-browser --session "$RUN" open "$URL"` and `agent-browser --session "$RUN" wait --text "verify-captain" --timeout 20000`. Then run `agent-browser --session "$RUN" get attr '[data-gtd-row="<captain-id>"] [data-captain-icon]' data-captain-icon`, which prints `default`. That element's `aria-label` is `Captain`. Open its menu with `agent-browser --session "$RUN" focus '[data-gtd-row="<captain-id>"] a[data-sidebar-thread-id]'` and `agent-browser --session "$RUN" press Shift+F10`, then `agent-browser --session "$RUN" snapshot -i -c`: `Settle` and `Snooze until tomorrow` are disabled, with `Captain threads stay open`. The row's park buttons are disabled too. Press `Escape`. The menu never lists `Adopt into Captain…` on a Captain's own row **(stand-in)**.
-- **Banner, empty (stand-in).** Run `agent-browser --session "$RUN" open "$URL/threads/<captain-id>"` (bb redirects to `/projects/<home-id>/threads/<captain-id>`) and `agent-browser --session "$RUN" wait --text "All clear" --timeout 20000`. The composer card `section[aria-label="captain"]` shows `All clear` and a button `Overview`. The empty banner has no `[data-testid="captain-needs-you"]`; that element appears only while an item is queued.
-- **Ask fixture (stand-in).** Run `"$TB" captain ask "Pick a fixture colour" --kind improve --option Red --option Blue --detail "A verify fixture; nothing depends on it." --captain <captain-id> --json | jq -r '.results[0].id'` and record `<ask-id>`, such as `a1`; the result has state `open`. An `improve` ask needs no task. A `decision` ask needs `--task` and two options, and a `ship` ask is refused here.
-- **Banner with an ask (stand-in).** On the Captain thread, run `agent-browser --session "$RUN" wait --text "Pick a fixture colour" --timeout 15000` and `agent-browser --session "$RUN" snapshot -c -s '[data-testid="captain-needs-you"]'`. A lone ask is open: tab `Needs you 1`, heading `Pick a fixture colour`, the detail line, buttons `Red Recommended` and `Blue`, `Other…`, and `Remind me later` (it reads `Later`). With a second ask both are rows, such as `Pick a fixture colour 2 options`; click one to open it. In the sidebar, `agent-browser --session "$RUN" get attr '[data-gtd-row="<captain-id>"] [data-gtd-needs-you]' data-gtd-needs-you` prints `1`, and its `aria-label` is `1 needs you`. `"$TB" captain status --captain <captain-id> --json` shows `counts.ask` `1` and a row `{"id":"<ask-id>","state":"ask","note":"Pick a fixture colour",…}`.
-- **Later and Dismiss (stand-in).** Run `agent-browser --session "$RUN" find role button click --name "Remind me later"`, then `agent-browser --session "$RUN" find role menuitem click --name "In 1 hour"`. The ask leaves and a chip `1 snoozed: open the list` stands beside the tabs; it opens Overview's Snoozed list, with `Unsnooze`. A reload keeps it. `captain status` still lists the ask with state `ask`. `Dismiss` in the same menu closes the ask: `ask show` reports state `dismissed`, and the Captain thread receives `[captain] <ask-id> dismissed · <ask text>`.
-- **Updates and blockers (stand-in).** `"$TB" captain post "The sweep is done" --kind result --detail "Removed 3 files." --captain <captain-id> --json` adds an `Updates 1` tab; opening its row dims it from then on. `--kind blocker` puts the note in Needs you with `Got it`, which takes it away.
-- **Answer (stand-in).** With a fresh ask on show, run `agent-browser --session "$RUN" find role button click --name "Red Recommended"`. The row keeps its place and reads `Sending…`, then leaves; with nothing else the banner returns to `All clear`. The Captain thread receives `[captain] <ask-id> answered "Red" · <ask text>`. `"$TB" captain ask show <ask-id> --json` shows `state` `answered`, `answer` `Red`, `answeredBy` `user` and `delivered` `true`.
-  - CLI twin: `"$TB" captain ask resolve <ask-id> --answer Blue --json` on a fresh ask prints the same shape. On an answered ask, the same answer again succeeds unchanged, and a different `--answer` is refused with `<ask-id> was already answered "Red"`.
-  - Typed answer: `agent-browser --session "$RUN" find role button click --name "Other…"` swaps the options for textbox `Your answer`, a disabled `Send` and `Cancel`. Run `agent-browser --session "$RUN" find role textbox fill "Green" --name "Your answer"` and `agent-browser --session "$RUN" find role button click --name "Send"`; `ask show` reports `answer` `Green`.
-- **Overview (stand-in).** In the empty banner, run `agent-browser --session "$RUN" find role button click --name "Overview"` and `agent-browser --session "$RUN" wait '[data-testid="captain-overview"]' --timeout 15000`. Then run `agent-browser --session "$RUN" snapshot -i -c -s '[data-testid="captain-overview"]'`. It lists regions `Needs you`, `Tasks`, `Routines` and `Drive`, with toggles named by section and count (`Needs you 0`, `Tasks 0`, `Routines 0`, `Drive 3`), two `New routine` buttons while the list is empty, `Open the Drive folder`, and cards `Open CAPTAIN.md`, `Open CREW.md` and `Open NOTES.md`, each reading `Empty`. Needs you reads `Nothing needs you.` (asks deferred with Later are not counted), and Tasks reads `No open tasks in this Captain's repos.` until a task exists.
-- **Collapse persists (stand-in).** Run `agent-browser --session "$RUN" click 'section[data-section="drive"] button[data-overview-toggle]'`. A by-name click would also match `Open the Drive folder`. Its `aria-expanded` turns `false`, and `agent-browser --session "$RUN" eval 'localStorage.getItem("captain:overview:<captain-id>")'` returns `{"needs":false,"tasks":false,"routines":false,"drive":true}`. Reload: the panel reopens on Overview with Drive still collapsed. Run the same click again to restore.
-- **Overview by default (stand-in).** The panel's tab buttons are `Show thread info panel`, `Show overview panel` and `Show source control panel`; the selected one has `aria-pressed="true"`. Click `Show thread info panel`, then `Hide right panel (Ctrl + \)` and `Show right panel (Ctrl + \)`: the panel reopens with `Show overview panel` pressed, not Info. On a non-Captain thread it opens on `New tab`.
-- **Drive (stand-in).** Run `"$TB" captain drive write NOTES.md --content "verify note" --captain <captain-id> --json`, which prints state `written` and `bytes` `11`. Open the Captain thread's Overview: the `Open NOTES.md` card shows `verify note` (`wait --text "verify note" --timeout 30000`; the Drive is rescanned on an interval, so a card already on screen may lag). Read it back with `"$TB" captain drive read NOTES.md --captain <captain-id>`, which prints `verify note`. `agent-browser --session "$RUN" find role button click --name "Open NOTES.md"` opens a side-panel tab `NOTES.md` showing the text in an editor; close it with `Close NOTES.md`.
-- **New routine (UI) (stand-in).** Run `agent-browser --session "$RUN" click 'section[data-section="routines"] button[aria-label="New routine"]'`. While the list is empty, a second `New routine` button sits in the empty state, so a by-name click is ambiguous. Form `[data-testid="captain-routine-form"]` opens with focus in `Name`; it has textboxes `Name` and `Instruction`, comboboxes `Schedule` (`Every weekday at 9:00 AM`) and `Time zone`, a disabled `Create routine`, and `Cancel`.
-  - `[data-testid="captain-routine-words"]` reads `When to run · Every weekday at 9:00 AM (<browser time zone>)`.
-  - Fill it with `agent-browser --session "$RUN" find label "Name" fill "verify-routine"` and `agent-browser --session "$RUN" find label "Instruction" fill "Reply with the single word ready."`.
-  - Run `agent-browser --session "$RUN" find role button click --name "Create routine"` and `agent-browser --session "$RUN" wait --text "verify-routine"`. The section shows `Routines 1`, an expanded row button `verify-routine Every weekday at 9:00 AM · next <date>`, switch `verify-routine: active`, `Instruction`, `When to run`, `Next run …`, `Last runs` (`None yet · a new routine waits for its time`), and buttons `Pause`, `Test run · starts agent`, `Edit` and `Delete`.
-  - Second view: `"$TB" captain routine list --captain <captain-id> --json | jq '.results[] | {id, state, name, automationId}'` shows state `active`. Record `<routine-id>`, such as `r1`. The routine is now armed for the next weekday 9:00, so delete it in this run.
-- **Pause and resume (stand-in).** Run `agent-browser --session "$RUN" find role switch click --name "verify-routine: active"` and `wait --text "Paused"`. The switch becomes `verify-routine: paused` and the row reads `verify-routine Paused`. `"$TB" captain routine list --captain <captain-id> --json | jq -c '.results[] | {state, enabled}'` prints `{"state":"paused","enabled":false}`. Run `agent-browser --session "$RUN" find role switch click --name "verify-routine: paused"` to resume.
-- **Test (stand-in, free only on the fake Captain).** Click `agent-browser --session "$RUN" find role button click --name "Test run · starts agent"`. The button reads `Running…`, then the section shows `Last run <time> · Test · Sent` and `Test sent · the Captain is running it, for real`. The Captain thread receives `[captain] routine <routine-id> "verify-routine" · test` followed by the instruction. `"$TB" captain routine show <routine-id> --runs --captain <captain-id> --json` lists a run with `trigger` `test` and `status` `sent`. On a real Captain this is a paid turn.
-- **Edit (stand-in).** Run `agent-browser --session "$RUN" find role button click --name "Edit"` and `agent-browser --session "$RUN" wait '[data-testid="captain-routine-form"]'`. Form `Edit verify-routine` opens. Run `agent-browser --session "$RUN" find label "Name" fill "verify-routine-2"` and `agent-browser --session "$RUN" find role button click --name "Save"`. The row is renamed, and `"$TB" captain routine show <routine-id> --captain <captain-id> --json` shows the new name.
-- **Delete (stand-in).** Run `agent-browser --session "$RUN" find role button click --name "Delete"`. Group `Delete verify-routine-2?` shows `Delete routine` and `Cancel`. Run `agent-browser --session "$RUN" find role button click --name "Delete routine"`: the row leaves, and `"$TB" captain routine list --captain <captain-id>` prints `verify-captain Captain has no routines`.
-- **Routines (CLI) (stand-in).** Write an instruction file with `printf 'Reply ready.\n' > "$FX/routine.md"`, then:
-  - Run `"$TB" captain routine add --name verify-cli --in 2h --prompt-file "$FX/routine.md" --paused --captain <captain-id> --json`. State is `added`, `enabled` is `false`, `when` reads `Once, <date>`, and `automationId` is set.
-  - Run each of these and read `.results[0].state`:
+  ```bash
+  bun build plugins/scott-tasks/test/conformance.ts --target=node --external zod --external @get-bb/plugin-sdk --outfile="$D/probe.js"
+  cp plugins/scott-tasks/server.ts "$D/conformance-base.ts"
+  cat > "$D/server.ts" <<'TS'
+  import plugin from "./conformance-base";
+  import { isolated } from "./probe.js";
+  export default (bb: Parameters<typeof plugin>[0]) => plugin(isolated(bb));
+  TS
+  "$TB" plugin reload scott-tasks
+  ```
 
-    ```bash
-    "$TB" captain routine show verify-cli --runs --captain <captain-id> --json      # paused
-    "$TB" captain routine resume verify-cli --captain <captain-id> --json           # active
-    "$TB" captain routine pause verify-cli --captain <captain-id> --json            # paused
-    "$TB" captain routine update verify-cli --name verify-cli-2 --captain <captain-id> --json   # updated
-    "$TB" captain routine remove verify-cli-2 --captain <captain-id> --json         # removed
-    ```
+- **A Captain on the local agent.** `/context` is answered without a model, so it takes the thread from `error` to `idle`, which `switch-model` needs:
 
-  - Refusals, each exit 1: `--cron "*/5 * * * *"` gives `schedule.cron: runs 5 minutes apart; a routine runs at most every 15 minutes`; a duplicate name gives `routine <id> is already named "<name>"`; no `--cron`, `--in` or `--at` gives `a routine needs a schedule`.
-  - Before `remove`, bb's Automations page (`$URL/plugins/automations/automations`) lists `Captain verify-captain · verify-cli-2`; after `remove` it is gone. bb has no `automations` CLI command.
-- **New Captain from the sidebar (`captain-new-sidebar`).** Run this before Adopt, while the alpha and beta groups are both in view; adopting alpha's only thread nests it under the Captain.
-  - Run `agent-browser --session "$RUN" open "$URL"`, `agent-browser --session "$RUN" find role button click --name "New Captain directing verify-beta"`, and `agent-browser --session "$RUN" wait --text "Start Captain"`.
-  - The dialog `New Captain` reads `A long-lived thread that directs crew threads across the repos you pick.` It has textbox `Name` (placeholder `Plugins`), a `Repos` fieldset with one checkbox per bb project in view (other runs' fixture projects included), `verify-beta` checked and the rest unchecked, and buttons `Cancel`, `Start Captain` and `Close`. A project that holds a live Captain, such as the stand-in's `verify-Captains`, is left out **(stand-in)**.
-  - Run `agent-browser --session "$RUN" find role button click --name "Start Captain"` with an empty name: `Name the Captain.` appears. Run `agent-browser --session "$RUN" find role checkbox click --name "verify-beta"` and submit again: `Pick at least one repo.` appears below the list, and `Name the Captain.` stays. Both checks run in the browser, so neither submit reaches Captain. Close with `agent-browser --session "$RUN" find role button click --name "Cancel"`; the dialog leaves.
-  - **Converge.** <!-- unverified: a filled submit runs `new` on the server, which writes ~/Captains and the claude-code presets even when it converges --> Re-check `verify-beta`, fill the name with `agent-browser --session "$RUN" find role textbox fill "verify-captain" --name "Name"`, then `agent-browser --session "$RUN" find role button click --name "Start Captain"` and `agent-browser --session "$RUN" wait --url "**/threads/<captain-id>" --timeout 20000`. The URL is the existing Captain's, and `"$TB" captain repo remove verify-beta --captain <captain-id> --json` reports state `removed`, which proves beta was added. With no live Captain of that name it starts one **(paid)**. Never fill the name in a verification run.
-- **Adopt (stand-in).** The adoptee must run on the fake provider. Open the menu on the alpha fixture row: run `agent-browser --session "$RUN" focus '[data-gtd-row="<alpha-one-id>"] a[data-sidebar-thread-id]'` and `agent-browser --session "$RUN" press Shift+F10`.
-  - Run `agent-browser --session "$RUN" find role menuitem click --name "Adopt into Captain…"`, then `agent-browser --session "$RUN" wait --text "Adopt into Captain" --timeout 10000`.
-  - The dialog reads `The thread joins the Captain's crew on a task, as bb captain dispatch --thread does.` It shows combobox `Task` (`New task from the thread's title`), textbox `Title` (`Alpha fixture one`) and combobox `Role` (`Implement`; options `Implement`, `Review`), plus `Captain` and `Repo` only when there are several.
-  - Run `agent-browser --session "$RUN" find role button click --name "Adopt"` and `agent-browser --session "$RUN" wait --text "Adopted into" --timeout 15000`. The dialog reads `Adopted into verify-captain as Implement on <KEY> (new task). contract on first tell`; record `<KEY>` (Tasks derives the prefix from the project name, such as `VERIFYCAP2-1`), then run `agent-browser --session "$RUN" find role button click --name "Done"`.
-  - Second view: `"$TB" thread show <alpha-one-id> --json | jq .thread.parentThreadId` prints `<captain-id>`. The alpha row now nests under the Captain's row, so open the thread and its header menu instead: `agent-browser --session "$RUN" find role button click --name "Thread actions"` shows `Adopt into Captain… Already a Captain's crew`, disabled.
-  - Overview → Tasks lists link `<KEY> Alpha fixture one` and button `Open <KEY>'s Implement thread, idle`. Adopting an idle thread starts no turn on it, but bb wakes the Captain with `[bb system] @thread:<alpha-one-id> is now a child of this thread.`, which is a paid turn on a real Captain.
-- **Dispatch dry run (stand-in).** Run `"$TB" captain dispatch <KEY> --role Review --dry-run --captain <captain-id> --json`. With no ready Account Pooler account it reports state `refused` with `no rung of Review's ladder can start now: …`. Add `--rung 1` to skip the pool: state is `planned`, with `preset` `Captain Review · 1`, `rung` `1`, `providerId`, `model`, `reasoningLevel` and `baseBranch`; nothing is spawned and no preset is created. A real dispatch spawns a crew turn on the ladder's provider **(paid)**.
-- **Tell (stand-in, free only on fake crew).** Run `"$TB" captain tell <KEY> --message "verify tell" --captain <captain-id> --json`: state `told`, `contractSent` `true`. The crew thread receives `[bb message from thread:<captain-id>]`, the crew contract (`You are now crew for the "verify-captain" Captain, as the Implement thread on task <KEY>. …`, then `# Role: Implement`), and the message. Then `"$TB" captain tell --all --rule --message "verify rule" --captain <captain-id> --json` reports `CREW.md` `appended` and the idle crew thread `queued`; `drive read CREW.md` prints `- verify rule`. The next `tell` reports `rulesSent` `1`, and its message starts `Rules from the "verify-captain" Captain that you have not received yet, now in CREW.md.`
-- **Crew models (`captain-crew-models`, free).** Run `agent-browser --session "$RUN" open "$URL/settings/plugins/captain"` and `agent-browser --session "$RUN" wait --text "Crew models"`. Regions `Implement ladder` and `Review ladder` each read `default`. Each row shows `Rung N`, a picker button `Provider, model and reasoning` (such as `Opus 5.5 High`), and buttons `Move rung N up`, `Move rung N down` and `Remove rung N`; the first rung's up and the last rung's down are disabled.
-  - Run `agent-browser --session "$RUN" snapshot -i -c -s 'section[aria-label="Implement ladder"]'` and click its `Add rung` ref. The label turns `custom`, a copy of the last rung is appended, and a `Reset to default` button appears in the region.
-  - Reload and wait for `Crew models`: it is still `custom` with the added rung. At 6 rungs `Add rung` is disabled. Remove rungs down to one with `find role button click --name "Remove rung <n>"` from the highest: on a single rung, its up, down and Remove buttons are all disabled.
-  - Run `agent-browser --session "$RUN" find role button click --name "Reset to default"` to restore; the label reads `default` again, also after a reload.
-- **Captain icons (`captain-icons`).** With no live Captain, section `Captain icons` reads `No live Captains yet.` (free). With one, it lists `verify-captain` with label `default`, textbox `Icon name for verify-captain`, `Set icon` and `Upload image` **(stand-in)**.
-  - Run `agent-browser --session "$RUN" find role textbox fill "Star" --name "Icon name for verify-captain"`, then `agent-browser --session "$RUN" find role button click --name "Set icon"`. The label reads `Star` and a `Use default` button appears. `"$TB" captain icon --captain <captain-id> --json | jq -c .results[0].icon` prints `{"kind":"icon","name":"Star"}` **(stand-in)**. On Home the row's `data-captain-icon` is `icon`. <!-- unverified: the stand-in's row draws no Captain lead -->
-  - Fill `NotAnIcon` the same way and click `Set icon`: `Unknown icon: bb has no icon named NotAnIcon.` appears and the stored icon stays `Star` **(stand-in)**.
-  - Run `agent-browser --session "$RUN" upload 'input[aria-label="Image for verify-captain"]' <png>`. The label reads `image`, and the CLI reports `{"kind":"image","bytes":<n>}` **(stand-in)**.
-  - Run `agent-browser --session "$RUN" find role button click --name "Use default"` to restore; the CLI reports `{"kind":"default"}`. CLI twins **(stand-in)**: `"$TB" captain icon --captain <captain-id>` (state `current`), `"$TB" captain icon Target --captain <captain-id>` (state `set`, with `note: the name was not checked against bb's icon set; …`), `--clear` (state `cleared`), and `"$TB" captain icon ./x.png --captain <captain-id>`, which is refused with `"./x.png" looks like a file; the CLI sets icon names only`.
-- **Other CLI (stand-in).** Run `"$TB" captain repo add <beta-id> --captain <captain-id> --json` (state `added`, note `created Tasks project <KEY> for verify-beta`); a second run reports `exists`. `"$TB" captain repo remove <beta-id> --captain <captain-id> --json` reports `removed`. Removing the only repo is refused with `<KEY> is this Captain's only repo`. `"$TB" captain status --captain <captain-id>` prints a counts line such as `2 asks · 1 idle · cursor c_…` and one row per item (`no crew or asks · cursor c_0` when empty); `--all` prints the same here. `verdict --ship` opens a ship ask and needs a passed review with `--head` on a real branch. <!-- unverified: verdict not driven -->
-- **Archive (stand-in).** First remove any routine still listed (`"$TB" captain routine list --captain <captain-id>`, then `routine remove`): routine commands need a live Captain. Then run `"$TB" captain archive --captain <captain-id> --json`. Results list `<alpha-one-id>` as `released` and the Captain as `archived`.
-  - `"$TB" thread show <captain-id> --json | jq .thread.archivedAt` prints a timestamp, and `"$TB" thread show <alpha-one-id> --json | jq -c '.thread | {parentThreadId, parentNotifications}'` prints `{"parentThreadId":null,"parentNotifications":"off"}`. `captain status --captain <captain-id>` now refuses with `no live Captain is "<captain-id>"`.
-  - The archived thread shows no `All clear`, no banner and no `Show overview panel` button, and Captain icons reads `No live Captains yet.` again.
-- **Instructions (`captain-instructions`).** These reach the agent session, not the UI. Open them with `agent-browser --session "$RUN" find role button click --name "Agent Instructions"` (sidebar), then `agent-browser --session "$RUN" find role button click --name "Plugin prompts"`; the URL is `/plugins/agent-instructions/instructions/prompts`. Choose `agent-browser --session "$RUN" find role button click --name "Captain 27 files"` (the count is this build's; match the snapshot's `Captain <n> files`): it lists no tools, `PROMPTS` with `adopted.md`, `answer.md`, `captain.md`, `crew.md`, `drive-truncated.md`, `fallback-blocked.md`, `fallback-restarted.md`, `first-turn.md`, `instructions-changed.md`, `report.md`, `roles/implement.md`, `roles/review.md`, `routine.md`, `rule-tell.md`, `rules-unseen.md` and `stall.md`, and `SKILLS` with `captain-brief`, `captain-review-lenses`, `captain-review-loop`, `captain-routines` and `captain-ship`.
-  - Crew delivery **(stand-in)**: after the first `tell`, `sqlite3 -readonly "$INST/data/plugins/captain/data.db" "select thread_id, spec from served_instructions"` holds a row for the adopted thread whose spec starts `{"kind":"crew","captain":"verify-captain",`. Captain delivery needs `pluginMetadata.captain`, which only `new` sets. <!-- unverified: needs a Captain started by `new` -->
-- **Live notices (`captain-live-notices`).** The unseen-rules part is the Tell step above **(stand-in)**. <!-- unverified: notices for an edited CAPTAIN.md or role file need a Captain started by `new`, or an edit to the plugin's instruction files; no rung left needs a rate-limited crew thread -->
-- **Not cheaply reachable.** The background check's stall wake (a crew thread idle and owing a report for 15 minutes), the rate-limit fallback (a real provider rate limit), health items in the banner (an errored Captain or an undelivered answer), and ship asks (a passed review with `--head`) all need crew turns or external failures. On the stand-in a `tell` sets a report due, so after 15 idle minutes the check would wake the fake Captain for free; a fallback restart spawns on the ladder's next rung, which is `claude-code` or `codex` by default. <!-- unverified: stall wake not waited for -->
-- **Proof.** Capture before and after each mutation with `agent-browser --session "$RUN" screenshot "$EV/captain-<state>.png"`, and the relevant snapshot (`-s '[data-testid="captain-needs-you"]'`, `-s '[data-testid="captain-overview"]'`, or the settings section) to `$EV/captain-<state>.snapshot.txt`.
-- **Cleanup.**
-  - Remove any routine still listed before archiving, as in Archive.
-  - Run `"$TB" captain archive --captain <id>` for each fixture Captain, then restore Captain's database as the stand-in recipe says.
-  - Delete the `Implement` and `Review` presets you created, run `"$TB" project delete <id> --yes` for alpha, beta and the Captain's home project, then remove `$FX`. Remove your `customAgents` entry.
-  - Restore any Crew models or icon change. `Reset to default` on each customized ladder returns it to `default`.
+  ```bash
+  for i in 1 2 3; do   # the first try after a scott-tasks reload is refused with "just restarted"
+    OLD=$("$TB" captain new --name verify-captain --repo verify-alpha --team OPS --json | jq -er '.results[0].id') && break; sleep 2; done
+  "$TB" thread wait "$OLD" --status error; "$TB" thread tell "$OLD" "/context"; "$TB" thread wait "$OLD" --status idle
+  C=$(cap switch-model --provider acp-verify-script --model acp-default --reasoning medium --json | jq -r '.results[0].successor')
+  spawn() { "$TB" thread spawn --project "$("$TB" project list --json | jq -r ".[] | select(.name == \"$1\").id")" \
+    --provider acp-verify-script --title "$2" --prompt hello --json | jq -r '.thread.id // .id'; }
+  printf 'C=%s\nA1=%s\nA2=%s\nA3=%s\nB1=%s\n' "$C" "$(spawn verify-alpha "Alpha one")" "$(spawn verify-alpha "Alpha two")" \
+    "$(spawn verify-alpha "Alpha three")" "$(spawn verify-beta "Beta one")" >> "$BB_THREAD_STORAGE/verify/current.env"
+  ```
+
+  `cap status --all` then prints `no crew or asks`. A command that refuses with `just restarted`, `warming` or `snapshot revision changed` changed nothing: run it again after two seconds.
+
+Drive, in this order. Asks are `a1` to `a5` on a fresh instance; after an earlier Captain, use the ids `cap ask` prints:
+
+- **Converge and refuse (`captain-new`).** `"$TB" captain new --name verify-captain --repo verify-alpha --json` prints state `exists` and `$C`. `--name verify-refuse` alone refuses with `a Captain directs at least one repo`. Never add a valid `--repo` to a new name: that starts a second Captain.
+- **Repos (`captain-repos`).** `cap repo add verify-beta --unbound --json` prints `added`, `cap repo list` lists alpha as `OPS` and beta unbound, and `cap repo remove verify-beta --json` prints `removed`. A second `--team OPS` binding is refused.
+- **New Captain dialog (`captain-new`).** On Home, run `ab find role button click --name "More" --exact` and `ab find role menuitem click --name "New Captain"`; while Home is still loading the click is refused as covered, so run it again. Every repo is unchecked, and projects that hold a Captain are left out.
+  - `ab find role button click --name "Start Captain"` shows `Name the Captain.` and `Pick at least one repo.`
+  - Fill `Name` with `verify-captain`, check `verify-alpha` and start again: the live Captain's thread opens, and no second one starts.
+- **Sidebar (`captain-sidebar`).** `ab focus "[data-gtd-row=\"$C\"] a[data-sidebar-thread-id]"`, `ab press Shift+F10`, `ab snapshot -i -c -s '[role=menu]'`: `Settle` and `Snooze until tomorrow` are disabled with `Captain threads stay open`, and there is no `Adopt into Captain…`. Press `Escape`.
+  - `menu "$C" Hide` leaves `Shelved group, 1 Captain` on the Captains shelf. Click it, then `menu "$C" Unhide` brings the row back.
+- **Not a Captain.** Open `"$URL/threads/$B1"`: `$B`, `$O` and `[data-captain-empty]` match nothing, and the side panel has no `Show overview panel`.
+- **Banner, empty (`captain-banner`).** Open `"$URL/threads/$C"` and `ab wait '[data-captain-empty]'`: it reads `All clear` with an `Overview` icon.
+- **Lone ask, then answer (`captain-answer`).**
+
+  ```bash
+  cap ask "Pick a fixture colour" --kind improve --option Red --option Blue --detail "Nothing depends on it."   # a1
+  ab wait --text "Pick a fixture colour"; ab snapshot -i -c -s "$B"
+  ```
+
+  - It opens by itself: a heading, `Dismiss`, `Red Recommended`, `Blue`, `Other…` and `Remind me later`. The sidebar row's `[data-gtd-needs-you]` is labelled `1 needs you`.
+  - `ab find role button click --name "Red Recommended"`: the row reads `Sending…`, then leaves. `ask a1` prints `answered`, `Red`, `user`, and the Captain's thread gets `[captain] a1 answered "Red" · Pick a fixture colour`.
+  - `"$TB" captain ask resolve a1 --answer Red` succeeds again; `--answer Blue` refuses with `already answered`.
+
+- **Every kind of row (`captain-row-buttons`).**
+
+  ```bash
+  ab open "$URL"      # a lone ask opens itself, so add these while the Captain is off screen
+  printf '# Plan\n\n1. Do one thing.\n' > "$FX/plan.md"
+  echo '{"steps":[{"title":"Create it","action":{"kind":"confirm"}},{"title":"Pick a region","action":{"kind":"choice","options":["EU","US"]}}]}' > "$FX/steps.json"
+  cap ask "Approve the plan" --kind plan --task OPS-1 --plan-file "$FX/plan.md"                                  # a2
+  cap ask "Set up the fixture" --kind access --steps-file "$FX/steps.json" --detail "Two steps."                 # a3
+  cap ask "Pick the cache" --kind decision --task OPS-2 --option Redis --option Memory --detail "Which store."   # a4
+  cap ask "Pick a fixture shape" --kind improve --option Round --option Square --detail "Any."                   # a5
+  cap post "The fixture is blocked" --kind blocker --detail "Nothing real."
+  cap post "The sweep is done" --kind result --detail "Removed 3 files."
+  ab open "$URL/threads/$C"; ab wait --text "The fixture is blocked"; ab snapshot -i -c -s "$B"
+  ```
+
+  - Tabs read `Needs you 5` and `Updates 1`. The buttons are `Review OPS-1`, `Start Set up the fixture`, `Answer OPS-2`, `Answer Pick a fixture shape` and `View The fixture is blocked`, each followed by its `Dismiss …` X at the edge.
+  - Check the order on screen with a screenshot at 1920 px, where a row is one line. The list folds under a chevron, `Show all <n>`, past 7 rows, or past 5 where rows take two lines.
+  - A decision or plan ask without `--task`, any ask but a plan without detail, and `--kind ship` are refused; a ship ask opens only through `verdict --ship`.
+
+- **Typed answer.** `ab find role button click --name "Answer OPS-2"`, `ab find role button click --name "Other…"`, `ab find role textbox fill "Sqlite" --name "Your answer"`, `ab find role button click --name "Send" --exact`: `ask a4` prints `Sqlite`.
+- **Plan (`captain-plan`).** `ab find role button click --name "Review OPS-1"`, then `Read plan`: a `Plan` tab opens in the side panel and the button reads `Close plan`. Choose `Request changes`: `Send changes` stays disabled until `What should change in the plan` has text. Send it: `ask a2` prints `Request changes` and the feedback.
+- **Guided steps (`captain-steps`).** `ab find role button click --name "Start Set up the fixture"` shows `Now: Create it`. `"$TB" captain ask resolve a3 --answer x` refuses and lists the open steps. Click `Done`, reload, and close the row with its title: its button is now `Resume`. Open it, choose `EU`, then `Finish`: `ask a3` prints `Finished 2 steps: 1 done · 2 chose EU`. Use `--exact` for `Done`, `EU` and `Finish`.
+  - A `secret` step hands a value to a bound `bb secret request`. <!-- unverified: covered by src/app/banner-steps.test.tsx and src/server/steps.test.ts -->
+- **Snooze (`captain-snooze`).** Open `Pick a fixture shape`, then `ab find role button click --name "Remind me later"` and `ab find role menuitem click --name "In 1 hour"`. The menu holds only times. The row leaves and `1 snoozed: open the list` stays, also after a reload. Click it: Overview opens on `Snoozed 1`. `Unsnooze Pick a fixture shape` brings the row back.
+- **Dismiss (`captain-dismiss`).**
+  - **Keyboard:** `ab focus "$B button[aria-label=\"Dismiss Pick a fixture shape\"]"` and `ab press Enter` do nothing. `ab press Space` dismisses it: `ask a5` prints `dismissed`, and the Captain gets `[captain] a5 dismissed · …`.
+  - **Update:** open the `Updates 1` tab. A closed row there ends in the word `Dismiss` and has no other button.
+- **Drive (`captain-drive`).** `cap drive write NOTES.md --content "verify note"`, then `ab click "$B button[aria-label=\"Overview\"]"` and `ab wait --text "verify note" --timeout 30000`: the card shows the text. `ab find role button click --name "Open NOTES.md"` opens it in a side-panel tab; `cap drive read NOTES.md` prints it.
+- **Overview state (`captain-overview`).**
+  - `ab click "$O section[data-section=\"drive\"] button[data-overview-toggle]"` folds Drive, and it stays folded after a reload. Click again to restore.
+  - Click `Show thread info panel`, then `Hide right panel (Ctrl + \)` and `Show right panel (Ctrl + \)`: the panel reopens on Overview, not Info.
+- **Adopt (`captain-adopt`).** `ab open "$URL"`, then `menu "$A2" "Adopt into Captain…"`. The dialog asks for `Task`, `Title`, `Role` and `What should the Captain do with this?`.
+  - Open the `Task` combobox, choose the option that starts `OPS-2`, and click `Adopt` (`--exact`). It reads `Adopted into verify-captain as Implement on OPS-2`; choose `Done`.
+  - Click `Expand children of verify-captain` on the shelf: the row nests there, and its `Thread actions` menu shows `Adopt into Captain…` disabled.
+  - CLI twin: `cap dispatch OPS-1 --role Implement --thread "$A1" --json` and the same for `OPS-3` and `"$A3"` print `adopted`. Each prints `warning: could not delegate`, which comes from the stand-in.
+  - `New task from the thread's title` and `cap create` are refused here as `unauthorized`, and `cap task show` and `report show` as `scope_mismatch`. <!-- unverified: the stand-in Linear cannot create a delegated issue, and returns one sample issue's comments for every task; covered by src/server/adopt.test.ts and native-writes.test.ts -->
+- **Dispatch (`captain-adopt`).** `cap dispatch OPS-1 --role Implement --again --dry-run` refuses because no rung of the ladder can start: no provider is signed in. <!-- unverified: a real dispatch needs a provider login, and is paid -->
+- **Tell and rules (`captain-tell`).** `cap tell OPS-1 --message "verify tell" --json` prints `told`. The crew's first message carries its contract (`You are now crew for the "verify-captain" Captain …`, then `# Role: Implement`). `cap tell --all --rule --message "verify rule"` appends to `CREW.md`; the next `tell` prints `rulesSent` `1`.
+- **Report (`captain-reports`).** `as "$A1" . captain report OPS-1 --body "Final: verify work is done"` prints `reported  woke …`, the Captain's thread gets one `[tasks] OPS-1 Final: …` line. In Overview, `OPS-1` is under `With the Captain`.
+- **Running and the split (`captain-split`).**
+
+  ```bash
+  cap verdict OPS-1 review skipped --reason "Docs only"      # moves OPS-1 to in_review
+  ab open "$URL/threads/$C"; ab wait "$B"; ab find role tab click --name "Running 1"; ab snapshot -i -c -s "$B"
+  ab find role button click --name "open OPS-1's Implement thread"
+  ```
+
+  The crew thread opens in a second pane, and the Captain's pane stays. The crew menu (`<n> crew threads — jump to thread`) and the arrow on an Overview row do the same. Close it with the second `Close pane`: `ab eval "[...document.querySelectorAll('button[aria-label=\"Close pane\"]')][1].click()"`. The task link itself goes to `linear.app`, so leave it alone.
+
+- **Blocked crew (`captain-row-buttons`).** `cap tell OPS-3 --message "[ask]"`: the banner gains a row with `Open thread: Implement needs you: user question`. Its X hides the row only; `"$TB" thread interactions list "$A3"` still lists the question as `pending`.
+- **Stopped (`captain-stopped`).**
+
+  ```bash
+  cap tell OPS-2 --message "[slow 60]"; sleep 2; "$TB" thread stop "$A2"; sleep 2; cap status   # … 1 stopped
+  cap tell OPS-2 --message hi              # refused: the user stopped it, and only they can continue it
+  cap tell --all --message hi              # OPS-2 skipped, the others told
+  as "$B1" . thread tell "$A2" "hi"        # HTTP 409 with the same reason
+  ```
+
+  - Overview lists `OPS-2` under `Stopped` with `Continue`.
+  - `ab open "$URL/threads/$A2"`: `[data-testid="captain-stopped"]` reads `verify-captain will leave it until you continue`. `ab find role button click --name "Continue" --exact` starts one turn, `[captain] continue · …`, and the strip leaves.
+  - Stop it again: `cap tell OPS-2 --continue --json` prints `continued`. `"$TB" thread tell` counts as the user typing, so it continues the thread too.
+
+- **Routines (`captain-routines`).** Overview lists the four default ones. Scope the header button, since an empty list has a second one: `ab click "$O section[data-section=\"routines\"] button[aria-label=\"New routine\"]"`.
+  - `ab find label "Name" fill "verify-routine"`, `ab find label "Instruction" fill "Reply ready."`, `ab find role button click --name "Create routine"`. The row opens with `Pause`, `Test run · starts agent`, `Edit` and `Delete`.
+  - The switch `verify-routine: active` pauses it. `Test run · starts agent` sends the Captain `[captain] routine <id> "verify-routine" · test · …`.
+  - `Edit` renames it with `Save`. `Delete` asks, then `Delete routine` removes it. Read each back with `cap routine list`.
+  - CLI: `cap routine add --name verify-cli --in 2h --prompt-file "$FX/plan.md" --paused --json`, then `show verify-cli --runs`, `resume`, `pause`, `update … --name verify-cli-2` and `remove`. `--cron "*/5 * * * *"`, a name in use, and no schedule are refused.
+- **Crew models (`captain-settings`).** Open `"$URL/settings/plugins/captain"` and scope to `section[aria-label="Review ladder"]`. `Add rung` turns its label `custom` and shows `Affected Captains`, `Apply` and `Cancel` below it. Nothing is stored before `Apply`: reload and it is gone. Apply, wait for the button to leave, reload, and it stays. `Reset to default` and `Apply` restore it. Each role has its own `Apply`; Review's is `ab click 'section[aria-label="Review ladder"] ~ div button'`.
+- **Icons (`captain-settings`).** Fill `Icon name for verify-captain` with `Star` and choose `Set icon`: `cap icon --json` prints it, and a crew thread's `Back to verify-captain` shows it. `NotAnIcon` is refused with `Unknown icon`. `ab upload 'input[aria-label="Image for verify-captain"]' <png>` sets a picture. `cap icon --clear` restores the default.
+- **Maintenance (`captain-maintenance`).** Stop crew first: `cap tell OPS-2 --message "[slow 60]"; sleep 2; "$TB" thread stop "$A2"`. `"$TB" captain maintenance on --reason verify`: the banner says `Captain maintenance is on` and `cap tell …` is refused. `"$TB" captain maintenance off --reason done` and then `"$TB" captain maintenance recover --json` list the crew reminded in `sent` and the stopped ones in `stopped`.
+- **Instructions (`captain-instructions`).** `"$URL/plugins/agent-instructions/instructions/prompts"` lists `Captain` with the files of `plugins/captain/instructions/` and `plugins/captain/skills/`. `grep -c captain-brief "$EV/script-agent.jsonl"` proves they reached the Captain's session. After `switch-model`, the Captain's thread gets one `[captain] Captain changed your instructions` message with a diff of the Drive path.
+- **Ship and stray presses (`captain-ship`, `captain-stray-press`).** <!-- unverified in the app: needs a pull request --> Run the plugin's own Chromium and server tests:
+
+  ```bash
+  (cd plugins/captain && bun run test src/app/double-tap.test.ts src/app/oneline-layout.test.tsx src/app/ship-ask-layout.test.tsx src/server/ship-ready.test.ts)
+  ```
+
+- **Phone.** OPS-2 is still stopped from **Maintenance**. Add asks, one with a title near 80 characters, and start the phone:
+
+  ```bash
+  ab open "$URL"
+  cap ask "Set up the fixture" --kind access --steps-file "$FX/steps.json" --detail "Two steps."
+  cap ask "Pick the cache" --kind decision --task OPS-2 --option Redis --option Memory --detail "Which store."
+  cap ask "Pick the fixture shape that the crew should use for every later layout check" --kind improve --option Round --option Square --detail "Any."
+  bun scripts/phone-shot.ts start iphone-16 --session "$RUN"; ab open "$URL/threads/$C"; ab wait "$B"
+  ```
+
+  - Run `bun scripts/phone-shot.ts shot --session "$RUN" --out <path>` and `bun scripts/phone-layout.ts --session "$RUN" --plugin captain` on each of these: the banner; `Pick the cache` opened; Overview, reached by choosing `Remind me later`, `In 1 hour`, then the `1 snoozed: open the list` chip; `"$URL/threads/$A2"` with its Stopped strip; and Captain settings.
+  - A closed Needs you row has its button and no X; open the row to dismiss it. The task and fact go under the title, which ends in an ellipsis.
+
+- **Archive (`captain-archive`).** `"$TB" captain archive --captain verify-captain --json` prints each crew thread `released` and the Captain `archived`. `"$TB" thread show "$A1" --json` has no `parentThreadId`, the thread shows no banner or Overview, and settings reads `No live Captains yet.`
+- **Proof.** Save a screenshot and the matching `ab snapshot -i -c -s "$B"` (or `"$O"`) under `$EV` before and after each change.
+- **Cleanup.** Archive the Captain, then:
+
+  ```bash
+  cp plugins/scott-tasks/server.ts "$D/server.ts"; rm -f "$D/conformance-base.ts" "$D/probe.js"; "$TB" plugin reload scott-tasks
+  "$TB" project list --json | jq -r '.[] | select(.name | startswith("verify-")).id' | while read -r id; do "$TB" project delete "$id" --yes; done
+  rm -rf "$FX" "$INST/home/Captains"
+  ```
+
+  Restore `customAgents` as SKILL.md says, and run the doctor again.
 
 ## Gotchas
 
-- `new` creates `~/Captains` in the server's home directory, `$INST/home`, and points the test `Captains` project at it. <!-- unverified: re-check on a new instance; this read the real HOME before BBP-289 --> `down` deletes it with the instance. The Drive is not there: it is the Captain thread's own thread storage, `$INST/data/thread-storage/<captain-id>/`.
-- The fake agent cannot be the Captain `new` starts, which is fixed to `claude-code`. It can be the seeded stand-in, and then answers, `tell`, routine tests and adopt wakes go to the fake provider for free. On a real Captain each of those is a paid turn.
-- The stand-in has no `pluginMetadata.captain` and no `originPluginId`: no Captain instructions, no sidebar Captain icon, and Settle and Snooze stay enabled on its row. Do not report those as product gaps.
-- Adopt and `dispatch` refuse with `Tasks has no Implement preset` (or `Review`) until those presets exist; `new` creates them on `claude-code`. A real dispatch creates `Captain <Role> · <n>` presets from the Crew models ladder, whose default rungs are `claude-code` and `codex`, so it is paid even on the stand-in.
-- Adopting a thread wakes its new parent: bb sends the Captain `[bb system] @thread:<id> is now a child of this thread.`
-- `Escape` on a settings page leaves Settings and returns Home. Press it only where a menu or dialog is open.
-- `repo add`, `new` and adopt create Tasks projects and tasks in the test instance's Tasks, keyed from the bb project name (`verify-cap2-alpha` became `VERIFYCAP2`). Deleting the bb projects does not remove them, and `bb tasks project` has no delete; remove them with the `deleteProject` RPC as **Restore** describes.
-- The banner mounts on every thread's composer but renders only on a live Captain's. A missing banner on a non-Captain thread is correct. `[data-testid="captain-needs-you"]` exists only while an item is queued; the empty `All clear` line sits in `section[aria-label="captain"]`.
-- A snoozed item stays hidden across reloads until its time, on the server. `captain status` still lists it. Open a fresh ask for each answer test.
-- An active routine fires on schedule and costs a turn on a real Captain. A UI routine defaults to every weekday at 9:00, so pause or delete it in the same run. `--in`/`--at` one-shots stay armed until they run.
-- Only the Captain's own thread, or a terminal call with `--captain`, manages routines. Crew and other threads are refused. <!-- unverified: from source; crew refusal not driven -->
-- `New Captain directing <project>` renders only while bb's plugin list reports Captain running, and only on project group headers, which need two or more projects in view with grouping on. The plugin list is read once per mount, so reload Home after enabling Captain. The dialog's repo list leaves out the personal project and projects that hold a listed Captain.
-- Two `Add rung` buttons exist on the settings page. Scope to a `… ladder` section before clicking.
-- Collapsed Overview sections persist in this browser's localStorage under `captain:overview:<thread-id>`. Clear it, or toggle back, so later runs start expanded.
-- The panel remembers Overview as its tab across reloads, so Overview showing after a reload does not prove the default. Select Info first, then hide and show the panel.
-- The sidebar lead holds an empty `data-captain-icon="loading"` box while the icon loads, and shows the globe while Captain is disabled or for an archived Captain. <!-- unverified: needs a Captain started by `new` -->
-- Captain threads are pinned and titled with the name alone. gtd-sidebar's namer may still rewrite a fixture thread's title, so wait for the title before asserting. <!-- unverified: needs a Captain started by `new`; the stand-in's title and pin come from `thread spawn` -->
-- `"$TB" project delete <home-id>` also deletes every Captain thread in it, archived ones included: `thread show <captain-id>` then returns `thread_not_found`, and the Drive folder under thread storage goes with it.
-- Restore Captain's database only while the plugin is disabled, and delete any `data.db-wal` and `data.db-shm` the backup lacks, so a newer write-ahead log is not applied over the restored file. Disabling Captain checkpoints its log, so the backup is usually `data.db` alone.
+- The stand-in Linear keeps its tasks in memory: reloading scott-tasks resets them, and `test-instance.ts sync` or `up` can replace it. The doctor reports that scott-tasks differs from the checkout while it is loaded.
+- `"$TB"` has no calling thread, so commands that act for a Captain need `--captain`. `new`, `ask show`, `ask resolve`, `maintenance` and `role` take none. Run crew commands through `as-thread.sh`.
+- Captain keeps verdicts, crew and ask ids for `OPS-1` to `OPS-3` after its Captain is archived. For a clean second run, start again with `test-instance.ts down` and `up`.
+- Two rows on one task share button names such as `Dismiss OPS-1`. Give each ask its own task, or scope to `[data-captain-item]`.
+- The banner drops a press within half a second of rows moving. Wait for the list to settle before the next click.
+- The banner's layout follows its own width, not the window's: one line per row from 42rem, an X and the Overview icon from 32rem. A split or a wide side panel narrows it.
+- bb remembers the split and the open side-panel tab per thread. Close extra panes, and choose Info first, before judging a default.
+- `Adopt into Captain…` offers only tasks with no live crew thread in that role.
+- Default routines run daily from 9:00 to 10:30, server time. On the local agent they are free.
+- `Escape` on a settings page leaves Settings. Press it only while a menu or dialog is open.
+- Deleting the Captain's own project, `verify-captain Captain`, deletes its thread and Drive.

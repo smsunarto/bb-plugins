@@ -70,7 +70,7 @@ Preconditions:
   - The page shows `Default` for that setting with the hint `Default follows bb's “Steer running threads on Enter” setting. Queue and Steer override it. Idle threads always start immediately.`, then `Days to keep resolved annotations` and `Run the shared Agentation server on each machine`, whose description begins `Keeps agentation-mcp serving localhost:4747 on every connected machine`. The `How this works` section was not checked. <!-- unverified: How this works section -->
   - Run `"$TB" plugin config agentation --json | jq -c '.values | {deliveryMode, retentionDays, localServer}'`. It prints `{"deliveryMode":"Default","retentionDays":"7","localServer":false}` on the test instance.
   - Change nothing here.
-- **Theme seed (`agt-toolbar-theme`).** Return Home with `agent-browser --session "$RUN" open "$URL"` and `agent-browser --session "$RUN" wait --text "New thread"`.
+- **Theme seed (`agt-toolbar-theme`).** Return Home with `agent-browser --session "$RUN" open "$URL"` and `agent-browser --session "$RUN" wait 'button[aria-label^="New thread"]'`.
   - `agent-browser --session "$RUN" eval 'localStorage.getItem("feedback-toolbar-theme")'` prints `"light"` on dark bb.
   - `agent-browser --session "$RUN" eval 'document.querySelector("agentation-toolbar")?.shadowRoot?.querySelector("[data-agentation-theme]")?.getAttribute("data-agentation-theme")'` prints `"light"`. The toolbar's settings offer `Switch to dark mode`; the later choice sticking was not driven. <!-- unverified: later theme choice persists -->
 - **Toolbar probe.** Define `TBD='getComputedStyle(document.querySelector("agentation-toolbar").shadowRoot.querySelector("[data-agentation-toolbar]")).display'`. It prints `"none"` with feedback mode off and `"block"` with it on.
