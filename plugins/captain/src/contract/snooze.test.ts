@@ -60,7 +60,7 @@ describe("snoozePresets", () => {
         for (let now = Date.UTC(2026, 0, 1); now < Date.UTC(2027, 0, 1); now += 60 * 60_000) {
           const times = snoozePresets(now).map((preset) => preset.at);
           if (new Set(times).size !== times.length)
-            expect.fail(`${tz} ${new Date(now).toString()}: ${times.join(" ")}`);
+            throw new Error(`${tz} ${new Date(now).toString()}: ${times.join(" ")}`);
         }
       }
     } finally {

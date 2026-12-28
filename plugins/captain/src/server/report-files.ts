@@ -1,8 +1,9 @@
 import { localEvidence, mimeFor, raster } from "./evidence-store.ts";
 import { imageInfo, reportImage } from "./item-images.ts";
 import { createHash } from "node:crypto";
-import { tasksFor, type TasksAttachment } from "./tasks-client.ts";
+import { tasksFor, type TasksAttachment, type TasksComment } from "./tasks-client.ts";
 import type { CommandDeps } from "./commands/deps.ts";
+import { memoOnce } from "./crew.ts";
 import { refuseWith } from "./output.ts";
 
 export function declarations(body: string) {
@@ -28,14 +29,29 @@ function verifiedBody(body: string, hash: string | null | undefined) {
 type ReportDeps = Pick<CommandDeps, "tasks" | "store" | "bb">;
 type ReportRow = NonNullable<ReturnType<ReportDeps["store"]["reportByToken"]>>;
 
+type Posted = Pick<ReportRow, "commentId" | "threadId" | "bodyHash">;
+
+/** The report's own comment and its text, unchanged since the crew posted it. */
+function postedText(comments: readonly TasksComment[], row: Posted) {
+  const comment = comments.find((c) => c.id === row.commentId);
+  if (!comment || comment.threadId !== row.threadId || comment.kind !== "agent")
+    throw new Error("Report comment missing or ownership changed");
+  return { comment, body: verifiedBody(comment.body, row.bodyHash) };
+}
+
+/** Read the texts of a task's reports. Its comments are read once, attached files not at all. */
+export function reportTexts(deps: ReportDeps, captainId: string, taskId: string) {
+  const comments = memoOnce(() =>
+    tasksFor(deps.tasks, captainId).listComments(taskId, undefined, []),
+  );
+  return async (row: Posted) => postedText(await comments(), row).body;
+}
+
 async function verifyReport(deps: ReportDeps, captainId: string, row: ReportRow) {
   const tasks = tasksFor(deps.tasks, captainId);
   const files = await tasks.allAttachments(row.taskId);
   const comments = await tasks.listComments(row.taskId, undefined, files);
-  const comment = comments.find((c) => c.id === row.commentId);
-  if (!comment || comment.threadId !== row.threadId || comment.kind !== "agent")
-    throw new Error("Report comment missing or ownership changed");
-  const body = verifiedBody(comment.body, row.bodyHash);
+  const { comment, body } = postedText(comments, row);
   const ids = declarations(body);
   if (row.declared != null && row.declared !== JSON.stringify(ids))
     throw new Error("Report attachments changed");

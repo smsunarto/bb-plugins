@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { cleanup } from "@testing-library/react";
-import { chromium, type Browser } from "playwright";
+import { chromium, type Browser } from "playwright-core";
 import type { ComponentType } from "react";
 import { afterAll, beforeAll, expect, test } from "vitest";
 import { renderSlot, type PluginRpcTestHandlers } from "@get-bb/plugin-sdk/testing/app";

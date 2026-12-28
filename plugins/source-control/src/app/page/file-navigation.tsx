@@ -263,7 +263,7 @@ function FileToolbar({
     <nav
       aria-label="File navigation"
       data-testid="sc-file-toolbar"
-      className="flex min-h-11 min-w-0 shrink-0 items-center gap-1 border-b border-border-hairline px-2 py-1 @lg/diff:px-3 @3xl/diff:px-5"
+      className="flex min-h-11 min-w-0 shrink-0 items-center gap-1 border-b border-border-hairline px-1 py-1 @lg/diff:px-2 @3xl/diff:px-4"
     >
       {files.length > 0 ? (
         <>

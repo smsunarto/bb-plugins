@@ -24,6 +24,7 @@ import {
 import { storedImage, withImageAddresses } from "../src/contract/item-images.ts";
 import type { Step } from "../src/contract/steps.ts";
 import { clearSessionNotes, stopFormPoll } from "../src/app/banner-actions.tsx";
+import { phoneLists } from "../src/app/banner-list.tsx";
 import { resetDraftCache } from "../src/app/other-drafts.ts";
 
 // jsdom lacks scrollIntoView and pointer capture (used by Radix Select); guard for Node-env contract tests.
@@ -296,6 +297,7 @@ export function cleanupBannerTest(): void {
   window.localStorage.clear();
   clearSessionNotes();
   resetDraftCache();
+  phoneLists.clear();
 }
 
 type ListOf<T> = T[] | (() => T[]);
@@ -559,6 +561,10 @@ const placeOf = (el: Element): number => {
   return places.get(el)!;
 };
 
+export function missing(message: string): never {
+  throw new Error(message);
+}
+
 export const ui = {
   undoNode: (root: ParentNode = document) => root.querySelector("[data-captain-undo]"),
   btn: (r: Root, name: Name) => qOf(r).getByRole("button", { name }) as HTMLButtonElement,
@@ -621,7 +627,7 @@ export const ui = {
   /** An item's row in the banner's list, open or not. */
   row: (key: string) =>
     document.querySelector<HTMLElement>(`li[data-captain-item="${key}"]`) ??
-    expect.fail(`no row for ${key}`),
+    missing(`no row for ${key}`),
   /** The key of the row that is open, or null. */
   openKey: () =>
     document.querySelector("li[data-captain-item][data-open]")?.getAttribute("data-captain-item") ??
@@ -629,7 +635,7 @@ export const ui = {
   /** Opens a closed row, or closes an open one. */
   toggleRow: (key: string) =>
     fireEvent.click(
-      ui.row(key).querySelector("button[aria-expanded]") ?? expect.fail(`${key} does not toggle`),
+      ui.row(key).querySelector("button[aria-expanded]") ?? missing(`${key} does not toggle`),
     ),
   /** An item's own Dismiss, on its row or beside its open title: the word, or an X that says it. */
   dismissBtn: (key: string): HTMLButtonElement => {
@@ -659,6 +665,17 @@ export const ui = {
   /** Shows one of the banner's lists. Radix's tabs listen for the press, not the click. */
   pickTab: (r: Root, name: Name) =>
     fireEvent.mouseDown(qOf(r).getByRole("tab", { name }), { button: 0 }),
+  /** The banner's lists by name on a phone, where each is a button that opens and closes it. */
+  lines: () => [
+    ...document.querySelectorAll<HTMLButtonElement>("[data-captain-line] > [aria-expanded]"),
+  ],
+  /** Taps a list's name on a phone. */
+  tapList: (name: string) =>
+    fireEvent.click(
+      ui.lines().find((each) => each.textContent!.startsWith(name)) ?? missing(`no ${name}`),
+    ),
+  /** The name of the list that is open on a phone, or null. */
+  openList: () => ui.lines().find((each) => ui.expanded(each) === "true")?.textContent ?? null,
   /** Every button and link an open item answers with, in order, by its text or else its name. */
   answerNames: (root: ParentNode = document) =>
     [...root.querySelectorAll("[data-captain-answers] :is(button, a)")].map(
@@ -668,7 +685,7 @@ export const ui = {
   pickLater: (r: Root, line: RegExp) => {
     const trigger = ui.btn(r, /^Remind me later/u);
     act(() => trigger.focus());
-    ui.openTrigger(trigger);
+    fireEvent.keyDown(trigger, { key: "Enter" });
     fireEvent.click(within(document.body).getByRole("menuitem", { name: line }));
   },
 };

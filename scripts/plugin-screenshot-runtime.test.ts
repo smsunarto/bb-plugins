@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Page } from "playwright";
+import type { Page } from "playwright-core";
 import { parseScreenshotArguments, withScreenshotBatch } from "./plugin-screenshot-runtime";
 
 function png(width: number, height: number): Buffer {

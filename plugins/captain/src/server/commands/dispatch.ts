@@ -10,11 +10,12 @@ import {
 import { attachReviewer, dispatchRound } from "../rounds.ts";
 import { roleSources } from "../role-settings.ts";
 import { cliCommand } from "@get-bb/plugin-sdk";
-import { adoptThread, crewResultItem } from "../adopt.ts";
+import { adoptThread, crewResultItem, pendingPart, runningItem } from "../adopt.ts";
 import { actingFor } from "../caller.ts";
 import {
   ownerRoute,
   crewOnTask,
+  LIVE_STATUSES,
   findCaptainRepo,
   memoOnce,
   readCrew,
@@ -39,12 +40,15 @@ import { resolveRoleDefaults, type RoleSource, ROLE_SPECS, type Role } from "../
 import { createCheckReader, type CheckReader } from "../rung-checks.ts";
 import { errorMessage } from "../deadline.ts";
 import {
+  applyPushLevel,
   findExistingCrewForTask,
-  finishAttachedCrew,
+  finishCrew,
   isNeverAttachedCrew,
   reconcileCrewMember,
   spawnCrew,
+  type LinkResult,
 } from "../spawn.ts";
+import { openStart, settleTask, StartPendingError } from "../starts.ts";
 import { stopBlocker } from "../stopped.ts";
 import {
   delegateTask,
@@ -236,24 +240,23 @@ async function runDispatchPlan(deps: CommandDeps, plan: Plan, flags: Flags, json
     [...byTask].map(([key, units]) =>
       deps.taskGuard(key, async (waited) => {
         let current = plan;
-        if (waited || deps.taskGuard.revision() !== plan.guardRevision) {
+        const roles = units.map((unit) => unit.role);
+        const settled =
+          !flags.dryRun && (await settleTask(deps, plan.captain.threadId, key, roles));
+        if (settled || waited || deps.taskGuard.revision() !== plan.guardRevision) {
           try {
             current = await refreshTask(plan, units, flags);
             units = current.units;
             const refused = refusedUnits(units);
             if (refused) return refused;
           } catch (error) {
-            const detail = errorMessage(error);
-            const blocker = error instanceof TasksError ? tasksBlocker(error) : { reason: detail };
-            return units.map((u) =>
-              unitItem(u, "failed", { detail, blockers: [{ ...blocker, fix: retryDispatch(u) }] }),
-            );
+            return units.map((u) => unreadUnit(plan, u, flags, error));
           }
         }
         const items: Item[] = [];
         for (const unit of units) {
           const result = await dispatchUnit(current, unit, flags);
-          if (result.item.state === "started")
+          if (result.item.state === "started" || result.item.state === "starting")
             await recordOutcome(deps, plan.captain.threadId, "dispatch", deps.now(), unit.task.id);
           items.push(result.item);
           notes.push(...result.notes);
@@ -325,7 +328,9 @@ async function planUnit(
   flags: Flags,
 ) {
   const unit = requires(task, role, crew, flags.baseBranch, flags.bbProjectId);
-  for (const { thread } of crewOnTask(crew, task, role)) {
+  const own = findExistingCrewForTask(ctx.deps, ctx.captain.threadId, crew, task.id, role);
+  const members = [...crewOnTask(crew, task, role), ...(own ? [own] : [])];
+  for (const thread of new Set(members.map((member) => member.thread))) {
     const held = await stopBlocker(ctx.deps.bb, thread);
     if (held !== null)
       unit.blockers.push({
@@ -425,38 +430,96 @@ function requires(
   return unit;
 }
 
+const unitData = ({ choice, role, baseBranch }: Unit) => ({
+  preset: choice ? rungPresetName(role, choice.rung) : ROLE_SPECS[role].label,
+  rung: choice?.rung ?? null,
+  providerId: choice?.spec.providerId ?? null,
+  model: choice?.spec.model ?? null,
+  reasoningLevel: choice?.spec.reasoningLevel ?? null,
+  skipped: choice?.skipped ?? [],
+  baseBranch: baseBranch ?? null,
+});
+
 function unitItem(
   unit: Unit,
   state: string,
-  extra: { thread?: string; detail?: string; blockers?: Blocker[]; ok?: boolean } = {},
+  extra: {
+    thread?: string;
+    detail?: string;
+    blockers?: Blocker[];
+    ok?: boolean;
+    data?: Record<string, unknown>;
+  } = {},
 ): Item {
-  const { choice, role, baseBranch } = unit;
-  return crewResultItem(unit.task.key, role, state, {
+  return crewResultItem(unit.task.key, unit.role, state, {
     ...extra,
+    data: { ...unitData(unit), ...extra.data },
+  });
+}
+
+/**
+ * The result for a unit whose crew could not be read again after another
+ * command on its task: the thread Captain has on record for it, a start bb has
+ * not answered, or else a failure, for then nothing was started.
+ */
+function unreadUnit({ deps, captain }: Plan, unit: Unit, flags: Flags, error: unknown): Item {
+  const { task, role } = unit;
+  if (!flags.again) {
+    const known = deps.store
+      .threadsOnIssue(task.id)
+      .filter((b) => b.captainId === captain.threadId && b.role === role)
+      .filter((b) => flags.bbProjectId === undefined || b.bbProjectId === flags.bbProjectId)
+      .findLast((b) => b.liveStatus === null || LIVE_STATUSES.has(b.liveStatus));
+    if (known) {
+      const open = deps.store.crewRole(known.threadId)?.attachedAt === null;
+      const cause = error instanceof Error ? error : new Error(String(error));
+      if (open) deps.wakeCheck();
+      return existingItem(
+        deps,
+        unit,
+        known.threadId,
+        open ? { steps: ["link", "status"], error: cause } : null,
+      );
+    }
+    const open = openStart(deps, captain.threadId, task.id, role);
+    if (open) return startingItem(deps, unit, open);
+  }
+  return failedItem(unit, error);
+}
+
+function existingItem(
+  deps: CommandDeps,
+  unit: Unit,
+  threadId: string,
+  unfinished: LinkResult["unfinished"],
+): Item {
+  const rung = deps.store.crewRole(threadId)?.rung ?? null;
+  return runningItem(unit.task.key, unit.role, "exists", threadId, unfinished, {
     data: {
-      preset: choice ? rungPresetName(role, choice.rung) : ROLE_SPECS[role].label,
-      rung: choice?.rung ?? null,
-      providerId: choice?.spec.providerId ?? null,
-      model: choice?.spec.model ?? null,
-      reasoningLevel: choice?.spec.reasoningLevel ?? null,
-      skipped: choice?.skipped ?? [],
-      baseBranch: baseBranch ?? null,
+      ...unitData(unit),
+      ...(rung === null ? {} : { preset: rungPresetName(unit.role, rung), rung }),
     },
   });
 }
 
-function failedUnit(unit: Unit, error: unknown, retry: string, notes: string[]) {
-  const message = errorMessage(error);
-  const fix =
+/** The result while bb may still create the unit's thread. */
+function startingItem(deps: CommandDeps, unit: Unit, error: StartPendingError): Item {
+  deps.wakeCheck();
+  return unitItem(
+    unit,
+    "starting",
+    pendingPart(unit.task.key, ["thread", "link", "status"], error),
+  );
+}
+
+/** Nothing was started: every caller knows that no thread runs for the unit. */
+function failedItem(unit: Unit, error: unknown): Item {
+  const detail = errorMessage(error);
+  const blocker =
     error instanceof TasksError
-      ? error.timedOut
-        ? `${retry}; a thread that started late reports exists`
-        : "bb plugin list; check scott-tasks, then " + retry
-      : retry;
-  return {
-    item: unitItem(unit, "failed", { detail: message, blockers: [{ reason: message, fix }] }),
-    notes,
-  };
+      ? tasksBlocker(error)
+      : { reason: detail, fix: retryDispatch(unit) };
+  return unitItem(unit, "failed", { detail, blockers: [blocker] });
 }
 
 async function reconcileExistingUnit(
@@ -465,7 +528,7 @@ async function reconcileExistingUnit(
   unit: Unit,
   existing: CrewThread,
   flags: Flags,
-): Promise<string[]> {
+): Promise<LinkResult> {
   const { captain } = plan;
   if (unit.role === "review" && !deps.store.reviewRound(captain.threadId, unit.task.id)) {
     const round = await dispatchRound(
@@ -481,23 +544,47 @@ async function reconcileExistingUnit(
     );
     attachReviewer(deps, round, existing.thread.id);
   }
-  // Finishing an interrupted attachment already delegates via advanceTaskToInProgress.
   const finished =
-    existing.meta !== null
-      ? isNeverAttachedCrew(deps, captain.threadId, existing.thread.id, existing.meta)
+    existing.meta === null
+      ? await converge(deps, captain, unit, existing.thread.id, existing.thread.createdAt)
+      : isNeverAttachedCrew(deps, captain.threadId, existing.thread, existing.meta)
         ? await reconcileCrewMember(deps, captain, existing, {
             knownTasks: new Map([[unit.task.id, unit.task]]),
             listProjects: plan.listProjects,
           })
-        : null
-      : await converge(deps, captain, unit, existing.thread.id, existing.thread.createdAt);
-  if (finished !== null) return finished;
-  if (!deps.store.ownsTask(captain.threadId, unit.task.id)) {
-    recordDispatched(deps, captain, unit.task);
-    const note = await delegateTask(tasksFor(deps.tasks, captain.threadId), unit.task, "app");
-    if (note) return [note];
+        : null;
+  if (deps.store.ownsTask(captain.threadId, unit.task.id))
+    return finished ?? { notes: [], unfinished: null };
+  // Released since: dispatching it again takes it back.
+  recordDispatched(deps, captain, unit.task);
+  const note = await delegateTask(tasksFor(deps.tasks, captain.threadId), unit.task, "app");
+  return {
+    notes: [...(finished?.notes ?? []), ...(note ? [note] : [])],
+    unfinished: finished?.unfinished ?? null,
+  };
+}
+
+/** The thread that already has the unit, with whatever its start still lacked now done. */
+async function existingUnit(
+  deps: CommandDeps,
+  plan: Plan,
+  unit: Unit,
+  existing: CrewThread,
+  flags: Flags,
+): Promise<{ item: Item; notes: string[] }> {
+  const { id: thread } = existing.thread;
+  if (flags.dryRun) return { item: existingItem(deps, unit, thread, null), notes: [] };
+  try {
+    const done = await reconcileExistingUnit(deps, plan, unit, existing, flags);
+    if (done.unfinished) deps.wakeCheck();
+    return { item: existingItem(deps, unit, thread, done.unfinished), notes: done.notes };
+  } catch (error) {
+    const blockers =
+      error instanceof Refusal
+        ? error.blockers
+        : [{ reason: errorMessage(error), fix: retryDispatch(unit) }];
+    return { item: unitItem(unit, "exists", { thread, blockers, ok: false }), notes: [] };
   }
-  return [];
 }
 
 /** Start one unit, or reconcile/report the existing thread that already has it. */
@@ -511,20 +598,14 @@ async function dispatchUnit(
   const existing = checkCheckout(deps, captain, crew, unit, flags);
   if (unit.blockers.length)
     return { item: unitItem(unit, "refused", { blockers: unit.blockers }), notes };
-  const retry = retryDispatch(unit);
   if (existing !== undefined) {
-    if (!flags.dryRun) {
-      try {
-        notes.push(...(await reconcileExistingUnit(deps, plan, unit, existing, flags)));
-      } catch (error) {
-        return failedUnit(unit, error, retry, notes);
-      }
-    }
-    return { item: unitItem(unit, "exists", { thread: existing.thread.id }), notes };
+    return existingUnit(deps, plan, unit, existing, flags);
   }
+  const open = flags.again ? null : openStart(deps, captain.threadId, unit.task.id, unit.role);
+  if (open) return { item: startingItem(deps, unit, open), notes };
   const { choice, role } = unit;
   if (choice === null)
-    return failedUnit(unit, new Error("previous crew thread is no longer live"), retry, notes);
+    return { item: failedItem(unit, new Error("previous crew thread is no longer live")), notes };
   const presetName = rungPresetName(role, choice.rung);
   const defaults = resolveRoleDefaults(role, plan.settings);
   if (flags.dryRun) {
@@ -555,17 +636,23 @@ async function dispatchUnit(
       baseBranch: unit.baseBranch,
       baseline: flags.baseline,
       neutralAttachmentIds: flags.neutralAttachmentIds,
+      again: flags.again,
       known: new Set(crew.map((member) => member.thread.id)),
       cache: plan.reader,
       listProjects: plan.listProjects,
     });
     notes.push(...started.notes);
+    if (started.unfinished) deps.wakeCheck();
     return {
-      item: unitItem(unit, "started", { thread: started.threadId, detail: rungDetail(choice) }),
+      item: runningItem(unit.task.key, role, "started", started.threadId, started.unfinished, {
+        detail: rungDetail(choice),
+        data: unitData(unit),
+      }),
       notes,
     };
   } catch (error) {
-    return failedUnit(unit, error, retry, notes);
+    if (error instanceof StartPendingError) return { item: startingItem(deps, unit, error), notes };
+    return { item: failedItem(unit, error), notes };
   }
 }
 
@@ -581,7 +668,7 @@ async function converge(
   unit: Unit,
   threadId: string,
   createdAt: number,
-): Promise<string[] | null> {
+): Promise<LinkResult | null> {
   const existing = deps.store.crewRole(threadId);
   if (existing === null) {
     // A backfilled thread owes a report from its creation, so one that never reports reads as stalled.
@@ -593,21 +680,17 @@ async function converge(
       contractSent: true,
       rung: unit.choice?.rung ?? null,
       baseBranch: unit.baseBranch ?? null,
-      attachedAt: deps.now(),
+      attachedAt: null,
     });
-  } else if (existing.attachedAt === null) {
-    deps.store.markCrewAttached(threadId, deps.now());
-  } else {
+  } else if (existing.attachedAt !== null) {
     return null;
   }
-  return finishAttachedCrew(
-    { ...deps, tasks: tasksFor(deps.tasks, captain.threadId) },
-    captain,
-    unit.task,
-    threadId,
-    [],
-    existing === null,
-  );
+  // Before the first remote delegation, so a release meanwhile stays a release.
+  recordDispatched(deps, captain, unit.task);
+  const tasks = tasksFor(deps.tasks, captain.threadId);
+  const result = await finishCrew({ ...deps, tasks }, captain, unit.task, threadId);
+  const push = existing === null ? await applyPushLevel(deps.bb, threadId) : null;
+  return { ...result, notes: [...result.notes, ...(push === null ? [] : [push])] };
 }
 
 async function selectCheckout(deps: CommandDeps, captain: Captain, address: string) {

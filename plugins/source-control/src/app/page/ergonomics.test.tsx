@@ -11,6 +11,7 @@ import {
 import { installJsdomShims } from "../../../test/jsdom.ts";
 import {
   renderSourceControl,
+  PageWithDetails,
   resetReviewStores,
   type SourceControlHandlers as Handlers,
 } from "../../../test/review-harness.ts";
@@ -293,7 +294,7 @@ test("Rail CheckList collapses passed checks via Hide passed and resets excluded
     },
   ];
   const slot = renderSourceControl(
-    ReviewPanel,
+    PageWithDetails,
     { subPath: reviewPath({ key: KEY }) },
     {
       changeDetail: ({ keys }) => mapKeys(keys, detail),
@@ -341,7 +342,7 @@ test("Rail CheckList collapses passed checks via Hide passed and resets excluded
 
 test("ReviewSection shows empty state without a Review with bb run row", async () => {
   const slot = renderSourceControl(
-    ReviewPanel,
+    PageWithDetails,
     { subPath: reviewPath({ key: KEY }) },
     {
       changeDetail: ({ keys }) => mapKeys(keys, makeDetail()),
@@ -403,11 +404,11 @@ test("ConversationView uses unique useId for Activity heading and DescriptionCar
   };
   const slot = renderSourceControl(Harness, {}, rpc);
 
-  // Short text (< 800 chars) does not initially show the expand button.
+  // Short text (< 1200 chars) does not initially show the expand button.
   const desc = await slot.findByTestId("sc-description");
   expect(within(desc).queryByRole("button", { name: "Show full description" })).toBeNull();
 
-  // ResizeObserver reports rendered height 320px (> 256px) -> description clips and shows expand button.
+  // ResizeObserver reports rendered height 420px (> 384px) -> description clips and shows expand button.
   act(() => {
     for (const cb of callbacks) {
       const target = targets.get(cb);
@@ -416,8 +417,8 @@ test("ConversationView uses unique useId for Activity heading and DescriptionCar
           [
             {
               target,
-              borderBoxSize: [{ blockSize: 320 }],
-              contentRect: { width: 600, height: 320 },
+              borderBoxSize: [{ blockSize: 420 }],
+              contentRect: { width: 600, height: 420 },
             } as unknown as ResizeObserverEntry,
           ],
           {} as ResizeObserver,

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { overflowingProviders, type Rule } from "./rules.ts";
+import { compose, MAX_INSTRUCTIONS_LENGTH, overflowingProviders, type Rule } from "./rules.ts";
 
 const rule = (instructions: string, providers: string[] = [], enabled = true): Rule => ({
   id: `rule_${providers.join("_")}_${instructions.length}`,
@@ -10,6 +10,21 @@ const rule = (instructions: string, providers: string[] = [], enabled = true): R
 });
 
 describe("overflowingProviders", () => {
+  test("matches composed lengths at the limit, even with repeated provider ids", () => {
+    const rules = [
+      rule("  a  ", ["codex", "claude-code", "codex"]),
+      rule("b".repeat(MAX_INSTRUCTIONS_LENGTH - 3)),
+      rule(" c ", ["claude-code"]),
+    ];
+    const composedLength = (id: string) =>
+      compose(rules, { host: null, provider: { id, model: "any" }, project: { id: "p" } })
+        ?.length ?? 0;
+    expect(composedLength("codex")).toBe(MAX_INSTRUCTIONS_LENGTH);
+    expect(composedLength("claude-code")).toBe(MAX_INSTRUCTIONS_LENGTH + 3);
+    expect(overflowingProviders(rules)).toEqual([
+      { provider: "claude-code", characters: composedLength("claude-code") },
+    ]);
+  });
   test("adds unscoped rules to each provider's own rules", () => {
     const shared = rule("s".repeat(16000));
     expect(

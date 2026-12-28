@@ -1,13 +1,14 @@
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
-import { captainSlug, syncCaptainFolders, type ProjectDeps } from "./captain-project.ts";
+import { ensureSharedProject, syncCaptainFolders, type ProjectDeps } from "./captain-project.ts";
 import {
   captainHost,
   captainSession,
   expectCliOk,
   expectCliRefused,
   firstResult,
+  giveOwnProject,
   MAC_HOST,
   newCaptain,
   SERVER_HOST,
@@ -21,6 +22,7 @@ const checkout = (host: CaptainHost, name: string) => join(host.root, "git", nam
 
 async function projectSession(repos = "bb-plugins") {
   const s = await captainSession({ captainArgs: ["--name", "Plugins", "--repo", repos] });
+  await giveOwnProject(s.host, s.captainId);
   return {
     ...s,
     rampage: checkout(s.host, "rampage"),
@@ -39,32 +41,85 @@ async function projectSession(repos = "bb-plugins") {
 }
 const twoRepoSession = () => projectSession("bb-plugins,rampage");
 
-/**
- * A Captain as one started before BBP-292 is: in the shared "Captains"
- * project, no folders, its routines' automations there too.
- */
-async function legacyCaptain(host: CaptainHost): Promise<string> {
-  const captainId = await newCaptain(host);
-  const db = host.bb.storage.database();
-  db.prepare(
-    "UPDATE captains SET home_project_id = 'proj_captains', own_project = 0 WHERE thread_id = ?",
-  ).run(captainId);
-  db.prepare("UPDATE captain_repos SET folder_path = NULL, folder_source_id = NULL").run();
-  host.updateThread(captainId, { projectId: "proj_captains" });
-  host.projectFolders.clear();
-  host.createdProjects.clear();
-  for (const row of host.automations.rows.values()) row.projectId = "proj_captains";
-  await host.reload();
-  return captainId;
-}
+describe("new Captains in the shared project", () => {
+  const start = (host: CaptainHost, name: string) =>
+    host.runCli(["new", "--name", name, "--repo", "bb-plugins", "--json"]);
+  const homes = (host: CaptainHost) =>
+    host.server.store.liveCaptains().map((c) => [c.homeProjectId, c.ownProject]);
 
-describe("each Captain in its own project", () => {
-  test("captainSlug is the name in lowercase with other characters as -", () => {
-    expect(captainSlug("bb Plugins!")).toBe("bb-plugins");
-    expect(captainSlug("  ")).toBe("captain");
+  test("new starts there without folders, and makes the project once", async () => {
+    const host = await captainHost();
+    expectCliOk(await start(host, "Plugins"));
+    expectCliOk(await start(host, "Ops"));
+    expect(homes(host)).toEqual([
+      ["proj_captains", false],
+      ["proj_captains", false],
+    ]);
+    expect(host.sdkCalls("projects.create")).toEqual([
+      {
+        name: "Captains",
+        source: { type: "local_path", hostId: SERVER_HOST, path: host.captainsDir },
+      },
+    ]);
+    expect(existsSync(host.captainsDir)).toBe(true);
+    expect(existsSync(join(host.captainsDir, "plugins"))).toBe(false);
+    for (const { threadId } of host.server.store.liveCaptains())
+      expect(host.threads.get(threadId)?.projectId).toBe("proj_captains");
+    expect(host.projectFolders.size).toBe(0);
   });
 
-  test("new creates <name> Captain at ~/Captains/<slug> with the Drive and each repo's checkout as folders", async () => {
+  test("two Captains started at once share one project", async () => {
+    const host = await captainHost();
+    for (const result of await Promise.all(["Ops", "Plugins"].map((name) => start(host, name))))
+      expectCliOk(result);
+    expect(homes(host)).toEqual([
+      ["proj_captains", false],
+      ["proj_captains", false],
+    ]);
+    expect(host.sdkCalls("projects.create")).toHaveLength(1);
+  });
+
+  test("the project is found by its folder on the server's machine, not by its name", async () => {
+    const host = await captainHost();
+    const add = (path: string, id: string, name: string, hostId = SERVER_HOST) =>
+      host.createdProjects.set(path, { id, name, hostId });
+    add("/elsewhere", "proj_decoy", "Captains");
+    add(host.captainsDir, "proj_renamed", "My crew leads");
+    expectCliOk(await start(host, "Plugins"));
+    expect(homes(host)).toEqual([["proj_renamed", false]]);
+    expect(host.sdkCalls("projects.create")).toHaveLength(0);
+
+    const deps = { bb: host.bb, captainsDir: host.captainsDir };
+    add(host.captainsDir, "proj_mac", "Captains", MAC_HOST);
+    await ensureSharedProject(deps, SERVER_HOST);
+    expect(host.sdkCalls("projects.create")).toHaveLength(1);
+  });
+
+  test("a rerun and repo add keep the Captain there, with no folders and no warning", async () => {
+    const host = await captainHost();
+    const captainId = await newCaptain(host);
+    const rerun = await start(host, "Plugins");
+    expect(firstResult(rerun)).toMatchObject({
+      id: captainId,
+      state: "exists",
+      homeProjectId: "proj_captains",
+    });
+    const added = expectCliOk(
+      await host.runCli(["repo", "add", "rampage"], { threadId: captainId }),
+    );
+    expect(added.stderr ?? "").toBe("");
+    expect(host.projectFolders.size).toBe(0);
+    expect(host.server.store.captain(captainId)?.repos.map((r) => r.bbProjectId)).toEqual([
+      "proj_plugins",
+      "proj_rampage",
+    ]);
+    const routine = host.server.store.routinesOf(captainId)[0];
+    expect(host.automations.rows.get(routine?.automationId ?? "")?.projectId).toBe("proj_captains");
+  });
+});
+
+describe("a Captain still in a project of its own", () => {
+  test("a rerun of new keeps its project, with the Drive and each repo's checkout as folders", async () => {
     const s = await twoRepoSession();
     expect(s.host.threads.get(s.captainId)?.projectId).toBe(PLUGINS_HOME);
     expect(s.host.server.store.captain(s.captainId)).toMatchObject({
@@ -81,63 +136,16 @@ describe("each Captain in its own project", () => {
     // A rerun converges: no second project, no duplicate folders.
     const rerun = expectCliOk(await s.run(["new", "--name", "Plugins", "--repo", "bb-plugins"]));
     expect(rerun.stderr ?? "").not.toContain("warning");
-    expect(s.host.sdkCalls("projects.create")).toHaveLength(1);
+    expect(s.host.threads.get(s.captainId)?.projectId).toBe(PLUGINS_HOME);
     expect(s.folders()).toHaveLength(3);
   });
 
-  test("a folder another Captain's project uses, archived or not, is skipped for <slug>-2", async () => {
-    const { host, captainId, run } = await projectSession();
-    await run(["archive", "--captain", captainId]);
-    const second = await newCaptain(host, ["--name", "plugins!", "--repo", "bb-plugins"]);
-    expect(host.threads.get(second)?.projectId).toBe("proj_cap_plugins_2");
-    expect(existsSync(join(host.captainsDir, "plugins-2"))).toBe(true);
-  });
-
-  // Finding 1: any bb project's folder is taken, not only a Captain's.
-  test("a folder a user's own bb project uses, or one holding files, is never taken", async () => {
-    const host = await captainHost();
-    const opsDir = join(host.captainsDir, "ops");
-    host.createdProjects.set(opsDir, {
-      id: "proj_user_ops",
-      name: "Ops notes",
-      hostId: SERVER_HOST,
-    });
-    mkdirSync(join(host.captainsDir, "ops-2"), { recursive: true });
-    writeFileSync(join(host.captainsDir, "ops-2", "notes.md"), "mine");
-
-    const captainId = await newCaptain(host, ["--name", "Ops", "--repo", "bb-plugins"]);
-    expect(host.threads.get(captainId)?.projectId).toBe("proj_cap_ops_3");
-    expect(host.createdProjects.get(opsDir)?.name).toBe("Ops notes");
-  });
-
-  // Finding 1: two Captains whose names share a slug, started at once, get two projects.
-  test("two Captains started at once with the same slug get separate projects", async () => {
-    const host = await captainHost();
-    const results = await Promise.all(
-      ["Ops", "Ops!"].map((name) =>
-        host.runCli(["new", "--name", name, "--repo", "bb-plugins", "--json"]),
-      ),
-    );
-    for (const result of results) expectCliOk(result);
-    expect(new Set(results.map((r) => firstResult(r)["homeProjectId"])).size).toBe(2);
-  });
-
   test("a repo with no checkout on the server's machine is linked with a warning and no folder", async () => {
-    const host = await captainHost();
-    host.projectSources.set("proj_rampage", [{ hostId: MAC_HOST, isDefault: true }]);
-    const result = expectCliOk(
-      await host.runCli(["new", "--name", "Mixed", "--repo", "bb-plugins,rampage"]),
-    );
+    const s = await projectSession();
+    s.host.projectSources.set("proj_rampage", [{ hostId: MAC_HOST, isDefault: true }]);
+    const result = expectCliOk(await s.addRampage());
     expect(result.stderr).toContain("rampage has no checkout on the bb server's machine");
-    expect(folderPaths(host, "proj_cap_mixed")).not.toContain(checkout(host, "rampage"));
-  });
-
-  test("when bb cannot add project folders, new warns and still starts the Captain", async () => {
-    const host = await captainHost({ noProjectFolders: true });
-    const result = expectCliOk(await host.runCli(["new", "--name", "Old", "--repo", "bb-plugins"]));
-    // The SDK test host stubs every path, so the missing area shows as a failed call, not absence.
-    expect(result.stderr).toMatch(/warning: folders not (added|synced)/u);
-    expect(host.released).toHaveLength(1);
+    expect(s.folders()).not.toContain(s.rampage);
   });
 
   test("repo add adds the repo's folder and repo remove removes it; other folders stay", async () => {
@@ -235,39 +243,12 @@ describe("each Captain in its own project", () => {
     s.host.sdkFailing.add("projects.list");
     const { store, registry } = s.host.server;
     const warnings = await syncCaptainFolders(
-      { bb: s.host.bb, store, registry, captainsDir: s.host.captainsDir },
+      { bb: s.host.bb, store, registry },
       registry.get(s.captainId)!,
       { hostId: SERVER_HOST },
     );
     expect(warnings).toEqual(["repo folders not synced: projects.list timed out"]);
     expect(s.folders()).toEqual([join(s.host.storageRoot, s.captainId)]);
-  });
-
-  test("a Captain in the shared project keeps its home on new and repo add, and gets no folders", async () => {
-    const host = await captainHost();
-    const captainId = await legacyCaptain(host);
-    const creates = host.sdkCalls("projects.create").length;
-
-    const rerun = await host.runCli(["new", "--name", "Plugins", "--repo", "bb-plugins", "--json"]);
-    expect(firstResult(rerun)).toMatchObject({
-      id: captainId,
-      state: "exists",
-      homeProjectId: "proj_captains",
-    });
-    expect(host.sdkCalls("projects.create")).toHaveLength(creates);
-
-    const added = expectCliOk(
-      await host.runCli(["repo", "add", "rampage"], { threadId: captainId }),
-    );
-    expect(added.stderr).toContain("lives in the shared Captains project");
-    expect(added.stderr).toContain("until bb can move a thread between projects");
-    expect(host.projectFolders.size).toBe(0);
-    // The repo is recorded all the same, and its routines stay in the shared project.
-    expect(host.server.store.captain(captainId)?.repos.map((r) => r.bbProjectId)).toContain(
-      "proj_rampage",
-    );
-    const routine = host.server.store.routinesOf(captainId)[0];
-    expect(host.automations.rows.get(routine?.automationId ?? "")?.projectId).toBe("proj_captains");
   });
 });
 
@@ -311,12 +292,10 @@ describe("project folders on older bb", () => {
     const deps = {
       bb: { sdk: { projects: { sources: {}, list: async () => [] } } },
       store: {
-        allCaptains: () => [],
         repoFolder: () => null,
         setRepoFolder: (_c: string, _p: string, folder: unknown) => void recorded.push(folder),
       },
       registry: { driveDir: () => "/drive" },
-      captainsDir: "/Captains",
     } as unknown as ProjectDeps;
     expect(
       await syncCaptainFolders(

@@ -1,13 +1,11 @@
 import type { Nodes } from "mdast";
-import remarkParse from "remark-parse";
-import { unified } from "unified";
+import { fromMarkdown } from "mdast-util-from-markdown";
 import {
   findPastedThreadLinkCandidates,
   type PastedThreadLink,
   type ThreadLinkParser,
 } from "./pasted-thread-link-candidates";
 
-const markdownParser = unified().use(remarkParse).freeze();
 const protectedNodeTypes = new Set<Nodes["type"]>([
   "blockquote",
   "code",
@@ -58,6 +56,6 @@ export function findPastedThreadLinks({
       for (const child of node.children) collect(child);
     }
   };
-  collect(markdownParser.parse(text));
+  collect(fromMarkdown(text));
   return links;
 }

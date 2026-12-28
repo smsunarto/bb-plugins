@@ -39,9 +39,12 @@ export type ProviderCatalog =
       failures: number;
     };
 
+const PICKER_READ = { preferCached: true, retryErrors: true };
 const LOADING: ProviderCatalog = { status: "loading", models: [] };
 const STALE_AFTER_MS = 5 * 60_000;
 const REQUEST_DEADLINE_MS = 15_000;
+// Allow BB's 30s host command to finish and its answer to reach the picker.
+const MODEL_DEADLINE_MS = 35_000;
 const FIRST_RETRY_MS = 5_000;
 const MAX_RETRY_MS = 2 * 60_000;
 
@@ -86,6 +89,7 @@ let readSeq = 0;
 interface RouteEligibility {
   routing: CatalogRouting;
   seq: number;
+  modelRevision: number;
   epoch: number;
   providers: readonly CatalogProvider[];
   /** The provider the latest read asked for, which the server lists even when it is hidden. */
@@ -109,7 +113,10 @@ const eligibility = new Map<string, RouteEligibility>();
  * The read under way for each key. `superseded` marks one its machine's checkout host
  * connected again during, so what it lists may no longer hold (see `supersedeReads`).
  */
-const inFlight = new Map<string, { routing: CatalogRouting; superseded: boolean }>();
+const inFlight = new Map<
+  string,
+  { routing: CatalogRouting; superseded: boolean; catalogChanged: boolean }
+>();
 /** The limit each refusal's clamp replaced, until a read confirms or undoes the clamp. */
 const clamps = new Map<string, PermissionMode>();
 /** A read asked for while the same one was under way, run once that one ends. */
@@ -178,6 +185,7 @@ function errorMessage(result: ModelsResult): string | null {
 }
 
 interface LoadOptions {
+  preferCached?: boolean;
   /** Refetch even fresh models (the Retry action). */
   force?: boolean;
   /** Retry a failed load. Only an explicit ask (opening the picker, Retry) does, which bounds retries. */
@@ -243,29 +251,28 @@ function load(
   const staleModels = cached?.status === "ready" && Date.now() - cached.fetchedAt >= STALE_AFTER_MS;
   const permissionsOnly = background && !staleModels;
   if (cached && cacheAnswers(cached, options)) return;
-  const read = { routing, superseded: false };
+  const read = { routing, superseded: false, catalogChanged: false };
   inFlight.set(key, read);
   const seq = (readSeq += 1);
   const readEpoch = epoch;
-  // A refresh keeps the models already shown; only a cold miss shows loading.
-  if (!cached) publish(key, LOADING);
+  // Keep usable rows during a refresh, but clear an empty failure while retrying.
+  if (!cached || (cached.status === "error" && !cached.models.length)) publish(key, LOADING);
   const failed = (message: string) => {
-    const previous = catalogs.get(key);
     publish(key, {
       status: "error",
-      models: previous?.models ?? [],
+      models: cached?.models ?? [],
       message,
       fetchedAt: Date.now(),
-      failures: (previous?.status === "error" ? previous.failures : 0) + 1,
+      failures: (cached?.status === "error" ? cached.failures : 0) + 1,
     });
   };
-  const signal = AbortSignal.timeout(REQUEST_DEADLINE_MS);
+  const signal = AbortSignal.timeout(MODEL_DEADLINE_MS);
   Promise.resolve()
     .then(() =>
       sdk.providers.models({
         ...routingArgs(routing),
         providerId,
-        ...(permissionsOnly ? { preferCached: true } : {}),
+        ...(permissionsOnly || options.preferCached ? { preferCached: true } : {}),
         signal,
       }),
     )
@@ -314,6 +321,14 @@ function load(
       const settled = catalogs.get(key);
       if (read.superseded && settled?.status === "ready") {
         catalogs.set(key, { ...settled, fetchedAt: 0 });
+      }
+      // A push can beat the older HTTP response. Let an open picker read
+      // again only after this request has released its place.
+      if (read.catalogChanged) {
+        const record = eligibility.get(routingKey(routing));
+        const provider = record?.providers.find((entry) => entry.id === providerId);
+        if (record && provider && invalidateCatalog(record, provider)) notify();
+        if (watched.has(key) && !rerun.has(key)) load(sdk, routing, providerId, PICKER_READ);
       }
       const next = rerun.get(key);
       if (!next) return;
@@ -393,6 +408,7 @@ function storeEligibility(
   const record: RouteEligibility = eligibility.get(route) ?? {
     routing,
     seq: -1,
+    modelRevision: 0,
     epoch: -1,
     providers: NO_PROVIDERS,
     readProvider: "",
@@ -618,23 +634,61 @@ function raiseEpoch() {
   notify();
 }
 
+// BB signals the host, not a provider or checkout. Mark workspace lists and
+// missing results stale without probing closed pickers or changing eligibility.
+function invalidateCatalog(record: RouteEligibility, provider: CatalogProvider) {
+  const key = catalogKey(record.routing, provider.id);
+  const cached = catalogs.get(key);
+  if (!cached) return false;
+  if (inFlight.has(key)) return false;
+  if (cached.status === "ready") {
+    if (cached.models.length && provider.capabilities.modelCatalogScope !== "workspace")
+      return false;
+    catalogs.set(key, { ...cached, fetchedAt: 0 });
+  }
+  record.modelRevision++;
+  return true;
+}
+
+function invalidateModels(onHost: (routing: CatalogRouting) => boolean) {
+  for (const read of inFlight.values()) {
+    if (onHost(read.routing)) read.catalogChanged = true;
+  }
+  let changed = false;
+  for (const record of eligibility.values()) {
+    if (!onHost(record.routing)) continue;
+    for (const provider of record.providers) {
+      if (invalidateCatalog(record, provider)) changed = true;
+    }
+  }
+  if (changed) notify();
+}
+
 function watchChanges(sdk: PluginBrowserBbSdk) {
   if (stopWatchingChanges) return;
-  const revalidate = (matches: (routing: CatalogRouting) => boolean) => {
+  const revalidate = (
+    matches: (routing: CatalogRouting) => boolean,
+    options: LoadOptions = { revalidate: true },
+  ) => {
     for (const entry of watched.values()) {
-      if (matches(entry.routing)) load(sdk, entry.routing, entry.providerId, { revalidate: true });
+      if (matches(entry.routing)) load(sdk, entry.routing, entry.providerId, options);
     }
   };
   const stopHosts = sdk.subscribe({
     event: "host:changed",
     callback: (event) => {
-      if (!event.changes.includes("host-connected")) return;
+      const connected = event.changes.includes("host-connected");
+      const catalogChanged = event.changes.includes("provider-model-catalog-changed");
+      if (!connected && !catalogChanged) return;
       // A lookup that failed is retried here, so later changes on other machines skip it.
       for (const entry of watched.values()) resolveRoutingHost(sdk, entry.routing);
       const onHost = (routing: CatalogRouting) => {
         const hostId = routingHostId(routing);
         return hostId === null || event.id === undefined || hostId === event.id;
       };
+      if (catalogChanged) invalidateModels(onHost);
+      // Selected models can be on BB's fallback control with no open picker.
+      if (!connected) return revalidate(onHost, PICKER_READ);
       supersedeReads(onHost);
       revalidate(onHost);
     },
@@ -823,7 +877,8 @@ export interface ModelCatalog {
   /** Changes when the routing or provider list changes, so an open picker can load again. */
   revision: string;
   /** Loads the selected and every listed provider's models, and retries failures. */
-  loadAll(options?: { force?: boolean }): void;
+  loadAll(): void;
+  retry(providerId: string): void;
 }
 
 /** `enabled` is false where the composer has no pickers, so it reads nothing. */
@@ -833,6 +888,8 @@ export function useModelCatalog(composer: PluginComposerApi, enabled: boolean): 
   const routing = useCatalogRouting(composer, enabled);
   const selectedProviderId = enabled ? (composer.selection?.providerId ?? null) : null;
   useSyncExternalStore(subscribe, () => version);
+  const route = routingKey(routing);
+  const modelRevision = eligibility.get(route)?.modelRevision ?? 0;
   const known = listedProviders(routing, selectedProviderId);
   const providers = known ?? NO_PROVIDERS;
 
@@ -864,14 +921,17 @@ export function useModelCatalog(composer: PluginComposerApi, enabled: boolean): 
       const borrowed = lastListed.get(providerId);
       return borrowed ? { status: "loading", models: borrowed, borrowed: true } : LOADING;
     },
-    revision: `${routingKey(routing)}|${epoch}|${providers.map((p) => p.id).join(",")}`,
-    loadAll: (options) => {
+    revision: `${route}|${epoch}|${modelRevision}|${providers.map((p) => p.id).join(",")}`,
+    retry: (providerId) => {
+      if (enabled) load(sdk, routing, providerId, { force: true });
+    },
+    loadAll: () => {
       if (!enabled) return;
       // The selected provider's read also lists the machine's providers, offered or not yet.
       const ids = new Set(providers.map((provider) => provider.id));
       if (selectedProviderId) ids.add(selectedProviderId);
       for (const providerId of ids) {
-        load(sdk, routing, providerId, { force: options?.force, retryErrors: true });
+        load(sdk, routing, providerId, PICKER_READ);
       }
     },
   };

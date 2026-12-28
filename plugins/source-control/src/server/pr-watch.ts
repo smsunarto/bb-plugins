@@ -19,6 +19,7 @@ import { z } from "zod";
 import {
   checksRunning,
   loginSchema,
+  pauseEnd,
   prKey,
   prRefSchema,
   prStateSchema,
@@ -87,7 +88,7 @@ const finished = (checks: WatchChecks) => checks.checks.length > 0 && !checksRun
 /** Soon while checks run, later once they settle, and after the reset when the rate limit runs low. */
 function nextPoll(read: WatchRead, now: number): number {
   const interval = checksRunning(read.checks) ? RUNNING_POLL_MS : SETTLED_POLL_MS;
-  return Math.max(now + interval, read.pausedUntil ?? 0);
+  return Math.max(now + interval, pauseEnd(read.pausedUntil, now) ?? 0);
 }
 
 /** What the agent already knows when it starts watching: nothing in this read is news. */

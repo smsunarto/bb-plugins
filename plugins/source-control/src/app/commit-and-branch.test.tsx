@@ -301,7 +301,6 @@ test("StackLane gates lower branches in a plain-git stack to Push/Force push onl
           running={vcs.running}
           busy={vcs.busy}
           dispatch={vcs.dispatch}
-          readOnly={false}
           expanded={null}
           onToggleCommit={() => {}}
         />

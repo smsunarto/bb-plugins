@@ -6,7 +6,7 @@
     "moduleResolution": "bundler",
     "jsx": "react-jsx",
     "lib": ["ES2022", "DOM"],
-    "types": ["node"],
+    "types": ["node", "bun-types/vitest"],
     "paths": {
       "@/*": ["./*"]
     },
@@ -21,7 +21,7 @@
     "lib",
     "hooks",
     "*.d.ts",
-    "vitest.config.ts"
+    "test/setup.ts"
   ],
   "exclude": ["**/*.test.ts"]
 }

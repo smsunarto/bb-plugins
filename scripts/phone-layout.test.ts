@@ -4,7 +4,7 @@
  * shaped like the Tasks list that shipped with it (BBP backlog, 2026-11-30).
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { chromium, type Browser, type Page } from "playwright";
+import { chromium, type Browser, type Page } from "playwright-core";
 import {
   parsePhoneLayoutArgs,
   phoneLayoutScript,

@@ -1,5 +1,5 @@
 /**
- * One filter for the outline, tree, diff cards and file navigation. Selecting a
+ * One filter for the reading order, tree, diff cards and file navigation. Selecting a
  * review item may reveal a hidden file without discarding unrelated filters.
  */
 import { Badge } from "@bb-plugins/ui/badge";

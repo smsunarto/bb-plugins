@@ -88,6 +88,7 @@ export const STATE_WORDS = {
   /** Commits the remote lacks, whether or not the branch was ever pushed. */
   unpushed: "Unpushed",
   pushed: "Pushed",
+  unpushedCommits: "Unpushed commits",
   conflicted: "Conflicted",
   conflictsWith: (base: string) => `Conflicts with ${base}`,
   checksFailed: (count: number) => `${plural(count, "check")} failed`,
@@ -257,6 +258,9 @@ export function shipPath(summary: ChangeSummary): ShipStep[] {
       "pushed",
       "Pushed",
       pushed ? "done" : committed && (summary.onGitHub || pushable) ? "current" : "todo",
+      committed && !pushed && unpushed(branch)
+        ? [{ text: STATE_WORDS.unpushedCommits, tone: "warning" }]
+        : [],
     ),
   ];
   if (!summary.onGitHub && !pr) return pushable ? steps : steps.slice(0, 1);

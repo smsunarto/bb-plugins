@@ -1,17 +1,13 @@
-import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
-import { JSDOM } from "jsdom";
+import { afterEach, describe, expect, mock, test } from "bun:test";
+import { installDom } from "@bb-plugins/testing";
 import { renderToStaticMarkup } from "react-dom/server";
 import { jumpToLatestEvent } from "./jump-to-latest.ts";
 import { PROBE_ATTRIBUTE } from "./thread-activity.ts";
 
 import { ThreadActivityProbe } from "./thread-activity-probe.tsx";
 
-let document: Document;
-
-beforeEach(() => {
-  document = new JSDOM("<!doctype html><body></body>").window.document;
-});
-afterEach(() => document.defaultView?.close());
+installDom();
+afterEach(() => document.body.replaceChildren());
 
 /** A timeline scroller whose position the test can read back. */
 function timeline(start: number) {

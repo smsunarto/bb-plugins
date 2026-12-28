@@ -33,6 +33,8 @@ export type StartOptions = {
   defaultTimezone?: string;
   /** How long a Tasks call may take; tests shorten it. */
   tasksDeadlineMs?: number;
+  /** How long dispatch waits for bb to create a thread; tests shorten it. */
+  spawnDeadlineMs?: number;
   /** How long one routine maintenance item runs before Captain warns; tests shorten it. */
   maintenanceDeadlineMs?: number;
   /** How long a routine fire waits on one bb thread call; tests shorten it. */
@@ -120,6 +122,7 @@ export async function start(bb: BbPluginApi, options: StartOptions = {}) {
     captainsDir: options.captainsDir ?? join(homedir(), CAPTAINS_FOLDER),
     obligationOverdueMs: options.obligationOverdueMs,
     wakeCheck: () => check.poke(),
+    spawnDeadlineMs: options.spawnDeadlineMs,
     taskGuard: createTaskGuard(),
     routines,
     ship: createShipService(options.shipData ?? createShipDataProvider()),

@@ -103,11 +103,11 @@ test.each([
     });
     const slot = renderSlot({ component: () => <TaskRow task={task} /> }, {});
     const row = slot.container.querySelector('[aria-description="In review"]')!;
-    expect(row.textContent).toBe("CacheBBP-99");
-    expect(row.querySelector('[title="In review"] svg')).toBeTruthy();
+    expect(row.textContent).toBe("CacheBBP-99In review");
+    expect(row.querySelector("svg")).toBeTruthy();
     expect(slot.queryAllByRole("link")).toEqual(linked ? [row] : []);
     expect(row.getAttribute("title")).toBe(
-      linked ? "Open BBP-99 in Linear app (Ctrl-click for web)" : "BBP-99 Cache\nIn review",
+      `BBP-99 Cache\nIn review${linked ? "\nOpen BBP-99 in Linear app (Ctrl-click for web)" : ""}`,
     );
   },
 );

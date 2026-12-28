@@ -1,4 +1,4 @@
-import { after, test } from "node:test";
+import { afterAll, test } from "bun:test";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -7,7 +7,7 @@ import { pathToFileURL } from "node:url";
 import { fill, instructionFiles, placeholders } from "./instructions.ts";
 
 const roots: string[] = [];
-after(() => roots.splice(0).forEach((root) => rmSync(root, { recursive: true, force: true })));
+afterAll(() => roots.splice(0).forEach((root) => rmSync(root, { recursive: true, force: true })));
 
 function plugin(files: Record<string, string>) {
   const root = mkdtempSync(join(tmpdir(), "bb-plugins-instructions-"));
