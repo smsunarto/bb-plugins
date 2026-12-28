@@ -1242,6 +1242,42 @@ describe.each([390, 360, 320])("on a %ipx phone", (phone) => {
     ));
 });
 
+test("a window under a phone's limit whose rows are one line leaves out the rest too", () =>
+  onPhone(
+    drawn("banner: two rows, only running"),
+    708,
+    async (page) => {
+      const rows = page.locator("[data-captain-rows] > li");
+      expect(await rows.filter({ visible: true }).count()).toBe(2);
+    },
+    740,
+  ));
+
+test.each([
+  [390, 844],
+  [390, 480],
+] as const)("at %i × %i all rows keep to the banner's room and scroll in it", (...size) =>
+  inThread(drawn("banner: every task under way"), css + TOUCH_TYPE, size, async (page) => {
+    const seen = await page.evaluate(() => {
+      const banner = document.querySelector("[data-testid=captain-needs-you]")!;
+      const list = banner.querySelector("[data-captain-body]")!;
+      const less = banner.querySelector("[data-captain-fold]")!.getBoundingClientRect();
+      return {
+        word: banner.querySelector("[data-captain-fold]")!.textContent,
+        height: banner.getBoundingClientRect().height,
+        past: list.scrollHeight - list.clientHeight,
+        // The control is on the banner's first line, which does not scroll.
+        less: document
+          .elementFromPoint(less.x + less.width / 2, less.y + less.height / 2)
+          ?.hasAttribute("data-captain-fold"),
+      };
+    });
+    expect(seen).toMatchObject({ word: "Less", less: true });
+    expect(seen.height).toBeLessThanOrEqual(roomOf(size));
+    expect(seen.past).toBeGreaterThan(0);
+  }),
+);
+
 test("a task group's heading keeps one line where it does not fit", () =>
   onPhone(drawn(STOPPED), 120, async (page) => {
     const heading = page.getByRole("button", { name: /^Parked follow-ups/u });

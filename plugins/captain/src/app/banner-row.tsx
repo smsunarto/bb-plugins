@@ -18,7 +18,7 @@ export const ROW_GRID =
  * counts what its change says. While the list slides over it, it is still drawn.
  */
 export const FOLDED_ROW =
-  "hidden in-data-captain-sliding:transition-[display] in-data-captain-sliding:transition-discrete in-data-captain-sliding:duration-200";
+  "hidden! in-data-captain-sliding:transition-[display] in-data-captain-sliding:transition-discrete in-data-captain-sliding:duration-200";
 /** The button's lane, as wide on every row as its longest label needs. */
 export const ROW_END = "ms-2.5 flex min-w-16 shrink-0 items-center justify-end max-md:min-w-18";
 /** The X's lane, from the width that has room for one: clear of the button by more than a finger's reach. */
