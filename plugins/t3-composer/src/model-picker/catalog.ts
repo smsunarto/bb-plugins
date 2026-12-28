@@ -39,6 +39,7 @@ export type ProviderCatalog =
       failures: number;
     };
 
+const PICKER_READ = { preferCached: true, retryErrors: true };
 const LOADING: ProviderCatalog = { status: "loading", models: [] };
 const STALE_AFTER_MS = 5 * 60_000;
 const REQUEST_DEADLINE_MS = 15_000;
@@ -327,6 +328,7 @@ function load(
         const record = eligibility.get(routingKey(routing));
         const provider = record?.providers.find((entry) => entry.id === providerId);
         if (record && provider && invalidateCatalog(record, provider)) notify();
+        if (watched.has(key) && !rerun.has(key)) load(sdk, routing, providerId, PICKER_READ);
       }
       const next = rerun.get(key);
       if (!next) return;
@@ -638,11 +640,7 @@ function invalidateCatalog(record: RouteEligibility, provider: CatalogProvider) 
   const key = catalogKey(record.routing, provider.id);
   const cached = catalogs.get(key);
   if (!cached) return false;
-  const pending = inFlight.get(key);
-  if (pending) {
-    pending.catalogChanged = true;
-    return false;
-  }
+  if (inFlight.has(key)) return false;
   if (cached.status === "ready") {
     if (cached.models.length && provider.capabilities.modelCatalogScope !== "workspace")
       return false;
@@ -653,6 +651,9 @@ function invalidateCatalog(record: RouteEligibility, provider: CatalogProvider) 
 }
 
 function invalidateModels(onHost: (routing: CatalogRouting) => boolean) {
+  for (const read of inFlight.values()) {
+    if (onHost(read.routing)) read.catalogChanged = true;
+  }
   let changed = false;
   for (const record of eligibility.values()) {
     if (!onHost(record.routing)) continue;
@@ -665,9 +666,12 @@ function invalidateModels(onHost: (routing: CatalogRouting) => boolean) {
 
 function watchChanges(sdk: PluginBrowserBbSdk) {
   if (stopWatchingChanges) return;
-  const revalidate = (matches: (routing: CatalogRouting) => boolean) => {
+  const revalidate = (
+    matches: (routing: CatalogRouting) => boolean,
+    options: LoadOptions = { revalidate: true },
+  ) => {
     for (const entry of watched.values()) {
-      if (matches(entry.routing)) load(sdk, entry.routing, entry.providerId, { revalidate: true });
+      if (matches(entry.routing)) load(sdk, entry.routing, entry.providerId, options);
     }
   };
   const stopHosts = sdk.subscribe({
@@ -683,7 +687,8 @@ function watchChanges(sdk: PluginBrowserBbSdk) {
         return hostId === null || event.id === undefined || hostId === event.id;
       };
       if (catalogChanged) invalidateModels(onHost);
-      if (!connected) return;
+      // Selected models can be on BB's fallback control with no open picker.
+      if (!connected) return revalidate(onHost, PICKER_READ);
       supersedeReads(onHost);
       revalidate(onHost);
     },
@@ -926,7 +931,7 @@ export function useModelCatalog(composer: PluginComposerApi, enabled: boolean): 
       const ids = new Set(providers.map((provider) => provider.id));
       if (selectedProviderId) ids.add(selectedProviderId);
       for (const providerId of ids) {
-        load(sdk, routing, providerId, { preferCached: true, retryErrors: true });
+        load(sdk, routing, providerId, PICKER_READ);
       }
     },
   };

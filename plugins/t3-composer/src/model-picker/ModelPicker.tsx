@@ -101,7 +101,7 @@ function pickerItems(
   // Search covers the same providers as the rows. A miss is final only
   // after they all answer. Prefer loading over an unrelated failure.
   let pending: CatalogProvider | undefined;
-  let failed: CatalogProvider | undefined;
+  const failed: CatalogProvider[] = [];
   const heights = new Map<Tab, number>();
   let tallest = 0;
   const addRow = (tab: Tab, units: number) => {
@@ -114,7 +114,7 @@ function pickerItems(
     if (!provider.available && provider.id !== providerId) continue;
     const entry = catalog.catalogFor(provider.id);
     if (entry.status === "loading") pending ??= provider;
-    if (entry.status === "error") failed ??= provider;
+    if (entry.status === "error" && !entry.models.length) failed.push(provider);
     const disabled = catalog.pickable(provider.id).length === 0;
     for (const model of entry.models) {
       const key = starKey(provider.id, model.model);
@@ -126,7 +126,8 @@ function pickerItems(
   }
   return {
     allItems,
-    unanswered: pending ?? failed,
+    pending,
+    failed,
     height: Math.min(tallest + LIST_CHROME_UNITS, MAX_HEIGHT_UNITS),
   };
 }
@@ -301,7 +302,7 @@ function ModelPickerContent(props: {
   // The catalog changes as providers answer. Moving the highlight needs neither a new
   // catalog walk nor another search.
   const { providerId, onSelect } = props;
-  const { allItems, height, unanswered } = useMemo(
+  const { allItems, height, pending, failed } = useMemo(
     () => pickerItems(catalog, providerId, favorites),
     [catalog, providerId, favorites],
   );
@@ -332,7 +333,7 @@ function ModelPickerContent(props: {
     0,
     visibleItems.findIndex((item) => item.key === activeKey),
   );
-  const searchNotice = isSearching && !visibleItems.length ? unanswered : undefined;
+  const searchNotice = isSearching && !visibleItems.length ? (pending ?? failed[0]) : undefined;
   const noticeId = !catalog.providersKnown
     ? providerId
     : isSearching
@@ -552,7 +553,7 @@ function ModelPickerContent(props: {
           <ListNotice
             visibleCount={visibleItems.length}
             tabCatalog={noticeId ? catalog.catalogFor(noticeId) : null}
-            providerName={searchNotice?.displayName}
+            failures={isSearching ? failed : []}
             loading={!catalog.providersKnown}
             emptyLabel={
               tab === "favorites" && !isSearching ? "No favorites yet" : "No models found"
@@ -564,7 +565,11 @@ function ModelPickerContent(props: {
                   : `Press ${isMacPlatform() ? "⌘" : "Ctrl+"}D on a model, or click its star, to pin it here.`
                 : null
             }
-            onRetry={() => noticeId && catalog.retry(noticeId)}
+            onRetry={() => {
+              if (isSearching && catalog.providersKnown) {
+                for (const provider of failed) catalog.retry(provider.id);
+              } else if (noticeId) catalog.retry(noticeId);
+            }}
           />
         </div>
       </div>
@@ -580,7 +585,7 @@ function useHeldHeight(known: boolean, units: number) {
 }
 
 function ListNotice(props: {
-  providerName?: string;
+  failures: CatalogProvider[];
   visibleCount: number;
   tabCatalog: ReturnType<ModelCatalog["catalogFor"]> | null;
   /** The machine's list is being read: nothing is offered until it answers. */
@@ -594,15 +599,16 @@ function ListNotice(props: {
     return (
       <div className="shrink-0 border-t border-border/70 px-3 py-2 text-xs leading-snug text-muted-foreground">
         <p className="line-clamp-3">
-          {props.providerName && <strong>{props.providerName} · </strong>}
-          {tabCatalog.message}
+          {props.failures.length
+            ? `Couldn’t load models from ${props.failures.map((p) => p.displayName).join(", ")}.`
+            : tabCatalog.message}
         </p>
         <Button
           type="button"
           variant="link"
           size="sm"
           onClick={props.onRetry}
-          className="mt-1 h-auto p-0 text-foreground underline-offset-2 max-md:min-h-11 max-md:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+          className="mt-1 h-auto p-0 text-foreground underline-offset-2 max-md:size-11 pointer-coarse:size-11"
         >
           Retry
         </Button>

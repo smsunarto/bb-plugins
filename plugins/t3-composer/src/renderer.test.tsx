@@ -2851,14 +2851,15 @@ describe("providers the model picker offers", () => {
       .filter((tab) => tab !== "favorites");
   }
 
-  function openCodeMachine() {
+  function openCodeMachine(selection: ComposerSelection = OPUS_HIGH, withDevin = false) {
     const host = machine(
       {
-        ...OPUS_HIGH,
+        ...selection,
         environment: { type: "host", hostId: "dev", workspace: { type: "unmanaged", path: null } },
       },
       () => [
         { id: "claude-code" },
+        ...(withDevin ? [{ id: "devin" }] : []),
         {
           id: "acp-opencode",
           displayName: "OpenCode",
@@ -2875,6 +2876,7 @@ describe("providers the model picker offers", () => {
       reads.push(args);
       const { fail, name } = state;
       const result = await models(args);
+      if (args.providerId === "devin") throw new Error("Sign in required");
       if (args.providerId !== "acp-opencode") return result;
       if (fail) throw new Error("Catalog unavailable");
       return { ...result, models: [catalogModel("opencode/big-pickle", name)] };
@@ -2928,6 +2930,38 @@ describe("providers the model picker offers", () => {
       host.state.name = "Big Pickle v2";
       host.catalogChanged("dev");
       await slot.findByText("Big Pickle v2");
+      expect(host.reads.filter((read) => read.providerId === "claude-code")).toHaveLength(1);
+    } finally {
+      slot.lifecycle.unmount();
+    }
+  });
+
+  it("recovers the selected OpenCode model on a push without opening the picker", async () => {
+    const host = openCodeMachine({ providerId: "acp-opencode", model: "opencode/big-pickle" });
+    host.state.fail = true;
+    const { slot } = await mountComposer({}, undefined, host.options);
+    try {
+      await slot.findByText("Host model picker");
+      host.state.fail = false;
+      host.catalogChanged("dev");
+      await slot.findByRole("button", { name: "Big Pickle" });
+      expect(host.reads.map((read) => read.providerId)).toEqual(["acp-opencode", "acp-opencode"]);
+    } finally {
+      slot.lifecycle.unmount();
+    }
+  });
+
+  it("can retry OpenCode from search even when an earlier provider stays signed out", async () => {
+    const host = openCodeMachine(OPUS_HIGH, true);
+    host.state.fail = true;
+    const { slot } = await mountComposer({}, undefined, host.options);
+    try {
+      const search = await openModelPicker(slot);
+      fireEvent.change(search, { target: { value: "pickle" } });
+      const retry = await slot.findByRole("button", { name: "Retry" });
+      host.state.fail = false;
+      fireEvent.click(retry);
+      await slot.findByText("Big Pickle");
       expect(host.reads.filter((read) => read.providerId === "claude-code")).toHaveLength(1);
     } finally {
       slot.lifecycle.unmount();
