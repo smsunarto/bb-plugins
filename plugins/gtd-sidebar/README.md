@@ -153,6 +153,26 @@ unarchives the thread in bb. A family settled together keeps its nesting, with e
 child under its parent as it sat before. After a day a thread stops being drawn on the shelf and
 stays in bb's archive.
 
+A thread otherwise leaves the list only once you have abandoned it. **Auto-settle idle
+threads (days)** settles a thread you have read and left for that many days, 7 by
+default, together with the threads under it. It keeps the whole family when any thread
+in it:
+
+- is pinned, snoozed, working, failed (its queued message included), waiting on you, or set to **Auto-settle → Never**;
+- has a reply you haven't read, or was active more recently;
+- ends its last reply with something for you: a question, a **Your turn** section, or a
+  GenUI button, input, decision or item waiting on you;
+- shows a Source Control card or links a pull request in its last reply, whatever became
+  of that work, unless its title carries 🚀 and it shows landed cards only;
+- watches a pull request, or has one open on its branch;
+- has anything of this that can't be read now, such as a checkout on a sleeping
+  machine, one bb has removed, or one with other branches in its stack. A folder that was
+  never a repository has nothing to read. Pull requests come from Source Control, so
+  without that plugin running nothing settles by itself.
+
+A merged pull request or a 🚀 title never settles a thread. Un-settling a thread opts it
+out until you choose **Auto-settle → Default** in its menu.
+
 ### Child threads
 
 A child sits under its parent with a disclosure chevron. Families start collapsed,
@@ -260,7 +280,9 @@ these preferences on the server and updates open clients when they change.
 
 Core means available while GTD Sidebar is your sidebar. Core actions run
 only when you use them, apart from reads and clocks needed to keep the inbox
-accurate. GTD Sidebar never invokes an AI model or polls external services.
+accurate. GTD Sidebar never invokes an AI model or polls external services;
+before an idle thread settles, it has Source Control read that thread's pull
+requests.
 
 | Core sidebar feature | What it does                                                                                                                                     |
 | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -276,6 +298,7 @@ accurate. GTD Sidebar never invokes an AI model or polls external services.
 | Optional setting (key)                               | Default | Effect when enabled                                                                                                                                                                         |
 | ---------------------------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Group threads by project (`groupThreadsByProject`)   | On      | Organize each shelf into project groups.                                                                                                                                                    |
+| Auto-settle idle threads (`autoSettleIdleDays`)      | 7 days  | Settle a thread you have read and left this long with nothing open, as [Settling](#settling) lists. `0` turns it off.                                                                       |
 | Enable mobile haptics (`mobileHaptics`)              | Off     | Play a native selection haptic on long-press sheet item taps in bb's mobile app (iOS and Android).                                                                                          |
 | Let agents name threads (`automaticallyNameThreads`) | Off     | Give each root thread's agent instructions to title it on the first request and rename it when the work changes direction, with your project naming rules inlined. Off leaves titles to bb. |
 
@@ -293,7 +316,8 @@ accurate. GTD Sidebar never invokes an AI model or polls external services.
   No migration writes `true` on an existing or new installation.
 - Thread rows are always one line with no hover tooltip card. The former
   `compactThreads`, `showProviderIcon`, and `gitButlerBranches` settings are
-  gone, and saved values for them are ignored.
+  gone, and saved values for them are ignored. So is `autoSettleOnPrMerge`: a
+  merge no longer settles a thread, whichever value was saved.
 - Cursor Projects coordination has been removed. Existing native threads appear
   in the ordinary inbox. Legacy project data is retained but unused, and project
   subscription polling and delivery no longer run.

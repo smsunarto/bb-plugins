@@ -511,8 +511,7 @@ function useStripShip(threadId: string, expected: ShipTarget, refresh: () => voi
 
 /**
  * Create PR and Ship to main: one message asking the thread's agent to open a
- * pull request or land on the default branch and settle once merged, as the
- * thread card's buttons do.
+ * pull request or land on the default branch, as the thread card's buttons do.
  */
 function StripShip({
   threadId,
