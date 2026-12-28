@@ -16,6 +16,7 @@ export function SlopCopViews({
     <Tabs
       className="min-w-0 max-w-full"
       value={active}
+      activationMode="manual"
       onValueChange={(value) => {
         navigate.toPluginPanel("slopcop", { subPath: value === "rules" ? "" : value });
       }}

@@ -515,6 +515,7 @@ it("handles getRunComments and setRuleEnabled RPC failures without unhandled rej
   const activityTab = slot.getByRole("tab", { name: /activity/i });
   fireEvent.mouseDown(activityTab);
   fireEvent.click(activityTab);
+  expect(slot.inspection.navigateCalls).toHaveLength(1);
   expect(slot.inspection.navigateCalls.at(-1)).toMatchObject({
     method: "toPluginPanel",
     path: "slopcop",
