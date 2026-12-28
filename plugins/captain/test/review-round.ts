@@ -106,6 +106,11 @@ export async function setup(remote = "yes", stack?: "standalone" | "implement") 
     );
     return store().latestReviewReport(captainId, task.id, id)!.token!;
   };
+  /** Post a Review report with exactly this text, and return its token. */
+  const raw = async (body: string) => {
+    expectCliOk(await run(["report", key, "--body", body], rev));
+    return store().latestReviewReport(captainId, task.id, rev)!.token!;
+  };
   const pass = (token: string, ship = false, head = live.head) =>
     as([
       "verdict",
@@ -143,6 +148,7 @@ export async function setup(remote = "yes", stack?: "standalone" | "implement") 
     update,
     updateOk,
     report,
+    raw,
     pass,
     tell,
     untouched,

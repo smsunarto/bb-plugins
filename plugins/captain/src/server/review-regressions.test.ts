@@ -286,7 +286,7 @@ test("a Final without a batch count leaves the previous reviewed head intact", a
   expectCliOk(await s.run(["report", key, "--body", "Final: unable to review " + H2], s.rev));
   const { token } = s.store().latestReviewReport(s.captainId, s.task.id, s.rev)!;
   s.live.head = H3;
-  expect((await s.tell()).stderr).toContain("cannot tell which findings");
+  expect((await s.tell()).stderr).toContain("cannot tell how many findings");
   await s.updateOk({ dispositions: { [token!]: "read, it found nothing" } });
   expectCliOk(await s.tell());
   await s.host.reload();

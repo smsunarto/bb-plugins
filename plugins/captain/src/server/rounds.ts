@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { readLocalBaseMove, type BaseMoveResult } from "./base-move.ts";
+import { readLocalBaseMove } from "./base-move.ts";
 import { errorMessage } from "./deadline.ts";
 import { repoPolicy } from "./repos.ts";
 import { FULL_SHA_RE } from "../contract/ship.ts";
@@ -8,7 +8,7 @@ import type { CommandDeps } from "./commands/deps.ts";
 import { findCaptainRepo, firstLine, memoOnce, readCrew } from "./crew.ts";
 import { refuseWith } from "./output.ts";
 import type { Captain } from "./registry.ts";
-import { readReport } from "./report-files.ts";
+import { reportTexts } from "./report-files.ts";
 import { crewState } from "./status.ts";
 import {
   briefRemoteSaysDirectShip,
@@ -335,6 +335,11 @@ const recheckCommand = (key: string) =>
   "bb captain tell " + key + " --role Review --message recheck";
 const freshApproval = (key: string) =>
   "bb captain ask --task " + key + " with a fresh Fix & check decision";
+const refuseReported = (key: string): never =>
+  refuseWith(
+    "Review already reported on this head and base",
+    "record its result with bb captain verdict " + key + " review <passed|findings>",
+  );
 const refuseMovedBase = (key: string): never =>
   refuseWith(
     "base changed without rescope",
@@ -349,6 +354,11 @@ function checkBase(round: Round, s: Scope, key: string) {
 /** The first line of a Review report. Only its count is required to record what it found. */
 const REVIEW_LINE_RE =
   /^Final:\s+(\d+)\s+findings?\b(?:\s+at\s+`?([0-9a-f]{40})\b`?\s+on\s+`?([0-9a-f]{40})\b)?/iu;
+/** How many findings a report counts, or null when its first line has no number. */
+function countOf(line: string) {
+  const count = REVIEW_LINE_RE.exec(line)?.[1];
+  return count === undefined ? null : Number(count);
+}
 type Report = ReturnType<Deps["store"]["reportsAfter"]>[number];
 
 /** What Review has reported on the task since the round was last sent, oldest first. */
@@ -360,6 +370,8 @@ const newReports = (deps: Pick<Deps, "store">, round: Round): Report[] =>
         threadId === round.reviewerThreadId || deps.store.crewRole(threadId)?.role === "review",
     );
 
+const floorAfter = (round: Round, reports: readonly Report[]) =>
+  reports.at(-1)?.id ?? round.reportFloor;
 const latestOf = (round: Round, reports: readonly Report[]) =>
   reports.findLast(({ threadId }) => threadId === round.reviewerThreadId);
 
@@ -410,13 +422,29 @@ async function isReviewing(
   round: Round,
   reads: ReturnType<typeof scopeReads>,
 ): Promise<boolean> {
-  const member = (await reads.crew()).find(({ thread }) => thread.id === round.reviewerThreadId);
-  if (!member || !["working", "waiting", "blocked"].includes(crewState(member, deps.now())))
-    return false;
   const { captainId, taskId, reviewerThreadId } = round;
   const last = deps.store.latestReviewReport(captainId, taskId, reviewerThreadId);
-  const due = member.crewRole?.reportDueSince ?? null;
-  return !last || (due !== null && last.createdAt < due);
+  const due = deps.store.crewRole(reviewerThreadId)?.reportDueSince ?? null;
+  if (last && (due === null || last.createdAt >= due)) return false;
+  const member = (await reads.crew()).find(({ thread }) => thread.id === reviewerThreadId);
+  return !!member && ["working", "waiting", "blocked"].includes(crewState(member, deps.now()));
+}
+
+const BAD_MOVE = {
+  rewritten: "the base was rewritten",
+  conflict: "the head conflicts with the new base",
+} as const;
+
+/** The same final round, sent again while no report counts for it. */
+function resendFinalRound(
+  task: TasksTask,
+  round: Round,
+  reports: readonly Report[],
+  moved: boolean,
+): Round {
+  if (covers(round, latestOf(round, reports))) (moved ? refuseMovedBase : refuseReported)(task.key);
+  const reportFloor = floorAfter(round, reports);
+  return reportFloor === round.reportFloor ? round : { ...round, reportFloor };
 }
 
 /**
@@ -437,36 +465,26 @@ async function advanceFinalRound(
   if (scope.currentSha !== round.currentSha) refuse("the review head changed");
   if (scope.baseRef !== round.baseRef) refuse("the base ref changed");
   const moved = scope.baseSha !== round.baseSha;
-  const reportFloor = reports.at(-1)?.id ?? round.reportFloor;
-  if (!reason) {
-    if (covers(round, latestOf(round, reports))) {
-      if (moved) refuseMovedBase(task.key);
-      refuse("Review already reported on this head and base");
-    }
-    return reportFloor === round.reportFloor ? round : { ...round, reportFloor };
-  }
+  if (!reason) return resendFinalRound(task, round, reports, moved);
+  if (hasFinalRegression(round)) refuse("serious new regression in final round");
   if (!moved) {
+    if (reports.some((report) => covers(round, report))) refuseReported(task.key);
     if (round.rescopeReason === null) refuse("the base has not moved");
     return round;
   }
-  refuseFinalRegression(round);
   const retry = "bb captain round rescope " + task.key + " --reason <why>";
   if (await isReviewing(deps, round, reads))
     refuseWith(
       "final round cannot advance: Review is still working on it",
       "wait for its report, then run " + retry,
     );
-  let move: BaseMoveResult;
-  try {
-    move = await readBaseMove(round.baseSha);
-  } catch (error) {
-    return refuseWith(
+  const move = await readBaseMove(round.baseSha).catch((error: unknown) =>
+    refuseWith(
       "final round cannot advance: could not check the new base (" + errorMessage(error) + ")",
       "retry " + retry + "; if it keeps failing, " + freshApproval(task.key),
-    );
-  }
-  if (move === "rewritten") refuse("the base was rewritten");
-  if (move === "conflict") refuse("the head conflicts with the new base");
+    ),
+  );
+  if (move !== "clean") refuse(BAD_MOVE[move]);
   return {
     ...round,
     ...scope,
@@ -475,7 +493,7 @@ async function advanceFinalRound(
     checkEvidence: [],
     sourceReportToken: null,
     sourceReportCommentId: null,
-    reportFloor,
+    reportFloor: floorAfter(round, reports),
     rescopeReason: reason,
   };
 }
@@ -511,10 +529,12 @@ export async function advanceRound(
   const approved = rescope?.afterAsk !== undefined;
   const staysFinal = round.finalRound && !approved;
   if (!staysFinal && !reason) checkBase(round, scope, task.key);
-  await requireRecorded(deps, task.key, { ...round, finalRound: staysFinal }, reports);
+  await requireRecorded(deps, task.key, round, reports);
   if (staysFinal) return advanceFinalRound(deps, task, round, resolved, reports, reason, reads);
-  if (!approved && sameScope(round, scope) && (reason || reports.length === 0))
+  if (!approved && sameScope(round, scope) && (reason || reports.length === 0)) {
+    if (reports.some((report) => covers(round, report))) refuseReported(task.key);
     return final ? { ...round, finalRound: true } : round;
+  }
   return {
     ...round,
     ...scope,
@@ -525,7 +545,7 @@ export async function advanceRound(
     checkEvidence: [],
     sourceReportToken: null,
     sourceReportCommentId: null,
-    reportFloor: reports.at(-1)?.id ?? round.reportFloor,
+    reportFloor: floorAfter(round, reports),
     rescopeReason: reason,
   };
 }
@@ -554,45 +574,57 @@ function checkTarget(
 const serious = (f: Finding) => f.blocker || /^(critical|high|serious|p[01])$/iu.test(f.severity);
 const isNew = (round: Round, f: Finding) => (f.reopened ?? f.introduced) === round.round;
 
-/** Refuse while a report holds a finding this round has not recorded, or one nobody could count. */
-function checkRecorded(key: string, round: Round, { token }: Report, body: string) {
-  const counted = REVIEW_LINE_RE.exec(firstLine(body))?.[1];
-  const count = counted === undefined ? Infinity : Number(counted);
-  const ids = new Set(body.match(/\bF[0-9]+\b/gu));
-  const named = round.findings.filter((f) => ids.has(f.id));
-  // An older finding may be named only to confirm its fix.
-  const newlyReported = named.filter((f) => isNew(round, f)).length;
-  if (round.finalRound && newlyReported < count && named.some(serious))
-    refuseWith("serious finding reported again in final round", "bb captain ask");
-  // Without a count or an ID for each finding, only the Captain can tell that nothing is missing.
-  const unclear = ids.size < count;
-  if (named.length !== ids.size || (!unclear && newlyReported < count))
-    refuseWith(
-      "record all reported finding IDs first, including reopened findings for this round",
-      "bb captain round update " +
-        key +
-        (round.finalRound ? ", then bb captain ask if one is a serious new regression" : ""),
+/** Whether a first line alone shows that a report holds nothing to record. */
+const holdsNothing = (line: string) => !line.startsWith("Final:") || countOf(line) === 0;
+
+/**
+ * Refuse while this round has recorded fewer findings than a report counts. What the text says
+ * about a finding is not judged here: the Captain records it, or settles the report by its token.
+ */
+function checkCounted(round: Round, token: string, text: string, update: string, settle: string) {
+  const line = firstLine(text);
+  if (holdsNothing(line)) return;
+  const count = countOf(line);
+  if (count === null)
+    return refuseWith(
+      `cannot tell how many findings Review report ${token} holds`,
+      `read it with bb captain report show ${token}, record each finding, then ${settle}`,
     );
-  if (unclear && !Object.hasOwn(round.dispositions, token!))
+  const recorded = round.findings.filter((f) => isNew(round, f)).length;
+  const known = new Set(round.findings.map((f) => f.id));
+  const unknown = [...new Set(text.match(/\bF[0-9]+\b/gu))].filter((id) => !known.has(id));
+  if (recorded < count || unknown.length)
     refuseWith(
-      "cannot tell which findings Review report " + token + " holds",
-      `read it with bb captain report show ${token}, record each finding, then bb captain round update ${key} --head ${round.currentSha} --data '{"dispositions":{"${token}":"<what it holds>"}}'`,
+      `record all reported finding IDs first: Review report ${token} counts ${count}, this round has ${recorded}` +
+        (unknown.length ? ", and does not know " + unknown.join(", ") : ""),
+      `${update} '{"findings":[...]}' with each new or reopened finding; if none is missing, ${settle}`,
     );
 }
 async function requireRecorded(deps: Deps, key: string, round: Round, reports: readonly Report[]) {
+  const readText = reportTexts(deps, round.captainId, round.taskId);
+  const update = `bb captain round update ${key} --head ${round.currentSha} --data`;
   for (const report of reports) {
-    if (report.firstLine !== null && !report.firstLine.startsWith("Final:")) continue;
-    if (!report.token) return fail("unreadable Review report");
-    const { body } = await readReport(deps, round.captainId, report.token);
-    checkRecorded(key, round, report, body);
+    const token = report.token ?? "";
+    // A settled report stays settled even when nobody can read it any more.
+    if (Object.hasOwn(round.dispositions, token)) continue;
+    if (report.firstLine !== null && holdsNothing(report.firstLine)) continue;
+    const settle =
+      `settle it with ${update} '{"dispositions":{"${token}":"<what it holds>"}}'` +
+      (round.finalRound ? "; a serious new finding then needs bb captain ask" : "");
+    const text = await readText(report).catch((error: unknown) =>
+      refuseWith(
+        `cannot read Review report ${token} (${errorMessage(error)})`,
+        "retry; if it stays unreadable, record the findings you know of, then " + settle,
+      ),
+    );
+    checkCounted(round, token, text, update, settle);
   }
 }
-function refuseFinalRegression(round: Round) {
-  if (round.finalRound && round.findings.some((f) => isNew(round, f) && serious(f)))
-    refuseWith("serious new regression in final round", "bb captain ask");
-}
+const hasFinalRegression = (round: Round) =>
+  round.finalRound && round.findings.some((f) => isNew(round, f) && serious(f));
 function requirePassEvidence(round: Round) {
-  refuseFinalRegression(round);
+  if (hasFinalRegression(round))
+    refuseWith("serious new regression in final round", "bb captain ask");
   const open = round.findings.filter((f) => f.blocker && !Object.hasOwn(round.dispositions, f.id));
   if (open.length) fail("unresolved blockers: " + open.map((f) => f.id).join(", "));
   if (!round.checkEvidence.length) fail("missing Captain check evidence");

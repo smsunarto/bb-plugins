@@ -145,28 +145,154 @@ test("a report cannot lose a finding between two messages, in any order", async 
 });
 
 test.each([
-  ["no head on the first line", `Final: 1 findings\nHead: ${H1}\nF1 (high): lost write`, true],
+  ["no head on the first line", `Final: 1 findings\nHead: ${H1}\nF1 (high): lost write`, false],
   ["the count as a word", `Final: one finding at ${H1} on ${B1}\nF1 (high): lost write`, true],
   ["no IDs", `Final: 1 finding at ${H1} on ${B1}\nretry loses a write`, false],
-  ["no batch at all", "Final: unable to review", false],
-])("a Final with %s cannot be passed over", async (_, body, named) => {
+  ["no batch at all", "Final: unable to review", true],
+])("a Final with %s cannot be passed over", async (_, body, uncounted) => {
   for (const finalRound of [true, false]) {
     const s = await setup();
     await s.updateOk({ ...checks, finalRound });
-    expectCliOk(await s.run(["report", key, "--body", body], s.rev));
-    const { token } = s.store().latestReviewReport(s.captainId, s.task.id, s.rev)!;
-    const why = named ? "record all reported" : "cannot tell which findings";
+    const token = await s.raw(body);
+    const why = uncounted ? "cannot tell how many findings" : "record all reported";
     expect((await s.tell()).stderr).toContain(why);
     s.live.base = B2;
     expect((await s.as(rescope)).stderr).toContain(why);
     s.live.base = B1;
     expect((await s.pass(await s.report())).stderr).toContain(why);
     await s.untouched();
-    if (named) continue;
     // The Captain reads it, records what it holds, and goes on without the user.
-    await s.updateOk({ dispositions: { [token!]: "read, nothing more to record" } });
+    await s.updateOk({ dispositions: { [token]: "read, nothing more to record" } });
     expectCliOk(await s.pass(await s.report()));
   }
+});
+
+const typed = "Final: 1 finding\nF1 (low): typo\nAttachments: x.ts (attached)";
+test.each(["typed attachment line", "deleted comment", "changed comment", "expired file"])(
+  "a report with a %s is settled by its token in any round",
+  async (kind) => {
+    for (const finalRound of [true, false]) {
+      const s = await setup();
+      await s.updateOk({ ...checks, finalRound });
+      const file = "11111111-1111-4111-8111-111111111111";
+      const attached = kind === "expired file";
+      const files = s.host.tasks.attachments;
+      if (attached) files.set(s.task.id, [{ id: file, fileName: "x.ts" }]);
+      const token = await s.raw(attached ? typed.replace("x.ts (attached)", file) : typed);
+      const { commentId } = s.store().reportByToken(s.captainId, token)!;
+      const comments = s.host.tasks.comments;
+      const at = comments.findIndex((c) => c.id === commentId);
+      if (attached) files.clear();
+      if (kind === "deleted comment") comments.splice(at, 1);
+      if (kind === "changed comment") comments[at]!.body = "Final: 0 findings";
+      expect((await s.as(["report", "show", token])).exitCode).toBe(1);
+
+      const refused = await s.tell();
+      expect(refused.exitCode).toBe(1);
+      expect(refused.stderr).toContain(`"dispositions":{"${token}"`);
+      expect(refused.stderr).toContain(
+        kind.endsWith("comment") ? "cannot read Review report" : "record all reported",
+      );
+      await s.updateOk({ dispositions: { [token]: "typo, dropped" } });
+      expectCliOk(await s.tell());
+      await s.updateOk(checks);
+      expectCliOk(await s.pass(await s.report()));
+    }
+  },
+);
+
+test("a report is settled by what the round records, not by the old findings it names", async () => {
+  // F1, serious, was found and fixed in round 1.
+  const fixed = async (final: boolean) => {
+    const s = await setup();
+    await s.report(s.rev, " F1", 1);
+    await s.updateOk({ findings: [finding("F1")], dispositions: { F1: "fixed" } });
+    s.live.head = H2;
+    const tell = ["tell", key, "--role", "Review", "--message", "recheck"];
+    expectCliOk(await s.as(final ? [...tell, "--final"] : tell));
+    await s.updateOk(checks);
+    return s;
+  };
+  const minor = { severity: "low", blocker: false, detail: "typo" };
+  for (const final of [true, false]) {
+    // F9a: a report nobody can count that confirms the fix.
+    let s = await fixed(final);
+    let token = await s.raw("Final: no findings (F1 confirmed fixed)");
+    await s.updateOk({ dispositions: { [token]: "F1 confirmed fixed, nothing new" } });
+    expectCliOk(await s.tell());
+    await s.updateOk(checks);
+    expectCliOk(await s.pass(await s.report(s.rev, "\nF1 fixed")));
+
+    // F9b: the finding it counts has no ID, and the old one has.
+    s = await fixed(final);
+    const line = `Final: 1 finding at ${H2} on ${B1}`;
+    token = await s.raw(`${line}\nF1 confirmed fixed.\nTypo in README (no ID).`);
+    expect((await s.pass(token)).stderr).toContain("counts 1, this round has 0");
+    await s.updateOk({ findings: [{ id: "F2", ...minor }] });
+    expectCliOk(await s.pass(token));
+
+    // F9c: the new one is unknown, and round update is the way out.
+    s = await fixed(final);
+    token = await s.raw(`${line}\nF1 verified fixed.\nF2 (low): small typo`);
+    const refused = await s.pass(token);
+    expect(refused.stderr).toContain("does not know F2");
+    expect(refused.stderr).toContain("fix: bb captain round update " + key);
+    await s.updateOk({ findings: [{ id: "F2", ...minor }] });
+    expectCliOk(await s.pass(token));
+  }
+});
+
+test("rescope on an unmoved base is not quiet once Review reported on it", async () => {
+  for (const finalRound of [true, false]) {
+    const s = await setup();
+    await s.updateOk({ ...checks, finalRound });
+    await s.report();
+    s.live.base = B2;
+    expectCliOk(await s.as(rescope));
+    expectCliOk(await s.as(rescope));
+    expectCliOk(await s.tell());
+    await s.report(s.rev, " F1", 1);
+    await s.updateOk({ findings: [finding("F1")], dispositions: { F1: "accepted" } });
+    const before = s.round();
+    const refused = await s.as(rescope);
+    expect(refused.exitCode).toBe(1);
+    expect(refused.stderr).toContain(
+      finalRound ? "serious new regression in final round" : "Review already reported",
+    );
+    expect(s.round()).toEqual(before);
+  }
+});
+
+test("reports cost one read of the comments together, and none when there is nothing to record", async () => {
+  const readsOf = async (...bodies: string[]) => {
+    const s = await finalRound();
+    for (const body of bodies) await s.raw(body);
+    await s.updateOk({ findings: [{ ...finding("F1"), severity: "low", blocker: false }] });
+    const reads = () => s.host.tasks.calls.filter((c) => c.method === "listComments").length;
+    const before = reads();
+    expectCliOk(await s.tell());
+    return reads() - before;
+  };
+  const other = await readsOf("Final: 0 findings");
+  const two = await readsOf("Final: 1 finding\nF1 one", "Final: 1 finding\nF1 two");
+  expect(two - other).toBe(1);
+});
+
+test("a rescope reads crew only while a report is owed", async () => {
+  const s = await finalRound();
+  const lists = () => s.host.sdkCalls("threads.list").length;
+  await s.report();
+  s.live.base = B2;
+  let before = lists();
+  expectCliOk(await s.as(rescope));
+  const reported = lists() - before;
+  s.host.setNow(s.host.now() + 1);
+  expectCliOk(await s.tell());
+  s.host.updateThread(s.rev, { status: "idle" });
+  s.live.base = B3;
+  before = lists();
+  expectCliOk(await s.as(rescope));
+  expect(lists() - before).toBeGreaterThan(reported);
 });
 
 test("a round from before reports named their base needs a recheck, not the user", async () => {
@@ -282,7 +408,6 @@ test("a final round refuses every other move without the user", async () => {
   const before = s.round();
   const start = { ...s.live };
   const cases = [
-    [{}, "the base has not moved"],
     [{ head: H2 }, "the review head changed"],
     [{ base: B2, head: H2 }, "the review head changed"],
     [{ base: B2, baseMove: "rewritten" }, "the base was rewritten"],
@@ -300,6 +425,13 @@ test("a final round refuses every other move without the user", async () => {
     expect(s.round()).toEqual(before);
   }
   await s.untouched();
+});
+
+test("a final round on a base that never moved cannot be rescoped", async () => {
+  const s = await finalRound();
+  const before = s.round();
+  expect((await s.as(rescope)).stderr).toContain(cannotAdvance + ": the base has not moved");
+  expect(s.round()).toEqual(before);
 });
 
 test("a final round refuses another base ref and names the ask, not the rescope", async () => {

@@ -5,7 +5,13 @@ import { join } from "node:path";
 import { expect, onTestFinished, test, vi } from "vitest";
 import { testGit } from "../../test/git.ts";
 import { sleep } from "../../test/test-host.ts";
+import * as fs from "node:fs/promises";
 import { readLocalBaseMove, readRemoteBaseMove, type BaseMove } from "./base-move.ts";
+
+vi.mock("node:fs/promises", async (original) => {
+  const actual = await original<typeof import("node:fs/promises")>();
+  return { ...actual, rm: vi.fn(actual.rm) };
+});
 
 function tempDir() {
   const dir = mkdtempSync(join(tmpdir(), "captain-move-test-"));
@@ -151,6 +157,18 @@ test("an aborted read ends its git processes and leaves nothing behind", async (
   await vi.waitFor(() => expect(open.size).toBe(0), { timeout: 5000 });
   await sleep(100);
   expect(readdirSync(scratch)).toEqual([]);
+});
+
+test("a failed cleanup hides neither the answer nor the real error", async () => {
+  const { dir, base, head, clean } = history();
+  scratchDir();
+  const read = (tip: string) =>
+    readLocalBaseMove(dir, { from: base, to: clean, head: tip }, deadline());
+  const busy = new Error("EBUSY: resource busy");
+  vi.mocked(fs.rm).mockRejectedValueOnce(busy);
+  expect(await read(head)).toBe("clean");
+  vi.mocked(fs.rm).mockRejectedValueOnce(busy);
+  await expect(read("f".repeat(40))).rejects.toThrow(/merge/u);
 });
 
 test("the next read removes what a killed server left, and nothing newer", async () => {

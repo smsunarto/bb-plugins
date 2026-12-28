@@ -119,7 +119,8 @@ async function readMove(
     if (/^[0-9a-f]{40,64}\n/u.test(merge.stdout)) return "conflict";
     throw new Error("git could not merge " + head + " into " + to);
   } finally {
-    await rm(dir, { recursive: true, force: true, maxRetries: 3 });
+    // The answer or error above matters more; the next read removes what stays behind.
+    await rm(dir, { recursive: true, force: true, maxRetries: 3 }).catch(() => undefined);
   }
 }
 
