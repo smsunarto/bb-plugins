@@ -139,6 +139,7 @@ At the end of the thread's work, once it has shipped or been dropped, run `bun s
 
 - `scripts/doctor.ts [--name <instance>] [--plugin <id>]...` is the read-only health check described under Doctor. `--name` defaults to `BB_THREAD_ID`.
 - `scripts/fake-agent.mjs` is the free local agent described under Free agent turns. It reads `FAKE_AGENT_REPLY` and `FAKE_AGENT_LOG` from its environment.
+- `scripts/desktop-frame.js` makes the test browser draw bb's framed macOS window. Use it when a layout depends on that frame: launch the session with `agent-browser --session <id> --init-script <path> open "$URL"`. It proves layout only, not the native app.
 - `scripts/as-thread.sh <thread-id> <cwd> <bb args…>` runs the test CLI as a thread, for commands that act on the calling thread. `"$TB"` drops `BB_THREAD_ID`, so it never can. The helper refuses any server that is not a loopback test port.
 - The repository owns the instance lifecycle: `bun scripts/test-instance.ts up|sync|status|down|gc`. Its header documents the layout.
 
