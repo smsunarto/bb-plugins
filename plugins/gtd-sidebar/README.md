@@ -162,8 +162,10 @@ in it:
 - has a reply you haven't read, or was active more recently;
 - ends its last reply with something for you: a question, a **Your turn** section, or a
   GenUI button, input, decision or item waiting on you;
-- shows a Source Control card or links a pull request in its last reply, whatever became
-  of that work, unless its title carries 🚀 and it shows landed cards only;
+- links a pull request in its last reply, whatever became of it, unless a Landed card in
+  that reply lists the same pull request;
+- shows a Source Control card in its last reply, unless its title carries 🚀 and it shows
+  Landed cards only;
 - watches a pull request, or has one open on its branch;
 - has anything of this that can't be read now, such as a checkout on a sleeping
   machine, one bb has removed, or one with other branches in its stack. A folder that was

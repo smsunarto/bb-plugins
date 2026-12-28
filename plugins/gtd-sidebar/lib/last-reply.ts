@@ -72,17 +72,36 @@ function asksUser(reply: string): boolean {
   );
 }
 
+/** A landed card on its own line, as bb draws it; group 1 is its attributes. */
+const LANDED_CARD = /^ {0,3}::source-control-landed\{([^{}\n]*)\}[ \t]*$/gm;
+const GITHUB_PR = /(?<![\w.-])github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)/gi;
+
+/** Whether the reply links to a pull request that none of its landed cards lists. */
+function linksUnlistedPullRequest(reply: string): boolean {
+  const listed = new Set(
+    [...reply.matchAll(LANDED_CARD)].flatMap(
+      ([, attributes = ""]) =>
+        /(?:^|\s)prs="([^"]*)"/.exec(attributes)?.[1]?.toLowerCase().split(/\s+/) ?? [],
+    ),
+  );
+  const rest = reply.replace(GITHUB_PR, (link, repo: string, number: string) =>
+    listed.has(`${repo}#${number}`.toLowerCase()) ? " " : link,
+  );
+  return /\/(?:pull|merge_requests)\/\d/.test(rest);
+}
+
 /**
  * Whether the reply shows a Source Control or Code Review card, or links to a
  * pull request. Which of them still need the user isn't looked up, so any
- * keeps the thread, except the landed cards of a thread whose title carries
- * Source Control's 🚀: everything it listed has landed.
+ * keeps the thread, except what Source Control's 🚀 in the title vouches for:
+ * the landed cards, and links to the pull requests they list.
  */
 function showsChange(reply: string, title: string | null): boolean {
+  if (linksUnlistedPullRequest(reply)) return true;
   const cards = reply.match(/::(?:source-control|code-review)[\w-]*/g) ?? [];
-  if (cards.length > 0 && title?.startsWith("🚀"))
-    return cards.some((card) => card !== "::source-control-landed");
-  return cards.length > 0 || /\/(?:pull|merge_requests)\/\d/.test(reply);
+  return title?.startsWith("🚀")
+    ? cards.some((card) => card !== "::source-control-landed")
+    : cards.length > 0;
 }
 
 /** Why a thread's last reply keeps it, or null when it leaves nothing open. */

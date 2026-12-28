@@ -76,6 +76,39 @@ describe("whether a reply shows a change", () => {
     ["an old card beside the landed one", `${landed}\n::code-review{pr="a/b#1"}`, "🚀 Ship it"],
     ["a pull request link", "Opened https://github.com/acme/web/pull/3/files.", null],
     ["a pull request link and no card, under the 🚀", "See acme.dev/a/b/pull/3.", "🚀 Ship it"],
+    [
+      "a link the landed card doesn't list",
+      `Merged https://github.com/acme/web/pull/1. Follow-up PR: https://github.com/acme/client/pull/17.\n\n${landed}`,
+      "🚀 Fix web",
+    ],
+    [
+      "a link beside a landed card that lists commits only",
+      'Pushed hotfix to main. Follow-up PR: https://github.com/acme/web/pull/42.\n\n::source-control-landed{commits="acme/web@abcdef1"}',
+      "🚀 Hotfix",
+    ],
+    [
+      "a link beside the landed card's name in prose",
+      "Documented `::source-control-landed` in https://github.com/acme/web/pull/99.",
+      "🚀 Ship docs",
+    ],
+    [
+      "a link beside a landed card quoted in a sentence",
+      'Write `::source-control-landed{prs="acme/web#99"}` for https://github.com/acme/web/pull/99.',
+      "🚀 Ship docs",
+    ],
+    ...[
+      "https://github.com/acme/web/pull/17",
+      "https://github.com/acme/website/pull/1",
+      "https://github.com/notacme/web/pull/1",
+      "https://github.com/other/acme/web/pull/1",
+      "https://notgithub.com/acme/web/pull/1",
+      "https://gitlab.com/acme/web/-/merge_requests/1",
+      "https://github.com/acme/web/pull/1?next=https://github.com/acme/web/pull/2",
+    ].map((link): [string, string, string] => [
+      `${link} beside a landed card for acme/web#1`,
+      `See ${link}\n\n${landed}`,
+      "🚀 Ship it",
+    ]),
   ];
   for (const [what, reply, title] of shown) {
     it(`sees ${what}`, () => assert.equal(replyKeepReason(reply, title), "shows a change"));
@@ -87,6 +120,15 @@ describe("whether a reply shows a change", () => {
     assert.equal(replyKeepReason(`Shipped.\n\n${landed}\n${landed}`, "🚀 Ship it"), null);
     assert.equal(replyKeepReason("Fixes acme/web#9.", null), null);
   });
+
+  const listing = '::source-control-landed{account="me" prs="acme/client#17 Acme/Web#1"}';
+  for (const link of [
+    "https://github.com/acme/web/pull/1",
+    "[#17](https://github.com/ACME/client/pull/17/files), https://github.com/acme/web/pull/1.",
+  ]) {
+    it(`passes ${link} when the landed card lists it`, () =>
+      assert.equal(replyKeepReason(`Merged ${link}\n\n${listing}\n`, "🚀 Fix web"), null));
+  }
 });
 
 describe("a long reply", () => {
@@ -106,6 +148,13 @@ describe("a long reply", () => {
     "half-written keys": "```ui questions : [ ",
     "spaces after a call": "```ui Waiting(          ",
     "pull request paths": "/pull/",
+    "pull request links": "https://github.com/a/b/pull/1 ",
+    "links run together": "github.com/a/b/pull/",
+    "one long repository name": "github.com/a-github.com",
+    "unclosed landed cards": "::source-control-landed{",
+    "half-written landed cards": '\n::source-control-landed{prs="',
+    "half-written card lists": ' prs="',
+    "landed cards": '\n::source-control-landed{prs="a/b#1"}',
   };
   /** The fastest of three runs, so another process's work doesn't count. */
   const cost = (reply: string) =>
@@ -126,6 +175,13 @@ describe("a long reply", () => {
       }
     });
   }
+
+  it("is read in linear time when one landed card lists it all", () => {
+    const keys = "acme/web#1 ".repeat(9_000);
+    const links = "https://github.com/acme/web/pull/1 ".repeat(2_800);
+    const ms = cost(`${links}\n::source-control-landed{prs="${keys}"}`);
+    assert.ok(ms < 200, `took ${ms.toFixed(1)} ms`);
+  });
 
   it("isn't read past the limit, and keeps the thread", () => {
     assert.equal(replyKeepReason("a".repeat(MAX_REPLY_LENGTH), null), null);

@@ -19,8 +19,10 @@
   unread, failed, or active within the wait, asks you something or shows a
   Source Control card or pull request link in its last reply, or has a pull
   request open on its branch, and when any of that can't be read now. The
-  landed cards of a thread with the 🚀 don't keep it. Pull requests are read through Source
-  Control, so nothing settles by itself without it. A finished subthread now
+  Landed cards of a thread with the 🚀 don't keep it, nor do links to the pull
+  requests those cards list; a link to any other pull request does. Pull
+  requests are read through Source Control, so nothing settles by itself
+  without it. A finished subthread now
   stays with its parent instead of settling alone.
 
 ### Patch Changes
