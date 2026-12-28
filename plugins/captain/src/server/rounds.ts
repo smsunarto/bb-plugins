@@ -662,12 +662,12 @@ async function requireRecorded(deps: Deps, key: string, round: Round, reports: r
   if (!first) return;
   const tokens = missing.map(({ token }) => `"${token}":"<what it holds>"`).join(",");
   const settle =
-    `settle ${more.length ? "them together" : "it"} with ${update} '{"dispositions":{${tokens}}}'` +
+    `settle ${more.length ? "those together, and only those," : "it"} with ${update} '{"dispositions":{${tokens}}}'` +
     (round.finalRound ? "; a serious new finding then needs bb captain ask" : "");
   refuseWith(
     missing.map(({ reason }) => reason).join("; "),
     more.length
-      ? `read each with bb captain report show <token> and record its new or reopened findings with ${update} '{"findings":[...]}'; if some have no count, stay unreadable or give a finding no ID, ${settle}, without the ones that need no settling`
+      ? `read each with bb captain report show <token> and record its new or reopened findings with ${update} '{"findings":[...]}'; if some have no count, stay unreadable or give a finding no ID, ${settle}`
       : first.fix(settle),
   );
 }
