@@ -91,7 +91,7 @@ export function createKeepFresh(deps: {
   connected: (hostId: string) => Effect.Effect<boolean>;
   /** Ask which accounts are signed in, on the server and each connected host with a checkout. */
   probe: Effect.Effect<unknown, unknown>;
-  /** The same of the hosts that were away or failed when last asked; one still away is asked nothing. */
+  /** Ask the hosts that were away once they are back; asks bb about them, never one still away or failing. */
   probeAway: Effect.Effect<unknown, unknown>;
   /** Forget the machines bb removed, when they are due a look. */
   prune: Effect.Effect<unknown, unknown>;

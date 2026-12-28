@@ -349,6 +349,20 @@ function joinPromise<T>(promise: Promise<T>): Effect.Effect<T> {
   });
 }
 
+const toAccesses = (hostId: string | null, site: string, logins: readonly string[]): Access[] =>
+  logins.map((login, index): Access => ({
+    hostId,
+    site,
+    account: { login, active: index === 0 },
+  }));
+
+const mergeUnique = (lists: readonly Access[]): Access[] => {
+  const byLogin = new Map<string, Access>();
+  for (const access of lists)
+    if (!byLogin.has(access.account.login)) byLogin.set(access.account.login, access);
+  return [...byLogin.values()];
+};
+
 /**
  * The signed-in `gh` accounts on the server and on each host, probed at most
  * once per PROBE_TTL_MS on clean non-empty success, and per NEGATIVE_PROBE_TTL_MS
@@ -362,18 +376,11 @@ function createAccountProbes(deps: ForgeSitesDeps) {
   const hostInflight = new Map<string, Promise<Probe>>();
   /** The sites that were asked and answered, failed or were away; null for the server. */
   const asked = new Set<string | null>();
-  /** The hosts to ask again soon, and why their last read failed: null for one bb had disconnected. */
+  /** The hosts to look at again soon, and why their last read failed: null for one bb had disconnected. */
   const askAgain = new Map<string, string | null>();
 
   const fresh = (probe: Probe | null | undefined): probe is Probe =>
     !!probe && deps.now() - probe.at < probe.ttlMs;
-
-  const toAccesses = (hostId: string | null, site: string, logins: readonly string[]): Access[] =>
-    logins.map((login, index): Access => ({
-      hostId,
-      site,
-      account: { login, active: index === 0 },
-    }));
 
   const probeServer = (): Promise<Probe> => {
     if (serverInflight) return serverInflight;
@@ -457,15 +464,17 @@ function createAccountProbes(deps: ForgeSitesDeps) {
     fresh(server) ? Effect.succeed(server) : joinPromise(probeServer()),
   );
 
+  const isConnected = (hostId: string, anew: boolean) =>
+    deps.connected(hostId, { fresh: anew }).pipe(
+      Effect.timeout(CONNECTED_LOOKUP_MS),
+      Effect.orElseSucceed(() => true),
+    );
+
   const hostProbe = (hostId: string) =>
     Effect.gen(function* () {
       const known = hosts.get(hostId);
       // Asked anew before a call to the host, so one that just came back is not passed over.
-      const connected = yield* deps.connected(hostId, { fresh: !fresh(known) }).pipe(
-        Effect.timeout(CONNECTED_LOOKUP_MS),
-        Effect.orElseSucceed(() => true),
-      );
-      if (!connected) {
+      if (!(yield* isConnected(hostId, !fresh(known)))) {
         asked.add(hostId);
         askAgain.set(hostId, null);
         return AWAY;
@@ -492,13 +501,6 @@ function createAccountProbes(deps: ForgeSitesDeps) {
   const serverAccesses = serverSource.pipe(Effect.map((source) => source.accesses));
   const hostAccesses = (placement: Placement) =>
     hostSource(placement).pipe(Effect.map((source) => source.accesses));
-
-  const mergeUnique = (lists: readonly Access[]): Access[] => {
-    const byLogin = new Map<string, Access>();
-    for (const access of lists)
-      if (!byLogin.has(access.account.login)) byLogin.set(access.account.login, access);
-    return [...byLogin.values()];
-  };
 
   /** Cached accounts without waiting on any probe: server's (if cached), then each host's. */
   const cachedAccounts = (placements: readonly Placement[]): Access[] => {
@@ -579,11 +581,18 @@ function createAccountProbes(deps: ForgeSitesDeps) {
     return probeSites(placements, answered);
   };
 
-  /** The hosts that were away or failed when last asked, looked at again; one still away is asked nothing. */
+  /**
+   * Looks again at the hosts that were away or failed when last asked. One that was away is asked
+   * once bb has it back. One that failed is not called: only whether it went away is noted.
+   */
   const probeAway = (placements: readonly Placement[], answered: Effect.Effect<void>) =>
     Effect.forEach(
       uniqueHosts(placements).filter((each) => askAgain.has(each.hostId)),
-      (each) => Effect.andThen(hostProbe(each.hostId), answered),
+      Effect.fnUntraced(function* ({ hostId }) {
+        if (askAgain.get(hostId) === null) yield* hostProbe(hostId);
+        else if (!(yield* isConnected(hostId, true))) askAgain.set(hostId, null);
+        yield* answered;
+      }),
       { concurrency: 3, discard: true },
     );
 

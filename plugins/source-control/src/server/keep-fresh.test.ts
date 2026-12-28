@@ -972,6 +972,28 @@ test("a machine whose first read failed, and then went away, is asked once it is
   expect(world.asleep).toEqual([]);
 });
 
+test("a machine that stays connected and keeps failing is not called more often for it", async () => {
+  const asked: number[] = [];
+  const signIns = () => {
+    asked.push(Date.now());
+    return signInsFail();
+  };
+  const workspace = (path: string) => ({
+    ok: true,
+    value: { state: "workspace", value: makeWorkspace({ path, github: null }) },
+  });
+  const world = makeWorld({
+    hosts: { mac: { online: true, checkouts: ["/srv/work-1"], signIns, workspace } },
+  });
+  const { startServices } = await start(world);
+  startServices();
+  await advance(MINUTE);
+  asked.length = 0;
+  await advance(20 * MINUTE);
+  expect(asked.length).toBeGreaterThan(0);
+  expect(asked.length).toBeLessThanOrEqual(5);
+});
+
 test("a failed first read of the server's accounts is told as one, and Retry reads them at once", async () => {
   let refuse = (_error: Error) => {};
   const world = makeWorld({ holdAuth: new Promise((_, reject) => (refuse = reject)) });
