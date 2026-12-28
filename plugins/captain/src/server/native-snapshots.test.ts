@@ -206,6 +206,12 @@ test("Adopt options answer loading for tasks and then for crew, and read no crew
   v2.overrides.delete("v2ListTasks");
   v2.fail("v2CrewSnapshot", "warming");
   expect(await options()).toMatchObject({ loading: true, tasksError: null });
+  // Once a list has failed, the crew gets no minute of its own.
+  v2.fail("v2ListTasks", "offline");
+  const away = await options();
+  expect(away).toMatchObject({ tasksError: expect.stringContaining("offline") });
+  expect(away).not.toHaveProperty("loading");
+  v2.overrides.delete("v2ListTasks");
   v2.fail("v2CrewSnapshot", "offline");
   const failed = await options();
   expect(failed).toMatchObject({ tasksError: expect.stringContaining("offline") });
@@ -216,15 +222,15 @@ test("Adopt options answer loading for tasks and then for crew, and read no crew
   expect(settled).toMatchObject({ captains: [{ id: captainId, tasks: [{}, {}, {}] }] });
 });
 
-test("the Needs you count is left out while Tasks loads the crew, and keeps its last rows after", async () => {
+test("the Needs you count has the crew's questions while Tasks loads or is away, and keeps its last rows after", async () => {
   const { v2, host, captainId, dispatch } = await setup();
   const thread = await dispatch("BBP-4");
   const count = () => host.callRpc("needsYou", { keys: [captainId] });
   host.updateThread(thread, { status: "idle", hasPendingInteraction: true });
   host.interactions.set(thread, [pendingInteraction(thread, "int_1", "Approve")]);
+  // The crew's own questions come from bb, as the banner lists them.
   v2.fail("v2CrewSnapshot", "warming");
-  expect(await count()).toEqual({});
-  // An outage is not a load: the crew's own questions count, as the banner lists them.
+  expect(await count()).toEqual({ [captainId]: 1 });
   v2.fail("v2CrewSnapshot", "offline");
   expect(await count()).toEqual({ [captainId]: 1 });
   v2.overrides.delete("v2CrewSnapshot");

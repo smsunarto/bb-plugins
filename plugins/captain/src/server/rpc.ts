@@ -60,6 +60,7 @@ import {
   deferItem,
   dismissRow,
   type CrewReads,
+  type CrewReadState,
 } from "./queue.ts";
 
 /** How often a watched banner rechecks the crew for a new or answered interaction. */
@@ -119,24 +120,30 @@ export function registerRpc(
   // Every watch loop ends with the plugin instance, even one bb never tells to stop.
   const lifetime = new AbortController();
   bb.onDispose(() => lifetime.abort());
-  const crewUnavailable = new Map<string, "loading" | "failed">();
+  const crewUnavailable = new Map<string, CrewReadState>();
   const crewRetries = new Set<string>();
   const crewReads = createCrewReads(deps, (id, state) => {
     if (lifetime.signal.aborted) return;
     const before = crewUnavailable.get(id);
     if (state === "read") crewUnavailable.delete(id);
     else crewUnavailable.set(id, state);
-    // Back again, or loading for so long that it counts as failed: either way there is news.
-    if (state === "read" ? before : before === "loading" && state === "failed")
-      bb.rpc.experimental_invalidate([crewTag(id)]);
-    // Tasks refuses from memory while it loads, so ask again soon, whoever watches.
-    if (state === "loading" && !crewRetries.has(id)) void retryCrew(id);
+    // Back again, or failing in another way, such as loading for too long: there is news.
+    if (before !== undefined && before !== state) bb.rpc.experimental_invalidate([crewTag(id)]);
+    if (clearsSoon(id) && !crewRetries.has(id)) void retryCrew(id);
   });
+  /** bb lists the crew from its own database, and Tasks refuses from memory while it loads: neither asks Linear. */
+  const clearsSoon = (id: string) =>
+    ["loading", "unlisted"].includes(crewUnavailable.get(id) ?? "read");
+  /** Reads the crew again until it is known, whoever watches. A read that a change drops reports nothing, so the loop goes on. */
   async function retryCrew(id: string) {
     crewRetries.add(id);
-    await sleep(WARM_UP_PROBE_MS, lifetime.signal);
+    while (clearsSoon(id)) {
+      await sleep(WARM_UP_PROBE_MS, lifetime.signal);
+      if (lifetime.signal.aborted) return;
+      if (deps.registry.get(id) === null) crewUnavailable.delete(id);
+      else if (clearsSoon(id)) await readCrew(id).rowsError.catch(() => undefined);
+    }
     crewRetries.delete(id);
-    if (!lifetime.signal.aborted && crewUnavailable.get(id) === "loading") readCrew(id);
   }
   const readCrew = (captainId: string) => crewReads.read(captainId);
   const needsYouCount = createNeedsYouCounts(deps, readCrew);
@@ -163,14 +170,8 @@ export function registerRpc(
     drive: ({ captainId }) => (live(captainId), driveFiles(deps, primaryHost, captainId)),
     needsYou: async ({ keys }) => {
       const ids = [...new Set(keys)];
-      const counts = await Promise.all(ids.map((id) => needsYouCount(id)));
-      // bb fails a read that leaves out a key, and keeps the counts it last had: better than a 0
-      // that is not known.
       return Object.fromEntries(
-        ids.flatMap((id, index) => {
-          const count = counts[index];
-          return count === undefined ? [] : [[id, count] as const];
-        }),
+        await Promise.all(ids.map(async (id) => [id, await needsYouCount(id)] as const)),
       );
     },
     crewOf: ({ keys }) => crewOf(deps, keys),

@@ -116,6 +116,9 @@ export function readCrewSnapshot(
   return { threads, rows, rowsError, deniedProjects };
 }
 
+/** How a crew read ended: `unlisted` when bb did not list the crew, the others by what Tasks said. */
+export type CrewReadState = "read" | "loading" | "failed" | "unlisted";
+
 /**
  * One crew read for every RPC that needs it: the banner's `crew` and the
  * Overview's `tasks` carry the same tag, so one change refreshes both
@@ -126,7 +129,7 @@ export function readCrewSnapshot(
  */
 export function createCrewReads(
   deps: Pick<QueueDeps, "bb" | "issues">,
-  onSettled?: (id: string, state: "read" | "loading" | "failed") => void,
+  onSettled?: (id: string, state: CrewReadState) => void,
 ) {
   const inFlight = new Map<string, CrewSnapshot>();
   return {
@@ -135,7 +138,7 @@ export function createCrewReads(
       if (running) return running;
       const read = readCrewSnapshot(deps, captainId);
       inFlight.set(captainId, read);
-      const settle = (state: "read" | "loading" | "failed") => {
+      const settle = (state: CrewReadState) => {
         if (inFlight.get(captainId) !== read) return;
         inFlight.delete(captainId);
         onSettled?.(captainId, state);
@@ -143,7 +146,7 @@ export function createCrewReads(
       // Only the current read can schedule or clear a recovery probe.
       void read.rowsError.then(
         (error) => settle(error === null ? "read" : error.loading ? "loading" : "failed"),
-        () => settle("failed"),
+        () => settle("unlisted"),
       );
       return read;
     },
@@ -599,14 +602,14 @@ export async function crewRoster(
  * How many items need a Captain's user: its banner's `N waiting`, from the
  * same reads and order, open blocker notes included; answer and result notes
  * only inform and are not counted. 0 for a thread that is not a live Captain.
- * When Tasks or bb fails the crew read, the rows of its last good read that only they know still count.
- * Undefined while it is not known: no crew read has worked yet, and bb did not list the crew or
- * Tasks is still loading.
+ * When Tasks or bb fails the crew read, the rows of its last good read that only they know still
+ * count; before any good read, what is known alone. Always a number: bb fails a keyed read that
+ * leaves a key out, for every Captain in it.
  */
 export function createNeedsYouCounts(deps: QueueDeps, readCrew: CrewReads["read"]) {
   type Crew = Awaited<ReturnType<typeof crewRead>>;
   const lastCrew = new Map<string, Crew>();
-  return async (captainId: string): Promise<number | undefined> => {
+  return async (captainId: string): Promise<number> => {
     const captain = deps.registry.get(captainId);
     if (!captain) {
       lastCrew.delete(captainId);
@@ -620,7 +623,7 @@ export function createNeedsYouCounts(deps: QueueDeps, readCrew: CrewReads["read"
       plain.size > 0 &&
       ((rows) =>
         new Set([...asks, ...rows].flatMap((i) => (i.task && plain.has(i.task) ? [i.task] : []))));
-    const count = (crew: Crew) =>
+    const count = (crew: Crew | undefined) =>
       prepareQueue({ items: asks }, crew, { items: notes }, deps.now()).group().filter(needsUser)
         .length;
 
@@ -637,8 +640,7 @@ export function createNeedsYouCounts(deps: QueueDeps, readCrew: CrewReads["read"
       return count(crew);
     }
     const last = lastCrew.get(captainId);
-    // Without Tasks the crew's own questions still show, as they do in the banner.
-    if (!last) return crew && !problem?.loading ? count(crew) : undefined;
+    if (!last) return count(crew);
     // Of the last good read, keep what this one could not know: with bb's list in hand, all but the
     // crew's questions.
     const kept = last.items.filter(

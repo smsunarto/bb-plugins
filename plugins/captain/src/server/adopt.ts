@@ -735,12 +735,14 @@ export async function adoptOptions(deps: CommandDeps, threadId: string): Promise
   );
   // The dialog waits while tasks load and reads this again, so the crew's Linear read waits too.
   const listed = !loading;
+  // Tasks has had its minute when a list failed; the crew does not get another.
+  const outage = errors.length > 0;
 
   const captains = await Promise.all(
     live.map(async ({ captain, client, projectFor }, index) => {
       const crew = listed
         ? await readCrew(deps, captain.threadId).catch(
-            tasksRead<CrewThread[]>([], client.crewLoading),
+            tasksRead<CrewThread[]>([], (e) => !outage && client.crewLoading(e)),
           )
         : [];
       const moving = current !== null && current.threadId !== captain.threadId;

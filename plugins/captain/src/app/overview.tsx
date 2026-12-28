@@ -360,7 +360,11 @@ function TasksBody({
           />
         ))
       )}
-      {rest.length === 0 && listing.tasks.length > 0 && more === null && !listing.loading ? (
+      {rest.length === 0 &&
+      listing.tasks.length > 0 &&
+      more === null &&
+      notice === null &&
+      !listing.loading ? (
         <EmptyState message="Every open task is in Needs you." className="m-2" />
       ) : null}
       {more === null ? null : (
@@ -597,6 +601,9 @@ type Heights = Partial<Record<SectionId, number>>;
 const NO_HEIGHTS: Heights = {};
 /** A taller section is cut to this, so a long list does not leave a page of blank space. */
 const HEIGHT_MAX = 640;
+const cutHeight = (height: unknown) => Math.min(Math.round(Number(height) || 0), HEIGHT_MAX);
+const heightsFrom = (raw: unknown): Heights =>
+  Object.fromEntries(Object.entries(raw ?? {}).map(([id, height]) => [id, cutHeight(height)]));
 
 /**
  * How tall each section was when it last loaded in this browser, read once. Its placeholder takes
@@ -605,13 +612,13 @@ const HEIGHT_MAX = 640;
 function useLastHeights(threadId: string) {
   const key = `${usePluginId()}:overview-heights:${threadId}`;
   return useMemo(() => {
-    const heights = readStoredJson(key, (raw) => ({ ...(raw as Heights | null) }), NO_HEIGHTS);
+    const heights = readStoredJson(key, heightsFrom, NO_HEIGHTS);
     const now = { ...heights };
     /** Keeps a section's first height, before the user opens a row in it. Reads no layout itself. */
     const watch = (id: SectionId) => (node: HTMLElement | null) => {
       if (node === null || typeof ResizeObserver === "undefined") return;
       const observer = new ResizeObserver(([entry]) => {
-        const height = Math.min(Math.round(entry?.contentRect.height ?? 0), HEIGHT_MAX);
+        const height = cutHeight(entry?.contentRect.height);
         // Zero while its tab is hidden.
         if (height === 0) return;
         observer.disconnect();

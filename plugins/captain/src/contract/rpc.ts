@@ -638,7 +638,7 @@ export const captainContract = defineRpcContract({
   },
   needsYou: {
     experimental_description:
-      "Count the Needs you items for each thread id that is a live Captain, as its banner counts them; 0 for any other thread. An id whose count is not known yet is left out.",
+      "Count the Needs you items for each thread id that is a live Captain, as its banner counts them; 0 for any other thread. Until a Captain's crew is read, only its known items count.",
     input: keysInput,
     output: z.record(z.string(), z.number().int().nonnegative()),
     keyTags: (captainId) => [asksTag(captainId), crewTag(captainId)],

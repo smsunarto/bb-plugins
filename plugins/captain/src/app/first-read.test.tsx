@@ -41,6 +41,8 @@ afterEach(() => {
   if (cancel) act(() => fireEvent.click(cancel));
   cleanup();
   resetHeaderBarRegistry();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 type Rpc = Record<string, (...args: never[]) => unknown>;
@@ -182,6 +184,30 @@ test("a section keeps the height it last loaded at, so nothing under it moves on
   // A long section does not leave a page of blank space.
   expect((await held("Drive")).style.minHeight).toBe("640px");
   expect((await held("Tasks")).style.minHeight).toBe("");
+  cleanup();
+
+  // Nor does a taller one that is already stored.
+  const [key] = Object.entries(localStorage).find(([, value]) => value.includes("640"))!;
+  localStorage.setItem(key, JSON.stringify({ drive: 5_000 }));
+  const later = overview({ drive: never });
+  const drives = await later.section("Drive");
+  expect(drives.querySelector<HTMLElement>("[aria-busy]")!.style.minHeight).toBe("640px");
+});
+
+test("a repo that failed leaves no word that every task is in Needs you", async () => {
+  const task = A.makeTaskItem({ key: "BBP-1", title: "Asked about", crew: null, status: "todo" });
+  const ask = A.makeAsk({ task: "BBP-1" });
+  let extra: object = {};
+  const { slot, section } = overview({
+    asks: () => ({ items: [ask] }),
+    tasks: () => tasksOf([task], extra),
+  });
+  const tasks = await section("Tasks");
+  await within(tasks).findByText("Every open task is in Needs you.");
+  extra = { unavailable: ["bb-plugins"] };
+  await slot.behavior.experimental_invalidateRpc([crewTag(CAPTAIN)]);
+  await within(tasks).findByText(/Couldn't load bb-plugins/u);
+  U.noText(tasks, "Every open task");
 });
 
 test("captain-4: tasks the Tasks plugin is still loading shimmer, and come in by themselves", async () => {
@@ -356,6 +382,25 @@ test("captain-8: the Adopt dialog reads again while tasks load, on a page that s
   await waitFor(() => expect(reads()).toBe(3));
   await U.settle(20);
   expect(U.field(slot, "Title").value).toBe("Typed by the user");
+}, 15_000);
+
+test("captain-8: the Adopt dialog stops reading again at an error, until Retry", async () => {
+  let answer: () => object = () => ({ ...adoptOptions, loading: true });
+  const slot = adoptDialog({ adoptOptions: () => answer() });
+  const reads = () => U.inputsOf(slot, "adoptOptions").length;
+  await waitFor(() => expect(reads()).toBe(1));
+  answer = () => {
+    throw new Error("bb is restarting");
+  };
+  await slot.findByText("bb is restarting", undefined, { timeout: 4_000 });
+  const failed = reads();
+  await U.settle(2_300);
+  expect(reads()).toBe(failed);
+  answer = () => ({ ...adoptOptions, loading: true });
+  fireEvent.click(slot.getByRole("button", { name: "Retry" }));
+  await waitFor(() => expect(reads()).toBe(failed + 1));
+  answer = () => adoptOptions;
+  await slot.findByLabelText("Task", undefined, { timeout: 4_000 });
 }, 15_000);
 
 test("captain-21: the Adopt dialog's placeholder has a place for each field of its form", async () => {

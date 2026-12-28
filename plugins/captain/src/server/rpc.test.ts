@@ -418,19 +418,38 @@ describe("watching", () => {
 });
 
 describe("the sidebar's Needs you count", () => {
+  test("a crew never listed is read again within seconds, past a change that drops the read", async () => {
+    const { host, captainId, blockCrew, needsYou, invalidations } = await bannerHost();
+    await blockCrew(T2, "int_1");
+    host.unlisted.add(captainId);
+    // The ask is known, the crew's question not yet.
+    expect(await needsYou()).toEqual({ [captainId]: 1 });
+    const lists = () => host.sdkCalls("threads.list").length;
+    const hold = deferred();
+    const before = lists();
+    host.threadHolds.list = hold.promise;
+    await vi.waitFor(() => expect(lists()).toBe(before + 1), { timeout: 4_000 });
+    await host.emitThread("thread.active", { id: captainId, status: "active" });
+    host.threadHolds.list = null;
+    hold.resolve();
+    host.unlisted.delete(captainId);
+    await expectInvalidated(
+      invalidations,
+      crewTag(captainId),
+      () => vi.waitFor(() => expect(lists()).toBe(before + 2), { timeout: 4_000 }),
+      true,
+    );
+    expect(await needsYou()).toEqual({ [captainId]: 2 });
+    const known = lists();
+    await sleep(2_300);
+    expect(lists()).toBe(known);
+  }, 15_000);
+
   test("a failed crew read keeps the crew last counted, and still counts a new ask", async () => {
     const { host, captainId, openAsk, blockCrew, needsYou } = await bannerHost();
     await blockCrew(T2, "int_1");
-    const quiet = await newCaptain(host, ["--name", "Rampage", "--repo", "rampage"]);
-    expect(await needsYou([quiet])).toEqual({ [quiet]: 0 });
-    // Before any read worked the count is not known, which is not 0. Only that Captain is left out.
-    host.threadHolds.list = Promise.reject(new Error("bb did not list the crew"));
-    host.threadHolds.list.catch(() => undefined);
-    expect(await needsYou([captainId, quiet])).toEqual({ [quiet]: 0 });
-    host.threadHolds.list = null;
     expect(await needsYou()).toEqual({ [captainId]: 2 });
-    host.threadHolds.list = Promise.reject(new Error("bb did not list the crew"));
-    host.threadHolds.list.catch(() => undefined);
+    host.unlisted.add(captainId);
     await host.emitThread("thread.active", { id: captainId, status: "active" });
     expect(await needsYou()).toEqual({ [captainId]: 2 });
     await openAsk("Pick a name", ["A", "B"], "Two names.");

@@ -166,7 +166,7 @@ function AdoptDialog({ threadId, open }: { threadId: string; open: number }) {
   // A form in use stays, even if Tasks starts again behind it.
   const read = useLastLoaded(options.data, `${open}`);
   const data = read?.loading ? undefined : read;
-  useReadAgain(options, read?.loading === true);
+  useReadAgain(options, read?.loading === true && !error);
   // Already read for the menu that opened this; more than one adds the Captain picker.
   const captains = useCaptainQuery("captains", NO_INPUT).data?.ids.length ?? 1;
   // With one Captain there is no picker, so the description names it.
