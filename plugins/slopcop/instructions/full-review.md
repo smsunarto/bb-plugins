@@ -67,7 +67,17 @@ python3 "{{skillDir}}/scripts/lens_reports.py" <prompts_dir>
 - When two reports disagree, settle it in the code.
 - **One concern per comment.** When reports raise different problems at one place, give each its own comment. Before posting, cut every comment over about 55 words to its failure, consequence, and fix, unless the extra detail changes the fix.
 - Lead with the reconciled architectural judgment and any material unresolved design question. Do not let mechanical nits displace a supported architectural concern.
-- Merge duplicates and drop taste-only speculation. Keep every verified one-line nit as its own inline comment, and keep external-context items as questions.
+- Merge duplicates, and keep external-context items as questions.
+- **Post a nit only when ignoring it costs something.** This replaces the profile's rule to keep every small finding. Read the surrounding code, then sort each nit. When one fits both lists, keep it.
+  - **Keep it**, as its own inline comment, when the fix would:
+    - remove code this PR added that is unused, redundant, or computed and then overwritten;
+    - correct a comment, doc, name, or message that says something untrue, however small;
+    - replace a second copy with one shared helper or source;
+    - do work once that now repeats per tick, request, or item.
+  - **Drop it** when the fix would only:
+    - swap an accurate name or wording for one you prefer;
+    - handle a case that no caller or shipped data reaches;
+    - depart from a pattern the neighbouring code follows.
 - Do not invent findings or rewrite the profile or appendix.
 
 ## Deliver the report
