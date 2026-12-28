@@ -400,7 +400,7 @@ describe("rungs on a provider the pool does not route, such as Antigravity", () 
       providerId: "claude-code",
       skipped: [`${CODEX_RUNG1}: codex is not signed in on ${SERVER_HOST}`],
     });
-  }, 10_000);
+  });
 
   test("when every rung is ineligible (disabled, not signed in, or pool), dispatch starts nothing and refuses with each rung's reason and fix", async () => {
     const { host, impl } = await ladderHost(CLAUDE_CAPPED, { ladder: [ANTIGRAVITY, CODEX, OPUS] });
