@@ -112,7 +112,7 @@ A change that crew worked on after its review passed is no longer ready, even wi
 
 With no crew thread it reads **In progress** or **In review**, as its status does.
 
-With several crew threads on a task, the row is about the one that waits for you, else one at work, one that failed, one you stopped, or the last one told or to report.
+With several crew threads on a task, the row is about the one that waits for you, else one at work, one you stopped, or the last one told or to report.
 
 An answered row has no button: it waits for nothing. A press just after **Review** became **Ship**, because the change passed meanwhile, does nothing.
 

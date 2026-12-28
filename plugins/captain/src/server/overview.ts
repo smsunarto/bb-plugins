@@ -295,21 +295,20 @@ export const readProjectTasks = (
 ): Promise<{ tasks: TasksTask[]; truncated: boolean }> =>
   deps.tasks.projectSnapshot(projectId, statuses);
 
-/**
- * Whose state a task's row shows when several threads are on it, the highest first: one that waits
- * for the user, then work under way, then what stands still for a reason.
- */
-const SPEAKS: Record<CrewState, number> = {
-  "needs-input": 4,
-  working: 3,
-  errored: 2,
-  stopped: 1,
-  idle: 0,
-};
-
 /** A thread's state as its task's row shows it: background work it owes a report on is work. */
 const stateOnTask = (member: CrewThread, row: CrewRow, now: number): CrewState =>
   worksInBackground(member, row, now) ? "working" : crewThreadState(member.thread);
+
+/**
+ * A thread that waits for the user speaks for its task first, then a busy one, then one the user
+ * stopped. An error does not: a newer thread may have taken its work over.
+ */
+const speaksFirst = (member: CrewThread, row: CrewRow, now: number): number => {
+  const state = stateOnTask(member, row, now);
+  if (state === "needs-input") return 3;
+  if (member.thread.stopped) return 1;
+  return state === "working" ? 2 : 0;
+};
 
 /** When a report landed on the row's task; 0 when none did. */
 const reportedAtOf = (row: CrewRow): number =>
@@ -353,8 +352,8 @@ function reviewSince(
 }
 
 /**
- * Each task's crew thread, by its state (`SPEAKS`), then the last
- * one told or to report on it, so a fix's Implement speaks after its Review.
+ * Each task's crew thread, by `speaksFirst`, then the last one told or to
+ * report on it, so a fix's Implement speaks after its Review.
  */
 function crewByTask(
   crew: readonly CrewThread[],
@@ -362,7 +361,7 @@ function crewByTask(
 ): Map<string, NonNullable<CaptainTaskItem["crew"]>> {
   const best = new Map<string, { member: CrewThread; row: CrewRow }>();
   const rank = ({ member, row }: { member: CrewThread; row: CrewRow }) => [
-    SPEAKS[stateOnTask(member, row, now)],
+    speaksFirst(member, row, now),
     Math.max(toldAtOf(member, row), reportedAtOf(row)),
     Date.parse(row.attachedAt) || 0,
   ];

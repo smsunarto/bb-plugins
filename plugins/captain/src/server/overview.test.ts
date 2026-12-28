@@ -10,6 +10,7 @@ import {
   crewTag,
   DRIVE_EXCERPT_BYTES,
   driveTag,
+  isWaitingOnShip,
 } from "../contract/rpc.ts";
 import { readInside } from "./drive.ts";
 import { COMMAND_ALLOWANCE_MS } from "./status.ts";
@@ -231,13 +232,17 @@ describe("tasks", () => {
     }
   });
 
-  test("an errored thread speaks for its task before a newer idle one, and after one at work", async () => {
-    const { host, task, implement, review, crewOf } = await pairHost();
-    host.updateThread(implement, { status: "error" });
-    host.updateThread(review, { status: "idle" });
-    expect(await crewOf(task)).toMatchObject({ threadId: implement, state: "errored" });
-    host.updateThread(review, { status: "active" });
-    expect(await crewOf(task)).toMatchObject({ threadId: review, state: "working" });
+  test("an errored thread that a newer one replaced does not take a passed review off Ready to ship", async () => {
+    const s = await pairHost();
+    s.host.updateThread(s.implement, { status: "error" });
+    await s.reports(s.review);
+    s.verdict("passed");
+    for (const read of [s.tasks, s.activeTasks]) {
+      const row = (await read()).tasks.find(({ key }) => key === s.task.key)!;
+      expect(row.crew).toMatchObject({ threadId: s.review, state: "idle" });
+      // What the row's "Ready" and the Overview's Ready to ship both read.
+      expect(isWaitingOnShip(row)).toBe(true);
+    }
   });
 
   /** BBP-1 with an Implement and, a minute newer, a Review thread. */
