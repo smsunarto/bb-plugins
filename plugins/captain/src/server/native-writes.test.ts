@@ -49,7 +49,7 @@ test("offline submission persists the UUID, rerun checks absence and later disti
   v2.fail("v2CreateTask", "offline");
   await fail(create);
   const id = store.pendingIntents()[0]!.operation_id;
-  await expect(store.withMaintenance(captainId, async () => {})).rejects.toThrow();
+  await expect(store.withMaintenance(captainId, 0, async () => {})).rejects.toThrow();
   v2.overrides.clear();
   v2.loseReply = true;
   await ok(create);
@@ -128,14 +128,14 @@ test("lost adoption and attachment replies restore the pending adoption by UUID 
 });
 
 test("lost report reply survives reload, commits original evidence and delivers once", async () => {
-  const { host, v2, dispatch, ok, fail, store, captainId, evidenceOf, reloadAndPass } =
-    await setup();
+  const { host, v2, dispatch, ok, store, captainId, evidenceOf, reloadAndPass } = await setup();
   writeDrive(host, captainId, "repos/BBP.md", "Repo: org/a");
   const thread = await dispatch("BBP-3", "Review", ["--base-branch", "feature"]);
   v2.links = [];
   v2.loseReply = true;
   v2.fail("v2GetComment", "warming");
-  await fail(["report", "BBP-3", "--body", "Final: original"], thread);
+  const kept = await ok(["report", "BBP-3", "--body", "Final: original"], thread);
+  expect(kept.stdout).toContain("  kept  ");
   const id = store.pendingIntents()[0]!.operation_id;
   v2.comments.at(-1)!.body = "edited";
   v2.overrides.clear();
@@ -750,13 +750,55 @@ test.each(["partial upload", "retry after prune"])("native retention: %s", async
     expect(calls).not.toHaveBeenCalled();
   }
 });
+test("a refused file upload is told in words, and the rerun uploads no file twice", async () => {
+  let refuse: string | null = "rate_limited";
+  let n = 80;
+  const calls = vi.fn((method: string) =>
+    method === "dataAttachmentUpsert" && n === 81 && refuse !== null
+      ? { ok: false, code: refuse, retryable: true, retryAfterMs: 900 }
+      : {
+          ok: true,
+          value: method === "dataUpload" ? "https://uploads.linear.app/test" : { id: uuid(++n) },
+        },
+  );
+  const { host, dispatch, fail, ok, store } = await setup({ linear: calls });
+  const thread = await dispatch("BBP-3");
+  host.harness.inspection.sdk.stub("files.read", async () => ({
+    contentEncoding: "utf8",
+    content: "txt",
+  }));
+  const files = ["--attach", "/one.txt", "--attach", "/two.txt"];
+  const cmd = ["report", "BBP-3", "--body", "Final: done", ...files];
+  const limited = await fail(cmd, thread);
+  expect(limited.stderr).toContain("not posted to BBP-3, its files go to Linear first: ");
+  expect(limited.stderr).toContain("Linear is limiting how often bb may ask (rate_limited)");
+  expect(limited.stderr).toContain("retry after 900 ms; then rerun the same command");
+  refuse = "missing_grant";
+  expect((await fail(cmd, thread)).stderr).toContain("Linear refuses bb access (missing_grant)");
+  const uploads = () => calls.mock.calls.filter(([method]) => method === "dataUpload").length;
+  expect(uploads()).toBe(2);
+  // Refused for good, or kept damaged: that one file is uploaded anew.
+  refuse = "rejected";
+  expect((await fail(cmd, thread)).stderr).toContain("Linear did not take two.txt: rejected");
+  refuse = "offline";
+  await fail(cmd, thread);
+  expect(uploads()).toBe(3);
+  const { readdir, writeFile } = await import("node:fs/promises");
+  const root = host.bb.storage.experimental_directory() + "/evidence";
+  const [token] = await readdir(root);
+  await writeFile(`${root}/${token}/1.url`, "");
+  refuse = null;
+  await ok(cmd, thread);
+  expect(uploads()).toBe(4);
+  expect(store.reportsOfTask(uuid(3))).toHaveLength(1);
+});
 test.each([false, true])("lost native reply eviction %s", async (evict) => {
   let n = 80;
   const calls = vi.fn((method: string) => ({
     ok: true,
     value: method === "dataUpload" ? "https://uploads.linear.app/test" : { id: uuid(++n) },
   }));
-  const { host, dispatch, fail, ok, store, v2 } = await setup({ linear: calls });
+  const { host, dispatch, ok, store, v2 } = await setup({ linear: calls });
   const thread = await dispatch("BBP-3");
   const { bb } = host;
   host.harness.inspection.sdk.stub("files.read", async () => ({
@@ -767,7 +809,7 @@ test.each([false, true])("lost native reply eviction %s", async (evict) => {
   const before = v2.comments.length;
   v2.loseReply = true;
   v2.fail("v2GetComment", "warming");
-  await fail(cmd, thread);
+  expect((await ok(cmd, thread)).stdout).toContain("  kept  ");
   expect(store.pendingIntents()).toHaveLength(1);
   v2.loseReply = false;
   v2.overrides.clear();

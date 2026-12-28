@@ -217,6 +217,7 @@ test("a Stack row steps to that branch in place inside the same Review tab", asy
       Object.fromEntries(keys.map((k) => [k, k === sibling ? siblingDetail : detail])),
     stackSummary: () => null,
   });
+  fireEvent.click(await slot.findByTestId("sc-review-signals"));
   const stackSection = await slot.findByTestId("sc-rail-stack");
   fireEvent.click(within(stackSection).getByRole("button", { name: /scott\/panel-top/ }));
   expect(await slot.findByText("Top of stack review")).toBeTruthy();
@@ -303,6 +304,7 @@ test("a Close started on the rail shows its outcome after the tab closes and ope
     },
   };
   const slot = render({ key }, "thread-a", rpc);
+  fireEvent.click(await slot.findByTestId("sc-review-signals"));
   const rail = await slot.findByTestId("sc-rail-stack");
   fireEvent.click(within(rail).getByTestId("sc-rail-stack-select"));
   const trigger = within(rail).getByTestId("sc-bulk-actions");
@@ -321,6 +323,7 @@ test("a Close started on the rail shows its outcome after the tab closes and ope
 
   cleanup();
   const again = render({ key }, "thread-a", rpc);
+  fireEvent.click(await again.findByTestId("sc-review-signals"));
   const back = await again.findByTestId("sc-rail-stack");
   await waitFor(() => expect(within(back).getByTestId("sc-bulk-bar")).toBeTruthy());
   act(() => {
@@ -363,8 +366,11 @@ test("thread B neither sees nor dismisses thread A's rail run on the same change
   };
   const a = render({ key }, "thread-a", rpc);
   const b = render({ key }, "thread-b", rpc);
-  const railOf = async (slot: ReturnType<typeof render>) =>
-    within(await within(slot.container).findByTestId("sc-rail-stack"));
+  const railOf = async (slot: ReturnType<typeof render>) => {
+    const page = within(slot.container);
+    fireEvent.click(await page.findByTestId("sc-review-signals"));
+    return within(await page.findByTestId("sc-rail-stack"));
+  };
   const closeFrom = async (rail: Awaited<ReturnType<typeof railOf>>) => {
     fireEvent.click(rail.getByTestId("sc-rail-stack-select"));
     const trigger = rail.getByTestId("sc-bulk-actions");

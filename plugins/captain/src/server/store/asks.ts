@@ -27,6 +27,8 @@ export const NOTICE = {
   command: (threadId: string, dueSince: number) => `command:${threadId}:${dueSince}`,
   /** The Captain's wake line for one fallback, claimed before it is sent. */
   fallbackWake: (threadId: string) => `fallback:${threadId}`,
+  /** The Captain's wake for a crew start that made no thread, claimed before it is sent. */
+  startLost: (startId: string) => `start-lost:${startId}`,
   /** A crew failure read and judged not to need a fallback, at the thread's last update. */
   noFallback: (threadId: string, updatedAt: number) => `nofallback:${threadId}:${updatedAt}`,
   askPush: (askId: string) => `push:ask:${askId}`,

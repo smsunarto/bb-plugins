@@ -20,6 +20,7 @@ import { pendingChanges, type InstructionChange } from "./served.ts";
 import type { Captain } from "./registry.ts";
 import { ROLE_SPECS } from "./roles.ts";
 import { isNeverAttachedCrew, RECONCILE_BUDGET_MS, reconcileCrew } from "./spawn.ts";
+import { settleStarts } from "./starts.ts";
 import { crewTag } from "../contract/rpc.ts";
 import { age, eligibleStall } from "./status.ts";
 import { NOTICE } from "./store.ts";
@@ -77,6 +78,8 @@ export type CheckDeps = Pick<
   | "ship"
   | "drive"
   | "taskGuard"
+  | "wakeCheck"
+  | "spawnDeadlineMs"
 >;
 
 export type PassResult = {
@@ -223,6 +226,7 @@ export function createCheck(deps: CheckDeps, options: CheckOptions = {}) {
     }
     const busy =
       deps.store.pendingIntents().length > 0 ||
+      deps.store.crewStarts().length > 0 ||
       deps.store.heldComments().some((c) => c.attempts < ANSWER_MAX_ATTEMPTS) ||
       skipped.length > 0 ||
       outcomes.some((outcome) => outcome.crew > 0) ||
@@ -511,6 +515,8 @@ async function checkCaptain(
 ): Promise<{ crew: number }> {
   const now = deps.now();
   await surfaceOverdue(deps, captain, signal, now, overdueMs);
+  // Read before the crew, which then lists the thread of each start that ended by now.
+  const starts = deps.store.crewStarts(captain.threadId);
   const threads = await listCrew(deps.bb, captain.threadId, signal);
   signal.throwIfAborted();
   for (const thread of threads) seenLiveThreadIds.add(thread.id);
@@ -520,6 +526,8 @@ async function checkCaptain(
   await releaseFallbackHolds(deps, threads, signal, fallbackOptions);
   signal.throwIfAborted();
   const metaByThread = await readCaptainMetadata(deps, captain, threads, signal);
+  signal.throwIfAborted();
+  await settleStarts(deps, starts, threads, signal);
   signal.throwIfAborted();
 
   const threadIds = threads.map((thread) => thread.id);
@@ -532,13 +540,11 @@ async function checkCaptain(
   const neverAttached = threads.filter(
     (thread) =>
       roles.get(thread.id)?.attachedAt == null &&
-      isNeverAttachedCrew(deps, captain.threadId, thread.id, metaByThread.get(thread.id) ?? null),
+      isNeverAttachedCrew(deps, captain.threadId, thread, metaByThread.get(thread.id) ?? null),
   );
   const needsFallback = hasFallbackCandidates(deps, captain, threads, metaByThread);
-  const snapshotIds = needsFallback
-    ? threadIds
-    : [...new Set([...needRows, ...neverAttached].map((thread) => thread.id))];
-  // At most one crew read per pass, shared across fallbacks, stalls, backfill, and reconcile.
+  const snapshotIds = needsFallback ? threadIds : needRows.map((thread) => thread.id);
+  // At most one crew read per pass, shared across fallbacks, stalls and backfill.
   syncWatch(captain.threadId, snapshotIds.length > 0);
   const sharedRows = await readPassSnapshot(
     deps,
@@ -575,8 +581,8 @@ async function checkCaptain(
   signal.throwIfAborted();
   await pushUndeliverable(deps, captain, rows, now, signal);
   signal.throwIfAborted();
-  if (neverAttached.length > 0 && sharedRows !== null)
-    await reconcileCrew(deps, captain, joinCrew(deps, neverAttached, sharedRows, metaByThread), {
+  if (neverAttached.length > 0)
+    await reconcileCrew(deps, captain, joinCrew(deps, neverAttached, [], metaByThread), {
       signal,
       budgetMs: reconcileBudgetMs,
     });

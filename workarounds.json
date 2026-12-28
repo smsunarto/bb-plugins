@@ -150,6 +150,18 @@
       "manual": "Remove the useSidebarColumnFill call and its root ref in plugins/source-control/src/app/review-entry.tsx (ReviewSidebar, which then scrolls with bb's column again), then the ./sidebar-fill export in packages/ui/package.json."
     },
     {
+      "id": "source-control/sidebar-starts-closed",
+      "defect": "bb opens a nav panel's first fixed tab by itself at half the page on a browser's first visit (openFirstFixedTabWhenEmpty), in a layout effect after the page's own, and no slot option starts it closed or sets its width.",
+      "verifiedOn": "0.52.0",
+      "manual": "Remove useSidebarStartsClosed, startedClosed and STARTED_CLOSED from plugins/source-control/src/app/review-entry.tsx, STARTED_CLOSED from test/review-harness.ts, and their tests. Declare the tab closed in app.tsx instead.",
+      "probe": {
+        "needed": null,
+        "fixed": null
+      },
+      "afterRemoval": ["cd plugins/source-control && bun run typecheck && bun run test"],
+      "verify": "In a browser profile that never opened Source Control, open it at 1440px: the right sidebar is closed from the first frame. Open the sidebar and reload: it stays open."
+    },
+    {
       "id": "source-control/shadow-code-sidebar-swipe",
       "defect": "bb's mobile swipe-to-open-sidebar skips a touch that starts in a horizontally scrollable element by walking parentElement from the event target, which is retargeted to a shadow host. Code scrolling inside a diff's shadow root (@pierre/diffs) is invisible to it, so the gesture takes the swipe: the code cannot scroll sideways and a right swipe opens the sidebar.",
       "verifiedOn": "0.52.0",

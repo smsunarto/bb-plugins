@@ -1,6 +1,7 @@
 import { useEffect, useState, type ComponentType } from "react";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { Button } from "@bb-plugins/ui/button";
+import { cn } from "@bb-plugins/ui/utils";
 
 /** Cache successful loads across mounts; failed loads can be retried without losing drafts. */
 export function deferredEditor<Props extends object>(load: () => Promise<ComponentType<Props>>) {
@@ -36,9 +37,14 @@ export function deferredEditor<Props extends object>(load: () => Promise<Compone
       };
     }, [Editor, attempt]);
     if (Editor) return <Editor {...props} />;
+    // The caller's own classes hold the height the editor will have.
+    const { className } = props as { className?: string };
     return (
       <div
-        className="relative flex min-h-32 flex-1 items-center justify-center gap-3 overflow-hidden p-4"
+        className={cn(
+          "relative flex min-h-32 flex-1 items-center justify-center gap-3 overflow-hidden p-4",
+          className,
+        )}
         aria-busy={!failed}
       >
         {!failed && (
@@ -47,7 +53,7 @@ export function deferredEditor<Props extends object>(load: () => Promise<Compone
             className="absolute inset-0 rounded-none motion-reduce:animate-none"
           />
         )}
-        <output className="relative truncate text-sm text-muted-foreground">
+        <output className={failed ? "relative truncate text-sm text-muted-foreground" : "sr-only"}>
           {failed ? "Could not load editor." : "Loading editor…"}
         </output>
         {failed && (

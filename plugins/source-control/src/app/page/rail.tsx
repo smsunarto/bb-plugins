@@ -1,7 +1,7 @@
 /**
- * The review page's right rail (board A): the Change's stack, top first, and
- * the checks on its pull request's head, where failing ones can be sent to a
- * new thread to fix.
+ * The first of a Change's details (`details.tsx`, board A): its stack, top
+ * first, and the checks on its pull request's head, where failing ones can be
+ * sent to a new thread to fix.
  */
 import {
   experimental_Icon as Icon,
@@ -604,20 +604,15 @@ export function RailSections({
   summary,
   go,
   onOverview,
-  showStack = true,
 }: {
   detail: Ready;
   summary?: StackSummary | null;
   go: Go;
   onOverview?: () => void;
-  /** False in narrow inline leads where StackStepper + Stack Overview already show the stack. */
-  showStack?: boolean;
 }) {
   return (
     <>
-      {showStack ? (
-        <StackSection detail={detail} summary={summary} go={go} onOverview={onOverview} />
-      ) : null}
+      <StackSection detail={detail} summary={summary} go={go} onOverview={onOverview} />
       <ChecksSection
         changeKey={detail.row.key}
         head={detail.head}

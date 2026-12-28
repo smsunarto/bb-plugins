@@ -218,7 +218,14 @@ export const reviewReadSchema = z.discriminatedUnion("kind", [
 ]);
 
 export const reviewAnswerSchema = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("inbox"), entries: z.array(inboxEntrySchema).max(250) }).strict(),
+  z
+    .object({
+      kind: z.literal("inbox"),
+      entries: z.array(inboxEntrySchema).max(250),
+      /** When the account's rate limit resets, once it runs low. */
+      pausedUntil: z.number().nullable().optional(),
+    })
+    .strict(),
   z.object({ kind: z.literal("files"), files: z.array(forgeFileSchema).max(3_000) }).strict(),
   z.object({ kind: z.literal("commits"), commits: z.array(commitSchema).max(1_000) }).strict(),
   z
@@ -271,6 +278,7 @@ export const sourceControlHostContract = defineRpcContract({
    * `WATCH_LEASE_MS`, so the host signals the next change instead of being polled.
    * `fresh` names a read that must not join one already running: a resend of
    * the same request, with the same `fresh`, joins the read it started.
+   * `unwatched` reads without starting that watch, for a list nobody looks at.
    */
   workspace: {
     experimental_retryable: true,
@@ -278,6 +286,7 @@ export const sourceControlHostContract = defineRpcContract({
       .object({
         path: pathSchema,
         fresh: z.string().min(1).max(64).optional(),
+        unwatched: z.literal(true).optional(),
       })
       .strict(),
     output: outcome(hostWorkspaceSchema),

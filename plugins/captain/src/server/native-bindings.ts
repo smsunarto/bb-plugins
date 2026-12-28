@@ -12,6 +12,11 @@ export type Scope = { captainId: string; repo: Repo };
 export const projectId = ({ captainId, repo }: Scope) =>
   JSON.stringify([captainId, repo.bbProjectId, repo.linearOrganizationId, repo.linearTeamId]);
 
+/** The cause of a pause that rebinding the repo, or fixing its team mapping, ends. */
+export const UNBOUND = { code: "unbound" } as const;
+/** The cause of a pause over data that moved while it was read: the same read soon works. */
+export const CHANGED = { code: "changed" } as const;
+
 export function pause(message: string, cause?: unknown): never {
   throw new TasksError(`Paused: ${message}`, { cause, timedOut: false });
 }
@@ -136,7 +141,8 @@ export function bindings(
         }),
       )
       .then((result) => {
-        if (!result.ok && result.error.code === "invalid_response") pause("invalid_state_map");
+        if (!result.ok && result.error.code === "invalid_response")
+          pause("invalid_state_map", { code: "invalid_state_map" });
         const map = unwrap(result);
         if (pendingWorkflows.get(key)?.read === read) {
           if (fresh) {
@@ -163,7 +169,7 @@ export function bindings(
       );
       if (result.ok) {
         if (cursor !== undefined && JSON.stringify(mapping) !== JSON.stringify(result.projectMap))
-          pause("inconsistent projectMap");
+          pause("inconsistent projectMap", CHANGED);
         mapping = result.projectMap;
       }
       return result;
@@ -175,7 +181,8 @@ export function bindings(
     const repo = registry
       .get(scope.captainId)
       ?.repos.find((r) => r.bbProjectId === scope.repo.bbProjectId);
-    if (!repo || projectId({ ...scope, repo }) !== projectId(scope)) pause("repo binding changed");
+    if (!repo || projectId({ ...scope, repo }) !== projectId(scope))
+      pause("repo binding changed", UNBOUND);
     return repo;
   }
 
@@ -219,7 +226,7 @@ export function bindings(
 
   async function check(repo: Repo, fresh = false) {
     const { bbProjectId, linearOrganizationId: organizationId, linearTeamId: teamId } = repo;
-    if (!teamId || !organizationId) pause(`${bbProjectId} is unbound`);
+    if (!teamId || !organizationId) pause(`${bbProjectId} is unbound`, UNBOUND);
     const id = teamKeyOf(organizationId, teamId);
     const seq = latestKeys.begin();
     const { items, mapping } = await teams(bbProjectId);
@@ -228,6 +235,7 @@ export function bindings(
     if (conflicts(mapping, teamId))
       pause(
         `projectMap conflict for ${bbProjectId}; fix projectMap or run bb captain repo bind ${bbProjectId} --team <uuid>`,
+        UNBOUND,
       );
     if (mapping?.kind !== "mapped")
       warn(
@@ -260,7 +268,7 @@ export function bindings(
       if (unbound) return repo;
       const { items, mapping } = await teams(bbProjectId);
       if (mapping?.kind === "ambiguous")
-        pause(`ambiguous projectMap for ${bbProjectId}; fix projectMap`);
+        pause(`ambiguous projectMap for ${bbProjectId}; fix projectMap`, UNBOUND);
       if (team === undefined && mapping?.kind !== "mapped") return repo;
       const matches = items.filter((t) =>
         team === undefined
@@ -269,9 +277,9 @@ export function bindings(
       );
       const [selected] = matches;
       if (!selected || matches.length !== 1)
-        pause("select one granted team by uppercase key (1–7 characters) or team UUID");
+        pause("select one granted team by uppercase key (1–7 characters) or team UUID", UNBOUND);
       if (mapping?.kind === "mapped" && mapping.teamId !== selected.teamId)
-        pause(`conflicting projectMap for ${bbProjectId}`);
+        pause(`conflicting projectMap for ${bbProjectId}`, UNBOUND);
       if (
         existing.some(
           (r) =>
@@ -280,7 +288,7 @@ export function bindings(
             r.linearOrganizationId === selected.organizationId,
         )
       )
-        pause("duplicate team binding");
+        pause("duplicate team binding", UNBOUND);
       await workflow(selected.organizationId, selected.teamId, true);
       return {
         ...repo,

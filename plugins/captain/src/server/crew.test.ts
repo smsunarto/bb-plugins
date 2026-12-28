@@ -4,6 +4,7 @@ vi.mock(import("./rounds.ts"), async (original) => ({
   verifyRound: async () => ({ classified: undefined, commit: async () => {} }),
 }));
 import { listChildren, tasksBlocker } from "./crew.ts";
+import { UNBOUND } from "./native-bindings.ts";
 import { TasksError } from "./tasks-client.ts";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -52,7 +53,7 @@ test.each([
   }
 });
 test("a repo with no Linear team is told to bind one", () => {
-  const error = new TasksError("Paused: unbound", { cause: undefined, timedOut: false });
+  const error = new TasksError("Paused: unbound", { cause: UNBOUND, timedOut: false });
   expect(tasksBlocker(error).fix).toContain("bb captain repo bind <project> --team <team>");
 });
 test("transport timeout requires checking the outcome before retry", () => {
@@ -360,7 +361,7 @@ describe("bb captain dispatch", () => {
     expect(s.store.crewRole(spawned)).toMatchObject({ captainId: s.captainId, role: "implement" });
   });
 
-  test("a deadline with no thread on the task yet fails; the retry finds the late thread as exists", async () => {
+  test("a deadline on the link names the thread; the retry finds it as exists", async () => {
     const s = await crewHost({ tasksDeadlineMs: 50 });
     s.host.tasks.attachMode = "hang-unattached";
     const first = await s.dispatchCmd(T1, IMPL, "--json");
@@ -372,9 +373,12 @@ describe("bb captain dispatch", () => {
     const retry = await s.dispatchCmd(T1, IMPL, "--json");
 
     const role = { captainId: s.captainId, role: "implement", rung: 1, baseBranch: null };
-    expect([first.exitCode, s.spawns().length, s.task().status]).toEqual([1, 1, "in_progress"]);
-    expect(firstResult(first)).toMatchObject({ state: "failed" });
-    expect(first.stdout).toContain("attach not confirmed");
+    expect([first.exitCode, s.spawns().length, s.task().status]).toEqual([0, 1, "in_progress"]);
+    expect(firstResult(first)).toMatchObject({
+      state: "started",
+      thread: late,
+      pending: ["link", "status"],
+    });
     expect(roleAfterFailure).toMatchObject(role);
     expect(firstResult(retry)).toMatchObject({ state: "exists", thread: late });
     // The retry kept the durable role record and moved the task to in_progress.
@@ -1473,10 +1477,14 @@ test.each(["never", "before reconciliation", "before tell"])(
   "late spawn recovers once with configure %s",
   async (timing) => {
     const s = await crewHost();
+    // Neither bb's answer nor the lookup after it comes back.
     s.host.spawn.onSpawn = async () => {
+      s.host.threadFaults.list = new Error("list down");
       throw new Error("lost spawn response");
     };
-    expect((await s.dispatchCmd(T1, IMPL)).exitCode).toBe(1);
+    const first = expectCliOk(await s.dispatchCmd(T1, IMPL, "--json"));
+    expect(firstResult(first)).toMatchObject({ state: "starting", thread: null });
+    s.host.threadFaults.list = null;
     const id = lastCrew(s.host);
     const read = () => s.run(["role", "show", "--contract"], id);
     const configure = async () =>

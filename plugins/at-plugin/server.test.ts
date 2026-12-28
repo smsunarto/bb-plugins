@@ -153,6 +153,20 @@ describe("installed mentions", () => {
     expect(await provider.search(context)).toEqual([]);
     await expect(provider.resolve("github")).rejects.toThrow("could not be verified");
   });
+  it("searches the last list while a read is slow or fails", async () => {
+    vi.useFakeTimers();
+    const { provider, harness } = await setup();
+    expect(await provider.search(context)).toMatchObject([{ id: "github" }]);
+    harness.inspection.sdk.stub("plugins.list", () => new Promise(() => {}));
+    const slow = provider.search({ ...context, query: "git" });
+    await vi.advanceTimersByTimeAsync(SDK_READ_TIMEOUT_MS);
+    expect(await slow).toMatchObject([{ id: "github" }]);
+    harness.inspection.sdk.stub("plugins.list", () => {
+      throw new Error("offline");
+    });
+    expect(await provider.search({ ...context, query: "git" })).toMatchObject([{ id: "github" }]);
+    expect(await provider.search({ ...context, query: "missing" })).toEqual([]);
+  });
   it("bounds a stalled read and aborts its SDK request", async () => {
     vi.useFakeTimers();
     const { provider, harness } = await setup();

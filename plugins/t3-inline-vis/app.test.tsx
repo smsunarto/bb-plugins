@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mountUnanswered } from "@bb-plugins/testing/unanswered";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 
 let app: Awaited<ReturnType<typeof loadPluginApp>>;
@@ -507,27 +508,27 @@ describe("InlineVisDirective", () => {
   });
 });
 
+const Original = () => <pre data-testid="original">fence source</pre>;
+
+function fenceProps(
+  overrides: Partial<{
+    code: string;
+    status: "streaming" | "closed" | "unclosed";
+    messageId: string;
+    index: number;
+  }> = {},
+) {
+  return {
+    code: overrides.code ?? "<p>Fenced chart</p>",
+    language: "inline-vis",
+    status: overrides.status ?? "closed",
+    index: overrides.index ?? 0,
+    message: { ...message, id: overrides.messageId ?? "msg_fence" },
+    Original,
+  };
+}
+
 describe("InlineVisFence", () => {
-  const Original = () => <pre data-testid="original">fence source</pre>;
-
-  function fenceProps(
-    overrides: Partial<{
-      code: string;
-      status: "streaming" | "closed" | "unclosed";
-      messageId: string;
-      index: number;
-    }> = {},
-  ) {
-    return {
-      code: overrides.code ?? "<p>Fenced chart</p>",
-      language: "inline-vis",
-      status: overrides.status ?? "closed",
-      index: overrides.index ?? 0,
-      message: { ...message, id: overrides.messageId ?? "msg_fence" },
-      Original,
-    };
-  }
-
   it.each([
     ["an unclosed fence", { status: "unclosed" as const }],
     ["a closed fence with no page", { code: " \n " }],
@@ -686,5 +687,89 @@ describe("expanded page opener", () => {
 
     expect(slot.getByText("Built-in preview")).toBeTruthy();
     expect(slot.queryByTestId("bb-file-preview")).toBeNull();
+  });
+});
+
+describe("before a page is ready", () => {
+  const shimmer = (container: Element) => container.querySelector(".animate-pulse");
+  const heightOf = (container: Element) =>
+    (container.querySelector("output") as HTMLElement).style.height;
+
+  it("holds a visualization's place at the default height, then at the height it last had", async () => {
+    const directive = app.messageDirectives[0]!;
+    const props = {
+      ...directiveProps({ file: "place.html" }),
+      message: { ...message, id: "msg_place" },
+    };
+    const cold = await mountUnanswered(renderSlot, directive, props);
+    expect(shimmer(cold.container)).not.toBeNull();
+    expect(heightOf(cold.container)).toBe("224px");
+    cleanup();
+
+    const ready = renderSlot(directive, props, {
+      rpc: { preparePreview: () => htmlPreview("place.html") },
+    });
+    postMessageFrom((await findFrame(ready)).contentWindow, sizeChanged(456));
+    cleanup();
+
+    vi.resetModules();
+    const reloaded = await loadPluginApp(() => import("./app"));
+    const warm = await mountUnanswered(renderSlot, reloaded.messageDirectives[0]!, props);
+    expect(heightOf(warm.container)).toBe("456px");
+  });
+
+  it("holds the frame's height while the agent is still writing the page", async () => {
+    const slot = renderSlot(app.codeFenceRenderers[0]!, {
+      ...fenceProps({ messageId: "msg_writing", index: 0 }),
+      status: "streaming",
+    });
+    expect(slot.getByText("Writing visualization…").className).toBe("sr-only");
+    expect(heightOf(slot.container)).toBe("224px");
+    expect(shimmer(slot.container)).not.toBeNull();
+  });
+
+  it("shimmers in the frame while the app's font is fetched", async () => {
+    vi.stubGlobal("fetch", () => new Promise(() => {}));
+    const slot = renderSlot(
+      app.codeFenceRenderers[0]!,
+      fenceProps({ messageId: "msg_font", index: 0 }),
+    );
+    expect(shimmer(slot.container)).not.toBeNull();
+    await findFrame(slot);
+    expect(shimmer(slot.container)).toBeNull();
+  });
+
+  it("shimmers while a page's assets are embedded, and never shows the previous page's", async () => {
+    const answers = new Map<string, (result: { content: string }) => void>();
+    const opener = app.fileOpeners[0]!;
+    const props = (path: string) => ({
+      path,
+      source: {
+        kind: "thread-storage" as const,
+        threadId: "thr_1",
+        environmentId: null,
+        projectId: null,
+      },
+      Original: () => <div>Built-in preview</div>,
+    });
+    const slot = renderSlot(opener, props("first.html"), {
+      filePreview: () => ({ content: "<h1>Page</h1>", url: "http://localhost/page.html" }),
+      experiments: ["inlineVisEmbedAssets"],
+      rpc: {
+        inlineAssets: (input) =>
+          new Promise((resolve) => {
+            answers.set((input as { target: { path: string } }).target.path, resolve);
+          }),
+      },
+    });
+    await waitFor(() => expect(answers.has("first.html")).toBe(true));
+    expect(shimmer(slot.container)).not.toBeNull();
+    await act(async () => answers.get("first.html")!({ content: "<h1>First</h1>" }));
+    expect((await findFrame(slot)).getAttribute("srcdoc")).toContain("First");
+
+    const Opener = opener.component;
+    slot.lifecycle.rerender(<Opener {...props("second.html")} />);
+    expect(slot.container.querySelector("iframe")).toBeNull();
+    expect(shimmer(slot.container)).not.toBeNull();
   });
 });

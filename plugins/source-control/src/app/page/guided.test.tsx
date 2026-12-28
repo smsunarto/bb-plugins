@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/react
 import MarkdownIt from "markdown-it";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import {
+  deferred,
   makeChangeDetail,
   makeChangeFile,
   makeChangeReview,
@@ -12,9 +13,11 @@ import {
   makeReviewItem,
   mapKeys,
 } from "../../../test/builders.ts";
+import { CompactViewportOverrideProvider } from "@bb-plugins/ui/hooks/use-compact-viewport";
 import { installJsdomShims } from "../../../test/jsdom.ts";
 import {
   renderSourceControl,
+  PageWithDetails,
   resetReviewStores,
   type SourceControlHandlers as Handlers,
 } from "../../../test/review-harness.ts";
@@ -156,7 +159,7 @@ const label = (button: HTMLElement) =>
     .join("");
 
 function Guided() {
-  return <ReviewPanel subPath={reviewPath({ key: KEY, tab: "overview" })} />;
+  return <PageWithDetails subPath={reviewPath({ key: KEY, tab: "overview" })} />;
 }
 
 const order = (root: HTMLElement) =>
@@ -177,6 +180,7 @@ const server = (extra: Partial<Server> = {}): Server => ({
   ...extra,
 });
 
+const FAILED = { kind: "failed" as const, site: "bb", detail: "boom" };
 const failedGuide = (detail: string, revision: string | null = HEAD): GuideView => ({
   ...EMPTY_GUIDE_VIEW,
   state: "failed",
@@ -198,6 +202,7 @@ const width = window.innerWidth;
 beforeEach(resetReviewStores);
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   Object.defineProperty(window, "innerWidth", { configurable: true, value: width });
 });
@@ -672,82 +677,212 @@ test("opening a hidden comment from the review restores its file in the guide", 
   expect(within(card(cards, path)).getByText("Why here?")).toBeTruthy();
 });
 
-test("pressing an outline section lists its files under it, and a file there opens it in the column", async () => {
-  Object.defineProperty(window, "innerWidth", { configurable: true, value: 1280 });
-  const state = server({
+/** The guide of `guideFor`, its first step's two files a step each. */
+const threeSteps = () => {
+  const guide = guideFor(HEAD);
+  const [client, ...rest] = guide.groups;
+  const [c, b] = client!.files;
+  return server({
     guide: {
       ...EMPTY_GUIDE_VIEW,
       state: "done",
       phase: "done",
       revision: HEAD,
-      guide: guideFor(HEAD),
+      guide: {
+        ...guide,
+        groups: [
+          { ...client!, files: [c!] },
+          { ...client!, id: "caller", title: "The first caller", files: [b!] },
+          ...rest,
+        ],
+      },
     },
   });
+};
+
+test("the floating reading order says where the reader is, lists every step and goes to one", async () => {
+  const slot = render(threeSteps());
+  const order = await slot.findByTestId("sc-reading-order");
+  // A press opens the list on the first step, or the one being read; arrows walk it.
+  fireEvent.click(order);
+  const list = await slot.findByTestId("sc-reading-order-list");
+  const steps = within(list).getAllByTestId("sc-order-step");
+  expect(steps.map((step) => step.title)).toEqual([
+    "Move the gh client to the host entry",
+    "The first caller",
+    "Callers",
+  ]);
+  await waitFor(() => expect(list.contains(document.activeElement)).toBe(true));
+  steps[0]!.focus();
+  fireEvent.keyDown(steps[0]!, { key: "ArrowDown" });
+  expect(document.activeElement).toBe(steps[1]);
+  fireEvent.keyDown(steps[1]!, { key: "ArrowUp" });
+  fireEvent.keyDown(steps[0]!, { key: "ArrowUp" });
+  expect(document.activeElement).toBe(steps.at(-1));
+
+  fireEvent.click(steps[1]!);
+  await waitFor(() => expect(slot.queryByTestId("sc-reading-order-list")).toBeNull());
+  expect(order.getAttribute("aria-label")).toBe("Reading order: step 2 of 3, The first caller");
+});
+
+/** jsdom has no PointerEvent: its events carry the pointer's type by hand. */
+const pointerOn =
+  (element: HTMLElement) => (type: "pointerover" | "pointerout", pointerType: string) => {
+    const event = new MouseEvent(type, { bubbles: true, relatedTarget: document.body });
+    Object.defineProperty(event, "pointerType", { value: pointerType });
+    act(() => void element.dispatchEvent(event));
+  };
+
+test("a press, a pick or closing the reading order ends the pointer's wait to open it", async () => {
+  const slot = render(threeSteps());
+  const order = await slot.findByTestId("sc-reading-order");
+  const pointer = pointerOn(order);
+  const list = () => slot.queryByTestId("sc-reading-order-list");
+  const closes = [
+    () => fireEvent.click(slot.getAllByTestId("sc-order-step")[1]!),
+    () => fireEvent.keyDown(list()!, { key: "Escape" }),
+  ];
+  for (const close of closes) {
+    pointer("pointerover", "mouse");
+    fireEvent.click(order);
+    close();
+    await act(() => new Promise((resolve) => setTimeout(resolve, 120)));
+    expect(list()).toBeNull();
+    pointer("pointerout", "mouse");
+  }
+});
+
+test("on a compact width a resting pointer opens no drawer", async () => {
+  const slot = render(threeSteps(), () => (
+    <CompactViewportOverrideProvider isCompactViewport>
+      <Guided />
+    </CompactViewportOverrideProvider>
+  ));
+  const order = await slot.findByTestId("sc-reading-order");
+  pointerOn(order)("pointerover", "mouse");
+  await act(() => new Promise((resolve) => setTimeout(resolve, 120)));
+  expect(order.getAttribute("aria-expanded")).toBe("false");
+});
+
+test("arrows with a modifier are left alone, and Up with no step focused goes to the last", async () => {
+  const slot = render(threeSteps());
+  const order = await slot.findByTestId("sc-reading-order");
+  pointerOn(order)("pointerover", "mouse");
+  const list = await slot.findByTestId("sc-reading-order-list");
+  const steps = within(list).getAllByTestId("sc-order-step");
+  for (const held of ["altKey", "ctrlKey", "metaKey", "shiftKey"]) {
+    // Not prevented: the key is still the browser's or bb's.
+    expect(fireEvent.keyDown(list, { key: "ArrowUp", [held]: true })).toBe(true);
+    expect(list.contains(document.activeElement)).toBe(false);
+  }
+  fireEvent.keyDown(list, { key: "ArrowUp" });
+  expect(document.activeElement).toBe(steps.at(-1));
+});
+
+test("the reading order opens under a resting pointer without taking focus, and a press keeps it", async () => {
+  const slot = render(threeSteps());
+  const order = await slot.findByTestId("sc-reading-order");
+  const pointer = pointerOn(order);
+  pointer("pointerover", "touch");
+  await new Promise((resolve) => setTimeout(resolve, 120));
+  expect(slot.queryByTestId("sc-reading-order-list")).toBeNull();
+  pointer("pointerout", "touch");
+  pointer("pointerover", "mouse");
+  const list = await slot.findByTestId("sc-reading-order-list");
+  expect(list.contains(document.activeElement)).toBe(false);
+  fireEvent.click(order);
+  expect(list.contains(document.activeElement)).toBe(true);
+  pointer("pointerout", "mouse");
+  await new Promise((resolve) => setTimeout(resolve, 220));
+  expect(slot.getByTestId("sc-reading-order-list")).toBeTruthy();
+});
+
+test("a list left open does not come back by itself when a shorter guide grows again", async () => {
+  const state = threeSteps();
+  const long = state.guide;
   const slot = render(state);
-  const outline = await slot.findByTestId("sc-guide-outline");
-  const row = async (id: string) =>
-    await waitFor(() => {
-      const found = within(outline)
-        .getAllByTestId("sc-outline-row")
-        .find((element) => element.getAttribute("data-group") === id);
-      expect(found).toBeDefined();
-      return found!;
+  fireEvent.click(await slot.findByTestId("sc-reading-order"));
+  await slot.findByTestId("sc-reading-order-list");
+  state.guide = doneGuide(HEAD);
+  await slot.experimental_invalidateRpc([guideTag(KEY)]);
+  await waitFor(() => expect(slot.queryByTestId("sc-reading-order")).toBeNull());
+  state.guide = long;
+  await slot.experimental_invalidateRpc([guideTag(KEY)]);
+  await slot.findByTestId("sc-reading-order");
+  expect(slot.queryByTestId("sc-reading-order-list")).toBeNull();
+});
+
+test("with fewer than three steps there is no reading order to float; every file is in Jump to", async () => {
+  const slot = render(server());
+  expect(await slot.findByTestId("sc-guided-cards")).toBeTruthy();
+  expect(slot.queryByTestId("sc-reading-order")).toBeNull();
+  expect(slot.getByRole("button", { name: "Jump to file or section" })).toBeTruthy();
+});
+
+test("bb's summary leads the page, above the description and the guide's state", async () => {
+  const state = threeSteps();
+  state.description = "Fixes the helmet overlap.";
+  state.guide = { ...state.guide, state: "failed", phase: "failed", problem: FAILED };
+  const slot = render(state);
+  const summary = await slot.findByTestId("sc-guide-summary");
+  await slot.findByTestId("sc-description");
+  await slot.findByTestId("sc-guided-cards");
+  const parts = ["sc-guide-summary", "sc-description", "sc-guide-status", "sc-guided-cards"];
+  const drawn = [...slot.container.querySelectorAll("[data-testid]")]
+    .map((element) => element.getAttribute("data-testid")!)
+    .filter((id) => parts.includes(id));
+  expect(drawn).toEqual(parts);
+  expect(summary.textContent).toContain("The risk is in the host client.");
+});
+
+test.each(["are read", "still load", "are all filtered out"])(
+  "a summary that arrives late, while the files %s, moves nothing being read",
+  async (files) => {
+    const state = server({
+      description: "Fixes the helmet overlap.",
+      files: [file("src/a.ts", 1)],
     });
-  const listed = () =>
-    within(outline)
-      .queryAllByTestId("sc-outline-file")
-      .map((element) => element.getAttribute("data-path"));
-
-  const client = await row("client");
-  expect(client.getAttribute("aria-expanded")).toBe("false");
-  expect(listed()).toEqual([]);
-
-  fireEvent.click(client);
-  expect(client.getAttribute("aria-expanded")).toBe("true");
-  expect(listed()).toEqual(["src/c.ts", "src/b.ts"]);
-
-  const b = within(outline)
-    .getAllByTestId("sc-outline-file")
-    .find((element) => element.getAttribute("data-path") === "src/b.ts")!;
-  fireEvent.click(b);
-  await waitFor(() => expect(b.getAttribute("aria-current")).toBe("location"));
-  expect(card(slot.getByTestId("sc-guided-cards"), "src/b.ts").getAttribute("data-open")).toBe(
-    "true",
-  );
-
-  // One section at a time.
-  fireEvent.click(await row("rest"));
-  expect(listed()).toEqual(["src/a.ts"]);
-  expect(client.getAttribute("aria-expanded")).toBe("false");
-
-  // Pressing the open section folds its files away.
-  fireEvent.click(await row("rest"));
-  expect(listed()).toEqual([]);
-});
-
-test("file search remains accessible with the compact and three-pane guide layouts", async () => {
-  const state = server({
-    guide: {
-      ...EMPTY_GUIDE_VIEW,
-      state: "done",
-      phase: "done",
-      revision: HEAD,
-      guide: guideFor(HEAD),
-    },
-  });
-  Object.defineProperty(window, "innerWidth", { configurable: true, value: 1024 });
-  const twoPane = render(state);
-  expect(await twoPane.findByTestId("sc-guide-jump")).toBeTruthy();
-  expect(twoPane.queryByTestId("sc-guide-outline")).toBeNull();
-  expect(twoPane.getByLabelText("Stack, checks and review")).toBeTruthy();
-  twoPane.unmount();
-
-  Object.defineProperty(window, "innerWidth", { configurable: true, value: 1280 });
-  const threePane = render(state);
-  expect(await threePane.findByTestId("sc-guide-outline")).toBeTruthy();
-  expect(threePane.getByRole("button", { name: "Jump to file or section" })).toBeTruthy();
-  expect(threePane.getByLabelText("Stack, checks and review")).toBeTruthy();
-});
+    const viewed = files === "are all filtered out" ? [{ path: "src/a.ts", blob: blob(1) }] : [];
+    state.guide = { ...state.guide, viewed };
+    const answer = deferred<Awaited<ReturnType<Handlers["changeFiles"]>>>();
+    const slot = renderSourceControl(
+      Guided,
+      {},
+      {
+        ...handlers(state),
+        ...(files === "still load" ? { changeFiles: () => answer.promise } : {}),
+      },
+    );
+    const description = await slot.findByTestId("sc-description");
+    if (files !== "still load") await slot.findByTestId("sc-guided-cards");
+    if (files === "are all filtered out") {
+      fireEvent.keyDown(slot.getByRole("button", { name: "Diff options" }), { key: "Enter" });
+      fireEvent.click(await slot.findByText("Hide viewed files"));
+      await waitFor(() => expect(slot.queryByTestId("sc-file-card")).toBeNull());
+    }
+    const scroller = description.closest<HTMLElement>(".overflow-y-auto")!;
+    // jsdom lays nothing out: the summary is 100px tall, and the cards start 300px under the text.
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
+      function (this: HTMLElement) {
+        if (this === scroller) return new DOMRect(0, 0, 800, 600);
+        const summary = slot.queryByTestId("sc-guide-summary");
+        const under = summary && !summary.contains(this) && !this.contains(summary) ? 100 : 0;
+        const cards = this === description.parentElement?.lastElementChild ? 300 : 0;
+        return new DOMRect(0, under + cards - scroller.scrollTop, 800, 200);
+      },
+    );
+    scroller.scrollTop = 40;
+    const top = description.getBoundingClientRect().top;
+    state.guide = doneGuide(HEAD, { viewed });
+    // Settles only once the files, too, are read.
+    const settled = slot.experimental_invalidateRpc([guideTag(KEY)]);
+    await slot.findByTestId("sc-guide-summary");
+    expect(scroller.scrollTop).toBe(140);
+    expect(description.getBoundingClientRect().top).toBe(top);
+    answer.resolve({ ok: true, files: state.files, more: false });
+    await settled;
+  },
+);
 
 test("already-viewed files start collapsed with a review count badge and expand on click", async () => {
   const state = server({

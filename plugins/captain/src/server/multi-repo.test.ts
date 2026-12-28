@@ -163,9 +163,11 @@ test("lost Review response rebuilds the round in the existing backend checkout",
   await s.start();
   s.write();
   s.host.spawn.onSpawn = () => {
+    s.host.threadFaults.list = new Error("list down");
     throw new Error("lost response");
   };
-  await s.fail("dispatch RAM-1 --role Review");
+  expect((await s.ok("dispatch RAM-1 --role Review")).stdout).toContain("  starting  ");
+  s.host.threadFaults.list = null;
   const reviewer = lastCrew(s.host);
   expect(s.store.reviewRound(s.captainId, s.task.id)).toBeNull();
   s.host.spawn.onSpawn = undefined;
@@ -211,12 +213,14 @@ test.each([
   }
   const impl = await first;
   const result = await second;
-  if (role.includes("--repo")) {
+  if (role.endsWith(id)) {
+    // Its crew was not read again, but Captain started that thread and knows it.
+    expect(result.exitCode, JSON.stringify(result)).toBe(0);
+    expect(result.stdout).toContain(`${impl}  Implement  exists`);
+    expect(lastCrew(s.host)).toBe(impl);
+  } else if (role.includes("--repo")) {
     expect(result.exitCode, JSON.stringify(result)).not.toBe(0);
-    if (role.endsWith(id)) {
-      expect(result.stdout).toContain("crew refresh failed");
-      expect(result.stdout).toContain("--repo " + id);
-    } else expect(result.stdout).toMatch(/match Implement|different project/u);
+    expect(result.stdout).toMatch(/match Implement|different project/u);
     expect(lastCrew(s.host)).toBe(impl);
     expect(s.store.reviewRound(s.captainId, s.task.id)).toBeNull();
   } else {
