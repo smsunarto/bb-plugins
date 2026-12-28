@@ -8,16 +8,18 @@
 
 import type { PluginSidebarThread } from "@get-bb/plugin-sdk";
 
-/** Any live work at all, whether it runs in the foreground or background. */
+/** A command can outlive its turn indefinitely, for example a preview server. */
 export function isThreadWorking(thread: PluginSidebarThread): boolean {
-  const { activity } = thread;
+  const { activity, indicator, status, runtimeStatus, queuedWork } = thread;
+  if (activity.workflows > 0 || activity.backgroundAgents > 0 || activity.planMode > 0) return true;
+  if (indicator === "runtime") return true;
+  if (activity.backgroundCommands === 0) return indicator === "working-draft";
+
+  // BB can report working-draft for a draft plus just a command. Check the turn itself.
   return (
-    activity.workflows > 0 ||
-    activity.backgroundAgents > 0 ||
-    activity.backgroundCommands > 0 ||
-    activity.planMode > 0 ||
-    thread.indicator === "runtime" ||
-    thread.indicator === "working-draft"
+    (status !== "idle" && status !== "error") ||
+    (runtimeStatus !== "idle" && runtimeStatus !== "error") ||
+    queuedWork === "waiting"
   );
 }
 
@@ -41,14 +43,6 @@ export interface ThreadActivitySignals {
 
 export type ThreadShelf = "active" | "snoozed";
 
-/**
- * Whether a thread may be parked at all.
- *
- * bb has more kinds of live work than a single session status — workflows,
- * background agents, background commands, plan mode — and every one of
- * them must block parking. Hiding a thread that is still working is the one
- * failure this feature cannot afford.
- */
 export function canPark(signals: ThreadActivitySignals): boolean {
   return !signals.hasPendingInteraction && !signals.isWorking;
 }

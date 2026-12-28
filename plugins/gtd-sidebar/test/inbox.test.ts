@@ -18,19 +18,25 @@ describe("active sections", () => {
   it("puts quiet work with the user and live work in waiting", () => {
     assert.equal(activeSectionFor(thread()), "next-action");
     assert.equal(activeSectionFor(thread({ indicator: "runtime" })), "waiting");
+  });
+
+  it("returns a finished turn to Next Action while its command continues", () => {
+    const activity = { ...thread().activity, backgroundCommands: 1 };
+    const idle = thread({ activity, indicator: "background-command" });
+    assert.equal(activeSectionFor(idle), "next-action");
     assert.equal(
-      activeSectionFor(
-        thread({
-          activity: {
-            workflows: 0,
-            backgroundAgents: 0,
-            backgroundCommands: 1,
-            planMode: 0,
-          },
-        }),
-      ),
+      activeSectionFor({ ...idle, indicator: "unread-success", isUnread: true }),
+      "next-action",
+    );
+    assert.equal(activeSectionFor({ ...idle, indicator: "working-draft" }), "next-action");
+    assert.equal(
+      activeSectionFor({ ...idle, runtimeStatus: "active", indicator: "working-draft" }),
       "waiting",
     );
+    assert.equal(activeSectionFor({ ...idle, queuedWork: "waiting" }), "waiting");
+    for (const other of [{ backgroundAgents: 1 }, { workflows: 1 }, { planMode: 1 }]) {
+      assert.equal(activeSectionFor({ ...idle, activity: { ...activity, ...other } }), "waiting");
+    }
   });
 
   it("puts a pending interaction in next action even with live work", () => {
@@ -327,6 +333,22 @@ describe("inbox families", () => {
         blockedCrew,
       );
     }
+  });
+
+  it("lets a working child take priority over a parent's running command", () => {
+    const root = thread({
+      id: "root",
+      activity: { ...thread().activity, backgroundCommands: 1 },
+      indicator: "background-command",
+    });
+    const child = thread({ id: "child", parentThreadId: "root", indicator: "runtime" });
+    const [family] = buildInboxTree([root, child], active);
+    assert.equal(family?.shelf, "waiting");
+    assert.equal(family?.statusThread, child);
+    assert.equal(
+      buildInboxTree([root, { ...child, indicator: "none" }], active)[0]?.shelf,
+      "nextAction",
+    );
   });
 
   it("moves a quiet family into waiting while any subthread is working", () => {
