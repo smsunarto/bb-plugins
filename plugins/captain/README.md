@@ -67,16 +67,16 @@ A crew thread whose turn the user stopped reads **Stopped** in Overview, the ban
 
 The banner on a Captain's thread is up to three lists, each a tab that exists only while it has something in it:
 
-- **Needs you:** questions, blockers, paused crew and Captain problems. A row opens in place, one at a time, with its text and every way to answer. A lone item opens by itself.
+- **Needs you:** questions, blockers, paused crew and Captain problems. A row opens in place, one at a time, with its text and every way to answer. A lone item opens by itself, but not on a phone.
 - **Running:** the Captain's active tasks, with how far along each is (Plan, Build, Review, Merge). A task whose ship question is open shows there instead. Tasks whose thread the user stopped come last, marked Stopped and left out of the count.
 - **Updates:** answers and results that ask for nothing. Opening one marks it seen.
 
-**On a phone** (a window narrower than 48rem) the banner is one line: each list's name and count, then what needs you first by its title, where there is room.
+**On a phone** (a window narrower than 48rem) a list shows its first two rows.
 
-- **Opening:** a tap on a name opens that list, a tap on another switches, and a tap on the open one closes it. Nothing else opens a list: a question that arrives changes the line, not its height.
-- **What stays open:** a Captain keeps its open list while you visit other threads and while rows come and go. The list closes with its last item, and bb opened again starts closed.
-- **From a push:** bb's push names a thread, not a question, so a tap on it lands on the closed line with the question's title.
-- **Loading:** nothing shows until there is something to say, and then it is the closed line, never rows first. A read that failed adds its own line, with Retry.
+- **All rows:** with more than two, **More** at the end of the line of tabs shows them all, in as much of the screen as the banner may take, and scrolls there. **Less** goes back to two, and closes an open row that is not one of them.
+- **What stays:** a Captain keeps all rows or two while you visit other threads and while rows come and go. bb opened again starts with two rows, none of them open.
+- **Opening a row:** a tap opens it in place of its row, and the other stays. No question opens by itself, not even a lone one. An open row stays on show, as the second, when others come before it.
+- **Room:** where the line is short, Running and Updates give up their counts and then their last letters, and Needs you its count.
 
 Every row reads in one order: its icon and title, its task, how it stands, its button, and in Needs you, last at the edge, an X that dismisses it. From 42rem of banner it is one line; narrower, the task and how it stands go under the title.
 

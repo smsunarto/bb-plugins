@@ -11,7 +11,7 @@ import {
 } from "../contract/ship.ts";
 import { crewWaitingOn } from "../contract/queue.ts";
 import { BANNER_ACTION, BANNER_CONTROL, BannerButton, TapButton } from "./banner-dismiss.tsx";
-import { ROW_END, ROW_GRID, RowLine } from "./banner-row.tsx";
+import { FOLDED_ROW, ROW_END, ROW_GRID, RowLine } from "./banner-row.tsx";
 import { FOCUS_OUTLINE, TAP } from "./banner-tokens.ts";
 import { GithubPrLink, githubPrLinkName } from "./ship-links-card.tsx";
 import { CrewClock } from "./elapsed.tsx";
@@ -295,9 +295,10 @@ function PhaseTrack({ task, state }: { task: CaptainTaskItem; state: ActiveTaskS
 export function RunningRow(props: {
   task: CaptainTaskItem;
   divider: boolean;
+  folded: boolean;
   rowRef?: RefCallback<HTMLElement>;
 }) {
-  const { task, divider, rowRef } = props;
+  const { task, divider, folded, rowRef } = props;
   const navigate = useBbNavigate();
   const { crew } = task;
   const state = formatActiveTaskState(task);
@@ -316,9 +317,11 @@ export function RunningRow(props: {
   return (
     <li
       ref={rowRef}
+      hidden={folded}
       className={cn(
         "flex min-w-0 items-stretch pe-2 @2xl:col-span-full @2xl:grid @2xl:grid-cols-subgrid",
         divider && surface.divider,
+        folded && FOLDED_ROW,
       )}
     >
       <TaskLink

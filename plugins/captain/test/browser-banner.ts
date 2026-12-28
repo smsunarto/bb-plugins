@@ -14,14 +14,17 @@ const ships = [1, 2, 3].map((n) => {
 const question = A.makeAsk({ id: "a4", key: "ask:a4", task: "BBP-4", since: 4 });
 
 /**
- * Draws the banner afresh: two changes that are ready, one that is not, and a question. A phone
- * has its list opened, unless told to leave it `closed`.
+ * Draws the banner afresh: two changes that are ready, one that is not, and a question, over
+ * `tasks` that run. A phone shows all of its rows, unless told to leave it at `few`.
  */
-async function mount({ closed = false } = {}): Promise<void> {
+async function mount({ few = false, tasks = 0 } = {}): Promise<void> {
   A.cleanupBannerTest();
   const { banner } = await slots;
   const { calls } = A.renderCaptainBanner(banner, {
     asks: [...ships.map(({ item }) => item), question],
+    tasks: Array.from({ length: tasks }, (_, n) =>
+      A.makeTaskItem({ key: `RUN-${n}`, title: `Under way ${n}` }),
+    ),
     rpc: {
       shipReview: ({ askId }: { askId: string }) => ({
         summary: ships.find(({ item }) => item.id === askId)!.summary,
@@ -39,20 +42,20 @@ async function mount({ closed = false } = {}): Promise<void> {
   window.captain.state = () => ({
     sent: calls.map(({ method }) => method).filter((method) => answers.has(method)),
     open: A.ui.openKey(),
-    list: A.ui.openList(),
+    all: A.ui.fold()?.ariaExpanded === "true",
   });
-  if (closed || !matchMedia("(max-width: 767px)").matches) return;
-  while (A.ui.lines().length === 0) await A.ui.settle(10);
-  A.ui.lines()[0]!.click();
+  if (few || !matchMedia("(max-width: 767px)").matches) return;
+  while (A.ui.fold() === null) await A.ui.settle(10);
+  A.ui.fold()!.click();
 }
 
 declare global {
   interface Window {
     captain: {
       mount: typeof mount;
-      /** The answers the banner has sent, the row that is open, and a phone's open list. */
-      state: () => { sent: string[]; open: string | null; list: string | null };
+      /** The answers the banner has sent, the row that is open, and whether a phone shows all. */
+      state: () => { sent: string[]; open: string | null; all: boolean };
     };
   }
 }
-window.captain = { mount, state: () => ({ sent: [], open: null, list: null }) };
+window.captain = { mount, state: () => ({ sent: [], open: null, all: false }) };

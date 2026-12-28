@@ -24,7 +24,7 @@ import {
 import { storedImage, withImageAddresses } from "../src/contract/item-images.ts";
 import type { Step } from "../src/contract/steps.ts";
 import { clearSessionNotes, stopFormPoll } from "../src/app/banner-actions.tsx";
-import { phoneLists } from "../src/app/banner-list.tsx";
+import { phoneChose, phoneExpanded } from "../src/app/banner-list.tsx";
 import { resetDraftCache } from "../src/app/other-drafts.ts";
 
 // jsdom lacks scrollIntoView and pointer capture (used by Radix Select); guard for Node-env contract tests.
@@ -297,7 +297,8 @@ export function cleanupBannerTest(): void {
   window.localStorage.clear();
   clearSessionNotes();
   resetDraftCache();
-  phoneLists.clear();
+  phoneExpanded.clear();
+  phoneChose.clear();
 }
 
 type ListOf<T> = T[] | (() => T[]);
@@ -661,17 +662,12 @@ export const ui = {
   /** Shows one of the banner's lists. Radix's tabs listen for the press, not the click. */
   pickTab: (r: Root, name: Name) =>
     fireEvent.mouseDown(qOf(r).getByRole("tab", { name }), { button: 0 }),
-  /** The banner's lists by name on a phone, where each is a button that opens and closes it. */
-  lines: () => [
-    ...document.querySelectorAll<HTMLButtonElement>("[data-captain-line] > [aria-expanded]"),
-  ],
-  /** Taps a list's name on a phone. */
-  tapList: (name: string) =>
-    fireEvent.click(
-      ui.lines().find((each) => each.textContent!.startsWith(name)) ?? expect.fail(`no ${name}`),
-    ),
-  /** The name of the list that is open on a phone, or null. */
-  openList: () => ui.lines().find((each) => ui.expanded(each) === "true")?.textContent ?? null,
+  /** The name and count of the list on show. */
+  selectedTab: () => document.querySelector('[role="tab"][aria-selected="true"]')?.textContent,
+  /** A phone's one control over how many rows show, or null where a list has no more than two. */
+  fold: () => document.querySelector<HTMLButtonElement>("button[aria-controls][data-captain-fold]"),
+  /** Shows every row of a phone's list, where there are more than it shows by itself. */
+  showAll: () => void (ui.fold()?.ariaExpanded === "false" && fireEvent.click(ui.fold()!)),
   /** Every button and link an open item answers with, in order, by its text or else its name. */
   answerNames: (root: ParentNode = document) =>
     [...root.querySelectorAll("[data-captain-answers] :is(button, a)")].map(

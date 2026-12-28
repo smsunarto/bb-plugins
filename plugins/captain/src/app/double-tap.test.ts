@@ -101,13 +101,20 @@ describe.each([
   /** Two taps `gap` ms apart on a fresh banner, and what they came to. */
   async function doubleTap(
     page: Page,
-    at: { target: string; across?: number; gap: number; open?: string; closed?: boolean },
+    at: { target: string; across?: number; gap: number; open?: string; tasks?: number },
   ) {
-    const { target, across = 0.5, gap, open, closed = false } = at;
-    await page.evaluate((o) => window.captain.mount(o), { closed });
-    await page.locator(closed ? target : '[aria-label="Ship BBP-2"]:enabled').waitFor();
-    // Opening a phone's list slides it in: the rows are where they stay once it has.
-    if (!closed) await page.waitForTimeout(250);
+    const { target, across = 0.5, gap, open, tasks } = at;
+    /** On what a phone shows by itself, the first tap is on the line of tabs. */
+    const few = tasks !== undefined;
+    await page.evaluate((o) => window.captain.mount(o), { few, tasks });
+    await page.locator('[aria-label="Ship BBP-2"]:enabled').waitFor();
+    // Past the slide that showed all rows.
+    if (!few) await page.waitForTimeout(250);
+    if (target.startsWith("[role=tab]"))
+      await page.locator("[role=tab]", { hasText: "Running" }).evaluate((tab: HTMLElement) =>
+        // Radix's tabs listen for the press. Then the tap is on the way back.
+        tab.dispatchEvent(new MouseEvent("mousedown", { bubbles: true })),
+      );
     // A key's click, which is no tap to follow.
     if (open !== undefined)
       await page
@@ -130,12 +137,14 @@ describe.each([
     const start = Date.now() / 1000 - 1;
     await tap(start);
     await page.waitForFunction(
-      ([row, list]) =>
-        window.captain.state().open !== row || (list && window.captain.state().list !== null),
-      [open ?? null, closed] as const,
+      ([row, line]) =>
+        line
+          ? window.captain.state().all || document.querySelector("[data-captain-item]") !== null
+          : window.captain.state().open !== row,
+      [open ?? null, few] as const,
     );
-    // A list that opens has to slide in before a row is under the finger.
-    if (closed) await page.waitForTimeout(250);
+    // Showing all rows has to slide them in before one is under the finger.
+    if (few) await page.waitForTimeout(250);
     const under = await page.evaluate(({ x, y }) => {
       const button = document.elementFromPoint(x, y)?.closest("button");
       return button?.ariaLabel || button?.textContent || "";
@@ -148,21 +157,27 @@ describe.each([
     return { under, ...(await page.evaluate(() => window.captain.state())) };
   }
 
-  // The line moves up from under the finger as its list opens, and a row or its Ship is there next.
+  // The line moves up from under the finger as more rows show, and a row or its Ship is there next.
   if (width < 500)
-    test("the second tap on the closed line does nothing", async () => {
-      const page = await openPage(844);
-      for (const across of [0.1, 0.5, 0.9])
-        for (const gap of [150, 450]) {
-          const line = "[data-captain-line] > [aria-expanded]";
-          const came = await doubleTap(page, { target: line, across, gap, closed: true });
-          expect(came, `at ${across}, ${gap} ms`).toMatchObject({ sent: [], open: null });
-          expect(came.list).toMatch(/^Needs you/u);
-          // A row's own button was there to be pressed, and not the line.
-          expect(came.under, `under ${across}`).toMatch(/Change|BBP|cache|Ship|Dismiss/u);
-        }
-      await page.context().close();
-    }, 120_000);
+    test.each([
+      ["More", "[data-captain-fold]", 0],
+      ["a tab whose list is taller", "[role=tab]:first-child", 1],
+    ])(
+      "the second tap on %s does nothing",
+      async (_, target, tasks) => {
+        const page = await openPage(844);
+        for (const across of [0.2, 0.5, 0.8])
+          for (const gap of [150, 450]) {
+            const came = await doubleTap(page, { target, across, gap, tasks });
+            const at = `at ${across}, ${gap} ms`;
+            expect(came, at).toMatchObject({ sent: [], open: null, all: tasks === 0 });
+            // A row's own button was there to be pressed, and not the line.
+            expect(came.under, at).toMatch(/Change|BBP|cache|Ship|Dismiss/u);
+          }
+        await page.context().close();
+      },
+      120_000,
+    );
 
   test.each([844, low])(
     "in a window %ipx high the second tap does nothing",
