@@ -414,6 +414,25 @@ describe("auto-settle while Source Control or a machine is away", () => {
   });
 });
 
+const stackOf = (...names: string[]): WorkspaceValue["stacks"] => [
+  {
+    key: names.at(-1)!,
+    branches: names.map((name) => ({
+      name,
+      head: "c0ffee",
+      remote: { ref: `origin/${name}`, name },
+      status: "pushed",
+      push: "none",
+      ahead: 0,
+      behind: 0,
+      newUpstream: 0,
+      reviewId: null,
+      commits: [],
+      moreCommits: 0,
+      upstreamCommits: [],
+    })),
+  },
+];
 const WORKSPACE: WorkspaceValue = {
   provider: "git",
   path: "/repo",
@@ -423,9 +442,10 @@ const WORKSPACE: WorkspaceValue = {
   uncommitted: [],
   moreUncommitted: 0,
   conflicted: [],
-  stacks: [],
+  stacks: stackOf("work"),
   target: null,
 };
+const STACKED: WorkspaceValue = { ...WORKSPACE, stacks: stackOf("work", "base") };
 const PULL_REQUEST: Omit<PullRequest, "state" | "isDraft"> = {
   number: 1,
   url: "https://github.com/acme/client/pull/1",
@@ -492,9 +512,14 @@ describe("what keeps an idle thread with nothing open in its row or reply", () =
       change(checkout({ forge: succeeded(pr("open", true), NOW) })),
     ],
     [
-      "has an open pull request below it in its stack",
-      "open pull request",
-      change(checkout({ stackForges: { base: pr("open") } })),
+      "has another branch in its stack, whose pull request was never read",
+      "unreadable",
+      change(checkout({ local: succeeded(STACKED, NOW) })),
+    ],
+    [
+      "has another branch in its stack, whose pull request was read some time ago",
+      "unreadable",
+      change(checkout({ local: succeeded(STACKED, NOW), stackForges: { base: pr("merged") } })),
     ],
     [
       "has a last reply bb can't read",
@@ -565,6 +590,18 @@ describe("what keeps an idle thread with nothing open in its row or reply", () =
       "has a checkout on no branch",
       "unreadable",
       change(checkout({ branch: null, key: null, forge: EMPTY_FACET })),
+    ],
+    [
+      "has a checkout that lists no branches",
+      "unreadable",
+      change(
+        checkout({
+          branch: null,
+          key: null,
+          local: succeeded({ ...WORKSPACE, stacks: [] }, NOW),
+          forge: EMPTY_FACET,
+        }),
+      ),
     ],
     [
       "has a checkout or machine that was removed",

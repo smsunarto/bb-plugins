@@ -165,10 +165,10 @@ in it:
 - shows a Source Control card or links a pull request in its last reply, whatever became
   of that work, unless its title carries 🚀 and it shows landed cards only;
 - watches a pull request, or has one open on its branch;
-- has anything of this that can't be read now, such as a checkout on a sleeping machine
-  or one bb has removed. A folder that was never a repository has nothing to read. Pull
-  requests come from Source Control, so without that plugin running nothing settles by
-  itself.
+- has anything of this that can't be read now, such as a checkout on a sleeping
+  machine, one bb has removed, or one with other branches in its stack. A folder that was
+  never a repository has nothing to read. Pull requests come from Source Control, so
+  without that plugin running nothing settles by itself.
 
 A merged pull request or a 🚀 title never settles a thread. Un-settling a thread opts it
 out until you choose **Auto-settle → Default** in its menu.

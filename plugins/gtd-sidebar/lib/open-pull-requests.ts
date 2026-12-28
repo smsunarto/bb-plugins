@@ -18,6 +18,9 @@ const watchesSchema = z.record(
 const pullRequestSchema = z.object({ state: z.enum(["open", "merged", "closed"]) });
 const facetSchema = <T extends z.ZodType>(value: T) =>
   z.object({ read: z.object({ value, at: z.number() }).nullable(), problem: z.unknown() });
+const workspaceSchema = z.object({
+  stacks: z.array(z.object({ branches: z.array(z.object({ name: z.string() })) })),
+});
 const changesSchema = z.record(
   z.string(),
   z.discriminatedUnion("state", [
@@ -26,10 +29,9 @@ const changesSchema = z.record(
       state: z.literal("checkout"),
       /** Starts with `local:` when the branch can have no pull request on GitHub. */
       key: z.string().nullable(),
-      local: facetSchema(z.unknown()),
+      branch: z.string().nullable(),
+      local: facetSchema(workspaceSchema),
       forge: facetSchema(pullRequestSchema.nullable()),
-      /** The other branches of its stack. */
-      stackForges: z.record(z.string(), pullRequestSchema).optional(),
     }),
   ]),
 );
@@ -94,12 +96,17 @@ export async function ownsOpenPullRequest(
   if (change?.state === "none" && (await worksOutsideGit(bb, threadId, signal))) return false;
   if (change?.state !== "checkout")
     throw new Error(`Source Control has no checkout to read for ${threadId}`);
-  const { key, local, forge, stackForges = {} } = change;
-  const isFresh = ({ read, problem }: typeof local) =>
+  const { key, branch, local, forge } = change;
+  const isFresh = ({ read, problem }: { read: { at: number } | null; problem: unknown }) =>
     problem === null && read !== null && read.at >= askedAt;
   if (!isFresh(local) || !(key?.startsWith("local:") || isFresh(forge)))
     throw new Error(`Source Control could not read ${threadId}'s branch and pull request now`);
-  return [forge.read?.value, ...Object.values(stackForges)].some((pr) => pr?.state === "open");
+  if (forge.read?.value?.state === "open") return true;
+  // The refresh reads the pull request of the thread's own branch only.
+  const stacked = local.read?.value.stacks.flatMap(({ branches }) => branches) ?? [];
+  if (stacked.some(({ name }) => name !== branch))
+    throw new Error(`${threadId}'s checkout has other branches, whose pull requests weren't read`);
+  return false;
 }
 
 /**

@@ -302,7 +302,11 @@ function changeRow(change: PastThread["change"]) {
   return {
     state: "checkout",
     key: "gh:acme/client:acme:work",
-    local: { read: { at: JUST_READ, value: {} }, problem: null },
+    branch: "work",
+    local: {
+      read: { at: JUST_READ, value: { stacks: [{ branches: [{ name: "work" }] }] } },
+      problem: null,
+    },
     forge: { read: { at: JUST_READ, value }, problem: null },
   };
 }
