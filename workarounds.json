@@ -322,6 +322,18 @@
       },
       "afterRemoval": ["cd plugins/inbox && bun run typecheck && bun run test"],
       "verify": "Fail bb's thread list request, open Inbox and let the request work again. Agents unavailable · Retry reads the list once: the rows shimmer, then load, and Nothing needs you never shows in between."
+    },
+    {
+      "id": "kitchen-sink/machines-loading",
+      "defect": "bb's sidebar threads and environments arrive before its machine list. Until that answers, a machine is named by its id and a linked checkout reads as offline, and neither hook says that the list is loading or failed. Kitchen Sink asks for the hosts itself to tell loading from no answer.",
+      "verifiedOn": "0.52.0",
+      "manual": "In plugins/kitchen-sink/src/app/thread-details/workplace.tsx, delete useMachinesLoading and take machinesLoading from the status bb reports for its machine list.",
+      "probe": {
+        "needed": null,
+        "fixed": null
+      },
+      "afterRemoval": ["cd plugins/kitchen-sink && bun run typecheck && bun run test"],
+      "verify": "Hold bb's machine list request and reload a thread. The thread card's machine row shimmers instead of showing a host id, and a thread in a linked checkout holds its rows. Fail the request: the row falls back to the id."
     }
   ]
 }

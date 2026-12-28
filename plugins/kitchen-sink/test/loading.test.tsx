@@ -255,6 +255,41 @@ test("the machine shimmers until bb's machine list answers, and is its id only i
   await waitFor(() => expect(rows(failed)[0]).toBe("host_pc"));
 });
 
+test("a thread's own machine is never named after its linked checkout while its name loads", async () => {
+  const named = { ...harness, host: { ...machine, name: "host_pc" } };
+  const cloud = { id: "host_cloud", name: "Cloud box" };
+  for (const environments of [{ env_a: linked("env_a", cloud) }, {}]) {
+    host.sidebar = ready(
+      { ...named, experimental_workEnvironmentIds: Object.keys(environments) },
+      [],
+    );
+    host.environments = environments;
+    const slot = mount(
+      card,
+      { sdk: { hosts: { list: forever } } },
+      { ...props, environment: null },
+    );
+    await settled();
+    expect(rows(slot)[0]).toBe("…");
+    slot.unmount();
+  }
+});
+
+test("bb's machine list is asked for once, not by every card", async () => {
+  host.sidebar = ready({ ...thread, host: { ...machine, name: "host_pc" } }, []);
+  let reads = 0;
+  const list = async () => {
+    reads++;
+    return [];
+  };
+  for (let visit = 0; visit < 2; visit++) {
+    const slot = mount(card, { sdk: { hosts: { list } } });
+    await waitFor(() => expect(rows(slot)[0]).toBe("host_pc"));
+    slot.unmount();
+  }
+  expect(reads).toBe(1);
+});
+
 test("a linked checkout holds its rows until bb's machine list says whether it is usable", async () => {
   host.sidebar = ready(harness, []);
   host.environments = { env_a: linked("env_a", null), env_b: linked("env_b", null) };

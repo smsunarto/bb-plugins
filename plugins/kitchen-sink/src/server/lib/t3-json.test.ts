@@ -182,7 +182,7 @@ test("scripts say when t3.json could not be read, unless some are saved or the f
   };
   const asleep = new Error("host offline");
   const saved = { id: "dev", name: "Dev", command: "bun dev" };
-  expect(scriptsWith([], asleep)).rejects.toThrow("Could not read t3.json");
+  await expect(scriptsWith([], asleep)).rejects.toThrow("Could not read t3.json");
   expect(await scriptsWith([saved], asleep)).toEqual({ scripts: [saved] });
   expect(await scriptsWith([], { status: 404 })).toEqual({ scripts: [] });
 

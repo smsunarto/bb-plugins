@@ -103,6 +103,8 @@ function useLinkedEnvironments(thread: PluginSidebarThread | null) {
   return { ids, states, probes };
 }
 
+// workaround:kitchen-sink/machines-loading
+// workaround:kitchen-sink/machines-loading begin
 /**
  * Whether bb's machine list is still on its way. bb lists threads without it:
  * until it arrives a machine is named by its id and a linked checkout reads as
@@ -116,9 +118,12 @@ function useMachinesLoading(unnamed: boolean): boolean {
     queryFn: () => sdk.hosts.list(),
     enabled: unnamed,
     retry: false,
+    // Only whether it answered matters, so once is enough.
+    staleTime: Infinity,
   });
   return unnamed && machines.isPending;
 }
+// workaround:kitchen-sink/machines-loading end
 
 function linkedCheckout(environment: LinkedEnvironment): Checkout {
   return {
@@ -156,7 +161,7 @@ function selectWorkplace(
   if (usable) {
     return {
       checkout: linkedCheckout(usable),
-      machine: planned ?? machineOf(usable),
+      machine: host ? planned : machineOf(usable),
       loading: false,
     };
   }
@@ -165,7 +170,7 @@ function selectWorkplace(
       status === "loading" || (machinesLoading && environment?.host === null),
   );
   const first = environments.map(machineOf).find((machine) => machine !== null) ?? null;
-  return { checkout: null, machine: planned ?? (loading ? undefined : first), loading };
+  return { checkout: null, machine: host ? planned : loading ? undefined : first, loading };
 }
 
 const READING = { status: "loading", environment: null } as EnvironmentState;
@@ -176,11 +181,13 @@ export function useWorkplace(threadId: string) {
   const thread = sidebar.threads.find((candidate) => candidate.id === threadId) ?? null;
   const linked = useLinkedEnvironments(thread);
   const states = linked.ids.map((id) => linked.states.get(id) ?? READING);
+  // workaround:kitchen-sink/machines-loading begin
   const machinesLoading = useMachinesLoading(
     !sidebar.experimental_hosts?.length &&
       ((thread?.host != null && thread.host.name === thread.host.id) ||
         states.some(({ environment }) => environment?.host === null)),
   );
+  // workaround:kitchen-sink/machines-loading end
   const place: Workplace = thread
     ? selectWorkplace(thread, states, machinesLoading)
     : { checkout: null, machine: undefined, loading: sidebar.status === "loading" };
