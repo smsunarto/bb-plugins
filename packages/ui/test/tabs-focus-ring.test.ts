@@ -16,7 +16,7 @@ import {
   type BrowserType,
   type CDPSession,
   type Page,
-} from "playwright";
+} from "playwright-core";
 
 const RING = "rgb(0, 0, 200)";
 const browsers: Record<string, Browser> = {};

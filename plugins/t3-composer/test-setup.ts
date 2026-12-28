@@ -75,23 +75,6 @@ if (typeof Element !== "undefined" && typeof Element.prototype.scrollIntoView !=
   });
 }
 
-// jsdom has no PointerEvent, so fireEvent would drop pointerType and pointerId. Assigned
-// directly, not with vi.stubGlobal, so a file's vi.unstubAllGlobals() keeps it.
-if (typeof window !== "undefined" && typeof window.PointerEvent !== "function") {
-  class PointerEventPolyfill extends MouseEvent {
-    readonly pointerId: number;
-    readonly pointerType: string;
-    readonly isPrimary: boolean;
-    constructor(type: string, init: PointerEventInit = {}) {
-      super(type, init);
-      this.pointerId = init.pointerId ?? 0;
-      this.pointerType = init.pointerType ?? "";
-      this.isPrimary = init.isPrimary ?? false;
-    }
-  }
-  Reflect.set(window, "PointerEvent", PointerEventPolyfill);
-}
-
 /** A phone: coarse pointer, within the 767px compact breakpoint. */
 export const PHONE_MEDIA = (query: string) =>
   query === "(pointer: coarse)" || query === "(max-width: 767px)";

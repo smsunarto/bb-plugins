@@ -13,7 +13,7 @@ inputs:
 runs:
   using: composite
   steps:
-    # The BB CLI and the native better-sqlite3 install use Node.
+    # The BB CLI and the SQLite compatibility test use Node.
     - uses: actions/setup-node@v4
       with:
         node-version: 22

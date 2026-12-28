@@ -80,7 +80,6 @@
     "hono": "^4.11.9",
     "react": "19.2.8",
     "react-dom": "19.2.8",
-    "typescript": "^7.0.0",
     "zod": "^4.3.6"
   },
   "scripts": {

@@ -80,7 +80,14 @@ bb plugin install ./plugins/<id>         # from the repo root
 `bun install --frozen-lockfile` installs the workspace versions of Bun and
 [Moon](https://moonrepo.dev/). Use `bun run` to pick up those versions even if
 your shell has an older Bun. The first Moon run downloads its JavaScript and
-Bun toolchains. Keep Node 22 on PATH for BB and the native SQLite postinstall.
+Bun toolchains. Keep Node 22 on PATH for BB and the SQLite compatibility test.
+The SQLite and canvas packages ship their own native binaries.
+Postinstall prunes packages outside the lockfile, then restores the shared
+UI links BB uses to scan Tailwind classes. This clears stale nested versions
+when switching branches and keeps Bun's download cache intact.
+
+All workspaces use the root TypeScript 7 compiler. Three source checks import
+`typescript6` for the JavaScript compiler API they use to inspect syntax trees.
 
 All workspace suites run on Bun. Existing `vitest` imports and jsdom annotations
 use Bun 1.5's built-in compatibility API and `bun-types/vitest` declarations.
@@ -102,8 +109,11 @@ for example `(cd plugins/genui && bun run test core/acceptance.test.ts)`.
 Use `MOON_CONCURRENCY=2 BUN_TEST_WORKERS=1 bun run check` on a busy machine.
 Checks default to three jobs. The larger suites use two Bun workers per job.
 The browser suites need Chromium and Firefox
-(`bunx playwright install --only-shell chromium firefox`). Builds and some tests
+(`bunx playwright-core install --only-shell chromium firefox`). Builds and some tests
 also need the BB CLI.
+
+`bun run doctor` and the pre-commit hook run the pinned React Doctor CLI from
+Bun's shared cache. The first scan needs network access to download it.
 
 Moon discovers projects from `plugins/*/package.json` and `packages/*/package.json`.
 Declare shared packages with `workspace:*`. For a test that imports a different
@@ -166,7 +176,7 @@ This repository does not manage BB checkouts, ports, or server processes.
 ## Amp orbs
 
 Fresh orbs run `.agents/setup`: it installs missing native-build prerequisites,
-matches CI's Bun 1.4.4 and Node 22.19+ toolchain, installs the latest BB CLI,
+uses the Bun version in `package.json` and Node 22.19+, installs the latest BB CLI,
 checks its native modules, and installs the frozen workspace lockfile. Repeated
 runs reuse installed tools and dependencies. If the registry is unavailable,
 setup keeps an already installed BB release; a fresh install requires network access.

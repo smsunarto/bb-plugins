@@ -216,7 +216,7 @@ test("Needs you, Tasks and Drive list their items with counts, sublines, and plu
   );
   expect(rowTitle("Cache the builds")).toBe("BBP-53 Cache the builds\nTodo");
   U.noText(tasks, "In progress");
-  expect(U.attr(U.link(tasks, /Fix the sidebar BBP-54/u), "href")).toBe(A.issueUrl("BBP-54"));
+  expect(U.attr(U.link(tasks, /^Fix the sidebar ?BBP-54$/u), "href")).toBe(A.issueUrl("BBP-54"));
   // A task without crew has no thread link.
   expect(U.queryBtn(slot, /BBP-53's/u)).toBeNull();
 
@@ -367,7 +367,7 @@ test("a crew that errored or needs input names its state and puts status in the 
   const button = await U.findBtn(slot, "Open BBP-50's Review thread, errored");
   expect(U.btn(slot, "Open BBP-51's Implement thread, needs input")).toBeTruthy();
   expect(U.btn(slot, "Open BBP-52's Implement thread, idle")).toBeTruthy();
-  const link = U.link(slot, "Verify Unity builds BBP-50");
+  const link = U.link(slot, /^Verify Unity builds ?BBP-50$/u);
   expect(U.attr(link, "title")).toBe(A.issueTitle("BBP-50"));
   expect(U.attr(link.querySelector('[title^="BBP-50"]')!, "title")).toBe(tooltip);
   // Button takes no title; hovering it shows the nearest ancestor's.
@@ -916,7 +916,7 @@ test("a row's report shows on hover, and its thread opens beside the Captain", a
     ],
   });
   const { el } = await sec("Tasks");
-  await waitFor(() => U.link(el, "Scale BBP-7"));
+  await waitFor(() => U.link(el, /^Scale ?BBP-7$/u));
   expect(U.attr(within(el).getByText("Scale"), "title")).toBe(
     "BBP-7 Scale\nIn progress · Implement stopped\nBlocked: Pick a unit",
   );

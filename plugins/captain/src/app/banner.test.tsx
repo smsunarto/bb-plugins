@@ -307,7 +307,7 @@ const expectShipPrimary = (button: HTMLElement) => {
   expect(U.attr(button, "data-bb-control")).toBeNull();
 };
 const expectShipCautioned = (s: Slot) => (
-  U.noBtns(s, "Ship Recommended"),
+  U.noBtns(s, /^Ship ?Recommended$/u),
   expectShipPrimary(U.btn(s, "Ship"))
 );
 
@@ -351,7 +351,7 @@ test("asks are rows in queue order that say what each needs, and an opened one i
   expect(of("crew")).toHaveLength(1);
   U.noBtns(slot, /^Grant read-only/u, /^Redis/u);
   await openItem(slot, access.key);
-  expect(U.btn(slot, "Grant read-only Recommended")).toBeDefined();
+  expect(U.btn(slot, /^Grant read-only ?Recommended$/u)).toBeDefined();
   await openItem(slot);
   U.noBtns(slot, /^Grant read-only/u);
   U.clickBtn(slot, "SQLite");
@@ -386,7 +386,7 @@ test("an opened item's task link and age follow its title, and each option's det
   const answers = card.querySelector("[data-captain-answers]")!;
   expect(answers.className).toContain("flex-col");
   expect(answers.querySelector("kbd")).toBeNull();
-  const redis = U.btn(slot, "Redis Recommended");
+  const redis = U.btn(slot, /^Redis ?Recommended$/u);
   expect(answers.querySelector("button")).toBe(redis);
   expect(redis.nextElementSibling?.textContent).toBe("Shared across workers");
   // The text beside it is hidden from a screen reader, which reads it from the button.
@@ -944,7 +944,7 @@ test("an opened ship ask ignores implicit Enter, answers Hold on Don’t ship, a
   act(() => card.focus());
   U.key(card, "Enter");
   expect(inputsOf("resolveAsk")).toEqual([]);
-  const ship = U.btn(slot, "Ship Recommended");
+  const ship = U.btn(slot, /^Ship ?Recommended$/u);
   expect(ship.title).toBe("Ship — ships PR #402 into main");
   act(() => ship.focus());
   expect(fireEvent.keyDown(ship, { key: "Enter" })).toBe(false);
@@ -958,7 +958,7 @@ test("an opened ship ask ignores implicit Enter, answers Hold on Don’t ship, a
   // Compatibility: a pre-rename ship ask with legacy option renders Ship and submits Ship.
   const legacy = A.renderShipBanner(banner, { ask: { options: ["Merge", "Hold"] } });
   await openItem(legacy.slot);
-  U.clickBtn(legacy.slot, "Ship Recommended");
+  U.clickBtn(legacy.slot, /^Ship ?Recommended$/u);
   await expectResolve(legacy.inputsOf, { askId: "a1", answer: "Ship" });
 });
 
@@ -999,7 +999,7 @@ test.each([
     expect(slot.queryByRole("link", { name: /GitHub/u })).toBeNull();
     if (status === "passed") {
       U.hasText(askCard, "Review passed · 2 rounds");
-      expectShipPrimary(U.btn(slot, "Ship Recommended"));
+      expectShipPrimary(U.btn(slot, /^Ship ?Recommended$/u));
     } else if (status === "failed") {
       U.hasText(askCard, "Review passed");
       U.noText(askCard, "rounds");
@@ -1012,7 +1012,7 @@ test("Ship stays primary while its preview loads, when it is unavailable, and be
   const loading = A.renderShipBanner(banner, { preview: null, pendingReview: true }).slot;
   await openItem(loading);
   expect(U.attr(U.byId(loading, "captain-ship-ask"), "aria-busy")).toBe("true");
-  expectShipPrimary(U.btn(loading, "Ship Recommended"));
+  expectShipPrimary(U.btn(loading, /^Ship ?Recommended$/u));
   cleanup();
 
   const missing = A.renderShipBanner(banner, { summary: null }).slot;
@@ -1023,7 +1023,7 @@ test("Ship stays primary while its preview loads, when it is unavailable, and be
   const link = { url: "https://example.com/preview", label: "Open preview", bbBrowser: false };
   const { slot } = A.renderShipBanner(banner, { ask: { link } });
   await openItem(slot);
-  const ship = U.btn(slot, "Ship Recommended");
+  const ship = U.btn(slot, /^Ship ?Recommended$/u);
   expectShipPrimary(ship);
   // The link comes first, outside the answers' own row.
   U.follows(U.btn(slot, /Open preview/u), ship.parentElement!);
@@ -1222,7 +1222,7 @@ test.each(["answered", "failed"] as const)(
     expect(itemRow(slot).contains(alert)).toBe(false);
     if (result === "answered") return U.hasText(itemRow(slot, access.key), "Sent");
     await openItem(slot, access.key);
-    expect(U.btn(slot, "Grant read-only Recommended")).toBeDefined();
+    expect(U.btn(slot, /^Grant read-only ?Recommended$/u)).toBeDefined();
   },
 );
 

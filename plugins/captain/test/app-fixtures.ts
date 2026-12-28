@@ -685,7 +685,7 @@ export const ui = {
   pickLater: (r: Root, line: RegExp) => {
     const trigger = ui.btn(r, /^Remind me later/u);
     act(() => trigger.focus());
-    ui.openTrigger(trigger);
+    fireEvent.keyDown(trigger, { key: "Enter" });
     fireEvent.click(within(document.body).getByRole("menuitem", { name: line }));
   },
 };

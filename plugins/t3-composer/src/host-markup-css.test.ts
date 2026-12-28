@@ -10,7 +10,7 @@
  *   3d75511af0), the editor's lines yield to the cap down to one; unset, nothing changes.
  */
 import { readFileSync } from "node:fs";
-import { chromium, type Browser, type BrowserContextOptions } from "playwright";
+import { chromium, type Browser, type BrowserContextOptions } from "playwright-core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 const APP_CSS = readFileSync(new URL("../app.css", import.meta.url), "utf8");

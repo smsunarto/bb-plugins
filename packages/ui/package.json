@@ -162,13 +162,12 @@
   },
   "devDependencies": {
     "@bb-plugins/testing": "workspace:*",
-    "@testing-library/react": "16.3.2",
+    "@testing-library/react": "16.3.3",
     "@types/node": "^22.0.0",
     "@types/react": "^19.0.0",
-    "jsdom": "25.0.1",
+    "jsdom": "31.3.0",
     "react": "19.2.8",
-    "react-dom": "19.2.8",
-    "typescript": "^6.0.0"
+    "react-dom": "19.2.8"
   },
   "scripts": {
     "typecheck": "bun run --bun tsc --noEmit --incremental --tsBuildInfoFile ../../node_modules/.cache/tsc/packages-ui.tsbuildinfo",

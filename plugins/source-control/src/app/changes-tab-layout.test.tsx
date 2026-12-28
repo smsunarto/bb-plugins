@@ -4,7 +4,7 @@ import { createRequire } from "node:module";
 import { dirname } from "node:path";
 import { cleanup, waitFor } from "@testing-library/react";
 import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
-import { chromium } from "playwright";
+import { chromium } from "playwright-core";
 import { compile } from "tailwindcss";
 import { afterEach, expect, test } from "vitest";
 import {
