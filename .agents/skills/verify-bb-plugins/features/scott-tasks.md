@@ -6,7 +6,10 @@
 
 Run the [doctor](../SKILL.md#doctor) with `--plugin scott-tasks`. Use the isolated instance's wrapper for every command.
 
+The instance mirrors live's `linear` backend, where the commands below are refused. Switch to local storage first; it never reaches Linear, and Captain does not run on it.
+
 ```bash
+"$TB" plugin config scott-tasks set backend local
 "$TB" plugin list --json | jq -e '.plugins[] | select(.id == "scott-tasks") |
   .enabled and .status == "running" and .app.hasApp == false and .app.bundle == null'
 "$TB" tasks list
@@ -51,4 +54,4 @@ jq -n --arg id "<tracker-project-id>" '{projectId: $id, force: true}' > "$EV/del
 "$TB" tasks project list --json
 ```
 
-Confirm the fixture is gone. Delete the disposable bb project with `"$TB" project delete <bb-project-id> --yes` and restore the original fake-agent configuration as described in [Free agent turns](../SKILL.md#free-agent-turns).
+Confirm the fixture is gone, then restore the backend with `"$TB" plugin config scott-tasks set backend linear`. Delete the disposable bb project with `"$TB" project delete <bb-project-id> --yes` and restore the original fake-agent configuration as described in [Free agent turns](../SKILL.md#free-agent-turns).
