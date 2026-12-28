@@ -113,20 +113,24 @@ const SINGLE_CARD_PATTERNS: readonly { name: string; pattern: RegExp }[] = [
   },
 ];
 
-function trackedPluginFiles(): string[] {
-  return execFileSync("git", ["ls-files", "--cached", "plugins"], { encoding: "utf8" })
-    .split("\n")
-    .filter(
-      (file) =>
-        Boolean(file) &&
-        existsSync(file) &&
-        !file.includes("/dist/") &&
-        !file.includes("/node_modules/") &&
-        !file.includes("/test/") &&
-        !/\.(?:test|spec|stories|d)\.tsx?$/.test(file) &&
-        /\.(?:tsx?|css)$/.test(file),
-    );
-}
+// Staging a file leaves its content hash unchanged. Include untracked sources
+// so a cached check run before git add covers the same files as the push.
+const pluginFiles = execFileSync(
+  "git",
+  ["ls-files", "--cached", "--others", "--exclude-standard", "plugins"],
+  { encoding: "utf8" },
+)
+  .split("\n")
+  .filter(
+    (file) =>
+      Boolean(file) &&
+      existsSync(file) &&
+      !file.includes("/dist/") &&
+      !file.includes("/node_modules/") &&
+      !file.includes("/test/") &&
+      !/\.(?:test|spec|stories|d)\.tsx?$/.test(file) &&
+      /\.(?:tsx?|css)$/.test(file),
+  );
 
 function unwrapExpression(expr: ts.Expression): ts.Expression {
   let current = expr;
@@ -1857,7 +1861,7 @@ async function assertTouchPressContract(
 describe("prompt-stack banner contract", () => {
   test("every visual plugin composer banner card uses host chrome (AST check)", () => {
     const violations: string[] = [];
-    for (const file of trackedPluginFiles()) {
+    for (const file of pluginFiles) {
       if (!file.endsWith(".ts") && !file.endsWith(".tsx")) continue;
       const text = readFileSync(file, "utf8");
       if (!text.includes("banners")) continue;
@@ -1897,7 +1901,7 @@ describe("prompt-stack banner contract", () => {
 
   test("no theme or plugin stylesheet targets individual core or plugin prompt-stack cards or breaks style-contract", () => {
     const violations: string[] = [];
-    for (const file of trackedPluginFiles()) {
+    for (const file of pluginFiles) {
       const raw = readFileSync(file, "utf8");
       const source = stripComments(raw, file);
       const lines = raw.split("\n");
@@ -1958,10 +1962,10 @@ describe("prompt-stack banner contract", () => {
             </section>
           </div>`;
     const tailwindCss = await compileRealTailwindCss(bodyMarkup + coarseTodoCard);
-    // Load every tracked runtime plugin stylesheet (including plugins/monokai/app/*.css)
+    // Load every runtime plugin stylesheet (including plugins/monokai/app/*.css)
     // AND every exported content-script bb-DOM CSS constant so any plugin stylesheet
     // styling bb's DOM is exercised against the rendered prompt stack.
-    const pluginStylesheets = trackedPluginFiles()
+    const pluginStylesheets = pluginFiles
       .filter(
         (file) =>
           file.endsWith(".css") && !file.includes("/themes/") && !file.includes("/scripts/"),
