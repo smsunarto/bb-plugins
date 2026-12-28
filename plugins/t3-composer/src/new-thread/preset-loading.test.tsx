@@ -89,6 +89,12 @@ it("draws three pills and no preset of its own before the settings answer", asyn
   expect(screen.queryByRole("radio")).toBeNull();
 });
 
+it("draws the same three pills on a phone before the picker's own code has loaded", () => {
+  loaded();
+  const slot = open(async () => bbWorld().projects);
+  expect(slot.container.querySelectorAll(".animate-pulse.h-11.w-24")).toHaveLength(3);
+});
+
 it("offers no preset when the settings could not be read", async () => {
   settings.state = { values: undefined, isLoading: false };
   const slot = open(async () => bbWorld().projects);
