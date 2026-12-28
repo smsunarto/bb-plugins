@@ -640,7 +640,6 @@ function BranchCardActions({
   reviewKey,
   branch,
   forge,
-  readOnly,
   pushOnly = false,
   ...props
 }: {
@@ -648,7 +647,6 @@ function BranchCardActions({
   reviewKey: ChangeKey | null;
   branch: Branch;
   forge: ForgeValue | undefined;
-  readOnly: boolean;
   /** Lower branch in a plain-git stack: only Push / Force push are offered. */
   pushOnly?: boolean;
   targetHead: string | null;
@@ -667,7 +665,6 @@ function BranchCardActions({
       ) : null,
     [pushOnly, reviewKey, forge],
   );
-  if (readOnly) return null;
   if (!pushOnly && forge === null && branch.head !== null && branch.commits.length > 0) {
     return (
       <BranchActionsWithCreatePr
@@ -704,7 +701,6 @@ const BranchCard = memo(function BranchCard({
   running,
   busy,
   dispatch,
-  readOnly,
   expanded,
   onToggleCommit,
 }: {
@@ -728,8 +724,6 @@ const BranchCard = memo(function BranchCard({
   running: VcsAction["kind"] | null;
   busy: boolean;
   dispatch: Dispatch;
-  /** No write buttons: the workspace is read as something it is not. */
-  readOnly: boolean;
   /** The open commit's key, when it is one of this card's. */
   expanded: string | null;
   onToggleCommit: (key: string) => void;
@@ -760,7 +754,6 @@ const BranchCard = memo(function BranchCard({
         reviewKey={reviewKey}
         branch={branch}
         forge={forge}
-        readOnly={readOnly}
         pushOnly={pushOnly}
         targetHead={targetHead}
         landable={landable}
@@ -798,9 +791,7 @@ const BranchCard = memo(function BranchCard({
       ) : null}
       {branch.commits.length === 0 && upstream.length === 0 ? (
         <p className="m-0 border-t border-border-hairline px-3 py-3 text-xs leading-4 text-muted-foreground">
-          {readOnly
-            ? "No commits on this branch."
-            : "No commits yet. Commit on this branch and they appear here."}
+          No commits yet. Commit on this branch and they appear here.
         </p>
       ) : null}
       {upstream.length > 0 && branch.commits.length > 0 ? (
@@ -873,7 +864,6 @@ export const StackLane = memo(function StackLane({
   running,
   busy,
   dispatch,
-  readOnly,
   expanded,
   onToggleCommit,
 }: {
@@ -894,7 +884,6 @@ export const StackLane = memo(function StackLane({
   running: ReadonlyMap<string, VcsAction["kind"]>;
   busy: boolean;
   dispatch: Dispatch;
-  readOnly: boolean;
   expanded: string | null;
   onToggleCommit: (key: string) => void;
 }) {
@@ -927,7 +916,6 @@ export const StackLane = memo(function StackLane({
                 running={running.get(branch.name) ?? null}
                 busy={busy}
                 dispatch={dispatch}
-                readOnly={readOnly}
                 expanded={holds(branch, expanded) ? expanded : null}
                 onToggleCommit={onToggleCommit}
               />

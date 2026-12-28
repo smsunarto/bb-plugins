@@ -46,7 +46,7 @@ export function createCheckoutWork(deps: {
   store: Store;
   placements: Pick<Placements, "settle">;
   /** Reads the named checkout; every other reader of it is told through `checkoutRead`. */
-  local: Pick<LocalReads, "readWhenDue" | "seen">;
+  local: Pick<LocalReads, "readWhenDue" | "gone">;
   /** Read the Change's pull request now. */
   readForge: (key: ChangeKey) => Effect.Effect<void>;
   /** Whether the Change's pull request is due another read. */
@@ -69,13 +69,19 @@ export function createCheckoutWork(deps: {
     return target.path === null ? where.placement : { ...where.placement, path: target.path };
   };
 
+  /** Why the named checkout has no branch to show, in the thread's own words for its own checkout. */
+  const goneAt = (placement: Placement, own: string): string | null =>
+    placement.path === own
+      ? deps.local.gone(placement)
+      : goneReason(store.gone(placement.hostId, placement.path), placement);
+
   /** The named work from the store alone. */
   function work(target: CheckoutTarget): CheckoutWork {
     const where = store.placement(target.threadId);
     if (!where) return NOT_READ;
     if (where.state === "none") return { row: where, reviewable: false };
     const placement = placementOf(target)!;
-    const gone = goneReason(deps.local.seen(placement), placement);
+    const gone = goneAt(placement, where.placement.path);
     if (gone) return none(gone);
     const local = store.local(placement.hostId, placement.path);
     const workspace = local.read?.value ?? null;
