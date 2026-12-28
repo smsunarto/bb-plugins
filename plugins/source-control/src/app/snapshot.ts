@@ -9,7 +9,9 @@
  */
 import { isInternalBranch, threadChangeSchema, type ThreadChange } from "../core/change.ts";
 
-const KEY = "source-control:snapshot:v1";
+const KEY = "source-control:snapshot:v2";
+/** Rows from before a shared checkout's work showed only on the threads that did it. */
+const OLD_KEY = "source-control:snapshot:v1";
 const MAX_ENTRIES = 40;
 const MAX_BYTES = 200_000;
 const MAX_AGE_MS = 14 * 24 * 60 * 60_000;
@@ -122,6 +124,7 @@ export function writeSnapshot(threadId: string, row: ThreadChange, now = Date.no
   const text = `{${properties.join(",")}}`;
   cache = new Map(entries.slice(0, properties.length));
   try {
+    localStorage.removeItem(OLD_KEY);
     localStorage.setItem(KEY, text);
     lastRaw = text;
   } catch {

@@ -369,7 +369,7 @@ test("threadChanges exposes cached stackForges for lower branches without callin
     path: "/wt/review",
     environmentId: "env-r",
   };
-  store.setPlacement("thr-stack", { state: "checkout", placement }, 100);
+  store.setPlacement("thr-stack", { state: "checkout", placement, shared: false }, 100);
   store.setLocal("host-a", "/wt/review", { read: { value: reviewWs, at: 100 }, problem: null });
   store.setBranch("thr-stack", "feat/review");
 

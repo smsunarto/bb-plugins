@@ -26,6 +26,7 @@ import {
   type HostCalls,
 } from "./host-calls.ts";
 import { checkoutId, type Placements } from "./placement.ts";
+import { shownOf, type OwnWork } from "./own-work.ts";
 import type { Share } from "./shared.ts";
 import type { CheckoutGone, Store } from "./store.ts";
 
@@ -95,6 +96,7 @@ export function createLocalReads(deps: {
   store: Store;
   host: HostCalls;
   placements: Placements;
+  ownWork: OwnWork;
   share: Share;
   announce: (threadIds: Iterable<string>) => void;
   /**
@@ -114,6 +116,8 @@ export function createLocalReads(deps: {
   const failureOrder = new WeakMap<CallFailure, number>();
   /** When each checkout was last read this lifetime, by `checkoutId`, oldest first. */
   const readAt = boundedCache<string, number>(SEEN_MAX);
+  /** When the last read that found a branch began, by `checkoutId`: it holds everything done before. */
+  const readFrom = boundedCache<string, number>(SEEN_MAX);
   /**
    * Each checkout's reads in the order they started, and the latest of them
    * that has landed: any read, and an answer (a workspace, or no repository or
@@ -228,6 +232,7 @@ export function createLocalReads(deps: {
           else if (!unwatched) normalStarted.set(id, deps.now());
           const { hostId, path } = placement;
           const order = ++started;
+          const from = deps.now();
           let next: Facet<WorkspaceValue>;
           const answer = (yield* placements.connected(hostId))
             ? yield* callHost(placement, deps.deadlineMs, (callOptions) =>
@@ -256,6 +261,7 @@ export function createLocalReads(deps: {
               value.state === "workspace" && gone === null
                 ? succeeded(value.value, deps.now())
                 : EMPTY_FACET;
+            if (next.read) readFrom.set(id, from);
           }
           trackSlow(id, next.problem, useRetryKey);
           const first = !readAt.has(id);
@@ -288,15 +294,23 @@ export function createLocalReads(deps: {
     return found && THREAD_GONE_REASON[found];
   };
 
-  /** Records the branch the checkout's last read has out as the thread's. */
-  const settleBranch = (threadId: string, placement: Placement) =>
-    Effect.sync(() => {
-      if (gone(placement) !== null) return;
-      const workspace = store.local(placement.hostId, placement.path).read?.value;
-      if (!workspace) return;
-      const branch = workspace.checkedOut;
-      if (store.setBranch(threadId, branch)) announce([threadId]);
-    });
+  /**
+   * Records the branch the checkout's last read has out as the thread's. In
+   * a shared checkout it is the thread's only once the thread worked on it.
+   */
+  const settleBranch = Effect.fnUntraced(function* (threadId: string, placement: Placement) {
+    if (gone(placement) !== null) return;
+    const before = shownOf(store, threadId);
+    const from = readFrom.get(checkoutId(placement));
+    const where = store.placement(threadId);
+    if (where?.state === "checkout" && where.shared && from !== undefined)
+      yield* deps.ownWork.judge(threadId, placement, from);
+    const workspace = store.local(placement.hostId, placement.path).read?.value;
+    if (!workspace) return;
+    const shown = shownOf(store, threadId);
+    const moved = store.setBranch(threadId, shown === "work" ? workspace.checkedOut : null);
+    if (moved || shown !== before) announce([threadId]);
+  });
 
   /**
    * Another read of the checkout's host found it gone or too slow: the
@@ -338,6 +352,8 @@ export function createLocalReads(deps: {
         : null,
     /** When this lifetime last read the checkout, whatever it found; null before its first read. */
     readAt: (placement: Placement): number | null => readAt.get(checkoutId(placement)) ?? null,
+    /** Whether this lifetime read the checkout's branch, so a thread's work there can be judged. */
+    judgeable: (placement: Placement): boolean => readFrom.has(checkoutId(placement)),
     gone,
     settleBranch,
     unreachable,

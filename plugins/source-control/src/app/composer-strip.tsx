@@ -11,8 +11,10 @@ import {
   experimental_useRpcKeyedQuery as useRpcKeyedQuery,
   experimental_useRpcMutation as useRpcMutation,
   experimental_useSidebarThreads as useSidebarThreads,
+  type ExperimentalEnvironment,
   type ExperimentalThreadContextSegmentInput,
   type ExperimentalThreadContextSegmentProps,
+  type PluginSidebarThread,
 } from "@get-bb/plugin-sdk/app";
 import { useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
@@ -31,6 +33,7 @@ import {
   type ChangeSummary,
   type ShipMode,
 } from "../core/status.ts";
+import { isSharedCheckout } from "../core/shared-checkout.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
 import { usePullRequestLinks, useStripLink } from "./pr-links.ts";
 import { cx } from "./format.ts";
@@ -78,6 +81,25 @@ function stripSummary(row: ThreadChange | undefined, hostHasPR = false): ChangeS
 }
 
 /**
+ * The branch out in the environment's checkout. As the server places a thread,
+ * only a ready environment with a path has one. A shared checkout may hold
+ * none of the thread's work, so its branch is no reason to hold the row.
+ */
+const branchOfEnvironment = (environment: ExperimentalEnvironment): string | null =>
+  environment.status === "ready" &&
+  environment.path !== null &&
+  environment.isGitRepo &&
+  !isSharedCheckout(environment)
+    ? environment.branchName || null
+    : null;
+
+/** The same from the sidebar's copy, which names a provider only for a checkout bb made. */
+const branchOfListed = (listed: NonNullable<PluginSidebarThread["environment"]>): string | null =>
+  listed.path !== null && listed.providerId !== null && listed.providerId !== "project-checkout"
+    ? listed.branchName || null
+    : null;
+
+/**
  * The branch bb already knows a ready checkout has out, or null; read only
  * while `needed`. The environment read is gone after a few minutes away from a
  * thread and takes a round trip to return, so until then the sidebar's copy
@@ -94,17 +116,10 @@ function useKnownBranch(
   // It does not stop re-renders: once this has been on, the caller still
   // re-renders on every sidebar update.
   const { threads } = useSidebarThreads({ experimental_enabled: unread });
-  // As the server places a thread: only a ready environment with a path has a checkout.
-  if (environment)
-    return environment.id === id &&
-      environment.status === "ready" &&
-      environment.path !== null &&
-      environment.isGitRepo
-      ? environment.branchName || null
-      : null;
+  if (environment) return environment.id === id ? branchOfEnvironment(environment) : null;
   if (!unread) return null;
   const listed = threads.find((thread) => thread.id === threadId)?.environment;
-  return listed?.id === id && listed.path !== null ? listed.branchName || null : null;
+  return listed?.id === id ? branchOfListed(listed) : null;
 }
 
 export function useStripVisible(input: ExperimentalThreadContextSegmentInput): boolean {

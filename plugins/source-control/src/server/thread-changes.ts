@@ -40,6 +40,7 @@ import { createForgePublisher, createForgeReads, type ForgeReads } from "./forge
 import type { ForgeSites } from "./forge-sites.ts";
 import { HOST_DEADLINE_MS, WORKSPACE_DEADLINE_MS, type HostCalls } from "./host-calls.ts";
 import { createLocalReads, workingCheckout, type LocalReads, type Relisted } from "./local-read.ts";
+import { createOwnWork, shownOf } from "./own-work.ts";
 import { checkoutId, createPlacements, type ThreadMove } from "./placement.ts";
 import { createRemembered } from "./remembered.ts";
 import { rowsOf } from "./review-sources.ts";
@@ -50,6 +51,9 @@ import type { Share } from "./shared.ts";
 import type { Store } from "./store.ts";
 import type { WorktreeHost } from "./worktree-host.ts";
 import { createWatch } from "./watch.ts";
+
+/** What a thread that did no work in a shared checkout says of it. */
+const NOTHING_OWN = "This thread has no branch of its own here.";
 
 /** A row read from another surface is read again once it is this old. */
 export const GLANCE_MS = 5 * 60_000;
@@ -313,20 +317,70 @@ function createKeyThreadIndex() {
 
 /**
  * Reads the thread's pull request when it is due: its branch's, or its last
- * Change's while the checkout has no branch to show. bb's recorded branch
- * infers nothing there, as bb still has the checkout.
+ * Change's while the checkout has no branch to show, or none of the
+ * thread's. bb's recorded branch infers nothing there, as bb still has the
+ * checkout.
  */
 function forgeWhenDue(deps: {
+  store: Store;
   local: Pick<LocalReads, "gone">;
   forge: Pick<ForgeReads, "readIfDue">;
   remembered: Pick<ReturnType<typeof createRemembered>, "read">;
 }) {
   return (threadId: string, placement: Placement): Effect.Effect<void> =>
-    Effect.suspend(() =>
-      deps.local.gone(placement) === null
+    Effect.suspend(() => {
+      const shown = deps.local.gone(placement) === null ? shownOf(deps.store, threadId) : "nothing";
+      if (shown === "unknown") return Effect.void;
+      return shown === "work"
         ? deps.forge.readIfDue(threadId, placement)
-        : deps.remembered.read(threadId, null),
-    );
+        : deps.remembered.read(threadId, null);
+    });
+}
+
+/** What a thread still needs once its checkout was read: whether what the read found is its own work. */
+function createOwnSettling(deps: {
+  store: Store;
+  placements: Pick<ReturnType<typeof createPlacements>, "settle">;
+  local: Pick<LocalReads, "gone" | "readAt" | "due" | "judgeable" | "settleBranch">;
+  announce: (threadIds: Iterable<string>) => void;
+  readForgeIfDue: ReturnType<typeof forgeWhenDue>;
+  now: () => number;
+}) {
+  const { store, placements, local, announce, readForgeIfDue, now } = deps;
+  /** Judge the thread's work in a shared checkout against its last read, with no call to a host. */
+  const settleOwn = Effect.fnUntraced(
+    function* (threadId: string) {
+      let where = store.placement(threadId);
+      if (where?.state === "checkout" && where.shared === undefined) {
+        const settled = yield* placements.settle(threadId);
+        if (settled.changed) announce([threadId]);
+        where = settled.where;
+      }
+      if (where?.state !== "checkout" || !where.shared) return;
+      yield* local.settleBranch(threadId, where.placement);
+      yield* readForgeIfDue(threadId, where.placement);
+    },
+    Effect.catch((error) => Effect.logWarning("Could not judge a thread's work", error)),
+  );
+
+  /** What a glance at a thread still needs when its checkout was read lately; null when that is due. */
+  const readLately = (threadId: string, placement: Placement): Effect.Effect<void> | null => {
+    const readAt =
+      local.gone(placement) === null
+        ? store.local(placement.hostId, placement.path).read?.at
+        : local.readAt(placement);
+    // A checkout that stays slow waits out its back-off, however old its last read;
+    // its pull request does not, as on a watched tick.
+    const slow = !local.due(placement);
+    if (!slow && (readAt == null || now() - readAt >= GLANCE_MS)) return null;
+    if (local.gone(placement) !== null || shownOf(store, threadId) !== "unknown")
+      return readForgeIfDue(threadId, placement);
+    // Only whose work it holds is missing.
+    if (local.judgeable(placement)) return settleOwn(threadId);
+    return slow ? readForgeIfDue(threadId, placement) : null;
+  };
+
+  return { settleOwn, readLately };
 }
 
 export function createThreadChanges(deps: ThreadChangesDeps) {
@@ -368,6 +422,23 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
       return { state: "none", reason: gone };
     }
     const facet = store.local(placement.hostId, placement.path);
+    const shown = shownOf(store, threadId);
+    if (shown !== "work") {
+      setThreadKey(threadId, null);
+      if (shown === "nothing") return { state: "none", reason: NOTHING_OWN };
+      // Why the checkout cannot be read, without what it last held: whose that is is not known.
+      return facet.problem
+        ? {
+            state: "checkout",
+            placement,
+            readOnly: false,
+            branch: null,
+            key: null,
+            local: { read: null, problem: facet.problem },
+            forge: EMPTY_FACET,
+          }
+        : { state: "pending" };
+    }
     const branchName = store.branch(threadId);
     const workspace = facet.read?.value ?? null;
     const branch = workspace ? findBranch(workspace, branchName) : null;
@@ -407,6 +478,7 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
     store,
     host: deps.host,
     placements,
+    ownWork: createOwnWork({ bb, store, share }),
     share,
     announce,
     checkoutRead: checkoutRead.call,
@@ -448,14 +520,17 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
       });
     const { placement } = where;
     // GitHub's answer does not wait for a slow or sleeping host. A checkout last found
-    // without a branch has nothing to ask for until its read finds one again.
+    // without a branch, or with none of the thread's, has nothing to ask for until its read finds one.
     const forgeFirst = yield* Effect.forkChild(
-      local.gone(placement) === null ? forge.readForge(threadId, placement) : Effect.succeed(null),
+      local.gone(placement) === null && shownOf(store, threadId) === "work"
+        ? forge.readForge(threadId, placement)
+        : Effect.succeed(null),
     );
     yield* local.readCheckout(placement);
     yield* local.settleBranch(threadId, placement);
     const keyBefore = yield* Fiber.join(forgeFirst);
-    if (local.gone(placement) !== null) return yield* readForgeIfDue(threadId, placement);
+    if (local.gone(placement) !== null || shownOf(store, threadId) === "nothing")
+      return yield* readForgeIfDue(threadId, placement);
     const key = keyOf(threadId);
     if (key && key !== keyBefore) yield* forge.readForge(threadId, placement);
   });
@@ -504,7 +579,16 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
     glanceMs: GLANCE_MS,
   });
 
-  const readForgeIfDue = forgeWhenDue({ local, forge, remembered });
+  const readForgeIfDue = forgeWhenDue({ store, local, forge, remembered });
+
+  const { settleOwn, readLately } = createOwnSettling({
+    store,
+    placements,
+    local,
+    announce,
+    readForgeIfDue,
+    now,
+  });
 
   const watch = createWatch({
     store,
@@ -586,19 +670,13 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
             ? refresh(threadId, { forceRemembered: false })
             : Effect.void;
         }
-        if (where?.state === "checkout") {
-          const { placement } = where;
-          const readAt =
-            local.gone(placement) === null
-              ? store.local(placement.hostId, placement.path).read?.at
-              : local.readAt(placement);
-          // A checkout that stays slow waits out its back-off, however old its last read;
-          // its pull request does not, as on a watched tick.
-          if (!local.due(placement) || (readAt != null && now() - readAt < GLANCE_MS))
-            return readForgeIfDue(threadId, placement);
-        }
-        return refresh(threadId, { forceRemembered: false });
+        return (
+          (where?.state === "checkout" ? readLately(threadId, where.placement) : null) ??
+          refresh(threadId, { forceRemembered: false })
+        );
       }),
+    /** Judge what the thread did in a shared checkout, once that was read. */
+    settleOwn,
     /** Stored checks only, by ChangeKey. */
     checks(keys: readonly ChangeKey[]) {
       return Object.fromEntries(keys.map((key) => [key, store.checks(key)]));

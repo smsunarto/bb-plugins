@@ -155,6 +155,7 @@ test("local.unreachable is gated by monotonic order so slow range failure cannot
       workspace: async () => ({ ok: true, value: { state: "workspace", value: ws } }),
     } as never,
     placements,
+    ownWork: { judge: () => Effect.void },
     share: (_k, work) => work,
     announce: () => {},
     now: () => 1_000,

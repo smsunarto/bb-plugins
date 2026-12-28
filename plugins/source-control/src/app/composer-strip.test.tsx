@@ -285,7 +285,12 @@ test("a read checkout holds the row until its branch is the thread's, and only w
   expect(stripVisible(awaitingBranch("scott/elsewhere"), "scott/new")).toBe(false);
 });
 
-type Known = { id: string; path: string | null; branchName: string | null };
+type Known = {
+  id: string;
+  path: string | null;
+  branchName: string | null;
+  providerId: string | null;
+};
 type EnvironmentState = NonNullable<RenderSlotOptions["environments"]>[string];
 type RenderSlotOptions = NonNullable<Parameters<typeof renderSlot>[2]>;
 
@@ -307,7 +312,13 @@ const ready = (overrides: Partial<ExperimentalEnvironment> = {}): EnvironmentSta
 const listed = (id: string, known: Partial<Known> = {}) =>
   ({
     id,
-    environment: { id: "env", path: "/w", branchName: "scott/new", ...known },
+    environment: {
+      id: "env",
+      path: "/w",
+      branchName: "scott/new",
+      providerId: "git-worktree",
+      ...known,
+    },
   }) as PluginSidebarThread;
 
 type Host = Pick<RenderSlotOptions, "environments" | "sidebarThreads">;
@@ -450,6 +461,12 @@ for (const [name, environment, held] of [
   ["no path", ready({ path: null }), false],
   ["an empty branch name", ready({ branchName: "" }), false],
   ["another environment", ready({ id: "env-old" }), false],
+  ["a folder other threads use", ready({ managed: false }), false],
+  [
+    "a folder other threads use, whose path bb owns",
+    ready({ managed: true, environmentProviderId: "project-checkout" }),
+    false,
+  ],
   ["no such environment", { status: "notFound", environment: null } as const, false],
   [
     "a failed environment read, which leaves the sidebar's copy",
@@ -470,6 +487,7 @@ for (const [name, thread, held] of [
   ["another environment", listed("new", { id: "env-old" }), false],
   ["no path", listed("new", { path: null }), false],
   ["an empty branch name", listed("new", { branchName: "" }), false],
+  ["a folder other threads use", listed("new", { providerId: null }), false],
   ["another thread", listed("other"), false],
 ] as const)
   test(`the sidebar's branch holds the row only for the thread's own checkout: ${name}`, () => {

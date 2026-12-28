@@ -47,11 +47,32 @@ import { boundedCache } from "./bounded-cache.ts";
 /** Where a thread's Change comes from, or why it has none. */
 export type ThreadPlacement =
   | { state: "none"; reason: string }
-  | { state: "checkout"; placement: Placement };
+  | {
+      state: "checkout";
+      placement: Placement;
+      /**
+       * Whether other threads can work in this checkout, as bb did not make
+       * it for one of them. Absent until bb is asked again on rows from
+       * before this was kept.
+       */
+      shared?: boolean | undefined;
+    };
+
+/**
+ * The branches of a shared checkout a thread did work on, judged from its
+ * events up to `judgedAt`: 0 for a thread placed there before that was asked.
+ */
+export type ThreadWork = { branches: string[]; judgedAt: number };
 
 const threadPlacementSchema = z.discriminatedUnion("state", [
   z.object({ state: z.literal("none"), reason: z.string() }).strict(),
-  z.object({ state: z.literal("checkout"), placement: placementSchema }).strict(),
+  z
+    .object({
+      state: z.literal("checkout"),
+      placement: placementSchema,
+      shared: z.boolean().optional(),
+    })
+    .strict(),
 ]);
 const localFacetSchema = facetSchema(workspaceValueSchema);
 const forgeFacetSchema = facetSchema(forgeValueSchema);
@@ -152,6 +173,16 @@ export const MIGRATIONS = [
   // Reads stored on a leftover GitButler branch say so too. JSON escapes quotes inside strings, so only the key matches.
   `UPDATE local_facet SET gone = 'gitbutler', json = '{"read":null,"problem":null}'
    WHERE instr(json, '"checkedOut":"gitbutler/') > 0`,
+  // Whose work a shared checkout holds. bb's own worktrees are never shared; bb is asked about the rest.
+  `CREATE TABLE thread_work (thread_id TEXT PRIMARY KEY, host_id TEXT NOT NULL, path TEXT NOT NULL, branches TEXT NOT NULL, judged_at INTEGER NOT NULL)`,
+  `UPDATE thread_placement SET json = json_set(json, '$.shared', json('false'))
+   WHERE instr(json, '"state":"checkout"') > 0 AND instr(json, '/plugins/environment-git-worktree/') > 0`,
+  `INSERT INTO thread_work (thread_id, host_id, path, branches, judged_at)
+   SELECT thread_id, host_id, path, '[]', 0 FROM thread_checkout
+   WHERE instr(path, '/plugins/environment-git-worktree/') = 0`,
+  // When bb began to ask: which files an earlier shell command wrote cannot be known.
+  `CREATE TABLE thread_work_since (at INTEGER NOT NULL)`,
+  `INSERT INTO thread_work_since (at) VALUES (CAST(strftime('%s', 'now') AS INTEGER) * 1000)`,
 ];
 
 export type Store = ReturnType<typeof openStore>;
@@ -493,6 +524,7 @@ function threadChangeTables(db: Database) {
   );
   const dropThreadChange = db.prepare(`DELETE FROM thread_change WHERE thread_id = ?`);
   const dropThreadBranch = db.prepare(`DELETE FROM thread_branch WHERE thread_id = ?`);
+  const dropThreadWork = db.prepare(`DELETE FROM thread_work WHERE thread_id = ?`);
 
   return {
     /** The last GitHub Change the thread was read on, and its checkout's host. */
@@ -522,11 +554,43 @@ function threadChangeTables(db: Database) {
       return false;
     },
     forgetInference: (threadId: string): boolean => forgetInference.run(threadId).changes > 0,
-    /** Removes per-thread remembered Change and branch rows when bb deletes the thread. */
+    forgetChange: (threadId: string): boolean => dropThreadChange.run(threadId).changes > 0,
+    /** Removes per-thread remembered Change, branch and work rows when bb deletes the thread. */
     forgetThread: db.transaction((threadId: string) => {
       dropThreadChange.run(threadId);
       dropThreadBranch.run(threadId);
+      dropThreadWork.run(threadId);
     }),
+  };
+}
+
+const branchNamesSchema = z.array(z.string());
+
+/** Which of a shared checkout's branches each thread did work on. */
+function threadWorkTables(db: Database) {
+  const getWork = db.prepare<
+    [string],
+    { host_id: string; path: string; branches: string; judged_at: number }
+  >(`SELECT host_id, path, branches, judged_at FROM thread_work WHERE thread_id = ?`);
+  const putWork = db.prepare(
+    `INSERT INTO thread_work (thread_id, host_id, path, branches, judged_at) VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT (thread_id) DO UPDATE SET host_id = excluded.host_id, path = excluded.path,
+       branches = excluded.branches, judged_at = excluded.judged_at`,
+  );
+  return {
+    /** When bb began to ask whose work a shared checkout holds. */
+    workKnownSince: db.prepare<[], { at: number }>(`SELECT at FROM thread_work_since`).get()!.at,
+    /** The thread's work in this checkout; null for one bb never judged there. */
+    threadWork(threadId: string, at: { hostId: string; path: string }): ThreadWork | null {
+      const row = getWork.get(threadId);
+      const branches = row ? parsed(branchNamesSchema, row.branches) : null;
+      return row && branches && row.host_id === at.hostId && row.path === at.path
+        ? { branches, judgedAt: row.judged_at }
+        : null;
+    },
+    setThreadWork(threadId: string, at: { hostId: string; path: string }, work: ThreadWork): void {
+      putWork.run(threadId, at.hostId, at.path, JSON.stringify(work.branches), work.judgedAt);
+    },
   };
 }
 
@@ -1213,6 +1277,7 @@ export function openStore(bb: BbPluginApi) {
     ...askTables(db),
     ...cutoverTables(db),
     ...threadChangeTables(db),
+    ...threadWorkTables(db),
     ...inboxTables(db),
     ...placementTables(db, notifyHostForgotten),
     ...forgeFacets,
