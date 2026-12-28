@@ -8,53 +8,65 @@ on:
 permissions:
   contents: read
 
+# Reserve 5 GB of each 25 GB runner cache for Bun, apt and browser downloads.
+env:
+  MOON_CACHE_CAS_MAX_SIZE: 20gb
+  MOON_PIPELINE_CACHE_LIFETIME: 90 days
+
 # A second push to a branch makes the first run's verdict irrelevant.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  # The cheap checks, together: each is seconds of work behind a shared install,
-  # so splitting them further would cost more setup than it saves.
+  # Each job needs its own cache volume. Concurrent jobs on the same volume
+  # would only retain the last finisher's results. Keep forks separate.
+  # Moon resolves the PR base even on full runs. Fetch the base refs and
+  # merge history from the Namespace Git mirror in all three jobs.
   lint:
     name: Lint
-    runs-on: namespace-profile-linux-8vcpu-16gb-cached
+    runs-on: namespace-profile-linux-8vcpu-16gb-cached;overrides.cache-tag=bb-plugins-${{ github.event.pull_request.head.repo.id || github.repository_id }}-lint
     steps:
       - uses: namespacelabs/nscloud-checkout-action@v9
+        with:
+          fetch-depth: 0
       - uses: ./.github/actions/setup
+        with:
+          bb-cli: "false"
 
       - name: Check generated plugin icons
         run: bun run icons:check
 
-      - name: Lint
-        run: bun run lint
-
-      - name: Typecheck
-        run: bun run typecheck
+      - name: Lint and typecheck
+        run: bun run moon run :lint :typecheck --concurrency 6
 
   test:
     name: Test
-    runs-on: namespace-profile-linux-8vcpu-16gb-cached
+    runs-on: namespace-profile-linux-8vcpu-16gb-cached;overrides.cache-tag=bb-plugins-${{ github.event.pull_request.head.repo.id || github.repository_id }}-test
     steps:
       - uses: namespacelabs/nscloud-checkout-action@v9
+        with:
+          fetch-depth: 0
       - uses: ./.github/actions/setup
         with:
           bb-cli: "true"
 
-      - name: Install Chromium for browser regression tests
-        run: bunx playwright install --with-deps --only-shell chromium
-
-      - name: Install Firefox for browser regression tests
-        run: bunx playwright install --with-deps firefox
+      - name: Install Chromium and Firefox for browser regression tests
+        run: bunx playwright install --with-deps --only-shell chromium firefox
 
       - name: Test
         run: bun run test
+        env:
+          # Three concurrent suites share the eight cores with browsers and Git.
+          VITEST_MAX_WORKERS: "2"
 
   build:
     name: Build
-    runs-on: namespace-profile-linux-8vcpu-16gb-cached
+    runs-on: namespace-profile-linux-8vcpu-16gb-cached;overrides.cache-tag=bb-plugins-${{ github.event.pull_request.head.repo.id || github.repository_id }}-build
     steps:
       - uses: namespacelabs/nscloud-checkout-action@v9
+        with:
+          fetch-depth: 0
       - uses: ./.github/actions/setup
 
       - name: Build

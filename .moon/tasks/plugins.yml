@@ -1,0 +1,42 @@
+$schema: "https://moonrepo.dev/schemas/v2/tasks.json"
+
+# icons:check requires this file in each plugin. scripts/moon.test.ts
+# checks the resolved set of build targets against the package scripts.
+inheritedBy:
+  file: assets/icon.svg
+  order: 10
+
+tasks:
+  # A plugin-to-plugin edge is an integration test. Stop the bundle's
+  # dependency traversal here, including the other plugin's libraries.
+  library:
+    inputs: []
+    deps: []
+    options:
+      mergeInputs: replace
+      mergeDeps: replace
+
+  build:
+    script: bun run build && bun ../../scripts/moon-build.ts record
+    checks:
+      - check: fingerprint
+        script: bun ../../scripts/moon-build.ts verify
+        hash: false
+    deps:
+      - target: root:runtime
+        cacheStrategy: hash
+      - target: root:bb
+        cacheStrategy: hash
+      - target: root:link-ui
+        cacheStrategy: hash
+      - target: "^:library"
+        cacheStrategy: hash
+    # BB scans the plugin directory for Tailwind candidates. Keep even
+    # colocated tests and vendored sources in the key.
+    inputs:
+      - "**/*"
+      - "/tsconfig.base.json"
+      - "/scripts/moon-build.ts"
+    outputs:
+      - "dist/**/*"
+      - "node_modules/.cache/moon-dist.sha256"

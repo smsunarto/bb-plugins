@@ -70,7 +70,7 @@ export default definePluginApp((app) => {
   // workaround:kitchen-sink/mcp-connections-closed begin
   app.contentScripts.register({ id: "mcp-connections-fold", mount: mountMcpConnectionsFold });
   // workaround:kitchen-sink/mcp-connections-closed end
-  // Annotate in bb's image lightbox and genui's viewer; the overlay draws the annotator.
+  // Annotate in bb's image lightbox and genui's diagram viewer; the overlay draws the annotator.
   app.contentScripts.register({
     id: "image-annotator",
     mount: ({ signal }) => mountImageAnnotator(document, signal),
