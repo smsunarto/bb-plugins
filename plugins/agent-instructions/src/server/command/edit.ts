@@ -369,7 +369,7 @@ export function editCommands(ctx: AgentInstructionsContext, handlers: Handlers) 
     }),
 
     "doc delete": cliCommand({
-      summary: "Delete a global instructions doc; the Global tab can restore it",
+      summary: "Delete a global instructions doc; it can be restored from Recently deleted",
       positionals: [{ name: "id", description: "Doc id from `catalog`", required: true }],
       options: { expect, json },
       async run({ positionals, options }) {

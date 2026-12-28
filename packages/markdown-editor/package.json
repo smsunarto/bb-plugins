@@ -6,6 +6,7 @@
   "exports": {
     ".": "./src/editor.tsx",
     "./engine": "./src/engine.ts",
+    "./highlight": "./src/highlight.ts",
     "./markdown-blocks": "./src/markdown-blocks.ts",
     "./raw-html": "./src/raw-html.ts",
     "./editor.css": "./src/editor.css",

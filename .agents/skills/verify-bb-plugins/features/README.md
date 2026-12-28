@@ -65,7 +65,7 @@ Code and review:
 
 Agents, providers, and automation:
 
-- [Agent Instructions](agent-instructions.md) (`agent-instructions`) covers the instruction and skill catalog.
+- [Agent Instructions](agent-instructions.md) (`agent-instructions`) covers instructions, rules, skills, plugin prompts, and MCP servers.
 - [Captain](captain.md) (`captain`) covers Captain threads and their crews.
 - [Devin](devin.md) (`devin`) covers the Devin provider and its Cloud handoff.
 - [Tasks](scott-tasks.md) (`scott-tasks`) covers the CLI and checks that bb exposes no Tasks UI.
