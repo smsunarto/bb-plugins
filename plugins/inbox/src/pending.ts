@@ -1,6 +1,6 @@
 import { queryOptions, type QueryClient, type UseQueryResult } from "@tanstack/react-query";
 import { limit } from "./queue";
-import type { Item } from "./server";
+import type { Item } from "./model";
 
 type Pending = { time: number; body: string };
 type Thread = {

@@ -406,11 +406,7 @@ function main(): void {
   const plugins = publishableWorkspacePlugins(ROOT);
   console.log(`checking ${plugins.length} plugins\n`);
 
-  run(
-    "bun",
-    ["run", ...plugins.flatMap((plugin) => ["--filter", plugin.name]), "--parallel", "build"],
-    ROOT,
-  );
+  run("bun", ["run", "moon", "run", ...plugins.map((plugin) => `${plugin.directory}:build`)], ROOT);
 
   for (const plugin of plugins) {
     const { directory: id, dir, manifest } = plugin;

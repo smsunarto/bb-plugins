@@ -1,0 +1,6 @@
+# Node integration tests read the component catalog and change model.
+dependsOn:
+  - id: genui
+    scope: development
+  - id: source-control
+    scope: development

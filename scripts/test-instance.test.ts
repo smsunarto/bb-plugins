@@ -855,6 +855,17 @@ describe("writes stay inside the instance", () => {
 });
 
 describe("source copy content", () => {
+  test("Moon cache writes never trigger a reload in the test mirror", () => {
+    const checkout = scratch("checkout");
+    const src = scratch("mirror");
+    write(join(checkout, ".moon/workspace.yml"), "projects: []");
+    syncSource(src, checkout);
+    write(join(checkout, ".moon/cache/runReport.json"), "{}");
+    write(join(checkout, ".moon/docker/sources/plugins/a/server.ts"), "unused");
+    expect(syncSource(src, checkout)).toEqual([]);
+    expect(readdirSync(join(src, ".moon"))).toEqual(["workspace.yml"]);
+  });
+
   test(".env files stay out at every depth, and ones copied earlier are removed", () => {
     const checkout = scratch("checkout");
     const src = join(scratch("inst"), "src");

@@ -107,7 +107,10 @@ The internals behind [the README](../README.md): how agents learn the language, 
    an open `**` or code span in it is closed too, so the run is styled from
    its first word instead of flipping when the closer arrives (after Zeron's
    `mend`). Paths, place names, image queries, icons, tones and labels a
-   tap would send wait for their closing quote. What mounts while a block
+   tap would send wait for their closing quote. The result's `open` names the
+   calls this closed itself; a component inside one (`HalfWrittenContext`)
+   holds back what isn't known yet, such as an error, a check's result or a
+   Handoff's status, so nothing shown is taken back. What mounts while a block
    streams only fades, never moves, for three times the average gap between
    appends (120–400 ms, after Zeron's `veil`); the rise and stagger are for
    blocks that open complete and for what the user's input reveals
@@ -358,7 +361,12 @@ against it, `ui/render.tsx` maps every entry to a renderer (a missing one
 fails to typecheck), `core/markdown.ts` gives each a plain-markdown form, and
 the instructions list it.
 
-- Layout: Card, Row, Stack, Grid, Tabs, Details, Divider, Carousel
+- Layout: Card, Row, Stack, Grid, Tabs, Details, Divider, Carousel.
+  Details folds its content, except around only evidence (catalog
+  `evidence`: Gallery, Image, Video, Compare, Acceptance, Changes, Handoff,
+  alone or in a Row, Stack or Grid): then its title is a plain heading over
+  the open content, since agents fold a reply's proof away however they are
+  told. Prose streaming in after the evidence makes it a fold that stays open.
 - Content: Text, Callout, Metric, Badge, Icon, KeyValue, Image, File,
   Entity (product, place or person card with a detail view), Sources, List
 - Data: Table, Chart (bar, line, area, pie, scatter, radar, funnel,
@@ -412,7 +420,11 @@ the instructions list it.
   visual parity disputes, wrong installed builds, speech errors):
   - Acceptance: criteria × conditions, each cell passed, failed, blocked,
     not tested or only claimed, with who checked and the evidence (code at a
-    line, a file, a link, an image); a verdict and what needs the user.
+    line, a file, a link, an image); a verdict and what needs the user. It
+    shows its first six criteria and every later required one that failed, is
+    blocked or was not tested; "Show all" appends the rest and closes again
+    (`splitCriteria`), so no row on screen moves. Changes shows eight files
+    the same way. What needs the user is summed up below the list.
   - Compare: a reference and a result image side by side, wiped, blinked
     or as a pixel difference with changed regions, zoomed together; it says
     when sizes or capture conditions differ.
@@ -428,10 +440,13 @@ the instructions list it.
   thread traces, laid out like Linear's lists (36px rows, 44px on phones;
   13px titles; 12px muted meta; 14px status icons; hover fill in at once,
   out over 150ms; no press fill):
-  - Handoff: asked, tried (each with a status), where it stopped, open
-    questions and next-step Buttons, which stage answers like any Button
-    and get a 44px box each on a coarse pointer. The checks behind it stay
-    in Acceptance.
+  - Handoff: laid out like a Linear issue, with no frame. One title line
+    says what was asked and its status; the steps tried (each with a
+    status), where it stopped and the open questions follow only when given.
+    A primary Button that opens or runs something sits on the title line
+    where there is room; the others stay together under the questions, stage
+    answers like any Button and get a 44px box each on a coarse pointer. The
+    checks behind it stay in Acceptance.
   - Waiting: what is blocked and on whom, the user's items first, then the
     longest. `since` (ISO) keeps a live clock; `waited` (seconds) is the wait
     as of the reply. One 1s clock per card runs while the card's root (which
@@ -478,22 +493,34 @@ also says, for each tool-backed component, the commands that save the file
 it reads.
 
 Every picture a component shows (Image, ImageSearch, Gallery, Entity,
-Hotspots, OptionCards, Compare and Acceptance evidence) opens in one
-full-screen viewer (`ui/components/viewer.tsx`): a press on the picture,
-or, where pressing it already does something (Hotspots' pins, an option
-card's selection, an Entity card's detail, Compare's wipe), an expand button
-at its corner (Compare's in its zoom controls). The viewer fits the picture,
-then zooms with the wheel, a trackpad pinch, two fingers or a double tap, and
-pans by dragging; arrows, buttons or a swipe step through the component's
-pictures; Escape, the close button, a tap beside the picture or a swipe down
-closes it. Its caption is the picture's caption or alt, and an Image of a
-file can be opened in BB from there. Like an app's full screen, it covers
-only the block's own pane when BB shows several (a tap on the dimmed rest
-closes it). Touch goes through touch events, not
+Hotspots, OptionCards, Compare, Map photos, Video posters and Acceptance
+evidence) opens in bb's own image lightbox, as chat attachments do
+(`useViewer` in `ui/components/viewer.tsx`): a press on the picture, and
+nothing on top of it. Two places keep a button because a press there already
+does something else: Compare's wipe, overlay and difference views (in the zoom
+controls) and a Video's poster (under the player). The lightbox steps through
+the component's pictures and zooms; a found photo is read at full size when it
+opens. GenUI adds no button of its own to it.
+
+Diagrams are drawings with parts to open, so they have the plugin's own
+full-screen view (`FullScreen`, `ZoomPane`), which zooms with the wheel, a
+trackpad pinch, two fingers or a double tap, and pans by dragging. Like an
+app's full screen, it covers only the block's own pane when BB shows several (a
+tap on the dimmed rest closes it). It sits on bb's dialog layer, so a picture
+opened from a node's detail covers it. Touch goes through touch events, not
 pointer events, so a gesture the browser starts (a scroll under two
 fingers) can't cancel it, and cancelling them is what keeps iOS from zooming
 the whole page. The zoom and pan geometry is `zoomMath.ts`, shared with
-Compare. Every surface a finger drags or pinches (the viewer, inline
+Compare.
+
+Annotate has one owner, kitchen-sink's image annotator: it puts its button and
+`A` shortcut on bb's lightbox and on any view announced with
+`announceViewer` (`ui/annotate.ts`), in the same place. The annotator draws on
+pixels, so a diagram is handed over as a PNG of the whole drawing
+(`diagramPicture.ts`), with Mermaid's HTML labels redrawn as SVG text, because
+WebKit won't read back a canvas that HTML was drawn on.
+
+Every surface a finger drags or pinches (the full-screen view, inline
 diagrams, Compare, Map) carries BB's
 `data-no-sidebar-swipe` and `data-no-secondary-panel-swipe` (`NO_BB_SWIPE`):
 BB's mobile swipes otherwise take a sideways pan, or the outer finger of a
