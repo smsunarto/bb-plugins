@@ -152,7 +152,7 @@ test("UUID detail detects a move between key lookup and close and never sends th
 test("explicit native new can remove its last unbound project and remain in inventory", async () => {
   const { ok, store, captainId } = await v2Session({ captainArgs: unboundArgs });
   await ok("repo remove proj_plugins");
-  expect(store.allCaptains()).toMatchObject([{ threadId: captainId, repos: [] }]);
+  expect(store.liveCaptains()).toMatchObject([{ threadId: captainId, repos: [] }]);
 });
 
 test("UUID lookup refreshes a key and duplicate attachments pause before detach", async () => {

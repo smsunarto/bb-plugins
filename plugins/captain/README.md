@@ -11,6 +11,7 @@ Each role starts crew on a model ladder set in Captain settings (Crew models): o
 ```sh
 bb captain new --name Plugins --repo bb-plugins [--repo rampage] [--prompt-file purpose.md]
 bb captain switch-model --captain Plugins --provider codex --model gpt-6.3-astra --reasoning medium [--dry-run]
+bb captain switch-model --captain Plugins --shared-project [--dry-run]   # out of a project of its own, same model
 bb captain repo add rampage [--team RAMP | --unbound]
 bb captain repo bind rampage --team RAMP
 bb captain repo remove rampage
@@ -51,7 +52,7 @@ bb captain status [--since <cursor>] [--all]
 
 The Overview's Tasks list shows only the Captain's own open tasks: ones it created with `create` (in one of its repos), dispatched crew on once the thread started, or claimed with `claim`; `release` drops a mistaken claim. Crew the background check adopts as children count as dispatched. Linear does not say which Captain made an issue, so Captain keeps that record in its `task_owners` table. A task with no owner belongs to nobody until a Captain claims or dispatches it.
 
-The list is grouped by who acts next: Working, With the Captain, Ready to ship, Stopped, Not started, and Parked follow-ups (low priority and not started, folded until opened). A task that Needs you names is listed only there. Each group folds, and stays that way per Captain in that browser. Hover a row for the first line of its task's latest report. A row's clock or arrow opens its crew thread beside the Captain, as the Running tab and the header's crew menu do.
+The list is grouped by who acts next: Working, With the Captain, Ready to ship, Stopped, Not started, and Parked follow-ups (low priority and not started, folded until opened). A task that Needs you names is listed only there. Each group folds, and stays that way per Captain in that browser. Hover a row for the first line of its task's latest report. A row says what its task waits for in the Running tab's words, unless its group's name already does. Anywhere on it opens its crew thread beside the Captain, as in the Running tab and the header's crew menu; a task with no crew thread opens in Linear instead.
 
 ## Crew the user stopped
 
@@ -68,7 +69,7 @@ A crew thread whose turn the user stopped reads **Stopped** in Overview, the ban
 The banner on a Captain's thread is up to three lists, each a tab that exists only while it has something in it:
 
 - **Needs you:** questions, blockers, paused crew and Captain problems. A row opens in place, one at a time, with its text and every way to answer. A lone item opens by itself, but not on a phone.
-- **Running:** the Captain's active tasks, with how far along each is (Plan, Build, Review, Merge). A task whose ship question is open shows there instead. Tasks whose thread the user stopped come last, marked Stopped and left out of the count.
+- **Running:** the Captain's active tasks, with what each waits for (the table below) beside four bars for Plan, Build, Review and Merge. Anywhere on a row opens its crew thread beside the Captain, and Ctrl- or middle-click opens it as any thread link in bb does; its pull request link opens the pull request. A row with no crew thread is text, or opens its change once it is ready. A task whose ship question is open shows there instead. Tasks whose thread the user stopped come last, marked Stopped and left out of the count.
 - **Updates:** answers and results that ask for nothing. Opening one marks it seen.
 
 **On a phone** (a window narrower than 48rem) a list shows its first two rows.
@@ -91,6 +92,28 @@ In Needs you the button names the next step:
 | **View**   | a blocker, or a problem with nothing to retry                             | opens the row       |
 | **Open**   | paused crew, or a problem in a thread                                     | goes to that thread |
 | **Retry**  | a problem that can be tried again                                         | tries it again      |
+
+In Running the lit bar and the word say what the task waits for:
+
+| Word              | Bar                                | It waits for                                                                        |
+| ----------------- | ---------------------------------- | ----------------------------------------------------------------------------------- |
+| **Build**         | Build                              | crew, which is building                                                             |
+| **Needs Captain** | the crew's: Build, Review or Merge | the Captain, to check what crew built or what a review reported                     |
+| **Review**        | Review                             | the review that is running                                                          |
+| **Findings**      | Review                             | the Captain or crew, after a review found something, until a crew reports           |
+| **Ready**         | Merge                              | your Ship                                                                           |
+| **Merge**         | Merge                              | the Captain, which merges it after your Ship                                        |
+| **Updating**      | Merge                              | crew, put on the change again after its review passed, as when its branch conflicts |
+| **Needs you**     | the crew's                         | your answer to its crew                                                             |
+| **Stopped**       | the crew's                         | you, to continue the crew you stopped                                               |
+| **Errored**       | the crew's                         | someone to look at its crew thread, which failed                                    |
+| **Idle**          | the crew's                         | crew that went quiet without a report                                               |
+
+A change that crew worked on after its review passed is no longer ready, even with your Ship: it reads **Updating**, then **Needs Captain**, until the Captain records a review of it. Crew whose turn ended counts as at work while its background commands still run, for the half hour `bb captain status` allows them.
+
+With no crew thread it reads **In progress** or **In review**, as its status does.
+
+With several crew threads on a task, the row is about the one that waits for you, else one at work, one you stopped, or the last one told or to report.
 
 An answered row has no button: it waits for nothing. A press just after **Review** became **Ship**, because the change passed meanwhile, does nothing.
 
@@ -176,6 +199,19 @@ Long text goes through a file on the calling machine (`--message-file`, `--detai
 
 Run `bb captain --help` for every option. Every command takes `--json`.
 
+## A final review round
+
+A final round starts no new fix round without the user: a new head, another base ref, a rewritten base or a conflict needs a decision they answered `Fix & check`, passed as `bb captain round rescope <task> --after-ask <id> --reason "<why>"`.
+
+- **When only the base moved:** `bb captain round rescope <task> --reason "<why>"` is enough. Captain checks that the head and base ref are the same, that the base only gained commits, and that the head merges into it without conflicts. It refuses when it cannot find out, when Review found a serious regression in the round, and while Review is in the middle of the round. A Review that has reported, stalled or answered `Blocked:` does not hold it back.
+- **How it checks:** with `git merge-tree` (Git 2.38 or later), in a temporary repository that fetches commits and trees, and file contents only where the merge needs them, signed in through `gh`. For a `Remote: none` task it borrows the objects of the checkout on the server host. The machine's git config, merge drivers and `GIT_*` variables are left out, so none of them can hide a conflict. A timeout ends git and deletes the repository, and the next check deletes what a killed server left. GitHub's own `mergeable` is not used, because it can describe an older base.
+- **What stays:** the round is still final and its check evidence is cleared. Then `bb captain tell <task> --role Review --message recheck` sends it to Review. While no report counts for it, `tell` sends the same round again, even if the base has moved since; `verdict` still checks the live base. If the base moves again after a report, repeat both commands.
+
+In every round, final or not:
+
+- **A Review report names what it judged** on its first line, `Final: N findings at <head> on <base>`, and `verdict` compares both full SHAs with the round. A report about another base, or from before this format, needs a recheck with `tell`, not the user.
+- **No finding is passed over.** `rescope`, `tell` and `verdict` read every `Final:` report since the last message to Review, also from a Review that was replaced, and refuse while a report counts more findings than this round has recorded or reopened under the IDs in its text, or names an ID the round does not know. A finding recorded for one report does not count for another that does not name it. `0 findings` needs nothing. For a report that has no count, that cannot be read any more (its comment is gone or changed), or that gives a recorded finding no ID, the Captain adds the report's token to `dispositions` with what it holds. That always settles the report. Whether something serious blocks a final round depends only on the recorded findings.
+
 ## Dismiss
 
 Every item in the banner has a **Dismiss** button, apart from its answers and quieter than them:
@@ -232,7 +268,7 @@ These checks stop cooperative clients' mistakes, not a hostile caller. bb gives 
 
 ## Routines
 
-A routine is a message a Captain gets on a schedule, like a Grok Bot routine: the Captain does its instruction under its usual rules and reports in its own thread. Each one is a script automation in bb's built-in Automations plugin, in the Captain's own project (a Captain started before BBP-292 keeps them in the shared Captains project, its home project), named `Captain <name> · <routine>`; Captain keeps no timer of its own.
+A routine is a message a Captain gets on a schedule, like a Grok Bot routine: the Captain does its instruction under its usual rules and reports in its own thread. Each one is a script automation in bb's built-in Automations plugin, in the Captain's home project, named `Captain <name> · <routine>`; Captain keeps no timer of its own.
 
 ```sh
 bb captain routine add --name "Stalled crew sweep" --cron "0 9 * * 1-5" [--timezone <iana>] --prompt-file sweep.md [--paused]
@@ -253,20 +289,29 @@ bb captain routine run <id-or-name>      # a test run, now
 
 ## What `new` sets up
 
-- A Claude Code thread on the bb server's machine, pinned, carrying `pluginMetadata { captain: { name } }`, in the Captain's own bb project, **`<name> Captain`**. Its main folder, the thread's working folder, is `~/Captains/<slug>`: the name in lowercase with other characters as `-`, then `-2`, `-3`… when any bb project already uses that folder or the folder holds files. One `new` at a time picks a folder, so two Captains named alike never share a project.
-- That project's extra folders (bb 0.51+ project folders): the Drive, and each repo's checkout on the bb server's machine. bb gives every turn read and write access to them and lists them in the thread's instructions; there is no read-only folder. Folders go on the project's source on that machine, whichever source is the default. A repo with no checkout on that machine is linked with a warning and no folder. `repo add` adds a repo's folder, also for a repo already linked, and records its path and source. When the checkout moves, the next sync removes the old folder, and adds the new one only once bb confirms that. `repo remove` removes the recorded folder first and refuses, keeping the repo, until bb confirms it; a folder whose source bb deleted counts as removed. Repo writes for one Captain (`repo add`, `repo remove`, and `new` on a live Captain) run one at a time. A source at bb's folder limit (64) gets a warning and no folder. On bb without project folders, `new` warns and starts the Captain anyway.
+- A Claude Code thread on the bb server's machine, pinned, carrying `pluginMetadata { captain: { name } }`, in the one bb project every Captain shares, **Captains**. Captain finds that project by its folder, `~/Captains`, so you may rename it, and makes it when it is missing. The folder is each Captain's working folder.
+- No project folders: every Captain in the project would get them. A Captain reads and writes its Drive, and reaches its repos, by path. `repo add` and `repo remove` only record the repo.
 - Empty `CAPTAIN.md`, `CREW.md` and `NOTES.md` in its thread storage, the Drive. They are created only when missing, so a rerun never overwrites them.
 - Each repo's Linear team: the one `--team` names, else the one the Linear plugin maps to that bb project. A repo with neither, or with `--unbound`, has no tasks until `bb captain repo bind`.
 - Its push level set to `input-only` through Push notifications.
 - `audience: "person"` in Generative UI's metadata (`genui`), so the Captain gets GenUI's instructions and `check_ui`. It is written before the first message is sent: the thread spawns with that message held, then it is sent. Crew threads are never marked.
 
-Rerunning `new` with a live Captain's name converges that Captain instead of starting a second one, folders included. It keeps the Captain's project: a bb thread cannot move between projects.
+Rerunning `new` with a live Captain's name converges that Captain instead of starting a second one, and keeps its project.
 
-Crew still start in each repo's own bb project, with its worktrees, scripts and agent instructions; the Captain's project holds no crew. Claude Code keys its memory by working folder, so each Captain has its own `~/.claude/projects/-…-Captains-<slug>/`. Archiving a Captain leaves its project; delete it in bb when no longer wanted.
+Crew still start in each repo's own bb project, with its worktrees, scripts and agent instructions; the Captains project holds no crew. Claude Code keys its memory by working folder, so Captains share `~/.claude/projects/-…-Captains/`; what one Captain has to remember goes in its Drive.
 
-## Captains in the shared project
+## Captains with a project of their own
 
-Captains started before BBP-292 stay in one shared **Captains** project (`~/Captains`) until bb can move a thread between projects. They keep working as before: Overview, dispatch, asks and routines are unchanged, and their routines stay in the shared project. They get no folders, since every Captain there would see them: `repo add` records the repo and prints a note that no folder was added. To give one its own project now, start a new Captain with `bb captain new` and archive the old one.
+`new` gave each Captain its own project, `<name> Captain` at `~/Captains/<slug>`, from BBP-292 until BBP-205. Such a Captain keeps working there: its Drive and each repo's checkout are that project's extra folders, and `repo add`, `repo remove` and a rerun of `new` keep those in step.
+
+`bb captain switch-model --captain <name> --shared-project` moves it. bb cannot move a thread between projects, so this starts a new thread in the shared project, on the same model unless you name another, under the rules of any `switch-model`.
+
+- **Comes along:** the Drive, crew, asks, notes, review rounds, icon, pin, section, hidden state, repos and routines with their schedule and paused state.
+- **Stays behind:** the chat, in the archived thread; the bb Automations run history of its routines; and the files in its old working folder, which the new thread is told about. Scripts and automations of its own that name the old thread need the new id.
+- **Routines** get new automations in the shared project, and the old ones are deleted. The move does not start while a routine runs, or while an enabled one is due within two minutes. A run that still comes due during the move is not fired; the result names it.
+- **If it fails or Captain reloads midway,** the move stays pending and the Captain's commands wait: run the same command to finish it, or `--abort` to go back. Nothing finishes it by itself. An abort that cannot restore the routines stays pending too; repeat it.
+- **If bb's answer to starting the new thread is lost,** a thread named after the Captain may be left in the Captains project. Archive it there.
+- **The old project** is left alone. The command says whether you can delete it: not while it holds a live thread or an automation that is not Captain's. Deleting it deletes its archived chats too.
 
 ## Captain icon
 

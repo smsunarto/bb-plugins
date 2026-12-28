@@ -495,11 +495,34 @@ const IP_TASKS = [
   ip("GAMESTUDIO-144", A.makeCrew("errored", "Implement", "thr_err")),
   ip("GAMESTUDIO-145", A.makeCrew("idle", "Implement", "thr_idle")),
   ip("GAMESTUDIO-146", A.makeCrew("working", "Implement", "thr_missing", { since: null })),
+  ip("GAMESTUDIO-147", work("thr_i", "Implement", F.NOW - 89_000), { review: "findings" }),
+  ip("GAMESTUDIO-150", idle("thr_k", F.NOW), {
+    ...ready,
+    review: "approved",
+    pullRequests: [U.pr(1238)],
+  }),
+  ip("GAMESTUDIO-151", idle("thr_l", F.NOW - 6 * F.DAY), {
+    ...ready,
+    review: "reopened",
+    pullRequests: [U.pr(1239)],
+  }),
+  ip("GAMESTUDIO-152", work("thr_m", "Implement", F.NOW - 89_000), {
+    ...ready,
+    review: "reopened",
+  }),
+  // A key past its limit, and the widest clocks there are.
+  ip("WORKSPACEMOBILEAPPLICATION-153", work("thr_n", "Implement", F.NOW - 754_000)),
+  ip("GAMESTUDIO-154", work("thr_o", "Implement", F.NOW - 172_740_000)),
   ip("GAMESTUDIO-143", work("thr_h", "Implement", F.NOW - 89_000)),
 ];
 const LONG_KEY_TASKS = [
   ip("WORKSPACEMOBILEAPP-1234", idle("thr_f", F.NOW - 6 * F.DAY)),
   ip("WORKSPACEMOBILEAPP-1235", idle("thr_g", F.NOW), { ...ready, pullRequests: [U.pr(1237)] }),
+];
+const OVERVIEW_ROWS = [
+  ...IP_TASKS,
+  ip("GAMESTUDIO-148", A.makeCrew("stopped", "Implement", "thr_j")),
+  ip("GAMESTUDIO-149", null, { status: "todo" }),
 ];
 const activeTasks = (tasks: CaptainTaskItem[]): Overrides => ({
   activeTasks: () => ({ ...A.EMPTY_TASKS, tasks, total: tasks.length }),
@@ -535,7 +558,16 @@ const strip = (): Slot =>
     },
   }).slot;
 
+const OVERVIEW_TASKS = "Overview tab: a task in every state";
+
 const SURFACES: Surface[] = [
+  {
+    ...ovSurf(OVERVIEW_TASKS, {}, [TASK_TITLE], () => shows(/GAMESTUDIO-142/u), {
+      tasks: () => ({ ...A.EMPTY_TASKS, tasks: OVERVIEW_ROWS, total: OVERVIEW_ROWS.length }),
+      drive: () => A.EMPTY_DRIVE,
+    }),
+    name: OVERVIEW_TASKS,
+  },
   {
     name: "banner: the strip on a stopped thread, after a Continue that failed",
     width: BANNER,
@@ -1088,6 +1120,13 @@ const pageHtml = (
 ) =>
   `<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><style>${style}</style></head><body style="${bodyStyle}"><div style="${boxStyle}" data-bb-plugin="captain">${body}</div></body></html>`;
 
+const THEME = readFileSync(resolve(ROOT, "plugins/monokai/themes/bb-monokai.css"), "utf8");
+/** The font the live app draws, where this machine has it (`scripts/ui-font.ts install`). */
+const LIVE_FONT = "margin:0;font-family:'SF Pro Text',sans-serif";
+/** The page in bb Monokai's own dark colors. */
+const dark = (...page: Parameters<typeof pageHtml>) =>
+  pageHtml(...page).replace("<html>", '<html class="dark">');
+
 /** Why a surface could not be drawn: its own test says so, and the others still run. */
 const undrawn = new Map<string, unknown>();
 const drawn = (name: string): string => {
@@ -1334,7 +1373,9 @@ const readLanes = (page: Page): Promise<RowLanes[]> =>
       };
       const lines = stacked ? [[icon, at], under] : [[icon, at, ...under]];
       const ends = [
-        ...li.querySelectorAll("button:not([aria-expanded]), a:not(:has([data-captain-title]))"),
+        ...li.querySelectorAll(
+          "button:not([aria-expanded]:not([aria-haspopup])), a:not(:has([data-captain-title])), time",
+        ),
       ]
         .filter((el) => el.querySelector('[data-icon="X"]') === null)
         .map((el) => el.getBoundingClientRect())
@@ -1553,69 +1594,258 @@ describe.each(["every kind, closed", "a long title and key beside its fact, clos
 );
 
 test.each([
-  [1280, 720, "mouse"],
+  [1280, 1200, "mouse"],
+  [1280, 728, "mouse"],
+  [1280, 728, "touch"],
+  [704, 672, "touch"],
+  [1280, 672, "mouse"],
+  [1280, 512, "touch"],
+  [390, 390, "touch"],
   [390, BANNER, "touch"],
+  [360, 360, "touch"],
   [320, 288, "touch"],
 ] as const)(
-  "at %ipx a task under way shows its crew's state, its clock and its PR",
+  "in a %ipx window and a %ipx banner with a %s, a task under way says what it waits for, and all of its row opens its chat",
   async (viewport, width, pointer) => {
     const touch = pointer === "touch";
     await withRenderedPage(
       {
         viewport: { width: viewport, height: 1600 },
         touch,
-        html: pageHtml(css + TOUCH_TYPE, drawn("banner: every task under way"), width),
+        html: dark(
+          css + THEME + TOUCH_TYPE,
+          drawn("banner: every task under way"),
+          width,
+          LIVE_FONT,
+        ),
       },
       async (page) => {
+        await page.addStyleTag({ content: UNFOLDED });
         const rows = await page.evaluate(() => {
           const shown = (el: Element | null) => el !== null && el.getBoundingClientRect().width > 0;
+          const canvas = document.createElement("canvas").getContext("2d")!;
+          /** A color as it is drawn on the banner. */
+          const drawnAs = (color: string) => {
+            for (const fill of ["#1f1f20", color]) {
+              canvas.fillStyle = fill;
+              canvas.fillRect(0, 0, 1, 1);
+            }
+            return [...canvas.getImageData(0, 0, 1, 1).data].slice(0, 3);
+          };
           return [...document.querySelectorAll<HTMLElement>("[data-captain-body] li")].map((li) => {
-            const crew = li.querySelector<HTMLElement>('button[aria-label$=" thread"]');
+            const link = li.querySelector<HTMLElement>("a:has([data-captain-title])");
+            const fact = li.querySelector("[data-captain-fact]")!;
+            const word = fact.querySelector(".truncate")!;
+            const lit = getComputedStyle(word).color;
+            const bars = [...fact.querySelectorAll("[aria-hidden] > *")].map(
+              (el) => getComputedStyle(el).backgroundColor,
+            );
+            const bar = bars.indexOf(lit);
+            const apart = bars.flatMap((color, n) =>
+              n === bar
+                ? []
+                : [Math.max(...drawnAs(color).map((c, i) => Math.abs(c - drawnAs(lit)[i]!)))],
+            );
+            const box = li.getBoundingClientRect();
+            // From edge to edge: the row's own link, another control, or nothing to press.
+            const under = [...Array(60).keys()].map((n) => {
+              const x = box.left + 1 + (n * (box.width - 2)) / 59;
+              const hit = document.elementFromPoint(x, box.top + box.height / 2)!;
+              const control = hit.closest("a, button");
+              return control === null ? "nothing" : control === link ? "row" : "other";
+            });
             return {
               key: li.querySelector("[data-captain-row-task]")!.textContent!,
               status: li.querySelector("[data-icon]")?.getAttribute("data-icon") ?? null,
-              // The clock, or without one the arrow that says the button leaves.
-              crew:
-                crew &&
-                (crew.innerText.trim() ||
-                  ([...crew.querySelectorAll("[data-icon]")]
-                    .find(shown)
-                    ?.getAttribute("data-icon") ??
-                    "nothing")),
-              name: crew?.getAttribute("aria-label") ?? null,
-              titled: crew === null || crew.title.startsWith(crew.getAttribute("aria-label")!),
+              word: word.textContent,
+              cut: word.scrollWidth > word.clientWidth,
+              bar,
+              /** How far the lit bar's color is from the nearest other one's, of 255. */
+              stands: Math.min(...apart),
+              clock: li.querySelector("time")?.textContent ?? null,
+              opens: link?.title.split("\n").at(-1) ?? null,
+              under: [...new Set(under)].toSorted(),
+              controls: li.querySelectorAll("a, button").length,
+              nested: li.querySelectorAll(":is(a, button) :is(a, button)").length,
               pr: shown(li.querySelector("[data-testid=captain-task-pr-link]")),
               more: shown(li.querySelector("[data-testid=captain-task-pr-overflow]")),
               overflow: li.scrollWidth - li.clientWidth,
+              height: box.height,
             };
           });
         });
-        expect(rows.map(({ key, status, crew }) => [key.slice(-3), status, crew])).toEqual([
-          ["137", "GitMerge", "ArrowUpRight"],
-          ["138", "GitMerge", null],
-          ["139", "Clock", "6d"],
-          ["140", "Eye", "1h 02m"],
-          ["141", "MessageQuestion", "ArrowUpRight"],
+        const thread = "Opens the Implement thread";
+        expect(
+          rows.map(
+            ({ key, status, word, bar, clock, opens }) =>
+              [key.slice(-3), status, word, bar, clock, opens] as const,
+          ),
+        ).toEqual([
+          ["137", "GitMerge", "Ready", 3, null, thread],
+          // No crew: text, for it has no chat, and this one has no change to open either.
+          ["138", "GitMerge", "Ready", 3, null, null],
+          ["139", "Clock", "Needs Captain", 1, "6d", thread],
+          ["140", "Eye", "Review", 2, "1h 02m", "Opens the Review thread"],
+          ["141", "MessageQuestion", "Needs you", 1, null, thread],
           // No crew yet: Tasks' own glyph, which is no icon.
-          ["142", null, null],
-          ["144", "AlertTriangle", "ArrowUpRight"],
-          ["145", "MessageSquare", "ArrowUpRight"],
-          ["146", "Play", "ArrowUpRight"],
-          ["143", "Play", "1m 29s"],
+          ["142", null, "In progress", 1, null, null],
+          ["144", "AlertTriangle", "Errored", 1, null, thread],
+          ["145", "MessageSquare", "Idle", 1, null, thread],
+          ["146", "Play", "Build", 1, null, thread],
+          ["147", "Play", "Findings", 2, "1m 29s", thread],
+          // Reviewed: merging after Ship; back from crew with a new head; crew still at that.
+          ["150", "GitMerge", "Merge", 3, null, thread],
+          ["151", "Clock", "Needs Captain", 3, "6d", thread],
+          ["152", "Play", "Updating", 3, "1m 29s", thread],
+          ["153", "Play", "Build", 1, "12m 34s", thread],
+          ["154", "Play", "Build", 1, "47h 59m", thread],
+          ["143", "Play", "Build", 1, "1m 29s", thread],
         ]);
         for (const row of rows) {
-          expect(row, row.key).toMatchObject({ titled: true, overflow: 0 });
-          if (row.name !== null)
-            expect(row.name).toMatch(/^[A-Z][a-z]+( [A-Z]?[a-z]+)?: open .+ thread$/u);
-          expect(row.pr, row.key).toBe(/13[78]$/u.test(row.key));
-          // A narrow row leaves the other PRs to the page it opens.
-          expect(row.more, row.key).toBe(row.key.endsWith("137") && !touch);
+          expect(row, row.key).toMatchObject({ overflow: 0, nested: 0, cut: false });
+          expect(row.stands, `${row.key}: its lit bar stands out`).toBeGreaterThanOrEqual(48);
+          if (touch) expect(row.height, row.key).toBeGreaterThanOrEqual(44);
+          const [opens, several] = [row.opens !== null, row.key.endsWith("137")];
+          expect(row.pr, row.key).toBe(/(13[78]|15[01])$/u.test(row.key));
+          // A narrow row leaves the other PRs out.
+          expect(row.more, row.key).toBe(several && width >= 512);
+          // One control for the whole row. Only its pull requests, in front, keep their own.
+          const own = opens ? "row" : "nothing";
+          expect(row.under, row.key).toEqual(row.pr ? [own, "other"].toSorted() : [own]);
+          expect(row.controls, row.key).toBe(Number(opens) + Number(row.pr) + Number(several));
         }
+        if (touch) expect(await layoutIssues(page)).toEqual([]);
       },
     );
   },
   60_000,
 );
+
+test.each([
+  [1280, 1200, "mouse"],
+  [1280, 728, "mouse"],
+  [1280, 672, "mouse"],
+  [1280, 512, "touch"],
+  [1280, 400, "mouse"],
+  [1280, 400, "touch"],
+  [1280, 320, "mouse"],
+  [390, 390, "touch"],
+  // What a phone's side panel leaves its rows.
+  [390, 319, "touch"],
+  [360, 294, "touch"],
+] as const)(
+  "in a %ipx window and a %ipx Overview with a %s, a task's row says what it waits for, and all of it opens its chat",
+  async (viewport, width, pointer) => {
+    const touch = pointer === "touch";
+    await withRenderedPage(
+      {
+        viewport: { width: viewport, height: 1600 },
+        touch,
+        html: pageHtml(css + TOUCH_TYPE, drawn(OVERVIEW_TASKS), width, LIVE_FONT),
+      },
+      async (page) => {
+        const rows = await page.evaluate(() =>
+          [...document.querySelectorAll<HTMLElement>('li[class*="@container/task"]')].map((li) => {
+            const link = li.querySelector<HTMLElement>("a")!;
+            const spans = [...link.children] as HTMLElement[];
+            const [title, key, word] = spans.slice(1);
+            const box = li.getBoundingClientRect();
+            const under = [...Array(60).keys()].map((n) => {
+              const x = box.left + 1 + (n * (box.width - 2)) / 59;
+              const hit = document.elementFromPoint(x, box.top + box.height / 2)!;
+              const control = hit.closest("a, button");
+              return control === null ? "nothing" : control === link ? "row" : "other";
+            });
+            return {
+              key: key!.textContent!.slice(-3),
+              word: word?.textContent ?? null,
+              clock: li.querySelector<HTMLElement>("time")?.checkVisibility()
+                ? li.querySelector("time")!.textContent
+                : null,
+              wide: box.width >= 384,
+              opens: link.title.split("\n").at(-1)!,
+              under: [...new Set(under)].toSorted(),
+              controls: li.querySelectorAll("a, button").length,
+              nested: li.querySelectorAll(":is(a, button) :is(a, button)").length,
+              overflow: li.scrollWidth - li.clientWidth,
+              height: box.height,
+              title: title!.getBoundingClientRect().width / box.width,
+              keyEnds: key!.getBoundingClientRect().right - box.left,
+              wordEnds: word && word.getBoundingClientRect().right - box.left,
+              wordStarts: word && word.getBoundingClientRect().left - box.left,
+            };
+          }),
+        );
+        const thread = "Opens the Implement thread";
+        const linear = (key: string) => `Open GAMESTUDIO-${key} in Linear`;
+        expect(
+          rows.map(({ key, word, clock, opens }) => [key, word, clock, opens] as const),
+        ).toEqual(
+          (
+            [
+              ["140", "Review", "1h 02m", "Opens the Review thread"],
+              ["141", "Needs you", null, thread],
+              ["146", "Build", null, thread],
+              ["147", "Findings", "1m 29s", thread],
+              ["152", "Updating", "1m 29s", thread],
+              ["153", "Build", "12m 34s", thread],
+              ["154", "Build", "47h 59m", thread],
+              ["143", "Build", "1m 29s", thread],
+              ["139", "Needs Captain", "6d", thread],
+              ["142", "In progress", null, linear("142")],
+              ["144", "Errored", null, thread],
+              ["145", "Idle", null, thread],
+              ["150", "Merge", null, thread],
+              ["151", "Needs Captain", "6d", thread],
+              // Their group's heading says it: Ready to ship, Stopped, Not started.
+              ["137", null, null, thread],
+              ["138", null, null, linear("138")],
+              ["148", null, null, thread],
+              ["149", null, null, linear("149")],
+            ] as const
+          ).map(([key, word, clock, opens], n) => [key, word, rows[n]!.wide ? clock : null, opens]),
+        );
+        // A phone's side panel has room for the title or for the clock.
+        expect(new Set(rows.map((row) => row.wide))).toEqual(new Set([width >= 400]));
+        for (const row of rows) {
+          const stopped = row.key === "148";
+          expect(row, row.key).toMatchObject({ overflow: 0, nested: 0 });
+          expect(row.under, row.key).toEqual(stopped ? ["other", "row"] : ["row"]);
+          expect(row.controls, row.key).toBe(stopped ? 2 : 1);
+          expect(row.title, `${row.key}: its title`).toBeGreaterThanOrEqual(
+            width < 400 ? 0.4 : 0.3,
+          );
+          if (touch) expect(row.height, row.key).toBeGreaterThanOrEqual(44);
+        }
+        // Every row with a word has it in one lane, after its key's and before its clock's.
+        const said = rows.filter((row) => row.word !== null);
+        for (const edge of ["keyEnds", "wordStarts", "wordEnds"] as const) {
+          const at = said.map((row) => Math.round(row[edge]!));
+          expect(new Set(at).size, `${edge}: ${at}`).toBe(1);
+        }
+        if (touch) expect(await layoutIssues(page)).toEqual([]);
+      },
+    );
+  },
+  60_000,
+);
+
+test("what came of a Continue lies in front of its row's link, whose ring has the row's corners", () =>
+  onPhone(drawn(STOPPED), BANNER, async (page) => {
+    const seen = await page.evaluate(() => {
+      const note = document.querySelector("output")!;
+      const row = note.closest("li")!;
+      const box = note.getBoundingClientRect();
+      const hit = document.elementFromPoint(box.x + box.width / 2, box.y + 8)!;
+      return {
+        note: note.contains(hit),
+        row: getComputedStyle(row).borderRadius,
+        ring: getComputedStyle(row.querySelector("a")!, "::after").borderRadius,
+      };
+    });
+    expect(seen).toMatchObject({ note: true, ring: seen.row });
+    expect(Number.parseFloat(seen.ring)).toBeGreaterThan(0);
+  }));
 
 /** What bb gives a thread: all of a phone, and under two bars from 768px. */
 const paneOf = (width: number, height: number) => (width < 768 ? height : height - 96);
@@ -2500,7 +2730,6 @@ test.each([
 );
 
 test("under bb Monokai Dark, Ship is filled with the foreground at rest, focused and pressed, and lightens on hover", async () => {
-  const theme = readFileSync(resolve(ROOT, "plugins/monokai/themes/bb-monokai.css"), "utf8");
   // A closed row's Ship says it by its place alone.
   for (const [name, recommended] of [
     ...SHIP_SURFACES,
@@ -2510,7 +2739,7 @@ test("under bb Monokai Dark, Ship is filled with the foreground at rest, focused
       {
         viewport: { width: 1280, height: 900 },
         touch: false,
-        html: pageHtml(css + theme, drawn(name), 720).replace("<html>", '<html class="dark">'),
+        html: dark(css + THEME, drawn(name), 720),
       },
       async (page) => {
         const ship = page

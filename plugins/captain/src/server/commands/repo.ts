@@ -255,18 +255,14 @@ async function removeRepoFolder(
   }
 }
 
-/** Add a repo's folder to the Captain's own project; a shared-project Captain gets a note instead. */
+/** Add a repo's folder to the Captain's own project; the shared project holds no Captain's folders. */
 async function folderNotes(
   deps: CommandDeps,
   captain: Captain,
   repos: Repo[],
   projects: readonly ProjectWithSources[],
 ): Promise<string[]> {
-  if (captain.ownProject !== true) {
-    return [
-      "no folder added: this Captain lives in the shared Captains project, which holds no Captain's folders; it stays there until bb can move a thread between projects",
-    ];
-  }
+  if (captain.ownProject !== true) return [];
   const { primaryHostId } = await deps.bb.sdk.system.config();
   if (primaryHostId === null)
     return ["warning: no folder added: the bb server has no local machine"];

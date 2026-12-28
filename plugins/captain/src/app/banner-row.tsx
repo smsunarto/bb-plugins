@@ -12,7 +12,7 @@ import type { ReactNode } from "react";
  * type are larger, the task's lane gives up the room that leaves the title its 40%.
  */
 export const ROW_GRID =
-  "grid min-w-0 flex-1 [--task:5.375rem] max-md:[--task:4.875rem] grid-cols-[0.875rem_minmax(0,1fr)] items-center gap-x-2.5 gap-y-px py-2 ps-3.5 max-md:gap-y-0.5 max-md:py-2.5 text-start @2xl:h-10 @2xl:grid-cols-[0.875rem_minmax(0,1fr)_var(--task)_8rem] @2xl:py-0";
+  "grid min-w-0 flex-1 [--fact:8rem] [--task:5.375rem] max-md:[--task:4.875rem] grid-cols-[0.875rem_minmax(0,1fr)] items-center gap-x-2.5 gap-y-px py-2 ps-3.5 max-md:gap-y-0.5 max-md:py-2.5 text-start @2xl:h-10 @2xl:grid-cols-[0.875rem_minmax(0,1fr)_var(--task)_var(--fact)] @2xl:py-0";
 /**
  * A row a phone leaves out until the user asks for all of them. It stays mounted, so that the list
  * counts what its change says. While the list slides over it, it is still drawn.

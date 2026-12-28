@@ -52,7 +52,7 @@ function requireUniqueFindings(findings: readonly { id: string }[]) {
     ids.add(id);
   }
 }
-function applyPatch(r: Round, json: string) {
+function applyPatch(deps: Pick<CommandDeps, "store">, r: Round, json: string) {
   let data: unknown;
   try {
     data = JSON.parse(json);
@@ -79,7 +79,8 @@ function applyPatch(r: Round, json: string) {
     delete r.dispositions[f.id];
   }
   for (const [id, reason] of Object.entries(dispositions ?? {})) {
-    if (!known.has(id)) refuseWith("unknown finding " + id, "record the finding first");
+    if (!known.has(id) && deps.store.reportByToken(r.captainId, id)?.taskId !== r.taskId)
+      refuseWith("unknown finding " + id, "record the finding first");
     r.dispositions[id] = { reason, round: r.round, head: r.currentSha };
   }
   r.acceptedDecisions.push(...(acceptedDecisions ?? []));
@@ -103,7 +104,7 @@ export function roundCommand(deps: CommandDeps, action: "show" | "update" | "res
             "after-ask": {
               type: "string" as const,
               description:
-                "Task decision ID answered Fix & check by the user after the final round update",
+                "Task decision ID answered Fix & check by the user after the final round update. Not needed when only the base moved forward and the head still merges into it",
             },
           }
         : {}),
@@ -137,7 +138,7 @@ export function roundCommand(deps: CommandDeps, action: "show" | "update" | "res
           } else if (action === "update") {
             if (options.head?.toLowerCase() !== r.currentSha)
               refuseWith("review head mismatch", "pass --head " + r.currentSha);
-            applyPatch(r, options.data ?? "");
+            applyPatch(deps, r, options.data ?? "");
           }
           if (action !== "show" && original !== JSON.stringify(r)) {
             r = deps.store.saveRound(r, deps.now());

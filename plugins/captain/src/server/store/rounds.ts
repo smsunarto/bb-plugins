@@ -27,8 +27,10 @@ export type Round = {
   reviewerThreadId: string;
   sourceReportCommentId: string | null;
   sourceReportToken: string | null;
+  /** The newest report handled when the round was last sent or rescoped. Later ones are new. */
   reportFloor: number;
   findings: Finding[];
+  // By finding ID, or by token for a report whose findings Captain could not count.
   // Legacy strings have no scope and cannot adjudicate a re-reported finding.
   dispositions: Record<string, string | { reason: string; round: number; head: string }>;
   acceptedDecisions: string[];

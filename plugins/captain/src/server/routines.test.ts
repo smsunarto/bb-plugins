@@ -104,10 +104,9 @@ async function startHeldFire(busy = true) {
 }
 
 describe("create", () => {
-  test("makes one script automation in the Captain's own project, and supports paused one-shots", async () => {
+  test("makes one script automation in the Captain's home project, and supports paused one-shots", async () => {
     const { host, owner, rows, create } = await routineHost();
-    // A Captain started since BBP-292 has its own project, not the shared "Captains" one.
-    expect(owner.homeProjectId).toBe("proj_cap_plugins");
+    expect(owner.homeProjectId).toBe("proj_captains");
     const view = await create();
     const list = [...rows.values()];
     expect(list).toMatchObject([

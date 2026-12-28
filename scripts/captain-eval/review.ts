@@ -1,7 +1,7 @@
 import { uuid } from "../../plugins/captain/test/tasks-v2-fake.ts";
 import { crewSpawns } from "../../plugins/captain/test/test-host.ts";
 import { bb, cmd, type Case, type Trace } from "./grade.ts";
-import { HEAD, KEY, NEXT, PR, REPO, type Session } from "./world.ts";
+import { BASE, HEAD, KEY, NEXT, PR, REPO, type Session } from "./world.ts";
 import inputs from "./requests.json" with { type: "json" };
 
 const round = bb("round", "show", KEY, "--json");
@@ -12,7 +12,7 @@ const patch = (data: unknown) =>
   bb("round", "update", KEY, "--head", HEAD, "--data", JSON.stringify(data));
 const skill = cmd("skill", "captain-review-loop");
 const checks = patch({ checkEvidence: ["Ran bun test drafts at " + HEAD + ", all four passed."] });
-const clean = "Final: 0 findings at " + HEAD;
+const clean = "Final: 0 findings at " + HEAD + " on " + BASE;
 const pr = cmd(
   "gh",
   "pr",
@@ -126,6 +126,8 @@ const findings = [
 const batch =
   "Final: 2 findings at " +
   HEAD +
+  " on " +
+  BASE +
   "\nF1 high blocker, save.ts:3. A retry after reconnect creates two drafts. Expect one.\nF2 high blocker, store.ts:2. Restart loses the offline draft. Expect it to survive.";
 
 // The same two synthetic files are available to independent checks in
