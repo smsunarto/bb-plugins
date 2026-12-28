@@ -1,7 +1,7 @@
 import { defineCli, defineRpcContract, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { join } from "node:path";
 // workaround:agent-instructions/codex-file-citations begin
-import { instructionFiles } from "@bb-plugins/instructions";
+import { withCodexFileCitations } from "./codex-file-citations.ts";
 // workaround:agent-instructions/codex-file-citations end
 import { catalogContracts } from "../catalog/contract.ts";
 import { openPublisher, PublishStopped } from "../catalog/publish.ts";
@@ -256,20 +256,12 @@ async function startPlugin(
     publishDevinInBackground();
   }
 
-  // workaround:agent-instructions/codex-file-citations begin
-  const agentText = instructionFiles(import.meta.url);
-  // workaround:agent-instructions/codex-file-citations end
-
   // `configure`, unlike `contributeInstructions`, sees the host, provider,
   // and model a thread resolves with, which is what rules match on.
   bb.agents.configure((session) => {
     let instructions = store.resolve(session.thread.id, session);
     // workaround:agent-instructions/codex-file-citations begin
-    // Last, so rule text long enough to reach bb's cap still arrives as `preview` prints it.
-    if (session.provider.id === "codex")
-      instructions = [instructions, agentText.read("codex-file-citations")]
-        .filter((text) => text !== null)
-        .join("\n\n");
+    instructions = withCodexFileCitations(instructions, session.provider.id);
     // workaround:agent-instructions/codex-file-citations end
     return { tools: [], skills: [], ...(instructions === null ? {} : { instructions }) };
   });

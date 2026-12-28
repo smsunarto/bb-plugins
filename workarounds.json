@@ -261,6 +261,7 @@
       "upstream": "https://github.com/get-bb/bb/issues/2933",
       "files": [
         "plugins/agent-instructions/instructions/codex-file-citations.md",
+        "plugins/agent-instructions/src/server/codex-file-citations.ts",
         "plugins/agent-instructions/src/server/codex-file-citations.test.ts"
       ],
       "probe": {

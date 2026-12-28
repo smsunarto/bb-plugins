@@ -110,7 +110,7 @@ test("editing a doc, rule, or skill directly on disk reaches publishing and agen
   await writeSourceFile(
     sourceDir,
     "rules/direct.md",
-    "---\nname: Direct rule\nenabled: true\nwhen:\n  providers:\n    - codex\n---\n\nDirect disk rule.\n",
+    "---\nname: Direct rule\nenabled: true\nwhen:\n  providers:\n    - claude-code\n---\n\nDirect disk rule.\n",
   );
   await writeSourceFile(
     sourceDir,
@@ -139,11 +139,11 @@ test("editing a doc, rule, or skill directly on disk reaches publishing and agen
     makePluginAgentConfigurationContext({
       thread: { id: "thr_disk" },
       host: { id: "host_1" },
-      provider: { id: "codex", model: "gpt-5" },
+      provider: { id: "claude-code", model: "claude-opus-5-5" },
       project: { id: "proj_personal" },
     }),
   );
-  assert.match(resolved.instructions ?? "", /^Direct disk rule\./);
+  assert.equal(resolved.instructions, "Direct disk rule.");
   assert.equal((await listing()).docs[0]?.id, "shared");
 });
 

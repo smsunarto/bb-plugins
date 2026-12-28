@@ -97,8 +97,12 @@ async function instructionsFor(harness: Harness, where: Where = {}) {
   );
   // workaround:agent-instructions/codex-file-citations begin
   // These tests are about rules; codex-file-citations.test.ts covers the text added after them.
-  if (resolved.instructions?.endsWith(CITATIONS))
-    return resolved.instructions.slice(0, -CITATIONS.length).trimEnd() || null;
+  // Only Codex gets that text, so it stays in the result for any other agent and fails the test.
+  if ((where.provider ?? "codex") === "codex" && resolved.instructions?.endsWith(CITATIONS))
+    return (
+      resolved.instructions.slice(0, resolved.instructions.length - CITATIONS.length).trimEnd() ||
+      null
+    );
   // workaround:agent-instructions/codex-file-citations end
   return resolved.instructions;
 }

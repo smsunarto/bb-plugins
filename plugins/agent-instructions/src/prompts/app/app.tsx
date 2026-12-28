@@ -421,7 +421,7 @@ function Notices(props: {
       {result !== null && result.reloadError === null && !changed && (
         <output>
           <Alert variant="success" role="none">
-            <AlertDescription>Saved. {plugin.name} reloaded with the new text.</AlertDescription>
+            <AlertDescription>Saved. {plugin.name} now uses the new text.</AlertDescription>
           </Alert>
         </output>
       )}

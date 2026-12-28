@@ -1,4 +1,5 @@
 import { expect, onTestFinished, test } from "bun:test";
+import { instructionFiles } from "@bb-plugins/instructions";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,9 +7,10 @@ import {
   createFakePluginHost,
   makePluginAgentConfigurationContext,
 } from "@get-bb/plugin-sdk/testing";
+import { withCodexFileCitations } from "./codex-file-citations.ts";
 import plugin from "./server.ts";
 
-const DIRECTIVE = ":codex-file-citation{";
+const CITATIONS = instructionFiles(import.meta.url).read("codex-file-citations");
 
 async function load(rules: { id: string; instructions: string }[] = []) {
   const dataDir = await mkdtemp(join(tmpdir(), "codex-citations-test-"));
@@ -32,16 +34,21 @@ async function load(rules: { id: string; instructions: string }[] = []) {
     ).instructions;
 }
 
-test("a Codex thread is told to link files instead of writing the directive", async () => {
+test("a Codex thread gets the citation text, which names the directive", async () => {
   const text = await (await load())("codex");
-  expect(text).toContain(DIRECTIVE);
-  expect(text).toContain("Never write that directive");
-  expect(text).toContain("[Report.pdf](/absolute/path/Report.pdf)");
+  expect(text).toBe(CITATIONS);
+  expect(text).toContain(":codex-file-citation{");
 });
 
 test("the text follows the user's rules", async () => {
   const text = await (await load([{ id: "mine", instructions: "My rule." }]))("codex");
-  expect(text).toStartWith("My rule.\n\n## File citations\n");
+  expect(text).toBe(`My rule.\n\n${CITATIONS}`);
+});
+
+test("a blanked file adds nothing", () => {
+  const blank = { read: () => "" };
+  expect(withCodexFileCitations("My rule.", "codex", blank)).toBe("My rule.");
+  expect(withCodexFileCitations(null, "codex", blank)).toBeNull();
 });
 
 test("other agents get only the user's rules", async () => {

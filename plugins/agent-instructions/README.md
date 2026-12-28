@@ -43,7 +43,7 @@ Open **Agent Instructions → Plugin prompts** in the bb nav rail. Each installe
 - **Prompts**: `instructions/*.md` files the plugin reads at runtime.
 - **Skills**: `skills/**/*.md`.
 
-**Save & reload** (⌘S) writes the file into the plugin's source directory and reloads the plugin, so new tool descriptions reach agents at once.
+**Save & reload** (⌘S) writes the file into the plugin's source directory and reloads the plugin, so new tool descriptions reach agents at once. Agent Instructions' own files are saved without a reload, because it reads them each time an agent starts.
 
 ### Limits
 
