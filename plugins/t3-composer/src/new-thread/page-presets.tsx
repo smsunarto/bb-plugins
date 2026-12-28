@@ -2,12 +2,12 @@ import { Button } from "@bb-plugins/ui/button";
 import { Icon } from "@bb-plugins/ui/icon";
 import { useIsCompactViewport } from "@bb-plugins/ui/hooks/use-compact-viewport";
 import { useEffect, useCallback, useRef, useState, type ReactNode, type RefObject } from "react";
-import type { PluginComposerApi, ComposerSelection } from "@get-bb/plugin-sdk/app";
-import { PopupComposer, PopupSelection } from "./overlay";
+import type { PluginComposerApi } from "@get-bb/plugin-sdk/app";
+import { PopupComposer, PopupSelection, type TrackSelection } from "./overlay";
 import type { Preset } from "./presets";
 
 type PickerEvents = {
-  track(selection: ComposerSelection): void;
+  track: TrackSelection;
 };
 export type PagePickerProps = {
   compact: boolean;
@@ -31,7 +31,10 @@ export function PagePresets({
   const events = useRef<PickerEvents>(null);
   const [Picker, setPicker] = useState<typeof import("./preset-picker").PagePicker | null>();
   const failed = Picker === null;
-  const track = useCallback((selection: ComposerSelection) => events.current?.track(selection), []);
+  const track = useCallback<TrackSelection>(
+    (composer, selection) => events.current?.track(composer, selection),
+    [],
+  );
   const [open, setOpen] = useState(false);
   if (!compact && open) setOpen(false);
   useEffect(() => {

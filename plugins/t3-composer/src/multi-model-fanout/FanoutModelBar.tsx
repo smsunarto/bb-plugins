@@ -1,10 +1,10 @@
-import { useCallback } from "react";
+import { useCallback, useContext } from "react";
 import type { ExperimentalComposerInput } from "@get-bb/plugin-sdk/app";
 import { Button } from "@bb-plugins/ui/button";
 import { Icon } from "@bb-plugins/ui/icon";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@bb-plugins/ui/tooltip";
 import { useComposerHandle } from "../composer-handle";
-import { applySelection } from "../composer-settings/apply-selection";
+import { applyPick, PopupPicksContext } from "../new-thread/saved-picks";
 import {
   clearFanoutTargets,
   removeFanoutTarget,
@@ -26,19 +26,20 @@ export function FanoutModelBar({ surface }: { surface: ExperimentalComposerInput
   const composer = useComposerHandle();
   const scopeKey = useFanoutScopeKey(composer.key);
   const targets = useFanoutTargets(scopeKey);
+  const popup = useContext(PopupPicksContext);
 
   const handleRemove = useCallback(
     (providerId: string, model: string) => {
       const { collapsedTo } = removeFanoutTarget(scopeKey, providerId, model);
       if (collapsedTo) {
-        void applySelection(composer, {
+        void applyPick(composer, popup, composer.selection, {
           providerId: collapsedTo.providerId,
           model: collapsedTo.model,
           reasoningLevel: collapsedTo.reasoningLevel,
         });
       }
     },
-    [composer, scopeKey],
+    [composer, popup, scopeKey],
   );
 
   const handleClear = useCallback(() => {

@@ -1,518 +1,429 @@
 import { beforeEach, expect, test } from "bun:test";
 import { installDom } from "@bb-plugins/testing";
 import { experimental_PluginRpcRefusal } from "@get-bb/plugin-sdk";
+import type { CatalogListing } from "../catalog/contract.ts";
+import type { LocalServer, McpServer } from "../mcp/contract.ts";
+import type { Preview } from "../preview/preview.ts";
 import { readOnlyRefusal } from "../shared/block.ts";
-import type { Rule } from "../shared/rules.ts";
+import type { Rule, RulesState } from "../shared/rules.ts";
 import type { Targets } from "../shared/targets.ts";
 
 // The DOM must exist before the SDK's render harness is evaluated.
 installDom();
 const { loadPluginApp, renderSlot } = await import("@get-bb/plugin-sdk/testing/app");
-const { act, fireEvent, waitFor } = await import("@testing-library/react");
+const { act, cleanup, fireEvent, waitFor, within } = await import("@testing-library/react");
+const { queryClient } = await import("./query.ts");
+const { resetDraftsForTest } = await import("./drafts.ts");
+const { setSourceMode } = await import("./text.tsx");
 
+const HOST = "host_desk";
+const SHA = "a".repeat(64);
 const targets: Targets = {
-  hosts: [
-    { id: "host_mac", name: "Build Mac" },
-    { id: "host_linux", name: "linux-builder" },
-  ],
+  hosts: [{ id: HOST, name: "Desk", connected: true, kind: "desktop", os: null }],
   providers: [
-    { id: "codex", name: "Codex" },
     { id: "claude-code", name: "Claude Code" },
+    { id: "codex", name: "Codex" },
   ],
-  projects: [{ id: "proj_bb", name: "bb-plugins" }],
+  projects: [{ id: "proj_shop", name: "shop" }],
 };
-
-const browser: Rule = {
-  id: "rule_a",
-  name: "Browser review",
+const rule = (id: string, name: string, more: Partial<Rule> = {}): Rule => ({
+  id,
+  name,
   enabled: true,
-  instructions: "Open the page in bb's browser.",
-  when: { hosts: ["host_mac"], providers: [], models: ["gpt-*"], projects: [] },
-};
+  instructions: `${name} text.`,
+  when: { hosts: [], providers: [], models: [], projects: [] },
+  ...more,
+});
+const server = (id: string, name: string): McpServer => ({
+  id,
+  slug: name.toLowerCase(),
+  name,
+  address: `https://${name.toLowerCase()}.example.com/mcp`,
+  enabled: true,
+  signedIn: false,
+  needsMoreAccess: false,
+  projectId: null,
+});
+const local = (name: string, more: Partial<LocalServer> = {}): LocalServer => ({
+  hostId: HOST,
+  key: `key_${name}`,
+  name,
+  agent: "claude-code",
+  agentName: "Claude Code",
+  path: "/home/me/.claude.json",
+  address: `https://${name}.example.com/mcp`,
+  serverKey: name,
+  needsValues: [],
+  reason: null,
+  connection: null,
+  ...more,
+});
 
-// The plugin's query cache and the rules draft are module-level. Each test starts
-// from an empty cache, and its server starts past every revision seen before,
-// because the draft only ever moves forward.
-let queryCache: { clear(): void; invalidateQueries(): Promise<void> } | undefined;
-beforeEach(() => queryCache?.clear());
-let startRevision = 0;
-
-/** A fake server: `stored` is what bb holds, and every save bumps its revision. */
-async function page(
-  saved: Rule[],
-  {
-    conflictAt,
-    reply,
-    fetched,
-    blocked,
-    readOnly,
-    refuseSaves,
-  }: {
-    conflictAt?: number;
-    reply?: Promise<void>;
-    fetched?: () => Promise<void>;
-    blocked?: string;
-    readOnly?: boolean;
-    /** Saves throw this, and the store turns read-only, as a restore block raised meanwhile. */
-    refuseSaves?: string;
-  } = {},
-) {
-  const app = await loadPluginApp(() => import("./app.tsx"));
-  queryCache ??= (await import("./query.ts")).queryClient;
-  expect(app.settingsSections).toHaveLength(0);
-  const panel = app.navPanels[0];
-  if (!panel) throw new Error("app.tsx registers one navigation page");
-  expect(panel.path).toBe("instructions");
-  startRevision += 100;
-  const server: { revision: number; rules: Rule[]; blocked?: string; readOnly?: boolean } = {
-    revision: startRevision,
-    rules: saved,
-    ...(blocked === undefined ? {} : { blocked }),
-    ...(readOnly === undefined ? {} : { readOnly }),
+/** What bb holds. A test changes it, then tells the page as the server would. */
+function world() {
+  return {
+    rules: { revision: 1, rules: [rule("release", "Release checks"), rule("voice", "Voice")] },
+    catalog: {
+      revision: 1,
+      sourcePath: "/data/source",
+      conflicts: [],
+      unreadable: [],
+      docs: [{ id: "shared", name: "shared", enabled: true, characters: 12, sha256: SHA }],
+      skills: [
+        {
+          name: "changelog",
+          description: "Write the changelog.",
+          enabled: true,
+          treeSha: SHA,
+          files: ["SKILL.md", "references/tone.md"].map((path) => ({
+            path,
+            executable: false,
+            size: 10,
+            text: true,
+          })),
+        },
+      ],
+      deleted: [],
+      published: null,
+    } as CatalogListing,
+    servers: [] as McpServer[],
+    health: {} as Record<string, "ok" | "sign-in" | "unreachable">,
+    found: [] as LocalServer[],
+    preview: { sections: [], notRead: [] } as Preview,
   };
-  const saves: Rule[][] = [];
-  const rpc = {
-    rules: async () => {
-      const stored = { ...server };
-      await fetched?.();
-      return stored;
-    },
+}
+type World = ReturnType<typeof world>;
+
+const loaded = loadPluginApp(() => import("./app.tsx"));
+
+function handlers(state: World) {
+  const current = (): RulesState => state.rules;
+  return {
+    rules: async () => current(),
+    catalog: async () => state.catalog,
+    catalogShadows: async () => ({ checked: true, shadows: [] }),
     targets: async () => targets,
-    saveRules: async (input: unknown) => {
-      const { rules, revision } = input as { rules: Rule[]; revision: number };
-      if (refuseSaves !== undefined) {
-        saves.push(rules);
-        server.blocked = refuseSaves;
-        server.readOnly = true;
-        // What the store throws while edits are refused.
-        throw new experimental_PluginRpcRefusal(readOnlyRefusal(refuseSaves));
-      }
-      if (conflictAt !== undefined && saves.length === conflictAt) {
-        server.revision += 1;
-        server.rules = [...server.rules, { ...browser, id: "rule_cli", name: "From the CLI" }];
-      }
-      saves.push(rules);
-      // The server commits at once. `reply` only delays the response.
-      if (revision !== server.revision) {
-        const refused = { ...server, saved: false };
-        await reply;
-        return refused;
-      }
-      server.revision += 1;
-      server.rules = rules;
-      const stored = { ...server, saved: true };
-      await reply;
-      return stored;
+    models: async ({ provider }: { provider: string }) => ({
+      models:
+        provider === "claude-code"
+          ? [
+              { id: "claude-opus-5-6", name: "Opus 5.6" },
+              { id: "claude-opus-5-5", name: "Opus 5.5" },
+            ]
+          : [],
+    }),
+    documentSources: async () => ({ projects: [] }),
+    plugins: async () => ({
+      plugins: [
+        {
+          id: "mentions",
+          name: "Mentions",
+          status: "running",
+          readOnly: null,
+          tools: [],
+          files: [{ path: "instructions/note.md", kind: "prompt", tool: null, chars: 20 }],
+        },
+      ],
+    }),
+    file: async () => ({
+      content: "Look at {{name}}.\n",
+      placeholders: ["name"],
+      maxChars: null,
+    }),
+    preview: async () => state.preview,
+    duplicateLines: async () => ({ lines: [] }),
+    mcpServers: async () => ({ unavailable: null, servers: state.servers }),
+    mcpMachines: async () => [{ id: HOST, name: "Desk", connected: true }],
+    mcpHealth: async ({ connection }: { connection: string }) => ({
+      state: state.health[connection] ?? "ok",
+      message: null,
+    }),
+    mcpTools: async () => ({ tools: [] }),
+    mcpScan: async () => ({ hostId: HOST, found: state.found, unreadable: [] }),
+    mcpRemoveCopies: async () => {
+      state.found = [];
+      return { removed: 1, failed: [] };
+    },
+    mcpMove: async () => ({ outcome: "moved", connection: "new", message: null, next: null }),
+    changeRule: async (change: { op: string; previous: Rule | null; rule?: Rule }) => {
+      const stored = state.rules.rules.find(({ id }) => id === change.previous?.id);
+      if (JSON.stringify(stored) !== JSON.stringify(change.previous ?? undefined))
+        return { ...current(), outcome: "conflict" };
+      const others = state.rules.rules.filter(({ id }) => id !== change.previous?.id);
+      state.rules = {
+        revision: state.rules.revision + 1,
+        rules: change.rule === undefined ? others : [change.rule, ...others],
+      };
+      return { ...current(), outcome: "saved" };
     },
   };
-  const open = async (subPath = "global/rules") => {
-    const slot = renderSlot(panel, { subPath }, { rpc });
-    await slot.findByRole("button", { name: "Add rule" });
-    return slot;
-  };
-  return { slot: await open(), open, saves, server };
 }
 
-test("a saved rule shows its scope by name", async () => {
-  const { slot } = await page([browser]);
-  expect(slot.getByRole("button", { name: "Scope: Build Mac · gpt-*" }).textContent).toBe(
-    "Build Mac · gpt-*",
-  );
-  expect(
-    sourceTextbox(await slot.findByRole("textbox", { name: "Browser review instructions" })),
-  ).toHaveProperty("value", "Open the page in bb's browser.");
-  slot.unmount();
+async function open(
+  subPath: string,
+  state: World = world(),
+  overrides: Record<string, unknown> = {},
+) {
+  const panel = (await loaded).navPanels[0]!;
+  const rpc = { ...handlers(state), ...overrides };
+  const slot = renderSlot(panel, { subPath }, { rpc: rpc as never });
+  const Page = panel.component;
+  return {
+    slot,
+    state,
+    calls: (method: string) =>
+      slot.rpcCalls.filter((call) => call.method === method).map((call) => call.input as never),
+    /** Where the plugin last asked bb to go. */
+    asked: () => JSON.stringify(slot.navigateCalls.at(-1) ?? null),
+    show: (next: string) => slot.rerender(<Page subPath={next} />),
+  };
+}
+const type = (box: HTMLElement, value: string) => fireEvent.change(box, { target: { value } });
+const editor = (slot: { findByRole: (role: string, by: object) => Promise<HTMLElement> }) =>
+  slot.findByRole("textbox", { name: "What it says" });
+
+beforeEach(() => {
+  cleanup();
+  queryClient.clear();
+  resetDraftsForTest();
+  setSourceMode(true);
 });
 
-test("the rules page shows the rules and says when publishing is blocked", async () => {
-  const { slot } = await page([browser], {
-    blocked: "Leftover backup folder(s) sit beside source/.",
-  });
-  await slot.findByText("Publishing and mirror sync are blocked");
-  slot.getByText("Leftover backup folder(s) sit beside source/.");
-  // A non-read-only block still accepts edits, so the editor stays live.
-  expect(slot.getByRole("button", { name: "Add rule" })).toHaveProperty("disabled", false);
-  expect(await slot.findByRole("textbox", { name: "Browser review instructions" })).toBeTruthy();
-  slot.unmount();
-});
-
-test("a read-only store disables every rule control and says so", async () => {
-  const { slot } = await page([browser], {
-    blocked: "Leftover backup folder(s) sit beside source/. Confirm source/ and reload.",
-    readOnly: true,
-  });
-  await slot.findByText("Read-only: edits, publishing, and mirror sync are blocked");
-  expect(slot.getByRole("button", { name: "Add rule" })).toHaveProperty("disabled", true);
-  expect(slot.getByRole("switch", { name: "Browser review enabled" })).toHaveProperty(
-    "disabled",
-    true,
-  );
-  expect(slot.getByRole("textbox", { name: "Rule name" })).toHaveProperty("disabled", true);
-  expect(slot.getByRole("button", { name: "Delete Browser review" })).toHaveProperty(
-    "disabled",
-    true,
-  );
-  fireEvent.click(slot.getByRole("button", { name: /^Scope:/ }));
-  expect(slot.getByRole("button", { name: "Any provider" })).toHaveProperty("disabled", true);
-  expect(slot.getByRole("button", { name: "Claude Code" })).toHaveProperty("disabled", true);
-  expect(slot.getByRole("textbox", { name: "Model" })).toHaveProperty("disabled", true);
-  expect(
-    sourceTextbox(await slot.findByRole("textbox", { name: "Browser review instructions" })),
-  ).toHaveProperty("readOnly", true);
-  expect(slot.getByText("Read-only")).toBeTruthy();
-  slot.unmount();
-});
-
-test("a save refused because the store turned read-only reverts the edit and says why", async () => {
-  const { slot, saves, open } = await page([browser], {
-    refuseSaves: "Leftover backup folder(s) sit beside source/. Reload after resolving.",
-  });
-  const { queryClient } = await import("./query.ts");
-  const { queryKey } = await import("./rpc.ts");
-  queryClient.setQueryData(queryKey("catalog"), { revision: 1 });
-  const toggle = slot.getByRole("switch", { name: "Browser review enabled" });
-  fireEvent.click(toggle);
-  await waitFor(() => expect(saves).toHaveLength(1), { timeout: 2000 });
-  const alert = await slot.findByText("Not saved: read-only. Showing the stored rules.");
-  // The notice takes focus, so a phone scrolled down to the rule is brought to it.
-  expect(document.activeElement).toBe(alert.closest("[role=alert]"));
-  // The catalog shares the block, so its views refetch too.
-  expect(queryClient.getQueryState(queryKey("catalog"))?.isInvalidated).toBe(true);
-  // The reason stays in the banner, and the status beside Add rule says it too.
-  expect(alert.textContent).not.toContain("Leftover backup");
-  expect(slot.getByRole("status").textContent).toBe("Not saved: read-only.");
-  await waitFor(() =>
-    expect(slot.getByRole("switch", { name: "Browser review enabled" })).toHaveProperty(
-      "disabled",
-      true,
-    ),
-  );
-  expect(
-    slot.getByRole("switch", { name: "Browser review enabled" }).getAttribute("aria-checked"),
-  ).toBe("true");
-  // Coming back to the page shows the notice again without moving focus to it.
-  slot.unmount();
-  const again = await open();
-  const shown = await again.findByText("Not saved: read-only. Showing the stored rules.");
-  expect(document.activeElement).not.toBe(shown.closest("[role=alert]"));
-  again.unmount();
-});
-
-test("a rules refusal gives focus to Add rule once the block clears", async () => {
-  const { slot, saves, server } = await page([browser], {
-    refuseSaves:
-      "Leftover backup folder(s) sit beside source/ in /data/plugins/agent-instructions (.source-backup-aaaaaa).",
-  });
-  fireEvent.click(slot.getByRole("switch", { name: "Browser review enabled" }));
-  await waitFor(() => expect(saves).toHaveLength(1), { timeout: 2000 });
-  const notice = (await slot.findByText("Not saved: read-only. Showing the stored rules.")).closest(
-    "[role=alert]",
-  );
-  expect(document.activeElement).toBe(notice);
-  await waitFor(() =>
-    expect(slot.getByRole("button", { name: "Add rule" })).toHaveProperty("disabled", true),
-  );
-
-  await act(() => new Promise((r) => setTimeout(r, 5)));
-  delete server.blocked;
-  delete server.readOnly;
-  await act(() => queryCache!.invalidateQueries());
-  await waitFor(() =>
-    expect(slot.queryByText("Not saved: read-only. Showing the stored rules.")).toBeNull(),
-  );
-  expect(document.activeElement).toBe(slot.getByRole("button", { name: "Add rule" }));
-  slot.unmount();
-});
-
-test("a refetch that fails after a refusal keeps the rules read-only until one succeeds", async () => {
-  let failing = false;
-  let failed = 0;
-  const { slot, saves, server } = await page([browser], {
-    refuseSaves:
-      "Leftover backup folder(s) sit beside source/ in /data/plugins/agent-instructions (.source-backup-aaaaaa).",
-    fetched: async () => {
-      if (!failing) return;
-      failed += 1;
-      throw new Error("offline");
-    },
-  });
-  failing = true;
-  fireEvent.click(slot.getByRole("switch", { name: "Browser review enabled" }));
-  await waitFor(() => expect(saves).toHaveLength(1), { timeout: 2000 });
-  // The refetch after the refusal fails, retry included, leaving only the cached state from
-  // before the block; the draft takes that in and stays read-only.
-  const { queryClient } = await import("./query.ts");
-  await waitFor(() => expect(queryClient.getQueryState(["rules"])?.status).toBe("error"), {
-    timeout: 5000,
-  });
-  expect(failed).toBeGreaterThan(0);
-  await act(() => new Promise((r) => setTimeout(r, 20)));
-  // The page shows the fetch error in place of the editor, so read the draft it will show.
-  const { rulesDraftSnapshotForTest } = await import("./rules.tsx");
-  expect(rulesDraftSnapshotForTest()).toMatchObject({ refused: true, block: { readOnly: true } });
-
-  // The block lifts with the rules unchanged; the next fetch that succeeds re-enables editing.
-  failing = false;
-  delete server.blocked;
-  delete server.readOnly;
-  await act(() => queryCache!.invalidateQueries());
-  await waitFor(() =>
-    expect(slot.getByRole("switch", { name: "Browser review enabled" })).toHaveProperty(
-      "disabled",
-      false,
-    ),
-  );
-  expect(slot.queryByText("Not saved: read-only. Showing the stored rules.")).toBeNull();
-  slot.unmount();
-});
-
-test("editing a second rule keeps the first edit and deleting a third saves both", async () => {
-  const { slot, server } = await page([
-    browser,
-    { ...browser, id: "rule_b", name: "Second" },
-    { ...browser, id: "rule_c", name: "Third" },
+test("an edit waits for Save, which sends only that rule", async () => {
+  const { slot, calls } = await open("rules/release");
+  const box = await editor(slot);
+  expect(slot.queryByRole("button", { name: "Save" })).toBeNull();
+  type(box, "Tag it twice.");
+  expect(calls("changeRule")).toEqual([]);
+  fireEvent.click(slot.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(slot.queryByRole("button", { name: "Save" })).toBeNull());
+  expect(calls("changeRule")).toEqual([
+    {
+      op: "save",
+      previous: rule("release", "Release checks"),
+      rule: rule("release", "Release checks", { instructions: "Tag it twice." }),
+    } as never,
   ]);
-  try {
-    const inputs = slot.getAllByRole("textbox", { name: "Rule name" });
-    fireEvent.change(inputs[0]!, { target: { value: "First edit" } });
-    fireEvent.change(inputs[1]!, { target: { value: "Second edit" } });
-    fireEvent.click(slot.getByRole("button", { name: "Delete Third" }));
-    fireEvent.click(await slot.findByRole("button", { name: "Delete" }));
-    expect(names(slot)).toEqual(["First edit", "Second edit"]);
-    await waitFor(
-      () => expect(server.rules.map((rule) => rule.name)).toEqual(["First edit", "Second edit"]),
-      { timeout: 3000 },
-    );
-  } finally {
-    slot.unmount();
-  }
+  expect((await editor(slot)) as HTMLTextAreaElement).toHaveProperty("value", "Tag it twice.");
 });
 
-test("the block notice stays after an autosave", async () => {
-  const { slot, saves } = await page([browser], {
-    blocked:
-      "source/ sits beside data.db, so boot cannot confirm source/ holds the complete catalog.",
-  });
-  await slot.findByText("Publishing and mirror sync are blocked");
-  fireEvent.change(slot.getByRole("textbox", { name: "Rule name" }), {
-    target: { value: "Renamed" },
-  });
-  await waitFor(() => expect(saves).toHaveLength(1), { timeout: 2000 });
-  await act(() => new Promise((r) => setTimeout(r, 50)));
-  expect(slot.getByText("Publishing and mirror sync are blocked")).toBeTruthy();
-  slot.unmount();
+test("typing back to the saved text leaves nothing unsaved", async () => {
+  const { slot } = await open("rules/release");
+  const box = await editor(slot);
+  type(box, "Other.");
+  expect(slot.getByRole("button", { name: "Save" })).toBeTruthy();
+  type(box, "Release checks text.");
+  expect(slot.queryByRole("button", { name: "Save" })).toBeNull();
 });
 
-test("scoping a rule to a provider autosaves it", async () => {
-  const { slot, saves } = await page([browser]);
-  fireEvent.click(slot.getByRole("button", { name: "Scope: Build Mac · gpt-*" }));
-  await act(async () => {
-    fireEvent.click(slot.getByRole("button", { name: "Claude Code" }));
+test("moving to another page of the plugin asks, and keeps the text unless it is discarded", async () => {
+  const { slot, show, asked } = await open("rules/release");
+  type(await editor(slot), "Unsaved.");
+  // The browser's Back changes the page without asking first.
+  show("rules");
+  const dialog = await slot.findByRole("alertdialog", {
+    name: "Discard changes to Release checks?",
   });
-  await waitFor(() => expect(saves).toHaveLength(1), { timeout: 2000 });
-  expect(saves[0]?.[0]?.when).toEqual({
-    hosts: ["host_mac"],
-    providers: ["claude-code"],
-    models: ["gpt-*"],
-    projects: [],
-  });
-  expect(slot.getByRole("status").textContent).toBe("Saved");
-  slot.unmount();
-});
-
-test("a new rule applies everywhere until scoped", async () => {
-  const { slot, saves } = await page([]);
-  expect(slot.getByText("No rules yet. A rule with no scope applies to every agent.")).toBeTruthy();
-  fireEvent.click(slot.getByRole("button", { name: "Add rule" }));
-  expect(slot.getByRole("button", { name: "Scope: Always" }).getAttribute("aria-expanded")).toBe(
-    "true",
+  fireEvent.click(within(dialog).getByRole("button", { name: "Keep editing" }));
+  expect(asked()).toContain("rules/release");
+  show("rules/release");
+  expect((await editor(slot)) as HTMLTextAreaElement).toHaveProperty("value", "Unsaved.");
+  show("rules");
+  fireEvent.click(await slot.findByRole("button", { name: "Discard" }));
+  show("rules/release");
+  expect((await editor(slot)) as HTMLTextAreaElement).toHaveProperty(
+    "value",
+    "Release checks text.",
   );
-  expect(slot.getByRole("button", { name: "Any machine" }).getAttribute("aria-pressed")).toBe(
-    "true",
-  );
-  await waitFor(() => expect(saves).toHaveLength(1), { timeout: 2000 });
-  expect(saves[0]?.[0]).toMatchObject({
-    enabled: true,
-    instructions: "",
-    when: {
-      hosts: [],
-      providers: [],
-      models: [],
-      projects: [],
+});
+
+test("leaving the plugin with unsaved text brings the page back with the question", async () => {
+  const first = await open("rules/release");
+  type(await editor(first.slot), "Unsaved.");
+  first.slot.unmount();
+  await waitFor(() => expect(first.asked()).toContain("rules/release"));
+  const { slot } = await open("rules/release", first.state);
+  expect(
+    await slot.findByRole("alertdialog", { name: "Discard changes to Release checks?" }),
+  ).toBeTruthy();
+});
+
+test("leaving without unsaved text goes through", async () => {
+  const first = await open("rules/release");
+  await editor(first.slot);
+  first.slot.unmount();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(first.slot.navigateCalls).toEqual([]);
+});
+
+test("a change made elsewhere is never overwritten without asking", async () => {
+  const { slot, state, calls } = await open("rules/release");
+  type(await editor(slot), "Mine.");
+  const theirs = rule("release", "Release checks", { instructions: "Theirs." });
+  state.rules = { revision: 2, rules: [theirs, state.rules.rules[1]!] };
+  await slot.emitRealtime("sourceChanged", { revision: 1, rulesRevision: 2 });
+  await slot.findByText(/changed .*after you started editing/);
+  fireEvent.click(slot.getByRole("button", { name: "Overwrite with mine" }));
+  await waitFor(() => expect(calls("changeRule")).toHaveLength(1));
+  expect(calls("changeRule")[0]).toMatchObject({
+    previous: theirs,
+    rule: { instructions: "Mine." },
+  });
+});
+
+test("a refused save keeps the text and says why", async () => {
+  const { slot } = await open("rules/release", world(), {
+    changeRule: async () => {
+      throw new experimental_PluginRpcRefusal(readOnlyRefusal("Backup folder found."));
     },
   });
-  slot.unmount();
+  type(await editor(slot), "Mine.");
+  fireEvent.click(slot.getByRole("button", { name: "Save" }));
+  await slot.findByText(/could not be saved|not saved|can't be saved/i);
+  expect((await editor(slot)) as HTMLTextAreaElement).toHaveProperty("value", "Mine.");
+  expect(slot.getByRole("button", { name: "Save" })).toBeTruthy();
 });
 
-test("a save refused for a stale revision offers to discard or overwrite", async () => {
-  const { slot, saves, server } = await page([browser], { conflictAt: 0 });
-  fireEvent.change(sourceTextbox(slot.getByRole("textbox", { name: "Rule name" })), {
-    target: { value: "Renamed" },
+test("a model is picked by family or by version, never as a pattern", async () => {
+  const { slot, calls } = await open("rules/release");
+  await editor(slot);
+  const models = slot.getByRole("combobox", { name: "Models" });
+  fireEvent.focus(models);
+  await waitFor(() => {
+    type(models, "op");
+    expect(slot.getAllByRole("option").map((option) => option.textContent)).toEqual([
+      "OpusEvery version",
+      "Opus 5.6",
+      "Opus 5.5",
+    ]);
   });
-  const alert = await slot.findByText("Rules changed elsewhere since this page loaded.");
-  expect(alert).toBeTruthy();
-  expect(server.rules.map((rule) => rule.name)).toEqual(["Browser review", "From the CLI"]);
-
-  fireEvent.click(slot.getByRole("button", { name: "Discard my edits" }));
-  expect(
-    slot
-      .getAllByRole("textbox", { name: "Rule name" })
-      .map((input) => (input as HTMLInputElement).value),
-  ).toEqual(["Browser review", "From the CLI"]);
-  expect(slot.getByRole("status").textContent).toBe("Saved");
-  expect(saves).toHaveLength(1);
-  slot.unmount();
+  fireEvent.keyDown(models, { key: "Enter" });
+  fireEvent.click(slot.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(calls("changeRule")).toHaveLength(1));
+  expect(calls("changeRule")[0]).toMatchObject({ rule: { when: { models: ["opus"] } } });
+  type(models, "claude-*");
+  expect(slot.queryAllByRole("option")).toEqual([]);
 });
 
-test("leaving the page saves an edit still waiting for its pause", async () => {
-  const { slot, saves } = await page([browser]);
-  fireEvent.change(sourceTextbox(slot.getByRole("textbox", { name: "Rule name" })), {
-    target: { value: "Renamed" },
-  });
-  expect(slot.getByRole("status").textContent).toBe("Saving…");
-  slot.unmount();
-  await waitFor(() => expect(saves).toHaveLength(1));
-  expect(saves[0]?.[0]?.name).toBe("Renamed");
-});
-
-function deferred() {
-  let release!: () => void;
-  const promise = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  return { promise, release };
-}
-
-function names(slot: Awaited<ReturnType<typeof page>>["slot"]) {
-  return slot
-    .getAllByRole("textbox", { name: "Rule name" })
-    .map((input) => (input as HTMLInputElement).value);
-}
-
-function rename(slot: Awaited<ReturnType<typeof page>>["slot"], name: string) {
-  fireEvent.change(slot.getAllByRole("textbox", { name: "Rule name" })[0]!, {
-    target: { value: name },
-  });
-}
-
-test("leaving during a save still stores the edit made after it", async () => {
-  const reply = deferred();
-  const { slot, saves, server } = await page([browser], { reply: reply.promise });
-  rename(slot, "First");
-  await waitFor(() => expect(saves).toHaveLength(1), { timeout: 2000 });
-  rename(slot, "Second");
-  slot.unmount();
-  reply.release();
-  await waitFor(() => expect(saves).toHaveLength(2));
-  expect(server.rules.map((rule) => rule.name)).toEqual(["Second"]);
-});
-
-test("a late save response does not hide rules stored after it", async () => {
-  const reply = deferred();
-  const { slot, saves, server } = await page([browser], { reply: reply.promise });
-  rename(slot, "Mine");
-  await waitFor(() => expect(saves).toHaveLength(1), { timeout: 2000 });
-  // Another writer stores a newer revision and the page refetches it before the reply lands.
-  server.revision += 1;
-  server.rules = [...server.rules, { ...browser, id: "rule_cli", name: "From the CLI" }];
-  await act(() => queryCache!.invalidateQueries());
-  reply.release();
-  await waitFor(() =>
-    expect(
-      slot
-        .getAllByRole("textbox", { name: "Rule name" })
-        .map((input) => (input as HTMLInputElement).value),
-    ).toEqual(["Mine", "From the CLI"]),
+test("the sidebar counts what needs attention and marks what is set up twice", async () => {
+  const state = world();
+  state.servers = [server("con_docs", "Docs"), server("con_wiki", "Wiki")];
+  state.health = { con_wiki: "sign-in" };
+  state.found = [local("docs", { connection: "docs" }), local("notes"), local("maps")];
+  state.catalog.unreadable = [{ path: "rules/old.md", error: "name a model, not a pattern" }];
+  const panel = (await loaded).navPanels[0]!;
+  const slot = renderSlot(
+    { ...panel, component: panel.experimental_sidebar! },
+    { subPath: "" },
+    { rpc: handlers(state) as never },
   );
-  expect(slot.getByRole("status").textContent).toBe("Saved");
-  slot.unmount();
-});
-
-test("a save refused after leaving the page is offered again on return", async () => {
-  const { slot, open, saves, server } = await page([browser], { conflictAt: 0 });
-  rename(slot, "Mine");
-  slot.unmount();
-  await waitFor(() => expect(saves).toHaveLength(1), { timeout: 2000 });
-  expect(server.rules.map((rule) => rule.name)).toEqual(["Browser review", "From the CLI"]);
-
-  const again = await open();
-  await again.findByText("Rules changed elsewhere since this page loaded.");
-  expect(names(again)).toEqual(["Mine"]);
-  fireEvent.click(again.getByRole("button", { name: "Discard my edits" }));
-  expect(names(again)).toEqual(["Browser review", "From the CLI"]);
-  again.unmount();
-});
-
-test("overwriting and leaving at once still stores my rules", async () => {
-  const { slot, saves, server } = await page([browser], { conflictAt: 0 });
-  rename(slot, "Mine");
-  await slot.findByText("Rules changed elsewhere since this page loaded.");
-  fireEvent.click(slot.getByRole("button", { name: "Overwrite with mine" }));
-  slot.unmount();
-  await waitFor(() => expect(saves).toHaveLength(2), { timeout: 2000 });
-  expect(server.rules.map((rule) => rule.name)).toEqual(["Mine"]);
-});
-
-test("an edit after taking in a newer revision saves on that revision", async () => {
-  const { slot, saves, server } = await page([browser]);
-  rename(slot, "One");
-  await waitFor(() => expect(saves).toHaveLength(1), { timeout: 2000 });
-  server.revision += 4;
-  server.rules = [...server.rules, { ...browser, id: "rule_cli", name: "From the CLI" }];
-  await act(() => queryCache!.invalidateQueries());
-  await waitFor(() => expect(names(slot)).toEqual(["One", "From the CLI"]));
-  rename(slot, "Two");
-  slot.unmount();
-  await waitFor(() => expect(saves).toHaveLength(2), { timeout: 2000 });
-  expect(server.rules.map((rule) => rule.name)).toEqual(["Two", "From the CLI"]);
-});
-
-test("reopening never shows a fetch older than the last save", async () => {
-  let gate: Promise<void> | undefined;
-  const { slot, open, saves } = await page([browser], {
-    fetched: () => gate ?? Promise.resolve(),
-  });
-  const slowFetch = deferred();
-  gate = slowFetch.promise;
-  // A refetch reads the stored rules, then answers only after the save below.
-  void queryCache!.invalidateQueries();
-  gate = undefined;
-  rename(slot, "Mine");
-  await waitFor(() => expect(slot.getByRole("status").textContent).toBe("Saved"), {
-    timeout: 2000,
-  });
-  expect(saves).toHaveLength(1);
-  await act(async () => slowFetch.release());
-  expect(names(slot)).toEqual(["Mine"]);
-  slot.unmount();
-
-  const again = await open();
-  expect(names(again)).toEqual(["Mine"]);
-  expect(again.getByRole("status").textContent).toBe("Saved");
-  again.unmount();
-});
-
-// These draft/save tests explicitly exercise the optional source mode.
-function sourceTextbox(element: HTMLElement): HTMLElement {
-  if (!element.matches(".tiptap")) return element;
-  const wrapper = element.closest(".bb-markdown-editor");
-  const button = [...(wrapper?.querySelectorAll("button") ?? [])].find(
-    (candidate) => candidate.textContent === "Markdown source",
+  await slot.findByRole("img", { name: "Signed out" });
+  await slot.findByRole("img", { name: "Also in an agent's own settings" });
+  expect((await slot.findByRole("link", { name: "Move 2 to bb" })).getAttribute("href")).toContain(
+    "mcp/move",
   );
-  if (!button) throw new Error("Markdown editor has no source control");
-  fireEvent.click(button);
-  const source = wrapper?.querySelector<HTMLElement>("textarea[data-markdown-source]");
-  if (!source) throw new Error("Source mode did not open");
-  return source;
-}
+  const attention = slot.getByRole("link", { name: /^Needs attention/ });
+  expect(attention.closest("li, div")?.parentElement?.textContent).toContain("2");
+});
 
-test("opening a rule from the Global sidebar marks its card", async () => {
-  const other: Rule = { ...browser, id: "rule_b", name: "Other" };
-  const { slot, open } = await page([browser, other]);
-  slot.unmount();
-  const marked = await open("global/rules/rule_b");
-  expect(marked.container.querySelector("[aria-current]")?.getAttribute("data-rule")).toBe(
-    "rule_b",
+test("a rule file nothing can read is named, with the reason", async () => {
+  const state = world();
+  state.catalog.unreadable = [{ path: "rules/old.md", error: "name a model, not a pattern" }];
+  const { slot } = await open("attention", state);
+  await slot.findByText("rules/old.md can't be read, so no agent follows it.");
+  fireEvent.click(slot.getByRole("button", { name: "Details" }));
+  await slot.findByText("name a model, not a pattern");
+});
+
+test("a spare MCP copy can go only while bb's own answers", async () => {
+  const state = world();
+  state.servers = [server("con_docs", "Docs"), server("con_wiki", "Wiki")];
+  state.health = { con_wiki: "sign-in" };
+  state.found = [local("docs", { connection: "docs" }), local("wiki", { connection: "wiki" })];
+  const { slot, calls } = await open("duplicates", state);
+  const remove = await slot.findByRole("button", { name: "Remove the copy of Docs" });
+  await waitFor(() => expect(remove).toHaveProperty("disabled", false));
+  expect(slot.queryByRole("button", { name: "Remove the copy of Wiki" })).toBeNull();
+  expect(slot.getByRole("button", { name: "Sign in" })).toBeTruthy();
+  fireEvent.click(remove);
+  await waitFor(() => expect(calls("mcpRemoveCopies")).toHaveLength(1));
+  expect(calls("mcpRemoveCopies")).toEqual([
+    { connection: "docs", places: [{ hostId: HOST, key: "key_docs" }] } as never,
+  ]);
+});
+
+test("moving a server asks for a value bb must be given, and sends it nowhere else", async () => {
+  const state = world();
+  state.found = [local("metrics", { needsValues: ["Authorization"] })];
+  const { slot, calls } = await open("mcp/move", state);
+  fireEvent.click(await slot.findByRole("button", { name: "Move 1 to bb" }));
+  const field = await slot.findByLabelText("Authorization");
+  expect(field).toHaveProperty("type", "password");
+  expect(calls("mcpMove")).toEqual([]);
+  type(field, "Bearer made-up");
+  fireEvent.click(slot.getByRole("button", { name: "Move to bb" }));
+  await waitFor(() => expect(calls("mcpMove")).toHaveLength(1));
+  expect(calls("mcpMove")).toEqual([
+    {
+      places: [{ hostId: HOST, key: "key_metrics" }],
+      values: { Authorization: "Bearer made-up" },
+    } as never,
+  ]);
+  const others = slot.rpcCalls.filter(({ method }) => method !== "mcpMove");
+  expect(JSON.stringify(others)).not.toContain("made-up");
+});
+
+test("Preview shows each part in order and what is left out", async () => {
+  const state = world();
+  state.preview = {
+    sections: [
+      {
+        id: "rules",
+        title: "Rules",
+        raw: "Release checks text.",
+        items: [
+          {
+            id: "release",
+            name: "Release checks",
+            text: "Release checks text.",
+            subPath: "rules/release",
+            when: null,
+          },
+        ],
+        note: null,
+      },
+    ],
+    notRead: [{ id: "voice", name: "Voice", subPath: "rules/voice", why: "provider", when: null }],
+  };
+  const { slot, calls } = await open("preview", state);
+  await slot.findByRole("heading", { name: "Release checks" });
+  expect(slot.getByText("Not read")).toBeTruthy();
+  expect(slot.getAllByText("Voice").length).toBeGreaterThan(0);
+  expect(slot.getByRole("link", { name: "Open Release checks" }).getAttribute("href")).toContain(
+    "rules/release",
   );
-  marked.unmount();
+  expect(calls("preview")[0]).toMatchObject({ provider: "claude-code", hostId: HOST });
+});
+
+test("deleting one skill file or rule never waits on the other pages", async () => {
+  const { slot } = await open("rules");
+  await slot.findByText("Release checks");
+  await act(async () => {
+    fireEvent.click(slot.getByRole("checkbox", { name: /Release checks/ }));
+  });
+  expect(slot.getByText("1 rule selected")).toBeTruthy();
+  fireEvent.click(slot.getByRole("button", { name: "Delete" }));
+  await waitFor(() => expect(slot.queryByText("Release checks")).toBeNull());
+  expect(slot.getByText("Voice")).toBeTruthy();
+});
+
+test("a plugin prompt can't be saved without the placeholders its code fills", async () => {
+  const { slot, calls } = await open("plugins/mentions/file/instructions/note.md");
+  type(await slot.findByRole("textbox", { name: "note.md" }), "Look.");
+  expect(slot.getByText(/^Missing/).textContent).toContain("Missing {{name}},");
+  expect(slot.getByRole("button", { name: "Save" })).toHaveProperty("disabled", true);
+  fireEvent.keyDown(slot.getByRole("textbox", { name: "note.md" }), { key: "s", ctrlKey: true });
+  fireEvent.click(slot.getByRole("button", { name: "Put it back" }));
+  expect(slot.getByRole("button", { name: "Save" })).toHaveProperty("disabled", false);
+  expect(calls("save")).toEqual([]);
 });

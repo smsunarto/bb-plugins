@@ -50,12 +50,15 @@ export interface MarkdownEditorProps {
   transformIn?(source: string): string;
   transformOut?(source: string): string;
   renderSource?(props: { value: string; onChange(value: string): void; onSave(): void }): ReactNode;
+  /** Picks the mode from outside and hides the mode buttons; text rich mode can't show stays source. */
+  mode?: "rich" | "source";
 }
 
 const HIDDEN_CONTENT = "Source mode preserves content the rich editor cannot display.";
 
 export function MarkdownEditor(props: MarkdownEditorProps) {
-  const [mode, setMode] = useState<"rich" | "source">("rich");
+  const [ownMode, setMode] = useState<"rich" | "source">("rich");
+  const mode = props.mode ?? ownMode;
   const [rejected, setRejected] = useState<{ value: string; max: number } | null>(null);
   const focused = useRef(false);
   const focusOnMount = useRef(props.autoFocus ?? false);
@@ -270,33 +273,35 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
       )}
       {/* One mode at a time. Each item acts on click, so picking the current
           mode again still refocuses the rich editor. */}
-      <ToggleGroupPrimitive.Root
-        type="single"
-        className="bb-markdown-editor-toolbar"
-        aria-label="Markdown editing mode"
-        value={reason ? "source" : mode}
-      >
-        <ToggleGroupPrimitive.Item
-          value="rich"
-          disabled={!!reason}
-          asChild
-          onClick={() => {
-            focusOnMount.current = true;
-            inspect(document.body, false);
-            setMode("rich");
-            editorRef.current?.view.focus();
-          }}
+      {props.mode === undefined && (
+        <ToggleGroupPrimitive.Root
+          type="single"
+          className="bb-markdown-editor-toolbar"
+          aria-label="Markdown editing mode"
+          value={reason ? "source" : mode}
         >
-          <Button variant="ghost" size="sm">
-            Rich text
-          </Button>
-        </ToggleGroupPrimitive.Item>
-        <ToggleGroupPrimitive.Item value="source" asChild onClick={() => setMode("source")}>
-          <Button variant="ghost" size="sm">
-            Markdown source
-          </Button>
-        </ToggleGroupPrimitive.Item>
-      </ToggleGroupPrimitive.Root>
+          <ToggleGroupPrimitive.Item
+            value="rich"
+            disabled={!!reason}
+            asChild
+            onClick={() => {
+              focusOnMount.current = true;
+              inspect(document.body, false);
+              setMode("rich");
+              editorRef.current?.view.focus();
+            }}
+          >
+            <Button variant="ghost" size="sm">
+              Rich text
+            </Button>
+          </ToggleGroupPrimitive.Item>
+          <ToggleGroupPrimitive.Item value="source" asChild onClick={() => setMode("source")}>
+            <Button variant="ghost" size="sm">
+              Markdown source
+            </Button>
+          </ToggleGroupPrimitive.Item>
+        </ToggleGroupPrimitive.Root>
+      )}
       {reason && <p className="bb-markdown-editor-notice">{reason}</p>}
       {rejected?.value === props.value && rejected.max === props.maxLength && (
         <p role="alert" className="bb-markdown-editor-notice">
