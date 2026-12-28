@@ -46,9 +46,10 @@
   in Safari, which sends that key after composition ends. Ported from bb
   desktop-v0.51.0 (get-bb/bb#7793).
 
-- The New thread button in the sidebar header has a filled disc and a
-  full-contrast icon, so it reads as the header's main action, and it lightens
-  on hover in both appearances. On a touch screen the disc stays the size of
+- The New thread button in the sidebar header is a white disc with a dark
+  icon, sized and centered like Linear's compose button, so it reads as the
+  header's main action. Its fill shifts slightly on hover, and its focus ring
+  shows on the white. On a touch screen the disc stays the size of
   the buttons beside it, inside a 44px target. Its tooltip and accessible name
   now show the shortcut of what a click opens: T3 Composer's New thread popup
   while that plugin runs, bb's New thread page otherwise.
