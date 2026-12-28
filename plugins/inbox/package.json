@@ -25,7 +25,7 @@
       }
     },
     "name": "Inbox",
-    "description": "Threads and notifications waiting for you",
+    "description": "Agents and Captains waiting for you",
     "server": "./src/server.ts",
     "app": "./src/app.tsx"
   },

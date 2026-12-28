@@ -27,10 +27,10 @@ it("defers only a plain click and rejects drags, pinch, wheel and double clicks"
 });
 
 function Pictures({ items }: { items: Viewable[] }) {
-  const { preview, viewer } = useViewer(items);
+  const { open, viewer } = useViewer(items);
   return (
     <>
-      <button type="button" onClick={(event) => preview(items.length - 1, event.currentTarget)}>
+      <button type="button" onClick={(event) => open(items.length - 1, event.currentTarget)}>
         Show
       </button>
       {viewer}

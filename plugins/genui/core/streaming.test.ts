@@ -134,3 +134,20 @@ describe("compileStreaming", () => {
     expect(Math.min(...passes)).toBeLessThan(100);
   });
 });
+
+describe("the calls still open", () => {
+  const open = (source: string) => [...compileStreaming(source).open];
+
+  it("are the ones the preview closed itself, keyed as the nodes they make", () => {
+    const source = 'Card("Fixes", [\n  Text("Done"),\n  Row([Badge("a"), Badge("b';
+    expect(open(source)).toEqual(["1:1", "3:3", "3:20"]);
+    const card = nodeOf(render(source)![0], "Card");
+    const [text, row] = card.props.children as UiNode[];
+    expect([card.key, text.key, row.key]).toEqual(["1:1", "2:3", "3:3"]);
+  });
+
+  it("are none once the source compiles, and ignore brackets in strings and comments", () => {
+    expect(open('Text("a (b")')).toEqual([]);
+    expect(open('Card("a (b", [ // Text(\n  Text("c"),')).toEqual(["1:1"]);
+  });
+});

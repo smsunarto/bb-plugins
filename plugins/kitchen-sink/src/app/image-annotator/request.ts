@@ -2,7 +2,7 @@
  * Shared state between the annotator's content script and its overlay.
  *
  * - The request: the image the user asked to annotate, handed from whatever
- *   opened it (bb's lightbox, genui's viewer) to the overlay. One at a time:
+ *   opened it (bb's lightbox, genui's diagram viewer) to the overlay. One at a time:
  *   a new one replaces the open annotator.
  * - The target: the thread a finished annotation goes to, which the overlay
  *   works out from bb's state and the content script reads to offer Annotate

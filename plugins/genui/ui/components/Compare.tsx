@@ -539,7 +539,7 @@ export function Stage(props: StageProps) {
   const percent = Math.round(placed.scale * 100);
   const referenceLabel = reference.named ? `Reference · ${reference.label}` : "Reference";
   // Full screen, the two pictures one after the other (arrows or a swipe step between them).
-  const { open, preview, viewer } = useViewer(
+  const { open, viewer } = useViewer(
     [
       { id: "reference", decoded: referenceImage, caption: referenceLabel },
       { id: "candidate", decoded: candidateImage, caption: candidate.label },
@@ -739,10 +739,10 @@ export function Stage(props: StageProps) {
           const button = event.currentTarget;
           cancelPreview();
           const action = compareActivation(event, travel.current);
-          if (action === "open") preview(index, button);
+          if (action === "open") open(index, button);
           else if (action === "defer") {
             // Wait out a double click. A new gesture, wheel zoom or unmount cancels it.
-            pending.current = setTimeout(() => preview(index, button), 350);
+            pending.current = setTimeout(() => open(index, button), 350);
           }
         }}
       />
@@ -899,16 +899,18 @@ export function Stage(props: StageProps) {
           <IconButton label="Fit" tooltip="Fit (0)" disabled={!zoomed} onClick={() => setView(FIT_VIEW)}>
             <Icon name="RotateCcw" aria-hidden className="size-3.5" />
           </IconButton>
-          <IconButton
-            label="Open full screen"
-            disabled={referenceImage.status !== "ready" && candidateImage.status !== "ready"}
-            onClick={(event) => {
-              cancelPreview();
-              open(0, event.currentTarget);
-            }}
-          >
-            <Icon name="Maximize2" aria-hidden className="size-3.5" />
-          </IconButton>
+          {/* Side by side, a press on a picture opens it; in the other views a press wipes, pans or picks a region.
+              Ordered so that the zoom buttons stay put as it comes and goes: they sit at the right, or at the left once wrapped. */}
+          {mode === "side" ? null : (
+            <IconButton
+              label="Open full screen"
+              disabled={referenceImage.status !== "ready" && candidateImage.status !== "ready"}
+              onClick={(event) => open(0, event.currentTarget)}
+              className="order-first max-md:order-last"
+            >
+              <Icon name="Maximize2" aria-hidden className="size-3.5" />
+            </IconButton>
+          )}
         </div>
       </div>
       <div ref={frame} className="min-w-0">

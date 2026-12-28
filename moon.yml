@@ -1,0 +1,144 @@
+$schema: "https://moonrepo.dev/schemas/v2/project.json"
+
+workspace:
+  inheritedTasks:
+    include: []
+
+taskOptions:
+  outputStyle: buffer-only-failure
+
+fileGroups:
+  # Keep auto-discovery for new contracts. The long-running suites below
+  # have their own cache keys and can overlap the rest of the tests.
+  contracts:
+    - "scripts/*.test.ts"
+    - "!scripts/{captain-eval,kit-press,prompt-banner-contract}.test.ts"
+    - "!scripts/{plugin-frontend-check,test-instance,test-tmp-root,ui-font,webkit-shot}.test.ts"
+  tooling:
+    - "scripts/{plugin-frontend-check,test-instance,test-tmp-root,ui-font,webkit-shot}.test.ts"
+
+tasks:
+  runtime:
+    command: noop
+    # A change to the project graph can add or remove relationships that
+    # wouldn't be reachable from the new graph alone.
+    inputs: [package.json, bun.lock, bunfig.toml, .gitignore, .moon/workspace.yml, moon.yml]
+    checks:
+      - check: fingerprint
+        script: >-
+          bun --revision &&
+          node -p 'JSON.stringify([process.version, process.platform, process.arch, process.env.NODE_ENV, process.env.CI])'
+    options:
+      internal: true
+      priority: critical
+
+  bb:
+    command: noop
+    inputs: []
+    checks:
+      - check: fingerprint
+        script: bb --version
+        hash: stdout
+    options:
+      internal: true
+      priority: critical
+
+  # Symlinks are local install state, never a portable build artifact.
+  link-ui:
+    command: bun scripts/link-ui-package.ts
+    inputs: [scripts/link-ui-package.ts]
+    # BB embeds the checkout path in server/host source maps.
+    checks:
+      - check: fingerprint
+        script: pwd -P
+    options:
+      cache: false
+      internal: true
+
+  lint:
+    command: bun run lint
+    deps: &runtime
+      - target: root:runtime
+        cacheStrategy: hash
+    inputs:
+      - ".oxlintrc.json"
+      - "**/*.{js,jsx,ts,tsx,mjs,mts,cjs,cts,json}"
+
+  typecheck:
+    command: bun run tsc -p tsconfig.json --incremental --tsBuildInfoFile node_modules/.cache/tsc/scripts.tsbuildinfo
+    deps: *runtime
+    inputs:
+      - "tsconfig*.json"
+      - "scripts/**/*"
+      - "{plugins,packages}/**/*.{ts,tsx,js,jsx,mjs,mts,cjs,cts,json}"
+      - "!{plugins,packages}/**/*.{test,spec}.*"
+
+  test-captain:
+    command: bun test scripts/captain-eval.test.ts
+    deps:
+      - target: root:runtime
+        cacheStrategy: hash
+      - target: captain:sources
+        cacheStrategy: hash
+    inputs:
+      - "scripts/captain-eval*.ts"
+      - "scripts/captain-eval/**/*"
+      - "plugins/captain/test/**/*"
+      - "scripts/test-tmp-root*.mjs"
+      - "tsconfig*.json"
+    options:
+      priority: high
+
+  test-buttons:
+    command: bun test scripts/kit-press.test.ts
+    deps: *runtime
+    inputs:
+      - "scripts/kit-press.test.ts"
+      - "scripts/chromium-press-harness.ts"
+      - "scripts/test-tmp-root*.mjs"
+      - "packages/ui/package.json"
+      - "packages/ui/src/**/*"
+      - "plugins/monokai/themes/bb-monokai.css"
+      - "tsconfig*.json"
+
+  test-banners:
+    command: bun test scripts/prompt-banner-contract.test.ts
+    deps: *runtime
+    inputs:
+      - "scripts/prompt-banner-contract.test.ts"
+      - "scripts/chromium-press-harness.ts"
+      - "scripts/style-contract.ts"
+      - "scripts/test-tmp-root*.mjs"
+      - "tsconfig*.json"
+      - "{packages,plugins}/**/*.{ts,tsx,css,js,mjs,json}"
+      - "!{packages,plugins}/*/test/**/*"
+      - "!{packages,plugins}/**/*.{test,spec}.*"
+
+  # These exercise the verification tools against disposable fixtures.
+  # Plugin edits need only rerun the repository-wide contracts below.
+  test-tooling:
+    command: bun test @files(tooling)
+    deps:
+      - target: root:runtime
+        cacheStrategy: hash
+      - target: root:bb
+        cacheStrategy: hash
+    inputs:
+      - "scripts/**/*"
+      - "tsconfig*.json"
+      - "plugins/monokai/shared/ui-font.ts"
+    checks:
+      - check: fingerprint
+        script: command -v gjs Xvfb || true
+
+  # Workaround and style guards examine files across the entire checkout.
+  test-contracts:
+    command: bun test @files(contracts)
+    deps: *runtime
+    inputs: ["**/*"]
+
+  test:
+    deps: [test-contracts, test-captain, test-buttons, test-banners, test-tooling]
+    inputs: []
+    options:
+      priority: high
