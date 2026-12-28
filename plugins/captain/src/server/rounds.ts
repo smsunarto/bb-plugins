@@ -569,7 +569,9 @@ function checkRecorded(key: string, round: Round, { token }: Report, body: strin
   if (named.length !== ids.size || (!unclear && newlyReported < count))
     refuseWith(
       "record all reported finding IDs first, including reopened findings for this round",
-      round.finalRound ? "bb captain ask for a serious new regression" : "bb captain round update",
+      "bb captain round update " +
+        key +
+        (round.finalRound ? ", then bb captain ask if one is a serious new regression" : ""),
     );
   if (unclear && !Object.hasOwn(round.dispositions, token!))
     refuseWith(
