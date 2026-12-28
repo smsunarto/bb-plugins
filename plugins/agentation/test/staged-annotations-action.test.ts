@@ -478,3 +478,104 @@ test("a blocked new-thread send retains the draft with every annotation pill for
     ),
   ).toEqual([annotationMentionItemId("ann_1", null), annotationMentionItemId("ann_2", null)]);
 });
+
+test("a failed refresh keeps the last batch, and a failed first read retries by itself", async () => {
+  const batch = { annotations: [staged("ann_1", "Save is misaligned")], threadTitles: {} };
+  let reads = 0;
+  let reachable = false;
+  const slot = renderAction({
+    rpc: {
+      listStagedAnnotations: () => {
+        reads += 1;
+        if (!reachable) throw new Error("offline");
+        return batch;
+      },
+    },
+  });
+  await waitFor(() => expect(reads).toBe(1));
+  expect(slot.container.textContent).toBe("");
+
+  reachable = true;
+  await slot.findByRole("button", { name: "1 annotation" }, { timeout: 5_000 });
+
+  reachable = false;
+  await slot.behavior.emitRealtime("annotations", { type: "annotations" });
+  await waitFor(() => expect(reads).toBe(3));
+  await act(async () => {});
+  expect(slot.queryByRole("button", { name: "1 annotation" })).not.toBeNull();
+});
+
+test("failed reads stop after the listed waits, pause out of sight or offline, and resume on return", async () => {
+  // Holds the long waits, so a test can end each one.
+  const waits: Array<{ delay: number; end: () => void }> = [];
+  const realSetTimeout = globalThis.setTimeout;
+  globalThis.setTimeout = ((run: () => void, delay = 0, ...rest: unknown[]) => {
+    if (delay < 2_000) return realSetTimeout(run, delay, ...(rest as []));
+    waits.push({ delay, end: run });
+    return 0;
+  }) as unknown as typeof setTimeout;
+  let hidden = false;
+  Object.defineProperty(document, "hidden", { configurable: true, get: () => hidden });
+  const show = (visible: boolean) => {
+    hidden = !visible;
+    document.dispatchEvent(new Event("visibilitychange"));
+  };
+  let reads = 0;
+  let reachable = false;
+  const settle = () => act(() => new Promise((resolve) => realSetTimeout(resolve, 20)));
+  try {
+    const slot = renderAction({
+      rpc: {
+        listStagedAnnotations: () => {
+          reads += 1;
+          if (!reachable) throw new Error("offline");
+          return { annotations: [], threadTitles: {} };
+        },
+      },
+    });
+    const endWait = async () => {
+      waits.pop()?.end();
+      await settle();
+    };
+    await settle();
+    const delays: number[] = [];
+    while (waits.length > 0 && delays.length < 10) {
+      delays.push(waits.at(-1)!.delay);
+      await endWait();
+    }
+    expect(delays).toEqual([2_000, 5_000, 15_000, 30_000]);
+    expect(reads).toBe(5);
+
+    await act(async () => show(true));
+    await settle();
+    expect(reads).toBe(6);
+    await act(async () => show(false));
+    await endWait();
+    expect(reads).toBe(6);
+    await act(async () => show(true));
+    await settle();
+    expect(reads).toBe(7);
+
+    await slot.behavior.setRealtimeConnectionState("connecting");
+    await endWait();
+    expect(reads).toBe(7);
+    await act(async () => show(false));
+    await slot.behavior.setRealtimeConnectionState("connected");
+    await settle();
+    expect(reads).toBe(8);
+    // Out of sight, a failure starts no wait at all.
+    expect(waits).toHaveLength(0);
+
+    reachable = true;
+    await act(async () => show(true));
+    await settle();
+    expect(reads).toBe(9);
+    // Nothing is owed after a good read.
+    await act(async () => show(true));
+    await settle();
+    expect(reads).toBe(9);
+  } finally {
+    globalThis.setTimeout = realSetTimeout;
+    Reflect.deleteProperty(document, "hidden");
+  }
+});

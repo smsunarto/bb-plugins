@@ -199,8 +199,14 @@ export function createLocalReads(deps: {
    * A `retry` joins a read that just started (within `RECENT_READ_MS`) or an
    * active retry, and a normal read joins an active retry so competing Git status
    * calls do not pile up.
+   * An `unwatched` read does not start the host's change signals. A watched
+   * read never joins one, as it would go without them; the host itself runs
+   * git once for both.
    */
-  const readCheckout = (placement: Placement, options: { retry?: boolean } = {}) => {
+  const readCheckout = (
+    placement: Placement,
+    options: { retry?: boolean; unwatched?: boolean } = {},
+  ) => {
     const retry = options.retry === true;
     const id = checkoutId(placement);
     return Effect.suspend(() => {
@@ -209,19 +215,23 @@ export function createLocalReads(deps: {
         retry && runningNormalAt !== undefined && deps.now() - runningNormalAt < RECENT_READ_MS;
       const joinRetry = !retry && retryActive.has(id);
       const useRetryKey = (retry && !joinNormal) || joinRetry;
-      const shareKey = useRetryKey ? `checkout-retry:${id}` : `checkout:${id}`;
+      const unwatched = options.unwatched === true && !useRetryKey && runningNormalAt === undefined;
+      const kind = useRetryKey ? "checkout-retry" : unwatched ? "checkout-unwatched" : "checkout";
+      const how = {
+        ...(useRetryKey && { fresh: crypto.randomUUID() }),
+        ...(unwatched && { unwatched }),
+      };
       return deps.share(
-        shareKey,
+        `${kind}:${id}`,
         Effect.gen(function* () {
           if (useRetryKey) retryActive.add(id);
-          else normalStarted.set(id, deps.now());
+          else if (!unwatched) normalStarted.set(id, deps.now());
           const { hostId, path } = placement;
           const order = ++started;
-          const fresh = useRetryKey ? crypto.randomUUID() : undefined;
           let next: Facet<WorkspaceValue>;
           const answer = (yield* placements.connected(hostId))
             ? yield* callHost(placement, deps.deadlineMs, (callOptions) =>
-                deps.host.workspace(hostId, { path, ...(fresh ? { fresh } : {}) }, callOptions),
+                deps.host.workspace(hostId, { path, ...how }, callOptions),
               ).pipe(Effect.result)
             : null;
           if (!land(id, order, answer?._tag === "Success" && answer.success.ok)) return;
@@ -264,7 +274,7 @@ export function createLocalReads(deps: {
           Effect.ensuring(
             Effect.sync(() => {
               if (useRetryKey) retryActive.delete(id);
-              else normalStarted.delete(id);
+              else if (!unwatched) normalStarted.delete(id);
             }),
           ),
         ),
@@ -318,8 +328,8 @@ export function createLocalReads(deps: {
     invalidateHost: placements.invalidateHost,
     due,
     /** A background read: the checkout's read, unless it is slow and backing off. */
-    readWhenDue: (placement: Placement) =>
-      Effect.suspend(() => (due(placement) ? readCheckout(placement) : Effect.void)),
+    readWhenDue: (placement: Placement, options?: { unwatched?: boolean }) =>
+      Effect.suspend(() => (due(placement) ? readCheckout(placement, options) : Effect.void)),
     callHost,
     /** What this lifetime's last read of the checkout found; null before its first read. */
     seen: (placement: Placement): CheckoutSeen | null =>

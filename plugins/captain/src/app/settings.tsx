@@ -3,15 +3,22 @@ import { setLinearApp, useLinearApp, webShortcut } from "./task-url-link.tsx";
 /**
  * Crew models: each dispatched role's model ladder, in Captain's settings.
  * Each rung's provider, model and reasoning come from bb's own picker, so the
- * choices are what the provider lists. Shared edits wait for Apply.
+ * choices are what the provider lists. A rung bb does not list keeps its model
+ * and says so. Shared edits wait for Apply.
  */
 import {
   experimental_Icon as Icon,
   experimental_ProviderModelPicker as ProviderModelPicker,
   type ExperimentalProviderModelPickerValue,
 } from "@get-bb/plugin-sdk/app";
-import { useState } from "react";
-import { LADDER_ROLES, MAX_RUNGS, type LadderRole, type Rung } from "../contract/ladder.ts";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  LADDER_ROLES,
+  MAX_RUNGS,
+  rungLabel,
+  type LadderRole,
+  type Rung,
+} from "../contract/ladder.ts";
 import { Badge } from "@bb-plugins/ui/badge";
 import { Button } from "@bb-plugins/ui/button";
 import { Item, ItemGroup } from "@bb-plugins/ui/item";
@@ -22,7 +29,7 @@ import { useCaptainMutation, useCaptainQuery } from "./rpc-hooks.ts";
 
 /** A phone or touch screen gets 44px targets, Apple's minimum. */
 const TOUCH = "max-md:size-11 pointer-coarse:size-11";
-const RUNG_ROW = "flex-wrap gap-x-2 gap-y-1";
+const RUNG_ROW = "flex-wrap gap-x-2 gap-y-1 @xl:flex-nowrap";
 const PICKER_COLUMN = "order-3 min-w-0 basis-full @xl:order-2 @xl:flex-1 @xl:basis-auto";
 
 type RoleLadder = {
@@ -47,8 +54,6 @@ export function CrewModelsSettings() {
     }));
   });
   const [draft, setDraft] = useState<Partial<Record<LadderRole, Rung[] | null>>>({});
-  const write = (role: LadderRole, rungs: Rung[] | null) =>
-    setDraft((d) => ({ ...d, [role]: rungs }));
   const clear = (role: LadderRole, submitted: Rung[] | null) =>
     setDraft((d) => {
       if (d[role] !== submitted) return d;
@@ -96,7 +101,13 @@ export function CrewModelsSettings() {
                       ? entry
                       : { ...entry, rungs: rungs ?? entry.defaults, custom: rungs !== null }
                   }
-                  onChange={write}
+                  edited={rungs !== undefined}
+                  onChange={(update) =>
+                    setDraft((d) => {
+                      const now = d[role] === undefined ? entry.rungs : (d[role] ?? entry.defaults);
+                      return { ...d, [role]: update && update(now) };
+                    })
+                  }
                 />
                 {rungs !== undefined ? (
                   <>
@@ -170,18 +181,26 @@ function RoleSkeleton() {
 
 function RoleSection(props: {
   ladder: RoleLadder;
-  onChange: (role: LadderRole, rungs: Rung[] | null) => void;
+  /** The ladder shown is a draft that waits for Apply. */
+  edited: boolean;
+  /** Edit the rungs as they are now, not as last drawn: two rows can settle at once. Null is the default. */
+  onChange: (update: ((rungs: Rung[]) => Rung[]) | null) => void;
 }) {
-  const { ladder, onChange } = props;
-  const { role, rungs } = ladder;
-  const set = (next: Rung[]) => onChange(role, next);
-  const move = (from: number, to: number) => {
-    const next = [...rungs];
-    const [rung] = next.splice(from, 1);
-    if (rung === undefined) return;
-    next.splice(to, 0, rung);
-    set(next);
-  };
+  const { ladder, edited, onChange } = props;
+  const { rungs } = ladder;
+  /** What bb's picker shows in place of each rung bb does not list, by `rungKey`. */
+  const [substitutes, setSubstitutes] = useState<Record<string, Rung | undefined>>({});
+  /** The rungs a person picked in this draft: bb may still settle their reasoning level or tier. */
+  const picked = useRef(new WeakSet<Rung>());
+  useEffect(() => {
+    if (!edited) picked.current = new WeakSet();
+  }, [edited]);
+  const move = (from: number, to: number) =>
+    onChange((now) => {
+      const next = [...now];
+      next.splice(to, 0, ...next.splice(from, 1));
+      return next;
+    });
   return (
     <section className="flex flex-col gap-2" aria-label={`${ladder.label} ladder`}>
       <header className="flex flex-wrap items-center gap-2">
@@ -192,7 +211,7 @@ function RoleSection(props: {
             variant="ghost"
             size="sm"
             className={`ml-auto ${TOUCH_ROW}`}
-            onClick={() => onChange(role, null)}
+            onClick={() => onChange(null)}
           >
             Reset to default
           </Button>
@@ -205,19 +224,24 @@ function RoleSection(props: {
             <span className="order-1 w-14 shrink-0 text-xs text-muted-foreground tabular-nums">
               Rung {index + 1}
             </span>
-            <div className={PICKER_COLUMN}>
-              <ProviderModelPicker
-                className={`max-w-full ${TOUCH_ROW}`}
-                value={toPicker(rung)}
-                onChange={(value) => {
-                  const next = fromPicker(value);
-                  // The picker re-emits a value it normalized, such as an ACP provider's
-                  // `default` tier, which `fromPicker` drops: saving that loops forever.
-                  if (sameRung(next, rung)) return;
-                  set(rungs.map((entry, at) => (at === index ? next : entry)));
-                }}
-              />
-            </div>
+            <RungModel
+              rung={rung}
+              name={`rung ${index + 1}`}
+              picked={picked}
+              substitute={substitutes[rungKey(rung)]}
+              onSubstitute={(substitute) =>
+                setSubstitutes((all) => ({ ...all, [rungKey(rung)]: substitute }))
+              }
+              onPick={(next) => {
+                picked.current.add(next);
+                setSubstitutes((all) => ({ ...all, [rungKey(next)]: undefined }));
+                onChange((now) =>
+                  now.map((entry, at) =>
+                    at === index && rungKey(entry) === rungKey(rung) ? next : entry,
+                  ),
+                );
+              }}
+            />
             <div className="order-2 ml-auto flex shrink-0 items-center @xl:order-3">
               {[
                 {
@@ -236,7 +260,7 @@ function RoleSection(props: {
                   icon: "X",
                   label: `Remove rung ${index + 1}`,
                   disabled: rungs.length === 1,
-                  onClick: () => set(rungs.filter((_, at) => at !== index)),
+                  onClick: () => onChange((now) => now.filter((_, at) => at !== index)),
                 },
               ].map((action) => (
                 <Button
@@ -262,7 +286,11 @@ function RoleSection(props: {
         disabled={rungs.length >= MAX_RUNGS}
         onClick={() => {
           const last = rungs.at(-1);
-          if (last !== undefined) set([...rungs, { ...last }]);
+          // A new rung starts on something bb's picker can show.
+          if (last === undefined) return;
+          const added = { ...(substitutes[rungKey(last)] ?? last) };
+          if (picked.current.has(last)) picked.current.add(added);
+          onChange((now) => [...now, added]);
         }}
       >
         <Icon name="Plus" aria-hidden />
@@ -270,6 +298,138 @@ function RoleSection(props: {
       </Button>
     </section>
   );
+}
+
+/**
+ * A rung's model: bb's picker, or for a rung bb does not list, its own name and a way to replace it.
+ *
+ * bb's picker shows another in place of what it does not list, and reports that just as it reports
+ * a person's pick. So each report is put to `OwnReport`: what bb reports by itself leaves the rung
+ * as it is, and the row says so until the rung changes or the settings are opened again.
+ */
+function RungModel(props: {
+  rung: Rung;
+  name: string;
+  picked: { current: WeakSet<Rung> };
+  substitute: Rung | undefined;
+  onSubstitute: (substitute: Rung) => void;
+  onPick: (rung: Rung) => void;
+}) {
+  const { rung, name, picked, substitute, onSubstitute, onPick } = props;
+  const key = rungKey(rung);
+  const value = useMemo(() => toPicker(rung), [rung]);
+  const column = useRef<HTMLDivElement>(null);
+  /** A report on the rung `key` that waits to be settled. */
+  const [ask, setAsk] = useState<{ key: string; next: Rung } | null>(null);
+  // Cancel, a move or another tab put another rung here.
+  if (ask !== null && ask.key !== key) setAsk(null);
+  const onReport = useCallback(
+    (reported: ExperimentalProviderModelPickerValue) => {
+      const next = fromPicker(reported);
+      // bb adds the `default` tier, which a rung leaves out.
+      if (rungKey(next) !== key) setAsk({ key, next });
+    },
+    [key],
+  );
+  const unlisted = substitute !== undefined;
+  // Replace leaves with the press. Its place is taken by the picker, and so is the focus.
+  const replaced = useRef(false);
+  useLayoutEffect(() => {
+    if (unlisted || !replaced.current) return;
+    replaced.current = false;
+    column.current?.querySelector("button")?.focus();
+  }, [unlisted]);
+  return (
+    <div ref={column} className={PICKER_COLUMN}>
+      {substitute === undefined ? (
+        <ProviderModelPicker
+          className={`max-w-full ${TOUCH_ROW}`}
+          value={value}
+          onChange={onReport}
+        />
+      ) : (
+        <div className="flex flex-col gap-1 ps-1" data-captain-unlisted="">
+          <div className="flex min-w-0 items-center gap-2">
+            <span className="min-w-0 truncate text-sm" title={rungLabel(rung)}>
+              {rung.model}{" "}
+              <span className="text-muted-foreground">
+                {[rung.reasoningLevel, rung.serviceTier].filter(Boolean).join(" ")}
+              </span>
+            </span>
+            <Button
+              variant="outline"
+              size="sm"
+              className={`shrink-0 ${TOUCH_ROW}`}
+              aria-label={`Replace ${name} with ${rungLabel(substitute)}`}
+              onClick={() => {
+                replaced.current = true;
+                onPick(substitute);
+              }}
+            >
+              Replace
+            </Button>
+          </div>
+          <p data-captain-prose="" className="m-0 pb-1 text-xs text-muted-foreground wrap-anywhere">
+            {unlistedReason(rung, substitute)}. Captain keeps it until you replace it.
+          </p>
+        </div>
+      )}
+      {ask === null ? null : (
+        <OwnReport
+          key={ask.key + rungKey(ask.next)}
+          rung={rung}
+          onAnswer={(own) => {
+            setAsk((current) => (current === ask ? null : current));
+            if (own === undefined) onPick(ask.next);
+            else if (
+              picked.current.has(rung) &&
+              own.providerId === rung.providerId &&
+              own.model === rung.model
+            )
+              onPick(own);
+            else onSubstitute(own);
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+/**
+ * What bb's picker reports on `rung` where nobody can pick: hidden, over the same model list.
+ * React runs a child's effects before its parent's, so the report is there in the first round; the
+ * second leaves room for a picker that reports one render late.
+ */
+function OwnReport({ rung, onAnswer }: { rung: Rung; onAnswer: (own: Rung | undefined) => void }) {
+  const own = useRef<Rung | undefined>(undefined);
+  const [round, setRound] = useState(1);
+  useEffect(() => {
+    // oxlint-disable-next-line react/set-state-in-effect -- the round is what is waited for
+    if (round === 1) setRound(2);
+    else onAnswer(own.current);
+    // oxlint-disable-next-line react-hooks/exhaustive-deps, react/exhaustive-effect-dependencies -- one answer
+  }, [round]);
+  return (
+    <div hidden className="hidden">
+      <ProviderModelPicker
+        value={toPicker(rung)}
+        onChange={(reported) => {
+          const settled = fromPicker(reported);
+          if (rungKey(settled) !== rungKey(rung)) own.current = settled;
+        }}
+      />
+    </div>
+  );
+}
+
+/** What of a rung bb does not list, read from what its picker would put in its place. */
+function unlistedReason(rung: Rung, substitute: Rung): string {
+  if (substitute.providerId !== rung.providerId)
+    return `bb does not list the provider ${rung.providerId}`;
+  if (substitute.model !== rung.model) return `Not in bb's list of ${rung.providerId} models`;
+  if (substitute.reasoningLevel !== rung.reasoningLevel)
+    return `bb does not list ${rung.reasoningLevel} reasoning for this model`;
+  return `bb does not list the ${rung.serviceTier ?? "default"} tier for this model`;
 }
 
 const toPicker = (r: Rung) =>
@@ -280,11 +440,9 @@ const toPicker = (r: Rung) =>
     ...(r.serviceTier === undefined ? {} : { serviceTier: r.serviceTier }),
   }) as ExperimentalProviderModelPickerValue;
 
-const sameRung = (a: Rung, b: Rung) =>
-  a.providerId === b.providerId &&
-  a.model === b.model &&
-  a.reasoningLevel === b.reasoningLevel &&
-  a.serviceTier === b.serviceTier;
+/** One string per rung, to compare and look rungs up by. */
+const rungKey = (r: Rung) =>
+  JSON.stringify([r.providerId, r.model, r.reasoningLevel, r.serviceTier ?? null]);
 
 const fromPicker = (v: ExperimentalProviderModelPickerValue): Rung => ({
   providerId: v.providerId,

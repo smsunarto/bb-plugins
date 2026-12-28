@@ -2,6 +2,7 @@ import { memo, useId, useMemo, type ReactNode } from "react";
 import {
   experimental_useRpcQuery as useRpcQuery,
   useBbNavigate,
+  useRealtimeConnectionState,
   UrlLink,
 } from "@get-bb/plugin-sdk/app";
 import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
@@ -27,6 +28,7 @@ import {
 import { CommentBody, CommentLink, splitSummary } from "./review-markdown";
 import { ReviewRail } from "./review-rail";
 import { useFeedback } from "./use-feedback";
+import { useOnline } from "./use-online";
 
 type Navigation = {
   position: { at: number; total: number } | null;
@@ -166,10 +168,14 @@ function Completion({ review, offline }: { review: ReviewDetail; offline: boolea
     input: { runId: run.id },
     enabled: canRecover && !offline,
   });
+  const online = useOnline();
+  const connecting = useRealtimeConnectionState() === "connecting" && online;
   if (!missing.length) return null;
+  // The full review is asked for once bb first connects; until then the excerpt may not be all.
+  const awaited = canRecover && connecting && !completion.data && !completion.error;
   return (
     <output className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
-      {completion.isFetching ? (
+      {completion.isFetching || awaited ? (
         <>
           <Spinner className="size-3" />
           <span className="truncate">Loading full review…</span>
@@ -597,6 +603,16 @@ function ReaderSkeleton() {
         <Skeleton className="h-32 rounded-lg" />
       </div>
     </DelayedLoading>
+  );
+}
+
+/** The reader before the queue says which review to open. */
+export function ReaderPlaceholder() {
+  return (
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col @container/reader">
+      <div className="h-12 shrink-0 border-b border-border max-md:h-14 pointer-coarse:h-14" />
+      <ReaderSkeleton />
+    </div>
   );
 }
 

@@ -14,8 +14,14 @@ import type {
 } from "../core/watch.ts";
 import { classifyFailure, GhError, graphql, type Exec } from "./github.ts";
 
-/** Below this many GraphQL points left, watches wait for the hourly reset. */
+/** Below this many GraphQL points left, background reads wait for the hourly reset. */
 const LOW_RATE_LIMIT = 250;
+/** What a background query asks of its account's rate limit; asking costs nothing. */
+export const RATE_LIMIT_FIELD = "rateLimit { remaining resetAt }";
+export type RateLimit = { remaining: number; resetAt: string };
+/** When the account's limit resets once it runs low, else null. */
+export const pausedUntil = (limit: RateLimit | null | undefined): number | null =>
+  limit && limit.remaining < LOW_RATE_LIMIT ? Date.parse(limit.resetAt) || null : null;
 /** CI and deploy bots report through checks, so their comments are status, not news. */
 const STATUS_BOTS = ["github-actions", "vercel", "netlify", "railway", "cloudflare"];
 /** Concurrent GitHub reads inside one `readLanded` batch. */
@@ -26,7 +32,7 @@ const MAX_REVIEWS = 100;
 const MAX_THREAD_COMMENTS = 300;
 
 const WATCH_QUERY = `query PrWatch($owner: String!, $name: String!, $number: Int!) {
-  rateLimit { remaining resetAt }
+  ${RATE_LIMIT_FIELD}
   viewer { login }
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
@@ -65,7 +71,7 @@ type GqlContext =
   | { __typename: "StatusContext"; context: string; state: string; targetUrl: string | null };
 
 type GqlWatch = {
-  rateLimit: { remaining: number; resetAt: string } | null;
+  rateLimit: RateLimit | null;
   viewer: { login: string };
   repository: {
     pullRequest: {
@@ -251,10 +257,7 @@ export async function readWatch(exec: Exec, ref: PrRef, signal?: AbortSignal): P
     mergeState: pr.mergeStateStatus,
     checks: { headRefOid: pr.headRefOid, checks },
     activity: [...comments, ...reviews, ...threadComments],
-    pausedUntil:
-      data.rateLimit && data.rateLimit.remaining < LOW_RATE_LIMIT
-        ? Date.parse(data.rateLimit.resetAt)
-        : null,
+    pausedUntil: pausedUntil(data.rateLimit),
   };
 }
 

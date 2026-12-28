@@ -50,9 +50,10 @@ import {
 import { broadcastType, sharedRequest } from "../lib/shared-request.ts";
 import type { rpcContract } from "../server.ts";
 
-type Batch =
-  | { kind: "loading" }
-  | { kind: "ready"; annotations: StoredAnnotation[]; threadTitles: Record<string, string> };
+type Batch = { annotations: StoredAnnotation[]; threadTitles: Record<string, string> };
+
+/** Waits between tries while the staged list cannot be read. */
+const RETRY_DELAYS_MS = [2_000, 5_000, 15_000, 30_000] as const;
 
 /** The one thing the list is doing; no id means the whole batch. */
 type Action = null | { kind: "send" | "discard"; id: string | null };
@@ -66,7 +67,7 @@ function StagedAnnotations({ threadId }: { threadId: string | null }) {
   const rpc = useRpc<typeof rpcContract>();
   const composer = useComposer();
   const pluginId = experimental_usePluginId();
-  const [batch, setBatch] = useState<Batch>({ kind: "loading" });
+  const [batch, setBatch] = useState<Batch | null>(null);
   // The ref answers "is something already running?" before React re-renders
   // the disabled controls; the state copy is what the render reads.
   const actionRef = useRef<Action>(null);
@@ -76,29 +77,51 @@ function StagedAnnotations({ threadId }: { threadId: string | null }) {
     setActionState(next);
   };
   const refreshSequence = useRef(0);
+  const retryTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const anchor = useRef<HTMLSpanElement>(null);
-  const hasStaged = batch.kind === "ready" && batch.annotations.length > 0;
+  const hasStaged = batch !== null && batch.annotations.length > 0;
   const chipSlot = useComposerContextSlot(anchor, hasStaged);
 
-  const refresh = useCallback(async () => {
-    const sequence = ++refreshSequence.current;
-    // Every thread composer in every pane shows this action; they share
-    // one request per change.
-    const result = await sharedRequest("listStagedAnnotations", () =>
-      rpc.call("listStagedAnnotations"),
-    ).catch(() => null);
-    if (sequence !== refreshSequence.current) return;
-    // An unreachable plugin server shows no chip. The next realtime change
-    // or reconnect refreshes the batch and brings the chip back.
-    setBatch(
-      result === null
-        ? { kind: "loading" }
-        : { kind: "ready", annotations: result.annotations, threadTitles: result.threadTitles },
-    );
-  }, [rpc]);
+  const connected = useRealtimeConnectionState() === "connected";
+  const online = useRef(connected);
+  /** The last read failed, so coming back to the tab must read again. */
+  const owed = useRef(false);
+
+  const refresh = useCallback(
+    function read(failures = 0): Promise<void> {
+      const sequence = ++refreshSequence.current;
+      clearTimeout(retryTimer.current);
+      // Every thread composer in every pane shows this action; they share
+      // one request per change.
+      return sharedRequest("listStagedAnnotations", () => rpc.call("listStagedAnnotations")).then(
+        (result) => {
+          if (sequence !== refreshSequence.current) return undefined;
+          owed.current = false;
+          return setBatch(result);
+        },
+        () => {
+          // Keep the last batch: a failed read says nothing about what is waiting.
+          if (sequence !== refreshSequence.current) return;
+          owed.current = true;
+          const delay = RETRY_DELAYS_MS[failures];
+          // Coming back into view or online reads again below.
+          const away = () => document.hidden || !online.current;
+          if (delay === undefined || away()) return;
+          retryTimer.current = setTimeout(() => {
+            if (!away()) void read(failures + 1);
+          }, delay);
+        },
+      );
+    },
+    [rpc],
+  );
 
   useEffect(() => {
     void refresh();
+    return () => {
+      refreshSequence.current += 1;
+      clearTimeout(retryTimer.current);
+    };
   }, [refresh]);
 
   // The toolbar's show/hide setting does not touch staging.
@@ -141,14 +164,18 @@ function StagedAnnotations({ threadId }: { threadId: string | null }) {
     composer.replace((current) => withoutAnnotationMentions(current, pluginId, itemIds));
   };
 
-  const connection = useRealtimeConnectionState();
-  const previousConnection = useRef(connection);
   useEffect(() => {
-    if (previousConnection.current === "reconnecting" && connection === "connected") {
-      void refresh();
-    }
-    previousConnection.current = connection;
-  }, [connection, refresh]);
+    const returned = connected && !online.current;
+    online.current = connected;
+    if (returned) void refresh();
+  }, [connected, refresh]);
+  useEffect(() => {
+    const seen = () => {
+      if (owed.current && online.current && !document.hidden) void refresh();
+    };
+    document.addEventListener("visibilitychange", seen);
+    return () => document.removeEventListener("visibilitychange", seen);
+  }, [refresh]);
 
   // In a composer with a context row, the batch shows there as a chip beside
   // the draft's attachments; elsewhere it stays a button in the action row.
@@ -172,7 +199,7 @@ function StagedAnnotations({ threadId }: { threadId: string | null }) {
     </>
   );
 
-  if (batch.kind === "loading" || batch.annotations.length === 0) return place(null);
+  if (batch === null || batch.annotations.length === 0) return place(null);
 
   // Beside the composer's own chip for mentioned annotations, the chip holds
   // only the ones still waiting, so the two never count the same annotation.

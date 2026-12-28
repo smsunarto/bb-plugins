@@ -3,8 +3,9 @@
  * sources (review-sources), the selected Change's header and rail
  * (review-change), and its files, patches and commits at one revision
  * (review-revision). Everything is keyed by ChangeKey, so a pull request
- * with no checkout anywhere opens the same way as one with three; nothing is
- * read once the page is hidden.
+ * with no checkout anywhere opens the same way as one with three. The
+ * sources are kept fresh whether or not the page is open (keep-fresh); an
+ * open Change is read only while it is.
  */
 import { changeTag, guideTag, hostTag, type ChangeKey } from "../core/ids.ts";
 import {
@@ -19,10 +20,12 @@ import { createBatches } from "./batches.ts";
 import type { BeginForgeRead } from "./forge-read.ts";
 import type { ForgeHost, ForgeSites } from "./forge-sites.ts";
 import type { HostCalls } from "./host-calls.ts";
+import { createKeepFresh } from "./keep-fresh.ts";
 import type { LocalReads } from "./local-read.ts";
 import { createReviewChange, localMatch } from "./review-change.ts";
 import type { PathChanges } from "./path-changes.ts";
 import { createPrImages } from "./pr-images.ts";
+import { createReadAhead } from "./read-ahead.ts";
 import { createReviewItems } from "./review-items.ts";
 import { createRevisionReads } from "./review-revision.ts";
 import { checkoutsOn, createReviewSources, rowsOf } from "./review-sources.ts";
@@ -31,8 +34,27 @@ import { createStackSummary } from "./stack-summary.ts";
 import type { Store } from "./store.ts";
 import type { WorktreeHost } from "./worktree-host.ts";
 
-/** Try again reads a Change at most this often. */
+/** Try again reads a Change or an account at most this often. */
 export const RETRY_MS = 5_000;
+
+/**
+ * Runs `work` for a Retry, at most once per `key` every RETRY_MS however often
+ * it is pressed. bb is asked anew which machines are connected, so one that
+ * just came back is not passed over.
+ */
+function createAgain(deps: { store: Store; local: LocalReads; now: () => number }) {
+  /** When each Change or account was last tried again from the page. */
+  const retried = new Map<string, number>();
+  return (key: string, work: Effect.Effect<void>) =>
+    Effect.suspend(() => {
+      const now = deps.now();
+      for (const [each, at] of retried) if (now - at >= RETRY_MS) retried.delete(each);
+      if (retried.has(key)) return Effect.void;
+      retried.set(key, now);
+      for (const hostId of deps.store.hostIds()) deps.local.invalidateHost?.(hostId);
+      return work;
+    });
+}
 
 export function createReview(deps: {
   bb: BbPluginApi;
@@ -53,8 +75,10 @@ export function createReview(deps: {
   threadForgeHost: (threadId: string) => Effect.Effect<ForgeHost | null>;
   /** Branches named by their checkout's path, from a card's Open review. */
   paths: PathChanges;
-  /** Whether a checkout currently has an active watch lease so signals keep it fresh. */
-  hasActiveLease?: (placement: Placement) => boolean;
+  /** Whether a surface watches a thread on the checkout, so its reads must keep the host watching. */
+  checkoutWatched: (placement: Placement) => boolean;
+  /** Place a thread bb has not placed yet. */
+  placeThread: (threadId: string) => Effect.Effect<unknown, unknown>;
 }) {
   // A machine still being created is listed too, so only removed machines are missing.
   const hosts = Effect.tryPromise((signal) =>
@@ -70,6 +94,44 @@ export function createReview(deps: {
   const change = createReviewChange({
     ...deps,
     inboxRow: sources.inboxRow,
+  });
+  const readAhead = createReadAhead({
+    store: deps.store,
+    now: deps.now,
+    due: change.forgeDue,
+    readForge: change.readForge,
+    share: deps.share,
+  });
+  const again = createAgain(deps);
+  const fresh = createKeepFresh({
+    store: deps.store,
+    share: deps.share,
+    again,
+    now: deps.now,
+    accounts: sources.accounts,
+    connected: deps.local.connected,
+    probe: sources.probe,
+    prune: sources.pruneWhenDue,
+    readInbox: (login, offline) =>
+      sources.readInbox(login, offline).pipe(
+        Effect.tap(({ entries, gone, pausedUntil }) =>
+          Effect.sync(() => {
+            // Not waited for, so it holds up no other account's inbox.
+            if (entries && pausedUntil === null)
+              deps.fork(Effect.ignore(readAhead(login, entries, gone)));
+          }),
+        ),
+      ),
+    readCheckout: (placement) =>
+      deps.local.withCheckoutPermit(
+        Effect.suspend(() =>
+          deps.local.readWhenDue(placement, {
+            // With nobody looking, a watch would be armed only to lapse before the next read.
+            unwatched: !fresh.pageOpen() && !deps.checkoutWatched(placement),
+          }),
+        ),
+      ),
+    place: deps.placeThread,
   });
   let stackSummaryApi: ReturnType<typeof createStackSummary> | null = null;
   const revision = createRevisionReads({
@@ -164,8 +226,6 @@ export function createReview(deps: {
     ];
     if (tags.length > 0) deps.invalidate(tags);
   };
-  /** When each Change was last tried again from the page. */
-  const retried = new Map<ChangeKey, number>();
   return {
     items,
     /** The pull request text's GitHub images, for the `/pr-image` route. */
@@ -173,12 +233,16 @@ export function createReview(deps: {
     batches,
     pageSources: sources.pageSources,
     inbox: sources.inbox,
-    watchInbox: sources.watchInbox,
+    /** Keeps every source fresh, page or no page: the plugin's one background reader. */
+    keepFresh: fresh.run,
+    watchPage: fresh.watchPage,
+    turnEnded: fresh.turnEnded,
     hostChanges: sources.hostChanges,
     retryHost: sources.retryHost,
+    retryAccount: fresh.retryAccount,
     checkoutHosts: sources.checkoutHosts,
-    watchHost: sources.watchHost,
-    isHostWatched: sources.isHostWatched,
+    /** Whether a Review page is open, so any host's change signals bring a read. */
+    isHostWatched: fresh.pageOpen,
     forgetHost: sources.forgetHost,
     detail: change.detail,
     stackSummary: stackSummaryApi.summary,
@@ -193,18 +257,9 @@ export function createReview(deps: {
      * request. Failures keep the stored read.
      */
     refresh,
-    /**
-     * Try again from the page: `refresh`, at most once per Change every
-     * RETRY_MS however often it is pressed.
-     */
+    /** Try again from the page. */
     retry: (key: ChangeKey) =>
-      Effect.suspend(() => {
-        const now = deps.now();
-        for (const [each, at] of retried) if (now - at >= RETRY_MS) retried.delete(each);
-        if (retried.has(key)) return Effect.void;
-        retried.set(key, now);
-        return refresh(key).pipe(Effect.andThen(Effect.sync(() => items.settleAgain(key))));
-      }),
+      again(key, refresh(key).pipe(Effect.andThen(Effect.sync(() => items.settleAgain(key))))),
     /**
      * While the Change is open. A path Change reads its checkout, as no
      * listed checkout's watch covers it, and is told when another reader

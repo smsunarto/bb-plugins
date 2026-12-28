@@ -1,12 +1,4 @@
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  useSyncExternalStore,
-  type KeyboardEvent,
-} from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import {
   experimental_useRpcQuery as useRpcQuery,
   useBbNavigate,
@@ -20,17 +12,8 @@ import { cn } from "@bb-plugins/ui/utils";
 import { TooltipProvider } from "@bb-plugins/ui/tooltip";
 import { feedbackContract, filters, PAGE_SIZE, type ReviewSearch } from "../lib/feedback-contract";
 import { ReviewQueue, useReviews } from "./review-queue";
-import { ReviewReader } from "./review-reader";
-
-// The browser may stop sending requests before BB notices its socket dropping.
-function subscribeOnline(changed: () => void) {
-  window.addEventListener("offline", changed);
-  window.addEventListener("online", changed);
-  return () => {
-    window.removeEventListener("offline", changed);
-    window.removeEventListener("online", changed);
-  };
-}
+import { ReaderPlaceholder, ReviewReader } from "./review-reader";
+import { useOnline } from "./use-online";
 
 function readSearch(search: string): ReviewSearch {
   const params = new URLSearchParams(search);
@@ -218,8 +201,9 @@ function useInbox(subPath: string, search: string, split: boolean) {
 export default function ReviewInbox({ subPath, search }: { subPath: string; search: string }) {
   const root = useRef<HTMLElement>(null);
   const { measured, split, rail } = useColumns(root);
-  const online = useSyncExternalStore(subscribeOnline, () => navigator.onLine);
-  const offline = useRealtimeConnectionState() !== "connected" || !online;
+  const online = useOnline();
+  const connection = useRealtimeConnectionState();
+  const offline = connection !== "connected" || !online;
   const { params, list, requested, selected, steps, open, change, close } = useInbox(
     subPath,
     search,
@@ -245,7 +229,8 @@ export default function ReviewInbox({ subPath, search }: { subPath: string; sear
         onKeyDownCapture={(event) => stepThroughReviews(event, steps, showList ? field.show : null)}
         aria-label="SlopCop review inbox"
       >
-        {offline ? <ConnectionNotice online={online} /> : null}
+        {/* The first connection is still being made at "connecting", so nothing was lost. */}
+        {!online || connection === "reconnecting" ? <ConnectionNotice online={online} /> : null}
         {/* The first frame has no pane width yet, so its columns would jump. */}
         <div className={cn("flex min-h-0 flex-1", !measured && "invisible")}>
           <ReviewQueue
@@ -270,8 +255,10 @@ export default function ReviewInbox({ subPath, search }: { subPath: string; sear
               afterSave={steps.afterSave}
               back={split ? null : close}
             />
-          ) : split && list.data?.rows.length === 0 ? (
+          ) : split && list.data ? (
             <NothingSelected />
+          ) : split && !list.error ? (
+            <ReaderPlaceholder />
           ) : null}
         </div>
         {selected

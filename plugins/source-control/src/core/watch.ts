@@ -125,6 +125,14 @@ export const watchReadSchema = z
   .strict();
 export type WatchRead = z.infer<typeof watchReadSchema>;
 
+/** GitHub's limits reset within the hour. */
+const PAUSE_MAX_MS = 60 * 60_000;
+/** The end of a pause GitHub asked for: null when it named no usable time or it is over. */
+export const pauseEnd = (until: number | null | undefined, now: number): number | null =>
+  typeof until === "number" && Number.isFinite(until) && until > now
+    ? Math.min(until, now + PAUSE_MAX_MS)
+    : null;
+
 export const checksRunning = (checks: WatchChecks) =>
   checks.checks.some((check) => check.state === "pending");
 

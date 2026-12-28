@@ -28,7 +28,8 @@ function atHour(day: Date, hour: number): number {
 /**
  * In 1 hour, Later today (6 PM, or in 3 hours past 5 PM), Tomorrow 9 AM and
  * Monday 9 AM, from `now` in local time. On a Monday, Monday is a week out
- * and reads Next week.
+ * and reads Next week. A time already listed is left out, as Monday is on a
+ * Sunday, when it is tomorrow.
  */
 export function snoozePresets(now: number): SnoozePreset[] {
   const today = new Date(now);
@@ -41,7 +42,7 @@ export function snoozePresets(now: number): SnoozePreset[] {
   const monday = new Date(today);
   const isMonday = today.getDay() === 1;
   monday.setDate(today.getDate() + ((8 - today.getDay()) % 7 || 7));
-  return [
+  const presets: SnoozePreset[] = [
     { id: "hour", label: "In 1 hour", at: now + SNOOZE_DEFAULT_MS },
     later,
     { id: "tomorrow", label: "Tomorrow 9 AM", at: atHour(tomorrow, MORNING_HOUR) },
@@ -51,6 +52,7 @@ export function snoozePresets(now: number): SnoozePreset[] {
       at: atHour(monday, MORNING_HOUR),
     },
   ];
+  return presets.filter(({ at }, index) => presets.findIndex((p) => p.at === at) === index);
 }
 
 /** Why `until` cannot be a snooze from `now`, or null when it can. */

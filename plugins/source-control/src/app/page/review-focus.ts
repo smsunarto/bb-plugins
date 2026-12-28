@@ -1,10 +1,13 @@
 /**
  * Which review item or draft the reader last picked, and the way to show it:
  * the rail or the send tray asks, the Files tab's diff column answers by
- * scrolling to its annotation. One per Change; a request made while no diff
- * column is mounted waits for the next one.
+ * scrolling to its annotation. A request made while no diff column is mounted
+ * waits for the next one. The review page shares one per Change with its tab
+ * in bb's sidebar, which bb mounts outside the page (`pageFocus`); a review in
+ * a thread's side panel holds its own.
  */
 import { createContext, useCallback, useContext, useSyncExternalStore } from "react";
+import type { ChangeKey } from "../../core/ids.ts";
 import type { Anchor } from "../../core/items.ts";
 
 /** Something drawn on the diff: `id` is its annotation's `data-sc-anchor`. A review item is one. */
@@ -16,7 +19,8 @@ type Revealer = (spot: Spot) => void;
 export class ReviewFocus {
   private focused: string | null = null;
   private readonly listeners = new Set<() => void>();
-  private revealer: Revealer | null = null;
+  /** Every diff column on show: a split can hold the Change twice. */
+  private readonly revealers = new Set<Revealer>();
   private pending: Spot | null = null;
   private pendingPagerFocus: PagerDirection | null = null;
   private whenDetached: Revealer | null = null;
@@ -35,7 +39,7 @@ export class ReviewFocus {
       this.focused = spot.id;
       for (const listener of this.listeners) listener();
     }
-    if (this.revealer) this.revealer(spot);
+    if (this.revealers.size) for (const show of this.revealers) show(spot);
     else {
       this.pending = spot;
       this.pendingPagerFocus = pagerFocus;
@@ -60,14 +64,31 @@ export class ReviewFocus {
 
   /** The diff column, while mounted. Takes a request made before it was. */
   attach(revealer: Revealer): () => void {
-    this.revealer = revealer;
+    this.revealers.add(revealer);
     const waiting = this.pending;
     this.pending = null;
     if (waiting) revealer(waiting);
     return () => {
-      if (this.revealer === revealer) this.revealer = null;
+      this.revealers.delete(revealer);
     };
   }
+}
+
+const pages = new Map<ChangeKey, ReviewFocus>();
+
+/** The review page's focus for a Change, the same one in the page and in its sidebar tab. */
+export function pageFocus(key: ChangeKey): ReviewFocus {
+  let focus = pages.get(key);
+  if (!focus) {
+    focus = new ReviewFocus();
+    pages.set(key, focus);
+  }
+  return focus;
+}
+
+/** Tests only: forget every page's focus. */
+export function resetPageFocus(): void {
+  pages.clear();
 }
 
 export const FocusContext = createContext<ReviewFocus | null>(null);
