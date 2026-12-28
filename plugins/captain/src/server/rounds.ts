@@ -578,8 +578,9 @@ const isNew = (round: Round, f: Finding) => (f.reopened ?? f.introduced) === rou
 const holdsNothing = (line: string) => !line.startsWith("Final:") || countOf(line) === 0;
 
 /**
- * Refuse while this round has recorded fewer findings than a report counts. What the text says
- * about a finding is not judged here: the Captain records it, or settles the report by its token.
+ * Refuse while fewer findings of this round stand in a report by ID than it counts, so what one
+ * report found never answers for another. What the text says about a finding is not judged here:
+ * the Captain records it, or settles the report by its token.
  */
 function checkCounted(round: Round, token: string, text: string, update: string, settle: string) {
   const line = firstLine(text);
@@ -590,14 +591,15 @@ function checkCounted(round: Round, token: string, text: string, update: string,
       `cannot tell how many findings Review report ${token} holds`,
       `read it with bb captain report show ${token}, record each finding, then ${settle}`,
     );
-  const recorded = round.findings.filter((f) => isNew(round, f)).length;
+  const named = new Set<string>(text.match(/\bF[0-9]+\b/gu));
+  const recorded = round.findings.filter((f) => isNew(round, f) && named.has(f.id)).length;
   const known = new Set(round.findings.map((f) => f.id));
-  const unknown = [...new Set(text.match(/\bF[0-9]+\b/gu))].filter((id) => !known.has(id));
+  const unknown = [...named].filter((id) => !known.has(id));
   if (recorded < count || unknown.length)
     refuseWith(
-      `record all reported finding IDs first: Review report ${token} counts ${count}, this round has ${recorded}` +
+      `record all reported finding IDs first: Review report ${token} counts ${count}, this round has ${recorded} by the IDs it names` +
         (unknown.length ? ", and does not know " + unknown.join(", ") : ""),
-      `${update} '{"findings":[...]}' with each new or reopened finding; if none is missing, ${settle}`,
+      `${update} '{"findings":[...]}' with each new or reopened finding; if all are recorded and it gives one no ID, ${settle}`,
     );
 }
 async function requireRecorded(deps: Deps, key: string, round: Round, reports: readonly Report[]) {

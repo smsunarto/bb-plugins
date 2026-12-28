@@ -229,6 +229,8 @@ test("a report is settled by what the round records, not by the old findings it 
     token = await s.raw(`${line}\nF1 confirmed fixed.\nTypo in README (no ID).`);
     expect((await s.pass(token)).stderr).toContain("counts 1, this round has 0");
     await s.updateOk({ findings: [{ id: "F2", ...minor }] });
+    expect((await s.pass(token)).stderr).toContain("counts 1, this round has 0");
+    await s.updateOk({ dispositions: { [token]: "the typo is F2" } });
     expectCliOk(await s.pass(token));
 
     // F9c: the new one is unknown, and round update is the way out.
@@ -239,6 +241,59 @@ test("a report is settled by what the round records, not by the old findings it 
     expect(refused.stderr).toContain("fix: bb captain round update " + key);
     await s.updateOk({ findings: [{ id: "F2", ...minor }] });
     expectCliOk(await s.pass(token));
+  }
+});
+
+test("a finding recorded for one report does not count for another", async () => {
+  const minor = { severity: "low", blocker: false, detail: "typo" };
+  for (const finalRound of [true, false]) {
+    const start = async () => {
+      const s = await setup();
+      await s.updateOk({ ...checks, finalRound });
+      return s;
+    };
+    const line = `Final: 1 finding at ${H1} on ${B1}\n`;
+    const refusedEverywhere = async (s: Awaited<ReturnType<typeof setup>>, token: string) => {
+      const why = `Review report ${token} counts 1, this round has 0`;
+      expect((await s.pass(token, true)).stderr).toContain(why);
+      expect((await s.tell()).stderr).toContain(why);
+      s.live.base = B2;
+      expect((await s.as(rescope)).stderr).toContain(why);
+      s.live.base = B1;
+      await s.untouched();
+    };
+    const blocked = finalRound ? "serious new regression in final round" : "unresolved blockers";
+
+    // The second report gives its serious finding no ID.
+    let s = await start();
+    await s.raw(line + "F1 (low): typo");
+    await s.updateOk({ findings: [{ id: "F1", ...minor }] });
+    let token = await s.raw(line + "high: retry loses the write");
+    await refusedEverywhere(s, token);
+    // Recorded and settled, it still holds the ship ask.
+    await s.updateOk({ findings: [finding("F2")], dispositions: { [token]: "it is F2" } });
+    expect((await s.pass(token, true)).stderr).toContain(blocked);
+
+    // An older finding is back beside a new one.
+    s = await start();
+    await s.updateOk({ findings: [{ id: "F1", ...minor }], dispositions: { F1: "fixed" } });
+    await s.report();
+    s.live.base = B2;
+    expectCliOk(await s.as(rescope));
+    await s.updateOk(checks);
+    await s.raw(`Final: 1 finding at ${H1} on ${B2}\nF2 (low): typo`);
+    await s.updateOk({ findings: [{ id: "F2", ...minor }] });
+    token = await s.raw(`Final: 1 finding at ${H1} on ${B2}\nF1 high is back`);
+    expect((await s.pass(token, true)).stderr).toContain("counts 1, this round has 0");
+    await s.untouched();
+    await s.updateOk({ findings: [finding("F1")] });
+    expect((await s.pass(token, true)).stderr).toContain(blocked);
+
+    // Two reports that name the same recorded finding need nothing more.
+    s = await start();
+    await s.raw(line + "F1 (low): typo");
+    await s.updateOk({ findings: [{ id: "F1", ...minor }] });
+    expectCliOk(await s.pass(await s.raw(line + "F1 (low): the same typo")));
   }
 });
 
