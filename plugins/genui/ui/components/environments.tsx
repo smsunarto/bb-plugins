@@ -564,7 +564,8 @@ function Facts({
         <Uncommitted status={checkout} />
         <Position status={checkout} environment={environment} />
       </span>
-      {detail.pull === null ? null : <PullFact pull={detail.pull} threadIds={detail.threadIds} branch={checkout.branch} />}
+      {/* Its wait and its Retry are about these threads on this branch, so others start anew. */}
+      {detail.pull === null ? null : <PullFact key={[checkout.branch, ...[...detail.threadIds].sort()].join()} pull={detail.pull} threadIds={detail.threadIds} branch={checkout.branch} />}
       {problem === null ? null : (
         <span title={`Last read failed: ${problem}`} className="flex shrink-0">
           <Icon name="AlertCircle" aria-label={`Last read failed: ${problem}`} className={cn("size-3", TONE_TEXT.warn)} />
@@ -637,12 +638,15 @@ const noSuchCall = (error: unknown) => error instanceof PluginRpcCallError && NO
 
 /**
  * Source Control's rows for threads, whose checkout is on `branch` when that
- * is known. Only these threads' rows that aren't answers yet count, missing or
- * still being read: `waiting` while they are on their way (bb asks once the
- * component is on the page, so the first frame with a thread waits too), then
- * `failure` when a read failed or nothing changed for GIVE_UP_MS. `retry` has
- * Source Control read those threads now. A row that is no answer even then
- * won't become one by waiting, so it is a failure at once.
+ * is known. What it keeps is about the threads and branch it began with, so a
+ * component whose threads or branch change needs a `key` made of them.
+ *
+ * Only these threads' rows that aren't answers yet count, missing or still
+ * being read: `waiting` while they are on their way (bb asks once the component
+ * is on the page, so its first frame waits too), then `failure` when a read
+ * failed or nothing changed for GIVE_UP_MS. `retry` has Source Control read
+ * those threads now. A row that is no answer even then won't become one by
+ * waiting, so it is a failure at once.
  */
 export function useThreadStatuses(threadIds: readonly string[], branch: string | null = null) {
   const rows = useRpcKeyedQuery({
@@ -653,9 +657,8 @@ export function useThreadStatuses(threadIds: readonly string[], branch: string |
     enabled: threadIds.length > 0,
   });
   const refresh = useRpcMutation({ pluginId: SOURCE_CONTROL_PLUGIN_ID, contract: sourceControlContract, method: "refreshThread" });
-  const ids = threadIds.join();
-  const [askedFor, setAskedFor] = useState("");
-  useEffect(() => setAskedFor(ids), [ids]);
+  const [asked, setAsked] = useState(false);
+  useEffect(() => setAsked(true), []);
   const [gaveUpOn, setGaveUpOn] = useState<string | null>(null);
   const [retrying, setRetrying] = useState(false);
   /** Set once a Retry has run its course, until every row is an answer. */
@@ -664,7 +667,7 @@ export function useThreadStatuses(threadIds: readonly string[], branch: string |
   const pending = threadIds.filter((id) => statusPending(statuses[id], branch));
   const unanswered = threadIds.filter((id) => !Object.hasOwn(rows.data ?? {}, id) || pending.includes(id));
   const heard = unanswered.length > 0 ? JSON.stringify(threadIds.map((id) => statuses[id] ?? null)) : "";
-  const asking = rows.isFetching || askedFor !== ids;
+  const asking = rows.isFetching || !asked;
   // Source Control announces a pending row once it has read it; a missing one comes only with a read.
   const coming = asking || (pending.length > 0 && rows.error === null);
   const listening = heard !== "" && !retrying && retried === null && coming && gaveUpOn !== heard;

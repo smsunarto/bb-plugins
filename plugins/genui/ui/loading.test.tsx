@@ -684,6 +684,108 @@ describe("Environments", () => {
   });
 
   /**
+   * One row, on thread A until `move` has Refresh put others there. `drawn` is
+   * all that was on the page meanwhile, frame by frame.
+   */
+  const moving = (
+    test: string,
+    rows: (key: string) => unknown,
+    options: { pull?: unknown; rpc?: Options } = {},
+  ) => {
+    vi.useFakeTimers();
+    const [a, b] = [`thr_${test}_a`, `thr_${test}_b`];
+    let threadIds = [a];
+    const slot = card({
+      project_environment: () => ({
+        ...detail(options.pull ?? { ok: false, message: "Not read yet" }),
+        threadIds,
+      }),
+      statusForThread: async ({ keys }: { keys: string[] }) =>
+        Object.fromEntries(await Promise.all(keys.map(async (key) => [key, await rows(key)]))),
+      ...options.rpc,
+    });
+    const move = async (to: string[]) => {
+      const drawn: string[] = [];
+      const watch = new MutationObserver((records) => {
+        for (const { addedNodes } of records)
+          for (const node of addedNodes)
+            drawn.push(node instanceof Element ? node.outerHTML : (node.textContent ?? ""));
+      });
+      watch.observe(slot.container, { childList: true, subtree: true });
+      threadIds = to;
+      fireEvent.click(slot.getByRole("button", { name: "Refresh" }));
+      await pass(200);
+      watch.disconnect();
+      return drawn.join("\n");
+    };
+    const unknown = () => slot.queryByRole("button", { name: "PR unknown: retry" });
+    return { ...slot, a, b, move, unknown };
+  };
+
+  it("waits for a thread that replaces one whose Retry failed", async () => {
+    const { container, b, move, unknown } = moving("failed", () => ({ state: "pending" }), {
+      rpc: {
+        refreshThread: () => {
+          throw new Error("no gh");
+        },
+      },
+    });
+    await pass(200);
+    await pass(16_000);
+    fireEvent.click(unknown()!);
+    await pass(200);
+    expect(unknown()).not.toBeNull();
+    expect(await move([b])).not.toContain("PR unknown");
+    expect(waits(container, READING)).not.toBeNull();
+    expect(unknown()).toBeNull();
+  });
+
+  it("isn't told of a Retry that ends after another thread took the place", async () => {
+    let fail!: (cause: Error) => void;
+    const { container, b, move, unknown } = moving("late", () => ({ state: "pending" }), {
+      rpc: { refreshThread: () => new Promise((_, reject) => (fail = reject)) },
+    });
+    await pass(200);
+    await pass(16_000);
+    fireEvent.click(unknown()!);
+    await pass(200);
+    await move([b]);
+    await act(async () => fail(new Error("no gh")));
+    await pass(200);
+    expect(waits(container, READING)).not.toBeNull();
+    expect(unknown()).toBeNull();
+  });
+
+  it("gives a thread its own 15 seconds after the one before it had none left", async () => {
+    const { container, b, move, unknown } = moving("spent", held);
+    await pass(200);
+    await pass(16_000);
+    expect(unknown()).not.toBeNull();
+    expect(await move([b])).not.toContain("PR unknown");
+    await pass(10_000);
+    expect(waits(container, READING)).not.toBeNull();
+    await pass(6_000);
+    expect(unknown()).not.toBeNull();
+  });
+
+  it("keeps a known pull request on the page while its row's threads change", async () => {
+    const named = { ...NO_PULL, ...PULL };
+    const joined = moving("known", (key) => (key.endsWith("_a") ? named : held()));
+    await pass(200);
+    expect(joined.container.textContent).toContain("#7");
+    expect(await joined.move([joined.b, joined.a])).not.toContain(READING);
+    expect(joined.container.textContent).toContain("#7");
+    cleanup();
+    // The new thread's row is still on its way; the one in the row's details says.
+    const replaced = moving("carried", (key) => (key.endsWith("_a") ? named : held()), {
+      pull: PULL,
+    });
+    await pass(200);
+    expect(await replaced.move([replaced.b])).not.toContain(READING);
+    expect(replaced.container.textContent).toContain("#7");
+  });
+
+  /**
    * Two rows. The first is on the block's own thread, whose row (`own`) is in
    * before the environments are, and on another thread, which `other` answers.
    */
