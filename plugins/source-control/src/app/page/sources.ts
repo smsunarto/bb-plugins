@@ -183,7 +183,7 @@ export type ChangeSources = {
   stopped: readonly { hostId: string; name: string }[];
   rowSets: readonly (readonly ChangeRow[])[];
   /** Hosts and accounts whose Retry is still reading. */
-  retrying: ReadonlySet<string>;
+  retrying: Pick<ReadonlySet<string>, "has">;
   /** The source's Retry: the server reads it again, then its rows are read. */
   refetch(state: SourceState): Promise<void>;
 };
@@ -289,6 +289,14 @@ const anyPending = (
   (sources ? sources.accountsPending : !failed) ||
   states.some((state) => state.status === "pending");
 
+/** Each source being retried, with the read to wait for once its Retry call ended. */
+type Retrying = ReadonlyMap<string, SourceState["kind"] | null>;
+const NOT_RETRYING: Retrying = new Map();
+const stillRetrying = (
+  retrying: Retrying,
+  reads: Record<SourceState["kind"], { isFetching: boolean }>,
+): Retrying => new Map([...retrying].filter(([, read]) => read === null || reads[read].isFetching));
+
 export function useChangeSources(): ChangeSources {
   // Held open for the server, which reads more often while a list is on screen.
   useRpcQuery({ contract: sourceControlContract, method: "reviewPageOpen", input: {} });
@@ -385,9 +393,12 @@ export function useChangeSources(): ChangeSources {
   useLayoutEffect(() => {
     latest.current = { states, page, local, inbox, retryHost, retryAccount, retrySignIns };
   });
-  const [retrying, setRetrying] = useState<ReadonlySet<string>>(NO_HOSTS);
-  // Retry has the server read the source again, then reads what it found, and is trying until both
-  // ended. After a failed call to bb itself, it makes only that call again.
+  const [retrying, setRetrying] = useState(NOT_RETRYING);
+  const left = stillRetrying(retrying, { accounts: page, account: inbox, host: local });
+  if (left.size < retrying.size) setRetrying(left);
+  // Retry has the server read the source again, then reads what it found. It is trying until both
+  // ended, also when the server's notice of new rows started that read before the call returned.
+  // After a failed call to bb itself, it makes only that call again.
   const refetch = useCallback(async ({ kind, id }: SourceState) => {
     const now = () => latest.current;
     // One ask covers every place whose accounts are unknown.
@@ -395,7 +406,9 @@ export function useChangeSources(): ChangeSources {
       kind === "accounts"
         ? now().states.flatMap((state) => (state.kind === kind ? [state.id] : []))
         : [id];
-    setRetrying((before) => new Set([...before, ...ids]));
+    const mark = (read: typeof kind | null) =>
+      setRetrying((before) => new Map([...before, ...ids.map((each) => [each, read] as const)]));
+    mark(null);
     try {
       if (kind === "accounts") await now().retrySignIns.mutate({});
       else if (kind === "account" && !now().inbox.error)
@@ -406,7 +419,7 @@ export function useChangeSources(): ChangeSources {
     }
     if (kind === "accounts") await now().page.refetch();
     else await now()[kind === "host" ? "local" : "inbox"].refetchKeys([id]);
-    setRetrying((before) => new Set([...before].filter((each) => !ids.includes(each))));
+    mark(kind);
   }, []);
   return {
     // Unknown until its rows can be drawn with it.

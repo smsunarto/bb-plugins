@@ -21,7 +21,7 @@ import {
   type SourceControlHandlers as Handlers,
 } from "../../../test/review-harness.ts";
 import { sourceControlContract } from "../../contract/rpc.ts";
-import { changeTag, PAGE_SOURCES_TAG } from "../../core/ids.ts";
+import { accountTag, changeTag, hostTag, PAGE_SOURCES_TAG } from "../../core/ids.ts";
 import { reviewPath, type PageSources, type ReviewTab } from "../../core/review.ts";
 import type { StackSummary } from "../../core/stack-summary.ts";
 import { ReviewPanel, ReviewSidebar } from "../review-entry.tsx";
@@ -508,31 +508,40 @@ const hostFailed = {
   problem: null,
   checkouts: [{ path: "/srv/api", problem: FAILED, at: null }],
 };
-test.each<{ what: string; failed: Partial<Handlers>; retry: keyof Handlers; read: keyof Handlers }>(
-  [
-    {
-      what: "who is signed in",
-      failed: { pageSources: () => signInsFailed },
-      retry: "retrySignIns",
-      read: "pageSources",
+const RETRIES: {
+  what: string;
+  failed: Partial<Handlers>;
+  retry: keyof Handlers;
+  read: keyof Handlers;
+  tag: string;
+}[] = [
+  {
+    what: "who is signed in",
+    failed: { pageSources: () => signInsFailed },
+    retry: "retrySignIns",
+    read: "pageSources",
+    tag: PAGE_SOURCES_TAG,
+  },
+  {
+    what: "an account",
+    failed: { inbox: ({ keys }) => mapKeys(keys, inboxFailed) },
+    retry: "retryAccount",
+    read: "inbox",
+    tag: accountTag("smsunarto"),
+  },
+  {
+    what: "a machine",
+    failed: {
+      pageSources: () => ({ ...SOURCES, hosts: [{ hostId: "mac", name: "studio-mac" }] }),
+      hostChanges: ({ keys }) => mapKeys(keys, hostFailed),
     },
-    {
-      what: "an account",
-      failed: { inbox: ({ keys }) => mapKeys(keys, inboxFailed) },
-      retry: "retryAccount",
-      read: "inbox",
-    },
-    {
-      what: "a machine",
-      failed: {
-        pageSources: () => ({ ...SOURCES, hosts: [{ hostId: "mac", name: "studio-mac" }] }),
-        hostChanges: ({ keys }) => mapKeys(keys, hostFailed),
-      },
-      retry: "retryHost",
-      read: "hostChanges",
-    },
-  ],
-)(
+    retry: "retryHost",
+    read: "hostChanges",
+    tag: hostTag("mac"),
+  },
+];
+
+test.each(RETRIES)(
   "Retry of $what is trying until the read that brings the answer ends, also when that fails",
   async ({ failed, retry, read }) => {
     const asked = deferred<{ ok: true }>();
@@ -555,3 +564,74 @@ test.each<{ what: string; failed: Partial<Handlers>; retry: keyof Handlers; read
     expect(await queue.findByRole("button", { name: "Retry" }, { timeout: 5_000 })).toBeTruthy();
   },
 );
+
+test.each(RETRIES)(
+  "Retry of $what is trying while a read that the server's notice started runs",
+  async ({ failed, retry, read, tag }) => {
+    const asked = deferred<{ ok: true }>();
+    const first = failed[read] as (input: unknown) => unknown;
+    let gate: ReturnType<typeof deferred<void>> | null = null;
+    let reads = 0;
+    const slot = list({
+      ...failed,
+      [retry]: () => asked.promise,
+      [read]: async (input: unknown) => {
+        reads += 1;
+        await gate?.promise;
+        return first(input);
+      },
+    });
+    const queue = within(slot.getByTestId("sc-review-queue"));
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 50));
+    /** The server stored new rows: the page reads them, and that read stays open until `end`. */
+    const notice = async () => {
+      const before = reads;
+      const open = (gate = deferred<void>());
+      // It stays in its own `act` until that read ends, so nothing may open another before.
+      const told = slot.experimental_invalidateRpc([tag]);
+      await waitFor(() => expect(reads).toBeGreaterThan(before));
+      return {
+        end: async () => {
+          gate = null;
+          open.resolve();
+          await told;
+        },
+      };
+    };
+
+    fireEvent.click(await queue.findByRole("button", { name: "Retry" }));
+    expect(await queue.findByRole("button", { name: "Retrying…" })).toBeTruthy();
+    const stored = await notice();
+    asked.resolve({ ok: true });
+    await settle();
+    expect(queue.getByRole("button", { name: "Retrying…" })).toBeTruthy();
+    await stored.end();
+    expect(await queue.findByRole("button", { name: "Retry" })).toBeTruthy();
+    // A later read belongs to no Retry.
+    const later = await notice();
+    await settle();
+    expect(queue.queryByRole("button", { name: "Retrying…" })).toBeNull();
+    await later.end();
+  },
+);
+
+test("a machine that left the list and came back is not still being retried", async () => {
+  const asked = deferred<{ ok: true }>();
+  let hosts = [{ hostId: "mac", name: "studio-mac" }];
+  const slot = list({
+    pageSources: () => ({ ...SOURCES, hosts }),
+    hostChanges: ({ keys }) => mapKeys(keys, hostFailed),
+    retryHost: () => asked.promise,
+  });
+  const queue = within(slot.getByTestId("sc-review-queue"));
+  fireEvent.click(await queue.findByRole("button", { name: "Retry" }));
+  expect(await queue.findByRole("button", { name: "Retrying…" })).toBeTruthy();
+  const there = hosts;
+  hosts = [];
+  await slot.experimental_invalidateRpc([PAGE_SOURCES_TAG]);
+  await waitFor(() => expect(queue.queryByRole("button", { name: "Retrying…" })).toBeNull());
+  await act(async () => asked.resolve({ ok: true }));
+  hosts = there;
+  await slot.experimental_invalidateRpc([PAGE_SOURCES_TAG]);
+  expect(await queue.findByRole("button", { name: "Retry" })).toBeTruthy();
+});
