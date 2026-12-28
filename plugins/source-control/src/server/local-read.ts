@@ -202,9 +202,6 @@ export function createLocalReads(deps: {
           const order = ++started;
           const fresh = useRetryKey ? crypto.randomUUID() : undefined;
           let next: Facet<WorkspaceValue>;
-          // A read that fails says nothing new about what is there.
-          const before = store.gone(hostId, path);
-          let gone = before;
           const answer = (yield* placements.connected(hostId))
             ? yield* callHost(placement, deps.deadlineMs, (callOptions) =>
                 deps.host.workspace(hostId, { path, ...(fresh ? { fresh } : {}) }, callOptions),
@@ -214,6 +211,9 @@ export function createLocalReads(deps: {
           // Listed once the host has answered: a thread can arrive, and join this read, while it runs.
           const threads = store.threadsAt(hostId, path);
           const previous = store.local(hostId, path);
+          // A read that fails says nothing new about what is there: what an older read found meanwhile stands.
+          const before = store.gone(hostId, path);
+          let gone = before;
           if (answer === null) {
             next = failed(previous, offline(placement));
           } else if (answer._tag === "Failure") {

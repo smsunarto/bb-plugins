@@ -8215,6 +8215,40 @@ describe("a thread whose checkout is on a leftover GitButler branch", () => {
     expect(shown).toMatchObject({ rows: [{ branch: "scott/route-gh" }], hosts: ["host-a"] });
   });
 
+  test.each(["left", "back"] as const)(
+    "a Retry that fails after an older read found the checkout %s keeps what that read found",
+    async (now) => {
+      const { host, harness, read } = await left();
+      const turn = () => (now === "left" ? leave(host) : void (host.workspace = workspace(PATH)));
+      if (now === "left") {
+        host.workspace = workspace(PATH);
+        await answer(refresh(harness, "thread-a"));
+        expect(await read("thread-a")).toMatchObject({ state: "checkout" });
+      }
+      // Only a checkout with a problem is read again by Retry.
+      const failure = { code: "failed", message: "index.lock exists" };
+      host.failure = failure;
+      await answer(refresh(harness, "thread-a"));
+      delete host.failure;
+      turn();
+      host.delayMs = 300;
+      const older = refresh(harness, "thread-a");
+      await wait(100);
+      host.delayMs = 400;
+      host.failure = failure;
+      const retry = harness.behavior.callRpc("retryHost", { hostId: "host-a" });
+      await answer(Promise.all([older, retry]));
+      const row = await read("thread-a");
+      if (now === "left") expect(row).toEqual(NONE);
+      else
+        expect(row).toMatchObject({
+          state: "checkout",
+          branch: "scott/route-gh",
+          local: { problem: { kind: "failed" } },
+        });
+    },
+  );
+
   test("a card for other work on its machine still shows, opens and ships; only its own says why it can't", async () => {
     const world = elsewhere();
     const zsh = world.hosts["host-a"]!.checkouts![DOTFILES]!;
