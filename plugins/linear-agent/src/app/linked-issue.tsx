@@ -89,17 +89,6 @@ function rememberLinked(threadId: string, linked: boolean): void {
   }
 }
 
-/** Whether to expect an issue on this thread before `linkedIssue` has answered. */
-function useExpectsIssue(threadId: string, issue: LinkedIssue | undefined): boolean {
-  const pluginId = experimental_usePluginId();
-  const { thread } = useThread(threadId);
-  const remembered = useMemo(() => linkedThreads().includes(threadId), [threadId]);
-  useEffect(() => {
-    if (issue !== undefined) rememberLinked(threadId, issue !== null);
-  }, [threadId, issue]);
-  return remembered || thread?.originPluginId === pluginId;
-}
-
 function useIssueState(threadId: string, enabled: boolean) {
   return experimental_useRpcQuery({ contract, method: "issueState", input: { threadId }, enabled });
 }
@@ -258,8 +247,23 @@ function IssueIdentifier({ identifier }: { identifier: string }) {
   );
 }
 
-/** The row's place in the card before bb's record of the issue is read, or once that read failed. */
-function UnreadIssueRow({ error, onRetry }: { error: Error | null; onRetry: () => void }) {
+/**
+ * The row's place in the card before bb's record of the issue is read, or once that read failed.
+ * Only for a thread that Linear started or that had an issue when last seen.
+ */
+function UnreadIssueRow({
+  threadId,
+  error,
+  onRetry,
+}: {
+  threadId: string;
+  error: Error | null;
+  onRetry: () => void;
+}) {
+  const pluginId = experimental_usePluginId();
+  const { thread } = useThread(threadId);
+  const remembered = useMemo(() => linkedThreads().includes(threadId), [threadId]);
+  if (!remembered && thread?.originPluginId !== pluginId) return null;
   return (
     <ThreadContextCardRow
       leading={<Icon name={ISSUE_ICON} className="size-4" aria-hidden />}
@@ -293,13 +297,18 @@ function UnreadIssueRow({ error, onRetry }: { error: Error | null; onRetry: () =
 export function LinkedIssueRow({ threadId }: ExperimentalThreadContextCardProps) {
   const link = useLinkedIssue(threadId);
   const issue = link.data;
-  const expected = useExpectsIssue(threadId, issue);
+  const linked = issue === undefined ? undefined : issue !== null;
+  useEffect(() => {
+    if (linked !== undefined) rememberLinked(threadId, linked);
+  }, [threadId, linked]);
   const state = useIssueState(threadId, issue != null);
   const navigate = useBbNavigate();
-  if (issue === undefined && expected) {
-    return <UnreadIssueRow error={link.error} onRetry={() => void link.refetch()} />;
+  if (issue === undefined) {
+    return (
+      <UnreadIssueRow threadId={threadId} error={link.error} onRetry={() => void link.refetch()} />
+    );
   }
-  if (issue == null) return null;
+  if (issue === null) return null;
   const view = stateView(state);
   return (
     <ThreadContextCardRow

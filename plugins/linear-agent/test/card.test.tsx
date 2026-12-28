@@ -8,9 +8,9 @@
  */
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { makeThreadResponse } from "@get-bb/plugin-sdk/testing";
-import { mountUnanswered } from "@bb-plugins/testing/unanswered";
+import { failedRead, mountUnanswered } from "@bb-plugins/testing/unanswered";
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import {
   LinkedIssueRow,
   LinkedIssueSummary,
@@ -298,6 +298,35 @@ describe("linked-issue card", () => {
     cleanup();
     const next = await mountUnanswered(renderSlot, { component: LinkedIssueRow }, props, options);
     expect(next.container.innerHTML).toBe("");
+  });
+
+  test("Retry on an unread issue holds its place again until bb answers", async () => {
+    localStorage.setItem("linear-agent:linked-threads", '["thr_1"]');
+    const { read, retry } = failedRead();
+    const slot = renderSlot({ component: LinkedIssueRow }, props, {
+      rpc: { ...rpc(ISSUE), linkedIssue: read },
+      experimental_rpcContract: contract,
+      pluginId: "linear-agent",
+    });
+    await retry(slot.container);
+    expect(screen.getByLabelText("Loading the Linear issue")).toBeTruthy();
+  });
+
+  test("the list of linked threads is read for an unread issue and once its answer is in", async () => {
+    const reads = vi.spyOn(Storage.prototype, "getItem");
+    const slot = renderSlot({ component: LinkedIssueRow }, props, {
+      rpc: rpc(ISSUE),
+      experimental_rpcContract: contract,
+      pluginId: "linear-agent",
+    });
+    await screen.findByText("ENG-42");
+    const listReads = () =>
+      reads.mock.calls.filter(([key]) => key === "linear-agent:linked-threads").length;
+    const settled = listReads();
+    expect(settled).toBeLessThanOrEqual(2);
+    await act(async () => slot.lifecycle.rerender(<LinkedIssueRow {...props} />));
+    expect(listReads()).toBe(settled);
+    reads.mockRestore();
   });
 
   test("retrying an unavailable state shows the placeholder while Linear is asked again", async () => {
