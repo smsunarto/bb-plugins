@@ -27,13 +27,14 @@ import { Icon } from "@bb-plugins/ui/icon";
 import { cn } from "@/lib/utils";
 import { RenderNodes } from "./render";
 import { useReservedHeight } from "./reservedHeight";
-import { AnswersContext, UiRuntimeContext, type Answers, type UiRuntime } from "./runtime";
+import { AnswersContext, OpenCallsContext, UiRuntimeContext, type Answers, type UiRuntime } from "./runtime";
 import { openableLink } from "./components/action-logic";
 import { HintProvider } from "./components/inputs";
 import { EntranceContext, newStreamCadence, trackStream, useMotionScope } from "./components/motion";
 
 /** Blocks mounted in this page, so a remount (BB's timeline while scrolling) doesn't replay entrances. */
 const MOUNTED = new Set<string>();
+const NONE_OPEN: ReadonlySet<string> = new Set();
 /** Long enough to cover the remount's first commit, short enough for the user's next action to animate. */
 const REMOUNT_QUIET_MS = 300;
 /** Where a question that is not on screen sorts within its block. */
@@ -130,6 +131,7 @@ export function LiveUi({
   blockKey,
   gallery,
   streaming = false,
+  open = NONE_OPEN,
 }: {
   program: Program;
   compileDiagnostics: readonly Diagnostic[];
@@ -153,6 +155,8 @@ export function LiveUi({
   gallery?: GalleryExample;
   /** The reply is still writing this block: what mounts fades at the stream's pace (motion.ts). */
   streaming?: boolean;
+  /** The calls still being written (core/streaming.ts). */
+  open?: ReadonlySet<string>;
 }) {
   // State is the program's initial values overlaid with what the user changed.
   // Keeping the two apart lets a still-streaming program add state variables
@@ -300,25 +304,27 @@ export function LiveUi({
     <UiRuntimeContext value={runtime}>
       <AnswersContext value={answers}>
         <EntranceContext value={entrance}>
-          <HintProvider>
-            <Frame source={source} diagnostics={[...compileDiagnostics, ...diagnostics]} files={files} gallery={gallery}>
-              {/* Holds the height this block last settled at while what it reads arrives (reservedHeight.ts). */}
-              <div ref={blockRoot} onClickCapture={notePress} onKeyDownCapture={notePress} style={minHeight === undefined ? undefined : { minHeight }}>
-                <div ref={content} className="flex flex-col gap-3">
-                  {tree}
-                  {retryData === undefined ? null : (
-                    <CompactButton variant="outline" size="sm" onClick={retryData} className="self-start max-md:min-h-11 pointer-coarse:min-h-11">
-                      Retry
-                    </CompactButton>
-                  )}
+          <OpenCallsContext value={open}>
+            <HintProvider>
+              <Frame source={source} diagnostics={[...compileDiagnostics, ...diagnostics]} files={files} gallery={gallery}>
+                {/* Holds the height this block last settled at while what it reads arrives (reservedHeight.ts). */}
+                <div ref={blockRoot} onClickCapture={notePress} onKeyDownCapture={notePress} style={minHeight === undefined ? undefined : { minHeight }}>
+                  <div ref={content} className="flex flex-col gap-3">
+                    {tree}
+                    {retryData === undefined ? null : (
+                      <CompactButton variant="outline" size="sm" onClick={retryData} className="self-start max-md:min-h-11 pointer-coarse:min-h-11">
+                        Retry
+                      </CompactButton>
+                    )}
+                  </div>
                 </div>
-              </div>
-              {target.kind === "thread" && !streaming && shared !== null ? (
-                <SelectionStatus threadId={target.threadId} block={stateKey} values={shared} edited={edited} />
-              ) : null}
-              {preview === null ? null : <AnswersPreview text={preview} />}
-            </Frame>
-          </HintProvider>
+                {target.kind === "thread" && !streaming && shared !== null ? (
+                  <SelectionStatus threadId={target.threadId} block={stateKey} values={shared} edited={edited} />
+                ) : null}
+                {preview === null ? null : <AnswersPreview text={preview} />}
+              </Frame>
+            </HintProvider>
+          </OpenCallsContext>
         </EntranceContext>
       </AnswersContext>
     </UiRuntimeContext>

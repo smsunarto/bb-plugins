@@ -29,6 +29,7 @@ import { useUiRuntime } from "../runtime";
 import { formatNumber, TONE_BADGE, type Props, type Tone } from "../values";
 import { ErrorLine } from "./display";
 import { FOCUS_RING } from "./inputs";
+import { usePersistedState } from "../usePersistedState";
 import { RISE, SMOOTH_HEIGHT_CLASS, useEntrance, useSmoothHeight } from "./motion";
 import { ratioBlocks } from "./project-logic";
 import {
@@ -45,9 +46,9 @@ import {
 import { Badge } from "@bb-plugins/ui/badge";
 import { IconButton } from "./iconButton";
 
-/** Files listed before "Show all"; a list only a few longer shows whole. */
-const COLLAPSED_FILES = 12;
-const COLLAPSE_FROM = 16;
+/** Files listed before "Show all" (about 300px, as Acceptance's checks); a list only one or two longer shows whole. */
+const COLLAPSED_FILES = 8;
+const COLLAPSE_FROM = 11;
 
 const KIND_TONE: Record<ChangeKind, Tone> = {
   added: "good",
@@ -253,11 +254,12 @@ function emptySentence(view: ChangesView): string {
 }
 
 function FileList({ threadId, target, view }: { threadId: string; target: ChangesTarget; view: ChangesView }) {
-  const [expanded, setExpanded] = useState(false);
+  // Kept, so an open list is still open when the reply is scrolled back to.
+  const [expanded, setExpanded] = usePersistedState(`changes:${JSON.stringify([target, view.filter])}`, false, (stored) => (typeof stored === "boolean" ? stored : null));
   const { outer, inner } = useSmoothHeight<HTMLDivElement, HTMLDivElement>();
   if (view.files.length === 0) return <QuietLine className="px-3 min-h-10 items-center py-2">{emptySentence(view)}</QuietLine>;
-  const collapsed = !expanded && view.files.length >= COLLAPSE_FROM;
-  const shown = collapsed ? view.files.slice(0, COLLAPSED_FILES) : view.files;
+  const long = view.files.length >= COLLAPSE_FROM;
+  const shown = long && !expanded ? view.files.slice(0, COLLAPSED_FILES) : view.files;
   const patches = new Map(view.patches.map((patch) => [patch.path, patch]));
   return (
     <div ref={outer} className={cn("min-w-0", SMOOTH_HEIGHT_CLASS)}>
@@ -280,7 +282,7 @@ function FileList({ threadId, target, view }: { threadId: string; target: Change
             />
           ))}
         </ul>
-        {collapsed ? <ShowAll count={view.files.length} noun="files" onClick={() => setExpanded(true)} /> : null}
+        {long ? <ShowAll count={view.files.length} noun="files" open={expanded} onClick={() => setExpanded(!expanded)} /> : null}
         {view.listTruncated ? (
           <QuietLine icon="Info" className="border-t border-border/60 px-3 py-2">
             {view.stored ? "BB listed, or this snapshot kept, only part of the changed files." : "BB listed only part of the changed files."}

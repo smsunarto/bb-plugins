@@ -26,6 +26,18 @@
       "verify": "Load the Entity and Sources gallery examples at 390px and 1440px with a cold cache and slow 4G. Compare the top of the grid or links before and after BB renders the text."
     },
     {
+      "id": "genui/show-all-at-end",
+      "defect": "A thread held at its end stays there while a block the reader expands grows, so the rows above the pressed control leave the top of the view.",
+      "verifiedOn": "0.52.0",
+      "files": [],
+      "probe": {
+        "needed": null,
+        "fixed": null
+      },
+      "afterRemoval": ["cd plugins/genui && bun run typecheck && bun run test"],
+      "verify": "Scroll a thread whose reply ends in Changes of 60 files to its end and press Show all. The rows above the control must stay where they were, at 390px and 1440px."
+    },
+    {
       "id": "monokai/plugin-settings-controls",
       "defect": "BB renders the plugin back link, toggle switches, selects and inputs below 44px on touch screens. Plugin settings descriptors cannot size these controls or constrain their labels.",
       "verifiedOn": "0.52.0",

@@ -7,7 +7,7 @@ import { cn } from "@/lib/utils";
 import { useUiRuntime, type ImageSize, type ImageUrl } from "../runtime";
 import { optionalText, text, type Props } from "../values";
 import { ErrorLine } from "./display";
-import { ExpandButton, useViewer } from "./viewer";
+import { useViewer } from "./viewer";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
 
 type Source =
@@ -134,7 +134,7 @@ const SURFACE = "relative flex min-w-0 justify-center overflow-hidden rounded-lg
 /** A picture the browser decoded (or couldn't), with its natural size when it has one. */
 type Decoded = { readonly url: string; readonly ok: boolean; readonly size: ImageSize | null };
 
-/** One picture; pressing it opens it full screen, where a file can also be opened in BB. */
+/** One picture; pressing it opens it in bb's lightbox. */
 export function Image({ props }: { props: Props }) {
   const src = text(props.src).trim();
   const alt = optionalText(props.alt)?.trim() ?? "";
@@ -147,8 +147,8 @@ export function Image({ props }: { props: Props }) {
   const remembered = target === null ? null : (loadImage?.size(target) ?? null);
   // Already read in this page and of a known size: shown on the first frame, without a fade.
   const [decoded, setDecoded] = useState<Decoded | null>(() => (url !== null && remembered !== null ? { url, ok: true, size: remembered } : null));
-  const { preview, open, viewer } = useViewer(
-    url === null ? [] : [{ url, alt: alt || (source.kind === "file" ? source.path.split("/").pop() : null) || "Image", caption: null, path: source.kind === "file" ? source.path : undefined }],
+  const { open, viewer } = useViewer(
+    url === null ? [] : [{ url, alt: alt || (source.kind === "file" ? source.path.split("/").pop() : null) || "Image", caption: null }],
   );
   // Read but not decoded yet: the box may still be the placeholder.
   useHeightHold(url !== null && decoded?.url !== url);
@@ -177,7 +177,7 @@ export function Image({ props }: { props: Props }) {
         type="button"
         disabled={!ready}
         aria-label={alt === "" ? "View image full size" : `${alt}. View full size`}
-        onClick={(event) => preview(0, event.currentTarget)}
+        onClick={(event) => open(0, event.currentTarget)}
         className={cn(SURFACE, "w-full cursor-pointer hover:brightness-110 p-0 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-default")}
       >
         {ready && size === null ? (
@@ -213,9 +213,6 @@ export function Image({ props }: { props: Props }) {
           </span>
         )}
       </button>
-      {ready && source.kind === "file" ? (
-        <ExpandButton label="Expand with file controls" onOpen={(button) => open(0, button)} className="right-2 top-2" />
-      ) : null}
       {/* Outside the button: the viewer's clicks bubble through the React tree. */}
       {viewer}
     </div>

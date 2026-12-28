@@ -296,7 +296,7 @@ function PlacePhoto({ title, name, onOff }: { title: string; name: string; onOff
     if (off) onOff();
   }, [off, onOff]);
   const url = image.status === "ready" ? image.url : null;
-  const { preview, viewer } = useViewer(photo && url ? [{
+  const { open, viewer } = useViewer(photo && url ? [{
     url, originalUrl: photo.originalUrl ?? photo.sourceUrl, alt: `${name} · ${photo.creator} · ${photo.license}`, caption: photo.title,
   }] : []);
   if (found === null) return <Skeleton aria-hidden className={cn("ml-9 mr-2 mb-2 block aspect-[16/9] rounded-md", SKELETON)} />;
@@ -308,7 +308,7 @@ function PlacePhoto({ title, name, onOff }: { title: string; name: string; onOff
     <figure className="mb-2 ml-9 mr-2 flex min-w-0 flex-col gap-1">
       <div className="relative aspect-[16/9] overflow-hidden rounded-md border border-border bg-surface-recessed">
         {url === null ? <Skeleton aria-hidden className={cn("absolute inset-0 rounded-none", SKELETON)} /> : (
-          <button type="button" className={cn(ZOOM_BUTTON, "absolute inset-0")} aria-label={`View ${name} full size`} onClick={(event) => preview(0, event.currentTarget)}>
+          <button type="button" className={cn(ZOOM_BUTTON, "absolute inset-0")} aria-label={`View ${name} full size`} onClick={(event) => open(0, event.currentTarget)}>
             <Fill url={url} alt={name} onFailed={() => setBroken(url)} />
           </button>
         )}

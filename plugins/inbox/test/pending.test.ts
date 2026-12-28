@@ -94,15 +94,14 @@ test("badge and pane retain A while B is pending, read A/B/C once and refresh on
   }
 });
 
-test("removing the last pending agent keeps an expired GitHub detail open", () => {
+test("removing the last pending agent keeps an expired Captain detail open", () => {
   const client = new QueryClient();
   const now = Date.now() + 1000;
-  const githubTime = now - 30000;
+  const movedAt = now - 30000;
   const items = [
     { id: "G", time: 100, sender: "Ana", title: "Review", place: "repo", target: "", body: "" },
   ];
-  client.setQueryData(["GitHub"], items, { updatedAt: githubTime });
-  const moves = { "GitHub:G": { tab: "Later" as const, moved: githubTime + 10000 - 86400000 } };
+  const moves = { "Captain:G": { tab: "Later" as const, moved: movedAt + 10000 - 86400000 } };
   const agent = pendingQuery(
     priorPending(client),
     { id: "A", latestAttentionAt: 1, displayTitle: "A", providerId: "agent" },
@@ -126,17 +125,17 @@ test("removing the last pending agent keeps an expired GitHub detail open", () =
     const time = clockSnapshot();
     const all = [
       ...rows("Agents", agents.data, moves, time),
-      ...rows("GitHub", client.getQueryData<typeof items>(["GitHub"])!, moves, time),
+      ...rows("Captain", items, moves, time),
     ];
     return all.filter((row) => row.tab === "Needs you");
   }
   try {
-    expect(draw().map((r) => r.key)).toEqual(["Agents:A:123", "GitHub:G"]);
-    const focus = "GitHub:G";
+    expect(draw().map((r) => r.key)).toEqual(["Agents:A:123", "Captain:G"]);
+    const focus = "Captain:G";
     expect(selectedRow(draw(), focus, true)?.key).toBe(focus);
     observer.setQueries([]);
     expect(draw().map((r) => r.key)).toEqual([focus]);
-    date.mockReturnValue(githubTime);
+    date.mockReturnValue(movedAt);
     browser.dispatchEvent(new Event("focus"));
     expect(selectedRow(draw(), focus, true)?.key).toBe(focus);
     date.mockReturnValue(now + 60000);
