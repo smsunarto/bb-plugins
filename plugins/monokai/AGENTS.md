@@ -38,9 +38,9 @@
 
 ## Toast tags
 
-- `app/toast-tags.ts` tags bb's toasts for the theme's single-row layouts: `data-monokai-toast-row` on a toast with one action and no description (`plain` when bb draws its Info icon, else `tone`), and `data-monokai-archive-toast` on archive confirmations. bb draws every toast; plugins have no layout option.
+- `app/toast-tags.ts` tags bb's toasts for the theme's single-row layouts; bb gives plugins no layout option. Archive confirmations get `data-monokai-archive-toast`. Any other toast with one action and no description gets `data-monokai-toast-row` (`plain` for bb's Info icon, else `tone`), and its elements get `data-monokai-toast-part`. The theme has one flat rule per part.
 - Sonner can measure a toast with a cut title before the tag lands and keep the taller height. In an expanded phone stack, older toasts then sit about 46px lower than they need to.
-- Private contracts: `.bb-app-toast`, the `app-toast-title` and `app-toast-description` test ids, "Show more" as the element after the title, the dismiss button's label, and the nesting the theme's child selectors walk. `test/bb-toast.ts` holds the markup captured from bb. `test/toast-row.test.ts` fails when the bb installed on this machine no longer draws it (skipped where bb is absent, as on CI). Recapture it then.
+- Private contracts: `.bb-app-toast`, the `app-toast-title` and `app-toast-description` test ids, "Show more" as the element after the title, the dismiss button's label, and the leading icon as the toast's first `[data-icon]`, `Info` for a plain message. `packages/testing/src/bb-toast.ts` holds bb's markup, outside the plugin root so its classes stay out of `dist/app.css`. `test/toast-row.test.ts` fails when the bb installed on this machine drops one of these hooks (skipped where bb is absent, as on CI).
 
 ## Plugin page marker
 

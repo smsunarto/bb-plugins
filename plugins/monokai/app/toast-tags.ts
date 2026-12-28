@@ -4,84 +4,118 @@ const TOAST = "[data-sonner-toast].bb-app-toast";
 const TITLE = '[data-testid="app-toast-title"]';
 const DESCRIBED = '[data-testid="app-toast-description"]';
 const DISMISS = 'button[aria-label="Dismiss notification"]';
-const MARK = "data-monokai-archive-toast";
+const ARCHIVE = "data-monokai-archive-toast";
 const DESCRIPTION = "data-monokai-archive-description";
 const ROW = "data-monokai-toast-row";
-const INFO = 'svg[data-icon="Info"]';
+const PART = "data-monokai-toast-part";
 
-/**
- * The toast's action buttons, without bb's own dismiss, "Show more" (right
- * after the title), and any button a caller put inside the title.
- */
-function actions(toast: Element, title: Element): Element[] {
-  return Array.from(toast.querySelectorAll("button")).filter(
-    (button) =>
-      !button.matches(DISMISS) && button !== title.nextElementSibling && !title.contains(button),
+/** The one attribute each tagged element carries: its name and value. */
+type Tags = Map<Element, readonly [name: string, value: string]>;
+
+/** What the theme needs to know about a toast; empty for bb's stacked layout. */
+function tagsFor(toast: Element): Tags {
+  const title = toast.querySelector(TITLE);
+  if (title === null) return new Map();
+  const dismiss = toast.querySelector(DISMISS);
+  const more = title.nextElementSibling; // bb's "Show more", once the title is cut
+  const actions = Array.from(toast.querySelectorAll("button")).filter(
+    (button) => button !== dismiss && button !== more && !title.contains(button),
   );
+  const description = toast.querySelector(DESCRIBED);
+  const undo = actions.some((button) => button.textContent?.trim() === "Undo");
+  if (undo && /^\s*Threads? archived\s*$/.test(title.textContent ?? "")) {
+    const tags: Tags = new Map([[toast, [ARCHIVE, ""]]]);
+    if (description?.parentElement) tags.set(description.parentElement, [DESCRIPTION, ""]);
+    return tags;
+  }
+  const icon = toast.querySelector("[data-icon]");
+  const [action] = actions;
+  if (icon === null || action === undefined || actions.length > 1 || description) return new Map();
+  return rowTags(toast, icon, title, action, { more, dismiss });
 }
 
 /**
- * Tags bb's toasts for the theme's single-row layouts: archive confirmations
- * with Undo, and any toast that has one action and no description. bb stacks
- * the action under the title, and only the parts present tell the shapes
- * apart; the theme allows no `:has()`, so a rule alone cannot pick them.
+ * The parts of a single row. bb nests the title and the action in wrappers
+ * that stack them; those are `flat`, which makes both items of the row itself.
+ */
+function rowTags(
+  toast: Element,
+  icon: Element,
+  title: Element,
+  action: Element,
+  others: Record<"more" | "dismiss", Element | null>,
+): Tags {
+  // bb's "i" marks a plain message; the other icons carry its tone.
+  const kind = icon.getAttribute("data-icon") === "Info" ? "plain" : "tone";
+  const tags: Tags = new Map([[toast, [ROW, kind]]]);
+  // The row is the closest element around the leading icon, title and action.
+  let row = title;
+  while (!row.contains(icon) || !row.contains(action)) row = row.parentElement!;
+  for (const part of [title, action])
+    for (let wrap = part.parentElement!; wrap !== row; wrap = wrap.parentElement!)
+      tags.set(wrap, [PART, "flat"]);
+  const lead = Array.from(row.children).find((child) => child.contains(icon));
+  for (const [part, element] of Object.entries({ row, icon: lead, title, action, ...others }))
+    if (element) tags.set(element, [PART, part]);
+  return tags;
+}
+
+/**
+ * Tags bb's toasts for the theme's single-row layouts. bb stacks the action
+ * under the title, and only the parts present tell the shapes apart; the theme
+ * allows no `:has()`, so a rule alone cannot pick them.
  */
 export function mountToastTags({ signal }: Pick<PluginContentScriptContext, "signal">) {
-  const marked = new Set<Element>();
+  const shown = new Map<Element, { tags: Tags; updates: MutationObserver }>();
 
-  function clear(toast: Element) {
-    toast.removeAttribute(MARK);
-    toast.removeAttribute(ROW);
-    for (const description of toast.querySelectorAll(`[${DESCRIPTION}]`))
-      description.removeAttribute(DESCRIPTION);
-    marked.delete(toast);
+  /** Writes only what differs, so an unchanged toast is not restyled. */
+  function write(toast: Element, next: Tags) {
+    const entry = shown.get(toast);
+    if (entry === undefined) return;
+    for (const [element, [name]] of entry.tags)
+      if (next.get(element)?.[0] !== name) element.removeAttribute(name);
+    for (const [element, [name, value]] of next)
+      if (element.getAttribute(name) !== value) element.setAttribute(name, value);
+    entry.tags = next;
   }
 
-  function reconcile(toast: Element) {
-    clear(toast);
-    const title = toast.querySelector(TITLE);
-    if (title === null) return;
-    const buttons = actions(toast, title);
-    const description = toast.querySelector(DESCRIBED);
-    if (description === null && buttons.length === 1) {
-      // bb's "i" marks a plain message; the other icons carry its tone.
-      toast.setAttribute(ROW, toast.querySelector(INFO) === null ? "tone" : "plain");
-      marked.add(toast);
-    }
-    const text = title.textContent?.trim();
-    const undo = buttons.some((button) => button.textContent?.trim() === "Undo");
-    if ((text !== "Thread archived" && text !== "Threads archived") || !undo) return;
-    toast.setAttribute(MARK, "");
-    description?.parentElement?.setAttribute(DESCRIPTION, "");
-    marked.add(toast);
+  function watch(toast: Element) {
+    if (shown.has(toast)) return;
+    const updates = new MutationObserver(() => write(toast, tagsFor(toast)));
+    shown.set(toast, { tags: new Map(), updates });
+    write(toast, tagsFor(toast));
+    // React updates a toast in place: a new text or icon may add no node.
+    const attributeFilter = ["data-icon"];
+    updates.observe(toast, {
+      attributeFilter,
+      characterData: true,
+      childList: true,
+      subtree: true,
+    });
   }
 
-  function inspect(node: Node) {
-    // The mutation target already accounted for an enclosing toast. Text
-    // cannot introduce a toast, and its parent may hold a whole stream.
-    if (!(node instanceof Element)) return;
-    if (node.matches(TOAST)) reconcile(node);
-    else if (node.firstElementChild) {
-      for (const child of node.querySelectorAll(TOAST)) reconcile(child);
-    }
+  function unwatch(toast: Element) {
+    shown.get(toast)?.updates.disconnect();
+    write(toast, new Map());
+    shown.delete(toast);
   }
 
-  // One initial document scan. Subsequent work stays inside changed subtrees.
-  for (const toast of document.querySelectorAll(TOAST)) reconcile(toast);
-  const observer = new MutationObserver((records) => {
-    for (const toast of marked) if (!toast.isConnected) clear(toast);
-    for (const record of records) {
-      const element =
-        record.target instanceof Element ? record.target : record.target.parentElement;
-      const toast = element?.closest(TOAST);
-      if (toast) reconcile(toast);
-      else for (const node of record.addedNodes) inspect(node);
-    }
+  // One initial document scan. After it, only added subtrees are searched.
+  for (const toast of document.querySelectorAll(TOAST)) watch(toast);
+  const arrivals = new MutationObserver((records) => {
+    for (const { addedNodes } of records)
+      for (const node of addedNodes) {
+        if (!(node instanceof Element)) continue;
+        if (node.matches(TOAST)) watch(node);
+        else if (node.firstElementChild)
+          for (const toast of node.querySelectorAll(TOAST)) watch(toast);
+      }
+    for (const toast of shown.keys()) if (!toast.isConnected) unwatch(toast);
   });
-  observer.observe(document.body, { childList: true, subtree: true });
+  arrivals.observe(document.body, { childList: true, subtree: true });
   const dispose = () => {
-    observer.disconnect();
-    for (const toast of marked) clear(toast);
+    arrivals.disconnect();
+    for (const toast of shown.keys()) unwatch(toast);
     signal.removeEventListener("abort", dispose);
   };
   if (signal.aborted) dispose();
