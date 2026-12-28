@@ -150,3 +150,73 @@ test("disposal on abort removes the mark and stops observing", async () => {
   setCompact(true);
   expect(element.hasAttribute(ATTRIBUTE)).toBe(false);
 });
+
+const PANEL_CHAT = "data-monokai-panel-chat";
+
+/** bb's phone right panel, portaled to the body, with one tab's content open in it. */
+function panel(...content: Element[]) {
+  const element = document.createElement("div");
+  element.setAttribute("data-testid", "secondary-panel-shelf");
+  const tab = document.createElement("div");
+  tab.append(...content);
+  element.append(tab);
+  document.body.append(element);
+  return { panel: element, tab };
+}
+
+function marked(attribute: string, value: string) {
+  const element = document.createElement("div");
+  element.setAttribute(attribute, value);
+  return element;
+}
+
+test.each([
+  ["a conversation", "data-thread-window", ""],
+  ["bb's Side chat tab", "data-bb-plugin", "side-chat"],
+  ["Kitchen Sink's Side chats tab", "data-testid", "side-chats-tab"],
+  ["the Advisor's tab", "data-bb-plugin", "scott-advisor"],
+])("marks the phone right panel for %s", async (_name, attribute, value) => {
+  const { panel: element, tab } = panel(document.createElement("section"));
+  const { dispose } = mount();
+  expect(element.hasAttribute(PANEL_CHAT)).toBe(false);
+  tab.replaceChildren(marked(attribute, value));
+  await flush();
+  expect(element.hasAttribute(PANEL_CHAT)).toBe(true);
+  dispose();
+  expect(element.hasAttribute(PANEL_CHAT)).toBe(false);
+});
+
+test("unmarks the right panel when another tab replaces the chat", async () => {
+  const { panel: element, tab } = panel(marked("data-thread-window", ""));
+  const { dispose } = mount();
+  expect(element.hasAttribute(PANEL_CHAT)).toBe(true);
+  tab.replaceChildren(marked("data-bb-plugin", "source-control"));
+  await flush();
+  expect(element.hasAttribute(PANEL_CHAT)).toBe(false);
+  dispose();
+});
+
+test("the main chat marks neither the panel beside it nor the page", async () => {
+  const { shell: element, main } = shell();
+  main.append(marked("data-thread-window", ""));
+  const { panel: right } = panel(document.createElement("section"));
+  const { dispose } = mount();
+  expect(right.hasAttribute(PANEL_CHAT)).toBe(false);
+  expect(element.hasAttribute(PANEL_CHAT)).toBe(false);
+  expect(element.hasAttribute(ATTRIBUTE)).toBe(false);
+  dispose();
+});
+
+test("a chat tab nested in plugin content is found with its own conversation", async () => {
+  const chat = marked("data-bb-plugin", "scott-advisor");
+  const { panel: element, tab } = panel();
+  const { dispose } = mount();
+  chat.append(marked("data-thread-window", ""));
+  tab.append(chat);
+  await flush();
+  chat.replaceChildren();
+  await flush();
+  // The conversation reloads: the tab is still a chat.
+  expect(element.hasAttribute(PANEL_CHAT)).toBe(true);
+  dispose();
+});

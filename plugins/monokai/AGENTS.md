@@ -50,6 +50,12 @@
 - Route sidebars (Settings, Plugins, Skills, a plugin's nav panel) reserve the home indicator once, with their column's own end padding, and publish `--sidebar-list-bottom-inset: 0px`. A plugin sidebar that scrolls its own list fills the column's content box, which already ends above the strip. `test/route-drawer-inset.test.ts` checks the last row's position in Chromium.
 - Private contracts: `[data-app-content-shell]`, `[data-testid="plugin-panel-body"]`, and bb's `--bb-content-bottom-inset` on the shell. `test/plugin-page-marker.test.ts` covers mount, navigation, and disposal; recheck in a browser at phone size after bb upgrades.
 
+## Phone right panel chats
+
+- `app/plugin-page-marker.ts` also sets `data-monokai-panel-chat` on `[data-testid="secondary-panel-shelf"]` while its open tab is a chat: any `[data-thread-window]`, or a tab named in `PANEL_CHAT`. Add a new chat tab there when it can show without a conversation, or its panel changes color as the conversation loads. Any tab that holds a conversation counts as a chat, so a tab that shows one beside other content needs an exclusion.
+- While marked, the theme draws the panel like the main chat: `--background` from the status bar to the bottom edge, the page's card fills above the composer, and the composer at the main chat's height. The panel keeps bb's bottom padding, which follows the keyboard (`--bb-safe-area-bottom`); every other tab runs under the home indicator and reads `--bb-panel-bottom-inset`, which does not.
+- `test/panel-chat.test.ts` compares both composers in Chromium with bb's layout copied into the fixture; recheck in a browser at phone size after bb upgrades.
+
 ## Palette-independent files
 
 - `app/ui-font-bridge.ts` writes `--bb-monokai-ui-font` on `<html>`. Only the theme's `--font-sans` reads it, so the UI font setting does nothing under another palette.
