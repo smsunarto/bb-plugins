@@ -39,7 +39,7 @@ export type CallOptions = { signal: AbortSignal; timeoutMs: number };
 export type HostCalls = {
   workspace(
     hostId: string,
-    input: { path: string; fresh?: string },
+    input: { path: string; fresh?: string; unwatched?: true },
     options: CallOptions,
   ): Promise<Outcome<HostWorkspace>>;
   renewWatch(hostId: string, path: string, options: CallOptions): Promise<{ watching: boolean }>;

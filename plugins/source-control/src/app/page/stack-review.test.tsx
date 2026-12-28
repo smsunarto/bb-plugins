@@ -12,6 +12,7 @@ import {
 import { installJsdomShims } from "../../../test/jsdom.ts";
 import {
   renderSourceControl,
+  PageWithDetails,
   resetReviewStores,
   type SourceControlHandlers as Handlers,
 } from "../../../test/review-harness.ts";
@@ -620,7 +621,7 @@ test("the rail's Close waits while the Stack tab's run writes", async () => {
   const releases: (() => void)[] = [];
   const writes: string[] = [];
   const slot = renderSourceControl(
-    ReviewPanel,
+    PageWithDetails,
     { subPath: reviewPath({ key: KEY_01, tab: "stack" }) },
     {
       ...makeHandlers(),

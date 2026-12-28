@@ -71,7 +71,12 @@ test("seen repo access survives transient rate-limit and timeout failures, fails
     return { code: 0, stdout: EMPTY_PR_RESPONSE, stderr: "" };
   };
 
-  const sites = createForgeSites({ serverExec, host: NO_HOST_FORGE, now: () => clock });
+  const sites = createForgeSites({
+    serverExec,
+    host: NO_HOST_FORGE,
+    connected: () => Effect.succeed(true),
+    now: () => clock,
+  });
   const read = () =>
     Effect.runPromise(
       sites
@@ -140,7 +145,12 @@ test("failed or empty probes expire after NEGATIVE_PROBE_TTL_MS, coalesce concur
     return { code: 0, stdout: EMPTY_PR_RESPONSE, stderr: "" };
   };
 
-  const sites = createForgeSites({ serverExec, host: NO_HOST_FORGE, now: () => clock });
+  const sites = createForgeSites({
+    serverExec,
+    host: NO_HOST_FORGE,
+    connected: () => Effect.succeed(true),
+    now: () => clock,
+  });
   // Concurrent cold probes coalesce into a single `gh auth status` subprocess.
   const [a, b] = await Promise.all([
     Effect.runPromise(sites.knownAccounts([])),
@@ -174,7 +184,12 @@ test("backgroundRead classifies failed probe + unseen repo as away (not gone) an
     ...NO_HOST_FORGE,
     accounts: async () => ({ ok: false, error: { code: "failed", message: "gh timed out" } }),
   };
-  const sites = createForgeSites({ serverExec, host, now: () => 1_000 });
+  const sites = createForgeSites({
+    serverExec,
+    host,
+    connected: () => Effect.succeed(true),
+    now: () => 1_000,
+  });
   const outcome = await Effect.runPromise(
     sites.backgroundRead(
       null,
@@ -194,6 +209,7 @@ test("backgroundRead classifies failed probe + unseen repo as away (not gone) an
   const timeoutSites = createForgeSites({
     serverExec: timeoutExec,
     host: NO_HOST_FORGE,
+    connected: () => Effect.succeed(true),
     now: () => 1_000,
   });
   const timedOut = await Effect.runPromise(
@@ -218,7 +234,12 @@ test("firstThatSees fails over on unauthenticated to the next account", async ()
     }
     return { code: 0, stdout: EMPTY_PR_RESPONSE, stderr: "" };
   };
-  const sites = createForgeSites({ serverExec, host: NO_HOST_FORGE, now: () => 1_000 });
+  const sites = createForgeSites({
+    serverExec,
+    host: NO_HOST_FORGE,
+    connected: () => Effect.succeed(true),
+    now: () => 1_000,
+  });
   const res = await Effect.runPromise(
     sites
       .pullRequestVia({ repo: REPO, headOwner: "smsunarto", branch: "feat/x" }, [])
@@ -234,7 +255,12 @@ test("backgroundRead formats no-site problems with describeProblem instead of ra
     stdout: "",
     stderr: "You are not logged into any GitHub hosts.",
   });
-  const sites = createForgeSites({ serverExec, host: NO_HOST_FORGE, now: () => 1_000 });
+  const sites = createForgeSites({
+    serverExec,
+    host: NO_HOST_FORGE,
+    connected: () => Effect.succeed(true),
+    now: () => 1_000,
+  });
   const outcome = await Effect.runPromise(
     sites.backgroundRead(
       null,

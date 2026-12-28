@@ -253,7 +253,7 @@ test("Cmd+Enter during IME composition does not submit the composer", async () =
   expect(getComposerDraft(KEY, newComposerKey(PATH, "additions", 2))).toBeNull();
 });
 
-test("Ask-from-line failure seeds the failed question into FirstQuestion and closing falls back focus to Ask header button", async () => {
+test("Ask-from-line failure seeds the failed question into FirstQuestion and closing returns focus to the review", async () => {
   const { slot } = mountReview({
     rpc: {
       ask: () => ({ ok: false as const, message: "Host timed out" }),
@@ -280,8 +280,8 @@ test("Ask-from-line failure seeds the failed question into FirstQuestion and clo
   }) as HTMLTextAreaElement;
   expect(questionBox.value).toBe("Why does line 2 allocate?");
 
-  // Closing AskPanel falls back focus to the header's Ask agent button since the composer trigger unmounted.
+  // The composer it was opened from is gone: focus goes back to the review.
   fireEvent.click(within(panel).getByRole("button", { name: "Close" }));
   expect(panel.open).toBe(false);
-  expect(document.activeElement).toBe(slot.getByTestId("sc-ask-agent"));
+  expect(document.activeElement).toBe(slot.getByTestId("sc-review-page"));
 });

@@ -38,7 +38,7 @@ function fakeGh() {
 
 test("the inbox is the account's own and asked-for pull requests, one entry each", async () => {
   const gh = fakeGh();
-  const entries = await readInbox(gh.exec);
+  const { entries } = await readInbox(gh.exec);
   expect(Object.keys(gh.sent[0]!.variables).sort()).toEqual(["asked", "mine"]);
   expect(gh.sent[0]!.query).toMatch(/^query\(\$mine: String!, \$asked: String!\) \{/);
   expect(entries.map((entry) => [entry.pullRequest.number, entry.mine, entry.asked])).toEqual([
