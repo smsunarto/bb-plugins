@@ -253,6 +253,22 @@
         "cd plugins/source-control && bun run typecheck && bunx vitest run src/app/composer-strip.test.tsx"
       ],
       "verify": "In banner layout (thread column under about 1072px wide), show bb's pull request Merge and Source Control's Ship it together: they sit side by side at the strip's right edge with no gap between them beyond bb's own inset."
+    },
+    {
+      "id": "agent-instructions/codex-file-citations",
+      "defect": "bb's chat prints Codex's inline :codex-file-citation{path=…} directive as raw text instead of a file link. Its Markdown renderer restores every single-colon directive to its source, and messageDirective slots can only claim the block form.",
+      "verifiedOn": "0.52.0",
+      "upstream": "https://github.com/get-bb/bb/issues/2933",
+      "files": [
+        "plugins/agent-instructions/instructions/codex-file-citations.md",
+        "plugins/agent-instructions/src/server/codex-file-citations.test.ts"
+      ],
+      "probe": {
+        "needed": null,
+        "fixed": null
+      },
+      "afterRemoval": ["cd plugins/agent-instructions && bun run typecheck && bun run test"],
+      "verify": "Open a thread whose reply contains :codex-file-citation{path=\"/an/existing/file.pdf\" purpose=\"output\"} on its own line and another inside a sentence: both show as links that open the file."
     }
   ]
 }

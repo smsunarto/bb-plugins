@@ -39,6 +39,7 @@
     "dist/*.json",
     "assets/",
     "components/",
+    "instructions/",
     "lib/",
     "src/",
     "!src/**/*.test.ts",

@@ -9,8 +9,15 @@ import {
   makePluginAgentConfigurationContext,
   makeThreadResponse,
 } from "@get-bb/plugin-sdk/testing";
+// workaround:agent-instructions/codex-file-citations begin
+import { instructionFiles } from "@bb-plugins/instructions";
+// workaround:agent-instructions/codex-file-citations end
 import type { Rule } from "../shared/rules.ts";
 import plugin from "./server.ts";
+
+// workaround:agent-instructions/codex-file-citations begin
+const CITATIONS = instructionFiles(import.meta.url).read("codex-file-citations");
+// workaround:agent-instructions/codex-file-citations end
 
 const MAC = "host_mac";
 const LINUX = "host_linux";
@@ -88,6 +95,11 @@ async function instructionsFor(harness: Harness, where: Where = {}) {
       project: { id: where.project ?? "proj_bb" },
     }),
   );
+  // workaround:agent-instructions/codex-file-citations begin
+  // These tests are about rules; codex-file-citations.test.ts covers the text added after them.
+  if (resolved.instructions?.endsWith(CITATIONS))
+    return resolved.instructions.slice(0, -CITATIONS.length).trimEnd() || null;
+  // workaround:agent-instructions/codex-file-citations end
   return resolved.instructions;
 }
 

@@ -143,7 +143,7 @@ test("editing a doc, rule, or skill directly on disk reaches publishing and agen
       project: { id: "proj_personal" },
     }),
   );
-  assert.equal(resolved.instructions, "Direct disk rule.");
+  assert.match(resolved.instructions ?? "", /^Direct disk rule\./);
   assert.equal((await listing()).docs[0]?.id, "shared");
 });
 
