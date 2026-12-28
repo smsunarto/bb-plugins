@@ -175,6 +175,9 @@ export type ChangeSources = {
   refetchAccount(login: string): void;
 };
 
+const NO_STATES: readonly SourceState[] = [];
+const NO_ROW_SETS: readonly (readonly ChangeRow[])[] = [];
+
 /** Whether this window has shown the list yet: the navigation badge waits for it. */
 const listShown = store(false);
 
@@ -210,6 +213,24 @@ export function useWarmList(): readonly ChangeRow[] {
   );
 }
 
+/** The longest the list waits to draw every source's stored rows at once. */
+const FIRST_ROWS_MS = 400;
+/**
+ * Whether the first stored rows are still on their way from bb's server, as
+ * just after the browser loaded. They come in two answers a moment apart, and
+ * drawing the first would move its rows when the second lands.
+ */
+function useFirstRows(asked: boolean, waiting: boolean): boolean {
+  const [drawn, setDrawn] = useState(false);
+  if (!drawn && asked && !waiting) setDrawn(true);
+  useEffect(() => {
+    if (!asked || drawn) return;
+    const timer = setTimeout(() => setDrawn(true), FIRST_ROWS_MS);
+    return () => clearTimeout(timer);
+  }, [asked, drawn]);
+  return asked && waiting && !drawn;
+}
+
 export function useChangeSources(): ChangeSources {
   // Held open for the server, which reads more often while a list is on screen.
   useRpcQuery({ contract: sourceControlContract, method: "reviewPageOpen", input: {} });
@@ -240,6 +261,11 @@ export function useChangeSources(): ChangeSources {
     keys: hostIds,
     enabled: hostIds.length > 0,
   });
+  const arriving = useFirstRows(
+    page.data !== undefined,
+    (!inbox.error && logins.some((login) => !inbox.data?.[login])) ||
+      (!local.error && hostIds.some((id) => !local.data?.[id])),
+  );
   const rowSets = useSameArray([
     ...logins.map((login) => inbox.data?.[login]?.read?.rows ?? NO_ROWS),
     ...hostIds.map((id) => local.data?.[id]?.read?.rows ?? NO_ROWS),
@@ -316,12 +342,13 @@ export function useChangeSources(): ChangeSources {
     [local.error],
   );
   return {
-    sources: page.data,
+    // Unknown until its rows can be drawn with it.
+    sources: arriving ? undefined : page.data,
     sourcesError: page.error?.message ?? null,
     retrySources: () => void page.refetch(),
-    states,
+    states: arriving ? NO_STATES : states,
     stopped: stoppedList,
-    rowSets,
+    rowSets: arriving ? NO_ROW_SETS : rowSets,
     retrying,
     ...refetch,
   };

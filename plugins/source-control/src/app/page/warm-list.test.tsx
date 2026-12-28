@@ -73,3 +73,32 @@ test("a page opened after its rows moved draws the new ones in its first frame, 
   expect(reads).toHaveBeenCalledTimes(4);
   expect(slot.getByRole("status").textContent).toBe("2 reviews requested");
 });
+
+test("a page the browser has just loaded draws every source's stored rows at once", async () => {
+  let answerHosts = () => {};
+  const hosts = new Promise<void>((resolve) => (answerHosts = resolve));
+  const reads = vi.fn();
+  const slot = renderSourceControl(
+    ReviewSidebar,
+    { subPath: "" },
+    {
+      reviewPageOpen: () => ({ ok: true as const }),
+      pageSources: () => ({
+        hosts: [{ hostId: "host-a", name: "studio-mac" }],
+        accounts: [{ login: "mira", active: true }],
+      }),
+      inbox: ({ keys }) => (reads(), mapKeys(keys, makeSourceRows([row("a", "First ask")]))),
+      hostChanges: async ({ keys }) => {
+        await hosts;
+        return mapKeys(keys, makeHostRows([row("b", "New local")]));
+      },
+    },
+  );
+  await vi.waitFor(() => expect(reads).toHaveBeenCalled());
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  // The inbox answered first: drawn alone, its rows would move, under a line about reading a host.
+  expect(slot.queryAllByTestId("sc-nav-row")).toHaveLength(0);
+  expect(slot.queryAllByTestId("sc-source-pending")).toHaveLength(0);
+  answerHosts();
+  await vi.waitFor(() => expect(slot.queryAllByTestId("sc-nav-row")).toHaveLength(2));
+});

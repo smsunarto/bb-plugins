@@ -19,7 +19,7 @@ One service (`src/server/keep-fresh.ts`) reads the Review list's sources for as 
 | Which accounts are signed in         | every 5 min, or 2 min with none        | same                             |
 
 - **GitHub budget, per account and hour:** 30 list reads idle, 60 with the page open, at 3 of GitHub's 5,000 hourly GraphQL points each. GraphQL has no conditional requests, and a separate "anything new?" query would save about 1% of the allowance.
-- **Read ahead** (`src/server/read-ahead.ts`)**:** when the list shows news on a pull request, its header, checks and review threads are read before anyone opens it: those waiting for your review first, then your own. At most 60 an hour per account. Files, commits, the conversation and the guide still load on opening.
+- **Read ahead** (`src/server/read-ahead.ts`)**:** when the list shows news on a pull request, its header, checks and review threads are read before anyone opens it: those waiting for your review first, then your own. At most 60 calls an hour per account, and one costs a point. Files, commits, the conversation and the guide still load on opening.
 - **Backing off:** a refused account waits 5 minutes, doubling to 30, and at least until GitHub's own reset time. A failed call waits 2 minutes, doubling the same way. An open page waits at most 5 minutes, unless GitHub gave a time.
 - **One reader each:** accounts are read one at a time, at least 5 seconds apart, and each machine's checkouts one at a time under the plugin's shared limit. A disconnected machine is never called, so a sleeping one is not woken.
 - **After a reload or the machine's sleep:** waits count from the stored read, so a reload repeats nothing and an overdue source is read at once.
