@@ -180,6 +180,18 @@
       "verify": "With t3-composer enabled, pick Full Access on thread A, open thread B, then open A again: A must show Full Access without the workaround."
     },
     {
+      "id": "t3-composer/popup-permission-mode",
+      "defect": "A plugin's embedded new-thread composer sends a permission mode the user did not pick by hand without a source in executionInputSources. The server then ignores it and falls back to the project's saved default only when that was saved for the same provider, else to auto, so the thread starts in Approve for me while the composer showed Full Access.",
+      "verifiedOn": "0.52.0",
+      "upstream": "https://github.com/get-bb/bb/issues/8631",
+      "probe": {
+        "needed": null,
+        "fixed": null
+      },
+      "afterRemoval": ["cd plugins/t3-composer && bun run typecheck && bun run test"],
+      "verify": "In a project whose last thread from bb's New thread page used Codex in Full Access, open the New thread popup on Claude Code without picking a permission mode and send: the thread must start in Full Access without the workaround."
+    },
+    {
       "id": "captain/composer-banner-clip",
       "defect": "bb's PluginComposerBanners wraps chrome: 'card' plugin banners in <PromptStackCard ariaLabel={pluginId} className='empty:hidden'> without overflow-hidden, so opaque expanded child surfaces bleed past the 8px rounded corners.",
       "verifiedOn": "0.50.1",
@@ -265,6 +277,39 @@
         "cd plugins/source-control && bun run typecheck && bunx vitest run src/app/composer-strip.test.tsx"
       ],
       "verify": "In banner layout (thread column under about 1072px wide), show bb's pull request Merge and Source Control's Ship it together: they sit side by side at the strip's right edge with no gap between them beyond bb's own inset."
+    },
+    {
+      "id": "agent-instructions/codex-file-citations",
+      "defect": "bb's chat prints Codex's inline :codex-file-citation{path=…} directive as raw text instead of a file link. Its Markdown renderer restores every single-colon directive to its source, and messageDirective slots can only claim the block form.",
+      "verifiedOn": "0.52.0",
+      "upstream": "https://github.com/get-bb/bb/issues/2933",
+      "files": [
+        "plugins/agent-instructions/instructions/codex-file-citations.md",
+        "plugins/agent-instructions/src/server/codex-file-citations.ts",
+        "plugins/agent-instructions/src/server/codex-file-citations.test.ts"
+      ],
+      "probe": {
+        "needed": null,
+        "fixed": null
+      },
+      "afterRemoval": ["cd plugins/agent-instructions && bun run typecheck && bun run test"],
+      "verify": "Open a thread whose reply contains :codex-file-citation{path=\"/an/existing/file.pdf\" purpose=\"output\"} on its own line and another inside a sentence: both show as links that open the file."
+    },
+    {
+      "id": "kitchen-sink/mcp-connections-closed",
+      "defect": "bb's thread context card folds the MCP connections section by its heading, but a section starts open, an opened one stays open in every thread, and the heading has no chevron. Kitchen Sink presses bb's own heading button when the section arrives open, and marks the heading for its chevron.",
+      "verifiedOn": "0.52.0",
+      "files": [
+        "plugins/kitchen-sink/src/app/mcp-connections/fold.ts",
+        "plugins/kitchen-sink/test/mcp-connections.test.ts",
+        "scripts/fixtures/bb-0.52-thread-context-card/card-open.html"
+      ],
+      "probe": {
+        "needed": "^(?=[\\s\\S]*\\\"data-thread-context-card\\\":``,hidden:)(?=[\\s\\S]*\\\"data-thread-context-card-section\\\":``)(?=[\\s\\S]*\\\"data-bb-plugin-root\\\":``,\\\"data-bb-plugin\\\":)[\\s\\S]*\\(`h3`,\\{className:\\w+,children:\\(0,\\w+\\.jsxs\\)\\(`button`,\\{type:`button`,\\\"aria-expanded\\\":!(\\w+)\\.collapsed,\\\"aria-controls\\\":\\w+,onClick:\\(\\)=>\\1\\.setCollapsed\\(!\\1\\.collapsed\\)",
+        "fixed": null
+      },
+      "afterRemoval": ["cd plugins/kitchen-sink && bun run typecheck && bun run test"],
+      "verify": "Remove it once bb itself starts this section closed in every thread. To check whether it still works, connect an MCP server and open a thread in a wide pane: MCP connections is one line with its count and a chevron. Open it, switch threads, reload, and unpin and pin the card: it is closed each time and never drawn open first. The switches and Manage work while it is open. If the heading no longer matches, recapture scripts/fixtures/bb-0.52-thread-context-card and update fold.ts and the probe. After removing the workaround, delete its lines from Kitchen Sink's README and the kitchen-sink-thread-details feature file, and run `bb settings ui reset threadContextCard.collapsedSections`, or bb keeps the section closed as last saved."
     }
   ]
 }
