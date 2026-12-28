@@ -28,7 +28,7 @@ export function createWatch(deps: {
   forge: ForgeReads;
   refresh: (threadId: string) => Effect.Effect<void>;
   keyOf: (threadId: string) => ChangeKey | null;
-  /** Whether a Review page lists `hostId`'s checkouts now. */
+  /** Whether the Review page is currently watching `hostId`'s list. */
   isHostWatched?: (hostId: string) => boolean;
   now: () => number;
   deadlineMs: number;
