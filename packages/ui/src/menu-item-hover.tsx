@@ -58,6 +58,8 @@ interface MenuItemHoverHandlers {
 export function useMenuItemHover(handlers?: MenuItemHoverHandlers): {
   isLastHovered: boolean;
   hoverProps: MenuItemHoverProps;
+  /** Unlights the menu's hovered row, for a control that moves focus by itself. */
+  clearLastHovered: () => void;
 } {
   const id = React.useId();
   const { lastHoveredId, setLastHovered, clearLastHovered } = React.useContext(MenuHoverContext);
@@ -87,6 +89,7 @@ export function useMenuItemHover(handlers?: MenuItemHoverHandlers): {
 
   return {
     isLastHovered,
+    clearLastHovered,
     hoverProps: {
       "data-last-hovered": isLastHovered ? "" : undefined,
       onPointerEnter,

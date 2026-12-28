@@ -1012,7 +1012,9 @@ function installDependencies(name: string, pending: string[]): void {
     scripts?: Record<string, string>;
   };
   if (manifest.scripts?.postinstall) {
-    const post = run("bun", ["run", "postinstall"], { cwd: src, env });
+    // The ignored lifecycle scripts leave node_modules/.bin/bun as a stub.
+    // Run the workspace hook with the same Bun that installed the mirror.
+    const post = run("bun", ["run", "--bun", "postinstall"], { cwd: src, env });
     if (!post.ok) throw new Error(`postinstall failed in ${src}: ${post.stderr}`);
   }
   writeFileSync(depsOk, `${new Date().toISOString()}\n`);

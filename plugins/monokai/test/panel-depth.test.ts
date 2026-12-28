@@ -5,6 +5,8 @@ import { mountPanelDepth } from "../app/panel-depth.ts";
 installDom();
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 const WIDTH = window.innerWidth * 0.86;
+const matchMedia = window.matchMedia;
+const media = Object.assign(new window.EventTarget(), { matches: true });
 
 let inset: HTMLElement;
 let controller: AbortController;
@@ -14,6 +16,8 @@ const onKey = (event: KeyboardEvent) => {
 };
 
 beforeEach(() => {
+  media.matches = true;
+  Object.defineProperty(window, "matchMedia", { configurable: true, value: () => media });
   inset = document.createElement("main");
   inset.setAttribute("data-sidebar", "inset");
   inset.setAttribute("data-panel-shelf", "closed");
@@ -26,6 +30,7 @@ beforeEach(() => {
 
 afterEach(() => {
   controller.abort();
+  Object.defineProperty(window, "matchMedia", { configurable: true, value: matchMedia });
   document.removeEventListener("keydown", onKey);
   document.body.replaceChildren();
 });
@@ -147,39 +152,31 @@ test("removes what it added once disposed", async () => {
 
 test("desktop style churn skips panel depth while crossing the breakpoint preserves swipes and cleanup", async () => {
   controller.abort();
+  media.matches = false;
   inset.removeAttribute("data-panel-shelf");
-  const original = Object.getOwnPropertyDescriptor(window, "matchMedia");
-  const media = Object.assign(new window.EventTarget(), { matches: false });
-  Object.defineProperty(window, "matchMedia", { configurable: true, value: () => media });
-  try {
-    controller = new AbortController();
-    mountPanelDepth({ signal: controller.signal });
-    const row = document.createElement("div");
-    inset.append(row);
-    const checks = spyOn(row, "matches");
-    row.style.translate = "100px";
-    await flush();
-    expect(checks).not.toHaveBeenCalled();
+  controller = new AbortController();
+  mountPanelDepth({ signal: controller.signal });
+  const row = document.createElement("div");
+  inset.append(row);
+  const checks = spyOn(row, "matches");
+  row.style.translate = "100px";
+  await flush();
+  expect(checks).not.toHaveBeenCalled();
 
-    media.matches = true;
-    media.dispatchEvent(new window.Event("change"));
-    inset.setAttribute("data-panel-shelf", "closed");
-    await flush();
-    drag(-WIDTH / 2);
-    await flush();
-    expect(Number(wash())).toBeCloseTo(0.5, 2);
+  media.matches = true;
+  media.dispatchEvent(new window.Event("change"));
+  inset.setAttribute("data-panel-shelf", "closed");
+  await flush();
+  drag(-WIDTH / 2);
+  await flush();
+  expect(Number(wash())).toBeCloseTo(0.5, 2);
 
-    media.matches = false;
-    media.dispatchEvent(new window.Event("change"));
-    inset.removeAttribute("data-panel-shelf");
-    await flush();
-    expect([washElement(), depth()]).toEqual([null, null]);
-    row.style.translate = "200px";
-    await flush();
-    expect(checks).not.toHaveBeenCalled();
-  } finally {
-    controller.abort();
-    if (original) Object.defineProperty(window, "matchMedia", original);
-    else Reflect.deleteProperty(window, "matchMedia");
-  }
+  media.matches = false;
+  media.dispatchEvent(new window.Event("change"));
+  inset.removeAttribute("data-panel-shelf");
+  await flush();
+  expect([washElement(), depth()]).toEqual([null, null]);
+  row.style.translate = "200px";
+  await flush();
+  expect(checks).not.toHaveBeenCalled();
 });

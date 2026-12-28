@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { installDom } from "@bb-plugins/testing";
-import { chromium, type Browser } from "playwright";
+import { chromium, type Browser } from "playwright-core";
 import { mountBbDomStyles } from "../app/bb-dom-styles.ts";
 import { FRAME_BORDER_CSS } from "../app/frame-border.ts";
 import { SEARCH_FIELDS_CSS } from "../app/search-fields.ts";
@@ -69,7 +69,7 @@ test("mounts one marked stylesheet, hides framed edges, and restores host styles
       expect(style?.textContent).toContain('[aria-label="Recent"]');
       expect(style?.textContent).toContain('[data-bb-plugin="side-chat"]');
       expect(window.getComputedStyle(framedEdge).display).toBe("none");
-      expect(window.getComputedStyle(framedInset).getPropertyValue("padding-inline")).toBe("0");
+      expect(window.getComputedStyle(framedInset).getPropertyValue("padding-inline")).toBe("0px");
       expect(window.getComputedStyle(framedInset).paddingBottom).toBe("0px");
       expect(window.getComputedStyle(unframedEdge).display).toBe("block");
       expect(window.getComputedStyle(unframedInset).getPropertyValue("padding-inline")).toBe("1px");

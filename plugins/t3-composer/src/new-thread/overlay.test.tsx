@@ -341,6 +341,12 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+async function closePopup() {
+  const popup = screen.getByRole("dialog");
+  fireEvent.click(screen.getByLabelText("Close"));
+  await waitFor(() => expect(popup.isConnected).toBe(false));
+}
+
 async function mount(toCompose = vi.fn()) {
   const app = await loadPluginApp(() => import("../../app"));
   Renderer = app.composers[0]!.component;
@@ -594,7 +600,7 @@ it("keeps the popup open for a second send and gives a failed one back beside th
   expect(prompt.value).toBe("Next prompt");
   fireEvent.click(await screen.findByText("Reopen"));
   await screen.findByDisplayValue("Background");
-  fireEvent.click(screen.getByLabelText("Close"));
+  await closePopup();
   await open();
   expect(await screen.findByDisplayValue("Background")).toBeTruthy();
 });
@@ -611,7 +617,7 @@ it("reopens a failed send that another composer drew", async () => {
   fireEvent.click(await screen.findByText("Reopen"));
   const restored = await screen.findByDisplayValue("Another composer");
   expect(restored.dataset.model).toBe("codex/chosen");
-  fireEvent.click(screen.getByLabelText("Close"));
+  await closePopup();
   await open();
   expect(await screen.findByDisplayValue("Another composer")).toBeTruthy();
   expect(screen.queryByRole("alert")).toBeNull();
@@ -627,8 +633,7 @@ it("starts empty beside a failure toast and offers the failure once it is dismis
   await screen.findByText("Reopen");
   await open();
   expect((await screen.findByLabelText<HTMLTextAreaElement>("Prompt")).value).toBe("");
-  fireEvent.click(screen.getByLabelText("Close"));
-  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  await closePopup();
   fireEvent.click(screen.getByLabelText("Dismiss notification"));
   await open();
   expect(await screen.findByDisplayValue("Not sent")).toBeTruthy();
@@ -641,13 +646,13 @@ it("seeds a fresh popup with the explicit model, but preserves an unfinished dra
   const editor = await screen.findByLabelText("Prompt");
   expect(editor.getAttribute("data-model")).toBe("codex/chosen");
   fireEvent.change(editor, { target: { value: "in progress" } });
-  fireEvent.click(screen.getByLabelText("Close"));
+  await closePopup();
   savePicks(options, { providerId: "second", model: "other" });
   await open();
   const restored = await screen.findByDisplayValue("in progress");
   expect(restored.getAttribute("data-model")).toBe("codex/chosen");
   fireEvent.change(restored, { target: { value: "" } });
-  fireEvent.click(screen.getByLabelText("Close"));
+  await closePopup();
   await open();
   expect((await screen.findByLabelText("Prompt")).getAttribute("data-model")).toBe("second/other");
 });
@@ -663,7 +668,7 @@ it("retains an inherited project when reopening from another thread until the dr
   const restored = await screen.findByDisplayValue("Inherited project only");
   expect(screen.getByText("proj_inherited")).toBeTruthy();
   fireEvent.change(restored, { target: { value: "" } });
-  fireEvent.click(screen.getByLabelText("Close"));
+  await closePopup();
   await open("proj_personal");
   expect(await screen.findByText("proj_personal")).toBeTruthy();
 });
@@ -1007,7 +1012,7 @@ it("remembers the fallback picker selection after it replaces the popup default"
   expect(savedPicks()).toEqual({ providerId: "codex" });
   fireEvent.click(await screen.findByText("Host model"));
   await waitFor(() => expect(savedPicks().model).toBe("host-choice"));
-  fireEvent.click(screen.getByLabelText("Close"));
+  await closePopup();
   withPicker = false;
   await open();
   expect((await screen.findByLabelText("Prompt")).getAttribute("data-model")).toBe(

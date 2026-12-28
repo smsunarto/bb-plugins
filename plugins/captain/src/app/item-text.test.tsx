@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import type { ExperimentalImageLightboxProps } from "@get-bb/plugin-sdk/app";
 import { act, fireEvent, waitFor } from "@testing-library/react";
 import { StrictMode, useState } from "react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
@@ -11,7 +12,7 @@ vi.mock(import("@get-bb/plugin-sdk/app"), async (original) => {
   return {
     ...(await original()),
     Markdown: RenderedMarkdown as never,
-    experimental_ImageLightbox: (props) =>
+    experimental_ImageLightbox: (props: ExperimentalImageLightboxProps) =>
       createPortal(
         <dialog open aria-label={props.title}>
           <img src={props.imageSrc ?? undefined} alt={props.imageAlt} />

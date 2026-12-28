@@ -1,4 +1,4 @@
-import { after, test } from "node:test";
+import { afterAll, test } from "bun:test";
 import assert from "node:assert/strict";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import type { PluginAgentConfigurationContext } from "@get-bb/plugin-sdk";
@@ -6,7 +6,7 @@ import plugin from "./server.ts";
 import { CLOUD_INTENT_TTL_MS } from "./lib/targets.ts";
 
 const hosts: { lifecycle: { dispose(): Promise<void> } }[] = [];
-after(async () => {
+afterAll(async () => {
   for (const harness of hosts.splice(0)) await harness.lifecycle.dispose();
 });
 

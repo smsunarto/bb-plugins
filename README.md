@@ -5,7 +5,7 @@
 **Plugins for [bb](https://github.com/get-bb/bb), the agent IDE — in one GitHub repository.**
 
 ![bb 0.40+](https://img.shields.io/badge/bb-0.40%2B-88C0D0?style=flat-square)
-![Bun workspace](https://img.shields.io/badge/Bun-1.3.14-3FA266?style=flat-square)
+![Bun workspace](https://img.shields.io/badge/Bun-1.5.0-3FA266?style=flat-square)
 ![macOS · Linux](https://img.shields.io/badge/platform-macOS%20%C2%B7%20Linux-F1B467?style=flat-square)
 
 </div>
@@ -77,10 +77,23 @@ bb plugin install ./plugins/<id>         # from the repo root
 
 ## Run workspace checks
 
-`bun install --frozen-lockfile` installs the pinned [Moon](https://moonrepo.dev/) CLI.
-`bun run moon` keeps the Bun and Node executables already selected on your PATH,
-including the Node ABI used by the SQLite postinstall. The first run downloads
-Moon's JavaScript and Bun toolchains.
+`bun install --frozen-lockfile` installs the workspace versions of Bun and
+[Moon](https://moonrepo.dev/). Use `bun run` to pick up those versions even if
+your shell has an older Bun. The first Moon run downloads its JavaScript and
+Bun toolchains. Keep Node 22 on PATH for BB and the SQLite compatibility test.
+The SQLite and canvas packages ship their own native binaries.
+Postinstall prunes packages outside the lockfile, then restores the shared
+UI links BB uses to scan Tailwind classes. This clears stale nested versions
+when switching branches and keeps Bun's download cache intact.
+
+All workspaces use the root TypeScript 7 compiler. Three source checks import
+`typescript6` for the JavaScript compiler API they use to inspect syntax trees.
+
+All workspace suites run on Bun. Existing `vitest` imports and jsdom annotations
+use Bun 1.5's built-in compatibility API and `bun-types/vitest` declarations.
+New tests can import `bun:test` directly. The SDK's fake host and database
+tests use the same `better-sqlite3` driver on Bun and Node. Its test dependency
+and types live at the workspace root.
 
 ```sh
 bun run check:affected                   # working tree, including downstream consumers
@@ -92,13 +105,16 @@ bun run test --force                     # rerun every suite without cache hits
 ```
 
 `bun run test`, `bun run typecheck`, and `bun run build` reuse successful tasks.
-For a focused test with runner-specific flags, run the package's own script,
+For a focused test, run the package’s own script,
 for example `(cd plugins/genui && bun run test core/acceptance.test.ts)`.
-Use `MOON_CONCURRENCY=2 VITEST_MAX_WORKERS=1 bun run check` on a busy machine.
-Locally, checks default to three jobs with up to three Vitest workers each.
+Use `MOON_CONCURRENCY=2 BUN_TEST_WORKERS=1 bun run check` on a busy machine.
+Checks default to three jobs. The larger suites use two Bun workers per job.
 The browser suites need Chromium and Firefox
-(`bunx playwright install --only-shell chromium firefox`). Builds and some tests
+(`bunx playwright-core install --only-shell chromium firefox`). Builds and some tests
 also need the BB CLI.
+
+`bun run doctor` and the pre-commit hook run the pinned React Doctor CLI from
+Bun's shared cache. The first scan needs network access to download it.
 
 Moon discovers projects from `plugins/*/package.json` and `packages/*/package.json`.
 Declare shared packages with `workspace:*`. For a test that imports a different
@@ -161,7 +177,7 @@ This repository does not manage BB checkouts, ports, or server processes.
 ## Amp orbs
 
 Fresh orbs run `.agents/setup`: it installs missing native-build prerequisites,
-matches CI's Bun 1.4.4 and Node 22.19+ toolchain, installs the latest BB CLI,
+uses the Bun version in `package.json` and Node 22.19+, installs the latest BB CLI,
 checks its native modules, and installs the frozen workspace lockfile. Repeated
 runs reuse installed tools and dependencies. If the registry is unavailable,
 setup keeps an already installed BB release; a fresh install requires network access.

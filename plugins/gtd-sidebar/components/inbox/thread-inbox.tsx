@@ -521,6 +521,7 @@ function InboxList({
   };
   const renderGroups = (shelf: InboxShelf, groups: readonly ProjectGroupRows[]) => {
     const shelvedContext: ShelvedGroupContext = {
+      grouped,
       isGroupCollapsed,
       toggleGroup,
       isCompactViewport,
@@ -891,6 +892,7 @@ function DragBatchIndicator() {
 }
 
 interface ShelvedGroupContext {
+  grouped: boolean;
   isGroupCollapsed: (key: string) => boolean;
   toggleGroup: (key: string) => void;
   isCompactViewport: boolean;
@@ -910,6 +912,7 @@ function renderShelvedGroup(
   return (
     <ShelvedGroup
       key={key}
+      grouped={context.grouped}
       families={group.families}
       expanded={!context.isGroupCollapsed(key)}
       onToggle={() => context.toggleGroup(key)}

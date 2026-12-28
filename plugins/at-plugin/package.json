@@ -36,8 +36,8 @@
   },
   "scripts": {
     "build": "bb plugin build",
-    "test": "vitest run",
-    "typecheck": "tsc --noEmit --incremental --tsBuildInfoFile ../../node_modules/.cache/tsc/plugins-at-plugin.tsbuildinfo"
+    "test": "bun test --isolate",
+    "typecheck": "bun run --bun tsc --noEmit --incremental --tsBuildInfoFile ../../node_modules/.cache/tsc/plugins-at-plugin.tsbuildinfo"
   },
   "dependencies": {
     "@bb-plugins/instructions": "workspace:*"
@@ -45,7 +45,6 @@
   "devDependencies": {
     "@get-bb/plugin-sdk": "0.6.255",
     "@types/node": "^22.0.0",
-    "typescript": "^6.0.0",
-    "vitest": "4.1.11"
+    "bun-types": "1.5.0"
   }
 }
