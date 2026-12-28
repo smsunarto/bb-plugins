@@ -92,6 +92,29 @@ function commentAttribution(
   return attribution === "header" || hasVisibleHeader(comment.body) ? "header" : "account";
 }
 
+/** The review or inline comment this run already posted on the PR, if any. */
+export const findPostedReview = Effect.fnUntraced(function* (options: {
+  gh: GhClient;
+  repo: string;
+  prNumber: number;
+  runId: string;
+}): Effect.fn.Return<GhComment | null, GhError> {
+  const { gh, repo, prNumber, runId } = options;
+  // SlopCop marks the inline comments itself, so they still name the run when
+  // the agent left the marker out of its summary.
+  const [reviews, inline] = yield* Effect.all(
+    [gh.listReviews(repo, prNumber), gh.listReviewComments(repo, prNumber)],
+    { concurrency: 2 },
+  );
+  // Thread replies carry the run's marker too, and can go out before the review.
+  return (
+    [...reviews, ...inline].find((comment) => {
+      const marker = parseMarker(comment.body);
+      return marker?.run === runId && marker.kind !== "reply";
+    }) ?? null
+  );
+});
+
 /**
  * Live verification. Sweeps all three surfaces because GitHub keeps top-level
  * comments, inline review comments, and review bodies in separate endpoints —

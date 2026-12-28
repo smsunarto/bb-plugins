@@ -16,7 +16,7 @@ import {
   type ServerContext,
 } from "./server-context";
 import type { Condition, Rule, TargetKind, ThreadRequest } from "./types";
-import { verifyLive } from "./verify";
+import { findPostedReview, verifyLive } from "./verify";
 
 const CLI_USAGE =
   "Usage: bb slopcop <rules|runs|show|verify|check|dispatch|status> …\nRun `bb slopcop rules` to list rules.";
@@ -629,6 +629,20 @@ function handleReview(
     // Resolve the identity per call: a write must follow the current
     // botGhPath setting, which the prompt also reads fresh.
     const client = createGhClient((await ctx.readSettings()).ghPath);
+    // An agent can write its review, then write it again when a late lens
+    // report wakes it. One run posts one review.
+    const posted =
+      reviewRun === null
+        ? null
+        : await ctx.runtime.run(
+            findPostedReview({ gh: client, repo, prNumber: number, runId: reviewRun.run }),
+            context.signal,
+          );
+    if (posted !== null) {
+      return fail(
+        `run ${reviewRun?.run} already posted its review: ${posted.url ?? `comment ${posted.id}`}. Nothing was posted now. Do not post it another way; report that review in your final response.`,
+      );
+    }
     const submitted = await ctx.runtime.run(
       client.submitReview(repo, number, parsed.payload),
       context.signal,
@@ -779,7 +793,7 @@ export function createSlopCopCli(ctx: ServerContext) {
       review: cliCommand({
         summary: "Submit a pull request review with inline comments",
         description:
-          "Usage: bb slopcop review [number] --repo <owner/repo> --event approve|request-changes|comment --body <markdown> [--comments <json>] [--commit <sha>] [--json]. Posts the summary, verdict, and inline comments as one GitHub review under SlopCop's gh identity (botGhPath when set). Inside a SlopCop review thread, number, --repo, and --commit default to the run's PR and reviewed head, and shadow runs refuse to post. Each inline line must fall inside the PR diff; side defaults to RIGHT (new code), LEFT targets removed lines, and startLine makes a multi-line range. Pass multi-line text with a quoted heredoc. Not idempotent. If the outcome is unknown inside a SlopCop review thread, report it without retrying: SlopCop checks GitHub itself. Elsewhere, check the PR's reviews before retrying.",
+          "Usage: bb slopcop review [number] --repo <owner/repo> --event approve|request-changes|comment --body <markdown> [--comments <json>] [--commit <sha>] [--json]. Posts the summary, verdict, and inline comments as one GitHub review under SlopCop's gh identity (botGhPath when set). Inside a SlopCop review thread, number, --repo, and --commit default to the run's PR and reviewed head, and shadow runs refuse to post. Each inline line must fall inside the PR diff; side defaults to RIGHT (new code), LEFT targets removed lines, and startLine makes a multi-line range. Pass multi-line text with a quoted heredoc. Inside a SlopCop review thread, each run posts one review and a second call is refused; if the outcome is unknown, report it without retrying: SlopCop checks GitHub itself. Elsewhere it is not idempotent: check the PR's reviews before retrying.",
         options: {
           repo: SHARED_OPTIONS.repo,
           event: {

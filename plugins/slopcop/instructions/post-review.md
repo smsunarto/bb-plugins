@@ -25,6 +25,6 @@ EOF
   `` `P1` `J · lost behavior` ``; do not write your own tag.
 - Each inline `line` must fall inside the PR's diff. `side` defaults to `RIGHT`
   (new code); use `LEFT` for removed lines and `startLine` for a range.
-- The command is not idempotent. If a call's outcome is unknown, report the
+- Each run posts one review; the command refuses a second. If a call's outcome is unknown, report the
   uncertainty without retrying or reading existing PR reviews. SlopCop verifies
   attribution through its backend. Run `bb slopcop review --help` for every option.{{identityNote}}

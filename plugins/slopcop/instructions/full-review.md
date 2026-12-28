@@ -50,6 +50,8 @@ python3 "{{skillDir}}/scripts/start_review.py" \
 ## Collect and recover
 
 - Retry a failed lens once with the same prompt file. If the retry fails too, record the exact error; run that lens yourself as a sequential pass only when its launch itself failed.
+- **Deliver once, after the last lens.** Before you write the review, count the ledger: all eleven lenses need a collected report or a recorded failure. If one is still running, wait for it, however complete the others look.
+- If a report arrives after you delivered, do not post or rewrite the review. Note what it adds in your final response.
 - Never present partial coverage as a complete review. Record missing lenses in your ledger as coverage gaps.
 
 ## Validate and merge findings
