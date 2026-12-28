@@ -128,6 +128,7 @@ test("one command moves a Captain into the shared project on the same model, wit
   const { host, id, own, move, owner, folder } = s;
   const preview = expectCliOk(await move("--dry-run"));
   expect(preview.stdout).toContain("Spawn in the shared Captains project");
+  expect(preview.stdout).not.toContain("keep Automation");
   await s.expectUntouched();
 
   const result = expectCliOk(await move());
@@ -281,6 +282,18 @@ describe.each(Object.entries(PHASES))("a move that fails at %s", (_, call) => {
     expectCliOk(await s.move());
     await s.expectWhole("shared");
   });
+});
+
+test("a plugin started during the move knows where the Captain went", async () => {
+  const s = await ownSession();
+  let next: ReturnType<typeof s.host.startNext> | undefined;
+  s.host.sdkGate.before = (path) => {
+    if (path === "automations_pause") next ??= s.host.startNext();
+  };
+  expectCliOk(await s.move());
+  const { registry } = await next!;
+  expect(registry.byName("Plugins")).toMatchObject({ threadId: s.owner(), homeProjectId: SHARED });
+  expect(registry.get(s.id)).toBeNull();
 });
 
 test("a lost answer to the spawn says what may be left, and a rerun moves the Captain", async () => {

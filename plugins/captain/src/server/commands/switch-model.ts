@@ -527,7 +527,14 @@ function preview(
   if (!store.moveStep(source, "unmarked")) plan.push("Remove old captain metadata");
   if (old.archivedAt === null) plan.push(`Archive ${source}`);
   plan.push(
-    ...scheduleRestores(store, source, Boolean(pending?.message), schedules, deps.now()),
+    ...scheduleRestores(
+      store,
+      source,
+      Boolean(pending?.message),
+      schedules,
+      deps.now(),
+      target.home !== undefined,
+    ),
     ...(target.home ? [`Delete the routines' automations in ${old.projectId}`] : []),
     "Clear move journal",
   );
@@ -542,6 +549,7 @@ function scheduleRestores(
   bound: boolean,
   schedules: Awaited<ReturnType<CommandDeps["routines"]["list"]>>,
   now: number,
+  copied: boolean,
 ) {
   const plan: string[] = [];
   for (const r of schedules) {
@@ -552,7 +560,9 @@ function scheduleRestores(
     }
     const enabled = r.automation?.enabled;
     if (bound ? resume && !enabled : enabled || resume)
-      plan.push(`Resume routine ${r.id}, keep Automation ${r.automationId}`);
+      plan.push(
+        `Resume routine ${r.id}, ${copied ? "on its copy" : `keep Automation ${r.automationId}`}`,
+      );
     if (r.automationError) plan.push(`Check routine ${r.id}: ${r.automationError}`);
   }
   return plan;

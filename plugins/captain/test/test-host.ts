@@ -1425,6 +1425,17 @@ export async function captainHost(options: FakeOptions = {}) {
     }
     current = await current.harness.lifecycle.reload(boot);
   }
+  /** The plugin as a bb reload builds it: started while this one still finishes its calls. */
+  const startNext = () => {
+    const next = createFakePluginHost({
+      pluginId: "captain",
+      dataDir: root,
+      agentSkillIds: manifestSkillIds(),
+      sdk: createFakeSdk(state),
+    });
+    // Both have the one `data.db`; each fake host would open its own.
+    return start({ ...next.bb, storage: current.bb.storage }, startOptions);
+  };
   const { int: _int, ...exposed } = state;
   return {
     ...host,
@@ -1435,6 +1446,7 @@ export async function captainHost(options: FakeOptions = {}) {
       return server;
     },
     reload,
+    startNext,
   };
 }
 
