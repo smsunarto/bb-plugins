@@ -32,13 +32,13 @@ runs:
         cache: |
           bun
           apt
-        # Keep run state out of the cache. Moon's toolchains live under
-        # ~/.moon or the XDG data directory, depending on the runner image.
+        # Keep workspace run state local. Mount the whole Moon home so
+        # toolchain downloads can be renamed from temp/ to plugins/.
         path: |
           .moon/cache/blobs
           .moon/cache/manifests
-          ~/.moon/plugins
-          ~/.local/share/moon/plugins
+          ~/.moon
+          ~/.local/share/moon
           ~/.cache/ms-playwright
 
     # bb-app depends on node-pty, which ships prebuilds for darwin and win32
