@@ -29,6 +29,8 @@
 - In the macOS app, a thread row's focus, drop and selection rings show their
   left side again, and its left corners are round. Rows started one pixel
   left of the sidebar's clip. Titles and icons stay where they were.
+- In a narrow window, a focused thread row shows the same thin ring as on
+  desktop. bb's default theme showed none, because the row clipped it.
 - A folded shelf's header shows only its name, such as `SlopCop` instead
   of `SlopCop (13)`. Screen readers still hear the count, and a folded
   shelf with asks keeps its needs-you badge. A shelf name too long for the

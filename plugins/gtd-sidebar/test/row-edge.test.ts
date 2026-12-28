@@ -75,10 +75,8 @@ function columns({ gutter, frame, inset }: { gutter: number; frame: number; inse
   for (const [, name, value] of list.matchAll(/(--gtd-[\w-]+):([^;]+);/g)) vars[name!] = value!;
   const at = (selector: string, property: string) => px(declared(appCss, selector, property), vars);
   const row = at(`${LIST} [data-gtd-thread-scroll]`, "margin-left");
-  const button =
-    row +
-    at("button.gtd-disclosure", "left") +
-    px(declared(appCss, "button.gtd-root-disclosure", "margin-left", "0px"), vars);
+  const nested = declared(appCss, "button.gtd-disclosure", "left");
+  const button = row + px(declared(appCss, "button.gtd-root-disclosure", "left", nested), vars);
   const guides = declared(appCss, ".gtd-tree-guides", "inset").replace(/^0 0 0\s+/, "");
   const title = declared(appCss, ".gtd-thread-row", "padding").replace(/^0 \S+ 0\s+/, "");
   return {

@@ -680,10 +680,10 @@ button.gtd-disclosure {
 button.gtd-root-disclosure svg {
   margin-left: calc(var(--gtd-column-shift) - var(--gtd-edge-trim, 0px));
 }
-/* This button can start at the row's edge, so it stays there, focus ring and
-   all, and its glyph alone takes the trim. */
+/* This button can start at the row's edge, so it takes no trim, which would
+   clip its focus ring. Its glyph takes it instead. */
 button.gtd-root-disclosure {
-  margin-left: var(--gtd-edge-trim, 0px);
+  left: var(--gtd-guide-offset, var(--gtd-family-inset, 0px));
 }
 /* Keep the full touch target inside the row. */
 button.gtd-nested-disclosure svg {
@@ -729,8 +729,7 @@ button.gtd-nested-disclosure svg {
   outline: none;
 }
 .gtd-disclosure:focus-visible,
-.gtd-thread-row > a[data-sidebar-thread-id]:focus-visible,
-.gtd-parked-row > a[data-sidebar-thread-id]:focus-visible {
+[data-sidebar-rename-row] > a[data-sidebar-thread-id]:focus-visible {
   /* Linear's focus mark: one thin ring inside the row's edge. */
   outline: 1px solid var(--ring);
   outline-offset: -1px;
