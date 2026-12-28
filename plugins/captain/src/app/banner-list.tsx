@@ -928,20 +928,20 @@ function OpeningRow(
     />
   );
   // The space around a button is the row's own, so a press there opens it.
-  const lane = "pointer-events-none relative [&>button]:pointer-events-auto";
+  const lane = "pointer-events-none relative row-start-1 [&>button]:pointer-events-auto";
   return (
-    <div className="relative flex min-w-0 items-stretch pe-2">
+    <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto_auto] pe-2">
       <button
         ref={setToggle}
         type="button"
         data-captain-toggle=""
         aria-expanded={false}
         aria-controls={body}
-        // All of the row that is no other button opens it, the space around those included.
+        // It is the whole row, under the buttons: all that is no other button opens it.
         className={cn(
           BANNER_CONTROL,
           FOCUS_OUTLINE,
-          "flex min-w-0 flex-1 items-center before:absolute before:inset-0",
+          "col-span-full row-start-1 -me-2 grid min-w-0 grid-cols-subgrid items-center",
         )}
         onClick={onToggle}
       >
@@ -956,7 +956,7 @@ function OpeningRow(
         </span>
       </button>
       {/* A button that does something else is another button, so none keeps the focus of the last. */}
-      <span key={label} ref={endRef} className={cn(ROW_END, lane)}>
+      <span key={label} ref={endRef} className={cn(ROW_END, lane, "col-start-2")}>
         {asks ? (
           <BannerButton
             size="xs"
@@ -979,7 +979,7 @@ function OpeningRow(
           dismiss
         )}
       </span>
-      {asks ? <span className={cn(ROW_EDGE, lane)}>{dismiss}</span> : null}
+      {asks ? <span className={cn(ROW_EDGE, lane, "col-start-3")}>{dismiss}</span> : null}
     </div>
   );
 }
