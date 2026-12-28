@@ -26,13 +26,6 @@
 
 ### Patch Changes
 
-- The New thread button in the sidebar header has a filled disc and a
-  full-contrast icon, so it reads as the header's main action, and it lightens
-  on hover in both appearances. On a touch screen the disc stays the size of
-  the buttons beside it, inside a 44px target. Its tooltip and accessible name
-  now show the shortcut of what a click opens: T3 Composer's New thread popup
-  while that plugin runs, bb's New thread page otherwise.
-
 - A folded shelf's header shows only its name, such as `SlopCop` instead
   of `SlopCop (13)`. Screen readers still hear the count, and a folded
   shelf with asks keeps its needs-you badge. A shelf name too long for the
@@ -42,6 +35,13 @@
   Escape that confirms a Chinese, Japanese or Korean input-method candidate
   in Safari, which sends that key after composition ends. Ported from bb
   desktop-v0.51.0 (get-bb/bb#7793).
+
+- The New thread button in the sidebar header has a filled disc and a
+  full-contrast icon, so it reads as the header's main action, and it lightens
+  on hover in both appearances. On a touch screen the disc stays the size of
+  the buttons beside it, inside a 44px target. Its tooltip and accessible name
+  now show the shortcut of what a click opens: T3 Composer's New thread popup
+  while that plugin runs, bb's New thread page otherwise.
 
 - Double-clicking a row no longer opens its inline rename, so clicking the
   open thread's row again, or clicking twice, only opens it. Rename stays in

@@ -2,10 +2,7 @@ import { nanoid } from "nanoid";
 import { pendingThread, skipPreview } from "./pending";
 import { savedPicks } from "./saved-picks";
 import { usePublishNewThreadShortcut } from "./shortcut";
-import {
-  COMPACT_VIEWPORT_QUERY,
-  CompactViewportOverrideProvider,
-} from "@bb-plugins/ui/hooks/use-compact-viewport";
+import { COMPACT_VIEWPORT_QUERY } from "@bb-plugins/ui/hooks/use-compact-viewport";
 import { getMediaQuerySnapshot } from "@bb-plugins/ui/hooks/use-media-query";
 import { POINTER_COARSE_QUERY } from "@bb-plugins/ui/hooks/use-pointer-coarse";
 import type {
@@ -13,12 +10,10 @@ import type {
   PluginComposerApi,
   PluginCommandContext,
 } from "@get-bb/plugin-sdk/app";
-import { createContext, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { createContext, useLayoutEffect, useState, type RefObject } from "react";
 import { flushSync } from "react-dom";
-import { applySelection } from "../composer-settings/apply-selection";
 import type { PromptLinkSeed } from "../prompt-links/events";
 import { BackgroundFireToastSlot } from "../background-fire/BackgroundFireToastSlot";
-import { clearFanoutTargets } from "../multi-model-fanout/store";
 
 export const PopupSelection = createContext<((selection: ComposerSelection) => void) | null>(null);
 export const PopupComposer = createContext<RefObject<PluginComposerApi | null> | null>(null);
@@ -26,6 +21,16 @@ export const PopupComposer = createContext<RefObject<PluginComposerApi | null> |
 type PopupComponent = typeof import("./popup").default;
 export const PopupEditor = createContext<RefObject<HTMLElement | null> | "passive" | null>(null);
 const eventName = "t3-composer:new-thread";
+
+/** One opening of the popup, kept until it closes. */
+export interface PopupRequest {
+  projectId: string | null;
+  saved: ComposerSelection;
+  sheet: boolean;
+  opener: HTMLElement | null;
+  promptLink?: PromptLinkSeed;
+}
+export type PopupPhase = "focus" | "passive" | "closing";
 
 export function openNewThread({ projectId, navigate }: PluginCommandContext) {
   const unhandled = window.dispatchEvent(
@@ -40,18 +45,8 @@ export function NewThreadOverlay() {
   // together across popup unmounts, independent of other windows.
   const [draftKey] = useState(() => "t3-composer:new-thread:" + nanoid());
   const [selection, setSelection] = useState<ComposerSelection | null>(null);
-  const composer = useRef<PluginComposerApi>(null);
-  const editorRef = useRef<HTMLElement>(null);
-  const [phase, setPhase] = useState<"focus" | "passive" | "closing">("passive");
-  const [request, setRequest] = useState<{
-    projectId: string | null;
-    Popup: PopupComponent;
-    saved: ComposerSelection;
-    sheet: boolean;
-    opener: HTMLElement | null;
-    promptLink?: PromptLinkSeed;
-  } | null>(null);
-  const appliedPromptLinkRef = useRef<PromptLinkSeed | null>(null);
+  const [phase, setPhase] = useState<PopupPhase>("passive");
+  const [request, setRequest] = useState<(PopupRequest & { Popup: PopupComponent }) | null>(null);
   useLayoutEffect(() => {
     const compact = () => getMediaQuerySnapshot(COMPACT_VIEWPORT_QUERY);
     let Popup: PopupComponent | undefined;
@@ -139,40 +134,7 @@ export function NewThreadOverlay() {
       window.removeEventListener(eventName, open);
     };
   }, []);
-  useEffect(() => {
-    const promptLink = request?.promptLink;
-    if (!promptLink || appliedPromptLinkRef.current === promptLink) return;
-    const handle = composer.current;
-    if (!handle) return;
-    appliedPromptLinkRef.current = promptLink;
-    if (typeof handle.replace === "function" && handle.draft?.text !== promptLink.text) {
-      handle.replace({ text: promptLink.text, mentions: [] });
-    }
-    const requested: ComposerSelection = {};
-    if (request.projectId) requested.projectId = request.projectId;
-    if (promptLink.providerId) requested.providerId = promptLink.providerId;
-    if (promptLink.model) requested.model = promptLink.model;
-    if (Object.keys(requested).length > 0 && typeof handle.setSelection === "function") {
-      void applySelection(handle, requested).then(({ applied, error }) => {
-        promptLink.onApplied?.(applied, error);
-        return undefined;
-      });
-    }
-  }, [request]);
-  if (!request) return <BackgroundFireToastSlot />;
-  const { Popup } = request;
-  const { promptLink } = request;
-  // A link that names a model and a resumed draft open on their own selection.
-  const own: ComposerSelection | null = promptLink
-    ? promptLink.providerId || promptLink.model
-      ? {
-          projectId: request.projectId ?? undefined,
-          providerId: promptLink.providerId,
-          model: promptLink.model,
-        }
-      : null
-    : selection;
-  const seed = own ?? { ...request.saved, projectId: request.projectId ?? undefined };
+  // Everything an open popup needs beyond this is in its chunk, off the startup bundle.
   return (
     <>
       <BackgroundFireToastSlot
@@ -180,31 +142,19 @@ export function NewThreadOverlay() {
           if (!pendingThread()) setRequest(null);
         }}
       />
-      <PopupEditor.Provider value={phase === "focus" ? editorRef : "passive"}>
-        <PopupComposer.Provider value={composer}>
-          {/* Keep Dialog from remounting the editor as a drawer on resize. */}
-          <CompactViewportOverrideProvider isCompactViewport={false}>
-            <Popup
-              sheet={request.sheet}
-              draftKey={draftKey}
-              editorRef={editorRef}
-              closing={phase === "closing"}
-              dismiss={() => setPhase("closing")}
-              initialPrompt={promptLink?.text}
-              seed={seed}
-              following={own === null}
-              close={(restore) => {
-                const current = composer.current;
-                const keep = Boolean(restore && current && !current.isEmpty);
-                setSelection(keep ? current!.selection : null);
-                if (!keep) clearFanoutTargets(draftKey);
-                setRequest(null);
-                if (restore) request.opener?.focus({ preventScroll: true });
-              }}
-            />
-          </CompactViewportOverrideProvider>
-        </PopupComposer.Provider>
-      </PopupEditor.Provider>
+      {request && (
+        <request.Popup
+          request={request}
+          draftKey={draftKey}
+          selection={selection}
+          phase={phase}
+          setPhase={setPhase}
+          onClose={(kept) => {
+            setSelection(kept);
+            setRequest(null);
+          }}
+        />
+      )}
     </>
   );
 }
