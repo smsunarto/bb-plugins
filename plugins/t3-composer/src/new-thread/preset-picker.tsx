@@ -1,6 +1,6 @@
 import { Button } from "@bb-plugins/ui/button";
 import { ResponsiveDrawerShell } from "@bb-plugins/ui/responsive-overlay";
-import type { PagePickerProps } from "./page-presets";
+import { PresetPlaceholders, type PagePickerProps } from "./page-presets";
 import {
   useCallback,
   useContext,
@@ -15,14 +15,14 @@ import {
 import { useSdk, useSettings, type ComposerSelection } from "@get-bb/plugin-sdk/app";
 import { ToggleGroup, ToggleGroupItem } from "@bb-plugins/ui/toggle-group";
 import { Icon } from "@bb-plugins/ui/icon";
-import { applyPreset } from "./apply-preset";
+import { applyPreset, type PresetRequest } from "./apply-preset";
 import { inTurn, recordPicks } from "./hand-picks";
 import { noHandPicks, takePicks, type HandPicks } from "./pick-by-hand";
 import type { PopupPicks } from "./saved-picks";
 import { watchPicks } from "./watch-picks";
 import { PopupComposer, type TrackSelection } from "./overlay";
-import { useCurrentPlaces } from "../machine-picker/machine-data";
-import { chosenPreset, presetSetting, readPresets, type Preset } from "./presets";
+import { placesOnHand, readPlaces, usePlacesFailed } from "../machine-picker/machine-data";
+import { chosenPreset, presetSelection, presetSetting, readPresets, type Preset } from "./presets";
 
 export function usePresetPicker(
   disabled: boolean,
@@ -31,11 +31,12 @@ export function usePresetPicker(
   onReset?: (defaults: ComposerSelection) => void,
   closeSheet?: () => void,
 ) {
-  const { projects, hosts } = useCurrentPlaces();
   const sdk = useSdk();
+  const placesFailed = usePlacesFailed();
   const { values, isLoading } = useSettings();
   const raw = values?.[presetSetting];
-  const items = useMemo(() => readPresets(raw), [raw]);
+  const known = values !== undefined;
+  const items = useMemo(() => (known ? readPresets(raw) : []), [known, raw]);
   const composer = useContext(PopupComposer);
   const [selection, setSelection] = useState(composer?.current?.selection ?? null);
   const [clicked, setClicked] = useState<string | null>(null);
@@ -75,27 +76,41 @@ export function usePresetPicker(
   const latest = useRef(0);
   async function choose(item: Preset) {
     const handle = composer?.current;
-    if (!handle || !projects || !hosts || disabled) return;
+    if (!handle || disabled) return;
     const turn = ++latest.current;
     setError(null);
     // A preset clicked since is the one to apply.
     const stale = () => turn !== latest.current || composer?.current !== handle;
+    // The lists on hand will do while they are read again, unless one lacks the preset's place.
+    let places = placesOnHand(
+      (last) => presetSelection(item, handle.selection ?? {}, last) !== null,
+    );
+    if (!places) {
+      const { idle } = hand;
+      const project = idle.then(() => handle.selection?.projectId);
+      try {
+        places = await readPlaces(sdk);
+      } catch (reason) {
+        return stale() || setError((reason as Error).message);
+      }
+      // A project chosen by hand while the lists loaded is the later pick.
+      if ((await project) !== handle.selection?.projectId) return;
+    }
     let failure: string | null;
-    let asked: number;
+    const request: PresetRequest = {
+      sdk,
+      composer: handle,
+      hand,
+      asked: 0,
+      popup: picks,
+      item,
+      places,
+      onProjectChange(next) {
+        target.current = next;
+      },
+    };
     do {
-      ({ asked } = hand);
-      const request = {
-        sdk,
-        composer: handle,
-        hand,
-        asked,
-        popup: picks,
-        item,
-        places: { projects, hosts },
-        onProjectChange(next: ComposerSelection) {
-          target.current = next;
-        },
-      };
+      request.asked = hand.asked;
       // oxlint-disable-next-line no-await-in-loop -- a newer pick goes first, then this again.
       failure = await inTurn(hand, async () => {
         if (stale()) return null;
@@ -105,64 +120,83 @@ export function usePresetPicker(
         return error;
       });
       if (stale()) return;
-    } while (asked !== hand.asked);
+    } while (request.asked !== hand.asked);
     if (failure) return setError(failure);
     setClicked(item.id);
     closeSheet?.();
   }
-  const alert = error && (
+  const retry = () => void readPlaces(sdk).catch(() => {});
+  const problem = error
+    ? { text: error, action: "Dismiss preset error", icon: "X" as const, act: () => setError(null) }
+    : placesFailed
+      ? {
+          text: "Couldn't load your projects.",
+          action: "Retry",
+          icon: "RefreshCw" as const,
+          act: retry,
+        }
+      : null;
+  const alert = problem && (
     <span
       role="alert"
-      title={error}
+      title={problem.text}
       className="block min-w-0 truncate px-2 text-xs text-destructive"
     >
-      {error}
+      {problem.text}
     </span>
   );
-  const group = (sheet: boolean) => (
-    <ToggleGroup
-      type="single"
-      aria-label="Thread preset"
-      spacing={1}
-      orientation={sheet ? "vertical" : "horizontal"}
-      className={sheet ? "w-full min-w-0" : "min-w-0"}
-      value={selected}
-      onValueChange={(id) => {
-        const item = items.find((i) => i.id === (id || selected));
-        if (item) void choose(item);
-      }}
-    >
-      {items.map((item) => (
-        <ToggleGroupItem
-          key={item.id}
-          value={item.id}
-          disabled={disabled || isLoading || !projects || !hosts}
-          title={item.label}
-          className={
-            sheet
-              ? "h-11 w-full min-w-0 justify-start gap-2 px-3"
-              : "h-6 min-w-0 shrink rounded-full px-2 text-xs data-[state=on]:border-ring [&:hover]:bg-state-hover [&:hover]:text-foreground pointer-coarse:h-11 pointer-coarse:min-w-11"
-          }
-        >
-          <Icon name={item.icon} className="size-3.5" />
-          <span className="truncate">{item.label}</span>
-          {sheet && selected === item.id && <Icon name="Check" className="ml-auto size-4" />}
-        </ToggleGroupItem>
-      ))}
-    </ToggleGroup>
-  );
+  const group = (sheet: boolean) =>
+    !items.length ? (
+      isLoading && <PresetPlaceholders sheet={sheet} large={!!closeSheet} />
+    ) : (
+      <ToggleGroup
+        type="single"
+        aria-label="Thread preset"
+        spacing={1}
+        orientation={sheet ? "vertical" : "horizontal"}
+        className={sheet ? "w-full min-w-0" : "min-w-0"}
+        value={selected}
+        onValueChange={(id) => {
+          const item = items.find((i) => i.id === (id || selected));
+          if (item) void choose(item);
+        }}
+      >
+        {items.map((item) => (
+          <ToggleGroupItem
+            key={item.id}
+            value={item.id}
+            disabled={disabled}
+            title={item.label}
+            className={
+              sheet
+                ? "h-11 w-full min-w-0 justify-start gap-2 px-3"
+                : "h-6 min-w-0 shrink rounded-full px-2 text-xs data-[state=on]:border-ring [&:hover]:bg-state-hover [&:hover]:text-foreground pointer-coarse:h-11 pointer-coarse:min-w-11"
+            }
+          >
+            <Icon name={item.icon} className="size-3.5" />
+            <span className="truncate">{item.label}</span>
+            {sheet && selected === item.id && <Icon name="Check" className="ml-auto size-4" />}
+          </ToggleGroupItem>
+        ))}
+      </ToggleGroup>
+    );
   return {
     track,
     picker: (
       <>
         {group(false)}
         {!closeSheet && alert}
+        {!closeSheet && placesFailed && !error && (
+          <Button type="button" variant="ghost" size="xs" onClick={retry}>
+            Retry
+          </Button>
+        )}
       </>
     ),
     drawer: closeSheet && group(true),
-    error,
+    offered: isLoading || items.length > 0,
+    problem,
     alert,
-    dismissError: () => setError(null),
     activeItem,
   };
 }
@@ -172,7 +206,7 @@ const pageHand = noHandPicks();
 
 export function PagePicker({ compact, disabled, events, trigger, open, setOpen }: PagePickerProps) {
   const title = useId();
-  const { track, picker, drawer, activeItem, error, alert, dismissError } = usePresetPicker(
+  const { track, picker, drawer, activeItem, offered, problem, alert } = usePresetPicker(
     disabled,
     pageHand,
     null,
@@ -196,7 +230,7 @@ export function PagePicker({ compact, disabled, events, trigger, open, setOpen }
   // Keep one accessible result even if the sheet was dismissed or the phone rotated.
   return (
     <>
-      {compact && !error && (
+      {compact && !problem && (
         <div
           aria-hidden={open || undefined}
           inert={open}
@@ -205,25 +239,25 @@ export function PagePicker({ compact, disabled, events, trigger, open, setOpen }
           {picker}
         </div>
       )}
-      {compact && trigger(open, () => setOpen(true), activeItem)}
-      {!open && error && (
+      {compact && offered && trigger(open, () => setOpen(true), activeItem)}
+      {!open && problem && (
         <>
           <p
             role="alert"
-            title={error}
+            title={problem.text}
             className="min-w-0 truncate text-xs leading-5 text-destructive"
           >
-            {error}
+            {problem.text}
           </p>
           <Button
             type="button"
             variant="ghost"
             size="icon"
             className="size-11 shrink-0"
-            aria-label="Dismiss preset error"
-            onClick={dismissError}
+            aria-label={problem.action}
+            onClick={problem.act}
           >
-            <Icon name="X" className="size-4" />
+            <Icon name={problem.icon} className="size-4" />
           </Button>
         </>
       )}
@@ -241,3 +275,5 @@ export function PagePicker({ compact, disabled, events, trigger, open, setOpen }
     </>
   );
 }
+
+export { MachineSheet } from "../machine-picker/MachineSheet";

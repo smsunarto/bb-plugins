@@ -186,6 +186,8 @@ describe("long-press on composer controls", () => {
     const onToggle = vi.fn();
     const { container } = render(
       <AgentSwitchRow
+        failed={false}
+        onRetry={() => {}}
         option={{ id: "daybreak", label: "Daybreak", description: "Plans before it edits." }}
         on={false}
         pending={false}
@@ -220,6 +222,8 @@ describe("long-press on composer controls", () => {
     const onToggle = vi.fn();
     const { container } = render(
       <AgentSwitchRow
+        failed={false}
+        onRetry={() => {}}
         option={{
           id: "daybreak",
           label: "Daybreak",

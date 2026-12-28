@@ -42,6 +42,14 @@ import { rankModelSearch } from "./model-search";
 
 type Tab = "favorites" | string;
 
+/** The rows one tab or search has shown, in order, and the model highlighted by hand. */
+interface Shown {
+  view: string;
+  keys: ReadonlySet<string>;
+  highlight?: string;
+}
+const NO_KEYS: ReadonlySet<string> = new Set();
+
 interface PickerItem {
   key: string;
   provider: CatalogProvider;
@@ -98,9 +106,7 @@ function pickerItems(
   favorites: ReadonlySet<string>,
 ) {
   const allItems: PickerItem[] = [];
-  // Search covers the same providers as the rows. A miss is final only
-  // after they all answer. Prefer loading over an unrelated failure.
-  let pending: CatalogProvider | undefined;
+  const pending: CatalogProvider[] = [];
   const failed: CatalogProvider[] = [];
   const heights = new Map<Tab, number>();
   let tallest = 0;
@@ -113,8 +119,8 @@ function pickerItems(
   for (const provider of catalog.providers) {
     if (!provider.available && provider.id !== providerId) continue;
     const entry = catalog.catalogFor(provider.id);
-    if (entry.status === "loading") pending ??= provider;
-    if (entry.status === "error" && !entry.models.length) failed.push(provider);
+    if (entry.status === "loading") pending.push(provider);
+    if (entry.status === "error") failed.push(provider);
     const disabled = catalog.pickable(provider.id).length === 0;
     for (const model of entry.models) {
       const key = starKey(provider.id, model.model);
@@ -128,7 +134,11 @@ function pickerItems(
     allItems,
     pending,
     failed,
-    height: Math.min(tallest + LIST_CHROME_UNITS, MAX_HEIGHT_UNITS),
+    // Room for a full list while one is on its way.
+    height:
+      pending.length || !catalog.providers.length
+        ? MAX_HEIGHT_UNITS
+        : Math.min(tallest + LIST_CHROME_UNITS, MAX_HEIGHT_UNITS),
   };
 }
 
@@ -269,27 +279,25 @@ function ModelPickerContent(props: {
   onSelect(providerId: string, model: string): void;
 }) {
   const { catalog, sheet, fanout } = props;
-  const { keys: favorites, toggle, notice: starNotice } = useStarredModels();
+  const stars = useStarredModels();
+  const { keys: favorites, toggle } = stars;
   const [query, setQuery] = useState("");
   const [multiMode, setMultiMode] = useState(false);
-  const [chosenTab, setTab] = useState<Tab>(() =>
-    favorites.size > 0 ? "favorites" : (props.providerId ?? "favorites"),
-  );
-  const offeredTab = (candidate: Tab | undefined) =>
-    candidate === "favorites" || catalog.providers.some((provider) => provider.id === candidate)
-      ? candidate
-      : undefined;
+  // Null until the stars say which tab to start on, or the person presses one.
+  const [chosenTab, setTab] = useState<Tab | null>(null);
+  if (chosenTab === null && (stars.loaded || stars.failed))
+    setTab(favorites.size > 0 ? "favorites" : (props.providerId ?? "favorites"));
   // A provider the picker does not offer, such as one just disabled in Settings, has no tab:
   // the selected provider's shows instead, or the first, until it is offered again.
   // Until the machine lists its providers, the chosen tab shows as loading.
-  const tab: Tab = !catalog.providersKnown
-    ? chosenTab
-    : (offeredTab(chosenTab) ??
-      offeredTab(props.providerId) ??
-      catalog.providers[0]?.id ??
-      "favorites");
-  // The highlight follows a model, not a row, so re-sorting (favoriting) keeps it in place.
-  const [highlightedKey, setHighlightedKey] = useState<string | null>(null);
+  const tab =
+    chosenTab && catalog.providers.length
+      ? (["favorites", ...catalog.providers.map((provider) => provider.id)].find(
+          (id) => id === chosenTab,
+        ) ??
+        catalog.providers.find((provider) => provider.id === props.providerId)?.id ??
+        catalog.providers[0]!.id)
+      : chosenTab;
   const listRef = useRef<HTMLDivElement>(null);
   const idPrefix = useId();
   const listId = `${idPrefix}-models`;
@@ -306,10 +314,12 @@ function ModelPickerContent(props: {
     () => pickerItems(catalog, providerId, favorites),
     [catalog, providerId, favorites],
   );
-  // Fit the tallest tab so switching tabs never resizes the popup under the cursor.
-  const minHeightUnits = useHeldHeight(catalog.providersKnown, height);
+  // Fit the tallest tab so switching tabs never resizes the popup under the cursor, and never
+  // shrink while it is open.
+  const [minHeightUnits, setMinHeightUnits] = useState(height);
+  if (height > minHeightUnits) setMinHeightUnits(height);
 
-  const visibleItems = useMemo(() => {
+  const ranked = useMemo(() => {
     if (isSearching)
       return rankModelSearch(allItems, query, (item) => ({
         name: item.model.displayName,
@@ -323,31 +333,65 @@ function ModelPickerContent(props: {
       .filter((item) => item.provider.id === tab)
       .sort((a, b) => Number(b.isFavorite) - Number(a.isFavorite));
   }, [allItems, isSearching, query, tab]);
-  const rowsMixProviders = isSearching || tab === "favorites";
-  const highlightIndex = Math.max(
-    0,
-    visibleItems.findIndex((item) => item.key === highlightedKey),
+  // Rows and jump keys keep the order they first showed in, so what loads or changes later
+  // never moves another model under them. A new tab or search starts afresh.
+  const view = isSearching ? `\u0000${query}` : (tab ?? "");
+  const [shown, setShown] = useState<Shown>({ view, keys: NO_KEYS });
+  const { keys: order, highlight } = shown.view === view ? shown : { keys: NO_KEYS };
+  const late = ranked.filter((item) => !order.has(item.key));
+  if (late.length)
+    setShown({ view, keys: new Set([...order, ...late.map((item) => item.key)]), highlight });
+  const setHighlightedKey = useCallback(
+    (key: string) => setShown((current) => ({ ...current, highlight: key })),
+    [],
   );
+  const visibleItems = useMemo(() => {
+    const listed = new Map(ranked.map((item) => [item.key, item]));
+    return [...order].flatMap((key) => listed.get(key) ?? []);
+  }, [order, ranked]);
+  const slots = [...order].slice(0, JUMP_KEY_COUNT);
+  const highlightIndex = visibleItems.findIndex((item) => item.key === (highlight ?? slots[0]));
   // The sheet's Tab stop: the chosen model, or the first row.
   const tabStopIndex = Math.max(
     0,
     visibleItems.findIndex((item) => item.key === activeKey),
   );
-  const searchNotice = isSearching && !visibleItems.length ? (pending ?? failed[0]) : undefined;
-  const noticeId = !catalog.providersKnown
-    ? providerId
-    : isSearching
-      ? searchNotice?.id
-      : tab === "favorites"
-        ? undefined
-        : tab;
 
-  const [resetFor, setResetFor] = useState(`${tab}\u0000${query}`);
-  if (resetFor !== `${tab}\u0000${query}`) {
-    setResetFor(`${tab}\u0000${query}`);
-    setHighlightedKey(null);
-  }
-
+  // What the rows come from: every provider for a search, those of the starred models for
+  // Favorites, or the tab's own.
+  const isFavorites = !isSearching && tab === "favorites";
+  const rowsMixProviders = isSearching || isFavorites;
+  const starsOf = (provider: CatalogProvider) =>
+    [...favorites].filter((key) => key.startsWith(starKey(provider.id, "")));
+  const inView = (provider: CatalogProvider) =>
+    isSearching || (isFavorites ? starsOf(provider).length > 0 : provider.id === tab);
+  const waiting = pending.filter(inView);
+  const count = visibleItems.length;
+  // The selected provider's read also lists the machine's providers.
+  const lister = catalog.providersKnown || !providerId ? undefined : catalog.catalogFor(providerId);
+  const unlisted = lister?.status === "error";
+  const starless = isFavorites && stars.loaded && !favorites.size;
+  const loading =
+    !unlisted &&
+    (waiting.length > 0 ||
+      (lister && (lister.status === "loading" || (!count && !starless))) ||
+      (!isSearching && (tab === null || (isFavorites && !stars.loaded && !stars.failed))));
+  // Favorites are known by key before their models load, so each holds its own place.
+  const placeholders = !loading
+    ? 0
+    : isFavorites && stars.loaded
+      ? (catalog.providers.length ? waiting.flatMap(starsOf) : [...favorites]).filter(
+          (key) => !order.has(key),
+        ).length
+      : count
+        ? 2
+        : 8;
+  const broken = unlisted
+    ? [providerId!]
+    : loading || (isSearching && count)
+      ? []
+      : failed.filter(inView).map((provider) => provider.id);
+  const brokenCatalog = broken[0] ? catalog.catalogFor(broken[0]) : undefined;
   useEffect(() => {
     listRef.current
       ?.querySelector(`[data-index="${highlightIndex}"]`)
@@ -377,9 +421,8 @@ function ModelPickerContent(props: {
     // The sheet shows no jump keys, and stays mounted while closed.
     if (sheet || event.repeat || event.altKey || event.shiftKey) return;
     if (!(isMacPlatform() ? event.metaKey : event.ctrlKey)) return;
-    const index = Number(event.key) - 1;
-    if (!Number.isInteger(index) || index < 0 || index >= JUMP_KEY_COUNT) return;
-    const item = visibleItems[index];
+    const key = slots[Number(event.key) - 1];
+    const item = visibleItems.find((entry) => entry.key === key);
     if (!item) return;
     event.preventDefault();
     event.stopPropagation();
@@ -409,9 +452,8 @@ function ModelPickerContent(props: {
     if (event.altKey || event.ctrlKey || event.metaKey) return;
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
-      const delta = event.key === "ArrowDown" ? 1 : -1;
-      const count = visibleItems.length;
-      if (count > 0) setHighlightedKey(visibleItems[(highlightIndex + delta + count) % count]!.key);
+      const next = event.key === "ArrowDown" ? highlightIndex + 1 : Math.max(highlightIndex, 0) - 1;
+      if (count > 0) setHighlightedKey(visibleItems[(next + count) % count]!.key);
       return;
     }
     if (event.key === "Enter") {
@@ -435,10 +477,11 @@ function ModelPickerContent(props: {
         )}
         style={sheet ? undefined : { minHeight: `calc(${minHeightUnits} * 4px + 1px)` }}
       >
-        {/* While the machine's list is read again, the rail keeps its place with no provider. */}
         {!isSearching && (catalog.providers.length > 0 || !catalog.providersKnown) ? (
           <ProviderRail
             providers={catalog.providers}
+            known={catalog.providersKnown}
+            loading={loading}
             sheet={sheet}
             tab={tab}
             onSelectTab={selectTab}
@@ -502,10 +545,11 @@ function ModelPickerContent(props: {
             // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- see the comment above.
             role="listbox"
             aria-label="Models"
+            aria-busy={loading || undefined}
             className={cn(
               "min-h-0 overflow-y-auto overscroll-y-contain py-1 pl-2 [scrollbar-gutter:stable]",
               sheet && "pb-3",
-              visibleItems.length > 0 ? "flex-1" : "h-0",
+              count || placeholders ? "flex-1" : "h-0",
             )}
           >
             <div className="flex flex-col gap-1">
@@ -524,12 +568,27 @@ function ModelPickerContent(props: {
                   tabStop={index === tabStopIndex}
                   showProvider={rowsMixProviders}
                   large={sheet}
-                  jumpLabel={!sheet && index < JUMP_KEY_COUNT ? jumpLabel(index) : null}
+                  jumpLabel={
+                    !sheet && slots.includes(item.key) ? jumpLabel(slots.indexOf(item.key)) : null
+                  }
                   // A touch scroll moves the pointer too; following it would scroll the list.
                   onHighlight={sheet ? undefined : setHighlightedKey}
                   onSelect={select}
                   onToggleFavorite={toggle}
                 />
+              ))}
+              {Array.from({ length: placeholders }, (_, index) => (
+                <div
+                  key={index}
+                  aria-hidden
+                  className={cn(
+                    "flex shrink-0 flex-col justify-center gap-2 px-2",
+                    sheet ? "h-11" : ["pointer-coarse:h-11", isFavorites ? "h-12" : "h-8"],
+                  )}
+                >
+                  <Skeleton className="h-3 w-2/5" />
+                  {isFavorites ? <Skeleton className="h-2 w-1/4" /> : null}
+                </div>
               ))}
             </div>
           </div>
@@ -545,64 +604,41 @@ function ModelPickerContent(props: {
               }}
             />
           ) : null}
-          {starNotice ? (
-            <output className="block shrink-0 border-t border-border px-3 py-2 text-xs leading-snug text-muted-foreground">
-              {starNotice}
-            </output>
+          {loading ? <output className="sr-only">Loading models…</output> : null}
+          {stars.notice ? (
+            <Notice onRetry={stars.failed ? stars.refetch : undefined}>{stars.notice}</Notice>
           ) : null}
-          <ListNotice
-            visibleCount={visibleItems.length}
-            tabCatalog={noticeId ? catalog.catalogFor(noticeId) : null}
-            failures={isSearching ? failed : []}
-            loading={!catalog.providersKnown}
-            emptyLabel={
-              tab === "favorites" && !isSearching ? "No favorites yet" : "No models found"
-            }
-            emptyHint={
-              tab === "favorites" && !isSearching
-                ? sheet
-                  ? "Tap the star on a model to pin it here."
-                  : `Press ${isMacPlatform() ? "⌘" : "Ctrl+"}D on a model, or click its star, to pin it here.`
-                : null
-            }
-            onRetry={() => {
-              if (isSearching && catalog.providersKnown) {
-                for (const provider of failed) catalog.retry(provider.id);
-              } else if (noticeId) catalog.retry(noticeId);
-            }}
-          />
+          {brokenCatalog?.status === "error" ? (
+            <Notice onRetry={() => broken.forEach(catalog.retry)}>
+              {rowsMixProviders && !unlisted
+                ? `Couldn’t load models from ${broken.map((id) => catalog.describe(id)?.displayName).join(", ")}.`
+                : brokenCatalog.message}
+            </Notice>
+          ) : null}
+          {count || loading || broken.length || (isFavorites && !stars.loaded) ? null : (
+            <div className="flex flex-col gap-1 p-2 text-center text-sm text-muted-foreground">
+              <p>{isFavorites ? "No favorites yet" : "No models found"}</p>
+              {isFavorites ? (
+                <p className="text-xs leading-snug">
+                  {sheet
+                    ? "Tap the star on a model to pin it here."
+                    : `Press ${isMacPlatform() ? "⌘" : "Ctrl+"}D on a model, or click its star, to pin it here.`}
+                </p>
+              ) : null}
+            </div>
+          )}
         </div>
       </div>
     </TooltipProvider>
   );
 }
 
-/** The popup's height, held while the machine's list is read again and offers nothing. */
-function useHeldHeight(known: boolean, units: number) {
-  const [held, setHeld] = useState(units);
-  if (known && held !== units) setHeld(units);
-  return known ? units : held;
-}
-
-function ListNotice(props: {
-  failures: CatalogProvider[];
-  visibleCount: number;
-  tabCatalog: ReturnType<ModelCatalog["catalogFor"]> | null;
-  /** The machine's list is being read: nothing is offered until it answers. */
-  loading: boolean;
-  emptyLabel: string;
-  emptyHint: string | null;
-  onRetry(): void;
-}) {
-  const { tabCatalog } = props;
-  if (tabCatalog?.status === "error") {
-    return (
-      <div className="shrink-0 border-t border-border/70 px-3 py-2 text-xs leading-snug text-muted-foreground">
-        <p className="line-clamp-3">
-          {props.failures.length
-            ? `Couldn’t load models from ${props.failures.map((p) => p.displayName).join(", ")}.`
-            : tabCatalog.message}
-        </p>
+/** Why the rows are incomplete, or a star was not saved. */
+function Notice(props: { children: ReactNode; onRetry?(): void }) {
+  return (
+    <output className="block shrink-0 border-t border-border/70 px-3 py-2 text-xs leading-snug text-muted-foreground">
+      <span className="line-clamp-3">{props.children}</span>
+      {props.onRetry ? (
         <Button
           type="button"
           variant="link"
@@ -612,24 +648,8 @@ function ListNotice(props: {
         >
           Retry
         </Button>
-      </div>
-    );
-  }
-  if (props.visibleCount > 0) return null;
-  if (props.loading || tabCatalog?.status === "loading") {
-    return (
-      <div className="flex flex-col gap-2 p-3">
-        <output className="text-sm text-muted-foreground">Loading models…</output>
-        <Skeleton className="h-5 w-2/3" />
-        <Skeleton className="h-5 w-1/2" />
-      </div>
-    );
-  }
-  return (
-    <div className="flex flex-col gap-1 p-2 text-center text-sm text-muted-foreground">
-      <p>{props.emptyLabel}</p>
-      {props.emptyHint ? <p className="text-xs leading-snug">{props.emptyHint}</p> : null}
-    </div>
+      ) : null}
+    </output>
   );
 }
 
@@ -776,8 +796,11 @@ const ModelRow = memo(function ModelRow(props: ModelRowProps) {
 
 function ProviderRail(props: {
   providers: readonly CatalogProvider[];
+  /** Whether `providers` is the machine's current list. The last one is dimmed until then. */
+  known: boolean;
+  loading: boolean;
   sheet: boolean;
-  tab: Tab;
+  tab: Tab | null;
   onSelectTab(tab: Tab): void;
   onFocusSearch(): void;
 }) {
@@ -844,6 +867,7 @@ function ProviderRail(props: {
               }
               selected={props.tab === provider.id}
               disabled={!provider.available}
+              stale={!props.known}
               onSelect={props.onSelectTab}
               onKeyDown={onKeyDown}
             >
@@ -855,6 +879,9 @@ function ProviderRail(props: {
               />
             </RailButton>
           ))}
+          {props.loading && !props.providers.length
+            ? [0, 1, 2].map((index) => <Skeleton key={index} className="aspect-square w-full" />)
+            : null}
         </div>
       </div>
     </div>
@@ -866,6 +893,7 @@ function RailButton(props: {
   label: string;
   selected: boolean;
   disabled?: boolean;
+  stale?: boolean;
   onSelect(tab: Tab): void;
   onKeyDown(event: ReactKeyboardEvent<HTMLButtonElement>): void;
   children: ReactNode;
@@ -876,11 +904,13 @@ function RailButton(props: {
       aria-label={props.label}
       aria-pressed={props.selected}
       disabled={props.disabled}
-      onClick={() => props.onSelect(props.tab)}
+      // Focusable, so the arrow keys keep their place while the list is read again.
+      aria-disabled={props.stale || undefined}
+      onClick={() => props.stale || props.onSelect(props.tab)}
       onKeyDown={props.onKeyDown}
       className={cn(
         "relative isolate flex aspect-square w-full cursor-pointer items-center justify-center rounded-md transition-colors hover:bg-foreground/10 focus-visible:bg-foreground/10 focus-visible:outline-none",
-        props.disabled && "cursor-not-allowed opacity-50 hover:bg-transparent",
+        (props.disabled || props.stale) && "cursor-not-allowed opacity-50 hover:bg-transparent",
       )}
     >
       {props.children}

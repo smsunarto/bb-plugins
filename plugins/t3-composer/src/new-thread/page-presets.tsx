@@ -1,4 +1,5 @@
 import { Button } from "@bb-plugins/ui/button";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { Icon } from "@bb-plugins/ui/icon";
 import { useIsCompactViewport } from "@bb-plugins/ui/hooks/use-compact-viewport";
 import { useEffect, useCallback, useRef, useState, type ReactNode, type RefObject } from "react";
@@ -17,6 +18,26 @@ export type PagePickerProps = {
   setOpen(open: boolean): void;
   trigger(open: boolean, show: () => void, item?: Preset): ReactNode;
 };
+
+/** The preset buttons, or the phone drawer's rows, while they load. */
+export function PresetPlaceholders({ sheet, large }: { sheet?: boolean; large: boolean }) {
+  return (
+    <div className={sheet ? "flex flex-col gap-1" : "flex min-w-0 flex-1 gap-1 overflow-hidden"}>
+      {[0, 1, 2].map((index) => (
+        <Skeleton
+          key={index}
+          className={
+            sheet
+              ? "h-11"
+              : large
+                ? "h-11 w-24 shrink-0 rounded-full"
+                : "h-6 w-16 rounded-full pointer-coarse:h-11"
+          }
+        />
+      ))}
+    </div>
+  );
+}
 
 // Keep the editor and its providers mounted. Load the picker only on compact pages.
 export function PagePresets({
@@ -83,7 +104,7 @@ export function PagePresets({
         />
       ) : (
         <>
-          {!failed && <div className="h-11 flex-1 animate-pulse rounded-full bg-muted" />}
+          {!failed && <PresetPlaceholders large />}
           {trigger(false, () => {
             setOpen(true);
             if (failed) setPicker(undefined);

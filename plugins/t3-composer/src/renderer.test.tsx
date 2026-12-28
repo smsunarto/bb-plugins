@@ -1132,8 +1132,12 @@ describe("T3 Code effort, Daybreak and fallback pickers", () => {
       );
       fireEvent.pointerDown(traits, { button: 0, ctrlKey: false, pointerType: "mouse" });
       // The switch under the slider waits for BB's picker, reads it, then sets it there.
-      const daybreak = await slot.findByRole("switch", { name: /^Daybreak/ });
-      await waitFor(() => expect(daybreak.getAttribute("aria-checked")).toBe("false"));
+      const daybreak = await waitFor(() => {
+        const found = document.querySelector<HTMLElement>("[data-t3-agent-switch]");
+        if (!found) throw new Error("Daybreak has not been read yet");
+        return found;
+      });
+      expect(daybreak.getAttribute("aria-checked")).toBe("false");
       await waitFor(() => expect(daybreak.hasAttribute("disabled")).toBe(false));
       // Down from the slider reaches the switch, and Up from the switch returns.
       const slider = slot.getByRole("slider", { name: "Effort" });
@@ -1165,14 +1169,12 @@ describe("T3 Code effort, Daybreak and fallback pickers", () => {
         expect(document.activeElement?.getAttribute("contenteditable")).toBe("true"),
       );
       fireEvent.pointerDown(traits, { button: 0, ctrlKey: false, pointerType: "mouse" });
-      // Unknown at first: the row shows it is checking and its switch cannot be pressed.
-      const checking = await slot.findByRole("switch", { name: /^Daybreak/ });
-      expect(checking.hasAttribute("disabled")).toBe(true);
-      expect(checking.getAttribute("aria-busy")).toBe("true");
-      expect(checking.closest("label")?.textContent).toContain("Checking…");
-      await waitFor(() => expect(slot.queryByRole("switch", { name: /^Daybreak/ })).toBeNull(), {
-        timeout: 4000,
-      });
+      // Unknown at first: a shimmer stands where the switch goes, neither on nor off.
+      const row = (await slot.findByText("Daybreak")).closest("label")!;
+      expect(row.querySelector(".animate-pulse")).toBeTruthy();
+      expect(row.querySelector('[role="switch"]')).toBeNull();
+      expect(row.textContent).toBe("Daybreak");
+      await waitFor(() => expect(slot.queryByText("Daybreak")).toBeNull(), { timeout: 4000 });
       expect(slot.queryByRole("alert")).toBeNull();
     } finally {
       slot.lifecycle.unmount();
@@ -3222,17 +3224,23 @@ describe("providers the model picker offers", () => {
     return slot.findByText("GPT 6 Luna");
   }
 
-  /** Whether Codex, or any of its models, shows or can be picked. */
-  async function expectCodexGone(slot: Awaited<ReturnType<typeof mountComposer>>["slot"]) {
+  /**
+   * While the machine's list is read again, Codex may have been disabled: it stays on show,
+   * dimmed, and nothing picks it.
+   */
+  async function expectCodexHeld(slot: Awaited<ReturnType<typeof mountComposer>>["slot"]) {
     await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(railTabs()).not.toContain("codex");
-    expect(slot.queryByText("GPT 6 Luna")).toBeNull();
+    expect(slot.getByRole("button", { name: "Codex" }).getAttribute("aria-disabled")).toBe("true");
+    const luna = slot.getByRole("option", { name: /GPT 6 Luna/ });
+    expect(luna.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(luna);
+    fireEvent.keyDown(slot.getByPlaceholderText("Search models..."), { key: "Enter" });
     fireEvent.keyDown(window, { key: "1", ctrlKey: true });
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(slot.composer.selections.filter((pick) => pick.providerId === "codex")).toEqual([]);
   }
 
-  it("hides a provider on the settings event itself, before its refresh answers", async () => {
+  it("holds a provider on the settings event itself, and drops it once its refresh answers", async () => {
     let listed: Listed = [{ id: "claude-code" }, { id: "codex" }];
     const { options, control, configChanged } = machine(OPUS_HIGH, () => listed);
     const { slot } = await mountComposer({}, undefined, options);
@@ -3241,7 +3249,7 @@ describe("providers the model picker offers", () => {
       control.hold = () => true;
       listed = [{ id: "claude-code" }];
       configChanged();
-      await expectCodexGone(slot);
+      await expectCodexHeld(slot);
       control.hold = () => false;
       await act(async () => control.release());
       await waitFor(() => expect(railTabs()).toEqual(["claude-code"]));
@@ -3250,7 +3258,7 @@ describe("providers the model picker offers", () => {
     }
   });
 
-  it("hides a just-disabled provider while its refresh fails, until a retry answers", async () => {
+  it("holds a just-disabled provider while its refresh fails, and drops it once a retry answers", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     let listed: Listed = [{ id: "claude-code" }, { id: "codex" }, { id: "devin" }];
     const { options, control, configChanged } = machine(OPUS_HIGH, () => listed);
@@ -3260,7 +3268,7 @@ describe("providers the model picker offers", () => {
       control.reject = true;
       listed = [{ id: "devin" }, { id: "claude-code" }];
       configChanged();
-      await expectCodexGone(slot);
+      await expectCodexHeld(slot);
       control.reject = false;
       await vi.advanceTimersByTimeAsync(5_000);
       await waitFor(() => expect(railTabs()).toEqual(["devin", "claude-code"]));
@@ -3308,7 +3316,9 @@ describe("providers the model picker offers", () => {
     const b = await mountComposer({}, undefined, second.options);
     try {
       await openModelPicker(b.slot);
-      await expectCodexGone(b.slot);
+      expect(b.slot.getByRole("button", { name: "Codex" }).getAttribute("aria-disabled")).toBe(
+        "true",
+      );
       expect(b.slot.getByRole("button", { name: "Retry" })).toBeTruthy();
       second.control.reject = false;
       // Opening the picker asked once more, which spaced the next retry out to 10s.
@@ -3485,7 +3495,7 @@ describe("providers the model picker offers", () => {
       control.reject = true;
       listed = [{ id: "claude-code" }];
       reconnect();
-      await expectCodexGone(slot);
+      await expectCodexHeld(slot);
       control.reject = false;
       await vi.advanceTimersByTimeAsync(5_000);
       await waitFor(() => expect(railTabs()).toEqual(["claude-code"]));
@@ -3557,7 +3567,8 @@ describe("providers the model picker offers", () => {
       await b.slot.findByPlaceholderText("Search models...");
       await new Promise((resolve) => setTimeout(resolve, 50));
       // No composer watched the machine meanwhile, so nothing is offered until it answers.
-      expect(railTabs()).toEqual([]);
+      for (const tab of b.slot.getAllByRole("button", { name: /^(Codex|Claude Code)$/ }))
+        expect(tab.getAttribute("aria-disabled")).toBe("true");
       second.control.hold = () => false;
       await act(async () => second.control.release());
       await waitFor(() => expect(railTabs()).toEqual(["claude-code", "codex"]));

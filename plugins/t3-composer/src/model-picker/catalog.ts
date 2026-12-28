@@ -28,6 +28,8 @@ export type ProviderCatalog =
       models: readonly CatalogModel[];
       /** Another machine's list, shown until this one answers; none of it can be picked. */
       borrowed?: true;
+      /** Read again after a failure. */
+      retried?: true;
     }
   | { status: "ready"; models: readonly CatalogModel[]; fetchedAt: number }
   | {
@@ -255,8 +257,13 @@ function load(
   inFlight.set(key, read);
   const seq = (readSeq += 1);
   const readEpoch = epoch;
-  // Keep usable rows during a refresh, but clear an empty failure while retrying.
-  if (!cached || (cached.status === "error" && !cached.models.length)) publish(key, LOADING);
+  // A retry takes the failure down and keeps the models listed before it.
+  if (cached?.status !== "ready")
+    publish(key, {
+      status: "loading",
+      models: cached?.models ?? NO_MODELS,
+      ...(cached && { retried: true }),
+    });
   const failed = (message: string) => {
     publish(key, {
       status: "error",
@@ -504,18 +511,17 @@ function dropJoinedModels(
 }
 
 /**
- * The providers the machine offers to a composer on `selectedProviderId`, in Settings' order,
- * or null until a read started since the machine's providers last changed has answered: until
- * then a provider may have been disabled, so none is offered. A provider the server listed
- * only because a read asked for it reaches only a composer on that provider (see
+ * The providers the machine last listed to a composer on `selectedProviderId`, in Settings'
+ * order. They are only for show until `offersKnown`. A provider the server listed only because
+ * a read asked for it reaches only a composer on that provider (see
  * `RouteEligibility.requested`).
  */
-function listedProviders(
+function lastProviders(
   routing: CatalogRouting,
   selectedProviderId: string | null,
-): readonly CatalogProvider[] | null {
+): readonly CatalogProvider[] {
   const record = eligibility.get(routingKey(routing));
-  if (!record || record.epoch !== epoch) return null;
+  if (!record) return NO_PROVIDERS;
   const view = selectedProviderId ?? "";
   const cached = record.views.get(view);
   if (cached) return cached;
@@ -523,11 +529,11 @@ function listedProviders(
     (entry) =>
       entry.id !== record.readProvider ||
       entry.id === selectedProviderId ||
-      record.vouched.get(entry.id) === epoch,
+      record.vouched.get(entry.id) === record.epoch,
   );
   const requested = selectedProviderId ? record.requested.get(selectedProviderId) : undefined;
   const offered =
-    requested?.epoch === epoch && !shared.some((entry) => entry.id === selectedProviderId)
+    requested?.epoch === record.epoch && !shared.some((entry) => entry.id === selectedProviderId)
       ? [...shared, requested.entry]
       : shared.length === record.providers.length
         ? record.providers
@@ -535,6 +541,13 @@ function listedProviders(
   record.views.set(view, offered);
   return offered;
 }
+
+/**
+ * Whether a read started since the machine's providers last changed has answered. Until then a
+ * provider may have been disabled, so none is offered.
+ */
+const offersKnown = (routing: CatalogRouting) =>
+  eligibility.get(routingKey(routing))?.epoch === epoch;
 
 /** Stores a machine's answer; false when it matches what is stored, so nothing re-renders. */
 function storePermissions(key: string, info: PermissionInfo): boolean {
@@ -857,8 +870,8 @@ export interface ModelCatalog {
   /**
    * The providers a pick may switch to, in the order bb's own picker shows them: the routed
    * machine's list, which leaves out providers disabled in Settings and follows Settings'
-   * order. Empty until a read started since the machine's providers last changed has
-   * answered, as one may have been disabled; another machine's list is never shown.
+   * order. While that list is read again the last one stays, for show only (see
+   * `providersKnown`). Empty before the first; another machine's list is never shown.
    */
   providers: readonly CatalogProvider[];
   /** Whether `providers` is the machine's current list; nothing is offered or applied until then. */
@@ -890,8 +903,9 @@ export function useModelCatalog(composer: PluginComposerApi, enabled: boolean): 
   useSyncExternalStore(subscribe, () => version);
   const route = routingKey(routing);
   const modelRevision = eligibility.get(route)?.modelRevision ?? 0;
-  const known = listedProviders(routing, selectedProviderId);
-  const providers = known ?? NO_PROVIDERS;
+  const providersKnown = offersKnown(routing);
+  const providers = lastProviders(routing, selectedProviderId);
+  const offered = providersKnown ? providers : NO_PROVIDERS;
 
   // The selected provider's read carries the machine's provider list, watched for changes.
   useEffect(
@@ -903,9 +917,9 @@ export function useModelCatalog(composer: PluginComposerApi, enabled: boolean): 
 
   return {
     providers,
-    providersKnown: known !== null,
+    providersKnown,
     pickable: (providerId) =>
-      providers.some((provider) => provider.id === providerId)
+      offered.some((provider) => provider.id === providerId)
         ? pickableModels(catalogs.get(catalogKey(routing, providerId)) ?? LOADING)
         : NO_MODELS,
     describe: (providerId) =>
@@ -913,7 +927,7 @@ export function useModelCatalog(composer: PluginComposerApi, enabled: boolean): 
       directory.find((provider) => provider.id === providerId),
     catalogFor: (providerId) => {
       const own = catalogs.get(catalogKey(routing, providerId));
-      if (own && own.status !== "loading") return own;
+      if (own && (own.status !== "loading" || own.models.length)) return own;
       // Until this machine's list arrives, draw the pickers from the provider's last list, so a
       // composer that just opened, such as a thread's after the new-thread page sends, keeps
       // them. That list may be another machine's, so it is only shown: `borrowed` keeps the
@@ -921,14 +935,14 @@ export function useModelCatalog(composer: PluginComposerApi, enabled: boolean): 
       const borrowed = lastListed.get(providerId);
       return borrowed ? { status: "loading", models: borrowed, borrowed: true } : LOADING;
     },
-    revision: `${route}|${epoch}|${modelRevision}|${providers.map((p) => p.id).join(",")}`,
+    revision: `${route}|${epoch}|${modelRevision}|${offered.map((p) => p.id).join(",")}`,
     retry: (providerId) => {
       if (enabled) load(sdk, routing, providerId, { force: true });
     },
     loadAll: () => {
       if (!enabled) return;
       // The selected provider's read also lists the machine's providers, offered or not yet.
-      const ids = new Set(providers.map((provider) => provider.id));
+      const ids = new Set(offered.map((provider) => provider.id));
       if (selectedProviderId) ids.add(selectedProviderId);
       for (const providerId of ids) {
         load(sdk, routing, providerId, PICKER_READ);
@@ -984,25 +998,31 @@ function useRetry(
 export function useListedProviders(composer: PluginComposerApi): readonly CatalogProvider[] | null {
   const routing = useCatalogRouting(composer, true);
   useSyncExternalStore(subscribe, () => version);
-  return listedProviders(routing, composer.selection?.providerId ?? null);
+  return offersKnown(routing)
+    ? lastProviders(routing, composer.selection?.providerId ?? null)
+    : null;
 }
 
 /**
  * The routed machine's permission ceiling and the provider's modes, loading them when missing
  * and re-reading them when the machine's limit may have changed (see `watchRead`).
- * Undefined until the machine answers, so a picker shows its value read-only.
+ * Undefined until the machine first answers, and null once that read has failed.
  */
 export function usePermissionInfo(
   routing: CatalogRouting | null,
   providerId: string | null,
-): PermissionInfo | undefined {
+): PermissionInfo | null | undefined {
   const sdk = useSdk();
   useSyncExternalStore(subscribe, () => version);
   useEffect(
     () => (routing && providerId ? watchRead(sdk, routing, providerId) : undefined),
     [sdk, routing, providerId],
   );
-  return routing && providerId ? permissions.get(catalogKey(routing, providerId)) : undefined;
+  if (!routing || !providerId) return undefined;
+  const key = catalogKey(routing, providerId);
+  const entry = catalogs.get(key);
+  const failed = entry?.status === "error" || (entry?.status === "loading" && entry.retried);
+  return permissions.get(key) ?? (failed ? null : undefined);
 }
 
 /** A model's display name from its provider's most recent list, once BB has listed it. */

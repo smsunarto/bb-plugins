@@ -109,6 +109,8 @@ export function TraitsPicker(props: {
   const {
     missing: daybreakMissing,
     on: daybreakValue,
+    failed: daybreakFailed,
+    retry: retryDaybreak,
     pending: daybreakPending,
     mounted: bbPickerMounted,
     attachHost,
@@ -247,6 +249,8 @@ export function TraitsPicker(props: {
           <AgentSwitchRow
             option={switchRow}
             on={switchRow.fixed ? switchRow.fixed.on : daybreakValue}
+            failed={daybreakFailed}
+            onRetry={retryDaybreak}
             pending={daybreakPending}
             large={isSheet}
             onToggle={toggleDaybreak}
@@ -269,6 +273,7 @@ function useAgentSwitch(
   const key = `${props.switchKey}|${label ?? ""}`;
   const [known, setKnown] = useState<KnownSwitch | undefined>(() => knownSwitches.get(key));
   const [pending, setPending] = useState(false);
+  const [failed, setFailed] = useState(false);
   const [host, setHost] = useState<HTMLElement | null>(null);
   // A drive in flight keeps BB's picker mounted until it has closed it.
   const [driving, setDriving] = useState(0);
@@ -305,6 +310,7 @@ function useAgentSwitch(
     if (!open || !label || !host || isFresh(knownSwitches.get(key))) return;
     const controller = new AbortController();
     let retry: number | undefined;
+    setFailed(false);
     setDriving((count) => count + 1);
     import("./bb-picker-driver")
       .then((driver) => driver.readBbSwitch(host, label, controller.signal))
@@ -319,7 +325,10 @@ function useAgentSwitch(
         else if (isAbort(error) && !controller.signal.aborted && !retried.current) {
           retried.current = true;
           retry = later(RETRY_AFTER_MS);
-        } else reportError(error);
+        } else if (!controller.signal.aborted) {
+          setFailed(true);
+          reportError(error);
+        }
       })
       .finally(() => setDriving((count) => count - 1));
     return () => {
@@ -376,6 +385,8 @@ function useAgentSwitch(
     /** Hidden where BB's picker does not offer the switch, until it is read again. */
     missing,
     on: label && typeof known?.on === "boolean" ? known.on : null,
+    failed,
+    retry: () => setRecheck((count) => count + 1),
     pending,
     mounted: (open && label !== null) || driving > 0,
     attachHost: setHost,

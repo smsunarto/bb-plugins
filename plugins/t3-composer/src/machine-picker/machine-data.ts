@@ -120,16 +120,25 @@ function refreshProjects(sdk: PluginBrowserBbSdk) {
 /**
  * The machines, environments and project the machine sheet lists. Shows what is cached at
  * once and refreshes all three each time the sheet opens, so a machine that came online since
- * shows up without a reload. Three reads, none per machine.
+ * shows up without a reload. Three reads, none per machine. bb checks each environment on each
+ * machine in the background and says when an answer changed, which reads the catalog again.
  */
 export function useMachineData(projectId: string | undefined, open: boolean): MachineData {
   const sdk = useSdk();
   useSyncExternalStore(subscribe, () => version);
 
-  const load = useEffectEvent((id: string) => retryMachineData(sdk, id));
-  useEffect(() => {
-    if (open && projectId) load(projectId);
-  }, [open, projectId]);
+  const load = useEffectEvent((id: string) => {
+    retryMachineData(sdk, id);
+    return listen(() =>
+      sdk.subscribe({
+        event: "system:changed",
+        callback: ({ changes }) => {
+          if (changes.includes("environment-availability-changed")) reads(sdk, id).providers();
+        },
+      }),
+    );
+  });
+  useEffect(() => (open && projectId ? load(projectId) : undefined), [open, projectId]);
 
   return {
     hosts: (cache.get("hosts") ?? EMPTY) as Resource<readonly Host[]>,
@@ -256,10 +265,53 @@ function currentList<T>(key: string): T | undefined {
 
 const ignoreChanges = () => () => {};
 
+/** Whether a list the presets need could not be read and none is on hand. */
+export function usePlacesFailed() {
+  useSyncExternalStore(subscribe, () => version);
+  return lists().some((list) => list.error && !list.value) && !lists().some((list) => list.loading);
+}
+
+const lists = () => [cache.get("projects") ?? EMPTY, cache.get("hosts") ?? EMPTY] as const;
+
+/** The project and machine lists if both are current, or were read once and are `enough`. */
+export function placesOnHand(enough: (places: Places) => boolean): Places | null {
+  const [projects, hosts] = lists().map((list) => list.value);
+  if (!projects || !hosts) return null;
+  const places = { projects, hosts } as Places;
+  const current = currentPlaces();
+  return (current.projects && current.hosts) || enough(places) ? places : null;
+}
+
+/** Reads the lists that are not current, or joins the reads under way. Rejects with why one failed. */
+export async function readPlaces(sdk: PluginBrowserBbSdk): Promise<Places> {
+  const current = currentPlaces();
+  const [projects, hosts] = lists();
+  if (!current.projects && !projects.loading) refreshProjects(sdk);
+  if (!current.hosts && !hosts.loading) refreshHosts(sdk);
+  await new Promise<void>((resolve) => {
+    const settled = () => {
+      if (lists().some((list) => list.loading)) return;
+      stop();
+      resolve();
+    };
+    const stop = subscribe(settled);
+    settled();
+  });
+  const [readProjects, readHosts] = lists();
+  const error = readProjects.error ?? readHosts.error;
+  if (error) throw new Error(error);
+  return { projects: readProjects.value, hosts: readHosts.value } as Places;
+}
+
 /** Subscribe without starting another read. The embedded composer holds the lists. */
 export function useCurrentPlaces(listen = true) {
   useSyncExternalStore(listen ? subscribe : ignoreChanges, () => (listen ? version : 0));
   return currentPlaces();
+}
+
+export interface Places {
+  projects: readonly ProjectSummary[];
+  hosts: readonly Host[];
 }
 
 export interface PlaceLists {

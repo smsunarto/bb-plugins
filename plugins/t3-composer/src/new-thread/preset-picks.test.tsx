@@ -21,7 +21,7 @@ import { stubMatchMedia } from "../../test-setup";
 import { useComposerHandle } from "../composer-handle";
 import { useComposerDispatch } from "../background-fire/useComposerDispatch";
 import { ComposerPermissionControl } from "../ComposerPermissionControl";
-import { NewThreadMachineSheet } from "../machine-picker/MachineSheet";
+import { NewThreadMachineSheet } from "../machine-picker/NewThreadMachineSheet";
 import { setFanoutTargets } from "../multi-model-fanout/store";
 import { inTurn } from "./hand-picks";
 import { noHandPicks } from "./pick-by-hand";
@@ -66,6 +66,8 @@ vi.mock("../machine-picker/machine-data", async (original) => ({
   useCurrentPlaces: () => ({ projects: world.projects, hosts: world.hosts }),
   currentPlaces: () => ({ projects: world.projects, hosts: world.hosts }),
   useHeldPlaces: () => {},
+  usePlacesFailed: () => false,
+  placesOnHand: () => ({ projects: world.projects, hosts: world.hosts }),
 }));
 vi.mock("../starred-models/useStarredModels", () => ({
   useStarredModels: () => ({

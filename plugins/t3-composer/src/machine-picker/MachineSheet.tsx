@@ -2,7 +2,7 @@
 // place of BB's picker, as the model row opens the model sheet. Picks go through
 // `setSelection`, the path BB's picker takes; what the SDK cannot set (reusing an environment,
 // setting up a machine, a machine an environment creates) stays in BB's picker, one tap away.
-import { memo, useEffect, useId, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import {
   experimental_machineIconName as machineIconName,
   experimental_ProviderIcon as ProviderIcon,
@@ -11,7 +11,6 @@ import {
 import { Badge } from "@bb-plugins/ui/badge";
 import { Button } from "@bb-plugins/ui/button";
 import { EmptyState } from "@bb-plugins/ui/empty-state";
-import { useIsCompactViewport } from "@bb-plugins/ui/hooks/use-compact-viewport";
 import { Icon } from "@bb-plugins/ui/icon";
 import { ResponsiveDrawerShell } from "@bb-plugins/ui/responsive-overlay";
 import { Separator } from "@bb-plugins/ui/separator";
@@ -20,7 +19,6 @@ import { cn } from "@/lib/utils";
 import { usePickerComposer } from "../composer-handle";
 import { applyMachine, applyPlacement } from "../composer-settings/apply-machine";
 import { pickByHand } from "../new-thread/pick-by-hand";
-import { hasEditablePickers } from "../model-picker/ComposerModelControls";
 import { retryMachineData, useMachineData, type MachineData } from "./machine-data";
 import {
   environmentChoices,
@@ -32,63 +30,9 @@ import {
   type Host,
 } from "./machine-options";
 
-/** BB's machine or environment button in the new-thread row; see app.css for the row. */
-const BB_TRIGGER =
-  '[data-new-thread-footer] button:is([aria-label="Environment"], [aria-label="Machine"])';
+const CHECK_DEADLINE_MS = 10_000;
 
-/**
- * Opens the machine sheet when BB's machine button is pressed on a phone. `anchor` is any node
- * inside this composer; the press is caught on BB's wrapper around it, before BB's button
- * sees it, so only this composer's row is taken over.
- */
-export const NewThreadMachineSheet = memo(function NewThreadMachineSheet(props: {
-  anchor: RefObject<HTMLElement | null>;
-}) {
-  const composer = usePickerComposer();
-  const isSheet = useIsCompactViewport();
-  const enabled = isSheet && hasEditablePickers(composer) && composer.selection?.projectId != null;
-  const [open, setOpen] = useState(false);
-  const passThrough = useRef(false);
-
-  useEffect(() => {
-    const host = props.anchor.current?.closest("[data-app-composer]");
-    if (!enabled || !host) return;
-    const onClick = (event: Event) => {
-      const trigger = (event.target as Element | null)?.closest?.(BB_TRIGGER);
-      if (!trigger || !host.contains(trigger) || (trigger as HTMLButtonElement).disabled) return;
-      if (passThrough.current) {
-        passThrough.current = false;
-        return;
-      }
-      event.preventDefault();
-      event.stopPropagation();
-      setOpen(true);
-    };
-    host.addEventListener("click", onClick, true);
-    return () => host.removeEventListener("click", onClick, true);
-  }, [enabled, props.anchor]);
-
-  // Leaving the phone layout with the sheet open hands the row back to BB.
-  if (!enabled && open) setOpen(false);
-
-  const openBbPicker = () => {
-    setOpen(false);
-    const trigger = props.anchor.current
-      ?.closest("[data-app-composer]")
-      ?.querySelector<HTMLButtonElement>(BB_TRIGGER);
-    if (!trigger) return;
-    // After this sheet starts closing, so the two never hold focus at once.
-    requestAnimationFrame(() => {
-      passThrough.current = true;
-      trigger.click();
-      passThrough.current = false;
-    });
-  };
-
-  return <MachineSheet open={open} onOpenChange={setOpen} onMoreOptions={openBbPicker} />;
-});
-
-function MachineSheet(props: {
+export function MachineSheet(props: {
   open: boolean;
   onOpenChange(open: boolean): void;
   onMoreOptions(): void;
@@ -111,7 +55,12 @@ function sheetView(data: MachineData, viewedHostId: string | null) {
   const hosts = pickableHosts(data.hosts.value ?? []);
   const { value: providers } = data.providers;
   const { value: project } = data.project;
+  // One answer in three: a failed read counts only once none is still running.
+  const reads = [data.hosts, data.providers, data.project];
+  const loading = reads.some((read) => read.loading || (read.value === undefined && !read.error));
   return {
+    loading,
+    failure: loading ? undefined : reads.find((read) => read.error)?.error,
     hosts,
     // An environment that brings its own machine names none; with one machine, list its own.
     viewedHost:
@@ -119,10 +68,7 @@ function sheetView(data: MachineData, viewedHostId: string | null) {
     /** Null until the project and its environment catalog have loaded. */
     choicesFor: (hostId: string) =>
       providers && project ? environmentChoices(providers, project, hostId) : null,
-    listsMachines: hosts.length > 1 || (!data.hosts.value && data.hosts.loading),
-    refreshing:
-      data.hosts.value !== undefined &&
-      (data.hosts.loading || data.providers.loading || data.project.loading),
+    listsMachines: hosts.length > 1 || (!data.hosts.value && loading),
   };
 }
 
@@ -132,6 +78,7 @@ function MachineSheetContent(props: {
   onDone(): void;
   onMoreOptions(): void;
 }) {
+  const sdk = useSdk();
   const composer = usePickerComposer();
   const projectId = composer.selection?.projectId;
   const data = useMachineData(projectId, props.open);
@@ -149,15 +96,30 @@ function MachineSheetContent(props: {
     }
   }
 
-  const { hosts, viewedHost, choicesFor, listsMachines, refreshing } = sheetView(
-    data,
-    viewedHostId,
-  );
+  const view = sheetView(data, viewedHostId);
+  const { hosts, viewedHost, choicesFor, listsMachines, loading } = view;
+  const choices = viewedHost && choicesFor(viewedHost.id);
+  const checking =
+    !loading &&
+    viewedHost?.status === "connected" &&
+    choices?.some((choice) => choice.checking) === true;
+  // bb says nothing when a check fails, so one that takes this long counts as failed.
+  const [unchecked, setUnchecked] = useState(false);
+  if (unchecked && !checking) setUnchecked(false);
+  useEffect(() => {
+    if (!checking) return;
+    const timer = setTimeout(() => setUnchecked(true), CHECK_DEADLINE_MS);
+    return () => clearTimeout(timer);
+  }, [checking, viewedHostId]);
+  const failure =
+    view.failure ?? (unchecked ? "BB couldn't check every environment on this machine." : null);
 
   const pickHost = (host: Host) => {
     setViewedHostId(host.id);
-    const provider = environmentForHost(choicesFor(host.id) ?? [], placement.providerId);
-    if (provider) picker.apply(`host:${host.id}`, host, provider.id);
+    const offered = choicesFor(host.id);
+    const provider = offered && environmentForHost(offered, placement.providerId);
+    // Before the environments load, the pick reads them itself and then applies.
+    if (provider || !offered) picker.apply(`host:${host.id}`, host, provider?.id);
   };
 
   return (
@@ -166,10 +128,27 @@ function MachineSheetContent(props: {
         <h2 id={props.titleId} className="text-base font-semibold">
           Run on
         </h2>
-        {refreshing ? <span className="text-xs text-muted-foreground">Refreshing…</span> : null}
+        {data.hosts.value && loading ? (
+          <span className="text-xs text-muted-foreground">Refreshing…</span>
+        ) : null}
       </div>
       <div className="flex min-h-0 flex-col gap-1 overflow-y-auto overscroll-contain px-2 pb-3">
-        <LoadFailure data={data} projectId={projectId} />
+        {failure && projectId ? (
+          <div
+            role="alert"
+            className="mx-3 mb-1 flex items-center justify-between gap-3 text-sm text-muted-foreground"
+          >
+            <span className="min-w-0">{failure}</span>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => retryMachineData(sdk, projectId)}
+            >
+              Retry
+            </Button>
+          </div>
+        ) : null}
         {listsMachines ? (
           <MachineSection
             hosts={data.hosts.value ? hosts : null}
@@ -179,11 +158,12 @@ function MachineSheetContent(props: {
             onPick={pickHost}
           />
         ) : null}
-        {viewedHost || !data.hosts.value ? (
+        {choices || (loading && (viewedHost || !data.hosts.value)) ? (
           <EnvironmentSection
             host={viewedHost}
             named={hosts.length > 1}
-            choices={viewedHost ? choicesFor(viewedHost.id) : null}
+            choices={choices}
+            checking={!unchecked}
             chosenProviderId={viewedHost?.id === placement.hostId ? placement.providerId : null}
             pending={picker.pending}
             onPick={(host, providerId) =>
@@ -222,7 +202,12 @@ function usePlacementPicker() {
   const [error, setError] = useState<string | null>(null);
   const latestPick = useRef(0);
 
-  const apply = (key: string, host: Host, providerId: string, onApplied?: () => void) => {
+  const apply = (
+    key: string,
+    host: Host,
+    providerId: string | undefined,
+    onApplied?: () => void,
+  ) => {
     const { id: hostId, name } = host;
     const projectId = composer.selection?.projectId;
     const picked = { machine: hostId, workspace: onApplied && providerId };
@@ -231,13 +216,14 @@ function usePlacementPicker() {
     setError(null);
     void pickByHand(composer, picked, async () => {
       const { selection } = composer;
-      // The project changed since the tap, and may have other environments.
-      if (selection && selection.projectId !== projectId)
+      // Not read yet, or the project changed since the tap and may have other environments.
+      if (!providerId || (selection && selection.projectId !== projectId))
         return applyMachine(
           sdk,
           composer,
-          { ...selection, ...placementSelection(hostId, providerId) },
+          { ...selection, ...(providerId && placementSelection(hostId, providerId)) },
           { id: hostId, name, connected: true },
+          () => pick === latestPick.current,
         );
       const now = placementOf(selection?.environment);
       // Already there: the tap still makes it the user's pick, and keeps its branch.
@@ -254,31 +240,6 @@ function usePlacementPicker() {
   };
 
   return { pending, error, apply, clearError: () => setError(null) };
-}
-
-function LoadFailure(props: { data: MachineData; projectId: string | undefined }) {
-  const sdk = useSdk();
-  const { data, projectId } = props;
-  const failure = data.hosts.error ?? data.providers.error ?? data.project.error;
-  if (!failure) return null;
-  return (
-    <div
-      role="alert"
-      className="mx-3 mb-1 flex items-center justify-between gap-3 text-sm text-muted-foreground"
-    >
-      <span className="min-w-0">{failure}</span>
-      {projectId ? (
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          onClick={() => retryMachineData(sdk, projectId)}
-        >
-          Retry
-        </Button>
-      ) : null}
-    </div>
-  );
 }
 
 function MachineSection(props: {
@@ -319,6 +280,8 @@ function EnvironmentSection(props: {
   named: boolean;
   /** Null while the project's environments load. */
   choices: EnvironmentChoice[] | null;
+  /** Whether a check bb has not finished may still answer. */
+  checking: boolean;
   chosenProviderId: string | null;
   pending: string | null;
   onPick(host: Host, providerId: string): void;
@@ -344,6 +307,7 @@ function EnvironmentSection(props: {
         choice={choice}
         chosen={choice.provider.id === props.chosenProviderId}
         offline={offline}
+        checking={props.checking && choice.checking && !offline}
         pending={props.pending === `env:${choice.provider.id}`}
         onPick={() => props.onPick(host, choice.provider.id)}
       />
@@ -404,6 +368,7 @@ function EnvironmentRow(props: {
   choice: EnvironmentChoice;
   chosen: boolean;
   offline: boolean;
+  checking: boolean;
   pending: boolean;
   onPick(): void;
 }) {
@@ -422,7 +387,13 @@ function EnvironmentRow(props: {
         }
         title={provider.displayName}
         detail={disabledReason ?? provider.description}
-        badge={note ? <Badge variant="warning">Setup needed</Badge> : null}
+        badge={
+          note ? (
+            <Badge variant="warning">Setup needed</Badge>
+          ) : props.checking ? (
+            <Skeleton className="h-5 w-20 shrink-0" />
+          ) : null
+        }
         selected={props.chosen}
         checked={props.chosen}
         pending={props.pending}

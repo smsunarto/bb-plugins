@@ -18,6 +18,7 @@ import {
 } from "@bb-plugins/ui/dropdown-menu";
 import { useIsCompactViewport } from "@bb-plugins/ui/hooks/use-compact-viewport";
 import { Icon } from "@bb-plugins/ui/icon";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { isAnchorInteractive } from "@bb-plugins/ui/overlay-anchor";
 import { cn } from "@/lib/utils";
 import { applySelection } from "./composer-settings/apply-selection";
@@ -68,7 +69,7 @@ export const ComposerPermissionControl = memo(function ComposerPermissionControl
   };
   const { error, pick } = usePermissionMode(
     composer,
-    editable ? info : undefined,
+    (editable && info) || undefined,
     controlRef,
     onRefused,
   );
@@ -76,8 +77,14 @@ export const ComposerPermissionControl = memo(function ComposerPermissionControl
   useKeptPermissionMode(composer, editable, info);
   // workaround:t3-composer/thread-permission-reset end
 
+  // Until the machine answers, a new thread's mode is one bb worked out for another machine.
+  // After a failed read BB's own copy shows, as its model picker does.
+  const newThread = composer.scope.kind === "new-thread";
   const shown = Boolean(
-    editable && providerId && value && (!info || (provider && options?.length)),
+    editable &&
+    providerId &&
+    value &&
+    (info ? provider && options?.length : !newThread || info === undefined),
   );
   // While this picker shows, the stylesheet hides BB's copy in the tray (see app.css).
   useLayoutEffect(
@@ -88,13 +95,17 @@ export const ComposerPermissionControl = memo(function ComposerPermissionControl
 
   return (
     <span ref={controlRef} data-t3-permission="" className="flex min-w-0 items-center">
-      <PermissionPicker
-        value={value}
-        providerName={provider?.name ?? null}
-        // Read-only until the machine answers, like BB's picker.
-        options={options}
-        onChange={pick}
-      />
+      {newThread && !info ? (
+        <Skeleton className="h-8 w-20" />
+      ) : (
+        <PermissionPicker
+          value={value}
+          providerName={provider?.name ?? null}
+          // Read-only until the machine answers, like BB's picker.
+          options={options}
+          onChange={pick}
+        />
+      )}
       {error ? (
         <span
           role="alert"

@@ -61,14 +61,12 @@ const places = {
   hosts: [{ id: chat.hostId }],
 };
 let ready = true;
-let publishPlaces: (value: boolean) => void;
+let publishPlaces: () => void;
 const apply = vi.fn(async (s: ComposerSelection) => s);
 vi.mock("../machine-picker/machine-data", () => ({
-  useCurrentPlaces: () => {
-    const [loaded, publish] = useState(ready);
-    publishPlaces = publish;
-    return loaded ? places : {};
-  },
+  usePlacesFailed: () => false,
+  placesOnHand: () => (ready ? places : null),
+  readPlaces: () => new Promise((resolve) => (publishPlaces = () => resolve(places))),
 }));
 const TestHandle = createContext<{
   selection: ComposerSelection;
@@ -924,11 +922,14 @@ it("applies only on click, stays chosen through a manual edit and reopens on the
   const open = await mount();
   await open();
   const button = (await screen.findByText("Chat")).closest("button")!;
-  expect(button.disabled).toBe(true);
-  act(() => publishPlaces(true));
   expect(apply).not.toHaveBeenCalled();
   expect(screen.queryByRole("radio", { checked: true })).toBeNull();
+  // A click before the lists have loaded waits for them.
   fireEvent.click(button);
+  await act(async () => {});
+  expect(apply).not.toHaveBeenCalled();
+  await act(async () => publishPlaces());
+  ready = true;
   await screen.findByRole("radio", { name: "Chat", checked: true });
   expect(apply).toHaveBeenCalledWith(
     expect.objectContaining({

@@ -10,9 +10,8 @@ import {
   placementOf,
   placementSelection,
   type EnvironmentChoice,
-  type Host,
 } from "../machine-picker/machine-options";
-import type { ProjectSummary } from "../machine-picker/machine-data";
+import type { Places } from "../machine-picker/machine-data";
 import { listedModelName } from "../model-picker/catalog";
 import { modelLabel } from "../model-picker/model-label";
 import { permissionModeOption } from "../permission-modes";
@@ -22,7 +21,6 @@ import { applyAndSave, type PopupPicks } from "./saved-picks";
 
 const DEADLINE_MS = 10_000;
 type Sdk = Pick<PluginBrowserBbSdk, "environments" | "projects" | "providers">;
-type Places = { projects: readonly ProjectSummary[]; hosts: readonly Host[] };
 
 export interface PresetRequest {
   sdk: Sdk;
@@ -30,6 +28,8 @@ export interface PresetRequest {
   hand: HandPicks;
   /** `hand.asked` when the preset was queued. A newer pick goes before it. */
   asked: number;
+  /** What to go back to if the preset fails after a pick in bb's own menu overtook it. */
+  start?: { selection: ComposerSelection; picked: Picked };
   popup: PopupPicks | null;
   item: Preset;
   places: Places;
@@ -48,7 +48,12 @@ export async function applyPreset(request: PresetRequest): Promise<string | null
     // An empty change waits for bb to settle. Until then it shows stand-ins, such as Full
     // Access while a provider loads, and sending those back would make them the user's.
     const current = await request.composer.setSelection({});
-    return await applyAround(request.hand.picked, current, request);
+    try {
+      return await applyAround(request.hand.picked, current, request);
+    } catch (reason) {
+      if (request.start) await putBack(request.start, current.projectId, request);
+      throw reason;
+    }
   } catch (reason) {
     if (reason instanceof DOMException && reason.name === "TimeoutError")
       return "BB took too long to answer.";
@@ -70,19 +75,58 @@ async function applyAround(
   if (moves && picked.model && picked.model === current.model)
     await assertOffered(picked, wanted.projectId, hostId, request);
   if (hand.asked !== request.asked) return null;
+  const start = request.start ?? { selection: current, picked };
+  // bb refuses another project while an attachment uploads.
+  const missedIn = (applied: ComposerSelection, error: string | null = null) =>
+    !wanted.projectId || wanted.projectId === applied.projectId
+      ? lostPick(picked, current, applied, request)
+      : (error ?? refusedSettingMessage(wanted, applied));
   const switches = wanted.projectId !== undefined && wanted.projectId !== current.projectId;
   if (switches) onProjectChange({ ...current, ...wanted });
-  const { applied, error } = await applyAndSave(composer, popup, current, wanted);
-  // Picked in bb's own menu meanwhile, so it is on already and putting back would undo it.
-  if (hand.picked !== picked) return null;
-  // bb refuses another project while an attachment uploads.
-  const moved = applied && (!wanted.projectId || wanted.projectId === applied.projectId);
-  const missed = moved ? lostPick(picked, current, applied, request) : error;
+  const { applied, error } = await applyAndSave(
+    composer,
+    popup,
+    start.selection,
+    wanted,
+    (applied) =>
+      hand.picked === picked &&
+      hand.asked === request.asked &&
+      !missedIn(applied) &&
+      !destinationError(wanted, applied),
+  );
+  // Picked in bb's own menu meanwhile, so it is on already. The next try starts from it, and
+  // goes back to where this one started if it fails.
+  if (hand.picked !== picked) {
+    request.start = start;
+    return null;
+  }
+  const missed = applied ? missedIn(applied) : error;
   if (!missed && hand.asked === request.asked)
     return error ?? (applied && destinationError(wanted, applied));
-  if (applied?.projectId !== current.projectId) onProjectChange(current);
-  await applySelection(composer, current);
+  await putBack(start, applied?.projectId, request);
   return missed;
+}
+
+/** Puts back what was on before the preset, with what was picked since. */
+async function putBack(
+  { selection, picked }: NonNullable<PresetRequest["start"]>,
+  projectId: string | undefined,
+  request: PresetRequest,
+) {
+  const { composer, hand, item } = request;
+  let back = selection;
+  if (hand.picked !== picked) {
+    const { machine: _, workspace: __, environment: ___, ...values } = hand.picked;
+    const own = { ...item, projectId: selection.projectId, environmentProviderId: undefined };
+    // Where the project can't run on a machine picked since, it stays where it was.
+    const place = await pickedPlace(hand.picked, selection, { ...request, item: own }).catch(
+      () => undefined,
+    );
+    back = { ...selection, ...values, ...(place && { environment: place }) };
+  }
+  request.start = undefined;
+  if (projectId !== back.projectId) request.onProjectChange(back);
+  await applySelection(composer, back);
 }
 
 /**
