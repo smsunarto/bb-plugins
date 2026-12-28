@@ -361,14 +361,14 @@ function countOf(line: string) {
 }
 type Report = ReturnType<Deps["store"]["reportsAfter"]>[number];
 
+const isReviewer = (deps: Pick<Deps, "store">, round: Round, threadId: string) =>
+  threadId === round.reviewerThreadId || deps.store.crewRole(threadId)?.role === "review";
+
 /** What Review has reported on the task since the round was last sent, oldest first. */
 const newReports = (deps: Pick<Deps, "store">, round: Round): Report[] =>
   deps.store
     .reportsAfter(round.captainId, round.taskId, round.reportFloor)
-    .filter(
-      ({ threadId }) =>
-        threadId === round.reviewerThreadId || deps.store.crewRole(threadId)?.role === "review",
-    );
+    .filter(({ threadId }) => isReviewer(deps, round, threadId));
 
 const floorAfter = (round: Round, reports: readonly Report[]) =>
   reports.at(-1)?.id ?? round.reportFloor;
@@ -381,28 +381,34 @@ function covers(round: Round, report: Report | undefined) {
   return head?.toLowerCase() === round.currentSha && base?.toLowerCase() === round.baseSha;
 }
 
-/** Whether one save only settled reports by token, each of them on the task before `at`. */
-function onlySettles(deps: Pick<Deps, "store">, earlier: Round, later: Round, at: number) {
-  const rest = (round: Round) => ({ ...round, version: 0, updatedAt: 0, dispositions: {} });
-  if (!isDeepStrictEqual(rest(earlier), rest(later))) return false;
-  const [was, now] = [earlier.dispositions, later.dispositions];
-  return Object.keys({ ...was, ...now })
-    .filter((id) => !isDeepStrictEqual(was[id], now[id]))
-    .every((id) => (deps.store.reportLandedAt(later.captainId, id) ?? at) < at);
+/** Whether one save did nothing but settle Review reports that had no disposition yet. */
+function onlySettles(deps: Pick<Deps, "store">, earlier: Round, later: Round) {
+  const entries = Object.entries(later.dispositions);
+  const isOld = ([id]: [string, unknown]) => Object.hasOwn(earlier.dispositions, id);
+  const { version, updatedAt } = earlier;
+  const dispositions = Object.fromEntries(entries.filter(isOld));
+  if (!isDeepStrictEqual(earlier, { ...later, version, updatedAt, dispositions })) return false;
+  return entries
+    .filter((entry) => !isOld(entry))
+    .every(([token]) => {
+      const report = deps.store.landedReport(later.captainId, later.taskId, token);
+      return !!report && isReviewer(deps, later, report.threadId);
+    });
 }
 
 /**
- * Whether the user's answer still covers the round: nothing was saved since, other than settling
- * reports that were there when they answered.
+ * Whether the user's answer still covers the round: every settled report was on the task before
+ * the question was opened, and since the answer nothing was saved but settling.
  */
-function answerHolds(deps: Pick<Deps, "store">, round: Round, answeredAt: number) {
-  const history = deps.store.roundHistory(round.captainId, round.taskId);
+function answerHolds(deps: Pick<Deps, "store">, round: Round, askedAt: number, answeredAt: number) {
+  const { captainId, taskId, dispositions } = round;
+  const landedAt = (id: string) => deps.store.landedReport(captainId, taskId, id)?.landedAt;
+  if (Object.keys(dispositions).some((id) => (landedAt(id) ?? -Infinity) >= askedAt)) return false;
+  const history = deps.store.roundHistory(captainId, taskId);
   const seen = history.findIndex(({ updatedAt }) => updatedAt < answeredAt);
   return (
     seen >= 0 &&
-    history
-      .slice(0, seen)
-      .every((later, i) => onlySettles(deps, history[i + 1]!, later, answeredAt))
+    history.slice(0, seen).every((later, i) => onlySettles(deps, history[i + 1]!, later))
   );
 }
 
@@ -421,7 +427,7 @@ function rescopeReason(deps: Deps, task: TasksTask, round: Round, { reason, afte
     ask.dismissedAt !== null ||
     ask.answer !== "Fix & check" ||
     ask.answeredAt === null ||
-    !answerHolds(deps, round, ask.answeredAt)
+    !answerHolds(deps, round, ask.askedAt, ask.answeredAt)
   )
     refuseWith("invalid final round approval", freshApproval(task.key));
   return `After ${afterAsk}: ${reason}`;

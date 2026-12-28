@@ -212,14 +212,14 @@ function reportTables(db: Database, { run, get, all }: ReturnType<typeof sqlOps>
         [captainId, token],
       );
     },
-    /** When a report reached the task. `createdAt` is its submission, which Linear can hold up. */
-    reportLandedAt: (captainId: string, token: string) =>
-      get<{ at: number }>(
-        `SELECT COALESCE(i.updated_at,r.created_at) AS at FROM crew_reports r
+    /** Who sent a task's report, and when it got there: Linear can hold up what was submitted. */
+    landedReport: (captainId: string, taskId: string, token: string) =>
+      get<{ threadId: string; landedAt: number }>(
+        `SELECT r.thread_id AS threadId,COALESCE(i.updated_at,r.created_at) AS landedAt FROM crew_reports r
  LEFT JOIN write_intents i ON i.operation_id=r.linear_comment_id AND i.status='committed'
- WHERE r.captain_id=? AND r.lookup_token=? AND r.notify=1`,
-        [captainId, token],
-      )?.at,
+ WHERE r.captain_id=? AND r.linear_issue_id=? AND r.lookup_token=? AND r.notify=1`,
+        [captainId, taskId, token],
+      ),
     evidenceError: (id: number, error: string | null): boolean =>
       run("UPDATE crew_reports SET evidence_error=? WHERE id=? AND evidence_error IS NOT ?", [
         error,

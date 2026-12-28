@@ -34,18 +34,18 @@ async function replacedBefore628(finalRound = true) {
   saveOld(s, { round: 2, currentSha: H2, priorSha: H1, priorBase: B1, reportFloor });
   later(s);
   const next = await s.dispatch(key, "Review", ["--again"]);
+  await s.updateOk({ finalRound });
   const db = s.host.bb.storage.database();
   db.prepare("UPDATE review_rounds SET report_floor=0 WHERE reviewer_thread_id=?").run(next);
-  expect(s.round()).toMatchObject({ round: 2, reviewerThreadId: next });
-  await s.updateOk({ finalRound });
+  expect(s.round()).toMatchObject({ round: 2, reviewerThreadId: next, finalRound });
   // A fallback archives the Review it replaces.
   s.host.updateThread(s.rev, { archivedAt: s.host.now() });
   later(s);
   return { ...s, closed, next };
 }
 
-/** The user answers `Fix & check` now, on a new ask. */
-function answered(s: Session) {
+/** Open the question now. */
+function asked(s: Session) {
   later(s);
   const { id } = s.store().openAsk({
     captainId: s.captainId,
@@ -57,10 +57,16 @@ function answered(s: Session) {
     options: ["Fix & check", "Hold"],
     askedAt: s.host.now(),
   });
+  later(s);
+  return id;
+}
+/** The user answers `Fix & check` now. */
+function answer(s: Session, id: string) {
   s.store().answerAsk(id, "Fix & check", "user", s.host.now());
   later(s);
   return id;
 }
+const answered = (s: Session) => answer(s, asked(s));
 const reopen = (s: Session, id: string) =>
   s.as(["round", "rescope", key, "--after-ask", id, "--reason", "fix it"]);
 
@@ -144,7 +150,8 @@ test("reports settled before the fix do not cost the answer either", async () =>
 });
 
 test("anything else saved after the answer still needs a fresh one", async () => {
-  const cases: [string, (s: Session, old: string) => Promise<unknown> | void][] = [
+  type Case = Session & { settledBefore: string };
+  const cases: [string, (s: Case, old: string) => Promise<unknown> | void][] = [
     ["a new finding", (s) => s.updateOk({ findings: [finding("F2")] })],
     [
       "a new finding beside it",
@@ -160,6 +167,13 @@ test("anything else saved after the answer still needs a fresh one", async () =>
       },
     ],
     ["a finding's disposition", (s) => s.updateOk({ dispositions: { F1: "accepted" } })],
+    ["a report's reason rewritten", (s) => s.updateOk(settled(s.settledBefore))],
+    ["a report's reason removed", (s) => saveOld(s, { dispositions: {} })],
+    [
+      "an Implement report settled",
+      (s) =>
+        s.updateOk(settled(s.store().latestReviewReport(s.captainId, s.task.id, s.impl)!.token!)),
+    ],
     ["check evidence", (s) => s.updateOk(checks)],
     ["a new head", (s) => saveOld(s, { currentSha: "f".repeat(40) })],
     ["another base ref", (s) => saveOld(s, { baseRef: "release" })],
@@ -167,7 +181,11 @@ test("anything else saved after the answer still needs a fresh one", async () =>
     ["another Review", (s) => saveOld(s, { reviewerThreadId: s.rev })],
   ];
   for (const [what, change] of cases) {
-    const s = await replacedBefore628();
+    const base = await replacedBefore628();
+    const settledBefore = await base.report(base.rev, "", 1);
+    const s = { ...base, settledBefore };
+    await s.updateOk({ dispositions: { [settledBefore]: "a typo" } });
+    await s.report(s.impl);
     const old = await s.report(s.rev, "", 1);
     const id = answered(s);
     await change(s, old);
@@ -179,26 +197,50 @@ test("anything else saved after the answer still needs a fresh one", async () =>
   }
 });
 
-test("a report from after the answer needs a fresh one, settled or recorded", async () => {
-  for (const record of [true, false]) {
+test.each([
+  ["the answer", true, true],
+  ["the answer", true, false],
+  ["the question, before the answer", false, true],
+  ["the question, before the answer", false, false],
+])(
+  "a report from after %s needs a fresh one (%s, recorded: %s)",
+  async (_, answeredFirst, record) => {
     const s = await replacedBefore628();
-    const id = answered(s);
+    const id = asked(s);
+    if (answeredFirst) answer(s, id);
     const late = await s.report(s.rev, record ? " serious F2" : " serious, no ID", 1);
+    later(s);
+    if (!answeredFirst) answer(s, id);
     expect((await reopen(s, id)).stderr).toContain(`Review report ${late} counts 1`);
     await s.updateOk(record ? { findings: [finding("F2")] } : settled(late));
     later(s);
     expect((await reopen(s, id)).stderr).toContain("invalid final round approval");
     expectCliOk(await reopen(s, answered(s)));
-  }
+  },
+);
+
+test("a report from after the question, settled before the answer, needs a fresh one", async () => {
+  const s = await replacedBefore628();
+  const id = asked(s);
+  await s.updateOk(settled(await s.report(s.rev, " serious, no ID", 1)));
+  later(s);
+  answer(s, id);
+  expect((await reopen(s, id)).stderr).toContain("invalid final round approval");
+  expectCliOk(await reopen(s, answered(s)));
 });
 
-test("a report Linear held up past the answer counts from when it landed", async () => {
+test("a report Linear held up past the question counts from when it landed", async () => {
   const s = await replacedBefore628();
   const submitted = s.host.now();
   const id = answered(s);
   const late = await s.report(s.rev, " serious, no ID", 1);
   const db = s.host.bb.storage.database();
-  db.prepare("UPDATE crew_reports SET created_at=? WHERE lookup_token=?").run(submitted, late);
+  // As the write journal leaves it: submitted before the question, committed after the answer.
+  for (const sql of [
+    "UPDATE crew_reports SET created_at=? WHERE lookup_token=?",
+    "UPDATE write_intents SET created_at=? WHERE operation_id=(SELECT linear_comment_id FROM crew_reports WHERE lookup_token=?)",
+  ])
+    expect(db.prepare(sql).run(submitted, late).changes).toBe(1);
   await s.updateOk(settled(late));
   later(s);
   expect((await reopen(s, id)).stderr).toContain("invalid final round approval");
