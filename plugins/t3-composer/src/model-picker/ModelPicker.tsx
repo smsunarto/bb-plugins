@@ -98,6 +98,10 @@ function pickerItems(
   favorites: ReadonlySet<string>,
 ) {
   const allItems: PickerItem[] = [];
+  // Search covers the same providers as the rows. A miss is final only
+  // after they all answer. Prefer loading over an unrelated failure.
+  let pending: CatalogProvider | undefined;
+  let failed: CatalogProvider | undefined;
   const heights = new Map<Tab, number>();
   let tallest = 0;
   const addRow = (tab: Tab, units: number) => {
@@ -109,6 +113,8 @@ function pickerItems(
   for (const provider of catalog.providers) {
     if (!provider.available && provider.id !== providerId) continue;
     const entry = catalog.catalogFor(provider.id);
+    if (entry.status === "loading") pending ??= provider;
+    if (entry.status === "error") failed ??= provider;
     const disabled = catalog.pickable(provider.id).length === 0;
     for (const model of entry.models) {
       const key = starKey(provider.id, model.model);
@@ -118,7 +124,11 @@ function pickerItems(
       if (isFavorite) addRow("favorites", TWO_LINE_ROW_UNITS);
     }
   }
-  return { allItems, height: Math.min(tallest + LIST_CHROME_UNITS, MAX_HEIGHT_UNITS) };
+  return {
+    allItems,
+    unanswered: pending ?? failed,
+    height: Math.min(tallest + LIST_CHROME_UNITS, MAX_HEIGHT_UNITS),
+  };
 }
 
 export function ModelPicker(props: {
@@ -291,7 +301,7 @@ function ModelPickerContent(props: {
   // The catalog changes as providers answer. Moving the highlight needs neither a new
   // catalog walk nor another search.
   const { providerId, onSelect } = props;
-  const { allItems, height } = useMemo(
+  const { allItems, height, unanswered } = useMemo(
     () => pickerItems(catalog, providerId, favorites),
     [catalog, providerId, favorites],
   );
@@ -322,12 +332,14 @@ function ModelPickerContent(props: {
     0,
     visibleItems.findIndex((item) => item.key === activeKey),
   );
-  const notice = noticeCatalog(
-    catalog,
-    props.providerId,
-    isSearching ? null : tab,
-    visibleItems.length,
-  );
+  const searchNotice = isSearching && !visibleItems.length ? unanswered : undefined;
+  const noticeId = !catalog.providersKnown
+    ? providerId
+    : isSearching
+      ? searchNotice?.id
+      : tab === "favorites"
+        ? undefined
+        : tab;
 
   const [resetFor, setResetFor] = useState(`${tab}\u0000${query}`);
   if (resetFor !== `${tab}\u0000${query}`) {
@@ -539,8 +551,8 @@ function ModelPickerContent(props: {
           ) : null}
           <ListNotice
             visibleCount={visibleItems.length}
-            tabCatalog={notice?.entry ?? null}
-            providerName={isSearching ? notice?.name : undefined}
+            tabCatalog={noticeId ? catalog.catalogFor(noticeId) : null}
+            providerName={searchNotice?.displayName}
             loading={!catalog.providersKnown}
             emptyLabel={
               tab === "favorites" && !isSearching ? "No favorites yet" : "No models found"
@@ -552,7 +564,7 @@ function ModelPickerContent(props: {
                   : `Press ${isMacPlatform() ? "⌘" : "Ctrl+"}D on a model, or click its star, to pin it here.`
                 : null
             }
-            onRetry={() => notice && catalog.retry(notice.id)}
+            onRetry={() => noticeId && catalog.retry(noticeId)}
           />
         </div>
       </div>
@@ -565,28 +577,6 @@ function useHeldHeight(known: boolean, units: number) {
   const [held, setHeld] = useState(units);
   if (known && held !== units) setHeld(units);
   return known ? units : held;
-}
-
-/** Search spans every available provider. A miss is final only after they all answer. */
-function noticeCatalog(
-  catalog: ModelCatalog,
-  providerId: string | undefined,
-  tab: Tab | null,
-  visibleCount: number,
-) {
-  if (!catalog.providersKnown)
-    return providerId ? { id: providerId, entry: catalog.catalogFor(providerId) } : null;
-  if (tab) return tab === "favorites" ? null : { id: tab, entry: catalog.catalogFor(tab) };
-  if (visibleCount) return null;
-  let failure;
-  for (const provider of catalog.providers) {
-    if (!provider.available && provider.id !== providerId) continue;
-    const entry = catalog.catalogFor(provider.id);
-    if (entry.status === "loading") return { id: provider.id, entry };
-    if (entry.status === "error")
-      failure ??= { id: provider.id, name: provider.displayName, entry };
-  }
-  return failure;
 }
 
 function ListNotice(props: {

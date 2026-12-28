@@ -326,7 +326,7 @@ function load(
       if (read.catalogChanged) {
         const record = eligibility.get(routingKey(routing));
         const provider = record?.providers.find((entry) => entry.id === providerId);
-        if (record && provider && invalidateCatalog(record, key, provider)) notify();
+        if (record && provider && invalidateCatalog(record, provider)) notify();
       }
       const next = rerun.get(key);
       if (!next) return;
@@ -634,7 +634,8 @@ function raiseEpoch() {
 
 // BB signals the host, not a provider or checkout. Mark workspace lists and
 // missing results stale without probing closed pickers or changing eligibility.
-function invalidateCatalog(record: RouteEligibility, key: string, provider: CatalogProvider) {
+function invalidateCatalog(record: RouteEligibility, provider: CatalogProvider) {
+  const key = catalogKey(record.routing, provider.id);
   const cached = catalogs.get(key);
   if (!cached) return false;
   const pending = inFlight.get(key);
@@ -656,8 +657,7 @@ function invalidateModels(onHost: (routing: CatalogRouting) => boolean) {
   for (const record of eligibility.values()) {
     if (!onHost(record.routing)) continue;
     for (const provider of record.providers) {
-      if (invalidateCatalog(record, catalogKey(record.routing, provider.id), provider))
-        changed = true;
+      if (invalidateCatalog(record, provider)) changed = true;
     }
   }
   if (changed) notify();
