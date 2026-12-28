@@ -432,7 +432,7 @@ type RenderOverviewOptions = {
   pluginId?: string | null;
   tabVisible?: boolean;
   external?: boolean;
-  connection?: "connected" | "reconnecting";
+  connection?: "connecting" | "connected" | "reconnecting";
   panelTabs?: unknown;
   rpc: Record<string, (...args: never[]) => unknown>;
 };

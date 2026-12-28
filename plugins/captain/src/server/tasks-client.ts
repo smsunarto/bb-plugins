@@ -216,6 +216,8 @@ export type TasksClient = {
     deniedProjects?: Map<string, string>,
   ) => Promise<Map<string, TasksTask>>;
   issueUrl: (captainId: string, id: string, stored?: string | null) => string | null;
+  /** Whether a failed read of a project's tasks only means that Tasks is still loading them. */
+  stillLoading: (projectId: string, error: unknown) => boolean;
   projectSnapshot: (
     projectId: string,
     statuses: readonly string[],

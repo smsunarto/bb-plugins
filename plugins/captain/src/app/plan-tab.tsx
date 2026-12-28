@@ -23,7 +23,8 @@ import {
 } from "./banner-dismiss.tsx";
 import { PROSE, SMALL_BOX } from "./banner-tokens.ts";
 import { bannerTitle, isPlanAsk, keepFocusIn, sendingText, useNow } from "./item-controls.tsx";
-import { ItemText } from "./item-text.tsx";
+import { ItemText, LoadingShimmer } from "./item-text.tsx";
+import { LoadingStatus } from "./loading.tsx";
 import { PlanAnswers, useItemUi } from "./open-item.tsx";
 import { planAskId } from "./plan-tab-id.ts";
 import { useCaptainQuery } from "./rpc-hooks.ts";
@@ -52,6 +53,10 @@ export function PlanTab({
       // A page to read has room for larger images than a banner.
       className="@container flex h-full min-h-0 min-w-0 flex-col text-sm [--captain-page-image-max:28rem]"
     >
+      <LoadingStatus
+        busy={visible && plan === undefined && asks.data === undefined && asks.error === null}
+        label="Loading the plan…"
+      />
       {plan !== undefined ? (
         <Plan
           captainId={threadId}
@@ -144,7 +149,9 @@ function Plan(props: { captainId: string; item: AskItem; listed: boolean; refetc
           </span>
         </div>
         <div data-captain-prose="">
-          <ItemText captainId={captainId} content={item.detail} className={PROSE} />
+          <LoadingShimmer value>
+            <ItemText captainId={captainId} content={item.detail} className={PROSE} />
+          </LoadingShimmer>
         </div>
       </div>
       {covers ? <DismissRefusalBar refused={refusals} /> : null}

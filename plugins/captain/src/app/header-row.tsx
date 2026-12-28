@@ -16,10 +16,11 @@ import {
 import {
   experimental_useAppPanel as useAppPanel,
   experimental_usePanelTabs as usePanelTabs,
+  experimental_useSidebarThreads as useSidebarThreads,
   useBbNavigate,
   type ExperimentalThreadHeaderRowProps,
 } from "@get-bb/plugin-sdk/app";
-import { useHeaderHint } from "./header-hints.ts";
+import { useHeaderHint, useRememberedCaptain } from "./header-hints.ts";
 import { useMemo } from "react";
 import { DEFAULT_ICON_GLYPH, type CaptainIcon } from "../contract/icon.ts";
 import type { CrewRosterMember, CrewState } from "../contract/rpc.ts";
@@ -81,6 +82,20 @@ const LOADING_SEGMENTS = [
 function LoadingHeader({ threadId }: { threadId: string }) {
   usePublishHeaderBarSegments(threadId, "captain", LOADING_SEGMENTS);
   return null;
+}
+
+/**
+ * Holds the bar for a child of a Captain that this browser has not opened before, so its bar does
+ * not arrive late or name the Captain as a plain parent first. Any other thread keeps the bar it has.
+ */
+function FirstVisitHeader(props: { threadId: string; captainIds: readonly string[] | undefined }) {
+  const { threadId, captainIds } = props;
+  const { threads } = useSidebarThreads();
+  const parentId = threads.find((thread) => thread.id === threadId)?.parentThreadId ?? null;
+  const remembered = useRememberedCaptain(parentId);
+  const ofCaptain =
+    parentId !== null && (captainIds === undefined ? remembered : captainIds.includes(parentId));
+  return ofCaptain ? <LoadingHeader threadId={threadId} /> : null;
 }
 
 function crewThreadsSegment(
@@ -150,7 +165,12 @@ export function CaptainHeaderRow({ threadId }: ExperimentalThreadHeaderRowProps)
 
   if (pending) {
     const error = captainIds === undefined ? captains.error : crewOf.error;
-    return known && !error ? <LoadingHeader threadId={threadId} /> : null;
+    if (error) return null;
+    return known ? (
+      <LoadingHeader threadId={threadId} />
+    ) : (
+      <FirstVisitHeader threadId={threadId} captainIds={captainIds} />
+    );
   }
   if (!captainId) return null;
   return (

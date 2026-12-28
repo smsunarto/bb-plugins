@@ -592,29 +592,45 @@ export async function crewRoster(
  * How many items need a Captain's user: its banner's `N waiting`, from the
  * same reads and order, open blocker notes included; answer and result notes
  * only inform and are not counted. 0 for a thread that is not a live Captain.
- * When the crew read fails, the asks and blockers alone.
+ * When the crew read fails, the crew of its last good read counts with the
+ * asks and blockers of now, so the number does not fall because of the failure.
  */
-export async function needsYouCount(
-  deps: QueueDeps,
-  captainId: string,
-  readCrew: CrewReads["read"],
-): Promise<number> {
-  const captain = deps.registry.get(captainId);
-  if (!captain) return 0;
-  const notes = noteItems(deps, captainId, captain.homeProjectId).filter(needsUser);
-  const asks = askItems(deps, captainId);
-  // A crew session changes the count only when it splits a plain blocker from another row of its task.
-  const plain = new Set(notes.flatMap((n) => (n.task && !n.browser && !n.link ? [n.task] : [])));
-  const sessions: SessionScope =
-    plain.size > 0 &&
-    ((rows) =>
-      new Set([...asks, ...rows].flatMap((i) => (i.task && plain.has(i.task) ? [i.task] : []))));
-  const crew = await crewRead(deps, captainId, readCrew, { sessions }).catch((error: unknown) => {
-    deps.bb.log.warn(`needs-you count for ${captainId} without crew: ${errorMessage(error)}`);
-    return undefined;
-  });
-  return prepareQueue({ items: asks }, crew, { items: notes }, deps.now()).group().filter(needsUser)
-    .length;
+export function createNeedsYouCounts(deps: QueueDeps, readCrew: CrewReads["read"]) {
+  const lastCrew = new Map<string, Awaited<ReturnType<typeof crewRead>>>();
+  return async (captainId: string): Promise<number> => {
+    const captain = deps.registry.get(captainId);
+    if (!captain) {
+      lastCrew.delete(captainId);
+      return 0;
+    }
+    const notes = noteItems(deps, captainId, captain.homeProjectId).filter(needsUser);
+    const asks = askItems(deps, captainId);
+    // A crew session changes the count only when it splits a plain blocker from another row of its task.
+    const plain = new Set(notes.flatMap((n) => (n.task && !n.browser && !n.link ? [n.task] : [])));
+    const sessions: SessionScope =
+      plain.size > 0 &&
+      ((rows) =>
+        new Set([...asks, ...rows].flatMap((i) => (i.task && plain.has(i.task) ? [i.task] : []))));
+    const crew = await crewRead(deps, captainId, readCrew, { sessions }).then(
+      (read) => {
+        lastCrew.set(captainId, read);
+        return read;
+      },
+      (error: unknown) => {
+        deps.bb.log.warn(`needs-you count for ${captainId} without crew: ${errorMessage(error)}`);
+        const last = lastCrew.get(captainId);
+        return (
+          last && {
+            ...last,
+            items: last.items.filter((item) => !deps.store.noticeDismissed(item.key)),
+          }
+        );
+      },
+    );
+    return prepareQueue({ items: asks }, crew, { items: notes }, deps.now())
+      .group()
+      .filter(needsUser).length;
+  };
 }
 
 /**

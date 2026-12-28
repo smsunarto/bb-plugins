@@ -50,6 +50,8 @@ export const notesTag = (captainId: string) => `notes:${captainId}`;
 export const activeTasksTag = (captainId: string) => `active-tasks:${captainId}`;
 export const driveTag = (captainId: string) => `drive:${captainId}`;
 export const CAPTAINS_TAG = "captains";
+/** What the Adopt dialog picks from, while Tasks still loads some of it. */
+export const ADOPT_TASKS_TAG = "adopt-tasks";
 export const iconTag = (captainId: string) => `icon:${captainId}`;
 /** Any Captain's icon changed: the settings list reads every one. */
 export const ICONS_TAG = "icons";
@@ -235,6 +237,8 @@ const adoptOptionsSchema = z
     roles: z.array(z.object({ value: z.enum(LADDER_ROLES), label: z.string() }).strict()),
     /** Tasks did not answer: tasks are missing, and only Captains and repos show. */
     tasksError: z.string().nullable(),
+    /** Tasks is still loading some of the tasks; the read refreshes once they arrive. */
+    loading: z.literal(true).optional(),
     /**
      * The live Captain the thread is crew of now, if any. Adopting into another
      * Captain moves it there (`adopt` with `moveFrom`).
@@ -355,6 +359,8 @@ const captainTasksOutput = z
     crewError: z.string().nullable(),
     /** Repos whose tasks could not be read, by Tasks project name; the others are listed. */
     unavailable: z.array(z.string()),
+    /** Tasks is still loading a repo's tasks: the rows are not all of them yet. Only in `tasks`. */
+    loading: z.literal(true).optional(),
   })
   .strict();
 
@@ -662,7 +668,7 @@ export const captainContract = defineRpcContract({
   adoptOptions: {
     input: z.object({ threadId, open: z.number().int().nonnegative() }).strict(),
     output: adoptOptionsSchema,
-    tags: () => [CAPTAINS_TAG],
+    tags: () => [CAPTAINS_TAG, ADOPT_TASKS_TAG],
   },
   adopt: {
     experimental_description:

@@ -14,6 +14,7 @@ import {
   v2Session,
 } from "../../test/tasks-v2-fake.ts";
 import { buildReviewLink } from "../contract/ship.ts";
+import { ADOPT_TASKS_TAG } from "../contract/rpc.ts";
 import { linearUrl } from "../contract/task-url.ts";
 import { retryReports } from "./reports.ts";
 import { encodeCursor } from "./status.ts";
@@ -75,7 +76,80 @@ test("a capped team keeps owned rows beyond 2000 available by ID, excluding arch
   ]);
 });
 
-test.each(["warming", "rate_limited", "offline", "timeout", "unavailable"] as const)(
+test("a team Tasks is still loading is read again in seconds, tells viewers nothing until it is in, and in the end counts as failed", async () => {
+  const { v2, snapshots, scope } = await setup();
+  const stop = new AbortController();
+  const notify = vi.fn();
+  v2.fail("v2ListTasks", "warming");
+  vi.useFakeTimers();
+  try {
+    snapshots.watch(scope, stop.signal, notify);
+    await expect(snapshots.read(scope)).rejects.toMatchObject({ cause: { code: "warming" } });
+    await vi.advanceTimersByTimeAsync(10_000);
+    // Read again five times, from Tasks' memory: no other call, and no crew read by id.
+    expect(v2.callsOf("v2ListTasks")).toHaveLength(6);
+    expect(new Set(v2.calls)).toEqual(
+      new Set(["version", "v2ListTeams", "v2GetStateMap", "v2ListTasks"]),
+    );
+    expect(notify).not.toHaveBeenCalled();
+    // After a minute it is an outage: told once, and back to one probe every 30 s.
+    await vi.advanceTimersByTimeAsync(52_000);
+    expect(notify).toHaveBeenCalledTimes(1);
+    const probes = v2.callsOf("v2ListTasks").length;
+    await vi.advanceTimersByTimeAsync(27_000);
+    expect(v2.callsOf("v2ListTasks")).toHaveLength(probes);
+
+    v2.overrides.delete("v2ListTasks");
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(notify).toHaveBeenCalledTimes(2);
+    expect((await snapshots.read(scope)).snapshot.freshness).toBe("current");
+  } finally {
+    stop.abort();
+    vi.useRealTimers();
+  }
+});
+
+test("Overview tasks answer loading while Tasks loads them, and any other failure still fails", async () => {
+  const { v2, capRpc, own, host, captainId } = await setup();
+  own(v2.tasks[0]!.id, v2.tasks[0]!.key);
+  v2.fail("v2ListTasks", "warming");
+  expect(await capRpc()).toMatchObject({ tasks: [], unavailable: [], loading: true });
+  // The banner has its own rule for this and still gets the refusal.
+  await expect(capRpc("activeTasks")).rejects.toThrow(/warming/u);
+  v2.fail("v2ListTasks", "offline");
+  await expect(capRpc()).rejects.toThrow(/offline/u);
+  v2.overrides.delete("v2ListTasks");
+  const loaded = await capRpc();
+  expect(loaded).toMatchObject({ total: 1 });
+  expect(loaded).not.toHaveProperty("loading");
+
+  // The Adopt dialog reads its options again by itself once the tasks are in.
+  host.addThread({ id: "thr_side", status: "idle", title: "Side" });
+  const input = { threadId: "thr_side", open: 1 };
+  const options = () => host.callRpc("adoptOptions", input);
+  v2.fail("v2ListTasks", "warming");
+  expect(await options()).toMatchObject({ loading: true, tasksError: null });
+  const harness = host.currentHarness();
+  const invalidated = () => harness.inspection.experimental_rpcInvalidations.flat();
+  const before = invalidated().filter((tag) => tag === ADOPT_TASKS_TAG).length;
+  const stop = harness.behavior.experimental_watchRpc("adoptOptions", { input });
+  try {
+    await sleep(2_300);
+    expect(invalidated().filter((tag) => tag === ADOPT_TASKS_TAG)).toHaveLength(before);
+    v2.overrides.delete("v2ListTasks");
+    await vi.waitFor(
+      () => expect(invalidated().filter((tag) => tag === ADOPT_TASKS_TAG)).toHaveLength(before + 1),
+      { timeout: 4_000 },
+    );
+  } finally {
+    stop();
+  }
+  const settled = await options();
+  expect(settled).not.toHaveProperty("loading");
+  expect(settled).toMatchObject({ captains: [{ id: captainId, tasks: [{}, {}, {}] }] });
+}, 15_000);
+
+test.each(["rate_limited", "offline", "timeout", "unavailable"] as const)(
   "cold %s preserves the fill error until the 30s probe recovers",
   async (code) => {
     const { v2, snapshots, scope, watchSnap } = await setup();

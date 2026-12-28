@@ -15,7 +15,7 @@ import { toShipPreview, type ShipReviewResult, type ShipSummary } from "../contr
 import { BANNER_PRIMARY, FOCUS_OUTLINE, TAP, TEXT_ACTION_PRESS } from "./banner-tokens.ts";
 import { surface } from "@bb-plugins/ui/surface";
 import { useNow } from "./item-controls.tsx";
-import { planReserve } from "./open-item.tsx";
+import { planReserve } from "./item-text.tsx";
 import { resetDraftCache } from "./other-drafts.ts";
 import { normalizeAnswer } from "../contract/ask-answer.ts";
 import { localDateTimeValue } from "../contract/snooze.ts";
@@ -2028,7 +2028,8 @@ describe("a plan ask", () => {
     // height; the browser wraps it at the box's width.
     const reserve = text.querySelector("[data-plan-reserve]");
     expect(reserve?.getAttribute("aria-hidden")).toBe("true");
-    expect([...(reserve?.firstElementChild?.children ?? [])].map((l) => l.textContent)).toEqual([
+    const lines = [...(reserve?.querySelectorAll("[data-text]") ?? [])];
+    expect(lines.map((line) => line.getAttribute("data-text"))).toEqual([
       "Plan",
       "1. Add the kind.",
       "2. Render the banner.",

@@ -696,6 +696,7 @@ export async function adoptOptions(deps: CommandDeps, threadId: string): Promise
   const parent = deps.registry.get(thread.parentThreadId ?? null);
   const current = parent !== null && deps.registry.get(thread.id) === null ? parent : null;
   const errors: string[] = [];
+  let loading = false;
   const tasksRead =
     <T>(fallback: T) =>
     (error: unknown): T => {
@@ -722,7 +723,12 @@ export async function adoptOptions(deps: CommandDeps, threadId: string): Promise
               : tasksFor(deps.tasks, captain.threadId)
                   .listOpenTasks({ projectId: project.id, limit: ADOPT_TASKS_PER_REPO })
                   .then((page) => page.tasks)
-                  .catch(tasksRead<TasksTask[]>([]));
+                  .catch((error: unknown) => {
+                    if (!deps.tasks.stillLoading(project.id, error))
+                      return tasksRead<TasksTask[]>([])(error);
+                    loading = true;
+                    return [];
+                  });
           }),
         ),
         readCrew(deps, captain.threadId).catch(tasksRead<CrewThread[]>([])),
@@ -759,8 +765,23 @@ export async function adoptOptions(deps: CommandDeps, threadId: string): Promise
     captains,
     roles: LADDER_ROLES.map((role) => ({ value: role, label: ROLE_SPECS[role].label })),
     tasksError: errors[0] ?? null,
+    ...(loading ? { loading: true as const } : {}),
     current: current === null ? null : { id: current.threadId, name: current.name },
   };
+}
+
+/** Whether no repo's tasks are still loading, so the dialog's options are worth reading again. */
+export async function adoptTasksSettled(deps: Pick<CommandDeps, "tasks">): Promise<boolean> {
+  const projects = await deps.tasks.listProjects().catch(() => []);
+  const waiting = await Promise.all(
+    projects.map((project) =>
+      deps.tasks.listOpenTasks({ projectId: project.id, limit: 1 }).then(
+        () => false,
+        (error: unknown) => deps.tasks.stillLoading(project.id, error),
+      ),
+    ),
+  );
+  return !waiting.includes(true);
 }
 
 function adoptionCrew(crew: readonly CrewThread[], id: string) {

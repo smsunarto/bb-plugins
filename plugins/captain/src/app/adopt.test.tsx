@@ -29,6 +29,7 @@ const target = (o: Record<string, unknown> = {}) =>
 const data = (crewOf: Record<string, string | null> = {}, captains = [CAPTAIN]): AdoptData => ({
   captains: new Set(captains),
   crewOf,
+  crewFailed: false,
 });
 const item = (thread: never, value: AdoptData | null) =>
   registration.item({ thread, data: value } as never);

@@ -10,6 +10,7 @@ import {
   type RoutineView,
 } from "../contract/routines.ts";
 import {
+  ADOPT_TASKS_TAG,
   activeTasksTag,
   asksTag,
   notesTag,
@@ -22,7 +23,7 @@ import {
   type RoutineDraft,
   type RoutineRow,
 } from "../contract/rpc.ts";
-import { adoptFromMenu, adoptOptions, crewOf } from "./adopt.ts";
+import { adoptFromMenu, adoptOptions, adoptTasksSettled, crewOf } from "./adopt.ts";
 import { routinePresets } from "./default-routines.ts";
 import { dismissAsk, finishSteps, moveSteps, resolveAsk } from "./asks.ts";
 import { shipReady } from "./ship-ready.ts";
@@ -40,6 +41,7 @@ import { Refusal, refuseWith } from "./output.ts";
 import { StaleRoutine } from "./routines.ts";
 import { recordRecovery, maintenanceStatus, type Policy } from "./maintenance.ts";
 import { tasksFor } from "./tasks-client.ts";
+import { WARM_UP_PROBE_MS } from "./warm-up.ts";
 import { startCaptain } from "./commands/new.ts";
 import { captainIcons, setCaptainIcon } from "./icon.ts";
 import {
@@ -53,11 +55,11 @@ import {
 import {
   askItems,
   createCrewReads,
+  createNeedsYouCounts,
   crewRead,
   crewRoster,
   deferItem,
   dismissRow,
-  needsYouCount,
   type CrewReads,
 } from "./queue.ts";
 
@@ -125,7 +127,10 @@ export function registerRpc(
     else if (crewUnavailable.delete(id)) bb.rpc.experimental_invalidate([crewTag(id)]);
   });
   const readCrew = (captainId: string) => crewReads.read(captainId);
+  const needsYouCount = createNeedsYouCounts(deps, readCrew);
   const primaryHost = createPrimaryHost(deps);
+  /** Threads whose last Adopt options left out tasks that Tasks was still loading. */
+  const adoptLoading = new Set<string>();
   const handlers: ExperimentalPluginRpcHandlersWithContext<typeof captainContract> = {
     ...routineHandlers(deps, live),
     ...settingsHandlers(deps, live),
@@ -148,11 +153,16 @@ export function registerRpc(
     drive: ({ captainId }) => (live(captainId), driveFiles(deps, primaryHost, captainId)),
     needsYou: async ({ keys }) => {
       const ids = [...new Set(keys)];
-      const counts = await Promise.all(ids.map((id) => needsYouCount(deps, id, readCrew)));
+      const counts = await Promise.all(ids.map((id) => needsYouCount(id)));
       return Object.fromEntries(ids.map((id, index) => [id, counts[index] ?? 0]));
     },
     crewOf: ({ keys }) => crewOf(deps, keys),
-    adoptOptions: ({ threadId }) => adoptOptions(deps, threadId),
+    adoptOptions: async ({ threadId }) => {
+      const options = await adoptOptions(deps, threadId);
+      if (options.loading) adoptLoading.add(threadId);
+      else adoptLoading.delete(threadId);
+      return options;
+    },
     adopt: (input) =>
       refusalAsResult(async () => {
         const result = await adoptFromMenu(deps, input);
@@ -184,6 +194,22 @@ export function registerRpc(
     tasksPollMs,
     crewReads,
     crewUnavailable,
+  });
+  // While an Adopt dialog waits for tasks, ask for them, and read its options again once they are in.
+  // The probe is answered from memory while they load; the options read each crew from Linear.
+  bb.rpc.experimental_whileWatched("adoptOptions", async (read, watched) => {
+    const threadId =
+      "input" in read ? (read.input as { threadId?: string } | null)?.threadId : undefined;
+    if (threadId === undefined) return;
+    const signal = AbortSignal.any([watched, lifetime.signal]);
+    while (!signal.aborted) {
+      await sleep(WARM_UP_PROBE_MS, signal);
+      if (signal.aborted) break;
+      if (!adoptLoading.has(threadId) || !(await adoptTasksSettled(deps).catch(() => true)))
+        continue;
+      adoptLoading.delete(threadId);
+      bb.rpc.experimental_invalidate([ADOPT_TASKS_TAG]);
+    }
   });
   registerEvents(deps, crewReads.changed, lifetime.signal);
 }

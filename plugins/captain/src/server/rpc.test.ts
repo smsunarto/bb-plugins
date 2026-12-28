@@ -418,6 +418,18 @@ describe("watching", () => {
 });
 
 describe("the sidebar's Needs you count", () => {
+  test("a failed crew read keeps the crew last counted, and still counts a new ask", async () => {
+    const { host, captainId, openAsk, blockCrew, needsYou } = await bannerHost();
+    await blockCrew(T2, "int_1");
+    expect(await needsYou()).toEqual({ [captainId]: 2 });
+    host.threadHolds.list = Promise.reject(new Error("bb did not list the crew"));
+    host.threadHolds.list.catch(() => undefined);
+    await host.emitThread("thread.active", { id: captainId, status: "active" });
+    expect(await needsYou()).toEqual({ [captainId]: 2 });
+    await openAsk("Pick a name", ["A", "B"], "Two names.");
+    expect(await needsYou()).toEqual({ [captainId]: 3 });
+  });
+
   test("needsYou counts banner items, health rows (even while Tasks is down), sending answers, and interaction events refresh crew", async () => {
     const { host, captainId, resolve, blockCrew, needsYou, invalidations } = await bannerHost();
     host.updateThread(captainId, { status: "error", updatedAt: 7_000 });

@@ -1,4 +1,10 @@
-import { grantDenied, problem, nativeSnapshots, type LinkBatch } from "./native-snapshots.ts";
+import {
+  grantDenied,
+  problem,
+  nativeSnapshots,
+  teamOf,
+  type LinkBatch,
+} from "./native-snapshots.ts";
 import { linearUrl } from "../contract/task-url.ts";
 import { createKeyedLock, mapLimit } from "./deadline.ts";
 import { nativeWrites, type WriteOptions } from "./native-writes.ts";
@@ -13,6 +19,7 @@ import {
 import { collectEvidence, type TasksClientV2 } from "./tasks-v2.ts";
 import { contract, type Result } from "./tasks-v2-contract.ts";
 import type { Store } from "./store.ts";
+import { warmUps } from "./warm-up.ts";
 
 type NativeTask = Extract<Result<"getTask">, { ok: true }>["task"];
 type Paged = "listTaskThreads" | "listAttachments" | "listComments" | "crewSnapshot" | "listTasks";
@@ -181,7 +188,8 @@ function makeShared(
   store: Store,
   options?: WriteOptions,
 ) {
-  const snapshots = nativeSnapshots(client, bindings);
+  const warm = warmUps();
+  const snapshots = nativeSnapshots(client, bindings, warm);
   const writes = nativeWrites(client, bindings, store, options);
   // A detail call must retain the team of the preceding lookup. Never retry an issue on a different team.
   const seen = new Map<string, Map<string, Scope>>();
@@ -233,6 +241,7 @@ function makeShared(
     bindings,
     store,
     snapshots,
+    warm,
     writes,
     seen,
     remember,
@@ -509,6 +518,7 @@ function readMethods(
       }
       return denied ? null : linearUrl(store.issueScope(issueId)?.url ?? stored);
     },
+    stillLoading: (id, error) => shared.warm.loading(teamOf(byProject(id)), error),
     async projectSnapshot(id, statuses) {
       const scope = byProject(id);
       const page = await snapshots.read(scope);
@@ -597,17 +607,16 @@ function readMethods(
       if (q.projectId && !q.taskIds) {
         const scope = one(selected);
         const { organizationId, teamId } = await bindings.validate(scope);
-        const page = unwrap(
-          await client.listTasks(
-            contract.listTasks.input.parse({
-              organizationId,
-              teamId,
-              limit: q.limit,
-              cursor: q.cursor,
-              filter: { kind: "team", statuses },
-            }),
-          ),
+        const answer = await client.listTasks(
+          contract.listTasks.input.parse({
+            organizationId,
+            teamId,
+            limit: q.limit,
+            cursor: q.cursor,
+            filter: { kind: "team", statuses },
+          }),
         );
+        const page = unwrap(shared.warm.note(teamOf(scope), answer));
         if (!page.snapshot.complete || page.snapshot.freshness !== "current" || page.truncated)
           pause("incomplete native task page");
         return { tasks: page.items.map((t) => remember(scope, t)), nextCursor: page.nextCursor };
