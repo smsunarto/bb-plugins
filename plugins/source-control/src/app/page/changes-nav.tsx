@@ -423,7 +423,7 @@ function AccountPicker({ sources }: { sources: ChangeSources["sources"] }) {
           size="sm"
           disabled={accounts.length < 2}
           data-testid="sc-account-picker"
-          className="h-6 min-w-0 shrink gap-2 self-start px-2 text-xs leading-4 font-normal text-muted-foreground disabled:opacity-100 pointer-coarse:h-11"
+          className="h-6 min-w-0 shrink gap-2 self-start px-2 text-xs leading-4 font-normal text-muted-foreground disabled:opacity-100 max-md:h-11 max-md:min-w-11 pointer-coarse:h-11 pointer-coarse:min-w-11"
         >
           <span className="flex" aria-hidden>
             {dots.map((account) => (
@@ -624,10 +624,7 @@ function SourceProblemItem({
           {label}
           {problem ? <span className="sr-only">. {problem}</span> : null}
         </span>
-        <RetryButton
-          pending={state.kind === "host" && sources.retrying.has(state.id)}
-          onClick={retry}
-        />
+        <RetryButton pending={sources.retrying.has(state.id)} onClick={retry} />
       </li>
     </Item>
   );
@@ -987,7 +984,7 @@ export function ChangesList({ subPath, drawer = false }: { subPath: string; draw
                 size="sm"
                 aria-current={selectedKey === null ? "page" : undefined}
                 onClick={() => navigate.toPluginPanel(PANEL_PATH, { subPath: "" })}
-                className="h-7 px-2 text-sm leading-5 font-semibold pointer-coarse:h-11"
+                className="h-7 px-2 text-sm leading-5 font-semibold max-md:h-11 pointer-coarse:h-11"
               >
                 Changes
               </Button>

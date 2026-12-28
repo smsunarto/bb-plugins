@@ -13,7 +13,14 @@ import {
 import { renderSourceControl, resetReviewStores } from "../../../test/review-harness.ts";
 import { accountTag, hostTag } from "../../core/ids.ts";
 import { ReviewSidebar, useReviewBadge } from "../review-entry.tsx";
+import { useChangeSources } from "./sources.ts";
 
+/** How many rows each pass of an opened list had. */
+const passes: number[] = [];
+function List() {
+  passes.push(useChangeSources().rowSets.flat().length);
+  return <ReviewSidebar subPath="" />;
+}
 /** bb's window: the navigation item, always there, and the page once it is opened. */
 function Window() {
   const badge = useReviewBadge();
@@ -24,7 +31,7 @@ function Window() {
         Toggle
       </button>
       <output>{badge?.label ?? "no badge"}</output>
-      {open && <ReviewSidebar subPath="" />}
+      {open && <List />}
     </>
   );
 }
@@ -72,6 +79,25 @@ test("a page opened after its rows moved draws the new ones in its first frame, 
   await new Promise((resolve) => setTimeout(resolve, 50));
   expect(reads).toHaveBeenCalledTimes(4);
   expect(slot.getByRole("status").textContent).toBe("2 reviews requested");
+});
+
+test("an opened list draws rows already read in its first pass, with none thrown away", async () => {
+  const slot = renderSourceControl(
+    Window,
+    {},
+    {
+      // Held, as its answer would draw the list again.
+      reviewPageOpen: () => new Promise(() => {}),
+      pageSources: () => ({ hosts: [], accounts: [{ login: "mira", active: true }] }),
+      inbox: ({ keys }) => mapKeys(keys, makeSourceRows([row("a", "First ask")])),
+    },
+  );
+  const toggle = slot.getByRole("button", { name: "Toggle" });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  passes.length = 0;
+  fireEvent.click(toggle);
+  // The second is React's, for the read that begins on opening.
+  expect(passes).toEqual([1, 1]);
 });
 
 test("a page the browser has just loaded draws every source's stored rows at once", async () => {

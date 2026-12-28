@@ -354,7 +354,7 @@ function Header({
       onToggle={draft.toggle}
       onClose={draft.close}
       testId="sc-review-state"
-      triggerClassName="pointer-coarse:min-h-11"
+      triggerClassName={REVIEW_TARGET}
     />
   );
   return (

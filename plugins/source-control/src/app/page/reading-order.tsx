@@ -13,8 +13,10 @@ import {
   useSyncExternalStore,
   type KeyboardEvent,
   type PointerEvent,
+  type SetStateAction,
 } from "react";
 import { Badge } from "@bb-plugins/ui/badge";
+import { useIsCompactViewport } from "@bb-plugins/ui/hooks/use-compact-viewport";
 import { Icon } from "@bb-plugins/ui/icon";
 import { Item } from "@bb-plugins/ui/item";
 import { Popover, PopoverContent, PopoverTrigger } from "@bb-plugins/ui/popover";
@@ -24,7 +26,7 @@ import { cx, plural } from "../format.ts";
 import type { Reading } from "./files-view.tsx";
 
 /** With fewer steps the column's own headings say it all. */
-const FEWEST_STEPS = 3;
+export const FEWEST_STEPS = 3;
 
 /** How long the pointer rests on the lines before the list opens, and may leave it before it closes. */
 const OPEN_AFTER = 80;
@@ -125,11 +127,12 @@ const Step = memo(function Step({
 /** Up and Down move along the steps; Tab does too, as the steps are plain buttons. */
 function onArrow(event: KeyboardEvent<HTMLElement>) {
   const by = event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : 0;
-  if (by === 0 || event.altKey) return;
+  if (by === 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
   const steps = [...event.currentTarget.querySelectorAll<HTMLElement>("button")];
   const at = steps.indexOf(event.target as HTMLElement);
   event.preventDefault();
-  steps[(at + by + steps.length) % steps.length]?.focus();
+  // With no step focused yet, Up starts from the end as Down does from the top.
+  steps[at < 0 && by < 0 ? steps.length - 1 : (at + by + steps.length) % steps.length]?.focus();
 }
 
 /** Opened by resting the pointer on it, or by a press or key, which also moves focus into the list. */
@@ -160,16 +163,21 @@ export const ReadingOrder = memo(function ReadingOrder({
   const [opened, setOpened] = useState<Opened>(null);
   const list = useRef<HTMLDivElement>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const wait = useCallback((after: number, next: (now: Opened) => Opened) => {
+  const cancel = useCallback(() => {
     if (timer.current !== null) clearTimeout(timer.current);
-    timer.current = setTimeout(() => setOpened(next), after);
   }, []);
-  useEffect(
-    () => () => {
-      if (timer.current !== null) clearTimeout(timer.current);
-    },
-    [],
-  );
+  useEffect(() => cancel, [cancel]);
+  const wait = (after: number, next: (now: Opened) => Opened) => {
+    cancel();
+    timer.current = setTimeout(() => setOpened(next), after);
+  };
+  /** Opens, closes or keeps the list now: a pointer's earlier wait no longer counts. */
+  const settle = (next: SetStateAction<Opened>) => {
+    cancel();
+    setOpened(next);
+  };
+  // On a phone's width the list is a drawer, which only a press opens.
+  const drawer = useIsCompactViewport();
   /** The list took focus, so closing it gives focus back; a pointer that only rests never does. */
   const tookFocus = useRef(false);
   const focusStep = () => {
@@ -186,7 +194,7 @@ export const ReadingOrder = memo(function ReadingOrder({
   const at = groups.findIndex((group) => group.id === current);
   const hover = {
     onPointerEnter: (event: PointerEvent) => {
-      if (event.pointerType === "mouse") wait(OPEN_AFTER, (now) => now ?? "hover");
+      if (event.pointerType === "mouse" && !drawer) wait(OPEN_AFTER, (now) => now ?? "hover");
     },
     onPointerLeave: (event: PointerEvent) => {
       if (event.pointerType === "mouse") wait(CLOSE_AFTER, (now) => (now === "hover" ? null : now));
@@ -197,7 +205,7 @@ export const ReadingOrder = memo(function ReadingOrder({
       ? plural(groups.length, "step")
       : `step ${at + 1} of ${groups.length}, ${groups[at]!.title}`;
   return (
-    <Popover open={opened !== null} onOpenChange={(next) => setOpened(next ? "press" : null)}>
+    <Popover open={opened !== null} onOpenChange={(next) => settle(next ? "press" : null)}>
       <PopoverTrigger asChild>
         <button
           type="button"
@@ -213,7 +221,7 @@ export const ReadingOrder = memo(function ReadingOrder({
             // A press on lines the pointer already opened keeps the list, and moves into it.
             if (opened !== "hover") return;
             event.preventDefault();
-            setOpened("press");
+            settle("press");
             focusStep();
           }}
           {...hover}
@@ -259,7 +267,7 @@ export const ReadingOrder = memo(function ReadingOrder({
               findings={findings.get(group.id)}
               onPick={(id) => {
                 onPick(id);
-                setOpened((now) => (now === "hover" ? now : null));
+                settle((now) => (now === "hover" ? now : null));
               }}
             />
           ))}

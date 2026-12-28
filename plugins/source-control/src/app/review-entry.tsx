@@ -22,29 +22,39 @@ type PanelProps = { subPath: string };
 
 /** Set once a browser has shown the page. */
 export const STARTED_CLOSED = "bb.source-control.sidebar-started-closed";
+/** Whether this is not a browser's first visit; where nothing can be stored, bb's own default stands. */
+function startedClosed(): boolean {
+  try {
+    return localStorage.getItem(STARTED_CLOSED) !== null;
+  } catch {
+    return true;
+  }
+}
 
 /**
  * bb opens a page's sidebar at half the page the first time it is shown. The
  * header already says what the sidebar holds, so this closes it that once per
  * browser; from then on bb's remembered state is the reader's. A phone's
- * drawer starts closed by itself.
+ * drawer starts closed by itself. workaround:source-control/sidebar-starts-closed
  */
 function useSidebarStartsClosed() {
   const compact = useIsCompactViewport();
   const panel = useAppPanel();
-  // bb opens it in a layout effect that runs after this page's own: a second pass, still
-  // before paint, comes after that.
   const [opened, afterOpening] = useReducer(() => true, false);
-  useLayoutEffect(afterOpening, [afterOpening]);
   useLayoutEffect(() => {
-    if (!opened || compact) return;
+    if (compact || startedClosed()) return;
+    // bb opens it in a layout effect that runs after this page's own: a second pass, still
+    // before paint, comes after that.
+    if (!opened) {
+      afterOpening();
+      return;
+    }
     try {
-      if (localStorage.getItem(STARTED_CLOSED) !== null) return;
       // Recorded first: where nothing can be kept, closing it would repeat at every visit.
       localStorage.setItem(STARTED_CLOSED, "1");
       if (!panel.close()) localStorage.removeItem(STARTED_CLOSED);
     } catch {
-      // No storage: bb's own default stands.
+      // Nothing kept: bb's own default stands.
     }
   }, [opened, compact, panel]);
 }
@@ -80,15 +90,11 @@ export function ReviewSidebar({ subPath }: PanelProps) {
 const NO_KEYS: readonly string[] = [];
 
 /**
- * Reviews the reader is asked for, from the rows this always-mounted hook
- * keeps current for the page. It shows only after the page has been opened.
+ * Reviews the reader is asked for, counted by the always-mounted hook that
+ * keeps the page's rows current. It shows only after the page has been opened.
  */
 export function useReviewBadge() {
-  const rows = useWarmList();
-  const asked = useMemo(
-    () => new Set(rows.flatMap((row) => (row.asked ? [row.key] : []))).size,
-    [rows],
-  );
+  const asked = useWarmList();
   if (asked === 0) return null;
   return {
     count: asked,

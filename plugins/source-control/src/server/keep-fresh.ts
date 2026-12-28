@@ -12,6 +12,7 @@
  */
 import { Effect, FiberMap } from "effect";
 import type { Placement, Problem } from "../core/change.ts";
+import { pauseEnd } from "../core/watch.ts";
 import { checkoutId } from "./placement.ts";
 import type { Store } from "./store.ts";
 
@@ -33,8 +34,6 @@ export const PROBE_MS = 5 * 60_000;
 export const PROBE_EMPTY_MS = 2 * 60_000;
 /** How soon a disconnected host is looked at again. The look asks bb, never the host. */
 export const OFFLINE_MS = 30_000;
-/** How often machines bb removed are looked for. */
-const PRUNE_MS = 5 * 60_000;
 /**
  * The longest a loop sleeps before it looks at the clock again, so one that
  * slept through the machine's own sleep catches up at once.
@@ -62,7 +61,7 @@ function backoff(problem: Problem, failures: number): number {
 
 /** The attempt as its outcome leaves it. */
 function settled(at: number, before: number, { problem, pausedUntil }: InboxOutcome): Attempt {
-  const notBefore = pausedUntil ?? 0;
+  const notBefore = pauseEnd(pausedUntil, at) ?? 0;
   if (!problem) return { at, idle: INBOX_IDLE_MS, open: INBOX_OPEN_MS, failures: 0, notBefore };
   if (problem.kind === "host-offline")
     return { at, idle: OFFLINE_MS, open: OFFLINE_MS, failures: before, notBefore };
@@ -78,9 +77,9 @@ export function createKeepFresh(deps: {
   accounts: () => readonly Account[];
   /** Whether bb has the host connected; asks bb, never the host. */
   connected: (hostId: string) => Effect.Effect<boolean>;
-  /** Ask which accounts are signed in, on the server and the hosts of these checkouts. */
-  probe: (checkouts: readonly Placement[]) => Effect.Effect<unknown, unknown>;
-  /** Forget the machines bb removed. */
+  /** Ask which accounts are signed in, on the server and each connected host with a checkout. */
+  probe: Effect.Effect<unknown, unknown>;
+  /** Forget the machines bb removed, when they are due a look. */
   prune: Effect.Effect<unknown, unknown>;
   /** Read the account's inbox now; with `offline`, only record that its host is away. */
   readInbox: (login: string, offline: string | null) => Effect.Effect<InboxOutcome, unknown>;
@@ -152,34 +151,33 @@ export function createKeepFresh(deps: {
     const wait = deps.accounts().length > 0 ? PROBE_MS : PROBE_EMPTY_MS;
     if (now() - probedAt < wait) return;
     probedAt = now();
-    const hosts = new Map(store.checkouts().map((each) => [each.hostId, each]));
-    const awake: Placement[] = [];
-    for (const [hostId, placement] of hosts)
-      if (yield* deps.connected(hostId)) awake.push(placement);
-    yield* logged("Asking which GitHub accounts are signed in", deps.probe(awake));
+    yield* logged("Asking which GitHub accounts are signed in", deps.probe);
   });
+
+  /** Reads the account now. A `retry` that fails leaves the wait as long as it was. */
+  const readAccount = ({ login, hostId, site }: Account, retry = false) =>
+    Effect.gen(function* () {
+      const at = now();
+      const before = Math.max(0, inboxAttempt(login).failures - Number(retry));
+      // Counted before the read, so one that dies is not tried again at once.
+      inboxes.set(login, settled(at, before, { problem: null, pausedUntil: null }));
+      const offline = hostId !== null && !(yield* deps.connected(hostId)) ? site : null;
+      yield* logged(
+        `Reading ${login}'s pull requests`,
+        deps
+          .readInbox(login, offline)
+          .pipe(
+            Effect.tap((outcome) =>
+              Effect.sync(() => inboxes.set(login, settled(at, before, outcome))),
+            ),
+          ),
+      );
+    });
 
   const accountLoop = loop<Account>({
     before: probeWhenDue,
     sources: () => deps.accounts().map((item) => ({ item, due: dueAt(inboxAttempt(item.login)) })),
-    read: ({ login, hostId, site }) =>
-      Effect.gen(function* () {
-        const at = now();
-        const before = inboxAttempt(login).failures;
-        // Counted before the read, so one that dies is not tried again at once.
-        inboxes.set(login, settled(at, before, { problem: null, pausedUntil: null }));
-        const offline = hostId !== null && !(yield* deps.connected(hostId)) ? site : null;
-        yield* logged(
-          `Reading ${login}'s pull requests`,
-          deps
-            .readInbox(login, offline)
-            .pipe(
-              Effect.tap((outcome) =>
-                Effect.sync(() => inboxes.set(login, settled(at, before, outcome))),
-              ),
-            ),
-        );
-      }),
+    read: (account) => readAccount(account),
     gapMs: () => ACCOUNT_GAP_MS,
   });
 
@@ -218,16 +216,12 @@ export function createKeepFresh(deps: {
       gapMs: () => (openedAt === null ? CHECKOUT_GAP_MS : 0),
     });
 
-  let prunedAt = Number.NEGATIVE_INFINITY;
   /** Keeps one loop per host with a checkout. */
   const hostLoops = Effect.scoped(
     Effect.gen(function* () {
       const running = yield* FiberMap.make<string>();
       while (true) {
-        if (now() - prunedAt >= PRUNE_MS) {
-          prunedAt = now();
-          yield* logged("Looking for removed machines", deps.prune);
-        }
+        yield* logged("Looking for removed machines", deps.prune);
         const checkouts = store.checkouts();
         const known = new Set(checkouts.map(checkoutId));
         for (const id of tried.keys()) if (!known.has(id)) tried.delete(id);
@@ -261,6 +255,12 @@ export function createKeepFresh(deps: {
         }),
     ),
     pageOpen: () => openedAt !== null,
+    /** The list's Retry on an account: its next read now, whatever its back-off; a rate limit still holds. */
+    retryAccount: (login: string) =>
+      Effect.suspend(() => {
+        const account = deps.accounts().find((each) => each.login === login);
+        return account ? readAccount(account, true) : Effect.void;
+      }),
     /**
      * A thread's turn ended, which is when most checkouts change: read the
      * one it works in, placing the thread first when bb has not yet.

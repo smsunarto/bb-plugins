@@ -10,6 +10,7 @@ import type { PullRequest } from "../core/change.ts";
 import type { ChangeKey } from "../core/ids.ts";
 import { inboxRow, type InboxEntry } from "../core/review.ts";
 import { boundedCache } from "./bounded-cache.ts";
+import type { Share } from "./shared.ts";
 import { FACET_CACHE_MAX, type Store } from "./store.ts";
 
 /** Calls an account may spend reading ahead: this many an hour… */
@@ -40,6 +41,7 @@ export function createReadAhead(deps: {
   /** Whether the Change's pull request may be read again yet. */
   due: (key: ChangeKey) => boolean;
   readForge: (key: ChangeKey) => Effect.Effect<unknown, unknown>;
+  share: Share;
 }) {
   const { store } = deps;
   const budgets = new Map<string, { calls: number; at: number }>();
@@ -67,34 +69,63 @@ export function createReadAhead(deps: {
     if (same && (!updatedAt || Date.parse(updatedAt) <= read.at)) return false;
     return deps.due(key);
   };
-  /** Reads the Change; false when GitHub refused or did not answer, so nothing more is asked now. */
-  const read = (key: ChangeKey) =>
-    Effect.ignore(deps.readForge(key)).pipe(Effect.map(() => store.forge(key).problem === null));
+
+  /** What to read now, a Change whose last read failed after all the others. */
+  const jobsOf = (entries: readonly InboxEntry[], waiting: Set<ChangeKey>) =>
+    [
+      ...[...waiting].filter(deps.due).map((key) => ({
+        key,
+        calls: GONE_CALLS,
+        done: () => void waiting.delete(key),
+      })),
+      // Asked for first: those are the reviews someone waits on.
+      ...entries
+        .toSorted((a, b) => Number(b.asked) - Number(a.asked))
+        .flatMap((entry) => {
+          const { key } = inboxRow(entry);
+          const news = `${newsOf(entry.pullRequest)}@${entry.updatedAt}`;
+          if (!behind(key, news, entry)) return [];
+          const calls = store.forge(key).read?.value?.state === "open" ? 1 : FIRST_CALLS;
+          return [{ key, calls, done: () => void seen.set(key, news) }];
+        }),
+    ].toSorted(
+      (a, b) =>
+        Number(store.forge(a.key).problem !== null) - Number(store.forge(b.key).problem !== null),
+    );
 
   /**
-   * After an account's inbox was read: `entries` are its pull requests now,
+   * After an account's inbox was read, one run per account at a time:
+   * `entries` are its pull requests now,
    * `gone` the Changes it listed before and no longer does. A gone one was
    * merged, closed or taken off the account's list; its branch's rows still
    * show it open until it is read.
    */
   return (login: string, entries: readonly InboxEntry[], gone: readonly ChangeKey[]) =>
-    Effect.gen(function* () {
+    Effect.suspend(() => {
       const waiting = left.get(login) ?? new Set<ChangeKey>();
       left.set(login, waiting);
-      for (const key of gone) if (store.forge(key).read?.value?.state === "open") waiting.add(key);
-      for (const key of waiting) {
-        if (!spend(login, GONE_CALLS)) return;
-        if (!(yield* read(key))) return;
-        waiting.delete(key);
-      }
-      // Asked for first: those are the reviews someone waits on.
-      for (const entry of entries.toSorted((a, b) => Number(b.asked) - Number(a.asked))) {
-        const key = inboxRow(entry).key;
-        const news = `${newsOf(entry.pullRequest)}@${entry.updatedAt}`;
-        if (!behind(key, news, entry)) continue;
-        if (!spend(login, store.forge(key).read?.value?.state === "open" ? 1 : FIRST_CALLS)) return;
-        if (!(yield* read(key))) return;
-        seen.set(key, news);
-      }
+      for (const key of gone) waiting.add(key);
+      const listed = new Set(entries.map((entry) => inboxRow(entry).key));
+      for (const key of waiting)
+        if (listed.has(key) || store.forge(key).read?.value?.state !== "open") waiting.delete(key);
+      return deps.share(
+        `read-ahead:${login}`,
+        Effect.gen(function* () {
+          let failures = 0;
+          for (const { key, calls, done } of jobsOf(entries, waiting)) {
+            if (!spend(login, calls)) return;
+            yield* Effect.ignore(deps.readForge(key));
+            const { problem } = store.forge(key);
+            if (!problem) {
+              failures = 0;
+              done();
+            }
+            // One Change nobody can see says nothing of the next. A rate limit does, and so does
+            // GitHub not answering twice in a row.
+            else if (problem.kind === "rate-limited") return;
+            else if (problem.kind !== "auth" && ++failures > 1) return;
+          }
+        }),
+      );
     });
 }

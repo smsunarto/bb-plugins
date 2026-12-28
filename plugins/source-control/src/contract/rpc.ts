@@ -253,6 +253,12 @@ export const sourceControlContract = defineRpcContract({
     input: z.object({ hostId: z.string().min(1).max(128) }).strict(),
     output: z.object({ ok: z.literal(true) }).strict(),
   },
+  retryAccount: {
+    experimental_description:
+      "Read the account's pull requests from GitHub again now, whatever its back-off, and resolve once the read ends. Under a rate limit GitHub is not asked. The list's Retry.",
+    input: z.object({ login: z.string().min(1).max(128) }).strict(),
+    output: z.object({ ok: z.literal(true) }).strict(),
+  },
   hostChanges: {
     experimental_description:
       "Each host's Changes, keyed by host id: the branches of every checkout the placement table has on it, as list rows from their last read. Kept fresh in the background.",

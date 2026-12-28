@@ -128,6 +128,26 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
+test("a sidebar nobody can see reads nothing for the open Change", async () => {
+  const asked: string[] = [];
+  const read = <K extends keyof Handlers>(method: K, handler: Handlers[K]) =>
+    ({ [method]: (...args: never[]) => (asked.push(method), (handler as any)(...args)) }) as object;
+  const all = handlers((key) => detailOf(key));
+  const counted = Object.assign(
+    {},
+    ...Object.entries(all).map(([method, handler]) => read(method as keyof Handlers, handler!)),
+  );
+  const open = (tabVisible: boolean) =>
+    renderSourceControl(DetailsTab, { subPath: reviewPath({ key: KEY }) }, counted, { tabVisible });
+  const hidden = open(false);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(asked).toEqual([]);
+  hidden.unmount();
+  const shown = open(true);
+  expect(await shown.findByText("Why here?")).toBeTruthy();
+  expect(asked).toContain("checksForChange");
+});
+
 test("the sidebar tab follows the page's Change, and names none on the queue", async () => {
   const slot = page((key) => detailOf(key));
   const tab = within(await slot.findByTestId("sc-details-tab"));

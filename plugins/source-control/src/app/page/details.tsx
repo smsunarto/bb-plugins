@@ -175,7 +175,10 @@ function Conversation({ changeKey, onOpen }: { changeKey: ChangeKey; onOpen?: ()
         <span className="shrink-0 text-muted-foreground">
           <BotIcon />
         </span>
-        <span className="min-w-0 flex-1 truncate text-[13px] leading-5">
+        <span
+          className="min-w-0 flex-1 truncate text-[13px] leading-5"
+          title="Your questions to the agent"
+        >
           Your questions to the agent
         </span>
         <Chevron className="-rotate-90" />
@@ -313,7 +316,8 @@ function TabDetails({ changeKey }: { changeKey: ChangeKey }) {
 /** The tab: the open Change's details, following the page from Change to Change. */
 export function DetailsTab({ subPath }: { subPath: string }) {
   const key = useMemo(() => parseReviewPath(subPath).key, [subPath]);
-  const active = useSurfaceActive(useTabVisible());
+  const visible = useTabVisible();
+  const active = useSurfaceActive(visible);
   const focus = useMemo(() => (key ? pageFocus(key) : null), [key]);
   return (
     <SourceControlTooltips>
@@ -323,7 +327,8 @@ export function DetailsTab({ subPath }: { subPath: string }) {
           data-testid="sc-details-tab"
           className="flex h-full min-h-0 min-w-0 flex-col gap-5 overflow-y-auto overscroll-contain px-4 py-4 text-foreground [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         >
-          {key ? (
+          {/* A tab nobody can see reads nothing; what it read before draws at once when it shows. */}
+          {!visible ? null : key ? (
             <FocusContext.Provider value={focus}>
               <TabDetails key={key} changeKey={key} />
             </FocusContext.Provider>

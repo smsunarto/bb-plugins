@@ -146,10 +146,10 @@ export function createReviewSources(deps: {
     );
 
   /** Ask which accounts are signed in where it was not asked lately, and tell the page when that moved. */
-  const probe = (checkouts: readonly Placement[]) =>
+  const probe = Effect.suspend(() =>
     deps.share(
       "probe-hosts",
-      deps.sites.probeSites(checkouts).pipe(
+      deps.sites.probeSites(store.checkouts()).pipe(
         Effect.tap((changed) =>
           Effect.sync(() => {
             if (changed) deps.invalidate([PAGE_SOURCES_TAG]);
@@ -157,7 +157,8 @@ export function createReviewSources(deps: {
         ),
         Effect.asVoid,
       ),
-    );
+    ),
+  );
 
   /** Forgets a machine bb removed, so it is no longer listed or asked. */
   const forgetHost = (hostId: string) => {
@@ -247,6 +248,9 @@ export function createReviewSources(deps: {
       return rows;
     }),
   );
+  const pruneWhenDue = Effect.suspend(() =>
+    deps.now() - pruneAttemptAt < HOST_PRUNE_MS ? Effect.void : Effect.asVoid(pruneRemovedHosts),
+  );
 
   return {
     /**
@@ -258,9 +262,8 @@ export function createReviewSources(deps: {
       Effect.gen(function* () {
         const checkouts = store.checkouts();
         const accounts = deps.sites.cachedAccounts(checkouts);
-        yield* Effect.forkDetach(probe(checkouts));
-        if (deps.now() - pruneAttemptAt >= HOST_PRUNE_MS)
-          yield* Effect.forkDetach(pruneRemovedHosts);
+        yield* Effect.forkDetach(probe);
+        yield* Effect.forkDetach(pruneWhenDue);
         const names = new Map<string, string>();
         for (const each of checkouts) names.set(each.hostId, each.hostName);
         return {
@@ -322,6 +325,7 @@ export function createReviewSources(deps: {
       }),
     forgetHost,
     pruneRemovedHosts,
+    pruneWhenDue,
     /** The pull request row any asked-for inbox holds for the Change. */
     inboxRow(key: string): ChangeRow | null {
       for (const login of logins)

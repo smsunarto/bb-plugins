@@ -3,7 +3,7 @@ import { Icon } from "@bb-plugins/ui/icon";
 import { toast } from "sonner";
 import { copyText } from "./clipboard.ts";
 import { cx } from "./format.ts";
-import { Hint } from "./ui.tsx";
+import { Hint, REVIEW_TARGET } from "./ui.tsx";
 
 type Kind = "file path" | "branch name" | "commit hash";
 
@@ -31,7 +31,8 @@ export function CopyBranch({ branch, className }: { branch: string; className?: 
         data-testid="sc-copy-branch"
         onClick={() => void copyValue(branch, "branch name")}
         className={cx(
-          "m-0 cursor-pointer truncate rounded-sm border-0 bg-transparent p-0 text-start outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:min-h-11",
+          "m-0 cursor-pointer truncate rounded-sm border-0 bg-transparent p-0 text-start outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
+          REVIEW_TARGET,
           className,
         )}
       >

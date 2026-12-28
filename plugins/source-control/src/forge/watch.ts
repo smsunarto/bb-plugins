@@ -21,7 +21,7 @@ export const RATE_LIMIT_FIELD = "rateLimit { remaining resetAt }";
 export type RateLimit = { remaining: number; resetAt: string };
 /** When the account's limit resets once it runs low, else null. */
 export const pausedUntil = (limit: RateLimit | null | undefined): number | null =>
-  limit && limit.remaining < LOW_RATE_LIMIT ? Date.parse(limit.resetAt) : null;
+  limit && limit.remaining < LOW_RATE_LIMIT ? Date.parse(limit.resetAt) || null : null;
 /** CI and deploy bots report through checks, so their comments are status, not news. */
 const STATUS_BOTS = ["github-actions", "vercel", "netlify", "railway", "cloudflare"];
 /** Concurrent GitHub reads inside one `readLanded` batch. */

@@ -34,7 +34,13 @@ type World = {
   accounts: string[];
   asked: Pr[];
   mine: Pr[];
-  hosts: Record<string, { online: boolean; checkouts: string[] }>;
+  hosts: Record<string, { online: boolean; checkouts: string[]; accounts?: string[] }>;
+  /** Calls that reached a host bb has disconnected. */
+  asleep: string[];
+  /** Pull requests whose repository no account can see any more. */
+  unseen?: number[];
+  /** Holds a pull request read open until it resolves. */
+  hold?: Promise<void>;
   /** How GitHub answers an inbox read in place of the rows. */
   inboxFails?: Partial<RunResult>;
   rateLimit?: { remaining: number; resetAt: string };
@@ -125,7 +131,16 @@ function github(world: World): Exec {
       });
     }
     count("pr");
+    await world.hold;
     const all = [...world.mine, ...world.asked];
+    if (
+      all.some(
+        (each) =>
+          world.unseen?.includes(each.number) &&
+          (each.number === variables.number || each.branch === variables.branch),
+      )
+    )
+      return { code: 1, stdout: "", stderr: "Could not resolve to a Repository" };
     if (variables.number !== undefined) {
       const found = all.find((each) => each.number === variables.number);
       return ok({ data: { repository: { pullRequest: found ? nodeOf(found) : null } } });
@@ -151,7 +166,16 @@ const checkoutAt = (path: string) => {
 };
 
 function makeWorld(overrides: Partial<World> = {}): World {
-  return { accounts: ["mira"], asked: [], mine: [], hosts: {}, calls: [], reads: [], ...overrides };
+  return {
+    accounts: ["mira"],
+    asked: [],
+    mine: [],
+    hosts: {},
+    calls: [],
+    reads: [],
+    asleep: [],
+    ...overrides,
+  };
 }
 
 const threadId = (path: string) => `thr${path.replaceAll("/", "_")}`;
@@ -190,8 +214,14 @@ async function start(world: World) {
       },
     },
     experimental_callHostRpc: async ({ method, hostId, input }) => {
-      if (!world.hosts[hostId]!.online) throw new Error(`${method} reached a sleeping host`);
-      if (method === "forgeAccounts") return { ok: true, value: { accounts: [] } };
+      if (!world.hosts[hostId]!.online) {
+        world.asleep.push(method);
+        throw new Error(`${method} reached a sleeping host`);
+      }
+      if (method === "forgeAccounts")
+        return { ok: true, value: { accounts: world.hosts[hostId]!.accounts ?? [] } };
+      if (method === "forgeCall" && (input as { op?: string }).op !== "pr.read")
+        return { ok: true, value: { kind: "inbox", entries: [], pausedUntil: null } };
       if (method !== "workspace") throw new Error(`unexpected ${method}`);
       const { path, unwatched } = input as { path: string; unwatched?: true };
       world.reads.push({ hostId, path, unwatched: unwatched === true, at: Date.now() });
@@ -431,6 +461,156 @@ test("with little of the hourly limit left, background reads wait for its reset"
   expect(minutes(times(world, "inbox"), from)).toEqual([0, 40]);
 });
 
+test.each([
+  { resetAt: "soon" },
+  { resetAt: undefined as never },
+  { resetAt: "2027-06-01T00:00:00Z" },
+])(
+  "a reset time GitHub garbles ($resetAt) neither spins the loop nor stops it for longer than an hour",
+  async ({ resetAt }) => {
+    const world = makeWorld({ rateLimit: { remaining: 10, resetAt } });
+    const { startServices } = await start(world);
+    startServices();
+    await advance(3 * SECOND);
+    const first = times(world, "inbox").length;
+    expect(first).toBe(1);
+    await advance(HOUR + MINUTE);
+    expect(times(world, "inbox").length).toBeGreaterThan(1);
+    expect(times(world, "inbox").length).toBeLessThanOrEqual(31);
+  },
+);
+
+test("a paused account answers no other read until its reset", async () => {
+  const world = makeWorld({
+    mine: [pr(1)],
+    rateLimit: { remaining: 200, resetAt: "2026-12-27T12:40:00Z" },
+  });
+  const { startServices, behavior } = await start(world);
+  startServices();
+  await advance(MINUTE);
+  const reading = behavior().callRpc("refreshChange", { key: "gh:acme/api:acme:fix/1" });
+  await advance(SECOND);
+  await reading;
+  expect(times(world, "pr")).toEqual([]);
+});
+
+test("Retry reads the account from GitHub at once and keeps its back-off; a rate limit still holds", async () => {
+  const world = makeWorld({ inboxFails: { stderr: "error connecting to api.github.com" } });
+  const { startServices, behavior, inbox } = await start(world);
+  startServices();
+  await advance(16 * MINUTE);
+  const retry = async () => {
+    world.calls = [];
+    const done = behavior().callRpc("retryAccount", { login: "mira" });
+    await advance(SECOND);
+    await done;
+    return times(world, "inbox").length;
+  };
+  expect(await retry()).toBe(1);
+  expect(await retry()).toBe(1);
+  // Four failures in a row wait 16 minutes, however often Retry was pressed.
+  world.calls = [];
+  await advance(15 * MINUTE);
+  expect(times(world, "inbox")).toEqual([]);
+  await advance(2 * MINUTE);
+  expect(times(world, "inbox")).toHaveLength(1);
+  world.inboxFails = { stderr: "gh: API rate limit exceeded for user ID 1. (HTTP 403)" };
+  expect(await retry()).toBe(1);
+  // Refused a moment ago: GitHub is left alone.
+  expect(await retry()).toBe(0);
+  delete world.inboxFails;
+  await advance(MINUTE);
+  expect(await retry()).toBe(1);
+  expect((await inbox()).problem).toBeNull();
+});
+
+// ── One bad read holds up nothing else ─────────────────────────────────
+
+test("a pull request nobody can see any more is asked for on its own back-off and holds up no other", async () => {
+  const world = makeWorld({ mine: [pr(1), pr(2)] });
+  const { startServices, behavior } = await start(world);
+  startServices();
+  await advance(3 * MINUTE);
+  // Both leave the inbox at once; the first one's repository is gone for good.
+  world.unseen = [1];
+  for (const each of world.mine) each.state = "MERGED";
+  await advance(3 * MINUTE);
+  const key = "gh:acme/api:acme:fix/2";
+  const detail = (await behavior().callRpc("changeDetail", { keys: [key] })) as Record<string, any>;
+  expect(detail[key].row.state).toBe("merged");
+  world.asked = [pr(9)];
+  await advance(3 * MINUTE);
+  const news = "gh:acme/api:acme:fix/9";
+  expect(await behavior().callRpc("changeDetail", { keys: [news] })).toMatchObject({
+    [news]: { state: "change", head: "beef9" },
+  });
+  world.calls = [];
+  await advance(HOUR);
+  // Every five minutes at most: one call by number, one by branch.
+  expect(times(world, "pr").length).toBeLessThanOrEqual(26);
+  // Listed again, it is no longer one to look for by itself.
+  world.unseen = [];
+  world.mine[0]!.state = "OPEN";
+  await advance(10 * MINUTE);
+  world.calls = [];
+  await advance(HOUR);
+  expect(times(world, "pr")).toEqual([]);
+});
+
+test("reading one account's pull requests ahead holds up no other account's inbox", async () => {
+  let release = () => {};
+  const world = makeWorld({
+    accounts: ["mira", "work"],
+    mine: [pr(1)],
+    hold: new Promise<void>((resolve) => (release = resolve)),
+  });
+  const { startServices } = await start(world);
+  startServices();
+  await advance(8 * SECOND);
+  expect(times(world, "inbox", "work")).toHaveLength(1);
+  release();
+});
+
+test("a host that falls asleep is not asked who is signed in, and its account and rows stay listed", async () => {
+  const world = makeWorld({
+    accounts: [],
+    hosts: { mac: { online: true, checkouts: ["/srv/work-1"], accounts: ["home"] } },
+  });
+  const { startServices, behavior } = await start(world);
+  startServices();
+  await advance(3 * MINUTE);
+  const sources = async () => {
+    const answer = behavior().callRpc("pageSources", {});
+    await advance(SECOND);
+    return (await answer) as { accounts: { login: string }[] };
+  };
+  expect((await sources()).accounts).toMatchObject([{ login: "home" }]);
+  world.hosts.mac!.online = false;
+  await advance(20 * MINUTE);
+  await sources();
+  // A window that loads, and a Retry elsewhere that forgets what every machine said.
+  void behavior().callRpc("refreshThread", { threadId: threadId("/srv/work-1"), reprobe: true });
+  await advance(SECOND);
+  expect((await sources()).accounts).toMatchObject([{ login: "home" }]);
+  expect(world.asleep).toEqual([]);
+});
+
+test("reading ahead looks up a repository on no sleeping host", async () => {
+  const world = makeWorld({
+    hosts: { mac: { online: true, checkouts: ["/srv/work-1"], accounts: ["home"] } },
+  });
+  const { startServices } = await start(world);
+  startServices();
+  await advance(MINUTE);
+  world.hosts.mac!.online = false;
+  // The server's account lists it but cannot read it, so every host would be tried.
+  world.unseen = [7];
+  world.asked = [pr(7)];
+  await advance(10 * MINUTE);
+  expect(times(world, "pr").length).toBeGreaterThan(0);
+  expect(world.asleep).toEqual([]);
+});
+
 test("accounts are read in turn, at least five seconds apart, each on its own schedule", async () => {
   const world = makeWorld({ accounts: ["mira", "work", "third"] });
   const { startServices } = await start(world);
@@ -483,8 +663,11 @@ test("reloads neither read again at once nor add a reader, and a stop ends it", 
   const { startServices, reload } = await start(world);
   startServices();
   await advance(MINUTE);
+  const before = [times(world, "inbox").length, world.reads.length];
   let services = await reload();
   for (let n = 0; n < 4; n++) services = await reload();
+  await advance(10 * SECOND);
+  expect([times(world, "inbox").length, world.reads.length]).toEqual(before);
   world.calls = [];
   world.reads = [];
   await advance(20 * MINUTE);

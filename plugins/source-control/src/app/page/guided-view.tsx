@@ -84,7 +84,7 @@ import {
 } from "./files-view.tsx";
 import { revisionId, usePatchStore } from "./patches.ts";
 import { DescriptionSkeleton } from "./conversation-view.tsx";
-import { findingsByGroup, ReadingOrder } from "./reading-order.tsx";
+import { FEWEST_STEPS, findingsByGroup, ReadingOrder } from "./reading-order.tsx";
 import { ReviewBar } from "./review-bar.tsx";
 import { EmptyState } from "@bb-plugins/ui/empty-state";
 import { FieldError } from "@bb-plugins/ui/field";
@@ -736,7 +736,8 @@ class KeepReading extends Component<KeepProps> {
   override componentDidUpdate(previous: KeepProps, _state: unknown, place: Place | null): void {
     if (!place) return;
     // Still above the cards: no step of the new order is being read yet.
-    if (place.above && previous.order !== this.props.order) this.props.reading.set(null);
+    if (place.above && previous.order && previous.order !== this.props.order)
+      this.props.reading.set(null);
     const box = this.props.scroller.current;
     const rest = this.props.rest.current;
     const card = place.path ? this.props.column.cards.get(place.path) : undefined;
@@ -1102,8 +1103,7 @@ function GuidedColumnBody({
   error: string | null;
   onRetry: () => void;
 }) {
-  if (!hasFiles) return <FilesState answer={answer} error={error} retry={onRetry} />;
-  if (rows.length === 0) return <FilteredOut onReset={onReset} />;
+  // Around every state: a summary can arrive while the files load or a filter hides them all.
   return (
     <KeepReading
       order={order}
@@ -1114,26 +1114,32 @@ function GuidedColumnBody({
       column={column}
       scroller={scroller}
     >
-      {/* Intros and cards are siblings, so a regroup moves cards instead of remounting them. */}
-      <GuidedCards
-        changeKey={changeKey}
-        rows={rows}
-        resolved={resolved}
-        openState={openState}
-        viewed={viewed}
-        hasDraft={hasDraft}
-        store={store}
-        path={path}
-        line={line}
-        toggle={toggle}
-        byPath={byPath}
-        actions={actions}
-        head={head}
-        firstUnread={firstUnread}
-        phone={phone}
-        register={register}
-        more={Boolean(answer?.ok && answer.more)}
-      />
+      {!hasFiles ? (
+        <FilesState answer={answer} error={error} retry={onRetry} />
+      ) : rows.length === 0 ? (
+        <FilteredOut onReset={onReset} />
+      ) : (
+        // Intros and cards are siblings, so a regroup moves cards instead of remounting them.
+        <GuidedCards
+          changeKey={changeKey}
+          rows={rows}
+          resolved={resolved}
+          openState={openState}
+          viewed={viewed}
+          hasDraft={hasDraft}
+          store={store}
+          path={path}
+          line={line}
+          toggle={toggle}
+          byPath={byPath}
+          actions={actions}
+          head={head}
+          firstUnread={firstUnread}
+          phone={phone}
+          register={register}
+          more={Boolean(answer?.ok && answer.more)}
+        />
+      )}
     </KeepReading>
   );
 }
@@ -1273,7 +1279,10 @@ export function GuidedView({
             <div
               className={cx(
                 "flex min-w-0 flex-col gap-3 p-3 @lg/diff:p-4 @3xl/diff:px-6",
-                hasFiles && !phone && "pointer-coarse:ps-11",
+                hasFiles &&
+                  !phone &&
+                  resolved.groups.length >= FEWEST_STEPS &&
+                  "pointer-coarse:ps-11",
               )}
             >
               {resolved.summary ? <SummaryCard summary={resolved.summary} /> : null}

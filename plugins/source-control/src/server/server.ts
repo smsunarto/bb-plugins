@@ -168,6 +168,8 @@ function changeReadHandlers(runtime: Runtime, review: Changes["review"], dispose
     stackSummary: ({ key }) => review.stackSummary(key),
     refreshChange: ({ key }, context) =>
       runFireAndObserve(runtime, review.retry(key), context.experimental_signal, disposed),
+    retryAccount: ({ login }, context) =>
+      runFireAndObserve(runtime, review.retryAccount(login), context.experimental_signal, disposed),
     changeFiles: ({ key, revision }, context) =>
       runtime.run(review.files(key, revision), context.experimental_signal),
     changePatches: ({ key, revision, paths }, context) =>
@@ -781,10 +783,12 @@ export function createSourceControl(deps: SourceControlDeps) {
     const fork = (work: Parameters<Runtime["fork"]>[0]) => {
       if (!disposed) runtime.fork(work);
     };
+    const placements = createPlacements({ bb, store, now: deps.now });
     const sites = createForgeSites({
       serverExec: deps.serverExec,
       now: deps.now,
       host: forgeCalls(host),
+      connected: placements.connected,
     });
     const changes: Changes = createThreadChanges({
       bb,
@@ -831,7 +835,6 @@ export function createSourceControl(deps: SourceControlDeps) {
       now: deps.now,
       worktreeHost,
     });
-    const placements = createPlacements({ bb, store, now: deps.now });
     const moved = createMoved({
       bb,
       store,

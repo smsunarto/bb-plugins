@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/react
 import MarkdownIt from "markdown-it";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import {
+  deferred,
   makeChangeDetail,
   makeChangeFile,
   makeChangeReview,
@@ -12,6 +13,7 @@ import {
   makeReviewItem,
   mapKeys,
 } from "../../../test/builders.ts";
+import { CompactViewportOverrideProvider } from "@bb-plugins/ui/hooks/use-compact-viewport";
 import { installJsdomShims } from "../../../test/jsdom.ts";
 import {
   renderSourceControl,
@@ -178,6 +180,7 @@ const server = (extra: Partial<Server> = {}): Server => ({
   ...extra,
 });
 
+const FAILED = { kind: "failed" as const, site: "bb", detail: "boom" };
 const failedGuide = (detail: string, revision: string | null = HEAD): GuideView => ({
   ...EMPTY_GUIDE_VIEW,
   state: "failed",
@@ -199,6 +202,7 @@ const width = window.innerWidth;
 beforeEach(resetReviewStores);
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   Object.defineProperty(window, "innerWidth", { configurable: true, value: width });
 });
@@ -721,15 +725,64 @@ test("the floating reading order says where the reader is, lists every step and 
   expect(order.getAttribute("aria-label")).toBe("Reading order: step 2 of 3, The first caller");
 });
 
+/** jsdom has no PointerEvent: its events carry the pointer's type by hand. */
+const pointerOn =
+  (element: HTMLElement) => (type: "pointerover" | "pointerout", pointerType: string) => {
+    const event = new MouseEvent(type, { bubbles: true, relatedTarget: document.body });
+    Object.defineProperty(event, "pointerType", { value: pointerType });
+    act(() => void element.dispatchEvent(event));
+  };
+
+test("a press, a pick or closing the reading order ends the pointer's wait to open it", async () => {
+  const slot = render(threeSteps());
+  const order = await slot.findByTestId("sc-reading-order");
+  const pointer = pointerOn(order);
+  const list = () => slot.queryByTestId("sc-reading-order-list");
+  const closes = [
+    () => fireEvent.click(slot.getAllByTestId("sc-order-step")[1]!),
+    () => fireEvent.keyDown(list()!, { key: "Escape" }),
+  ];
+  for (const close of closes) {
+    pointer("pointerover", "mouse");
+    fireEvent.click(order);
+    close();
+    await act(() => new Promise((resolve) => setTimeout(resolve, 120)));
+    expect(list()).toBeNull();
+    pointer("pointerout", "mouse");
+  }
+});
+
+test("on a compact width a resting pointer opens no drawer", async () => {
+  const slot = render(threeSteps(), () => (
+    <CompactViewportOverrideProvider isCompactViewport>
+      <Guided />
+    </CompactViewportOverrideProvider>
+  ));
+  const order = await slot.findByTestId("sc-reading-order");
+  pointerOn(order)("pointerover", "mouse");
+  await act(() => new Promise((resolve) => setTimeout(resolve, 120)));
+  expect(order.getAttribute("aria-expanded")).toBe("false");
+});
+
+test("arrows with a modifier are left alone, and Up with no step focused goes to the last", async () => {
+  const slot = render(threeSteps());
+  const order = await slot.findByTestId("sc-reading-order");
+  pointerOn(order)("pointerover", "mouse");
+  const list = await slot.findByTestId("sc-reading-order-list");
+  const steps = within(list).getAllByTestId("sc-order-step");
+  for (const held of ["altKey", "ctrlKey", "metaKey", "shiftKey"]) {
+    // Not prevented: the key is still the browser's or bb's.
+    expect(fireEvent.keyDown(list, { key: "ArrowUp", [held]: true })).toBe(true);
+    expect(list.contains(document.activeElement)).toBe(false);
+  }
+  fireEvent.keyDown(list, { key: "ArrowUp" });
+  expect(document.activeElement).toBe(steps.at(-1));
+});
+
 test("the reading order opens under a resting pointer without taking focus, and a press keeps it", async () => {
   const slot = render(threeSteps());
   const order = await slot.findByTestId("sc-reading-order");
-  // jsdom has no PointerEvent: its events carry the pointer's type by hand.
-  const pointer = (type: "pointerover" | "pointerout", pointerType: string) => {
-    const event = new MouseEvent(type, { bubbles: true, relatedTarget: document.body });
-    Object.defineProperty(event, "pointerType", { value: pointerType });
-    act(() => void order.dispatchEvent(event));
-  };
+  const pointer = pointerOn(order);
   pointer("pointerover", "touch");
   await new Promise((resolve) => setTimeout(resolve, 120));
   expect(slot.queryByTestId("sc-reading-order-list")).toBeNull();
@@ -753,12 +806,68 @@ test("with fewer than three steps there is no reading order to float; every file
 
 test("bb's summary leads the page, above the description and the guide's state", async () => {
   const state = threeSteps();
+  state.description = "Fixes the helmet overlap.";
+  state.guide = { ...state.guide, state: "failed", phase: "failed", problem: FAILED };
   const slot = render(state);
   const summary = await slot.findByTestId("sc-guide-summary");
-  const cards = await slot.findByTestId("sc-guided-cards");
-  expect(summary.previousElementSibling).toBeNull();
-  expect(summary.compareDocumentPosition(cards)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+  await slot.findByTestId("sc-description");
+  await slot.findByTestId("sc-guided-cards");
+  const parts = ["sc-guide-summary", "sc-description", "sc-guide-status", "sc-guided-cards"];
+  const drawn = [...slot.container.querySelectorAll("[data-testid]")]
+    .map((element) => element.getAttribute("data-testid")!)
+    .filter((id) => parts.includes(id));
+  expect(drawn).toEqual(parts);
+  expect(summary.textContent).toContain("The risk is in the host client.");
 });
+
+test.each(["are read", "still load", "are all filtered out"])(
+  "a summary that arrives late, while the files %s, moves nothing being read",
+  async (files) => {
+    const state = server({
+      description: "Fixes the helmet overlap.",
+      files: [file("src/a.ts", 1)],
+    });
+    const viewed = files === "are all filtered out" ? [{ path: "src/a.ts", blob: blob(1) }] : [];
+    state.guide = { ...state.guide, viewed };
+    const answer = deferred<Awaited<ReturnType<Handlers["changeFiles"]>>>();
+    const slot = renderSourceControl(
+      Guided,
+      {},
+      {
+        ...handlers(state),
+        ...(files === "still load" ? { changeFiles: () => answer.promise } : {}),
+      },
+    );
+    const description = await slot.findByTestId("sc-description");
+    if (files !== "still load") await slot.findByTestId("sc-guided-cards");
+    if (files === "are all filtered out") {
+      fireEvent.keyDown(slot.getByRole("button", { name: "Diff options" }), { key: "Enter" });
+      fireEvent.click(await slot.findByText("Hide viewed files"));
+      await waitFor(() => expect(slot.queryByTestId("sc-file-card")).toBeNull());
+    }
+    const scroller = description.closest<HTMLElement>(".overflow-y-auto")!;
+    // jsdom lays nothing out: the summary is 100px tall, and the cards start 300px under the text.
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
+      function (this: HTMLElement) {
+        if (this === scroller) return new DOMRect(0, 0, 800, 600);
+        const summary = slot.queryByTestId("sc-guide-summary");
+        const under = summary && !summary.contains(this) && !this.contains(summary) ? 100 : 0;
+        const cards = this === description.parentElement?.lastElementChild ? 300 : 0;
+        return new DOMRect(0, under + cards - scroller.scrollTop, 800, 200);
+      },
+    );
+    scroller.scrollTop = 40;
+    const top = description.getBoundingClientRect().top;
+    state.guide = doneGuide(HEAD, { viewed });
+    // Settles only once the files, too, are read.
+    const settled = slot.experimental_invalidateRpc([guideTag(KEY)]);
+    await slot.findByTestId("sc-guide-summary");
+    expect(scroller.scrollTop).toBe(140);
+    expect(description.getBoundingClientRect().top).toBe(top);
+    answer.resolve({ ok: true, files: state.files, more: false });
+    await settled;
+  },
+);
 
 test("already-viewed files start collapsed with a review count badge and expand on click", async () => {
   const state = server({

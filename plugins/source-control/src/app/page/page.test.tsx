@@ -337,6 +337,24 @@ test("Retry on a host's line reads that host again, and says so until the read e
   await within(line).findByRole("button", { name: "Retry" });
 });
 
+test("Retry on an account's line has the server read GitHub again, and says so until it has", async () => {
+  const asked: unknown[] = [];
+  const done = deferred<{ ok: true }>();
+  let problem: SourceRows["problem"] = { kind: "failed", site: "GitHub", detail: "HTTP 502" };
+  const slot = render({
+    inbox: ({ keys }) => mapKeys(keys, { ...read([row("red")]), problem }),
+    retryAccount: (input) => (asked.push(input), done.promise),
+  });
+  const line = await slot.findByTestId("sc-source-problem");
+  fireEvent.click(within(line).getByRole("button", { name: "Retry" }));
+  const busy = await within(line).findByRole("button", { name: "Retrying…" });
+  expect(busy.hasAttribute("disabled")).toBe(true);
+  expect(asked).toEqual([{ login: "smsunarto" }]);
+  problem = null;
+  done.resolve({ ok: true });
+  await waitFor(() => expect(slot.queryByTestId("sc-source-problem")).toBeNull());
+});
+
 test("a hostChanges call that never answers blocks neither the inbox rows nor the page", async () => {
   const selected = row("scott/forge-host", { number: 482, title: "Selected change" });
   const slot = render(
@@ -941,6 +959,37 @@ test("the queue says nothing needs the reader only once every source has answere
   });
   expect(await queue.findByText("Nothing needs you")).toBeTruthy();
   expect(queue.queryByText("Still reading changes…")).toBeNull();
+});
+
+test("with one source failed and another still being read, the queue keeps its skeleton", async () => {
+  const host = deferred<Awaited<ReturnType<Handlers["hostChanges"]>>>();
+  const failed = { kind: "failed" as const, site: "GitHub", detail: "HTTP 502" };
+  const slot = render({
+    inbox: ({ keys }) => mapKeys(keys, { read: null, problem: failed }),
+    hostChanges: () => host.promise,
+  });
+  const queue = within(await slot.findByTestId("sc-review-queue"));
+  expect(await queue.findByText("Couldn’t read GitHub")).toBeTruthy();
+  expect(queue.getByLabelText("Loading changes")).toBeTruthy();
+  // The host has nothing, GitHub is not known: neither "nothing needs you" nor "no changes".
+  await act(async () => host.resolve({ "host-a": hostRead([]), "host-b": hostRead([]) }));
+  await waitFor(() => expect(queue.queryByLabelText("Loading changes")).toBeNull());
+  expect(queue.queryByText(/No open changes|Nothing needs you|No changes match/)).toBeNull();
+});
+
+test("a filter that matches nothing says so while a source is in trouble", async () => {
+  const problem = { kind: "failed" as const, site: "GitHub", detail: "HTTP 502" };
+  const slot = render({
+    inbox: ({ keys }) =>
+      mapKeys(keys, { ...read([row("red", { chips: [chip("failed")] })]), problem }),
+  });
+  const queue = within(await slot.findByTestId("sc-review-queue"));
+  await waitFor(() => expect(queueKeys(slot)).toHaveLength(1));
+  fireEvent.change(slot.getByRole("searchbox", { name: "Filter changes" }), {
+    target: { value: "nothing like it" },
+  });
+  expect(await queue.findByText("No changes match")).toBeTruthy();
+  expect(queue.getByText("GitHub couldn’t refresh")).toBeTruthy();
 });
 
 test("a source that couldn't refresh keeps its rows in the queue and can be retried there", async () => {

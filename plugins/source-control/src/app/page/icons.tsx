@@ -208,18 +208,13 @@ export function GitHubMark() {
 export function CheckIcon({
   outcome,
   size = 12,
-  decorative = false,
 }: {
   outcome: "passed" | "failed" | "pending" | "skipped";
   size?: number;
-  /** Decorative copies (such as next to a step label) stay hidden from assistive tech. */
-  decorative?: boolean;
 }) {
-  const a11y = (label: string) =>
-    decorative ? ({ "aria-hidden": true } as const) : ({ "aria-label": label } as const);
   if (outcome === "pending")
     return (
-      <svg width={size} height={size} viewBox="0 0 14 14" className="shrink-0" {...a11y("Running")}>
+      <svg width={size} height={size} viewBox="0 0 14 14" className="shrink-0" aria-label="Running">
         <circle
           cx="7"
           cy="7"
@@ -233,7 +228,7 @@ export function CheckIcon({
     );
   if (outcome === "failed")
     return (
-      <svg width={size} height={size} viewBox="0 0 14 14" className="shrink-0" {...a11y("Failed")}>
+      <svg width={size} height={size} viewBox="0 0 14 14" className="shrink-0" aria-label="Failed">
         <circle cx="7" cy="7" r="5.25" fill="none" stroke="var(--destructive)" strokeWidth="1.5" />
         <path
           d="M5 5L9 9M9 5L5 9"
@@ -250,7 +245,7 @@ export function CheckIcon({
       height={size}
       viewBox="0 0 14 14"
       className="shrink-0"
-      {...a11y(outcome === "skipped" ? "Skipped" : "Passed")}
+      aria-label={outcome === "skipped" ? "Skipped" : "Passed"}
     >
       <circle cx="7" cy="7" r="6" fill="var(--success)" />
       <path

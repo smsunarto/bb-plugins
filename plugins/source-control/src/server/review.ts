@@ -81,6 +81,7 @@ export function createReview(deps: {
     now: deps.now,
     due: change.forgeDue,
     readForge: change.readForge,
+    share: deps.share,
   });
   const fresh = createKeepFresh({
     store: deps.store,
@@ -88,15 +89,17 @@ export function createReview(deps: {
     accounts: sources.accounts,
     connected: deps.local.connected,
     probe: sources.probe,
-    prune: sources.pruneRemovedHosts,
+    prune: sources.pruneWhenDue,
     readInbox: (login, offline) =>
-      sources
-        .readInbox(login, offline)
-        .pipe(
-          Effect.tap(({ entries, gone, pausedUntil }) =>
-            entries && pausedUntil === null ? readAhead(login, entries, gone) : Effect.void,
-          ),
+      sources.readInbox(login, offline).pipe(
+        Effect.tap(({ entries, gone, pausedUntil }) =>
+          Effect.sync(() => {
+            // Not waited for, so it holds up no other account's inbox.
+            if (entries && pausedUntil === null)
+              deps.fork(Effect.ignore(readAhead(login, entries, gone)));
+          }),
         ),
+      ),
     readCheckout: (placement) =>
       deps.local.withCheckoutPermit(
         Effect.suspend(() =>
@@ -216,6 +219,7 @@ export function createReview(deps: {
     turnEnded: fresh.turnEnded,
     hostChanges: sources.hostChanges,
     retryHost: sources.retryHost,
+    retryAccount: fresh.retryAccount,
     checkoutHosts: sources.checkoutHosts,
     /** Whether a Review page is open, so any host's change signals bring a read. */
     isHostWatched: fresh.pageOpen,

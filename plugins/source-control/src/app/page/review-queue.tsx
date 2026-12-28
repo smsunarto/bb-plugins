@@ -288,6 +288,8 @@ function readState(sources: ChangeSources) {
       (!sources.sources && !sources.sourcesError) ||
       sources.states.some((state) => state.status === "pending"),
     trouble,
+    /** Whether any source was ever read, so its rows are known. */
+    read: sources.states.some((state) => state.at !== null),
     retrying: troubled.some((state) => sources.retrying.has(state.id)),
     retry: () => {
       if (sources.sourcesError) sources.retrySources();
@@ -300,15 +302,19 @@ function readState(sources: ChangeSources) {
 
 /**
  * What stands where the groups would. "Nothing needs you" is said only once
- * every source has answered: one still being read may need something.
+ * every source has answered: one still being read, or in trouble, may need something.
  */
 function nothingText(list: {
   hasRows: boolean;
+  read: boolean;
   pending: boolean;
+  trouble: string | null;
   searching: boolean;
   filtering: boolean;
 }): string | null {
-  if (!list.hasRows) return list.filtering ? "No changes match" : "No open changes";
+  if (!list.hasRows && list.filtering && list.read) return "No changes match";
+  if (list.trouble) return null;
+  if (!list.hasRows) return "No open changes";
   if (list.pending) return "Still reading changes…";
   // The matches are listed right below.
   return list.searching ? null : "Nothing needs you";
@@ -336,7 +342,9 @@ function ClearFilters() {
         <span className={LEAD}>
           <Icon name="X" aria-hidden className="size-3.5" />
         </span>
-        Clear filters
+        <span className="min-w-0 truncate" title="Clear filters">
+          Clear filters
+        </span>
       </button>
     </Item>
   );
@@ -384,7 +392,7 @@ export function ReviewQueue({ place }: { place: QueuePlace }) {
   useLayoutEffect(() => restore(list.current, scope, hasRows), [hasRows, scope, restore]);
   const { needs, rest } = useMemo(() => attention(order), [order]);
   const showRepo = useMemo(() => new Set(order.map((row) => row.repo)).size > 1, [order]);
-  const { pending, trouble, retry, retrying } = readState(sources);
+  const { pending, read, trouble, retry, retrying } = readState(sources);
   const searching = Boolean(query.trim());
   const filtering = searching || filter !== "all";
 
@@ -417,10 +425,12 @@ export function ReviewQueue({ place }: { place: QueuePlace }) {
             <Rows rows={rows} quiet={false} showRepo={showRepo} go={go} />
           </section>
         ))}
-        {needs.length === 0 && !trouble ? (
+        {needs.length === 0 ? (
           <NoNeeds
             hasRows={hasRows}
+            read={read}
             pending={pending}
+            trouble={trouble}
             searching={searching}
             filtering={filtering}
           />
