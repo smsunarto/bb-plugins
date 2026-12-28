@@ -4587,7 +4587,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
           assert.ok(group);
           return group;
         });
-        assert.equal(group.querySelector("button svg"), null);
+        assert.ok(!group.querySelector("button .gtd-host-lead, button .gtd-project-group-icon"));
         fireEvent.click(group.querySelector("button")!);
         const captain = row(view.slot, "hidden-root").parentElement!;
         const crew = row(view.slot, "ordinary").parentElement!;
@@ -4598,6 +4598,67 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
         assert.equal(local.querySelector(".gtd-host-lead"), null);
         assert.equal(captain.querySelector(".gtd-host-lead"), null);
         assert.ok(crew.querySelector(".gtd-host-lead + .gtd-thread-title"));
+      },
+    );
+
+    it.each([false, true])(
+      "counts the Shelved group folded and open, and draws its read Captains as hidden (compact %s)",
+      async (isCompactViewport) => {
+        const captain = (id: string, isUnread = false) =>
+          thread(id, { projectId: "proj_captains", originPluginId: "captain", isUnread });
+        const threads = [
+          captain("shown"),
+          captain("read"),
+          captain("unread", true),
+          captain("open"),
+          captain("grouped"),
+          thread("task", { projectId: "one" }),
+          thread("other", { projectId: "two" }),
+        ];
+        const hidden = ["read", "unread", "open"];
+        const view = mount(
+          { ...captainHostState(threads), plugins: CAPTAIN_RUNNING },
+          { isCompactViewport, activeThreadId: "open" },
+          "",
+          {
+            rpc: {
+              captains: async () => ({ ids: ["shown", "grouped", ...hidden] }),
+              hiddenCaptains: async () => ({ ids: hidden }),
+              needsYou: async () => ({ shown: 0, grouped: 0, read: 0, unread: 0, open: 0 }),
+              // A custom group's Captain draws under a header too, but nobody hid it.
+              listGroups: async () => ({
+                groups: [
+                  {
+                    id: "g",
+                    name: "Mine",
+                    icon: "Folder",
+                    threadIds: ["grouped"],
+                    collapsed: false,
+                    createdAt: 0,
+                    updatedAt: 0,
+                  },
+                ],
+              }),
+            } as never,
+          },
+        );
+        const toggle = await view.slot.findByRole("button", { name: "Shelved, 3 Captains" });
+        assert.equal(toggle.textContent, "Shelved3");
+        assert.equal(toggle.getAttribute("aria-expanded"), "false");
+        assert.equal(view.slot.container.querySelector('[data-sidebar-thread-id="read"]'), null);
+        fireEvent.click(toggle);
+        assert.equal(toggle.getAttribute("aria-expanded"), "true");
+        assert.equal(toggle.textContent, "Shelved3");
+        const dimmed = (id: string) =>
+          row(view.slot, id)
+            .parentElement!.querySelector(".gtd-thread-title")!
+            .classList.contains("text-subtle-foreground");
+        assert.equal(dimmed("read"), true);
+        for (const id of ["shown", "unread", "open", "grouped"])
+          assert.equal(dimmed(id), false, id);
+        view.setGrouping(false);
+        assert.equal(dimmed("read"), true);
+        assert.equal(dimmed("shown"), false);
       },
     );
 

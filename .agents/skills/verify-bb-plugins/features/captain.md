@@ -119,7 +119,7 @@ Drive, in this order. Asks are `a1` to `a5` on a fresh instance; after an earlie
   - `ab find role button click --name "Start Captain"` shows `Name the Captain.` and `Pick at least one repo.`
   - Fill `Name` with `verify-captain`, check `verify-alpha` and start again: the live Captain's thread opens, and no second one starts.
 - **Sidebar (`captain-sidebar`).** `ab focus "[data-gtd-row=\"$C\"] a[data-sidebar-thread-id]"`, `ab press Shift+F10`, `ab snapshot -i -c -s '[role=menu]'`: `Settle` and `Snooze until tomorrow` are disabled with `Captain threads stay open`, and there is no `Adopt into Captain…`. Press `Escape`.
-  - `menu "$C" Hide` leaves `Shelved group, 1 Captain` on the Captains shelf. Click it, then `menu "$C" Unhide` brings the row back.
+  - `menu "$C" Hide` leaves `Shelved, 1 Captain` on the Captains shelf. Click it, then `menu "$C" Unhide` brings the row back.
 - **Not a Captain.** Open `"$URL/threads/$B1"`: `$B`, `$O` and `[data-captain-empty]` match nothing, and the side panel has no `Show overview panel`.
 - **Banner, empty (`captain-banner`).** Open `"$URL/threads/$C"` and `ab wait '[data-captain-empty]'`: it reads `All clear` with an `Overview` icon.
 - **Lone ask, then answer (`captain-answer`).**
