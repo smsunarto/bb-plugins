@@ -393,7 +393,7 @@ const metaKey = (threadId: string, pluginId: string) => `${threadId} ${pluginId}
 const hostBox = <T>(value: T[] | null) => ({ value, byHost: {} as Record<string, T[] | null> });
 
 function createFakeHostState(opt: FakeOptions, root: string) {
-  let [clock, serial] = [1_000, 0];
+  let [clock, serial, tick] = [1_000, 0, 0];
   return {
     int: {
       opt,
@@ -411,8 +411,10 @@ function createFakeHostState(opt: FakeOptions, root: string) {
     root,
     storageRoot: join(root, "thread-storage"),
     captainsDir: join(root, "Captains"),
-    now: () => clock,
+    now: () => (clock += tick),
     setNow: (at: number) => void (clock = at),
+    /** From now on each read of the clock moves it on, as a real one does; it is frozen else. */
+    runClock: () => void (tick = 5),
     tasks: {
       projects: structuredClone(opt.teams ?? DEFAULT_TEAMS),
       calls: [] as { method: string; input: unknown }[],
@@ -432,6 +434,10 @@ function createFakeHostState(opt: FakeOptions, root: string) {
     spawn: {
       mode: "ok" as "ok" | "refuse",
       error: null as Error | null,
+      /** Crew threads asked for, counted across plugin reloads. */
+      asked: 0,
+      /** Runs before bb creates a crew thread, as its server's own checks do. */
+      beforeCreate: undefined as (() => Promise<void> | void) | undefined,
       onSpawn: undefined as ((threadId: string) => Promise<void> | void) | undefined,
     },
     pushes: [] as { method: string; input: unknown }[],
@@ -1007,8 +1013,10 @@ function createThreadsLifecycleSdk(s: FakeHostState): FakeSdk["threads"] {
     spawn: async (rawArgs) => {
       const args = rawArgs as SpawnArgs;
       const isCrew = !(args.pluginMetadata as Rec | undefined)?.["captain"];
+      if (isCrew) s.spawn.asked++;
       if (isCrew && s.spawn.mode === "refuse")
-        throw s.spawn.error ?? new Error("spawn refused: model not available");
+        throw s.spawn.error ?? httpError("spawn refused: model not available", 422);
+      if (isCrew) await s.spawn.beforeCreate?.();
       const thread = makeSpawnedThread(args, isCrew, s.int.next(), s.now());
       s.threads.set(thread.id, thread);
       if (args.pluginMetadata !== undefined)

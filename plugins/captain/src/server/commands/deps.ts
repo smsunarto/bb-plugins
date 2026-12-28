@@ -38,6 +38,8 @@ export type CommandDeps = {
   captainsDir: string;
   /** Run the background check soon, such as after a failed answer send; never waits for it. */
   wakeCheck: () => void;
+  /** How long dispatch waits for bb to create a thread; tests shorten it. */
+  spawnDeadlineMs?: number | undefined;
   /** Serializes starts on one task across `dispatch` and the rate-limit fallback. */
   taskGuard: TaskGuard;
   /** Scheduled messages to a Captain, scheduled by bb Automations. */
