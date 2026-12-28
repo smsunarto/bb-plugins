@@ -5,7 +5,9 @@
  *
  * - Visibility comes from `linkedIssue`, bb's own record of the session
  *   (no Linear call), so a thread without a link never shows or reserves a
- *   row, and one with a link shows its identifier and title at once.
+ *   row, and one with a link shows its identifier and title at once. Until
+ *   that record is read, the card holds the row's place only for threads that
+ *   Linear started or that had an issue the last time this browser looked.
  * - The state comes from `issueState`, read from Linear and cached by the
  *   server. It sits in a slot of one fixed width whether it is loading,
  *   loaded or unavailable, so nothing beside it moves when it changes. A
@@ -16,7 +18,9 @@
  */
 import {
   experimental_ThreadContextCardRow as ThreadContextCardRow,
+  experimental_usePluginId,
   experimental_useRpcQuery,
+  experimental_useThread as useThread,
   type ExperimentalThreadContextCardProps,
   type ExperimentalThreadContextSegmentInput,
   type ExperimentalThreadContextSegmentProps,
@@ -26,7 +30,7 @@ import { Icon } from "@bb-plugins/ui/icon";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { StatusDot } from "@bb-plugins/ui/status-dot";
 import { cn } from "@bb-plugins/ui/utils";
-import { useId } from "react";
+import { useEffect, useId, useMemo } from "react";
 import { contract, type IssueStateRead, type LinkedIssue } from "../shared/contract.ts";
 
 export const ISSUE_ICON = "linear-agent/issue";
@@ -54,8 +58,35 @@ const HOLLOW: Record<Tone, string> = {
   success: "ring-success",
 };
 
-export function useLinkedIssue(threadId: string): LinkedIssue | undefined {
-  return experimental_useRpcQuery({ contract, method: "linkedIssue", input: { threadId } }).data;
+function useLinkedIssue(threadId: string) {
+  return experimental_useRpcQuery({ contract, method: "linkedIssue", input: { threadId } });
+}
+
+/** Threads last seen with an issue, newest first. */
+const LINKED_KEY = "linear-agent:linked-threads";
+const MAX_LINKED = 200;
+
+function linkedThreads(): string[] {
+  try {
+    const stored: unknown = JSON.parse(localStorage.getItem(LINKED_KEY) ?? "[]");
+    return Array.isArray(stored) ? stored.filter((id) => typeof id === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+function rememberLinked(threadId: string, linked: boolean): void {
+  const known = linkedThreads();
+  if (known.includes(threadId) === linked) return;
+  const others = known.filter((id) => id !== threadId);
+  try {
+    localStorage.setItem(
+      LINKED_KEY,
+      JSON.stringify(linked ? [threadId, ...others].slice(0, MAX_LINKED) : others),
+    );
+  } catch {
+    // Without storage, only threads Linear started hold the row's place.
+  }
 }
 
 function useIssueState(threadId: string, enabled: boolean) {
@@ -71,13 +102,14 @@ type StateView =
   | { kind: "unavailable"; reason: string };
 
 /**
- * The slot's view. The RPC failing (`query.error` before any value) and
+ * The slot's view. With no state to show, a read in flight shows the
+ * placeholder, also when it retries a failure. The RPC failing (`query.error` before any value) and
  * Linear failing with no earlier state both read as unavailable, with a
- * retry; only a read in flight shows the placeholder. A state kept from an
+ * retry. A state kept from an
  * earlier read reads as stale when the latest read failed, in Linear or in
  * the RPC itself.
  */
-export function stateView(query: Pick<StateQuery, "data" | "error" | "isLoading">): StateView {
+export function stateView(query: Pick<StateQuery, "data" | "error" | "isFetching">): StateView {
   const read = query.data;
   if (read?.state != null) {
     // The query keeps its last value when a refresh fails: that value is stale now.
@@ -89,10 +121,9 @@ export function stateView(query: Pick<StateQuery, "data" | "error" | "isLoading"
     }
     return { kind: "state", read: { ...read, state: read.state } };
   }
+  if (query.isFetching) return { kind: "loading" };
   if (read !== undefined && read.error !== null) return { kind: "unavailable", reason: read.error };
-  if (query.error !== null && !query.isLoading) {
-    return { kind: "unavailable", reason: query.error.message };
-  }
+  if (query.error !== null) return { kind: "unavailable", reason: query.error.message };
   return { kind: "loading" };
 }
 
@@ -113,7 +144,7 @@ const COMPACT_RETRY = "max-md:w-11 max-md:mx-0 max-md:justify-center";
 export function useLinkedIssueVisible({
   threadId,
 }: ExperimentalThreadContextSegmentInput): boolean {
-  return useLinkedIssue(threadId) != null;
+  return useLinkedIssue(threadId).data != null;
 }
 
 /** The state in the fixed-width slot: "In Progress", or the placeholder while it loads. */
@@ -167,11 +198,13 @@ export function IssueStateLabel({
 
 /** Reads the state again; stands in the state slot when it could not be read. */
 function RetryState({
+  label = "Issue state unavailable; read it again",
   reason,
   onRetry,
   className,
   iconBelowMd = false,
 }: {
+  label?: string;
   reason: string;
   onRetry: () => void;
   className?: string;
@@ -183,8 +216,8 @@ function RetryState({
       type="button"
       data-bb-plugin="linear-agent"
       data-testid="linear-issue-state-retry"
-      title={`State unavailable: ${reason}`}
-      aria-label="Issue state unavailable; read it again"
+      title={reason}
+      aria-label={label}
       onClick={onRetry}
       className={cn(
         STATE_SLOT,
@@ -214,12 +247,68 @@ function IssueIdentifier({ identifier }: { identifier: string }) {
   );
 }
 
+/**
+ * The row's place in the card before bb's record of the issue is read, or once that read failed.
+ * Only for a thread that Linear started or that had an issue when last seen.
+ */
+function UnreadIssueRow({
+  threadId,
+  error,
+  onRetry,
+}: {
+  threadId: string;
+  error: Error | null;
+  onRetry: () => void;
+}) {
+  const pluginId = experimental_usePluginId();
+  const { thread } = useThread(threadId);
+  const remembered = useMemo(() => linkedThreads().includes(threadId), [threadId]);
+  if (!remembered && thread?.originPluginId !== pluginId) return null;
+  return (
+    <ThreadContextCardRow
+      leading={<Icon name={ISSUE_ICON} className="size-4" aria-hidden />}
+      label={
+        <span data-bb-plugin="linear-agent" className="block min-w-0 truncate">
+          {error === null ? (
+            <Skeleton
+              className="inline-block h-3 w-32 max-w-full align-middle"
+              aria-label="Loading the Linear issue"
+            />
+          ) : (
+            <span className="text-muted-foreground">Linear issue unavailable</span>
+          )}
+        </span>
+      }
+      title={error?.message}
+      action={
+        error === null ? undefined : (
+          <RetryState
+            label="Linear issue unavailable; read it again"
+            reason={error.message}
+            onRetry={onRetry}
+          />
+        )
+      }
+    />
+  );
+}
+
 /** The context card's row: identifier and title, the state at the end; opens Linear. */
 export function LinkedIssueRow({ threadId }: ExperimentalThreadContextCardProps) {
-  const issue = useLinkedIssue(threadId);
+  const link = useLinkedIssue(threadId);
+  const issue = link.data;
+  const linked = issue === undefined ? undefined : issue !== null;
+  useEffect(() => {
+    if (linked !== undefined) rememberLinked(threadId, linked);
+  }, [threadId, linked]);
   const state = useIssueState(threadId, issue != null);
   const navigate = useBbNavigate();
-  if (issue == null) return null;
+  if (issue === undefined) {
+    return (
+      <UnreadIssueRow threadId={threadId} error={link.error} onRetry={() => void link.refetch()} />
+    );
+  }
+  if (issue === null) return null;
   const view = stateView(state);
   return (
     <ThreadContextCardRow
@@ -262,7 +351,7 @@ export function LinkedIssueRow({ threadId }: ExperimentalThreadContextCardProps)
  * every control is 44 px tall wherever the pointer is coarse.
  */
 export function LinkedIssueSummary({ threadId, segments }: ExperimentalThreadContextSegmentProps) {
-  const issue = useLinkedIssue(threadId);
+  const issue = useLinkedIssue(threadId).data;
   const state = useIssueState(threadId, issue != null);
   const navigate = useBbNavigate();
   const describedBy = useId();

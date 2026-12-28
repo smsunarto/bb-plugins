@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   experimental_PermissionModePicker as PermissionModePicker,
   experimental_ProviderModelPicker as ProviderModelPicker,
@@ -10,6 +10,7 @@ import type { ThreadRequest } from "./lib/types";
 import { missingAgentSettings } from "./lib/rule-draft";
 import { Button } from "@bb-plugins/ui/button";
 import { Label } from "@bb-plugins/ui/label";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
 import {
   Select,
   SelectContent,
@@ -76,13 +77,18 @@ function describeTarget(environment: unknown) {
 /** What the section is set to, and what it still needs. */
 function AgentSummary({
   value,
-  targetLabel,
+  target,
+  loadingMachine,
+  loadingDefaults,
   missing,
   error,
   errorId,
 }: {
   value: ThreadRequest;
-  targetLabel: string;
+  target: string;
+  loadingMachine: boolean;
+  /** The project's saved model is on its way, so its absence says nothing yet. */
+  loadingDefaults: boolean;
   missing: readonly string[];
   error: string | undefined;
   errorId: string;
@@ -92,17 +98,30 @@ function AgentSummary({
     : "No model chosen.";
   return (
     <div className="flex min-w-0 flex-col gap-1 text-xs text-muted-foreground">
-      <p className="truncate" title={model}>
-        {model}
-      </p>
-      <p className="truncate" title={targetLabel}>
-        {targetLabel}
-      </p>
+      {loadingDefaults ? (
+        <Skeleton className="h-4 w-48" aria-label="Loading the project's model" />
+      ) : (
+        <p className="truncate" title={model}>
+          {model}
+        </p>
+      )}
+      <div className="truncate" title={target}>
+        {target}
+        {loadingMachine ? (
+          <>
+            {" · "}
+            <Skeleton
+              className="inline-block h-3 w-20 align-middle"
+              aria-label="Loading the machine's name"
+            />
+          </>
+        ) : null}
+      </div>
       {error !== undefined ? (
         <p id={errorId} className="text-destructive-text">
           {error}
         </p>
-      ) : missing.length > 0 ? (
+      ) : missing.length > 0 && !loadingDefaults ? (
         <p className="text-warning-text">Not set: choose a {missing.join(", ")}.</p>
       ) : null}
     </div>
@@ -138,55 +157,87 @@ function machineName(machines: Machines, hostId: string, fallback: string): stri
   return machines.find((machine) => machine.id === hostId)?.name ?? fallback;
 }
 
-/** A host target names its machine, so two machines' worktrees read apart. */
-function labelTarget(routing: Routing, label: string, machines: Machines): string {
-  if (routing?.kind !== "host" || !["Fresh worktree", "Saved folder"].includes(label)) return label;
-  return `${label} · ${machineName(machines, routing.hostId, "Selected machine")}`;
+/** The machine a target's label must name, so two machines' worktrees read apart. */
+function labelledMachine(routing: Routing, label: string): string | null {
+  return routing?.kind === "host" && ["Fresh worktree", "Saved folder"].includes(label)
+    ? routing.hostId
+    : null;
 }
 
-/** Machines and projects, loaded each time the section opens. */
-function usePickerData(editing: boolean) {
-  const sdk = useSdk();
-  const [machines, setMachines] = useState<Machines>([]);
-  const [projects, setProjects] = useState<Projects>([]);
-  const [error, setError] = useState<string | null>(null);
+/**
+ * One list from bb, read when first wanted and again for each new `attempt`.
+ * `items` is undefined until the first answer and stays through later reads.
+ */
+function useList<Items>(
+  wanted: boolean,
+  attempt: number,
+  read: (signal: AbortSignal) => Promise<Items>,
+) {
+  const [items, setItems] = useState<Items>();
+  // Naming the attempt that failed lets the next one start without its failure.
+  const [failedAttempt, setFailedAttempt] = useState<number | null>(null);
 
   useEffect(() => {
-    if (!editing) return;
+    if (!wanted) return;
     const controller = new AbortController();
-    void sdk.hosts
-      .list({ signal: controller.signal })
-      .then((items) => {
-        if (!controller.signal.aborted) setMachines(items);
-        return items;
-      })
-      .catch(() => undefined);
-    void sdk.projects
-      .list({ includePersonal: true, signal: controller.signal })
-      .then((items) => {
-        if (!controller.signal.aborted) setProjects(items);
-        return items;
-      })
-      .catch(() => {
-        if (!controller.signal.aborted)
-          setError("Could not load projects. Close and reopen agent settings to retry.");
-      });
+    void read(controller.signal).then(
+      (answer) => {
+        if (controller.signal.aborted) return undefined;
+        setItems(answer);
+        return setFailedAttempt(null);
+      },
+      () => {
+        if (!controller.signal.aborted) setFailedAttempt(attempt);
+      },
+    );
     return () => controller.abort();
-  }, [sdk, editing]);
+  }, [wanted, read, attempt]);
 
-  return { machines, projects, error, setError };
+  return { items, failed: failedAttempt === attempt };
+}
+
+const NO_MACHINES: Machines = [];
+const NO_PROJECTS: Projects = [];
+
+/** Machines and projects for the open section, and machines for a summary that names one. */
+function usePickerData(editing: boolean, namesMachine: boolean) {
+  const sdk = useSdk();
+  const [attempt, setAttempt] = useState(0);
+  const [wasEditing, setWasEditing] = useState(editing);
+  // Opening the section reads both lists again. Closing it reads nothing.
+  if (editing !== wasEditing) {
+    setWasEditing(editing);
+    if (editing) setAttempt(attempt + 1);
+  }
+  const machines = useList(
+    editing || namesMachine,
+    attempt,
+    useCallback((signal: AbortSignal) => sdk.hosts.list({ signal }), [sdk]),
+  );
+  const projects = useList(
+    editing,
+    attempt,
+    useCallback(
+      (signal: AbortSignal) => sdk.projects.list({ includePersonal: true, signal }),
+      [sdk],
+    ),
+  );
+  return {
+    // Undefined only while loading: after a failure the labels fall back to what the rule saved.
+    machines: machines.items ?? (machines.failed ? NO_MACHINES : undefined),
+    projects: projects.items ?? (projects.failed ? NO_PROJECTS : undefined),
+    failed: projects.failed ? "projects" : machines.failed ? "machines" : null,
+    retry: () => setAttempt((current) => current + 1),
+  };
 }
 
 /**
  * Choosing a project clears its folder and model, then fills in the project's
  * agent defaults. A later project or folder choice discards a slower answer.
  */
-function useProjectDefaults(
-  value: ThreadRequest,
-  onChange: (value: ThreadRequest) => void,
-  setError: (error: string | null) => void,
-) {
+function useProjectDefaults(value: ThreadRequest, onChange: (value: ThreadRequest) => void) {
   const sdk = useSdk();
+  const [error, setError] = useState<string | null>(null);
   const [loadingDefaults, setLoadingDefaults] = useState(false);
   const generation = useRef(0);
 
@@ -233,7 +284,18 @@ function useProjectDefaults(
     setLoadingDefaults(false);
   }
 
-  return { loadingDefaults, changeProject, cancelDefaults };
+  return { loadingDefaults, error, changeProject, cancelDefaults };
+}
+
+/** Rows held open in a menu whose options are still loading. */
+function LoadingOptions({ label }: { label: string }) {
+  return (
+    <output className="flex flex-col gap-3 px-2 py-2">
+      <span className="sr-only">{label}</span>
+      <Skeleton className="h-4 w-40" />
+      <Skeleton className="h-4 w-32" />
+    </output>
+  );
 }
 
 function ProjectField({
@@ -246,14 +308,15 @@ function ProjectField({
 }: {
   fieldId: string;
   value: ThreadRequest;
-  projects: Projects;
+  projects: Projects | undefined;
   validationError: string | undefined;
   errorId: string;
   onSelect: (projectId: string) => void;
 }) {
-  const projectName = projects.find((item) => item.id === value.projectId)?.name ?? value.projectId;
   const savedElsewhere =
-    Boolean(value.projectId) && !projects.some((item) => item.id === value.projectId);
+    projects !== undefined &&
+    Boolean(value.projectId) &&
+    !projects.some((item) => item.id === value.projectId);
   return (
     <div className="flex min-w-0 flex-col gap-1">
       <Label htmlFor={`${fieldId}-project`} className="text-xs font-medium">
@@ -266,14 +329,21 @@ function ProjectField({
           aria-invalid={validationError !== undefined && !value.projectId}
           aria-describedby={validationError === undefined ? undefined : errorId}
         >
-          <SelectValue placeholder="Choose a project" />
+          {projects === undefined && value.projectId ? (
+            <SelectValue>
+              <Skeleton className="h-4 w-32" aria-label="Loading the project's name" />
+            </SelectValue>
+          ) : (
+            <SelectValue placeholder="Choose a project" />
+          )}
         </SelectTrigger>
         <SelectContent>
           <SelectGroup>
             {savedElsewhere ? (
-              <SelectItem value={value.projectId}>{projectName} (saved)</SelectItem>
+              <SelectItem value={value.projectId}>{value.projectId} (saved)</SelectItem>
             ) : null}
-            {projects.map((item) => (
+            {projects === undefined ? <LoadingOptions label="Loading projects" /> : null}
+            {projects?.map((item) => (
               <SelectItem key={item.id} value={item.id}>
                 {item.name}
               </SelectItem>
@@ -288,15 +358,16 @@ function ProjectField({
 function FolderField({
   fieldId,
   disabled,
-  targetLabel,
+  target,
   hosts,
   machines,
   onPickHost,
 }: {
   fieldId: string;
   disabled: boolean;
-  targetLabel: string;
-  hosts: readonly string[];
+  target: string;
+  /** Undefined while the lists the choices come from are loading. */
+  hosts: readonly string[] | undefined;
   machines: Machines;
   onPickHost: (hostId: string) => void;
 }) {
@@ -317,8 +388,9 @@ function FolderField({
         </SelectTrigger>
         <SelectContent>
           <SelectGroup>
-            <SelectItem value="saved">{targetLabel}</SelectItem>
-            {hosts.map((hostId) => (
+            <SelectItem value="saved">{target}</SelectItem>
+            {hosts === undefined ? <LoadingOptions label="Loading folders" /> : null}
+            {hosts?.map((hostId) => (
               <SelectItem key={hostId} value={hostId}>
                 Fresh worktree · {machineName(machines, hostId, "Saved project machine")}
               </SelectItem>
@@ -388,6 +460,42 @@ function AgentPickers({
   );
 }
 
+/** Where a rule's threads run, with the machine once its name has loaded. */
+function targetName(label: string, machineId: string | null, machines: Machines | undefined) {
+  return machineId === null || machines === undefined
+    ? label
+    : `${label} · ${machineName(machines, machineId, "Selected machine")}`;
+}
+
+/** Machines a rule's threads can run on: where the project is, or any for a personal one. */
+function projectHosts(project: Projects[number] | undefined, machines: Machines): string[] {
+  const hosts = new Set(project?.sources.map((source) => source.hostId));
+  return project?.kind === "personal" ? [...hosts, ...machines.map((item) => item.id)] : [...hosts];
+}
+
+function ListFailure({ failed, onRetry }: { failed: string | null; onRetry: () => void }) {
+  if (failed === null) return null;
+  return (
+    <div
+      role="alert"
+      className="flex items-center justify-between gap-2 text-xs text-destructive-text"
+    >
+      <span className="min-w-0 truncate" title={`Could not load ${failed}.`}>
+        Could not load {failed}.
+      </span>
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        className="max-md:min-h-11 pointer-coarse:min-h-11"
+        onClick={onRetry}
+      >
+        Retry
+      </Button>
+    </div>
+  );
+}
+
 /**
  * The rule's agent settings. The caller owns whether the section is open, so the
  * choice survives bb remounting the panel, and owns the save-time `error`.
@@ -414,17 +522,15 @@ export function ExecutionSettings({
   onChange: (value: ThreadRequest) => void;
 }) {
   const onChange = (next: ThreadRequest) => emit(withoutUndefined(next));
-  const { machines, projects, error, setError } = usePickerData(editing);
-  const { loadingDefaults, changeProject, cancelDefaults } = useProjectDefaults(
+  const { routing, label } = describeTarget(value.environment);
+  const machineId = labelledMachine(routing, label);
+  const { machines, projects, failed, retry } = usePickerData(editing, machineId !== null);
+  const { loadingDefaults, error, changeProject, cancelDefaults } = useProjectDefaults(
     value,
     onChange,
-    setError,
   );
-  const { routing, label } = describeTarget(value.environment);
-  const targetLabel = labelTarget(routing, label, machines);
-  const project = projects.find((item) => item.id === value.projectId);
-  const hosts = [...new Set(project?.sources.map((source) => source.hostId) ?? [])];
-  if (project?.kind === "personal") hosts.push(...machines.map((machine) => machine.id));
+  const target = targetName(label, machineId, machines);
+  const project = projects?.find((item) => item.id === value.projectId);
 
   function pickHost(hostId: string) {
     cancelDefaults();
@@ -452,7 +558,9 @@ export function ExecutionSettings({
       </div>
       <AgentSummary
         value={value}
-        targetLabel={targetLabel}
+        target={target}
+        loadingMachine={machineId !== null && machines === undefined}
+        loadingDefaults={loadingDefaults}
         missing={missingAgentSettings(value, savedRequest)}
         error={validationError}
         errorId={errorId}
@@ -471,9 +579,9 @@ export function ExecutionSettings({
             <FolderField
               fieldId={fieldId}
               disabled={!value.projectId}
-              targetLabel={targetLabel}
-              hosts={hosts}
-              machines={machines}
+              target={target}
+              hosts={projects && machines ? projectHosts(project, machines) : undefined}
+              machines={machines ?? NO_MACHINES}
               onPickHost={pickHost}
             />
           </div>
@@ -488,6 +596,7 @@ export function ExecutionSettings({
             disabled={loadingDefaults || !value.projectId || !routing}
             onChange={onChange}
           />
+          <ListFailure failed={failed} onRetry={retry} />
           {error ? (
             <p role="alert" className="text-xs text-destructive-text">
               {error}

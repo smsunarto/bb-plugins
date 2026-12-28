@@ -48,6 +48,7 @@
     "zod": "^4.6.5"
   },
   "devDependencies": {
+    "@bb-plugins/testing": "workspace:*",
     "@get-bb/plugin-sdk": "0.6.255",
     "@testing-library/react": "16.3.2",
     "@types/better-sqlite3": "^7.6.12",

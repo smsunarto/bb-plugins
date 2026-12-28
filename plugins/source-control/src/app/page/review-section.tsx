@@ -1,5 +1,5 @@
 /**
- * The rail's Review section (board A): every finding and comment on the
+ * The Review section of a Change's details (`details.tsx`, board A): every finding and comment on the
  * Change, grouped by author, each with the checkbox the diff's annotation
  * and the thread tab's card share.
  */
@@ -17,6 +17,7 @@ import {
   type ItemGroup,
   type ReviewItem,
 } from "../../core/items.ts";
+import type { ShipStep } from "../../core/status.ts";
 import { cx, plural, shortAge } from "../format.ts";
 import { useChangeReview, useReviewActions } from "../review-data.ts";
 import {
@@ -404,9 +405,15 @@ function ItemGroups({
   });
 }
 
-/** "2 being fixed · 2 findings · 2 comments" (board A4): items being fixed count apart. */
-function railCounts(fixing: number, rest: readonly ReviewItem[]): string {
-  return [fixing > 0 ? `${fixing} being fixed` : null, countLabel(rest) || null]
+/** GitHub's review decision as its ship step words it: "Changes requested", "Approved", "1 approved". */
+function decisionLabel(step: ShipStep | null): string | null {
+  if (step?.state === "failed" || step?.state === "done") return step.label;
+  return step?.detail[0]?.text ?? null;
+}
+
+/** "Approved · 2 being fixed · 2 findings" (board A4): items being fixed count apart. */
+function railCounts(decision: string | null, fixing: number, rest: readonly ReviewItem[]): string {
+  return [decision, fixing > 0 ? `${fixing} being fixed` : null, countLabel(rest) || null]
     .filter(Boolean)
     .join(" · ");
 }
@@ -515,7 +522,7 @@ function ReviewHeading({
     <div
       className={cx(
         "flex min-w-0 items-center gap-2 pb-2",
-        !inline && "sticky top-0 z-10 bg-background",
+        !inline && "sticky top-0 z-10 bg-sidebar",
       )}
     >
       <h2 className={SECTION_LABEL_CLASS}>Review</h2>
@@ -534,9 +541,12 @@ export const ReviewSection = memo(function ReviewSection({
   changeKey,
   repo,
   number,
+  decision,
   onReveal,
 }: {
   changeKey: ChangeKey;
+  /** The Change's approval step. */
+  decision: ShipStep | null;
   onReveal?: () => void;
   /** "owner/name" and the pull request's number, for SlopCop's run; number null without one. */
   repo: string;
@@ -564,7 +574,7 @@ export const ReviewSection = memo(function ReviewSection({
   );
   // Items being fixed have no checkbox: they count apart, and Select all leaves them.
   const all = stable.items.filter((item) => !stable.fixing.has(item.id));
-  const counts = railCounts(stable.items.length - all.length, all);
+  const counts = railCounts(decisionLabel(decision), stable.items.length - all.length, all);
   const batch = latestBatch(stable.batches);
   const slopCopStatus =
     slopCopIn && slopCop ? <SlopCopStatus input={slopCopIn} state={slopCop} /> : null;

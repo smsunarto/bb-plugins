@@ -199,6 +199,12 @@ export const sourceControlContract = defineRpcContract({
       .strict(),
     output: forgeResultSchema,
   },
+  reviewPageOpen: {
+    experimental_description:
+      "Says nothing. While watched, a Review page is open, so its sources are read more often than in the background.",
+    input: z.object({}).strict(),
+    output: z.object({ ok: z.literal(true) }).strict(),
+  },
   pageSources: {
     experimental_description:
       "What the review page lists from: the hosts the placement table has checkouts on, and the GitHub accounts the bb server can read with.",
@@ -208,7 +214,7 @@ export const sourceControlContract = defineRpcContract({
   },
   inbox: {
     experimental_description:
-      "Each account's open pull requests on GitHub, keyed by login: the ones it opened and the ones it is asked to review, as list rows. Read again while watched.",
+      "Each account's open pull requests on GitHub, keyed by login: the ones it opened and the ones it is asked to review, as list rows. Kept fresh in the background.",
     input: z.object({ keys: z.array(z.string().min(1).max(100)).min(1).max(20) }).strict(),
     output: z.record(z.string(), sourceRowsSchema),
     keyTags: (key: string) => [accountTag(key)],
@@ -247,9 +253,15 @@ export const sourceControlContract = defineRpcContract({
     input: z.object({ hostId: z.string().min(1).max(128) }).strict(),
     output: z.object({ ok: z.literal(true) }).strict(),
   },
+  retryAccount: {
+    experimental_description:
+      "Read the account's pull requests from GitHub again now, whatever its back-off, and resolve once the read ends. Under a rate limit GitHub is not asked. The list's Retry.",
+    input: z.object({ login: z.string().min(1).max(128) }).strict(),
+    output: z.object({ ok: z.literal(true) }).strict(),
+  },
   hostChanges: {
     experimental_description:
-      "Each host's Changes, keyed by host id: the branches of every checkout the placement table has on it, as list rows from their last read. Read again while watched.",
+      "Each host's Changes, keyed by host id: the branches of every checkout the placement table has on it, as list rows from their last read. Kept fresh in the background.",
     input: z.object({ keys: z.array(z.string().min(1).max(128)).min(1).max(50) }).strict(),
     output: z.record(z.string(), hostRowsSchema),
     keyTags: (key: string) => [hostTag(key)],

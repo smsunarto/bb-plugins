@@ -296,7 +296,7 @@ async function spawnCaptain(deps: CommandDeps, planned: Plan, projectId: string)
     // The user's call: Captains run unattended, and auto mode's classifier
     // refused their own `bb tasks show`.
     permissionMode: "full",
-    // The sidebar icon marks it as a Captain, so the title is the name alone.
+    // Its plugin metadata marks it as a Captain, so the title is the name alone.
     title: planned.name,
     prompt: planned.prompt,
     pinned: true,

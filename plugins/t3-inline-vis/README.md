@@ -18,7 +18,7 @@ A fenced code block with the language `inline-vis` holds the HTML page itself:
 bb mounts the plugin's component once for the fence and keeps it for the whole
 stream. The component renders by fence status:
 
-- `streaming`: a short "Writing visualization…" status line.
+- `streaming`: a shimmer in the frame's place.
 - `closed`: the page in the frame described below. A button that appears on
   hover shows or hides bb's normal code block for the fence below the frame.
 - `unclosed`, or a fence whose body is empty: bb's normal code block.

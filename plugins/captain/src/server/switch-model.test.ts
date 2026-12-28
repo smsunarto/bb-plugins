@@ -43,6 +43,77 @@ async function withCrew() {
   return { ...s, crew, move };
 }
 
+/** One background pass; what it sent, by thread. */
+async function passed(host: CaptainHost) {
+  const before = host.sent.length;
+  await host.server.check.pass();
+  return host.sent.slice(before).map(({ threadId, text }) => ({ threadId, text }));
+}
+
+/** The thread's session was built from this text, as if the files changed after it. */
+function servedBefore(host: CaptainHost, threadId: string, text: string) {
+  const [row] = host.server.store.servedOf([threadId]);
+  const swapped = host.server.store.swapServed(threadId, row!.fingerprint, {
+    text,
+    fingerprint: `was ${text}`,
+    servedAt: row!.servedAt,
+  });
+  expect(swapped).toBe(true);
+}
+
+const captainTurn = (id: string) => ({
+  thread: { id },
+  pluginMetadata: { captain: { name: "Plugins" } },
+});
+
+test("a switched Captain hears of no Drive path, its crew do, and both hear of a real change", async () => {
+  const { host, captainId, crew, move, resolveConfig } = await withCrew();
+  await resolveConfig(captainTurn(captainId));
+  await resolveConfig({
+    thread: { id: crew, parentThreadId: captainId },
+    project: { id: "proj_plugins" },
+  });
+  expect((await move()).exitCode).toBe(0);
+  const next = host.server.registry.byName("Plugins")!.threadId;
+  const from = join(host.storageRoot, captainId);
+  const to = join(host.storageRoot, next);
+
+  // Before the new session's first turn, and after it.
+  const [told, ...rest] = await passed(host);
+  expect(rest).toEqual([]);
+  expect(told?.threadId).toBe(crew);
+  expect(told?.text).toMatch(new RegExp(`\n-.*${from}.*\n\\+.*${to}`, "su"));
+  await resolveConfig(captainTurn(next));
+  expect(await passed(host)).toEqual([]);
+  expect(host.server.store.servedOf([next])[0]?.text).toContain(to);
+  expect(host.server.store.servedOf([captainId])).toEqual([]);
+
+  servedBefore(host, next, "Older rules");
+  servedBefore(host, crew, "Older rules");
+  expect((await passed(host)).map((sent) => sent.threadId).toSorted()).toEqual(
+    [crew, next].toSorted(),
+  );
+  expect(await passed(host)).toEqual([]);
+});
+
+test("an aborted switch leaves the old session's own instructions on record", async () => {
+  const s = await switchSession();
+  const { host, id, abort } = s;
+  await host.resolveConfig(captainTurn(id));
+  servedBefore(host, id, "Older rules");
+  const { next } = await s.failArchive();
+  await host.resolveConfig(captainTurn(next));
+  host.archiveFails.clear();
+  expect((await abort()).exitCode).toBe(0);
+
+  expect(host.server.store.servedOf([next])).toEqual([]);
+  const sent = await passed(host);
+  expect(sent.map(({ threadId }) => threadId)).toEqual([id]);
+  expect(sent[0]?.text).toContain(join(host.storageRoot, id));
+  expect(sent[0]?.text).not.toContain(join(host.storageRoot, next));
+  expect(await passed(host)).toEqual([]);
+});
+
 test("auto notifications do not wake the old Captain during reparenting", async () => {
   const { host, moveOk, addMember, registry } = await switchSession();
   const child = "thr_auto";

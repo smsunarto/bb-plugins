@@ -6,6 +6,7 @@ installAgentationDom();
 
 const { renderSlot } = await import("@get-bb/plugin-sdk/testing/app");
 const { act, cleanup, fireEvent, waitFor } = await import("@testing-library/react");
+const { mountUnanswered } = await import("@bb-plugins/testing/unanswered");
 const { AnnotationPanel, AnnotationPanelHeader } =
   await import("../components/annotation-panel.tsx");
 
@@ -230,4 +231,33 @@ test("the header counts what the Open filter lists", async () => {
   );
 
   await waitFor(() => expect(slot.queryByText("4 open")).not.toBeNull());
+});
+
+test("the page claims nothing before its annotations arrive", async () => {
+  const slot = await mountUnanswered(renderSlot, { component: AnnotationPanel }, {});
+  expect(slot.container.querySelector(".animate-pulse")).not.toBeNull();
+});
+
+test("a badge holds the thread's name open until bb answers, then says a thread it cannot read", async () => {
+  let answer!: (value: unknown) => void;
+  const routing: AnnotationRouting = {
+    annotationId: "ann_1",
+    updatedAt: "2026-10-23T00:00:00.000Z",
+    state: "assigned",
+    threadId: "thr_dst",
+    dispatchId: "dsp_1",
+  };
+  const slot = render({
+    listAnnotations: () => ({ annotations: [annotation()], routings: { ann_1: routing } }),
+    resolveThreadTitles: () =>
+      new Promise((resolve) => {
+        answer = resolve;
+      }),
+  });
+  const label = await slot.findByText("sent to");
+  expect(label.parentElement?.querySelector(".animate-pulse")).not.toBeNull();
+  expect(slot.queryByText("sent to a thread")).toBeNull();
+
+  await act(async () => answer({ threadTitles: { thr_src: "Critique agentation" } }));
+  expect(await slot.findByText("sent to a thread")).toBeTruthy();
 });
