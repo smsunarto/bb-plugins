@@ -570,6 +570,79 @@ describe("Environments", () => {
     await findByText("#7", {}, { timeout: 8000 });
   }, 12_000);
 
+  const NO_PULL = {
+    state: "change",
+    key: "gh:1",
+    branch: "feat",
+    chips: [],
+    sort: 3,
+    ...PULL,
+    pullRequest: null,
+  };
+  /**
+   * Two rows. The first is on the block's own thread, whose row (`own`) is in
+   * before the environments are, and on another thread, which `other` answers.
+   */
+  const two = (
+    thread: string,
+    own: object,
+    other: () => unknown,
+    second: Partial<EnvironmentDetail>,
+  ) => {
+    let answered!: () => void;
+    const ownIsIn = new Promise<void>((resolve) => (answered = resolve));
+    return card(
+      {
+        project_environments: async () => {
+          await ownIsIn;
+          return {
+            ok: true,
+            environments: [environment("ready"), { ...environment("ready"), id: "env_2" }],
+            threadsTruncated: false,
+            fetchedAt: Date.now(),
+          };
+        },
+        project_environment: ({ environmentId }: { environmentId: string }) => ({
+          ...detail({ ok: false, pending: true, message: "Not read yet" }),
+          threadIds: [thread, "thr_other"],
+          ...(environmentId === "env_2" ? { id: "env_2", ...second } : {}),
+        }),
+        statusForThread: ({ keys }: { keys: string[] }) => {
+          if (keys.includes("thr_other")) return other();
+          setTimeout(answered, 20);
+          return { [thread]: own };
+        },
+      },
+      { code: 'Card("Work", [PullRequest(), Environments()])', thread },
+    );
+  };
+
+  it("doesn't say there is no pull request while another thread on the branch loads", async () => {
+    const { container } = two("thr_two_a", NO_PULL, held, { threadIds: ["thr_two_a"] });
+    // The second row's one thread is in; the first row still waits for its other one.
+    await waitFor(() => expect(container.textContent).toContain("no PR"));
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 50)));
+    expect(container.textContent!.match(/no PR/g)).toHaveLength(1);
+    expect(waits(container, "Reading the pull request")).not.toBeNull();
+  });
+
+  it("keeps the other rows as they are while one row's Retry runs", async () => {
+    let answer = (): unknown => {
+      throw new Error("no gh");
+    };
+    const { container, findByRole } = two("thr_two_b", { state: "none" }, () => answer(), {
+      threadIds: [],
+      pull: { ok: false, message: "No thread on this environment" },
+    });
+    // The second row has no thread to ask about, so it has nothing to retry.
+    const retry = await findByRole("button", { name: "PR unknown: retry" }, { timeout: 8000 });
+    expect(container.textContent!.match(/PR unknown/g)).toHaveLength(2);
+    answer = held;
+    fireEvent.click(retry);
+    await waitFor(() => expect(waits(container, "Reading the pull request")).not.toBeNull());
+    expect(container.textContent!.match(/PR unknown/g)).toHaveLength(1);
+  }, 12_000);
+
   it("shimmers for a worktree BB is still creating and doesn't read it", async () => {
     const project_environment = vi.fn(() => ({
       ...detail(null),
@@ -886,6 +959,7 @@ describe("Diagram", () => {
   });
 });
 
+// workaround:genui/lazy-markdown-height begin
 describe("markdown in a table cell, a value and a note", () => {
   it.each([
     'Table(["Note"], [["a **bold** word"]])',
@@ -897,6 +971,7 @@ describe("markdown in a table cell, a value and a note", () => {
     expect(placeholder?.classList).toContain("animate-pulse");
   });
 });
+// workaround:genui/lazy-markdown-height end
 
 describe("VideoReview", () => {
   it("holds a review's shape while its code loads", () => {

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { useImageLoader, useVideoLoader } from "./useLoadedData";
+import { useImageLoader, useTextLoader, useVideoLoader } from "./useLoadedData";
 
 const call = vi.fn();
 const settings = { values: { webLookups: true } };
@@ -117,4 +117,30 @@ it("waits for a video's checkout with no other file to read", async () => {
   await pass(4_000);
   expect(await video).toMatchObject({ ok: true, url: "/clip" });
   unmount();
+});
+
+it("lets go of a block once its read has settled, though the block stays", async () => {
+  call.mockReset().mockResolvedValue({ ok: true, dataUrl: "data:image/png;base64,AA==" });
+  const { result, unmount } = renderHook(() => useImageLoader({ threadId: "large" }, "a"));
+  expect(await result.current("shot.png")).toMatchObject({ ok: true });
+  // Leaving ends the block's own signal and nothing the finished read still held.
+  const abort = vi.spyOn(AbortController.prototype, "abort");
+  unmount();
+  expect(abort).toHaveBeenCalledTimes(1);
+  abort.mockRestore();
+});
+
+it("reads nothing for a block that is gone, such as the next path a file may be at", async () => {
+  vi.useFakeTimers();
+  call.mockReset().mockResolvedValue(SETTING_UP);
+  const { result, unmount } = renderHook(() => useTextLoader({ threadId: "gone" }));
+  const read = result.current;
+  void read("a.ts");
+  await pass(10);
+  unmount();
+  const next = read("src/a.ts");
+  await pass(60_000);
+  expect(call).toHaveBeenCalledTimes(1);
+  expect(vi.getTimerCount()).toBe(0);
+  expect(await next).toMatchObject({ ok: false });
 });

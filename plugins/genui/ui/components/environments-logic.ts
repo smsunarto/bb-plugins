@@ -1,6 +1,7 @@
 // Pure pieces of Environments (environments.tsx): which rows show, and which
 // rows on screen need their git status and pull request (re)read.
 import { defaultEnvironments, type EnvironmentDetailResult, type EnvironmentInfo } from "../../core/environments";
+import { pullPending, type EnvironmentPull } from "../../core/sourceControl";
 
 /** Environment details read at once. */
 export const DETAIL_CONCURRENCY = 3;
@@ -61,4 +62,22 @@ export function detailsDue(
     if (at === undefined) return true;
     return environment.threadCounts.running > 0 && now - at > LIVE_DETAIL_MS;
   });
+}
+
+/**
+ * What a pull request fact shows, or null while it waits: `detail` came with
+ * the environment, `live` is what the threads' rows say (null without a
+ * branch), and `reading` is whether some of those rows are still on their way.
+ */
+export function pullToShow(
+  detail: EnvironmentPull,
+  live: EnvironmentPull | null,
+  reading: boolean,
+): EnvironmentPull | null {
+  if (live?.ok && live.pullRequest !== null) return live;
+  // Another thread's row may still name one.
+  if (live?.ok && !reading && !pullPending(live)) return live;
+  if (detail.ok && !pullPending(detail)) return detail;
+  const answer = live ?? detail;
+  return reading || pullPending(answer) ? null : answer;
 }

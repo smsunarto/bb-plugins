@@ -34,13 +34,13 @@ import {
   type EnvironmentsResult,
   type PullRequestState,
 } from "../../core/project";
-import { environmentPull, forgeReadAt, noPullLabel, parseThreadStatuses, pullPending, SOURCE_CONTROL_PLUGIN_ID, type StatusTone } from "../../core/sourceControl";
+import { environmentPull, forgeReadAt, noPullLabel, parseThreadStatuses, SOURCE_CONTROL_PLUGIN_ID, type StatusTone } from "../../core/sourceControl";
 import { sourceControlContract } from "../../source-control-contract";
 import type { rpcContract } from "../../server";
 import { useUiRuntime } from "../runtime";
 import { propsKey, usePersistedState } from "../usePersistedState";
 import { formatNumber, TONE_BADGE, TONE_DOT, TONE_TEXT, type Props, type Tone } from "../values";
-import { DETAIL_CONCURRENCY, detailFailed, detailMessage, detailsDue, ENVIRONMENT_PAGE, shownEnvironments } from "./environments-logic";
+import { DETAIL_CONCURRENCY, detailFailed, detailMessage, detailsDue, ENVIRONMENT_PAGE, pullToShow, shownEnvironments } from "./environments-logic";
 import { FOCUS_RING } from "./inputs";
 import { RISE, SMOOTH_HEIGHT_CLASS, useEntrance, useSmoothHeight } from "./motion";
 import {
@@ -629,52 +629,49 @@ function Position({ status, environment }: { status: CheckoutStatus; environment
 const STATUS_TONE: Record<StatusTone, Tone> = { neutral: "neutral", warning: "warn", error: "bad", success: "good", merged: "neutral" };
 
 /**
- * Local (bb-plugins): the branch's pull request as Source Control's rows for
- * the environment's threads say. The rows are watched while the fact shows,
- * so Source Control reads a thread it hasn't read lately, and a newer row
- * replaces the one the detail carried. Says when the pull request was read,
- * when the row tells.
+ * Source Control's rows for threads. Only what is missing of these threads
+ * counts: `reading` when it is on its way (bb asks once the component is on
+ * the page, so its first frame waits too), `error` when it couldn't be read.
  */
-/**
- * Source Control's rows for threads. `reading`: some are on their way, or the
- * read that failed runs again. bb asks only once the component is on the
- * page, so its first frame waits too.
- */
-export function useThreadStatuses(threadIds: readonly string[], enabled: boolean) {
+export function useThreadStatuses(threadIds: readonly string[]) {
   const rows = useRpcKeyedQuery({
     pluginId: SOURCE_CONTROL_PLUGIN_ID,
     contract: sourceControlContract,
     method: "statusForThread",
     keys: threadIds,
-    enabled: enabled && threadIds.length > 0,
+    enabled: threadIds.length > 0,
   });
   const [asked, setAsked] = useState(false);
   useEffect(() => setAsked(true), []);
   const missing = threadIds.some((id) => !Object.hasOwn(rows.data ?? {}, id));
   return {
     statuses: parseThreadStatuses(rows.data),
-    error: rows.error,
+    reading: missing && (rows.isFetching || !asked),
+    error: missing ? rows.error : null,
     refetch: rows.refetch,
-    reading: enabled && (rows.isLoading || (missing && !asked) || (rows.error !== null && rows.isFetching)),
   };
 }
 
+/**
+ * Local (bb-plugins): the branch's pull request as Source Control's rows for
+ * the environment's threads say. The rows are watched while the fact shows,
+ * so Source Control reads a thread it hasn't read lately, and a newer row
+ * replaces the one the detail carried. Says when the pull request was read,
+ * when the row tells.
+ */
 function PullFact({ pull, threadIds, branch }: { pull: EnvironmentPull; threadIds: readonly string[]; branch: string | null }) {
-  const rows = useThreadStatuses(threadIds, branch !== null);
+  const rows = useThreadStatuses(branch === null ? [] : threadIds);
   const now = useNow();
   const live = branch === null ? null : environmentPull(threadIds, rows.statuses, branch);
-  const says = (answer: EnvironmentPull) => answer.ok && !pullPending(answer);
-  // The live rows' answer, a missing pull request only once they are all in; else the one that came with the detail.
-  const liveSays = live?.ok === true && says(live) && (live.pullRequest !== null || !rows.reading);
-  const shown = live !== null && (liveSays || !says(pull)) ? live : pull;
-  if (!says(shown) && (rows.reading || (rows.error === null && pullPending(shown)))) {
+  const shown = pullToShow(pull, live, rows.reading);
+  if (shown === null) {
     return (
       <span role="status" aria-label="Reading the pull request" className="flex h-5 items-center">
         <Skeleton className="h-2 w-20 rounded-sm motion-reduce:animate-none" />
       </span>
     );
   }
-  if (!shown.ok || pullPending(shown)) {
+  if (!shown.ok) {
     const content = (
       <>
         <Icon name="GitPullRequest" aria-hidden className="size-3.5 shrink-0" />
@@ -684,7 +681,7 @@ function PullFact({ pull, threadIds, branch }: { pull: EnvironmentPull; threadId
     const shape = "flex min-w-0 max-w-[45%] items-center gap-1";
     if (rows.error === null) {
       return (
-        <span className={shape} title={shown.ok ? noPullLabel(shown.forge) : shown.message}>
+        <span className={shape} title={shown.message}>
           {content}
         </span>
       );

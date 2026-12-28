@@ -4,7 +4,7 @@
 // plugin's gallery/ folder) and fetches https images through its
 // address-checked proxy (web/lookups.ts), so every surface shows them the
 // same way whatever its CSP, and the webLookups setting governs them.
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useRpc, useSettings } from "@get-bb/plugin-sdk/app";
 import { collectLoads, dataKey, type DataRequest, type LoadedData, type Program } from "../core";
 import type { rpcContract } from "../server";
@@ -17,13 +17,20 @@ export type FileScope = { readonly threadId: string } | "gallery";
 
 type LoadedImage = { ok: true; dataUrl: string } | { ok: false; error: string; off?: boolean };
 
+/** `pending`: the thread's checkout is still being created. */
+interface Answer {
+  readonly ok: boolean;
+  readonly pending?: boolean;
+}
+
 /** A file being read, however many blocks wait for it. */
 interface SharedRead {
-  readonly answer: Promise<object>;
+  readonly answer: Promise<Answer>;
   /** The mounted blocks it is read for. */
   readonly readers: Set<AbortSignal>;
-  /** Aborted once the last of them is gone. */
-  readonly over: AbortController;
+  /** Aborts once it is answered or the last of them is gone, which also lets go of their signals. */
+  readonly over: AbortSignal;
+  end(): void;
 }
 const READS = new Map<string, SharedRead>();
 
@@ -53,53 +60,48 @@ function rest(ms: number, over: AbortSignal): Promise<void> {
  * the checkout is ready or couldn't be made. Blocks reading the same `key` at
  * once share one read, which ends with the last block's `reader`.
  */
-function readShared<T extends object>(key: string, read: () => Promise<T>, reader: AbortSignal): Promise<T> {
+async function readShared<T extends Answer>(key: string, read: () => Promise<T>, reader: AbortSignal): Promise<T> {
+  reader.throwIfAborted();
   const shared = READS.get(key) ?? startRead(key, read);
   if (!shared.readers.has(reader)) {
     shared.readers.add(reader);
     reader.addEventListener("abort", () => {
       shared.readers.delete(reader);
-      if (shared.readers.size > 0) return;
-      if (READS.get(key) === shared) READS.delete(key);
-      shared.over.abort();
-    }, { once: true });
+      if (shared.readers.size === 0) shared.end();
+    }, { signal: shared.over });
   }
   return shared.answer as Promise<T>;
 }
 
-function startRead(key: string, read: () => Promise<object>): SharedRead {
+function startRead(key: string, read: () => Promise<Answer>): SharedRead {
   const over = new AbortController();
+  const end = () => {
+    if (READS.get(key) === shared) READS.delete(key);
+    over.abort();
+  };
   const ask = async () => {
     for (let asked = 0; ; asked++) {
       const answer = await read();
-      if (!("pending" in answer) || over.signal.aborted) return answer;
+      if (answer.pending !== true || over.signal.aborted) return answer;
       await rest(settingUpDelay(asked), over.signal);
       if (over.signal.aborted) return answer;
     }
   };
-  const shared: SharedRead = {
-    over,
-    readers: new Set(),
-    answer: ask().finally(() => {
-      if (READS.get(key) === shared) READS.delete(key);
-    }),
-  };
+  const shared: SharedRead = { answer: ask().finally(end), readers: new Set(), over: over.signal, end };
   READS.set(key, shared);
   return shared;
 }
 
-/** The signal of this block's reads in a thread: it aborts when the block unmounts. */
+/** The signal of this block's reads in a thread. It aborts when the block unmounts, and what is asked after that reads nothing. */
 function useReader(threadId: string | null): () => AbortSignal {
   const reader = useRef<AbortController | null>(null);
-  useEffect(
-    () => () => {
-      reader.current?.abort();
-      reader.current = null;
-    },
-    [threadId],
-  );
-  // Made on the first read: a child's effect may read before this one runs.
-  return useCallback(() => (reader.current ??= new AbortController()).signal, []);
+  if (reader.current === null) reader.current = new AbortController();
+  // A layout effect, so a block shown again has a new one before its children's effects read.
+  useLayoutEffect(() => {
+    if (reader.current!.signal.aborted) reader.current = new AbortController();
+    return () => reader.current!.abort();
+  }, [threadId]);
+  return useCallback(() => reader.current!.signal, []);
 }
 
 interface Loaders {
@@ -113,7 +115,7 @@ function useLoaders(scope: FileScope): Loaders {
   const threadId = scope === "gallery" ? null : scope.threadId;
   const reader = useReader(threadId);
   return useMemo(() => {
-    const shared = <T extends object>(kind: string, path: string, read: () => Promise<T>) =>
+    const shared = <T extends Answer>(kind: string, path: string, read: () => Promise<T>) =>
       readShared(`${threadId ?? "gallery"}|${kind}|${path}`, read, reader());
     return {
       data: (path, raw) =>

@@ -29,9 +29,9 @@ interface Item {
 
 export function PullRequest({ props }: { props: PropsOf<"PullRequest"> }) {
   const { threadId } = useUiRuntime();
-  const rows = useThreadStatuses(threadId === null ? [] : [threadId], threadId !== null);
+  const rows = useThreadStatuses(threadId === null ? [] : [threadId]);
   const row = threadId === null ? undefined : rows.statuses[threadId];
-  const waits = rows.reading || (rows.error === null && statusPending(row));
+  const waits = rows.reading || statusPending(row);
   const own = row?.state === "change" && row.pullRequest !== null ? { pullRequest: row.pullRequest, line: row.line } : null;
   const refs = (props.refs ?? []).filter((ref): ref is string => typeof ref === "string");
   const items: Item[] = refs.map((text) => {

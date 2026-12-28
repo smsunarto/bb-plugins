@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { EnvironmentInfo } from "../../core/environments";
-import { detailsDue, ENVIRONMENT_PAGE, LIVE_DETAIL_MS, shownEnvironments } from "./environments-logic";
+import { type EnvironmentPull, type ForgeRead, type ThreadPullRequest } from "../../core/sourceControl";
+import { detailsDue, ENVIRONMENT_PAGE, LIVE_DETAIL_MS, pullToShow, shownEnvironments } from "./environments-logic";
 
 function environment(id: string, live: number, running = 0): EnvironmentInfo {
   return {
@@ -63,4 +64,41 @@ describe("Environments: details due", () => {
     expect(detailsDue(["env_a", "env_b", "env_c"], rows, readAt, new Set(), now)).toEqual(["env_a"]);
     expect(detailsDue(["env_a"], rows, new Map([["env_a", now - 1]]), new Set(), now)).toEqual([]);
   });
+});
+
+describe("the pull request a row shows", () => {
+  const PR: ThreadPullRequest = { number: 7, title: "Fix", url: "https://github.com/a/b/pull/7", state: "open" };
+  const answer = (pullRequest: ThreadPullRequest | null, forge: ForgeRead = { state: "read", at: 1 }): EnvironmentPull => ({
+    ok: true,
+    pullRequest,
+    line: "",
+    tone: "neutral",
+    forge,
+  });
+  const OPEN = answer(PR);
+  const NONE = answer(null);
+  const UNREAD = answer(null, { state: "unread" });
+  const PENDING: EnvironmentPull = { ok: false, pending: true, message: "not read yet" };
+  const FAILED: EnvironmentPull = { ok: false, message: "no answer" };
+  const [settled, reading] = [false, true];
+
+  it.each([
+    ["a live pull request, though another thread loads", PENDING, OPEN, reading, OPEN],
+    ["a wait for the other thread, not the first one's \"no PR\"", PENDING, NONE, reading, null],
+    ["\"no PR\" once every thread is in", PENDING, NONE, settled, NONE],
+    ["the detail's answer while the live rows load", OPEN, FAILED, reading, OPEN],
+    ["the detail's \"no PR\" while the live rows load", NONE, NONE, reading, NONE],
+    ["the live answer over the detail's", OPEN, NONE, settled, NONE],
+    ["the detail's answer when no live row says", OPEN, FAILED, settled, OPEN],
+    ["the detail's answer while GitHub is unread", OPEN, UNREAD, settled, OPEN],
+    ["a wait while GitHub is unread", PENDING, UNREAD, settled, null],
+    ["a wait while Source Control reads", FAILED, PENDING, settled, null],
+    ["a wait on Retry", PENDING, FAILED, reading, null],
+    ["the failure once nothing more comes", PENDING, FAILED, settled, FAILED],
+    ["the detail's answer without a branch", NONE, null, settled, NONE],
+    ["the detail's failure without a branch", FAILED, null, settled, FAILED],
+  ] as const)("is %s", (_what, detail, live, isReading, shown) => {
+    expect(pullToShow(detail, live, isReading)).toBe(shown);
+  });
+
 });
