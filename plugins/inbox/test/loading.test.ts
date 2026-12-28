@@ -4,7 +4,9 @@ import { afterEach, expect, test } from "bun:test";
 installDom();
 HTMLElement.prototype.scrollIntoView ??= () => {};
 const { cleanup, fireEvent, waitFor } = await import("@testing-library/react");
-const { loadPluginApp, renderSlot } = await import("@get-bb/plugin-sdk/testing/app");
+const { installTestPluginRuntime, loadPluginApp, renderSlot } =
+  await import("@get-bb/plugin-sdk/testing/app");
+installTestPluginRuntime();
 afterEach(cleanup);
 
 const forever = () => new Promise<never>(() => {});
@@ -94,18 +96,21 @@ test("Retry reads bb's thread list again", async () => {
     }
   ).__bbPluginRuntime;
   const original = pluginSdkApp.experimental_useSidebarThreads;
-  // Like bb's: reads again when it is turned back on after a failure.
-  let state = "error";
+  // Like bb's: it says nothing while it is off, and reads again once it is back on.
+  const threads = [asking];
+  let wentOff = false;
   pluginSdkApp.experimental_useSidebarThreads = ({ experimental_enabled }) => {
-    if (experimental_enabled === false) state = "loading";
-    return { status: state, threads: [] };
+    if (experimental_enabled === false) {
+      wentOff = true;
+      return { status: "loading", threads: [] };
+    }
+    return wentOff ? { status: "ready", threads } : { status: "error", threads: [] };
   };
   try {
     const slot = await open({ plugins: () => ({ plugins: [] }) });
     fireEvent.click(await slot.findByText("Agents unavailable · Retry"));
-    await waitFor(() => expect(shimmers(slot)).toBeGreaterThan(1));
+    await slot.findByText("Agent row");
     expect(slot.queryByText(/Agents unavailable/) === null).toBe(true);
-    expect(slot.queryByText("Nothing needs you.") === null).toBe(true);
   } finally {
     cleanup();
     pluginSdkApp.experimental_useSidebarThreads = original;
