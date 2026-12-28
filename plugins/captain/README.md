@@ -198,6 +198,19 @@ Long text goes through a file on the calling machine (`--message-file`, `--detai
 
 Run `bb captain --help` for every option. Every command takes `--json`.
 
+## A final review round
+
+A final round starts no new fix round without the user: a new head, another base ref, a rewritten base or a conflict needs a decision they answered `Fix & check`, passed as `bb captain round rescope <task> --after-ask <id> --reason "<why>"`.
+
+- **When only the base moved:** `bb captain round rescope <task> --reason "<why>"` is enough. Captain checks that the head and base ref are the same, that the base only gained commits, and that the head merges into it without conflicts. It refuses when it cannot find out, when Review found a serious regression in the round, and while Review is in the middle of the round. A Review that has reported, stalled or answered `Blocked:` does not hold it back.
+- **How it checks:** with `git merge-tree` (Git 2.38 or later), in a temporary repository that fetches commits and trees, and file contents only where the merge needs them, signed in through `gh`. For a `Remote: none` task it borrows the objects of the checkout on the server host. The machine's git config, merge drivers and `GIT_*` variables are left out, so none of them can hide a conflict. A timeout ends git and deletes the repository, and the next check deletes what a killed server left. GitHub's own `mergeable` is not used, because it can describe an older base.
+- **What stays:** the round is still final and its check evidence is cleared. Then `bb captain tell <task> --role Review --message recheck` sends it to Review. While no report counts for it, `tell` sends the same round again, even if the base has moved since; `verdict` still checks the live base. If the base moves again after a report, repeat both commands.
+
+In every round, final or not:
+
+- **A Review report names what it judged** on its first line, `Final: N findings at <head> on <base>`, and `verdict` compares both full SHAs with the round. A report about another base, or from before this format, needs a recheck with `tell`, not the user.
+- **No finding is passed over.** `rescope`, `tell` and `verdict` read every `Final:` report since the last message to Review, also from a Review that was replaced, and refuse while a report counts more findings than this round has recorded or reopened under the IDs in its text, or names an ID the round does not know. A finding recorded for one report does not count for another that does not name it. `0 findings` needs nothing. For a report that has no count, that cannot be read any more (its comment is gone or changed), or that gives a recorded finding no ID, the Captain adds the report's token to `dispositions` with what it holds. That always settles the report. Whether something serious blocks a final round depends only on the recorded findings.
+
 ## Dismiss
 
 Every item in the banner has a **Dismiss** button, apart from its answers and quieter than them:

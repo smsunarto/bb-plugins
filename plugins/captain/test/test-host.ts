@@ -156,6 +156,7 @@ export const makeShipProvider = (ov: Partial<ShipDataProvider> = {}): ShipDataPr
   readCompare: async (_r, _b, head) => makeCompare(head),
   readChecks: async () => EMPTY_CHECKS,
   readBranchHead: asyncNull,
+  readBaseMove: async () => "clean",
   hasCommit: async () => true,
   ...ov,
 });

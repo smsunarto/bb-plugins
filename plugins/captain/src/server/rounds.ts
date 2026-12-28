@@ -1,12 +1,15 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { readLocalBaseMove } from "./base-move.ts";
+import { errorMessage } from "./deadline.ts";
 import { repoPolicy } from "./repos.ts";
 import { FULL_SHA_RE } from "../contract/ship.ts";
 import type { CommandDeps } from "./commands/deps.ts";
-import { findCaptainRepo, readCrew, memoOnce } from "./crew.ts";
+import { findCaptainRepo, firstLine, memoOnce, readCrew } from "./crew.ts";
 import { refuseWith } from "./output.ts";
 import type { Captain } from "./registry.ts";
-import { readReport } from "./report-files.ts";
+import { reportTexts } from "./report-files.ts";
+import { crewState } from "./status.ts";
 import {
   briefRemoteSaysDirectShip,
   isSafeRef,
@@ -24,7 +27,7 @@ import type { TasksTask } from "./tasks-client.ts";
 
 type Deps = Pick<
   CommandDeps,
-  "store" | "ship" | "bb" | "drive" | "registry" | "now" | "files" | "issues"
+  "store" | "ship" | "bb" | "drive" | "registry" | "now" | "files" | "issues" | "tasks"
 >;
 export const isLocalReview = (task: TasksTask) =>
   /^`?none`?(?:$|[.;:]|\s*\()/iu.test(parseBriefRemoteLine(task.description) ?? "");
@@ -95,14 +98,23 @@ async function localScope(
     FULL_SHA_RE.test(baseRef) || /^refs\/(heads|remotes|tags)\//u.test(baseRef)
       ? await rev(baseRef)
       : ((await rev("refs/heads/" + baseRef)) ?? (await rev("refs/remotes/" + baseRef)));
-  const { repo } = checkout;
-  return {
+  const { repo, path } = checkout;
+  const scope = {
     repo,
     targetRepo: repo,
     branch,
     baseRef,
     baseSha: commit(base, baseRef),
     currentSha: commit(await rev("refs/heads/" + branch), branch),
+  };
+  return {
+    scope,
+    readBaseMove: (from: string) =>
+      readLocalBaseMove(
+        path,
+        { from, to: scope.baseSha, head: scope.currentSha },
+        AbortSignal.timeout(20000),
+      ),
   };
 }
 // One cache per tell batch. Never reuse its observations for a verdict race check.
@@ -111,6 +123,7 @@ export function scopeReads(deps: Deps, captain: Captain) {
   const repos = new Map<string, Promise<ShipRepoInfo>>();
   const bases = new Map<string, Promise<string | null>>();
   return {
+    crew,
     async implementBase(task: TasksTask) {
       return (await readTaskCrewInfo(deps, captain.threadId, task.id, await crew()))
         .implementBaseBranch;
@@ -153,7 +166,7 @@ async function resolveScope(
   if (target && !isSafeRef(target)) return fail("invalid review baseline");
   if (isLocalReview(task))
     return {
-      scope: await localScope(deps, project.bbProjectId, branch, target, hostId),
+      ...(await localScope(deps, project.bbProjectId, branch, target, hostId)),
       repoInfo: undefined,
     };
   const dir = deps.registry.driveDir(captain.threadId);
@@ -171,21 +184,22 @@ async function resolveScope(
   const targetRepo = info.isFork && info.parent ? info.parent : repo;
   const baseSha = commit(await reads.base(targetRepo, baseRef, signal), baseRef);
   const head = await provider.readBranchHead(repo, branch, signal);
+  const currentSha = commit(head, branch);
   return {
     projectId: project.bbProjectId,
     repoInfo: info,
-    scope: {
-      repo,
-      targetRepo,
-      branch,
-      baseRef,
-      baseSha,
-      currentSha: commit(head, branch),
-    },
+    scope: { repo, targetRepo, branch, baseRef, baseSha, currentSha },
+    readBaseMove: (from: string) =>
+      provider.readBaseMove(
+        targetRepo,
+        { from, to: baseSha, head: currentSha },
+        AbortSignal.timeout(30000),
+      ),
   };
 }
 
 export function roundSeed(deps: Pick<Deps, "files">, round: Round) {
+  const reportLine = `Final: <N> findings at ${round.currentSha} on ${round.baseSha}`;
   const fullDiff = "git diff " + round.baseSha + "..." + round.currentSha;
   const acrossBases = round.priorSha !== null && round.priorBase !== round.baseSha;
   const diff =
@@ -212,21 +226,30 @@ export function roundSeed(deps: Pick<Deps, "files">, round: Round) {
       current: round.currentSha,
       diff,
       fullDiff: acrossBases ? fullDiff : undefined,
+      baseDiff:
+        acrossBases && round.priorSha === round.currentSha
+          ? "git diff " + round.priorBase + ".." + round.baseSha
+          : undefined,
       findingIds: round.findings.map((f) => f.id),
       open: round.findings.filter((f) => !Object.hasOwn(round.dispositions, f.id)),
       acceptedDecisions: round.acceptedDecisions,
       fixtureRefs: round.fixtureRefs,
       finalRound: round.finalRound,
+      reportLine,
     }),
   });
 }
 export function attachReviewer(deps: Pick<Deps, "store" | "now">, round: Round, id: string) {
   if (round.reviewerThreadId === id) return round;
+  // A replacement keeps the floor, so what the replaced Review found stays to be recorded.
+  const replaces = round.reviewerThreadId !== "";
   return deps.store.saveRound(
     {
       ...round,
       reviewerThreadId: id,
-      reportFloor: deps.store.latestReviewReport(round.captainId, round.taskId, id)?.id ?? 0,
+      reportFloor: replaces
+        ? round.reportFloor
+        : (deps.store.reportsAfter(round.captainId, round.taskId, 0).at(-1)?.id ?? 0),
       sourceReportToken: null,
       sourceReportCommentId: null,
       checkEvidence: [],
@@ -306,33 +329,62 @@ export async function dispatchRound(
     updatedAt: deps.now(),
   };
 }
-type Scope = Awaited<ReturnType<typeof resolveScope>>["scope"];
+type ResolvedScope = Awaited<ReturnType<typeof resolveScope>>;
+type Scope = ResolvedScope["scope"];
+const recheckCommand = (key: string) =>
+  "bb captain tell " + key + " --role Review --message recheck";
+const freshApproval = (key: string) =>
+  "bb captain ask --task " + key + " with a fresh Fix & check decision";
+const refuseReported = (key: string): never =>
+  refuseWith(
+    "Review already reported on this head and base",
+    "record its result with bb captain verdict " + key + " review <passed|findings>",
+  );
+const refuseMovedBase = (key: string): never =>
+  refuseWith(
+    "base changed without rescope",
+    "bb captain round rescope " + key + " --reason <why>, then " + recheckCommand(key),
+  );
 function checkBase(round: Round, s: Scope, key: string) {
   if (round.repo !== s.repo || round.targetRepo !== s.targetRepo) fail("mismatched repo");
-  if (round.baseRef !== s.baseRef || round.baseSha !== s.baseSha)
-    refuseWith(
-      "base changed without rescope",
-      "bb captain round rescope " + key + " --reason <why>",
-    );
+  if (round.finalRound && round.baseRef !== s.baseRef)
+    refuseWith("final round cannot advance: the base ref changed", freshApproval(key));
+  if (round.baseRef !== s.baseRef || round.baseSha !== s.baseSha) refuseMovedBase(key);
 }
-const FINAL_BATCH_RE = /^Final:\s+(\d+)\s+findings?\b/iu;
-function hasReviewedHead(round: Round, report: ReturnType<Deps["store"]["latestReviewReport"]>) {
-  return (
-    report &&
-    report.id > round.reportFloor &&
-    report.firstLine &&
-    FINAL_BATCH_RE.test(report.firstLine) &&
-    report.firstLine.toLowerCase().match(/\b[0-9a-f]{40}\b/u)?.[0] === round.currentSha
-  );
+/** The first line of a Review report. Only its count is required to record what it found. */
+const REVIEW_LINE_RE =
+  /^Final:\s+(\d+)\s+findings?\b(?:\s+at\s+`?([0-9a-f]{40})\b`?\s+on\s+`?([0-9a-f]{40})\b)?/iu;
+/** How many findings a report counts, or null when its first line has no number. */
+function countOf(line: string) {
+  const count = REVIEW_LINE_RE.exec(line)?.[1];
+  return count === undefined ? null : Number(count);
+}
+type Report = ReturnType<Deps["store"]["reportsAfter"]>[number];
+
+/** What Review has reported on the task since the round was last sent, oldest first. */
+const newReports = (deps: Pick<Deps, "store">, round: Round): Report[] =>
+  deps.store
+    .reportsAfter(round.captainId, round.taskId, round.reportFloor)
+    .filter(
+      ({ threadId }) =>
+        threadId === round.reviewerThreadId || deps.store.crewRole(threadId)?.role === "review",
+    );
+
+const floorAfter = (round: Round, reports: readonly Report[]) =>
+  reports.at(-1)?.id ?? round.reportFloor;
+const latestOf = (round: Round, reports: readonly Report[]) =>
+  reports.findLast(({ threadId }) => threadId === round.reviewerThreadId);
+
+/** Whether a report says it judged exactly this head on exactly this base. */
+function covers(round: Round, report: Report | undefined) {
+  const [, , head, base] = REVIEW_LINE_RE.exec(report?.firstLine ?? "") ?? [];
+  return head?.toLowerCase() === round.currentSha && base?.toLowerCase() === round.baseSha;
 }
 
 type Rescope = { baseline: string | undefined; reason: string; afterAsk: string | undefined };
 
 function rescopeReason(deps: Deps, task: TasksTask, round: Round, { reason, afterAsk }: Rescope) {
-  if (afterAsk === undefined) {
-    if (round.finalRound) refuseWith("final round cannot advance", "bb captain ask");
-    return reason;
-  }
+  if (afterAsk === undefined) return reason;
   if (!round.finalRound) fail("--after-ask requires a final round");
   const ask = deps.store.ask(afterAsk);
   if (
@@ -346,15 +398,12 @@ function rescopeReason(deps: Deps, task: TasksTask, round: Round, { reason, afte
     ask.answeredAt === null ||
     ask.answeredAt <= round.updatedAt
   )
-    refuseWith(
-      "invalid final round approval",
-      "bb captain ask --task " + task.key + " with a fresh Fix & check decision",
-    );
+    refuseWith("invalid final round approval", freshApproval(task.key));
   return `After ${afterAsk}: ${reason}`;
 }
 
-function priorRange(round: Round, report: ReturnType<Deps["store"]["latestReviewReport"]>) {
-  if (hasReviewedHead(round, report))
+function priorRange(round: Round, reports: readonly Report[]) {
+  if (reports.some((report) => covers(round, report)))
     return { priorSha: round.currentSha, priorBase: round.baseSha };
   return { priorSha: round.priorSha, priorBase: round.priorBase };
 }
@@ -365,6 +414,88 @@ function sameScope(round: Round, scope: Scope) {
     round.baseRef === scope.baseRef &&
     round.baseSha === scope.baseSha
   );
+}
+
+/** Whether Review was sent this round and is still at work on it, with no report yet. */
+async function isReviewing(
+  deps: Deps,
+  round: Round,
+  reads: ReturnType<typeof scopeReads>,
+): Promise<boolean> {
+  const { captainId, taskId, reviewerThreadId } = round;
+  const last = deps.store.latestReviewReport(captainId, taskId, reviewerThreadId);
+  const due = deps.store.crewRole(reviewerThreadId)?.reportDueSince ?? null;
+  if (last && (due === null || last.createdAt >= due)) return false;
+  const member = (await reads.crew()).find(({ thread }) => thread.id === reviewerThreadId);
+  return !!member && ["working", "waiting", "blocked"].includes(crewState(member, deps.now()));
+}
+
+const BAD_MOVE = {
+  rewritten: "the base was rewritten",
+  conflict: "the head conflicts with the new base",
+} as const;
+
+/** The same final round, sent again while no report counts for it. */
+function resendFinalRound(
+  task: TasksTask,
+  round: Round,
+  reports: readonly Report[],
+  moved: boolean,
+): Round {
+  if (covers(round, latestOf(round, reports))) (moved ? refuseMovedBase : refuseReported)(task.key);
+  const reportFloor = floorAfter(round, reports);
+  return reportFloor === round.reportFloor ? round : { ...round, reportFloor };
+}
+
+/**
+ * What a final round may do without the user: be sent again unchanged while no report counts for
+ * it, or, with a rescope reason, recheck the same head on a base that only moved forward.
+ */
+async function advanceFinalRound(
+  deps: Deps,
+  task: TasksTask,
+  round: Round,
+  { scope, readBaseMove }: ResolvedScope,
+  reports: readonly Report[],
+  reason: string | null,
+  reads: ReturnType<typeof scopeReads>,
+): Promise<Round> {
+  const refuse = (why: string) =>
+    refuseWith("final round cannot advance: " + why, freshApproval(task.key));
+  if (scope.currentSha !== round.currentSha) refuse("the review head changed");
+  if (scope.baseRef !== round.baseRef) refuse("the base ref changed");
+  const moved = scope.baseSha !== round.baseSha;
+  if (!reason) return resendFinalRound(task, round, reports, moved);
+  if (hasFinalRegression(round)) refuse("serious new regression in final round");
+  if (!moved) {
+    if (reports.some((report) => covers(round, report))) refuseReported(task.key);
+    if (round.rescopeReason === null) refuse("the base has not moved");
+    return round;
+  }
+  const retry = "bb captain round rescope " + task.key + " --reason <why>";
+  if (await isReviewing(deps, round, reads))
+    refuseWith(
+      "final round cannot advance: Review is still working on it",
+      "wait for its report, then run " + retry,
+    );
+  const move = await readBaseMove(round.baseSha).catch((error: unknown) =>
+    refuseWith(
+      "final round cannot advance: could not check the new base (" + errorMessage(error) + ")",
+      "retry " + retry + "; if it keeps failing, " + freshApproval(task.key),
+    ),
+  );
+  if (move !== "clean") refuse(BAD_MOVE[move]);
+  return {
+    ...round,
+    ...scope,
+    round: round.round + 1,
+    ...priorRange(round, reports),
+    checkEvidence: [],
+    sourceReportToken: null,
+    sourceReportCommentId: null,
+    reportFloor: floorAfter(round, reports),
+    rescopeReason: reason,
+  };
 }
 
 /** Plan a recheck without committing it. A failed send leaves the last delivered scope intact. */
@@ -381,7 +512,7 @@ export async function advanceRound(
   if (rescope?.baseline !== undefined) checkBaseline(task, rescope.baseline);
   const standaloneBaseline = rescope?.baseline ?? round.standaloneBaseline;
   if (isLocalReview(task)) await checkReviewerHost(deps, round);
-  const { scope } = await resolveScope(
+  const resolved = await resolveScope(
     deps,
     captain,
     task,
@@ -391,15 +522,18 @@ export async function advanceRound(
     round.bbProjectId,
     reads,
   );
+  const { scope } = resolved;
   if (scope.repo !== round.repo || scope.targetRepo !== round.targetRepo) fail("mismatched repo");
-  if (!reason) checkBase(round, scope, task.key);
-  const report = deps.store.latestReviewReport(captain.threadId, task.id, round.reviewerThreadId);
-  const reportFloor = report?.id ?? 0;
+  const reports = newReports(deps, round);
   // An explicit approval starts a new review even if the head and base stayed put.
-  if (rescope?.afterAsk === undefined) {
-    if (sameScope(round, scope) && (reason || reportFloor === round.reportFloor))
-      return final && !round.finalRound ? { ...round, finalRound: true } : round;
-    if (round.finalRound) refuseWith("final round cannot advance", "bb captain ask");
+  const approved = rescope?.afterAsk !== undefined;
+  const staysFinal = round.finalRound && !approved;
+  if (!staysFinal && !reason) checkBase(round, scope, task.key);
+  await requireRecorded(deps, task.key, round, reports);
+  if (staysFinal) return advanceFinalRound(deps, task, round, resolved, reports, reason, reads);
+  if (!approved && sameScope(round, scope) && (reason || reports.length === 0)) {
+    if (reports.some((report) => covers(round, report))) refuseReported(task.key);
+    return final ? { ...round, finalRound: true } : round;
   }
   return {
     ...round,
@@ -407,11 +541,11 @@ export async function advanceRound(
     finalRound: final,
     round: round.round + 1,
     standaloneBaseline,
-    ...priorRange(round, report),
+    ...priorRange(round, reports),
     checkEvidence: [],
     sourceReportToken: null,
     sourceReportCommentId: null,
-    reportFloor,
+    reportFloor: floorAfter(round, reports),
     rescopeReason: reason,
   };
 }
@@ -438,30 +572,60 @@ function checkTarget(
 }
 
 const serious = (f: Finding) => f.blocker || /^(critical|high|serious|p[01])$/iu.test(f.severity);
-function validateBatch(round: Round, head: string, body: string) {
-  const heads = body.toLowerCase().match(/\b[0-9a-f]{40}\b/gu);
-  if (heads?.[0] !== head) fail("review report head mismatch");
-  const count = Number(FINAL_BATCH_RE.exec(body)?.[1]);
-  if (!Number.isInteger(count)) fail("expected Final: N findings at <full SHA>");
-  const ids = new Set(body.match(/\bF[0-9]+\b/gu));
-  const named = round.findings.filter((f) => ids.has(f.id));
-  // An older finding may be named only to confirm its fix.
-  const newlyReported = named.filter(
-    (f) => f.introduced === round.round || f.reopened === round.round,
-  );
-  if (round.finalRound && newlyReported.length < count && named.some(serious))
-    refuseWith("serious finding reported again in final round", "bb captain ask");
-  if (named.length !== ids.size || newlyReported.length < count)
+const isNew = (round: Round, f: Finding) => (f.reopened ?? f.introduced) === round.round;
+
+/** Whether a first line alone shows that a report holds nothing to record. */
+const holdsNothing = (line: string) => !line.startsWith("Final:") || countOf(line) === 0;
+
+/**
+ * Refuse while fewer findings of this round stand in a report by ID than it counts, so what one
+ * report found never answers for another. What the text says about a finding is not judged here:
+ * the Captain records it, or settles the report by its token.
+ */
+function checkCounted(round: Round, token: string, text: string, update: string, settle: string) {
+  const line = firstLine(text);
+  if (holdsNothing(line)) return;
+  const count = countOf(line);
+  if (count === null)
+    return refuseWith(
+      `cannot tell how many findings Review report ${token} holds`,
+      `read it with bb captain report show ${token}, record each finding, then ${settle}`,
+    );
+  const named = new Set<string>(text.match(/\bF[0-9]+\b/gu));
+  const recorded = round.findings.filter((f) => isNew(round, f) && named.has(f.id)).length;
+  const known = new Set(round.findings.map((f) => f.id));
+  const unknown = [...named].filter((id) => !known.has(id));
+  if (recorded < count || unknown.length)
     refuseWith(
-      "record all reported finding IDs first, including reopened findings for this round",
-      round.finalRound ? "bb captain ask for a serious new regression" : "bb captain round update",
+      `record all reported finding IDs first: Review report ${token} counts ${count}, this round has ${recorded} by the IDs it names` +
+        (unknown.length ? ", and does not know " + unknown.join(", ") : ""),
+      `${update} '{"findings":[...]}' with each new or reopened finding; if all are recorded and it gives one no ID, ${settle}`,
     );
 }
+async function requireRecorded(deps: Deps, key: string, round: Round, reports: readonly Report[]) {
+  const readText = reportTexts(deps, round.captainId, round.taskId);
+  const update = `bb captain round update ${key} --head ${round.currentSha} --data`;
+  for (const report of reports) {
+    const token = report.token ?? "";
+    // A settled report stays settled even when nobody can read it any more.
+    if (Object.hasOwn(round.dispositions, token)) continue;
+    if (report.firstLine !== null && holdsNothing(report.firstLine)) continue;
+    const settle =
+      `settle it with ${update} '{"dispositions":{"${token}":"<what it holds>"}}'` +
+      (round.finalRound ? "; a serious new finding then needs bb captain ask" : "");
+    const text = await readText(report).catch((error: unknown) =>
+      refuseWith(
+        `cannot read Review report ${token} (${errorMessage(error)})`,
+        "retry; if it stays unreadable, record the findings you know of, then " + settle,
+      ),
+    );
+    checkCounted(round, token, text, update, settle);
+  }
+}
+const hasFinalRegression = (round: Round) =>
+  round.finalRound && round.findings.some((f) => isNew(round, f) && serious(f));
 function requirePassEvidence(round: Round) {
-  if (
-    round.finalRound &&
-    round.findings.some((f) => (f.reopened ?? f.introduced) === round.round && serious(f))
-  )
+  if (hasFinalRegression(round))
     refuseWith("serious new regression in final round", "bb captain ask");
   const open = round.findings.filter((f) => f.blocker && !Object.hasOwn(round.dispositions, f.id));
   if (open.length) fail("unresolved blockers: " + open.map((f) => f.id).join(", "));
@@ -503,18 +667,22 @@ export async function verifyRound(
   if (head !== round.currentSha || head !== scope.currentSha) return fail("review head moved");
   const role = deps.store.crewRole(round.reviewerThreadId);
   if (role?.role !== "review" || role.captainId !== captain.threadId) fail("wrong Review thread");
-  const report = deps.store.latestReviewReport(captain.threadId, task.id, round.reviewerThreadId);
+  const reports = newReports(deps, round);
+  const report = latestOf(round, reports);
   const citation = token ?? round.sourceReportToken;
   if (
     !report?.token ||
     !report.commentId ||
-    report.id <= round.reportFloor ||
     citation !== report.token ||
     !report.firstLine?.startsWith("Final:")
   )
     return fail("stale or mismatched report for Review thread " + round.reviewerThreadId);
-  const { body } = await readReport(deps, captain.threadId, report.token);
-  validateBatch(round, head, body);
+  if (!covers(round, report))
+    refuseWith(
+      `Review report does not name head ${round.currentSha} on base ${round.baseSha}`,
+      recheckCommand(task.key),
+    );
+  await requireRecorded(deps, task.key, round, reports);
 
   if (passed) requirePassEvidence(round);
   const classified = repoInfo
@@ -530,8 +698,7 @@ export async function verifyRound(
       }
       if (
         deps.store.reviewRound(captain.threadId, task.id)?.version !== round.version ||
-        deps.store.latestReviewReport(captain.threadId, task.id, round.reviewerThreadId)?.id !==
-          report.id
+        newReports(deps, round).at(-1)?.id !== reports.at(-1)?.id
       )
         fail("round or report changed");
       if (promoting || round.sourceReportToken !== report.token)
@@ -555,7 +722,7 @@ async function verifyLiveTips(
     provider.readBranchHead(round.repo, round.branch, signal),
     target.path === "pr" ? provider.readPullRequest(target.repo, target.pr.number, signal) : null,
   ]);
-  if (base?.toLowerCase() !== round.baseSha) fail("base changed without rescope");
+  if (base?.toLowerCase() !== round.baseSha) refuseMovedBase(task.key);
   if (head?.toLowerCase() !== round.currentSha) fail("review head moved");
   if (target.path === "pr") {
     if (!pr || pr.number !== target.pr.number || (pr.state !== "open" && pr.state !== "draft"))
