@@ -4057,7 +4057,8 @@ describe("grouped share", () => {
       expect(prompt).toContain('"hostId": "host-a"');
     }
     expect(shipMainText).toContain("repository's default branch");
-    expect(shipMainText).toContain("Settle only after the work has merged");
+    expect(shipMainText).toContain("Leave the thread open: do not archive or settle it");
+    expect(shipMainText).not.toContain("thread archive");
     expect(shipMainText).toContain("`::source-control`");
     expect(createPrText).toContain("create pr\n\nThis came from the Create PR button");
     expect(createPrText).toContain('"branch": "scott/route-gh"');

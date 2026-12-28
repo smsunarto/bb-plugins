@@ -7,6 +7,7 @@ and pushed commits, separated by spaces:
 
 No tool call is needed: when your turn ends bb checks the list with GitHub, and
 the thread title gets 🚀 once all of it has landed. Settling the thread is the
-human's click on the card: do not archive it yourself unless the human asks.
-Call source_control_share_landed instead when you need the answer in this turn:
-whether everything landed, or why a list was refused.
+human's click on the card: do not archive it yourself unless the human asks in
+this thread, whatever a saved memory says. Call source_control_share_landed
+instead when you need the answer in this turn: whether everything landed, or
+why a list was refused.
