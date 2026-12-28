@@ -67,7 +67,7 @@ export function statusCommand(deps: CommandDeps) {
               deps.bb,
               captain.threadId,
               live.map((thread) => thread.id),
-            )
+            ).catch(() => undefined)
           : undefined;
         const crew: CrewThread[] = joinCrew(deps, live, rows, meta);
         const status = deriveStatus({

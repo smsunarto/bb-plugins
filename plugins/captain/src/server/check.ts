@@ -527,6 +527,8 @@ async function checkCaptain(
   signal.throwIfAborted();
   const metaByThread = await readCaptainMetadata(deps, captain, threads, signal);
   signal.throwIfAborted();
+  await settleStarts(deps, starts, threads, signal);
+  signal.throwIfAborted();
 
   const threadIds = threads.map((thread) => thread.id);
   // Only an idle thread can stall, and only a thread with no role row needs one backfilled.
@@ -535,8 +537,6 @@ async function checkCaptain(
     (thread) =>
       (thread.status === "idle" && !thread.hasPendingInteraction) || !roles.has(thread.id),
   );
-  await settleStarts(deps, starts, threads, signal);
-  signal.throwIfAborted();
   const neverAttached = threads.filter(
     (thread) =>
       roles.get(thread.id)?.attachedAt == null &&

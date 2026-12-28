@@ -235,6 +235,78 @@ describe("bb creates no thread", () => {
     expect(s.spawns()).toBe(1);
   });
 
+  test.each(["thr_other", "itself"])(
+    "bb runs the thread before Captain sees it, and --thread names %s: exists, one thread",
+    async (named) => {
+      const s = await setup();
+      s.host.spawn.onSpawn = () => {
+        s.host.threadFaults.list = new Error("list down");
+        throw timeout();
+      };
+      expect(await s.dispatch()).toMatchObject(STARTING);
+      s.host.threadFaults.list = null;
+      const thread = lastCrew(s.host);
+      s.host.updateThread(thread, { status: "active" });
+      s.host.addThread({ id: "thr_other", parentThreadId: s.captainId });
+      const id = named === "itself" ? thread : named;
+      expect(await s.dispatch(` --thread ${id}`)).toMatchObject({ state: "exists", thread });
+      expect(s.store.crewRole("thr_other")).toBeNull();
+      expect(s.host.metadata.get(`${thread} captain`)).toMatchObject({ crew: { rung: 1 } });
+      await s.passes();
+      s.right(thread);
+    },
+  );
+
+  test("a pass takes a started thread in before it plans its reads, and no thread of an unknown start", async () => {
+    const s = await setup();
+    s.host.spawn.onSpawn = () => {
+      s.host.threadFaults.list = new Error("list down");
+      throw timeout();
+    };
+    expect(await s.dispatch()).toMatchObject(STARTING);
+    s.host.threadFaults.list = null;
+    const thread = lastCrew(s.host);
+    s.v2.calls = [];
+    await s.passes();
+    s.right(thread);
+    expect(s.v2.callsOf("v2CrewSnapshot")).toEqual([]);
+    const { crew } = s.host.metadata.get(`${thread} captain`) as { crew: object };
+    s.host.addThread({ id: "thr_lost", parentThreadId: s.captainId });
+    s.host.metadata.set("thr_lost captain", { crew: { ...crew, start: "ended" } });
+    await s.passes(2);
+    expect(s.store.crewRole("thr_lost")).toBeNull();
+  });
+
+  test("bb cannot read metadata while a start is open: status goes on, --thread says to rerun", async () => {
+    const s = await setup();
+    s.slowSpawn();
+    expect(await s.dispatch()).toMatchObject(STARTING);
+    s.host.addThread({ id: "thr_other", parentThreadId: s.captainId });
+    const down = async () => {
+      throw new Error("metadata down");
+    };
+    const { sdk } = s.host.harness.inspection;
+    sdk.stub("threads.getPluginMetadata", down);
+    expect((await s.fail(`${DISPATCH} --thread thr_other`)).stderr).toContain(
+      "bb cannot confirm thr_other right now: metadata down; fix: rerun shortly",
+    );
+    sdk.stub("threads.experimental_listPluginMetadata", down);
+    expect((await s.ok("status")).stdout).toContain("BBP-3  starting  ");
+  });
+
+  test("Adopt with a new task makes no issue for a thread that is still starting", async () => {
+    const s = await setup();
+    s.host.spawn.onSpawn = (id) => {
+      s.host.updateThread(id, { status: "pending" });
+      throw timeout();
+    };
+    expect(await s.dispatch()).toMatchObject(STARTING);
+    const [thread, tasks] = [lastCrew(s.host), s.v2.tasks.length];
+    const adopted = await s.adopt(thread, { kind: "new", projectKey: "BBP", title: "New" });
+    expect(JSON.stringify(adopted)).toContain(`bb is still starting ${thread}`);
+    expect(s.v2.tasks).toHaveLength(tasks);
+  });
+
   test("a server fault with no thread to be seen yet is settled by the next pass", async () => {
     const s = await setup();
     s.host.spawn.beforeCreate = () => {

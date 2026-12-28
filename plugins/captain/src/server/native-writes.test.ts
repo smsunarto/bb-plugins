@@ -775,11 +775,21 @@ test("a refused file upload is told in words, and the rerun uploads no file twic
   expect(limited.stderr).toContain("retry after 900 ms; then rerun the same command");
   refuse = "missing_grant";
   expect((await fail(cmd, thread)).stderr).toContain("Linear refuses bb access (missing_grant)");
+  const uploads = () => calls.mock.calls.filter(([method]) => method === "dataUpload").length;
+  expect(uploads()).toBe(2);
+  // Refused for good, or kept damaged: that one file is uploaded anew.
   refuse = "rejected";
   expect((await fail(cmd, thread)).stderr).toContain("Linear did not take two.txt: rejected");
+  refuse = "offline";
+  await fail(cmd, thread);
+  expect(uploads()).toBe(3);
+  const { readdir, writeFile } = await import("node:fs/promises");
+  const root = host.bb.storage.experimental_directory() + "/evidence";
+  const [token] = await readdir(root);
+  await writeFile(`${root}/${token}/1.url`, "");
   refuse = null;
   await ok(cmd, thread);
-  expect(calls.mock.calls.filter(([method]) => method === "dataUpload")).toHaveLength(2);
+  expect(uploads()).toBe(4);
   expect(store.reportsOfTask(uuid(3))).toHaveLength(1);
 });
 test.each([false, true])("lost native reply eviction %s", async (evict) => {

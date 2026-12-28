@@ -511,9 +511,9 @@ export async function applyPushLevel(
 /**
  * True when a child carries this Captain's crew metadata and its link or its
  * task's status is not confirmed yet (and it is not mid-adoption). Once `attachedAt` is recorded,
- * Tasks detaches and manual status changes are respected. A thread whose start
- * is not settled is not crew yet: bb may still delete it. Nor is a fork, which
- * copies the metadata of its source.
+ * Tasks detaches and manual status changes are respected. A thread that names its
+ * start is recorded by `settle` alone: until then bb may still delete it. Nor is
+ * a fork crew, which copies the metadata of its source.
  */
 export function isNeverAttachedCrew(
   deps: Pick<SpawnDeps, "store">,
@@ -524,10 +524,9 @@ export function isNeverAttachedCrew(
   if (meta === null || meta.captainId !== captainId || !meta.issueId) return false;
   if (originKind !== null) return false;
   if (deps.store.pendingAdoption(threadId, captainId) !== null) return false;
-  if (meta.start && deps.store.crewStart(meta.start) !== null) return false;
   const existing = deps.store.crewRole(threadId);
   if (existing !== null) return existing.captainId === captainId && existing.attachedAt === null;
-  return !deps.store.hasCrewRow(threadId);
+  return meta.start === undefined && !deps.store.hasCrewRow(threadId);
 }
 
 function attachedCrew(

@@ -25,6 +25,7 @@ import {
 } from "../reports.ts";
 import type { ReportDelivery } from "../store.ts";
 import { errorMessage } from "../deadline.ts";
+import { problem } from "../native-snapshots.ts";
 import { crewBindings, settle } from "../starts.ts";
 import { tasksFor, TasksError, type TasksTask } from "../tasks-client.ts";
 
@@ -32,6 +33,7 @@ import { basename } from "node:path";
 import { z } from "zod";
 import {
   digest,
+  dropUpload,
   keepUpload,
   keptUpload,
   mirror,
@@ -113,6 +115,11 @@ async function upload(
       title: fileName,
       url,
       metadata: { size: bytes.length, sha256: digest(bytes) },
+    }).catch(async (error: unknown) => {
+      // Refused for good, so the rerun uploads the file anew.
+      if (["rejected", "invalid"].includes(problem(error) ?? ""))
+        await dropUpload(deps.bb, token, index);
+      throw error;
     }),
   ).id;
 }

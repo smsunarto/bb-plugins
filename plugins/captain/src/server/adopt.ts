@@ -33,6 +33,7 @@ import {
   type LinkResult,
 } from "./spawn.ts";
 import { bindCrewIssue, crewBindings, openStart, settleTask } from "./starts.ts";
+import type { CrewStart } from "./store/starts.ts";
 import { stopBlocker } from "./stopped.ts";
 import {
   delegateTask,
@@ -263,10 +264,12 @@ export async function adoptThread(
   threadId: string,
   flags: AdoptFlags,
 ): Promise<{ item: Item; notes: string[] }> {
+  const revision = deps.taskGuard.revision();
   const plan = await validateAdoption(deps, captain, keys, roleNames, flags);
   if ("blockers" in plan) throw new Refusal(plan.blockers);
   if (plan.task === undefined) throw new Error("adoption without a unit");
-  const result = await adopt(deps, captain, plan.crew, plan.task, plan.role, threadId, flags);
+  const read = { crew: plan.crew, revision };
+  const result = await adopt(deps, captain, read, plan.task, plan.role, threadId, flags);
   if (result.item.state === "adopted" && !flags.menu)
     await recordOutcome(deps, captain.threadId, "dispatch", deps.now(), plan.task.id, threadId);
   return result;
@@ -287,7 +290,12 @@ export async function checkAdoption(
 ): Promise<Blocker[]> {
   const plan = await validateAdoption(deps, captain, [], [roleName], DEFAULT_ADOPT_FLAGS, true);
   if ("blockers" in plan) return plan.blockers;
-  return adoptionBlockers(deps, captain, await readAdoptee(deps, threadId), null, moveFrom);
+  const thread = await readAdoptee(deps, threadId);
+  const start = await startOf(deps, threadId);
+  return [
+    ...adoptionBlockers(deps, captain, thread, null, moveFrom),
+    ...(start ? [stillStarting(threadId, start)] : []),
+  ];
 }
 
 async function writeAdoptionMetadata(
@@ -535,15 +543,24 @@ async function deliverAdoptionContract(
 }
 
 /** The start bb made this thread for, while that is open, whichever Captain asked. */
-async function startOf({ bb, store }: CommandDeps, threadId: string) {
+async function startOf({ bb, store, wakeCheck }: CommandDeps, threadId: string) {
   if (store.crewStarts().length === 0) return null;
   const metadata = await withDeadline(
     (signal) => bb.sdk.threads.getPluginMetadata({ threadId, signal }),
     SPAWN_SDK_DEADLINE_MS,
+  ).catch((error: unknown) =>
+    refuseWith(`bb cannot confirm ${threadId} right now: ${errorMessage(error)}`, "rerun shortly"),
   );
   const id = parseCrewMetadata(metadata)?.start;
-  return id === undefined ? null : store.crewStart(id);
+  const start = id === undefined ? null : store.crewStart(id);
+  if (start) wakeCheck();
+  return start;
 }
+
+const stillStarting = (threadId: string, { role, taskKey }: CrewStart): Blocker => ({
+  reason: `bb is still starting ${threadId} as the ${ROLE_SPECS[role].label} thread for ${taskKey}`,
+  fix: "retry shortly, or pass another thread",
+});
 
 /**
  * `--thread` on a thread dispatch started for this very task and role: finish
@@ -563,15 +580,9 @@ async function finishOwnCrew(
 ): Promise<{ item: Item; notes: string[] } | null> {
   const { store } = deps;
   const { threadId: captainId } = captain;
-  if (!dryRun) await settleTask(deps, captainId, task.id, [role]);
   const mine = await startOf(deps, threadId);
-  if (mine && (mine.captainId !== captainId || mine.taskId !== task.id || mine.role !== role)) {
-    deps.wakeCheck();
-    refuseWith(
-      `bb is still starting ${threadId} as the ${ROLE_SPECS[mine.role].label} thread for ${mine.taskKey}`,
-      "retry shortly, or pass another thread",
-    );
-  }
+  if (mine && (mine.captainId !== captainId || mine.taskId !== task.id || mine.role !== role))
+    throw new Refusal([stillStarting(threadId, mine)]);
   const open = mine || !again ? openStart(deps, captainId, task.id, role) : null;
   if (open) {
     deps.wakeCheck();
@@ -612,7 +623,8 @@ async function finishOwnCrew(
 async function adopt(
   deps: CommandDeps,
   captain: Captain,
-  crew: readonly CrewThread[],
+  /** The crew, and the task guard's revision before it was read. */
+  { crew, revision }: { crew: readonly CrewThread[]; revision: number },
   task: TasksTask,
   role: Role,
   threadId: string,
@@ -629,7 +641,13 @@ async function adopt(
   if (blockers.length > 0) throw new Refusal(blockers);
   if (flags.bbProjectId && flags.bbProjectId !== thread.projectId)
     refuseWith("Checkout project mismatch", "use the adopted thread project");
-  const finish = () => finishOwnCrew(deps, captain, crew, task, role, threadId, flags);
+  const finish = async () => {
+    const settled = !flags.dryRun && (await settleTask(deps, captain.threadId, task.id, [role]));
+    // As in dispatch: a start that ended since the read can have made a crew thread.
+    if (settled || deps.taskGuard.revision() !== revision)
+      crew = await tasksOrRefuse(() => readCrew(deps, captain.threadId));
+    return finishOwnCrew(deps, captain, crew, task, role, threadId, flags);
+  };
   // The menu holds the task's lock already.
   const own = await (flags.menu ? finish() : deps.taskGuard(task.id, finish));
   if (own !== null) return own;

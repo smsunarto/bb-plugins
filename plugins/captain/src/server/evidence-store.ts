@@ -106,11 +106,17 @@ async function put(bb: BB, token: string, name: string, data: string | Buffer) {
   await writeFile(tmp, data, { flag: "wx", mode: 0o600 });
   await rename(tmp, dest);
 }
+const uploadFile = async (bb: BB, token: string, index: number) =>
+  pathInside(await root(bb), token, index + ".url");
 /** Keep the address of an uploaded file until Linear has its attachment. */
 export const keepUpload = (bb: BB, token: string, index: number, url: string) =>
   put(bb, token, index + ".url", url);
-export const keptUpload = async (bb: BB, token: string, index: number) =>
-  readFile(pathInside(await root(bb), token, index + ".url"), "utf8").catch(() => null);
+export async function keptUpload(bb: BB, token: string, index: number) {
+  const kept = await readFile(await uploadFile(bb, token, index), "utf8").catch(() => null);
+  return z.url().safeParse(kept).data ?? null;
+}
+export const dropUpload = async (bb: BB, token: string, index: number) =>
+  rm(await uploadFile(bb, token, index), { force: true });
 export async function mirror(
   bb: BB,
   token: string,
