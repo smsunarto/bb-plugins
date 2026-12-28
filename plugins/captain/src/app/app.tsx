@@ -70,7 +70,7 @@ export default definePluginApp((app) => {
     useVisible: useOverviewVisible,
   });
   // Composer banners scope only by composer kind, so this mounts on every
-  // thread's composer; it renders only on Captain threads.
+  // thread's composer; it renders only on Captain threads and stopped crew.
   app.composer.customize({
     id: "needs-you",
     scopes: ["thread"],

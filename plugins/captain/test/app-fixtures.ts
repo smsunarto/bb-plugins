@@ -324,7 +324,7 @@ export const buildBannerRpc = (o: RenderBannerOptions) => ({
   resolveAsk: () => ({ state: "answered", warnings: [] }),
   defer: () => ({ snoozedUntil: null, skipOrder: null }),
   dismiss: () => ({ dismissedAt: Date.now() }),
-  seeNote: () => ({ seenAt: Date.now() }),
+  seeNote: () => ({ seen: 1 }),
   reopenBrowser: () => ({ state: "sent" }),
   shipReview: () => ({ summary: null, unavailableReason: "no test fixture" }),
   ...o.rpc,

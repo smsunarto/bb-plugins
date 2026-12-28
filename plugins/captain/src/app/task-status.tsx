@@ -15,6 +15,7 @@ import { ROW_END, ROW_GRID, RowLine } from "./banner-row.tsx";
 import { FOCUS_OUTLINE, TAP } from "./banner-tokens.ts";
 import { GithubPrLink, githubPrLinkName } from "./ship-links-card.tsx";
 import { CrewClock } from "./elapsed.tsx";
+import { Continue, isStopped, StoppedGlyph } from "./stopped.tsx";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -29,15 +30,14 @@ export const CREW_LABEL: Readonly<Record<CrewState, string>> = {
   working: "working",
   "needs-input": "needs input",
   errored: "errored",
+  stopped: "stopped",
   idle: "idle",
 };
 
-/** The crew button's glyph: a warning for a crew that errored or needs input, else a thread. */
-export const CREW_GLYPH: Readonly<Record<CrewState, { icon: string; tone: string }>> = {
+/** The mark of a crew thread that needs a person; any other gets a plain thread's. */
+const CREW_GLYPH: Partial<Record<CrewState, { icon: string; tone: string }>> = {
   errored: { icon: "AlertTriangle", tone: "text-destructive" },
   "needs-input": { icon: "MessageQuestion", tone: "text-warning-text" },
-  working: { icon: "MessageSquare", tone: "text-muted-foreground" },
-  idle: { icon: "MessageSquare", tone: "text-muted-foreground" },
 };
 
 const STATUS_LABEL: Readonly<Record<string, string>> = {
@@ -66,10 +66,34 @@ export const ACTIVE_TONE_CLASS: Readonly<Record<ActiveTaskTone, string>> = {
   muted: "text-muted-foreground",
 };
 
-/** Tasks currently under way (in progress or in review), preserved in server rank order. */
+/** Tasks under way (in progress or in review) in server rank order, the ones the user stopped last. */
 export function activeWorkTasks(tasks: readonly CaptainTaskItem[] | undefined): CaptainTaskItem[] {
   if (tasks === undefined) return [];
-  return tasks.filter((task) => task.status === "in_progress" || task.status === "in_review");
+  return tasks
+    .filter((task) => task.status === "in_progress" || task.status === "in_review")
+    .sort((a, b) => Number(isStopped(a)) - Number(isStopped(b)));
+}
+
+/** Who acts next on a task that is not in Needs you, in the order Overview lists them. */
+export const TASK_GROUPS = [
+  ["working", "Working"],
+  ["captain", "With the Captain"],
+  ["ready", "Ready to ship"],
+  ["stopped", "Stopped"],
+  ["todo", "Not started"],
+  ["parked", "Parked follow-ups"],
+] as const;
+export type TaskGroup = (typeof TASK_GROUPS)[number][0];
+
+export function taskGroup(task: CaptainTaskItem): TaskGroup {
+  const crew = task.crew?.state;
+  if (crew === "working" || crew === "needs-input") return "working";
+  if (crew === "stopped") return "stopped";
+  if (isWaitingOnShip(task)) return "ready";
+  // Crew that reported, went idle or errored, or work under way with no thread on it.
+  if (crew !== undefined || task.status === "in_progress" || task.status === "in_review")
+    return "captain";
+  return task.parked ? "parked" : "todo";
 }
 
 /**
@@ -89,6 +113,8 @@ export function formatActiveTaskState(task: CaptainTaskItem): ActiveTaskState {
         return { label: "Needs you", full: `${role} needs input`, tone: "warning" };
       case "errored":
         return { label: "Errored", full: `${role} errored`, tone: "destructive" };
+      case "stopped":
+        return { label: "Stopped", full: `${role} stopped until you continue it`, tone: "muted" };
       case "working":
         return role === "Review"
           ? { label: "Reviewing", full: "Review running", tone: "active" }
@@ -129,7 +155,7 @@ function bannerCrewIcon(task: CaptainTaskItem, crew: NonNullable<CaptainTaskItem
   if (isWaitingOnShip(task)) return "GitMerge";
   if (taskWaitingOn(task) === "captain") return "Clock";
   if (crew.state === "working") return crew.role === "Review" ? "Eye" : "Play";
-  return CREW_GLYPH[crew.state].icon;
+  return CREW_GLYPH[crew.state]?.icon ?? "MessageSquare";
 }
 
 /** Who the crew waits on, said in a row's tooltip; empty when it waits on no one. */
@@ -237,7 +263,7 @@ export function taskPhase(task: CaptainTaskItem): number {
 /** Four short bars, and the phase in words; or, in its color, what stopped it. */
 function PhaseTrack({ task, state }: { task: CaptainTaskItem; state: ActiveTaskState }) {
   const phase = taskPhase(task);
-  const stopped = state.tone === "destructive" || state.tone === "warning";
+  const stopped = isStopped(task) || state.tone === "destructive" || state.tone === "warning";
   const ink = stopped ? ACTIVE_TONE_CLASS[state.tone] : "text-foreground";
   return (
     <span className={cn("flex min-w-0 items-center gap-2.5 text-xs @lg:w-full", ink)}>
@@ -305,6 +331,8 @@ export function RunningRow(props: {
           icon={
             crew === null ? (
               <TaskStatusGlyph status={task.status} ready={task.ready} size="sm" />
+            ) : crew.state === "stopped" ? (
+              <StoppedGlyph className="size-3.5" />
             ) : (
               <Icon
                 name={bannerCrewIcon(task, crew)}
@@ -328,7 +356,7 @@ export function RunningRow(props: {
             aria-label={thread}
             title={`${thread} · ${state.full}${waitingLine(task).replace("\n", " · ")}`}
             className="px-1.5 font-normal whitespace-nowrap tabular-nums"
-            onClick={() => navigate.toThread(crew.threadId)}
+            onClick={() => navigate.toThread(crew.threadId, { split: true })}
           >
             {waitingOnShip ? null : <CrewClock crew={crew} compact />}
             {/* The clock can be absent, even for a working crew without a start time. */}
@@ -340,7 +368,26 @@ export function RunningRow(props: {
   );
 }
 
-/** A task in the Overview: it opens the task in Tasks, and its crew thread from the end of the row. */
+/** What an Overview row leads with: the state its group is named for, or what sets it apart there. */
+function TaskGlyph({ task }: { task: CaptainTaskItem }) {
+  const { crew } = task;
+  const group = taskGroup(task);
+  if (group === "stopped") return <StoppedGlyph className="size-4" />;
+  if (crew === null || group === "ready")
+    return <TaskStatusGlyph status={task.status} ready={task.ready} />;
+  // Idle crew is the Captain's to move, whether or not it has reported.
+  const icon = crew.state === "idle" ? "Clock" : bannerCrewIcon(task, crew);
+  const moving = crew.state === "working" || taskWaitingOn(task) === "captain";
+  const tone = moving
+    ? "text-timeline-accent"
+    : (CREW_GLYPH[crew.state]?.tone ?? "text-muted-foreground");
+  return <Icon name={icon} aria-hidden className={cn("size-4", tone)} />;
+}
+
+/**
+ * A task in the Overview: it opens the task in Tasks, and its crew thread, beside the Captain,
+ * from the end of the row.
+ */
 export function TaskRow({ task }: { task: CaptainTaskItem }) {
   const navigate = useBbNavigate();
   const { crew } = task;
@@ -350,10 +397,17 @@ export function TaskRow({ task }: { task: CaptainTaskItem }) {
   const crewStatus = onCaptain ? "waiting on Captain" : crew ? CREW_LABEL[crew.state] : "";
   const sub = crew === null ? status : `${status} · ${role} ${crewStatus}`;
   const destination = taskLink(task.key, task.taskUrl);
-  const taskTitle = taskOpenTitle(task, destination);
-  const tooltip = `${task.key} ${task.title}\n${sub}${waitingLine(task)}`;
+  const tooltip = [`${task.key} ${task.title}`, `${sub}${waitingLine(task)}`, task.report]
+    .filter(Boolean)
+    .join("\n");
   return (
-    <li className="flex min-w-0 items-center">
+    <li
+      className={cn(
+        "group/task @container/task flex min-w-0 flex-wrap items-center",
+        // A finger-sized Continue fills its row, so keep it off the next one's.
+        crew?.state === "stopped" && "max-md:py-0.75 pointer-coarse:py-0.75",
+      )}
+    >
       <Item
         asChild
         size="xs"
@@ -362,41 +416,52 @@ export function TaskRow({ task }: { task: CaptainTaskItem }) {
           "max-md:min-h-11 min-w-0 flex-1 flex-nowrap items-center text-start no-underline",
         )}
       >
-        <TaskLink href={destination} title={taskTitle ?? tooltip} aria-description={status}>
-          <span className="flex shrink-0" title={status}>
-            <TaskStatusGlyph status={task.status} ready={task.ready} />
+        {/* The link's own title names where it opens, and TaskUrlLink adds the app shortcut to it. */}
+        <TaskLink
+          href={destination}
+          title={taskOpenTitle(task, destination) ?? tooltip}
+          aria-description={sub}
+        >
+          <span className="flex shrink-0" title={sub}>
+            <TaskGlyph task={task} />
           </span>
-          <span className="min-w-0 flex-1 truncate leading-5 text-foreground">
-            <span className="text-muted-foreground tabular-nums">{task.key}</span>{" "}
-            <span title={task.title} className="[unicode-bidi:plaintext]">
-              {task.title}
-            </span>
+          <span
+            title={tooltip}
+            className="min-w-0 flex-1 truncate leading-5 text-foreground [unicode-bidi:plaintext]"
+          >
+            {task.title}
+          </span>
+          {/* Its place on a phone, or in the narrowest panel, goes to the title. */}
+          <span className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums max-md:sr-only @max-2xs/task:sr-only">
+            {task.key}
           </span>
         </TaskLink>
       </Item>
-      {crew === null || isWaitingOnShip(task) ? null : (
-        <CrewClock crew={crew} className="shrink-0 ps-1 text-xs leading-5 text-muted-foreground" />
-      )}
       {crew === null ? null : (
         // Button takes no title, so this wrapper gives the button the row's tooltip.
-        <span title={tooltip} className="me-1 flex shrink-0">
+        <span title={tooltip} className="flex shrink-0">
           <TapButton
-            size="icon"
-            aria-label={`Open ${task.key}'s ${role} thread, ${onCaptain ? "waiting on Captain" : CREW_LABEL[crew.state]}`}
-            className={cn(
-              "size-8",
-              onCaptain ? "text-timeline-accent" : CREW_GLYPH[crew.state].tone,
-            )}
-            onClick={() => navigate.toThread(crew.threadId)}
+            aria-label={`Open ${task.key}'s ${role} thread, ${crewStatus}`}
+            className="h-7 min-w-7 px-1.5 text-xs font-normal text-muted-foreground tabular-nums"
+            onClick={() => navigate.toThread(crew.threadId, { split: true })}
           >
+            {isWaitingOnShip(task) ? null : <CrewClock crew={crew} compact />}
+            {/* With no clock to press, an arrow, which a pointer brings out of a quiet list. */}
             <Icon
-              name={onCaptain ? "Clock" : CREW_GLYPH[crew.state].icon}
+              name="ArrowUpRight"
               aria-hidden
-              className="size-4"
+              className="hidden size-4 only:block pointer-fine:opacity-0 pointer-fine:group-focus-within/task:opacity-100 pointer-fine:group-hover/task:opacity-100"
             />
           </TapButton>
         </span>
       )}
+      {crew?.state === "stopped" ? (
+        <Continue
+          key={crew.threadId}
+          threadId={crew.threadId}
+          label={`Continue ${task.key}'s ${role} thread`}
+        />
+      ) : null}
     </li>
   );
 }

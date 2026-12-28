@@ -34,6 +34,7 @@ const SESSION = "0f8e1c2d-3b4a-4c5d-8e6f-7a8b9c0d1e2f";
 const LIN = "https://linear.app/login";
 const EXPO = "https://expo.dev/login";
 const TASK = "BBPLUGINS-1";
+const OTHER = "BBPLUGINS-2";
 const BS = "--browser-session";
 const browserSession = (
   threadId: string,
@@ -90,7 +91,12 @@ const userQuestion = (threadId: string) => ({
 });
 
 async function setup() {
-  const session = await captainSession({ tasks: [{ key: TASK, title: "Render PR images" }] });
+  const session = await captainSession({
+    tasks: [
+      { key: TASK, title: "Render PR images" },
+      { key: OTHER, title: "Cache the builds" },
+    ],
+  });
   const { host, captainId, as, rpc, dispatch } = session;
   const crewWithSession = (
     state: "ready" | "stopped" | "closed" = "ready",
@@ -771,7 +777,7 @@ test("native banner RPC carries issue UUIDs for access asks, blocker notes and c
 });
 
 test("Needs you folds a plain blocker into the decision but keeps an actionable session separate", async () => {
-  const { host, captainId, as, dispatchedCrew } = await setup();
+  const { host, captainId, as, dispatch, dispatchedCrew } = await setup();
   const id = await dispatchedCrew("idle", { sessions: () => [] });
   const count = () => host.callRpc("needsYou", { keys: [captainId] });
   expectCliOk(
@@ -791,7 +797,22 @@ test("Needs you folds a plain blocker into the decision but keeps an actionable 
   expectCliOk(await as(blocker("--task", TASK)));
   expect(await count()).toEqual({ [captainId]: 1 });
   host.browserSessions.set(id, [browserSession(id)]);
-  expect(await count()).toEqual({ [captainId]: 2 });
+  // The count reads this task's crew alone: not a paused thread, nor one whose blocker stands by itself.
+  await dispatch(OTHER);
+  const paused = "thr_paused";
+  host.addThread({
+    id: paused,
+    parentThreadId: captainId,
+    status: "active",
+    hasPendingInteraction: true,
+  });
+  host.interactions.set(paused, [userQuestion(paused)]);
+  expectCliOk(await as(blocker("--task", OTHER)));
+  const reads: string[] = [];
+  const get = host.browserSessions.get.bind(host.browserSessions);
+  host.browserSessions.get = (key: string) => (reads.push(key), get(key));
+  expect(await count()).toEqual({ [captainId]: 4 });
+  expect(reads).toEqual([id]);
   expectCliOk(
     await as([
       "ask",
@@ -806,5 +827,5 @@ test("Needs you folds a plain blocker into the decision but keeps an actionable 
       "Why.",
     ]),
   );
-  expect(await count()).toEqual({ [captainId]: 3 });
+  expect(await count()).toEqual({ [captainId]: 5 });
 });

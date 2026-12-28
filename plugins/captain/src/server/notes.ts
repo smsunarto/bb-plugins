@@ -1,4 +1,4 @@
-import { ensureColumns } from "./store/migrations.ts";
+import { ensureColumns, idList, IN_IDS } from "./store/migrations.ts";
 import { visibleReference, referenceColumns } from "./store/references.ts";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import {
@@ -170,7 +170,7 @@ export function openNotes(bb: Pick<BbPluginApi, "storage">, native = false) {
     `UPDATE notes SET dismissed_at = ?, dismissed_by = ? WHERE ${visible} AND id = ? AND dismissed_at IS NULL`,
   );
   const seeStmt = db.prepare(
-    `UPDATE notes SET seen_at = ? WHERE ${visible} AND id = ? AND seen_at IS NULL`,
+    `UPDATE notes SET seen_at = ? WHERE ${visible} AND id ${IN_IDS} AND seen_at IS NULL`,
   );
   const setSeqStmt = db.prepare(
     `UPDATE notes SET message_seq = ? WHERE ${visible} AND id = ? AND message_seq IS NULL`,
@@ -225,7 +225,8 @@ export function openNotes(bb: Pick<BbPluginApi, "storage">, native = false) {
     },
     dismiss: (id: string, by: NoteDismisser, at: number): boolean =>
       dismissStmt.run(at, by, id).changes === 1,
-    see: (id: string, at: number): boolean => seeStmt.run(at, id).changes === 1,
+    /** How many of these notes this was the first sight of. */
+    see: (ids: readonly string[], at: number): number => seeStmt.run(at, idList(ids)).changes,
     setMessageSeqOnce: (id: string, messageSeq: number): boolean =>
       setSeqStmt.run(messageSeq, id).changes === 1,
   };
@@ -351,14 +352,18 @@ export function dismissNote(deps: NoteDeps, captainId: string, address: string, 
 }
 
 /**
- * Record the user's first sight of a note, which starts its seen expiry.
- * Blockers never expire, so their sight is not recorded.
+ * Record the user's first sight of notes opened together, which starts their
+ * seen expiry. Blockers never expire, so their sight is not recorded.
+ * Returns how many it was the first sight of.
  */
-export function seeNote(deps: NoteDeps, captainId: string, address: string): Note {
-  const note = noteOrRefuse(deps.notes, captainId, address);
-  if (note.kind !== "blocker" && deps.notes.see(note.id, deps.now()))
-    deps.bb.rpc.experimental_invalidate([notesTag(captainId)]);
-  return deps.notes.note(note.id) ?? note;
+export function seeNotes(deps: NoteDeps, captainId: string, addresses: readonly string[]): number {
+  const notes = [...new Set(addresses)].map((address) =>
+    noteOrRefuse(deps.notes, captainId, address),
+  );
+  const ids = notes.flatMap((note) => (note.kind === "blocker" ? [] : [note.id]));
+  const seen = ids.length === 0 ? 0 : deps.notes.see(ids, deps.now());
+  if (seen > 0) deps.bb.rpc.experimental_invalidate([notesTag(captainId)]);
+  return seen;
 }
 
 const toNoteItem = (

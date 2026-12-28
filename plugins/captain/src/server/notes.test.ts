@@ -36,7 +36,7 @@ async function setup() {
     as(postArgs(kind, text, ...extra));
   const clear = (id = "n1") => as(["post", "clear", id, "--json"]);
   const dismiss = (id = "n1") => rpc("dismiss", { captainId, key: `note:${id}` });
-  const see = (noteId = "n1") => rpc<{ seenAt: number | null }>("seeNote", { captainId, noteId });
+  const see = (...noteIds: string[]) => rpc<{ seen: number }>("seeNote", { captainId, noteIds });
   const idle = (lastAssistantText: string) =>
     host.emitThread("thread.idle", { id: captainId, parentThreadId: null }, { lastAssistantText });
   const after = async (fn: () => Promise<unknown>) => {
@@ -188,14 +188,14 @@ describe("the banner's notes", () => {
     await post("answer", "One");
     for (const [method, input, err] of [
       ["dismiss", { captainId, key: "note:n1" }, "only the user can dismiss a banner item"],
-      ["seeNote", { captainId, noteId: "n1" }, "only the user can see a note"],
+      ["seeNote", { captainId, noteIds: ["n1"] }, "only the user can see a note"],
     ] as const)
       await expect(host.callRpc(method, input, PLUGIN_CALLER)).rejects.toThrow(err);
     expect(await ids()).toEqual(["n1"]);
   });
 
   test("answers expire 24h after posting or an hour after seen; blockers stay", async () => {
-    const { host, post, see, ids } = await setup();
+    const { host, post, see, ids, banner } = await setup();
     const start = host.now();
     await post("answer", "Unseen answer");
     await post("result", "Seen result");
@@ -206,7 +206,8 @@ describe("the banner's notes", () => {
     await see("n2");
     // A second sight keeps the first.
     host.setNow(seenAt + 5_000);
-    expect((await see("n2")).seenAt).toBe(seenAt);
+    expect(await see("n2")).toEqual({ seen: 0 });
+    expect((await banner()).find((item) => item.id === "n2")?.seenAt).toBe(seenAt);
 
     for (const [at, expected] of [
       [seenAt + NOTE_SEEN_TTL_MS - 1, ["n1", "n2", "n3"]],
@@ -250,8 +251,22 @@ describe("the banner's notes", () => {
   test("a blocker's sight is not recorded; it never expires", async () => {
     const { post, see, banner, after } = await setup();
     await post("blocker", "Dev Mac is offline");
-    expect(await after(async () => expect((await see("n1")).seenAt).toBeNull())).toEqual([]);
+    expect(await after(() => see("n1"))).toEqual([]);
     expect((await banner())[0]?.seenAt).toBeNull();
+  });
+
+  test("notes seen together are one write and one refresh, blockers left out", async () => {
+    const { captainId, post, see, banner, after } = await setup();
+    await post("answer", "One");
+    await post("result", "Two");
+    await post("blocker", "Three");
+    expect(
+      await after(async () => expect(await see("n1", "n2", "n3")).toEqual({ seen: 2 })),
+    ).toEqual([notesTag(captainId)]);
+    expect((await banner()).filter((item) => item.seenAt !== null).map((item) => item.id)).toEqual(
+      expect.arrayContaining(["n1", "n2"]),
+    );
+    expect(await after(() => see("n1", "n2"))).toEqual([]);
   });
 
   test("open blockers count as Needs you on the thread list; answers and results do not", async () => {

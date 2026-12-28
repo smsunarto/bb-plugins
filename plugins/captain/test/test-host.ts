@@ -3,10 +3,11 @@
  * directory on disk, and in-memory stand-ins for the Tasks and push RPCs that
  * record what they were sent. Not imported by the server.
  */
-import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import type { BbPluginApi, MessageDispatchHookDecision } from "@get-bb/plugin-sdk";
 import {
   createFakePluginHost,
   makeHostResponse,
+  makeMessageDispatchHookContext,
   makePluginAgentConfigurationContext,
   makeThreadResponse,
 } from "@get-bb/plugin-sdk/testing";
@@ -217,6 +218,12 @@ export const queuedRow = (
   state: waitingOn.kind === "time" ? "scheduled" : "queued",
   content: [{ type: "text" as const, text, mentions: [] as [] }],
   waitingOn,
+  // Captain queued it, as the user's own; its send says so when a thread speaks.
+  initiator: "user" as "user" | "agent",
+  senderThreadId: null as string | null,
+  origin: "plugin" as const,
+  originPluginId: "captain",
+  payload: { kind: "inline" as const },
 });
 type QueuedRow = ReturnType<typeof queuedRow>;
 
@@ -390,6 +397,12 @@ function createFakeHostState(opt: FakeOptions, root: string) {
       next: () => ++serial,
       folderLimit: 64,
       server: null as Awaited<ReturnType<typeof start>> | null,
+      /** Captain's own `message.dispatch` hook, as bb runs it before a plugin's send. */
+      dispatch: async (
+        _thread: Thread,
+        _sender: string | null,
+        _text: string,
+      ): Promise<MessageDispatchHookDecision | undefined> => undefined,
     },
     root,
     storageRoot: join(root, "thread-storage"),
@@ -430,6 +443,8 @@ function createFakeHostState(opt: FakeOptions, root: string) {
     events: new Map<string, FakeEvent[]>(),
     eventsFail: new Set<string>(),
     eventsHang: new Set<string>(),
+    /** How long each read of events takes, as on a loaded machine. */
+    eventsDelay: { ms: 0 },
     timelines: new Map<string, FakeTimeline>(),
     timelineHold: { gate: null as Hold, onCall: undefined as (() => void) | undefined },
     archiveFails: new Set<string>(),
@@ -997,32 +1012,40 @@ function createThreadsLifecycleSdk(s: FakeHostState): FakeSdk["threads"] {
       return requireThread(s, threadId);
     },
     send: async ({ threadId, input, mode, sendAt, senderThreadId }) => {
-      const held = s.int.server?.store.holdsDispatch(threadId);
+      const target = s.threads.get(threadId);
+      const text = input[0]?.type === "text" ? input[0].text : "";
+      const decision = target && (await s.int.dispatch(target, senderThreadId ?? null, text));
+      const held = decision?.action === "wait";
       await s.threadHolds.send;
       if (s.sendFails.has(threadId)) throw new Error(`thread ${threadId} is busy`);
       if (senderThreadId !== undefined && s.refusedSenders.has(senderThreadId))
         throw httpError("sender is not a valid parent", undefined, "parent_thread_invalid");
       if (s.threadFaults.send !== null) throw s.threadFaults.send;
-      const target = s.threads.get(threadId);
+      if (decision?.action === "reject") throw httpError(`HTTP 409: ${decision.message}`, 409);
       if (target && disabledProviderIds(s).has(target.providerId))
         throw httpError(
           `HTTP 409: Provider "${target.providerId}" is disabled. Enable it in Settings → Providers to start a new turn.`,
           409,
         );
-      const text = input[0]?.type === "text" ? input[0].text : "";
+      const author = {
+        initiator: senderThreadId === undefined ? ("user" as const) : ("agent" as const),
+        senderThreadId: senderThreadId ?? null,
+      };
       if (held)
         return queued(
           Object.assign(enqueue(threadId, text, { kind: "plugin", pluginId: "captain" }), {
             content: input,
             sendAt: sendAt ?? null,
-            senderThreadId: senderThreadId ?? null,
+            ...author,
           }),
         );
       if (sendAt !== undefined) return queued(enqueue(threadId, text, { kind: "time" }));
       s.sent.push({ threadId, text, mode, senderThreadId });
-      if (mode === "queue-if-active" && s.busy.has(threadId))
-        return queued(enqueue(threadId, text, { kind: "turn" }));
+      // A turn still being stopped takes no message until it has ended.
+      if ((mode === "queue-if-active" && s.busy.has(threadId)) || target?.status === "stopping")
+        return queued(Object.assign(enqueue(threadId, text, { kind: "turn" }), author));
       mapPush(s.events, threadId, { type: "message", createdAt: s.now(), data: { text } });
+      mapPush(s.events, threadId, { type: "client/turn/requested", createdAt: s.now(), data: {} });
       if (s.loseSendReply.delete(threadId)) throw new Error("reply lost after acceptance");
       return { ok: true, delivery: "sent" };
     },
@@ -1125,6 +1148,7 @@ const createThreadsInspectSdk = (s: FakeHostState): FakeSdk["threads"] => ({
         throw new Error("event limit must be 1 to 100");
       if (s.eventsFail.has(threadId)) throw new Error(`events of ${threadId} failed`);
       if (s.eventsHang.has(threadId)) await waitGate(NEVER, signal);
+      if (s.eventsDelay.ms > 0) await waitGate(sleep(s.eventsDelay.ms), signal);
       const rows = listOf(s.events, threadId)
         .map((ev, i) =>
           Object.assign({ id: `evt_${i}`, threadId, seq: i, scope: { kind: "thread" } }, ev),
@@ -1226,6 +1250,15 @@ function hostHelpers(s: FakeHostState, cur: () => ReturnType<typeof createFakePl
       return (s.threads.set(t.id, t), t);
     },
     updateThread: (id: string, patch: Partial<Thread>) => patchThread(s, id, patch),
+    /** The user presses Stop on a running thread; or bb cuts the turn off for another `reason`. */
+    stopThread: (threadId: string, reason = "manual-stop") => {
+      mapPush(s.events, threadId, {
+        type: "system/thread/interrupted",
+        createdAt: s.now(),
+        data: { reason },
+      });
+      patchThread(s, threadId, { status: "idle", updatedAt: s.now() });
+    },
     addTask: (key: string, ov?: Partial<Omit<FakeTask, "key">>) => addFakeTask(s, key, ov),
     attach: (t: string, th: string, p: string) => attachTaskThread(s, t, th, p),
     report: (key: string, threadId: string, body = "Final: done") =>
@@ -1271,6 +1304,18 @@ export async function captainHost(options: FakeOptions = {}) {
     sdk: createFakeSdk(state),
   });
   let current = host;
+  state.int.dispatch = async (thread, senderThreadId, text) =>
+    current.harness.inspection.registrations.hooks["message.dispatch"]?.(
+      makeMessageDispatchHookContext({
+        thread: makeThreadResponse(thread as never),
+        attempt: thread.status === "active" ? "join-turn" : "start-turn",
+        initiator: senderThreadId === null ? "user" : "agent",
+        senderThreadId,
+        origin: "plugin",
+        originPluginId: "captain",
+        input: { text },
+      }),
+    );
   entry.dispose = () => current.harness.lifecycle.dispose();
   const startOptions: StartOptions = {
     ...options,

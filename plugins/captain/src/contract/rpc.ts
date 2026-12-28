@@ -77,7 +77,7 @@ export const DISMISSABLE_KEY = /^(?:(?:ask|blocked|health):[A-Za-z0-9_:.-]{1,200
 export const CAPTAIN_NAME_MAX = 80;
 
 /** What a task's crew thread is doing, as the Overview's Tasks rows and header row label it. */
-export const CREW_STATES = ["working", "needs-input", "errored", "idle"] as const;
+export const CREW_STATES = ["working", "needs-input", "errored", "stopped", "idle"] as const;
 export type CrewState = (typeof CREW_STATES)[number];
 
 /** One live crew member as the Captain/Crew thread header row lists it. */
@@ -119,6 +119,10 @@ const captainTask = z
     status: z.string(),
     /** Its review passed or was skipped: it waits only on shipping. */
     ready: z.boolean(),
+    /** A low-priority follow-up not started: filed for later. Absent from older servers. */
+    parked: z.boolean().optional(),
+    /** The first line of its latest report. */
+    report: z.string().optional(),
     /** The crew thread on it, the live one first; null when none is attached. */
     crew: z
       .object({
@@ -601,6 +605,11 @@ export const captainContract = defineRpcContract({
       .strict(),
     output: z.object({ dismissedAt: z.number() }).strict(),
   },
+  /** Start a crew thread the user stopped again: at once, once bb can (`queued`), or not, as it no longer is (`already`). */
+  continueCrew: {
+    input: z.object({ threadId }).strict(),
+    output: z.object({ state: z.enum(["continued", "queued", "already"]) }).strict(),
+  },
   /**
    * Ask the crew thread that owns an ended browser session to open a new one
    * and report it again; sent once per session.
@@ -611,10 +620,10 @@ export const captainContract = defineRpcContract({
       .strict(),
     output: z.object({ state: z.enum(["sent", "already"]) }).strict(),
   },
-  /** Record once that the user had a note open on a visible banner; starts its seen expiry. */
+  /** Record once that the user had these notes open on a visible banner; starts their seen expiry. */
   seeNote: {
-    input: z.object({ captainId: threadId, noteId }).strict(),
-    output: z.object({ seenAt: z.number().nullable() }).strict(),
+    input: z.object({ captainId: threadId, noteIds: z.array(noteId).min(1).max(200) }).strict(),
+    output: z.object({ seen: z.number().int().nonnegative() }).strict(),
   },
   needsYou: {
     experimental_description:

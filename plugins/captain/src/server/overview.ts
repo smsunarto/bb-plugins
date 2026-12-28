@@ -43,7 +43,10 @@ export const TASKS_SHOWN = 100;
 
 /** Rank in the Tasks section: what waits on the user first, then work under way. */
 const RANK: Record<string, number> = { in_review: 1, in_progress: 2, todo: 3, backlog: 4 };
-const rankOf = (task: CaptainTaskItem) => (task.ready ? 0 : (RANK[task.status] ?? 5));
+const rankOf = (task: CaptainTaskItem) =>
+  task.ready ? 0 : task.parked ? 6 : (RANK[task.status] ?? 5);
+const NOT_STARTED: ReadonlySet<string> = new Set(["todo", "backlog"]);
+const REPORT_LINE_MAX = 300;
 
 /** Rank in the banner's active tasks list: errored and needs-input first, then ready and working. */
 const activeRankOf = (task: CaptainTaskItem): number =>
@@ -80,7 +83,7 @@ type SignatureDeps = Pick<CommandDeps, "registry" | "store" | "tasks">;
 /**
  * The open tasks the Captain owns in its repos (done and canceled left out),
  * with the crew thread on each. Ready to ship, then in review, in progress,
- * todo and backlog; the most recently updated first within each.
+ * todo, backlog and parked follow-ups; the most recently updated first within each.
  */
 export const captainTasks = (
   deps: TasksReadDeps,
@@ -133,10 +136,15 @@ async function readCaptainTasks(
       return review === undefined ? [] : [[deps.store.taskRef(task), review] as const];
     }),
   );
+  const reports =
+    scope === "open"
+      ? deps.store.latestReportLines(mine.map((task) => task.id))
+      : new Map<string, string>();
   const refs = new Map<CaptainTaskItem, string>();
   const ranked = mine
     .map((task): CaptainTaskItem => {
-      const item = {
+      const report = reports.get(task.id);
+      const item: CaptainTaskItem = {
         key: task.key,
         taskUrl: deps.store.native ? (task.url ?? null) : taskDetailUrl(task.key),
         title: task.title,
@@ -145,6 +153,8 @@ async function readCaptainTasks(
         crew: crewOf.get(task.id) ?? null,
         updatedAt: Date.parse(task.updatedAt) || 0,
       };
+      if (task.priority === "low" && NOT_STARTED.has(task.status)) item.parked = true;
+      if (report !== undefined) item.report = report.slice(0, REPORT_LINE_MAX);
       refs.set(item, deps.store.taskRef(task));
       return item;
     })
@@ -340,7 +350,11 @@ async function scopedTasksSignature(
   ].join("\n");
 }
 
-/** Each task's crew thread: a busy one before an idle one, then the latest attached. */
+/** A busy thread speaks for its task first, then one the user stopped. */
+const speaksFirst = ({ thread }: CrewThread): number =>
+  thread.stopped ? 1 : isActive(thread.status) ? 2 : 0;
+
+/** Each task's crew thread: a busy one first, then a stopped one, then the latest attached. */
 function crewByTask(
   crew: readonly CrewThread[],
 ): Map<string, NonNullable<CaptainTaskItem["crew"]>> {
@@ -348,10 +362,7 @@ function crewByTask(
   for (const member of crew)
     for (const row of member.rows) {
       const current = best.get(row.task.id);
-      const busier =
-        current === undefined
-          ? 1
-          : Number(isActive(member.thread.status)) - Number(isActive(current.member.thread.status));
+      const busier = current === undefined ? 1 : speaksFirst(member) - speaksFirst(current.member);
       if (
         busier > 0 ||
         (busier === 0 && current !== undefined && row.attachedAt > current.attachedAt)

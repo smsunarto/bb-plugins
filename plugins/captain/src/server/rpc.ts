@@ -28,9 +28,9 @@ import { routinePresets } from "./default-routines.ts";
 import { dismissAsk, finishSteps, moveSteps, resolveAsk } from "./asks.ts";
 import { shipReady } from "./ship-ready.ts";
 import { createIdleLinker } from "./ship-links.ts";
-import { dismissNote, noteItems, seeNote } from "./notes.ts";
+import { dismissNote, noteItems, seeNotes } from "./notes.ts";
 import type { CommandDeps } from "./commands/deps.ts";
-import { isActive, listChildren } from "./crew.ts";
+import { continueCrew, isActive, listCrew } from "./crew.ts";
 import { askToReopen } from "./links.ts";
 import { sleep, createKeyedPass, errorMessage, pollSignature, withDeadline } from "./deadline.ts";
 import { DEFAULT_LADDERS, roleLadder } from "./ladder.ts";
@@ -298,13 +298,20 @@ function askHandlers(deps: CommandDeps, live: LiveCaptain) {
         (item) => Object.assign(item, { taskUrl: link(captainId, item) }),
       ),
     }),
+    continueCrew: ({ threadId }, { experimental_caller: caller }) =>
+      asUser(
+        caller,
+        "only the user can continue crew they stopped",
+        () => continueCrew(deps, threadId),
+        "use Continue in that thread",
+      ),
     reopenBrowser: (input, { experimental_caller: caller }) =>
       asUser(caller, "only the user can ask crew to reopen a browser", () =>
         askToReopen(deps, input.captainId, input.threadId, input.sessionId),
       ),
-    seeNote: ({ captainId, noteId }, { experimental_caller: caller }) =>
+    seeNote: ({ captainId, noteIds }, { experimental_caller: caller }) =>
       asUser(caller, "only the user can see a note", () => ({
-        seenAt: seeNote(deps, captainId, noteId).seenAt,
+        seen: seeNotes(deps, captainId, noteIds),
       })),
     dismiss: ({ captainId, key, threadId }, { experimental_caller: caller }) =>
       asUser(caller, "only the user can dismiss a banner item", async () => {
@@ -548,7 +555,7 @@ function createCrewWatch(deps: CommandDeps, opts: WatchOptions, lifetime: AbortC
       async () => {
         try {
           const [threads, pending] = await Promise.all([
-            listChildren(bb, captainId, false, signal),
+            listCrew(bb, captainId, signal),
             ownPendingShape(bb, captainId, signal),
           ]);
           if (signal.aborted) return null;
@@ -561,7 +568,7 @@ function createCrewWatch(deps: CommandDeps, opts: WatchOptions, lifetime: AbortC
             ),
             ...threads.map(
               (thread) =>
-                `${thread.id}:${thread.title ?? ""}:${thread.status}:${thread.hasPendingInteraction}`,
+                `${thread.id}:${thread.title ?? ""}:${thread.status}:${thread.hasPendingInteraction}:${thread.stopped}`,
             ),
           ].join(",");
         } catch (error) {
@@ -844,6 +851,7 @@ const RPC_POLICY_OVERRIDES: Partial<Record<RpcName, Policy>> = {
   shipReady: "record",
   finishSteps: "record",
   dismiss: "record",
+  continueCrew: "freeze",
   reopenBrowser: "freeze",
   retryObligation: "freeze",
   newCaptain: "freeze",

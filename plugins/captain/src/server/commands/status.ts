@@ -2,6 +2,7 @@ import { cliCommand } from "@get-bb/plugin-sdk";
 import {
   joinCrew,
   listChildren,
+  listCrew,
   readInteractions,
   tasksOrRefuse,
   type CrewThread,
@@ -40,7 +41,7 @@ export function statusCommand(deps: CommandDeps) {
         // Step 1, the Captain's own thread for its health row, and step 4's
         // archived children only for --all.
         const [live, archived, own] = await Promise.all([
-          listChildren(deps.bb, captain.threadId, false),
+          listCrew(deps.bb, captain.threadId),
           all ? listChildren(deps.bb, captain.threadId, true) : Promise.resolve([]),
           deps.bb.sdk.threads.get({ threadId: captain.threadId }).catch(() => null),
         ]);

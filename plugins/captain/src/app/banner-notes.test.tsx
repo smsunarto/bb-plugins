@@ -32,7 +32,7 @@ const blocker = note("n3", "blocker", "Dev Mac is offline", {
   since: NOW - 60 * 60_000,
 });
 const MESSAGE = "/projects/proj_cap/threads/thr_captain#msg=42";
-const SEEN_N1 = [{ captainId: CAPTAIN, noteId: "n1" }];
+const SEEN_N1 = [{ captainId: CAPTAIN, noteIds: ["n1"] }];
 
 const dismissRpc = (notes: NoteItem[]) => ({
   dismiss: ({ key }: { key: string }) => {

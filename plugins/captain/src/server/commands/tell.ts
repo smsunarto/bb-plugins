@@ -18,9 +18,10 @@ import {
   ownerRoute,
   isActive,
   readCrew,
-  listChildren,
-  recordCrewTasks,
+  listCrew,
+  markReportDue,
   ruleLine,
+  continueStopped,
   steerCrew,
   tasksOrRefuse,
   type CrewThread,
@@ -29,7 +30,8 @@ import { Refusal, render, type Blocker, type Item } from "../output.ts";
 import type { Captain } from "../registry.ts";
 import { parseRole, ROLE_SPECS, type Role } from "../roles.ts";
 import { disabledProviderRefusal, readProviderCatalog, type CatalogViews } from "../rung-checks.ts";
-import { eligibleStall } from "../status.ts";
+import { eligibleStall, looksStalled } from "../status.ts";
+import { isStopped, stopBlocker } from "../stopped.ts";
 import type { CrewRule } from "../store.ts";
 import { withDeadline, mapLimit, errorMessage } from "../deadline.ts";
 import { adoptionContract } from "../adopt.ts";
@@ -92,7 +94,7 @@ async function resolveCrew(
   const crew = await tasksOrRefuse(() => readCrew(deps, captain.threadId));
   return options.stalled
     ? crew.filter(
-        (m) => eligibleStall(deps.store, m, deps.now()) && (role === null || m.role === role),
+        (m) => looksStalled(deps.store, m, deps.now()) && (role === null || m.role === role),
       )
     : pick(crew, targets, role, options.all, blockers, refs);
 }
@@ -118,6 +120,11 @@ export function tellCommand(deps: CommandDeps) {
         description: "Only the thread with this role on each task, such as Implement",
       },
       all: { type: "boolean", description: "Every live crew thread" },
+      continue: {
+        type: "boolean",
+        description:
+          "Continue named crew the user stopped. Only when the user asked for that thread to go on; the message is optional",
+      },
       "if-stalled": {
         type: "boolean",
         description:
@@ -131,7 +138,7 @@ export function tellCommand(deps: CommandDeps) {
       rule: {
         type: "boolean",
         description:
-          "Append the message to CREW.md as a rule for every crew thread; idle crew get it atop their next message; owes no report",
+          "Append the message to CREW.md as a rule for every crew thread; idle and stopped crew get it with their next message; owes no report",
       },
       message: {
         type: "string",
@@ -146,7 +153,7 @@ export function tellCommand(deps: CommandDeps) {
       },
       ...CAPTAIN_JSON_OPTIONS,
     },
-    constraints: [{ kind: "exactly-one", options: ["message", "message-file"] }],
+    constraints: [{ kind: "at-most-one", options: ["message", "message-file"] }],
     run({ positionals, options }, ctx) {
       return runCaptainCommand(deps, "captain tell", ctx, options, async ({ captain }) => {
         const message = (
@@ -154,8 +161,13 @@ export function tellCommand(deps: CommandDeps) {
         ).trim();
         const targets = tellTargets(positionals.target, options.issue, options);
         const blockers: Blocker[] = [];
-        if (message === "")
+        if (message === "" && !options.continue)
           blockers.push({ reason: "the message is empty", fix: "pass --message <text>" });
+        if (options.continue && (options.rule || options["if-stalled"] || targets.length === 0))
+          blockers.push({
+            reason: "--continue takes the crew the user asked to go on, by name",
+            fix: "pass task keys or thread ids, without --all, --stalled, --if-stalled or --rule",
+          });
         blockers.push(
           ...selectorBlockers(targets.length > 0, options.all, options.stalled, options.rule),
         );
@@ -191,7 +203,7 @@ export function tellCommand(deps: CommandDeps) {
         const needsSend = chosen.some(
           (m) =>
             rule === null ||
-            (!deps.store.ruleSeen(m.thread.id, rule.id) && isActive(m.thread.status)),
+            (!deps.store.ruleSeen(m.thread.id, rule.id) && ruleWaits(m.thread) === null),
         );
         const catalog = needsSend ? await readProviderCatalog(deps.bb) : null;
         const reads = scopeReads(deps, captain);
@@ -199,7 +211,12 @@ export function tellCommand(deps: CommandDeps) {
         const outcomes = await mapLimit(chosen, 4, async (member): Promise<Item> => {
           try {
             const send = () =>
-              tellMember(deps, captain, member, text, rule, catalog, options.final, reads, guard);
+              options.continue
+                ? continueMember(deps, captain, member, message, catalog)
+                : tellMember(deps, captain, member, text, rule, catalog, options.final, reads, {
+                    guard,
+                    named: targets.length > 0 && !options["if-stalled"],
+                  });
             const task = member.rows[0]?.task;
             // Hold the same lock as round writers until the delivered seed is saved.
             return await (task && shouldReview(rule, member)
@@ -225,6 +242,16 @@ export function tellCommand(deps: CommandDeps) {
   });
 }
 
+/**
+ * Why a rule tops the thread's next message instead of being sent, or null:
+ * steering would start a turn in every idle or stopped child.
+ */
+const ruleWaits = ({ stopped, status }: CrewThread["thread"]): string | null => {
+  if (stopped) return "stopped by the user";
+  if (!isActive(status)) return "idle";
+  return stopped === undefined ? "stopping" : null;
+};
+
 function skipTellItem(
   deps: CommandDeps,
   member: CrewThread,
@@ -243,14 +270,13 @@ function skipTellItem(
       data,
     };
   }
-  // Steering an idle thread would start a turn in every idle child;
-  // the rule tops the next message Captain sends it instead.
-  if (rule !== null && !isActive(member.thread.status)) {
+  const waits = rule === null ? null : ruleWaits(member.thread);
+  if (waits !== null) {
     return {
       id: member.thread.id,
       ok: true,
       state: "queued",
-      detail: `${taskKey}  ${label}  idle; gets it with its next message`,
+      detail: `${taskKey}  ${label}  ${waits}; gets it with its next message`,
       data,
     };
   }
@@ -325,9 +351,10 @@ function stallGuard(deps: CommandDeps, captain: Captain, enabled: boolean) {
           ? {
               ...member.thread,
               status: fresh.status,
+              stopped: await isStopped(deps.bb, fresh),
               hasPendingInteraction: fresh.hasPendingInteraction,
             }
-          : (await listChildren(deps.bb, captain.threadId, false)).find((t) => t.id === id);
+          : (await listCrew(deps.bb, captain.threadId)).find((t) => t.id === id);
       return !!thread && eligibleStall(deps.store, { ...member, thread }, deps.now());
     } catch {
       return false;
@@ -364,12 +391,23 @@ async function tellMember(
   catalog: CatalogViews | null,
   final: boolean,
   reads: ReturnType<typeof scopeReads>,
-  guard?: ReturnType<typeof stallGuard>,
+  /** `named` crew is refused with the reason a broad tell skips it for. */
+  { guard, named }: { guard: ReturnType<typeof stallGuard>; named: boolean },
 ): Promise<Item> {
-  const taskKey = member.rows[0]?.task.key ?? "-";
-  const label = member.role === null ? "-" : ROLE_SPECS[member.role].label;
+  const { taskKey, label } = memberLabels(member);
   const skipped = skipTellItem(deps, member, taskKey, label, rule, catalog);
   if (skipped !== null) return skipped;
+  const held = await stopBlocker(deps.bb, member.thread);
+  if (held !== null) {
+    if (named) throw new Refusal([held]);
+    return {
+      id: member.thread.id,
+      ok: true,
+      state: "skipped",
+      detail: `${taskKey}  ${label}  ${held.reason}`,
+      data: { task: taskKey, role: label, reason: held.reason },
+    };
+  }
   const review = shouldReview(rule, member)
     ? await reviewMessage(deps, captain, member, final, reads)
     : null;
@@ -385,7 +423,9 @@ async function tellMember(
         detail: "No longer eligible for a stall nudge",
       };
     contract = tellContract(deps, captain, member, taskKey, text);
-    rules = await steerCrew(deps, captain, member.thread.id, contract.body, rule ?? undefined);
+    ({ rules } = await steerCrew(deps, captain, member.thread.id, contract.body, {
+      told: rule ?? undefined,
+    }));
   } catch (error) {
     return {
       id: member.thread.id,
@@ -399,7 +439,7 @@ async function tellMember(
   if (pending) deps.store.setContractSent(member.thread.id);
   // A rule broadcast owes no report; any other tell does, from now.
   if (rule === null) {
-    markReportDue(deps, captain.threadId, member);
+    markReportDue(deps, captain.threadId, member.thread.id, member);
     await recordOutcome(
       deps,
       captain.threadId,
@@ -420,6 +460,36 @@ async function tellMember(
     detail: [`${taskKey}  ${label}`, ...extras].join("  "),
     data: { task: taskKey, role: label, contractSent: owed, rulesSent: rules },
   };
+}
+
+const memberLabels = (member: CrewThread) => ({
+  taskKey: member.rows[0]?.task.key ?? "-",
+  label: member.role === null ? "-" : ROLE_SPECS[member.role].label,
+});
+
+/** `--continue`: the user asked, through the Captain, for a thread they stopped to go on. */
+async function continueMember(
+  deps: CommandDeps,
+  captain: Captain,
+  member: CrewThread,
+  message: string,
+  catalog: CatalogViews | null,
+): Promise<Item> {
+  const { taskKey, label } = memberLabels(member);
+  const { id } = member.thread;
+  const refused = skipTellItem(deps, member, taskKey, label, null, catalog);
+  if (refused !== null) return refused;
+  const { state, sent } = await continueStopped(deps, captain, id, { message, member });
+  if (state === "queued" && !sent && message !== "")
+    throw new Refusal([
+      {
+        reason: `a Continue is already queued for ${id}, so this message was not sent`,
+        fix: `once it runs: bb captain tell ${id} --message <text>`,
+      },
+    ]);
+  return state === "already"
+    ? { id, ok: true, state: "skipped", detail: `${taskKey}  ${label}  not stopped` }
+    : { id, ok: true, state, detail: `${taskKey}  ${label}` };
 }
 
 /** Exactly one of targets, `--stalled` and `--all` names the crew; a rule is for all of them. */
@@ -504,31 +574,4 @@ function appendRule(driveDir: string, rule: string): Item {
   // Appending, not rewriting, so two tells never drop each other's rule.
   appendFileSync(path, `${current === "" || current.endsWith("\n") ? "" : "\n"}${line}\n`);
   return { id: "CREW.md", ok: true, state: "appended", detail: rule.split("\n")[0] ?? "" };
-}
-
-function markReportDue(deps: CommandDeps, captainId: string, member: CrewThread): void {
-  const now = deps.now();
-  if (member.crewRole !== null) {
-    deps.store.setReportDue(member.thread.id, now);
-    return;
-  }
-  // A child with no row yet: backfill it from its preset's role, when it names one.
-  const role = member.role;
-  if (role !== null) {
-    const wrote = deps.store.transaction(() => {
-      const inserted = deps.store.backfillCrewRole({
-        threadId: member.thread.id,
-        captainId,
-        role,
-        reportDueSince: now,
-        contractSent: true,
-      });
-      // A report posted before backfill already used the initial obligation.
-      deps.store.setReportDue(member.thread.id, now);
-      return inserted;
-    });
-    // Crew attached outside dispatch: its tasks are this Captain's, as a dispatch's are.
-    // A pending adoption records its task itself once the attach succeeds.
-    if (wrote) recordCrewTasks(deps, captainId, member.rows);
-  }
 }

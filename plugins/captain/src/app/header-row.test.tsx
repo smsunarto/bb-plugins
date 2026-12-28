@@ -176,8 +176,12 @@ test("crew thread publishes lineage + crew menu at priority 10 and navigates cle
   const sibling = resolved.slots.threads?.menu?.items.find((i) => i.id === CREW_2);
   // The state in words beside its dot, not colour alone.
   expect(sibling?.detail).toBe("Review · Working");
+  // In a crew thread's own pane a plain pick takes that pane, so the Captain beside it stays.
   act(() => sibling?.onSelect());
   expect(navOf(slot)).toMatchObject({ method: "toThread", threadId: CREW_2 });
+  expect(navOf(slot)).not.toHaveProperty("options.split");
+  act(() => sibling?.onSelect({ split: true }));
+  expect(navOf(slot)).toMatchObject({ threadId: CREW_2, options: { split: true } });
 
   slot.unmount();
   expect(bar(CREW_1).isEmpty).toBe(true);
@@ -235,7 +239,12 @@ test.each([
 
     act(() => U.openTrigger(crewTrigger));
     fireEvent.click(await screen.findByRole("menuitem", { name: new RegExp(`Worker ${count}`) }));
-    expect(navOf(slot)).toMatchObject({ method: "toThread", threadId: `thr_crew_${count}` });
+    // A plain pick opens beside the Captain, whose half-typed message stays on screen.
+    expect(navOf(slot)).toEqual({
+      method: "toThread",
+      threadId: `thr_crew_${count}`,
+      options: { split: true },
+    });
   },
 );
 

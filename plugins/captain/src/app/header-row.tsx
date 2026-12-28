@@ -55,7 +55,13 @@ const STATE_META: Readonly<
     glyph: { kind: "dot", tone: "accent", pulse: true },
     tone: "muted",
   },
-  idle: { label: "Idle", rank: 3, glyph: { kind: "dot", tone: "muted" }, tone: "muted" },
+  stopped: {
+    label: "Stopped",
+    rank: 3,
+    glyph: { kind: "dot", tone: "muted" },
+    tone: "muted",
+  },
+  idle: { label: "Idle", rank: 4, glyph: { kind: "dot", tone: "muted" }, tone: "muted" },
 };
 
 const captainSeg = <T extends Omit<HeaderBarSegment, "owner" | "priority">>(
@@ -243,6 +249,8 @@ function ResolvedHeaderPublisher(props: {
           );
     }
     const { captain, members } = roster;
+    // From the Captain every pick opens beside it; in a crew thread's own pane it takes that pane.
+    const openBeside = (targetId: string) => onNavigate(targetId, true);
     if (mode === "crew") {
       const role = members.find((m) => m.threadId === threadId)?.role ?? undefined;
       return [
@@ -285,7 +293,7 @@ function ResolvedHeaderPublisher(props: {
             `${plural(members.length, "crew thread")} — jump to thread`,
             members,
             threadId,
-            onNavigate,
+            openBeside,
           ),
       ...(showOverview
         ? [

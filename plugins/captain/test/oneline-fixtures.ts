@@ -225,6 +225,11 @@ const TASKS: CaptainTaskItem[] = [
   task({ key: "GAMESTUDIO-138", crew: { threadId: "thr_b", role: "Review", state: "working" } }),
   task({ key: "GAMESTUDIO-139", crew: null, status: "todo" }),
 ];
+/** Crew the user stopped, and a follow-up nobody started, whose group is folded. */
+export const STOPPED_TASKS: CaptainTaskItem[] = [
+  task({ crew: { threadId: "thr_crew", role: "Implement", state: "stopped", since: NOW } }),
+  task({ key: "GAMESTUDIO-140", crew: null, status: "backlog", parked: true }),
+];
 const FILES = [
   "CAPTAIN.md",
   "briefs/gamestudio-137-convex-p0-foundations-auth-bridge-and-schema.md",
@@ -309,7 +314,7 @@ export function rpcFor(
       files: FILES,
       folder: { hostId: "host_server", path: "/storage/thr_captain" },
     }),
-    seeNote: () => ({ seenAt: NOW }),
+    seeNote: () => ({ seen: 1 }),
     moveSteps: () => ({ progress: { at: 0, outcomes: STEPS.map(() => null) } }),
     shipReview: () => ({ summary: shipSummary, unavailableReason: null, liveHead: "matched" }),
     shipTaskTitle: () => ({ title: TASK_TITLE }),

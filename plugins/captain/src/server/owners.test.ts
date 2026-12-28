@@ -62,15 +62,21 @@ describe("the Overview's tasks are the Captain's own", () => {
   test("create sets status/priority, reads --description-file, and refreshes watched tasks read", async () => {
     const { host, first, rpc, listed, create, invalidations, task } = await twoCaptains();
     const backlog = await create(first, "Later");
-    const todo = await create(first, "Next", ["--status", "todo", "--priority", "low"]);
+    const todo = await create(first, "Next", ["--status", "todo", "--priority", "high"]);
+    const parked = await create(first, "Someday", ["--status", "todo", "--priority", "low"]);
     const listing = await rpc<Listing>("tasks", { captainId: first });
     expect(listing.tasks).toEqual([
       expect.objectContaining({ key: todo, status: "todo" }),
       expect.objectContaining({ key: backlog, status: "backlog" }),
+      expect.objectContaining({ key: parked, status: "todo", parked: true }),
     ]);
-    expect(listing.total).toBe(2);
-    expect(await listed(first)).toEqual([todo, backlog]);
-    expect([task(todo)?.priority, task(backlog)?.priority]).toEqual(["low", "none"]);
+    expect(listing.total).toBe(3);
+    expect(await listed(first)).toEqual([todo, backlog, parked]);
+    expect([todo, backlog, parked].map((key) => task(key)?.priority)).toEqual([
+      "high",
+      "none",
+      "low",
+    ]);
 
     const brief = join(mkdtempSync(join(host.root, "brief-")), "brief.md");
     writeFileSync(brief, "You are a crew thread for the Plugins Captain.\n\nDo the thing.\n");

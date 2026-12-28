@@ -330,12 +330,13 @@ async function startOtherSubmit(
   return { ...view, response };
 }
 
-test("on a thread that is not a Captain, the banner reads only the Captain list and draws nothing", async () => {
+test("on a thread that is not a Captain, the banner asks only whose crew it is and draws nothing", async () => {
   const { slot, calls } = render("thr_other", [decision]);
-  await waitFor(() => expect(calls.map((c) => c.method)).toEqual(["captains"]));
+  const reads = ["captains", "crewOf"];
+  await waitFor(() => expect(calls.map((c) => c.method)).toEqual(reads));
   await U.settle();
-  expect(U.queryId(slot, "captain-needs-you")).toBeNull();
-  expect(calls.map((c) => c.method)).toEqual(["captains"]);
+  for (const id of ["captain-needs-you", "captain-stopped"]) expect(U.queryId(slot, id)).toBeNull();
+  expect(calls.map((c) => c.method)).toEqual(reads);
 });
 
 test("asks are rows in queue order that say what each needs, and an opened one is answered in place", async () => {
@@ -1494,6 +1495,26 @@ test("todo-only tasks read All clear; open asks come before the tasks under way"
   U.noText(open.card, "BBP-162");
 });
 
+test("a task the user stopped leaves the Running count, reads Stopped, and goes last", async () => {
+  const stopped = A.makeTaskItem({
+    key: "BBP-150",
+    title: "Scale servings",
+    crew: A.makeCrew("stopped", "Implement", "thr_impl_150"),
+  });
+  const { tab, list } = await renderList([stopped, ...activeTasksFixture]);
+  expect(tab.textContent).toBe("Running3");
+  const rows = within(list).getAllByRole("listitem");
+  U.hasText(rows.at(-1)!, "Scale servings", "Stopped");
+  expect(U.attr(U.link(list, /BBP-150/u), "aria-description")).toBe(
+    "Implement stopped until you continue it",
+  );
+  cleanup();
+  // The last one running stops: nothing runs, and its row still says why.
+  const alone = await renderList([stopped]);
+  expect(alone.tab.textContent).toBe("Running");
+  U.hasText(alone.list, "Stopped");
+});
+
 test("with no open ask, in-progress and in-review tasks replace All clear and open their task or crew thread", async () => {
   const { slot, tab, list } = await renderList(activeTasksFixture);
   expect(slot.queryByText("All clear")).toBeNull();
@@ -1509,7 +1530,7 @@ test("with no open ask, in-progress and in-review tasks replace All clear and op
   // Task link opens the task in Tasks; crew button opens the crew thread.
   expect(U.attr(U.link(slot, /BBP-162/u), "href")).toBe(taskHref("BBP-162"));
   U.clickBtn(slot, /open BBP-162's Implement thread/u);
-  U.toThread(slot, "thr_impl_162");
+  U.toThread(slot, "thr_impl_162", { split: true });
   U.clickBtn(slot, "Overview");
   expect(slot.experimental_panelCalls).toEqual([OVERVIEW_OPEN_CALL]);
 });

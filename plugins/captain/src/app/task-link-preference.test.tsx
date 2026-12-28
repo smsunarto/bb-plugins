@@ -97,7 +97,7 @@ test.each([href, "/plugins/scott-tasks/tasks/task/BBP-99", undefined])(
       taskUrl,
     });
     const slot = renderSlot({ component: () => <TaskRow task={task} /> }, {});
-    const link = slot.getByRole("link", { name: "BBP-99 Cache" });
+    const link = slot.getByRole("link", { name: "Cache BBP-99" });
     expect(link.getAttribute("aria-description")).toBe("In review");
     expect(link.querySelector('[title="In review"] svg')).toBeTruthy();
     if (taskUrl) expect(link.title).not.toContain("\n");
