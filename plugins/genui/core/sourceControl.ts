@@ -148,7 +148,8 @@ export type EnvironmentPull =
       readonly tone: StatusTone;
       readonly forge: ForgeRead;
     }
-  | { readonly ok: false; readonly message: string };
+  /** `pending`: Source Control is still reading; its rows say more soon. */
+  | { readonly ok: false; readonly message: string; readonly pending?: true };
 
 /**
  * The pull request of `branch` from the rows of the threads on its checkout,
@@ -178,10 +179,18 @@ export function environmentPull(
       tone: row.tone,
       forge: row.forge,
     };
-  if (known.some((candidate) => candidate.state === "pending") || known.length < threadIds.length) {
-    return { ok: false, message: "Source Control hasn't read this environment's threads yet" };
-  }
+  const message = "Source Control hasn't read this environment's threads yet";
+  if (known.some((candidate) => candidate.state === "pending"))
+    return { ok: false, pending: true, message };
+  if (known.length < threadIds.length) return { ok: false, message };
   return { ok: false, message: `Source Control has no thread on ${branch}` };
+}
+
+/** Whether Source Control is still reading what `pull` says, so its words aren't the answer yet. */
+export function pullPending(pull: EnvironmentPull): boolean {
+  return pull.ok
+    ? pull.pullRequest === null && pull.forge.state === "unread"
+    : pull.pending === true;
 }
 
 /** What a pull request fact says when there is none: as much as the row knows. */

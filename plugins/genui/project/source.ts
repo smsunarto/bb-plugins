@@ -31,7 +31,7 @@ import {
   type ThreadsResult,
 } from "../core/project";
 import { lastMessage, pendingAsk, workersByParent, type LastMessage } from "../core/thread-activity";
-import { workEnvironment } from "../core/work-environment";
+import { isSettingUp, SETTING_UP, workEnvironment } from "../core/work-environment";
 import type { EnvironmentsSource } from "./environments";
 import type { PluginsSource } from "./plugins";
 import {
@@ -169,6 +169,7 @@ async function threadEnvironment(
   // A bb harness thread has none of its own: it works in the ones it made or had attached.
   const working = await workEnvironment(sdk, thread);
   if (working.status === "failed") return failure("unavailable", `BB couldn't read the environment this thread works in: ${working.message}`);
+  if (working.status === "pending") return failure("pending", `${SETTING_UP}.`);
   if (working.status === "none") return failure("no-environment", "This thread has no environment");
   return { ok: true, environmentId: working.environment.id, environment: working.environment };
 }
@@ -180,6 +181,8 @@ async function threadEnvironment(
  */
 async function workspaceStatus(sdk: Sdk, environmentId: string, known: EnvironmentRecord | null) {
   const environment = known ?? (await sdk.environments.get({ environmentId }));
+  // Until it is ready, bb doesn't say yet whether it is a git checkout.
+  if (isSettingUp(environment.status)) return failure("pending", `${SETTING_UP}.`);
   if (!environment.isGitRepo) return failure("not-git", "This thread's environment isn't a git checkout");
   const answer = await checkoutStatus(sdk, environmentId, environment.mergeBaseBranch ?? environment.defaultBranch);
   if (!answer.ok) return problemFailure(answer.problem);

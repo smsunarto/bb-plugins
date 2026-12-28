@@ -47,8 +47,8 @@ import { propsKey, usePersistedState } from "../usePersistedState";
 import { formatNumber, TONE_BADGE, type Props, type Tone } from "../values";
 import { actionIntent, sendEffect } from "./action-logic";
 import { niceScale } from "./chartMath";
-import { ErrorLine } from "./display";
-import { ActionGlyph, ActionHint, Button, ButtonGroup, CAPTION, FOCUS_RING, InMessageLine, SentLine } from "./inputs";
+import { EmptyState, ErrorLine } from "./display";
+import { ActionGlyph, ActionHint, AnswerControls, Button, ButtonGroup, CAPTION, FOCUS_RING, InMessageLine, SentLine } from "./inputs";
 import { RISE, useEntrance } from "./motion";
 import { Panel, QuietLine, ShowAll } from "./kit";
 import { keepTyping } from "../keepTyping";
@@ -141,19 +141,22 @@ function PlanRow({
   index,
   checked,
   frozen,
+  waits,
   onToggle,
 }: {
   step: PlanStep;
   index: number;
   checked: boolean;
   frozen: boolean;
+  /** Whether the plan is still open isn't known yet. */
+  waits: boolean;
   onToggle: () => void;
 }) {
   const rise = useEntrance<HTMLLIElement>(RISE);
   return (
     <Item asChild size="sm" className="min-w-0 flex-nowrap items-start gap-3">
       <li ref={rise}>
-        <div className="flex shrink-0 items-start gap-2 pt-px">
+        <div inert={waits} className="flex shrink-0 items-start gap-2 pt-px">
           <CheckBox
             checked={checked}
             disabled={frozen}
@@ -227,13 +230,14 @@ export function Plan({ props }: { props: Props }) {
   const message = planMessage(steps, checked);
   const entry = staged.get(question);
   const closed = questionClosed(sent, question, superseded);
+  const waits = !closed && superseded === null;
   // Approved, then the steps changed: the approval follows them (none left: nothing to approve).
   useEffect(() => {
     if (closed || entry === undefined || entry.text === message) return;
     void stage(question, message === "" ? null : { text: message, selection: true });
   }, [closed, entry, message, question, stage]);
   if (read.error !== null) return <ErrorLine message={read.error} />;
-  if (steps.length === 0) return <QuietLine icon="ListTodo">No steps in this plan yet.</QuietLine>;
+  if (steps.length === 0) return <EmptyState className="h-24 w-full rounded-lg"><QuietLine icon="ListTodo">No steps in this plan yet.</QuietLine></EmptyState>;
   const answered = sentFor(sent, question);
   const approved = entry !== undefined;
   const frozen = sending || closed;
@@ -287,7 +291,7 @@ export function Plan({ props }: { props: Props }) {
       <ItemGroup asChild variant="flush" className="m-0 min-w-0 list-none p-0">
         <ol aria-label="Steps">
           {shown.map((step, index) => (
-            <PlanRow key={index} step={step} index={index} checked={checked[index]} frozen={frozen} onToggle={() => toggle(index)} />
+            <PlanRow key={index} step={step} index={index} checked={checked[index]} frozen={frozen} waits={waits} onToggle={() => toggle(index)} />
           ))}
         </ol>
       </ItemGroup>
@@ -298,32 +302,34 @@ export function Plan({ props }: { props: Props }) {
           <SentLine text={answered.question !== null || answered.text === message ? answered.text : null} />
         </div>
       ) : closed ? null : (
-        <div data-genui-question={question} className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 border-t border-border px-3 py-3">
-          {/* The caption beside it already quotes the approval. */}
-          <ActionHint hint={actionIntent([{ kind: "action", type: "send", text: message }], { send: sendEffect(target, true, approved), shown: message }).hint}>
-            <BaseButton
-              type="button"
-              size="sm"
-              variant={approved ? "outline" : "default"}
-              disabled={sending || message === ""}
-              aria-busy={sending || undefined}
-              aria-pressed={target === "direct" ? undefined : approved}
-              onClick={() => void approve()}
-              {...keepTyping}
-              className={cn("w-fit max-w-full gap-1 text-[13px]", approved && "border-transparent bg-surface-recessed text-foreground ring-2 ring-[var(--color-timeline-accent,var(--primary))] ring-offset-1 ring-offset-background")}
-            >
-              {approved ? <Icon name="Check" aria-hidden className="size-3.5 shrink-0" /> : null}
-              <span className="truncate">Approve</span>
-              <ActionGlyph name="Sent" />
-            </BaseButton>
-          </ActionHint>
-          {approved ? (
-            <InMessageLine />
-          ) : (
-            <span aria-live="polite" className="min-w-0 flex-1 basis-56 text-xs leading-4 text-muted-foreground [overflow-wrap:anywhere]">
-              {message === "" ? "Check a step to approve." : message}
-            </span>
-          )}
+        <div data-genui-question={question} className="border-t border-border px-3 py-3">
+          <AnswerControls waits={waits} className="flex-1 flex-wrap items-center gap-x-3 gap-y-2">
+            {/* The caption beside it already quotes the approval. */}
+            <ActionHint hint={actionIntent([{ kind: "action", type: "send", text: message }], { send: sendEffect(target, true, approved), shown: message }).hint}>
+              <BaseButton
+                type="button"
+                size="sm"
+                variant={approved ? "outline" : "default"}
+                disabled={sending || message === ""}
+                aria-busy={sending || undefined}
+                aria-pressed={target === "direct" ? undefined : approved}
+                onClick={() => void approve()}
+                {...keepTyping}
+                className={cn("w-fit max-w-full gap-1 text-[13px]", approved && "border-transparent bg-surface-recessed text-foreground ring-2 ring-[var(--color-timeline-accent,var(--primary))] ring-offset-1 ring-offset-background")}
+              >
+                {approved ? <Icon name="Check" aria-hidden className="size-3.5 shrink-0" /> : null}
+                <span className="truncate">Approve</span>
+                <ActionGlyph name="Sent" />
+              </BaseButton>
+            </ActionHint>
+            {approved ? (
+              <InMessageLine />
+            ) : (
+              <span aria-live="polite" className="min-w-0 flex-1 basis-56 text-xs leading-4 text-muted-foreground [overflow-wrap:anywhere]">
+                {message === "" ? "Check a step to approve." : message}
+              </span>
+            )}
+          </AnswerControls>
         </div>
       )}
     </Panel>
@@ -353,6 +359,7 @@ function WeightControl({
   step,
   max,
   disabled,
+  waits,
   onChange,
 }: {
   name: string;
@@ -360,10 +367,12 @@ function WeightControl({
   step: number;
   max: number;
   disabled: boolean;
+  /** Whether the decision is still open isn't known yet. */
+  waits: boolean;
   onChange: (weight: number) => void;
 }) {
   return (
-    <div role="group" aria-label={`Weight of ${name}`} className="inline-flex h-7 shrink-0 items-center rounded-md border border-border bg-background max-md:min-h-12 pointer-coarse:min-h-12 max-md:[&>button]:size-11 pointer-coarse:[&>button]:size-11">
+    <div role="group" inert={waits} aria-label={`Weight of ${name}`} className="inline-flex h-7 shrink-0 items-center rounded-md border border-border bg-background max-md:min-h-12 pointer-coarse:min-h-12 max-md:[&>button]:size-11 pointer-coarse:[&>button]:size-11">
       <BaseButton
         type="button"
         variant="ghost"
@@ -470,7 +479,7 @@ export function Decision({ props }: { props: Props }) {
   const [details, setDetails] = useState(false);
   if (!read.ok) return <ErrorLine message={read.error} />;
   const model = read.model;
-  if (model.options.length === 0) return <QuietLine icon="Target">No options to compare yet.</QuietLine>;
+  if (model.options.length === 0) return <EmptyState className="h-24 w-full rounded-lg"><QuietLine icon="Target">No options to compare yet.</QuietLine></EmptyState>;
   // While criteria stream in, the stored weights may be shorter: new ones take their spec weight.
   const current = model.criteria.map((criterion, index) => weights[index] ?? criterion.weight);
   const sum = current.reduce((total, weight) => total + weight, 0);
@@ -481,6 +490,7 @@ export function Decision({ props }: { props: Props }) {
   const leader = ranked[0].index;
   const tiedLead = (leaderMargin(ranked)?.tied.length ?? 0) > 0;
   const frozen = questionClosed(sent, question, superseded);
+  const waits = !frozen && superseded === null;
   const changed = current.some((weight, index) => weight !== initial[index]);
   const hasDetails = model.options.some((option) => option.pros.length > 0 || option.cons.length > 0 || option.note !== null);
   const setWeight = (index: number, weight: number) =>
@@ -502,6 +512,7 @@ export function Decision({ props }: { props: Props }) {
         step={step}
         max={max}
         disabled={frozen}
+        waits={waits}
         onChange={(weight) => setWeight(index, weight)}
       />
       <span className="w-8 text-right text-[11px] tabular-nums text-muted-foreground">{share(current[index], sum)}</span>
@@ -524,7 +535,7 @@ export function Decision({ props }: { props: Props }) {
           <span className="tabular-nums">
             {model.options.length} options · {model.criteria.length} {model.criteria.length === 1 ? "criterion" : "criteria"} · scores 0–{model.scale}
           </span>
-          {changed && !frozen ? (
+          {changed && !frozen && !waits ? (
             <BaseButton
               type="button"
               onClick={() => setWeights(initial)}
@@ -863,7 +874,7 @@ export function Estimate({ props }: { props: Props }) {
   const [editing, setEditing] = useState<number | null>(null);
   const [showAll, setShowAll] = useState(false);
   if (read.error !== null) return <ErrorLine message={read.error} />;
-  if (read.tasks.length === 0) return <QuietLine icon="Clock">No tasks to estimate yet.</QuietLine>;
+  if (read.tasks.length === 0) return <EmptyState className="h-24 w-full rounded-lg"><QuietLine icon="Clock">No tasks to estimate yet.</QuietLine></EmptyState>;
   const tasks = applyEdits(read.tasks, edits);
   const estimates = tasks.map(estimateTask);
   const totals = estimateTotals(estimates);
@@ -919,9 +930,11 @@ export function Estimate({ props }: { props: Props }) {
     >
       <div className="@container min-w-0">
         {totals.count === 0 ? (
-          <QuietLine icon="AlertTriangle" className="px-3 py-3">
-            No task has a usable low and high yet.
-          </QuietLine>
+          <EmptyState className="mx-3 my-3 h-10">
+            <QuietLine icon="AlertTriangle" className="px-3 py-3">
+              No task has a usable low and high yet.
+            </QuietLine>
+          </EmptyState>
         ) : (
           <div className="flex min-w-0 flex-col gap-3 border-b border-border/60 px-3 py-3">
             <div aria-live="polite" className="grid min-w-0 grid-cols-2 gap-x-6 gap-y-2 @md:grid-cols-4">

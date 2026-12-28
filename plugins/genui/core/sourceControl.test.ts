@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { environmentPull, forgeReadAt, noPullLabel, parseThreadStatuses } from "./sourceControl";
+import {
+  environmentPull,
+  forgeReadAt,
+  noPullLabel,
+  parseThreadStatuses,
+  pullPending,
+} from "./sourceControl";
 
 const PR = { number: 7, title: "Fix", url: "https://github.com/acme/app/pull/7", state: "open" };
 const row = (extra: Record<string, unknown> = {}) => ({
@@ -80,5 +86,20 @@ describe("Source Control's statusForThread rows", () => {
       message: "Source Control has no thread on b",
     });
     expect(environmentPull([], rows, "b")).toMatchObject({ ok: false });
+  });
+
+  it("tells an answer that is still being read from one that failed or found nothing", () => {
+    const rows = parseThreadStatuses({
+      reading: { state: "pending" },
+      unread: row({ pullRequest: null, forge: { state: "unread" } }),
+      read: row({ pullRequest: null, forge: { state: "read", at: 1 } }),
+      failed: row({ pullRequest: null, forge: { state: "failed", at: null, problem: {} } }),
+      found: row(),
+    });
+    const waits = (id: string) => pullPending(environmentPull([id], rows, "b"));
+    expect(["reading", "unread", "read", "failed", "found", "missing"].filter(waits)).toEqual([
+      "reading",
+      "unread",
+    ]);
   });
 });

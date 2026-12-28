@@ -1,0 +1,106 @@
+// @vitest-environment jsdom
+// What each surface GenUI registers shows before bb has answered anything.
+import { act } from "@testing-library/react";
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { mountUnanswered } from "@bb-plugins/testing/unanswered";
+import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
+import { rememberHeight } from "./ui/reservedHeight";
+
+type Slot = ReturnType<typeof renderSlot>;
+let app: Awaited<ReturnType<typeof loadPluginApp>>;
+const slots: Slot[] = [];
+beforeAll(async () => {
+  app = await loadPluginApp(() => import("./app"));
+}, 60_000);
+beforeEach(() => {
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  vi.stubGlobal(
+    "IntersectionObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  Object.defineProperty(Element.prototype, "animate", {
+    configurable: true,
+    value: () => ({ cancel() {}, finished: Promise.resolve() }),
+  });
+  Object.defineProperty(Element.prototype, "scrollTo", { configurable: true, value: () => {} });
+  // jsdom has no CSS object.
+  vi.stubGlobal("CSS", { supports: () => false, escape: (value: string) => value });
+});
+afterEach(() => {
+  for (const slot of slots.splice(0)) slot.lifecycle.unmount();
+  vi.unstubAllGlobals();
+});
+async function unanswered(registration: object, props: object, options = {}) {
+  const slot = await mountUnanswered(renderSlot as never, registration, props, options);
+  slots.push(slot as unknown as Slot);
+  return slot as unknown as Slot;
+}
+const message = { id: "msg_1", threadId: "thr_1", turnId: "turn_1", projectId: "proj_1" };
+
+it("a reply's block claims nothing before its data arrives", async () => {
+  const code =
+    'Card("Work", [Changes(), Commits(), Threads(), Environments(), Table(["a"], Load("a.json")), Plugins(["genui"])])';
+  const slot = await unanswered(app.codeFenceRenderers[0]!, {
+    language: "ui",
+    status: "closed",
+    code,
+    index: 0,
+    message,
+    Original: () => null,
+  });
+  expect(slot.container.querySelector(".animate-pulse")).not.toBeNull();
+});
+
+it("a stored UI holds the height it had, and is there at once the next time", async () => {
+  rememberHeight("bb.genui.state:storedui01", 600, 333);
+  const props = (id: string) => ({
+    attributes: { id },
+    source: `::ui{id="${id}"}`,
+    message,
+    openWorkspaceFile: null,
+  });
+  const first = await unanswered(app.messageDirectives[0]!, props("storedui01"));
+  const placeholder = first.container.querySelector<HTMLElement>(".animate-pulse")!;
+  expect(placeholder.style.height).toBe("333px");
+
+  const get_ui = vi.fn(async () => ({ source: 'Metric("Requests", "18.2k")' }));
+  const read = await unanswered(app.messageDirectives[0]!, props("storedui02"), {
+    rpc: { get_ui },
+  });
+  expect(read.container.textContent).toContain("18.2k");
+  await act(async () => read.lifecycle.unmount());
+  slots.splice(slots.indexOf(read), 1);
+  const again = renderSlot(
+    app.messageDirectives[0]! as never,
+    props("storedui02") as never,
+    {
+      pluginId: "genui",
+      rpc: { get_ui },
+      sdk: {
+        subscribe: () => () => {},
+        threads: { conversationOutline: () => new Promise(() => {}) },
+      },
+    } as never,
+  );
+  slots.push(again);
+  expect(again.container.textContent).toContain("18.2k");
+  expect(get_ui).toHaveBeenCalledTimes(1);
+});
+
+it("the gallery claims nothing before its examples are listed", async () => {
+  const slot = await unanswered(app.navPanels[0]!, { subPath: "" });
+  expect(slot.container.querySelector(".animate-pulse")).not.toBeNull();
+  const added = await unanswered(app.navPanels[0]!, { subPath: "AddedAfterTheBuild" });
+  expect(added.container.querySelector('[aria-label="Loading the example"]')).not.toBeNull();
+});

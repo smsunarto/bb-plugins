@@ -27,7 +27,7 @@ import { Icon } from "@bb-plugins/ui/icon";
 import { cn } from "@/lib/utils";
 import { RenderNodes } from "./render";
 import { useReservedHeight } from "./reservedHeight";
-import { AnswersContext, OpenCallsContext, UiRuntimeContext, type Answers, type UiRuntime } from "./runtime";
+import { AnswersContext, OpenCallsContext, StreamingContext, UiRuntimeContext, type Answers, type UiRuntime } from "./runtime";
 import { openableLink } from "./components/action-logic";
 import { HintProvider } from "./components/inputs";
 import { EntranceContext, newStreamCadence, trackStream, useMotionScope } from "./components/motion";
@@ -237,7 +237,8 @@ export function LiveUi({
       holdHeight,
       readText,
       loadVideo,
-      superseded: superseded === true,
+      // The reply being written is the thread's latest, whatever the outline says so far.
+      superseded: streaming ? false : superseded,
       threadId,
       blockKey,
       async run(actions, options) {
@@ -250,7 +251,7 @@ export function LiveUi({
         }
       },
     }),
-    [setValue, openFile, loadImage, holdHeight, readText, loadVideo, superseded, threadId, blockKey, runAction],
+    [setValue, openFile, loadImage, holdHeight, readText, loadVideo, superseded, streaming, threadId, blockKey, runAction],
   );
 
   const blockRoot = useRef<HTMLDivElement | null>(null);
@@ -305,25 +306,27 @@ export function LiveUi({
       <AnswersContext value={answers}>
         <EntranceContext value={entrance}>
           <OpenCallsContext value={open}>
-            <HintProvider>
-              <Frame source={source} diagnostics={[...compileDiagnostics, ...diagnostics]} files={files} gallery={gallery}>
-                {/* Holds the height this block last settled at while what it reads arrives (reservedHeight.ts). */}
-                <div ref={blockRoot} onClickCapture={notePress} onKeyDownCapture={notePress} style={minHeight === undefined ? undefined : { minHeight }}>
-                  <div ref={content} className="flex flex-col gap-3">
-                    {tree}
-                    {retryData === undefined ? null : (
-                      <CompactButton variant="outline" size="sm" onClick={retryData} className="self-start max-md:min-h-11 pointer-coarse:min-h-11">
-                        Retry
-                      </CompactButton>
-                    )}
+            <StreamingContext value={streaming}>
+              <HintProvider>
+                <Frame source={source} diagnostics={[...compileDiagnostics, ...diagnostics]} files={files} gallery={gallery}>
+                  {/* Holds the height this block last settled at while what it reads arrives (reservedHeight.ts). */}
+                  <div ref={blockRoot} onClickCapture={notePress} onKeyDownCapture={notePress} style={minHeight === undefined ? undefined : { minHeight }}>
+                    <div ref={content} className="flex flex-col gap-3">
+                      {tree}
+                      {retryData === undefined ? null : (
+                        <CompactButton variant="outline" size="sm" onClick={retryData} className="self-start max-md:min-h-11 pointer-coarse:min-h-11">
+                          Retry
+                        </CompactButton>
+                      )}
+                    </div>
                   </div>
-                </div>
-                {target.kind === "thread" && !streaming && shared !== null ? (
-                  <SelectionStatus threadId={target.threadId} block={stateKey} values={shared} edited={edited} />
-                ) : null}
-                {preview === null ? null : <AnswersPreview text={preview} />}
-              </Frame>
-            </HintProvider>
+                  {target.kind === "thread" && !streaming && shared !== null ? (
+                    <SelectionStatus threadId={target.threadId} block={stateKey} values={shared} edited={edited} />
+                  ) : null}
+                  {preview === null ? null : <AnswersPreview text={preview} />}
+                </Frame>
+              </HintProvider>
+            </StreamingContext>
           </OpenCallsContext>
         </EntranceContext>
       </AnswersContext>

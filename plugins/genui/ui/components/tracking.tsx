@@ -41,7 +41,7 @@ import { usePersistedState, propsKey } from "../usePersistedState";
 import { formatNumber, TONE_BADGE, TONE_DOT, TONE_TEXT, type Props, type Tone } from "../values";
 import { actionIntent } from "./action-logic";
 import { CHAR_WIDTH, useWidth } from "./chartKit";
-import { ErrorLine } from "./display";
+import { EmptyState, ErrorLine } from "./display";
 import { ActionHint, FOCUS_RING } from "./inputs";
 import { EASE_OUT_EXPO, GROW_X, RISE, useEntrance } from "./motion";
 import { Frame, QuietLine, ShowAll, useOpenUrl } from "./kit";
@@ -483,7 +483,7 @@ export function Board({ props }: { props: Props }) {
     return (
       <Frame label={SOURCE_TITLE[board.source]}>
         <Heading title={SOURCE_TITLE[board.source]} meta={null} />
-        <QuietLine>{board.skipped > 0 ? `No item has a title (${formatNumber(board.skipped)} left out).` : `No ${many}.`}</QuietLine>
+        <EmptyState><QuietLine>{board.skipped > 0 ? `No item has a title (${formatNumber(board.skipped)} left out).` : `No ${many}.`}</QuietLine></EmptyState>
       </Frame>
     );
   }
@@ -1013,7 +1013,7 @@ export function Roadmap({ props }: { props: Props }) {
     return (
       <Frame label="Roadmap">
         <Heading title="Roadmap" meta={null} />
-        <QuietLine>No roadmap items.</QuietLine>
+        <EmptyState><QuietLine>No roadmap items.</QuietLine></EmptyState>
       </Frame>
     );
   }
@@ -1145,7 +1145,7 @@ export function Status({ props }: { props: Props }) {
     return (
       <Frame label="Status">
         <Heading title="Status" meta={null} />
-        <QuietLine>{report.skipped > 0 ? `No item has a name (${formatNumber(report.skipped)} left out).` : "Nothing to report."}</QuietLine>
+        <EmptyState><QuietLine>{report.skipped > 0 ? `No item has a name (${formatNumber(report.skipped)} left out).` : "Nothing to report."}</QuietLine></EmptyState>
       </Frame>
     );
   }

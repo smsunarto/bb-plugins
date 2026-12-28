@@ -11,6 +11,7 @@ import { cannotPlay, copyVideo, isFilePath, UNPLAYABLE } from "./video-copy";
 import { fileName } from "../../core/compare";
 import { Button } from "@bb-plugins/ui/button";
 import { Icon } from "@bb-plugins/ui/icon";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
 
 type Playback =
   | { status: "loading" }
@@ -111,7 +112,8 @@ function VideoFile({
   /** The browser could not stream it: play a downloaded copy. */
   const [copy, setCopy] = useState(false);
   const [playback, setPlayback] = useState<Playback>({ status: "loading" });
-  const [enhanced, setEnhanced] = useState(false);
+  /** Whether bb's player draws the controls; null until it has loaded or failed to. */
+  const [enhanced, setEnhanced] = useState<boolean | null>(null);
   const resume = useRef<{
     time: number;
     playing: boolean;
@@ -169,7 +171,8 @@ function VideoFile({
     };
   }, [src, loadVideo, copy]);
 
-  useHeightHold(playback.status === "loading");
+  const loading = playback.status === "loading" || enhanced === null;
+  useHeightHold(loading);
 
   if (playback.status === "failed")
     return <VideoError src={src} error={playback.error} onRetry={onRetry} />;
@@ -178,13 +181,14 @@ function VideoFile({
 
   return (
     <figure className="relative m-0 flex min-w-0 flex-col gap-2">
-      {playback.status === "loading" ? (
-        <output
+      {loading ? (
+        <Skeleton
+          // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- Skeleton is a div.
+          role="status"
+          aria-label="Loading video"
           style={{ aspectRatio }}
-          className="flex max-h-[32rem] items-center justify-center rounded-lg bg-surface-recessed text-sm text-muted-foreground"
-        >
-          Loading video…
-        </output>
+          className="max-h-[32rem] w-full rounded-lg motion-reduce:animate-none"
+        />
       ) : (
         createElement(
           "video-player",
@@ -247,7 +251,7 @@ function VideoFile({
         )
       )}
       {viewer}
-      {caption === null && image.status !== "ready" ? null : (
+      {caption === null && (poster === null || image.status === "failed") ? null : (
         <figcaption className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
           <span className="min-w-0 flex-1">{caption}</span>
           {/* Under the player: pressing the poster plays the video, and the player's own controls fill its corners. */}
@@ -259,6 +263,11 @@ function VideoFile({
             >
               <Icon name="Eye" aria-hidden />
             </IconButton>
+          ) : poster !== null && image.status === "loading" ? (
+            <Skeleton
+              aria-hidden
+              className="size-6 shrink-0 max-md:size-11 pointer-coarse:size-11 motion-reduce:animate-none"
+            />
           ) : null}
         </figcaption>
       )}

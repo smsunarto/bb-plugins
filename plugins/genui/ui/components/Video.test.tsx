@@ -5,9 +5,15 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { UiRuntimeContext, type UiRuntime, type VideoUrl } from "../runtime";
 import { Video } from "./Video";
 
+const plugin = vi.hoisted(() => ({ id: "genui-test", settled: () => {} }));
+// The player's file on a slow server: it loads when the test says so, without a player in it.
+vi.mock("/api/v1/plugins/genui-slow/http/video-player.js", async () => {
+  await new Promise<void>((resolve) => (plugin.settled = resolve));
+  return {};
+});
 vi.mock("@get-bb/plugin-sdk/app", async (original) => ({
   ...(await original<typeof import("@get-bb/plugin-sdk/app")>()),
-  experimental_usePluginId: () => "genui-test",
+  experimental_usePluginId: () => plugin.id,
 }));
 const bytes: VideoUrl = { ok: true, url: "blob:first", expiresAtMs: null, owned: true };
 let container: HTMLDivElement;
@@ -53,6 +59,13 @@ async function render(src: string) {
       </UiRuntimeContext>,
     ),
   );
+  await playerSettled();
+}
+const loading = () => container.querySelector('[role="status"][aria-label="Loading video"]');
+/** The player's own file can't load here, which is known a few ticks after a video mounts. */
+async function playerSettled() {
+  for (let tick = 0; tick < 20 && loading() !== null; tick++)
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 5)));
 }
 it("keeps native controls when enhancement fails and never autoplays", async () => {
   await render("a.mp4");
@@ -132,7 +145,7 @@ it.each([
   await media("error", { currentTime: 23, playbackRate: 1.5, muted: true, ...state });
   // Off the page, so the player can't show its own error.
   expect(container.querySelector("video, video-player")).toBeNull();
-  expect(container.textContent).toContain("Loading video…");
+  expect(loading()).not.toBeNull();
   expect(load).toHaveBeenCalledTimes(2);
   expect(fetched).toHaveBeenCalledExactlyOnceWith(
     "https://bb.test/lease/a.mp4",
@@ -188,6 +201,7 @@ it.each([
   // Retry streams the link again before it downloads anything.
   const fetched = stream(mp4);
   await act(async () => retry().click());
+  await playerSettled();
   expect(player().src).toBe("https://bb.test/lease/a.mp4");
   expect(fetched).not.toHaveBeenCalled();
   await media("error");
@@ -253,4 +267,40 @@ it("names the poster it can't show", async () => {
   );
   const error = container.querySelector('[title="/home/me/shots/poster.png"]')!;
   expect(error.textContent).toContain("poster.png: not found");
+});
+
+it("shimmers, and keeps the poster button's row, until the video and bb's player are in", async () => {
+  let finish!: (result: VideoUrl) => void;
+  load.mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)));
+  const loadImage = Object.assign(() => new Promise<never>(() => {}), {
+    peek: () => null,
+    size: () => null,
+    rememberSize() {},
+    forget() {},
+  });
+  await act(async () =>
+    root.render(
+      <UiRuntimeContext value={{ ...runtime, loadImage }}>
+        <Video props={{ src: "a.mp4", poster: "poster.png" }} />
+      </UiRuntimeContext>,
+    ),
+  );
+  expect(loading()?.classList).toContain("animate-pulse");
+  expect(container.textContent).not.toContain("Loading video");
+  expect(container.querySelector("figcaption .animate-pulse")).not.toBeNull();
+  await act(async () => finish(bytes));
+  await playerSettled();
+  expect(player()).not.toBeNull();
+  expect(container.querySelector("figcaption .animate-pulse")).not.toBeNull();
+});
+
+it("shows no browser controls while bb's player may still load", async () => {
+  plugin.id = "genui-slow";
+  await render("a.mp4");
+  expect(player()).toBeNull();
+  expect(loading()).not.toBeNull();
+  await act(async () => plugin.settled());
+  await playerSettled();
+  expect(player().controls).toBe(true);
+  plugin.id = "genui-test";
 });

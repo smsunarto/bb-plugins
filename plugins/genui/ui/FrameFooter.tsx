@@ -8,6 +8,7 @@ import { toast } from "sonner";
 import { CompactButton } from "@bb-plugins/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@bb-plugins/ui/collapsible";
 import { Icon } from "@bb-plugins/ui/icon";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { ShareIcon, useShareAction } from "@bb-plugins/ui/share-button";
 import { cn } from "@/lib/utils";
 import type { Diagnostic } from "../core/types";
@@ -275,7 +276,7 @@ function SourceBody({
                       <span className="w-12 shrink-0 text-subtle-foreground">{file.kind}</span>
                       <span className="min-w-0 font-mono text-foreground [overflow-wrap:anywhere]">{file.path}</span>
                       {file.status === "read" ? null : file.status === "reading" ? (
-                        <span className="text-subtle-foreground">reading…</span>
+                        <Skeleton role="status" aria-label={`Reading ${file.path}`} className="h-3 w-12 rounded-sm motion-reduce:animate-none" />
                       ) : (
                         <span className="text-destructive">{file.status.error}</span>
                       )}

@@ -1,0 +1,790 @@
+// @vitest-environment jsdom
+// What each block shows before BB has answered, and when an answer fails.
+import type { ReactNode } from "react";
+import { act, fireEvent, waitFor } from "@testing-library/react";
+import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
+import { failedRead } from "@bb-plugins/testing/unanswered";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { EnvironmentDetail, EnvironmentInfo } from "../core/environments";
+import { GalleryFooter } from "./FrameFooter";
+import { rememberHeight } from "./reservedHeight";
+import { SlotFence } from "./SlotFence";
+
+/** The elements on screen now, called back at once and again by `rowsReappear`. */
+const observers = new Set<{ appear(on: boolean): void }>();
+beforeEach(() => {
+  vi.stubGlobal("matchMedia", () => ({
+    matches: false,
+    addEventListener() {},
+    removeEventListener() {},
+  }));
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  vi.stubGlobal(
+    "IntersectionObserver",
+    class {
+      private readonly seen = new Set<Element>();
+      constructor(private readonly notify: IntersectionObserverCallback) {
+        observers.add(this);
+      }
+      observe(target: Element) {
+        this.seen.add(target);
+        queueMicrotask(() => this.appear(true));
+      }
+      unobserve(target: Element) {
+        this.seen.delete(target);
+      }
+      disconnect() {
+        this.seen.clear();
+        observers.delete(this);
+      }
+      appear(on: boolean) {
+        const entries = [...this.seen].map((target) => ({ target, isIntersecting: on }));
+        if (entries.length > 0)
+          act(() =>
+            this.notify(
+              entries as unknown as IntersectionObserverEntry[],
+              this as unknown as IntersectionObserver,
+            ),
+          );
+      }
+    },
+  );
+  Object.defineProperty(Element.prototype, "animate", {
+    configurable: true,
+    value: () => ({ cancel() {}, finished: Promise.resolve() }),
+  });
+});
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  observers.clear();
+});
+
+/** Unmounts every block, as leaving the thread does. */
+function cleanup() {
+  for (const slot of mounted.splice(0)) slot.lifecycle.unmount();
+}
+const mounted: { readonly lifecycle: { unmount(): void } }[] = [];
+
+const held = () => new Promise<never>(() => {});
+let blocks = 0;
+type Options = Record<string, unknown>;
+
+/** A block as a reply of its own thread holds it; `answered` null keeps the thread's outline unread. */
+function block(
+  code: string,
+  {
+    language = "ui",
+    status = "closed",
+    answered = false,
+    thread = `thr_${++blocks}`,
+    ...options
+  }: Options & {
+    answered?: boolean | null;
+    language?: string;
+    status?: string;
+    thread?: string;
+  } = {},
+) {
+  const id = `${thread}:1`;
+  const item = (key: string, role: string, messageSeq: number) => ({
+    id: key,
+    role,
+    messageSeq,
+    preview: "",
+    attachmentSummary: null,
+  });
+  let read!: (later: boolean) => void;
+  const outline = new Promise((resolve) => {
+    read = (later) =>
+      resolve({
+        items: [item(id, "assistant", 1), ...(later ? [item("later", "user", 2)] : [])],
+        maxSeq: 2,
+      });
+  });
+  if (answered !== null) read(answered);
+  const props = (now: string, text: string) => ({
+    language,
+    status: now,
+    code: text,
+    index: 0,
+    message: { id, threadId: thread, turnId: "turn", projectId: "proj" },
+    Original: () => <pre>{text}</pre>,
+  });
+  const slot: ReturnType<typeof renderSlot> = renderSlot(
+    { component: SlotFence as never },
+    props(status, code) as never,
+    {
+      pluginId: "genui",
+      ...options,
+      sdk: { subscribe: () => () => {}, threads: { conversationOutline: () => outline } },
+    } as never,
+  );
+  mounted.push(slot);
+  return {
+    ...slot,
+    thread,
+    readOutline: (later: boolean) => act(async () => read(later)),
+    rerender: (now: string, text: string) =>
+      slot.lifecycle.rerender(<Fence {...(props(now, text) as object)} />),
+  };
+}
+const Fence = SlotFence as unknown as (props: object) => ReactNode;
+const shimmer = (container: Element) => container.querySelector(".animate-pulse");
+const waits = (container: Element, label: string | RegExp) => {
+  const found = [...container.querySelectorAll('[role="status"]')].find((element) =>
+    typeof label === "string"
+      ? element.getAttribute("aria-label") === label
+      : label.test(element.getAttribute("aria-label") ?? ""),
+  );
+  return found ?? null;
+};
+
+describe("a block that is still being written", () => {
+  it.each([
+    ["Findings([", "Findings([])", "No findings"],
+    ["Findings(found)\nfound = [", "Findings(found)\nfound = []", "No findings"],
+    ["Tests([", "Tests([])", "No tests ran."],
+    [
+      'Chart(type: "bar", labels: ["Mon"], series: [',
+      'Chart(type: "bar", labels: ["Mon"], series: [])',
+      "No data",
+    ],
+    ["Plan([", "Plan([])", "No steps in this plan yet."],
+    [
+      'Decision(criteria: ["Cost"], options: [',
+      'Decision([], ["Cost"])',
+      "No options to compare yet.",
+    ],
+    ["Estimate([", "Estimate([])", "No tasks to estimate yet."],
+    ["Roadmap([", "Roadmap([])", "No roadmap items."],
+    ["Status([", "Status([])", "Nothing to report."],
+    ["Flashcards([", "Flashcards([])", "No cards"],
+    ["Quiz([", "Quiz([])", "No questions"],
+    ["Compare([", "Compare([])", "No images to compare"],
+    ["Waterfall([", "Waterfall([])", "No timings to show"],
+    ["CalendarHeatmap([", "CalendarHeatmap([])", "No data"],
+  ])("shimmers for %s and says so of a finished %s", (half, whole, claim) => {
+    const { container, rerender } = block(half, { status: "streaming" });
+    expect(container.textContent).not.toContain(claim);
+    expect(shimmer(container)).not.toBeNull();
+    rerender("closed", whole);
+    expect(container.textContent).toContain(claim);
+    expect(shimmer(container)).toBeNull();
+  });
+
+  it("keeps a gallery's place", () => {
+    const { container } = block('Gallery([{src: "a.png"}, ', { status: "streaming" });
+    expect(shimmer(container)).not.toBeNull();
+  });
+});
+
+describe("files", () => {
+  it("wait for the file a state starts from, instead of calling it wrong", async () => {
+    let answer!: (value: unknown) => void;
+    const { container } = block('$rows = Load("todo.json")\nChecklist($done, $rows)\n$done = []', {
+      rpc: { load_data: () => new Promise((resolve) => (answer = resolve)) },
+    });
+    expect(container.textContent).not.toContain("needs a list");
+    expect(shimmer(container)).not.toBeNull();
+    await act(async () => answer({ ok: true, value: ["Write", "Test"] }));
+    await waitFor(() => expect(container.textContent).toContain("Write"));
+  });
+
+  it("wait for a checkout BB is still creating, and then load by themselves", async () => {
+    let ready = false;
+    const load_data = vi.fn(() =>
+      ready
+        ? { ok: true, value: [{ name: "a", value: 1 }] }
+        : { ok: false, pending: true, error: "BB is still setting up this thread's checkout" },
+    );
+    const { container } = block('Table(["name"], Load("rows.json"))', { rpc: { load_data } });
+    await waitFor(() => expect(load_data).toHaveBeenCalled());
+    await act(async () => {});
+    expect(container.textContent).not.toContain("still setting up");
+    expect(shimmer(container)).not.toBeNull();
+    ready = true;
+    await waitFor(() => expect(container.querySelector("table")).not.toBeNull(), { timeout: 8000 });
+  }, 12_000);
+});
+
+describe("a question in a thread BB hasn't read yet", () => {
+  it.each([
+    ["buttons", 'Row([Button("Ship it"), Button("Hold")])', "Ship it"],
+    ["a form", '$name = "Ann"\nForm([Input($name, label: "Name")])', "Name"],
+    ["a plan", 'Plan([{title: "Write"}, {title: "Test"}])', "Approve"],
+    [
+      "a decision",
+      'Decision([{name: "A", scores: [1]}, {name: "B", scores: [2]}], ["Cost"])',
+      "Go with B",
+    ],
+    ["a list", 'List([{title: "Ship it", action: Send("ship")}])', "Ship it"],
+  ])("can't be answered through %s until it is known to be open", async (_name, code, control) => {
+    const { container, readOutline } = block(code, { answered: null });
+    const buttons = () =>
+      [...container.querySelectorAll("button, input")].filter((element) =>
+        (element.textContent || element.closest("label, fieldset")?.textContent || "").includes(
+          control,
+        ),
+      );
+    expect(buttons().length).toBeGreaterThan(0);
+    for (const button of buttons()) expect(button.closest("[inert]")).not.toBeNull();
+    await readOutline(false);
+    expect(buttons().length).toBeGreaterThan(0);
+    for (const button of buttons()) expect(button.closest("[inert]")).toBeNull();
+  });
+
+  it("stays open while the reply is being written", () => {
+    const { container } = block('Row([Button("Ship it")', { answered: null, status: "streaming" });
+    expect(container.querySelector("[inert]")).toBeNull();
+  });
+});
+
+const VIEW = {
+  ok: true,
+  scope: { kind: "uncommitted", branch: "wt", unborn: false },
+  totalFiles: 1,
+  filter: null,
+  listTruncated: false,
+  patches: [],
+  livePatches: true,
+  takenAt: Date.now(),
+  stored: false,
+  files: [
+    {
+      path: "src/a.ts",
+      previousPath: null,
+      kind: "modified",
+      untracked: false,
+      additions: 1,
+      deletions: 0,
+      diff: "text",
+    },
+  ],
+};
+
+describe("Changes, Commits, Threads and Plugins", () => {
+  it.each([
+    ["Changes()", "project_changes", "Loading changes", 3],
+    ["Commits()", "project_commits", "Loading commits", 3],
+    [
+      'Threads(["thr_a", "thr_b", "thr_c", "thr_d", "thr_e"])',
+      "project_threads",
+      "Loading threads",
+      5,
+    ],
+    [
+      `Plugins([${[1, 2, 3, 4, 5, 6].map((id) => `{id: "p${id}", action: "reloaded"}`).join(", ")}])`,
+      "project_plugins",
+      "Loading plugins",
+      6,
+    ],
+  ])("%s holds the space of its header and of the rows it expects", (code, method, label, rows) => {
+    const { container } = block(code, { rpc: { [method]: held } });
+    expect(container.querySelector("header .animate-pulse")).not.toBeNull();
+    expect(waits(container, label)!.childElementCount).toBe(rows);
+    expect(
+      waits(container, label)!.querySelector('[class*="h-14"], [class*="h-9"], [class*="h-8"]'),
+    ).not.toBeNull();
+  });
+
+  it("waits for a checkout BB is still creating, and then shows its files by itself", async () => {
+    let ready = false;
+    const { container } = block("Changes()", {
+      rpc: {
+        project_changes: () =>
+          ready
+            ? VIEW
+            : {
+                ok: false,
+                reason: "pending",
+                message: "BB is still setting up this thread's checkout",
+              },
+      },
+    });
+    await waitFor(() => expect(container.textContent).toContain("Setting up the checkout…"));
+    expect(waits(container, "Loading changes")).not.toBeNull();
+    ready = true;
+    await waitFor(() => expect(container.textContent).toContain("a.ts"), { timeout: 8000 });
+    expect(container.textContent).not.toContain("Setting up");
+  }, 12_000);
+
+  it("says a read failed, and shimmers again once Retry is pressed", async () => {
+    const { read, retry } = failedRead();
+    const { container } = block("Changes()", { rpc: { project_changes: read } });
+    await retry(container);
+    expect(waits(container, "Loading changes")).not.toBeNull();
+  }, 15_000);
+
+  it("reads again without showing the old failure when the reply is scrolled back to", async () => {
+    const options = {
+      thread: "thr_back",
+      rpc: {
+        project_commits: () => ({ ok: false, reason: "unavailable", message: "m1 is offline" }),
+      },
+    };
+    const first = block("Commits()", options);
+    await first.findByText("m1 is offline");
+    first.lifecycle.unmount();
+    const again = block("Commits()", { ...options, rpc: { project_commits: held } });
+    expect(again.container.textContent).not.toContain("offline");
+    expect(waits(again.container, "Loading commits")).not.toBeNull();
+  });
+
+  it("shows an answer that asking again won't change at once, with no Retry", async () => {
+    const project_changes = () => ({ ok: false, reason: "no-environment", message: "No checkout" });
+    const first = block("Changes()", { thread: "thr_none", rpc: { project_changes } });
+    await first.findByText("No checkout");
+    first.lifecycle.unmount();
+    const again = block("Changes()", { thread: "thr_none", rpc: { project_changes: held } });
+    expect(again.container.textContent).toContain("No checkout");
+    expect(waits(again.container, "Loading changes")).toBeNull();
+    expect(again.queryByRole("button", { name: /Retry/ })).toBeNull();
+  });
+
+  it("keeps the files it shows when a later read fails", async () => {
+    const options = { thread: "thr_keep", rpc: { project_changes: () => VIEW as unknown } };
+    const first = block("Changes()", options);
+    await first.findByText("a.ts");
+    first.lifecycle.unmount();
+    const project_changes = vi.fn(() => ({
+      ok: false,
+      reason: "unavailable",
+      message: "m1 is offline",
+    }));
+    const again = block("Changes()", { ...options, rpc: { project_changes } });
+    await waitFor(() => expect(project_changes).toHaveBeenCalled());
+    await act(async () => {});
+    expect(again.container.textContent).toContain("a.ts");
+    expect(again.container.textContent).not.toContain("offline");
+  });
+});
+
+describe("Environments", () => {
+  const THREAD = {
+    id: "thr_e1",
+    title: "Work",
+    status: "idle",
+    subthread: false,
+    archived: false,
+    needsInput: false,
+    updatedAt: 1,
+  };
+  const environment = (life: string): EnvironmentInfo =>
+    ({
+      id: "env_1",
+      name: null,
+      kind: "worktree",
+      provider: null,
+      path: "/w",
+      branch: "feat",
+      defaultBranch: "main",
+      base: "main",
+      git: true,
+      life,
+      current: false,
+      threads: [THREAD],
+      threadCounts: { total: 1, live: 1, running: 0, needsInput: 0 },
+      activeAt: 1,
+      updatedAt: 1,
+      detail: null,
+    }) as unknown as EnvironmentInfo;
+  const PULL = {
+    ok: true,
+    pullRequest: { number: 7, title: "Fix", url: "https://github.com/a/b/pull/7", state: "open" },
+    line: "Checks passing",
+    tone: "success",
+    forge: { state: "read", at: 1 },
+  } as const;
+  const detail = (pull: unknown): EnvironmentDetail =>
+    ({
+      ok: true,
+      id: "env_1",
+      threadIds: ["thr_e1"],
+      fetchedAt: 1,
+      pull,
+      checkout: {
+        ok: true,
+        branch: "feat",
+        checkout: "branch",
+        head: "abc",
+        defaultBranch: "main",
+        base: "main",
+        onBase: false,
+        ahead: 1,
+        behind: 0,
+        uncommitted: { files: 0, additions: 0, deletions: 0, complete: true },
+      },
+    }) as EnvironmentDetail;
+  const card = (rpc: Options, life = "ready", thread?: string) =>
+    block("Environments()", {
+      ...(thread === undefined ? {} : { thread }),
+      rpc: {
+        project_environments: () => ({
+          ok: true,
+          environments: [environment(life)],
+          threadsTruncated: false,
+          fetchedAt: Date.now(),
+        }),
+        ...rpc,
+      },
+    });
+
+  it("shows the pull request that arrived with the row while the live one is read", async () => {
+    const { container, findByText } = card({
+      project_environment: () => detail(PULL),
+      statusForThread: held,
+    });
+    await findByText("#7");
+    expect(container.textContent).not.toContain("PR unknown");
+  });
+
+  it("shimmers while Source Control is still reading, and says unknown only of a failure", async () => {
+    const pending = {
+      ok: false,
+      pending: true,
+      message: "Source Control hasn't read this environment's threads yet",
+    };
+    const first = card({
+      project_environment: () => detail(pending),
+      statusForThread: () => ({ thr_e1: { state: "pending" } }),
+    });
+    await waitFor(() => expect(waits(first.container, "Reading the pull request")).not.toBeNull());
+    expect(first.container.textContent).not.toMatch(/PR (unknown|not read)/);
+    cleanup();
+    const failed = card({
+      project_environment: () => detail(pending),
+      statusForThread: () => {
+        throw new Error("no gh");
+      },
+    });
+    await failed.findByText("PR unknown", {}, { timeout: 8000 });
+    expect(waits(failed.container, "Reading the pull request")).toBeNull();
+  }, 12_000);
+
+  it("shimmers for a worktree BB is still creating and doesn't read it", async () => {
+    const project_environment = vi.fn(() => ({
+      ...detail(null),
+      checkout: { ok: false, reason: "not-git", message: "Not a git checkout", path: null },
+    }));
+    const { container, findByText } = card({ project_environment }, "creating");
+    await findByText("feat");
+    await act(async () => {});
+    expect(container.textContent).not.toContain("Not a git checkout");
+    expect(waits(container, "Reading git status")).not.toBeNull();
+    expect(project_environment).not.toHaveBeenCalled();
+  });
+
+  it("reads a row again whose git status failed, without showing that failure", async () => {
+    const offline = () => ({
+      ...detail(null),
+      checkout: { ok: false, reason: "unavailable", message: "m1 is offline", path: null },
+    });
+    const first = card({ project_environment: offline }, "ready", "thr_env_back");
+    await first.findByText("m1 is offline");
+    first.lifecycle.unmount();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const project_environment = vi.fn(held);
+    const again = card({ project_environment }, "ready", "thr_env_back");
+    await waitFor(() => expect(project_environment).toHaveBeenCalled());
+    expect(again.container.textContent).not.toContain("offline");
+    expect(waits(again.container, "Reading git status")).not.toBeNull();
+  });
+
+  it("says a git status failed, and reads it again on Retry", async () => {
+    let broken = true;
+    const { container, findByText, getByRole } = card({
+      project_environment: () =>
+        broken ? { ok: false, reason: "unavailable", message: "m1 is offline" } : detail(null),
+    });
+    await findByText("m1 is offline");
+    broken = false;
+    fireEvent.click(getByRole("button", { name: "Retry" }));
+    expect(container.textContent).not.toContain("offline");
+    await findByText("clean");
+  });
+});
+
+describe("a report's paths before the checkout is known", () => {
+  const loading = (thread: string) => ({
+    thread,
+    threads: { [thread]: { status: "loading", thread: null } },
+  });
+  const known = (thread: string) => ({
+    thread,
+    threads: {
+      [thread]: {
+        status: "ready",
+        thread: { id: thread, environmentId: "env_1", workEnvironmentIds: [] },
+      },
+    },
+    environments: {
+      env_1: { status: "ready", environment: { id: "env_1", status: "ready", path: "/work/repo" } },
+    },
+  });
+  it.each([
+    [
+      "Findings",
+      'Findings([{severity: "high", title: "Off by one", file: "/work/repo/src/a.ts", line: 3}])',
+      "src/a.ts",
+    ],
+    [
+      "Tests",
+      'Tests([{name: "adds", status: "failed", file: "/work/repo/src/a.test.ts", message: "no"}])',
+      "src/a.test.ts",
+    ],
+  ])("shimmer in %s instead of being cut short", async (name, code, path) => {
+    const { container } = block(code, loading(`thr_paths_${name}`));
+    expect(container.textContent).not.toMatch(/a\.(test\.)?ts/);
+    expect(waits(container, /^Loading the path of/)).not.toBeNull();
+    cleanup();
+    const ready = block(code, known(`thr_known_${name}`));
+    await waitFor(() => expect(ready.container.textContent).toContain(path));
+  });
+
+  it("shimmer in Acceptance's evidence", () => {
+    const { container, getByText } = block(
+      'Acceptance([{name: "Gate", status: "passed", evidence: {path: "/work/repo/out/gate.json"}}])',
+      loading("thr_paths_acceptance"),
+    );
+    fireEvent.click(getByText("Gate"));
+    expect(container.textContent).not.toContain("/work/repo/out/gate.json");
+    expect(waits(container, /^Loading the path of/)).not.toBeNull();
+  });
+});
+
+describe("a retired PullRequest", () => {
+  const ROW = {
+    state: "change",
+    key: "gh:1",
+    branch: "b",
+    pullRequest: {
+      number: 7,
+      title: "Fix",
+      url: "https://github.com/acme/app/pull/7",
+      state: "open",
+    },
+    line: "Checks passing",
+    chips: [],
+    tone: "success",
+    sort: 3,
+  };
+  it("shimmers until Source Control answers", async () => {
+    let answer!: (rows: unknown) => void;
+    const { container, thread } = block("PullRequest()", {
+      rpc: { statusForThread: () => new Promise((resolve) => (answer = resolve)) },
+    });
+    expect(container.textContent).not.toContain("Source Control card");
+    expect(waits(container, "Loading the pull request")).not.toBeNull();
+    await waitFor(() => expect(answer).toBeDefined());
+    await act(async () => answer({ [thread]: ROW }));
+    await waitFor(() => expect(container.textContent).toContain("#7 Fix"));
+  });
+
+  it("holds the place of a named one's state", () => {
+    const { container } = block('PullRequest(["acme/app#7"])', { rpc: { statusForThread: held } });
+    expect(container.textContent).toContain("acme/app#7");
+    expect(shimmer(container)).not.toBeNull();
+  });
+});
+
+describe("an app that uses a library", () => {
+  const APP = "<!-- genui: chart --><p>Hi</p>";
+  it("shimmers at the height it last had until the library is in, connected or not", async () => {
+    const thread = "thr_library";
+    rememberHeight(`bb.genui.state:${thread}:1#app#0`, 600, 480);
+    const { container } = block(APP, {
+      thread,
+      language: "app",
+      realtimeConnectionState: "connecting",
+      rpc: { app_library: held },
+    });
+    expect(container.textContent).not.toContain("Waiting for the server");
+    const placeholder = waits(container, "Loading app libraries") as HTMLElement;
+    expect(placeholder.style.height).toBe("480px");
+  });
+
+  it("is as wide as its column where bb gives a wide block no width, as in a split pane", () => {
+    const { container } = block("<p>Hi</p>", { language: "app" });
+    expect(container.querySelector('[class~="[--md-wide-block-max:100%]"]')).not.toBeNull();
+  });
+});
+
+/** Holds one answer back until the test gives it. */
+function later<T>() {
+  let answer!: (value: T) => void;
+  const read = new Promise<T>((resolve) => (answer = resolve));
+  return { read: () => read, answer: (value: T) => act(async () => answer(value)) };
+}
+const PNG = { ok: true, dataUrl: "data:image/png;base64,iVBORw0KGgo=" };
+/** Every content box measured is this large, as in a browser once it is laid out; border boxes (a map's button rail) are narrow. */
+const measured = (width: number, height: number) =>
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      constructor(private readonly notify: ResizeObserverCallback) {}
+      observe(target: Element, options?: ResizeObserverOptions) {
+        const contentRect =
+          options?.box === "border-box"
+            ? new DOMRect(0, 0, 28, 84)
+            : new DOMRect(0, 0, width, height);
+        queueMicrotask(() =>
+          act(() =>
+            this.notify(
+              [{ target, contentRect } as unknown as ResizeObserverEntry],
+              this as unknown as ResizeObserver,
+            ),
+          ),
+        );
+      }
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+
+describe("Map", () => {
+  const NAMED = 'Map([{name: "Belém Tower, first try"}])';
+
+  it("fetches no tiles and moves nowhere until the first place is found", async () => {
+    measured(600, 300);
+    const place = later<object>();
+    const web_tile = vi.fn(held);
+    const { container } = block(NAMED, { rpc: { web_geocode: place.read, web_tile } });
+    await act(async () => {});
+    expect(waits(container, "Loading the map")).not.toBeNull();
+    expect(waits(container, "Locating Belém Tower, first try")).not.toBeNull();
+    expect(container.textContent).not.toContain("Locating…");
+    expect(web_tile).not.toHaveBeenCalled();
+    await place.answer({ ok: true, name: "Belém Tower", lat: 38.69, lng: -9.21 });
+    await waitFor(() => expect(web_tile).toHaveBeenCalled());
+    expect(waits(container, /^Locating/)).toBeNull();
+  });
+
+  it("shimmers under its pins until the tiles are in", async () => {
+    measured(600, 300);
+    const tile = later<object>();
+    const { container } = block('Map([{name: "Here", lat: 10.5, lng: 20.5}])', {
+      rpc: { web_tile: tile.read },
+    });
+    await waitFor(() =>
+      expect(container.querySelector('button[aria-label*="Here"]')).not.toBeNull(),
+    );
+    expect(waits(container, "Loading the map")).not.toBeNull();
+    await tile.answer(PNG);
+    await waitFor(() => expect(waits(container, "Loading the map")).toBeNull());
+  });
+
+  it("is one line from the start with web lookups off", () => {
+    measured(600, 300);
+    const { container } = block('Map([{name: "Here", lat: 11.5, lng: 21.5}])', {
+      settings: { webLookups: false },
+      rpc: { web_tile: held },
+    });
+    expect(shimmer(container)).toBeNull();
+    expect(container.textContent).toContain("not shown, because web lookups a");
+  });
+
+  it("keeps the credit's line under a photo that is on its way", async () => {
+    const { container } = block(
+      'Map([{name: "Tower", lat: 12.5, lng: 22.5, wiki: "Belém Tower"}])',
+      { rpc: { web_photo: held, web_tile: held } },
+    );
+    await waitFor(() => expect(waits(container, "Loading a photo of Tower")).not.toBeNull());
+    const [photo, credit] = waits(container, "Loading a photo of Tower")!.children;
+    expect(photo!.className).toContain("aspect-[16/9]");
+    expect(credit!.querySelector(".animate-pulse") ?? credit).not.toBeNull();
+  });
+});
+
+describe("Compare", () => {
+  it("states no size, zoom or progress before its images are in", async () => {
+    measured(800, 400);
+    const { container, getByRole } = block(
+      'Compare([{src: "one.png", label: "Before"}, {src: "two.png", label: "After"}])',
+      { rpc: { load_image: held } },
+    );
+    await act(async () => {});
+    expect(waits(container, "Loading both images")).not.toBeNull();
+    expect(waits(container, "Loading the size of Before")).not.toBeNull();
+    expect(waits(container, "Loading the zoom")).not.toBeNull();
+    expect(container.textContent).not.toMatch(/\d%|…/);
+    fireEvent.click(getByRole("radio", { name: /Difference/ }));
+    expect(container.textContent).not.toMatch(/…/);
+  });
+});
+
+describe("Entity", () => {
+  it("keeps the picture's place in an open card", async () => {
+    const { getByRole, findByRole } = block(
+      'Entity("Halo 800", kind: "product", image: "halo.png", facts: {Price: "$39"})',
+      { rpc: { load_image: held } },
+    );
+    fireEvent.click(getByRole("button", { name: /Halo 800/ }));
+    const card = await findByRole("dialog");
+    expect(waits(card, "Loading the picture")).not.toBeNull();
+  });
+});
+
+describe("Diagram", () => {
+  it("shimmers for its part buttons instead of naming them by id", async () => {
+    vi.stubGlobal("matchMedia", () => ({
+      matches: true,
+      addEventListener() {},
+      removeEventListener() {},
+    }));
+    const { container } = block(
+      'Diagram("flowchart LR\\n  n1[Pedals] --> n2[Chain]", {n1: "Push", n2: "Pull"})',
+      { rpc: { sketch_font: held } },
+    );
+    await act(async () => {});
+    expect(waits(container, "Loading a part of the diagram")).not.toBeNull();
+    expect(
+      [...container.querySelectorAll("button")].map((button) => button.textContent),
+    ).not.toContain("n1");
+  });
+});
+
+describe("VideoReview", () => {
+  it("holds a review's shape while its code loads", () => {
+    const { container } = block('VideoReview([{name: "Orbit", after: "orbit.mp4", fps: 30}])', {
+      rpc: { load_video: held },
+    });
+    const review = waits(container, "Loading the video review")!;
+    expect(review.querySelector(".aspect-video")).not.toBeNull();
+    expect(review.children).toHaveLength(3);
+  });
+});
+
+describe("a gallery example's Source panel", () => {
+  it("shimmers for a file being read", () => {
+    const example = {
+      file: "Table.ui",
+      component: "Table",
+      variant: null,
+      open: null,
+      retryData() {},
+    };
+    const slot: ReturnType<typeof renderSlot> = renderSlot(
+      { component: GalleryFooter as never },
+      {
+        example,
+        source: "Table()",
+        diagnostics: [],
+        language: "ui",
+        files: [{ kind: "data", path: "rows.json", status: "reading" }],
+      } as never,
+      { pluginId: "genui" } as never,
+    );
+    mounted.push(slot);
+    fireEvent.click(slot.getByRole("button", { name: "Source" }));
+    expect(waits(slot.container, "Reading rows.json")).not.toBeNull();
+    expect(slot.container.textContent).not.toContain("reading…");
+  });
+});

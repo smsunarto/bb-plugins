@@ -34,9 +34,9 @@ import {
   viewOfRegion,
   type Region,
 } from "./compare-logic";
-import { ErrorLine } from "./display";
+import { EmptyState, ErrorLine } from "./display";
 import { FOCUS_RING } from "./inputs";
-import { imageSource, useImageUrl } from "./media";
+import { decodedSize, imageSource, imageTarget, useImageUrl } from "./media";
 import { Frame, Heading, Quiet, Segmented, useOpenUrl } from "./kit";
 import { compareActivation } from "./comparePreview";
 import { NO_BB_SWIPE, useViewer } from "./viewer";
@@ -82,11 +82,13 @@ export function Compare({ props }: { props: Props }) {
   if (reference === undefined || read.images.length < 2) {
     return (
       <Frame label="Image comparison">
-        <Quiet>
-          {reference === undefined
-            ? `No images to compare${read.ignored > 0 ? ` (${read.ignored} without a src)` : ""}.`
-            : `Only the reference (${reference.label}) so far: a comparison needs a second image.`}
-        </Quiet>
+        <EmptyState>
+          <Quiet>
+            {reference === undefined
+              ? `No images to compare${read.ignored > 0 ? ` (${read.ignored} without a src)` : ""}.`
+              : `Only the reference (${reference.label}) so far: a comparison needs a second image.`}
+          </Quiet>
+        </EmptyState>
       </Frame>
     );
   }
@@ -110,6 +112,7 @@ type Decoded =
 
 /** An image read through the runtime and decoded, with its natural size. */
 function useDecoded(src: string): Decoded {
+  const { loadImage } = useUiRuntime();
   const loaded = useImageUrl(src);
   const url = loaded.status === "ready" ? loaded.url : null;
   const [decoded, setDecoded] = useState<{ readonly url: string; readonly image: HTMLImageElement | null } | null>(null);
@@ -121,6 +124,9 @@ function useDecoded(src: string): Decoded {
     image.onload = () => {
       if (!live) return;
       if (image.naturalWidth > 0 && image.naturalHeight > 0) SIZES.set(src, { width: image.naturalWidth, height: image.naturalHeight });
+      const target = imageTarget(imageSource(src));
+      const natural = decodedSize(image);
+      if (target !== null && natural !== null) loadImage?.rememberSize(target, natural);
       setDecoded({ url, image: image.naturalWidth > 0 ? image : null });
     };
     image.onerror = () => {
@@ -130,16 +136,20 @@ function useDecoded(src: string): Decoded {
     return () => {
       live = false;
     };
-  }, [url, src]);
+  }, [url, src, loadImage]);
   if (loaded.status === "failed") return { status: "failed", error: loaded.off ? "web lookups are off in the Generative UI plugin settings" : loaded.error };
   if (url === null || decoded?.url !== url) return { status: "loading" };
   if (decoded.image === null) return { status: "failed", error: "the file is not an image this browser can show" };
   return { status: "ready", url, image: decoded.image, size: { width: decoded.image.naturalWidth, height: decoded.image.naturalHeight } };
 }
 
-function knownSize(decoded: Decoded, src: string): Size | null {
+/** Its size once decoded, before that the one it had last time; null when neither is known. */
+function useKnownSize(decoded: Decoded, src: string): Size | null {
+  const { loadImage } = useUiRuntime();
   if (decoded.status === "ready") return decoded.size;
-  return decoded.status === "loading" ? (SIZES.get(src) ?? null) : null;
+  if (decoded.status === "failed") return null;
+  const target = imageTarget(imageSource(src));
+  return SIZES.get(src) ?? (target === null ? null : (loadImage?.size(target) ?? null));
 }
 
 // ---------------------------------------------------------------------------
@@ -296,8 +306,8 @@ function CompareView({ images, ignored }: { images: readonly CompareImage[]; ign
   const candidate = images[index]!;
   const referenceImage = useDecoded(reference.src);
   const candidateImage = useDecoded(candidate.src);
-  const referenceSize = knownSize(referenceImage, reference.src);
-  const candidateSize = knownSize(candidateImage, candidate.src);
+  const referenceSize = useKnownSize(referenceImage, reference.src);
+  const candidateSize = useKnownSize(candidateImage, candidate.src);
   const computed = useDiff(referenceImage, candidateImage, `${reference.src}\n${candidate.src}`, tolerance);
   const unloaded = referenceImage.status === "failed" ? reference : candidateImage.status === "failed" ? candidate : null;
   const diff: DiffState = unloaded === null ? computed : { status: "failed", error: `${unloaded.label} couldn't be loaded` };
@@ -345,7 +355,7 @@ function CompareView({ images, ignored }: { images: readonly CompareImage[]; ign
           ? `Compare by eye: ${diff.error}.`
           : referenceImage.status === "ready" && candidateImage.status === "ready"
             ? "Computing the pixel difference…"
-            : "Loading both images…";
+            : <Skeleton role="status" aria-label="Loading both images" className="mt-1 h-3 w-48 max-w-full rounded-sm motion-reduce:animate-none" />;
 
   return (
     <>
@@ -454,7 +464,11 @@ function Identity({ role, image, size, differing }: { role: string; image: Compa
           </span>
         ) : null}
         <span className="ml-auto shrink-0 text-[11px] leading-5 tabular-nums text-muted-foreground">
-          {size === null ? "…" : size === "failed" ? "not loaded" : `${size.width}×${size.height}`}
+          {size === null ? (
+            <span className="flex h-5 items-center">
+              <Skeleton role="status" aria-label={`Loading the size of ${image.label}`} className="h-3 w-16 rounded-sm motion-reduce:animate-none" />
+            </span>
+          ) : size === "failed" ? "not loaded" : `${size.width}×${size.height}`}
         </span>
         {open === null ? null : (
           <IconButton label={`Open ${image.label}`} tooltip={`Open ${image.src}`} onClick={() => void open()} className="size-5 max-md:size-11 pointer-coarse:size-11">
@@ -537,13 +551,17 @@ export function Stage(props: StageProps) {
   const fit = candidateSize === null || referenceSize === null ? null : placement(referenceSize, candidateSize);
   const candidateBox: Size = { width: image.width, height: fit?.height ?? image.height };
   const percent = Math.round(placed.scale * 100);
+  /** Its size isn't known, so neither is the scale it is shown at. */
+  const unsized = referenceSize === null && referenceImage.status === "loading";
+  /** There is nothing to compute the difference of yet. */
+  const undecoded = referenceImage.status !== "ready" || candidateImage.status !== "ready";
   const referenceLabel = reference.named ? `Reference · ${reference.label}` : "Reference";
   // Full screen, the two pictures one after the other (arrows or a swipe step between them).
   const { open, viewer } = useViewer(
     [
       { id: "reference", decoded: referenceImage, caption: referenceLabel },
       { id: "candidate", decoded: candidateImage, caption: candidate.label },
-    ].flatMap(({ id, decoded, caption }) => (decoded.status === "ready" ? [{ id, url: decoded.url, alt: caption, caption }] : [])),
+    ].flatMap(({ id, decoded, caption }) => (decoded.status === "failed" ? [] : [{ id, url: decoded.status === "ready" ? decoded.url : null, alt: caption, caption }])),
   );
 
   // Wheel and pointer events must use the geometry of the committed frame.
@@ -876,7 +894,9 @@ export function Stage(props: StageProps) {
         {paneState(referenceImage.status !== "ready" ? referenceImage : candidateImage, referenceImage.status !== "ready" ? reference.label : candidateLabel)}
         <span className={cn(PANE_TAG, "left-2 top-2 inline-flex items-center gap-1")}>
           <span aria-hidden className="size-2 rounded-[2px]" style={{ background: CHANGED_CSS }} />
-          {diff.status === "ready" ? `Changed in ${candidateLabel}` : diff.status === "failed" ? "Difference unavailable" : "Computing the difference…"}
+          {diff.status === "ready" ? `Changed in ${candidateLabel}` : diff.status === "failed" ? "Difference unavailable" : undecoded ? (
+            <Skeleton aria-hidden className="h-2 w-24 rounded-sm motion-reduce:animate-none" />
+          ) : "Computing the difference…"}
         </span>
       </div>
     );
@@ -887,16 +907,22 @@ export function Stage(props: StageProps) {
       <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-2">
         <Segmented label="View" value={mode} options={MODES} onChange={props.onMode} />
         <div role="group" aria-label="Zoom" className="flex items-center gap-1 max-md:[&>button]:size-11 pointer-coarse:[&>button]:size-11">
-          <IconButton label="Zoom out" tooltip="Zoom out (−)" disabled={!zoomed} onClick={() => zoomBy(1 / ZOOM_STEP)}>
+          <IconButton label="Zoom out" tooltip="Zoom out (−)" disabled={unsized || !zoomed} onClick={() => zoomBy(1 / ZOOM_STEP)}>
             <Icon name="ZoomOut" aria-hidden className="size-3.5" />
           </IconButton>
-          <span className="w-11 text-center text-xs leading-5 tabular-nums text-muted-foreground" aria-label={`Zoom ${percent}% of actual pixels`}>
-            {percent}%
-          </span>
-          <IconButton label="Zoom in" tooltip="Zoom in (+)" disabled={shown.zoom >= 31.99} onClick={() => zoomBy(ZOOM_STEP)}>
+          {unsized ? (
+            <span className="flex h-5 w-11 items-center justify-center">
+              <Skeleton role="status" aria-label="Loading the zoom" className="h-3 w-8 rounded-sm motion-reduce:animate-none" />
+            </span>
+          ) : (
+            <span className="w-11 text-center text-xs leading-5 tabular-nums text-muted-foreground" aria-label={`Zoom ${percent}% of actual pixels`}>
+              {percent}%
+            </span>
+          )}
+          <IconButton label="Zoom in" tooltip="Zoom in (+)" disabled={unsized || shown.zoom >= 31.99} onClick={() => zoomBy(ZOOM_STEP)}>
             <Icon name="ZoomIn" aria-hidden className="size-3.5" />
           </IconButton>
-          <IconButton label="Fit" tooltip="Fit (0)" disabled={!zoomed} onClick={() => setView(FIT_VIEW)}>
+          <IconButton label="Fit" tooltip="Fit (0)" disabled={unsized || !zoomed} onClick={() => setView(FIT_VIEW)}>
             <Icon name="RotateCcw" aria-hidden className="size-3.5" />
           </IconButton>
           {/* Side by side, a press on a picture opens it; in the other views a press wipes, pans or picks a region.
@@ -919,7 +945,7 @@ export function Stage(props: StageProps) {
           tabIndex={0}
           role="group"
           aria-roledescription="image comparison"
-          aria-label={`${MODES.find((option) => option.value === mode)?.label}: ${reference.label} and ${candidateLabel}, zoom ${percent}%. Plus and minus zoom, 0 fits, arrow keys pan when zoomed${mode === "wipe" ? " or move the divider" : ""}.`}
+          aria-label={`${MODES.find((option) => option.value === mode)?.label}: ${reference.label} and ${candidateLabel}${unsized ? "" : `, zoom ${percent}%`}. Plus and minus zoom, 0 fits, arrow keys pan when zoomed${mode === "wipe" ? " or move the divider" : ""}.`}
           {...NO_BB_SWIPE}
           onPointerDown={onPointerDown}
           onPointerMove={onPointerMove}
@@ -1036,7 +1062,9 @@ function ModeControls(props: StageProps & { pane: Size; image: Size }) {
           <span className="hidden shrink-0 @md:inline">of 255 per channel</span>
         </div>
         <div className="flex min-h-6 min-w-0 items-center gap-2 overflow-x-auto overscroll-x-contain max-md:min-h-11 pointer-coarse:min-h-11 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-          {ready === null ? (
+          {ready === null && diff.status !== "failed" && (props.referenceImage.status !== "ready" || props.candidateImage.status !== "ready") ? (
+            <Skeleton role="status" aria-label="Loading both images" className="h-3 w-40 rounded-sm motion-reduce:animate-none" />
+          ) : ready === null ? (
             <span className="text-xs leading-5 text-muted-foreground">{diff.status === "failed" ? `No difference: ${diff.error}` : "Finding changed regions…"}</span>
           ) : ready.regions.length === 0 ? (
             <span className="text-xs leading-5 text-muted-foreground">No changed regions at ±{ready.tolerance}.</span>

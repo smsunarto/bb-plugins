@@ -9,7 +9,7 @@ import { RenderNodes } from "../render";
 import { NodeKeyContext, questionClosed, sentFor, useAnswers, UiRuntimeContext, useUiRuntime, type UiRuntime } from "../runtime";
 import { actionIntent } from "./action-logic";
 import { FormValidationContext } from "./fieldValidation";
-import { ActionGlyph, ActionHint, InMessageLine, SentLine } from "./inputs";
+import { ActionGlyph, ActionHint, AnswerControls, InMessageLine, SentLine } from "./inputs";
 
 /**
  * Disabled fields keep their values legible: no UA graying (Safari dims
@@ -37,6 +37,7 @@ export function Form({ props }: { props: PropsOf<"Form"> }) {
   const invalidCount = fields.filter((field) => field.errors.length > 0).length;
   const message = fields.map((field) => field.line).join("\n");
   const closed = questionClosed(sent, question, runtime.superseded);
+  const waits = !closed && runtime.superseded === null;
   const answered = sentFor(sent, question) !== null;
   const entry = staged.get(question);
   const [sending, setSending] = useState(false);
@@ -109,6 +110,7 @@ export function Form({ props }: { props: PropsOf<"Form"> }) {
     <FieldSet
       data-genui-question={question}
       disabled={sending || closed}
+      inert={waits}
       onBlur={flushAnswers}
       className={`m-0 gap-4 ${READ_ONLY}`}
     >
@@ -125,27 +127,29 @@ export function Form({ props }: { props: PropsOf<"Form"> }) {
           {showAllErrors && invalidCount > 0 ? (
             <FormValidationNotice count={invalidCount} revealed />
           ) : null}
-          <ActionHint hint={actionIntent([{ kind: "action", type: "send", text: message }], { send: "send" }).hint}>
-            <BaseButton
-              type="button"
-              size="sm"
-              disabled={sending || message === ""}
-              aria-busy={sending || undefined}
-              onClick={async () => {
-                if (invalidCount > 0) {
-                  setShowAllErrors(true);
-                  return;
-                }
-                setSending(true);
-                await stage(question, { text: message, selection: true });
-                setSending(false);
-              }}
-              className="w-fit max-w-full gap-1 text-[13px]"
-            >
-              Send
-              <ActionGlyph name="Sent" />
-            </BaseButton>
-          </ActionHint>
+          <AnswerControls waits={waits}>
+            <ActionHint hint={actionIntent([{ kind: "action", type: "send", text: message }], { send: "send" }).hint}>
+                <BaseButton
+                type="button"
+                size="sm"
+                disabled={sending || message === ""}
+                aria-busy={sending || undefined}
+                onClick={async () => {
+                  if (invalidCount > 0) {
+                    setShowAllErrors(true);
+                    return;
+                  }
+                  setSending(true);
+                  await stage(question, { text: message, selection: true });
+                  setSending(false);
+                }}
+                className="w-fit max-w-full gap-1 text-[13px]"
+              >
+                Send
+                <ActionGlyph name="Sent" />
+                </BaseButton>
+            </ActionHint>
+          </AnswerControls>
         </div>
       ) : entry !== undefined ? (
         <InMessageLine />

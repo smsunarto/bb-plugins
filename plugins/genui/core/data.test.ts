@@ -301,7 +301,8 @@ Text("Footer")`;
     const state = initialState(compiled, data);
     expect(state).toEqual({ rows: ["Write", "Test"], done: [] });
     expect(nodeOf(evaluate(compiled, state, data).roots[0], "Checklist").props.options).toEqual(["Write", "Test"]);
-    expect(initialState(compiled)).toEqual({ rows: null, done: [] });
+    // Still being read: the state has no value yet, not an empty one.
+    expect(initialState(compiled)).toEqual({ done: [] });
   });
 });
 

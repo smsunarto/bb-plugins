@@ -8,10 +8,14 @@ import type { rpcContract } from "../server";
 import { useAnswerComposers } from "./answerSheet";
 import { LiveUi, RenderFailure, type AnswerTarget } from "./LiveUi";
 import { useImageLoader, useLoadedData, useTextLoader, useVideoLoader } from "./useLoadedData";
+import { storedHeight } from "./reservedHeight";
 import { useReplyIndex, useSuperseded } from "./useSuperseded";
 import { useMotionScope } from "./components/motion";
 import { CompactButton } from "@bb-plugins/ui/button";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
+
+/** Held for a UI that has never been measured. */
+const UNMEASURED_HEIGHT = 112;
 
 const UI_ID = /^[a-z0-9]{10}$/;
 
@@ -38,6 +42,9 @@ type Load =
   | { status: "failed"; message: string }
   | { status: "ready"; source: string };
 
+/** Sources already read, by id: a stored UI never changes, so scrolling back to it loads nothing. */
+const SOURCES = new Map<string, string>();
+
 function StoredUi({
   id,
   threadId,
@@ -57,11 +64,17 @@ function StoredUi({
   const sdk = useSdk();
   const composer = useComposer();
   useAnswerComposers(useMemo(() => [composer], [composer]));
-  const [load, setLoad] = useState<Load>({ status: "loading" });
+  const stateKey = `bb.genui.state:${id}`;
+  const [load, setLoad] = useState<Load>(() => {
+    const source = SOURCES.get(id);
+    return source === undefined ? { status: "loading" } : { status: "ready", source };
+  });
   useEffect(() => {
+    if (SOURCES.has(id)) return;
     let live = true;
     rpc.call("get_ui", { id }).then(
       ({ source }) => {
+        SOURCES.set(id, source);
         if (live) setLoad({ status: "ready", source });
       },
       (cause: unknown) => {
@@ -89,7 +102,7 @@ function StoredUi({
     [sdk, threadId, messageId, reply],
   );
   const data = useLoadedData({ threadId }, compiled.program);
-  const loadImage = useImageLoader({ threadId }, `bb.genui.state:${id}`);
+  const loadImage = useImageLoader({ threadId }, stateKey);
   const readText = useTextLoader({ threadId });
   const loadVideo = useVideoLoader({ threadId });
   const superseded = useSuperseded(threadId, messageId);
@@ -98,7 +111,13 @@ function StoredUi({
   switch (load.status) {
     case "loading":
       return (
-        <Skeleton {...motion} role="status" aria-label="Loading UI" className="not-prose my-3 h-28 rounded-lg border border-border" />
+        <Skeleton
+          {...motion}
+          role="status"
+          aria-label="Loading UI"
+          className="not-prose my-3 rounded-lg border border-border"
+          style={{ height: storedHeight(stateKey) ?? UNMEASURED_HEIGHT }}
+        />
       );
     case "failed":
       // Stored UIs belong to the retired show_ui tool: one that is gone stays gone; anything else may pass.
@@ -125,7 +144,7 @@ function StoredUi({
           program={compiled.program}
           compileDiagnostics={compiled.diagnostics}
           source={source}
-          stateKey={`bb.genui.state:${id}`}
+          stateKey={stateKey}
           data={data}
           answers={answers}
           openFile={openWorkspaceFile}
@@ -134,7 +153,7 @@ function StoredUi({
           loadVideo={loadVideo}
           superseded={superseded}
           threadId={threadId}
-          blockKey={`bb.genui.state:${id}`}
+          blockKey={stateKey}
         />
       );
   }

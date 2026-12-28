@@ -39,8 +39,8 @@ import {
 import { CardDepthContext, HalfWrittenContext, SectionTitleContext, useUiRuntime } from "../runtime";
 import { propsKey, usePersistedState } from "../usePersistedState";
 import { formatNumber, TONE_TEXT, type Props } from "../values";
-import { CodeExcerpt, Disclosure, ReportPathsContext, Segmented, ShowAll, useFileOpener, useFileText, useShownPath, useWorkspaceRoot, type MarkTone } from "./kit";
-import { ErrorLine } from "./display";
+import { CodeExcerpt, Disclosure, ReportPathsContext, Segmented, ShowAll, ShownPath, useFileOpener, useFileText, useWorkspaceRoot, type MarkTone } from "./kit";
+import { EmptyState, ErrorLine } from "./display";
 import { CAPTION, FOCUS_RING } from "./inputs";
 import { useImageUrl } from "./media";
 import { FADE, GROW_X, RISE, SMOOTH_HEIGHT_CLASS, useEntrance, useSmoothHeight } from "./motion";
@@ -357,7 +357,6 @@ function Legend({ report }: { report: AcceptanceReport }) {
 // Evidence
 
 function EvidenceFile({ item, tone }: { item: Extract<Evidence, { kind: "file" }>; tone: MarkTone }) {
-  const shownPath = useShownPath();
   const opener = useFileOpener(item.path);
   const file = useFileText(item.line === null ? null : item.path);
   if (item.line !== null) {
@@ -380,7 +379,7 @@ function EvidenceFile({ item, tone }: { item: Extract<Evidence, { kind: "file" }
             opener === null ? "text-muted-foreground" : "text-primary group-hover/file:underline",
           )}
         >
-          {shownPath(item.path)}
+          <ShownPath path={item.path} />
         </span>
       </span>
     </>
@@ -430,7 +429,7 @@ export function EvidenceLink({ item }: { item: Extract<Evidence, { kind: "url" }
 function EvidenceImage({ item, order }: { item: Extract<Evidence, { kind: "image" }>; order: number }) {
   const image = useImageUrl(item.src);
   const name = item.label ?? item.src.split(/[\\/]/).pop() ?? item.src;
-  const open = useGroupPicture(order, image.status === "ready" ? { url: image.url, alt: item.label ?? `Evidence: ${name}`, caption: item.label ?? item.src } : null);
+  const open = useGroupPicture(order, image.status === "failed" ? null : { url: image.status === "ready" ? image.url : null, alt: item.label ?? `Evidence: ${name}`, caption: item.label ?? item.src });
   return (
     <figure className="m-0 flex min-w-0 flex-col gap-1">
       {image.status === "failed" ? (
@@ -890,23 +889,24 @@ export function Acceptance({ props }: { props: Props }) {
     () => report?.criteria.some((criterion) => [criterion.own, ...(criterion.cells ?? [])].some((check) => check.evidence.some((item) => item.kind === "file" && item.path.startsWith("/")))) ?? false,
     [report],
   );
-  const { root, resolver } = useWorkspaceRoot(absolute);
-  const paths = useMemo(() => ({ root, common: "" }), [root]);
+  const { root, pending, resolver } = useWorkspaceRoot(absolute);
+  const paths = useMemo(() => ({ root, pending, common: "" }), [root, pending]);
 
   if (!read.ok) return <ErrorLine message={read.error} />;
   const data = read.report;
   const verdict = acceptanceVerdict(data);
   const label = data.title ?? "Acceptance";
   if (data.criteria.length === 0) {
-    if (halfWritten) return null;
     return (
       <Frame label={label}>
         <div className="flex min-w-0 flex-col gap-1">
           <p className={cn(CAPTION, "m-0")}>{label}</p>
-          <p className="m-0 flex items-center gap-1 text-xs leading-5 text-muted-foreground">
-            <Icon name="ListTodo" aria-hidden className="size-3.5 shrink-0" />
-            {data.unnamed > 0 ? "No criterion has a name yet." : "No criteria yet."}
-          </p>
+          <EmptyState>
+            <p className="m-0 flex items-center gap-1 text-xs leading-5 text-muted-foreground">
+              <Icon name="ListTodo" aria-hidden className="size-3.5 shrink-0" />
+              {data.unnamed > 0 ? "No criterion has a name yet." : "No criteria yet."}
+            </p>
+          </EmptyState>
         </div>
       </Frame>
     );

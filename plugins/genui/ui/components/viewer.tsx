@@ -58,7 +58,8 @@ import {
 
 /** One picture the viewer can show. */
 export interface Viewable {
-  readonly url: string;
+  /** Null while it is still being read: it already counts, and shows as loading. */
+  readonly url: string | null;
   readonly alt: string;
   readonly caption: string | null;
   /** For a web thumbnail, the source to read on activation through the runtime. */
@@ -79,7 +80,7 @@ function findShown(items: readonly Viewable[], shown: Shown): number {
 
 interface Shown {
   readonly id: string | number | undefined;
-  readonly url: string;
+  readonly url: string | null;
   readonly at: number;
 }
 
@@ -894,16 +895,16 @@ export function ViewerGroup({ children }: { children: ReactNode }) {
   );
 }
 
-/** Registers a picture (null while it can't be shown) with the ViewerGroup around it; returns what opens it there. */
+/** Registers a picture (null when it can't be shown, its url null while it is read) with the ViewerGroup around it; returns what opens it there. */
 export function useGroupPicture(order: number, picture: Viewable | null): (opener: HTMLElement) => void {
   const group = useContext(GroupContext);
   if (group === null) throw new Error("useGroupPicture needs a ViewerGroup around it");
-  const { url, alt, caption } = picture ?? {};
+  const { url, alt = "", caption = null } = picture ?? {};
   useEffect(() => {
-    group.show(order, url === undefined ? null : { id: order, url, alt: alt ?? "", caption: caption ?? null });
+    group.show(order, url === undefined ? null : { id: order, url, alt, caption });
     return () => group.show(order, null);
   }, [group, order, url, alt, caption]);
   return (opener) => {
-    if (url !== undefined) group.open(order, opener);
+    if (url != null) group.open(order, opener);
   };
 }

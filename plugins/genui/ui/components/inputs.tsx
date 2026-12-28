@@ -7,6 +7,7 @@ import { Icon } from "@bb-plugins/ui/icon";
 import { Input as InputField } from "@bb-plugins/ui/input";
 import { Label } from "@bb-plugins/ui/label";
 import { Slider as SliderControl } from "@bb-plugins/ui/slider";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { Select as SelectRoot, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@bb-plugins/ui/select";
 import { Switch } from "@bb-plugins/ui/switch";
 import { ToggleGroup, ToggleGroupItem } from "@bb-plugins/ui/toggle-group";
@@ -546,7 +547,7 @@ const CHOICE_FADE_MS = 200;
  * and, once its fade has run, gone. Choices closed before they mounted are
  * gone at once; ones closed on screen fade first.
  */
-export function useClosedChoices(question: string): { closed: boolean; gone: boolean } {
+export function useClosedChoices(question: string): { closed: boolean; gone: boolean; waits: boolean } {
   const { superseded } = useUiRuntime();
   const { sent } = useAnswers();
   const closed = questionClosed(sent, question, superseded);
@@ -559,7 +560,21 @@ export function useClosedChoices(question: string): { closed: boolean; gone: boo
     const timer = setTimeout(() => setGone(true), reducedMotion() ? 0 : CHOICE_FADE_MS);
     return () => clearTimeout(timer);
   }, [closed]);
-  return { closed, gone };
+  return { closed, gone, waits: !closed && superseded === null };
+}
+
+/**
+ * Answer controls, which hold their place under a shimmer while `waits`: BB
+ * hasn't said yet whether the thread moved on, so they can't be used or read
+ * as open.
+ */
+export function AnswerControls({ waits, className, children }: { waits: boolean; className?: string; children: ReactNode }) {
+  return (
+    <div inert={waits} className="relative flex min-w-0 max-w-full">
+      <div className={cn("flex min-w-0 max-w-full", className, waits && "invisible")}>{children}</div>
+      {waits ? <Skeleton aria-hidden className="absolute inset-0 motion-reduce:animate-none" /> : null}
+    </div>
+  );
 }
 
 export interface GroupedButton {
@@ -589,7 +604,7 @@ export function ButtonGroup({ buttons, question: given }: { buttons: readonly Gr
   const question = given ?? `buttons:${buttons[0]?.key ?? ""}`;
   const texts = buttons.map(({ props }) => answerTexts(props));
   const choice = texts.map((answers) => answers.length > 0);
-  const { closed, gone } = useClosedChoices(question);
+  const { closed, gone, waits } = useClosedChoices(question);
   const answered = sentFor(sent, question, (answer) => texts.some((answers) => answers.includes(answer)));
   const entry = staged.get(question);
   const picked = entry === undefined ? -1 : buttons.findIndex((button) => button.key === entry.selection);
@@ -631,7 +646,7 @@ export function ButtonGroup({ buttons, question: given }: { buttons: readonly Gr
                       : null
                   }
                 >
-                  {button.element}
+                  <AnswerControls waits={choice[index] && waits}>{button.element}</AnswerControls>
                 </ChoiceContext>
               </div>
             );

@@ -35,6 +35,7 @@ import { ratioBlocks } from "./project-logic";
 import {
   FailureLine,
   Freshness,
+  FreshnessPlaceholder,
   LoadingRows,
   NeedsThread,
   Panel,
@@ -103,7 +104,7 @@ function ChangesPanel({
   target: ChangesTarget;
   paths: readonly string[] | null;
 }) {
-  const { query, refresh } = useChanges(threadId, blockKey, target, paths);
+  const { query, refresh, retry } = useChanges(threadId, blockKey, target, paths);
   const now = useNow();
   const answer = query.status === "ready" ? query.answer : null;
   const view = answer?.ok ? answer : null;
@@ -114,16 +115,18 @@ function ChangesPanel({
         <>
           {view === null ? <TargetHeading target={target} /> : <ScopeHeading scope={view.scope} />}
           {view === null ? null : <Totals view={view} />}
-          {view === null || view.scope.kind === "commit" ? null : (
-            <Freshness at={view.takenAt} stored={view.stored} refreshing={query.status === "ready" && query.refreshing} onRefresh={refresh} now={now} />
+          {query.status === "loading" ? (
+            target.kind === "commit" ? null : <FreshnessPlaceholder settingUp={query.settingUp} />
+          ) : view === null || view.scope.kind === "commit" ? null : (
+            <Freshness at={view.takenAt} stored={view.stored} refreshing={query.refreshing} onRefresh={refresh} now={now} />
           )}
         </>
       }
     >
       {answer === null ? (
-        <LoadingRows label="Loading changes" />
+        <LoadingRows label="Loading changes" row="file" />
       ) : !answer.ok ? (
-        <FailureLine failure={answer} />
+        <FailureLine failure={answer} onRetry={retry} />
       ) : (
         <FileList threadId={threadId} target={target} view={answer} />
       )}
@@ -137,10 +140,10 @@ function ChangesPanel({
  */
 export function CommitChanges({ threadId, sha }: { threadId: string; sha: string }) {
   const target: ChangesTarget = { kind: "commit", sha };
-  const { query } = useChanges(threadId, null, target, null);
-  if (query.status === "loading") return <LoadingRows label={`Loading the changes of ${sha.slice(0, 7)}`} rows={2} />;
+  const { query, retry } = useChanges(threadId, null, target, null);
+  if (query.status === "loading") return <LoadingRows label={`Loading the changes of ${sha.slice(0, 7)}`} row="file" rows={2} />;
   const answer = query.answer;
-  if (!answer.ok) return <FailureLine failure={answer} />;
+  if (!answer.ok) return <FailureLine failure={answer} onRetry={retry} />;
   return (
     <div className="min-w-0">
       <div className="flex min-w-0 flex-wrap items-center gap-x-3 px-3 pb-1 pt-1 text-xs leading-5 text-muted-foreground">
@@ -437,13 +440,22 @@ function FileDiff({
   return <LivePatch threadId={threadId} target={target} path={file.path} />;
 }
 
-function DiffNote({ icon, children }: { icon: string; children: ReactNode }) {
+/** Where a diff would be. */
+function DiffBox({ children }: { children: ReactNode }) {
   return (
     <div className="border-t border-border/60 bg-surface-recessed/50">
+      {children}
+    </div>
+  );
+}
+
+function DiffNote({ icon, children }: { icon: string; children: ReactNode }) {
+  return (
+    <DiffBox>
       <QuietLine icon={icon} className="px-3 py-2">
         {children}
       </QuietLine>
-    </div>
+    </DiffBox>
   );
 }
 
@@ -461,12 +473,12 @@ function PatchView({ patch }: { patch: FilePatch }) {
 
 function LivePatch({ threadId, target, path }: { threadId: string; target: ChangesTarget; path: string }) {
   const rpc = useRpc<typeof rpcContract>();
-  const { query } = useProjectQuery<PatchesResult>(`patch\0${threadId}\0${JSON.stringify(target)}\0${path}`, () =>
+  const { query, retry } = useProjectQuery<PatchesResult>(`patch\0${threadId}\0${JSON.stringify(target)}\0${path}`, () =>
     rpc.call("project_patches", { threadId, target: wireTarget(target), paths: [path] }),
   );
-  if (query.status === "loading") return <LoadingRows label={`Loading the diff of ${path}`} rows={2} />;
+  if (query.status === "loading") return <LoadingRows label={`Loading the diff of ${path}`} row="file" rows={2} />;
   const answer = query.answer;
-  if (!answer.ok) return <DiffNote icon="AlertCircle">{answer.message}</DiffNote>;
+  if (!answer.ok) return <DiffBox><FailureLine failure={answer} onRetry={retry} /></DiffBox>;
   const patch = answer.patches.find((candidate) => candidate.path === path);
   return patch === undefined ? <DiffNote icon="Info">BB has no diff for this file any more.</DiffNote> : <PatchView patch={patch} />;
 }

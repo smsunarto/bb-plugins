@@ -8,7 +8,7 @@ import { UrlLink } from "@get-bb/plugin-sdk/app";
 import { cn } from "@/lib/utils";
 import { finiteNumber, isObject, list, optionalText, text, type Props } from "../values";
 import { useImageSearch, type FoundImage, type SearchResult } from "../webLookups";
-import { ErrorLine } from "./display";
+import { EmptyState, ErrorLine } from "./display";
 import { HalfWrittenContext, useUiRuntime, type ImageSize } from "../runtime";
 import { croppable, singleBox, tileLayout, type TileLayout } from "./gallery-logic";
 import { decodedSize, imageSource, imageTarget, useImageUrl, WebOffLine, type ImageState } from "./media";
@@ -18,7 +18,8 @@ import { Skeleton } from "@bb-plugins/ui/skeleton";
 
 /** A Gallery tile's picture, once it can be shown. */
 interface TilePicture {
-  readonly url: string;
+  /** Null while it is found and read. */
+  readonly url: string | null;
   readonly alt: string;
   readonly caption: string | null;
   readonly credit: FoundImage | null;
@@ -103,7 +104,7 @@ const ASPECTS = {
 } as const;
 
 /** A failed search stops shimmering but still occupies the credit's single row. */
-function CreditSpace({ loading }: { loading: boolean }) {
+export function CreditSpace({ loading }: { loading: boolean }) {
   return (
     <div aria-hidden className="flex h-4 items-center max-md:h-11 pointer-coarse:h-11">
       {loading ? <Skeleton className={cn("h-4 w-2/3 rounded", SKELETON)} /> : null}
@@ -218,7 +219,7 @@ function usePictureSize(picture: string | null): { size: ImageSize | null; onDec
   return { size, onDecoded };
 }
 
-type TileState = { readonly status: "ready"; readonly view: TilePicture } | { readonly status: "pending" } | { readonly status: "off" };
+type TileState = { readonly status: "shown"; readonly view: TilePicture } | { readonly status: "failed" } | { readonly status: "off" };
 
 function Tile({
   entry: { src, query, caption, alt },
@@ -250,8 +251,8 @@ function Tile({
           : null;
 
   useEffect(() => {
-    onState(url !== null ? { status: "ready", view: { url, alt, caption, credit } } : off ? { status: "off" } : { status: "pending" });
-  }, [url, alt, caption, credit, off, onState]);
+    onState(off ? { status: "off" } : failure !== null ? { status: "failed" } : { status: "shown", view: { url, alt, caption, credit } });
+  }, [url, alt, caption, credit, off, failure, onState]);
 
   const label = caption ?? alt;
   // A strip or grid keeps uniform 4:3 thumbnails; the only column takes its picture's shape.
@@ -288,7 +289,7 @@ function Tile({
 
 export function Gallery({ props }: { props: Props }) {
   // The number of pictures sets their size, so one shown early would shrink as the next arrives.
-  return useContext(HalfWrittenContext) ? null : <Pictures props={props} />;
+  return useContext(HalfWrittenContext) ? <EmptyState className="h-40 w-full rounded-lg">{null}</EmptyState> : <Pictures props={props} />;
 }
 
 function Pictures({ props }: { props: Props }) {
@@ -308,7 +309,7 @@ function Pictures({ props }: { props: Props }) {
       report = (state: TileState) =>
         setStates((previous) => {
           const before = previous.get(index);
-          if (before?.status === state.status && (state.status !== "ready" || (before.status === "ready" && before.view.url === state.view.url && before.view.credit === state.view.credit &&
+          if (before?.status === state.status && (state.status !== "shown" || (before.status === "shown" && before.view.url === state.view.url && before.view.credit === state.view.credit &&
               before.view.alt === state.view.alt && before.view.caption === state.view.caption))) {
             return previous;
           }
@@ -321,7 +322,7 @@ function Pictures({ props }: { props: Props }) {
 
   const views = shown.flatMap(({ index }) => {
     const state = states.get(index);
-    return state?.status === "ready" ? [{ index, view: state.view }] : [];
+    return state?.status === "shown" ? [{ index, view: state.view }] : [];
   });
   const { open, viewer } = useViewer(
     // Keyed by tile, so the shown photo stays put while earlier tiles finish loading.

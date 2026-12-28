@@ -9,12 +9,33 @@ import { useRpc, useSettings } from "@get-bb/plugin-sdk/app";
 import { collectLoads, dataKey, type DataRequest, type LoadedData, type Program } from "../core";
 import type { rpcContract } from "../server";
 import { persistedStore } from "./reservedHeight";
+import { settingUpDelay } from "./components/project-logic";
 import type { ImageLoader, ImageSize, ImageUrl, TextFile, VideoUrl } from "./runtime";
 
 /** Where a spec's files come from: a thread's workspace and storage, or the gallery. */
 export type FileScope = { readonly threadId: string } | "gallery";
 
 type LoadedImage = { ok: true; dataUrl: string } | { ok: false; error: string; off?: boolean };
+
+/** How many mounted blocks read each thread's files: with none left, nothing asks again. */
+const READERS = new Map<string, number>();
+
+/**
+ * The answer of `read`, asked again while the thread's checkout is still being
+ * created: that is loading, not a failure. The server ends the wait, as soon as
+ * the checkout is ready or couldn't be made. Rests while the page is hidden.
+ */
+async function onceSetUp<T extends object>(threadId: string, read: () => Promise<T>): Promise<T> {
+  for (let asked = 0; ; asked++) {
+    const answer = await read();
+    if (!("pending" in answer)) return answer;
+    await new Promise((resolve) => setTimeout(resolve, settingUpDelay(asked)));
+    if (document.visibilityState === "hidden") {
+      await new Promise((resolve) => document.addEventListener("visibilitychange", resolve, { once: true }));
+    }
+    if (!READERS.has(threadId)) return answer;
+  }
+}
 
 interface Loaders {
   data(path: string, raw: boolean | undefined): Promise<LoadedData>;
@@ -25,16 +46,25 @@ interface Loaders {
 function useLoaders(scope: FileScope): Loaders {
   const rpc = useRpc<typeof rpcContract>();
   const threadId = scope === "gallery" ? null : scope.threadId;
+  useEffect(() => {
+    if (threadId === null) return;
+    READERS.set(threadId, (READERS.get(threadId) ?? 0) + 1);
+    return () => {
+      const left = (READERS.get(threadId) ?? 1) - 1;
+      if (left > 0) READERS.set(threadId, left);
+      else READERS.delete(threadId);
+    };
+  }, [threadId]);
   return useMemo(() => {
     const file: Loaders["image"] =
       threadId === null
         ? (path) => rpc.call("gallery_media", { kind: "image", path })
-        : (path) => rpc.call("load_image", { threadId, path });
+        : (path) => onceSetUp(threadId, () => rpc.call("load_image", { threadId, path }));
     return {
       data:
         threadId === null
           ? (path, raw) => rpc.call("gallery_data", { path, raw })
-          : (path, raw) => rpc.call("load_data", { threadId, path, raw }),
+          : (path, raw) => onceSetUp(threadId, () => rpc.call("load_data", { threadId, path, raw })),
       image: (src, intent) => (/^https:\/\//i.test(src) ? rpc.call("web_image", intent ? { url: src, intent } : { url: src }) : file(src)),
     };
   }, [rpc, threadId]);
@@ -224,7 +254,7 @@ export function useVideoLoader(scope: FileScope): (src: string) => Promise<Video
   const threadId = scope === "gallery" ? null : scope.threadId;
   return useCallback(async (src: string): Promise<VideoUrl> => {
     try {
-      if (threadId !== null) return await rpc.call("load_video", { threadId, path: src });
+      if (threadId !== null) return await onceSetUp(threadId, () => rpc.call("load_video", { threadId, path: src }));
       const loaded = await rpc.call("gallery_media", { kind: "video", path: src });
       if (!loaded.ok) return loaded;
       const { bytes, type } = decodeDataUrl(loaded.dataUrl);

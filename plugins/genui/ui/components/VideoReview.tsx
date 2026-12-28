@@ -490,7 +490,10 @@ function Timeline({ player, scene }: { player: ReviewPlayback; scene: ReviewScen
   const frame = useSyncExternalStore(player.subscribe, player.position, player.position);
   const { last, loop, status } = player.snapshot();
   const time = timecode(frame / scene.fps);
-  const detail = `Frame ${frame} of ${last} at ${scene.fps} fps · ${time}`;
+  const loading = status === "loading";
+  const detail = loading
+    ? "Loading the recording"
+    : `Frame ${frame} of ${last} at ${scene.fps} fps · ${time}`;
   const percent = (value: number) => `${(value / (last || 1)) * 100}%`;
   return (
     <div className="order-first flex min-w-0 basis-full items-center gap-2 @min-[34rem]:order-none @min-[34rem]:flex-1">
@@ -518,13 +521,22 @@ function Timeline({ player, scene }: { player: ReviewPlayback; scene: ReviewScen
           />
         )}
       </div>
-      <span className="min-w-0 truncate text-xs text-muted-foreground" title={detail}>
-        {time}{" "}
-        <span className="hidden @min-[25rem]:inline">
-          / {timecode((last + 1) / scene.fps).slice(0, -3)}{" "}
+      {loading ? (
+        <Skeleton
+          // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- Skeleton is a div.
+          role="status"
+          aria-label={detail}
+          className="h-3 w-24 shrink-0 rounded-sm motion-reduce:animate-none @min-[25rem]:w-28"
+        />
+      ) : (
+        <span className="min-w-0 truncate text-xs text-muted-foreground" title={detail}>
+          {time}{" "}
+          <span className="hidden @min-[25rem]:inline">
+            / {timecode((last + 1) / scene.fps).slice(0, -3)}{" "}
+          </span>
+          <span className="font-medium text-foreground">F{frame}</span>
         </span>
-        <span className="font-medium text-foreground">F{frame}</span>
-      </span>
+      )}
     </div>
   );
 }

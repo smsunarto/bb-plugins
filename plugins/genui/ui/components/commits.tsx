@@ -13,7 +13,7 @@ import { CommitChanges } from "./changes";
 import { ErrorLine } from "./display";
 import { FOCUS_RING } from "./inputs";
 import { RISE, SMOOTH_HEIGHT_CLASS, useEntrance, useSmoothHeight } from "./motion";
-import { EXACT_TIME, FailureLine, Freshness, LoadingRows, NeedsThread, Panel, QuietLine, ShowAll, useNow, useProjectQuery } from "./kit";
+import { EXACT_TIME, FailureLine, Freshness, FreshnessPlaceholder, LoadingRows, NeedsThread, Panel, QuietLine, ShowAll, useNow, useProjectQuery } from "./kit";
 
 /** Commits listed before "Show all" when no limit is given. */
 const COLLAPSED_COMMITS = 10;
@@ -36,7 +36,7 @@ export function Commits({ props }: { props: Props }) {
 
 function CommitsPanel({ threadId, blockKey, limit }: { threadId: string; blockKey: string | null; limit: number | null }) {
   const rpc = useRpc<typeof rpcContract>();
-  const { query, refresh } = useProjectQuery<CommitsResult>(`commits\0${threadId}\0${blockKey ?? ""}`, (refresh) =>
+  const { query, refresh, retry } = useProjectQuery<CommitsResult>(`commits\0${threadId}\0${blockKey ?? ""}`, (refresh) =>
     rpc.call("project_commits", { threadId, blockKey, refresh }),
   );
   const now = useNow();
@@ -58,16 +58,16 @@ function CommitsPanel({ threadId, blockKey, limit }: { threadId: string; blockKe
             )}
           </span>
           {view === null || view.onBase || view.ahead === null ? null : <Divergence view={view} />}
-          {view === null ? null : (
-            <Freshness at={view.takenAt} stored={view.stored} refreshing={query.status === "ready" && query.refreshing} onRefresh={refresh} now={now} />
+          {query.status === "loading" ? <FreshnessPlaceholder settingUp={query.settingUp} /> : view === null ? null : (
+            <Freshness at={view.takenAt} stored={view.stored} refreshing={query.refreshing} onRefresh={refresh} now={now} />
           )}
         </>
       }
     >
       {answer === null ? (
-        <LoadingRows label="Loading commits" />
+        <LoadingRows label="Loading commits" row="commit" />
       ) : !answer.ok ? (
-        <FailureLine failure={answer} />
+        <FailureLine failure={answer} onRetry={retry} />
       ) : (
         <CommitList threadId={threadId} view={answer} limit={limit} now={now} />
       )}

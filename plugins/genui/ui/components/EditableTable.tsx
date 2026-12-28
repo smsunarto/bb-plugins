@@ -19,7 +19,7 @@ import {
   type TableColumn,
   type TableRow,
 } from "../../core/choose-logic";
-import { ErrorLine } from "./display";
+import { EmptyState, ErrorLine } from "./display";
 import { FieldValidationMessage, useFieldValidation } from "./fieldValidation";
 import { CAPTION_LINE } from "./inputs";
 import { RISE, useEntrance } from "./motion";
@@ -89,9 +89,11 @@ export function EditableTable({ props }: { props: PropsOf<"EditableTable"> }) {
         </span>
       )}
       {rows.length === 0 ? (
-        <p className="m-0 rounded-lg border border-dashed border-border px-3 py-3 text-center text-xs text-muted-foreground">
-          No rows yet
-        </p>
+        <EmptyState className="h-10 w-full rounded-lg">
+          <p className="m-0 rounded-lg border border-dashed border-border px-3 py-3 text-center text-xs text-muted-foreground">
+            No rows yet
+          </p>
+        </EmptyState>
       ) : (
         <div
           role="table"

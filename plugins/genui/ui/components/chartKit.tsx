@@ -17,6 +17,7 @@ import { cn } from "@/lib/utils";
 import { ACCENT, finiteNumber, formatNumber, isObject, tone, type Tone } from "../values";
 import type { Value } from "../../core/types";
 import { FOCUS_RING } from "./inputs";
+import { EmptyState } from "./display";
 import { CHART_DRAW_MS, EASE_OUT_EXPO, FADE, GROW_X, useEntrance, type Entrance } from "./motion";
 
 /** Series colors in order: the accent, its quiet counterpart, then the tones. */
@@ -192,7 +193,14 @@ export function mouseLeave(clear: () => void): (event: PointerEvent) => void {
   };
 }
 
-export const NO_DATA = <p className="text-xs text-muted-foreground">No data</p>;
+/** In a chart's place while it has no values: about the chart's height while they may still arrive. */
+export function NoData() {
+  return (
+    <EmptyState className="h-48 w-full rounded-lg">
+      <p className="text-xs text-muted-foreground">No data</p>
+    </EmptyState>
+  );
+}
 
 /** Series names with their swatches, when there is more than one to tell apart. */
 export function SeriesLegend({ series, swatch = "square" }: { series: readonly Series[]; swatch?: "square" | "line" | "dot" }) {

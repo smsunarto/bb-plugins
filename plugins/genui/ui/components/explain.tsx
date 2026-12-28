@@ -5,6 +5,7 @@ import { useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent, t
 import { Button as BaseButton } from "@bb-plugins/ui/button";
 import { Progress as KitProgress } from "@bb-plugins/ui/progress";
 import { Icon as HostIcon } from "@bb-plugins/ui/icon";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { cn } from "@/lib/utils";
 import { resolveIconName } from "../icons";
 import { RenderNode } from "../render";
@@ -279,6 +280,8 @@ interface RowChoice {
   readonly sent: boolean;
   /** The question is closed: sent, or the thread moved on. */
   readonly closed: boolean;
+  /** Whether it is closed isn't known yet. */
+  readonly waits: boolean;
   pick(text: string): void;
 }
 
@@ -333,6 +336,8 @@ function ListItem({ row, leading, choice }: { row: ListRow; leading: Leading; ch
           <span className="sr-only">In your message</span>
           <CheckMark className="size-4 shrink-0 text-[var(--color-timeline-accent,var(--primary))]" />
         </>
+      ) : replies && choice.waits ? (
+        <Skeleton aria-hidden className="size-3.5 shrink-0 rounded-sm motion-reduce:animate-none" />
       ) : interactive ? (
         <HostIcon
           // What a tap does: send, open or copy; a row that only changes this UI keeps the chevron.
@@ -350,6 +355,7 @@ function ListItem({ row, leading, choice }: { row: ListRow; leading: Leading; ch
         <ActionHint hint={hint} align="end">
           <button
             type="button"
+            inert={replies && choice.waits}
             disabled={running}
             aria-busy={running || undefined}
             aria-pressed={replies ? pressed : undefined}
@@ -413,6 +419,7 @@ export function List({ props }: { props: Props }) {
               pressed: picked === index,
               sent: answered !== null && sentTexts(row.actions).includes(answered.text),
               closed,
+              waits: !closed && superseded === null,
               pick: (text) => void stage(question, picked === index ? null : { text, selection: index }),
             }}
           />

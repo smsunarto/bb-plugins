@@ -11,6 +11,7 @@ import { toast } from "sonner";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@bb-plugins/ui/collapsible";
 import { useMediaQuery } from "@bb-plugins/ui/hooks/use-media-query";
 import { Icon } from "@bb-plugins/ui/icon";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { cn } from "@/lib/utils";
 import type { Size } from "../../core/compare";
 import { RenderNodes } from "../render";
@@ -110,9 +111,11 @@ const PART_BUTTONS = "(width < 48rem), (pointer: coarse)";
  * then own keyboard focus and accessible names. Tapping the drawing still
  * selects the same part, without a second focus stop for each node. */
 function PartButtons({
-  parts, labels, selected, panelId, toggle, className,
+  parts, waits, labels, selected, panelId, toggle, className,
 }: {
   parts: readonly DiagramDetail[];
+  /** The drawing, which names the parts, isn't there yet. */
+  waits: boolean;
   labels: Readonly<Record<string, string>>;
   selected: string | null;
   panelId: string;
@@ -122,7 +125,9 @@ function PartButtons({
   if (parts.length === 0) return null;
   return (
     <div className={cn("flex min-w-0 shrink-0 flex-wrap gap-2 pt-3 max-md:flex-nowrap max-md:overflow-x-auto pointer-coarse:flex-nowrap pointer-coarse:overflow-x-auto overscroll-x-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden", className)}>
-      {parts.map(({ key }) => (
+      {parts.map(({ key }) => waits ? (
+        <Skeleton key={key} role="status" aria-label="Loading a part of the diagram" className="h-5 w-20 shrink-0 rounded-full motion-reduce:animate-none max-md:h-11 pointer-coarse:h-11" />
+      ) : (
         <button
           key={key}
           type="button"
@@ -219,12 +224,14 @@ export function DiagramDetails({ details, children }: { details: readonly Diagra
   const { outer, inner } = useSmoothHeight<HTMLDivElement, HTMLDivElement>(interactionScope);
   const [selected, setSelected] = useState<string | null>(null);
   const [labels, setLabels] = useState<Readonly<Record<string, string>>>({});
-  const [drawn, setDrawn] = useState(false);
+  /** BB draws the source instead of a picture when it can't draw it. */
+  const [drawing, setDrawing] = useState<"waiting" | "drawn" | "failed">("waiting");
+  const drawn = drawing === "drawn";
   const apply = useEffectEvent(() => {
     const root = host.current;
     if (root === null) return;
     const svg = root.querySelector<SVGSVGElement>(DIAGRAM_SVG);
-    setDrawn(svg !== null);
+    setDrawing(svg !== null ? "drawn" : root.querySelector("pre") !== null ? "failed" : "waiting");
     if (svg === null) return;
     const next = decorate(svg, details, selected, panelId, buttons).labels;
     setLabels((previous) => (JSON.stringify(previous) === JSON.stringify(next) ? previous : next));
@@ -283,7 +290,7 @@ export function DiagramDetails({ details, children }: { details: readonly Diagra
       </div>
       <div ref={outer} className={cn("min-w-0 border-t border-border", SMOOTH_HEIGHT_CLASS)}>
         <div ref={inner} className="flex min-w-0 flex-col">
-          <PartButtons parts={buttons ? details : unmatched} labels={labels} selected={selected} panelId={panelId} toggle={toggle} />
+          <PartButtons parts={buttons ? details : unmatched} waits={drawing === "waiting"} labels={labels} selected={selected} panelId={panelId} toggle={toggle} />
           <span aria-live="polite" className="sr-only">
             {detail === null ? "" : `Showing ${title}`}
           </span>
@@ -390,7 +397,7 @@ export function DiagramViewer({
       }
     >
       <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
-        {buttons ? <PartButtons parts={list} labels={labels} selected={selected} panelId={popupId} toggle={pick} className="px-3" /> : null}
+        {buttons ? <PartButtons waits={false} parts={list} labels={labels} selected={selected} panelId={popupId} toggle={pick} className="px-3" /> : null}
         <ZoomPane content={size} onBackdropTap={() => setSelected(null)}>
           {/* Delegated: the nodes live in the copied SVG, which React does not render. */}
           <div

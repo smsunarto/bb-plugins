@@ -8,7 +8,7 @@
 // No map library: the projection, tiling and tour pace are mapMath.ts; tiles,
 // place names and photos come through the backend (web/lookups.ts).
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type RefObject } from "react";
-import { UrlLink, useRpc } from "@get-bb/plugin-sdk/app";
+import { UrlLink, useRpc, useSettings } from "@get-bb/plugin-sdk/app";
 import { Icon } from "@bb-plugins/ui/icon";
 import { cn } from "@/lib/utils";
 import { groupByDay, readPlaces, type MapPlace } from "../../core/map";
@@ -37,7 +37,7 @@ import {
 } from "./mapMath";
 import { EASE_OUT_EXPO, reducedMotion, RISE, useAnimationsOff, useEntrance } from "./motion";
 import { NO_BB_SWIPE, useViewer } from "./viewer";
-import { Credit, Fill, ZOOM_BUTTON } from "./webMedia";
+import { Credit, CreditSpace, Fill, ZOOM_BUTTON } from "./webMedia";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { Button } from "@bb-plugins/ui/button";
 import { IconButton } from "./iconButton";
@@ -106,7 +106,17 @@ function useLookups(places: readonly (MapPlace | null)[]): ReadonlyMap<string, P
 }
 
 /** One map tile: fetched when drawn, faded in once decoded. */
-function MapTile({ z, x, y, left, top, size, onOff }: { z: number; x: number; y: number; left: number; top: number; size: number; onOff: () => void }) {
+function MapTile({ z, x, y, left, top, size, onOff, onAnswer }: {
+  z: number;
+  x: number;
+  y: number;
+  left: number;
+  top: number;
+  size: number;
+  onOff: () => void;
+  /** Its picture is in, or won't come. */
+  onAnswer: (key: string) => void;
+}) {
   const rpc = useRpc<typeof rpcContract>();
   const key = `${z}/${x}/${y}`;
   const [url, setUrl] = useState<{ readonly key: string; readonly url: string } | null>(() => {
@@ -119,13 +129,14 @@ function MapTile({ z, x, y, left, top, size, onOff }: { z: number; x: number; y:
     let live = true;
     void loadTile(rpc, z, x, y).then((result) => {
       if (!live) return;
+      onAnswer(key);
       if (result.ok) setUrl({ key, url: result.dataUrl });
       else if (result.off === true) onOff();
     });
     return () => {
       live = false;
     };
-  }, [rpc, z, x, y, key, url, onOff]);
+  }, [rpc, z, x, y, key, url, onOff, onAnswer]);
   if (url?.key !== key) return null;
   return (
     <img
@@ -299,7 +310,14 @@ function PlacePhoto({ title, name, onOff }: { title: string; name: string; onOff
   const { open, viewer } = useViewer(photo && url ? [{
     url, originalUrl: photo.originalUrl ?? photo.sourceUrl, alt: `${name} · ${photo.creator} · ${photo.license}`, caption: photo.title,
   }] : []);
-  if (found === null) return <Skeleton aria-hidden className={cn("ml-9 mr-2 mb-2 block aspect-[16/9] rounded-md", SKELETON)} />;
+  if (found === null) {
+    return (
+      <div role="status" aria-label={`Loading a photo of ${name}`} className="mb-2 ml-9 mr-2 flex min-w-0 flex-col gap-1">
+        <Skeleton className={cn("aspect-[16/9] rounded-md", SKELETON)} />
+        <CreditSpace loading />
+      </div>
+    );
+  }
   if (photo === null || off) return null;
   if (image.status === "failed" || (url !== null && broken === url)) {
     return <p className="mb-2 ml-9 mr-2 text-[11px] leading-4 text-muted-foreground">Couldn't load the photo.</p>;
@@ -325,6 +343,7 @@ export function MapView({ props }: { props: Props }) {
   const places = useMemo(() => readPlaces(list(props.places)), [props.places]);
   const route = props.route === true;
   const lookups = useLookups(places);
+  const settings = useSettings();
   const dark = useDarkTheme();
   const rise = useEntrance<HTMLDivElement>(RISE);
 
@@ -340,6 +359,9 @@ export function MapView({ props }: { props: Props }) {
   const [selected, setSelected] = useState<number | null>(null);
   /** The level whose tiles finished loading last: drawn as a backdrop while another loads. */
   const [backdropZ, setBackdropZ] = useState<number | null>(null);
+  /** The first level's tiles are in, so nothing shimmers under the map. */
+  const [drawn, setDrawn] = useState(false);
+  const [answered, setAnswered] = useState<ReadonlySet<string>>(() => new Set());
   const moved = useRef(false);
   const animation = useRef<number | null>(null);
   const pointers = useRef(new Map<number, { x: number; y: number }>());
@@ -353,7 +375,11 @@ export function MapView({ props }: { props: Props }) {
     return result?.ok ? project(result.lat, result.lng) : null;
   }), [places, lookups]);
   const lookupsOff = [...lookups.values()].some((result) => !result.ok && result.off === true);
-  const off = webOff || lookupsOff;
+  const off = webOff || lookupsOff || settings.values?.webLookups === false;
+  /** Where the map looks isn't known until bb says it may look places up and the first one is found. */
+  const placing =
+    settings.isLoading ||
+    (points.every((point) => point === null) && places.some((place) => place !== null && place.given === null && !lookups.has(lookupKey(place.name))));
 
   const groups = groupByDay(places);
   const days = groups.some((group) => group.label !== null);
@@ -397,9 +423,9 @@ export function MapView({ props }: { props: Props }) {
 
   // Until the user moves the map, it keeps fitting the places as they arrive.
   useEffect(() => {
-    if (size === null || moved.current) return;
+    if (size === null || moved.current || placing) return;
     setView(fit(size));
-  }, [size, fit]);
+  }, [size, fit, placing]);
 
   const stopAnimation = () => {
     if (animation.current !== null) cancelAnimationFrame(animation.current);
@@ -567,7 +593,11 @@ export function MapView({ props }: { props: Props }) {
   useEffect(() => {
     if (z === null || tiles.length === 0) return;
     if (tiles.every((tile) => cachedTile(tile.z, tile.x, tile.y) !== null)) setBackdropZ(z);
+    if (tiles.every((tile) => answered.has(tile.key) || cachedTile(tile.z, tile.x, tile.y) !== null)) setDrawn(true);
   });
+  const onAnswer = useCallback((key: string) => {
+    if (!drawn) setAnswered((previous) => new Set(previous).add(key));
+  }, [drawn]);
   const onWebOff = useCallback(() => setWebOff(true), []);
 
   if (places.length === 0) return <ErrorLine message="Map needs places: {name, lat?, lng?, note?, day?, wiki?}" />;
@@ -608,7 +638,7 @@ export function MapView({ props }: { props: Props }) {
               aria-roledescription="map"
               aria-label={`Map of ${count} ${count === 1 ? "place" : "places"}. Arrow keys pan, plus and minus zoom, 0 shows every place.`}
               tabIndex={0}
-              onKeyDown={onKeyDown}
+              onKeyDown={view === null ? undefined : onKeyDown}
               {...NO_BB_SWIPE}
               onPointerDown={onPointerDown}
               onPointerMove={onPointerMove}
@@ -621,12 +651,13 @@ export function MapView({ props }: { props: Props }) {
               }}
               className="relative h-64 min-w-0 cursor-grab touch-none select-none overflow-hidden rounded-lg border border-border bg-surface-recessed focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring active:cursor-grabbing @md:h-80 @xl:h-[22rem]"
             >
+              {drawn ? null : <Skeleton role="status" aria-label="Loading the map" className={cn("pointer-events-none absolute inset-0 rounded-none", SKELETON)} />}
               <div aria-hidden className="pointer-events-none absolute inset-0 overflow-hidden" style={{ filter: tileFilter }}>
                 {view !== null && size !== null && backdropZ !== null && backdropZ !== z && Math.abs(backdropZ - (z ?? 0)) <= 2 ? (
                   <Backdrop view={view} size={size} z={backdropZ} />
                 ) : null}
                 {tiles.map((tile) => (
-                  <MapTile key={tile.key} z={tile.z} x={tile.x} y={tile.y} left={tile.left} top={tile.top} size={tile.size} onOff={onWebOff} />
+                  <MapTile key={tile.key} z={tile.z} x={tile.x} y={tile.y} left={tile.left} top={tile.top} size={tile.size} onOff={onWebOff} onAnswer={onAnswer} />
                 ))}
               </div>
               {routes.length === 0 ? null : (
@@ -685,13 +716,13 @@ export function MapView({ props }: { props: Props }) {
                 );
               })}
               <div ref={zoomRail} className="absolute right-2 top-2 flex flex-col overflow-hidden rounded-md border border-border bg-background shadow-xs max-md:p-1 pointer-coarse:p-1">
-                <IconButton label="Zoom in" onClick={() => zoomBy(1)} disabled={view !== null && view.zoom >= MAX_ZOOM} className={CONTROL}>
+                <IconButton label="Zoom in" onClick={() => zoomBy(1)} disabled={view === null || view.zoom >= MAX_ZOOM} className={CONTROL}>
                   <Icon name="Plus" />
                 </IconButton>
-                <IconButton label="Zoom out" onClick={() => zoomBy(-1)} className={cn(CONTROL, "border-y border-border")}>
+                <IconButton label="Zoom out" onClick={() => zoomBy(-1)} disabled={view === null} className={cn(CONTROL, "border-y border-border")}>
                   <Icon name="Minus" />
                 </IconButton>
-                <IconButton label="Show every place" onClick={showAll} className={CONTROL}>
+                <IconButton label="Show every place" onClick={showAll} disabled={view === null} className={CONTROL}>
                   <Icon name="Maximize2" />
                 </IconButton>
               </div>
@@ -751,19 +782,16 @@ export function MapView({ props }: { props: Props }) {
                 {group.places.map((index) => {
                   const place = places[index]!;
                   const result = place.given === null ? lookups.get(lookupKey(place.name)) : undefined;
+                  const locating = place.given === null && result === undefined && !off;
                   // The backend says "couldn't find …" for a real miss; anything else is the lookup failing.
                   const status =
-                    place.given !== null || result?.ok
+                    place.given !== null || result === undefined || result.ok
                       ? null
-                      : result === undefined
-                        ? off
-                          ? null
-                          : "Locating…"
-                        : result.off === true
-                          ? null
-                          : result.error.startsWith("couldn't find")
-                            ? "Not found on the map"
-                            : "Couldn't look this place up";
+                      : result.off === true
+                        ? null
+                        : result.error.startsWith("couldn't find")
+                          ? "Not found on the map"
+                          : "Couldn't look this place up";
                   const on = active === index;
                   return (
                     <li key={index} data-place={index}>
@@ -791,8 +819,10 @@ export function MapView({ props }: { props: Props }) {
                             <span className="min-w-0 truncate text-sm font-medium leading-5 text-foreground" title={place.name}>
                               {place.name}
                             </span>
-                            {status === null ? null : (
-                              <span className={cn("max-w-1/2 shrink-0 truncate text-[11px] leading-4 text-muted-foreground", status === "Locating…" && "animate-pulse motion-reduce:animate-none")} title={status}>{status}</span>
+                            {locating ? (
+                              <Skeleton role="status" aria-label={`Locating ${place.name}`} className={cn("h-3 w-14 shrink-0 self-center rounded-sm", SKELETON)} />
+                            ) : status === null ? null : (
+                              <span className="max-w-1/2 shrink-0 truncate text-[11px] leading-4 text-muted-foreground" title={status}>{status}</span>
                             )}
                           </span>
                           {place.note === null ? null : (

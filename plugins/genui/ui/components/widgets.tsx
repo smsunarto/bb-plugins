@@ -7,7 +7,7 @@ import { Button } from "@bb-plugins/ui/button";
 import { cn } from "@/lib/utils";
 import { CardDepthContext } from "../runtime";
 import { finiteNumber, optionalText, type Props } from "../values";
-import { CheckMark, ErrorLine, Prose } from "./display";
+import { CheckMark, EmptyState, ErrorLine, Prose } from "./display";
 import { EASE_OUT_EXPO, FADE, useEntrance } from "./motion";
 import {
   countdownSeconds,
@@ -232,9 +232,11 @@ export function Quiz({ props }: { props: Props }) {
 
   if (count === 0) {
     return (
-      <p className="text-xs text-muted-foreground">
-        {skipped === 0 ? "No questions" : "No valid questions to show"}
-      </p>
+      <EmptyState className="h-24 w-full rounded-lg">
+        <p className="text-xs text-muted-foreground">
+          {skipped === 0 ? "No questions" : "No valid questions to show"}
+        </p>
+      </EmptyState>
     );
   }
 
@@ -462,7 +464,7 @@ export function Flashcards({ props }: { props: Props }) {
   const [deal, setDeal] = useState(0);
   const [from, setFrom] = useState(0);
 
-  if (cards.length === 0) return <p className="text-xs text-muted-foreground">No cards</p>;
+  if (cards.length === 0) return <EmptyState className="h-24 w-full rounded-lg"><p className="text-xs text-muted-foreground">No cards</p></EmptyState>;
 
   // Cards may still be streaming in: the order follows the list as it grows.
   const sequence = reconcileOrder(order, cards.length);

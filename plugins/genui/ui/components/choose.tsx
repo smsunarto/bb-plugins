@@ -140,7 +140,7 @@ function OptionCard({
   const url = picture.status !== "ready" || (decoded?.url === picture.url && !decoded.ok) ? null : picture.url;
   const view = useGroupPicture(
     order,
-    url !== null ? { url, alt: option.title, caption: option.detail === null ? option.title : `${option.title} · ${option.detail}` } : null,
+    url !== null || (option.image !== null && picture.status === "loading") ? { url, alt: option.title, caption: option.detail === null ? option.title : `${option.title} · ${option.detail}` } : null,
   );
   return (
     // The tile is the option's radio, so the picture is a button of its own over it: a press on the

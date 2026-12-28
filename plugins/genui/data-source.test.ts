@@ -128,6 +128,17 @@ describe("loadThreadFile", () => {
     expect(previews).toEqual([]);
   });
 
+  it.each(["creating", "provisioning"])("waits for a checkout bb is still %s, for files, pictures and videos", async (status) => {
+    const { bb, reads } = harnessBb(async () => ({ id: "env_tree", status, path: "/work/tree", hostId: "host_2" }));
+    const wait = { ok: false, pending: true };
+    expect(await loadThreadFile(bb, "thr_1", "bench/results.json")).toMatchObject(wait);
+    expect(await loadThreadImage(bb, "thr_1", "shot.png")).toMatchObject(wait);
+    expect(await previewThreadVideo(bb, "thr_1", "clip.mp4")).toMatchObject(wait);
+    // Out of bounds whatever the checkout turns out to be, or not in it.
+    expect(await loadThreadFile(bb, "thr_1", "$BB_THREAD_STORAGE/report.json")).not.toHaveProperty("pending");
+    expect(reads).toEqual([]);
+  });
+
   it("reports a missing file as a value, not a throw", async () => {
     expect(await loadThreadFile(fakeBb({}), "thr_1", "nope.json")).toEqual({ ok: false, error: "file not found" });
   });

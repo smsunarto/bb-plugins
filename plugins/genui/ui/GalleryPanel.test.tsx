@@ -332,6 +332,27 @@ describe("the listing", () => {
     expect(mounted(entry("Metric"))).toBe(true);
   });
 
+  it("shimmers again while a reload runs after a failure", async () => {
+    act(() => root.render(<GalleryPanel subPath="Metric" />));
+    await act(async () => listing.reject?.(new Error("offline")));
+    expect(container.textContent).toContain("Couldn't list the examples: offline");
+    act(() =>
+      container
+        .querySelector<HTMLButtonElement>('button[aria-label="Reload the examples"]')!
+        .click(),
+    );
+    expect(container.textContent).not.toContain("Couldn't list the examples");
+    expect(entries()).toHaveLength(FILES.length);
+  });
+
+  it("calls an example missing only once the server has listed", async () => {
+    act(() => root.render(<GalleryPanel subPath="Brandnew" />));
+    expect(container.textContent).not.toContain("No component or example named");
+    expect(container.querySelector('[aria-label="Loading the example"]')).not.toBeNull();
+    await land();
+    expect(container.textContent).toContain("No component or example named Brandnew");
+  });
+
   it("says so when it fails", async () => {
     act(() => root.render(<GalleryPanel subPath="" />));
     await act(async () => listing.reject?.(new Error("offline")));

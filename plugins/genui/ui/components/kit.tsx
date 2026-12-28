@@ -18,7 +18,7 @@ import {
 } from "@get-bb/plugin-sdk/app";
 import { notifyManager, QueryClient, useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { Button } from "@bb-plugins/ui/button";
+import { Button, CompactButton } from "@bb-plugins/ui/button";
 import { Icon } from "@bb-plugins/ui/icon";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { Spinner } from "@bb-plugins/ui/spinner";
@@ -29,12 +29,14 @@ import { displayPath, workspacePath } from "../../core/test-results";
 import {
   checkoutEnvironmentId,
   checkoutRoot,
+  isSettingUp,
   type WorkingThread,
 } from "../../core/work-environment";
 import { CardDepthContext, useUiRuntime, type TextFile } from "../runtime";
 import { formatNumber } from "../values";
 import { IconButton } from "./iconButton";
 import { FOCUS_RING } from "./inputs";
+import { useHeightHold } from "./media";
 import {
   FADE,
   RISE,
@@ -46,7 +48,7 @@ import {
   SNAP_HEIGHT,
   /* workaround:genui/show-all-at-end end */
 } from "./motion";
-import { answerSignature, pollDelay } from "./project-logic";
+import { answerSignature, pollDelay, settingUpDelay } from "./project-logic";
 /* workaround:genui/show-all-at-end begin */
 import { flushSync } from "react-dom";
 /* workaround:genui/show-all-at-end end */
@@ -141,15 +143,15 @@ export function Heading({
           {title}
         </h3>
         {meta === undefined || meta === null ? null : (
-          <p
+          <div
             className={cn(
-              "m-0 min-w-0 text-xs leading-5 text-muted-foreground",
+              "min-w-0 text-xs leading-5 text-muted-foreground",
               !metaProse && "truncate",
             )}
             title={metaProse ? undefined : plainMeta(meta)}
           >
             {meta}
-          </p>
+          </div>
         )}
       </div>
       {aside}
@@ -292,7 +294,8 @@ export function useVisible<T extends Element>(): [RefObject<T | null>, boolean] 
 }
 
 export type Query<T> =
-  | { readonly status: "loading" }
+  /** `settingUp`: BB is still creating the checkout to read, and is asked again until it is there. */
+  | { readonly status: "loading"; readonly settingUp: boolean }
   | { readonly status: "ready"; readonly answer: T; readonly refreshing: boolean };
 
 function failed(cause: unknown): ProjectFailure {
@@ -303,39 +306,56 @@ function failed(cause: unknown): ProjectFailure {
   };
 }
 
+/** Why a read gave nothing to show, when trying again may help; every other failure is BB's answer. */
+function retryable(answer: { readonly ok: boolean }): ProjectFailure | null {
+  if (answer.ok) return null;
+  const failure = answer as ProjectFailure;
+  return failure.reason === "unavailable" || failure.reason === "pending" ? failure : null;
+}
+
+/** A dropped connection is tried again this often before it is shown as a failure. */
+const READ_RETRIES = 2;
+const READ_RETRY_MS = 1_000;
+
 /**
  * One read of BB state through the plugin's RPCs, backed by TanStack Query.
- * `read(refresh)` asks the backend; `refresh` replaces a kept snapshot. While
- * `live(answer)` holds and the component is `visible`, the read repeats with
- * backoff (`pollDelay`). A refresh that fails keeps what is shown and says why.
+ * `read(refresh)` asks the backend; `refresh` replaces a kept snapshot, and
+ * `retry` asks again after a failure. While `live(answer)` holds and the
+ * component is `visible`, the read repeats with backoff (`pollDelay`). A
+ * later read that fails keeps what is shown; a failure is shown only while
+ * nothing is being read.
  */
 export function useProjectQuery<T extends { readonly ok: boolean }>(
   key: string,
   read: (refresh: boolean) => Promise<T>,
   { live, visible = false }: { live?: (answer: T) => boolean; visible?: boolean } = {},
-): { query: Query<T>; refresh: () => Promise<void> } {
+): { query: Query<T>; refresh: () => Promise<void>; retry: () => void } {
   const [refreshing, setRefreshing] = useState(false);
+  const queryKey = ["genui-project", key];
   const result = useQuery<T>(
     {
-      queryKey: ["genui-project", key],
+      queryKey,
       queryFn: async () => {
-        let next: T;
-        try {
-          next = await read(false);
-        } catch (cause) {
-          next = failed(cause) as unknown as T;
-        }
+        const next = await read(false);
         const sig = answerSignature(next);
         const prev = pollState.get(key);
         pollState.set(key, { sig, unchanged: prev?.sig === sig ? prev.unchanged + 1 : 0 });
-        return next;
+        const shown = projectQueryClient.getQueryData<T>(queryKey);
+        return shown?.ok && retryable(next) !== null ? shown : next;
       },
+      retry: READ_RETRIES,
+      retryDelay: READ_RETRY_MS,
+      // BB may be on this machine, so the browser being offline says nothing about it.
+      networkMode: "always",
       staleTime: 0,
       gcTime: Number.POSITIVE_INFINITY,
       refetchInterval: (q) => {
         const answer = q.state.data;
-        if (answer === undefined || !visible || live === undefined || !live(answer)) return false;
-        return pollDelay(pollState.get(key)?.unchanged ?? 0);
+        if (answer === undefined) return false;
+        const unchanged = pollState.get(key)?.unchanged ?? 0;
+        if (retryable(answer)?.reason === "pending") return settingUpDelay(unchanged);
+        if (!visible || live === undefined || !live(answer)) return false;
+        return pollDelay(unchanged);
       },
     },
     projectQueryClient,
@@ -350,23 +370,27 @@ export function useProjectQuery<T extends { readonly ok: boolean }>(
       } catch (cause) {
         next = failed(cause) as unknown as T;
       }
-      const shown = projectQueryClient.getQueryData<T>(["genui-project", key]);
+      const shown = projectQueryClient.getQueryData<T>(queryKey);
       if (!next.ok && shown?.ok) {
         toast.error((next as unknown as ProjectFailure).message);
         return;
       }
       pollState.set(key, { sig: answerSignature(next), unchanged: 0 });
-      projectQueryClient.setQueryData(["genui-project", key], next);
+      projectQueryClient.setQueryData(queryKey, next);
     } finally {
       setRefreshing(false);
     }
   };
 
+  const answer =
+    result.data ?? (result.error === null ? undefined : (failed(result.error) as unknown as T));
+  const failure = answer === undefined ? null : retryable(answer);
+  const settingUp = failure?.reason === "pending";
   const query: Query<T> =
-    result.data === undefined
-      ? { status: "loading" }
-      : { status: "ready", answer: result.data, refreshing };
-  return { query, refresh };
+    answer === undefined || settingUp || (failure !== null && result.isFetching)
+      ? { status: "loading", settingUp }
+      : { status: "ready", answer, refreshing };
+  return { query, refresh, retry: () => void result.refetch() };
 }
 
 const CLOCK = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
@@ -425,6 +449,26 @@ export function Freshness({
   );
 }
 
+/** A Project header's Freshness while BB answers: its space, and why it takes long when the checkout isn't there yet. */
+export function FreshnessPlaceholder({ settingUp }: { settingUp: boolean }) {
+  return (
+    <>
+      {settingUp ? (
+        <span role="status" className="min-w-0 flex-1 truncate" title="Setting up the checkout…">
+          Setting up the checkout…
+        </span>
+      ) : null}
+      <span
+        aria-hidden
+        className="ml-auto flex h-6 shrink-0 items-center gap-2 max-md:h-11 pointer-coarse:h-11"
+      >
+        <Skeleton className="h-2 w-20 rounded-sm motion-reduce:animate-none" />
+        <Skeleton className="mx-2 size-4 rounded-full motion-reduce:animate-none" />
+      </span>
+    </>
+  );
+}
+
 /** A Project component outside any thread (the gallery without `?thread=`): what it would show. */
 export function NeedsThread({ icon, children }: { icon: string; children: ReactNode }) {
   return (
@@ -434,17 +478,45 @@ export function NeedsThread({ icon, children }: { icon: string; children: ReactN
   );
 }
 
-/** Placeholder rows while BB answers. */
-export function LoadingRows({ label, rows = 3 }: { label: string; rows?: number }) {
+/** The heights rows settle at: Changes' files, Commits' (two lines on a phone), Threads' and Plugins'. */
+const LOADING_ROW = {
+  file: "h-8 max-md:h-11 pointer-coarse:h-11",
+  commit: "h-9 pointer-coarse:h-11 max-sm:h-14",
+  item: "h-14",
+} as const;
+
+/** Placeholder rows while BB answers, as tall as the rows they stand in for. */
+export function LoadingRows({
+  label,
+  row,
+  rows = 3,
+}: {
+  label: string;
+  row: keyof typeof LOADING_ROW;
+  rows?: number;
+}) {
+  useHeightHold(true);
   return (
-    <div role="status" aria-label={label} className="flex flex-col gap-3 px-3 py-3">
+    <div role="status" aria-label={label} className="flex min-w-0 flex-col">
       {Array.from({ length: rows }, (_, index) => (
-        <div key={index} className="flex items-center gap-2">
-          <Skeleton className="size-4 shrink-0 rounded-sm motion-reduce:animate-none" />
-          <Skeleton
-            className="h-3 rounded-sm motion-reduce:animate-none"
-            style={{ width: `${[58, 42, 66, 50][index % 4]}%` }}
-          />
+        <div key={index} className="border-b border-border last:border-b-0">
+          <div className={cn("flex items-center gap-2 px-3", LOADING_ROW[row])}>
+            <Skeleton className="size-4 shrink-0 rounded-sm motion-reduce:animate-none" />
+            <span className="flex min-w-0 flex-1 flex-col gap-2">
+              <Skeleton
+                className="h-3 rounded-sm motion-reduce:animate-none"
+                style={{ width: `${[58, 42, 66, 50][index % 4]}%` }}
+              />
+              {row === "file" ? null : (
+                <Skeleton
+                  className={cn(
+                    "h-2 w-1/3 rounded-sm motion-reduce:animate-none",
+                    row === "commit" && "sm:hidden",
+                  )}
+                />
+              )}
+            </span>
+          </div>
         </div>
       ))}
     </div>
@@ -548,24 +620,45 @@ export function ShowAll({
   );
 }
 
-/** A failure BB reported, in the panel body. */
-export function FailureLine({ failure }: { failure: ProjectFailure }) {
+/** A failure BB reported, in the panel body, with a Retry where asking again may help. */
+export function FailureLine({
+  failure,
+  onRetry,
+}: {
+  failure: ProjectFailure;
+  onRetry: () => void;
+}) {
   return (
-    <QuietLine
-      icon={
-        failure.reason === "not-git" || failure.reason === "no-environment"
-          ? "FolderUnknown"
-          : "AlertCircle"
-      }
-      className="min-h-10 px-3 py-2"
-    >
-      {failure.message}
-    </QuietLine>
+    <div className="flex min-h-10 min-w-0 items-center justify-between gap-2 pl-3 pr-1">
+      <QuietLine
+        icon={
+          failure.reason === "not-git" || failure.reason === "no-environment"
+            ? "FolderUnknown"
+            : "AlertCircle"
+        }
+        className="py-2"
+      >
+        {failure.message}
+      </QuietLine>
+      {retryable(failure) === null ? null : (
+        <CompactButton
+          variant="ghost"
+          size="sm"
+          onClick={onRetry}
+          className="shrink-0 max-md:min-h-11 pointer-coarse:min-h-11"
+        >
+          Retry
+        </CompactButton>
+      )}
+    </div>
   );
 }
 
 // ---------------------------------------------------------------------------
 // Workspace paths, file excerpts, and disclosure controls
+
+/** The checkout root as far as bb has said: undefined until it has. */
+type KnownRoot = string | null | undefined;
 
 /** Reports the checkout root of the environment `environmentId` while mounted, following bb's live environment state. */
 function CheckoutRootProbe({
@@ -575,10 +668,14 @@ function CheckoutRootProbe({
 }: {
   thread: WorkingThread;
   environmentId: string;
-  onRoot(root: string | null): void;
+  onRoot(root: KnownRoot): void;
 }) {
-  const { environment } = useEnvironment(environmentId);
-  const root = checkoutRoot(thread, environment);
+  const { environment, status } = useEnvironment(environmentId);
+  const known = checkoutRoot(thread, environment);
+  const root =
+    known === null && (status === "loading" || isSettingUp(environment?.status))
+      ? undefined
+      : known;
   useEffect(() => onRoot(root), [onRoot, root]);
   return null;
 }
@@ -589,13 +686,14 @@ function WorkspaceRootResolver({
   onRoot,
 }: {
   threadId: string;
-  onRoot(root: string | null): void;
+  onRoot(root: KnownRoot): void;
 }) {
-  const { thread } = useThread(threadId);
+  const { thread, status } = useThread(threadId);
   const environmentId = thread === null ? null : checkoutEnvironmentId(thread);
+  const loading = status === "loading";
   useEffect(() => {
-    if (environmentId === null) onRoot(null);
-  }, [environmentId, onRoot]);
+    if (environmentId === null) onRoot(loading ? undefined : null);
+  }, [environmentId, loading, onRoot]);
   return thread === null || environmentId === null ? null : (
     <CheckoutRootProbe
       key={environmentId}
@@ -607,8 +705,8 @@ function WorkspaceRootResolver({
 }
 
 /**
- * The thread's checkout path while `needed`, or null until known or where
- * there is none: its own environment's, else for a bb harness thread its
+ * The thread's checkout path while `needed`; null where there is none, and
+ * while `pending`: until bb has said, or set the checkout up. It is its own environment's, else for a bb harness thread its
  * first work environment's once ready, by the rule data-source.ts reads files
  * and Fence.tsx opens them with (core/work-environment.ts). Render `resolver`
  * anywhere in the report: it is the only part that reads bb, follows the
@@ -617,13 +715,15 @@ function WorkspaceRootResolver({
  */
 export function useWorkspaceRoot(needed: boolean): {
   readonly root: string | null;
+  readonly pending: boolean;
   readonly resolver: ReactNode;
 } {
   const { threadId } = useUiRuntime();
-  const [root, setRoot] = useState<string | null>(null);
-  if (!needed || threadId === null) return { root: null, resolver: null };
+  const [root, setRoot] = useState<KnownRoot>(undefined);
+  if (!needed || threadId === null) return { root: null, pending: false, resolver: null };
   return {
-    root,
+    root: root ?? null,
+    pending: root === undefined,
     resolver: <WorkspaceRootResolver key={threadId} threadId={threadId} onRoot={setRoot} />,
   };
 }
@@ -631,15 +731,45 @@ export function useWorkspaceRoot(needed: boolean): {
 /** How a report's paths read and open: the checkout root and the reported paths' common directory. */
 export interface ReportPaths {
   readonly root: string | null;
+  /** `root` isn't known yet, so neither is how a full path reads or whether it opens. */
+  readonly pending: boolean;
   readonly common: string;
 }
 
-export const ReportPathsContext = createContext<ReportPaths>({ root: null, common: "" });
+export const ReportPathsContext = createContext<ReportPaths>({
+  root: null,
+  pending: false,
+  common: "",
+});
 
-/** A path as shown: relative to the checkout, else without the report's common directory. */
+/** Whether `path` waits for the checkout root; a relative one never does. */
+function waitsForRoot(path: string, { pending }: ReportPaths): boolean {
+  return pending && /^(?:file:\/\/)?\//.test(path);
+}
+
+/** A path as shown: relative to the checkout, else without the report's common directory; whole while the checkout isn't known. */
+export function shownPath(path: string, paths: ReportPaths): string {
+  return displayPath(path, paths.root, waitsForRoot(path, paths) ? "" : paths.common);
+}
+
 export function useShownPath(): (path: string) => string {
-  const { root, common } = useContext(ReportPathsContext);
-  return (path) => displayPath(path, root, common);
+  const paths = useContext(ReportPathsContext);
+  return (path) => shownPath(path, paths);
+}
+
+/** `path` with `suffix` (its line) as shown, or a shimmer about its length until the checkout is known. */
+export function ShownPath({ path, suffix = "" }: { path: string; suffix?: string }) {
+  const paths = useContext(ReportPathsContext);
+  if (!waitsForRoot(path, paths)) return `${shownPath(path, paths)}${suffix}`;
+  const length = displayPath(path, null, paths.common).length + suffix.length;
+  return (
+    <Skeleton
+      role="status"
+      aria-label={`Loading the path of ${path}`}
+      className="inline-block h-[0.75em] max-w-full rounded-sm align-baseline motion-reduce:animate-none"
+      style={{ width: `${length}ch` }}
+    />
+  );
 }
 
 /** How `path` opens in BB: the path BB opens, and `open` at a line (a toast when it fails); null where BB can't open it. */
@@ -675,7 +805,8 @@ export function OpenFileButton({
   label?: string;
 }) {
   const file = useFileOpener(path);
-  if (file === null) return null;
+  const waits = waitsForRoot(path, useContext(ReportPathsContext));
+  if (file === null) return waits ? <span aria-hidden className="size-6 shrink-0" /> : null;
   const where = line === null ? file.target : `${file.target}:${line}`;
   return (
     <IconButton
@@ -727,13 +858,14 @@ function readerId(reader: object): number {
 /** The text of a file a report names: null while it loads. */
 export function useFileText(path: string | null): TextFile | null {
   const { readText } = useUiRuntime();
-  const { root } = useContext(ReportPathsContext);
+  const paths = useContext(ReportPathsContext);
+  const { root } = paths;
   const key = path === null ? null : `${root ?? ""}\n${path}`;
   const cached = key === null || readText === null ? undefined : READ.get(readText)?.get(key);
   const { data } = useQuery<TextFile>(
     {
       queryKey: ["genui-file-text", readText === null ? 0 : readerId(readText), key],
-      enabled: path !== null && key !== null,
+      enabled: path !== null && !waitsForRoot(path, paths),
       initialData: cached,
       staleTime: Number.POSITIVE_INFINITY,
       queryFn: async () => {
@@ -834,7 +966,7 @@ export function CodeExcerpt({
   mark: ExcerptMark;
   tone: MarkTone;
 }) {
-  const shownPath = useShownPath()(path);
+  const shown = useShownPath()(path);
   const marked = mark.end - mark.start + 1;
   const range = mark.start === mark.end ? `L${mark.start}` : `L${mark.start}–${mark.end}`;
   const frame = (body: ReactNode, caption: ReactNode = range) => (
@@ -842,7 +974,7 @@ export function CodeExcerpt({
       <div className="flex h-7 items-center justify-between gap-3 border-b border-border bg-surface-recessed pl-3 pr-1 text-[11px] text-muted-foreground">
         <span className="flex min-w-0 items-center gap-2 font-mono">
           <span className="truncate text-foreground" title={path}>
-            {shownPath}
+            <ShownPath path={path} />
           </span>
           <span className="shrink-0 tabular-nums">{caption}</span>
         </span>
@@ -854,14 +986,14 @@ export function CodeExcerpt({
 
   if (file === null) {
     const rows = Math.min(marked, MAX_EXCERPT_LINES) + CONTEXT_LINES * 2;
-    return frame(<Placeholder rows={rows} label={`Reading ${shownPath}`} />);
+    return frame(<Placeholder rows={rows} label={`Reading ${shown}`} />);
   }
   if (!file.ok) {
     return (
       <p className="m-0 flex min-w-0 items-start gap-1 text-xs leading-5 text-muted-foreground">
         <Icon name="FileQuestion" aria-hidden className="mt-0.5 size-3.5 shrink-0" />
         <span className="min-w-0 [overflow-wrap:anywhere]">
-          Couldn't show {shownPath}:{mark.start}: {file.error}
+          Couldn't show {shown}:{mark.start}: {file.error}
         </span>
       </p>
     );
@@ -870,8 +1002,8 @@ export function CodeExcerpt({
   if (mark.start > all.length) {
     return (
       <p className="m-0 text-xs leading-5 text-muted-foreground">
-        {shownPath} has {formatNumber(all.length)} lines; line {formatNumber(mark.start)} is past
-        its end (the file changed since the report).
+        {shown} has {formatNumber(all.length)} lines; line {formatNumber(mark.start)} is past its
+        end (the file changed since the report).
       </p>
     );
   }

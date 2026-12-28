@@ -1,6 +1,6 @@
 // Pure pieces of Environments (environments.tsx): which rows show, and which
 // rows on screen need their git status and pull request (re)read.
-import { defaultEnvironments, type EnvironmentInfo } from "../../core/environments";
+import { defaultEnvironments, type EnvironmentDetailResult, type EnvironmentInfo } from "../../core/environments";
 
 /** Environment details read at once. */
 export const DETAIL_CONCURRENCY = 3;
@@ -31,10 +31,21 @@ export function shownEnvironments(environments: readonly EnvironmentInfo[], all:
   };
 }
 
+/** Whether a detail is a read that failed, which another read may answer. */
+export function detailFailed(detail: EnvironmentDetailResult): boolean {
+  return !detail.ok || (!detail.checkout.ok && detail.checkout.reason === "unavailable");
+}
+
+/** What a failed detail (`detailFailed`) says. */
+export function detailMessage(detail: EnvironmentDetailResult): string {
+  return !detail.ok ? detail.message : detail.checkout.ok ? "" : detail.checkout.message;
+}
+
 /**
  * The on-screen environments whose detail should be read now, in screen
  * order: never read, or with a running thread and read more than
- * LIVE_DETAIL_MS ago. Ones being read are skipped.
+ * LIVE_DETAIL_MS ago. Ones being read are skipped, and ones BB is still
+ * creating, which have no git status yet.
  */
 export function detailsDue(
   onScreen: readonly string[],
@@ -45,7 +56,7 @@ export function detailsDue(
 ): string[] {
   return onScreen.filter((id) => {
     const environment = environments.get(id);
-    if (environment === undefined || reading.has(id)) return false;
+    if (environment === undefined || environment.life === "creating" || reading.has(id)) return false;
     const at = readAt.get(id);
     if (at === undefined) return true;
     return environment.threadCounts.running > 0 && now - at > LIVE_DETAIL_MS;

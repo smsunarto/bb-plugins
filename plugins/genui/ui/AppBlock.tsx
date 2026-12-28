@@ -46,6 +46,8 @@ import { useAnimationsOff } from "./components/motion";
 const CARD = "border-0 bg-transparent p-0";
 const MIN_HEIGHT = 80;
 const MAX_HEIGHT = 1400;
+/** Held for an app that waits for its libraries and has never been measured. */
+const UNMEASURED_HEIGHT = 160;
 /** How often the streaming preview redraws; the first markup goes at once. */
 const PREVIEW_POST_MS = 300;
 /** An app answers one question: its own. */
@@ -159,13 +161,19 @@ export function AppBlock({
   // An app has no natural width: in an assistant message it takes the room
   // bb gives wide tables, as inline-vis frames do; elsewhere it fills its column.
   return (
-    <WideBlock fit="fill">
+    <WideBlock
+      fit="fill"
+      /* workaround:genui/split-pane-width begin */
+      // bb sets this property inline where it widens the block, which wins; in a split pane it sets none.
+      className="[--md-wide-block-max:100%]"
+      /* workaround:genui/split-pane-width end */
+    >
       <Frame source={html} language="html" diagnostics={[]}>
         <div className="relative">
           {libraries === null ? null : !libraries.ok ? (
             <p role="alert" className="text-sm text-destructive">{libraries.error}</p>
           ) : libraries.names.length === 0 ? renderApp([]) : (
-            <AppLibraries names={libraries.names} onError={onAppLoaded}>{renderApp}</AppLibraries>
+            <AppLibraries names={libraries.names} height={clampHeight(storedHeight(stateKey) ?? UNMEASURED_HEIGHT)} onError={onAppLoaded}>{renderApp}</AppLibraries>
           )}
           {previewing ? (
             <PreviewFrame key="preview" html={html} stateKey={stateKey} cover={ready} onContent={onPreviewContent} />

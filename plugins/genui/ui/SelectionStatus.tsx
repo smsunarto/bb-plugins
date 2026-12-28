@@ -1,7 +1,8 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { QueryClient, useMutation, useQuery } from "@tanstack/react-query";
 import { useRealtimeConnectionState, useRpc, useSettings } from "@get-bb/plugin-sdk/app";
 import { Button } from "@bb-plugins/ui/button";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
 import type { ModelState } from "../core/modelState";
 import type { rpcContract } from "../server";
 
@@ -19,8 +20,25 @@ interface SelectionProps {
 /** Only opted-in blocks mount this. All visible blocks in one thread share the read. */
 export function SelectionStatus(props: SelectionProps) {
   const { values, isLoading } = useSettings();
-  if (isLoading || values?.shareSelections === false) return null;
-  return <SharedSelection {...props} />;
+  if (values?.shareSelections === false) return null;
+  return isLoading ? <Row>{LOADING}</Row> : <SharedSelection {...props} />;
+}
+
+const LOADING = (
+  <Skeleton
+    // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- Skeleton is a div.
+    role="status"
+    aria-label="Loading the shared selection"
+    className="h-3 w-48 max-w-full motion-reduce:animate-none"
+  />
+);
+
+function Row({ children }: { children: ReactNode }) {
+  return (
+    <div className="mt-1 flex min-h-6 min-w-0 items-center gap-2 max-md:min-h-11 pointer-coarse:min-h-11">
+      {children}
+    </div>
+  );
 }
 
 function useSelectionSync({ values, threadId, block, edited }: SelectionProps) {
@@ -74,7 +92,10 @@ function useSelectionSync({ values, threadId, block, edited }: SelectionProps) {
   }, [values, edited, connected, key, mutate]);
 
   const shared = selections.data?.find((entry) => entry.block === block);
-  const retry = isError || selections.isError;
+  const refetching = selections.isError && selections.isFetching;
+  const retry = isError || (selections.isError && !refetching);
+  // Connecting, or the first list is on its way: nothing is known of what is shared.
+  const loading = selections.data === undefined && !retry;
   const act = () => {
     if (isError && variables) mutate(variables);
     else if (selections.isError) void selections.refetch();
@@ -85,7 +106,7 @@ function useSelectionSync({ values, threadId, block, edited }: SelectionProps) {
       mutate({});
     }
   };
-  return { shared, retry, act, connected, isPending };
+  return { shared, retry, act, connected, isPending, refetching, loading };
 }
 
 function selectionLabel({
@@ -106,12 +127,13 @@ function selectionLabel({
 
 function SharedSelection(props: SelectionProps) {
   const sync = useSelectionSync(props);
-  const { shared, retry, act, connected, isPending } = sync;
+  const { shared, retry, act, connected, isPending, refetching, loading } = sync;
+  if (loading && !isPending) return <Row>{LOADING}</Row>;
   const action = retry ? "Retry" : shared ? "Clear" : null;
   const label = selectionLabel(sync);
 
   return (
-    <div className="mt-1 flex min-h-6 min-w-0 items-center gap-2 max-md:min-h-11 pointer-coarse:min-h-11">
+    <Row>
       <output className="min-w-0 flex-1 truncate text-xs text-muted-foreground" title={label}>
         {label}
       </output>
@@ -120,13 +142,13 @@ function SharedSelection(props: SelectionProps) {
           variant="ghost"
           size="xs"
           className="max-md:min-h-11 max-md:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
-          disabled={isPending}
+          disabled={isPending || refetching}
           aria-label={retry ? "Retry selection sync" : "Clear shared selection"}
           onClick={act}
         >
           {action}
         </Button>
       ) : null}
-    </div>
+    </Row>
   );
 }

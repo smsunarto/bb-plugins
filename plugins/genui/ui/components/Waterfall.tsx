@@ -14,7 +14,7 @@ import { ancestry, PHASE_LABEL, PHASES, readWaterfall, type PhaseName, type Span
 import { ACCENT, optionalText, TONE_TEXT, type Props } from "../values";
 import { actionIntent } from "./action-logic";
 import { TONE_STROKE } from "./chartKit";
-import { ErrorLine } from "./display";
+import { EmptyState, ErrorLine } from "./display";
 import { WithTooltip } from "./iconButton";
 import { ActionHint, FOCUS_RING } from "./inputs";
 import { GROW_X, SMOOTH_HEIGHT_CLASS, useEntrance, useSmoothHeight } from "./motion";
@@ -84,7 +84,7 @@ function WaterfallView({ data }: { data: WaterfallData }) {
   }, [data.spans, collapsed]);
 
   const counted = data.spans.filter((item) => !item.track);
-  if (counted.length === 0) return <Quiet>No timings to show{data.ignored > 0 ? ` (${data.ignored} items without a name or times)` : ""}.</Quiet>;
+  if (counted.length === 0) return <EmptyState><Quiet>No timings to show{data.ignored > 0 ? ` (${data.ignored} items without a name or times)` : ""}.</Quiet></EmptyState>;
 
   const failed = counted.filter((item) => item.failed).length;
   const transferred = data.source === "har" ? counted.reduce((sum, item) => sum + (item.request?.transfer ?? item.request?.size ?? 0), 0) : 0;

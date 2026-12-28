@@ -1,13 +1,12 @@
 import path from "node:path";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { videoContract, type VideoCheck } from "./video-contract";
+import type { LoadFailure } from "./core/data";
 import { threadRoots, type ThreadRoots } from "./data-source";
 import { THREAD_STORAGE_PREFIX } from "./core/file-target";
 
 type Lease = { baseUrl: string; expiresAtMs: number };
-type VideoUrl =
-  | { ok: true; url: string; expiresAtMs: number; owned: false }
-  | { ok: false; error: string };
+type VideoUrl = { ok: true; url: string; expiresAtMs: number; owned: false } | LoadFailure;
 // Scoped to a plugin instance; reloads cannot reuse leases issued by an old server.
 const caches = new WeakMap<BbPluginApi, Map<string, Promise<Lease>>>();
 const RENEW_MARGIN_MS = 60_000;
@@ -17,10 +16,7 @@ async function resolveThreadVideo(
   bb: BbPluginApi,
   threadId: string,
   requested: string,
-): Promise<
-  | { ok: true; root: NonNullable<ThreadRoots["workspace"]>; file: string }
-  | { ok: false; error: string }
-> {
+): Promise<{ ok: true; root: NonNullable<ThreadRoots["workspace"]>; file: string } | LoadFailure> {
   try {
     if (!/\.(mp4|webm|mov|ogv)$/i.test(requested))
       return {
@@ -54,9 +50,8 @@ async function resolveThreadVideo(
         return [];
       return [{ root, file }];
     })[0];
-    // bb couldn't read the work environment a harness thread's checkout is in: say that, not that the path is out of bounds.
-    if (!found && !isStorage && roots.workspaceError !== null)
-      return { ok: false, error: roots.workspaceError };
+    // bb couldn't read the thread's checkout, or is still creating it: say that, not that the path is out of bounds.
+    if (!found && !isStorage && roots.workspaceFailure !== null) return roots.workspaceFailure;
     if (!found)
       return {
         ok: false,

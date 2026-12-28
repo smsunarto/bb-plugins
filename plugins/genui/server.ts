@@ -114,14 +114,21 @@ const storedUiSchema = z.object({ source: z.string() });
 
 // parseDataFile builds the value from JSON/CSV text and rejects anything
 // posing as an interpreter value, so it is plain data on the wire.
+/** LoadFailure (core/data.ts). */
+const loadFailure = z.object({
+  ok: z.literal(false),
+  error: z.string(),
+  pending: z.literal(true).optional(),
+});
+
 const loadedData = z.discriminatedUnion("ok", [
   z.object({ ok: z.literal(true), value: z.custom<Value>() }),
-  z.object({ ok: z.literal(false), error: z.string() }),
+  loadFailure,
 ]);
 
 const loadedImage = z.discriminatedUnion("ok", [
   z.object({ ok: z.literal(true), dataUrl: z.string() }),
-  z.object({ ok: z.literal(false), error: z.string() }),
+  loadFailure,
 ]);
 
 const filePath = z.string().min(1).max(1024);
@@ -175,7 +182,7 @@ export const rpcContract = defineRpcContract({
         expiresAtMs: z.number(),
         owned: z.literal(false),
       }),
-      z.object({ ok: z.literal(false), error: z.string() }),
+      loadFailure,
     ]),
   },
   render_markdown: {

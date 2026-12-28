@@ -24,8 +24,8 @@ import {
 } from "../../core/test-results";
 import { CardDepthContext, useUiRuntime } from "../runtime";
 import { formatNumber, optionalText, type Props } from "../values";
-import { ErrorLine } from "./display";
-import { Chevron, Disclosure as KitDisclosure, ReportPathsContext, useFileOpener, useShownPath, useWorkspaceRoot } from "./kit";
+import { EmptyState, ErrorLine } from "./display";
+import { Chevron, Disclosure as KitDisclosure, ReportPathsContext, ShownPath, useFileOpener, useShownPath, useWorkspaceRoot } from "./kit";
 import { CAPTION, FOCUS_RING } from "./inputs";
 import { FADE, GROW_X, RISE, useEntrance } from "./motion";
 import { Button } from "@bb-plugins/ui/button";
@@ -53,8 +53,7 @@ const ANSI_CLASS: Record<AnsiColor, string> = {
 
 /** A `file:line` that opens the file in BB where it can, else plain text. */
 function FileLink({ path, line, className }: { path: string; line: number | null; className?: string }) {
-  const shown = useShownPath()(path);
-  const label = line === null ? shown : `${shown}:${line}`;
+  const label = <ShownPath path={path} suffix={line === null ? "" : `:${line}`} />;
   const file = useFileOpener(path);
   if (file === null) {
     return (
@@ -140,8 +139,9 @@ type MessageItem = { readonly type: "line"; readonly index: number; readonly lin
  * runtime frames folded into one row that opens on click.
  */
 function Message({ text }: { text: string }) {
-  const { root, common } = useContext(ReportPathsContext);
-  const base = root !== null ? `${root.replace(/\/+$/, "")}/` : common;
+  const { root, pending, common } = useContext(ReportPathsContext);
+  // Whole paths until the checkout is known, rather than a guess at how they read.
+  const base = root !== null ? `${root.replace(/\/+$/, "")}/` : pending ? "" : common;
   const [all, setAll] = useState(false);
   const [unfolded, setUnfolded] = useState<ReadonlySet<number>>(new Set());
   const lines = useMemo((): MessageLine[] => {
@@ -236,7 +236,8 @@ function Message({ text }: { text: string }) {
 /** An icon that opens a frame's file, where BB can open it; nothing elsewhere (the line already names it). */
 function OpenFrame({ path, line }: { path: string; line: number }) {
   const file = useFileOpener(path);
-  if (file === null) return null;
+  const { pending } = useContext(ReportPathsContext);
+  if (file === null) return pending ? <span aria-hidden className="size-5 shrink-0" /> : null;
   return (
     <IconButton
       label={`Open ${file.target} at line ${line}`}
@@ -447,7 +448,7 @@ function Group({ group }: { group: TestGroup }) {
             <Chevron open={open} />
             <StatusMark status={status} />
             <span className="min-w-0 flex-1 truncate text-[13px] leading-5 text-foreground" title={group.file ?? group.label}>
-              {label}
+              {group.file !== null && group.label === group.file ? <ShownPath path={group.file} /> : group.label}
             </span>
             <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
               {group.counts.passed > 0 ? `${formatNumber(group.counts.passed)} passed` : null}
@@ -576,8 +577,8 @@ export function Tests({ props }: { props: Props }) {
     };
   }, [tests]);
   // Failure traces name absolute paths too; reading the root is one cached request per thread.
-  const { root, resolver } = useWorkspaceRoot(absolute || failures.length > 0);
-  const paths = useMemo(() => ({ root, common }), [root, common]);
+  const { root, pending, resolver } = useWorkspaceRoot(absolute || failures.length > 0);
+  const paths = useMemo(() => ({ root, pending, common }), [root, pending, common]);
 
   if (!result.ok) return <ErrorLine message={result.error} />;
   const run = result.run;
@@ -585,7 +586,7 @@ export function Tests({ props }: { props: Props }) {
     run.tests.length === 0 ? (
       <div className="flex min-w-0 flex-col gap-1">
         <h3 className="m-0 text-[17px] font-semibold leading-6 text-foreground">{title ?? "Tests"}</h3>
-        <p className="m-0 text-xs leading-5 text-muted-foreground">No tests ran.</p>
+        <EmptyState><p className="m-0 text-xs leading-5 text-muted-foreground">No tests ran.</p></EmptyState>
       </div>
     ) : (
       <ReportPathsContext value={paths}>
