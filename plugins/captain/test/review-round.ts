@@ -1,6 +1,6 @@
-import { execFileSync } from "node:child_process";
 import { expect } from "vitest";
 import type { BaseMove, BaseMoveResult } from "../src/server/base-move.ts";
+import { testGit } from "./git.ts";
 import {
   captainSession,
   expectCliOk,
@@ -92,10 +92,15 @@ export async function setup(remote = "yes", stack?: "standalone" | "implement") 
   const update = (data: unknown) =>
     as(["round", "update", key, "--head", round().currentSha, "--data", JSON.stringify(data)]);
   const updateOk = async (data: unknown) => expectCliOk(await update(data));
-  const report = async (id = rev, extra = "", count = 0) => {
+  const report = async (id = rev, extra = "", count = 0, base = round().baseSha) => {
     expectCliOk(
       await run(
-        ["report", key, "--body", "Final: " + count + " findings at " + live.head + extra],
+        [
+          "report",
+          key,
+          "--body",
+          "Final: " + count + " findings at " + live.head + " on " + base + extra,
+        ],
         id,
       ),
     );
@@ -122,10 +127,9 @@ export async function setup(remote = "yes", stack?: "standalone" | "implement") 
   };
   /** Commit on a branch of the `Remote: none` checkout, and return the new commit. */
   const commitOn = (name: string, ...args: string[]) => {
-    const git = (...rest: string[]) =>
-      execFileSync("git", rest, { cwd: host.storageRoot, encoding: "utf8" }).trim();
+    const git = testGit(host.storageRoot);
     git("switch", "--quiet", name);
-    git("-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "--quiet", ...args);
+    git("commit", "--quiet", ...args);
     return git("rev-parse", "HEAD");
   };
   return {
@@ -148,30 +152,11 @@ export async function setup(remote = "yes", stack?: "standalone" | "implement") 
 
 export function localReviewRepo({ host, captainId }: Awaited<ReturnType<typeof captainSession>>) {
   const branch = "feature";
-  const git = (...args: string[]) =>
-    execFileSync("git", args, { cwd: host.storageRoot, encoding: "utf8" }).trim();
+  const git = testGit(host.storageRoot);
   git("init", "-b", "main");
-  git(
-    "-c",
-    "user.name=test",
-    "-c",
-    "user.email=test@example.com",
-    "commit",
-    "--allow-empty",
-    "-m",
-    "base",
-  );
+  git("commit", "--allow-empty", "-m", "base");
   git("switch", "-c", branch);
-  git(
-    "-c",
-    "user.name=test",
-    "-c",
-    "user.email=test@example.com",
-    "commit",
-    "--allow-empty",
-    "-m",
-    "feature",
-  );
+  git("commit", "--allow-empty", "-m", "feature");
   host.projectSources.set(host.server.registry.get(captainId)!.repos[0]!.bbProjectId, [
     { hostId: SERVER_HOST, isDefault: true, path: host.storageRoot },
   ]);

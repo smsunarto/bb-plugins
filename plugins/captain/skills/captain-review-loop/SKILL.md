@@ -25,15 +25,17 @@ Review checks a change against its brief through blind lens subagents and report
 
 ## Read the batch
 
-A new head needs fresh evidence and a fresh Review report. Recheck branch and PR even on ship retries. Separate verified findings from Review claims and send only confirmed findings to Implement. Use the latest Review token with `bb captain report show <token> --json`. Match the thread and first SHA to the round. Record each finding, including any you reject. Use severity `critical`, `high`, `serious`, `medium`, `low`, `info` or `p0` through `p3`. If a finding returns, submit it under the same ID to reopen it and clear its old disposition. Record a fresh disposition for each resolved blocker at this head. Keep a finding closed when Review only mentions it to confirm a prior fix. Record your own verification with the commands and results at this exact head. For example, send just the fields you checked in each update.
+A new head needs fresh evidence and a fresh Review report. Recheck branch and PR even on ship retries. Separate verified findings from Review claims and send only confirmed findings to Implement. Use the latest Review token with `bb captain report show <token> --json`. Match the thread, and the head and base its first line names, to the round. Record each finding, including any you reject. Use severity `critical`, `high`, `serious`, `medium`, `low`, `info` or `p0` through `p3`. If a finding returns, submit it under the same ID to reopen it and clear its old disposition. Record a fresh disposition for each resolved blocker at this head. Keep a finding closed when Review only mentions it to confirm a prior fix. Record your own verification with the commands and results at this exact head. For example, send just the fields you checked in each update.
 
 ```sh
 bb captain round update <task> --head <sha> --data '{"findings":[{"id":"F1","severity":"high","blocker":true,"detail":"Retry loses the saved answer"}],"fixtureRefs":["fixture-id"],"acceptedDecisions":["Keep the existing timeout"]}'
 bb captain round update <task> --head <sha> --data '{"dispositions":{"F1":"Fixed, retry retains the answer"},"checkEvidence":["Captain ran bun test, 42 passed"]}'
 ```
 
-- **If Review reports `Final: 0 findings`:** check that its head equals the implementer's head, then record `bb captain verdict <task> review passed --head <sha> --report <token>`. Add `--ship` when the change is ready to ship: its PR is open, or for `direct ship` its branch is pushed. `--ship` needs the full 40-hex `--head` and classifies the ship path automatically. The banner already shows the PR, target, head, review, checks and size, so give `--reason` only for what the user cannot see there, such as a tradeoff or, for a UI change, its images (see “When a result is visual” in your instructions).
+- **If Review reports `Final: 0 findings at <head> on <base>`:** check that its head equals the implementer's head, then record `bb captain verdict <task> review passed --head <sha> --report <token>`. Add `--ship` when the change is ready to ship: its PR is open, or for `direct ship` its branch is pushed. `--ship` needs the full 40-hex `--head` and classifies the ship path automatically. The banner already shows the PR, target, head, review, checks and size, so give `--reason` only for what the user cannot see there, such as a tradeoff or, for a UI change, its images (see “When a result is visual” in your instructions).
 - **If Review reports findings:** check each against the code, inline or through a background subagent, then record `bb captain verdict <task> review findings --head <sha> --report <token>`.
+- **If `verdict` says the report does not name the round's head and base:** Review judged an older base, or its report has no base. Run `bb captain tell <task> --role Review --message recheck` and wait for the new report. Do not ask the user.
+- **If `rescope`, `tell` or `verdict` says to record findings first:** each reads every `Final:` report since the last message to Review, older ones too. Record what is missing. For a report whose findings Captain cannot count, read it, record each finding, then add its token to `dispositions` with what it holds, as the refusal shows.
 - **When `--ship` opens the ship ask:** that ask is your message to the user. End the turn with one line in the thread that points at the banner, or none.
 
 ## Send one follow-up
@@ -48,7 +50,8 @@ bb captain round update <task> --head <sha> --data '{"dispositions":{"F1":"Fixed
 1. When `verdict` or `tell` refuses with "base changed without rescope", run `bb captain round rescope <task> --reason "<why>"`. Do not ask the user first.
    - Captain allows it only when the head and the base ref are the same, the base only gained commits, and the head merges into it without conflicts. It checks this itself.
    - Record the round's reported findings first. A serious new regression still needs a fresh `Fix & check`.
-2. Run `bb captain tell <task> --role Review --message recheck`. The round stays final. No report counts for the new base until this is sent.
+   - If it says Review is still working, wait for its report, then run it again. A Review that stalled or answered `Blocked:` does not hold it back.
+2. Run `bb captain tell <task> --role Review --message recheck`. The round stays final. Only a report that names the new base counts, so one about the old base cannot pass. While no report counts, you can send the same round again, even if the base has moved since.
 3. When Review reports, record fresh check evidence and the verdict. If the base moved again, repeat from step 1.
 
 **If the rescope is refused with "final round cannot advance":** follow Reopen a final round when it names the head, the base ref, a rewritten base or a conflict. When it could not check the new base, retry first.

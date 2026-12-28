@@ -145,7 +145,8 @@ test.each([true, false])(
     const task = s.host.tasks.tasks[0]!;
     const store = s.host.server.store;
     expect(store.reviewRound(s.captainId, task.id)?.baseRef).toBe("release");
-    expectCliOk(await s.run(["report", key, "--body", "Final: 0 findings at " + H1], id));
+    const line = `Final: 0 findings at ${H1} on ${H2}`;
+    expectCliOk(await s.run(["report", key, "--body", line], id));
     const token = store.latestReviewReport(s.captainId, task.id, id)!.token!;
     expectCliOk(
       await s.as(["round", "update", key, "--head", H1, "--data", JSON.stringify(checks)]),
@@ -283,7 +284,10 @@ test("a Final without a batch count leaves the previous reviewed head intact", a
   s.live.head = H2;
   expectCliOk(await s.tell());
   expectCliOk(await s.run(["report", key, "--body", "Final: unable to review " + H2], s.rev));
+  const { token } = s.store().latestReviewReport(s.captainId, s.task.id, s.rev)!;
   s.live.head = H3;
+  expect((await s.tell()).stderr).toContain("cannot tell which findings");
+  await s.updateOk({ dispositions: { [token!]: "read, it found nothing" } });
   expectCliOk(await s.tell());
   await s.host.reload();
   expect(s.round().priorSha).toBe(H1);

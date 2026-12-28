@@ -88,7 +88,7 @@ test.each(["passed", "skipped"])(
         repo: "smsunarto/backend",
       });
       await ok(["round", "update", key, "--head", H1, "--data", JSON.stringify(checks)]);
-      await ok(["report", key, "--body", "Final: 0 findings at " + H1], rev);
+      await ok(["report", key, "--body", `Final: 0 findings at ${H1} on ${"b".repeat(40)}`], rev);
       extra = ["--report", store.latestReviewReport(captainId, task.id, rev)!.token!];
     }
     const args = ["verdict", key, "review", verdict, "--ship", "--head", H1, ...extra];

@@ -198,6 +198,12 @@ function reportTables(db: Database, { run, get, all }: ReturnType<typeof sqlOps>
         [captainId, taskId, threadId],
       );
     },
+    /** Every Final: or Blocked: report on a task after `floor`, oldest first. */
+    reportsAfter: (captainId: string, taskId: string, floor: number) =>
+      all<RawReport>(
+        `${from} AND captain_id=? AND linear_issue_id=? AND notify=1 AND id>? ORDER BY id`,
+        [captainId, taskId, floor],
+      ),
     reportByToken(captainId: string, token: string) {
       return get<RawReport & { evidenceError: string | null }>(
         `SELECT ${cols},evidence_error AS evidenceError FROM crew_reports WHERE linear_issue_id IS NOT NULL AND captain_id=? AND lookup_token=? AND notify=1`,
