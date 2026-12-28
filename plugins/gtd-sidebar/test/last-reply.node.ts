@@ -81,9 +81,54 @@ describe("whether a reply shows a change", () => {
     it(`sees ${what}`, () => assert.equal(replyKeepReason(reply, title), "shows a change"));
   }
 
-  it("passes the landed cards of a thread with the 🚀, and an issue's number", () => {
-    const linked = `Merged https://github.com/acme/web/pull/1.\n\n${landed}`;
-    assert.equal(replyKeepReason(linked, "🚀 Ship it"), null);
+  const pull = (number: number) => `https://github.com/acme/web/pull/${number}`;
+  const card = (keys: string) => `::source-control-landed{prs="${keys}"}`;
+  const linked: [what: string, reply: string][] = [
+    ["that the landed card lists too", `Merged ${pull(1)}.\n\n${landed}`],
+    [
+      "that the landed card doesn't list",
+      `Merged ${pull(1)}. Follow-up PR: https://github.com/acme/client/pull/17.\n\n${landed}`,
+    ],
+    [
+      "beside a landed card that lists commits only",
+      `Follow-up PR: ${pull(42)}.\n\n::source-control-landed{commits="acme/web@abcdef1"}`,
+    ],
+    [
+      "beside the landed card's name in prose",
+      `Documented \`::source-control-landed\` in ${pull(99)}.`,
+    ],
+    [
+      "that a landed card in a backtick fence lists",
+      `Once ${pull(2)} merges, post:\n\n\`\`\`markdown\n${card("acme/web#2")}\n\`\`\`\n\n${landed}`,
+    ],
+    [
+      "that a landed card in a tilde fence lists",
+      `Documented in ${pull(99)}:\n\n~~~\n${card("acme/web#99")}\n~~~`,
+    ],
+    [
+      "that an earlier landed card lists",
+      `${card("acme/web#2")}\n\nOpen PR: ${pull(2)}\n\n${landed}`,
+    ],
+    [
+      "that a malformed landed card lists",
+      `Open PR: ${pull(2)}\n\n${card("acme/web#2 invalid-token")}\n${landed}`,
+    ],
+    [
+      "on another host with github.com in its path",
+      `Mirror PR: https://git.corp.example/github.com/acme/web/pull/1\n\n${landed}`,
+    ],
+    [
+      "on another host that ends in github.com",
+      `See https://égithub.com/acme/web/pull/1\n\n${landed}`,
+    ],
+    ["to a merge request", `See https://gitlab.com/acme/web/-/merge_requests/1\n\n${landed}`],
+  ];
+  for (const [what, reply] of linked) {
+    it(`sees a link ${what}, under the 🚀`, () =>
+      assert.equal(replyKeepReason(reply, "🚀 Ship it"), "shows a change"));
+  }
+
+  it("passes landed cards without a link under the 🚀, and an issue's number", () => {
     assert.equal(replyKeepReason(`Shipped.\n\n${landed}\n${landed}`, "🚀 Ship it"), null);
     assert.equal(replyKeepReason("Fixes acme/web#9.", null), null);
   });

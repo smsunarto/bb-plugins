@@ -73,16 +73,17 @@ function asksUser(reply: string): boolean {
 }
 
 /**
- * Whether the reply shows a Source Control or Code Review card, or links to a
- * pull request. Which of them still need the user isn't looked up, so any
- * keeps the thread, except the landed cards of a thread whose title carries
- * Source Control's 🚀: everything it listed has landed.
+ * Whether the reply links to a pull request, or shows a Source Control or Code
+ * Review card. Which of them still need the user isn't looked up, so any keeps
+ * the thread, except landed cards under a title with Source Control's 🚀. A
+ * card never excuses a link, since the pull request may still be open.
  */
 function showsChange(reply: string, title: string | null): boolean {
+  if (/\/(?:pull|merge_requests)\/\d/.test(reply)) return true;
   const cards = reply.match(/::(?:source-control|code-review)[\w-]*/g) ?? [];
-  if (cards.length > 0 && title?.startsWith("🚀"))
-    return cards.some((card) => card !== "::source-control-landed");
-  return cards.length > 0 || /\/(?:pull|merge_requests)\/\d/.test(reply);
+  return title?.startsWith("🚀")
+    ? cards.some((card) => card !== "::source-control-landed")
+    : cards.length > 0;
 }
 
 /** Why a thread's last reply keeps it, or null when it leaves nothing open. */
