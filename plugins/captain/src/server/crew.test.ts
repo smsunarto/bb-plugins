@@ -3,7 +3,7 @@ vi.mock(import("./rounds.ts"), async (original) => ({
   ...(await original()),
   verifyRound: async () => ({ classified: undefined, commit: async () => {} }),
 }));
-import { listChildren, tasksBlocker, TASKS_FIX } from "./crew.ts";
+import { listChildren, tasksBlocker } from "./crew.ts";
 import { TasksError } from "./tasks-client.ts";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -23,6 +23,7 @@ import {
   parseCliJson as json,
   pendingInteraction,
   queuedRow,
+  report,
   PLUGIN_CALLER,
   sentTexts,
   SERVER_HOST,
@@ -32,23 +33,27 @@ import {
 } from "../../test/test-host.ts";
 
 test.each([
-  ["warming", 2000, "retry after 2000 ms"],
-  ["warming", null, "retry shortly"],
-  ["rate_limited", 3000, "retry after 3000 ms"],
-  ["offline", null, "retry shortly"],
-  ["timeout", null, "retry shortly"],
-  ["unauthorized", null, "Linear team grant and rebind with bb captain repo bind"],
-  ["scope_mismatch", null, "Linear team grant and rebind with bb captain repo bind"],
-  ["wrong_team", null, "bb captain repo bind"],
-  ["invalid_state_map", null, "Linear team workflow states"],
-  ["incompatible", null, "bb plugin reload scott-tasks and bb plugin reload captain"],
-  ["unavailable", null, TASKS_FIX],
-] as const)("Tasks blocker for %s with delay %s", (code, retryAfterMs, hint) => {
-  const error = new TasksError("refused", { cause: { code, retryAfterMs }, timedOut: false });
-  expect(tasksBlocker(error)).toEqual({
-    reason: error.message,
-    fix: expect.stringContaining(hint),
-  });
+  ["scope_mismatch", "Linear team grant and rebind with bb captain repo bind"],
+  ["wrong_team", "bb captain repo bind"],
+  ["invalid_state_map", "Linear team workflow states"],
+  ["unknown_outcome", "retry shortly; bb linear status"],
+] as const)("Tasks blocker for %s", (code, hint) => {
+  const error = new TasksError("refused", { cause: { code }, timedOut: false });
+  expect(tasksBlocker(error)).toEqual({ reason: "refused", fix: expect.stringContaining(hint) });
+});
+test.each([
+  [2000, "retry after 2000 ms"],
+  [null, "retry shortly"],
+])("a passing outage with delay %s says when to retry", (retryAfterMs, fix) => {
+  for (const code of ["warming", "rate_limited", "offline", "timeout", "unavailable"]) {
+    const error = new TasksError("refused", { cause: { code, retryAfterMs }, timedOut: false });
+    const reason = expect.stringContaining("cannot reach Linear right now");
+    expect(tasksBlocker(error)).toEqual({ reason, fix: expect.stringContaining(fix) });
+  }
+});
+test("a repo with no Linear team is told to bind one", () => {
+  const error = new TasksError("Paused: unbound", { cause: undefined, timedOut: false });
+  expect(tasksBlocker(error).fix).toContain("bb captain repo bind <project> --team <team>");
 });
 test("transport timeout requires checking the outcome before retry", () => {
   expect(
@@ -56,8 +61,8 @@ test("transport timeout requires checking the outcome before retry", () => {
   ).toContain("check whether the operation completed");
 });
 
-const T1 = "BBPLUGINS-1";
-const T2 = "BBPLUGINS-2";
+const T1 = "BBP-1";
+const T2 = "BBP-2";
 const IMPL = "Implement";
 const REV = "Review";
 const HEAD_A = "a".repeat(40);
@@ -111,7 +116,7 @@ const crewStore = ({ host, captainId, dispatch }: Session) => {
     expectAskState: (id: string, want: Record<string, unknown>) =>
       expect(store.ask(id)).toMatchObject(want),
     openStoredAsk: (o: Partial<Parameters<typeof store.openAsk>[0]> = {}) =>
-      openStoredAsk(store, captainId, o),
+      openStoredAsk(store, captainId, o, host.tasks.tasks),
     async idleCrew(key = T1, role = IMPL) {
       const id = await dispatch(key, role);
       host.updateThread(id, { status: "idle" });
@@ -126,7 +131,7 @@ const crewStore = ({ host, captainId, dispatch }: Session) => {
   };
 };
 
-/** A Captain over bb-plugins (Tasks key BBPLUGINS) with two tasks, and its presets created by `new`. */
+/** A Captain over bb-plugins (Tasks key BBP) with two tasks, and its presets created by `new`. */
 async function crewHost(options: FakeOptions = {}) {
   const session = await captainSession({
     ...options,
@@ -136,7 +141,7 @@ async function crewHost(options: FakeOptions = {}) {
     ],
   });
   const { host, captainId, run, as, asJson } = session;
-  writeDrive(host, captainId, "repos/BBPLUGINS.md", "Repo: get-bb/bb-plugins\n");
+  writeDrive(host, captainId, "repos/BBP.md", "Repo: get-bb/bb-plugins\n");
   for (const [i, number] of [42, 43].entries()) {
     const t = host.tasks.tasks[i]!;
     attachPr(host, t.id, {
@@ -191,10 +196,9 @@ async function crewHost(options: FakeOptions = {}) {
 describe("bb captain dispatch", () => {
   test("spawns directly with the Captain as parent, stuck, the rung's execution and a recovery pointer", async () => {
     const s = await crewHost();
-    const res = await s.asOk(["dispatch", "bbplugins-1", "--role", IMPL]);
+    const res = await s.asOk(["dispatch", "bbp-1", "--role", IMPL]);
     const [key, threadId, role, state] = res.stdout.trim().split(/\s{2,}/u);
     expect([key, role, state, s.task().status]).toEqual([T1, IMPL, "started", "in_progress"]);
-    expect(s.taskCalls("delegate")).toEqual([]);
     expect(s.spawns()).toMatchObject([
       {
         projectId: "proj_plugins",
@@ -216,7 +220,7 @@ describe("bb captain dispatch", () => {
         originPluginId: "captain",
       },
     ]);
-    expect(s.taskCalls("taskThreadsAttach")[0]?.input).toEqual({
+    expect(s.taskCalls("taskThreadsAttach")[0]?.input).toMatchObject({
       taskId: s.task().id,
       threadId,
       presetName: "Captain Implement · 1",
@@ -254,16 +258,17 @@ describe("bb captain dispatch", () => {
   });
 
   test("checks every task before spawning: one bad key starts nothing", async () => {
-    const s = await crewHost({
-      tasksProjects: [{ id: "tp_ramp", name: "Rampage", prefix: "RAMP", linkedBbProjectId: null }],
-    });
-    s.host.addTask("RAMP-3");
-    const body = await s.jsonFail(dispatchArgs([T1, "BBPLUGINS-9", "RAMP-3"], IMPL));
-    expect(body.blockers).toEqual([
-      { reason: "no task BBPLUGINS-9", fix: "bb tasks list" },
+    const s = await crewHost();
+    s.host.addTask("RAMPAGE-3");
+    const missing = await s.jsonFail(dispatchArgs([T1, "BBP-9"], IMPL));
+    expect(missing.blockers).toEqual([
+      { reason: "no task BBP-9", fix: expect.stringContaining("bb tasks list") },
+    ]);
+    const foreign = await s.jsonFail(dispatchArgs([T1, "RAMPAGE-3"], IMPL));
+    expect(foreign.blockers).toEqual([
       {
-        reason: "RAMP-3 is not in this Captain's repos (BBPLUGINS)",
-        fix: "bb captain repo add <project> --tasks RAMP",
+        reason: expect.stringContaining("unbound or ambiguous team"),
+        fix: expect.stringContaining("bb captain repo bind"),
       },
     ]);
     expect(s.spawns()).toHaveLength(0);
@@ -294,11 +299,11 @@ describe("bb captain dispatch", () => {
     const s = await crewHost();
     s.host.addThread({
       id: "thr_shared",
-      parentThreadId: s.captainId,
+      status: "idle",
       environmentIsWorktree: false,
       environmentBranchName: "gitbutler/workspace",
     });
-    s.host.attach(s.task(1).id, "thr_shared", IMPL);
+    await s.dispatchOk(T2, IMPL, "--thread", "thr_shared");
     const body = await s.jsonFail(dispatchArgs([T1, T2], REV));
     const fix = (k: string) => `bb captain dispatch ${k} --role Review --base-branch <task branch>`;
     const row = (id: string, reason: string, f: string) => ({
@@ -346,13 +351,12 @@ describe("bb captain dispatch", () => {
     expect(s.spawns()).toHaveLength(1);
   });
 
-  test("on a deadline it finds the thread Tasks attached, and records it", async () => {
+  test("a deadline on an attach Linear made still starts the thread, and records it", async () => {
     const s = await crewHost({ tasksDeadlineMs: 50 });
     s.host.tasks.attachMode = "hang";
     const res = expectCliOk(await s.dispatchCmd(T1, IMPL, "--json"));
     const spawned = lastCrew(s.host);
     expect(firstResult(res)).toMatchObject({ state: "started", thread: spawned });
-    expect(res.stderr).toContain(`found its new thread ${spawned}`);
     expect(s.store.crewRole(spawned)).toMatchObject({ captainId: s.captainId, role: "implement" });
   });
 
@@ -362,7 +366,7 @@ describe("bb captain dispatch", () => {
     const first = await s.dispatchCmd(T1, IMPL, "--json");
     const late = lastCrew(s.host);
     const roleAfterFailure = s.store.crewRole(late);
-    // Tasks attaches the thread after its attach call timed out.
+    // Linear attaches the thread after its attach call timed out.
     s.host.attach(s.task().id, late, IMPL);
     s.host.tasks.attachMode = "ok";
     const retry = await s.dispatchCmd(T1, IMPL, "--json");
@@ -370,7 +374,7 @@ describe("bb captain dispatch", () => {
     const role = { captainId: s.captainId, role: "implement", rung: 1, baseBranch: null };
     expect([first.exitCode, s.spawns().length, s.task().status]).toEqual([1, 1, "in_progress"]);
     expect(firstResult(first)).toMatchObject({ state: "failed" });
-    expect(first.stdout).toContain("a thread that started late reports exists");
+    expect(first.stdout).toContain("attach not confirmed");
     expect(roleAfterFailure).toMatchObject(role);
     expect(firstResult(retry)).toMatchObject({ state: "exists", thread: late });
     // The retry kept the durable role record and moved the task to in_progress.
@@ -426,16 +430,16 @@ describe("bb captain dispatch", () => {
 });
 
 describe("with Tasks unavailable", () => {
-  test("dispatch, verdict and status refuse with the fix, and nothing spawns", async () => {
+  test("dispatch, verdict and status refuse and say to retry, and nothing spawns", async () => {
     const s = await crewHost();
     await s.dispatch(T2, IMPL);
     s.host.tasks.down = true;
-    const results = await Promise.all([
-      s.dispatchCmd(T1, IMPL),
-      s.review(T1, "passed"),
-      s.as(["status"]),
-    ]);
-    for (const r of results) expectCliRefused(r, "bb plugin enable scott-tasks");
+    for (const run of [
+      () => s.dispatchCmd(T1, IMPL),
+      () => s.review(T1, "passed"),
+      () => s.as(["status"]),
+    ])
+      expectCliRefused(await run(), "retry shortly");
     expect(s.spawns()).toHaveLength(1);
   });
 
@@ -444,7 +448,7 @@ describe("with Tasks unavailable", () => {
     await s.as(seatAskArgs());
     s.host.tasks.down = true;
     expect((await s.asOk(["status"])).stdout).toMatch(
-      /^1 ask · cursor c_\w+\na1  ask  BBPLUGINS-1  Pick an account  0s\n$/u,
+      /^1 ask · cursor c_\w+\na1  ask  BBP-1  Pick an account  0s\n$/u,
     );
   });
 });
@@ -465,7 +469,7 @@ describe("bb captain dispatch --thread", () => {
       parentThreadId: s.captainId,
       parentNotifications: "stuck",
     });
-    expect(s.taskCalls("taskThreadsAttach")[0]?.input).toEqual({
+    expect(s.taskCalls("taskThreadsAttach")[0]?.input).toMatchObject({
       taskId: s.task().id,
       threadId: "thr_old",
       presetName: IMPL,
@@ -532,9 +536,7 @@ describe("bb captain verdict", () => {
     expectCliRefused(await s.review(T2, "skipped"), '--reason "<why>"');
     await s.review(T2, "skipped", "--reason", "Docs only");
     await s.review(T2, "skipped", "--reason", "Docs only");
-    expect(s.comments().map((c) => [c.body, c.authorName, c.source, c.threadId])).toEqual([
-      ["Verdict: review skipped. Docs only", "Plugins Captain", "agent", s.captainId],
-    ]);
+    expect(s.commentBodies()).toEqual(["Verdict: review skipped. Docs only"]);
   });
 
   test("--ship opens the ship ask only after review passed or skipped and refreshes active tasks", async () => {
@@ -555,7 +557,7 @@ describe("bb captain verdict", () => {
     expect(opened).toContain(activeTasksTag(s.captainId));
     // The refused call wrote nothing; the second recorded the passed verdict.
     expect(s.taskVerdicts()).toMatchObject([{ field: "review", value: "passed", head: HEAD_A }]);
-    expect(s.comments()[0]?.body).toMatch(/^Asked: Ship BBPLUGINS-1: Render PR images \(a1\)/u);
+    expect(s.comments()[0]?.body).toMatch(/^Asked: Ship BBP-1: Render PR images \(a1\)/u);
     expect(s.comments()[0]?.body).toContain("Ships PR #42 into main.");
     expect(s.host.pushes).toEqual([
       {
@@ -789,7 +791,7 @@ describe("bb captain ask", () => {
     expect(s.captainAsks()).toEqual([]);
   });
 
-  test("ask refuses a ship ask, and a current task key wins over a former key on an earlier task", async () => {
+  test("ask refuses a ship ask", async () => {
     const s = await crewHost();
     await s.review(T2, "passed", "--head", "abc123");
     await s.asFail(
@@ -798,15 +800,6 @@ describe("bb captain ask", () => {
       `once Review has passed: bb captain verdict ${T2} review passed --head <sha> --ship`,
     );
     expect(s.captainAsks()).toEqual([]);
-    s.task().formerKeys = [T2];
-    const opened = await s.jsonOk(
-      askArgs("Pick the cache backend", {
-        task: T2,
-        options: ["Redis", "SQLite"],
-        detail: "Builds re-download deps.",
-      }),
-    );
-    expect(opened.results[0]).toMatchObject({ task: T2 });
   });
 
   test("opens once: an Asked: comment as the Captain and one push; a rerun reports exists", async () => {
@@ -820,12 +813,8 @@ describe("bb captain ask", () => {
       `a1  open  decision  ${T1}  Pick the Unity account for cloud crew\n`,
       `a1  exists  decision  ${T1}  Pick the Unity account for cloud crew\n`,
     ]);
-    expect(s.comments().map((c) => [c.body, c.authorName, c.threadId])).toEqual([
-      [
-        "Asked: Pick the Unity account for cloud crew (a1)\n\n1. Studio (recommended)\n2. Personal\n\nCloud crew needs a seat. Studio has spare seats.",
-        "Plugins Captain",
-        s.captainId,
-      ],
+    expect(s.commentBodies()).toEqual([
+      "Asked: Pick the Unity account for cloud crew (a1)\n\n1. Studio (recommended)\n2. Personal\n\nCloud crew needs a seat. Studio has spare seats.",
     ]);
     expect(s.notifyPushes()).toHaveLength(1);
   });
@@ -980,7 +969,7 @@ describe("bb captain ask", () => {
     const ask = (...options: string[]) => s.as(cacheAskArgs(...options));
     await ask("Redis", "SQLite");
     const task = s.task();
-    Object.assign(task, { key: "BBPLUGINS-9", formerKeys: [T1] });
+    Object.assign(task, { key: "BBP-9", formerKeys: [T1] });
     const truncMsg = `option "${"x".repeat(23)}…" is 70 columns`;
     const bad = () => ask("x".repeat(70), "Move to Redis!!");
     expectCliRefused(await bad(), truncMsg, 'option "Move to Redis!!" is 15 columns');
@@ -1083,7 +1072,7 @@ describe("the Ship gate: only the Captain or the user acts for a Captain", () =>
   const shadowCaptain = async (s: Awaited<ReturnType<typeof crewHost>>) => {
     await s.as(verdictArgs);
     const shadow = await newCaptain(s.host, ["--name", "Shadow", "--repo", "bb-plugins"]);
-    writeDrive(s.host, shadow, "repos/BBPLUGINS.md", "Repo: get-bb/bb-plugins\n");
+    writeDrive(s.host, shadow, "repos/BBP.md", "Repo: get-bb/bb-plugins\n");
     return shadow;
   };
 
@@ -1095,17 +1084,8 @@ describe("the Ship gate: only the Captain or the user acts for a Captain", () =>
     );
     s.expectAskState("a1", { captainId: s.captainId, answer: "Superseded", answeredBy: "captain" });
     s.expectAskState("a2", { captainId: shadow, answer: null });
-    expect(
-      s
-        .comments()
-        .filter((c) => c.body.startsWith("Superseded: a1"))
-        .map((c) => [c.body, c.authorName, c.threadId]),
-    ).toEqual([
-      [
-        supersededComment("a1", "passed", HEAD_B, ", the Plugins Captain's ship ask,"),
-        "Shadow Captain",
-        shadow,
-      ],
+    expect(s.commentBodies().filter((b) => b.startsWith("Superseded: a1"))).toEqual([
+      supersededComment("a1", "passed", HEAD_B, ", the Plugins Captain's ship ask,"),
     ]);
     // The owning Captain hears its ask closed; the recording one hears nothing.
     expect(s.ask("a1")?.answerDeliveredAt).not.toBeNull();
@@ -1399,10 +1379,10 @@ describe("bb captain status", () => {
   /** A Captain with one crew thread in each state the default read shows, plus a working one. */
   async function busyCaptain() {
     const s = await crewHost();
-    s.host.addTask("BBPLUGINS-3", { title: "Blocked task" });
+    s.host.addTask("BBP-3", { title: "Blocked task" });
     const working = await s.dispatch(T1, IMPL);
     const stalled = await s.idleCrew(T2);
-    const blocked = await s.dispatch("BBPLUGINS-3", IMPL);
+    const blocked = await s.dispatch("BBP-3", IMPL);
     s.host.updateThread(blocked, { status: "idle", hasPendingInteraction: true });
     s.host.interactions.set(blocked, [
       pendingInteraction(blocked, "int_1", "secrets request: UNITY_TOKEN"),
@@ -1419,10 +1399,10 @@ describe("bb captain status", () => {
     expect(counts).toMatch(/^1 ask · 1 blocked · 1 stalled · 1 working · cursor c_[0-9a-z]+$/u);
     expect(rows).toEqual([
       `a1  ask  ${T1}  Pick an account  20m`,
-      `BBPLUGINS-3  blocked  ${s.blocked}  Implement  secrets request: UNITY_TOKEN · in_progress  1h`,
+      `BBP-3  blocked  ${s.blocked}  Implement  secrets request: UNITY_TOKEN · in_progress  1h`,
       `${T2}  stalled  ${s.stalled}  Implement  idle, no report since it fell due · in_progress  1h`,
     ]);
-    s.host.report(T2, s.stalled);
+    await report(s.host, T2, s.stalled);
     await s.review(T1, "passed", "--head", "abc");
     const body = await s.statusJson(["--all"]);
     expect(body.counts).toMatchObject({
@@ -1435,7 +1415,7 @@ describe("bb captain status", () => {
     });
     expect(body.rows.map((r) => [r.id, r.state, r.thread])).toEqual([
       ["a1", "ask", null],
-      ["BBPLUGINS-3", "blocked", expect.any(String)],
+      ["BBP-3", "blocked", expect.any(String)],
       [T1, "ready", null],
       [T1, "working", s.working],
       [T2, "idle", s.stalled],
@@ -1461,13 +1441,13 @@ describe("bb captain status", () => {
     const s = await busyCaptain();
     const { cursor } = await s.statusJson();
     s.host.setNow(s.host.now() + 60_000);
-    s.host.report(T1, s.working, "Final: done");
+    await report(s.host, T1, s.working);
     const since = await s.statusJson(["--since", cursor]);
     const unchanged = await s.statusJson(["--since", since.cursor]);
     await s.asFail(["status", "--since", "yesterday"]);
     const ids = (b: typeof since) => b.rows.map((r) => `${r.id} ${r.state}`);
-    expect(ids(since)).toEqual(["BBPLUGINS-3 blocked", `${T2} stalled`, `${T1} working`]);
-    expect(ids(unchanged)).toEqual(["BBPLUGINS-3 blocked", `${T2} stalled`]);
+    expect(ids(since)).toEqual(["BBP-3 blocked", `${T2} stalled`, `${T1} working`]);
+    expect(ids(unchanged)).toEqual(["BBP-3 blocked", `${T2} stalled`]);
   });
 });
 

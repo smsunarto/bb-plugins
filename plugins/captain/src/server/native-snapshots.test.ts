@@ -3,7 +3,7 @@ import { TasksError } from "./tasks-client.ts";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, vi } from "vitest";
-import { captainSession, crewSpawns, seedIssueThread } from "../../test/test-host.ts";
+import { crewSpawns, seedIssueThread } from "../../test/test-host.ts";
 import {
   otherScope,
   refusal,
@@ -17,7 +17,6 @@ import { buildReviewLink } from "../contract/ship.ts";
 import { linearUrl } from "../contract/task-url.ts";
 import { retryReports } from "./reports.ts";
 import { encodeCursor } from "./status.ts";
-import { issuesTables } from "./store/issues.ts";
 
 const setup = (opts = {}) => v2Session({ clearCalls: true, ...opts });
 
@@ -187,7 +186,7 @@ test("reject unsafe Linear URLs and never fabricate missing native review links"
 test("without a Linear attachment the local thread retains its parent, verdict and report times", async () => {
   const { v2, dispatch, ok, store, captainId, host } = await setup();
   const thread = await dispatch("BBP-4");
-  const read = () => host.server.issues.read([thread], undefined, undefined, captainId);
+  const read = () => host.server.issues.read([thread], captainId);
   const time = Date.UTC(2031, 0, 1);
   const stamp = (n: number) => new Date(time + n).toISOString();
   Object.assign(
@@ -274,20 +273,6 @@ test("issue and reply files reach the seed and task show once each by UUID", asy
   expect(v2.callsOf("v2ListAttachments")).toHaveLength(1);
 });
 
-test("legacy delivery must drain before native mode; no legacy carry after drain", async () => {
-  const { host } = await captainSession();
-  const db = host.bb.storage.database();
-  db.exec(
-    "INSERT INTO crew_reports(thread_id,task_id,task_key,comment_id,notify,created_at,delivery_state) VALUES('thr_old','old','OLD-1','comment',1,1,'pending')",
-  );
-  expect(() => issuesTables(db, true)).toThrow(/Drain pending/u);
-  db.exec("UPDATE crew_reports SET delivery_state='delivered' WHERE comment_id='comment'");
-  expect(() => issuesTables(db, true)).not.toThrow();
-  const s = await setup();
-  await s.host.server.issues.carryCrew(["thr_old"], s.captainId);
-  expect(s.v2.calls).toEqual([]);
-});
-
 test("a stale partial snapshot displays available facts without dropping local bindings", async () => {
   const { host, v2, dispatch, captainId, snapshots, scope, store } = await setup();
   const thread = await dispatch("BBP-3");
@@ -300,9 +285,7 @@ test("a stale partial snapshot displays available facts without dropping local b
     truncated: true,
     items: [{ id: uuid(3) }],
   });
-  expect(await host.server.issues.read([thread], undefined, undefined, captainId)).toMatchObject([
-    { threadId: thread },
-  ]);
+  expect(await host.server.issues.read([thread], captainId)).toMatchObject([{ threadId: thread }]);
   expect(store.issueThreadsOf([thread])).toEqual(before);
 });
 
@@ -385,9 +368,7 @@ test("repeated reads share overflow parent", async () => {
   await watchRpc(async () => {
     v2.calls = [];
     for (let i = 0; i < 3; i++)
-      expect(
-        (await host.server.issues.read([thread], undefined, undefined, captainId))[0]?.parentTask,
-      ).toBeTruthy();
+      expect((await host.server.issues.read([thread], captainId))[0]?.parentTask).toBeTruthy();
     expect(v2.calls).not.toContain("v2ListTeams");
     expect(v2.calls).not.toContain("v2GetStateMap");
     expect(v2.callsOf("v2GetTask")).toHaveLength(1);
@@ -651,7 +632,7 @@ test("unwatched issues.read batches missing bindings in chunks of 50 without get
   }
   v2.links = [];
   v2.calls = [];
-  const rows = await host.server.issues.read(threadIds, undefined, undefined, captainId);
+  const rows = await host.server.issues.read(threadIds, captainId);
   expect(rows).toHaveLength(60);
   expect(v2.callsOf("v2GetTask")).toHaveLength(0);
   expect(v2.callsOf("v2ListTasks")).toHaveLength(2);
@@ -659,7 +640,7 @@ test("unwatched issues.read batches missing bindings in chunks of 50 without get
   // Warming degrades cleanly without hammering v2GetTask.
   v2.calls = [];
   v2.fail("v2ListTasks", "warming");
-  const warmingRows = await host.server.issues.read(threadIds, undefined, undefined, captainId);
+  const warmingRows = await host.server.issues.read(threadIds, captainId);
   expect(warmingRows).toEqual([]);
   expect(v2.callsOf("v2GetTask")).toHaveLength(0);
 });

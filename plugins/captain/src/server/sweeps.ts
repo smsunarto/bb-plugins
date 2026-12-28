@@ -100,7 +100,7 @@ async function workCanLag(deps: SweepDeps, captainId: string, signal: AbortSigna
       ...deps.store.crewRolesOf(captainId).map((crew) => crew.threadId),
     ]),
   ];
-  const rows = await deps.issues.read(ids, undefined, signal, captainId);
+  const rows = await deps.issues.read(ids, captainId, signal);
   requireAllRead(deps, captainId, ids, rows);
   return rows.some((row) => !finished(row));
 }

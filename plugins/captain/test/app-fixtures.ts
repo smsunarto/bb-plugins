@@ -51,6 +51,12 @@ export const EMPTY_DRIVE = {
   folder: null as string | null,
 };
 
+/** A task's page in Linear, which every task of a live Captain has. */
+export const issueUrl = (key: string) => `https://linear.app/example/issue/${key}`;
+/** Where a click on that page's link goes: the Linear app, on a desktop. */
+export const issueAppUrl = (key: string) => `linear://linear.app/example/issue/${key}`;
+export const issueTitle = (key: string) => `Open ${key} in Linear app (Ctrl-click for web)`;
+
 export const makeAsk = (o: Partial<AskItem> = {}): AskItem => ({
   kind: "ask",
   key: `ask:${o.id ?? "a1"}`,
@@ -60,6 +66,7 @@ export const makeAsk = (o: Partial<AskItem> = {}): AskItem => ({
   detail: "Builds re-download deps. Redis is shared.",
   options: ["Redis", "SQLite"],
   task: "PLUG-8",
+  taskUrl: issueUrl(o.task ?? "PLUG-8"),
   since: Date.now() - 40 * 60_000,
   answer: null,
   ...BASE_QUEUE,
@@ -79,6 +86,7 @@ export function makeNote(o: Partial<NoteItem> = {}): NoteItem {
     text: "Captain posted an update",
     detail: "",
     task: null,
+    ...(o.task ? { taskUrl: issueUrl(o.task) } : {}),
     since,
     messageSeq: null,
     captainProjectId: "proj_cap",
@@ -161,6 +169,7 @@ export const makeTaskItem = (o: Partial<CaptainTaskItem> = {}): CaptainTaskItem 
   ready: false,
   crew: makeCrew("idle", "Implement", "thr_crew1"),
   updatedAt: Date.now() - 3 * 86_400_000,
+  taskUrl: issueUrl(o.key ?? "GAME-5"),
   ...o,
 });
 

@@ -29,7 +29,7 @@ test("current Review report only, with evidence and a pushed head on the right P
   await s.untouched();
   s.live.pr = true;
   s.live.repo = "org/b";
-  expect((await s.pass(token, true)).stderr).toContain("mismatched repo");
+  expect((await s.pass(token, true)).stderr).toContain("PR repo disagrees");
   await s.untouched();
   s.live.repo = "org/a";
   expectCliOk(await s.pass(token));
@@ -273,7 +273,7 @@ test("a local pass promotes once when the reviewed commits reach a draft PR", as
   expectCliOk(await s.pass(token, true));
   expect(s.store().asksOf(s.captainId)).toHaveLength(1);
   expect(s.store().ask("a1")?.head).toBe(local.currentSha);
-  writeDrive(s.host, s.captainId, "repos/BBPLUGINS.md", "Repo: org/b");
+  writeDrive(s.host, s.captainId, "repos/BBP.md", "Repo: org/b");
   s.live.repo = "org/b";
   expect((await s.pass(token, true)).stderr).toContain("mismatched repo");
 });
@@ -341,9 +341,9 @@ test("direct ship works on the pushed crew branch without a PR", async () => {
   expectCliOk(await s.pass(await s.report(), true));
 });
 test("no-code closure and justified skip remain separate", async () => {
-  const s = await captainSession({ tasks: [key, "BBPLUGINS-2"] });
+  const s = await captainSession({ tasks: [key, "BBP-2"] });
   expectCliOk(await s.as(["task", "status", key, "done"]));
-  const skip = ["verdict", "BBPLUGINS-2", "review", "skipped"];
+  const skip = ["verdict", "BBP-2", "review", "skipped"];
   expect((await s.as(skip)).exitCode).toBe(1);
   expectCliOk(await s.as([...skip, "--reason", "docs"]));
   expect(s.host.server.store.asksOf(s.captainId)).toHaveLength(0);
@@ -351,7 +351,7 @@ test("no-code closure and justified skip remain separate", async () => {
 
 test("standalone Review persists its explicit target and requires a current report after a same-head recheck", async () => {
   const s = await captainSession({ tasks: [key] });
-  writeDrive(s.host, s.captainId, "repos/BBPLUGINS.md", "Repo: org/a");
+  writeDrive(s.host, s.captainId, "repos/BBP.md", "Repo: org/a");
   const id = await s.dispatch(key, "Review", ["--base-branch", "topic", "--baseline", "main"]);
   const task = s.host.tasks.tasks[0]!;
   const store = s.host.server.store;
@@ -386,7 +386,7 @@ test("a missing round cannot pass and a skipped ship must still match the PR", a
       }),
     }),
   });
-  writeDrive(s.host, s.captainId, "repos/BBPLUGINS.md", "Repo: org/a");
+  writeDrive(s.host, s.captainId, "repos/BBP.md", "Repo: org/a");
   expect((await s.as(["verdict", key, "review", "passed", "--head", H1])).stderr).toContain(
     "missing review round",
   );
@@ -457,7 +457,7 @@ test("only a fresh user decision reopens final Review on the original task", asy
     agent = open(),
     stale = open(),
     hold = open(),
-    other = open("BBPLUGINS-2"),
+    other = open("BBP-2"),
     foreign = open(key, "other-captain");
   store.dismissAsk(dismissed, at);
   store.answerAsk(agent, "Fix & check", "captain", at);

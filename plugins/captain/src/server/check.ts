@@ -10,7 +10,6 @@ import {
   steer,
   type CrewMetadata,
   type ListedThread,
-  recordCrewTasks,
   readInteractions,
 } from "./crew.ts";
 import { errorMessage, httpStatus, mapLimit, sleep, withDeadline } from "./deadline.ts";
@@ -19,7 +18,7 @@ import type { Fallback } from "./store.ts";
 import { sendPush } from "./push.ts";
 import { pendingChanges, type InstructionChange } from "./served.ts";
 import type { Captain } from "./registry.ts";
-import { ROLE_SPECS, roleOfPreset } from "./roles.ts";
+import { ROLE_SPECS } from "./roles.ts";
 import { isNeverAttachedCrew, RECONCILE_BUDGET_MS, reconcileCrew } from "./spawn.ts";
 import { crewTag } from "../contract/rpc.ts";
 import { age, eligibleStall } from "./status.ts";
@@ -37,9 +36,8 @@ import { pushReportUndeliverable, retryReports } from "./reports.ts";
  *
  * Per Captain a pass costs one `threads.list` of its children, plus one crew
  * read (`issues.ts`) over only the idle children and those with no role row; no
- * interactions or PR reads. Unseen active links get one batched Tasks read
- * in v1, then bounded thread lookups for any still active in either mode. A failed crew thread adds the
- * reads `fallback.ts` needs to judge and restart it, once per failure.
+ * interactions or PR reads. Unseen active links get
+ * bounded thread lookups. A failed crew thread adds the reads `fallback.ts` needs to judge and restart it, once per failure.
  *
  * The service's signal reaches every read and deadline, so a reload ends a
  * pass at once instead of after its slowest read, and nothing is written
@@ -164,7 +162,7 @@ export function createCheck(deps: CheckDeps, options: CheckOptions = {}) {
     // Retry the wakes of `bb captain report` reports a send missed. A report
     // that turns undeliverable pushes from its settle, whatever its crew is doing.
     const recovery =
-      deps.tasks.recoverWrites && deps.store.pendingIntents().length
+      deps.store.pendingIntents().length > 0
         ? withDeadline(deps.tasks.recoverWrites, 10_000, signal).catch((error: unknown) => {
             if (!signal?.aborted) deps.bb.log.warn("write recovery paused: " + errorMessage(error));
           })
@@ -224,7 +222,7 @@ export function createCheck(deps: CheckDeps, options: CheckOptions = {}) {
       await retryReports(deps, signal);
     }
     const busy =
-      (deps.store.native && deps.store.pendingIntents().length > 0) ||
+      deps.store.pendingIntents().length > 0 ||
       deps.store.heldComments().some((c) => c.attempts < ANSWER_MAX_ATTEMPTS) ||
       skipped.length > 0 ||
       outcomes.some((outcome) => outcome.crew > 0) ||
@@ -318,7 +316,7 @@ const readPassSnapshot = (
 ): Promise<CrewRow[] | null> =>
   snapshotIds.length === 0
     ? Promise.resolve([])
-    : deps.issues.read(snapshotIds, undefined, signal, captainId).catch((error: unknown) => {
+    : deps.issues.read(snapshotIds, captainId, signal).catch((error: unknown) => {
         if (signal.aborted || requiredForStalls) throw error;
         deps.bb.log.warn(`crew snapshot for ${captainId} skipped: ${errorMessage(error)}`);
         return null;
@@ -449,17 +447,8 @@ async function reconcileIssueThreads(deps: CheckDeps, seen: Set<string>, signal?
   const { store, bb } = deps;
   const staleIds = store.activeIssueThreadIds().filter((id) => !seen.has(id));
   if (!staleIds.length) return;
-  if (!store.native)
-    await withDeadline((s) => deps.issues.carryCrew(staleIds, undefined, s), 10_000, signal).catch(
-      (error: unknown) => {
-        signal?.throwIfAborted();
-        bb.log.warn("crew snapshot reconciliation failed: " + errorMessage(error));
-      },
-    );
-  signal?.throwIfAborted();
-  const active = new Set(store.activeIssueThreadIds());
   await mapLimit(
-    staleIds.filter((id) => active.has(id)),
+    staleIds,
     4,
     async (threadId) => {
       const version = deps.issues.lifecycleVersion(threadId);
@@ -581,8 +570,6 @@ async function checkCaptain(
   signal.throwIfAborted();
 
   const rows = sharedRows ?? [];
-  if (!deps.store.native && rows.length > 0 && needRows.length > 0)
-    backfillRoles(deps, captain, needRows, rows);
   recordCommandWaits(deps, threads, now);
   await wakeForStalls(deps, captain, collectStalls(deps, threads, rows, metaByThread, now), now);
   signal.throwIfAborted();
@@ -707,37 +694,6 @@ function forgetMissing(deps: CheckDeps, threadId: string): void {
 /** bb's HTTP 409: the thread cannot take a message now for a reason a quick retry does not fix. */
 export const isRefused = (error: unknown): boolean => httpStatus(error) === 409;
 
-/** A child with no role row gets one from its Tasks preset, owing a report since it was created. */
-function backfillRoles(
-  deps: CheckDeps,
-  captain: Captain,
-  threads: readonly ListedThread[],
-  rows: readonly CrewRow[],
-): void {
-  // Attachment and adoption can change roles while the Tasks snapshot is in flight.
-  const roles = deps.store.crewRolesFor(threads.map((thread) => thread.id));
-  for (const thread of threads) {
-    // A row whose role was retired is kept as it is, not backfilled again.
-    if (roles.has(thread.id)) continue;
-    const own = rows
-      .filter((row) => row.threadId === thread.id)
-      .sort((a, b) => b.attachedAt.localeCompare(a.attachedAt));
-    const role = own[0] ? roleOfPreset(own[0].presetName) : null;
-    if (role === null) continue;
-    const wrote = deps.store.backfillCrewRole({
-      threadId: thread.id,
-      captainId: captain.threadId,
-      role,
-      reportDueSince: thread.createdAt,
-      contractSent: true,
-      attachedAt: thread.createdAt,
-    });
-    // Crew attached outside dispatch: its tasks are this Captain's, as a dispatch's are.
-    // A pending adoption records its task itself once the attach succeeds.
-    if (wrote) recordCrewTasks(deps, captain.threadId, own);
-  }
-}
-
 /** Start the background-command allowance when a pass first sees it; forget it once the thread moves. */
 function recordCommandWaits(deps: CheckDeps, threads: readonly ListedThread[], now: number): void {
   const roles = deps.store.crewRolesFor(threads.map((thread) => thread.id));
@@ -840,12 +796,11 @@ async function retryAnswers(deps: CheckDeps, signal: AbortSignal | undefined): P
 
 export { withDeadline };
 
-// A cold native answer still needs issue discovery after the warning threshold.
+// A cold answer still needs issue discovery after the warning threshold.
 // Once reserved, the journal alone retries it, including after a restart.
 async function retryHeldComments(deps: CheckDeps, signal?: AbortSignal) {
   for (const { id, attempts } of deps.store.heldComments()) {
-    if (!deps.store.native && attempts >= ANSWER_MAX_ATTEMPTS) continue;
-    if (deps.store.native && deps.store.ownsAnswer(id)) {
+    if (deps.store.ownsAnswer(id)) {
       deps.store.finishComment(id);
       continue;
     }
@@ -854,9 +809,8 @@ async function retryHeldComments(deps: CheckDeps, signal?: AbortSignal) {
     const captain = ask?.answer ? deps.registry.get(ask.captainId) : null;
     if (
       !ask?.answer ||
-      (captain &&
-        !(await postAnsweredComment(deps, captain, ask, ask.answer, ask.feedback, true))) ||
-      (deps.store.native && deps.store.ownsAnswer(id))
+      (captain && !(await postAnsweredComment(deps, captain, ask, ask.answer, ask.feedback))) ||
+      deps.store.ownsAnswer(id)
     )
       deps.store.finishComment(id);
     else if (deps.store.holdsComment(id) && attempts < ANSWER_MAX_ATTEMPTS)

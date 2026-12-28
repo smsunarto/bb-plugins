@@ -9,12 +9,11 @@ import { NOTICE, type CrewReport, type OwnedReport, type ReportDelivery } from "
 
 /**
  * The wake of a report posted with `bb captain report`, sent by Captain
- * itself. It extends the wake Tasks sends for `bb tasks comment
- * --notify-parent`: the same line plus an exact report token, sent into the Captain thread as the crew
- * thread with `steer-if-active`, and the same attempt cap and backoff before
- * the report turns `undeliverable`. The difference is that the Captain it wakes
- * is the one the report was posted for, found when the report is posted, not
- * the reporter's bb parent read at each attempt.
+ * itself: one line with an exact report token, sent into the Captain thread as
+ * the crew thread with `steer-if-active`, tried again with a backoff until an
+ * attempt cap turns the report `undeliverable`. The Captain it wakes is the one
+ * the report was posted for, found when the report is posted, not the
+ * reporter's bb parent read at each attempt.
  *
  * Each send first claims its turn in `crew_reports` by moving the report's
  * `next_attempt_at` on, so the command's own send and the background check's

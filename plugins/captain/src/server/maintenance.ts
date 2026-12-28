@@ -82,7 +82,6 @@ export function maintenanceTables(db: Database) {
   return {
     maintenance,
     ...decisionStore(db, maintenance),
-    guardedCount: () => active,
     requireNotArchiving,
     async withArchive<T>(id: string, work: () => Promise<T>) {
       requireNotArchiving(id);
@@ -144,7 +143,8 @@ export function maintenanceTables(db: Database) {
     holdComment: (id: string) => run("INSERT OR IGNORE INTO held_answer_comments VALUES(?)", [id]),
     finishComment: (id: string) => run("DELETE FROM held_answer_comments WHERE id=?", [id]),
     setMaintenance(enabled: boolean, actor: string, at: number, reason: string | null) {
-      if (enabled && maintenance().enabled) return;
+      // `at` names the period that ends: recovery sends one reminder for each.
+      if (enabled === maintenance().enabled) return;
       if (enabled && active)
         refuseWith("Captain work is in flight", "retry maintenance on after it settles");
       run("UPDATE captain_maintenance SET enabled=?, actor=?, at=?, reason=?", [
@@ -170,7 +170,7 @@ export function maintenanceTables(db: Database) {
 }
 
 function decisionStore(db: Database, maintenance: () => { enabled: boolean }) {
-  const { run, get, all } = sqlOps(db);
+  const { run, all } = sqlOps(db);
   return {
     decisions: (now: number, recentOnly = false) =>
       all<RecoveryDecision>(
@@ -199,12 +199,6 @@ function decisionStore(db: Database, maintenance: () => { enabled: boolean }) {
         if (expiresAt <= now) refuseWith("Decision expired", "open a fresh decision");
         if (expiresAt - now > 86400000)
           refuseWith("Expiry exceeds 24 hours", "use a shorter decision window");
-        if (
-          action === "rollback" &&
-          answer !== "rejected" &&
-          get("SELECT 1 FROM cutover_state WHERE rollback_closed_at IS NOT NULL")
-        )
-          refuseWith("Rollback window closed", "follow the recovery runbook");
         if (answer === "open")
           run(
             "INSERT INTO maintenance_decisions(id,incident,action,head,expiresAt) VALUES(?,?,?,?,?)",
@@ -226,31 +220,18 @@ function decisionStore(db: Database, maintenance: () => { enabled: boolean }) {
   };
 }
 
-export function maintenanceStatus({ store, now, tasksMode }: CommandDeps): MaintenanceStatus {
+export function maintenanceStatus({ store, now }: CommandDeps): MaintenanceStatus {
   const freeze = store.maintenance();
-  const c = store.cutover;
-  const state = c.state();
+  const { recovery } = store;
   const pending = {
-    ...c.pendingRecovery(),
-    missedSchedules: c.missedSchedules(freeze.enabled ? freeze.at : null).length,
+    ...recovery.pending(),
+    missedSchedules: recovery.missedSchedules().length,
   };
-  const rollback = state.rollback_closed_at === null ? "local-unclosed" : "closed";
-  const phase = c.busy()
-    ? "busy"
-    : incomplete(state, tasksMode)
-      ? "incomplete"
-      : freeze.enabled
-        ? "frozen"
-        : "idle";
+  const phase = recovery.busy() ? "busy" : freeze.enabled ? "frozen" : "idle";
   return {
     ...freeze,
     pending,
-    rollback,
-    stage: `${phase} · ${state.phase} (${state.tasksMode}) · ${pending.reports} reports, ${pending.answers} answers, ${pending.recoveries} recoveries, ${pending.missedSchedules} missed schedules pending`,
-    warning:
-      rollback === "closed"
-        ? "Rollback window closed."
-        : "Local state cannot prove external Linear or wrapper rollback safety.",
+    stage: `${phase} · ${pending.reports} reports, ${pending.answers} answers, ${pending.recoveries} recoveries, ${pending.missedSchedules} missed schedules pending`,
     blocked: freeze.enabled
       ? "Task mutations, review, ship, dispatch, ask, tell, verdict, report, milestone and frozen RPCs"
       : "None",
@@ -258,16 +239,6 @@ export function maintenanceStatus({ store, now, tasksMode }: CommandDeps): Maint
       "Operators can act via CLI or banner without a wake. Captains can use bb captain post --kind blocker. Recovery decisions never authorize review or ship.",
     decisions: store.decisions(now(), true),
   };
-}
-function incomplete(
-  state: ReturnType<CommandDeps["store"]["cutover"]["state"]>,
-  mode: CommandDeps["tasksMode"],
-) {
-  return (
-    ["applying", "reverting"].includes(state.phase) ||
-    (state.phase === "applied" && state.tasksMode === "v1") ||
-    (state.phase !== "initial" && state.tasksMode !== mode)
-  );
 }
 export function recordRecovery(
   deps: CommandDeps,
@@ -296,7 +267,7 @@ export function decisionCommand(deps: CommandDeps, verb: "open" | "approve" | "r
       json: JSON_OPTION,
       id: { type: "string", description: "Decision ID for answers" },
       incident: { type: "string", description: "Incident key" },
-      action: { type: "string", description: "resume-cutover or rollback" },
+      action: { type: "string", description: "resume-cutover" },
       head: { type: "string", description: "Full lowercase Git SHA" },
       expires: { type: "string", description: "Expiry in Unix milliseconds, within 24 hours" },
     },
@@ -320,7 +291,7 @@ export function decisionCommand(deps: CommandDeps, verb: "open" | "approve" | "r
         if (!parsed.success)
           refuseWith(
             "Invalid recovery scope",
-            "supply --incident KEY --action resume-cutover|rollback --head SHA40 --expires UNIX_MS",
+            "supply --incident KEY --action resume-cutover --head SHA40 --expires UNIX_MS",
           );
         const id = verb === "open" ? randomUUID() : o.id;
         if (!id) refuseWith("Missing decision ID", "pass --id");
@@ -343,10 +314,8 @@ export function maintenanceCommand(deps: CommandDeps, action: "on" | "off" | "st
     run(input, ctx) {
       return guard("captain maintenance", input.options.json, async () => {
         if (action !== "status") {
-          const cutover = deps.store.cutover;
-          const state = cutover.state();
-          if (cutover.busy() || (action === "off" && incomplete(state, deps.tasksMode)))
-            refuseWith("migration incomplete", "finish migration and reload the selected mode");
+          if (deps.store.recovery.busy())
+            refuseWith("recovery in progress", "retry when bb captain maintenance recover ends");
           deps.store.setMaintenance(
             action === "on",
             ctx.threadId ?? userInfo().username,
@@ -365,8 +334,6 @@ export function maintenanceCommand(deps: CommandDeps, action: "on" | "off" | "st
           state.reason,
           "\nBlocked: " + state.blocked,
           "\nRecovery: " + state.stage,
-          "\nRollback: " + state.rollback,
-          state.warning,
           "\n" + state.operator,
           ...state.decisions.map((d) => "\n" + decisionLine(d)),
         ]
@@ -391,7 +358,7 @@ export function dropCommentCommand(deps: CommandDeps) {
           "Only the owning Captain or the operator can drop this comment",
           "check the ask id in bb captain status",
         );
-      if (deps.store.native && deps.store.ownsAnswer(id))
+      if (deps.store.ownsAnswer(id))
         refuseWith(
           "The answer comment has already passed to the write journal",
           "check delivery before retrying",

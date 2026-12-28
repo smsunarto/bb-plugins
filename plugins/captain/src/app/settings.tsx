@@ -35,6 +35,7 @@ type RoleLadder = {
 
 export function CrewModelsSettings() {
   const ladders = useCaptainQuery("ladders", NO_INPUT);
+  const problem = useCaptainQuery("linearProblem", NO_INPUT).data ?? null;
   const save = useCaptainMutation("setLadder", ({ role, rungs }, cache) => {
     cache.update("ladders", NO_INPUT, (current) => ({
       ...current,
@@ -64,14 +65,19 @@ export function CrewModelsSettings() {
     >
       <p data-captain-prose="" className="max-w-prose text-sm text-muted-foreground">
         Crew start on the first rung that can start now: Claude Code and Codex rungs need a ready
-        Account Pooler account, and every rung's provider must be available and take the role
-        preset's permission mode. A crew thread that hits a rate limit or quota before it reports
-        restarts on the next rung.
+        Account Pooler account, and every rung's provider must be available and take the role's
+        permission mode. A crew thread that hits a rate limit or quota before it reports restarts on
+        the next rung.
       </p>
+      {problem === null ? null : (
+        <ErrorAlert role="alert" descriptionClassName="wrap-anywhere">
+          {problem.reason}. To go on: {problem.fix}.
+        </ErrorAlert>
+      )}
       {ladders.data === undefined ? (
         ladders.error === null ? (
           LADDER_ROLES.map((role) => <RoleSkeleton key={role} />)
-        ) : (
+        ) : problem !== null ? null : (
           <ErrorAlert descriptionClassName="">
             Ladders not loaded: {ladders.error.message}
           </ErrorAlert>

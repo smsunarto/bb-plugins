@@ -15,7 +15,11 @@ const ANTIGRAVITY: Rung = {
   reasoningLevel: "high",
 };
 
-function render(implement: Rung[], delay?: Promise<void>) {
+function render(
+  implement: Rung[],
+  delay?: Promise<void>,
+  problem: { reason: string; fix: string } | null = null,
+) {
   const saved: { role: string; rungs: Rung[] | null }[] = [];
   let rungs = implement;
   const ladder = () => ({
@@ -31,6 +35,7 @@ function render(implement: Rung[], delay?: Promise<void>) {
     {
       rpc: {
         ladders: ladder,
+        linearProblem: () => problem,
         setLadder: async (input: { role: string; rungs: Rung[] | null }) => {
           saved.push(input);
           await delay;
@@ -93,4 +98,22 @@ test("a delayed Apply cannot discard the next edit", async () => {
   await waitFor(() =>
     expect(saved.map((s) => s.rungs?.[0]?.model)).toEqual(["model-one", "model-two"]),
   );
+});
+
+test("without Linear the section says what is missing and how to connect, and with it says nothing", async () => {
+  const { slot } = render([ANTIGRAVITY], undefined, {
+    reason: "Captain keeps tasks in Linear, and Linear grants bb no team",
+    fix: "run bb linear install and allow at least one team",
+  });
+  const alert = await slot.findByRole("alert");
+  U.hasText(
+    alert,
+    "Linear grants bb no team. To go on: run bb linear install and allow at least one team.",
+  );
+  await slot.findByRole("region", { name: "Implement ladder" });
+  cleanup();
+
+  const connected = render([ANTIGRAVITY]);
+  await connected.slot.findByRole("region", { name: "Implement ladder" });
+  expect(connected.slot.queryByRole("alert")).toBeNull();
 });

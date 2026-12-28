@@ -18,18 +18,19 @@ import type { TasksClient, TasksTask } from "../tasks-client.ts";
 
 export type CommandDeps = {
   obligationOverdueMs?: number;
-  tasksMode?: "v1" | "v2";
-  native?: import("../native-bindings.ts").Bindings;
-  client?: import("../tasks-v2.ts").TasksClientV2;
+  /** Which Linear team each repo's tasks are in, and whether bb may still use it. */
+  native: import("../native-bindings.ts").Bindings;
+  /** The raw Linear reads behind `tasks`. */
+  client: import("../tasks-v2.ts").TasksClientV2;
   bb: BbPluginApi;
   registry: Registry;
   store: Store;
   /** The banner's notes: answers, results and blockers from `bb captain post`. */
   notes: Notes;
   drive: Drive;
-  /** `scott-tasks` RPC client (projects, tasks, status, comments, PR links, presets, attachments). */
+  /** The Captains' tasks in Linear: projects, tasks, status, comments, PR links, attachments. */
   tasks: TasksClient;
-  /** Captain's crew bindings, verdicts and reports, synced from Tasks on each crew read. */
+  /** Captain's crew bindings, verdicts and reports, synced from Linear on each crew read. */
   issues: Issues;
   files: InstructionFiles;
   now: () => number;
@@ -65,7 +66,7 @@ export const CAPTAIN_JSON_OPTIONS = {
 export const ISSUE_OPTION = {
   type: "string",
   placeholder: "uuid",
-  description: "Use this exact native issue UUID",
+  description: "Use this exact Linear issue UUID",
 } as const;
 export function batchTargets(keys: string[] | undefined, issue: string | undefined) {
   if (

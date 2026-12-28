@@ -1,5 +1,4 @@
 import { z } from "zod";
-import type { TasksPreset } from "./tasks-client.ts";
 
 /**
  * A role is one row: its execution defaults, its contract file, and the skills
@@ -13,7 +12,15 @@ export const permissionModeSchema = z.enum(["accept-edits", "auto", "full"]);
 export const environmentKindSchema = z.enum(["project-default", "new-worktree"]);
 export type PermissionMode = z.infer<typeof permissionModeSchema>;
 export type EnvironmentKind = z.infer<typeof environmentKindSchema>;
-export type RoleSource = Omit<TasksPreset, "id"> & { localRole?: Role };
+/** One role's execution settings as saved in Captain. */
+export type RoleSource = {
+  role: Role;
+  permissionMode?: string;
+  environmentKind?: string;
+  baseBranch?: string | null;
+  machineId?: string | null;
+  instructions?: string;
+};
 
 /** Execution defaults a dispatchable role uses when spawning a crew thread. */
 export type PresetSpec = {
@@ -27,14 +34,10 @@ export type PresetSpec = {
 
 /**
  * Resolved execution settings for one role/rung spawn: permission mode,
- * workspace kind, optional pinned machine/base branch, and optional preset
- * instructions. Saved Captain settings take precedence over the v1
- * template, legacy rung preset and built-in defaults.
+ * workspace kind, optional pinned machine/base branch, and optional
+ * instructions. Saved Captain settings take precedence over built-in defaults.
  */
 export type RoleExecutionDefaults = {
-  presetName: string;
-  /** Present when the operator must edit Captain settings instead of Tasks. */
-  localRole?: Role;
   permissionMode: PermissionMode;
   environmentKind: EnvironmentKind;
   baseBranch: string | null;
@@ -49,30 +52,21 @@ function nonBlank(value: string | null | undefined): string | null {
 }
 
 /**
- * Resolve a role's execution defaults from `ROLE_SPECS`, overlaid with any
- * matching Tasks role preset (`Implement`, `Review`) so user edits to machine,
- * permission mode, workspace kind, base branch, or instructions keep taking
- * effect. When the template row is absent, a legacy `Captain <Role> · N` row
- * is used as a whole; fields are never mixed between the two, and blank
- * strings normalize to `null`.
+ * Resolve a role's execution defaults from `ROLE_SPECS`, overlaid with its
+ * saved settings, so edits to machine, permission mode, workspace kind, base
+ * branch, or instructions take effect. Blank strings normalize to `null`.
  */
 export function resolveRoleDefaults(
   role: Role,
-  presets: readonly RoleSource[] | null,
-  rungPreset?: string,
+  saved: readonly RoleSource[] | null,
 ): RoleExecutionDefaults {
   const spec = ROLE_SPECS[role].preset;
-  const find = (name: string) =>
-    presets?.find((preset) => preset.name.toLowerCase() === name.toLowerCase());
-  const template = find(spec.name);
-  const source = template ?? (rungPreset === undefined ? undefined : find(rungPreset));
+  const source = saved?.find((entry) => entry.role === role);
   const permissionMode =
     permissionModeSchema.safeParse(source?.permissionMode).data ?? spec.permissionMode;
   const environmentKind =
     environmentKindSchema.safeParse(source?.environmentKind).data ?? spec.environmentKind;
   return {
-    presetName: spec.name,
-    localRole: source?.localRole,
     permissionMode,
     environmentKind,
     baseBranch: nonBlank(source?.baseBranch),
@@ -86,7 +80,7 @@ type RoleSpec = {
   /** `instructions/<contract>.md`. */
   contract: string;
   skills: readonly string[];
-  /** Created by `bb captain new` when missing. */
+  /** The settings a crew thread in this role starts with. */
   preset: PresetSpec;
 };
 
@@ -134,8 +128,8 @@ export const CAPTAIN_SKILLS: readonly string[] = [
 ];
 
 /**
- * The role a Tasks preset name stands for: one of the roles' shared presets,
- * or a Captain-owned ladder rung of one, such as `Captain Review · 2`.
+ * The role the preset name on an issue's thread link stands for: a role's own
+ * name, or a ladder rung of it, such as `Captain Review · 2`.
  */
 export function roleOfPreset(presetName: string): Role | null {
   const wanted = presetName
@@ -222,5 +216,3 @@ export function parseDispatchRoles(roleNames: readonly string[]): {
   }
   return { roles, blockers };
 }
-
-export const V1_PRESETS: readonly PresetSpec[] = ROLES.map((role) => ROLE_SPECS[role].preset);

@@ -71,7 +71,7 @@ export function postCommand(deps: CommandDeps) {
     run(input, ctx) {
       return runCaptainCommand(deps, "captain post", ctx, input.options, async ({ captain }) => {
         const task =
-          deps.native && (input.options.task !== undefined || input.options.issue !== undefined)
+          input.options.task !== undefined || input.options.issue !== undefined
             ? await requireTask(deps, captain, input.options.task ?? "", input.options.issue)
             : null;
         const action = await parseScopedAction(
@@ -96,21 +96,13 @@ export function postCommand(deps: CommandDeps) {
         const { note, state } = postNote(deps, captain.threadId, {
           kind: input.options.kind as NoteKind,
           text: input.positionals.text,
-          taskKey: task?.key ?? input.options.task ?? null,
+          taskKey: task?.key ?? null,
           issueId: task?.id ?? null,
           detail,
           ...action,
         });
         if (state !== "exists")
-          await recordOutcome(
-            deps,
-            captain.threadId,
-            "post",
-            deps.now(),
-            task?.id,
-            undefined,
-            input.options.task,
-          );
+          await recordOutcome(deps, captain.threadId, "post", deps.now(), task?.id);
         return render([noteCliItem(note, state)], input.options.json);
       });
     },

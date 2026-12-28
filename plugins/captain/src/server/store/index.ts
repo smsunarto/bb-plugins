@@ -1,5 +1,5 @@
 import { adoptStrandedRounds, roundsTables } from "./rounds.ts";
-import { cutoverTables } from "./cutover.ts";
+import { recoveryTables } from "./recovery.ts";
 import { journal } from "./journal.ts";
 import { referenceStore } from "./references.ts";
 import { maintenanceTables } from "../maintenance.ts";
@@ -43,7 +43,6 @@ export {
   DETACHED,
   FINAL_DELIVERY,
   type CrewReport,
-  type CrewReportInput,
   type IssueThread,
   type IssueThreadSource,
   type IssueVerdict,
@@ -56,28 +55,26 @@ export { type Cleanup, type RoutineDefaultSeed } from "./routines.ts";
 
 export type Store = ReturnType<typeof openStore>;
 
-export function openStore(bb: Pick<BbPluginApi, "storage">, override?: boolean) {
+export function openStore(bb: Pick<BbPluginApi, "storage">) {
   const db: Database = bb.storage.database();
   bb.storage.migrate(db, migrationsFor(db));
   ensureUnnumberedTables(db);
 
-  const cutover = cutoverTables(db);
-  const native = override ?? cutover.state().tasksMode === "v2";
   const store = {
-    cutover,
+    recovery: recoveryTables(db),
     ...maintenanceTables(db),
     ...journal(db),
-    ...referenceStore(db, native),
-    ...captainsTables(db, native),
+    ...referenceStore(db),
+    ...captainsTables(db),
     ...switchTables(db),
-    ...taskOwnersTables(db, native),
-    ...crewTables(db, native),
-    ...asksTables(db, native),
-    ...noticesTables(db, native),
-    ...issuesTables(db, native),
+    ...taskOwnersTables(db),
+    ...crewTables(db),
+    ...asksTables(db),
+    ...noticesTables(db),
+    ...issuesTables(db),
     ...itemImageTables(db),
-    ...roundsTables(db, native),
-    ...outcomes(db, native),
+    ...roundsTables(db),
+    ...outcomes(db),
     ...routinesTables(db),
   };
   adoptStrandedRounds(db);

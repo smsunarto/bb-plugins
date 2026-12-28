@@ -19,7 +19,6 @@ import {
   briefRemoteSaysDirectShip,
   DIRECT_SHIP_OWNERS,
   DIRECT_SHIP_REPOS,
-  countReviewRounds,
   createShipDataProvider,
   EMPTY_CHECKS,
   isDirectShipRepo,
@@ -41,7 +40,9 @@ import {
   makeShipProvider,
   makeShipSummary,
   openStoredAsk,
+  report,
   seedCrewRole,
+  seedIssueThread,
   writeDrive,
   type CaptainHost,
 } from "../../test/test-host.ts";
@@ -119,13 +120,15 @@ const attachThread = (
 ) => {
   h.addThread({ id, parentThreadId: null, ...thread });
   h.attach(tid, id, label);
-  if (role)
-    seedCrewRole(h.server.store, roleCaptainId ?? thread.parentThreadId!, {
-      threadId: id,
-      role,
-      rung: null,
-      baseBranch: "main",
-    });
+  if (!role) return;
+  const captainId = roleCaptainId ?? thread.parentThreadId!;
+  const taskKey = h.tasks.tasks.find((t) => t.id === tid)!.key;
+  seedIssueThread(h.server.store, captainId, { threadId: id, taskId: tid, taskKey, role });
+  const crew = { captainId, role, rung: null, baseBranch: "main" };
+  seedCrewRole(h.server.store, captainId, { threadId: id, ...crew });
+  h.metadata.set(`${id} captain`, {
+    crew: { ...crew, taskId: tid, taskKey, issueId: tid, issueKey: taskKey },
+  });
 };
 const attachImpl = (h: CaptainHost, cap: string, tid: string, id: string, branch: string) =>
   attachThread(h, tid, id, "Captain Implement · 1", {
@@ -148,7 +151,7 @@ type ShipOpts = {
 };
 async function shipSession(num: string, opts: ShipOpts = {}) {
   const { pr } = opts;
-  const taskKey = `BBPLUGINS-${num}`;
+  const taskKey = `BBP-${num}`;
   const session = await captainSession({
     shipData: makeProvider({
       ...(pr && { readPullRequest: async (_r, n) => (n === pr.number ? pr : null) }),
@@ -157,7 +160,7 @@ async function shipSession(num: string, opts: ShipOpts = {}) {
   });
   const { host, captainId, as } = session;
   const repoFile = opts.repoFile === undefined ? `Repo: ${opts.repo ?? REPO}\n` : opts.repoFile;
-  if (repoFile !== null) writeDrive(host, captainId, "repos/BBPLUGINS.md", repoFile);
+  if (repoFile !== null) writeDrive(host, captainId, "repos/BBP.md", repoFile);
   const task = host.addTask(taskKey, {
     ...(opts.title !== undefined && { title: opts.title }),
     ...(opts.description !== undefined && { description: opts.description }),
@@ -261,25 +264,6 @@ describe("ship-data pure parsers & validators", () => {
     expect(parseBriefTargetBranch("Target branch: `release/v2`\n")).toBe("release/v2");
   });
 
-  test("counts review rounds from Review threads' Final comments or Captain Verdict comments", () => {
-    const rev = new Set(["thr_rev"]);
-    const msg = (body: string, threadId: string) => ({ body, kind: "agent", threadId });
-    const comments = [
-      msg("Final: implemented feature", "thr_impl"),
-      msg("Final: 3 findings", "thr_rev"),
-      msg("Final: 0 findings", "thr_rev"),
-    ];
-    expect(countReviewRounds("passed", rev, comments)).toBe(2);
-    expect(countReviewRounds("skipped", rev, comments)).toBe(0);
-    expect(
-      countReviewRounds("passed", new Set(), [
-        msg("Verdict: review findings at aaa. Fix bug.", "thr_cap"),
-        msg("Verdict: review passed at bbb. Looks good.", "thr_cap"),
-      ]),
-    ).toBe(2);
-    expect(countReviewRounds("passed", new Set(), [])).toBeNull();
-  });
-
   test("summarizes CI check runs and commit statuses and drops non-HTTPS URLs", () => {
     expect(summarizeChecks([], [])).toEqual(EMPTY_CHECKS);
     const run = (name: string, conclusion: string | null, html_url?: string) => ({
@@ -379,10 +363,13 @@ describe("snapshot-only shipReview", () => {
         },
       },
     });
-    attachThread(host, task.id, "thr_impl", "Captain Implement · 1", { parentThreadId: captainId });
-    attachThread(host, task.id, "thr_rev", "Captain Review · 1", { parentThreadId: captainId });
-    host.report("BBPLUGINS-1", "thr_rev", "Final: 2 findings");
-    host.report("BBPLUGINS-1", "thr_rev", "Final: 0 findings");
+    attachImpl(host, captainId, task.id, "thr_impl", "crew/bbp-1");
+    attachThread(host, task.id, "thr_rev", "Captain Review · 1", {
+      parentThreadId: captainId,
+      role: "review",
+    });
+    await report(host, "BBP-1", "thr_rev", "Final: 2 findings");
+    await report(host, "BBP-1", "thr_rev", "Final: 0 findings");
     attachPr(host, task.id, draftPr(head1), ["thr_impl"]);
 
     await expectShipOk(head1);
@@ -412,7 +399,7 @@ describe("snapshot-only shipReview", () => {
       ["Test", "failed"],
     ]);
     host.tasks.pullRequests.set(task.id, []);
-    writeDrive(host, captainId, "repos/BBPLUGINS.md", "Repo: other/repo\n");
+    writeDrive(host, captainId, "repos/BBP.md", "Repo: other/repo\n");
 
     const review = await shipReview();
     expect(compareCalls).toHaveLength(1);
@@ -537,12 +524,12 @@ describe("snapshot-only shipReview", () => {
         checksCapturedAt: host.now(),
       });
       return openStoredAsk(host.server.store, captainId, {
-        taskKey: `BBPLUGINS-${i}`,
+        taskKey: `BBP-${i}`,
         head,
         verdict: "passed",
         shipPath: "direct",
         shipData: JSON.stringify(summary),
-        text: `Ship BBPLUGINS-${i}`,
+        text: `Ship BBP-${i}`,
         detail: "Review passed.",
         askedAt: host.now(),
       }).id;
@@ -583,7 +570,7 @@ describe("fail-closed verdict --ship classification", () => {
       num: string,
       extra: string[] = [],
     ) => {
-      const { ask, expectShipOk } = await shipSession(num, { repo, pr, description: DIRECT });
+      const { ask, expectShipOk } = await shipSession(num, { repo, pr, description: PR_DESC });
       await expectShipOk(head, ...extra);
       expect(ask()).toMatchObject({ shipPath: "pr", options: ["Ship", "Hold"] });
       expect(ask()?.detail).toContain(`Ships PR #${pr.number} into main.`);
@@ -617,9 +604,7 @@ describe("fail-closed verdict --ship classification", () => {
       description: DIRECT,
       impl: ["thr_impl_r2", "crew/r2"],
     });
-    expectCliOk(
-      await as(["verdict", "BBPLUGINS-15", "review", "findings", "--reason", "fix edge"]),
-    );
+    expectCliOk(await as(["verdict", "BBP-15", "review", "findings", "--reason", "fix edge"]));
     await expectShipOk(head, "--reason", "clean");
     expect(snapshot().reviewRounds).toBe(2);
   });
@@ -628,12 +613,12 @@ describe("fail-closed verdict --ship classification", () => {
     const head = "f".repeat(40);
     const { host, captainId } = await captainSession({ shipData: makeProvider() });
     const ask = openStoredAsk(host.server.store, captainId, {
-      taskKey: "BBPLUGINS-50",
+      taskKey: "BBP-50",
       head,
       verdict: "passed",
       shipPath: null,
       shipData: null,
-      text: "Merge BBPLUGINS-50: Missing snapshot",
+      text: "Merge BBP-50: Missing snapshot",
       detail: `Review passed at ${head}.`,
       options: ["Merge", "Hold"],
       askedAt: host.now(),
@@ -656,7 +641,7 @@ describe("fail-closed verdict --ship classification", () => {
       pr,
       attachPr: false,
       provider: { repoInfo },
-      description: DIRECT,
+      description: PR_DESC,
     });
     await expectShipRefused(head, "is a fork (ships by PR to get-bb/bb)");
     attachPr(host, task.id, pr);
@@ -664,109 +649,64 @@ describe("fail-closed verdict --ship classification", () => {
     expect(ask()).toMatchObject({ shipPath: "pr" });
   });
 
-  describe("pull request lookups Tasks could not read", () => {
+  describe("pull request owners", () => {
     const HEAD = "f".repeat(40);
     const PR = makePr(310, HEAD, { title: "Implement PR" });
-    type UnreadSetup = (h: CaptainHost, c: string, t: string) => string[];
-    const rev =
-      (id: string, archived: boolean, extra: string[] = []): UnreadSetup =>
-      (h, c, t) => (
-        attachThread(h, t, id, "Captain Review · 1", {
-          parentThreadId: c,
-          archivedAt: archived ? 4_000 : null,
-          role: "review",
-        }),
-        [id, ...extra]
-      );
-    const free =
-      (id: string, o?: { deletedAt?: number; withPr?: boolean; fault?: Error }): UnreadSetup =>
-      (h, _c, t) => {
-        attachThread(h, t, id, "Freeform", o?.deletedAt ? { deletedAt: o.deletedAt } : {});
-        if (o?.withPr) attachPr(h, t, PR, ["thr_impl"]);
-        if (o?.fault) h.threadFaults.get = o.fault;
-        return [id];
-      };
     /** A task with its Implement thread's PR #310 attached, on a repo that ships by PR. */
-    const prTask = (num: string, provider: Partial<ShipDataProvider> = {}) =>
-      shipSession(num, {
+    async function prTask(num: string) {
+      const s = await shipSession(num, {
         pr: PR,
         attachPr: false,
-        provider,
         description: PR_DESC,
         impl: ["thr_impl", "crew/impl"],
       });
+      attachPr(s.host, s.task.id, PR, ["thr_impl"]);
+      return s;
+    }
 
-    test.each<readonly [string, string, boolean, UnreadSetup]>([
-      ["archived Review thread", "60", true, rev("thr_old_review", true)],
-      ["live Review thread", "61", true, rev("thr_live_review", false)],
+    test.each([null, 4_000])(
+      "ships PR #310 past the crew's own Review thread, whose PR is unread (archivedAt %s)",
+      async (archivedAt) => {
+        const { host, captainId, task, ask, expectShipOk } = await prTask("60");
+        attachThread(host, task.id, "thr_rev", "Captain Review · 1", {
+          parentThreadId: captainId,
+          archivedAt,
+          role: "review",
+        });
+        host.tasks.unavailablePullRequestThreads.set(task.id, ["thr_rev"]);
+        expect((await expectShipOk(HEAD)).stderr).toBe("");
+        expect(ask()).toMatchObject({ shipPath: "pr" });
+        expect(ask()?.detail).toContain("Ships PR #310 into main.");
+      },
+    );
+
+    test.each<readonly [string, string, (h: CaptainHost, tid: string) => void]>([
       [
-        "archived + deleted with head fallback",
-        "62",
-        false,
-        rev("thr_old_review", true, ["thr_deleted"]),
+        "the Implement thread while its PR is unread",
+        "thr_impl",
+        (h, tid) => h.tasks.unavailablePullRequestThreads.set(tid, ["thr_impl"]),
       ],
       [
-        "released Review by role or attachment",
-        "65",
-        true,
-        (h, _c, t) => {
-          attachThread(h, t, "thr_rev", "Freeform", {
+        "a thread linked to the issue outside the crew",
+        "thr_outsider",
+        (h, tid) => attachThread(h, tid, "thr_outsider", "Freeform"),
+      ],
+      [
+        "another Captain's Review thread",
+        "thr_old_review",
+        (h, tid) =>
+          attachThread(h, tid, "thr_old_review", "Freeform", {
             role: "review",
             roleCaptainId: "thr_old_captain",
-          });
-          attachThread(h, t, "thr_rev_attached", "Captain Review · 2");
-          return ["thr_rev", "thr_rev_attached"];
-        },
+          }),
       ],
-      ["soft-deleted thread bb still returns", "66", true, free("thr_gone", { deletedAt: 4_000 })],
-    ])("ignores unread %s and ships PR #310", async (_name, num, withPr, setup) => {
-      const { host, captainId, task, ask, expectShipOk } = await prTask(
-        num,
-        withPr ? {} : { findPullRequestForHead: async () => PR },
-      );
-      if (withPr) attachPr(host, task.id, PR, ["thr_impl"]);
-      host.tasks.unavailablePullRequestThreads.set(task.id, setup(host, captainId, task.id));
-      expect((await expectShipOk(HEAD)).stderr).toBe("");
-      expect(ask()).toMatchObject({ shipPath: "pr" });
-      expect(ask()?.detail).toContain("Ships PR #310 into main.");
-    });
-
-    const unavail = (id: string, rest: string) =>
-      `pull request lookup unavailable for ${id}, ${rest}`;
-    const err500 = Object.assign(new Error("bb answered 500"), { status: 500 });
-    test.each<readonly [string, string, UnreadSetup, readonly string[], readonly string[]]>([
-      [
-        "Implement thread",
-        "63",
-        rev("thr_old_review", true, ["thr_impl"]),
-        [
-          unavail("thr_impl", "BBPLUGINS-63's Implement thread"),
-          "wake thr_impl's host so Tasks can read its PR",
-          "bb tasks detach BBPLUGINS-63 --thread thr_impl",
-        ],
-        ["thr_old_review", "retry"],
-      ],
-      [
-        "thread bb cannot read",
-        "67",
-        free("thr_unread", { withPr: true, fault: err500 }),
-        [
-          unavail("thr_unread", "and bb could not read the thread (bb answered 500)"),
-          "bb could not read thr_unread; if it can't own the change, detach it: bb tasks detach BBPLUGINS-67 --thread thr_unread",
-        ],
-        ["wake"],
-      ],
-      [
-        "live thread outside crew",
-        "64",
-        free("thr_outsider", { withPr: true }),
-        [unavail("thr_outsider", "a live thread outside the crew on BBPLUGINS-64")],
-        [],
-      ],
-    ])("refuses unread %s without mutating state", async (_n, num, setup, expectIn, expectOut) => {
-      const { host, captainId, task, expectShipRefused } = await prTask(num);
-      host.tasks.unavailablePullRequestThreads.set(task.id, setup(host, captainId, task.id));
-      await expectShipRefused(HEAD, expectIn, expectOut);
+    ])("refuses %s without mutating state", async (_name, threadId, setup) => {
+      const { host, task, expectShipRefused } = await prTask("63");
+      setup(host, task.id);
+      await expectShipRefused(HEAD, [
+        `unresolved PR owner ${threadId}`,
+        "reconcile local crew and task links before shipping",
+      ]);
     });
   });
 
@@ -783,15 +723,10 @@ describe("fail-closed verdict --ship classification", () => {
       r("1. listTaskPullRequests throws", "30", "could not read pull requests", {
         setup: (h) => void h.tasks.failing.add("listTaskPullRequests"),
       }),
-      r(
-        "2. unavailableThreadIds names thread",
-        "31",
-        "pull request lookup unavailable for thr_asleep01",
-        {
-          impl: ["thr_asleep01", "crew/asleep"],
-          setup: (h, t) => void h.tasks.unavailablePullRequestThreads.set(t, ["thr_asleep01"]),
-        },
-      ),
+      r("2. unavailableThreadIds names thread", "31", "unresolved PR owner thr_asleep01", {
+        impl: ["thr_asleep01", "crew/asleep"],
+        setup: (h, t) => void h.tasks.unavailablePullRequestThreads.set(t, ["thr_asleep01"]),
+      }),
       r("3. findPullRequestForHead throws", "32", `gh pr list on ${REPO} failed`, {
         provider: { findPullRequestForHead: failWith("gh rate limited") },
       }),
@@ -814,20 +749,20 @@ describe("fail-closed verdict --ship classification", () => {
         setup: (h) => void h.tasks.failing.add("crewSnapshot"),
       }),
       r("7b. M1 no Implement crew branch", "352", "has no Implement crew branch", { provider: BR }),
-      r("8a. BBPLUGINS-36 negated Remote", "36", NEG, { description: "Remote: no direct ship\n" }),
-      r("8b. BBPLUGINS-361 negated Remote", "361", NEG, {
+      r("8a. BBP-36 negated Remote", "36", NEG, { description: "Remote: no direct ship\n" }),
+      r("8b. BBP-361 negated Remote", "361", NEG, {
         description: "Remote: direct ship not allowed\n",
       }),
-      r("8c. BBPLUGINS-362 negated Remote", "362", NEG, {
+      r("8c. BBP-362 negated Remote", "362", NEG, {
         description: "Remote: direct ship? no, open a PR\n",
       }),
-      r("9a. BBPLUGINS-37 missing Repo", "37", "has no Repo: <owner>/<repo> line", {
+      r("9a. BBP-37 missing Repo", "37", "has no Repo: <owner>/<repo> line", {
         repoFile: null,
       }),
-      r("9b. BBPLUGINS-38 multiple Repo", "38", "has 2 Repo: lines", {
+      r("9b. BBP-38 multiple Repo", "38", "has 2 Repo: lines", {
         repoFile: "Repo: smsunarto/a\nRepo: smsunarto/b\n",
       }),
-      r("9c. BBPLUGINS-39 gh repo view fail", "39", "gh repo view", {
+      r("9c. BBP-39 gh repo view fail", "39", "gh repo view", {
         provider: { repoInfo: new Error("gh auth failed") },
       }),
     ])("%s", async (_name, num, expectedErr, o) => {

@@ -1,0 +1,74 @@
+{
+  "captainId": "thr_captain2",
+  "second": "thr_captain8",
+  "crew": "thr_crew10",
+  "native": "thr_crew17",
+  "threads": [
+    {
+      "id": "thr_captain2",
+      "projectId": "proj_cap_plugins",
+      "title": "Plugins",
+      "parentThreadId": null,
+      "providerId": "claude-code",
+      "status": "idle",
+      "metadata": {
+        "captain": {
+          "name": "Plugins"
+        }
+      }
+    },
+    {
+      "id": "thr_captain8",
+      "projectId": "proj_cap_shelved",
+      "title": "Shelved",
+      "parentThreadId": null,
+      "providerId": "claude-code",
+      "status": "idle",
+      "metadata": {
+        "captain": {
+          "name": "Shelved"
+        }
+      }
+    },
+    {
+      "id": "thr_crew10",
+      "projectId": "proj_plugins",
+      "title": "BBP-3 · One",
+      "parentThreadId": "thr_captain2",
+      "providerId": "claude-code",
+      "status": "idle",
+      "metadata": {
+        "crew": {
+          "captainId": "thr_captain2",
+          "taskId": "01J00000000000000000000006",
+          "taskKey": "BBPLUGINS-1",
+          "role": "implement",
+          "rung": 1,
+          "baseBranch": null,
+          "issueId": "00000000-0000-4000-8000-000000000003",
+          "issueKey": "BBP-3"
+        }
+      }
+    },
+    {
+      "id": "thr_crew17",
+      "projectId": "proj_plugins",
+      "title": "BBP-4 · Task 4",
+      "parentThreadId": "thr_captain2",
+      "providerId": "claude-code",
+      "status": "idle",
+      "metadata": {
+        "crew": {
+          "captainId": "thr_captain2",
+          "taskId": "00000000-0000-4000-8000-000000000004",
+          "taskKey": "BBP-4",
+          "issueId": "00000000-0000-4000-8000-000000000004",
+          "issueKey": "BBP-4",
+          "role": "implement",
+          "rung": 1,
+          "baseBranch": null
+        }
+      }
+    }
+  ]
+}

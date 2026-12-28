@@ -83,6 +83,7 @@ const adopted: AdoptResult = {
   created: true,
   detail: "contract on first tell",
   warnings: [],
+  taskUrl: A.issueUrl("BBP-2"),
 };
 
 type State = { options: AdoptOptions; adopt?: (input: unknown) => unknown };
@@ -140,7 +141,7 @@ test("defaults to a new task from the title as Implement; names Captain without 
   await slot.findByText(/Adopted into Plugins as Implement on BBP-2 \(new task\)/u);
   expect(slot.getByText("It gets its brief with the Captain's next message.")).toBeTruthy();
   U.noText(dialog, "contract");
-  expect(U.attr(U.link(slot, "Open BBP-2"), "href")).toBe("/plugins/scott-tasks/tasks/task/BBP-2");
+  expect(U.attr(U.link(slot, "Open BBP-2"), "href")).toBe(A.issueUrl("BBP-2"));
   expect(U.btn(slot, "Open Captain")).not.toBeNull();
   expect(adoptInput()).toEqual({
     captainId: CAPTAIN,

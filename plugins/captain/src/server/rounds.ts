@@ -112,9 +112,8 @@ export function scopeReads(deps: Deps, captain: Captain) {
   const bases = new Map<string, Promise<string | null>>();
   return {
     async implementBase(task: TasksTask) {
-      return (
-        await readTaskCrewInfo(deps, captain.threadId, deps.store.taskRef(task), await crew())
-      ).implementBaseBranch;
+      return (await readTaskCrewInfo(deps, captain.threadId, task.id, await crew()))
+        .implementBaseBranch;
     },
     repo(name: string, signal: AbortSignal) {
       if (!repos.has(name)) repos.set(name, deps.ship.provider.readRepoInfo(name, signal));
@@ -339,7 +338,7 @@ function rescopeReason(deps: Deps, task: TasksTask, round: Round, { reason, afte
   if (
     !ask ||
     ask.captainId !== round.captainId ||
-    (ask.issueId ?? ask.taskKey) !== deps.store.taskRef(task) ||
+    ask.issueId !== task.id ||
     ask.kind !== "decision" ||
     ask.answeredBy !== "user" ||
     ask.dismissedAt !== null ||

@@ -1,4 +1,4 @@
-import { referenceColumns, sqlOps } from "./references.ts";
+import { sqlOps } from "./references.ts";
 import { parseRole, type Role } from "../roles.ts";
 import { ensureColumns, idList, IN_IDS, type Database } from "./migrations.ts";
 
@@ -121,13 +121,12 @@ function markRulesSeenRow(run: Ops["run"], threadId: string, ruleId: number): vo
   );
 }
 
-export function crewTables(db: Database, native = false) {
+export function crewTables(db: Database) {
   ensureColumns(db, "crew_roles", ["obligation_seq INTEGER NOT NULL DEFAULT 1"]);
   const ops = sqlOps(db);
   const { run, get, all } = ops;
-  const { idColumn, keyColumn } = referenceColumns(native);
   const roleSql = `SELECT ${CREW_ROLE_COLS} FROM crew_roles WHERE thread_id = ?`;
-  const adoptionSql = `SELECT ${idColumn} AS taskId, ${keyColumn} AS taskKey FROM pending_adoptions WHERE ${keyColumn} IS NOT NULL AND thread_id = ? AND captain_id = ?`;
+  const adoptionSql = `SELECT linear_issue_id AS taskId, linear_issue_key AS taskKey FROM pending_adoptions WHERE linear_issue_key IS NOT NULL AND thread_id = ? AND captain_id = ?`;
 
   return {
     obligation(threadId: string) {
@@ -161,9 +160,9 @@ export function crewTables(db: Database, native = false) {
       task: { id: string; key: string },
     ): void => {
       run(
-        `INSERT INTO pending_adoptions (thread_id, captain_id, ${keyColumn}, ${idColumn}) VALUES (?, ?, ?, ?)
+        `INSERT INTO pending_adoptions (thread_id, captain_id, linear_issue_key, linear_issue_id) VALUES (?, ?, ?, ?)
          ON CONFLICT (thread_id) DO UPDATE SET captain_id = excluded.captain_id,
-           ${keyColumn} = excluded.${keyColumn}, ${idColumn} = excluded.${idColumn} WHERE pending_adoptions.${keyColumn} IS NOT NULL`,
+           linear_issue_key = excluded.linear_issue_key, linear_issue_id = excluded.linear_issue_id WHERE pending_adoptions.linear_issue_key IS NOT NULL`,
         [threadId, captainId, task.key, task.id],
       );
     },
@@ -171,7 +170,7 @@ export function crewTables(db: Database, native = false) {
       db.transaction(() => {
         if (crew !== null) putCrewRoleRow(run, crew);
         if (rulesSeen !== null) markRulesSeenRow(run, threadId, rulesSeen);
-        run(`DELETE FROM pending_adoptions WHERE ${keyColumn} IS NOT NULL AND thread_id = ?`, [
+        run(`DELETE FROM pending_adoptions WHERE linear_issue_key IS NOT NULL AND thread_id = ?`, [
           threadId,
         ]);
       })();
@@ -202,7 +201,7 @@ export function crewTables(db: Database, native = false) {
     },
     putCrewRole: (crew: CrewRoleInput): void => putCrewRoleRow(run, crew),
     ...instructionTables(ops),
-    ...fallbackTables(ops, native),
+    ...fallbackTables(ops),
   };
 }
 
@@ -261,15 +260,14 @@ function instructionTables({ run, get, all }: Ops) {
   };
 }
 
-function fallbackTables({ run, get, all }: Ops, native: boolean) {
-  const { idColumn, keyColumn } = referenceColumns(native);
+function fallbackTables({ run, get, all }: Ops) {
   const cols = `failed_thread_id AS failedThreadId, captain_id AS captainId,
-    ${idColumn} AS taskId, ${keyColumn} AS taskKey, role, from_rung AS fromRung, from_label AS fromLabel,
+    linear_issue_id AS taskId, linear_issue_key AS taskKey, role, from_rung AS fromRung, from_label AS fromLabel,
     to_rung AS toRung, to_label AS toLabel, base_branch AS baseBranch, skipped,
     new_thread_id AS newThreadId, archived, woke_at AS wokeAt, created_at AS createdAt,
     bb_project_id AS bbProjectId,held_seq AS heldSeq, held_checked_at AS heldCheckedAt, hold_released AS holdReleased`;
-  const from = `SELECT ${cols} FROM fallbacks WHERE ${idColumn} IS NOT NULL`;
-  const whereRow = `WHERE ${idColumn} IS NOT NULL AND failed_thread_id = ?`;
+  const from = `SELECT ${cols} FROM fallbacks WHERE linear_issue_id IS NOT NULL`;
+  const whereRow = `WHERE linear_issue_id IS NOT NULL AND failed_thread_id = ?`;
   const getFallback = (failedThreadId: string): Fallback | null => {
     const row = get<RawFallback>(`${from} AND failed_thread_id = ?`, [failedThreadId]);
     return row === undefined ? null : toFallback(row);
@@ -295,7 +293,7 @@ function fallbackTables({ run, get, all }: Ops, native: boolean) {
       f: Omit<Fallback, "newThreadId" | "archived" | "wokeAt" | "heldCheckedAt" | "holdReleased">,
     ): boolean =>
       run(
-        `INSERT INTO fallbacks (failed_thread_id, captain_id, ${idColumn}, ${keyColumn}, role,
+        `INSERT INTO fallbacks (failed_thread_id, captain_id, linear_issue_id, linear_issue_key, role,
            from_rung, from_label, to_rung, to_label, base_branch, skipped, created_at, held_seq,bb_project_id)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,?) ON CONFLICT (failed_thread_id) DO NOTHING`,
         [

@@ -99,7 +99,7 @@ export async function world() {
       : [],
     unavailableThreadIds: [],
   }));
-  const notes = openNotes(host.bb, true);
+  const notes = openNotes(host.bb);
   const files = new Map<string, string>();
   const save = (path: string, content: string) => {
     files.set(posix.resolve(drive, path), content);

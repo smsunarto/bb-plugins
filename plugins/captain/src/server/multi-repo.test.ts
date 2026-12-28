@@ -8,6 +8,7 @@ import {
   writeDrive,
   failRateLimit,
   lastCrew,
+  sleep,
 } from "../../test/test-host.ts";
 import { checks, H1 } from "../../test/review-round.ts";
 import { MIGRATIONS } from "./store/migrations.ts";
@@ -196,14 +197,15 @@ test.each([
   };
   const first = s.start();
   await entered.promise;
-  const grouping = vi.spyOn(s.store, "taskRef");
+  const reads = () => s.v2.callsOf("v2GetTaskByKey").length;
+  const before = reads();
   const second = s.as(("dispatch RAM-1 --role " + role).split(" "));
-  // Dispatch groups by taskRef synchronously just before entering the guard.
+  // Dispatch waits on the task's guard once it has read the task.
   try {
-    await vi.waitFor(() => expect(grouping).toHaveBeenCalled(), { timeout: 2000 });
+    await vi.waitFor(() => expect(reads()).toBeGreaterThan(before), { timeout: 2000 });
+    await sleep(50);
     if (role.endsWith(id)) s.host.threadFaults.list = new Error("crew refresh failed");
   } finally {
-    grouping.mockRestore();
     s.host.spawn.onSpawn = undefined;
     release.resolve();
   }

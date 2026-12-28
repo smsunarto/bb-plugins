@@ -11,10 +11,12 @@ import {
   expectCliOk,
   makeShipProvider,
   PLUGIN_CALLER,
+  seedCrewRole,
+  seedIssueThread,
   writeDrive,
 } from "../../test/test-host.ts";
 
-const KEYS = ["BBPLUGINS-1", "BBPLUGINS-2", "BBPLUGINS-3"] as const;
+const KEYS = ["BBP-1", "BBP-2", "BBP-3"] as const;
 const HEADS: Record<string, string> = Object.fromEntries(
   KEYS.map((key, index) => [key, String(index + 1).repeat(40)]),
 );
@@ -39,7 +41,7 @@ async function threeShips(provider: Partial<ShipDataProvider> = {}) {
       ...provider,
     }),
   });
-  writeDrive(s.host, s.captainId, "repos/BBPLUGINS.md", "Repo: smsunarto/bb-plugins\n");
+  writeDrive(s.host, s.captainId, "repos/BBP.md", "Repo: smsunarto/bb-plugins\n");
   for (const key of KEYS) {
     const task = s.host.addTask(key, { description: "Target branch: main\nRemote: direct ship" });
     const thread = s.host.addThread({
@@ -48,6 +50,12 @@ async function threeShips(provider: Partial<ShipDataProvider> = {}) {
       environmentBranchName: branchOf(key),
     });
     s.host.attach(task.id, thread.id, "Implement");
+    seedIssueThread(s.host.server.store, s.captainId, {
+      threadId: thread.id,
+      taskId: task.id,
+      taskKey: key,
+    });
+    seedCrewRole(s.host.server.store, s.captainId, { threadId: thread.id });
     expectCliOk(await s.as(["verdict", key, "review", "passed", "--head", HEADS[key]!, "--ship"]));
   }
   const ship = async (...askIds: string[]) =>
@@ -74,7 +82,7 @@ describe("shipReady", () => {
     let failing = false;
     const s = await threeShips({
       readChecks: async (_repo, head) =>
-        checks(failing && head === HEADS["BBPLUGINS-2"] ? "failed" : "passed"),
+        checks(failing && head === HEADS["BBP-2"] ? "failed" : "passed"),
     });
     // The banner has read it as passed: the answer must not come from that read.
     await s.rpc("shipReview", { captainId: s.captainId, askId: "a2" });
@@ -87,7 +95,7 @@ describe("shipReady", () => {
     let moved = false;
     const s = await threeShips({
       readBranchHead: async (_repo, branch) =>
-        moved && branch === branchOf("BBPLUGINS-1") ? "e".repeat(40) : headOfBranch(branch),
+        moved && branch === branchOf("BBP-1") ? "e".repeat(40) : headOfBranch(branch),
     });
     await s.rpc("shipReview", { captainId: s.captainId, askId: "a1" });
     moved = true;
@@ -97,9 +105,7 @@ describe("shipReady", () => {
 
   test("leaves out a change whose task has a blocker", async () => {
     const s = await threeShips();
-    expectCliOk(
-      await s.as(["post", "Wait for the host", "--kind", "blocker", "--task", "BBPLUGINS-1"]),
-    );
+    expectCliOk(await s.as(["post", "Wait for the host", "--kind", "blocker", "--task", "BBP-1"]));
     expect(await s.ship("a1", "a3")).toEqual([stopped("a1", "Blocker"), answered("a3")]);
   });
 

@@ -26,13 +26,13 @@ import {
 type Items = { items: Record<string, unknown>[] };
 
 const head = "a".repeat(40);
-const ASK_ON_TASK = ["ask", "--task", "BBPLUGINS-1", "--detail", "x"];
-const verdictArgs = ["verdict", "BBPLUGINS-1", "review", "passed", "--head", head, "--ship"];
+const ASK_ON_TASK = ["ask", "--task", "BBP-1", "--detail", "x"];
+const verdictArgs = ["verdict", "BBP-1", "review", "passed", "--head", head, "--ship"];
 const askArgs = [
   "ask",
   "Pick the cache backend",
   "--task",
-  "BBPLUGINS-1",
+  "BBP-1",
   "--option",
   "Redis",
   "--option",
@@ -40,7 +40,7 @@ const askArgs = [
   "--detail",
   "Builds re-download deps.",
 ];
-const WAKE = "[captain] a1 dismissed · BBPLUGINS-1 Pick the cache backend";
+const WAKE = "[captain] a1 dismissed · BBP-1 Pick the cache backend";
 
 const approvalInteraction = (threadId: string, id: string, title: string) => ({
   id,
@@ -50,16 +50,16 @@ const approvalInteraction = (threadId: string, id: string, title: string) => ({
   payload: { kind: "approval", title, subject: { kind: "command_execution" }, data: null },
 });
 
-/** A Captain with one decision ask, a1, on BBPLUGINS-1, and a PR there for a ship ask. */
+/** A Captain with one decision ask, a1, on BBP-1, and a PR there for a ship ask. */
 async function dismissHost() {
   const session = await captainSession({
     tasks: [
-      { key: "BBPLUGINS-1", title: "Render PR images" },
-      { key: "BBPLUGINS-2", title: "Fix the sidebar" },
+      { key: "BBP-1", title: "Render PR images" },
+      { key: "BBP-2", title: "Fix the sidebar" },
     ],
   });
   const { host, captainId, run, as, rpc, dispatch } = session;
-  writeDrive(host, captainId, "repos/BBPLUGINS.md", "Repo: get-bb/bb-plugins\n");
+  writeDrive(host, captainId, "repos/BBP.md", "Repo: get-bb/bb-plugins\n");
   attachPr(host, host.tasks.tasks[0]!.id, {
     url: "https://github.com/get-bb/bb-plugins/pull/42",
     number: 42,
@@ -76,7 +76,7 @@ async function dismissHost() {
   const wakes = (match = "a1 dismissed") =>
     sentTexts(host, captainId).filter((text) => text.includes(match));
   const blockCrew = async (title = "Run the migration") => {
-    const thread = await dispatch("BBPLUGINS-2");
+    const thread = await dispatch("BBP-2");
     host.updateThread(thread, { status: "idle", hasPendingInteraction: true });
     host.interactions.set(thread, [approvalInteraction(thread, "int_1", title)]);
     return thread;
@@ -211,7 +211,7 @@ describe("Dismiss on an ask", () => {
   test("the earlier-dismissal lookup searches the dismissed-rows index, never scans asks (finding 12)", async () => {
     const { host } = await dismissHost();
     for (const column of ["text", "head"] as const)
-      for (const task of ["BBPLUGINS-1", null])
+      for (const task of ["BBP-1", null])
         expectUsesIndex(
           host,
           dismissedAskSql(column),
@@ -239,8 +239,8 @@ describe("Dismiss on a ship ask", () => {
       .filter((item) => item.kind === "ship" && item.answer === null);
     expect(reopened.map((item) => item.id)).not.toContain(ship.id);
 
-    expectCliOk(await as(["verdict", "BBPLUGINS-1", "review", "findings"]));
-    expectCliOk(await as(["task", "status", "BBPLUGINS-1", "done"]));
+    expectCliOk(await as(["verdict", "BBP-1", "review", "findings"]));
+    expectCliOk(await as(["task", "status", "BBP-1", "done"]));
     expect(ask(ship.id)).toMatchObject({
       answer: DISMISSED_ANSWER,
       dismissedAt: expect.any(Number),

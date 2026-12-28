@@ -1,7 +1,6 @@
 import { Data } from "./data";
 import samples from "../shared/v2-fixtures/methods.json";
 import { stateMap } from "../../linear-agent/src/server/state-map";
-import { isStaleTasksCursor } from "../../captain/src/server/tasks-client";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { test, expect, onTestFinished, vi } from "vitest";
 import { dataContract } from "../../linear-agent/src/server/data-contract";
@@ -133,7 +132,6 @@ function setup(incompatible = false, cli = false) {
     setIncompatible(value: boolean) {
       incompatible = value;
     },
-    legacy: selectTasksClient(captain.bb as Parameters<typeof selectTasksClient>[0]),
     client,
     replies,
     links,
@@ -738,16 +736,6 @@ test("wrong-issue detach and inconsistent unknown write fail closed", async () =
   expect(await client.createComment(sample("createComment"))).toMatchObject({
     error: { outcome: "unknown" },
   });
-});
-test("default Captain mode retains legacy cursor detection", async () => {
-  const { legacy, overrides, wire } = setup();
-  overrides.set("listTasks", () => {
-    throw Error(
-      "HTTP 500: task-list data changed after this cursor was issued; restart pagination without --cursor",
-    );
-  });
-  expect(await legacy.listOpenTasks({ limit: 1 }).catch(isStaleTasksCursor)).toBe(true);
-  expect(wire).toEqual(["listTasks"]);
 });
 test("Linear classification, lowest position and ambiguous review refusal", async () => {
   const { client, replies } = setup();

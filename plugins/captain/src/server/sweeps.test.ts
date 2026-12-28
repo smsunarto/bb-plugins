@@ -10,11 +10,12 @@ import {
   type FakeOptions,
 } from "../../test/test-host.ts";
 import { v2Session } from "../../test/tasks-v2-fake.ts";
+import { NO_CREW_WORK } from "./routines.ts";
 
 const STUCK = "Stuck crew cleanup";
 const REBASE = "Rebase crew work";
-const TASK = "BBPLUGINS-1";
-const SKIPPED = { state: "skipped", run: { reason: "no crew work needs it" } };
+const TASK = "BBP-1";
+const SKIPPED = { state: "skipped", run: { reason: NO_CREW_WORK } };
 
 async function sweepHost(options: FakeOptions = {}) {
   const session = await captainSession({ ...options, tasks: [TASK] });
@@ -39,7 +40,7 @@ test("with no crew both sweeps are skipped and recorded, and other defaults stil
   for (const name of [STUCK, REBASE]) {
     expect(await fire(name)).toMatchObject(SKIPPED);
     expect(host.server.store.routineRuns(named(name).id)).toMatchObject([
-      { status: "skipped", trigger: "schedule", reason: "no crew work needs it" },
+      { status: "skipped", trigger: "schedule", reason: NO_CREW_WORK },
     ]);
   }
   expect(wakes()).toEqual([]);
@@ -93,7 +94,7 @@ test("rebase crew work runs for an unfinished crew task, even after its crew is 
 
 test("rebase crew work runs for a live checkout alone", async () => {
   const { host, captainId, fire } = await sweepHost();
-  writeDrive(host, captainId, "repos/BBPLUGINS.md", "Repo: a/b\nLive checkout: ~/git/b\n");
+  writeDrive(host, captainId, "repos/BBP.md", "Repo: a/b\nLive checkout: ~/git/b\n");
   expect(await fire(REBASE)).toMatchObject({ state: "sent" });
 });
 

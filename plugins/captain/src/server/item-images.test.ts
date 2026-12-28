@@ -22,7 +22,7 @@ import {
 import { imageInfo } from "./item-images.ts";
 import { shipReason } from "./ship-data.ts";
 
-const KEY = "BBPLUGINS-1";
+const KEY = "BBP-1";
 const HEAD = "a".repeat(40);
 const DAY = 86_400_000;
 const ASK = ["ask", "Which look?", "--task", KEY, "--option", "First", "--option", "Second"];
@@ -475,7 +475,7 @@ test("a second reason or detail for an open question says it was not used", asyn
 test("a ship question shows the reason and its image, and none of Captain's own sentences", async () => {
   const s = await session();
   const { host } = s;
-  writeDrive(host, s.captainId, "repos/BBPLUGINS.md", "Repo: get-bb/bb-plugins\n");
+  writeDrive(host, s.captainId, "repos/BBP.md", "Repo: get-bb/bb-plugins\n");
   attachPr(host, host.tasks.tasks[0]!.id, {
     url: "https://github.com/get-bb/bb-plugins/pull/42",
     number: 42,

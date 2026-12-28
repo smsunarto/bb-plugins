@@ -53,7 +53,7 @@ export function statusCommand(deps: CommandDeps) {
         ]);
         // Steps 2 and 3 in parallel: one crew read, interactions only for blocked crew.
         const [rows, interactions] = await Promise.all([
-          tasksOrRefuse(() => deps.issues.read([...ids], undefined, undefined, captain.threadId)),
+          tasksOrRefuse(() => deps.issues.read([...ids], captain.threadId)),
           readInteractions(
             deps,
             live.filter((thread) => thread.hasPendingInteraction).map((thread) => thread.id),

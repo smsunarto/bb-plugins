@@ -62,6 +62,8 @@ export type RoutineOwner = { threadId: string; name: string; homeProjectId: stri
 const MAINTENANCE_CONCURRENCY = 4;
 /** A test run's claim is dropped after this, in case its fire never came. */
 const TEST_RUN_TTL_MS = 24 * 60 * 60_000;
+/** Why a crew sweep that found nothing for the Captain to judge was skipped. */
+export const NO_CREW_WORK = "no crew work needs it";
 
 /** Queue rows still waiting to reach the Captain; `failed_exhausted` never will. */
 export const PENDING_QUEUE_STATES: ReadonlySet<string> = new Set([
@@ -704,7 +706,7 @@ async function fire(
     if (c.store.maintenance().enabled) return skip("Captain maintenance");
     await ensureLiveCaptainForFire(c, routine, delivery);
     const isTest = trigger === "test";
-    if (!isTest && !(await hasWork(c, routine))) return skip("no crew work needs it");
+    if (!isTest && !(await hasWork(c, routine))) return skip(NO_CREW_WORK);
     requireActive(c);
     if (c.delivering.has(routine.id)) return skip("previous delivery in flight");
     const wake = `${wakeToken(routine.id)}${JSON.stringify(routine.name)} · ${isTest ? "test" : "scheduled"}`;
@@ -839,7 +841,7 @@ async function removeCaptain(c: Ctx, captainId: string): Promise<void> {
 
 async function rescheduleRoutine(c: Ctx, routineId: string, known?: ReadonlySet<string>) {
   const routine = c.store.routine(routineId);
-  // During cutover only switchSchedules knows which targets must stay paused.
+  // During a model switch only switchSchedules knows which targets must stay paused.
   if (
     !routine ||
     c.store.isMoving(routine.captainId) ||

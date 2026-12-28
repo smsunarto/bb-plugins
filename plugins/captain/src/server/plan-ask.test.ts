@@ -21,7 +21,7 @@ const CODE_PLAN =
   "    bb captain ask --kind plan\n    bb captain ask resolve a1\n\nThen ship it.\n";
 
 async function planHost(opts: { open?: boolean } = {}) {
-  const session = await captainSession({ tasks: [{ key: "BBPLUGINS-1", title: "Plan approval" }] });
+  const session = await captainSession({ tasks: [{ key: "BBP-1", title: "Plan approval" }] });
   const { host, as } = session;
   host.pushes.length = 0;
   /** A plan file on the calling machine with `content`. */
@@ -34,13 +34,13 @@ async function planHost(opts: { open?: boolean } = {}) {
       "plan",
       "Approve the plan for plan asks",
       "--task",
-      "BBPLUGINS-1",
+      "BBP-1",
       "--plan-file",
       path,
       ...extra,
     );
   const decisionAsk = (title: string, opts: readonly [string, string], ...extra: string[]) =>
-    ask(title, "--task", "BBPLUGINS-1", "--option", opts[0], "--option", opts[1], ...extra);
+    ask(title, "--task", "BBP-1", "--option", opts[0], "--option", opts[1], ...extra);
   const resolveAsUser = (id: string, answer: string, ...extra: string[]) =>
     host.runCli(["ask", "resolve", id, "--answer", answer, ...extra]);
   if (opts.open) expectCliOk(await openPlan(file("plan.md", PLAN)));
@@ -55,7 +55,7 @@ describe("bb captain ask --kind plan", () => {
       id: "a1",
       state: "open",
       kind: "plan",
-      task: "BBPLUGINS-1",
+      task: "BBP-1",
       options: ["Approve", "Request changes", "Hold"],
     });
     expect(host.server.store.asksOf(captainId)).toEqual([
@@ -118,7 +118,7 @@ describe("bb captain ask --kind plan", () => {
     ] as const;
     const cases: readonly [string, Promise<{ stdout: string }>, string, string][] = [
       ["empty file", openPlan(file("empty.md", "  \n\n")), ...needsPlan],
-      ["no file", planCmd("--task", "BBPLUGINS-1"), ...needsPlan],
+      ["no file", planCmd("--task", "BBP-1"), ...needsPlan],
       [
         "oversize file",
         openPlan(file("huge.md", "x".repeat(PLAN_MAX_BYTES + 1))),
@@ -133,7 +133,7 @@ describe("bb captain ask --kind plan", () => {
       ],
       [
         "--detail",
-        planCmd("--task", "BBPLUGINS-1", "--detail", "inline"),
+        planCmd("--task", "BBP-1", "--detail", "inline"),
         "a plan ask's detail is its plan",
         "pass the plan as Markdown with --plan-file <path>, and drop --detail and --detail-file",
       ],
@@ -182,7 +182,7 @@ describe("answering a plan ask", () => {
     expect(host.sent).toEqual([
       {
         threadId: captainId,
-        text: `[captain] a1 answered "Request changes" · BBPLUGINS-1 Approve the plan for plan asks\n\nFeedback:\n${feedback}`,
+        text: `[captain] a1 answered "Request changes" · BBP-1 Approve the plan for plan asks\n\nFeedback:\n${feedback}`,
         mode: "steer-if-active",
       },
     ]);
@@ -224,7 +224,7 @@ describe("answering a plan ask", () => {
     expect(host.sent).toEqual([
       {
         threadId: captainId,
-        text: '[captain] a1 answered "Approve" · BBPLUGINS-1 Approve the plan for plan asks',
+        text: '[captain] a1 answered "Approve" · BBP-1 Approve the plan for plan asks',
         mode: "steer-if-active",
       },
     ]);
@@ -254,7 +254,7 @@ describe("answering a plan ask", () => {
     expect(answered.exitCode).toBe(0);
     expect(host.sent.at(-1)).toMatchObject({
       threadId: captainId,
-      text: '[captain] a1 answered "Revise" · BBPLUGINS-1 Approve the plan · Board drag reorder',
+      text: '[captain] a1 answered "Revise" · BBP-1 Approve the plan · Board drag reorder',
     });
   });
 });
@@ -314,7 +314,7 @@ describe("a crew thread's plan-mode request", () => {
 
   async function blockedCrewWithPlan(plan: string) {
     const { host, captainId, dispatch } = await planHost();
-    const crewId = await dispatch("BBPLUGINS-1");
+    const crewId = await dispatch("BBP-1");
     host.updateThread(crewId, { status: "active", hasPendingInteraction: true });
     host.interactions.set(crewId, [planReview(crewId, plan)]);
     const { items } = (await host.callRpc("crew", { captainId })) as { items: { plan?: string }[] };
@@ -336,7 +336,7 @@ describe("a crew thread's plan-mode request", () => {
           threadId: crewId,
           interactionKind: "approval",
           role: "Implement",
-          task: "BBPLUGINS-1",
+          task: "BBP-1",
           plan,
         }),
       ]);

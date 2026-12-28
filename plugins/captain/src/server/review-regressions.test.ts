@@ -113,7 +113,7 @@ test.each(["active", "idle"] as const)(
     expect(store.reviewRound(s.captainId, task.id)).toBeNull();
     expect(s.host.metadata.has(id + " crew")).toBe(false);
     expect(store.issueThreadsOf([id])).toEqual([]);
-    writeDrive(s.host, s.captainId, "repos/BBPLUGINS.md", "Repo: org/a");
+    writeDrive(s.host, s.captainId, "repos/BBP.md", "Repo: org/a");
     expectCliOk(await s.as(cmd));
     expect(store.reviewRound(s.captainId, task.id)).toMatchObject({
       reviewerThreadId: id,
@@ -132,7 +132,7 @@ test.each([true, false])(
       tasks: [{ key, description: "Remote: direct ship" }],
       shipData: makeShipProvider({ readBranchHead: async (_, b) => (b === "feature" ? H1 : H2) }),
     });
-    writeDrive(s.host, s.captainId, "repos/BBPLUGINS.md", "Repo: smsunarto/a");
+    writeDrive(s.host, s.captainId, "repos/BBP.md", "Repo: smsunarto/a\nTarget branch: release");
     if (!standalone) {
       const impl = await s.dispatch(key, "Implement", ["--base-branch", "release"]);
       s.host.updateThread(impl, { environmentBranchName: "feature" });
@@ -187,9 +187,9 @@ test("Remote: none refuses a secondary host even with a matching primary checkou
   await s.untouched();
 });
 test("batch rechecks bound concurrency, coalesce shared bases and isolate a moved target", async () => {
-  const keys = Array.from({ length: 7 }, (_, i) => "BBPLUGINS-" + (i + 1));
+  const keys = Array.from({ length: 7 }, (_, i) => "BBP-" + (i + 1));
   const s = await captainSession({ tasks: keys });
-  writeDrive(s.host, s.captainId, "repos/BBPLUGINS.md", "Repo: org/a");
+  writeDrive(s.host, s.captainId, "repos/BBP.md", "Repo: org/a");
   const ids = [];
   for (const [i, k] of keys.entries())
     ids.push(
@@ -294,7 +294,7 @@ test.each(["thread", "environment"])(
   "a matching branch in a foreign %s project cannot be adopted",
   async (mismatch) => {
     const s = await captainSession({ tasks: [key] });
-    writeDrive(s.host, s.captainId, "repos/BBPLUGINS.md", "Repo: org/a");
+    writeDrive(s.host, s.captainId, "repos/BBP.md", "Repo: org/a");
     const id = "thr_other";
     s.host.addThread({
       id: "thr_env",
@@ -327,9 +327,9 @@ test.each(["thread", "environment"])(
 );
 
 test("a rejected shared base starts no branch reads", async () => {
-  const keys = Array.from({ length: 6 }, (_, i) => "BBPLUGINS-" + (i + 1));
+  const keys = Array.from({ length: 6 }, (_, i) => "BBP-" + (i + 1));
   const s = await captainSession({ tasks: keys });
-  writeDrive(s.host, s.captainId, "repos/BBPLUGINS.md", "Repo: org/a");
+  writeDrive(s.host, s.captainId, "repos/BBP.md", "Repo: org/a");
   for (const [i, k] of keys.entries())
     await s.dispatch(k, "Review", ["--base-branch", "feature" + i, "--baseline", "main"]);
   const read = vi

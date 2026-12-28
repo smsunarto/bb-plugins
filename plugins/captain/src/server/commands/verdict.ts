@@ -9,13 +9,7 @@ import {
 import { verifyRound, isLocalReview } from "../rounds.ts";
 import { cliCommand } from "@get-bb/plugin-sdk";
 import { FULL_SHA_RE } from "../../contract/ship.ts";
-import {
-  ASK_TEXT_MAX,
-  captainCommentOnce,
-  openAsk,
-  shipBlockers,
-  supersedeShipAsks,
-} from "../asks.ts";
+import { ASK_TEXT_MAX, captainComment, openAsk, shipBlockers, supersedeShipAsks } from "../asks.ts";
 import { withoutImages } from "../../contract/item-images.ts";
 import { IMAGES_HELP, placeImages } from "../item-images.ts";
 import { resolveTask, tasksOrRefuse } from "../crew.ts";
@@ -87,12 +81,7 @@ async function prepareShipAsk(
   reason: string | null,
   classified?: Extract<ShipPrepared, { ok: true }>["classified"],
 ): Promise<ShipPlan> {
-  const existing = deps.store.findShipAskForHead(
-    captain.threadId,
-    deps.store.taskRef(task),
-    head,
-    verdict,
-  );
+  const existing = deps.store.findShipAskForHead(captain.threadId, task.id, head, verdict);
   if (verdict === "skipped") {
     const target = await deps.ship.verifyTarget(deps, captain, task, head);
     classified = target;
@@ -164,7 +153,7 @@ async function applyVerdict(
   if (args.reason !== null) {
     const reason = withoutImages(args.reason);
     const body = `Verdict: ${field} ${value}${head === null ? "" : ` at ${head}`}. ${reason}`;
-    const note = await captainCommentOnce(deps, captain, task.id, body, {
+    const note = await captainComment(deps, captain, task.id, body, {
       kind: "verdict",
       field,
       value,
@@ -271,7 +260,7 @@ export function verdictCommand(deps: CommandDeps) {
         const { task } = resolved;
         if (options.ship && reason !== null)
           reason = await placeImages(deps, ctx, captain.threadId, reason);
-        return deps.taskGuard(deps.store.taskRef(task), async () => {
+        return deps.taskGuard(task.id, async () => {
           const record =
             field === "review" && value !== "skipped"
               ? await verifyRound(deps, captain, task, head, value === "passed", options.report)

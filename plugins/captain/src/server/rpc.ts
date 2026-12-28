@@ -1,7 +1,6 @@
 import { recordImageResult } from "./item-images.ts";
 import { OBLIGATION_OVERDUE_MS } from "./store/outcomes.ts";
 import type { BbPluginApi, ExperimentalPluginRpcHandlersWithContext } from "@get-bb/plugin-sdk";
-import { taskDetailUrl } from "../contract/task-url.ts";
 import { LADDER_ROLES, type LadderRole } from "../contract/ladder.ts";
 import {
   describeSchedule,
@@ -30,7 +29,7 @@ import { shipReady } from "./ship-ready.ts";
 import { createIdleLinker } from "./ship-links.ts";
 import { dismissNote, noteItems, seeNotes } from "./notes.ts";
 import type { CommandDeps } from "./commands/deps.ts";
-import { continueCrew, isActive, listCrew } from "./crew.ts";
+import { continueCrew, isActive, linearProblem, listCrew } from "./crew.ts";
 import { askToReopen } from "./links.ts";
 import { sleep, createKeyedPass, errorMessage, pollSignature, withDeadline } from "./deadline.ts";
 import { DEFAULT_LADDERS, roleLadder } from "./ladder.ts";
@@ -44,11 +43,9 @@ import { tasksFor } from "./tasks-client.ts";
 import { startCaptain } from "./commands/new.ts";
 import { captainIcons, setCaptainIcon } from "./icon.ts";
 import {
-  activeTasksSignature,
   captainActiveTasks,
   captainTasks,
   createPrimaryHost,
-  openTasksSignature,
   driveFiles,
   driveSignature,
   watchDrive,
@@ -62,7 +59,6 @@ import {
   dismissRow,
   needsYouCount,
   type CrewReads,
-  type CrewSnapshot,
 } from "./queue.ts";
 
 /** How often a watched banner rechecks the crew for a new or answered interaction. */
@@ -222,6 +218,7 @@ function settingsHandlers(deps: CommandDeps, live: LiveCaptain) {
       }
       return true;
     },
+    linearProblem: () => linearProblem(deps.client),
     ladders: () => ({
       affectedCaptains: deps.store.liveCaptains().map(({ threadId, name }) => ({ threadId, name })),
       roles: LADDER_ROLES.map(ladderOf),
@@ -266,9 +263,7 @@ function askHandlers(deps: CommandDeps, live: LiveCaptain) {
     item: { task: string | null; issueId?: string | undefined },
     stored?: string | null,
   ) {
-    if (!item.task) return null;
-    if (!deps.store.native) return taskDetailUrl(item.task);
-    return item.issueId ? (deps.tasks.issueUrl?.(captainId, item.issueId, stored) ?? null) : null;
+    return item.task && item.issueId ? deps.tasks.issueUrl(captainId, item.issueId, stored) : null;
   }
   const ownedAsk = (captainId: string, askId: string) => {
     const ask = deps.store.ask(askId);
@@ -369,7 +364,7 @@ function askHandlers(deps: CommandDeps, live: LiveCaptain) {
       const ask = ownedAsk(captainId, askId);
       if (!ask) return { summary: null, unavailableReason: `no ask ${askId} on ${captainId}` };
       const review = await deps.ship.review(deps, captain, ask);
-      if (!review.summary || !deps.store.native) return review;
+      if (!review.summary) return review;
       const taskUrl = link(
         captainId,
         { task: ask.taskKey, issueId: ask.issueId ?? undefined },
@@ -389,17 +384,6 @@ function askHandlers(deps: CommandDeps, live: LiveCaptain) {
     },
   } satisfies CaptainHandlers;
 }
-
-/**
- * A watched banner or Overview: bb's thread events cover run states; a new or
- * answered interaction has no event, so the crew list is rechecked while
- * watched. Both reads share one loop per Captain. The Overview's tasks and the
- * banner's narrow activeTasks each recheck Tasks with their own signature.
- */
-const TASK_WATCH_POLICIES = {
-  tasks: { signature: openTasksSignature, tag: crewTag },
-  activeTasks: { signature: activeTasksSignature, tag: activeTasksTag },
-} as const;
 
 type WatchOptions = {
   crewPollMs: number;
@@ -425,14 +409,7 @@ function registerWatches(deps: CommandDeps, lifetime: AbortController, opts: Wat
     });
 
   for (const method of ["crew", "crewRoster", "tasks", "activeTasks"] as const) {
-    watchCaptain(method, async (captainId, signal) => {
-      if (deps.tasks.watchBinding || (method !== "tasks" && method !== "activeTasks"))
-        return crewWatch(captainId, signal);
-      await Promise.all([
-        crewWatch(captainId, signal),
-        watchTasks(deps, captainId, signal, opts, TASK_WATCH_POLICIES[method]),
-      ]);
-    });
+    watchCaptain(method, crewWatch);
   }
   // While a `drive` read is watched, scan its Drive and refresh it when it changed.
   watchCaptain("drive", (captainId, signal) =>
@@ -444,44 +421,6 @@ function registerWatches(deps: CommandDeps, lifetime: AbortController, opts: Wat
       onChange: () => bb.rpc.experimental_invalidate([driveTag(captainId)]),
       scanMs: opts.driveScanMs,
     }),
-  );
-}
-
-/**
- * While a Captain's tasks or activeTasks read is watched, compare its tasks
- * signature every `pollMs` and refresh its tag when they changed. A check that
- * starts or stops failing refreshes it too: the read then labels its rows as
- * not refreshed, and later replaces them, even when nothing else changed. If a
- * read had missing crew, also check whether that lookup has recovered.
- */
-async function watchTasks(
-  deps: CommandDeps,
-  captainId: string,
-  signal: AbortSignal,
-  { crewReads, crewUnavailable, tasksPollMs }: WatchOptions,
-  { signature, tag }: (typeof TASK_WATCH_POLICIES)[keyof typeof TASK_WATCH_POLICIES],
-): Promise<void> {
-  let recovery: CrewSnapshot | undefined;
-  await pollSignature(
-    tasksPollMs,
-    signal,
-    async () => {
-      if (recovery === undefined && crewUnavailable.has(captainId)) {
-        recovery = crewReads.read(captainId);
-        const settled = () => {
-          recovery = undefined;
-        };
-        void recovery.rowsError.then(settled, settled);
-      }
-      return signature(deps, captainId).then(
-        (value) => `ok:${value}`,
-        () => "err",
-      );
-    },
-    () => {
-      crewReads.changed(captainId, recovery);
-      deps.bb.rpc.experimental_invalidate([tag(captainId)]);
-    },
   );
 }
 
@@ -599,7 +538,7 @@ function createCrewWatch(deps: CommandDeps, opts: WatchOptions, lifetime: AbortC
       if (loop === undefined) {
         loop = { watchers: 0, stop: new AbortController() };
         loops.set(captainId, loop);
-        deps.tasks.watchBinding?.(captainId, loop.stop.signal, () => {
+        deps.tasks.watchBinding(captainId, loop.stop.signal, () => {
           changed(captainId);
           bb.rpc.experimental_invalidate([
             crewTag(captainId),
@@ -608,7 +547,7 @@ function createCrewWatch(deps: CommandDeps, opts: WatchOptions, lifetime: AbortC
             notesTag(captainId),
           ]);
         });
-        if (deps.tasks.watchBinding) void recoverCrew(captainId, loop.stop.signal, opts);
+        void recoverCrew(captainId, loop.stop.signal, opts);
         void poll(captainId, loop.stop.signal);
       }
       loop.watchers += 1;

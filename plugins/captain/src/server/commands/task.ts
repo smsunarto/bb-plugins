@@ -7,10 +7,9 @@ import {
   TASK_KEY_POSITIONAL,
   type CommandDeps,
 } from "./deps.ts";
-import { taskDetailUrl } from "../../contract/task-url.ts";
 import { cliCommand } from "@get-bb/plugin-sdk";
 import { crewTag } from "../../contract/rpc.ts";
-import { captainCommentOnce, supersedeShipAsksOnClose } from "../asks.ts";
+import { captainComment, supersedeShipAsksOnClose } from "../asks.ts";
 import { firstLine, resolveTask, tasksOrRefuse } from "../crew.ts";
 import { ownedTasks } from "../overview.ts";
 import { Refusal, render, refuseWith } from "../output.ts";
@@ -118,7 +117,7 @@ export function taskListCommand(deps: CommandDeps) {
         const tasks = read.tasks
           .map((t) => ({
             key: t.key,
-            url: deps.native ? (t.url ?? null) : taskDetailUrl(t.key),
+            url: t.url ?? null,
             status: t.status,
             priority: t.priority ?? "none",
             title: t.title,
@@ -163,33 +162,16 @@ export function taskShowCommand(deps: CommandDeps) {
           const task = await requireTask(deps, captain, positionals.task ?? "", options.issue);
           const tasks = tasksFor(deps.tasks, captain.threadId);
           const notes: string[] = [];
-          const files = await tasksOrRefuse(async () => tasks.allAttachments?.(task.id));
-          const [comments, attachments, prs] = await tasksOrRefuse(() =>
+          const files = await tasksOrRefuse(() => tasks.allAttachments(task.id));
+          const attachments = files.filter((a) => !a.commentId);
+          const [comments, prs] = await tasksOrRefuse(() =>
             Promise.all([
               tasks.listComments(task.id, undefined, files),
-              files?.filter((a) => !a.commentId) ?? tasks.listAttachments(task.id),
               tasks.listTaskPullRequests(task.id).catch((error: unknown) => {
                 if (!(error instanceof TasksError)) throw error;
                 notes.push(`warning: pull requests not read: ${error.message}`);
                 return NO_PULL_REQUESTS;
               }),
-              // Carry the attached crew's reports from Tasks first, so a bb tasks
-              // comment --notify-parent report shows at once. A failed carry shows
-              // the stored reports with a warning rather than refusing the read.
-              deps.native
-                ? undefined
-                : tasks
-                    .taskThreads(task.id)
-                    .then((threads) =>
-                      deps.issues.carryCrew(
-                        threads.map((t) => t.threadId),
-                        captain.threadId,
-                      ),
-                    )
-                    .catch((error: unknown) => {
-                      if (!(error instanceof TasksError)) throw error;
-                      notes.push(`warning: reports not synced: ${error.message}`);
-                    }),
             ]),
           );
           const reports = withFirstLines(deps, deps.store.reportsOfTask(task.id), comments);
@@ -199,7 +181,7 @@ export function taskShowCommand(deps: CommandDeps) {
               exitCode: 0,
               stdout: `${JSON.stringify({
                 ok: true,
-                task: { ...task, url: deps.native ? (task.url ?? null) : taskDetailUrl(task.key) },
+                task: { ...task, url: task.url ?? null },
                 attachments,
                 pullRequests: prs.pullRequests,
                 pullRequestUnavailableThreadIds: prs.unavailableThreadIds,
@@ -290,13 +272,10 @@ export function taskStatusCommand(deps: CommandDeps) {
           const reason = options.reason?.trim() || null;
           if (reason !== null) {
             const label = status === "done" ? "Done" : "Canceled";
-            const warning = await captainCommentOnce(
-              deps,
-              captain,
-              task.id,
-              `${label}: ${reason}`,
-              { kind: status as Settable, reason },
-            );
+            const warning = await captainComment(deps, captain, task.id, `${label}: ${reason}`, {
+              kind: status as Settable,
+              reason,
+            });
             if (warning !== null) notes.push(warning);
           }
           await recordOutcome(deps, captain.threadId, "task status", deps.now(), task.id);

@@ -6,17 +6,17 @@ import {
   type CommandDeps,
 } from "./deps.ts";
 import { projectId } from "../native-bindings.ts";
-import { repoKey } from "../store/captains.ts";
 import { cliCommand } from "@get-bb/plugin-sdk";
 import { crewTag } from "../../contract/rpc.ts";
 import { readCallerFile } from "../caller.ts";
-import { resolveTask, tasksBlocker, tasksOrRefuse } from "../crew.ts";
+import { resolveTask, tasksOrRefuse } from "../crew.ts";
 import { refuse, Refusal, render, type Blocker, type Item, refuseWith } from "../output.ts";
-import { delegateTask, tasksFor, TasksError } from "../tasks-client.ts";
+import type { Repo } from "../store.ts";
+import { delegateTask, tasksFor } from "../tasks-client.ts";
 
 /** Statuses a new task may start in; dispatch moves it on from either. */
 const START_STATUSES = ["backlog", "todo"] as const;
-/** Tasks' priorities, as `bb tasks create` takes them, most urgent first. */
+/** An issue's priorities, most urgent first. */
 export const PRIORITIES = ["urgent", "high", "medium", "low", "none"] as const;
 
 /** A task title on one line of text output, so it cannot add lines shaped like result rows. */
@@ -25,44 +25,29 @@ export function oneLine(text: string): string {
   return text.replace(/[\u0000-\u001f\u007f]+/gu, " ").trim();
 }
 
-function validateCreateProject(
-  deps: CommandDeps,
-  captain: { threadId: string; repos: readonly import("../store.ts").Repo[] },
+/** The project of the one bound repo `address` names, by its team key or bb project id. */
+function createProjectId(
+  captain: { threadId: string; repos: readonly Repo[] },
   address: string,
-  blockers: Blocker[],
-): { id: string } | null {
-  const prefix = address.toUpperCase();
-  if (deps.native) {
-    const matches = captain.repos.filter(
-      (r) =>
-        r.bbProjectId === address ||
-        repoKey(r) === address ||
-        (!r.linearTeamId && r.tasksProjectKey === address),
+): string {
+  const matches = captain.repos.filter(
+    (r) => r.bbProjectId === address || r.linearTeamKey === address,
+  );
+  const [repo] = matches;
+  if (repo && !repo.linearTeamId)
+    refuseWith(
+      `${repo.bbProjectId} is unbound`,
+      `bb captain repo bind ${repo.bbProjectId} --team <KEY-or-UUID> --captain ${captain.threadId}`,
     );
-    const [repo] = matches;
-    if (repo && !repo.linearTeamId)
-      refuseWith(
-        `${repo.bbProjectId} is unbound`,
-        `bb captain repo bind ${repo.bbProjectId} --team <KEY-or-UUID> --captain ${captain.threadId}`,
-      );
-    if (matches.length !== 1 || !repo)
-      refuseWith(`unknown or ambiguous repo ${address}`, "bb captain repo list");
-    return { id: projectId({ captainId: captain.threadId, repo }) };
-  }
-  const keys = captain.repos.map(repoKey);
-  if (!keys.includes(prefix)) {
-    blockers.push({
-      reason: `${prefix} is not in this Captain's repos (${keys.join(", ")})`,
-      fix: `bb captain repo add <project> --tasks ${prefix}`,
-    });
-  }
-  return null;
+  if (matches.length !== 1 || !repo)
+    refuseWith(`unknown or ambiguous repo ${address}`, "bb captain repo list");
+  return projectId({ captainId: captain.threadId, repo });
 }
 
 /**
  * `bb captain create`: create a task in one of the Captain's repos and record
  * the Captain as its owner, so the Overview lists it before any crew is
- * dispatched. Tasks records no creator, so a task made with raw
+ * dispatched. Linear does not say which Captain made an issue, so one made with
  * `bb tasks create` belongs to no Captain until one dispatches or claims it.
  */
 export function createCommand(deps: CommandDeps) {
@@ -74,7 +59,7 @@ export function createCommand(deps: CommandDeps) {
         type: "string",
         required: true,
         placeholder: "KEY",
-        description: "Team key or bb project ID from bb captain repo list (legacy: project key)",
+        description: "Team key or bb project ID from bb captain repo list",
       },
       title: { type: "string", required: true, description: "Task title" },
       "description-file": {
@@ -106,60 +91,24 @@ export function createCommand(deps: CommandDeps) {
         async ({ captain }) => {
           const title = options.title.trim();
           const address = options.project.trim();
-          const prefix = address.toUpperCase();
           const blockers: Blocker[] =
             title === "" ? [{ reason: "the title is empty", fix: 'pass --title "<title>"' }] : [];
-          const nativeProject = validateCreateProject(deps, captain, address, blockers);
+          const project = createProjectId(captain, address);
           if (blockers.length > 0) return refuse("captain create", blockers, options.json);
           // Read --description-file before calling Tasks so missing-file errors surface ahead of Tasks lookups.
           const description =
             options["description-file"] === undefined
               ? (options.description ?? "")
               : await readCallerFile(deps.bb, ctx, options["description-file"]);
-          const project =
-            nativeProject ??
-            (await tasksOrRefuse(() => deps.tasks.listProjects())).find(
-              (entry) => entry.prefix.toUpperCase() === prefix,
-            );
-          if (!project)
-            return refuse(
-              "captain create",
-              [
-                {
-                  reason: `Tasks has no project ${prefix}`,
-                  fix: `bb captain repo add <project> --tasks ${prefix}`,
-                },
-              ],
-              options.json,
-            );
-          // Create the task. A deadline that fires may still have created it, so that
-          // refusal says to look for it before a rerun makes a second one.
-          let task;
-          try {
-            task = await deps.tasks.createTask({
-              projectId: project.id,
+          const task = await tasksOrRefuse(() =>
+            deps.tasks.createTask({
+              projectId: project,
               title,
               description,
               status: options.status,
               priority: options.priority,
-            });
-          } catch (error) {
-            if (!(error instanceof TasksError)) throw error;
-            // A deadline that fires may still have created it, so say to look for it before rerunning.
-            if (deps.store.native || !error.timedOut) throw new Refusal([tasksBlocker(error)]);
-            refuseWith(
-              `${error.message}; Tasks may still have created the task`,
-              `look for it first with bb tasks list --search ${JSON.stringify(title)}; if it is there, bb captain claim <key> instead of rerunning`,
-            );
-          }
-          if (!deps.store.native)
-            deps.store.recordTaskOwner({
-              captainId: captain.threadId,
-              taskId: task.id,
-              taskKey: task.key,
-              source: "created",
-              at: deps.now(),
-            });
+            }),
+          );
           deps.bb.rpc.experimental_invalidate([crewTag(captain.threadId)]);
           return render(
             [

@@ -259,7 +259,7 @@ function commandAllowanceSpent(member: CrewThread, now: number): boolean {
 export function looksStalled(store: Store, member: CrewThread, now: number) {
   return (
     crewState(member, now) === "stalled" &&
-    !member.rows.some(({ task }) => store.openAsksOnTask(store.taskRef(task)).length > 0)
+    !member.rows.some(({ task }) => store.openAsksOnTask(task.id).length > 0)
   );
 }
 

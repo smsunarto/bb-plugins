@@ -1,4 +1,4 @@
-import { parseColumn, sqlOps, visibleReference, referenceColumns } from "./references.ts";
+import { parseColumn, sqlOps, visibleReference } from "./references.ts";
 import type { BrowserSessionRef, ItemLink } from "../../contract/link.ts";
 import { ASK_KINDS, type AskKind } from "../../contract/queue.ts";
 import { ANSWER_TRIM_SQL } from "../../contract/ask-answer.ts";
@@ -113,8 +113,8 @@ export type Ask = {
   nextDeliveryAt: number | null;
 } & Defer;
 
-const askCols = (p = "", native = false) =>
-  `${p}id, ${p}captain_id AS captainId, ${p}${referenceColumns(native).keyColumn} AS taskKey, ${native ? p + "linear_issue_id AS issueId," : ""} ${p}kind, ${p}head, ${p}verdict,
+const askCols = (p = "") =>
+  `${p}id, ${p}captain_id AS captainId, ${p}linear_issue_key AS taskKey, ${p}linear_issue_id AS issueId, ${p}kind, ${p}head, ${p}verdict,
    ${p}ship_path AS shipPath, ${p}ship_data AS shipData, ${p}message_seq AS messageSeq,
    ${p}text, ${p}detail, ${p}options, ${p}option_details AS optionDetails,
    ${p}steps, ${p}step_progress AS stepProgress, ${p}asked_at AS askedAt,
@@ -167,9 +167,9 @@ export const OPEN_SECRET_STEP_ASKS_SQL = `SELECT ${ASK_COLS} FROM asks ${OPEN_SE
 export const HAS_OPEN_SECRET_STEP_SQL = `SELECT 1 AS one FROM asks ${OPEN_SECRET_STEP_WHERE} LIMIT 1`;
 
 /** The newest dismissed ask matching captain, kind, task and `column`; see `findDismissedAsk`. */
-export const dismissedAskSql = (column: "text" | "head", native = false) =>
-  `SELECT ${askCols("", native)} FROM asks WHERE ${visibleReference(native)} AND dismissed_at IS NOT NULL AND captain_id = ? AND kind = ?
-     AND ${askReference(native)} IS ? AND ${column} = ? ORDER BY dismissed_at DESC, rowid DESC LIMIT 1`;
+export const dismissedAskSql = (column: "text" | "head") =>
+  `SELECT ${ASK_COLS} FROM asks WHERE ${visibleReference} AND dismissed_at IS NOT NULL AND captain_id = ? AND kind = ?
+     AND linear_issue_id IS ? AND ${column} = ? ORDER BY dismissed_at DESC, rowid DESC LIMIT 1`;
 
 export type OpenAskInput = Pick<
   Ask,
@@ -192,15 +192,10 @@ export function nextPrefixedId(db: Database, table: "asks" | "notes", prefix: "a
   return `${prefix}${(last ?? 0) + 1}`;
 }
 
-function askReference(native: boolean) {
-  return native ? "linear_issue_id" : "task_key";
-}
-export function asksTables(db: Database, native = false) {
+export function asksTables(db: Database) {
   const { run, get, all } = sqlOps(db);
-  const columns = askCols("", native);
-  const visible = visibleReference(native);
-  const ref = askReference(native);
-  const from = `SELECT ${columns} FROM asks WHERE ${visible}`;
+  const visible = visibleReference;
+  const from = `SELECT ${ASK_COLS} FROM asks WHERE ${visible}`;
   const byIdSql = `${from} AND id = ?`;
   const whereOpen = `WHERE ${visible} AND id = ? AND answer IS NULL`;
   const listAsks = (sql: string, params: unknown[]) => all<RawAsk>(sql, params).map(toAsk);
@@ -218,7 +213,7 @@ export function asksTables(db: Database, native = false) {
       ),
     openSecretStepAsks: (captainId: string): Ask[] =>
       listAsks(
-        `SELECT ${columns} FROM asks ${OPEN_SECRET_STEP_WHERE} AND ${visible} ORDER BY asked_at,rowid`,
+        `SELECT ${ASK_COLS} FROM asks ${OPEN_SECRET_STEP_WHERE} AND ${visible} ORDER BY asked_at,rowid`,
         [captainId],
       ),
     hasOpenSecretStep: (captainId: string): boolean =>
@@ -231,7 +226,9 @@ export function asksTables(db: Database, native = false) {
         [captainId],
       ),
     openAsksOnTask: (taskKey: string): Ask[] =>
-      listAsks(`${from} AND ${ref} = ? AND answer IS NULL ORDER BY asked_at, rowid`, [taskKey]),
+      listAsks(`${from} AND linear_issue_id = ? AND answer IS NULL ORDER BY asked_at, rowid`, [
+        taskKey,
+      ]),
     findOpenAsk: (
       captainId: string,
       kind: AskKind,
@@ -239,7 +236,7 @@ export function asksTables(db: Database, native = false) {
       text: string,
     ): Ask | null =>
       oneAsk(
-        `${from} AND captain_id = ? AND kind = ? AND ${ref} IS ? AND text = ? AND answer IS NULL ORDER BY rowid LIMIT 1`,
+        `${from} AND captain_id = ? AND kind = ? AND linear_issue_id IS ? AND text = ? AND answer IS NULL ORDER BY rowid LIMIT 1`,
         [captainId, kind, taskKey, text],
       ),
     findShipAskForHead: (
@@ -249,7 +246,7 @@ export function asksTables(db: Database, native = false) {
       verdict: ShipVerdict,
     ): Ask | null =>
       oneAsk(
-        `${from} AND captain_id = ? AND kind = 'ship' AND ${ref} = ? AND head = ? AND verdict = ? AND (answer IS NULL OR TRIM(answer, ${ANSWER_TRIM_SQL}) IN ('Ship', 'Merge')) ORDER BY CASE WHEN answer IS NULL THEN 0 ELSE 1 END, rowid LIMIT 1`,
+        `${from} AND captain_id = ? AND kind = 'ship' AND linear_issue_id = ? AND head = ? AND verdict = ? AND (answer IS NULL OR TRIM(answer, ${ANSWER_TRIM_SQL}) IN ('Ship', 'Merge')) ORDER BY CASE WHEN answer IS NULL THEN 0 ELSE 1 END, rowid LIMIT 1`,
         [captainId, taskKey, head, verdict],
       ),
     shipSnapshotsAt(
@@ -259,7 +256,7 @@ export function asksTables(db: Database, native = false) {
       const found = new Map<string, string | null>();
       if (heads.size === 0) return found;
       const rows = all<{ task_key: string; head: string | null; ship_data: string | null }>(
-        `SELECT ${ref} AS task_key, head, ship_data FROM asks WHERE ${visible} AND captain_id = ? AND kind = 'ship' AND (answer IS NULL OR answer <> ?) AND ${ref} ${IN_IDS} ORDER BY asked_at DESC, rowid DESC`,
+        `SELECT linear_issue_id AS task_key, head, ship_data FROM asks WHERE ${visible} AND captain_id = ? AND kind = 'ship' AND (answer IS NULL OR answer <> ?) AND linear_issue_id ${IN_IDS} ORDER BY asked_at DESC, rowid DESC`,
         [captainId, SUPERSEDED_ANSWER, idList([...heads.keys()])],
       );
       for (const row of rows)
@@ -268,22 +265,22 @@ export function asksTables(db: Database, native = false) {
       return found;
     },
     openAsk(a: OpenAskInput): Ask {
-      if (native && Boolean(a.taskKey) !== Boolean(a.issueId))
-        throw new Error("Native ask needs an issue UUID and identifier");
+      if (Boolean(a.taskKey) !== Boolean(a.issueId))
+        throw new Error("An ask on a task needs an issue UUID and identifier");
       return db.transaction(() => {
         const id = nextPrefixedId(db, "asks", "a");
         const details = (a.optionDetails ?? []).some((d) => d !== null)
           ? JSON.stringify(a.optionDetails)
           : null;
         run(
-          `INSERT INTO asks (id, captain_id, ${referenceColumns(native).keyColumn},linear_issue_id, kind, head, verdict, ship_path, ship_data, text, detail, options, option_details, asked_at,
+          `INSERT INTO asks (id, captain_id, linear_issue_key, linear_issue_id, kind, head, verdict, ship_path, ship_data, text, detail, options, option_details, asked_at,
              link_url, link_label, link_bb_browser, browser_session, steps)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           [
             id,
             a.captainId,
             a.taskKey,
-            native ? (a.issueId ?? null) : null,
+            a.issueId ?? null,
             a.kind,
             a.head ?? null,
             a.verdict ?? null,
@@ -345,7 +342,7 @@ export function asksTables(db: Database, native = false) {
     ...answerWrites(run, visible, whereOpen),
     undeliveredAnswers: (maxAttempts?: number): Ask[] =>
       listAsks(
-        `SELECT ${askCols("asks.", native)} FROM asks JOIN captains ON captains.thread_id = asks.captain_id
+        `SELECT ${askCols("asks.")} FROM asks JOIN captains ON captains.thread_id = asks.captain_id
          WHERE ${visible} AND captains.archived_at IS NULL AND asks.answer IS NOT NULL
            AND asks.answer_delivered_at IS NULL AND asks.delivery_attempts < ?
          ORDER BY asks.answered_at, asks.rowid`,
@@ -366,7 +363,7 @@ export function asksTables(db: Database, native = false) {
     ): Ask | null {
       const [column, value] =
         "head" in match ? (["head", match.head] as const) : (["text", match.text] as const);
-      return oneAsk(dismissedAskSql(column, native), [captainId, kind, taskKey, value]);
+      return oneAsk(dismissedAskSql(column), [captainId, kind, taskKey, value]);
     },
     dismissAsk: (id: string, at: number): boolean =>
       run(
@@ -405,10 +402,9 @@ function answerWrites(run: ReturnType<typeof sqlOps>["run"], visible: string, wh
   };
 }
 
-export function noticesTables(db: Database, native = false) {
+export function noticesTables(db: Database) {
   const { run, get, all } = sqlOps(db);
   function noticeKey(key: string) {
-    if (!native) return key;
     const match = /^(health:report:|health:evidence:|push:undeliverable:)(.+)$/u.exec(key);
     if (!match) return key;
     return (

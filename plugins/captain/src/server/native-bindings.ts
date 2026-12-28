@@ -252,7 +252,6 @@ export function bindings(
     ): Promise<Repo> {
       const repo: Repo = {
         bbProjectId,
-        tasksProjectKey: null,
         linearTeamId: null,
         linearTeamKey: null,
         linearOrganizationId: null,

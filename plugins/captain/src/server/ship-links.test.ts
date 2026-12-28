@@ -13,7 +13,6 @@ import {
   shipPreviewSchema,
   shipSummarySchema,
   sourceControlReviewUrl,
-  taskDetailUrl,
   threadMessageUrl,
   type ShipPullRequest,
   type ShipReviewResult,
@@ -35,6 +34,8 @@ import {
   makeShipSummary,
   timelineTurnRows,
   writeDrive,
+  seedCrewRole,
+  seedIssueThread,
 } from "../../test/test-host.ts";
 
 const [HEAD, OTHER_HEAD, MERGE_BASE, REPO] = [
@@ -72,6 +73,7 @@ const makeProvider = (o: Partial<ShipDataProvider> = {}) =>
 type Extra = Record<string, unknown>;
 type Row = TimelineRowLike & Extra;
 type AskItem = {
+  taskUrl?: string | null;
   id: string;
   task: string | null;
   messageSeq?: number | null;
@@ -136,10 +138,10 @@ const extLink = (href: string, label: string) => ({ kind: "external", href, labe
 const taskLink = (taskKey: string) => ({
   kind: "task",
   taskKey,
-  href: `/plugins/scott-tasks/tasks/task/${taskKey}`,
+  href: `https://linear.app/team/issue/${taskKey}`,
 });
 
-/** Start a Captain session with BBPLUGINS repo doc, an attached Implement thread, and an open ship ask. */
+/** Start a Captain session with BBP repo doc, an attached Implement thread, and an open ship ask. */
 async function shipAskSession(
   key: string,
   opts: {
@@ -151,7 +153,7 @@ async function shipAskSession(
 ) {
   const s = await captainSession({ shipData: makeProvider(opts.provider) });
   const { host, captainId, as, rpc } = s;
-  writeDrive(host, captainId, "repos/BBPLUGINS.md", `Repo: ${REPO}\n`);
+  writeDrive(host, captainId, "repos/BBP.md", `Repo: ${REPO}\n`);
   const task = host.addTask(key, {
     title: opts.title ?? key,
     ...(opts.direct && { description: "Target branch: main\nRemote: direct ship" }),
@@ -162,6 +164,12 @@ async function shipAskSession(
     environmentBranchName: opts.branch ?? `scott/${key.toLowerCase()}`,
   });
   host.attach(task.id, impl.id, "Implement");
+  seedIssueThread(host.server.store, captainId, {
+    threadId: impl.id,
+    taskId: task.id,
+    taskKey: key,
+  });
+  seedCrewRole(host.server.store, captainId, { threadId: impl.id });
   expectCliOk(await as(["verdict", key, "review", "passed", "--head", HEAD, "--ship", "--json"]));
   const ask = host.server.store.ask("a1")!;
   const timelineCalls = () =>
@@ -181,6 +189,7 @@ async function shipAskSession(
         captainProjectId: item.captainProjectId,
         messageSeq: item.messageSeq,
         taskKey: item.task,
+        taskUrl: item.taskUrl,
       }),
     }),
     idle: (lastAssistantText?: string) =>
@@ -298,7 +307,6 @@ describe("ship-links pure helpers, URL encoding, and schemas", () => {
     );
     expect(threadMessageUrl("proj_personal", "thr_cap1", 7)).toBe("/threads/thr_cap1#msg=7");
     expect(threadMessageUrl(null, "thr_cap1", 0)).toBe("/threads/thr_cap1#msg=0");
-    expect(taskDetailUrl("BBP/185#1")).toBe("/plugins/scott-tasks/tasks/task/BBP%2F185%231");
 
     const summary = makeShipSummary(HEAD, {
       mergeBase: MERGE_BASE,
@@ -340,7 +348,11 @@ describe("ship-links pure helpers, URL encoding, and schemas", () => {
       seq: 12,
     });
     expect([MESSAGE_SEQ_NONE, null, 0].map(visibleMessageSeq)).toEqual([null, null, 0]);
-    expect(buildReviewLink({ ...base, messageSeq: MESSAGE_SEQ_NONE })).toEqual(taskLink("BBP-185"));
+    expect(buildReviewLink({ ...base, messageSeq: MESSAGE_SEQ_NONE })).toBeNull();
+    const { href } = taskLink("BBP-185");
+    expect(buildReviewLink({ ...base, taskUrl: href, messageSeq: null })).toEqual(
+      taskLink("BBP-185"),
+    );
     expect(buildSourceControlLink(null)).toBeNull();
     expect(buildReviewLink({ ...base, messageSeq: null, taskKey: null })).toBeNull();
     const target = { askId: "a1", taskKey: "BBP-185" };
@@ -474,7 +486,7 @@ describe("timeline-based message resolution", () => {
 
 describe("ship-ask link persistence, coalescing, signal, and evict race", () => {
   test("PR path derives deterministic ChangeKey, falls back to task page before idle, persists seq once on idle, and never rescans", async () => {
-    const s = await shipAskSession("BBPLUGINS-10", {
+    const s = await shipAskSession("BBP-10", {
       branch: "scott/bbp-185",
       provider: {
         readPullRequest: async () => SAMPLE_PR,
@@ -485,26 +497,26 @@ describe("ship-ask link persistence, coalescing, signal, and evict race", () => 
     expect(s.ask.messageSeq).toBeNull();
 
     const itemBefore = await s.firstAsk();
-    expect(itemBefore).toMatchObject({ id: "a1", task: "BBPLUGINS-10", captainProjectId: home });
+    expect(itemBefore).toMatchObject({ id: "a1", task: "BBP-10", captainProjectId: home });
     expect(itemBefore.messageSeq).toBeUndefined();
     const beforeIdle = await s.review();
     expect(s.links(itemBefore, beforeIdle.summary)).toEqual({
       sourceControl: changeLink(`gh:${REPO}:smsunarto:scott/bbp-185`, "PR #297"),
-      review: taskLink("BBPLUGINS-10"),
+      review: taskLink("BBP-10"),
     });
     expect(s.timelineCalls()).toHaveLength(0);
 
     s.setRows([
-      ...s.askTurn("turn_old", 5, -900, -500, "Earlier BBPLUGINS-10 note"),
-      ...s.askTurn("turn_present", 12, -100, 60, "Ready to ship BBPLUGINS-10 (PR #297).", {
-        children: [msg("turn_sub", 9, s.ask.askedAt + 10, "Subagent BBPLUGINS-10")],
+      ...s.askTurn("turn_old", 5, -900, -500, "Earlier BBP-10 note"),
+      ...s.askTurn("turn_present", 12, -100, 60, "Ready to ship BBP-10 (PR #297).", {
+        children: [msg("turn_sub", 9, s.ask.askedAt + 10, "Subagent BBP-10")],
       }),
       sys("turn_present", 13, s.ask.askedAt + 55, "operation", {
         operationKind: "reasoning",
         status: "completed",
       }),
     ]);
-    await s.idle("Ready to ship BBPLUGINS-10 (PR #297).");
+    await s.idle("Ready to ship BBP-10 (PR #297).");
     s.expectSeq(12, 1);
     expect(s.timelineCalls()[0]?.includeNestedRows).toBe("false");
     expect(s.timelineCalls()[0]?.signal).toBeInstanceOf(AbortSignal);
@@ -519,21 +531,19 @@ describe("ship-ask link persistence, coalescing, signal, and evict race", () => 
     });
 
     // Subsequent unrelated thread.idle NEVER rescans or overwrites seq 12.
-    s.pushRows(
-      ...s.askTurn("turn_later", 22, 5_000, 5_200, "Later routine mentioning BBPLUGINS-10"),
-    );
-    await s.idle("Later routine mentioning BBPLUGINS-10");
+    s.pushRows(...s.askTurn("turn_later", 22, 5_000, 5_200, "Later routine mentioning BBP-10"));
+    await s.idle("Later routine mentioning BBP-10");
     s.expectSeq(12, 1);
   });
 
   test("Direct path compare link and unmatched first completed turn storing MESSAGE_SEQ_NONE without rescanning", async () => {
-    const s = await shipAskSession("BBPLUGINS-13", { direct: true });
+    const s = await shipAskSession("BBP-13", { direct: true });
     expect(s.links(await s.firstAsk(), (await s.review()).summary)).toEqual({
       sourceControl: extLink(
         `https://github.com/${REPO}/compare/main...${HEAD}`,
         `main...${HEAD.slice(0, 7)}`,
       ),
-      review: taskLink("BBPLUGINS-13"),
+      review: taskLink("BBP-13"),
     });
     s.setRows(s.askTurn("turn_1", 12, -50, 50, "Ship ask is open in the banner."));
     await s.idle();
@@ -541,20 +551,14 @@ describe("ship-ask link persistence, coalescing, signal, and evict race", () => 
     expect((await s.firstAsk()).messageSeq).toBeUndefined();
 
     s.pushRows(
-      ...s.askTurn(
-        "turn_2",
-        32,
-        10_000,
-        10_100,
-        "Routine: BBPLUGINS-13 is still snoozed; moving on.",
-      ),
+      ...s.askTurn("turn_2", 32, 10_000, 10_100, "Routine: BBP-13 is still snoozed; moving on."),
     );
     await s.idle();
     s.expectSeq(MESSAGE_SEQ_NONE, 1);
   });
 
   test("coalesces concurrent thread.idle events and passes lifetime.signal", async () => {
-    const s = await shipAskSession("BBPLUGINS-14", { direct: true });
+    const s = await shipAskSession("BBP-14", { direct: true });
     s.setRows([
       turnRow("turn_err", 10, s.ask.askedAt + 10, s.ask.askedAt + 20, { status: "error" }),
     ]);
@@ -563,7 +567,7 @@ describe("ship-ask link persistence, coalescing, signal, and evict race", () => 
     s.host.timelineHold.onCall = () => {
       if (s.timelineCalls().length === 1) firstStarted.resolve();
       else if (s.timelineCalls().length === 2)
-        s.setRows(s.askTurn("turn_ok", 22, 50, 80, "Ready to ship BBPLUGINS-14."));
+        s.setRows(s.askTurn("turn_ok", 22, 50, 80, "Ready to ship BBP-14."));
     };
 
     const idle1 = s.idle();
@@ -585,7 +589,7 @@ describe("ship-ask link persistence, coalescing, signal, and evict race", () => 
   test("evict bumps generation and drops inFlightReview so a stale in-flight shipReview cannot poison cache or override persisted seq", async () => {
     let checksCalls = 0;
     const [started, heldChecks] = [deferred(), deferred<typeof PASSED_CHECKS>()];
-    const s = await shipAskSession("BBPLUGINS-12", {
+    const s = await shipAskSession("BBP-12", {
       direct: true,
       provider: {
         readChecks: async () =>
@@ -594,8 +598,8 @@ describe("ship-ask link persistence, coalescing, signal, and evict race", () => 
     });
     const stale = s.review();
     await started.promise;
-    s.setRows(s.askTurn("turn_present", 33, -50, 120, "Presenting BBPLUGINS-12 for ship."));
-    await s.idle("Presenting BBPLUGINS-12 for ship.");
+    s.setRows(s.askTurn("turn_present", 33, -50, 120, "Presenting BBP-12 for ship."));
+    await s.idle("Presenting BBP-12 for ship.");
     expect(s.askSeq()).toBe(33);
     expect((await s.review()).summary?.checks.status).toBe("passed");
     expect(checksCalls).toBe(3);

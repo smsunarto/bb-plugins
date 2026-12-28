@@ -4,6 +4,7 @@ import { ROUTINE_ENV, ROUTINE_SCRIPT } from "./automations-client.ts";
 import { bodyHash, DEFAULT_ROUTINES, planDefaultRefresh } from "./default-routines.ts";
 import { Refusal } from "./output.ts";
 import { drivePreview, type RoutineOwner } from "./routines.ts";
+import type { Repo } from "./store/index.ts";
 import {
   captainHost,
   captainSession,
@@ -79,7 +80,7 @@ function seedCaptain(
   threadId: string,
   name: string,
   thread?: false | number,
-  repos: { bbProjectId: string; tasksProjectKey: string }[] = [],
+  repos: Repo[] = [],
 ): RoutineOwner {
   const owner = { threadId, name, homeProjectId: "proj_captains" };
   if (thread !== false)
@@ -693,7 +694,12 @@ describe("default daily routines", () => {
     const host = await captainHost({ defaultTimezone: "America/Los_Angeles" });
     const { store, routines } = host.server;
     const owner = seedCaptain(host, "thr_existing", "Existing", undefined, [
-      { bbProjectId: "proj_plugins", tasksProjectKey: "BBPLUGINS" },
+      {
+        bbProjectId: "proj_plugins",
+        linearOrganizationId: null,
+        linearTeamId: null,
+        linearTeamKey: null,
+      },
     ]);
     const custom = await routines.create(owner, {
       name: "backlog grooming",

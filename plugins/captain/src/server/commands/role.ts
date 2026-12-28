@@ -2,10 +2,9 @@ import { actingFor } from "../caller.ts";
 import { parseCrewMetadata } from "../crew.ts";
 import { crewConfiguration, isUndispatched } from "../configure.ts";
 import { cliCommand } from "@get-bb/plugin-sdk";
-import { roleLadder } from "../ladder.ts";
 import { refuseWith, render, type Item } from "../output.ts";
-import { readSettings, selectSettings, settingsFor, sources } from "../role-settings.ts";
-import { ROLES, environmentKindSchema, permissionModeSchema, type RoleSource } from "../roles.ts";
+import { readSettings, roleSources, settingsFor } from "../role-settings.ts";
+import { ROLES, environmentKindSchema, permissionModeSchema } from "../roles.ts";
 import { JSON_OPTION, type CommandDeps } from "./deps.ts";
 
 function row(id: string, state: string, data: NonNullable<Item["data"]>): Item {
@@ -31,7 +30,7 @@ async function recoveryRole(deps: CommandDeps, id: string, captainId: string) {
 
 export function roleShowCommand(deps: CommandDeps) {
   return cliCommand({
-    summary: "Show global saved crew settings and v1 import status",
+    summary: "Show the global saved crew settings",
     options: {
       json: JSON_OPTION,
       contract: {
@@ -40,7 +39,6 @@ export function roleShowCommand(deps: CommandDeps) {
       },
     },
     async run({ options }, ctx) {
-      const { store } = deps;
       if (options.contract) {
         const id = ctx.threadId;
         if (!id)
@@ -63,12 +61,11 @@ export function roleShowCommand(deps: CommandDeps) {
           stdout: (options.json ? JSON.stringify(config) : config.instructions) + "\n",
         };
       }
-      const { saved, importedAt } = readSettings(store);
+      const saved = roleSources(deps);
       return render(
         ROLES.map((role) =>
-          row(role, importedAt === null ? "pre-import" : "imported", {
-            settings: saved[role] ?? null,
-            importedAt,
+          row(role, saved.some((s) => s.role === role) ? "saved" : "default", {
+            settings: settingsFor(role, saved),
           }),
         ),
         options.json,
@@ -79,7 +76,7 @@ export function roleShowCommand(deps: CommandDeps) {
 
 export function roleSetCommand(deps: CommandDeps) {
   return cliCommand({
-    summary: "Update global crew settings, starting from the saved or v1 role",
+    summary: "Update global crew settings, starting from the saved role",
     positionals: [{ name: "role", required: true, description: "Implement or Review" }],
     options: {
       "dry-run": { type: "boolean", description: "Preview shared changes and affected Captains" },
@@ -90,7 +87,7 @@ export function roleSetCommand(deps: CommandDeps) {
       instructions: { type: "string", description: "Crew instructions, blank to clear" },
       json: JSON_OPTION,
     },
-    async run({ options, positionals }) {
+    run({ options, positionals }) {
       const role = ROLES.find((r) => r === positionals.role.toLowerCase());
       if (!role) refuseWith("unknown role", "use implement or review");
       const patch = {
@@ -112,109 +109,21 @@ export function roleSetCommand(deps: CommandDeps) {
         !environmentKindSchema.safeParse(patch.environmentKind).success
       )
         refuseWith("invalid environment kind", "use new-worktree or project-default");
-      const initial = readSettings(deps.store);
-      const { saved, importedAt, snapshot } = initial;
-      const base = saved[role] ?? selectSettings(role, await readV1(deps));
+      const { saved } = readSettings(deps.store);
       const settings = settingsFor(role, [
         {
-          name: role,
-          ...base,
+          role,
+          ...settingsFor(role, roleSources(deps)),
           ...Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined)),
         },
       ]);
-      checkUnchanged(deps, initial);
       const affectedCaptains = deps.store
         .liveCaptains()
         .map(({ name, threadId }) => ({ name, threadId }));
       if (!options["dry-run"])
-        deps.store.saveRoleExecution(
-          JSON.stringify({ ...saved, [role]: settings }),
-          importedAt,
-          snapshot,
-        );
+        deps.store.saveRoleExecution(JSON.stringify({ ...saved, [role]: settings }));
       return render(
         [row(role, options["dry-run"] ? "preview" : "saved", { settings, affectedCaptains })],
-        options.json,
-      );
-    },
-  });
-}
-
-async function readV1(deps: CommandDeps): Promise<RoleSource[]> {
-  let presets;
-  try {
-    presets = await deps.tasks.listPresets();
-  } catch (error) {
-    refuseWith(String(error), "restore v1 Tasks connectivity and retry");
-  }
-  return presets;
-}
-
-// Never overwrite a concurrent role edit or import while waiting on Tasks.
-function checkUnchanged(deps: CommandDeps, before: ReturnType<typeof readSettings>) {
-  const current = deps.store.roleExecution();
-  if (before.settings !== current.settings || before.importedAt !== current.importedAt)
-    refuseWith("role settings changed during the v1 read", "retry with current settings");
-}
-
-export function roleImportCommand(deps: CommandDeps) {
-  return cliCommand({
-    summary: "Import global crew settings from v1 Tasks once",
-    options: {
-      "dry-run": { type: "boolean", description: "Compare each Captain and rung without saving" },
-      json: JSON_OPTION,
-    },
-    async run({ options }) {
-      const { store } = deps;
-      const initial = readSettings(store);
-      const { saved, settings, importedAt } = initial;
-      const presets = importedAt === null ? await readV1(deps) : [];
-      checkUnchanged(deps, initial);
-      const previous = sources(saved, presets);
-      const next = { ...saved };
-      const items: Item[] = [];
-      const captains = store.allCaptains().map((c) => c.threadId);
-      const preview = options["dry-run"];
-      const state = importedAt !== null ? "already imported" : preview ? "preview" : "imported";
-      for (const role of ROLES) {
-        const after = saved[role] ?? selectSettings(role, presets);
-        next[role] = after;
-        for (const [index, spec] of roleLadder(store, role).rungs.entries()) {
-          const rung = index + 1;
-          const before = settingsFor(role, previous, rung);
-          for (const captain of captains.length ? captains : [null]) {
-            items.push(
-              row(captain ?? "global", state, { captain, role, rung, spec, before, after }),
-            );
-          }
-        }
-      }
-      if (importedAt === null && !preview)
-        store.saveRoleExecution(JSON.stringify(next), deps.now(), settings);
-      return render(items, options.json);
-    },
-  });
-}
-
-export function roleRollbackCommand({ store }: CommandDeps) {
-  return cliCommand({
-    summary: "Restore settings from before import, discarding later edits and resuming v1 reads",
-    options: {
-      "dry-run": { type: "boolean", description: "Preview affected Captains" },
-      json: JSON_OPTION,
-    },
-    run({ options }) {
-      const { snapshot } = store.roleExecution();
-      if (snapshot === null) refuseWith("no import to roll back", "inspect role show");
-      if (!options["dry-run"]) store.saveRoleExecution(snapshot, null, null);
-      return render(
-        [
-          row("global", options["dry-run"] ? "preview" : "rolled back", {
-            affectedCaptains: store
-              .liveCaptains()
-              .map(({ name, threadId }) => ({ name, threadId })),
-          }),
-        ],
         options.json,
       );
     },

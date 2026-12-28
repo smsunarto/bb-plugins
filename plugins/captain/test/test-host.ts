@@ -11,6 +11,7 @@ import {
   makePluginAgentConfigurationContext,
   makeThreadResponse,
 } from "@get-bb/plugin-sdk/testing";
+import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -21,6 +22,14 @@ import type { ROUTINE_ENV } from "../src/server/automations-client.ts";
 import { EMPTY_CHECKS, type ShipDataProvider } from "../src/server/ship-data.ts";
 import { start, type StartOptions } from "../src/server/server.ts";
 import type { Store } from "../src/server/store.ts";
+import type { Role } from "../src/server/roles.ts";
+import {
+  readSettings,
+  roleSources,
+  settingsFor,
+  type Settings,
+} from "../src/server/role-settings.ts";
+import { capabilities, wireName, type Method } from "../src/server/tasks-v2-contract.ts";
 
 export const SERVER_HOST = "host_server";
 export const MAC_HOST = "host_mac";
@@ -28,8 +37,7 @@ export const MAC_HOST = "host_mac";
 type Rec = Record<string, unknown>;
 type AnyRec = Record<string, any>;
 type Hold = Promise<void> | null;
-type TasksProject = { id: string; name: string; prefix: string; linkedBbProjectId: string | null };
-type Preset = { id: string; name: string } & Rec;
+type Team = { id: string; name: string; prefix: string; linkedBbProjectId: string | null };
 type PrState = "open" | "draft" | "merged" | "closed";
 type FakePr = { url: string; number: number; title: string; state: PrState; threadIds: string[] };
 type FakeSdk = NonNullable<NonNullable<Parameters<typeof createFakePluginHost>[0]>["sdk"]>;
@@ -42,18 +50,11 @@ type SpawnArgs = Parameters<BbPluginApi["sdk"]["threads"]["spawn"]>[0] & {
 };
 
 const SKILLS_DIR = fileURLToPath(new URL("../skills", import.meta.url));
-const EMPTY_MANIFEST = JSON.stringify({
-  version: 1,
-  export: { digest: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", pages: [] },
-  tasks: [],
-  dependencies: [],
-});
 const BB_PROJECTS = [
   { id: "proj_plugins", name: "bb-plugins" },
   { id: "proj_rampage", name: "rampage" },
 ] as const;
 const DEFAULT_PAGE = { historySnapshot: "snap_1", olderCursor: null, olderRowsSourceSeqEnd: null };
-const ULID = (n: number) => `01J${String(n).padStart(23, "0")}`;
 const NEVER = new Promise<void>(() => {});
 const httpError = (msg: string, status?: number, code?: string) =>
   Object.assign(new Error(msg), status && { status }, code && { code });
@@ -99,9 +100,10 @@ export type FakeTask = {
   formerKeys?: string[];
 };
 export type FakeTaskThread = {
+  id: string;
   taskId: string;
   threadId: string;
-  presetName: string;
+  presetName: string | null;
   liveStatus: string;
   attachedAt: string;
   updatedAt: string;
@@ -111,25 +113,23 @@ export type FakeComment = {
   taskId: string;
   body: string;
   authorName: string;
-  source: string | undefined;
-  threadId: string | undefined;
-  notifyParent: boolean;
-  delivery: { state: string; reason?: string };
+  /** `bot` is the bb app's own comment; a person or another app wrote the rest. */
+  actorKind?: "bot" | "user";
   createdAt: string;
-  attachments?: { id: string; fileName: string }[];
 };
 export type FakeOptions = Omit<StartOptions, "captainsDir" | "now"> & {
   linear?: (method: string, input: AnyRec) => unknown;
-  manifest?: null;
-  tasksProjects?: TasksProject[];
+  /** The Linear teams bb may use, each mapped to one bb project. */
+  teams?: Team[];
   v2?: import("./tasks-v2-fake.ts").V2Fake;
-  presets?: Preset[];
   pushDown?: boolean;
   metadataDown?: boolean;
   queueSendDown?: boolean;
   metadataDelayMs?: number;
   pluginHold?: boolean;
   noProjectFolders?: boolean;
+  /** Data and threads an earlier Captain left, put in place before this one first starts. */
+  before?: (host: ReturnType<typeof hostHelpers>) => void;
 };
 
 export const makeCompare = (head: string, ov: Partial<CompareResult> = {}): CompareResult => ({
@@ -156,6 +156,7 @@ export const makeShipProvider = (ov: Partial<ShipDataProvider> = {}): ShipDataPr
   readCompare: async (_r, _b, head) => makeCompare(head),
   readChecks: async () => EMPTY_CHECKS,
   readBranchHead: asyncNull,
+  hasCommit: async () => true,
   ...ov,
 });
 
@@ -410,8 +411,7 @@ function createFakeHostState(opt: FakeOptions, root: string) {
     now: () => clock,
     setNow: (at: number) => void (clock = at),
     tasks: {
-      projects: [...(opt.tasksProjects ?? [])],
-      presets: [...(opt.presets ?? [])],
+      projects: structuredClone(opt.teams ?? DEFAULT_TEAMS),
       calls: [] as { method: string; input: unknown }[],
       tasks: [] as FakeTask[],
       taskThreads: [] as FakeTaskThread[],
@@ -511,50 +511,72 @@ const liveStatus = (s: FakeHostState, r: FakeTaskThread) =>
   (r.liveStatus === "starting" || r.liveStatus === "working" || r.liveStatus === "idle")
     ? "failed"
     : r.liveStatus;
-const snapTask = (s: FakeHostState, t: FakeTask) => {
-  const projectId =
-    t.projectId ?? s.tasks.projects.find((e) => t.key.startsWith(`${e.prefix}-`))?.id;
-  const { id, key, title, description, status, updatedAt, priority = "none" } = t;
-  return {
-    id,
-    ...(projectId !== undefined && { projectId }),
-    key,
-    title,
-    description,
-    status,
-    priority,
-    statusChangedAt: updatedAt,
-    updatedAt,
-  };
-};
-const maybeTask = (s: FakeHostState, t?: FakeTask) => ({ task: t ? snapTask(s, t) : null });
-const commentSource = (c: FakeComment) =>
-  typeof c.source === "object" && c.source !== null
-    ? c.source
-    : {
-        ...(c.source !== undefined && { kind: c.source }),
-        ...(c.threadId !== undefined && { threadId: c.threadId }),
-      };
+/** A UUID for row `n`, as Linear names issues, comments and attachments. */
+export const fakeUuid = (n: number, kind = 0) =>
+  `${String(kind).padStart(8, "0")}-0000-4000-8000-${String(n).padStart(12, "0")}`;
+const [TEAMS, STATES] = [1, 2];
+export const ORGANIZATION_ID = fakeUuid(1, TEAMS);
+const DEFAULT_TEAMS: Team[] = [
+  { id: fakeUuid(2, TEAMS), name: "bb-plugins", prefix: "BBP", linkedBbProjectId: "proj_plugins" },
+  { id: fakeUuid(3, TEAMS), name: "rampage", prefix: "RAMPAGE", linkedBbProjectId: "proj_rampage" },
+];
+const STATUSES = ["backlog", "todo", "in_progress", "in_review", "done", "canceled"];
+const stateOf = (status: string) => fakeUuid(STATUSES.indexOf(status) + 1, STATES);
+const refused = (code: string, message = code) => ({
+  ok: false,
+  error: { code, message, retryAfterMs: null, outcome: "no_write" },
+});
+const teamOfKey = (s: FakeHostState, key: string) =>
+  s.tasks.projects.find((e) => key.startsWith(`${e.prefix}-`));
+const teamOf = (s: FakeHostState, t: FakeTask) => t.projectId ?? teamOfKey(s, t.key)?.id;
+
+const issueOf = (s: FakeHostState, t: FakeTask) => ({
+  id: t.id,
+  organizationId: ORGANIZATION_ID,
+  teamId: teamOf(s, t),
+  key: t.key,
+  url: `https://linear.app/team/issue/${t.key}`,
+  title: t.title,
+  description: t.description ?? "",
+  priority: t.priority ?? "none",
+  status: t.status,
+  stateId: stateOf(t.status),
+  parentId: t.parentTaskId ?? null,
+  updatedAt: t.updatedAt,
+  statusChangedAt: t.updatedAt,
+});
+const commentOf = (c: FakeComment) => ({
+  id: c.id,
+  taskId: c.taskId,
+  parentId: null,
+  body: c.body,
+  createdAt: c.createdAt,
+  updatedAt: c.createdAt,
+  authorName: c.authorName,
+  actorId: null,
+  actorKind: c.actorKind ?? "bot",
+  source: { kind: "external", threadId: null },
+});
+const linkOf = (s: FakeHostState, r: FakeTaskThread) => ({
+  id: r.id,
+  threadId: r.threadId,
+  presetName: r.presetName,
+  liveStatus: liveStatus(s, r),
+  attachedAt: r.attachedAt,
+  updatedAt: r.updatedAt,
+});
 
 function pushComment(
   s: FakeHostState,
-  c: Omit<FakeComment, "id" | "delivery" | "createdAt" | "notifyParent"> & {
-    notifyParent?: boolean;
-  },
+  c: Pick<FakeComment, "taskId" | "body" | "authorName"> & Partial<FakeComment>,
 ) {
-  const row: FakeComment = {
-    id: ULID(s.int.next()),
-    notifyParent: false,
-    ...c,
-    delivery: { state: "delivered" },
-    createdAt: s.int.iso(),
-  };
+  const row: FakeComment = { id: fakeUuid(s.int.next()), createdAt: s.int.iso(), ...c };
   return (s.tasks.comments.push(row), row);
 }
 
 function addFakeTask(s: FakeHostState, key: string, ov: Partial<Omit<FakeTask, "key">> = {}) {
   const task: FakeTask = {
-    id: ULID(s.int.next()),
+    id: fakeUuid(s.int.next()),
     key,
     title: `Task ${key}`,
     status: "todo",
@@ -564,175 +586,191 @@ function addFakeTask(s: FakeHostState, key: string, ov: Partial<Omit<FakeTask, "
   return (s.tasks.tasks.push(task), task);
 }
 
-function attachTaskThread(s: FakeHostState, taskId: string, threadId: string, presetName: string) {
+function attachTaskThread(
+  s: FakeHostState,
+  taskId: string,
+  threadId: string,
+  presetName: string | null,
+) {
   const ls = s.threads.get(threadId)?.status === "error" ? "failed" : "starting";
   const now = s.int.iso();
   const hit = s.tasks.taskThreads.find((r) => r.taskId === taskId && r.threadId === threadId);
-  if (hit) Object.assign(hit, { presetName, liveStatus: ls, updatedAt: now });
-  else {
-    const row = { taskId, threadId, presetName, liveStatus: ls, attachedAt: now, updatedAt: now };
-    s.tasks.taskThreads.push(row);
-  }
+  if (hit) return Object.assign(hit, { presetName, liveStatus: ls, updatedAt: now });
+  const id = fakeUuid(s.int.next());
+  const row = { id, taskId, threadId, presetName, liveStatus: ls, attachedAt: now, updatedAt: now };
+  return (s.tasks.taskThreads.push(row), row);
 }
 
-const STALE_CURSOR_MSG =
-  "HTTP 500: task-list data changed after this cursor was issued; restart pagination without --cursor";
-type TasksHandler = (s: FakeHostState, i: AnyRec, signal?: AbortSignal) => unknown;
+const stampOf = (s: FakeHostState) => ({
+  generation: "fake",
+  revision: createHash("sha256")
+    .update(JSON.stringify([s.tasks.tasks, s.tasks.taskThreads]))
+    .digest("hex"),
+  asOf: s.int.iso(),
+  freshness: "current",
+  complete: true,
+});
+const answer = (s: FakeHostState, value: object) => ({ ok: true, snapshot: stampOf(s), ...value });
+function page(s: FakeHostState, { limit, cursor }: AnyRec, items: unknown[]) {
+  if (cursor !== undefined && s.tasks.staleTaskPages > 0) {
+    s.tasks.staleTaskPages -= 1;
+    return refused("stale_cursor");
+  }
+  const [start, end] = [Number(cursor ?? 0), Number(cursor ?? 0) + Number(limit)];
+  return answer(s, {
+    items: items.slice(start, end),
+    nextCursor: end < items.length ? String(end) : null,
+    truncated: false,
+  });
+}
+/** Takes a file as Linear does, and lists it on its issue. */
+function uploadToLinear(s: FakeHostState, method: string, input: AnyRec) {
+  if (method === "dataUpload") return { ok: true, value: "https://uploads.linear.app/test" };
+  if (method !== "dataAttachmentUpsert") throw new Error(`unexpected Linear method ${method}`);
+  const file = { id: fakeUuid(s.int.next()), fileName: String(input.title) };
+  mapPush(s.tasks.attachments, String(input.issueId), file);
+  return { ok: true, value: { id: file.id } };
+}
+type LinearHandler = (s: FakeHostState, i: AnyRec, signal?: AbortSignal) => unknown;
 
-const TASKS_HANDLERS: Record<string, TasksHandler> = {
-  listProjects: (s) => ({ projects: s.tasks.projects }),
-  createProject: (s, { name, prefix, linkedBbProjectId: linked }) => {
-    const project = {
-      id: `tp_${s.int.next()}`,
-      name: String(name),
-      prefix: String(prefix),
-      linkedBbProjectId: linked ?? null,
-    };
-    return (s.tasks.projects.push(project), { project });
+/** The Tasks plugin on its Linear backend, as Captain calls it, over `host.tasks`. */
+const LINEAR_HANDLERS: Record<string, LinearHandler> = {
+  version: () => ({ ok: true, major: 2, minor: 0, capabilities: [...capabilities] }),
+  listTeams: (s, i) => {
+    const mapped = s.tasks.projects.filter((p) => p.linkedBbProjectId === i.bbProjectId);
+    const teams = s.tasks.projects.map((p) => ({
+      organizationId: ORGANIZATION_ID,
+      teamId: p.id,
+      key: p.prefix,
+      name: p.name,
+    }));
+    const projectMap = mapped.length === 1 ? { kind: "mapped", teamId: mapped[0]!.id } : null;
+    return { ...(page(s, i, teams) as object), projectMap };
   },
-  updateProject: (s, i) => {
-    const project = byId(s.tasks.projects, i.projectId, "project");
-    return ((project.linkedBbProjectId = i.linkedBbProjectId), { project });
+  getStateMap: (s) =>
+    answer(s, {
+      mapRevision: "map",
+      states: STATUSES.map((status) => ({ id: stateOf(status), name: status, status })),
+      destinations: Object.fromEntries(STATUSES.map((status) => [status, stateOf(status)])),
+    }),
+  watchChanges: (s, i) =>
+    answer(s, { kind: i.since === stampOf(s).revision ? "unchanged" : "reset" }),
+  getTask: (s, i) => {
+    const task = s.tasks.tasks.find((e) => e.id === i.taskId);
+    if (!task) return refused("not_found");
+    if (teamOf(s, task) !== i.teamId) return refused("wrong_team");
+    return answer(s, { task: issueOf(s, task) });
   },
-  listPresets: (s) => ({ presets: s.tasks.presets }),
-  createPreset: (s, i) => {
-    if (s.tasks.presets.some((e) => e.name === i.name))
-      throw new Error("SqliteError: UNIQUE constraint failed: presets.name");
-    const preset = { id: `pr_${s.int.next()}`, ...i } as Preset;
-    return (s.tasks.presets.push(preset), { preset });
+  getTaskByKey: (s, { taskKey, teamId }) => {
+    const task = s.tasks.tasks.find((e) => e.key === taskKey && teamOf(s, e) === teamId);
+    return task ? answer(s, { task: issueOf(s, task) }) : refused("not_found");
   },
-  updatePreset: (s, { presetId, ...patch }) => ({
-    preset: Object.assign(byId(s.tasks.presets, presetId, "preset"), patch),
-  }),
-  getTask: (s, i) =>
-    maybeTask(
-      s,
-      s.tasks.tasks.find((e) => e.id === i.taskId),
-    ),
-  getTaskByKey: (s, { taskKey }) => {
-    const [k, { tasks }] = [String(taskKey), s.tasks];
-    return maybeTask(
-      s,
-      tasks.find((e) => e.key === k) ?? tasks.find((e) => e.formerKeys?.includes(k)),
-    );
-  },
-  listTasks: (s, { projectId, statuses, taskIds, search, parentTaskId, cursor, limit }) => {
-    const { projects, tasks } = s.tasks;
-    if (cursor !== undefined && s.tasks.staleTaskPages > 0) {
-      s.tasks.staleTaskPages -= 1;
-      throw httpError(STALE_CURSOR_MSG, undefined, "handler_error");
-    }
-    if (taskIds && taskIds.length > 500) throw new Error("taskIds: too many ids");
-    const prefix = projectId && projects.find((e) => e.id === projectId)?.prefix;
-    const rows = tasks.filter(
+  listTasks: (s, i) => {
+    const { kind, statuses, taskIds, parentTaskId } = i.filter as AnyRec;
+    const rows = s.tasks.tasks.filter(
       (e) =>
-        (projectId === undefined || (prefix !== undefined && e.key.startsWith(`${prefix}-`))) &&
-        (parentTaskId === undefined || (e.parentTaskId ?? null) === parentTaskId) &&
-        (statuses === undefined || statuses.includes(e.status)) &&
-        (taskIds === undefined || taskIds.includes(e.id)) &&
-        (search === undefined || `${e.title}\n${e.description ?? ""}`.includes(search)),
+        teamOf(s, e) === i.teamId &&
+        (kind === "children"
+          ? e.parentTaskId === parentTaskId
+          : statuses.includes(e.status) && (kind === "team" || taskIds.includes(e.id))),
     );
-    const [start, end] = [Number(cursor ?? 0), Number(cursor ?? 0) + Number(limit ?? 100)];
-    return {
-      tasks: rows.slice(start, end).map((e) => snapTask(s, e)),
-      nextCursor: end < rows.length ? String(end) : null,
-    };
+    return page(
+      s,
+      i,
+      rows.map((e) => issueOf(s, e)),
+    );
   },
-  listTaskThreads: (s, i) => ({
-    taskThreads: s.tasks.taskThreads
-      .filter((r) => r.taskId === i.taskId)
-      .map((r) => ({
-        threadId: r.threadId,
-        liveStatus: liveStatus(s, r),
-        presetName: r.presetName,
-      })),
-  }),
-  listAttachments: (s, i) => ({ attachments: listOf(s.tasks.attachments, String(i.taskId)) }),
-  listTaskPullRequests: (s, { taskId }) => ({
-    pullRequests: listOf(s.tasks.pullRequests, String(taskId)),
-    unavailableThreadIds: listOf(s.tasks.unavailablePullRequestThreads, String(taskId)),
-  }),
-  createTask: async (s, { projectId, title, description, status, priority }, signal) => {
-    const proj = s.tasks.projects.find((e) => e.id === projectId);
-    if (!proj) return { ok: false, error: { message: "project not found" } };
-    const n = s.tasks.tasks.filter((e) => e.key.startsWith(`${proj.prefix}-`)).length + 1;
-    const task = addFakeTask(s, `${proj.prefix}-${n}`, {
-      title: String(title),
-      description: String(description ?? ""),
-      status: status ?? "backlog",
-      priority: priority ?? "none",
+  listTaskThreads: (s, i) =>
+    page(
+      s,
+      i,
+      s.tasks.taskThreads.filter((r) => r.taskId === i.taskId).map((r) => linkOf(s, r)),
+    ),
+  listAttachments: (s, i) =>
+    page(
+      s,
+      i,
+      listOf(s.tasks.attachments, String(i.taskId)).map((f) =>
+        Object.assign({ commentId: null }, f),
+      ),
+    ),
+  listTaskPullRequests: (s, { taskId }) =>
+    answer(s, {
+      pullRequests: listOf(s.tasks.pullRequests, String(taskId)),
+      unavailableThreadIds: listOf(s.tasks.unavailablePullRequestThreads, String(taskId)),
+    }),
+  createTask: async (s, i, signal) => {
+    const team = byId(s.tasks.projects, i.teamId, "team");
+    const n = s.tasks.tasks.filter((e) => e.key.startsWith(`${team.prefix}-`)).length + 1;
+    const { id, title, description, status, priority } = i;
+    const task = addFakeTask(s, `${team.prefix}-${n}`, {
+      id,
+      title,
+      description,
+      status,
+      priority,
     });
     if (s.tasks.createTaskHangs) await waitGate(NEVER, signal);
-    return { ok: true, task: snapTask(s, task) };
+    return { ok: true, task: issueOf(s, task) };
   },
-  updateTask: (s, { taskId, status }) => {
+  updateTask: (s, { taskId, status, expectedStateId }) => {
     const task = taskById(s, taskId);
-    if (typeof status === "string") task.status = status;
+    if (status !== undefined) {
+      if (expectedStateId !== stateOf(task.status)) return refused("conflict");
+      task.status = status;
+    }
     task.updatedAt = s.int.iso();
-    return { ok: true, task: snapTask(s, task) };
+    return { ok: true, task: issueOf(s, task) };
   },
   taskThreadsAttach: async (s, { taskId, threadId, presetName }, signal) => {
+    let id = fakeUuid(0);
     if (s.tasks.attachMode !== "hang-unattached")
-      attachTaskThread(s, taskById(s, taskId).id, String(threadId), String(presetName));
+      id = attachTaskThread(s, taskById(s, taskId).id, threadId, presetName).id;
     if (s.tasks.attachMode !== "ok") await waitGate(NEVER, signal);
-    return { threadId };
+    return { ok: true, threadId, attachmentId: id };
   },
   taskThreadsDetach: (s, { taskId, threadId }) => {
     const list = s.tasks.taskThreads;
     const idx = list.findIndex((r) => r.taskId === taskId && r.threadId === threadId);
-    if (idx === -1) throw new Error(`Thread ${String(threadId)} is not attached`);
-    return (list.splice(idx, 1), { threadId });
+    if (idx === -1) return refused("not_found");
+    return (list.splice(idx, 1), { ok: true, threadId });
   },
-  crewSnapshot: async (s, { threadIds }) => {
+  crewSnapshot: async (s, i) => {
     await s.crewSnapshotHold.gate;
-    const ids = new Set<string>(threadIds);
-    const rows = s.tasks.taskThreads
-      .filter((r) => ids.has(r.threadId))
-      .map((r) => {
-        const rep = s.tasks.comments.findLast((c) => c.notifyParent && c.threadId === r.threadId);
-        const { threadId, presetName, attachedAt, updatedAt, taskId } = r;
-        const last = rep ? { id: rep.id, createdAt: rep.createdAt, delivery: rep.delivery } : null;
-        return {
-          threadId,
-          presetName,
-          liveStatus: liveStatus(s, r),
-          liveStatusChangedAt: updatedAt,
-          attachedAt,
-          updatedAt,
-          task: snapTask(s, taskById(s, taskId)),
-          parentTask: null,
-          lastNotifyingComment: last,
-        };
-      });
-    await s.crewSnapshotHold.afterCapture;
-    return { rows };
-  },
-  createComment: async (s, { taskId, body, author, source, threadId }) => {
-    const c = pushComment(s, {
-      taskId: taskById(s, taskId).id,
-      body: String(body),
-      authorName: author ?? "You",
-      source,
-      threadId,
+    const ids = new Set<string>(i.threadIds);
+    const rows = s.tasks.taskThreads.flatMap((r) => {
+      const task = s.tasks.tasks.find((e) => e.id === r.taskId);
+      if (!ids.has(r.threadId) || !task || teamOf(s, task) !== i.teamId) return [];
+      return [
+        { ...linkOf(s, r), task: issueOf(s, task), parentTask: null, lastNotifyingComment: null },
+      ];
     });
-    return (await s.tasks.onComment?.(c.body), { comment: { id: c.id } });
+    const result = page(s, i, rows);
+    await s.crewSnapshotHold.afterCapture;
+    return result;
   },
-  listComments: (s, i) => ({
-    comments: s.tasks.comments
-      .filter((c) => c.taskId === i.taskId)
-      .map((c) =>
-        Object.assign({}, c, { attachments: c.attachments ?? [], source: commentSource(c) }),
-      ),
-  }),
+  createComment: async (s, { id, taskId, body }) => {
+    const c = pushComment(s, { id, taskId: taskById(s, taskId).id, body, authorName: "bb" });
+    await s.tasks.onComment?.(c.body);
+    return { ok: true, comment: commentOf(c) };
+  },
+  getComment: (s, i) => {
+    const c = s.tasks.comments.find((e) => e.id === i.commentId);
+    return c ? answer(s, { comment: commentOf(c) }) : refused("not_found");
+  },
+  listComments: (s, i) =>
+    page(s, i, s.tasks.comments.filter((c) => c.taskId === i.taskId).map(commentOf)),
 };
 
-async function runTasksRpc(s: FakeHostState, method: string, input: AnyRec, signal?: AbortSignal) {
+async function runTasksRpc(s: FakeHostState, wire: string, input: AnyRec, signal?: AbortSignal) {
+  const method = wire.startsWith("v2") ? wire[2]!.toLowerCase() + wire.slice(3) : wire;
   s.tasks.calls.push({ method, input });
   if (s.tasks.down) throw new Error("plugin scott-tasks is not loaded");
-  if (s.tasks.failing.has(method) || s.tasks.failing.has(`${method}:${String(input.projectId)}`))
+  if (s.tasks.failing.has(method) || s.tasks.failing.has(`${method}:${String(input.teamId)}`))
     throw new Error(`${method} is failing`);
-  const handler = TASKS_HANDLERS[method];
-  if (!handler) throw new Error(`unexpected Tasks method ${method}`);
+  const handler = LINEAR_HANDLERS[method];
+  if (!handler || wire !== (method === "version" ? wire : wireName(method as Method)))
+    throw new Error(`unexpected Tasks method ${wire}`);
   return handler(s, input, signal);
 }
 
@@ -1184,12 +1222,11 @@ const PLUGIN_RPC: Record<
   string,
   (s: FakeHostState, method: string, i: AnyRec, signal?: AbortSignal) => unknown
 > = {
-  "linear-agent": (s, m, i) => s.int.opt.linear?.(m, i),
+  "linear-agent": (s, m, i) =>
+    s.int.opt.linear ? s.int.opt.linear(m, i) : uploadToLinear(s, m, i),
   automations: (s, m, i) => s.automations.call(m, i),
   "scott-tasks": (s, m, i, sig) =>
-    s.int.opt.v2 && (m.startsWith("v2") || m === "version")
-      ? s.int.opt.v2.handle(m, i)
-      : runTasksRpc(s, m, i, sig),
+    s.int.opt.v2 ? s.int.opt.v2.handle(m, i) : runTasksRpc(s, m, i, sig),
   "account-pool": (s) => {
     if (s.pool.status === null) throw new Error("plugin account-pool is not loaded");
     return { accepting: true, ...s.pool.status };
@@ -1261,14 +1298,13 @@ function hostHelpers(s: FakeHostState, cur: () => ReturnType<typeof createFakePl
     },
     addTask: (key: string, ov?: Partial<Omit<FakeTask, "key">>) => addFakeTask(s, key, ov),
     attach: (t: string, th: string, p: string) => attachTaskThread(s, t, th, p),
-    report: (key: string, threadId: string, body = "Final: done") =>
+    /** A person's or another app's comment on a task. */
+    comment: (key: string, body: string, authorName = "Dana") =>
       pushComment(s, {
         taskId: findBy(s.tasks.tasks, (e) => e.key === key, `no task ${key}`).id,
         body,
-        authorName: "agent",
-        source: "agent",
-        threadId,
-        notifyParent: true,
+        authorName,
+        actorKind: "user",
       }),
     database: () => cur().bb.storage.database(),
     currentInspection: insp,
@@ -1334,9 +1370,9 @@ export async function captainHost(options: FakeOptions = {}) {
     await server.ready;
     await server.defaultsReady;
   }
+  const helpers = hostHelpers(state, () => current);
+  options.before?.(helpers);
   await boot(host.bb);
-  if (options.tasksMode === "v2" && options.manifest !== null)
-    server.store.migrateReferences(EMPTY_MANIFEST, "", true);
   async function reload(duringGap?: () => Promise<void>): Promise<void> {
     if (duringGap) {
       current = await current.harness.lifecycle.reload(() => {});
@@ -1348,7 +1384,7 @@ export async function captainHost(options: FakeOptions = {}) {
   return {
     ...host,
     ...exposed,
-    ...hostHelpers(state, () => current),
+    ...helpers,
     currentHarness: () => current.harness,
     get server() {
       return server;
@@ -1507,11 +1543,20 @@ export const sentTo = (host: CaptainHost, threadId: string) =>
   host.sent.filter((m) => m.threadId === threadId);
 export const sentTexts = (host: CaptainHost, threadId: string) =>
   sentTo(host, threadId).map((m) => m.text);
-export const setPreset = (host: CaptainHost, name: string, patch: Rec) =>
-  Object.assign(
-    host.tasks.presets.find((p) => p.name === name)!,
-    patch,
-  );
+/** A crew thread's `bb captain report`. */
+export const report = async (
+  host: CaptainHost,
+  key: string,
+  threadId: string,
+  body = "Final: done",
+) => expectCliOk(await host.runCli(["report", key, "--body", body], { threadId }));
+/** Save a role's crew settings, over its built-in ones. */
+export const setRole = (host: CaptainHost, role: Role, patch: Partial<Settings>) => {
+  const { store } = host.server;
+  const { saved } = readSettings(store);
+  const settings = { ...settingsFor(role, roleSources({ store })), ...patch };
+  store.saveRoleExecution(JSON.stringify({ ...saved, [role]: settings }));
+};
 export function gateAutomations(host: CaptainHost, methods?: readonly string[]) {
   const gate = deferred<void>();
   host.automations.gate = {
@@ -1557,14 +1602,10 @@ export function addComment(
   ov: Partial<FakeComment> = {},
 ) {
   const row: FakeComment = {
-    id: `c_${host.tasks.comments.length + 1}`,
+    id: fakeUuid(900 + host.tasks.comments.length),
     taskId,
     body,
     authorName: "agent",
-    source: "agent",
-    threadId: undefined,
-    notifyParent: false,
-    delivery: { state: "delivered" },
     createdAt: new Date(host.now()).toISOString(),
     ...ov,
   };
@@ -1600,16 +1641,19 @@ export function makeShipSummary(
     ...rest,
   };
 }
+/** A ship ask straight in the store, on the host's task with its key. */
 export const openStoredAsk = (
   store: Store,
   captainId: string,
   ov: Partial<Parameters<Store["openAsk"]>[0]> = {},
+  tasks: readonly Pick<FakeTask, "id" | "key">[] = [],
 ) =>
   store.openAsk({
     captainId,
-    taskKey: "BBPLUGINS-1",
+    issueId: tasks.find((t) => t.key === (ov.taskKey ?? "BBP-1"))?.id ?? fakeUuid(999),
+    taskKey: "BBP-1",
     kind: "ship",
-    text: "Ship BBPLUGINS-1: Render PR images",
+    text: "Ship BBP-1: Render PR images",
     detail: "",
     options: ["Ship", "Hold"],
     askedAt: 1_000,

@@ -59,6 +59,51 @@ test("offline submission persists the UUID, rerun checks absence and later disti
   expect(v2.tasks.at(-1)?.id).not.toBe(id);
 });
 
+test.each([
+  ["plugin_not_found", "the Tasks plugin (scott-tasks) is not installed"],
+  ["plugin_not_running", "the Tasks plugin (scott-tasks) is not running"],
+])(
+  "a write bb refuses with %s is reported as not made, and a retry makes it once",
+  async (code, reason) => {
+    const { v2, store, tasks, ok, fail } = await setup();
+    const refuse = () => {
+      throw Object.assign(new Error("HTTP 503"), { code });
+    };
+    const before = v2.tasks.length;
+    v2.overrides.set("v2CreateTask", refuse);
+    const created = (await fail(create)).stderr;
+    expect(created).toContain(reason);
+    expect(created).not.toMatch(/pending|repo list/u);
+    v2.overrides.clear();
+    // The minute's check replays pending writes; this one must not come back beside the retry.
+    expect(store.pendingIntents()).toEqual([]);
+    await tasks.recoverWrites();
+    await ok(create);
+    expect(v2.tasks).toHaveLength(before + 1);
+
+    v2.overrides.set("v2UpdateTask", refuse);
+    const moved = (await fail("task status BBP-3 done")).stderr;
+    expect(moved).toContain(reason);
+    expect(moved).not.toMatch(/unconfirmed|repo list/u);
+    v2.overrides.clear();
+    expect(v2.tasks[0]?.status).toBe("backlog");
+    await ok("task status BBP-3 done");
+    expect(v2.tasks[0]?.status).toBe("done");
+  },
+);
+
+test("a write that fails any other way stays unconfirmed", async () => {
+  const { v2, store, stderr } = await setup();
+  const drop = () => {
+    throw new Error("socket closed");
+  };
+  v2.overrides.set("v2CreateTask", drop);
+  v2.overrides.set("v2UpdateTask", drop);
+  await stderr(create, "write still pending");
+  expect(store.pendingIntents()).toHaveLength(1);
+  await stderr("task status BBP-3 done", "status change unconfirmed");
+});
+
 test("lost adoption and attachment replies restore the pending adoption by UUID without markers", async () => {
   const { host, v2, captainId, rpc, adopt, store, tasks, passes } = await setup();
   const threadId = "thr_side";
@@ -352,9 +397,9 @@ test.each([false, true])(
     const threadId = await dispatch("BBP-3");
     v2.links = [];
     expect(await dispatch("BBP-3")).toBe(threadId);
-    expect(
-      await host.server.issues.read([threadId], undefined, undefined, captainId),
-    ).toMatchObject([{ task: { id: uuid(3) } }]);
+    expect(await host.server.issues.read([threadId], captainId)).toMatchObject([
+      { task: { id: uuid(3) } },
+    ]);
     expect(() => verifyNativeOwners(store, captainId, uuid(3), [], [])).toThrow(/unresolved/u);
     const next = await newCaptain(host, ["--name", "Other", "--repo", "rampage"]);
     const move = (retry = false) =>

@@ -30,25 +30,9 @@ function defaultLadder(role: LadderRole, codexReasoning: string): Rung[] {
   ];
 }
 
-/**
- * The Tasks preset a rung dispatches with, such as `Captain Review · 2`.
- * Captain owns these and points them at its ladder; the shared `Review` preset
- * other dispatches use is only read, as the template for permission and
- * environment.
- */
+/** The name a rung's crew thread is attached under, such as `Captain Review · 2`. */
 export function rungPresetName(role: LadderRole, rung: number): string {
   return `Captain ${ROLE_SPECS[role].label} · ${rung}`;
-}
-
-/** The rung number a preset name carries: 1 for the role's shared preset. */
-export function rungOfPresetName(name: string): number {
-  return presetRung(name) ?? 1;
-}
-
-/** The rung a `Captain <Role> · N` preset name carries; null for a name with no rung. */
-export function presetRung(name: string): number | null {
-  const match = / · (\d+)$/u.exec(name.trim());
-  return match === null ? null : Number(match[1]);
 }
 
 const PROVIDER_POOL: Readonly<Record<string, string>> = { "claude-code": "claude", codex: "codex" };
