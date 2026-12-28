@@ -67,15 +67,15 @@ export function isOwnWork(
   captainIds: ReadonlySet<string>,
   automationIds: ReadonlySet<string>,
 ): boolean {
-  const { ancestors, reachedRoot } = lineageOf(thread, lineage);
+  const { ancestors, stoppedAt } = lineageOf(thread, lineage);
   const family = [thread, ...ancestors];
   if (family.some((member) => captainIds.has(member.id) || hasLongLivedOrigin(member))) {
     return false;
   }
-  if (!reachedRoot) return true;
   const root = family.at(-1)!;
   return (
-    unattendedShelf(root, automationIds) === null && root.originPluginId !== AUTOMATIONS_PLUGIN_ID
+    stoppedAt !== null ||
+    (unattendedShelf(root, automationIds) === null && root.originPluginId !== AUTOMATIONS_PLUGIN_ID)
   );
 }
 

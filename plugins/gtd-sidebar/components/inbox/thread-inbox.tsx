@@ -353,8 +353,7 @@ function InboxList({
     shelvedIds,
     threadGroups.groups,
   );
-  const { pinned, captains, nextAction, waiting, slopcop, automation, snoozed, settled } =
-    groupedShelves;
+  const { pinned, captains, nextAction, waiting, slopcop, automation, snoozed } = groupedShelves;
   const {
     shelfViews,
     windowLayout,
@@ -399,11 +398,8 @@ function InboxList({
       snoozedOpen ? collectVisibleShelfRows("snoozed", snoozed, grouped, isGroupCollapsed) : [],
     [snoozedOpen, snoozed, grouped, isGroupCollapsed],
   );
-  const visibleSettledRows = useMemo(
-    () =>
-      settledOpen ? collectVisibleShelfRows("settled", settled, grouped, isGroupCollapsed) : [],
-    [settledOpen, settled, grouped, isGroupCollapsed],
-  );
+  // Settled draws flat, so its rows are the ones in view.
+  const visibleSettledRows = settledOpen ? shelves.settled : [];
   const {
     onNewThread,
     onNewThreadFab,
@@ -1936,11 +1932,12 @@ function useInboxTree(
   // tree adds the settled families drawn under an ancestor further up.
   const familyIds = useMemo(() => {
     const listed = new Set(threads.map((thread) => thread.id));
-    const ids = drawnFamilyIds(tree);
-    for (const { parentThreadId } of threads) {
-      if (parentThreadId && listed.has(parentThreadId)) ids.add(parentThreadId);
-    }
-    return [...ids];
+    return [
+      ...drawnFamilyIds(tree),
+      ...threads.flatMap(({ parentThreadId }) =>
+        parentThreadId && listed.has(parentThreadId) ? [parentThreadId] : [],
+      ),
+    ];
   }, [threads, tree]);
   const { collapsedThreads, foldingThreads, toggleThread } = useCollapsedThreads(familyIds);
   const shelves = useMemo(() => {

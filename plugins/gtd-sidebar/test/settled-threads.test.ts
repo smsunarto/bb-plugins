@@ -159,8 +159,7 @@ describe("lineage", () => {
     assert.deepEqual(unreadAncestorIds(threads, lookup), ["old"]);
     assert.deepEqual(lineageOf(threads[2]!, lookup), {
       ancestors: [],
-      reachedRoot: true,
-      unreadId: null,
+      stoppedAt: null,
     });
   });
 });

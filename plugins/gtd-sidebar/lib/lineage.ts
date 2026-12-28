@@ -21,29 +21,25 @@ export interface Lineage {
   /** The thread's readable ancestors, parent first. */
   ancestors: readonly LineageThread[];
   /**
-   * True when the walk reached the top of the family: a thread without a
-   * parent, a fork, or one whose parent was deleted. False when a parent has
-   * not been read or the links loop.
+   * The parent the walk could not get past: one not read yet, or one that
+   * loops back. Null when it reached the top of the family: a thread without
+   * a parent, a fork, or one whose parent was deleted.
    */
-  reachedRoot: boolean;
-  /** The parent the walk stopped at because it has not been read. */
-  unreadId: string | null;
+  stoppedAt: string | null;
 }
 
 export function lineageOf(thread: LineageThread, lookup: LineageLookup): Lineage {
   const ancestors: LineageThread[] = [];
   const seen = new Set([thread.id]);
   let parentId = effectiveParentThreadId(thread);
-  while (parentId !== null) {
-    if (seen.has(parentId)) return { ancestors, reachedRoot: false, unreadId: null };
-    seen.add(parentId);
+  while (parentId !== null && !seen.has(parentId)) {
     const parent = lookup(parentId);
-    if (parent === undefined) return { ancestors, reachedRoot: false, unreadId: parentId };
-    if (parent === null) break;
-    ancestors.push(parent);
-    parentId = effectiveParentThreadId(parent);
+    if (parent === undefined) break;
+    seen.add(parentId);
+    if (parent !== null) ancestors.push(parent);
+    parentId = parent && effectiveParentThreadId(parent);
   }
-  return { ancestors, reachedRoot: true, unreadId: null };
+  return { ancestors, stoppedAt: parentId };
 }
 
 /** The parents still to read before every one of `threads` has its whole lineage, sorted. */
@@ -51,10 +47,8 @@ export function unreadAncestorIds(
   threads: readonly LineageThread[],
   lookup: LineageLookup,
 ): string[] {
-  const ids = new Set<string>();
-  for (const thread of threads) {
-    const { unreadId } = lineageOf(thread, lookup);
-    if (unreadId !== null) ids.add(unreadId);
-  }
-  return [...ids].sort();
+  const stops = threads.map((thread) => lineageOf(thread, lookup).stoppedAt);
+  return [...new Set(stops)]
+    .filter((id): id is string => id !== null && lookup(id) === undefined)
+    .sort();
 }

@@ -53,39 +53,32 @@ export function useSettledLineage(
     // A reconnect runs this again, with a full set of attempts.
     if (unread === "" || connection === "reconnecting") return;
     const threadIds = unread.split(",");
-    let request: AbortController | undefined;
-    let timer: ReturnType<typeof setTimeout> | undefined;
     let stopped = false;
+    let retry: ReturnType<typeof setTimeout> | undefined;
     const attempt = async (count: number) => {
-      const controller = new AbortController();
-      request = controller;
-      timer = setTimeout(() => controller.abort(), READ_TIMEOUT_MS);
       try {
         const found = await sdk.threads.list({
           threadIds,
           includeHidden: true,
-          limit: threadIds.length,
-          signal: controller.signal,
+          limit: MAX_IDS,
+          signal: AbortSignal.timeout(READ_TIMEOUT_MS),
         });
         if (stopped) return;
-        const byId = new Map(found.map((thread) => [thread.id, thread]));
-        setRead(
-          (current) =>
-            new Map([...current, ...threadIds.map((id) => [id, byId.get(id) ?? null] as const)]),
-        );
+        setRead((current) => {
+          const next = new Map(current);
+          for (const id of threadIds) next.set(id, null);
+          for (const thread of found) next.set(thread.id, thread);
+          return next;
+        });
       } catch {
         if (stopped || count >= MAX_ATTEMPTS) return;
-        clearTimeout(timer);
-        timer = setTimeout(() => void attempt(count + 1), FIRST_RETRY_MS * 2 ** (count - 1));
-        return;
+        retry = setTimeout(() => void attempt(count + 1), FIRST_RETRY_MS * 2 ** (count - 1));
       }
-      clearTimeout(timer);
     };
     void attempt(1);
     return () => {
       stopped = true;
-      clearTimeout(timer);
-      request?.abort();
+      clearTimeout(retry);
     };
   }, [sdk, unread, connection]);
 

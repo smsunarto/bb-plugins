@@ -485,10 +485,8 @@ function indexTree(
 }
 
 /** The ids of every row drawn with children under it. */
-export function drawnFamilyIds(roots: readonly InboxThreadNode[]): Set<string> {
-  const ids = new Set<string>();
-  for (const { parentId } of indexTree(roots).values()) if (parentId !== null) ids.add(parentId);
-  return ids;
+export function drawnFamilyIds(roots: readonly InboxThreadNode[]): string[] {
+  return [...indexTree(roots).values()].flatMap(({ parentId }) => parentId ?? []);
 }
 
 /**
