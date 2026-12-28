@@ -497,8 +497,9 @@ const IP_TASKS = [
     ...ready,
     review: "reopened",
   }),
-  // A key past its limit, and as wide a clock as there is.
+  // A key past its limit, and the widest clocks there are.
   ip("WORKSPACEMOBILEAPPLICATION-153", work("thr_n", "Implement", F.NOW - 754_000)),
+  ip("GAMESTUDIO-154", work("thr_o", "Implement", F.NOW - 172_740_000)),
   ip("GAMESTUDIO-143", work("thr_h", "Implement", F.NOW - 89_000)),
 ];
 const LONG_KEY_TASKS = [
@@ -1074,6 +1075,8 @@ const pageHtml = (
   `<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><style>${style}</style></head><body style="${bodyStyle}"><div style="${boxStyle}" data-bb-plugin="captain">${body}</div></body></html>`;
 
 const THEME = readFileSync(resolve(ROOT, "plugins/monokai/themes/bb-monokai.css"), "utf8");
+/** The font the live app draws, where this machine has it (`scripts/ui-font.ts install`). */
+const LIVE_FONT = "margin:0;font-family:'SF Pro Text',sans-serif";
 /** The page in bb Monokai's own dark colors. */
 const dark = (...page: Parameters<typeof pageHtml>) =>
   pageHtml(...page).replace("<html>", '<html class="dark">');
@@ -1472,7 +1475,12 @@ test.each([
       {
         viewport: { width: viewport, height: 1600 },
         touch,
-        html: dark(css + THEME + TOUCH_TYPE, drawn("banner: every task under way"), width),
+        html: dark(
+          css + THEME + TOUCH_TYPE,
+          drawn("banner: every task under way"),
+          width,
+          LIVE_FONT,
+        ),
       },
       async (page) => {
         await page.addStyleTag({ content: UNFOLDED });
@@ -1553,6 +1561,7 @@ test.each([
           ["151", "Clock", "Needs Captain", 3, "6d", thread],
           ["152", "Play", "Updating", 3, "1m 29s", thread],
           ["153", "Play", "Build", 1, "12m 34s", thread],
+          ["154", "Play", "Build", 1, "47h 59m", thread],
           ["143", "Play", "Build", 1, "1m 29s", thread],
         ]);
         for (const row of rows) {
@@ -1593,7 +1602,7 @@ test.each([
       {
         viewport: { width: viewport, height: 1600 },
         touch,
-        html: pageHtml(css + TOUCH_TYPE, drawn(OVERVIEW_TASKS), width),
+        html: pageHtml(css + TOUCH_TYPE, drawn(OVERVIEW_TASKS), width, LIVE_FONT),
       },
       async (page) => {
         const rows = await page.evaluate(() =>
@@ -1636,6 +1645,7 @@ test.each([
           ["147", "Findings", "1m 29s", thread],
           ["152", "Updating", "1m 29s", thread],
           ["153", "Build", "12m 34s", thread],
+          ["154", "Build", "47h 59m", thread],
           ["143", "Build", "1m 29s", thread],
           ["139", "Needs Captain", "6d", thread],
           ["142", "In progress", null, linear("142")],

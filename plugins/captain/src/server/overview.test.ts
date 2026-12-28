@@ -535,25 +535,47 @@ describe("the Tasks recheck & crew poll", () => {
     });
   });
 
-  test("a tell refreshes the lists once its report is due, not only when it is sent", async () => {
+  test.each(["tell", "Continue"])(
+    "a %s refreshes the lists once its report is due, not only when it is sent",
+    async (how) => {
+      const s = await overviewHost();
+      const { host, captainId } = s;
+      writeDrive(host, captainId, "repos/BBP.md", "Repo: org/a");
+      host.addTask("BBP-1", { status: "in_progress" });
+      const crew = await s.dispatch("BBP-1");
+      if (how === "tell") host.updateThread(crew, { status: "idle" });
+      else host.stopThread(crew);
+      const { store } = host.server;
+      const wrote = vi.spyOn(store, "setReportDue");
+      const tags = s.trackTags();
+      let before = -1;
+      wrote.mockImplementationOnce((...args) => {
+        before = tags().length;
+        wrote.mockRestore();
+        store.setReportDue(...args);
+      });
+      if (how === "tell") expectCliOk(await s.as(["tell", "BBP-1", "--message", "Go on."]));
+      else await s.rpc("continueCrew", { threadId: crew });
+      expect(before).toBeGreaterThanOrEqual(0);
+      expect(tags().slice(before)).toContain(crewTag(captainId));
+    },
+  );
+
+  test("the watch reads no crew record while nothing runs in the background", async () => {
     const s = await overviewHost();
-    const { host, captainId } = s;
-    writeDrive(host, captainId, "repos/BBP.md", "Repo: org/a");
+    const { host } = s;
+    writeDrive(host, s.captainId, "repos/BBP.md", "Repo: org/a");
     host.addTask("BBP-1", { status: "in_progress" });
     const crew = await s.dispatch("BBP-1");
     host.updateThread(crew, { status: "idle" });
-    const { store } = host.server;
-    const wrote = vi.spyOn(store, "setReportDue");
-    const tags = s.trackTags();
-    let before = -1;
-    wrote.mockImplementationOnce((...args) => {
-      before = tags().length;
-      wrote.mockRestore();
-      store.setReportDue(...args);
+    await s.withWatch("activeTasks", async () => {
+      const joined = vi.spyOn(host.server.store, "heldFallbacks");
+      await settle(120);
+      expect(joined).not.toHaveBeenCalled();
+      host.updateThread(crew, { activity: background(1) });
+      await vi.waitFor(() => expect(joined).toHaveBeenCalledWith([crew]));
+      joined.mockRestore();
     });
-    expectCliOk(await s.as(["tell", "BBP-1", "--message", "Go on."]));
-    expect(before).toBeGreaterThanOrEqual(0);
-    expect(tags().slice(before)).toContain(crewTag(captainId));
   });
 
   test("refreshes when only the count changes from exact to truncated", async () => {

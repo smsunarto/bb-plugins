@@ -494,7 +494,7 @@ export function TaskRow({ task }: { task: CaptainTaskItem }) {
         {task.key}
       </span>
       {word === null ? null : (
-        <span className="min-w-20 shrink-0 text-end text-xs whitespace-nowrap text-muted-foreground max-md:min-w-26">
+        <span className="min-w-22 shrink-0 text-end text-xs whitespace-nowrap text-muted-foreground max-md:min-w-26">
           {word}
         </span>
       )}
@@ -535,7 +535,7 @@ export function TaskRow({ task }: { task: CaptainTaskItem }) {
       )}
       {word === null ? null : (
         // Its lane stays on a row with no clock, so the words line up.
-        <span className="flex min-w-15 shrink-0 max-md:min-w-18 justify-end pe-2.5">
+        <span className="flex min-w-16 shrink-0 max-md:min-w-18 justify-end pe-2.5">
           {crew === null || isAtMerge(task) ? null : (
             <CrewClock crew={crew} compact className={CLOCK} />
           )}

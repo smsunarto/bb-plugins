@@ -4,7 +4,7 @@ import { faultOf, type TasksClientV2 } from "./tasks-v2.ts";
 import { contract } from "./tasks-v2-contract.ts";
 import { z } from "zod";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
-import type { CrewState } from "../contract/rpc.ts";
+import { type CrewState, crewTag } from "../contract/rpc.ts";
 import type { SecretRequestRef, SudoRequestRef } from "../contract/queue.ts";
 import { stripUnsafeText } from "../contract/link.ts";
 import { PLAN_MAX_BYTES } from "../contract/ask-answer.ts";
@@ -650,8 +650,21 @@ export async function steerCrew(
   return { rules: unseen.length, queued };
 }
 
-/** A message sent now owes a report from now. Crew with no record yet starts one from `member`. */
+/**
+ * A message sent now owes a report from now, which the lists show: the refresh its send made may
+ * have read them before this. Crew with no record yet starts one from `member`.
+ */
 export function markReportDue(
+  deps: Pick<CommandDeps, "bb" | "store" | "now">,
+  captainId: string,
+  threadId: string,
+  member?: CrewThread,
+): void {
+  writeReportDue(deps, captainId, threadId, member);
+  deps.bb.rpc.experimental_invalidate([crewTag(captainId)]);
+}
+
+function writeReportDue(
   deps: Pick<CommandDeps, "store" | "now">,
   captainId: string,
   threadId: string,

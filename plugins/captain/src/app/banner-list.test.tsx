@@ -4,7 +4,7 @@ import { act, fireEvent, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import type { AskItem, QueueItem } from "../contract/queue.ts";
 import type { CaptainTaskItem } from "../contract/rpc.ts";
-import type { ShipReviewResult, ShipSummary } from "../contract/ship.ts";
+import { SHIP_ANSWER, type ShipReviewResult, type ShipSummary } from "../contract/ship.ts";
 import * as A from "../../test/app-fixtures.ts";
 
 const U = A.ui;
@@ -520,6 +520,17 @@ describe("tabs", () => {
       rpc: { shipReview: () => ship(1).review } as never,
     });
     expect((await slot.findByRole("tab", { name: /Running/u })).textContent).toBe("Running1");
+  });
+
+  test("a task whose Ship answer is still being sent shows once too", async () => {
+    const answered = { key: "BBP-1", title: "Change 1", ready: true, review: "approved" } as const;
+    const { slot } = A.renderCaptainBanner(banner, {
+      asks: [{ ...ship(1).item, answer: SHIP_ANSWER }],
+      tasks: [A.makeTaskItem(answered), A.makeTaskItem()],
+      rpc: { shipReview: () => ship(1).review } as never,
+    });
+    expect((await slot.findByRole("tab", { name: /Running/u })).textContent).toBe("Running1");
+    expect(slot.getByRole("tab", { name: /Needs you/u })).toBeTruthy();
   });
 
   test("a task crew updates while its ship question is open is under way too", async () => {

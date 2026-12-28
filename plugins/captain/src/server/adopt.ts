@@ -7,6 +7,7 @@ import {
   crewMetadataPayload,
   parseCrewMetadata,
   isActive,
+  markReportDue,
   memoOnce,
   readCrew,
   readCrewAndTasks,
@@ -473,7 +474,7 @@ async function deliverAdoptionContract(
           (round ? "\n\n" + roundSeed(deps, round) : ""),
       );
       deps.store.setContractSent(threadId);
-      deps.store.setReportDue(threadId, deps.now());
+      markReportDue(deps, captain.threadId, threadId);
       contract = "sent";
     } catch (error) {
       notes.push(`contract not sent: ${errorMessage(error)}`);
