@@ -252,15 +252,13 @@ Crew still start in each repo's own bb project, with its worktrees, scripts and 
 
 Captains started before BBP-292 stay in one shared **Captains** project (`~/Captains`) until bb can move a thread between projects. They keep working as before: Overview, dispatch, asks and routines are unchanged, and their routines stay in the shared project. They get no folders, since every Captain there would see them: `repo add` records the repo and prints a note that no folder was added. To give one its own project now, start a new Captain with `bb captain new` and archive the old one.
 
-## Sidebar icon
+## Captain icon
 
-The thread is titled with the Captain's name alone; its sidebar icon marks it as a Captain. A Captain shows the declared `captain/captain` glyph until it gets its own icon: a name from bb's built-in icon set (Hugeicons-style names such as `Star`, `Target` or `Brain`), or a picture. Set a name with `bb captain icon` or in Captain settings (Captain icons); set a picture only in settings. `--clear`, or Use default, goes back to the glyph. It is stored in `data.db`, so it survives a reload and a restart; archiving a Captain deletes it.
+The thread is titled with the Captain's name alone. Its icon shows in the `Back to <Captain>` link under each of its crew threads' headers, and in Captain settings; the sidebar draws none. A Captain shows the declared `captain/captain` glyph until it gets its own icon: a name from bb's built-in icon set (Hugeicons-style names such as `Star`, `Target` or `Brain`), or a picture. Set a name with `bb captain icon` or in Captain settings (Captain icons); set a picture only in settings. `--clear`, or Use default, goes back to the glyph. It is stored in `data.db`, so it survives a reload and a restart; archiving a Captain deletes it.
 
 - **Names:** bb gives plugins no list of its icons. Settings draws the typed name and refuses one bb has no icon for ("Unknown icon"). The CLI stores a name unchecked and says so; a name bb lacks draws the default glyph.
 - **Pictures:** settings decodes the upload in the browser (PNG, JPEG, GIF, WebP or SVG), crops it to its centre square and re-encodes it as a PNG of at most 96x96 px and 16 KB, stepping down to 80, 64, 48 or 32 px when a detailed picture is too big. An SVG is first sized from its viewBox, so the whole drawing is kept. `setIcon` stores only such a PNG: it checks the signature, a header of at most 96x96 and the closing IEND chunk, and refuses anything else. The CLI sets names only and refuses a value that looks like a file.
 - **Bad rows:** a stored icon that fails the contract reads as the default glyph, never a failed read.
-
-gtd-sidebar reads it through the keyed `icons` RPC, one batched read over the rows the Captain plugin started. Every key gets an entry, null for a thread that is not a live Captain (an archived one), so that row keeps its globe. A row holds an empty lead while the read loads, and every row keeps its globe while Captain is disabled or the read fails.
 
 ## Instructions
 

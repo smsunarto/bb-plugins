@@ -28,8 +28,7 @@ function pngSized(width: number, height: number): Buffer {
 async function iconHost() {
   const s = await captainSession();
   const cli = (argv: string[]) => s.asJson(["icon", ...argv]);
-  const icons = (keys: string[] = [s.captainId]) =>
-    s.rpc<Record<string, unknown>>("icons", { keys });
+  const icons = async () => (await s.rpc<{ captains: unknown[] }>("captainIcons")).captains;
   return {
     ...s,
     cli,
@@ -41,24 +40,19 @@ async function iconHost() {
     },
     cliFail: async (argv: string[], ...snips: string[]) =>
       expectCliRefused((await cli(argv)).result, ...snips),
-    icons,
     setIcon: (icon: unknown) => s.rpc("setIcon", { captainId: s.captainId, icon }),
     expectIcon: async (expected: unknown) =>
-      expect(await icons()).toEqual({ [s.captainId]: expected }),
+      expect(await icons()).toEqual([{ threadId: s.captainId, name: "Plugins", icon: expected }]),
+    expectNoCaptain: async () => expect(await icons()).toEqual([]),
   };
 }
 
-describe("a Captain's sidebar icon", () => {
-  test("is the default glyph until set; every other key gets null, never a missing entry, and title is name alone", async () => {
-    const { host, captainId, icons } = await iconHost();
+describe("a Captain's icon", () => {
+  test("is the default glyph until set, for Captains only, and the thread's title is the name alone", async () => {
+    const { host, captainId, expectIcon } = await iconHost();
     expect(host.threads.get(captainId)?.title).toBe("Plugins");
     host.addThread({ id: "thr_other" });
-    // bb's keyed read fails the whole batch when a key is missing from the answer.
-    expect(await icons([captainId, "thr_other", "thr_missing"])).toEqual({
-      [captainId]: { kind: "default" },
-      thr_other: null,
-      thr_missing: null,
-    });
+    await expectIcon({ kind: "default" });
   });
 
   test("`bb captain icon` stores a bb icon name in bb's PascalCase, and says it was not checked", async () => {
@@ -135,8 +129,8 @@ describe("a Captain's sidebar icon", () => {
     await expectIcon(canonical);
   });
 
-  test("captainIcons falls back to default for invalid stored rows and lists each live Captain's set icon", async () => {
-    const { host, setIcon, expectIcon, rpc, captainId } = await iconHost();
+  test("an invalid stored row reads as the default, and a set icon replaces it", async () => {
+    const { host, setIcon, expectIcon, captainId } = await iconHost();
     for (const bad of [
       { kind: "image", src: pngUrl(Buffer.from("<svg/>"), "svg+xml") },
       { kind: "icon", name: "not a name" },
@@ -144,30 +138,25 @@ describe("a Captain's sidebar icon", () => {
       host.server.store.setCaptainIcon(captainId, bad as never, 0);
       await expectIcon({ kind: "default" });
     }
-    expect(await rpc("captainIcons")).toEqual({
-      captains: [{ threadId: captainId, name: "Plugins", icon: { kind: "default" } }],
-    });
     await setIcon({ kind: "icon", name: "Brain" });
-    expect(await rpc("captainIcons")).toEqual({
-      captains: [{ threadId: captainId, name: "Plugins", icon: { kind: "icon", name: "Brain" } }],
-    });
+    await expectIcon({ kind: "icon", name: "Brain" });
   });
 
-  test("survives a plugin reload: the reloaded plugin's icons read serves it", async () => {
+  test("survives a plugin reload: the reloaded plugin still serves it", async () => {
     const { host, cli, expectIcon } = await iconHost();
     await cli(["Brain"]);
     await host.reload();
     await expectIcon({ kind: "icon", name: "Brain" });
   });
 
-  test("new and archive refresh the icon reads; an archived Captain reads null and loses its row", async () => {
-    const { host, captainId, run, expectIcon, invalidations } = await iconHost();
+  test("new and archive refresh the icon reads; an archived Captain leaves the list and loses its row", async () => {
+    const { host, captainId, run, expectNoCaptain, invalidations } = await iconHost();
     expect(invalidations()).toContain(iconTag(captainId));
     await run(["icon", "Star", "--captain", captainId]);
     const before = invalidations().length;
     await run(["archive", "--captain", captainId]);
     expect(invalidations().slice(before)).toContain(iconTag(captainId));
-    await expectIcon(null);
+    await expectNoCaptain();
     // The row is gone, not just hidden: the store reads the default for it.
     expect(host.server.store.captainIcon(captainId)).toEqual({ kind: "default" });
   });

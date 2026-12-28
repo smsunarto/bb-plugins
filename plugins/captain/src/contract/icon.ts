@@ -1,7 +1,6 @@
 /**
- * A Captain's sidebar icon: bb's default Captain glyph, one of bb's icon names,
- * or a small image. Thread lists read it through the keyed `icons` RPC, so the
- * shapes here are public; gtd-sidebar mirrors them.
+ * A Captain's icon: bb's default Captain glyph, one of bb's icon names, or a
+ * small image. Its crew threads' "Back to" link and Captain settings draw it.
  */
 import { z } from "zod";
 
@@ -9,7 +8,7 @@ import { z } from "zod";
 export const DEFAULT_ICON_GLYPH = "captain/captain";
 
 /**
- * An image's largest side in pixels. The sidebar draws 12 px and settings
+ * An image's largest side in pixels. The "Back to" link draws 14 px and settings
  * 16 px, so 96 covers a 3x screen with room; settings scales an upload to it.
  */
 export const ICON_IMAGE_SIDE = 96;
