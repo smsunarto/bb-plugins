@@ -83,7 +83,6 @@ vi.mock("../model-picker/catalog", async (original) => ({
   ...(await original<typeof import("../model-picker/catalog")>()),
   useListedProviders: () => providers,
   useCatalogRouting: () => null,
-  knownCeiling: () => permissions.ceiling,
   usePermissionInfo: () => permissions,
 }));
 /** The plugin's pickers and bb's menus, each reduced to the call its row makes. */

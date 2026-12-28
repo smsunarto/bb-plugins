@@ -28,6 +28,12 @@ export const bb = {
   ceiling: "full" as PermissionMode,
   /** Whether the machine has answered with its limit and the provider's modes. */
   machineKnown: true,
+  /** Whether the machine's first read failed. */
+  readFailed: false,
+  /** The new-thread composer's key; BB has one per place a thread can start from. */
+  newThreadKey: "new-thread",
+  /** Why `setSelection` rejects, if it does. */
+  fails: null as string | null,
   /** Modes BB keeps the current mode in place of. */
   refuses: new Set<PermissionMode>(),
   /** Holds `setSelection` until the test lets it go. */
@@ -51,9 +57,9 @@ export function publish() {
 }
 
 function makeComposer(): PluginComposerApi {
-  const threadId = bb.threadId;
+  const { threadId, newThreadKey } = bb;
   return {
-    key: threadId === null ? "new-thread" : `thread:${threadId}`,
+    key: threadId === null ? newThreadKey : `thread:${threadId}`,
     scope:
       threadId === null
         ? { kind: "new-thread", projectId: "p" }
@@ -65,8 +71,10 @@ function makeComposer(): PluginComposerApi {
         await new Promise<void>((resolve) => (bb.hold = { release: resolve }));
         bb.hold = null;
       }
+      if (bb.fails) throw new Error(bb.fails);
       // A pick lands on the composer it was made in, never on the one opened since.
-      if (bb.threadId === threadId && requested.permissionMode) {
+      const here = bb.threadId === threadId && bb.newThreadKey === newThreadKey;
+      if (here && requested.permissionMode) {
         if (!bb.refuses.has(requested.permissionMode)) bb.mode = requested.permissionMode;
         publish();
       }
@@ -104,11 +112,12 @@ export const composerHandleMock = {
 
 export const catalogMock = {
   useCatalogRouting: () => "routing",
-  usePermissionInfo: () =>
-    bb.machineKnown
+  usePermissionInfo: () => {
+    if (bb.readFailed) return null;
+    return bb.machineKnown
       ? { ceiling: bb.ceiling, provider: { name: "Claude Code", modes: ALL } }
-      : undefined,
-  knownCeiling: () => (bb.machineKnown ? bb.ceiling : undefined),
+      : undefined;
+  },
   notePermissionRefused: () => {},
 };
 
@@ -149,6 +158,9 @@ export function resetFakeComposer(refuses: readonly PermissionMode[] = []) {
   bb.mode = "auto";
   bb.ceiling = "full";
   bb.machineKnown = true;
+  bb.readFailed = false;
+  bb.newThreadKey = "new-thread";
+  bb.fails = null;
   bb.refuses = new Set(refuses);
   bb.hold = null;
   bb.calls = [];

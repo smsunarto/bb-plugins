@@ -24,7 +24,6 @@ import { cn } from "@/lib/utils";
 import { applySelection } from "./composer-settings/apply-selection";
 import { pickByHand } from "./new-thread/pick-by-hand";
 import {
-  knownCeiling,
   notePermissionRefused,
   usePermissionInfo,
   useCatalogRouting,
@@ -38,7 +37,6 @@ import {
   permissionModeOption,
   permissionModeOptions,
   resolvePermissionMode,
-  shownPermissionMode,
   type PermissionMode,
   type PermissionModeOption,
 } from "./permission-modes";
@@ -67,7 +65,7 @@ export const ComposerPermissionControl = memo(function ComposerPermissionControl
   const onRefused = (requested: PermissionMode, applied: PermissionMode | null) => {
     if (providerId) notePermissionRefused(sdk, routing, providerId, requested, applied);
   };
-  const { error, refused, pick } = usePermissionMode(
+  const { error, settling, pick } = usePermissionMode(
     composer,
     (editable && info) || undefined,
     controlRef,
@@ -77,8 +75,8 @@ export const ComposerPermissionControl = memo(function ComposerPermissionControl
   useKeptPermissionMode(composer, editable, info);
   // workaround:t3-composer/thread-permission-reset end
 
-  // Until the machine answers, a new thread's mode may be above that machine's limit. A thread
-  // shows the mode bb opened it with.
+  // A new thread's mode is not known to be allowed until the machine answers for this provider,
+  // nor what will be used while it settles lower. A thread shows the mode bb opened it with.
   // After a failed read BB's own copy shows, as its model picker does.
   const newThread = composer.scope.kind === "new-thread";
   const usable = info ? Boolean(options?.length) : !newThread || info === undefined;
@@ -89,18 +87,14 @@ export const ComposerPermissionControl = memo(function ComposerPermissionControl
     [shown],
   );
   if (!shown || !value) return null;
-  const ceiling = knownCeiling(routing, info);
-  const modes = info?.provider?.modes;
-  const mode =
-    shownPermissionMode(value, { ceiling, modes, refused }) ?? (newThread ? null : value);
 
   return (
     <span ref={controlRef} data-t3-permission="" className="flex min-w-0 items-center">
-      {mode === null ? (
+      {newThread && (info === undefined || settling) ? (
         <Skeleton className="h-7 w-20" />
       ) : (
         <PermissionPicker
-          value={mode}
+          value={value}
           providerName={info?.provider?.name ?? null}
           // Read-only until the machine answers, like BB's picker.
           options={options ?? null}
@@ -129,11 +123,22 @@ function offeredModes({ provider, ceiling }: PermissionInfo) {
   return provider && permissionModeOptions(provider.modes, ceiling);
 }
 
-/** A mode BB did not apply, in the composer it was asked in, and the mode that stayed on. */
-interface Refusal {
+/** A settle that has ended, in the composer it was asked in, and the mode that was on then. */
+interface EndedSettle {
   key: string;
   mode: PermissionMode;
   seen: PermissionMode | null;
+  /** BB applied something else, so it is not asked again. */
+  refused: boolean;
+}
+
+function isFor(
+  ended: EndedSettle,
+  key: string,
+  mode: PermissionMode | null,
+  seen: PermissionMode | null,
+) {
+  return ended.key === key && ended.mode === mode && ended.seen === seen;
 }
 
 /** Why the last pick did not apply, for the mode it was raised against in its composer. */
@@ -145,23 +150,26 @@ interface PickError {
 
 /**
  * The composer's pick, and why the last one did not apply. A mode the machine's limit does not
- * allow settles as BB's picker settles it, and a mode BB refused, such as on a permission
- * snapshot, is not retried until the mode changes. `onRefused` hears each pick BB did not apply,
- * for the machine the pick was made on.
+ * allow settles as BB's picker settles it, and a settle BB refused, such as on a permission
+ * snapshot, is not retried until the mode changes. `settling` lasts from the moment the mode is
+ * not allowed until that settle ends, applied or not. `onRefused` hears each pick BB did not
+ * apply, for the machine the pick was made on.
  */
 function usePermissionMode(
   composer: PluginComposerApi,
   info: PermissionInfo | undefined,
   controlRef: RefObject<HTMLElement | null>,
   onRefused: (requested: PermissionMode, applied: PermissionMode | null) => void,
-): { error: PickError | null; refused: boolean; pick(mode: PermissionMode): void } {
+): { error: PickError | null; settling: boolean; pick(mode: PermissionMode): void } {
   const { key } = composer;
   const value = composer.selection?.permissionMode ?? null;
   const [error, setError] = useState<PickError | null>(null);
   // A message speaks for the mode it was raised against, in the composer it was raised in.
   if (error && (error.key !== key || error.mode !== value)) setError(null);
   const latestPick = useRef(0);
-  const [refusal, setRefusal] = useState<Refusal | null>(null);
+  const [ended, setEnded] = useState<EndedSettle | null>(null);
+  const refused = useRef<EndedSettle | null>(null);
+  const latestSettle = useRef(0);
   const composerRef = useRef(composer);
   const onRefusedRef = useRef(onRefused);
   // `apply` runs from the picker's selection or the effect below, both after this sync.
@@ -178,22 +186,28 @@ function usePermissionMode(
       const current = target.selection?.permissionMode ?? null;
       const pick = ++latestPick.current;
       const refusedOn = onRefusedRef.current;
+      const settle = byHand ? 0 : ++latestSettle.current;
+      const end = (seen: PermissionMode | null, refusal: boolean) => {
+        if (!settle || settle !== latestSettle.current) return;
+        const last = { key: pickKey, mode: permissionMode, seen, refused: refusal };
+        refused.current = refusal ? last : null;
+        setEnded(last);
+      };
       setError(null);
       if (controlRef.current && !isAnchorInteractive(controlRef.current)) {
         setError({ key: pickKey, mode: current, text: "Answer the agent's question first." });
+        end(current, false);
         return;
       }
       const run = () => applySelection(target, { permissionMode });
       void (byHand ? pickByHand(target, { permissionMode }, run) : run()).then(
         ({ applied, error }) => {
           const appliedMode = applied?.permissionMode ?? null;
-          const seen = applied ? appliedMode : current;
-          if (appliedMode !== permissionMode) {
-            setRefusal({ key: pickKey, mode: permissionMode, seen });
-            refusedOn(permissionMode, appliedMode);
-          }
+          const refusal = applied !== null && appliedMode !== permissionMode;
+          end(refusal ? (appliedMode ?? current) : current, refusal);
+          if (appliedMode !== permissionMode) refusedOn(permissionMode, appliedMode);
           if (error && pick === latestPick.current) {
-            setError({ key: pickKey, mode: seen, text: error });
+            setError({ key: pickKey, mode: applied ? appliedMode : current, text: error });
           }
           return applied;
         },
@@ -206,14 +220,17 @@ function usePermissionMode(
   // Once the machine answers, a value it does not allow settles as BB's picker settles it.
   const settled =
     info && provider && value ? resolvePermissionMode(value, provider.modes, info.ceiling) : null;
-  // A refusal holds only for the composer and mode it came from.
-  const refused = refusal?.key === key && refusal.mode === settled && refusal.seen === value;
+  // An ended settle speaks only for the composer and mode it came from.
+  const over = ended !== null && isFor(ended, key, settled, value);
+  if (ended && !ended.refused && !over) setEnded(null);
   useEffect(() => {
-    // oxlint-disable-next-line react/set-state-in-effect -- asks bb to settle; the state cleared is the last pick's message.
-    if (settled && settled !== value && !refused) apply(settled);
-  }, [apply, refused, settled, value]);
+    if (!settled || settled === value) return;
+    if (refused.current && isFor(refused.current, key, settled, value)) return;
+    apply(settled);
+  }, [apply, key, settled, value]);
 
-  return { error, refused, pick: (mode) => apply(mode, true) };
+  const settling = settled !== null && settled !== value && !over;
+  return { error, settling, pick: (mode) => apply(mode, true) };
 }
 
 const WARNING_TEXT = "text-warning-text";

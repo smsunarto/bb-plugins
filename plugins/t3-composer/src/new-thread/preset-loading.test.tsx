@@ -169,6 +169,23 @@ it("offers one Retry when the lists a clicked preset waited for could not be rea
   expect(screen.queryByRole("button", { name: "Dismiss preset error" })).toBeNull();
 });
 
+it("offers Retry when a preset needs a newer list than the one on hand, and that read fails", async () => {
+  loaded();
+  const projects = vi.fn(async () => bbWorld().projects.slice(0, 1) as unknown);
+  open(projects);
+  const button = await screen.findByRole("button", { name: "Preset two" });
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
+  let fail!: () => void;
+  projects.mockImplementation(
+    () => new Promise((_, reject) => (fail = () => reject(new Error("BB is offline")))),
+  );
+  await act(async () => window.dispatchEvent(new Event("focus")));
+  fireEvent.click(button);
+  await act(async () => fail());
+  expect((await screen.findByRole("alert")).textContent).toBe("Couldn't load your projects.");
+  expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+});
+
 it("keeps the presets when a refresh fails after Retry has read the lists", async () => {
   loaded();
   let answer!: (projects?: unknown) => void;

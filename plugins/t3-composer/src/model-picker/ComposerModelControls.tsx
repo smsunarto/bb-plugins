@@ -313,6 +313,7 @@ function ModelControls(props: { hasFallback: boolean }) {
             return apply({ reasoningLevel });
           }}
           onSpeedChange={(serviceTier) => void apply({ serviceTier })}
+          error={error}
           onError={setError}
         />
         {errorNote}

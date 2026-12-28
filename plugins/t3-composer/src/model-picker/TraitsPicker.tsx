@@ -96,6 +96,8 @@ export function TraitsPicker(props: {
   disabled?: boolean;
   onEffortChange(level: string): void | Promise<unknown>;
   onSpeedChange(tier: string): void;
+  /** The composer's message, which a pick outside this panel can raise too. */
+  error: string | null;
   /** Reports a failed read or press; null clears it once one succeeds. */
   onError(message: string | null): void;
 }) {
@@ -268,15 +270,15 @@ export function TraitsPicker(props: {
 function useAgentSwitch(
   label: string | null,
   open: boolean,
-  props: { switchKey: string; onError(message: string | null): void },
+  props: { switchKey: string; error: string | null; onError(message: string | null): void },
 ) {
   const key = `${props.switchKey}|${label ?? ""}`;
   const [known, setKnown] = useState<KnownSwitch | undefined>(() => knownSwitches.get(key));
   const [pending, setPending] = useState(false);
   // The composer and model whose read failed while this panel was open.
   const [failed, setFailed] = useState<string | null>(null);
-  // Whether the message on show came from a read, so only a read takes it down again.
-  const readFailed = useRef(false);
+  // The message a failed read raised, until the panel moves on from that read.
+  const readError = useRef<string | null>(null);
   const [host, setHost] = useState<HTMLElement | null>(null);
   // A drive in flight keeps BB's picker mounted until it has closed it.
   const [driving, setDriving] = useState(0);
@@ -286,12 +288,15 @@ function useAgentSwitch(
   const press = useRef<AbortController | null>(null);
   // One retry per opening, so Escape, which closes BB's picker first, does not reopen it.
   const retried = useRef(false);
-  const reportError = useEffectEvent((error: unknown) => {
-    if (!isAbort(error)) props.onError(error instanceof Error ? error.message : String(error));
+  const reportReadError = useEffectEvent((error: unknown) => {
+    if (isAbort(error)) return;
+    readError.current = error instanceof Error ? error.message : String(error);
+    props.onError(readError.current);
   });
-  const clearReadError = useEffectEvent(() => {
-    if (readFailed.current) props.onError(null);
-    readFailed.current = false;
+  // Another message may have replaced the read's since, and is not this one's to take down.
+  const endReadError = useEffectEvent(() => {
+    if (readError.current !== null && readError.current === props.error) props.onError(null);
+    readError.current = null;
   });
   const later = useEffectEvent((ms: number) =>
     window.setTimeout(() => setRecheck((count) => count + 1), ms),
@@ -309,6 +314,7 @@ function useAgentSwitch(
     currentKey.current = key;
     setKnown(knownSwitches.get(key));
     setFailed(null);
+    endReadError();
     return () => press.current?.abort(new DOMException("The model changed.", "AbortError"));
   }, [key]);
 
@@ -323,7 +329,7 @@ function useAgentSwitch(
       .then((driver) => driver.readBbSwitch(host, label, controller.signal))
       .then((on) => {
         settle(key, on, true);
-        clearReadError();
+        endReadError();
         return on;
       })
       .catch((error: unknown) => {
@@ -334,8 +340,7 @@ function useAgentSwitch(
           retry = later(RETRY_AFTER_MS);
         } else if (!controller.signal.aborted) {
           setFailed(key);
-          readFailed.current = true;
-          reportError(error);
+          reportReadError(error);
         }
       })
       .finally(() => setDriving((count) => count - 1));
@@ -351,6 +356,7 @@ function useAgentSwitch(
     retried.current = false;
     if (open) return;
     setFailed(null);
+    endReadError();
     press.current?.abort(new DOMException("The panel closed.", "AbortError"));
   }, [open]);
 
@@ -367,6 +373,7 @@ function useAgentSwitch(
         // A thread applies the change optimistically and rolls it back if the update fails,
         // so the value stays unconfirmed until a later read sees it hold.
         settle(forKey, on, false);
+        readError.current = null;
         props.onError(null);
         later(RECHECK_AFTER_MS);
         return on;
@@ -378,7 +385,7 @@ function useAgentSwitch(
           // The press may or may not have landed; read again on the next look.
           if (cached) settle(forKey, cached.on, false);
           if (!isAbort(error)) {
-            readFailed.current = false;
+            readError.current = null;
             props.onError(error instanceof Error ? error.message : String(error));
           }
         }
@@ -397,6 +404,7 @@ function useAgentSwitch(
     on: label && typeof known?.on === "boolean" ? known.on : null,
     failed: failed === key,
     retry: () => {
+      readError.current = null;
       props.onError(null);
       setRecheck((count) => count + 1);
     },

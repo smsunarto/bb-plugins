@@ -93,8 +93,6 @@ interface RouteEligibility {
   seq: number;
   modelRevision: number;
   epoch: number;
-  /** The machine's permission ceiling, from the latest read of any provider on it. */
-  ceiling?: { mode: PermissionMode; seq: number };
   providers: readonly CatalogProvider[];
   /** The provider the latest read asked for, which the server lists even when it is hidden. */
   readProvider: string;
@@ -296,7 +294,6 @@ function load(
       // A read queued behind this one has the newer limit, unless there is none to keep.
       const current = !rerun.has(key) || !permissions.has(key);
       if (current) clamps.delete(key);
-      if (current) storeCeiling(read, ceiling, seq);
       const changed =
         current &&
         storePermissions(key, {
@@ -552,17 +549,6 @@ function lastProviders(
 const offersKnown = (routing: CatalogRouting) =>
   eligibility.get(routingKey(routing))?.epoch === epoch;
 
-/** Stores the machine's ceiling, unless a newer read already answered. */
-function storeCeiling(
-  read: { routing: CatalogRouting; superseded: boolean },
-  mode: PermissionMode,
-  seq: number,
-) {
-  const record = eligibility.get(routingKey(read.routing));
-  if (record && !read.superseded && seq > (record.ceiling?.seq ?? 0))
-    record.ceiling = { mode, seq };
-}
-
 /** Stores a machine's answer; false when it matches what is stored, so nothing re-renders. */
 function storePermissions(key: string, info: PermissionInfo): boolean {
   const stored = permissions.get(key);
@@ -647,10 +633,7 @@ function supersedeReads(onHost: (routing: CatalogRouting) => boolean) {
   }
   let changed = false;
   for (const record of eligibility.values()) {
-    if (!onHost(record.routing)) continue;
-    // Its limit may be what changed.
-    record.ceiling = undefined;
-    if (record.vouched.size === 0) continue;
+    if (!onHost(record.routing) || record.vouched.size === 0) continue;
     record.vouched.clear();
     record.views.clear();
     changed = true;
@@ -1040,25 +1023,6 @@ export function usePermissionInfo(
   const entry = catalogs.get(key);
   const failed = entry?.status === "error" || (entry?.status === "loading" && entry.retried);
   return permissions.get(key) ?? (failed ? null : undefined);
-}
-
-/**
- * The routed machine's permission ceiling as far as it is known: the latest from any provider or
- * project on that machine, or this provider's own when that is lower.
- */
-export function knownCeiling(
-  routing: CatalogRouting,
-  info: PermissionInfo | null | undefined,
-): PermissionMode | undefined {
-  const route = routingKey(routing);
-  const hostId = routingHostId(routing);
-  let latest: RouteEligibility["ceiling"];
-  for (const [key, { routing: other, ceiling }] of eligibility) {
-    const here = key === route || (hostId !== null && routingHostId(other) === hostId);
-    if (here && ceiling && ceiling.seq > (latest?.seq ?? 0)) latest = ceiling;
-  }
-  if (!info || !latest) return info?.ceiling ?? latest?.mode;
-  return isPermissionModeAbove(info.ceiling, latest.mode) ? latest.mode : info.ceiling;
 }
 
 /** A model's display name from its provider's most recent list, once BB has listed it. */

@@ -1,0 +1,166 @@
+// @vitest-environment jsdom
+// What the pill shows while the machine's answer, or a settle to a mode it allows, is on its way.
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { Profiler } from "react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import {
+  bb,
+  pick,
+  publish,
+  resetFakeComposer,
+  setCeiling,
+  trigger,
+} from "../test/permission-test-composer";
+import { CompactViewportOverrideProvider } from "@bb-plugins/ui/hooks/use-compact-viewport";
+import { permissionModeOption } from "./permission-modes";
+// workaround:t3-composer/thread-permission-reset begin
+import { forgetAllPermissionModes } from "./thread-permission-picks";
+// workaround:t3-composer/thread-permission-reset end
+
+vi.mock(
+  "./composer-handle",
+  async () => (await import("../test/permission-test-composer")).composerHandleMock,
+);
+vi.mock(
+  "./model-picker/catalog",
+  async () => (await import("../test/permission-test-composer")).catalogMock,
+);
+vi.mock("@get-bb/plugin-sdk/app", async (importOriginal) => {
+  const { fakeSdk } = await import("../test/permission-test-composer");
+  const sdk = fakeSdk();
+  return {
+    ...(await importOriginal<typeof import("@get-bb/plugin-sdk/app")>()),
+    useSdk: () => sdk,
+  };
+});
+const { ComposerPermissionControl } = await import("./ComposerPermissionControl");
+
+const REFUSED = "BB kept the current permission mode.";
+/** Each different thing the pill showed, checked against the composer at every commit. */
+let frames: string[] = [];
+function record() {
+  const button = document.querySelector("button[aria-label^='Permission mode: ']");
+  const name = button?.getAttribute("aria-label")?.replace("Permission mode: ", "");
+  const shimmer = document.querySelector("[data-t3-permission] .animate-pulse") && "shimmer";
+  const frame = name ?? shimmer ?? "nothing";
+  const on = permissionModeOption(bb.composer!.selection!.permissionMode!)!.label;
+  if (name !== undefined) expect(name).toBe(on);
+  if (frame !== frames.at(-1)) frames.push(frame);
+}
+/** Opens a composer on Full Access, in a tray BB has made inert or not. */
+function open(threadId: string | null, inert = false) {
+  bb.threadId = threadId;
+  bb.mode = "full";
+  publish();
+  render(
+    <CompactViewportOverrideProvider isCompactViewport>
+      <div inert={inert}>
+        <Profiler id="pill" onRender={record}>
+          <ComposerPermissionControl />
+        </Profiler>
+      </div>
+    </CompactViewportOverrideProvider>,
+  );
+}
+/** The same mode in the next composer, as when a thread starts somewhere else. */
+function openNext() {
+  act(() => {
+    if (bb.threadId) bb.threadId = "b";
+    else bb.newThreadKey = "new-thread:2";
+    bb.mode = "full";
+    publish();
+  });
+}
+const settle = () => act(async () => new Promise((resolve) => setTimeout(resolve, 10)));
+
+beforeEach(() => {
+  resetFakeComposer();
+  frames = [];
+});
+afterEach(() => {
+  cleanup();
+  // workaround:t3-composer/thread-permission-reset begin
+  forgetAllPermissionModes();
+  // workaround:t3-composer/thread-permission-reset end
+});
+
+const noAnswer = () => void (bb.machineKnown = false);
+const failedRead = () => void (bb.readFailed = true);
+const allows = () => {};
+const limited = (more: () => void) => () => {
+  bb.ceiling = "auto";
+  more();
+};
+const running = limited(() => (bb.hold = { release() {} }));
+const applied = limited(() => {});
+const refused = limited(() => bb.refuses.add("auto"));
+const failed = limited(() => (bb.fails = "BB is offline"));
+const FULL = "Full Access";
+const AUTO = "Approve for me";
+
+it.each([
+  // composer, machine and settle, what the pill shows in turn, message
+  ["new", "no answer", noAnswer, ["shimmer"], null],
+  ["new", "failed read", failedRead, ["nothing"], null],
+  ["new", "allows it", allows, [FULL], null],
+  ["new", "settle running", running, ["shimmer"], null],
+  ["new", "settle applied", applied, ["shimmer", AUTO], null],
+  ["new", "settle refused", refused, ["shimmer", FULL], REFUSED],
+  ["new", "settle failed", failed, ["shimmer", FULL], "BB is offline"],
+  ["new", "settle not run", applied, ["shimmer", FULL], "Answer the agent's question first."],
+  ["existing", "no answer", noAnswer, [FULL], null],
+  ["existing", "failed read", failedRead, [FULL], null],
+  ["existing", "allows it", allows, [FULL], null],
+  ["existing", "settle running", running, [FULL], null],
+  ["existing", "settle applied", applied, [FULL, AUTO], null],
+  ["existing", "settle refused", refused, [FULL], REFUSED],
+  ["existing", "settle failed", failed, [FULL], "BB is offline"],
+  ["existing", "settle not run", applied, [FULL], "Answer the agent's question first."],
+])("shows only what is on: %s thread, %s", async (thread, state, arrange, shown, message) => {
+  arrange();
+  open(thread === "new" ? null : "a", state === "settle not run");
+  await settle();
+  expect(frames).toEqual(shown);
+  expect(screen.queryByRole("alert", { hidden: true })?.textContent ?? null).toBe(message);
+});
+
+it.each(["new", "existing"])(
+  "settles the next %s thread's mode too, when the first settle is still running",
+  async (thread) => {
+    bb.ceiling = "auto";
+    bb.hold = { release() {} };
+    open(thread === "new" ? null : "a");
+    await waitFor(() => expect(bb.calls).toHaveLength(1));
+    const first = bb.hold;
+    bb.hold = null;
+    openNext();
+    await settle();
+    expect(bb.calls).toHaveLength(2);
+    expect(trigger().textContent).toContain(AUTO);
+    await act(async () => first.release());
+    expect(trigger().textContent).toContain(AUTO);
+  },
+);
+
+it("does not settle again after a pick by hand that BB refuses, and keeps its message", async () => {
+  bb.ceiling = "auto";
+  bb.refuses = new Set(["auto", "accept-edits"]);
+  open(null);
+  await screen.findByText(REFUSED);
+  await pick(/Accept Edits/);
+  await settle();
+  expect(bb.calls.map((call) => call.permissionMode)).toEqual(["auto", "accept-edits"]);
+  expect(screen.getByText(REFUSED)).toBeTruthy();
+  expect(trigger().textContent).toContain(FULL);
+});
+
+it("still settles once the limit drops to a mode BB refused as a pick by hand", async () => {
+  bb.refuses.add("auto");
+  open(null);
+  await pick(/Approve for me/);
+  await screen.findByText(REFUSED);
+  bb.refuses.clear();
+  setCeiling("auto");
+  await waitFor(() => expect(trigger().textContent).toContain(AUTO));
+  expect(bb.calls).toHaveLength(2);
+});

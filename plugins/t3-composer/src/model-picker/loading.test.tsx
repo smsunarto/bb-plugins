@@ -176,7 +176,12 @@ it("does not call a search empty while a provider that may match is loading", as
   await open(host, starred());
   fireEvent.change(search(), { target: { value: "luna" } });
   expect(screen.queryByText("No models found")).toBeNull();
+  // As tall as the rows to come, which name their provider on a second line.
   expect(shimmers()).toBeGreaterThan(0);
+  for (const bar of screen.getByRole("listbox").querySelectorAll(".animate-pulse")) {
+    expect(bar.parentElement!.childElementCount).toBe(2);
+    expect(bar.parentElement!.classList).toContain("h-11.5");
+  }
   await host.release("codex");
   expect(rows()).toHaveLength(1);
   fireEvent.change(search(), { target: { value: "zzz" } });
