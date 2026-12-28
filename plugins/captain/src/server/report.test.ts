@@ -12,17 +12,18 @@ import {
   expectCliOk,
   expectCliRefused,
   expectOne as only,
+  fakeUuid,
   firstResult,
-  lastCrew,
   openStoredAsk,
   runPasses,
-  sentTexts,
   sentTo,
   sleep,
   writeDrive,
   type CaptainHost,
   type FakeOptions,
 } from "../../test/test-host.ts";
+
+const [FILE_A, FILE_B] = [fakeUuid(701), fakeUuid(702)];
 
 type StatusRow = { id: string; state: string; thread: string | null; note: string };
 type CliRes = { exitCode: number; stdout: string; stderr: string };
@@ -38,30 +39,35 @@ const ok = async (pending: Promise<CliRes>) => expectCliOk(await pending);
 const fail = async (pending: Promise<CliRes>, ...errs: string[]) =>
   expectCliRefused(await pending, ...errs);
 const openShipAsk = (h: CaptainHost, captainId: string, text = "Ship changes?", detail = "Ready") =>
-  openStoredAsk(h.server.store, captainId, {
-    text,
-    detail,
-    head: "b".repeat(40),
-    verdict: "passed",
-    askedAt: 15_000,
-  });
+  openStoredAsk(
+    h.server.store,
+    captainId,
+    {
+      text,
+      detail,
+      head: "b".repeat(40),
+      verdict: "passed",
+      askedAt: 15_000,
+    },
+    h.tasks.tasks,
+  );
 
 /** A Captain over bb-plugins with two tasks and Implement crew dispatched on the first. */
 async function reportHost(options: FakeOptions = {}) {
   const s = await captainSession({
     ...options,
     tasks: [
-      { key: "BBPLUGINS-1", title: "Render PR images", description: "Target branch: main" },
-      { key: "BBPLUGINS-2", title: "Fix the sidebar" },
+      { key: "BBP-1", title: "Render PR images", description: "Target branch: main" },
+      { key: "BBP-2", title: "Fix the sidebar" },
     ],
   });
   const { host, captainId, run, as, asJson, dispatch } = s;
   const { store } = host.server;
   host.setNow(10_000);
-  const crew = await dispatch("BBPLUGINS-1");
+  const crew = await dispatch("BBP-1");
   host.sent.length = 0;
   const passAt = (at: number) => (host.setNow(at), host.server.check.pass());
-  const report = (body = "Final: done", extra: string[] = [], key = "BBPLUGINS-1", thread = crew) =>
+  const report = (body = "Final: done", extra: string[] = [], key = "BBP-1", thread = crew) =>
     run(["report", key, "--body", body, ...extra], thread);
   const okJson = async <T = { results: Record<string, unknown>[]; [k: string]: unknown }>(
     argv: string[],
@@ -78,7 +84,7 @@ async function reportHost(options: FakeOptions = {}) {
     report,
     okJson,
     passAt,
-    milestone: (body: string, extra: string[] = [], key = "BBPLUGINS-1", thread = crew) =>
+    milestone: (body: string, extra: string[] = [], key = "BBP-1", thread = crew) =>
       run(["milestone", key, "--body", body, ...extra], thread),
     taskStatus: (key: string, status: string, reason?: string) =>
       as(["task", "status", key, status, ...(reason ? ["--reason", reason] : [])]),
@@ -86,7 +92,7 @@ async function reportHost(options: FakeOptions = {}) {
       (await okJson<{ rows: StatusRow[] }>(["status", "--all"])).body.rows.find(
         (r) => r.thread === thread,
       ),
-    reports: (key = "BBPLUGINS-1") => host.server.store.reportsOfTask(taskOf(host, key)?.id ?? ""),
+    reports: (key = "BBP-1") => host.server.store.reportsOfTask(taskOf(host, key)?.id ?? ""),
     wakes: () => sentTo(host, captainId),
     taskWakes: () => sentTo(host, captainId).filter((m) => m.text.startsWith("[tasks]")),
     due: () => host.server.store.dueReports(Number.MAX_SAFE_INTEGER, 10)[0],
@@ -99,7 +105,7 @@ async function reportHost(options: FakeOptions = {}) {
       host.pushes.filter(
         (p) =>
           p.method === "notifications.send" &&
-          (p.input as { title?: string }).title === "Report not delivered: BBPLUGINS-1",
+          (p.input as { title?: string }).title === "Report not delivered: BBP-1",
       ),
     stall: async () => {
       host.updateThread(crew, { status: "idle", updatedAt: 20_000 });
@@ -117,19 +123,12 @@ describe("bb captain report", () => {
     const { host, store, captainId, crew, report, reports, wakes } = await reportHost();
     host.setNow(20_000);
     const res = await ok(report(body, ["--json"]));
-    const comments = commentsOn(host, "BBPLUGINS-1");
-    // A plain comment: Tasks sends no wake of its own.
-    expectOne(comments, {
-      body,
-      authorName: `agent (${crew})`,
-      source: "agent",
-      threadId: crew,
-      notifyParent: false,
-    });
+    const comments = commentsOn(host, "BBP-1");
+    expectOne(comments, { body, authorName: "bb" });
     const commentId = comments[0]?.id;
     const shared = { firstLine: body, delivery: { state: "delivered" } };
     expect(firstResult(res)).toMatchObject({
-      id: "BBPLUGINS-1",
+      id: "BBP-1",
       ok: true,
       state: "reported",
       comment: commentId,
@@ -139,7 +138,7 @@ describe("bb captain report", () => {
     });
     expectOne(reports(), {
       threadId: crew,
-      taskKey: "BBPLUGINS-1",
+      taskKey: "BBP-1",
       commentId,
       notify: true,
       createdAt: 20_000,
@@ -150,7 +149,7 @@ describe("bb captain report", () => {
     expect(wakes()).toEqual([
       {
         threadId: captainId,
-        text: `[tasks] BBPLUGINS-1 ${body} · ${crew} ${preset} · report ${reports()[0]?.token}`,
+        text: `[tasks] BBP-1 ${body} · ${crew} ${preset} · report ${reports()[0]?.token}`,
         mode: "steer-if-active",
         senderThreadId: crew,
       },
@@ -162,12 +161,12 @@ describe("bb captain report", () => {
     const body = "\n  Final: tracker seam in\n\nBranch: scott/x\nHead: abc\n";
     /** Write a report body to a file the fake bb reads from disk. */
     const path = writeDrive(host, "reports", "final.md", body);
-    const res = await ok(run(["report", "BBPLUGINS-1", "--body-file", path], crew));
-    expect(res.stdout).toMatch(/^BBPLUGINS-1 {2}\S+ {2}reported {2}woke thr_/u);
-    expect(commentsOn(host, "BBPLUGINS-1").map((c) => c.body)).toEqual([body]);
+    const res = await ok(run(["report", "BBP-1", "--body-file", path], crew));
+    expect(res.stdout).toMatch(/^BBP-1 {2}\S+ {2}reported {2}woke thr_/u);
+    expect(commentsOn(host, "BBP-1").map((c) => c.body)).toEqual([body]);
     expect(wakes().map((m) => m.text)).toEqual([
       expect.stringMatching(
-        new RegExp(`^\\[tasks\\] BBPLUGINS-1 Final: tracker seam in · ${crew} `, "u"),
+        new RegExp(`^\\[tasks\\] BBP-1 Final: tracker seam in · ${crew} `, "u"),
       ),
     ]);
   });
@@ -247,20 +246,20 @@ describe("bb captain report", () => {
     expect(res.stdout).toContain(`wake undeliverable: parent thread ${a.captainId} is archived`);
   });
 
-  test("refuses Captain, stranger, helper, terminal, unbound/detached crew, and bare Tasks attachments", async () => {
-    const { host, tasks, captainId, crew, dispatch, run, report, taskWakes } = await reportHost();
+  test("refuses Captain, stranger, helper, terminal, and unbound crew", async () => {
+    const { host, tasks, captainId, crew, dispatch, run, taskWakes } = await reportHost();
     host.addThread({ id: "thr_stranger" });
     host.addThread({ id: "thr_helper", parentThreadId: captainId, environmentId: "env_mac" });
-    const other = await dispatch("BBPLUGINS-2");
-    host.attach(taskOf(host, "BBPLUGINS-2")?.id ?? "", crew, "Implement");
+    const other = await dispatch("BBP-2");
+    host.attach(taskOf(host, "BBP-2")?.id ?? "", crew, "Implement");
 
     for (const [thread, key, reason] of [
-      [captainId, "BBPLUGINS-1", `${captainId} is the Plugins Captain; only its crew report`],
-      ["thr_stranger", "BBPLUGINS-1", "thr_stranger is not a Captain or one of its crew"],
-      ["thr_helper", "BBPLUGINS-1", "thr_helper is not crew of the Plugins Captain"],
-      [undefined, "BBPLUGINS-1", "not run from a bb thread"],
-      [crew, "BBPLUGINS-2", `${crew} is not crew on BBPLUGINS-2; it works on BBPLUGINS-1`],
-      [other, "BBPLUGINS-1", `${other} is not crew on BBPLUGINS-1; it works on BBPLUGINS-2`],
+      [captainId, "BBP-1", `${captainId} is the Plugins Captain; only its crew report`],
+      ["thr_stranger", "BBP-1", "thr_stranger is not a Captain or one of its crew"],
+      ["thr_helper", "BBP-1", "thr_helper is not crew of the Plugins Captain"],
+      [undefined, "BBP-1", "not run from a bb thread"],
+      [crew, "BBP-2", `${crew} is not crew on BBP-2; it works on BBP-1`],
+      [other, "BBP-1", `${other} is not crew on BBP-1; it works on BBP-2`],
     ] as const) {
       for (const argv of [
         ["report", key, "--body", "Final: done"],
@@ -278,67 +277,31 @@ describe("bb captain report", () => {
         expect(res.stderr, lbl).not.toMatch(/--captain|the Captain thread/u);
       }
     }
-    tasks.taskThreads = tasks.taskThreads.filter((r) => r.threadId !== crew);
-    await fail(
-      report(),
-      `${crew} was detached from BBPLUGINS-1`,
-      "fix: run this from a crew thread bound to BBPLUGINS-1",
-    );
     expect(tasks.comments).toEqual([]);
     expect(taskWakes()).toEqual([]);
   });
 });
 
-describe("bb captain milestone & old Tasks report path", () => {
+describe("bb captain milestone", () => {
   test("milestone posts a plain comment, wakes no one and leaves report-due owed", async () => {
     const { host, crew, stall, milestone, taskWakes, reports, statusRow } = await reportHost();
     await stall();
     host.sent.length = 0;
     const res = await ok(milestone("tests green", ["--json"]));
     expect(firstResult(res)).toMatchObject({ ok: true, state: "posted", thread: crew });
-    expectOne(commentsOn(host, "BBPLUGINS-1"), {
-      body: "tests green",
-      threadId: crew,
-      notifyParent: false,
-    });
+    expectOne(commentsOn(host, "BBP-1"), { body: "tests green" });
     expect(taskWakes()).toEqual([]);
     expectOne(reports(), { notify: false, delivery: null, firstLine: "tests green" });
     expect((await statusRow())?.state).toBe("stalled");
-  });
-
-  test("old-path reports match status rows and Captain never sends its own wake for them", async () => {
-    const [viaOld, viaNew] = [await reportHost(), await reportHost()];
-    for (const s of [viaOld, viaNew]) {
-      s.host.updateThread(s.crew, { status: "idle", updatedAt: 20_000 });
-      s.host.setNow(20_000);
-    }
-    viaOld.host.report("BBPLUGINS-1", viaOld.crew, "Final: done");
-    await ok(viaNew.report());
-    const rows = [];
-    for (const s of [viaOld, viaNew]) {
-      s.host.setNow(25_000);
-      rows.push({ ...(await s.statusRow()), thread: "<crew>" });
-      expectOne(s.reports(), { threadId: s.crew, notify: true, delivery: { state: "delivered" } });
-    }
-    expect(rows[0]).toEqual(rows[1]);
-    expect(rows[0]).toMatchObject({ state: "idle" });
-
-    const s = await reportHost();
-    s.host.report("BBPLUGINS-1", s.crew, "Final: done").delivery = { state: "pending" };
-    s.host.setNow(20_000);
-    await s.as(["status", "--all"]);
-    await s.passAt(20_000 + 60 * 60_000);
-    expect(s.taskWakes()).toEqual([]);
-    expect(s.store.owesReports()).toBe(false);
   });
 });
 
 describe("bb captain task", () => {
   test("show --json returns task, comments with source.threadId, pull requests, attachments and reports", async () => {
     const { host, tasks, captainId, crew, milestone, report, okJson, as } = await reportHost();
-    const taskId = taskOf(host, "BBPLUGINS-1")?.id ?? "";
+    const taskId = taskOf(host, "BBP-1")?.id ?? "";
     const prUrl = "https://github.com/get-bb/bb-plugins/pull/42";
-    tasks.attachments.set(taskId, [{ id: "att_1", fileName: "brief.png" }]);
+    tasks.attachments.set(taskId, [{ id: fakeUuid(700), fileName: "brief.png" }]);
     attachPr(host, taskId, {
       url: prUrl,
       number: 42,
@@ -361,12 +324,12 @@ describe("bb captain task", () => {
     const expected = {
       ok: true,
       task: {
-        key: "BBPLUGINS-1",
+        key: "BBP-1",
         title: "Render PR images",
         status: "in_progress",
         description: "Target branch: main",
       },
-      attachments: [{ id: "att_1", fileName: "brief.png" }],
+      attachments: [{ id: fakeUuid(700), fileName: "brief.png" }],
       pullRequests: [expect.objectContaining({ url: prUrl })],
       comments: [
         expect.objectContaining({ body: "halfway", source: src }),
@@ -378,9 +341,9 @@ describe("bb captain task", () => {
       ],
     };
     for (const thread of [captainId, crew])
-      expect((await okJson(["task", "show", "bbplugins-1"], thread)).body).toMatchObject(expected);
-    const text = await ok(as(["task", "show", "BBPLUGINS-1"]));
-    expect(text.stdout).toContain("BBPLUGINS-1  in_progress  Render PR images");
+      expect((await okJson(["task", "show", "bbp-1"], thread)).body).toMatchObject(expected);
+    const text = await ok(as(["task", "show", "BBP-1"]));
+    expect(text.stdout).toContain("BBP-1  in_progress  Render PR images");
     expect(text.stdout).toContain("Reports (2)");
   });
 
@@ -388,51 +351,49 @@ describe("bb captain task", () => {
     const { host, captainId, crew, run } = await reportHost();
     host.addTask("OTHER-1", { title: "Elsewhere" });
     for (const [argv, thread, expected] of [
-      [["task", "show", "OTHER-1"], captainId, "OTHER-1 is not in this Captain's repos"],
+      [["task", "show", "OTHER-1"], captainId, "unbound or ambiguous team"],
       [
-        ["task", "status", "BBPLUGINS-2", "in_review"],
+        ["task", "status", "BBP-2", "in_review"],
         captainId,
         '"in_review" is not a status this sets; fix: pass done or canceled',
       ],
-      [["task", "status", "BBPLUGINS-1", "done"], crew, `${crew} is crew of the Plugins Captain`],
+      [["task", "status", "BBP-1", "done"], crew, `${crew} is crew of the Plugins Captain`],
     ] as [string[], string, string][])
       await fail(run(argv, thread), expected);
-    expect(taskOf(host, "BBPLUGINS-1")?.status).toBe("in_progress");
+    expect(taskOf(host, "BBP-1")?.status).toBe("in_progress");
   });
 
   test.each(["done", "canceled"])(
     "status %s sets it and posts --reason as a comment",
     async (status) => {
-      const { host, captainId, okJson } = await reportHost();
-      const reason = "superseded by BBPLUGINS-1";
-      const { body } = await okJson(["task", "status", "BBPLUGINS-2", status, "--reason", reason]);
+      const { host, okJson } = await reportHost();
+      const reason = "superseded by BBP-1";
+      const { body } = await okJson(["task", "status", "BBP-2", status, "--reason", reason]);
       expect(body.results[0]).toMatchObject({
-        id: "BBPLUGINS-2",
+        id: "BBP-2",
         ok: true,
         state: status,
         status,
         was: "todo",
         reason,
       });
-      expect(taskOf(host, "BBPLUGINS-2")?.status).toBe(status);
-      expectOne(commentsOn(host, "BBPLUGINS-2"), {
+      expect(taskOf(host, "BBP-2")?.status).toBe(status);
+      expectOne(commentsOn(host, "BBP-2"), {
         body: `${status === "done" ? "Done" : "Canceled"}: ${reason}`,
-        authorName: "Plugins Captain",
-        threadId: captainId,
       });
     },
   );
 
-  test("show carries old-path reports and degrades gracefully when pull requests or crew sync fail", async () => {
-    const { host, tasks, crew, okJson } = await reportHost();
+  test("show carries reports and degrades gracefully when pull requests or crew links are not read", async () => {
+    const { host, tasks, crew, okJson, report } = await reportHost();
     host.setNow(20_000);
-    host.report("BBPLUGINS-1", crew, "Final: via tasks\n\nmore");
+    await ok(report("Final: via tasks\n\nmore"));
     for (const [failing, warning, extra] of [
       ["listTaskPullRequests", "warning: pull requests not read:", { ok: true, pullRequests: [] }],
-      ["crewSnapshot", "warning: reports not synced:", {}],
+      ["crewSnapshot", "", {}],
     ] as const) {
       tasks.failing.add(failing);
-      const { result, body } = await okJson(["task", "show", "BBPLUGINS-1"]);
+      const { result, body } = await okJson(["task", "show", "BBP-1"]);
       expect(result.stderr).toContain(warning);
       expect(body).toMatchObject({
         ...extra,
@@ -448,21 +409,19 @@ describe("bb captain task", () => {
     openShipAsk(
       host,
       captainId,
-      "Ship BBPLUGINS-1: Render PR images",
+      "Ship BBP-1: Render PR images",
       `Review passed at ${"b".repeat(40)}.`,
     );
     const before = invalidations().length;
-    await ok(taskStatus("BBPLUGINS-1", "done", "landed"));
-    await ok(taskStatus("BBPLUGINS-1", "done", "landed"));
-    expect(commentsOn(host, "BBPLUGINS-1").filter((c) => c.body === "Done: landed")).toHaveLength(
-      1,
-    );
-    expect(store.openAsksOnTask("BBPLUGINS-1").filter((a) => a.kind === "ship")).toEqual([]);
+    await ok(taskStatus("BBP-1", "done", "landed"));
+    await ok(taskStatus("BBP-1", "done", "landed"));
+    expect(commentsOn(host, "BBP-1").filter((c) => c.body === "Done: landed")).toHaveLength(1);
+    expect(store.openAsksOnTask("BBP-1").filter((a) => a.kind === "ship")).toEqual([]);
     expect(invalidations().slice(before)).toContain(crewTag(captainId));
 
     tasks.failing.add("listComments");
-    await ok(taskStatus("BBPLUGINS-2", "done", "checked"));
-    await ok(as(["verdict", "BBPLUGINS-2", "review", "skipped", "--reason", "Docs only"]));
+    await ok(taskStatus("BBP-2", "done", "checked"));
+    await ok(as(["verdict", "BBP-2", "review", "skipped", "--reason", "Docs only"]));
     expect(tasks.comments.map((c) => c.body)).toEqual(
       expect.arrayContaining(["Done: checked", "Verdict: review skipped. Docs only"]),
     );
@@ -470,26 +429,11 @@ describe("bb captain task", () => {
 });
 
 describe("bb captain report: delivery & files", () => {
-  test("unattached dispatched crew can report, and refused sender is resent without sender", async () => {
-    const s1 = await captainSession({
-      tasksDeadlineMs: 50,
-      tasks: [{ key: "BBPLUGINS-1", title: "Render PR images" }],
-    });
-    s1.host.tasks.attachMode = "hang-unattached";
-    await s1.as(["dispatch", "BBPLUGINS-1", "--role", "Implement"]);
-    s1.host.tasks.attachMode = "ok";
-    const crew = lastCrew(s1.host);
-    expect(s1.host.server.store.crewRole(crew)?.attachedAt).toBeNull();
-    expect(s1.host.tasks.taskThreads.some((r) => r.threadId === crew)).toBe(false);
-    await ok(s1.run(["report", "BBPLUGINS-1", "--body", "Blocked: Provide a key"], crew));
-    expect(sentTexts(s1.host, s1.captainId)).toEqual([
-      `[tasks] BBPLUGINS-1 Blocked: Provide a key · ${crew} · report ${s1.host.server.store.reportsOfTask(s1.host.tasks.tasks[0]!.id)[0]?.token}`,
-    ]);
-
+  test("a refused sender is resent without a sender", async () => {
     const s2 = await reportHost();
     s2.host.refusedSenders.add(s2.crew);
     await ok(s2.report());
-    expectOne(s2.wakes(), { text: expect.stringMatching(/^\[tasks\] BBPLUGINS-1 Final: done/u) });
+    expectOne(s2.wakes(), { text: expect.stringMatching(/^\[tasks\] BBP-1 Final: done/u) });
     expect(s2.wakes()[0]?.senderThreadId).toBeUndefined();
   });
 
@@ -542,7 +486,7 @@ describe("bb captain report: delivery & files", () => {
 
   test("validates --body-file paths, relative resolution, and blank milestones", async () => {
     const { host, tasks, crew, run, milestone, wakes } = await reportHost();
-    expect((await run(["report", "BBPLUGINS-1", "--body-file", "-"], crew)).stderr).toContain(
+    expect((await run(["report", "BBP-1", "--body-file", "-"], crew)).stderr).toContain(
       "--body-stdin takes one line only",
     );
     const blank = await fail(
@@ -553,18 +497,14 @@ describe("bb captain report: delivery & files", () => {
 
     const path = writeDrive(host, "reports", "final.md", "Final: relative\n");
     await ok(
-      run(
-        ["report", "BBPLUGINS-1", "--body-file", "final.md"],
-        crew,
-        join(host.storageRoot, "reports"),
-      ),
+      run(["report", "BBP-1", "--body-file", "final.md"], crew, join(host.storageRoot, "reports")),
     );
-    expect(wakes()[0]?.text).toMatch(/^\[tasks\] BBPLUGINS-1 Final: relative · /u);
+    expect(wakes()[0]?.text).toMatch(/^\[tasks\] BBP-1 Final: relative · /u);
 
     host.updateThread(crew, { environmentId: null });
     const commentsBefore = tasks.comments.length;
     await fail(
-      run(["report", "BBPLUGINS-1", "--body-file", path], crew),
+      run(["report", "BBP-1", "--body-file", path], crew),
       `${crew} has no environment, so its files cannot be read`,
     );
     expect(tasks.comments).toHaveLength(commentsBefore);
@@ -609,7 +549,7 @@ test("maintenance holds a report and a ship answer through reload and resumes ea
   for (const args of [
     ["status"],
     ["task", "list"],
-    ["task", "show", "BBPLUGINS-1"],
+    ["task", "show", "BBP-1"],
     ["ask", "show", ask.id],
   ])
     await ok(as(args));
@@ -637,8 +577,12 @@ test("maintenance holds a report and a ship answer through reload and resumes ea
   expect(askWakes(host, captainId, ask.id)).toHaveLength(1);
 });
 
+/** An answer given in maintenance on an ask whose team is not known, since the Captain has two. */
 async function heldShipAnswer() {
-  const s = await captainSession({ tasks: ["BBPLUGINS-1"] });
+  const s = await captainSession({
+    tasks: ["BBP-1"],
+    captainArgs: ["--name", "Plugins", "--repo", "bb-plugins", "--repo", "rampage"],
+  });
   const { host, captainId, as, run } = s;
   const ask = openShipAsk(host, captainId);
   const pass = () => host.server.check.pass();
@@ -661,10 +605,10 @@ async function heldShipAnswer() {
   });
 }
 
-test("archive waits for the pending answer and held comment; missing tasks stop polling until explicit retry", async () => {
+test("archive waits for the pending answer and held comment; a missing task stops the polling until it is back", async () => {
   const s = await heldShipAnswer();
   await s.expectArchiveBlocked();
-  s.tasks.failing.add("listComments");
+  s.tasks.failing.add("getTask");
   await s.pass();
   expect(s.savedAsk()?.answerDeliveredAt).not.toBeNull();
   await s.expectArchiveBlocked();
@@ -680,32 +624,9 @@ test("archive waits for the pending answer and held comment; missing tasks stop 
   expect((await m.as(["status"])).stdout).toContain(`bb captain ask resolve ${m.ask.id}`);
   m.tasks.tasks.push(...removed);
   await m.pass();
-  expect(m.tasks.comments).toHaveLength(0);
-  await ok(m.resolve());
   await m.pass();
   expect(m.tasks.comments).toHaveLength(1);
   expect(askWakes(m.host, m.captainId, m.ask.id)).toHaveLength(1);
-});
-
-test("replay keeps an accepted comment through an unavailable list read and never reposts", async () => {
-  const { host, tasks, pass } = await heldShipAnswer();
-  const expectHeld = (held: number) => {
-    expect(tasks.comments).toHaveLength(1);
-    expect(host.server.store.heldComments()).toHaveLength(held);
-  };
-  tasks.onComment = () => {
-    throw new Error("lost acknowledgement");
-  };
-  await pass();
-  expectHeld(1);
-  tasks.onComment = undefined;
-  await host.reload();
-  tasks.failing.add("listComments");
-  await pass();
-  expectHeld(1);
-  tasks.failing.clear();
-  await pass();
-  expectHeld(0);
 });
 
 test("explicitly dropping an exhausted comment preserves the answer, unblocks archive, and keeps pending wakes", async () => {
@@ -760,10 +681,10 @@ test("delayed wakes resolve one immutable ID and declared files only", async () 
   const s = await reportHost();
   const taskId = s.tasks.tasks[0]!.id;
   s.tasks.attachments.set(taskId, [
-    { id: "file", fileName: "old.png" },
-    { id: "other", fileName: "other.png" },
+    { id: FILE_A, fileName: "old.png" },
+    { id: FILE_B, fileName: "other.png" },
   ]);
-  const body = "Final: original\nAttachments: file old.png";
+  const body = `Final: original\nAttachments: ${FILE_A} old.png`;
   await ok(s.report(body));
   const token = s.wakes()[0]!.text.split(" ").at(-1)!;
   const id = s.reports()[0]!.commentId;
@@ -773,9 +694,9 @@ test("delayed wakes resolve one immutable ID and declared files only", async () 
   expect((await s.okJson(cmd)).body).toMatchObject({
     body,
     commentId: id,
-    attachments: [{ id: "file", mime: "image/png", sizeBytes: null }],
+    attachments: [{ id: FILE_A, mime: "image/png", sizeBytes: null }],
   });
-  await fail(s.as(["report", "show"]), "ambiguous");
+  await fail(s.as(["report", "show"]), "Missing or unknown report token");
   expect(s.store.reportByToken("thr_foreign", token)).toBeUndefined();
   await fail(s.run(cmd, s.crew));
   const original = s.tasks.comments[0]!;
@@ -792,24 +713,6 @@ test("delayed wakes resolve one immutable ID and declared files only", async () 
     ]),
   });
 });
-test("v1 reconciles lost reply after restart and separates a frozen-clock tell", async () => {
-  const s = await reportHost();
-  s.tasks.onComment = () => {
-    throw new Error("reply lost");
-  };
-  await fail(s.report());
-  s.tasks.onComment = undefined;
-  await s.host.reload();
-  await ok(s.report());
-  await ok(s.report());
-  expect(s.tasks.comments).toHaveLength(1);
-  expect(s.wakes()).toHaveLength(1);
-  await ok(s.as(["tell", s.crew, "--message", "Repeat"]));
-  await ok(s.report());
-  expect(s.tasks.comments).toHaveLength(2);
-  expect(new Set(s.wakes().map((w) => w.text))).toHaveProperty("size", 2);
-});
-
 test("imperatives can request a check with a subordinate clause", async () => {
   const s = await reportHost();
   for (const action of [
@@ -823,47 +726,6 @@ test("imperatives can request a check with a subordinate clause", async () => {
     "Retry failed tests",
   ])
     await ok(s.report("Blocked: " + action));
-});
-
-test("lost v1 reply reconciles display dimensions while preserving edits and explicit sizes", async () => {
-  const s = await reportHost();
-  const url = "/api/v1/plugins/scott-tasks/http/attachments/download?attachmentId=file";
-  const body = `Final: proof\nAttachments: file proof.png\n![proof](${url}) ![fixed](${url}&w=4&h=5) ![next](<${url}>)`;
-  s.tasks.attachments.set(s.tasks.tasks[0]!.id, [{ id: "file", fileName: "proof.png" }]);
-  const display = body.replaceAll(/=file(?=[)>])/gu, "=file&w=100&h=200");
-  s.tasks.onComment = () => {
-    s.tasks.comments[0]!.body = display;
-    throw new Error("lost reply");
-  };
-  await fail(s.report(body));
-  s.tasks.onComment = undefined;
-  await s.host.reload();
-  await ok(s.report(body));
-  expect(s.tasks.comments).toHaveLength(1);
-  expect(s.wakes()).toHaveLength(1);
-  const cmd = ["report", "show", s.wakes()[0]!.text.split(" ").at(-1)!];
-  expect((await s.okJson(cmd)).body).toMatchObject({ body });
-  for (const edit of [
-    display.replace("w=4", "w=8"),
-    display.replace("w=100", "w=x"),
-    display + " edited",
-  ]) {
-    s.tasks.comments[0]!.body = edit;
-    await fail(s.as(cmd), "changed");
-  }
-});
-
-test("tell advances the missing-role fallback obligation across reload at frozen time", async () => {
-  const s = await reportHost();
-  s.host.bb.storage.database().prepare("DELETE FROM crew_roles WHERE thread_id=?").run(s.crew);
-  await ok(s.report());
-  await ok(s.as(["tell", s.crew, "--message", "Repeat"]));
-  await s.host.reload();
-  await ok(s.report());
-  await ok(s.report());
-  expect(s.tasks.comments).toHaveLength(2);
-  expect(s.wakes()).toHaveLength(2);
-  expect(new Set(s.wakes().map((w) => w.text.split(" ").at(-1))).size).toBe(2);
 });
 
 test("undeliverable and evidence alerts are independently dismissible", async () => {
@@ -887,23 +749,20 @@ test("undeliverable and evidence alerts are independently dismissible", async ()
   expect(await keys()).not.toContain(evidence);
 });
 
-test("missing evidence uses the partial Captain index for either task schema", async () => {
+test("missing evidence uses the partial Captain index", async () => {
   const s = await reportHost();
   const db = s.host.bb.storage.database();
-  for (const native of [false, true]) {
-    const store = issuesTables(db, native);
-    const prepare = vi.spyOn(db, "prepare");
-    store.missingEvidence(s.captainId);
-    const sql = prepare.mock.calls[0]?.[0];
-    prepare.mockRestore();
-    expect(sql).toContain(native ? "linear_issue_id" : "task_id");
-    const plan = db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(s.captainId);
-    expect(plan).toContainEqual(
-      expect.objectContaining({
-        detail: expect.stringContaining("USING INDEX report_evidence_error"),
-      }),
-    );
-  }
+  const store = issuesTables(db);
+  const prepare = vi.spyOn(db, "prepare");
+  store.missingEvidence(s.captainId);
+  const sql = prepare.mock.calls[0]?.[0];
+  prepare.mockRestore();
+  const plan = db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(s.captainId);
+  expect(plan).toContainEqual(
+    expect.objectContaining({
+      detail: expect.stringContaining("USING INDEX report_evidence_error"),
+    }),
+  );
 });
 
 test.each([
@@ -1048,19 +907,8 @@ test("baseline only historical deliveries on upgrade and preserve new pending re
 });
 
 test.each([
-  [
-    "ask",
-    "Pick one",
-    "--task",
-    "BBPLUGINS-1",
-    "--option",
-    "A",
-    "--option",
-    "B",
-    "--detail",
-    "Why.",
-  ],
-  ["post", "Result", "--task", "BBPLUGINS-1", "--kind", "result"],
+  ["ask", "Pick one", "--task", "BBP-1", "--option", "A", "--option", "B", "--detail", "Why."],
+  ["post", "Result", "--task", "BBP-1", "--kind", "result"],
 ])("an identical %s cannot handle a newer report", async (...args) => {
   const { report, as, store, captainId } = await reportHost();
   await ok(as(args));
@@ -1111,20 +959,22 @@ test("overdue reads join notice state without individual lookups for dismissed r
 test("a missing attachment is one saved failure until report show finds every file", async () => {
   const s = await reportHost();
   const task = s.tasks.tasks[0]!.id;
-  const files = ["a", "b"].map((id) => ({ id, fileName: id + ".png", sizeBytes: 68 }));
+  const files = [FILE_A, FILE_B].map((id, n) => ({ id, fileName: n + ".png" }));
   s.tasks.attachments.set(task, files);
-  await ok(s.report("Final: screenshots\nAttachments: a a.png\nAttachments: b b.png"));
+  await ok(
+    s.report(`Final: screenshots\nAttachments: ${FILE_A} 0.png\nAttachments: ${FILE_B} 1.png`),
+  );
   const show = ["report", "show", s.reports()[0]!.token!];
   const changes = () => s.invalidations().filter((tag) => tag === crewTag(s.captainId)).length;
   s.tasks.attachments.set(task, files.slice(0, 1));
-  await fail(s.as(show), "attachment: b");
+  await fail(s.as(show), "attachment: " + FILE_B);
   expect(s.store.missingEvidence(s.captainId)).toMatchObject([
-    { error: expect.stringContaining("attachment: b") },
+    { error: expect.stringContaining("attachment: " + FILE_B) },
   ]);
   expect(changes()).toBeGreaterThan(0);
   s.tasks.attachments.set(task, files);
   const { stdout } = await ok(s.as(show));
-  // Tasks holds the files, so there is nothing here to place.
+  // Linear holds the files, so there is nothing here to place.
   expect(stdout).not.toContain("](report:");
   expect(s.store.missingEvidence(s.captainId)).toEqual([]);
 });
@@ -1155,8 +1005,8 @@ test("local report validates all files before posting and only serves verified d
   );
   await ok(s.report("Final: done", ["--attach", path, "--attach", html, "--file", png]));
   const token = s.reports()[0]!.token!;
-  await ok(s.as(["report", "show", token]));
   const ids = JSON.parse(s.store.reportByToken(s.captainId, token)!.declared!) as string[];
+  await ok(s.as(["report", "show", token]));
   const get = (id: string, t = token) =>
     host
       .currentHarness()
@@ -1197,47 +1047,4 @@ test("pruning expires old reports and removes the oldest excess without evicting
   await truncate(join(root, "large", "one.bin"), 256 * 1024 * 1024);
   await prune(host.bb, "current");
   expect((await readdir(root)).sort()).toEqual(["current", "recent"]);
-});
-test("v1 retention after pruning: a retry posts nothing twice", async () => {
-  const s = await reportHost();
-  const path = writeDrive(s.host, "uploads", "proof.txt", "hello");
-  const post = () => s.report("Final: proof", ["--attach", path]);
-  await ok(post());
-  await ok(post());
-  expect(s.tasks.comments).toHaveLength(1);
-  const { utimes, readdir } = await import("node:fs/promises");
-  const root = join(s.host.bb.storage.experimental_directory(), "evidence");
-  await utimes(join(root, s.reports()[0]!.token!), 0, 0);
-  await (await import("./evidence-store.ts")).prune(s.host.bb, "next");
-  await ok(post());
-  expect(s.reports()).toHaveLength(1);
-  expect(await readdir(root)).toEqual([]);
-  expect(s.tasks.comments).toHaveLength(1);
-});
-test.each([false, true])("lost attachment reply eviction %s", async (evict) => {
-  const s = await reportHost();
-  const path = writeDrive(s.host, "uploads", "proof.txt", "hello");
-  const post = () => s.report("Final: proof", ["--attach", path]);
-  s.tasks.onComment = () => {
-    throw Error("reply lost");
-  };
-  await fail(post());
-  s.tasks.onComment = undefined;
-  expect(s.tasks.comments).toHaveLength(1);
-  const { utimes, readdir } = await import("node:fs/promises");
-  const root = s.host.bb.storage.experimental_directory() + "/evidence";
-  const token = (await readdir(root))[0]!;
-  if (evict) {
-    await utimes(join(root, token), 0, 0);
-    await (await import("./evidence-store.ts")).prune(s.host.bb, "next");
-    expect(await readdir(root)).toEqual([]);
-  }
-  await s.host.reload();
-  await ok(post());
-  const saved = s.host.server.store.reportByToken(s.captainId, token)!;
-  expect(saved.commentId).toBe(s.tasks.comments[0]!.id);
-  const [id] = JSON.parse(saved.declared!);
-  expect(s.tasks.comments[0]!.body).toContain("Attachments: " + id + " proof.txt");
-  expect(await readdir(join(root, token))).toContain(id + ".bin");
-  expect(s.tasks.comments).toHaveLength(1);
 });

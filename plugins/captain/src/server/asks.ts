@@ -321,7 +321,7 @@ async function supersedeMatchingShipAsks(
 ): Promise<string[]> {
   const notes: string[] = [];
   const owners = new Set<string>();
-  for (const ask of deps.store.openAsksOnTask(deps.store.taskRef(task))) {
+  for (const ask of deps.store.openAsksOnTask(task.id)) {
     if (ask.kind !== "ship" || keep?.(ask) === true) continue;
     if (await supersedeOne(deps, captain, task.id, ask, recorded, notes)) owners.add(ask.captainId);
   }
@@ -372,17 +372,18 @@ function newAskOptionBlockers(
 }
 
 function recordAskAndComment(deps: CommandDeps, captain: Captain, draft: AskDraft) {
-  if (!deps.store.native) return recordAsk(deps, captain, draft);
   return deps.store.transaction(() => {
     const result = recordAsk(deps, captain, draft);
     if (!result.existing && result.task)
-      deps.tasks.forCaptain!(captain.threadId).reserveAskComment!(
-        "asked",
-        result.task,
-        result.ask.id,
-        askedComment(result.ask, result.options),
-        `${captain.name} Captain`,
-      );
+      deps.tasks
+        .forCaptain(captain.threadId)
+        .reserveAskComment(
+          "asked",
+          result.task,
+          result.ask.id,
+          askedComment(result.ask, result.options),
+          `${captain.name} Captain`,
+        );
     return result;
   });
 }
@@ -408,7 +409,7 @@ function recordAsk(deps: CommandDeps, captain: Captain, draft: AskDraft) {
   const options = fixed ? [...fixed] : draft.options.map((o) => o.trim());
   const optionDetails = fixed ? [] : (draft.optionDetails ?? []);
   const existing = resolved
-    ? findOpenAsk(deps.store, captain.threadId, draft, task ? deps.store.taskRef(task) : null, text)
+    ? findOpenAsk(deps.store, captain.threadId, draft, task ? task.id : null, text)
     : null;
   const blockers = askBlockers({ ...draft, hasTask: target !== null }, existing?.options);
   if (!resolved) blockers.push(target);
@@ -432,7 +433,7 @@ function recordAsk(deps: CommandDeps, captain: Captain, draft: AskDraft) {
       browser,
       steps,
       taskKey: task?.key ?? null,
-      issueId: deps.store.native ? (task?.id ?? null) : null,
+      issueId: task?.id ?? null,
       text,
       options,
       optionDetails,
@@ -463,7 +464,7 @@ export async function openAsk(
     }
   }
   const notes: string[] = [];
-  if (existing === null || (deps.store.native && deps.store.hasAskIntent("asked", ask.id))) {
+  if (existing === null || deps.store.hasAskIntent("asked", ask.id)) {
     if (task !== null) {
       const warning = await captainComment(
         deps,
@@ -660,7 +661,10 @@ export function askItem(ask: Ask, state: string): Item {
   };
 }
 
-/** A task comment that reads as the Captain's: an agent comment from its thread. */
+/**
+ * A task comment that reads as the Captain's: an agent comment from its thread.
+ * The write journal keys it by its evidence, so a rerun posts no duplicate.
+ */
 export async function captainComment(
   deps: Pick<CommandDeps, "tasks">,
   captain: Captain,
@@ -672,7 +676,7 @@ export async function captainComment(
     await tasksFor(deps.tasks, captain.threadId).createComment({
       taskId,
       body,
-      ...(deps.tasks.recoverWrites ? { evidence } : {}),
+      evidence,
       author: `${captain.name} Captain`,
       threadId: captain.threadId,
     });
@@ -681,30 +685,6 @@ export async function captainComment(
     if (!(error instanceof TasksError)) throw error;
     return `comment not posted: ${error.message}`;
   }
-}
-
-/**
- * Post a Captain comment unless the task already has the same one from this
- * Captain, so a rerun posts no duplicate. Returns a `warning:` note, or null.
- */
-export async function captainCommentOnce(
-  deps: Pick<CommandDeps, "tasks">,
-  captain: Captain,
-  taskId: string,
-  body: string,
-  evidence: Evidence,
-  lookup: "best-effort" | "required" = "best-effort",
-): Promise<string | null> {
-  if (deps.tasks.recoverWrites) return captainComment(deps, captain, taskId, body, evidence);
-  const author = `${captain.name} Captain`;
-  const posted = await deps.tasks
-    .listComments(taskId)
-    .then((comments) => comments.some((c) => c.body === body && c.authorName === author))
-    .catch(() => null);
-  if (posted === null && lookup === "required") return "warning: could not check existing comments";
-  if (posted) return null;
-  const warning = await captainComment(deps, captain, taskId, body, evidence);
-  return warning === null ? null : `warning: ${warning}`;
 }
 
 /** Sends of an answer before it becomes a health row; the same cap Tasks gives wake lines. */
@@ -953,7 +933,6 @@ export async function postAnsweredComment(
   ask: Ask,
   answer: string,
   feedback: string | null,
-  replay = false,
 ): Promise<string | null> {
   if (ask.taskKey === null) return null;
   const tasks = tasksFor(deps.tasks, captain.threadId);
@@ -962,16 +941,13 @@ export async function postAnsweredComment(
   ).catch(() => null);
   if (task === null) return `comment not posted: task ${ask.taskKey} not read`;
   const body = answerBody(ask, answer, feedback);
-  if (deps.store.native && !deps.store.hasAskIntent("answered", ask.id)) {
+  if (!deps.store.hasAskIntent("answered", ask.id)) {
     // A drop may have completed while discovery was awaiting Tasks. No await
     // between the ownership check and atomic transfer to the journal.
     if (!deps.store.holdsComment(ask.id)) return null;
-    tasks.reserveAskComment!("answered", task, ask.id, body, captain.name + " Captain");
+    tasks.reserveAskComment("answered", task, ask.id, body, captain.name + " Captain");
   }
-  const evidence = { kind: "answered" as const, askId: ask.id };
-  return replay
-    ? captainCommentOnce(deps, captain, task.id, body, evidence, "required")
-    : captainComment(deps, captain, task.id, body, evidence);
+  return captainComment(deps, captain, task.id, body, { kind: "answered", askId: ask.id });
 }
 
 /**
@@ -1158,18 +1134,20 @@ function recordAnswer(
 ) {
   const save = () => deps.store.answerAsk(ask.id, answer, by, deps.now(), { feedback });
   const { issueId, taskKey } = ask;
-  if (!deps.store.native || !issueId || !taskKey) return save();
+  if (!issueId || !taskKey) return save();
   return deps.store.transaction(() => {
     if (!save()) return false;
     const scope = answerScope(deps, captain, issueId, ask.id);
     if (scope)
-      deps.tasks.forCaptain!(captain.threadId).reserveAskComment!(
-        "answered",
-        { id: issueId, key: taskKey, ...scope },
-        ask.id,
-        answerBody(ask, answer, feedback),
-        captain.name + " Captain",
-      );
+      deps.tasks
+        .forCaptain(captain.threadId)
+        .reserveAskComment(
+          "answered",
+          { id: issueId, key: taskKey, ...scope },
+          ask.id,
+          answerBody(ask, answer, feedback),
+          captain.name + " Captain",
+        );
     else deps.store.holdComment(ask.id);
     return true;
   });
@@ -1178,11 +1156,10 @@ function recordAnswer(
 async function retryAnswerComment(deps: CommandDeps, captain: Captain, ask: Ask, notes: string[]) {
   if (ask.answer === null) return;
   if (
-    deps.store.native &&
     (deps.store.hasAskIntent("answered", ask.id) || deps.store.holdsComment(ask.id)) &&
     !deps.store.maintenance().enabled
   ) {
-    const warning = await postAnsweredComment(deps, captain, ask, ask.answer, ask.feedback, true);
+    const warning = await postAnsweredComment(deps, captain, ask, ask.answer, ask.feedback);
     if (warning !== null) notes.push(`warning: ${warning}`);
     else deps.store.finishComment(ask.id);
   } else if (deps.store.retryComment(ask.id)) {

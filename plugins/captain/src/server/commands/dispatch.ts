@@ -24,7 +24,6 @@ import {
   type CrewThread,
   recordDispatched,
 } from "../crew.ts";
-import { repoKey } from "../store/captains.ts";
 import { Refusal, refuse, render, type Blocker, type Item } from "../output.ts";
 import { rungLabel, type Rung } from "../../contract/ladder.ts";
 import {
@@ -230,7 +229,7 @@ async function runDispatchPlan(deps: CommandDeps, plan: Plan, flags: Flags, json
   const notes = plan.poolUnread ? [POOL_UNREAD] : [];
   const byTask = new Map<string, Unit[]>();
   for (const unit of plan.units) {
-    const key = deps.store.taskRef(unit.task);
+    const key = unit.task.id;
     (byTask.get(key) ?? byTask.set(key, []).get(key)!).push(unit);
   }
   const results = await Promise.all(
@@ -269,7 +268,7 @@ async function runDispatchPlan(deps: CommandDeps, plan: Plan, flags: Flags, json
 type RungCtx = {
   deps: CommandDeps;
   captain: Captain;
-  presets: readonly RoleSource[];
+  settings: readonly RoleSource[];
   pool: PoolView | null;
   reader: CheckReader;
   forced: number | undefined;
@@ -277,7 +276,7 @@ type RungCtx = {
 };
 
 async function planUnitRung(
-  { deps, captain, presets, pool, reader, forced, now }: RungCtx,
+  { deps, captain, settings, pool, reader, forced, now }: RungCtx,
   unit: Unit,
 ) {
   const { role } = unit;
@@ -285,14 +284,12 @@ async function planUnitRung(
     unit.bbProjectId ??
     findCaptainRepo(captain, unit.task.key, unit.task.projectId)?.bbProjectId ??
     null;
-  const check = (rung: number, spec: Rung) =>
+  const check = (_rung: number, spec: Rung) =>
     reader.rungCheck({
       role,
-      rung,
       providerId: spec.providerId,
-      presets,
+      settings,
       bbProjectId,
-      rungPresetName: (n) => rungPresetName(role, n),
     });
   const choice = await pickRung(roleLadder(deps.store, role).rungs, pool, now, { forced, check });
   // A forced rung skips the pool, not bb: a thread bb would refuse is not started.
@@ -354,12 +351,9 @@ async function validateDispatch(
   const uniqueKeys = [...new Set(keys.map((key) => key.trim().toUpperCase()))];
   const guardRevision = deps.taskGuard.revision();
   const readsPool = forced === undefined;
-  let presets: RoleSource[],
-    loaded: Awaited<ReturnType<typeof readCrewAndTasks>>,
-    pool: PoolView | null;
+  let loaded: Awaited<ReturnType<typeof readCrewAndTasks>>, pool: PoolView | null;
   try {
-    [presets, loaded, pool] = await Promise.all([
-      roleSources(deps),
+    [loaded, pool] = await Promise.all([
       readCrewAndTasks(deps, captain, uniqueKeys, flags.issue),
       readsPool ? readPool(deps.bb) : Promise.resolve(null),
     ]);
@@ -374,7 +368,8 @@ async function validateDispatch(
   const units: Unit[] = [];
   // One reader per crew snapshot: each machine, project and provider list is read once, and only for rungs a unit would start on.
   const reader = createCheckReader(deps.bb);
-  const rungCtx: RungCtx = { deps, captain, presets, pool, reader, forced, now: deps.now() };
+  const settings = roleSources(deps);
+  const rungCtx: RungCtx = { deps, captain, settings, pool, reader, forced, now: deps.now() };
   for (const task of tasks) {
     for (const role of roles) {
       units.push(await planUnit(rungCtx, task, role, crew, flags));
@@ -531,7 +526,7 @@ async function dispatchUnit(
   if (choice === null)
     return failedUnit(unit, new Error("previous crew thread is no longer live"), retry, notes);
   const presetName = rungPresetName(role, choice.rung);
-  const defaults = resolveRoleDefaults(role, plan.presets, presetName);
+  const defaults = resolveRoleDefaults(role, plan.settings);
   if (flags.dryRun) {
     const usesWorktree =
       defaults.machineId !== null ||
@@ -622,7 +617,7 @@ async function selectCheckout(deps: CommandDeps, captain: Captain, address: stri
   const projects = await deps.bb.sdk.projects.list();
   const matches = captain.repos.filter(
     (r) =>
-      repoKey(r) === address.toUpperCase() ||
+      r.linearTeamKey === address.toUpperCase() ||
       projects.some(
         (p) => p.id === r.bbProjectId && p.name.toLowerCase() === address.toLowerCase(),
       ),
@@ -647,7 +642,7 @@ function checkCheckout(
   const { role, task } = unit;
   const existing = flags.again
     ? undefined
-    : findExistingCrewForTask(deps, captain.threadId, crew, task.id, task.key, role);
+    : findExistingCrewForTask(deps, captain.threadId, crew, task.id, role);
   const implementations = role === "review" ? crewOnTask(crew, task, "implement") : [];
   unit.bbProjectId =
     flags.bbProjectId ?? implementations[0]?.thread.projectId ?? existing?.thread.projectId;

@@ -1,19 +1,14 @@
 import { ackCommand } from "./commands/ack.ts";
 import { roundCommand } from "./commands/round.ts";
-import { cutoverCommand, migrateCommand } from "./commands/migrate.ts";
+import { recoverCommand } from "./recovery.ts";
 import {
   decisionCommand,
   dropCommentCommand,
   maintenanceCommand,
   type Policy,
 } from "./maintenance.ts";
-import {
-  roleShowCommand,
-  roleSetCommand,
-  roleImportCommand,
-  roleRollbackCommand,
-} from "./commands/role.ts";
-import { guard, refuseWith } from "./output.ts";
+import { roleShowCommand, roleSetCommand } from "./commands/role.ts";
+import { guard } from "./output.ts";
 import { switchModelCommand } from "./commands/switch-model.ts";
 import { defineCli } from "@get-bb/plugin-sdk";
 import { archiveCommand } from "./commands/archive.ts";
@@ -54,13 +49,6 @@ export function captainCli(deps: CommandDeps) {
     keyof typeof commandPolicies,
     import("@get-bb/plugin-sdk").PluginCliCommand
   > = {
-    "migrate dry-run": migrateCommand(deps, false),
-    "migrate inventory": cutoverCommand(deps, "inventory"),
-    "migrate switch": cutoverCommand(deps, "switch"),
-    "migrate canary": cutoverCommand(deps, "canary"),
-    "migrate recover": cutoverCommand(deps, "recover"),
-    "migrate rollback": cutoverCommand(deps, "rollback"),
-    "migrate apply": migrateCommand(deps, true),
     "maintenance drop-comment": dropCommentCommand(deps),
     "maintenance decision open": decisionCommand(deps, "open"),
     "maintenance decision approve": decisionCommand(deps, "approve"),
@@ -69,10 +57,9 @@ export function captainCli(deps: CommandDeps) {
     "maintenance status": maintenanceCommand(deps, "status"),
     "maintenance on": maintenanceCommand(deps, "on"),
     "maintenance off": maintenanceCommand(deps, "off"),
+    "maintenance recover": recoverCommand(deps),
     "role show": roleShowCommand(deps),
     "role set": roleSetCommand(deps),
-    "role import": roleImportCommand(deps),
-    "role rollback": roleRollbackCommand(deps),
     new: newCommand(deps),
     "switch-model": switchModelCommand(deps),
     archive: archiveCommand(deps),
@@ -121,11 +108,7 @@ export function captainCli(deps: CommandDeps) {
     const policy = commandPolicies[name as keyof typeof commands];
     command.run = (input, ctx) =>
       guard("captain " + name, Boolean(input.options.json), () =>
-        deps.store.guarded(policy, () => {
-          if (input.options.issue !== undefined && !deps.native)
-            refuseWith("--issue is native mode only", "use a task key");
-          return run(input, ctx);
-        }),
+        deps.store.guarded(policy, () => run(input, ctx)),
       );
   }
   return defineCli({
@@ -135,13 +118,6 @@ export function captainCli(deps: CommandDeps) {
   });
 }
 export const commandPolicies = {
-  "migrate dry-run": "allow",
-  "migrate inventory": "allow",
-  "migrate switch": "allow",
-  "migrate canary": "allow",
-  "migrate recover": "allow",
-  "migrate rollback": "allow",
-  "migrate apply": "allow",
   "maintenance drop-comment": "freeze",
   "maintenance decision open": "allow",
   "maintenance decision approve": "allow",
@@ -150,10 +126,9 @@ export const commandPolicies = {
   "maintenance status": "allow",
   "maintenance on": "allow",
   "maintenance off": "allow",
+  "maintenance recover": "allow",
   "role show": "allow",
   "role set": "freeze",
-  "role import": "freeze",
-  "role rollback": "freeze",
   new: "freeze",
   "switch-model": "freeze",
   archive: "freeze",

@@ -12,7 +12,6 @@ import {
   V2Fake,
   version,
 } from "../../test/tasks-v2-fake.ts";
-import { isStaleTasksCursor } from "./tasks-client.ts";
 import { contract, type Input } from "./tasks-v2-contract.ts";
 import { collectEvidence, recoveryFor, selectTasksClient, type TasksClientV2 } from "./tasks-v2.ts";
 
@@ -82,16 +81,6 @@ const attach = (taskId: string, threadId: string, presetName: string | null = "r
 const detach = (a: Pick<Input<"taskThreadsDetach">, "threadId" | "attachmentId">) =>
   client.taskThreadsDetach({ ...scope, threadId: a.threadId, attachmentId: a.attachmentId });
 
-test("default stays v1, including the legacy cursor error", async () => {
-  const legacy = selectTasksClient(host.bb);
-  over("listTasks", () => {
-    throw new Error(
-      "HTTP 500: task-list data changed after this cursor was issued; restart pagination without --cursor",
-    );
-  });
-  expect(await legacy.listOpenTasks({ limit: 1 }).catch(isStaleTasksCursor)).toBe(true);
-  expect(fake.calls).toEqual(["listTasks"]);
-});
 test("version first, cached until reconnect", async () => {
   await eq(client.version({}), version);
   await match(client.getTask(get), { ok: true, task: { id: get.taskId, statusChangedAt: null } });
@@ -556,7 +545,7 @@ test("settled calls release abort listeners and stale SDK access leaves no rejec
 });
 
 test("disposing Captain aborts an in-flight Tasks negotiation", async () => {
-  const plugin = await captainHost({ tasksMode: "v2", v2: fake });
+  const plugin = await captainHost({ v2: fake });
   fake.hang("version");
   const pending = newCaptain(plugin).catch((error: unknown) => error);
   await vi.waitFor(() => expect(fake.calls).toContain("version"));

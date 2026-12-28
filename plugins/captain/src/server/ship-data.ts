@@ -1,4 +1,3 @@
-import { taskDetailUrl } from "../contract/task-url.ts";
 /**
  * Ship-ask review data: classifies PR vs direct ship path and captures a single
  * immutable snapshot pinned to the ask's recorded 40-hex `head` and `mergeBase`.
@@ -28,14 +27,13 @@ import {
   type ShipReviewResult,
   type ShipSummary,
 } from "../contract/ship.ts";
-import { isNotFound } from "./audience.ts";
 import { ensureStorageRoot, type CommandDeps } from "./commands/deps.ts";
 import { repoPolicy } from "./repos.ts";
 import { crewOnTask, readCrew, findCaptainRepo, type CrewThread } from "./crew.ts";
 import { errorMessage } from "./deadline.ts";
 import { Refusal, type Blocker, refuseWith } from "./output.ts";
 import type { Captain } from "./registry.ts";
-import { ROLE_SPECS, roleOfPreset, type ShipVerdict } from "./roles.ts";
+import { type ShipVerdict } from "./roles.ts";
 import type { Ask } from "./store.ts";
 import { parseColumn } from "./store/references.ts";
 import { tasksFor, type TasksTask, type TasksTaskPullRequests } from "./tasks-client.ts";
@@ -300,44 +298,6 @@ export function parseBriefTargetBranch(description: string | null | undefined): 
     ?.replace(/^`+|`+$/gu, "")
     .replace(/[.,;:!?)]+$/u, "");
   return firstToken && isSafeRef(firstToken) ? firstToken : null;
-}
-
-/**
- * Counts completed review rounds on a task from Review crew `Final:` comments
- * and Captain `Verdict: review (findings|passed)` comments; returns 0 for
- * `skipped`, or null when no round markers exist.
- *
- * Pass `pendingPassedHead` when capturing a snapshot inside `verdict review passed --ship`
- * before the current `Verdict: review passed at <head>` comment is posted so that
- * verdict-only round counts include the current passing round.
- */
-export function countReviewRounds(
-  verdict: ShipVerdict | null,
-  reviewThreadIds: ReadonlySet<string>,
-  comments: readonly { body: string; kind: string; threadId: string | null }[],
-  pendingPassedHead?: string | null,
-  persisted?: number,
-): number | null {
-  if (persisted !== undefined) return persisted;
-  if (verdict === "skipped") return 0;
-  let finalComments = 0;
-  let verdictComments = 0;
-  const passedHeadRe =
-    pendingPassedHead != null
-      ? new RegExp(`^Verdict:\\s*review\\s+passed\\s+at\\s+${pendingPassedHead}\\b`, "iu")
-      : null;
-  let hasPassedForHead = false;
-  for (const { body, threadId } of comments) {
-    const trimmed = body.trimStart();
-    if (threadId !== null && reviewThreadIds.has(threadId)) {
-      if (/^Final:/iu.test(trimmed)) finalComments += 1;
-    } else if (/^Verdict:\s*review\s+(?:findings|passed)\b/iu.test(trimmed)) {
-      verdictComments += 1;
-      hasPassedForHead ||= passedHeadRe?.test(trimmed) ?? false;
-    }
-  }
-  if (verdict === "passed" && passedHeadRe !== null && !hasPassedForHead) verdictComments += 1;
-  return Math.max(finalComments, verdictComments) || null;
 }
 
 export type RawCheckRun = {
@@ -678,92 +638,21 @@ type ShipDeps = Pick<
 export async function readTaskCrewInfo(
   deps: Pick<CommandDeps, "bb" | "store" | "issues">,
   captainId: string,
-  taskKey: string,
+  taskId: string,
   crew?: readonly CrewThread[],
 ) {
   crew ??= await readCrew(deps, captainId);
   const onTask = (m: CrewThread, role: "implement" | "review") =>
-    m.role === role && m.rows.some((row) => deps.store.taskRef(row.task) === taskKey);
+    m.role === role && m.rows.some((row) => row.task.id === taskId);
   const anyImpl =
-    crewOnTask(crew, deps.store.native ? { id: taskKey } : taskKey, "implement", {
-      includeErrored: true,
-    })[0] ?? crew.find((m) => onTask(m, "implement"));
+    crewOnTask(crew, { id: taskId }, "implement", { includeErrored: true })[0] ??
+    crew.find((m) => onTask(m, "implement"));
   return {
     hasImplement: !!anyImpl,
     crewBranch: anyImpl?.thread.environmentBranchName ?? null,
     implementBaseBranch: anyImpl?.crewRole?.baseBranch ?? null,
     reviewThreadIds: new Set(crew.filter((m) => onTask(m, "review")).map((m) => m.thread.id)),
   };
-}
-
-/**
- * Review threads among `threadIds` that the live crew does not show: a Review
- * crew role on record, as a thread a Captain released keeps, or a "Captain
- * Review" attachment on the task. An unreadable attachment list adds none.
- */
-async function offCrewReviewThreads(
-  deps: Pick<CommandDeps, "store" | "tasks">,
-  taskId: string,
-  threadIds: readonly string[],
-): Promise<Set<string>> {
-  const review = new Set(threadIds.filter((id) => deps.store.crewRole(id)?.role === "review"));
-  if (deps.store.native || review.size === threadIds.length) return review;
-  for (const { threadId, presetName } of await deps.tasks.taskThreads(taskId).catch(() => [])) {
-    if (threadIds.includes(threadId) && presetName && roleOfPreset(presetName) === "review") {
-      review.add(threadId);
-    }
-  }
-  return review;
-}
-
-/**
- * Which of the threads Tasks could not read a pull request for could own the
- * change. A Review thread never pushes the change, and an archived or deleted
- * thread can no longer report its pull request, so retrying never clears those;
- * the PR still reaches the ship path through another thread or the head lookup.
- * Any other thread, or one bb cannot read now, could own it and keeps the refusal.
- */
-async function unreadOwners(
-  deps: Pick<CommandDeps, "bb" | "store" | "tasks">,
-  crew: readonly CrewThread[],
-  task: Pick<TasksTask, "id" | "key">,
-  threadIds: readonly string[],
-  signal: AbortSignal,
-): Promise<Blocker[]> {
-  const detach = (id: string) => `bb tasks detach ${task.key} --thread ${id}`;
-  const owned = (id: string, who: string): Blocker => ({
-    reason: `pull request lookup unavailable for ${id}, ${who}`,
-    fix: `wake ${id}'s host so Tasks can read its PR, then rerun verdict --ship; if ${id} no longer owns the change, detach it: ${detach(id)}`,
-  });
-  const crewById = new Map(crew.map((entry) => [entry.thread.id, entry]));
-  const offCrew = threadIds.filter((id) => !crewById.has(id));
-  const review =
-    offCrew.length === 0 ? new Set<string>() : await offCrewReviewThreads(deps, task.id, offCrew);
-  const owners = await Promise.all(
-    threadIds.map(async (id): Promise<Blocker | null> => {
-      const member = crewById.get(id);
-      if (member) {
-        if (member.role === "review") return null;
-        return owned(
-          id,
-          `${task.key}'s ${member.role ? ROLE_SPECS[member.role].label : "crew"} thread`,
-        );
-      }
-      if (review.has(id)) return null;
-      try {
-        const thread = await deps.bb.sdk.threads.get({ threadId: id, signal });
-        if (thread.archivedAt !== null || (thread.deletedAt ?? null) !== null) return null;
-        return owned(id, `a live thread outside the crew on ${task.key}`);
-      } catch (error) {
-        if (isNotFound(error)) return null;
-        return {
-          reason: `pull request lookup unavailable for ${id}, and bb could not read the thread (${(error as Error).message})`,
-          fix: `bb could not read ${id}; if it can't own the change, detach it: ${detach(id)}`,
-        };
-      }
-    }),
-  );
-  return owners.filter((owner) => owner !== null);
 }
 
 type ClassifiedShip = Extract<ShipClassification, { ok: true }>;
@@ -814,29 +703,17 @@ const orClassify = <T>(run: () => Promise<T>, why: string, fix: string) =>
   orRefuse(run, (msg) => `cannot classify ship path: ${why} (${msg})`, fix);
 
 async function refuseUnreadOwners(
-  deps: Pick<CommandDeps, "bb" | "store" | "issues" | "tasks">,
+  deps: Pick<CommandDeps, "store" | "tasks">,
   captainId: string,
-  task: Pick<TasksTask, "id" | "key">,
+  task: Pick<TasksTask, "id">,
   unavailableThreadIds: readonly string[],
-  signal: AbortSignal,
-  crew: CrewThread[],
 ): Promise<void> {
-  if (deps.store.native) {
-    const links = await orClassify(
-      () => deps.tasks.taskThreads(task.id),
-      "cannot verify task links",
-      "retry when Tasks is reachable",
-    );
-    verifyNativeOwners(deps.store, captainId, task.id, links, unavailableThreadIds);
-    return;
-  }
-  if (unavailableThreadIds.length === 0) return;
-  const owners = await unreadOwners(deps, crew, task, unavailableThreadIds, signal);
-  if (owners.length > 0) {
-    throw new Refusal(
-      owners.map(({ reason, fix }) => ({ reason: `cannot classify ship path: ${reason}`, fix })),
-    );
-  }
+  const links = await orClassify(
+    () => deps.tasks.taskThreads(task.id),
+    "cannot verify task links",
+    "retry when Tasks is reachable",
+  );
+  verifyNativeOwners(deps.store, captainId, task.id, links, unavailableThreadIds);
 }
 
 async function resolveAttachedOpenPrs(
@@ -1092,14 +969,7 @@ export function createShipService(provider: ShipDataProvider) {
       `could not read pull requests for ${task.key}`,
       "retry once Tasks is reachable",
     );
-    await refuseUnreadOwners(
-      deps,
-      captain.threadId,
-      task,
-      prResult.unavailableThreadIds,
-      signal,
-      crew,
-    );
+    await refuseUnreadOwners(deps, captain.threadId, task, prResult.unavailableThreadIds);
     const openPrs = await resolveAttachedOpenPrs(
       provider,
       prResult.pullRequests,
@@ -1117,7 +987,7 @@ export function createShipService(provider: ShipDataProvider) {
       if (found !== null && isOpenPr(found)) openPrs.push(found);
     }
     const crewInfo = await orClassify(
-      () => readTaskCrewInfo(deps, captain.threadId, deps.store.taskRef(task), crew),
+      () => readTaskCrewInfo(deps, captain.threadId, task.id, crew),
       `could not read crew threads for ${task.key}`,
       "retry once Tasks and bb threads are reachable",
     );
@@ -1132,10 +1002,8 @@ export function createShipService(provider: ShipDataProvider) {
       reviewThreadIds: crewInfo.reviewThreadIds,
       openPrs,
     });
-    if (deps.store.native) {
-      verifyNativePolicy(task.description, policy, configuredRepo, repoInfo, classified);
-      await verifyReviewedHead(provider, configuredRepo, head, signal);
-    }
+    verifyNativePolicy(task.description, policy, configuredRepo, repoInfo, classified);
+    await verifyReviewedHead(provider, configuredRepo, head, signal);
     return classified;
   }
 
@@ -1175,7 +1043,7 @@ export function createShipService(provider: ShipDataProvider) {
     signal: AbortSignal,
   ): Promise<ShipSummary> {
     const { task, head, verdict, classified } = input;
-    const { path, repo, targetBranch, crewBranch, pr, reviewThreadIds } = classified;
+    const { path, repo, targetBranch, crewBranch, pr } = classified;
     const headMoved = await detectInitialHeadMoved(classified, head, signal);
     const compare = await orRefuse(
       () => provider.readCompare(repo, targetBranch, head, signal),
@@ -1184,22 +1052,12 @@ export function createShipService(provider: ShipDataProvider) {
         ? `push the reviewed head ${head} to ${repo} and retry`
         : `check that ${head} and ${targetBranch} exist on ${repo}`,
     );
-    const persisted = deps.store.native
-      ? undefined
-      : deps.store.reviewRound(input.captainId, task.id)?.round;
-    const [checksResult, comments] = await Promise.all([
-      provider.readChecks(repo, head, signal).then(
-        (checks) => ({ checks, capturedAt: deps.now() as number | null }),
-        () => ({ checks: UNAVAILABLE_CHECKS, capturedAt: null }),
-      ),
-      deps.store.native || persisted !== undefined
-        ? []
-        : deps.tasks.listComments(task.id).catch(() => []),
-    ]);
+    const checksResult = await provider.readChecks(repo, head, signal).then(
+      (checks) => ({ checks, capturedAt: deps.now() as number | null }),
+      () => ({ checks: UNAVAILABLE_CHECKS, capturedAt: null }),
+    );
     const sourceControlKey = path === "pr" ? derivePrChangeKey({ repo, pr }) : null;
-    const reviewRounds = deps.store.native
-      ? nativeRounds(deps.store, input.captainId, task, verdict, head)
-      : countReviewRounds(verdict, reviewThreadIds, comments, head, persisted);
+    const reviewRounds = nativeRounds(deps.store, input.captainId, task, verdict, head);
     return {
       path,
       head,
@@ -1219,7 +1077,7 @@ export function createShipService(provider: ShipDataProvider) {
       diffAvailable: true,
       ...(sourceControlKey === null ? {} : { sourceControlKey }),
       taskTitle: task.title,
-      taskUrl: deps.store.native ? (task.url ?? null) : taskDetailUrl(task.key),
+      taskUrl: task.url ?? null,
     };
   }
 

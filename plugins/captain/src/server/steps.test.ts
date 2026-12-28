@@ -34,7 +34,7 @@ import { bindProgress, moveProgress, parseSteps, settleProgress, stepsAnswer } f
 
 const KEY = "CONVEX_DEPLOY_KEY";
 const ENV = "/repo/.env.local";
-const TASK = "BBPLUGINS-1";
+const TASK = "BBP-1";
 const DASH = "https://dashboard.example.dev/login";
 
 /** The four Convex steps from the user's screenshot, with fake URLs and a fake target. */
@@ -465,10 +465,10 @@ describe("walking a steps ask", () => {
 describe("binding a secret step to its request", () => {
   test("the Captain binds its crew's request with --thread; each crew binds only its own task's step", async () => {
     const t = await stepsHost({ open: false });
-    t.host.addTask("BBPLUGINS-2", { title: "Set up Convex for B" });
+    t.host.addTask("BBP-2", { title: "Set up Convex for B" });
     await t.openAsk("Set up Convex for A", TASK, "Needs a deploy key.");
-    await t.openAsk("Set up Convex for B", "BBPLUGINS-2", "Needs a deploy key.");
-    const [crewA, crewB] = [await t.crewOn(TASK), await t.crewOn("BBPLUGINS-2")];
+    await t.openAsk("Set up Convex for B", "BBP-2", "Needs a deploy key.");
+    const [crewA, crewB] = [await t.crewOn(TASK), await t.crewOn("BBP-2")];
     t.setPending("pint_a", undefined, undefined, crewA);
     // Only B's crew opened a request for B, for the same variable and file.
     t.setPending("pint_b", undefined, undefined, crewB);

@@ -1,10 +1,10 @@
-import { createHash, randomUUID } from "node:crypto";
-import { declarations, readReport, imageOffsets, originalMarkdown } from "../report-files.ts";
+import { randomUUID } from "node:crypto";
+import { declarations, readReport } from "../report-files.ts";
 
 import { ISSUE_OPTION, JSON_OPTION, requireTask, textOption, type CommandDeps } from "./deps.ts";
 import { cliCommand, type PluginCliContext } from "@get-bb/plugin-sdk";
 import { actingFor, readCallerBytes } from "../caller.ts";
-import { firstLine as summaryLine, listCrewMetadata, tasksOrRefuse } from "../crew.ts";
+import { firstLine as summaryLine, listCrewMetadata } from "../crew.ts";
 import { Refusal, render, type Blocker, type Item, refuseWith } from "../output.ts";
 import type { Captain } from "../registry.ts";
 import {
@@ -78,9 +78,7 @@ async function attachFiles(
 ) {
   const { captain, threadId, task } = crew;
   // A lost reply can leave only the journal. Its body owns the remote IDs even after eviction.
-  const pending = deps.store.native
-    ? deps.store.activeReportBody(captain.threadId, threadId, task.id, token)
-    : undefined;
+  const pending = deps.store.activeReportBody(captain.threadId, threadId, task.id, token);
   const recorded = pending === undefined ? undefined : declarations(pending).slice(-files.length);
   const ids = await priorIds(deps.bb, token);
   let wrote = false;
@@ -89,10 +87,7 @@ async function attachFiles(
       let id = recorded ? recorded[i] : ids[i];
       if (!id) {
         if (recorded) throw new Error("Missing attachment in pending report");
-        // The v1 reconciliation key includes the body, so IDs must survive mirror eviction.
-        id = deps.store.native
-          ? await upload(deps, task, fileName, bytes)
-          : "cap_" + digest(Buffer.from(token + ":" + i)).slice(0, 32);
+        id = await upload(deps, task, fileName, bytes);
       }
       if (ids[i] !== id) {
         wrote = true;
@@ -110,7 +105,7 @@ async function attachFiles(
   }
 }
 
-async function verifyCrewBinding(
+function verifyCrewBinding(
   deps: CommandDeps,
   captain: Captain,
   task: TasksTask,
@@ -120,30 +115,18 @@ async function verifyCrewBinding(
 ) {
   const role = deps.store.crewRole(threadId);
   const bound = deps.store.issueThreadsOf([threadId]).find((entry) => entry.taskId === task.id);
-  if (deps.store.native) {
-    if (
-      !role ||
-      role.captainId !== captain.threadId ||
-      role.role !== metaRole ||
-      bound?.captainId !== captain.threadId ||
-      bound.role !== role.role
-    )
-      throw refuse("missing or conflicting local crew binding");
-    return bound.presetName;
-  }
-  const owner = role?.captainId ?? bound?.captainId ?? null;
-  if (owner !== null && owner !== captain.threadId)
-    throw refuse(`${threadId} works on ${task.key} for another Captain (${owner})`);
-  // Attached crew stay crew while the task still lists them; crew not yet attached count too.
-  const row = (
-    await tasksOrRefuse(() => tasksFor(deps.tasks, captain.threadId).taskThreads(task.id))
-  ).find((entry) => entry.threadId === threadId);
-  if (row === undefined && !(role !== null && role.attachedAt === null))
-    throw refuse(`${threadId} was detached from ${task.key}`);
-  return row?.presetName ?? bound?.presetName ?? null;
+  if (
+    !role ||
+    role.captainId !== captain.threadId ||
+    role.role !== metaRole ||
+    bound?.captainId !== captain.threadId ||
+    bound.role !== role.role
+  )
+    throw refuse("missing or conflicting local crew binding");
+  return bound.presetName;
 }
 
-/** The calling crew thread, its Captain, its task and the preset Tasks shows it under, or a refusal. */
+/** The calling crew thread, its Captain, its task and the preset it was attached under, or a refusal. */
 async function boundCrew(
   deps: CommandDeps,
   ctx: PluginCliContext,
@@ -169,39 +152,13 @@ async function boundCrew(
   // The thread's own crew stamp is the binding; a bare Tasks attachment grants nothing.
   const meta = (await listCrewMetadata(deps.bb, captain.threadId, [threadId])).get(threadId);
   if (meta === undefined) throw refuse(`${threadId} is not crew of the ${captain.name} Captain`);
-  if ((deps.native ? meta.issueId : meta.taskId) !== task.id)
+  if (meta.issueId !== task.id)
     throw refuse(`${threadId} is not crew on ${task.key}; it works on ${meta.taskKey}`);
-  const presetName = await verifyCrewBinding(deps, captain, task, threadId, meta.role, refuse);
+  const presetName = verifyCrewBinding(deps, captain, task, threadId, meta.role, refuse);
   return { threadId, captain, task, presetName };
 }
 
-async function recoverLegacy(
-  deps: CommandDeps,
-  key: string,
-  crew: { threadId: string; captain: Captain; task: TasksTask },
-  body: string,
-) {
-  const { threadId, captain, task } = crew;
-  // Tasks v1 assigns comment IDs. Remember matching IDs before sending so
-  // a lost reply cannot mistake an earlier obligation for this one.
-  const offsets = imageOffsets(body);
-  const matches = (await tasksFor(deps.tasks, captain.threadId).listComments(task.id))
-    .filter(
-      (c) =>
-        c.kind === "agent" && c.threadId === threadId && originalMarkdown(c.body, offsets) === body,
-    )
-    .map((c) => c.id);
-  const prior = deps.store.reserveReport(key, matches);
-  if (prior) {
-    const previous = new Set(prior);
-    const recorded = deps.store.reportsByComment(matches);
-    const added = matches.filter((id) => !previous.has(id) && !recorded.has(id));
-    if (added.length > 1) refuseWith("ambiguous report retry", "check the task comments");
-    return added[0];
-  }
-  return undefined;
-}
-/** Post the body to the task as the crew thread, as `bb tasks comment` does from it. */
+/** Post the body to the task as the crew thread; the write journal records its report. */
 async function postAndRecord(
   deps: CommandDeps,
   crew: { threadId: string; captain: Captain; task: TasksTask },
@@ -211,61 +168,28 @@ async function postAndRecord(
   obligationSeq = deps.store.obligation(crew.threadId),
 ) {
   const { threadId, captain, task } = crew;
-  const key = createHash("sha256")
-    .update(JSON.stringify([captain.threadId, threadId, task.id, obligationSeq, body]))
-    .digest("hex");
-  const legacy = wakeText !== null && !deps.store.native;
   const firstLine = reportFirstLine(body);
-  let commentId: string | undefined;
   try {
-    if (legacy) {
-      const report = deps.store.reportBySubmission(key);
-      if (report) return { report, commentId: report.commentId!, firstLine };
-      commentId = await recoverLegacy(deps, key, crew, body);
-    }
-    if (!commentId)
-      ({ id: commentId } = await tasksFor(deps.tasks, captain.threadId).createComment({
-        taskId: task.id,
-        body,
-        ...(deps.store.native
-          ? {
-              evidence: {
-                kind: wakeText === null ? ("milestone" as const) : ("report" as const),
-                role: deps.store.crewRole(threadId)!.role,
-                wake: wakeText,
-                token,
-                obligationSeq,
-              },
-            }
-          : {}),
-        author: `agent (${threadId})`,
-        threadId,
-      }));
+    const { id: commentId } = await tasksFor(deps.tasks, captain.threadId).createComment({
+      taskId: task.id,
+      body,
+      evidence: {
+        kind: wakeText === null ? "milestone" : "report",
+        role: deps.store.crewRole(threadId)!.role,
+        wake: wakeText,
+        token,
+        obligationSeq,
+      },
+      author: `agent (${threadId})`,
+      threadId,
+    });
+    const report =
+      wakeText === null ? null : deps.store.crewReport(deps.store.reportForComment(commentId)!)!;
+    return { commentId, firstLine, report };
   } catch (error) {
     if (!(error instanceof TasksError)) throw error;
     refuseWith(`not posted to ${task.key}: ${error.message}`, "rerun the same command");
   }
-
-  const report = deps.store.native
-    ? wakeText === null
-      ? null
-      : deps.store.crewReport(deps.store.reportForComment(commentId)!)!
-    : deps.store.postReport({
-        token,
-        declared: JSON.stringify(declarations(body)),
-        imageOffsets: imageOffsets(body),
-        bodyHash: createHash("sha256").update(body).digest("hex"),
-        ...(wakeText && { submission: key }),
-        threadId,
-        taskId: task.id,
-        taskKey: task.key,
-        commentId,
-        firstLine,
-        createdAt: deps.now(),
-        wake: wakeText === null ? null : { captainId: captain.threadId, text: wakeText },
-      });
-  if (legacy) deps.store.finishReport(key);
-  return { commentId, firstLine, report };
 }
 
 /** The line the command prints for where a wake stands. */

@@ -1,6 +1,4 @@
 import { grantDenied, TASKS_READ_MAX } from "./native-snapshots.ts";
-import { taskDetailUrl } from "../contract/task-url.ts";
-import { repoKey } from "./store/captains.ts";
 import { createHash, type Hash } from "node:crypto";
 import { type Dirent, lstatSync, opendirSync, realpathSync } from "node:fs";
 import { join } from "node:path";
@@ -13,7 +11,7 @@ import {
 import { buildSourceControlLink, FULL_SHA_RE } from "../contract/ship.ts";
 import type { CommandDeps } from "./commands/deps.ts";
 import { ensureStorageRoot } from "./commands/deps.ts";
-import { type CrewThread, crewThreadState, isActive, joinCrew, taskPrefix } from "./crew.ts";
+import { type CrewThread, crewThreadState, isActive, joinCrew } from "./crew.ts";
 import { errorMessage, sleep } from "./deadline.ts";
 import { DRIVE_FILES, isInside, readInside } from "./drive.ts";
 import type { CrewSnapshot } from "./queue.ts";
@@ -23,7 +21,6 @@ import {
   ACTIVE_STATUSES,
   OPEN_STATUSES,
   TASK_IDS_MAX,
-  isStaleTasksCursor,
   type TaskFieldValue,
   type TasksTask,
   tasksFor,
@@ -34,8 +31,6 @@ import {
  * cards. Asks come from the banner's own `asks` read.
  */
 
-/** Tasks' page size for open tasks, its own cap. */
-const TASKS_PAGE = 500;
 /** Each repo's open tasks are read up to this many, a page at a time; past it `total` is a floor. */
 export { TASKS_READ_MAX };
 /** Rows the section shows, from the top of the ranked set; the count covers the rest. */
@@ -78,7 +73,6 @@ export type CaptainTasks = {
 };
 
 type TasksReadDeps = Pick<CommandDeps, "registry" | "store" | "tasks" | "issues">;
-type SignatureDeps = Pick<CommandDeps, "registry" | "store" | "tasks">;
 
 /**
  * The open tasks the Captain owns in its repos (done and canceled left out),
@@ -117,7 +111,7 @@ async function readCaptainTasks(
   const joined = await crew;
   // The parallel link read may have revoked access after the project pages
   // resolved. Recheck synchronously before exposing any of those rows.
-  const denied = new Map(deps.tasks.deniedProjects?.(captainId));
+  const denied = new Map(deps.tasks.deniedProjects(captainId));
   for (const [id, project] of crewRead.deniedProjects ?? []) denied.set(id, project);
   if (denied.size) {
     read.tasks = read.tasks.filter((task) => !task.projectId || !denied.has(task.projectId));
@@ -133,7 +127,7 @@ async function readCaptainTasks(
       const review = (fields.get(task.id) ?? []).find(
         (field) => field.key === "review" && SHIP_READY_REVIEWS.has(field.value),
       );
-      return review === undefined ? [] : [[deps.store.taskRef(task), review] as const];
+      return review === undefined ? [] : [[task.id, review] as const];
     }),
   );
   const reports =
@@ -146,16 +140,16 @@ async function readCaptainTasks(
       const report = reports.get(task.id);
       const item: CaptainTaskItem = {
         key: task.key,
-        taskUrl: deps.store.native ? (task.url ?? null) : taskDetailUrl(task.key),
+        taskUrl: task.url ?? null,
         title: task.title,
         status: task.status,
-        ready: readyReviews.has(deps.store.taskRef(task)),
+        ready: readyReviews.has(task.id),
         crew: crewOf.get(task.id) ?? null,
         updatedAt: Date.parse(task.updatedAt) || 0,
       };
       if (task.priority === "low" && NOT_STARTED.has(task.status)) item.parked = true;
       if (report !== undefined) item.report = report.slice(0, REPORT_LINE_MAX);
-      refs.set(item, deps.store.taskRef(task));
+      refs.set(item, task.id);
       return item;
     })
     .sort((a, b) => rank(a) - rank(b) || b.updatedAt - a.updatedAt);
@@ -215,15 +209,13 @@ export type OwnedTasks = {
 
 /**
  * Every task the Captain owns in `statuses`, read from Tasks by its recorded
- * ids, so no project size can hide one. Kept to the Captain's repos, as the
- * Overview is. Rejects when any read fails, so a partial list never looks complete.
+ * ids, so no project size can hide one. Rejects when any read fails, so a partial list never looks complete.
  */
 export async function ownedTasks(
   deps: Pick<CommandDeps, "registry" | "store" | "tasks">,
   captainId: string,
   statuses: readonly string[],
 ): Promise<OwnedTasks> {
-  const prefixes = new Set((deps.registry.get(captainId)?.repos ?? []).map(repoKey));
   const ids = [...deps.store.ownedTaskIds(captainId)];
   const client = tasksFor(deps.tasks, captainId);
   const tasks: TasksTask[] = [];
@@ -237,9 +229,7 @@ export async function ownedTasks(
         limit: TASK_IDS_MAX,
         ...(cursor ? { cursor } : {}),
       });
-      tasks.push(
-        ...page.tasks.filter((task) => deps.tasks.forCaptain || prefixes.has(taskPrefix(task.key))),
-      );
+      tasks.push(...page.tasks);
       cursor = page.nextCursor ?? undefined;
     } while (cursor !== undefined);
   }
@@ -250,7 +240,7 @@ type OpenTasksRead = { tasks: TasksTask[]; truncated: boolean; unavailable: stri
 
 /**
  * Every task in `statuses` in the Captain's repos, each repo paged to `TASKS_READ_MAX`;
- * a repo with no Tasks project reads none. Repos are read side by side, and
+ * a repo with no bound team reads none. Repos are read side by side, and
  * one that fails is named in `unavailable`. When every repo with a project
  * fails, or Tasks cannot list its projects, the read rejects.
  */
@@ -259,15 +249,7 @@ async function readScopedTasks(
   captainId: string,
   statuses: readonly string[],
 ): Promise<OpenTasksRead> {
-  const native = deps.tasks.forCaptain?.(captainId);
-  const byPrefix = new Map(
-    (native ? [] : await deps.tasks.listProjects()).map((p) => [p.prefix, p]),
-  );
-  const projects = native
-    ? await native.listProjects()
-    : (deps.registry.get(captainId)?.repos ?? []).flatMap(
-        (repo) => byPrefix.get(repoKey(repo) ?? "") ?? [],
-      );
+  const projects = await deps.tasks.forCaptain(captainId).listProjects();
   const settled = await Promise.allSettled(
     projects.map((project) => readProjectTasks(deps, project.id, statuses)),
   );
@@ -280,7 +262,7 @@ async function readScopedTasks(
       read.truncated ||= result.value.truncated;
     } else {
       failure = result.reason;
-      denied ||= Boolean(native) && grantDenied(result.reason);
+      denied ||= grantDenied(result.reason);
       read.unavailable.push(projects[index]?.name ?? "");
     }
   });
@@ -288,67 +270,13 @@ async function readScopedTasks(
   return read;
 }
 
-/** One project's tasks in `statuses`, following the tracker cursor up to `TASKS_READ_MAX`. */
-export async function readProjectTasks(
+/** One project's tasks in `statuses`, up to `TASKS_READ_MAX`. */
+export const readProjectTasks = (
   deps: Pick<CommandDeps, "tasks">,
   projectId: string,
   statuses: readonly string[] = OPEN_STATUSES,
-): Promise<{ tasks: TasksTask[]; truncated: boolean }> {
-  if (deps.tasks.projectSnapshot) return deps.tasks.projectSnapshot(projectId, statuses);
-  const readPages = async () => {
-    const tasks: TasksTask[] = [];
-    let cursor: string | undefined;
-    while (tasks.length < TASKS_READ_MAX) {
-      const page = await deps.tasks.listOpenTasks({
-        projectId,
-        limit: Math.min(TASKS_PAGE, TASKS_READ_MAX - tasks.length),
-        ...(cursor === undefined ? {} : { cursor }),
-        statuses,
-      });
-      tasks.push(...page.tasks);
-      if (page.nextCursor === null || page.tasks.length === 0) return { tasks, truncated: false };
-      cursor = page.nextCursor;
-    }
-    return { tasks, truncated: true };
-  };
-  try {
-    return await readPages();
-  } catch (error) {
-    if (!isStaleTasksCursor(error)) throw error;
-    // The earlier pages belong to an old Tasks revision. Start a fresh read once.
-    return readPages();
-  }
-}
-
-/**
- * What the Tasks rows show from Tasks alone, as one string: a change made
- * outside the crew, such as in Tasks itself, changes it. A review verdict
- * moves the task's `updatedAt`, so it counts too, and so does a repo
- * becoming unreadable or readable again. Only the Captain's own tasks count,
- * so a newly owned task changes it and another Captain's edits do not.
- */
-export const openTasksSignature = (deps: SignatureDeps, captainId: string): Promise<string> =>
-  scopedTasksSignature(deps, captainId, "open");
-
-/** Signature of only `in_progress` and `in_review` tasks owned by this Captain, for the banner watch. */
-export const activeTasksSignature = (deps: SignatureDeps, captainId: string): Promise<string> =>
-  scopedTasksSignature(deps, captainId, "active");
-
-async function scopedTasksSignature(
-  deps: SignatureDeps,
-  captainId: string,
-  scope: TaskScope,
-): Promise<string> {
-  const read = await readScopedTasks(deps, captainId, SCOPE_STATUSES[scope]);
-  const owned = deps.store.ownedTaskIds(captainId);
-  return [
-    read.truncated ? "+" : "",
-    ...read.unavailable.map((name) => `!${name}`),
-    ...read.tasks
-      .filter((task) => owned.has(task.id))
-      .map((task) => `${task.key}\0${task.status}\0${task.title}\0${task.updatedAt}`),
-  ].join("\n");
-}
+): Promise<{ tasks: TasksTask[]; truncated: boolean }> =>
+  deps.tasks.projectSnapshot(projectId, statuses);
 
 /** A busy thread speaks for its task first, then one the user stopped. */
 const speaksFirst = ({ thread }: CrewThread): number =>

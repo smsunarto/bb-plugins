@@ -53,9 +53,7 @@ test("triage maps to backlog, missing review blocks new and existing bindings", 
     v2.maps.get(bound.teamId)!.filter(([, name]) => name !== "In Review"),
   );
   await stderr(create(), "invalid_state_map");
-  await expect(newCaptain(await captainHost({ tasksMode: "v2", v2 }))).rejects.toThrow(
-    /invalid_state_map/u,
-  );
+  await expect(newCaptain(await captainHost({ v2 }))).rejects.toThrow(/invalid_state_map/u);
 });
 
 test("renamed team survives null and labelScoped with warnings and keeps legacy key", async () => {
@@ -66,10 +64,10 @@ test("renamed team survives null and labelScoped with warnings and keeps legacy 
     v2.projectMap = map;
     await ok(create("proj_plugins"));
   }
-  expect(store.captain(captainId)?.repos[0]).toMatchObject({
-    linearTeamKey: "NEW",
-    tasksProjectKey: "OLD",
-  });
+  expect(store.captain(captainId)?.repos[0]).toMatchObject({ linearTeamKey: "NEW" });
+  expect(host.database().prepare("SELECT tasks_project_key FROM captain_repos").all()).toEqual([
+    { tasks_project_key: "OLD" },
+  ]);
   expect(JSON.stringify(host.logs())).toContain("continuing with stored team");
 });
 

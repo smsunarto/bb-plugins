@@ -29,11 +29,11 @@ function servedEarlier(
 }
 
 async function setup() {
-  const s = await captainSession({ tasks: ["BBPLUGINS-1"] });
+  const s = await captainSession({ tasks: ["BBP-1"] });
   const { host, captainId, dispatch, resolveConfig: configure } = s;
   const captain = { thread: { id: captainId }, pluginMetadata: { captain: { name: "Plugins" } } };
   const crew = async () => {
-    const id = await dispatch("BBPLUGINS-1");
+    const id = await dispatch("BBP-1");
     host.updateThread(id, { status: "idle" });
     return {
       id,

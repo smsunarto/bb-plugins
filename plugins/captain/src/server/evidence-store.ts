@@ -133,7 +133,7 @@ export async function priorIds(bb: BB, token: string) {
 export async function prune(bb: BB, keep: string, store?: Store) {
   const dir = await root(bb);
   const reports = [];
-  const pending = store?.native ? store.pendingReportTokens() : new Set<string>();
+  const pending = store?.pendingReportTokens() ?? new Set<string>();
   let total = 0;
   for (const entry of await readdir(dir, { withFileTypes: true })) {
     if (!entry.isDirectory() || !safe(entry.name)) continue;

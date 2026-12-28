@@ -1,5 +1,5 @@
 import { idList, IN_IDS, ensureColumns, type Database } from "./migrations.ts";
-import { referenceColumns, sqlOps } from "./references.ts";
+import { sqlOps } from "./references.ts";
 
 type Kind = "report" | "routine";
 export const OBLIGATION_OVERDUE_MS = 15 * 60_000;
@@ -36,13 +36,12 @@ function installTracking(db: Database) {
     ensureColumns(db, "routine_runs", ["wake_text TEXT", "wake_id TEXT"]);
   })();
 }
-export function outcomes(db: Database, native: boolean) {
+export function outcomes(db: Database) {
   const { run, all, get } = sqlOps(db);
-  const { idColumn, keyColumn } = referenceColumns(native);
   installTracking(db);
   db.exec(`CREATE INDEX IF NOT EXISTS report_outcomes ON crew_reports(captain_id) WHERE outcome_state='pending' AND notify=1 AND delivery_state='delivered';
  CREATE UNIQUE INDEX IF NOT EXISTS routine_wake ON routine_runs(wake_id) WHERE wake_id IS NOT NULL;`);
-  const reports = `captain_id=? AND notify=1 AND delivery_state='delivered' AND ${idColumn} IS NOT NULL`;
+  const reports = `captain_id=? AND notify=1 AND delivery_state='delivered' AND linear_issue_id IS NOT NULL`;
   const runs =
     "routine_id IN (SELECT id FROM routines WHERE captain_id=?) AND status IN ('sent','queued')";
   const pending = "outcome_state='pending'";
@@ -53,9 +52,9 @@ export function outcomes(db: Database, native: boolean) {
       : `${runs} AND (wake_id=? OR CAST(id AS TEXT)=? )`;
   const params = (owner: string, kind: Kind, id: string) =>
     kind === "report" ? [owner, id] : [owner, id, id];
-  // Obligation keys use stable report tokens and run IDs in both tracker modes.
+  // Obligation keys use stable report tokens and run IDs.
   const obligations = `WITH pending AS (
- SELECT 'report' kind,lookup_token id,${keyColumn} label,coalesce(delivery_updated_at,created_at) delivered,
+ SELECT 'report' kind,lookup_token id,linear_issue_key label,coalesce(delivery_updated_at,created_at) delivered,
  retried_at retriedAt,retry_confirmed_at confirmedAt
  FROM crew_reports WHERE ${reports} AND ${pending} AND wake_text IS NOT NULL
  UNION ALL
@@ -113,7 +112,7 @@ export function outcomes(db: Database, native: boolean) {
       key?: string,
     ) {
       if (!tasks?.length && !key) return 0;
-      const target = tasks?.length ? `${idColumn} ${IN_IDS}` : `${keyColumn}=?`;
+      const target = tasks?.length ? `linear_issue_id ${IN_IDS}` : `linear_issue_key=?`;
       return run(
         `UPDATE crew_reports SET outcome_state='handled',outcome_action=?,outcome_at=?
          WHERE ${reports} AND ${pending} AND coalesce(delivery_updated_at,created_at)<=?
@@ -141,7 +140,7 @@ export function outcomes(db: Database, native: boolean) {
       const row =
         kind === "report"
           ? get<{ owner: string | null }>(
-              `SELECT captain_id owner FROM crew_reports WHERE lookup_token=? AND notify=1 AND delivery_state='delivered' AND ${idColumn} IS NOT NULL`,
+              `SELECT captain_id owner FROM crew_reports WHERE lookup_token=? AND notify=1 AND delivery_state='delivered' AND linear_issue_id IS NOT NULL`,
               [id],
             )
           : get<{ owner: string }>(

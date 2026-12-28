@@ -147,7 +147,7 @@ export const shipSourceControlLinkSchema = z.discriminatedUnion("kind", [
 ]);
 export type ShipSourceControlLink = z.infer<typeof shipSourceControlLinkSchema>;
 
-/** Destination for the Jump to review link: Captain's presenting message or the task page fallback. */
+/** Destination for the Jump to review link: Captain's presenting message, or the task in Linear. */
 export const shipReviewLinkSchema = z.discriminatedUnion("kind", [
   z
     .object({
@@ -235,9 +235,6 @@ export function threadMessageUrl(projectId: string | null, threadId: string, seq
   return `${base}#msg=${seq}`;
 }
 
-/** Internal BB route to a task detail page in Tasks. */
-export { taskDetailUrl } from "./task-url.ts";
-
 /**
  * Deterministic Source Control / GitHub link for a ship ask (used by both server
  * and client so link derivation has a single source of truth):
@@ -295,7 +292,7 @@ export function buildSourceControlLink(source: SourceControlSource): ShipSourceC
 /**
  * Deterministic Jump-to-review link:
  * - Persisted Captain message seq -> `#msg=<seq>` in the Captain's own project.
- * - Otherwise when a task key exists -> task detail page in Tasks.
+ * - Otherwise when the task has a page in Linear -> that page.
  * - Otherwise -> null.
  */
 export function buildReviewLink(input: ReviewLinkInput): ShipReviewLink | null {

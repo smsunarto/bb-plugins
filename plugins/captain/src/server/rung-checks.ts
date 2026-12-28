@@ -40,7 +40,7 @@ type Refusal = { reason: string; fix: string };
 
 /** What one rung check produces: whether a required read failed/timed out, and any bb refusal. */
 export type RungCheck = {
-  /** A read this check needs failed or timed out: the presets, the machine list, the project, or the machine's providers. */
+  /** A read this check needs failed or timed out: the machine list, the project, or the machine's providers. */
   unread: boolean;
   /** Why bb would refuse to start this rung's thread, or null when nothing stops it or it is unread. */
   refusal: Refusal | null;
@@ -66,7 +66,8 @@ function listRefusal(
   providerId: string,
   providers: ProviderViews,
   hostId: string,
-  { permissionMode, presetName, localRole }: RoleExecutionDefaults,
+  role: LadderRole,
+  { permissionMode }: RoleExecutionDefaults,
 ): Refusal | null {
   const provider = providers.get(providerId);
   const where = ` on ${hostId}`;
@@ -77,12 +78,9 @@ function listRefusal(
     };
   }
   if (!provider.permissionModes.includes(permissionMode)) {
-    const fixes =
-      localRole === undefined
-        ? [`set the ${presetName} preset's permission to ${provider.permissionModes.join(" or ")}`]
-        : provider.permissionModes
-            .filter((mode) => permissionModeSchema.safeParse(mode).success)
-            .map((mode) => `bb captain role set ${localRole} --permission-mode ${mode}`);
+    const fixes = provider.permissionModes
+      .filter((mode) => permissionModeSchema.safeParse(mode).success)
+      .map((mode) => `bb captain role set ${role} --permission-mode ${mode}`);
     return {
       reason: `${providerId} does not take permission mode ${permissionMode}`,
       fix: fixes.length ? `${fixes.join(" or ")}, or use another rung` : "use another rung",
@@ -135,17 +133,15 @@ export const HEALTH_DEADLINE_MS = 10_000;
  */
 export const FALLBACK_CHECK_BUDGET_MS = 12_000;
 
-type PresetFields = Pick<RoleExecutionDefaults, "machineId" | "environmentKind" | "permissionMode">;
+type SpawnFields = Pick<RoleExecutionDefaults, "machineId" | "environmentKind" | "permissionMode">;
 
 type RungCheckInput = {
   role: LadderRole;
-  rung: number;
   providerId: string;
-  /** Role settings, or null when they could not be read. */
-  presets: readonly RoleSource[] | null;
+  /** The crew settings saved in Captain. */
+  settings: readonly RoleSource[];
   /** The bb project the task's thread spawns in; null when not known. */
   bbProjectId: string | null;
-  rungPresetName: (rung: number) => string;
 };
 
 export type CheckReaderOptions = {
@@ -276,12 +272,7 @@ export function createCheckReader(
     project,
     /** One rung's check, using the same `resolveRoleDefaults` as `spawnCrew`. */
     async rungCheck(input: RungCheckInput): Promise<RungCheck> {
-      if (input.presets === null) return UNREAD;
-      const defaults = resolveRoleDefaults(
-        input.role,
-        input.presets,
-        input.rungPresetName(input.rung),
-      );
+      const defaults = resolveRoleDefaults(input.role, input.settings);
       const [place, cat] = await Promise.all([
         spawnPlace(defaults, input.bbProjectId, hostList, project),
         catalog(),
@@ -294,7 +285,7 @@ export function createCheckReader(
       if (place.kind === "unknown") return result();
       const list = await providers(place.hostId);
       if (list === null) return UNREAD;
-      const listed = listRefusal(input.providerId, list, place.hostId, defaults);
+      const listed = listRefusal(input.providerId, list, place.hostId, input.role, defaults);
       if (listed !== null) return result(listed);
       if (list.get(input.providerId)?.reportsHealth === false) return result();
       // Probe error, timeout, or missing row fails open (treated as unknown, unread: false).
@@ -332,7 +323,7 @@ type Place =
  * is refused: spawn would refuse it.
  */
 async function spawnPlace(
-  preset: PresetFields,
+  preset: SpawnFields,
   bbProjectId: string | null,
   hostList: () => Promise<Hosts | null>,
   project: (projectId: string) => Promise<Project | null>,

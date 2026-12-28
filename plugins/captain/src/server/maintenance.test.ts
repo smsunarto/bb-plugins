@@ -9,15 +9,15 @@ test("every CLI and RPC entry has an explicit maintenance policy", async () => {
   const all = [
     [
       commandPolicies,
-      "maintenance drop-comment|role set|role import|role rollback|new|switch-model|archive|repo bind|repo add|repo remove|create|claim|release|dispatch|round update|round rescope|verdict|report|milestone|task status|ack|tell|ask|routine add|routine update|routine pause|routine resume|routine run|routine remove",
+      "maintenance drop-comment|role set|new|switch-model|archive|repo bind|repo add|repo remove|create|claim|release|dispatch|round update|round rescope|verdict|report|milestone|task status|ack|tell|ask|routine add|routine update|routine pause|routine resume|routine run|routine remove",
       "ask resolve|routine fire",
-      "maintenance decision open|maintenance decision approve|maintenance decision reject|maintenance decision list|migrate inventory|migrate switch|migrate canary|migrate recover|migrate rollback|migrate apply|migrate dry-run|maintenance on|maintenance off|role show|maintenance status|repo list|drive read|drive write|round show|report show|task list|task show|ask bind|ask show|post|post clear|status|routine list|routine show|icon",
+      "maintenance decision open|maintenance decision approve|maintenance decision reject|maintenance decision list|maintenance recover|maintenance on|maintenance off|role show|maintenance status|repo list|drive read|drive write|round show|report show|task list|task show|ask bind|ask show|post|post clear|status|routine list|routine show|icon",
     ],
     [
       rpcPolicies,
       "retryObligation|adopt|newCaptain|continueCrew|reopenBrowser|routineAction|saveRoutine",
       "resolveAsk|shipReady|dismiss|finishSteps|itemImageResult",
-      "maintenanceStatus|answerMaintenance|setLadder|setHidden|seeNote|moveSteps|defer|setIcon|ladders|captains|hiddenCaptains|homeProjects|asks|notes|crew|crewRoster|tasks|activeTasks|drive|needsYou|crewOf|adoptOptions|icons|captainIcons|routines|routinePresets|routineRuns|shipReview|shipTaskTitle",
+      "linearProblem|maintenanceStatus|answerMaintenance|setLadder|setHidden|seeNote|moveSteps|defer|setIcon|ladders|captains|hiddenCaptains|homeProjects|asks|notes|crew|crewRoster|tasks|activeTasks|drive|needsYou|crewOf|adoptOptions|icons|captainIcons|routines|routinePresets|routineRuns|shipReview|shipTaskTitle",
     ],
   ] as const;
   await store.guarded("freeze", async () =>
@@ -36,8 +36,6 @@ test("every CLI and RPC entry has an explicit maintenance policy", async () => {
   const calls = {
     "maintenance drop-comment": ["a1"],
     "role set": ["implement", "--permission-mode", "auto"],
-    "role import": [],
-    "role rollback": [],
     new: ["--name", "Other", "--repo", "Sample"],
     archive: [],
     "switch-model": [],
@@ -100,7 +98,7 @@ test("operator decisions bind the entire scope and survive reload without touchi
   const expiresAt = host.now() + 60000;
   const args = ["--incident", "INC-1", "--head", head, "--expires", String(expiresAt), "--action"];
   const open = (action: string) => run([...cmd, "open", "--json", ...args, action]);
-  expect((await open("rollback")).stderr).toContain("off");
+  expect((await open("resume-cutover")).stderr).toContain("off");
   await as(["maintenance", "on"]);
   expect((await as(["post", "Blocked", "--kind", "blocker"])).exitCode).toBe(0);
   const rows = (table: string) =>
@@ -111,7 +109,7 @@ test("operator decisions bind the entire scope and survive reload without touchi
   const snapshot = () =>
     ["asks", "notes", "issue_verdicts", "write_intents", "cutover_state"].map(rows);
   const before = snapshot();
-  for (const a of ["review", "ship", "rollback and ship"])
+  for (const a of ["review", "ship", "rollback", "resume-cutover and ship"])
     expect((await open(a)).exitCode).not.toBe(0);
   expect(rows("maintenance_decisions")).toHaveLength(0);
   const { id } = JSON.parse((await open("resume-cutover")).stdout);
@@ -151,7 +149,7 @@ test("operator decisions bind the entire scope and survive reload without touchi
   expect(snapshot()).toEqual(before);
 });
 
-test("expiry, rollback closure and incomplete migration fail closed", async () => {
+test("expiry and a running recovery fail closed", async () => {
   const { host, run, as, rpc } = await captainSession();
   await as(["maintenance", "on"]);
   const expiresAt = host.now() + 1000;
@@ -174,27 +172,19 @@ test("expiry, rollback closure and incomplete migration fail closed", async () =
     const { id, head, incident } = JSON.parse((await open(action)).stdout);
     return { id, head, incident, action, expiresAt };
   };
-  const rollback = await scope("rollback");
+  const rejected = await scope("resume-cutover");
   const resume = await scope("resume-cutover");
-  host.server.store.cutover.close();
   await host.reload();
-  expect((await open("rollback")).stderr).toContain("closed");
-  await expect(rpc("answerMaintenance", { ...rollback, answer: "approved" })).rejects.toThrow(
-    /closed/,
-  );
-  await rpc("answerMaintenance", { ...rollback, answer: "rejected" });
-  expect(host.server.store.cutover.state().rollback_closed_at).not.toBeNull();
+  await rpc("answerMaintenance", { ...rejected, answer: "rejected" });
   host.setNow(expiresAt + 1);
   for (const answer of ["approved", "rejected"])
     await expect(rpc("answerMaintenance", { ...resume, answer })).rejects.toThrow(/expired/);
   expect(await rpc("maintenanceStatus")).toMatchObject({
-    rollback: "closed",
     decisions: [{ state: "expired" }, { state: "rejected" }],
   });
-  const off = async () => expect((await as(["maintenance", "off"])).stderr).toContain("incomplete");
-  await host.server.store.cutover.exclusive(off);
-  host.database().exec("UPDATE cutover_state SET phase='applying'");
-  await off();
+  const off = async () =>
+    expect((await as(["maintenance", "off"])).stderr).toContain("in progress");
+  await host.server.store.recovery.exclusive(off);
   expect(host.server.store.maintenance().enabled).toBe(true);
   expect(
     host
@@ -218,7 +208,7 @@ test("a second freeze cannot revive an interrupted operator decision", async () 
         "--incident",
         "INC",
         "--action",
-        "rollback",
+        "resume-cutover",
         "--head",
         head,
         "--expires",
@@ -243,7 +233,7 @@ test("a second freeze cannot revive an interrupted operator decision", async () 
     rpc("answerMaintenance", {
       id,
       incident: "INC",
-      action: "rollback",
+      action: "resume-cutover",
       head,
       expiresAt,
       answer: "approved",

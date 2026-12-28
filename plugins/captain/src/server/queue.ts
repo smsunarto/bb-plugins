@@ -90,9 +90,8 @@ export function readCrewSnapshot(
     try {
       const rows = await deps.issues.read(
         listed.map((t) => t.id),
-        undefined,
-        undefined,
         captainId,
+        undefined,
         deniedProjects,
       );
       return { rows, error: null };
@@ -360,7 +359,7 @@ export async function crewRead(
         member.rows[0]?.task.key ?? null,
         sessions.get(member.thread.id),
         needing,
-        deps.store.native ? member.rows[0]?.task.id : undefined,
+        member.rows[0]?.task.id,
       );
       return session ?? [];
     }),
@@ -497,7 +496,7 @@ async function collectTaskSessions(
       if (only !== null && !(task && only.has(task.key))) return false;
       return (
         (only === null && crewState(m, now) === "blocked") ||
-        (task !== undefined && needing.has(deps.store.taskRef(task)))
+        (task !== undefined && needing.has(task.id))
       );
     })
     .map((member) => member.thread.id);

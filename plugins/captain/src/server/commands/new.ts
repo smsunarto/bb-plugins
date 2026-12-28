@@ -4,22 +4,14 @@ import { join } from "node:path";
 import { CAPTAIN_NAME_MAX, CAPTAINS_TAG } from "../../contract/rpc.ts";
 import { markPersonFacing } from "../audience.ts";
 import { readCallerFile, refuseCrew } from "../caller.ts";
-import { tasksBlocker } from "../crew.ts";
+import { linearProblem, tasksBlocker } from "../crew.ts";
 import { DRIVE_FILES } from "../drive.ts";
 import { withCaptainLock } from "../deadline.ts";
 import { refuse, Refusal, render, type Blocker } from "../output.ts";
 import type { Repo } from "../store.ts";
-import {
-  applyLink,
-  isBlocker,
-  planTasksLink,
-  resolveBbProject,
-  type BbProject,
-  type LinkPlan,
-} from "../repos.ts";
+import { resolveBbProject, type BbProject } from "../repos.ts";
 import { setPushLevel } from "../push.ts";
-import { V1_PRESETS } from "../roles.ts";
-import { type TasksPreset, TasksError, type TasksProject } from "../tasks-client.ts";
+import { TasksError } from "../tasks-client.ts";
 import { ensureStorageRoot, JSON_OPTION, type CommandDeps } from "./deps.ts";
 import { refreshIcon } from "../icon.ts";
 import {
@@ -45,9 +37,8 @@ export type StartedCaptain = {
   name: string;
   homeProjectId: string;
   repos: Repo[];
-  presetsCreated: string[];
   warnings: string[];
-  /** Links and presets made, and the warnings, as `new` prints them. */
+  /** The warnings, as `new` prints them. */
   notes: string[];
 };
 
@@ -70,16 +61,14 @@ type Plan = {
   hostId: string;
   storageRoot: string;
   prompt: string;
-  nativeRepos: Repo[];
-  links: { project: BbProject; plan: LinkPlan }[];
-  presets: TasksPreset[];
+  repos: Repo[];
   /** `projects.list` as the plan read it, reused for the folder sync. */
   projects: readonly ProjectWithSources[];
 };
 
 export function newCommand(deps: CommandDeps) {
   return cliCommand({
-    summary: "Start a Captain thread on the bb server's machine, with its Drive and presets",
+    summary: "Start a Captain thread on the bb server's machine, with its Drive",
     options: {
       ...bindingOptions,
       name: {
@@ -184,34 +173,17 @@ async function plan(
       reason: "the bb server's machine has no thread storage yet",
       fix: "bb host list",
     });
-  const tasksProjects = deps.native
-    ? ([] as TasksProject[])
-    : await tasksRead(() => deps.tasks.listProjects(), blockers);
-  const presets =
-    deps.native || tasksProjects === null
-      ? deps.native
-        ? ([] as TasksPreset[])
-        : null
-      : await tasksRead(
-          async () =>
-            deps.store.roleExecution().importedAt === null ? deps.tasks.listPresets() : [],
-          blockers,
-        );
   const bbProjects = args.repos.length === 0 ? [] : await deps.bb.sdk.projects.list();
   const projects = resolveUniqueProjects(args.repos, bbProjects, blockers);
-  const links = deps.native ? [] : planLinks(projects, tasksProjects, blockers);
-  const nativeRepos = await planNative(deps, args, projects, blockers);
+  const repos = await planRepos(deps, args, projects, blockers);
   const prompt = await readPlanPrompt(deps, args, name, blockers);
-  if (blockers.length > 0 || primaryHostId === null || storageRoot === null || presets === null)
-    return { blockers };
+  if (blockers.length > 0 || primaryHostId === null || storageRoot === null) return { blockers };
   return {
     name,
     hostId: primaryHostId,
     storageRoot,
     prompt,
-    links,
-    nativeRepos,
-    presets,
+    repos,
     projects: bbProjects as ProjectWithSources[],
   };
 }
@@ -226,25 +198,9 @@ async function tasksRead<T>(read: () => Promise<T>, blockers: Blocker[]): Promis
   }
 }
 
-function planLinks(
-  projects: readonly BbProject[],
-  tasksProjects: readonly TasksProject[] | null,
-  blockers: Blocker[],
-) {
-  if (tasksProjects === null) return [];
-  const used = new Set(tasksProjects.map((p) => p.prefix));
-  const links: { project: BbProject; plan: LinkPlan }[] = [];
-  for (const project of projects) {
-    const planned = planTasksLink(project, tasksProjects, undefined, used);
-    if (isBlocker(planned)) blockers.push(planned);
-    else links.push({ project, plan: planned });
-  }
-  return links;
-}
-
 /**
  * Spawn the Captain, or converge the live one with this name, then set up its
- * Drive, push level, GenUI mark and presets. Steps after the spawn warn rather
+ * Drive, push level and GenUI mark. Steps after the spawn warn rather
  * than fail, and each converges on a rerun.
  *
  * A new Captain spawns with its first message held, and that message is sent
@@ -261,12 +217,7 @@ async function apply(deps: CommandDeps, planned: Plan): Promise<StartedCaptain> 
   );
 }
 
-async function finalizeCaptain(
-  deps: CommandDeps,
-  captain: Captain,
-  isNew: boolean,
-  existingPresets: readonly TasksPreset[],
-) {
+async function finalizeCaptain(deps: CommandDeps, captain: Captain, isNew: boolean) {
   const { bb } = deps;
   bb.rpc.experimental_invalidate([CAPTAINS_TAG]);
   refreshIcon(deps, captain.threadId);
@@ -281,13 +232,7 @@ async function finalizeCaptain(
     name: captain.name,
     homeProjectId: captain.homeProjectId,
   });
-  const presets = deps.native
-    ? { created: [], warnings: [] }
-    : await createMissingPresets(deps, existingPresets);
-  return {
-    presetsCreated: presets.created,
-    warnings: [...stepWarnings, ...seeded.warnings, ...presets.warnings],
-  };
+  return [...stepWarnings, ...seeded.warnings];
 }
 
 async function applyTo(
@@ -295,7 +240,6 @@ async function applyTo(
   planned: Plan,
   existing: Captain | null,
 ): Promise<StartedCaptain> {
-  const notes: string[] = [];
   // A rerun keeps the Captain's home: a thread cannot change project, and one started in the
   // shared "Captains" project stays there until bb can move a thread between projects. A new Captain gets its own.
   const home = existing
@@ -308,13 +252,8 @@ async function applyTo(
         }),
       );
   const repos = new Map((existing?.repos ?? []).map((repo) => [repo.bbProjectId, repo]));
-  for (const repo of planned.nativeRepos)
+  for (const repo of planned.repos)
     if (!repos.has(repo.bbProjectId)) repos.set(repo.bbProjectId, repo);
-  for (const { project, plan: link } of planned.links) {
-    const { repo, note } = await applyLink(deps.tasks, project, link);
-    repos.set(repo.bbProjectId, repo);
-    if (note !== null) notes.push(note);
-  }
 
   const threadId = existing?.threadId ?? (await spawnCaptain(deps, planned, home.id));
   const captain = {
@@ -337,11 +276,7 @@ async function applyTo(
       projects: planned.projects,
     })),
   ];
-  const finalized = await finalizeCaptain(deps, captain, existing === null, planned.presets);
-  const warnings = [...setupWarnings, ...finalized.warnings];
-  if (finalized.presetsCreated.length > 0)
-    notes.push(`created presets ${finalized.presetsCreated.join(", ")}`);
-  notes.push(...warnings.map((warning) => `warning: ${warning}`));
+  const warnings = [...setupWarnings, ...(await finalizeCaptain(deps, captain, existing === null))];
 
   return {
     threadId,
@@ -349,9 +284,8 @@ async function applyTo(
     name: planned.name,
     homeProjectId: home.id,
     repos: captain.repos,
-    presetsCreated: finalized.presetsCreated,
     warnings,
-    notes,
+    notes: warnings.map((warning) => `warning: ${warning}`),
   };
 }
 
@@ -420,45 +354,23 @@ function createDriveFiles(deps: CommandDeps, dir: string): string[] {
   return warnings;
 }
 
-/** Presets are global in Tasks with unique names, matched case-insensitively; existing ones are left alone. */
-async function createMissingPresets(deps: CommandDeps, existing: readonly TasksPreset[]) {
-  const names = new Set(existing.map((preset) => preset.name.toLowerCase()));
-  const created: string[] = [];
-  const warnings: string[] = [];
-  for (const spec of V1_PRESETS.filter((preset) => !names.has(preset.name.toLowerCase()))) {
-    try {
-      if (deps.store.roleExecution().importedAt !== null) break;
-      await deps.tasks.createPreset(spec);
-      created.push(spec.name);
-    } catch (error) {
-      warnings.push(`preset ${spec.name} not created: ${(error as Error).message}`);
-    }
-  }
-  return { created, warnings };
-}
-
-async function planNative(
+async function planRepos(
   deps: CommandDeps,
   args: CaptainRequest,
   projects: readonly BbProject[],
   blockers: Blocker[],
 ) {
-  const hasNativeFlags = args.team !== undefined || args.unbound;
-  if (!deps.native) {
-    if (hasNativeFlags)
-      blockers.push({ reason: "native options require v2", fix: "omit --team and --unbound" });
-    return [];
-  }
+  const hasBinding = args.team !== undefined || args.unbound;
   const existing = deps.registry.byName(args.name.trim())?.repos ?? [];
   if (args.team !== undefined && args.repos.length !== 1)
     blockers.push({
       reason: "--team selects a single repo",
       fix: "add others with bb captain repo add",
     });
-  const nativeRepos: Repo[] = [];
+  const repos: Repo[] = [];
   for (const { id } of projects) {
     if (existing.some((r) => r.bbProjectId === id)) {
-      if (hasNativeFlags)
+      if (hasBinding)
         blockers.push({
           reason: "repo already registered",
           fix: `bb captain repo bind ${id} --team <uuid>`,
@@ -466,10 +378,15 @@ async function planNative(
       continue;
     }
     const repo = await tasksRead(
-      () => deps.native!.plan(id, args, [...existing, ...nativeRepos]),
+      () => deps.native.plan(id, args, [...existing, ...repos]),
       blockers,
     );
-    if (repo) nativeRepos.push(repo);
+    if (repo) repos.push(repo);
   }
-  return nativeRepos;
+  // A repo no team was found for starts unbound, unless there is no team at all to bind it to.
+  if (!args.unbound && repos.some((repo) => repo.linearTeamId === null)) {
+    const problem = await linearProblem(deps.client);
+    if (problem !== null) blockers.push(problem);
+  }
+  return repos;
 }

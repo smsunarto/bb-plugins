@@ -2150,8 +2150,6 @@ test.each([390, 1280])(
               "Reconcile held reports before restoring the scheduled recovery workflow. ".repeat(3),
             blocked: "Task writes and frozen RPCs",
             stage: "frozen",
-            rollback: "closed",
-            warning: "Rollback closed",
             operator: "Operator CLI",
             pending: { reports: 0, answers: 0, recoveries: 0, missedSchedules: 0 },
             decisions: [
@@ -2159,7 +2157,7 @@ test.each([390, 1280])(
                 id: crypto.randomUUID(),
                 incident,
                 head: "a".repeat(40),
-                action: "rollback",
+                action: "resume-cutover",
                 expiresAt: Date.now() + 60000,
                 state: "open",
               },

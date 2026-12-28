@@ -18,9 +18,9 @@ import {
   newCaptain,
   parseCliJson as json,
   queuedRow,
+  seedIssueThread,
   seedCrewRole,
   SERVER_HOST,
-  taskCalls,
   writeDrive,
   type CaptainHost,
   type FakeOptions,
@@ -41,7 +41,7 @@ const fail = async (pending: Promise<CliRes>, ...errs: string[]) =>
 
 describe("bb captain new", () => {
   test("spawns a pinned Claude Code Captain on the server's machine and sets up its Drive", async () => {
-    const host = await captainHost({ presets: [{ id: "pr_impl", name: "implement" }] });
+    const host = await captainHost();
     const [threadId, state, name] = (await ok(run(host, NEW_PLUGINS))).stdout
       .trim()
       .split(/\s{2,}/u);
@@ -80,14 +80,9 @@ describe("bb captain new", () => {
     expect(host.pushes).toEqual([
       { method: "threadNotifications.set", input: { threadId, level: "input-only" } },
     ]);
-    // An existing preset is matched case-insensitively and left alone.
-    const created = taskCalls(host, "createPreset");
-    expect(created.map((c) => (c.input as { name: string }).name)).toEqual(["Review"]);
-    // Crew run unattended like their Captain, so their presets skip auto mode's classifier.
-    for (const c of created) expect(c.input).toMatchObject({ permissionMode: "full" });
-    expect(host.tasks.projects).toContainEqual(
-      expect.objectContaining({ prefix: "BBPLUGINS", linkedBbProjectId: "proj_plugins" }),
-    );
+    expect(host.server.store.captain(threadId ?? "")?.repos).toMatchObject([
+      { bbProjectId: "proj_plugins", linearTeamKey: "BBP" },
+    ]);
   });
 
   test("a rerun with a live name converges: no second Captain, Drive kept, repos added, mark restored, held messages untouched", async () => {
@@ -101,10 +96,9 @@ describe("bb captain new", () => {
       ok: true,
       state: "exists",
       repos: [
-        { bbProjectId: "proj_plugins", tasksProjectKey: "BBPLUGINS" },
-        { bbProjectId: "proj_rampage", tasksProjectKey: "RAMPAGE" },
+        { bbProjectId: "proj_plugins", linearTeamKey: "BBP" },
+        { bbProjectId: "proj_rampage", linearTeamKey: "RAMPAGE" },
       ],
-      presetsCreated: [],
     });
     expect(host.sdkCalls("threads.spawn")).toHaveLength(1);
     expect(fs.readFileSync(file, "utf8")).toBe("Ship on Fridays.");
@@ -155,12 +149,13 @@ describe("bb captain new", () => {
     const h1 = await captainHost();
     h1.tasks.down = true;
     const body = json(
-      (await fail(run(h1, ["new", "--name", "Plugins", "--repo", "nope", "--json"]))).stdout,
+      (await fail(run(h1, ["new", "--name", "Plugins", "--repo", "nope,bb-plugins", "--json"])))
+        .stdout,
     );
     expect(body.ok).toBe(false);
     expect(body.blockers.map((b) => b.fix)).toEqual([
-      "bb plugin list; enable it with bb plugin enable scott-tasks",
       "bb project list",
+      expect.stringContaining("connect Linear with bb linear install"),
     ]);
     expect(h1.sdkCalls("threads.spawn")).toHaveLength(0);
     expect(h1.sdkCalls("projects.create")).toHaveLength(0);
@@ -232,75 +227,46 @@ describe("bb captain new", () => {
 
 describe("bb captain repo", () => {
   const repoKeys = (h: CaptainHost, id: string) =>
-    h.server.store.captain(id)?.repos.map((r) => r.tasksProjectKey);
+    h.server.store.captain(id)?.repos.map((r) => r.linearTeamKey);
 
-  test("add links an unlinked Tasks project by key, creates one when absent, and reports existing on rerun", async () => {
-    const s = await captainSession({
-      tasksProjects: [{ id: "tp_ramp", name: "Rampage", prefix: "RAMP", linkedBbProjectId: null }],
-    });
-    await ok(
-      s.as(["repo", "add", "rampage", "--tasks", "ramp"]),
-      "RAMP  added  proj_rampage  rampage\n",
-    );
-    expect(s.host.tasks.projects.find((p) => p.prefix === "RAMP")?.linkedBbProjectId).toBe(
-      "proj_rampage",
-    );
-    await ok(s.as(["repo", "add", "rampage"]), "RAMP  exists  proj_rampage  rampage\n");
-    expect(repoKeys(s.host, s.captainId)).toEqual(["BBPLUGINS", "RAMP"]);
+  test("add binds the repo's Linear team, reports existing on rerun, and takes --unbound", async () => {
+    const s = await captainSession();
+    await ok(s.as(["repo", "add", "rampage"]), "proj_rampage  added  RAMPAGE\n");
+    await ok(s.as(["repo", "add", "proj_rampage"]), "proj_rampage  exists  RAMPAGE\n");
+    expect(repoKeys(s.host, s.captainId)).toEqual(["BBP", "RAMPAGE"]);
 
-    const fresh = await captainSession();
-    expect((await fresh.asJson(["repo", "add", "proj_rampage"])).json.results[0]).toMatchObject({
-      id: "RAMPAGE",
-      state: "added",
-      bbProjectId: "proj_rampage",
-    });
-    expect(fresh.host.tasks.projects).toContainEqual(
-      expect.objectContaining({ prefix: "RAMPAGE", linkedBbProjectId: "proj_rampage" }),
-    );
+    const unbound = await captainSession();
+    await ok(unbound.as(["repo", "add", "rampage", "--unbound"]), "proj_rampage  added  unbound\n");
+    expect(repoKeys(unbound.host, unbound.captainId)).toEqual(["BBP", null]);
   });
 
-  test("remove drops a repo by its Tasks key, converges on a rerun, and keeps the last repo", async () => {
+  test("remove drops a repo by its team key, converges on a rerun, and may empty the list", async () => {
     const { host, captainId, as } = await captainSession({
       captainArgs: ["--name", "Plugins", "--repo", "bb-plugins,rampage"],
     });
-    await ok(as(["repo", "remove", "rampage"]), "RAMPAGE  removed  proj_rampage\n");
+    await ok(as(["repo", "remove", "rampage"]), "proj_rampage  removed  RAMPAGE\n");
     await ok(
       as(["repo", "remove", "RAMPAGE"]),
       "RAMPAGE  absent  not one of this Captain's repos\n",
     );
-    await fail(as(["repo", "remove", "bb-plugins"]), "BBPLUGINS is this Captain's only repo");
-    expect(repoKeys(host, captainId)).toEqual(["BBPLUGINS"]);
+    await ok(as(["repo", "remove", "bb-plugins"]), "proj_plugins  removed  BBP\n");
+    expect(repoKeys(host, captainId)).toEqual([]);
   });
 
-  test.each([
-    [
-      "add refuses a key linked to another bb project and names the fix",
-      "proj_elsewhere",
-      ["repo", "add", "rampage", "--tasks", "RAMP"],
-      false,
-      {
-        fix: expect.stringContaining("bb tasks project update RAMP --link-bb-project proj_rampage"),
-      },
-    ],
-    [
-      "refuses a caller that is not a Captain",
-      null,
-      ["repo", "add", "rampage"],
-      true,
-      {
-        reason: "thr_other is not a Captain",
-        fix: "run it in the Captain thread, or from your terminal with --captain <thread-id>",
-      },
-    ],
-  ] as const)("%s", async (_name, linked, argv, asOther, blocker) => {
-    const tasksProjects = linked
-      ? [{ id: "tp_ramp", name: "Rampage", prefix: "RAMP", linkedBbProjectId: linked }]
-      : undefined;
-    const s = await captainSession(tasksProjects ? { tasksProjects } : {});
-    if (asOther) s.host.addThread({ id: "thr_other" });
-    const { result, json: body } = await s.asJson([...argv], asOther ? "thr_other" : s.captainId);
+  test("add refuses a caller that is not a Captain", async () => {
+    const s = await captainSession();
+    s.host.addThread({ id: "thr_other" });
+    const { result, json: body } = await s.asJson(["repo", "add", "rampage"], "thr_other");
     expect(result.exitCode).toBe(1);
-    expect(body).toMatchObject({ ok: false, blockers: [blocker] });
+    expect(body).toMatchObject({
+      ok: false,
+      blockers: [
+        {
+          reason: "thr_other is not a Captain",
+          fix: "run it in the Captain thread, or from your terminal with --captain <thread-id>",
+        },
+      ],
+    });
     expect(s.host.server.store.captain(s.captainId)?.repos).toHaveLength(1);
   });
 });
@@ -602,7 +568,7 @@ describe("bb captain routine", () => {
 
   test("a report delivered during a queue read stays pending", async () => {
     const { host, as, run, dispatch, captainId, addRoutine, fire } = await routineCli();
-    const key = "BBPLUGINS-1";
+    const key = "BBP-1";
     host.addTask(key);
     const crew = await dispatch(key);
     const report = (body: string) => run(["report", key, "--body", "Final: " + body], crew);
@@ -638,10 +604,14 @@ describe("bb captain routine", () => {
 
   test("a multi-task tell reads the routine queue only once", async () => {
     const { host, as, dispatch, addRoutine, fire, captainId } = await routineCli();
-    const first = host.addTask("BBPLUGINS-1");
-    const second = host.addTask("BBPLUGINS-2");
+    const first = host.addTask("BBP-1");
+    const second = host.addTask("BBP-2");
     const crew = await dispatch(first.key);
-    host.attach(second.id, crew, "Implement");
+    seedIssueThread(host.server.store, captainId, {
+      threadId: crew,
+      taskId: second.id,
+      taskKey: second.key,
+    });
     host.busy.add(captainId);
     await addRoutine("Quiet", "--cron", "0 9 * * *");
     await fire("r1", [...host.automations.rows.values()][0]!.id);

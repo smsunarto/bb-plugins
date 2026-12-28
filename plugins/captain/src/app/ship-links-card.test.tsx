@@ -10,7 +10,7 @@ const { banner } = await A.loadCaptainSlots();
 const CAPTAIN_PROJECT = "proj_captain_home";
 /** The project of the pane beside the Captain's, which a link must never use. */
 const context = { projectId: "proj_other_split", threadId: CAPTAIN };
-const TASK_PAGE = "/plugins/scott-tasks/tasks/task/BBP-185";
+const TASK_PAGE = A.issueUrl("BBP-185");
 const LINEAR = "https://linear.app/acme/issue/NEW-185";
 const BASE_PR = {
   ...A.makeShipSummary().pr!,
@@ -75,7 +75,7 @@ describe("an opened ship question's links", () => {
     // reviewed commits'.
     fireEvent.click(task);
     U.clickBtn(slot, "View diff");
-    U.openUrls(slot, TASK_PAGE, COMPARE);
+    U.openUrls(slot, A.issueAppUrl("BBP-185"), COMPARE);
   });
 
   test("a PR that Source Control cannot name keeps the same link to GitHub", async () => {
@@ -134,7 +134,7 @@ describe("an update's link", () => {
   });
 
   test.each([
-    ["BBP-185", {}, TASK_PAGE, "Open BBP-185 in Tasks"],
+    ["BBP-185", {}, TASK_PAGE, A.issueTitle("BBP-185")],
     ["NEW-185", { taskUrl: LINEAR }, LINEAR, "Open NEW-185 in Linear app (Ctrl-click for web)"],
   ])("opens %s until its message is known, and names where", async (task, own, href, title) => {
     const slot = await openNote({ task, ...own });

@@ -7,14 +7,11 @@ const [A, B, C, OTHER] = ["thr_a", "thr_b", "thr_c", "thr_other"] as const;
 const TASK = "issue-1";
 
 // Rounds that switch-model left on a former Captain id before it moved them.
-describe.each([
-  { native: false, column: "task_id" },
-  { native: true, column: "linear_issue_id" },
-])("stranded rounds keyed by $column", ({ native, column }) => {
+describe("stranded rounds", () => {
   function stranded(predecessors: [owner: string, former: string][]) {
     const { bb, harness } = createFakePluginHost({ pluginId: "captain" });
     onTestFinished(() => harness.lifecycle.dispose());
-    const load = () => openStore(bb, native);
+    const load = () => openStore(bb);
     const store = load();
     const db = bb.storage.database();
     for (const pair of predecessors)
@@ -43,7 +40,7 @@ describe.each([
     save(A, ["x1"], { taskId: "issue-2" });
     save(OTHER, ["o1"]);
     const before = content();
-    expect(before[0]).toMatchObject({ [column]: TASK });
+    expect(before[0]).toMatchObject({ linear_issue_id: TASK });
     const store = load();
     expect(content()).toEqual(before);
     expect(placed()).toEqual([

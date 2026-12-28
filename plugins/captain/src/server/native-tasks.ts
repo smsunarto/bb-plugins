@@ -31,9 +31,6 @@ function one(options: Scope[]) {
 const sameTeam = (s: Scope, team: { organizationId?: string | null; teamId?: string | null }) =>
   s.repo.linearTeamId === team.teamId && s.repo.linearOrganizationId === team.organizationId;
 
-const noPresets = async () => [];
-const disabled = async () => pause("legacy provisioning unavailable in v2");
-
 // Incomplete link evidence may enrich local rows but never remove them.
 async function readLinksOnce(
   client: TasksClientV2,
@@ -362,7 +359,6 @@ async function readNativeCrew(
             liveStatus: r.liveStatus,
             attachedAt: r.attachedAt,
             updatedAt: r.updatedAt,
-            lastNotifyingComment: null,
             presetName: r.presetName ?? "",
             task: remember(scope, r.task),
             parentTask: r.parentTask ? remember(scope, r.parentTask) : null,
@@ -390,10 +386,6 @@ async function readNativeCrew(
 type WriteKeys =
   | "recoverWrites"
   | "reserveAskComment"
-  | "listPresets"
-  | "createPreset"
-  | "createProject"
-  | "linkProject"
   | "createTask"
   | "setTaskDelegate"
   | "updateTaskStatus"
@@ -502,8 +494,6 @@ function readMethods(
   { scopes, byId, localScope, target, lookupScope }: ScopeCtx,
 ): Omit<TasksClient, "forCaptain" | WriteKeys> {
   const { client, bindings, store, snapshots, remember, rows } = shared;
-  const nativeCrew: NonNullable<TasksClient["nativeCrew"]> = (ids, signal, denied) =>
-    readNativeCrew(shared, scopes(), ids, signal, denied);
   const byProject = (id: string) => one(scopes().filter((s) => projectId(s) === id));
   const captainRepos = (id: string) => store.captain(id)?.repos ?? [];
 
@@ -561,7 +551,6 @@ function readMethods(
         native: s,
         name: s.repo.bbProjectId,
         prefix: s.repo.linearTeamKey!,
-        linkedBbProjectId: null,
       })),
     async getTaskByKey(taskKey) {
       const { old, excluded, destination } = checkLegacyKey(store, taskKey);
@@ -691,8 +680,7 @@ function readMethods(
           attachments: files.filter((a) => a.commentId === c.id),
         }));
     },
-    nativeCrew,
-    crewSnapshot: async (threadIds, _since, signal) => (await nativeCrew(threadIds, signal)).rows,
+    nativeCrew: (ids, signal, denied) => readNativeCrew(shared, scopes(), ids, signal, denied),
   };
 }
 
@@ -710,7 +698,6 @@ function writeMethods(
         const { organizationId, teamId } = await bindings.validate(scope);
         const delegate = desired(taskId);
         const args = contract.updateTask.input.parse({ organizationId, teamId, taskId, delegate });
-        store.cutover.close();
         const r = await client.updateTask(args, signal);
         if (delegate === desired(taskId)) return remember(scope, unwrap(r).task);
         if (!r.ok && r.error.outcome !== "unknown") unwrap(r);
@@ -730,10 +717,6 @@ function writeMethods(
         author,
       );
     },
-    listPresets: noPresets,
-    createPreset: disabled,
-    createProject: disabled,
-    linkProject: disabled,
     async createTask(input) {
       const scope = one(scopes().filter((s) => projectId(s) === input.projectId));
       const { organizationId, teamId } = await bindings.validate(scope);
@@ -755,7 +738,6 @@ function writeMethods(
       const scope = await byId(taskId);
       const { organizationId, teamId } = await bindings.validate(scope);
       if (delegate !== desired(taskId)) return;
-      store.cutover.close();
       const args = contract.updateTask.input.parse({ organizationId, teamId, taskId, delegate });
       const r = await client.updateTask(args, signal);
       if (r.ok ? delegate !== desired(taskId) : r.error.outcome === "unknown") {
@@ -776,7 +758,6 @@ function writeMethods(
           mapRevision: t.mapRevision,
           expectedStateId: t.task.stateId,
         });
-        store.cutover.close();
         const r = await client.updateTask(args);
         if (r.ok && delegating && delegation.delegate !== desired(taskId))
           return reconcileDelegate(t.scope, taskId);
@@ -793,7 +774,6 @@ function writeMethods(
     async attachThread({ taskId, ...fields }, signal) {
       const { id, detail } = await target(taskId);
       if (await hasThread(detail, fields.threadId, signal)) return;
-      store.cutover.close();
       const r = await client.taskThreadsAttach(
         contract.taskThreadsAttach.input.parse({ ...id, ...fields }),
         signal,
@@ -811,7 +791,6 @@ function writeMethods(
       );
       if (duplicate) pause("ambiguous thread attachment");
       if (!link) return;
-      store.cutover.close();
       const r = await client.taskThreadsDetach({
         ...id,
         threadId: link.threadId,

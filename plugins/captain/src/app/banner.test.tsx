@@ -127,7 +127,7 @@ function mockScrollTop(el: HTMLElement) {
 }
 
 const inv = (s: Slot, tag = asksTag(CAPTAIN)) => s.behavior.experimental_invalidateRpc([tag]);
-const taskHref = (k: string) => `/plugins/scott-tasks/tasks/task/${k}`;
+const taskHref = A.issueUrl;
 const taskRow = (
   key: string,
   title: string,
@@ -1519,15 +1519,15 @@ test("with no open ask, in-progress and in-review tasks replace All clear and op
   const { slot, tab, list } = await renderList(activeTasksFixture);
   expect(slot.queryByText("All clear")).toBeNull();
   expect(tab.textContent).toBe("Running3");
-  // Each row says how far along its task is; what its crew does now is in the tooltip.
+  // Each row says how far along its task is; what its crew does now is in its description.
   U.hasText(U.link(list, /BBP-155/u), "Direct-ship script follow-ups", "Merge");
   U.hasText(U.link(list, /BBP-158/u), "Ship asks show reviewable work", "Review");
   U.hasText(U.link(list, /BBP-162/u), "Captain banner mobile layout", "Build");
   U.noText(list, "Ready", "Working", "Reviewing", "BBP-170");
-  expect(U.link(list, /BBP-158/u).title).toContain("Review running");
+  expect(U.link(list, /BBP-158/u).title).toBe(A.issueTitle("BBP-158"));
   expect(U.attr(U.link(list, /BBP-158/u), "aria-description")).toBe("Review running");
 
-  // Task link opens the task in Tasks; crew button opens the crew thread.
+  // Task link opens the task in Linear; crew button opens the crew thread.
   expect(U.attr(U.link(slot, /BBP-162/u), "href")).toBe(taskHref("BBP-162"));
   U.clickBtn(slot, /open BBP-162's Implement thread/u);
   U.toThread(slot, "thr_impl_162", { split: true });
@@ -1624,18 +1624,13 @@ test("rows with no PR, a direct ship, or not yet waiting on ship show no PR link
     expect(U.attr(row, "href")).toBe(urls[i]);
     fireEvent.click(row);
   });
-  U.openUrls(slot, ...urls);
+  U.openUrls(slot, DIRECT_COMPARE_HREF, ...keys.slice(1).map(A.issueAppUrl));
 });
 
 test("waiting-on-ship row keeps focus when its change link arrives, and its tooltip names the change", async () => {
   let changeLink: CaptainTaskItem["sourceControl"];
   const { slot } = renderTasks(() => [
-    waitingOnShip(
-      "BBP-321",
-      changeLink === undefined
-        ? {}
-        : { sourceControl: changeLink, taskUrl: "https://linear.app/example/issue/BBP-321" },
-    ),
+    waitingOnShip("BBP-321", changeLink === undefined ? {} : { sourceControl: changeLink }),
   ]);
   const row = await slot.findByRole("link", { name: /BBP-321/u });
   expect(U.attr(row, "href")).toBe(taskHref("BBP-321"));
@@ -1647,7 +1642,7 @@ test("waiting-on-ship row keeps focus when its change link arrives, and its tool
   await waitFor(() => expect(U.attr(row, "href")).toBe(PR_CHANGE_HREF));
   expect(U.link(slot, /BBP-321/u)).toBe(row);
   U.focused(row);
-  expect(row.title).not.toMatch(/Open BBP-321 in (Linear|Tasks)/u);
+  expect(row.title).not.toMatch(/Open BBP-321 in Linear/u);
   expect(row.title).toContain("Source Control");
 });
 
@@ -1822,9 +1817,8 @@ test("active tasks preserve server order; a stopped one says what stopped it, an
   ] as const;
   for (const [key, shown, full] of said) {
     const row = U.link(list, new RegExp(key, "u"));
-    // The short status shows; the full wording stays in its tooltip and description.
+    // The short status shows; the full wording stays in its description.
     expect(row.textContent, key).toMatch(new RegExp(`${key}${shown}$`, "u"));
-    expect(row.title, key).toContain(full);
     expect(U.attr(row, "aria-description"), key).toBe(full);
   }
   U.clickBtn(slot, "Working: open BBP-202's Implement thread");
@@ -1994,7 +1988,7 @@ test("a Running row shows its crew's clock alone, the whole title and state in i
   // Whether it fits on one line is measured in Chromium: oneline-layout.test.tsx.
   const title = within(list).getByText(long);
   expect([title.title, title.classList.contains("truncate")]).toEqual([long, true]);
-  expect(U.link(list, /GAMESTUDIO-37/u).title).toContain(`GAMESTUDIO-37 ${long}\nWaiting on ship`);
+  expect(U.link(list, /GAMESTUDIO-37/u).title).toBe(A.issueTitle("GAMESTUDIO-37"));
   const ship = U.btn(list, "Ready: open GAMESTUDIO-37's Implement thread");
   expect(ship.textContent).toBe("");
   expect(ship.title).toMatch(/^Ready: open GAMESTUDIO-37's Implement thread · Waiting on ship/u);
@@ -2180,7 +2174,7 @@ test.each(["Approve", "Reject"])(
     const scope = {
       id: crypto.randomUUID(),
       incident: "INC-123",
-      action: "rollback",
+      action: "resume-cutover",
       head: "a".repeat(40),
       expiresAt: Date.now() + 60000,
     };
@@ -2195,8 +2189,6 @@ test.each(["Approve", "Reject"])(
           reason: "Cutover paused",
           blocked: "Task mutations",
           stage: "frozen",
-          rollback: "local-unclosed",
-          warning: "Check external Linear safety",
           operator: "Use blocker",
           pending: { reports: 0, answers: 0, recoveries: 0, missedSchedules: 0 },
           decisions: [{ ...scope, state: "open" }],
@@ -2211,8 +2203,6 @@ test.each(["Approve", "Reject"])(
       "Cutover paused",
       "frozen",
       "Task mutations",
-      "local-unclosed",
-      "Check external Linear safety",
       scope.head,
       scope.incident,
       new Date(scope.expiresAt).toISOString(),
@@ -2239,8 +2229,6 @@ test("maintenance polling pauses while hidden or disconnected and refreshes on r
       reason: "Maintenance",
       blocked: "Task writes",
       stage: "frozen",
-      rollback: "closed",
-      warning: "Closed",
       operator: "Operator CLI",
       pending: { reports: 0, answers: 0, recoveries: 0, missedSchedules: 0 },
       decisions: [],
@@ -2284,16 +2272,14 @@ test("maintenance polling pauses while hidden or disconnected and refreshes on r
   }
 });
 
-test.each([null, "https://linear.app/example/issue/BBP-321", undefined])(
+test.each([null, "https://linear.app/example/issue/BBP-321"])(
   "queue task destination %s without an active task",
   async (taskUrl) => {
     const { slot } = A.renderCaptainBanner(banner, {
-      asks: [A.makeAsk({ task: "BBP-321", ...(taskUrl === undefined ? {} : { taskUrl }) })],
+      asks: [A.makeAsk({ task: "BBP-321", taskUrl })],
     });
     const meta = await U.findId(slot, "captain-meta");
     U.hasText(meta, "BBP-321");
-    expect(meta.querySelector("a")?.getAttribute("href") ?? null).toBe(
-      taskUrl === undefined ? taskHref("BBP-321") : taskUrl,
-    );
+    expect(meta.querySelector("a")?.getAttribute("href") ?? null).toBe(taskUrl);
   },
 );

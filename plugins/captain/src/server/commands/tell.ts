@@ -220,7 +220,7 @@ export function tellCommand(deps: CommandDeps) {
             const task = member.rows[0]?.task;
             // Hold the same lock as round writers until the delivered seed is saved.
             return await (task && shouldReview(rule, member)
-              ? deps.taskGuard(deps.store.taskRef(task), send)
+              ? deps.taskGuard(task.id, send)
               : send());
           } catch (error) {
             if (chosen.length === 1) throw error;

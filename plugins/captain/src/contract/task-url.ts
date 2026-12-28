@@ -12,20 +12,13 @@ export function linearUrl(value: string | null | undefined): string | null {
   return url && url.hostname === "linear.app" && url.pathname !== "/" ? value : null;
 }
 
-export function taskDetailUrl(key: string) {
-  return "/plugins/scott-tasks/tasks/task/" + encodeURIComponent(key);
-}
-export const taskHref = z
-  .string()
-  .refine(
-    (value) => /^\/plugins\/scott-tasks\/[^\s\\]+$/u.test(value) || linearUrl(value) !== null,
-  );
-export const taskUrlField = taskHref.nullable().optional();
+export const taskHref = z.string().refine((value) => linearUrl(value) !== null);
+/**
+ * A task's page in Linear. Null when it has none to open: a card saved before
+ * Captain kept tasks in Linear still names a page of the old local Tasks.
+ */
+export const taskUrlField = taskHref.nullable().optional().catch(null);
 
-// Older v1 payloads omit this field. Native producers always send explicit null for missing links.
-export function taskLink(key: string, href: string | null | undefined) {
-  return href === undefined ? taskDetailUrl(key) : (taskHref.safeParse(href).data ?? null);
-}
-export function openTitle(key: string, href: string) {
-  return `Open ${key} in ${linearUrl(href) ? "Linear" : "Tasks"}`;
-}
+/** Where a task key links to, or null to show it as plain text. */
+export const taskLink = (_key: string, href: string | null | undefined) => linearUrl(href);
+export const openTitle = (key: string, _href: string) => `Open ${key} in Linear`;

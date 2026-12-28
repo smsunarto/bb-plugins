@@ -9,9 +9,9 @@ import { captainSession, pendingInteraction } from "../../test/test-host.ts";
 async function retiredHost() {
   const session = await captainSession({
     tasks: [
-      { key: "BBPLUGINS-1", title: "Render PR images" },
-      { key: "BBPLUGINS-2", title: "Split the sidebar" },
-      { key: "BBPLUGINS-3", title: "Old rung" },
+      { key: "BBP-1", title: "Render PR images" },
+      { key: "BBP-2", title: "Split the sidebar" },
+      { key: "BBP-3", title: "Old rung" },
     ],
   });
   const db = () => session.host.bb.storage.database();
@@ -49,14 +49,14 @@ describe("a retired Plan role in stored data", () => {
   test("status, check, banner, backfill and ladders treat stored Plan records as no role", async () => {
     const { host, captainId, as, asJson, rpc, db, planThread, expectTwoCleanPasses } =
       await retiredHost();
-    const planned = await planThread("BBPLUGINS-2", "Plan");
-    const rung = await planThread("BBPLUGINS-3", "Captain Plan · 2");
+    const planned = await planThread("BBP-2", "Plan");
+    const rung = await planThread("BBP-3", "Captain Plan · 2");
     host.addThread({ id: "thr_failed", status: "error", parentThreadId: captainId });
     db()
       .prepare(
         `INSERT INTO fallbacks (failed_thread_id, captain_id, task_id, task_key, role, from_rung,
            from_label, to_rung, to_label, base_branch, skipped, created_at)
-         VALUES ('thr_failed', ?, 'task_x', 'BBPLUGINS-2', 'plan', 1, 'claude-code x high', 2,
+         VALUES ('thr_failed', ?, 'task_x', 'BBP-2', 'plan', 1, 'claude-code x high', 2,
            'codex y high', NULL, '[]', 1)`,
       )
       .run(captainId);
@@ -74,8 +74,8 @@ describe("a retired Plan role in stored data", () => {
     const status = await as(["status", "--all"]);
     expect(status.exitCode).toBe(0);
     for (const [id, key] of [
-      [planned, "BBPLUGINS-2"],
-      [rung, "BBPLUGINS-3"],
+      [planned, "BBP-2"],
+      [rung, "BBP-3"],
     ] as const) {
       expect(line(status.stdout, id)).toContain(key);
       expect(line(status.stdout, id)).not.toContain("Plan");
@@ -94,7 +94,7 @@ describe("a retired Plan role in stored data", () => {
       expect.objectContaining({
         kind: "blocked",
         threadId: planned,
-        task: "BBPLUGINS-2",
+        task: "BBP-2",
         role: null,
       }),
     );
@@ -122,7 +122,7 @@ describe("a retired Plan role in stored data", () => {
 
     // dispatch --role Plan is refused and points to Implement.
     const spawnsBefore = host.harness.inspection.sdk.callsTo("threads.spawn").length;
-    const refused = await asJson(["dispatch", "BBPLUGINS-1", "--role", "Plan"]);
+    const refused = await asJson(["dispatch", "BBP-1", "--role", "Plan"]);
     expect(refused.result.exitCode).toBe(1);
     expect(refused.json.blockers).toEqual([
       {
@@ -138,7 +138,7 @@ describe("a retired Plan role in stored data", () => {
     ["plan attachment without row", true],
   ] as const)("%s: gets no role contract while dispatch is pending", async (_label, deleteRow) => {
     const { host, captainId, as, db, planThread, resolveConfig } = await retiredHost();
-    const planned = await planThread("BBPLUGINS-2", "Plan");
+    const planned = await planThread("BBP-2", "Plan");
     if (deleteRow) db().prepare("DELETE FROM crew_roles WHERE thread_id = ?").run(planned);
     const sessions: (string | null | undefined)[] = [];
     host.spawn.onSpawn = async () => {
@@ -146,7 +146,7 @@ describe("a retired Plan role in stored data", () => {
         (await resolveConfig({ thread: { id: planned, parentThreadId: captainId } })).instructions,
       );
     };
-    expect((await as(["dispatch", "BBPLUGINS-1", "--role", "Implement"])).exitCode).toBe(0);
+    expect((await as(["dispatch", "BBP-1", "--role", "Implement"])).exitCode).toBe(0);
     expect(sessions).toHaveLength(1);
     expect(sessions[0]).not.toContain("# Role:");
   });

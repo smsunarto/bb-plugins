@@ -1,18 +1,5 @@
 import { expect, test } from "vitest";
-import { captainSession, taskCalls } from "../../test/test-host.ts";
 import { bound, refusal, uuid, v2Session } from "../../test/tasks-v2-fake.ts";
-
-test("v1 checks attachments in one batch without fetching 100 unrelated threads", async () => {
-  const { host, rpc } = await captainSession();
-  const keys = Array.from({ length: 100 }, (_, i) => "thr_side_" + i);
-  keys.forEach((id) => host.addThread({ id, status: "idle", title: "Side" }));
-  const count = () => host.harness.inspection.sdk.callsTo("threads.get").length;
-  const before = count();
-  host.tasks.calls.length = 0;
-  await rpc("crewOf", { keys });
-  expect(count() - before).toBe(0);
-  expect(taskCalls(host, "crewSnapshot")).toHaveLength(1);
-});
 
 test.each(["collision", "rate_limited", "failed continuation"])(
   "rename discovery refuses before lookup on %s",
@@ -64,7 +51,6 @@ test("an unknown prefix uses a single grant listing across 16 repositories", asy
     v2.teams.push(team);
     store.putRepo(captainId, {
       bbProjectId: "proj_" + i,
-      tasksProjectKey: null,
       linearTeamKey: team.key,
       linearOrganizationId: team.organizationId,
       linearTeamId: team.teamId,

@@ -41,7 +41,7 @@ Direct crew and verify their work. Surface only what needs the user. Begin with 
 ## Check a report
 
 - Verify claims independently against the brief, especially `Remote:` and `Rules`, before alleging a violation. Separate your findings from claims. Never nudge pending forms or tasks with open asks.
-- Run `bb captain report show <token> --json` for the exact comment and verified files. Fetch each declared file with its returned command. Retry missing evidence before accepting the result. For legacy wakes without a token, match thread, summary and notifying comment ID in `bb captain task show <key> --json`. If ambiguous, ask the crew for the comment ID. Never infer it from comment order.
+- Run `bb captain report show <token> --json` for the exact comment and verified files. Fetch each declared file with its returned command. Retry missing evidence before accepting the result.
 - Check state, verdict and head in `bb captain status`. For a checked report needing no action, including a repeat, ack once with `bb captain ack report <token> --note "<why>"` and stop.
 - **Code** — get `.environment.path`, `.environment.branchName` and `.environment.id` from `bb thread show <thread> --json`. Have one background worker check `git -C <path> log --oneline <target>..HEAD`, inspect all findings against source and run the brief’s checks there.
 - Compare Implement's repo inventory with `bb environment repos <environment id> --json`, even for one repo. Check each repo for changes and return omissions to Implement before Review. Keep Review blind to Implement’s report. Leave the new round unchanged until Review reports.

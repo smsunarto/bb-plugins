@@ -58,14 +58,11 @@ function MaintenanceBanner() {
           </p>
           <p data-captain-prose="">Blocked: {d.blocked}</p>
           <p data-captain-prose="">Recovery: {d.stage}</p>
-          <p data-captain-prose="">
-            Rollback: {d.rollback}. {d.warning}
-          </p>
           <p data-captain-prose="">{d.operator}</p>
           {d.decisions
             .filter((row) => row.state === "open" || row.state === "expired")
             .map((row) => (
-              <DecisionControls key={row.id} row={row} closed={d.rollback === "closed"} />
+              <DecisionControls key={row.id} row={row} />
             ))}
         </>
       )}
@@ -73,13 +70,7 @@ function MaintenanceBanner() {
   );
 }
 
-function DecisionControls({
-  row,
-  closed,
-}: {
-  row: import("../contract/rpc.ts").RecoveryDecision;
-  closed: boolean;
-}) {
+function DecisionControls({ row }: { row: import("../contract/rpc.ts").RecoveryDecision }) {
   const mutation = useCaptainMutation("answerMaintenance");
   const [message, setMessage] = useState("");
   const [locked, setLocked] = useState(false);
@@ -88,8 +79,7 @@ function DecisionControls({
     const timer = setTimeout(() => setExpired(true), Math.max(0, row.expiresAt - Date.now()));
     return () => clearTimeout(timer);
   }, [row.expiresAt]);
-  const blocked = closed && row.action === "rollback";
-  const expiry = `${expired || row.state === "expired" ? "Expired" : "Expires"} ${new Date(row.expiresAt).toISOString()}${blocked ? " · Rollback closed" : ""}`;
+  const expiry = `${expired || row.state === "expired" ? "Expired" : "Expires"} ${new Date(row.expiresAt).toISOString()}`;
   async function answer(choice: "approved" | "rejected") {
     setLocked(true);
     setMessage("Recording…");
@@ -121,9 +111,7 @@ function DecisionControls({
             key={choice}
             variant="outline"
             className="min-h-11 min-w-11 truncate"
-            disabled={
-              locked || expired || row.state === "expired" || (blocked && choice === "approved")
-            }
+            disabled={locked || expired || row.state === "expired"}
             onClick={() => void answer(choice)}
           >
             {choice === "approved" ? "Approve" : "Reject"}

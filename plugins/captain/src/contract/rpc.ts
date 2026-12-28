@@ -361,13 +361,15 @@ const captainTasksOutput = z
 export const recoveryScope = z
   .object({
     incident: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/u),
-    action: z.enum(["resume-cutover", "rollback"]),
+    action: z.enum(["resume-cutover"]),
     head: z.string().regex(/^[a-f0-9]{40}$/u),
     expiresAt: z.number().int().positive().max(8640000000000000),
   })
   .strict();
 export const recoveryAnswer = recoveryScope.extend({
   id: z.string().uuid(),
+  /** The stored decision's own action, matched against its row. */
+  action: z.string(),
   answer: z.enum(["approved", "rejected"]),
 });
 export type RecoveryAnswer = z.infer<typeof recoveryAnswer>;
@@ -379,8 +381,6 @@ const maintenanceStatusSchema = z.object({
   blocked: z.string(),
   operator: z.string(),
   stage: z.string(),
-  rollback: z.enum(["closed", "local-unclosed"]),
-  warning: z.string(),
   pending: z.object({
     reports: z.number(),
     answers: z.number(),
@@ -390,6 +390,8 @@ const maintenanceStatusSchema = z.object({
   decisions: z.array(
     recoveryScope.extend({
       id: z.string(),
+      /** Any text: a stored decision may name an action Captain no longer has. */
+      action: z.string(),
       state: z.enum(["open", "approved", "rejected", "cancelled", "expired"]),
     }),
   ),
@@ -409,6 +411,11 @@ export const captainContract = defineRpcContract({
       })
       .strict(),
     output: z.boolean(),
+  },
+  /** What keeps Captain from its tasks in Linear and how to fix it; null while connected. */
+  linearProblem: {
+    input: noInput,
+    output: z.object({ reason: z.string(), fix: z.string() }).strict().nullable(),
   },
   ladders: {
     input: noInput,

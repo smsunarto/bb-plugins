@@ -839,7 +839,7 @@ async function removeCaptain(c: Ctx, captainId: string): Promise<void> {
 
 async function rescheduleRoutine(c: Ctx, routineId: string, known?: ReadonlySet<string>) {
   const routine = c.store.routine(routineId);
-  // During cutover only switchSchedules knows which targets must stay paused.
+  // During a model switch only switchSchedules knows which targets must stay paused.
   if (
     !routine ||
     c.store.isMoving(routine.captainId) ||

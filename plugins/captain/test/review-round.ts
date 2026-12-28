@@ -7,7 +7,7 @@ import {
   writeDrive,
   SERVER_HOST,
 } from "./test-host.ts";
-export const key = "BBPLUGINS-1",
+export const key = "BBP-1",
   H1 = "a".repeat(40),
   H2 = "c".repeat(40);
 export const checks = { checkEvidence: ["Captain ran tests against the reviewed head"] };
@@ -59,7 +59,7 @@ export async function setup(remote = "yes", stack?: "standalone" | "implement") 
   writeDrive(
     host,
     captainId,
-    "repos/BBPLUGINS.md",
+    "repos/BBP.md",
     "Repo: " + (remote === "direct ship" ? "smsunarto/a" : "org/a"),
   );
   if (remote === "none") {

@@ -1,6 +1,7 @@
 import { problem } from "./native-snapshots.ts";
-import { projectId as nativeProjectId } from "./native-bindings.ts";
-import { repoKey } from "./store/captains.ts";
+import { projectId as nativeProjectId, unwrap } from "./native-bindings.ts";
+import type { TasksClientV2 } from "./tasks-v2.ts";
+import { contract } from "./tasks-v2-contract.ts";
 import { z } from "zod";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import type { CrewState } from "../contract/rpc.ts";
@@ -19,7 +20,7 @@ import {
 } from "./stopped.ts";
 import { Refusal, refuseWith, type Blocker } from "./output.ts";
 import type { Captain } from "./registry.ts";
-import { parseDispatchRoles, parseRole, ROLE_SPECS, roleOfPreset, type Role } from "./roles.ts";
+import { parseDispatchRoles, parseRole, ROLE_SPECS, type Role } from "./roles.ts";
 import { NOTICE, type CrewRole, type CrewRule } from "./store.ts";
 import type { CrewRow } from "./issues.ts";
 import { TasksError, tasksFor, type TasksTask } from "./tasks-client.ts";
@@ -92,18 +93,18 @@ export function memoOnce<T>(read: () => Promise<T>): () => Promise<T> {
   return () => (once ??= read());
 }
 
-/** Find the Captain repo whose Tasks project prefix matches `taskKey`. */
+/** The Captain repo a task belongs to: by its project, else by the team its key names. */
 export const findCaptainRepo = (
   captain: Pick<Captain, "repos" | "threadId">,
   taskKey: string,
   projectId?: string,
 ) => {
-  if (projectId && captain.repos.some((r) => r.linearTeamId))
+  if (projectId)
     return captain.repos.find(
       (repo) => nativeProjectId({ captainId: captain.threadId, repo }) === projectId,
     );
-  const matches = captain.repos.filter((entry) => repoKey(entry) === taskPrefix(taskKey));
-  return matches.length > 1 && matches[0]?.linearTeamId ? undefined : matches[0];
+  const matches = captain.repos.filter((entry) => entry.linearTeamKey === taskPrefix(taskKey));
+  return matches.length > 1 ? undefined : matches[0];
 };
 
 export type CrewThread = {
@@ -112,7 +113,7 @@ export type CrewThread = {
   crewRole: CrewRole | null;
   /** The thread's own `pluginMetadata.crew` binding, when stamped by spawn or adoption. */
   meta: CrewMetadata | null;
-  /** The row's role, else metadata's role, else the role the attached preset names. */
+  /** The row's role, else metadata's role. */
   role: Role | null;
   /** The thread's task attachments, latest first. */
   rows: CrewRow[];
@@ -263,16 +264,13 @@ export function joinCrew(
     );
     const crewRole = roles.get(thread.id) ?? null;
     const stamp = metaByThread.get(thread.id);
-    const meta = deps.store.native
-      ? stamp?.issueId && stamp.issueKey
+    // A stamp without an issue names a task from before Linear, which this crew no longer works.
+    const meta =
+      stamp?.issueId && stamp.issueKey
         ? { ...stamp, taskId: stamp.issueId, taskKey: stamp.issueKey }
-        : null
-      : (stamp ?? null);
-    const preset = own[0]?.presetName;
+        : null;
     const due = crewRole?.reportDueSince ?? null;
-    const fallbackRole = roles.has(thread.id)
-      ? null
-      : (meta?.role ?? (deps.store.native || preset === undefined ? null : roleOfPreset(preset)));
+    const fallbackRole = roles.has(thread.id) ? null : (meta?.role ?? null);
     return {
       thread,
       crewRole,
@@ -294,7 +292,7 @@ export async function readCrew(
   const threads = await listCrew(deps.bb, captainId, signal);
   const ids = threads.map((thread) => thread.id);
   const [rows, metaByThread] = await Promise.all([
-    deps.issues.read(ids, undefined, signal, captainId),
+    deps.issues.read(ids, captainId, signal),
     listCrewMetadata(deps.bb, captainId, ids, signal),
   ]);
   return joinCrew(deps, threads, rows, metaByThread);
@@ -333,7 +331,9 @@ export function crewOnTask(
     .sort((a, b) => b.row.attachedAt.localeCompare(a.row.attachedAt));
 }
 
-export const TASKS_FIX = "bb plugin list; enable it with bb plugin enable scott-tasks";
+/** How to connect Captain to Linear, whichever part is missing. */
+export const LINEAR_FIX =
+  "connect Linear with bb linear install (bb linear status shows what is missing), then run bb plugin enable scott-tasks and bb plugin config scott-tasks set backend linear";
 
 function tasksFix(error: TasksError): string {
   if (error.timedOut) return "check whether the operation completed before retrying shortly";
@@ -354,18 +354,42 @@ function tasksFix(error: TasksError): string {
       return "bind the correct Linear team with bb captain repo bind";
     case "invalid_state_map":
       return "fix the Linear team workflow states and retry";
+    case "unavailable":
     case "incompatible":
-      return "run bb plugin reload scott-tasks and bb plugin reload captain";
+      return LINEAR_FIX;
+    case undefined:
+      return "check the repo's Linear team with bb captain repo list, and bind one with bb captain repo bind <project> --team <team>";
     default:
-      return TASKS_FIX;
+      return "retry shortly; bb linear status shows whether Linear answers";
   }
 }
 
 /** A Tasks failure as a blocker, for commands that refuse rather than half-act. */
 export const tasksBlocker = (error: TasksError): Blocker => ({
-  reason: error.message,
+  reason:
+    problem(error) === "unavailable" || problem(error) === "incompatible"
+      ? `Captain keeps tasks in Linear and cannot reach them: ${(error.cause as Error).message}`
+      : error.message,
   fix: tasksFix(error),
 });
+
+/** What keeps Captain from its tasks in Linear and how to fix it, or null when nothing does. */
+export async function linearProblem(client: TasksClientV2): Promise<Blocker | null> {
+  try {
+    const { items } = unwrap(
+      await client.listTeams(contract.listTeams.input.parse({ bbProjectId: "captain", limit: 1 })),
+    );
+    return items.length > 0
+      ? null
+      : {
+          reason: "Captain keeps tasks in Linear, and Linear grants bb no team",
+          fix: "run bb linear install and allow at least one team",
+        };
+  } catch (error) {
+    if (error instanceof TasksError) return tasksBlocker(error);
+    throw error;
+  }
+}
 
 /** Run a Tasks read; a Tasks failure becomes a whole-command refusal. */
 export async function tasksOrRefuse<T>(read: () => Promise<T>): Promise<T> {
@@ -437,18 +461,12 @@ export async function resolveTask(
   const task = await (issue !== undefined ? client.getTask(issue) : client.getTaskByKey(key));
   if (issue !== undefined && (!task || task.id !== issue || (key && task.key !== key)))
     return fail("key and --issue do not match", "use the current identifier");
-  if (task === null) return fail(`no task ${key}`, missingTaskHint(deps.tasks));
+  if (task === null)
+    return fail(`no task ${key}`, "bb captain repo list, then bb tasks list --project <team>");
   if (!allowTransfer && !deps.store.ownsTask(captain.threadId, task.id)) {
     const owner = deps.store.liveCaptains().find((c) => deps.store.ownsTask(c.threadId, task.id));
     if (owner) return { blocker: ownerRoute(owner) };
   }
-  if (deps.tasks.forCaptain) return { task };
-  const keys = captain.repos.map(repoKey);
-  if (!keys.includes(taskPrefix(task.key)))
-    return fail(
-      `${task.key} is not in this Captain's repos (${keys.join(", ")})`,
-      `bb captain repo add <project> --tasks ${taskPrefix(task.key)}`,
-    );
   return { task };
 }
 
@@ -879,10 +897,4 @@ export function describeInteraction(interaction: Interaction): string {
     return `approval: ${payload.subject.kind.replace(/_/gu, " ")}`;
   if (typeof payload.title === "string" && payload.title.trim() !== "") return payload.title.trim();
   return payload.kind.replace(/_/gu, " ");
-}
-
-function missingTaskHint(tasks: CommandDeps["tasks"]) {
-  return tasks.forCaptain
-    ? "bb captain repo list, then bb tasks list --project <team>"
-    : "bb tasks list";
 }

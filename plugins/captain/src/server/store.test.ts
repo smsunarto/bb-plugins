@@ -78,7 +78,7 @@ test("migrations apply once, a second open changes nothing, and rows survive a r
   expect(again.captain(captainId)).toMatchObject({
     name: "Plugins",
     archivedAt: null,
-    repos: [{ bbProjectId: "proj_plugins", tasksProjectKey: "BBPLUGINS" }],
+    repos: [{ bbProjectId: "proj_plugins", linearTeamKey: "BBP" }],
   });
   expect(again.crewRole("thr_crew")).toEqual({ ...role, attachedAt: null });
   // The reloaded plugin rebuilt its registry from data.db: the crew still gets its role.
@@ -166,8 +166,6 @@ describe("Captain storage migration histories", () => {
       expect(upgraded.slice(firstDivergentSlot, firstDivergentSlot + expected.length)).toEqual(
         hashes,
       );
-      const expectPending = (s: Store, tid: string, taskId: string, taskKey: string) =>
-        expect(s.pendingAdoption(tid, "thr_captain")).toEqual({ taskId, taskKey });
       if (deployed !== null) {
         const sent = { at: 2, status: "sent" };
         expect(store.routineRuns("r1")).toMatchObject([sent]);
@@ -180,7 +178,9 @@ describe("Captain storage migration histories", () => {
             head: null,
             verdict: null,
           });
-          expectPending(store, "thr_old", "task_1", "BBP-1");
+          expect(
+            db.prepare("SELECT * FROM pending_adoptions WHERE thread_id = 'thr_old'").get(),
+          ).toMatchObject({ captain_id: "thr_captain", task_id: "task_1", task_key: "BBP-1" });
         }
       }
 
@@ -200,7 +200,10 @@ describe("Captain storage migration histories", () => {
         verdict: "passed",
       });
       expect(reopened.routineTestResult("r1", "arun_new")).toEqual(run);
-      expectPending(reopened, "thr_new", "task_2", "BBP-2");
+      expect(reopened.pendingAdoption("thr_new", "thr_captain")).toEqual({
+        taskId: "task_2",
+        taskKey: "BBP-2",
+      });
       expect(reopened.ownedTaskIds("thr_captain")).toEqual(new Set(["task_3"]));
     },
   );
@@ -224,9 +227,10 @@ describe("Captain storage migration histories", () => {
        VALUES (?, 'thr_captain', 'BBP-1', ?, 'Ship BBP-1', ?, 1, NULL, NULL)`,
     );
     for (const [id, kind, detail] of rows) insert.run(id, kind, detail);
-    const store = openStore(bb);
+    openStore(bb);
+    const saved = db.prepare("SELECT head, verdict FROM asks WHERE id = ?");
     for (const [id, , , head, verdict] of rows)
-      expect(store.ask(id), id).toMatchObject({ head, verdict });
+      expect(saved.get(id), id).toEqual({ head, verdict });
   });
 });
 
@@ -368,16 +372,6 @@ describe("routines", () => {
 });
 
 describe("issue tables", () => {
-  const reportRow = (delivery: { state: string; reason?: string } | null, createdAt = 10) => ({
-    commentId: "c1",
-    threadId: "thr_crew",
-    taskId: "task_1",
-    taskKey: "BBP-1",
-    createdAt,
-    notify: true,
-    delivery,
-  });
-
   const sqliteNames = (db: ReturnType<typeof rawHost>["db"], where: string) =>
     db
       .prepare<[], { name: string }>(`SELECT name FROM sqlite_master WHERE ${where}`)
@@ -403,7 +397,9 @@ describe("issue tables", () => {
     const store = openStore(bb);
     expect(tables()).toEqual(["crew_reports", "issue_threads", "issue_verdicts"]);
     expect(store.crewRole("thr_crew")).toMatchObject({ role: "implement", reportDueSince: 10 });
-    expect(store.ownedTaskIds("thr_captain")).toEqual(new Set(["task_1"]));
+    expect(db.prepare("SELECT task_id, task_key FROM task_owners").all()).toEqual([
+      { task_id: "task_1", task_key: "BBP-1" },
+    ]);
     expect(store.issueThreadsOf(["thr_crew"])).toEqual([]);
     expect(store.verdictsOf(["task_1"])).toEqual(new Map());
     expect(store.latestReports(["thr_crew"])).toEqual([]);
@@ -431,7 +427,15 @@ describe("issue tables", () => {
     };
     store.bindIssueThread(binding);
     store.putVerdict(verdict, 30);
-    store.mirrorReport(reportRow({ state: "pending" }, 40), 41);
+    store.postReport({
+      threadId: "thr_crew",
+      taskId: "task_1",
+      taskKey: "BBP-1",
+      commentId: "c1",
+      firstLine: "Final: done",
+      createdAt: 40,
+      wake: { captainId: "thr_captain", text: "wake" },
+    });
 
     const reopened = openStore(bb);
     expect(reopened.issueThreadsOf(["thr_crew"])).toEqual([{ ...binding, bbProjectId: null }]);
@@ -439,25 +443,12 @@ describe("issue tables", () => {
     expect(reopened.latestReports(["thr_crew"])).toMatchObject([
       {
         commentId: "c1",
-        firstLine: null,
+        firstLine: "Final: done",
         notify: true,
         createdAt: 40,
         delivery: { state: "pending" },
       },
     ]);
-  });
-
-  test("a report's delivery transitions from null to pending and never moves back from delivered or undeliverable", () => {
-    const store = openStore(rawHost().bb);
-    const delivery = () => store.latestReports(["thr_crew"])[0]?.delivery;
-    store.mirrorReport(reportRow(null), 1);
-    store.mirrorReport(reportRow({ state: "pending" }), 2);
-    expect(delivery()).toEqual({ state: "pending" });
-    store.mirrorReport(reportRow({ state: "undeliverable", reason: "gave up" }), 3);
-    expect(delivery()).toEqual({ state: "undeliverable", reason: "gave up" });
-    store.mirrorReport(reportRow({ state: "pending" }), 4);
-    expect(delivery()).toEqual({ state: "undeliverable", reason: "gave up" });
-    expect(store.latestReports(["thr_crew"])).toHaveLength(1);
   });
 
   test("every SELECT the store prepares on the issue tables plans with no table scan and no temp b-tree", () => {
@@ -492,21 +483,22 @@ test("migration 55 preserves repo order, folders and legacy keys and constrains 
   const { bb, db } = rawHost(55);
   db.exec(`
     INSERT INTO captains(thread_id,name,home_project_id,created_at) VALUES ('thr_c','C','home',0),('thr_d','D','other',1);
-    INSERT INTO captain_repos(rowid,captain_id,bb_project_id,tasks_project_key,folder_path,folder_source_id) VALUES (8,'thr_c','a','BBPLUGINS','/a','src'),(3,'thr_c','z','Z',NULL,NULL);
+    INSERT INTO captain_repos(rowid,captain_id,bb_project_id,tasks_project_key,folder_path,folder_source_id) VALUES (8,'thr_c','a','BBP','/a','src'),(3,'thr_c','z','Z',NULL,NULL);
   `);
-  const store = openStore(bb, true);
-  expect(store.allCaptains().map((c) => c.repos.map((r) => r.tasksProjectKey))).toEqual([
-    ["Z", "BBPLUGINS"],
+  const store = openStore(bb);
+  expect(store.allCaptains().map((c) => c.repos.map((r) => r.bbProjectId))).toEqual([
+    ["z", "a"],
     [],
   ]);
-  expect(db.prepare("SELECT rowid FROM captain_repos ORDER BY rowid").all()).toEqual([
-    { rowid: 3 },
-    { rowid: 8 },
+  expect(
+    db.prepare("SELECT rowid, tasks_project_key AS key FROM captain_repos ORDER BY rowid").all(),
+  ).toEqual([
+    { rowid: 3, key: "Z" },
+    { rowid: 8, key: "BBP" },
   ]);
   expect(store.repoFolder("thr_c", "a")).toEqual({ path: "/a", sourceId: "src" });
   const repo = {
     bbProjectId: "new",
-    tasksProjectKey: null,
     linearOrganizationId: "org",
     linearTeamId: "team",
     linearTeamKey: "BBP",
@@ -520,7 +512,7 @@ test("migration 55 preserves repo order, folders and legacy keys and constrains 
   expect(store.captain("thr_d")?.repos).toEqual([repo]);
 });
 
-test("56 preserves report high water, pending adoptions, fallback holds and legacy upserts; 57 keeps null provenance", () => {
+test("56 preserves report high water, pending adoptions, and fallback holds; 57 keeps null provenance", () => {
   const { bb, db } = rawHost(56);
   db.exec(`INSERT INTO crew_reports(id,thread_id,task_id,task_key,notify,created_at) VALUES(3,'thr_a','old','A-1',1,1),(88,'thr_a','old','A-1',1,1);
  DELETE FROM crew_reports WHERE id=88;
@@ -531,13 +523,19 @@ test("56 preserves report high water, pending adoptions, fallback holds and lega
  ALTER TABLE fallbacks ADD COLUMN held_checked_at INTEGER;
  ALTER TABLE fallbacks ADD COLUMN hold_released INTEGER NOT NULL DEFAULT 0;
  INSERT INTO fallbacks(failed_thread_id,captain_id,task_id,task_key,role,from_rung,from_label,skipped,created_at,held_seq,held_checked_at,hold_released) VALUES('thr_a','thr_c','old','A-1','review',1,'x','[]',1,5,6,1);`);
-  const v1 = openStore(bb);
-  expect(v1.pendingAdoption("thr_a", "thr_c")).toEqual({ taskId: null, taskKey: "A-1" });
-  expect(v1.heldFallbacks(["thr_a"])).toMatchObject([
-    { bbProjectId: null, heldSeq: 5, heldCheckedAt: 6, holdReleased: true },
+  const store = openStore(bb);
+  expect(db.prepare("SELECT task_id, task_key FROM pending_adoptions").all()).toEqual([
+    { task_id: null, task_key: "A-1" },
   ]);
-  expect(v1.reportsOfTask("old")).toMatchObject([{ id: 3 }]);
-  const posted = v1.postReport({
+  expect(
+    db
+      .prepare("SELECT bb_project_id, held_seq, held_checked_at, hold_released FROM fallbacks")
+      .all(),
+  ).toEqual([{ bb_project_id: null, held_seq: 5, held_checked_at: 6, hold_released: 1 }]);
+  expect(db.prepare("SELECT id, task_id FROM crew_reports").all()).toEqual([
+    { id: 3, task_id: "old" },
+  ]);
+  const posted = store.postReport({
     threadId: "thr_a",
     taskId: "old",
     taskKey: "A-1",
@@ -566,24 +564,20 @@ test("56 preserves report high water, pending adoptions, fallback holds and lega
   expect(s57.db.prepare("SELECT * FROM captain_comments").all()).toEqual([]);
 });
 
-test.each([false, true])(
-  "ownership checks use the composite covering index (native %s)",
-  (native) => {
-    const { bb, db } = rawHost();
-    const store = openStore(bb, native);
-    seedTaskOwner(store, "A", "issue", "BBP-1");
-    const prepare = vi.spyOn(db, "prepare");
-    expect(store.ownsTask("A", "issue")).toBe(true);
-    expect(store.ownsTask("B", "issue")).toBe(false);
-    expect(store.ownsTask("A", "other")).toBe(false);
-    const sql = prepare.mock.calls[0]![0];
-    prepare.mockRestore();
-    const column = native ? "linear_issue_id" : "task_id";
-    const plan = db
-      .prepare<unknown[], { detail: string }>(`EXPLAIN QUERY PLAN ${sql}`)
-      .all("A", "issue");
-    expect(plan[0]?.detail).toContain(
-      `USING COVERING INDEX task_owners_${column} (captain_id=? AND ${column}=?)`,
-    );
-  },
-);
+test("ownership checks use the composite covering index", () => {
+  const { bb, db } = rawHost();
+  const store = openStore(bb);
+  seedTaskOwner(store, "A", "issue", "BBP-1");
+  const prepare = vi.spyOn(db, "prepare");
+  expect(store.ownsTask("A", "issue")).toBe(true);
+  expect(store.ownsTask("B", "issue")).toBe(false);
+  expect(store.ownsTask("A", "other")).toBe(false);
+  const sql = prepare.mock.calls[0]![0];
+  prepare.mockRestore();
+  const plan = db
+    .prepare<unknown[], { detail: string }>(`EXPLAIN QUERY PLAN ${sql}`)
+    .all("A", "issue");
+  expect(plan[0]?.detail).toContain(
+    "USING COVERING INDEX task_owners_linear_issue_id (captain_id=? AND linear_issue_id=?)",
+  );
+});

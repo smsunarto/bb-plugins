@@ -147,7 +147,6 @@ export function nativeWrites(
     };
     const send = async () => {
       const delegate = "task" in p && (await client.supports("delegate-app", signal));
-      store.cutover.close();
       bindings.current(scope);
       const result =
         "task" in p

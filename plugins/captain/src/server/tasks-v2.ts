@@ -1,13 +1,7 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { httpStatus, sleep } from "./deadline.ts";
-import {
-  createTasksClient,
-  TASKS_DEADLINE_MS,
-  TASKS_PLUGIN_ID,
-  TasksError,
-  type TasksClient,
-} from "./tasks-client.ts";
+import { TASKS_DEADLINE_MS, TASKS_PLUGIN_ID, TasksError } from "./tasks-client.ts";
 import {
   capabilities,
   type optionalCapabilities,
@@ -20,6 +14,7 @@ import {
 } from "./tasks-v2-contract.ts";
 
 type Host = Pick<BbPluginApi, "sdk">;
+type Wire = { bb: Host; deadlineMs: number };
 type Methods = { [M in Method]: (input: Input<M>, signal?: AbortSignal) => Promise<Result<M>> };
 export type TasksClientV2 = Methods & {
   supports: (
@@ -44,6 +39,15 @@ function failed(code: Code, message: string, unknown = false, cause?: unknown): 
   });
   return result;
 }
+
+const NOT_RUNNING = "the Tasks plugin (scott-tasks) is not running";
+
+/** bb refused the call itself: the plugin is not installed, or it is disabled or failed to start. */
+const pluginGone = (cause: unknown) =>
+  typeof cause === "object" &&
+  cause !== null &&
+  "code" in cause &&
+  (cause.code === "plugin_not_found" || cause.code === "plugin_not_running");
 
 function isMissingRpc(result: Failure): boolean {
   const raw =
@@ -143,10 +147,15 @@ function transportCode(timedOut: boolean, aborted: boolean, write: boolean): Cod
   return write ? "unknown_outcome" : "unavailable";
 }
 
-async function send(bb: Host, method: Method, input: Input<Method>, outer: AbortSignal) {
+async function send(
+  { bb, deadlineMs }: Wire,
+  method: Method,
+  input: Input<Method>,
+  outer: AbortSignal,
+) {
   const { output, write } = contract[method];
   const deadline = new AbortController();
-  const timer = setTimeout(() => deadline.abort(), TASKS_DEADLINE_MS);
+  const timer = setTimeout(() => deadline.abort(), deadlineMs);
   const signal = AbortSignal.any([outer, deadline.signal]);
   let onAbort = () => {};
   let submitted = false;
@@ -186,21 +195,27 @@ async function send(bb: Host, method: Method, input: Input<Method>, outer: Abort
       return result;
     const delay = retryAfterMs + 50 + Math.floor(Math.random() * 100);
     // Reserve at least half the shared deadline for the second read.
-    if (Date.now() - start + delay > TASKS_DEADLINE_MS / 2) return result;
+    if (Date.now() - start + delay > deadlineMs / 2) return result;
     await sleep(delay, signal);
     signal.throwIfAborted();
     return await attempt();
   } catch (cause) {
     const code = transportCode(deadline.signal.aborted, signal.aborted, write);
-    return failed(code, method + " failed: " + code, write && submitted, cause);
+    const message = pluginGone(cause) ? NOT_RUNNING : method + " failed: " + code;
+    return failed(code, message, write && submitted, cause);
   } finally {
     clearTimeout(timer);
     signal.removeEventListener("abort", onAbort);
   }
 }
 
-// One instance per mode lifetime. Invalidate on reconnect, reload or mode change.
-function nativeClient(bb: Host): TasksClientV2 {
+/** The typed `scott-tasks` client. One instance per plugin lifetime; invalidate it on reload. */
+export function selectTasksClient(
+  bb: Host,
+  _contract: "v2",
+  deadlineMs: number = TASKS_DEADLINE_MS,
+): TasksClientV2 {
+  const wire = { bb, deadlineMs };
   let lifetime = new AbortController();
   let generation: string | undefined;
   let ready = false;
@@ -223,11 +238,11 @@ function nativeClient(bb: Host): TasksClientV2 {
     for (const listen of resetListeners) listen();
   }
   async function negotiate(signal: AbortSignal) {
-    const version = await send(bb, "version", {}, signal);
+    const version = await send(wire, "version", {}, signal);
     if (signal.aborted) return failed("aborted", "Negotiation canceled");
     if (!version.ok) {
       reset(blocked);
-      return version;
+      return isMissingRpc(version) ? failed("unavailable", NOT_RUNNING, false, version) : version;
     }
     advertised = new Set("capabilities" in version ? version.capabilities : []);
     if (
@@ -236,6 +251,8 @@ function nativeClient(bb: Host): TasksClientV2 {
       !capabilities.every((c) => advertised.has(c))
     ) {
       reset(blocked);
+      if ("major" in version && version.major === 1)
+        return failed("incompatible", "the Tasks plugin (scott-tasks) is not set to Linear");
       return failed(
         "incompatible",
         "Require Tasks 2 with " + capabilities.join(", ") + "; observed " + JSON.stringify(version),
@@ -298,7 +315,7 @@ function nativeClient(bb: Host): TasksClientV2 {
     }
   }
   async function dispatch(method: Method, input: Input<Method>, signal: AbortSignal) {
-    const result = await send(bb, method, input, signal);
+    const result = await send(wire, method, input, signal);
     if (signal.aborted)
       return !result.ok && result.error.code === "aborted"
         ? result
@@ -354,14 +371,6 @@ function nativeClient(bb: Host): TasksClientV2 {
       };
     },
   };
-}
-
-export function selectTasksClient(bb: Host, mode?: "v1", deadlineMs?: number): TasksClient;
-export function selectTasksClient(bb: Host, mode: "v2"): TasksClientV2;
-export function selectTasksClient(bb: Host, mode: "v1" | "v2" = "v1", deadlineMs?: number) {
-  if (mode === "v1") return createTasksClient(bb, deadlineMs);
-  if (mode === "v2") return nativeClient(bb);
-  throw new Error("Unsupported Tasks mode");
 }
 
 // Keep the single-page RPC exact. Evidence consumers discard the entire run on a gap.

@@ -86,9 +86,14 @@ test("a link without a title still describes the app and web shortcut", () => {
   expect(slot.getByRole("link").title).toBe("Open in Linear app (Ctrl-click for web)");
 });
 
-test.each([href, "/plugins/scott-tasks/tasks/task/BBP-99", undefined])(
-  "crewless Overview row exposes status for %s",
-  (taskUrl) => {
+// The second is a page of the old local Tasks, which a card saved then still names.
+test.each([
+  [href, true],
+  ["/plugins/scott-tasks/tasks/task/BBP-99", false],
+  [undefined, false],
+])(
+  "crewless Overview row for %s exposes its status, and is a link only to Linear",
+  (taskUrl, linked) => {
     const task = makeTaskItem({
       key: "BBP-99",
       title: "Cache",
@@ -97,9 +102,12 @@ test.each([href, "/plugins/scott-tasks/tasks/task/BBP-99", undefined])(
       taskUrl,
     });
     const slot = renderSlot({ component: () => <TaskRow task={task} /> }, {});
-    const link = slot.getByRole("link", { name: "Cache BBP-99" });
-    expect(link.getAttribute("aria-description")).toBe("In review");
-    expect(link.querySelector('[title="In review"] svg')).toBeTruthy();
-    if (taskUrl) expect(link.title).not.toContain("\n");
+    const row = slot.container.querySelector('[aria-description="In review"]')!;
+    expect(row.textContent).toBe("CacheBBP-99");
+    expect(row.querySelector('[title="In review"] svg')).toBeTruthy();
+    expect(slot.queryAllByRole("link")).toEqual(linked ? [row] : []);
+    expect(row.getAttribute("title")).toBe(
+      linked ? "Open BBP-99 in Linear app (Ctrl-click for web)" : "BBP-99 Cache\nIn review",
+    );
   },
 );

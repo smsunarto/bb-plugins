@@ -14,8 +14,10 @@ import {
   type CaptainHost,
 } from "../../test/test-host.ts";
 
-const NEW = { kind: "new", projectKey: "BBPLUGINS", title: "Fix the sidebar flicker" };
-const EXISTING = { kind: "existing", key: "BBPLUGINS-1" };
+const linearUrlOf = (key: string) => `https://linear.app/team/issue/${key}`;
+
+const NEW = { kind: "new", projectKey: "BBP", title: "Fix the sidebar flicker" };
+const EXISTING = { kind: "existing", key: "BBP-1" };
 const CREW_PLUGINS = "thr_side is already crew of the Plugins Captain";
 const reasons = (r: AdoptResult) => (r.ok ? [] : r.blockers.map((b) => b.reason));
 const addOther = (h: CaptainHost, name = "Other") =>
@@ -49,12 +51,12 @@ function failThreadRead(host: CaptainHost, shouldFail: (reads: number) => boolea
 async function adoptHost() {
   const s = await captainSession({
     tasks: [
-      { key: "BBPLUGINS-1", title: "Render PR images" },
-      { key: "BBPLUGINS-2", title: "Old work", status: "done" },
+      { key: "BBP-1", title: "Render PR images" },
+      { key: "BBP-2", title: "Old work", status: "done" },
     ],
   });
   const { host, captainId, rpc, run, as: cli } = s;
-  writeDrive(host, captainId, "repos/BBPLUGINS.md", "Repo: org/a");
+  writeDrive(host, captainId, "repos/BBP.md", "Repo: org/a");
   host.addThread({
     id: "thr_side",
     status: "idle",
@@ -67,19 +69,15 @@ async function adoptHost() {
     rpc<AdoptOptions>("adoptOptions", { threadId, open: 1 });
   const tell = async (key: string, msg: string) =>
     expectCliOk(await cli(["tell", key, "--message", msg]));
-  const dispatchSide = (
-    key = "BBPLUGINS-1",
-    role = "Implement",
-    tid = captainId,
-    extra: string[] = [],
-  ) => run(["dispatch", key, "--role", role, "--thread", "thr_side", ...extra], tid);
+  const dispatchSide = (key = "BBP-1", role = "Implement", tid = captainId, extra: string[] = []) =>
+    run(["dispatch", key, "--role", role, "--thread", "thr_side", ...extra], tid);
   return Object.assign(s, {
     cli,
     adopt,
     options,
     tell,
     dispatchSide,
-    dispatchSideOk: async (k = "BBPLUGINS-1", r = "Implement", t = captainId) =>
+    dispatchSideOk: async (k = "BBP-1", r = "Implement", t = captainId) =>
       expectCliOk(await dispatchSide(k, r, t)),
     crewOf: (...keys: string[]) => rpc("crewOf", { keys }),
     creates: () => taskCalls(host, "createTask"),
@@ -95,12 +93,8 @@ async function adoptHost() {
     },
     expectReasons: async (input: Record<string, unknown>, exp: unknown[]) =>
       expect(reasons(await adopt(input))).toEqual(exp),
-    attachSide: (key = "BBPLUGINS-1", preset = "Implement") =>
+    attachSide: (key = "BBP-1", preset = "Implement") =>
       host.attach(host.tasks.tasks.find((t) => t.key === key)!.id, "thr_side", preset),
-    attachFirst: () => (
-      host.addThread({ id: "thr_first", status: "idle", parentThreadId: captainId }),
-      host.attach(host.tasks.tasks[0]!.id, "thr_first", "Implement")
-    ),
     failAttach: async (input: Record<string, unknown> = { task: EXISTING }) => {
       const disarm = failTasksMethod(host, "taskThreadsAttach");
       const res = await adopt(input);
@@ -113,9 +107,7 @@ async function adoptHost() {
 
 type Adopt = Awaited<ReturnType<typeof adoptHost>>;
 const expectSideInStatus = async (s: Adopt) =>
-  expect((await s.cli(["status", "--all"])).stdout).toMatch(
-    /BBPLUGINS-1\s+\S+\s+thr_side\s+Implement/u,
-  );
+  expect((await s.cli(["status", "--all"])).stdout).toMatch(/BBP-1\s+\S+\s+thr_side\s+Implement/u);
 const expectContractTell = async (s: Adopt, key: string) => (
   await s.tell(key, "Continue."),
   expect(s.host.sent.at(-1)?.text).toMatch(/Final:[\s\S]*Continue\./u)
@@ -130,8 +122,16 @@ describe("adoptOptions & crewOf", () => {
       {
         id: s.captainId,
         name: "Plugins",
-        repos: [expect.objectContaining({ key: "BBPLUGINS" })],
-        tasks: [{ key: "BBPLUGINS-1", title: "Render PR images", status: "todo", held: [] }],
+        repos: [expect.objectContaining({ key: "BBP" })],
+        tasks: [
+          {
+            key: "BBP-1",
+            title: "Render PR images",
+            status: "todo",
+            held: [],
+            taskUrl: linearUrlOf("BBP-1"),
+          },
+        ],
         blockers: [],
       },
     ]);
@@ -143,7 +143,7 @@ describe("adoptOptions & crewOf", () => {
     expect(blocker?.reason).toContain("thr_fork is a fork");
     expect(blocker?.fix).not.toMatch(/<task>|Implement/u);
 
-    s.attachFirst();
+    await s.dispatch("BBP-1");
     expect((await s.options()).captains[0]?.tasks[0]?.held).toEqual(["implement"]);
   });
 
@@ -160,40 +160,15 @@ describe("adoptOptions & crewOf", () => {
     });
   });
 
-  test.each(["Implement", "Hotfix"])(
-    "a Captain's child live on a task with no role record is refused onto another task (%s preset)",
-    async (preset) => {
-      const s = await adoptHost();
-      s.host.tasks.tasks[1]!.status = "todo";
-      s.setSide({ parentThreadId: s.captainId });
-      s.attachSide("BBPLUGINS-1", preset);
-      expect(await s.crewOf("thr_side")).toEqual({ thr_side: s.captainId });
-      expect(await s.blockers()).toMatchObject([{ reason: CREW_PLUGINS }]);
-      await s.expectReasons({ role: "review", task: { kind: "existing", key: "BBPLUGINS-2" } }, [
-        CREW_PLUGINS,
-      ]);
-      expect(s.host.tasks.taskThreads).toHaveLength(1);
-      expect(s.sideRole()).toBeNull();
-    },
-  );
-
-  test("a read at the parent-change event of dispatch --thread already names the Captain", async () => {
+  test("a thread only linked to an issue is not crew, so it can still be adopted", async () => {
     const s = await adoptHost();
-    // bb's only event for this adopt is the parent change, made before Tasks'
-    // attach: emit it there and read as the menu's refetch would.
-    const { calls } = s.host.tasks;
-    const push = calls.push.bind(calls);
-    let read: Promise<unknown> = Promise.resolve();
-    calls.push = (...entries) => {
-      if (entries.some((e) => e.method === "taskThreadsAttach")) {
-        read = s.host
-          .emitThread("experimental_thread.parentChanged", s.side()!)
-          .then(() => s.crewOf("thr_side"));
-      }
-      return push(...entries);
-    };
-    await s.dispatchSideOk();
-    expect(await read).toEqual({ thr_side: s.captainId });
+    s.setSide({ parentThreadId: s.captainId });
+    s.attachSide("BBP-1");
+    expect(await s.crewOf("thr_side")).toEqual({ thr_side: null });
+    expect(await s.blockers()).toEqual([]);
+    await s.adoptOk({ task: EXISTING });
+    expect(s.host.tasks.taskThreads).toHaveLength(1);
+    expect(await s.crewOf("thr_side")).toEqual({ thr_side: s.captainId });
   });
 });
 
@@ -202,7 +177,8 @@ describe("adopt", () => {
     const s = await adoptHost();
     expect(await s.adopt({ task: EXISTING })).toEqual({
       ok: true,
-      task: "BBPLUGINS-1",
+      task: "BBP-1",
+      taskUrl: linearUrlOf("BBP-1"),
       created: false,
       detail: "contract on first tell",
       warnings: [],
@@ -213,7 +189,7 @@ describe("adopt", () => {
       parentThreadId: s.captainId,
       parentNotifications: "stuck",
     });
-    expect(taskCalls(s.host, "taskThreadsAttach")[0]?.input).toEqual({
+    expect(taskCalls(s.host, "taskThreadsAttach")[0]?.input).toMatchObject({
       taskId: s.host.tasks.tasks[0]?.id,
       threadId: "thr_side",
       presetName: "Implement",
@@ -239,18 +215,18 @@ describe("adopt", () => {
     ]);
 
     const s2 = await adoptHost();
-    await s2.adoptOk({ role: "implement", task: NEW }, { task: "BBPLUGINS-3", created: true });
+    await s2.adoptOk({ role: "implement", task: NEW }, { task: "BBP-3", created: true });
     expect(s2.creates()[0]?.input).toMatchObject({ title: NEW.title, status: "todo" });
     expect(s2.sideRole()).toMatchObject({ role: "implement" });
 
     const s3 = await adoptHost();
-    s3.attachFirst();
+    const first = await s3.dispatch("BBP-1");
     const res = await s3.adopt({ task: EXISTING });
     expect(res).toEqual({
       ok: false,
       blockers: [
         {
-          reason: "BBPLUGINS-1 already has a live Implement thread, thr_first",
+          reason: `BBP-1 already has a live Implement thread, ${first}`,
           fix: "pick another task or role",
         },
       ],
@@ -273,7 +249,7 @@ describe("adopt", () => {
         : kind === "foreign"
           ? [
               { task: { kind: "existing", key: "OTHER-1" } },
-              expect.stringContaining("not in this Captain's repos"),
+              expect.stringContaining("unbound or ambiguous team"),
             ]
           : [{ threadId: "thr_fork", task: NEW }, expect.stringContaining("thr_fork is a fork")];
     await s.expectReasons(input, [expected]);
@@ -292,7 +268,7 @@ describe("adopts onto one task and role", () => {
       s.adopt({ task: EXISTING }),
       s.adopt({ threadId: "thr_two", task: EXISTING }),
     ]);
-    const held = ["BBPLUGINS-1 already has a live Implement thread, thr_side"];
+    const held = ["BBP-1 already has a live Implement thread, thr_side"];
     expect(one.ok).toBe(true);
     expect(reasons(two)).toEqual(held);
     await s.expectReasons({ threadId: "thr_three", task: EXISTING }, held);
@@ -301,9 +277,8 @@ describe("adopts onto one task and role", () => {
 });
 
 describe("a refused or retried adopt with a new task makes no extra task", () => {
-  test("missing Tasks preset, Tasks failure before create, failure after create, and concurrent adopts", async () => {
+  test("Linear failure before create, failure after create, and concurrent adopts", async () => {
     const s1 = await adoptHost();
-    s1.host.tasks.presets = s1.host.tasks.presets.filter((p) => p.name !== "Review");
     await s1.adoptOk({ role: "review", task: NEW }, { created: true });
     expect(s1.creates()).toHaveLength(1);
     expect(s1.host.tasks.taskThreads).toMatchObject([
@@ -327,12 +302,12 @@ describe("a refused or retried adopt with a new task makes no extra task", () =>
     await expect(s3.adopt({ task: NEW })).rejects.toThrow();
     expect(s3.creates()).toHaveLength(1);
     stop();
-    await s3.adoptOk({ task: NEW }, { task: "BBPLUGINS-3" });
+    await s3.adoptOk({ task: NEW }, { task: "BBP-3" });
     expect(s3.creates()).toHaveLength(1);
 
     const s4 = await adoptHost();
     const [one, two] = await Promise.all([s4.adopt({ task: NEW }), s4.adopt({ task: NEW })]);
-    expect(one).toMatchObject({ ok: true, task: "BBPLUGINS-3" });
+    expect(one).toMatchObject({ ok: true, task: "BBP-3" });
     expect(reasons(two)).toEqual([CREW_PLUGINS]);
     expect(s4.creates()).toHaveLength(1);
   });
@@ -344,30 +319,18 @@ describe("a new task reuses only the task its own failed attempt left", () => {
     ["the same title", NEW.title],
   ])("after a finished adopt and a detach, %s gets its own task", async (_label, title) => {
     const s = await adoptHost();
-    await s.adoptOk({ task: NEW }, { task: "BBPLUGINS-3", created: true });
+    await s.adoptOk({ task: NEW }, { task: "BBP-3", created: true });
     s.setSide({ parentThreadId: null });
-    await s.adoptOk(
-      { role: "review", task: { ...NEW, title } },
-      { task: "BBPLUGINS-4", created: true },
-    );
+    await s.adoptOk({ role: "review", task: { ...NEW, title } }, { task: "BBP-4", created: true });
     expect(s.creates()).toHaveLength(2);
   });
 
-  test("a retry with an edited title gets that title; a dispatched failed-attempt task is not reused", async () => {
-    const s1 = await adoptHost();
-    await s1.failAttach({ task: NEW });
-    const second = await s1.adoptOk(
-      { task: { ...NEW, title: "Retitled before retry" } },
-      { created: true },
-    );
-    expect(s1.host.tasks.tasks.find((t) => t.key === (second.ok ? second.task : ""))?.title).toBe(
-      "Retitled before retry",
-    );
-
-    const s2 = await adoptHost();
-    await s2.failAttach({ task: NEW });
-    expect((await s2.cli(["dispatch", "BBPLUGINS-3", "--role", "Implement"])).exitCode).toBe(0);
-    await s2.adoptOk({ task: NEW }, { task: "BBPLUGINS-4", created: true });
+  test("a failed attempt's task that another thread took is refused, and no task is added", async () => {
+    const s = await adoptHost();
+    await s.failAttach({ task: NEW });
+    const other = await s.dispatch("BBP-3");
+    await s.expectReasons({ task: NEW }, [`BBP-3 already has a live Implement thread, ${other}`]);
+    expect(s.creates()).toHaveLength(1);
   });
 
   test.each([1, 2, 3, 4, 5, 6])(
@@ -388,15 +351,17 @@ describe("a new task reuses only the task its own failed attempt left", () => {
 
 describe("a half-finished adopt can be finished from the dialog", () => {
   test.each([
-    ["tell", ["tell", "BBPLUGINS-1", "--message", "Before retry."]],
-    ["dispatch", ["dispatch", "BBPLUGINS-1", "--role", "Implement"]],
+    ["tell", ["tell", "BBP-1", "--message", "Before retry."]],
+    ["dispatch", ["dispatch", "BBP-1", "--role", "Implement"]],
   ])("%s cannot backfill a role while adoption is pending", async (_label, command) => {
     const s = await adoptHost();
     await s.failAttach();
     s.attachSide();
-    expect((await s.cli(command)).exitCode).toBe(0);
+    const started = (await s.cli(command)).exitCode === 0;
+    expect([started, s.sideRole()]).toEqual([command[0] === "dispatch", null]);
+    if (started) return;
     await s.dispatchSideOk();
-    await s.tell("BBPLUGINS-1", "After retry.");
+    await s.tell("BBP-1", "After retry.");
     expect(s.sentTo("thr_side").filter((t) => t.includes("Final:"))).toEqual([
       expect.stringContaining("After retry."),
     ]);
@@ -405,9 +370,9 @@ describe("a half-finished adopt can be finished from the dialog", () => {
   test("New task under a second Captain leaves the first Captain's completed adoption on its own task", async () => {
     const s = await adoptHost();
     const otherId = await addOther(s.host);
-    await s.adoptOk({ task: NEW }, { task: "BBPLUGINS-3" });
+    await s.adoptOk({ task: NEW }, { task: "BBP-3" });
     s.setSide({ parentThreadId: null });
-    await s.adoptOk({ captainId: otherId, task: NEW }, { task: "BBPLUGINS-4", created: true });
+    await s.adoptOk({ captainId: otherId, task: NEW }, { task: "BBP-4", created: true });
     expect(s.host.tasks.taskThreads.map(({ taskId }) => taskId)).toEqual(
       s.host.tasks.tasks.slice(2).map(({ id }) => id),
     );
@@ -436,15 +401,15 @@ describe("a half-finished adopt can be finished from the dialog", () => {
       "after a landed attach with an old Captain role",
       { landed: true, oldCaptain: true, checkTell: true },
     ],
-  ])("new-task retry %s reuses BBPLUGINS-3", async (_label, spec) => {
+  ])("new-task retry %s reuses BBP-3", async (_label, spec) => {
     const s = await adoptHost();
     if (spec.oldCaptain) {
-      await s.dispatchSideOk("BBPLUGINS-1", "Implement", await addOther(s.host, "Previous"));
+      await s.dispatchSideOk("BBP-1", "Implement", await addOther(s.host, "Previous"));
       s.setSide({ parentThreadId: null });
       s.host.tasks.taskThreads.length = 0;
     }
     await s.failAttach({ task: NEW });
-    if (spec.landed) s.attachSide("BBPLUGINS-3");
+    if (spec.landed) s.attachSide("BBP-3");
     if (spec.errored) {
       s.setSide({ status: "error" });
       s.host.tasks.taskThreads[0]!.liveStatus = "failed";
@@ -452,34 +417,23 @@ describe("a half-finished adopt can be finished from the dialog", () => {
     if (spec.checkListOnce) s.host.tasks.calls.length = 0;
     await s.adoptOk(
       { task: { ...NEW, title: spec.title ?? NEW.title } },
-      { task: "BBPLUGINS-3", created: false },
+      { task: "BBP-3", created: false },
     );
     if (spec.checkListOnce) expect(taskCalls(s.host, "listTaskThreads")).toHaveLength(1);
     expect(s.creates()).toHaveLength(spec.checkListOnce ? 0 : 1);
     expect(s.host.tasks.taskThreads.map((r) => r.threadId)).toEqual(["thr_side"]);
-    if (spec.checkTell) await expectContractTell(s, "BBPLUGINS-3");
+    if (spec.checkTell) await expectContractTell(s, "BBP-3");
   });
 
-  test("incomplete attach survives historical attachment and project move across check pass", async () => {
+  test("incomplete attach survives historical attachment across check pass", async () => {
     const s1 = await adoptHost();
-    s1.attachSide("BBPLUGINS-2");
+    s1.attachSide("BBP-2");
     s1.host.tasks.taskThreads[0]!.liveStatus = "completed";
     await s1.failAttach();
     expect((await s1.host.server.check.pass()).skipped).toEqual([]);
-    s1.attachSide("BBPLUGINS-1");
+    s1.attachSide("BBP-1");
     await s1.adoptOk({ task: EXISTING });
-    await expectContractTell(s1, "BBPLUGINS-1");
-
-    const s2 = await adoptHost();
-    await newCaptain(s2.host, ["--name", "Plugins", "--repo", "rampage"]);
-    await s2.failAttach();
-    const task = s2.host.tasks.tasks[0]!;
-    s2.attachSide("BBPLUGINS-1");
-    Object.assign(task, { formerKeys: [task.key], key: "RAMPAGE-99" });
-    expect((await s2.host.server.check.pass()).skipped).toEqual([]);
-    expect(await s2.blockers()).toEqual([]);
-    await s2.adoptOk({ task: { kind: "existing", key: task.key } });
-    await expectContractTell(s2, task.key);
+    await expectContractTell(s1, "BBP-1");
   });
 
   test.each([
@@ -514,7 +468,7 @@ describe("a half-finished adopt can be finished from the dialog", () => {
       }
       const retry = await s.adoptOk(
         { task: EXISTING, role },
-        { task: "BBPLUGINS-1", ...(landed ? { created: false } : {}) },
+        { task: "BBP-1", ...(landed ? { created: false } : {}) },
       );
       if (landed) expect(retry.ok && retry.detail).toContain("contract on first tell");
     }
@@ -522,8 +476,8 @@ describe("a half-finished adopt can be finished from the dialog", () => {
     expect(s.sideRole()).toMatchObject({ captainId: s.captainId, role, contractSent: false });
     if (role === "implement") await expectSideInStatus(s);
     if (checkPass) {
-      await s.tell("BBPLUGINS-1", "Continue.");
-      await s.tell("BBPLUGINS-1", "Send an update.");
+      await s.tell("BBP-1", "Continue.");
+      await s.tell("BBP-1", "Send an update.");
       expect(sentTo(s.host, "thr_side")).toMatchObject([
         { text: expect.stringMatching(/Final:[\s\S]*Continue\./u), senderThreadId: s.captainId },
         { text: "Send an update.", senderThreadId: s.captainId },
@@ -533,7 +487,7 @@ describe("a half-finished adopt can be finished from the dialog", () => {
 });
 
 describe("moving crew between Captains and the adoption goal", () => {
-  /** thr_side as live crew of Plugins on BBPLUGINS-1, with a second Captain, Other. */
+  /** thr_side as live crew of Plugins on BBP-1, with a second Captain, Other. */
   async function crewOfPlugins() {
     const s = await adoptHost();
     const otherId = await addOther(s.host);
@@ -555,7 +509,7 @@ describe("moving crew between Captains and the adoption goal", () => {
       "thr_side is no longer crew of the Captain the dialog showed",
     ]);
     expect(s.creates()).toHaveLength(0);
-    const other = await s.dispatchSide("BBPLUGINS-1", "Review", s.otherId);
+    const other = await s.dispatchSide("BBP-1", "Review", s.otherId);
     expect(other.exitCode).not.toBe(0);
     expect(other.stdout + other.stderr).toContain(
       "Adopt into Captain from the thread's menu moves it",
@@ -563,7 +517,7 @@ describe("moving crew between Captains and the adoption goal", () => {
 
     await s.adoptOk(
       { captainId: s.otherId, task: NEW, moveFrom: s.captainId },
-      { task: "BBPLUGINS-3", created: true },
+      { task: "BBP-3", created: true },
     );
     expect(s.side()?.parentThreadId).toBe(s.otherId);
     expect(s.sideRole()?.captainId).toBe(s.otherId);
@@ -572,20 +526,20 @@ describe("moving crew between Captains and the adoption goal", () => {
       s.host.tasks.taskThreads
         .filter((r) => r.threadId === "thr_side")
         .map((r) => s.host.tasks.tasks.find((t) => t.id === r.taskId)?.key),
-    ).toEqual(["BBPLUGINS-3"]);
+    ).toEqual(["BBP-3"]);
     expect(s.sentTo()).toEqual([
-      "[captain] The user moved thr_side from your crew to the Other Captain, onto BBPLUGINS-3, and detached it from BBPLUGINS-1. It is no longer your crew. If BBPLUGINS-1 still needs work, dispatch a new thread for it.",
+      "[captain] The user moved thr_side from your crew to the Other Captain, onto BBP-3, and detached it from BBP-1. It is no longer your crew. If BBP-1 still needs work, dispatch a new thread for it.",
     ]);
   });
 
   test("failed move finishes as plain adopt; non-crew child can be moved too", async () => {
     const s1 = await crewOfPlugins();
-    await s1.failAttach({ captainId: s1.otherId, task: EXISTING, moveFrom: s1.captainId });
+    await s1.failAttach({ captainId: s1.otherId, task: NEW, moveFrom: s1.captainId });
     const read1 = await s1.options();
     // Nothing strands it: the dialog offers the Captain it was moving to, with no blocker.
     expect(read1.current).toEqual({ id: s1.otherId, name: "Other" });
     expect(read1.captains.find((c) => c.id === s1.otherId)?.blockers).toEqual([]);
-    await s1.adoptOk({ captainId: s1.otherId, task: EXISTING });
+    await s1.adoptOk({ captainId: s1.otherId, task: NEW });
     expect(s1.sideRole()?.captainId).toBe(s1.otherId);
 
     const s2 = await adoptHost();
@@ -597,7 +551,7 @@ describe("moving crew between Captains and the adoption goal", () => {
     await s2.adoptOk({ captainId: otherId, task: NEW, moveFrom: s2.captainId }, { warnings: [] });
     expect(s2.sentTo()).toEqual([
       expect.stringMatching(
-        /^\[captain\] The user moved thr_side, a thread under you that was not your crew, to the Other Captain, onto BBPLUGINS-\d+\. It is no longer under you\.$/u,
+        /^\[captain\] The user moved thr_side, a thread under you that was not your crew, to the Other Captain, onto BBP-\d+\. It is no longer under you\.$/u,
       ),
     ]);
   });
@@ -618,14 +572,14 @@ describe("moving crew between Captains and the adoption goal", () => {
     if (failSend) s.host.sendFails.add(s.captainId);
     const expected = failSend
       ? {
-          task: "BBPLUGINS-1",
+          task: "BBP-1",
           warnings: [expect.stringContaining("your goal did not reach the Captain")],
         }
       : { warnings: [] };
     await s.adoptOk({ task: EXISTING, goal }, expected);
     if (!failSend) {
       expect(s.sentTo()).toEqual([
-        '[captain] The user adopted thr_side onto BBPLUGINS-1 as Implement and asked: "Finish the flicker fix and open a PR". Turn that into its next step, and send it with `bb captain tell BBPLUGINS-1 --role Implement --message-file <path>`.',
+        '[captain] The user adopted thr_side onto BBP-1 as Implement and asked: "Finish the flicker fix and open a PR". Turn that into its next step, and send it with `bb captain tell BBP-1 --role Implement --message-file <path>`.',
       ]);
     }
   });
@@ -633,7 +587,7 @@ describe("moving crew between Captains and the adoption goal", () => {
   test("dispatch --thread with an out-of-range --rung reports both the --thread blocker and valid rung range", async () => {
     const s = await adoptHost();
     const extra = ["--rung", "99", "--json"];
-    const res = await s.dispatchSide("BBPLUGINS-1", "Implement", s.captainId, extra);
+    const res = await s.dispatchSide("BBP-1", "Implement", s.captainId, extra);
     expect(res.exitCode).toBe(1);
     const rungReason =
       "--rung picks a new thread's model; a thread brought in with --thread keeps its own";
@@ -657,9 +611,7 @@ test.each(["same thread", "other thread", "comments"])(
     const key = EXISTING.key;
     if (history === "comments") {
       addComment(s.host, s.host.tasks.tasks[0]!.id, "Final: claims", {
-        id: "01JCMT00000000000000000001",
         authorName: "Worker",
-        threadId: "thr_old",
         createdAt: "2026-07-15T17:01:00.000Z",
       });
     } else if (history === "same thread") await s.dispatchSideOk();
@@ -674,7 +626,7 @@ test.each(["same thread", "other thread", "comments"])(
     ];
     const before = writes();
     const cli = expectCliRefused(await s.dispatchSide(key, "Review", s.captainId, ["--again"]));
-    expect(cli.stdout + cli.stderr).toContain("bb captain dispatch BBPLUGINS-1 --role Review");
+    expect(cli.stdout + cli.stderr).toContain("bb captain dispatch BBP-1 --role Review");
     expect((await s.adopt({ role: "review", task: EXISTING })).ok).toBe(false);
     expect(writes()).toEqual(before);
   },

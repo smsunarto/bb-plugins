@@ -287,15 +287,14 @@ describe("repo folders: moved checkouts, parallel removes, deleted sources", () 
     expect(s.folders()).not.toContain(s.rampage);
   });
 
-  test("8: two repo removes at once run one after the other; the last repo stays", async () => {
+  test("8: two repo removes at once run one after the other", async () => {
     const s = await twoRepoSession();
     const results = await Promise.all(
       ["proj_plugins", "proj_rampage"].map((project) => s.as(["repo", "remove", project])),
     );
-    expect(results.map((each) => each.exitCode).sort()).toEqual([0, 1]);
-    expect(results.map((each) => each.stderr).join("")).toContain("this Captain's only repo");
-    expect(s.host.server.store.captain(s.captainId)?.repos).toHaveLength(1);
-    expect(s.host.server.registry.get(s.captainId)?.repos).toHaveLength(1);
+    expect(results.map((each) => each.exitCode)).toEqual([0, 0]);
+    expect(s.host.server.store.captain(s.captainId)?.repos).toEqual([]);
+    expect(s.host.server.registry.get(s.captainId)?.repos).toEqual([]);
   });
 
   test("14: a folder whose source bb deleted counts as removed", async () => {

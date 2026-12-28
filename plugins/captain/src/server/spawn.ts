@@ -1,12 +1,10 @@
 import { servedCrewContract } from "./served.ts";
 import { dispatchRound, roundSeed, attachReviewer } from "./rounds.ts";
-import { repoKey } from "./store/captains.ts";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import type { LadderRole, Rung } from "../contract/ladder.ts";
 import type { CommandDeps } from "./commands/deps.ts";
 import {
   crewMetadataPayload,
-  crewOnTask,
   findCaptainRepo,
   memoOnce,
   taskPrefix,
@@ -21,7 +19,7 @@ import type { Captain } from "./registry.ts";
 import { ROLE_SPECS, type Role, type RoleExecutionDefaults } from "./roles.ts";
 import { findConnectedSource } from "./rung-checks.ts";
 import { NOTICE, type Repo } from "./store.ts";
-import { delegateTask, TasksError, tasksFor } from "./tasks-client.ts";
+import { delegateTask, tasksFor } from "./tasks-client.ts";
 import type { TasksAttachment, TasksComment, TasksProject, TasksTask } from "./tasks-client.ts";
 import { truncateToWidth } from "./width.ts";
 
@@ -43,13 +41,9 @@ type SpawnDeps = Pick<
 
 export type SpawnEnvironment = Parameters<BbPluginApi["sdk"]["threads"]["spawn"]>[0]["environment"];
 
-export type SpawnErrorCode =
-  | "project_not_linked"
-  | "spawn_target_invalid"
-  | "spawn_failed"
-  | "task_not_found";
+export type SpawnErrorCode = "spawn_target_invalid" | "spawn_failed" | "task_not_found";
 
-/** A crew spawn could not start: unlinked project, bad host/worktree target, or bb refusal. */
+/** A crew spawn could not start: wrong team, bad host/worktree target, or bb refusal. */
 export class SpawnError extends Error {
   readonly code: SpawnErrorCode;
   constructor(code: SpawnErrorCode, message: string, options?: { cause?: unknown }) {
@@ -77,7 +71,7 @@ type SeedOptions = {
 export type SeedPromptInput = SeedOptions & {
   task: Pick<TasksTask, "key" | "title" | "description">;
   bbProjectId?: string;
-  project: Pick<TasksProject, "name" | "linkedBbProjectId" | "native">;
+  project: Pick<TasksProject, "native">;
   subtasks: readonly Pick<TasksTask, "key" | "title" | "status">[];
   attachments: readonly TasksAttachment[];
   recentComments: readonly (Partial<TasksComment> &
@@ -105,9 +99,7 @@ export function buildSeedPrompt(input: SeedPromptInput): string {
     ["Description", (input.task.description ?? "").trim() || "No description provided."],
     [
       "Project context",
-      input.project.native
-        ? `- Linear team: ${taskPrefix(input.task.key)}\n- bb project: ${input.bbProjectId ?? input.project.native.repo.bbProjectId}`
-        : `- Name: ${input.project.name}\n- Linked bb project: ${input.bbProjectId ?? input.project.linkedBbProjectId ?? "Not linked"}`,
+      `- Linear team: ${taskPrefix(input.task.key)}\n- bb project: ${input.bbProjectId ?? input.project.native.repo.bbProjectId}`,
     ],
     ["Sub-tasks", joinOrNone(input.subtasks, (s) => `- ${s.key} · ${s.title} (${s.status})`)],
     [
@@ -358,58 +350,33 @@ export function createTaskGuard() {
 }
 
 export type OwnedProjectResult =
-  | { ok: true; project: TasksProject; linkedBbProjectId: string }
+  | { ok: true; project: TasksProject }
   | { ok: false; code: SpawnErrorCode; reason: string };
 
-/** Check that a task's Tasks project exists, belongs to `expectedRepo`, and links to its exact bb project. */
+/** Check that a task's Linear team is the one bound to `expectedRepo`. */
 export function checkOwnedProject(
   expectedRepo: Repo,
-  task: Pick<TasksTask, "key" | "projectId">,
+  task: Pick<TasksTask, "projectId">,
   projects: readonly TasksProject[],
 ): OwnedProjectResult {
-  const fail = (reason: string, code: SpawnErrorCode = "spawn_failed"): OwnedProjectResult => ({
-    ok: false,
-    code,
-    reason,
-  });
-  if (expectedRepo.linearTeamKey !== undefined) {
-    const project = projects.find((p) => p.id === task.projectId);
-    const bound = project?.native?.repo;
-    if (
-      !expectedRepo.linearTeamId ||
-      !project ||
-      bound?.linearTeamId !== expectedRepo.linearTeamId ||
-      bound.linearOrganizationId !== expectedRepo.linearOrganizationId ||
-      bound.bbProjectId !== expectedRepo.bbProjectId
-    )
-      return fail(
-        "Unbound or wrong team. Check bb captain repo list and bb tasks show <key> --json",
-      );
-    return { ok: true, project, linkedBbProjectId: expectedRepo.bbProjectId };
-  }
-  const project =
-    (task.projectId === undefined
-      ? undefined
-      : projects.find((entry) => entry.id === task.projectId)) ??
-    projects.find((entry) => entry.prefix === taskPrefix(task.key));
-  if (project === undefined) return fail(`Project not found for ${task.key}`);
-  if (project.prefix !== repoKey(expectedRepo))
-    return fail(
-      `${task.key} (project ${project.prefix}) is not in this Captain's repo ${repoKey(expectedRepo)}`,
-    );
-  if (project.linkedBbProjectId === null)
-    return fail(
-      `Task project "${project.name}" is not linked to a bb project`,
-      "project_not_linked",
-    );
-  if (project.linkedBbProjectId !== expectedRepo.bbProjectId)
-    return fail(
-      `Task project "${project.name}" is linked to ${project.linkedBbProjectId}, not this Captain's repo ${expectedRepo.bbProjectId}`,
-    );
-  return { ok: true, project, linkedBbProjectId: expectedRepo.bbProjectId };
+  const project = projects.find((p) => p.id === task.projectId);
+  const bound = project?.native.repo;
+  if (
+    !expectedRepo.linearTeamId ||
+    !project ||
+    bound?.linearTeamId !== expectedRepo.linearTeamId ||
+    bound.linearOrganizationId !== expectedRepo.linearOrganizationId ||
+    bound.bbProjectId !== expectedRepo.bbProjectId
+  )
+    return {
+      ok: false,
+      code: "spawn_failed",
+      reason: "Unbound or wrong team. Check bb captain repo list and bb tasks show <key> --json",
+    };
+  return { ok: true, project };
 }
 
-/** Verify a task's Tasks project exists, belongs to `expectedRepo`, and links to its exact bb project. */
+/** `checkOwnedProject`, thrown as a `SpawnError`. */
 function verifyOwnedProject(
   expectedRepo: Repo,
   task: Pick<TasksTask, "key" | "projectId">,
@@ -445,7 +412,7 @@ async function readSpawnContext(
   },
 ) {
   const review = input.role === "review";
-  const files = review ? undefined : await deps.tasks.allAttachments?.(input.taskId);
+  const files = review ? undefined : await deps.tasks.allAttachments(input.taskId);
   const [task, projects, subtasks, taskAttachments, comments] = await Promise.all([
     input.task ?? deps.tasks.getTask(input.taskId),
     input.listProjects?.() ?? deps.tasks.listProjects(),
@@ -456,11 +423,10 @@ async function readSpawnContext(
     review ? [] : deps.tasks.listComments(input.taskId, undefined, files),
   ]);
   if (task === null) throw new SpawnError("task_not_found", `Task not found: ${input.taskId}`);
-  const { project, linkedBbProjectId } = verifyOwnedProject(expectedRepo, task, projects);
+  const { project } = verifyOwnedProject(expectedRepo, task, projects);
   return {
     task,
     project,
-    linkedBbProjectId,
     subtasks,
     attachments: review ? taskAttachments : collectAttachments(taskAttachments, comments),
     recentComments: comments.slice(-5),
@@ -548,12 +514,7 @@ export function bindCrewIssue(
   return attachedAt;
 }
 
-/**
- * Attach one known thread to `task` in Tasks, then bind it in Captain's
- * `issue_threads`. When the attach call times out, read ONLY that exact
- * thread's crew rows to see whether Tasks already committed the attachment
- * before timing out; that read binds it.
- */
+/** Attach one known thread to `task`, then bind it in Captain's `issue_threads`. */
 export async function attachKnownThread(
   deps: Pick<SpawnDeps, "tasks" | "issues" | "now">,
   task: Pick<TasksTask, "id" | "key">,
@@ -561,30 +522,9 @@ export async function attachKnownThread(
   presetName: string,
   binding: CrewBinding,
   signal?: AbortSignal,
-): Promise<string[]> {
-  const bind = () => bindCrewIssue(deps, { ...binding, threadId, task, presetName });
-  try {
-    await deps.tasks.attachThread({ taskId: task.id, threadId, presetName }, signal);
-    bind();
-    return [];
-  } catch (error) {
-    if (signal?.aborted) throw error;
-    if (deps.tasks.recoverWrites || !(error instanceof TasksError) || !error.timedOut) throw error;
-    const rows = await deps.issues
-      .read([threadId], undefined, signal, binding.captainId)
-      .catch((snapshotError: unknown) => {
-        if (signal?.aborted) throw snapshotError;
-        return null;
-      });
-    if (rows !== null && rows.some((row) => row.task.id === task.id)) {
-      bind();
-      return [`${task.key}: Tasks did not answer in time; found its new thread ${threadId}`];
-    }
-    throw new TasksError(`${error.message}, and no new thread is on ${task.key} yet`, {
-      cause: error,
-      timedOut: true,
-    });
-  }
+): Promise<void> {
+  await deps.tasks.attachThread({ taskId: task.id, threadId, presetName }, signal);
+  bindCrewIssue(deps, { ...binding, threadId, task, presetName });
 }
 
 /**
@@ -598,15 +538,14 @@ export function isNeverAttachedCrew(
   threadId: string,
   meta: CrewMetadata | null,
 ): boolean {
-  if (meta === null || meta.captainId !== captainId || (deps.store.native && !meta.issueId))
-    return false;
+  if (meta === null || meta.captainId !== captainId || !meta.issueId) return false;
   if (deps.store.pendingAdoption(threadId, captainId) !== null) return false;
   const existing = deps.store.crewRole(threadId);
   if (existing !== null) return existing.captainId === captainId && existing.attachedAt === null;
   return !deps.store.hasCrewRow(threadId);
 }
 
-function nativeExisting(
+function attachedCrew(
   store: SpawnDeps["store"],
   captainId: string,
   crew: readonly CrewThread[],
@@ -645,12 +584,9 @@ export function findExistingCrewForTask(
   captainId: string,
   crew: readonly CrewThread[],
   taskId: string,
-  taskKey: string,
   role: Role,
 ): CrewThread | undefined {
-  const attached = deps.store.native
-    ? nativeExisting(deps.store, captainId, crew, taskId, role)
-    : crewOnTask(crew, taskKey, role)[0];
+  const attached = attachedCrew(deps.store, captainId, crew, taskId, role);
   if (attached !== undefined) return attached;
   return crew
     .filter((member) => {
@@ -735,27 +671,16 @@ export async function reconcileCrewMember(
   if (!isNeverAttachedCrew(deps, captain.threadId, thread.id, meta) || meta === null) return [];
   const { signal } = options;
   signal?.throwIfAborted();
-  const nativeTask = deps.store.native
-    ? await deps.tasks.forCaptain?.(captain.threadId).getTask(meta.taskId)
-    : undefined;
-  if (deps.store.native && !nativeTask)
-    throw new SpawnError("task_not_found", "Missing native issue");
-  const teamRepo = requireCaptainRepo(captain, meta.taskKey, nativeTask?.projectId);
+  const issue = await deps.tasks.forCaptain(captain.threadId).getTask(meta.taskId);
+  if (!issue) throw new SpawnError("task_not_found", `Task not found: ${meta.taskId}`);
+  const teamRepo = requireCaptainRepo(captain, meta.taskKey, issue.projectId);
   deps = { ...deps, tasks: tasksFor(deps.tasks, captain.threadId, teamRepo.bbProjectId) };
 
   const rulesInCrewMd = deps.store.latestRuleId(captain.threadId);
   const attachedRow = member.rows.find((row) => row.task.id === meta.taskId);
-  const [task, projects] = await Promise.all([
-    attachedRow !== undefined
-      ? Promise.resolve(options.knownTasks?.get(meta.taskId) ?? attachedRow.task)
-      : (nativeTask ??
-        (options.knownTasks?.has(meta.taskId)
-          ? Promise.resolve(options.knownTasks.get(meta.taskId) ?? null)
-          : deps.tasks.getTask(meta.taskId))),
-    options.listProjects?.() ?? deps.tasks.listProjects(),
-  ]);
+  const task = options.knownTasks?.get(meta.taskId) ?? issue;
+  const projects = await (options.listProjects?.() ?? deps.tasks.listProjects());
   signal?.throwIfAborted();
-  if (task === null) throw new SpawnError("task_not_found", `Task not found: ${meta.taskId}`);
   verifyOwnedProject(teamRepo, task, projects);
 
   const binding = {
@@ -779,9 +704,9 @@ export async function reconcileCrewMember(
   }
   const presetName =
     meta.rung === null ? ROLE_SPECS[meta.role].label : rungPresetName(meta.role, meta.rung);
-  const notes = await attachKnownThread(deps, task, thread.id, presetName, binding, signal);
+  await attachKnownThread(deps, task, thread.id, presetName, binding, signal);
   recordReconciledRole(deps, captain, thread, meta, rulesInCrewMd, signal);
-  await finishAttachedCrew(deps, captain, task, thread.id, notes, true, signal);
+  const notes = await finishAttachedCrew(deps, captain, task, thread.id, [], true, signal);
   signal?.throwIfAborted();
   return notes;
 }
@@ -951,7 +876,8 @@ export async function spawnCrew(
             captainId: captain.threadId,
             taskId: context.task.id,
             taskKey: context.task.key,
-            ...(deps.store.native ? { issueId: context.task.id, issueKey: context.task.key } : {}),
+            issueId: context.task.id,
+            issueKey: context.task.key,
             role: start.role,
             rung: start.rung,
             baseBranch: start.baseBranch ?? null,
@@ -976,7 +902,7 @@ export async function spawnCrew(
     });
     deps.store.markRulesSeen(thread.id, rulesInCrewMd);
 
-    const notes = await attachKnownThread(
+    await attachKnownThread(
       deps,
       context.task,
       thread.id,
@@ -986,7 +912,15 @@ export async function spawnCrew(
     );
     signal?.throwIfAborted();
     deps.store.markCrewAttached(thread.id, deps.now());
-    await finishAttachedCrew(deps, captain, context.task, thread.id, notes, true, signal);
+    const notes = await finishAttachedCrew(
+      deps,
+      captain,
+      context.task,
+      thread.id,
+      [],
+      true,
+      signal,
+    );
     return { threadId: thread.id, notes };
   } finally {
     deps.registry.clearPending(captain.threadId, start.taskKey);

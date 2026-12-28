@@ -1,4 +1,4 @@
-import { referenceColumns, sqlOps } from "./references.ts";
+import { sqlOps } from "./references.ts";
 import { captainIconSchema, type CaptainIcon, type IconChoice } from "../../contract/icon.ts";
 import type { Database } from "./migrations.ts";
 
@@ -7,14 +7,11 @@ export type TaskOwnerSource = (typeof TASK_OWNER_SOURCES)[number];
 
 export type Repo = {
   bbProjectId: string;
-  tasksProjectKey: string | null;
-  linearOrganizationId?: string | null;
-  linearTeamId?: string | null;
-  linearTeamKey?: string | null;
+  /** The bound Linear team; all three are null for a repo added without one. */
+  linearOrganizationId: string | null;
+  linearTeamId: string | null;
+  linearTeamKey: string | null;
 };
-export function repoKey(repo: Repo) {
-  return repo.linearTeamKey === undefined ? repo.tasksProjectKey : repo.linearTeamKey;
-}
 
 /** A repo's folder on its Captain's project: the path, and the project source it was added to. */
 export type RepoFolder = { path: string; sourceId: string | null };
@@ -37,10 +34,10 @@ const CAPTAIN_COLS = `thread_id AS threadId, name, home_project_id AS homeProjec
   created_at AS createdAt, archived_at AS archivedAt, own_project AS ownProject`;
 type RawCaptain = Omit<CaptainRow, "repos" | "ownProject"> & { ownProject: number };
 
-export function captainsTables(db: Database, native = false) {
+export function captainsTables(db: Database) {
   const { run, get, all } = sqlOps(db);
-  const reposSql = `SELECT bb_project_id AS bbProjectId, tasks_project_key AS tasksProjectKey
-    ${native ? ", linear_organization_id AS linearOrganizationId, linear_team_id AS linearTeamId, linear_team_key AS linearTeamKey" : ""}
+  const reposSql = `SELECT bb_project_id AS bbProjectId, linear_organization_id AS linearOrganizationId,
+      linear_team_id AS linearTeamId, linear_team_key AS linearTeamKey
     FROM captain_repos WHERE captain_id = ? ORDER BY rowid`;
   const liveSql = `SELECT ${CAPTAIN_COLS} FROM captains WHERE archived_at IS NULL ORDER BY created_at, thread_id`;
   const toCaptain = (row: RawCaptain): CaptainRow => ({
@@ -49,26 +46,11 @@ export function captainsTables(db: Database, native = false) {
     repos: all<Repo>(reposSql, [row.threadId]),
   });
   function putRepo(captainId: string, r: Repo): void {
-    if (r.linearTeamKey !== undefined) {
-      run(
-        `INSERT INTO captain_repos (captain_id,bb_project_id,tasks_project_key,linear_organization_id,linear_team_id,linear_team_key)
-         VALUES (?,?,?,?,?,?) ON CONFLICT (captain_id,bb_project_id) DO UPDATE SET
-         linear_organization_id=excluded.linear_organization_id,linear_team_id=excluded.linear_team_id,linear_team_key=excluded.linear_team_key`,
-        [
-          captainId,
-          r.bbProjectId,
-          r.tasksProjectKey,
-          r.linearOrganizationId ?? null,
-          r.linearTeamId ?? null,
-          r.linearTeamKey,
-        ],
-      );
-      return;
-    }
     run(
-      `INSERT INTO captain_repos (captain_id, bb_project_id, tasks_project_key) VALUES (?, ?, ?)
-       ON CONFLICT (captain_id, bb_project_id) DO UPDATE SET tasks_project_key = excluded.tasks_project_key`,
-      [captainId, r.bbProjectId, r.tasksProjectKey],
+      `INSERT INTO captain_repos (captain_id,bb_project_id,linear_organization_id,linear_team_id,linear_team_key)
+       VALUES (?,?,?,?,?) ON CONFLICT (captain_id,bb_project_id) DO UPDATE SET
+       linear_organization_id=excluded.linear_organization_id,linear_team_id=excluded.linear_team_id,linear_team_key=excluded.linear_team_key`,
+      [captainId, r.bbProjectId, r.linearOrganizationId, r.linearTeamId, r.linearTeamKey],
     );
   }
 
@@ -148,13 +130,11 @@ export function captainsTables(db: Database, native = false) {
       ]);
     },
     roleExecution: () =>
-      get<{ settings: string; importedAt: number | null; snapshot: string | null }>(
-        "SELECT settings, imported_at AS importedAt, snapshot FROM role_execution",
-      ) ?? { settings: "{}", importedAt: null, snapshot: null },
-    saveRoleExecution(settings: string, importedAt: number | null, snapshot: string | null) {
+      get<{ settings: string }>("SELECT settings FROM role_execution") ?? { settings: "{}" },
+    saveRoleExecution(settings: string) {
       run(
-        "INSERT OR REPLACE INTO role_execution (singleton, settings, imported_at, snapshot) VALUES (1, ?, ?, ?)",
-        [settings, importedAt, snapshot],
+        "INSERT INTO role_execution (singleton, settings) VALUES (1, ?) ON CONFLICT (singleton) DO UPDATE SET settings = excluded.settings",
+        [settings],
       );
     },
     /** A role's saved ladder as stored JSON, or null for the default. */
@@ -195,9 +175,8 @@ export function captainsTables(db: Database, native = false) {
   };
 }
 
-export function taskOwnersTables(db: Database, native = false) {
+export function taskOwnersTables(db: Database) {
   const { run, all, get } = sqlOps(db);
-  const { idColumn, keyColumn } = referenceColumns(native);
   return {
     /** Record that a Captain owns a task; an existing row keeps its source and time. */
     recordTaskOwner(o: {
@@ -208,15 +187,15 @@ export function taskOwnersTables(db: Database, native = false) {
       at: number;
     }): void {
       run(
-        `INSERT INTO task_owners (captain_id, ${idColumn}, ${keyColumn}, source, recorded_at) VALUES (?, ?, ?, ?, ?)
-         ON CONFLICT (captain_id, ${idColumn}) WHERE ${idColumn} IS NOT NULL DO NOTHING`,
+        `INSERT INTO task_owners (captain_id, linear_issue_id, linear_issue_key, source, recorded_at) VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT (captain_id, linear_issue_id) WHERE linear_issue_id IS NOT NULL DO NOTHING`,
         [o.captainId, o.taskId, o.taskKey, o.source, o.at],
       );
     },
     ownsTask: (captainId: string, taskId: string) =>
       Boolean(
         get(
-          `SELECT 1 FROM task_owners WHERE ${idColumn} IS NOT NULL AND captain_id = ? AND ${idColumn} = ? LIMIT 1`,
+          `SELECT 1 FROM task_owners WHERE linear_issue_id IS NOT NULL AND captain_id = ? AND linear_issue_id = ? LIMIT 1`,
           [captainId, taskId],
         ),
       ),
@@ -224,7 +203,7 @@ export function taskOwnersTables(db: Database, native = false) {
       Boolean(
         get(
           `SELECT 1 FROM captains c WHERE c.archived_at IS NULL AND EXISTS (
-             SELECT 1 FROM task_owners o WHERE o.captain_id=c.thread_id AND o.${idColumn}=?
+             SELECT 1 FROM task_owners o WHERE o.captain_id=c.thread_id AND o.linear_issue_id=?
            ) LIMIT 1`,
           [taskId],
         ),
@@ -233,14 +212,14 @@ export function taskOwnersTables(db: Database, native = false) {
     ownedTaskIds: (captainId: string): Set<string> =>
       new Set(
         all<{ ownerId: string }>(
-          `SELECT ${idColumn} AS ownerId FROM task_owners WHERE ${idColumn} IS NOT NULL AND captain_id = ?`,
+          `SELECT linear_issue_id AS ownerId FROM task_owners WHERE linear_issue_id IS NOT NULL AND captain_id = ?`,
           [captainId],
         ).map((row) => row.ownerId),
       ),
     /** Drop a Captain's ownership of a task; false when it had none. */
     releaseTaskOwner: (captainId: string, taskId: string): boolean =>
       run(
-        `DELETE FROM task_owners WHERE ${idColumn} IS NOT NULL AND captain_id = ? AND ${idColumn} = ?`,
+        `DELETE FROM task_owners WHERE linear_issue_id IS NOT NULL AND captain_id = ? AND linear_issue_id = ?`,
         [captainId, taskId],
       ).changes > 0,
   };

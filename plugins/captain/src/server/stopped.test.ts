@@ -15,8 +15,8 @@ import {
   wireRoutineRun,
 } from "../../test/test-host.ts";
 
-const TASK = "BBPLUGINS-1";
-const OTHER = "BBPLUGINS-2";
+const TASK = "BBP-1";
+const OTHER = "BBP-2";
 const CONTINUE = "Continue where you stopped.";
 const THEIRS = "the user stopped it, and only they can continue it";
 type Status = { rows: { thread: string | null; state: string }[]; counts: Record<string, number> };

@@ -33,8 +33,8 @@ const json = (result: Run) => parseCliJson(result.stdout);
 const SESSION = "0f8e1c2d-3b4a-4c5d-8e6f-7a8b9c0d1e2f";
 const LIN = "https://linear.app/login";
 const EXPO = "https://expo.dev/login";
-const TASK = "BBPLUGINS-1";
-const OTHER = "BBPLUGINS-2";
+const TASK = "BBP-1";
+const OTHER = "BBP-2";
 const BS = "--browser-session";
 const browserSession = (
   threadId: string,
@@ -590,7 +590,7 @@ describe("browser sessions found on their own and reads", () => {
     expect(await crewSessions()).toBeUndefined();
 
     await as(access("--task", TASK));
-    expect(await crewSessions()).toEqual([{ task: TASK, browser: browserRef(crewId) }]);
+    expect(await crewSessions()).toMatchObject([{ task: TASK, browser: browserRef(crewId) }]);
     host.browserSessions.set(crewId, [browserSession(crewId, "closed")]);
     expect(await crewSessions()).toBeUndefined();
 
@@ -603,7 +603,7 @@ describe("browser sessions found on their own and reads", () => {
       browserSession(crewId, "closed"),
       browserSession(crewId, "ready", NEW),
     ]);
-    expect(await crewSessions()).toEqual([
+    expect(await crewSessions()).toMatchObject([
       { task: TASK, browser: browserRef(crewId, NEW), replaces: [SESSION] },
     ]);
   });

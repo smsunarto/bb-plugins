@@ -22,7 +22,7 @@ import {
   V2Fake,
   v2Session,
 } from "../../test/tasks-v2-fake.ts";
-import { checks, finding, H1, setup as reviewSession } from "../../test/review-round.ts";
+import { checks, finding, H1 } from "../../test/review-round.ts";
 import { openStore } from "./store.ts";
 import { OWNER_TABLES } from "./store/switch.ts";
 
@@ -34,9 +34,9 @@ const setRoutineInstruction = (host: CaptainHost, id: string, text: string, newI
 
 async function withCrew() {
   const s = await captainSession({
-    tasks: [{ key: "BBPLUGINS-1", title: "work", description: "Target branch: main" }],
+    tasks: [{ key: "BBP-1", title: "work", description: "Target branch: main" }],
   });
-  const crew = await s.dispatch("BBPLUGINS-1");
+  const crew = await s.dispatch("BBP-1");
   s.host.updateThread(crew, { status: "idle" });
   const move = (...extra: string[]) => s.host.runCli([...SWITCH_ARGS, s.captainId, ...extra]);
   return { ...s, crew, move };
@@ -288,7 +288,7 @@ test("Drive writes and tells cannot race the snapshot", async () => {
   await copying.promise;
   host.projectRead.wait = undefined;
   const write = await run(["drive", "write", "crew/test", "--content", "test"], crew);
-  const tell = await run(["tell", "BBPLUGINS-1", "--message", "hello"], captainId);
+  const tell = await run(["tell", "BBP-1", "--message", "hello"], captainId);
   resume.resolve();
   await moving;
   expect(write.stderr).toContain("Captain is moving");
@@ -302,7 +302,7 @@ test("an in-flight report prevents the switch", async () => {
     posting.resolve();
     await resume.promise;
   };
-  const report = run(["report", "BBPLUGINS-1", "--body", "Final: ok"], crew);
+  const report = run(["report", "BBP-1", "--body", "Final: ok"], crew);
   await posting.promise;
   const result = await move();
   resume.resolve();
@@ -359,7 +359,7 @@ test("a failed cutover holds routine fires and crew reports until retry", async 
   expect(plan.stdout).not.toContain("Resume routine " + off!.id);
   expect(plan.stdout).not.toContain("Pause routine");
   await expect(fireRoutine(host, r!.id, r!.automationId!)).rejects.toThrow("Captain is moving");
-  expect((await run(["report", "BBPLUGINS-1", "--body", "Final: ok"], crew)).stderr).toContain(
+  expect((await run(["report", "BBP-1", "--body", "Final: ok"], crew)).stderr).toContain(
     "Captain is moving",
   );
   host.sdkFailing.clear();
@@ -376,7 +376,7 @@ test("busy crew, queued crew and pending report deliveries block a switch", asyn
   expect((await move()).stderr).toContain(crew);
   host.updateThread(crew, { queuedWork: "none" });
   host.sendFails.add(captainId);
-  await run(["report", "BBPLUGINS-1", "--body", "Final: ok"], crew);
+  await run(["report", "BBP-1", "--body", "Final: ok"], crew);
   expect((await move()).stderr).toContain("in flight");
   expect(host.threads.size).toBe(2);
 });
@@ -715,8 +715,8 @@ test("preview follows chained ownership and drops only the aborted move", async 
 });
 
 /** A task on review round 1 with a fixed and an open finding, its crew idle. */
-async function reviewed(mode: "v1" | "v2") {
-  const { host, captainId, run, key } = await (mode === "v1" ? v1Review() : v2Review());
+async function reviewed() {
+  const { host, captainId, run, key } = await reviewTask();
   const patch = {
     ...checks,
     findings: [finding("F1"), finding("F2")],
@@ -763,12 +763,7 @@ async function reviewed(mode: "v1" | "v2") {
   };
 }
 
-const v1Review = async () => {
-  const s = await reviewSession();
-  return { ...s, key: s.task.key };
-};
-
-async function v2Review() {
+async function reviewTask() {
   const v2 = new V2Fake();
   const task = v2.tasks[0]!;
   task.description = "Target branch: main\nRemote: yes";
@@ -785,9 +780,9 @@ async function v2Review() {
   return { ...s, key: task.key };
 }
 
-test.each(["v1", "v2"] as const)("review rounds follow a move and its abort (%s)", async (mode) => {
+test("review rounds follow a move and its abort", async () => {
   const { captainId, host, abort, before, interrupt, move, owners, show, update } =
-    await reviewed(mode);
+    await reviewed();
   const first = await interrupt();
   expect(owners()).toEqual([first]);
   expectCliOk(await abort());
@@ -808,7 +803,7 @@ test.each(
     (["commit", "abort"] as const).map((outcome) => [stage, outcome] as const),
   ),
 )("a reload during a move that is %s, then %s, leaves one owner", async (stage, outcome) => {
-  const s = await reviewed("v2");
+  const s = await reviewed();
   const { captainId, host, owners } = s;
   const db = host.database();
   if (stage === "unbound") {
@@ -838,8 +833,6 @@ test("every table with a Captain id column moves or is a deliberate exception", 
     // A queue for archived Captains, keyed with held_routine_events. An archived Captain
     // cannot move, and a pause meant for an old id must not pause the successor's routines.
     held_pauses: "captain_id",
-    // The undo journal names the Drive each file was written in. The old Drive stays in place.
-    cutover_steps: "captain",
   };
   const host = await captainHost();
   const columns = host

@@ -27,7 +27,7 @@ const postArgs = (kind: string, text: string, ...extra: string[]) => [
 const err0 = (r: { stdout: string }) => json(r.stdout).blockers[0]?.reason;
 
 async function setup() {
-  const session = await captainSession();
+  const session = await captainSession({ tasks: ["BBP-12"] });
   const { host, captainId, as, rpc, invalidations } = session;
   const banner = async (id = captainId) =>
     (await rpc<{ items: NoteItem[] }>("notes", { captainId: id })).items;
@@ -92,7 +92,7 @@ describe("bb captain post", () => {
 
     for (const [res, expected] of [
       [await post("result", "x".repeat(81)), "1 to 80 characters"],
-      [await post("result", "Shipped", "--task", "not a key"), "is not a task key"],
+      [await post("result", "Shipped", "--task", "not a key"), "invalid native issue key"],
     ] as const) {
       expectCliFail(res);
       expect(err0(res)).toContain(expected);

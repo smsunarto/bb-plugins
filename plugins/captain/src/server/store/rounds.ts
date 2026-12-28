@@ -1,5 +1,5 @@
 import { ensureColumns, type Database } from "./migrations.ts";
-import { referenceColumns, sqlOps } from "./references.ts";
+import { sqlOps } from "./references.ts";
 
 export type Finding = {
   id: string;
@@ -40,8 +40,7 @@ export type Round = {
   updatedAt: number;
 };
 
-export function roundsTables(db: Database, native: boolean) {
-  const { idColumn } = referenceColumns(native);
+export function roundsTables(db: Database) {
   const { get, run } = sqlOps(db);
   db.exec(`CREATE TABLE IF NOT EXISTS review_rounds (
  captain_id TEXT NOT NULL,task_id TEXT,linear_issue_id TEXT,repo TEXT NOT NULL,
@@ -62,7 +61,7 @@ export function roundsTables(db: Database, native: boolean) {
  'reportFloor',report_floor,'findings',json(findings_json),'dispositions',json(dispositions_json),
  'acceptedDecisions',json(accepted_decisions_json),'fixtureRefs',json(fixture_refs_json),'checkEvidence',json(check_evidence_json),
  'finalRound',json(iif(final_round,'true','false')),'rescopeReason',rescope_reason,'standaloneBaseline',standalone_baseline,
- 'updatedAt',updated_at) data FROM review_rounds WHERE captain_id=? AND ${idColumn}=? AND (? IS NULL OR repo=?) ORDER BY rowid DESC LIMIT 1`,
+ 'updatedAt',updated_at) data FROM review_rounds WHERE captain_id=? AND linear_issue_id=? AND (? IS NULL OR repo=?) ORDER BY rowid DESC LIMIT 1`,
       [captainId, taskId, repo ?? null, repo ?? null],
     );
     return row ? { ...JSON.parse(row.data), captainId, taskId } : null;
@@ -73,7 +72,7 @@ export function roundsTables(db: Database, native: boolean) {
       const next = { ...r, version: r.version + 1, updatedAt: now };
       // Append only. The unique version rejects concurrent edits based on the same snapshot.
       run(
-        `INSERT INTO review_rounds(bb_project_id,captain_id,${idColumn},repo,host_id,target_repo,branch,round,version,base_ref,base_sha,prior_sha,prior_base,current_sha,
+        `INSERT INTO review_rounds(bb_project_id,captain_id,linear_issue_id,repo,host_id,target_repo,branch,round,version,base_ref,base_sha,prior_sha,prior_base,current_sha,
  reviewer_thread_id,source_report_comment_id,source_report_token,report_floor,findings_json,dispositions_json,accepted_decisions_json,
  fixture_refs_json,check_evidence_json,final_round,rescope_reason,standalone_baseline,updated_at)
  VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,

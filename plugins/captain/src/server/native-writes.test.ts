@@ -352,9 +352,9 @@ test.each([false, true])(
     const threadId = await dispatch("BBP-3");
     v2.links = [];
     expect(await dispatch("BBP-3")).toBe(threadId);
-    expect(
-      await host.server.issues.read([threadId], undefined, undefined, captainId),
-    ).toMatchObject([{ task: { id: uuid(3) } }]);
+    expect(await host.server.issues.read([threadId], captainId)).toMatchObject([
+      { task: { id: uuid(3) } },
+    ]);
     expect(() => verifyNativeOwners(store, captainId, uuid(3), [], [])).toThrow(/unresolved/u);
     const next = await newCaptain(host, ["--name", "Other", "--repo", "rampage"]);
     const move = (retry = false) =>

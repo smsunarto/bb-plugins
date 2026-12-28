@@ -3,7 +3,6 @@ import { describe, expect, test } from "vitest";
 import { resolveRoleDefaults } from "./roles.ts";
 import { buildSeedPrompt, crewThreadTitle, presetSpawnEnvironment, spawnCrew } from "./spawn.ts";
 import { NOTICE } from "./store.ts";
-import { createTasksClient } from "./tasks-client.ts";
 import {
   writeDrive,
   addComment,
@@ -12,17 +11,24 @@ import {
   crewSpawns,
   expectCliOk,
   failRateLimit as failRateLimitBase,
+  fakeUuid,
   lastCrew,
   MAC_HOST,
-  seedCrewRole,
   sentTo,
   SERVER_HOST,
-  setPreset,
+  setRole,
   sleep,
   taskCalls,
   type CaptainHost,
 } from "../../test/test-host.ts";
 import { displayWidth, truncateToWidth } from "./width.ts";
+
+const repoOf = (bbProjectId: string) => ({
+  bbProjectId,
+  linearOrganizationId: null,
+  linearTeamId: null,
+  linearTeamKey: null,
+});
 
 describe("crew seed prompt and title", () => {
   test("buildSeedPrompt formats sections with required report-back contract", () => {
@@ -34,7 +40,7 @@ describe("crew seed prompt and title", () => {
           title: "Delegate work",
           description: "Implement **preset-driven** delegation.\n\nKeep the prompt useful.",
         },
-        project: { name: "Tasks plugin", linkedBbProjectId: "proj_tasks" },
+        project: { native: { captainId: "thr_captain", repo: repoOf("proj_tasks") } },
         subtasks: [{ key: "TASK-2", title: "Add focused tests", status: "in_progress" }],
         attachments: [{ id: "01J00000000000000000000006", fileName: "delegation-notes.md" }],
         recentComments: [
@@ -51,8 +57,7 @@ describe("crew seed prompt and title", () => {
             createdAt: "2026-07-15T17:03:00.000Z",
           },
         ],
-        reportContract:
-          "Report with bb tasks comment TASK-1 --notify-parent; start with Final: or Blocked:.",
+        reportContract: "Report with bb captain report TASK-1; start with Final: or Blocked:.",
         presetInstructions: "Prefer focused changes.",
         extraInstructions: "Run the backend gates.",
       }),
@@ -67,8 +72,8 @@ describe("crew seed prompt and title", () => {
 
       ## Project context
 
-      - Name: Tasks plugin
-      - Linked bb project: proj_tasks
+      - Linear team: TASK
+      - bb project: proj_tasks
 
       ## Sub-tasks
 
@@ -91,7 +96,7 @@ describe("crew seed prompt and title", () => {
 
       ## Report-back contract
 
-      Report with bb tasks comment TASK-1 --notify-parent; start with Final: or Blocked:.
+      Report with bb captain report TASK-1; start with Final: or Blocked:.
 
       ## Preset instructions
 
@@ -108,17 +113,16 @@ describe("crew seed prompt and title", () => {
     const base = {
       role: "implement" as const,
       task: { key: "CRW-1", title: "Crew task", description: "" },
-      project: { name: "Crew", linkedBbProjectId: "proj_demo" },
+      project: { native: { captainId: "thr_captain", repo: repoOf("proj_demo") } },
       subtasks: [],
       attachments: [],
       recentComments: [],
       presetInstructions: "",
       extraInstructions: "Follow crew.md.",
     };
-    const reportContract =
-      "Report with bb tasks comment CRW-1 --notify-parent; start with Final: or Blocked:.";
+    const reportContract = "Report with bb captain report CRW-1; start with Final: or Blocked:.";
     expect(buildSeedPrompt({ ...base, reportContract })).toContain(
-      "## Report-back contract\n\nReport with bb tasks comment CRW-1 --notify-parent",
+      "## Report-back contract\n\nReport with bb captain report CRW-1",
     );
     const blank = buildSeedPrompt({ ...base, reportContract: "   " });
     expect(blank).not.toContain("## Report-back contract");
@@ -135,8 +139,8 @@ describe("crew seed prompt and title", () => {
   });
 });
 
-const T1 = "BBPLUGINS-1";
-const T2 = "BBPLUGINS-2";
+const T1 = "BBP-1";
+const T2 = "BBP-2";
 const P1 = "proj_plugins";
 const wtEnv = (hostId: string, name?: string) => ({
   type: "host",
@@ -245,13 +249,10 @@ const CODEX = { providerId: "codex", model: "gpt-6-astra", reasoningLevel: "high
 const TWO_RUNGS = { role: "implement" as const, rungs: [CLAUDE, CODEX] };
 const THREE_RUNGS = { role: "implement" as const, rungs: [CLAUDE, AGY, CODEX] };
 
-const relinkBbProject = (h: CaptainHost, linkedBbProjectId: string | null) => {
-  const proj = h.tasks.projects.find((e) => e.prefix === "BBPLUGINS");
-  if (proj) proj.linkedBbProjectId = linkedBbProjectId;
-};
+const OTHER_TEAM = fakeUuid(9, 1);
 const addOtherProject = (h: CaptainHost, name = "Other") =>
   h.tasks.projects.push({
-    id: "tproj_other",
+    id: OTHER_TEAM,
     name,
     prefix: "OTHER",
     linkedBbProjectId: "proj_other",
@@ -259,6 +260,8 @@ const addOtherProject = (h: CaptainHost, name = "Other") =>
 const crewMeta = (captainId: string, taskId: string, overrides: Record<string, unknown> = {}) => ({
   crew: {
     captainId,
+    issueId: taskId,
+    issueKey: overrides["taskKey"] ?? T1,
     taskId,
     taskKey: T1,
     role: "implement",
@@ -293,7 +296,7 @@ async function spawnSession(options?: Parameters<typeof captainSession>[0]) {
   const session = await captainSession({ tasks: [T1], ...options });
   const { host, captainId, asJson } = session;
   writeDrive(host, captainId, "repos/BBP.md", "Repo: org/a");
-  writeDrive(host, captainId, "repos/BBPLUGINS.md", "Repo: org/a");
+  writeDrive(host, captainId, "repos/BBP.md", "Repo: org/a");
   const dispatchRole = (keys: string | string[] = T1, role = "Implement", ...extra: string[]) =>
     asJson(["dispatch", ...(Array.isArray(keys) ? keys : [keys]), "--role", role, ...extra]);
   const dispatchOk = async (...args: Parameters<typeof dispatchRole>) => {
@@ -367,12 +370,12 @@ async function abortedFallbackSession(tasks = [T1]) {
   return { ...s, ids, controller: new AbortController() };
 }
 
-describe("dispatch direct spawn parity and user preset settings", () => {
-  test("honors user-edited Implement preset machine, permission mode, base branch, instructions, subtasks, attachments, comments, and serviceTier with zero delegate calls", async () => {
+describe("dispatch spawns with the saved role settings", () => {
+  test("honors the saved Implement machine, permission mode, base branch and instructions, with subtasks, attachments, comments and serviceTier", async () => {
     const s = await spawnSession({ tasks: [] });
     const { host, captainId } = s;
     host.connectedHosts.add(MAC_HOST);
-    setPreset(host, "Implement", {
+    setRole(host, "implement", {
       machineId: MAC_HOST,
       permissionMode: "accept-edits",
       baseBranch: "release/next",
@@ -386,28 +389,27 @@ describe("dispatch direct spawn parity and user preset settings", () => {
     });
     host.addTask(T2, { title: "Port seed prompt", status: "in_progress", parentTaskId: task.id });
     // Unrelated root task: must be excluded by parentTaskId filtering.
-    host.addTask("BBPLUGINS-99", { title: "Unrelated root task", status: "todo" });
-    const att1 = { id: "01JATT00000000000000000001", fileName: "spec.md" };
-    const att2 = { id: "01JATT00000000000000000002", fileName: "diagram.png" };
-    host.tasks.attachments.set(task.id, [att1]);
+    host.addTask("BBP-99", { title: "Unrelated root task", status: "todo" });
+    const att1 = { id: fakeUuid(701), fileName: "spec.md" };
+    const att2 = {
+      id: fakeUuid(702),
+      fileName: "diagram.png",
+      commentId: fakeUuid(802),
+    };
+    host.tasks.attachments.set(task.id, [att1, att2]);
     for (let i = 1; i <= 6; i++) {
       const agent = i % 2 === 0;
       addComment(host, task.id, `Comment ${i}`, {
-        id: `01JCMT0000000000000000000${i}`,
+        id: fakeUuid(800 + i),
         authorName: agent ? "Worker" : "Sawyer",
-        source: agent ? "agent" : "user",
-        threadId: agent ? "thr_prev" : undefined,
+        actorKind: agent ? "bot" : "user",
         createdAt: `2026-07-15T17:0${i}:00.000Z`,
-        attachments: i === 2 ? [att1, att2] : [],
       });
     }
     host.tasks.calls.length = 0;
 
     const { json } = await s.dispatchOk();
     const threadId = String(json.results[0]?.["thread"]);
-    for (const m of ["delegate", "createPreset", "updatePreset"])
-      expect(taskCalls(host, m)).toEqual([]);
-
     const [crewSpawn] = crewSpawns(host);
     expect(crewSpawn).toMatchObject({
       projectId: P1,
@@ -426,20 +428,20 @@ describe("dispatch direct spawn parity and user preset settings", () => {
     for (const piece of [
       `# ${T1} · Port crew spawning`,
       "Move spawning into Captain.",
-      `- Name: bb-plugins\n- Linked bb project: ${P1}`,
+      `- Linear team: BBP\n- bb project: ${P1}`,
       `- ${T2} · Port seed prompt (in_progress)`,
       `spec.md · ${att1.id}`,
       `diagram.png · ${att2.id}`,
-      "### Worker · agent · 2026-07-15T17:02:00.000Z\n\nComment 2",
-      "### Worker · agent · 2026-07-15T17:06:00.000Z\n\nComment 6",
+      `${fakeUuid(802)} · 2026-07-15T17:02:00.000Z\n\nComment 2\n- diagram.png · ${att2.id}`,
+      `### Worker · external · external · ${fakeUuid(806)} · 2026-07-15T17:06:00.000Z\n\nComment 6`,
       "bb captain role show --contract",
       "## Preset instructions\n\nPrefer focused changes.",
     ])
       expect(prompt).toContain(piece);
     expect(prompt).not.toMatch(/Report-back contract|# Role: Implement|bb captain report/u);
-    expect(prompt).not.toContain("BBPLUGINS-99");
+    expect(prompt).not.toContain("BBP-99");
     expect(prompt).not.toContain("Comment 1");
-    expect(prompt.match(/01JATT00000000000000000001/gu)).toHaveLength(2);
+    expect(prompt).toContain(`diagram.png · ${att2.id} (comment ${fakeUuid(802)})`);
     expect(host.tasks.taskThreads).toMatchObject([
       { taskId: task.id, threadId, presetName: "Captain Implement · 1" },
     ]);
@@ -460,7 +462,7 @@ describe("dispatch direct spawn parity and user preset settings", () => {
   test("maps spawn target errors with host display name (MAC_HOST -> Local Mac) while passing 400 invalid_request through", async () => {
     const s = await spawnSession();
     s.host.connectedHosts.add(MAC_HOST);
-    setPreset(s.host, "Implement", { machineId: MAC_HOST });
+    setRole(s.host, "implement", { machineId: MAC_HOST });
     s.host.spawn.mode = "refuse";
     const badModel =
       'HTTP 400: Model "claude-opus-5-5" is not available in this thread\'s claude-code model catalog.';
@@ -479,16 +481,8 @@ describe("dispatch direct spawn parity and user preset settings", () => {
     }
   });
 
-  test("fails cleanly before spawning when the Tasks project is not linked to a bb project", async () => {
+  test("starts each role on its built-in settings while none are saved", async () => {
     const s = await spawnSession();
-    relinkBbProject(s.host, null);
-    await s.expectDispatchFail(T1, 'Task project "bb-plugins" is not linked to a bb project');
-    expect(s.spawns()).toHaveLength(0);
-  });
-
-  test("spawns from Captain ROLE_SPECS even when Tasks has no Implement preset", async () => {
-    const s = await spawnSession();
-    s.host.tasks.presets = s.host.tasks.presets.filter((p) => p.name !== "Implement");
     await s.dispatchOk();
     expect(s.spawns()).toMatchObject([{ ...CLAUDE, permissionMode: "full" }]);
   });
@@ -587,7 +581,7 @@ describe("spawn durability, error handling, role defaults, and repo boundaries",
       tasks: [T1, "RAMPAGE-1"],
     });
     s.host.connectedHosts.add(MAC_HOST);
-    setPreset(s.host, "Implement", { environmentKind: "project-default" });
+    setRole(s.host, "implement", { environmentKind: "project-default" });
     s.host.projectSources.set("proj_rampage", [{ hostId: MAC_HOST, isDefault: true }]);
     s.host.sdkFailing.add("projects.branches");
     const { result, json } = await s.dispatchRole([T1, "RAMPAGE-1"]);
@@ -615,7 +609,7 @@ describe("spawn durability, error handling, role defaults, and repo boundaries",
       drive: host.server.drive,
       store,
       registry,
-      tasks: createTasksClient(host.bb),
+      tasks: host.server.tasks,
       issues,
       files,
       now: host.now,
@@ -627,7 +621,7 @@ describe("spawn durability, error handling, role defaults, and repo boundaries",
         role: "implement",
         rung: 1,
         spec: CLAUDE,
-        defaults: resolveRoleDefaults("implement", host.tasks.presets),
+        defaults: resolveRoleDefaults("implement", null),
         baseBranch: undefined,
         known: new Set(),
         signal: controller.signal,
@@ -636,84 +630,32 @@ describe("spawn durability, error handling, role defaults, and repo boundaries",
     expect(store.crewRole(lastCrew(host))).toBeNull();
   });
 
-  test("M3: edited Implement template overrides legacy Captain Implement · 1 preset without mixing fields, trims blanks, and dry-run matches spawn", async () => {
+  test("M3: a saved role setting trims blanks, and dry-run matches the spawn", async () => {
     const s = await spawnSession();
     s.host.connectedHosts.add(MAC_HOST);
-    const impl = s.host.tasks.presets.find((p) => p.name === "Implement")!;
-    s.host.tasks.presets.push({
-      ...impl,
-      id: "preset_legacy_r1",
-      name: "Captain Implement · 1",
-      machineId: MAC_HOST,
-      baseBranch: "old-branch",
-      instructions: "Legacy instructions",
-    });
-    Object.assign(impl, {
+    setRole(s.host, "implement", {
       environmentKind: "project-default",
       machineId: "   ",
-      baseBranch: "  ",
+      baseBranch: "unused-branch",
       instructions: "",
     });
-    expect(
-      resolveRoleDefaults("implement", s.host.tasks.presets, "Captain Implement · 1"),
-    ).toMatchObject({
-      environmentKind: "project-default",
-      machineId: null,
-      baseBranch: null,
-      instructions: "",
-    });
-    impl["baseBranch"] = "unused-branch";
     const dryRun = expectCliOk(await s.as(["dispatch", T1, "--role", "Implement", "--dry-run"]));
     expect(dryRun.stdout).toContain("branch the shared checkout");
-    for (const absent of ["old-branch", "unused-branch", MAC_HOST])
-      expect(dryRun.stdout).not.toContain(absent);
+    for (const absent of ["unused-branch", MAC_HOST]) expect(dryRun.stdout).not.toContain(absent);
     await s.dispatchOk();
     expect(s.spawns()[0]?.["environment"]).toEqual({ type: "project-default" });
   });
 
-  test("M4: fallback and dispatch refuse tasks whose Tasks project or linkedBbProjectId is outside captain.repos", async () => {
+  test("M4: dispatch refuses a task on a team outside the Captain's repos", async () => {
     const s = await spawnSession({ tasks: [] });
-    const { host, captainId, store } = s;
-    addOtherProject(host, "Other Repo");
-    const otherTask = host.addTask("OTHER-1", { projectId: "tproj_other", title: "Foreign task" });
-    host.addThread({
-      id: "thr_crew_old",
-      parentThreadId: captainId,
-      status: "error",
-      updatedAt: host.now(),
-    });
-    host.attach(otherTask.id, "thr_crew_old", "Captain Implement · 1");
-    seedCrewRole(store, captainId, {
-      threadId: "thr_crew_old",
-      reportDueSince: host.now() - 10_000,
-    });
-    host.events.set("thr_crew_old", [
-      {
-        type: "provider/error",
-        createdAt: host.now() - 5 * 60_000,
-        data: { errorInfo: { category: "rate-limit", httpStatusCode: 429 } },
-      },
+    addOtherProject(s.host, "Other Repo");
+    s.host.addTask("OTHER-1", { projectId: OTHER_TEAM, title: "Foreign task" });
+    const { result, json } = await s.dispatchRole("OTHER-1");
+    expect([result.exitCode, json.blockers[0]?.reason]).toEqual([
+      1,
+      expect.stringContaining("unbound or ambiguous team"),
     ]);
-    await s.rpc("setLadder", TWO_RUNGS);
-    await s.pass();
-    expect([s.spawns().length, store.fallback("thr_crew_old")]).toEqual([0, null]);
-
-    relinkBbProject(host, "proj_other");
-    host.addTask(T1, { title: "Relinked to foreign bb project" });
-    await s.expectDispatchFail(T1);
     expect(s.spawns()).toHaveLength(0);
-  });
-
-  test("L6: multi-task dispatch avoids redundant getTask/listProjects and --thread skips listPresets", async () => {
-    const s = await spawnSession({ tasks: [T1, T2] });
-    s.host.tasks.calls.length = 0;
-    await s.dispatchOk([T1, T2]);
-    expect(taskCalls(s.host, "getTask")).toHaveLength(0);
-    expect(taskCalls(s.host, "listProjects")).toHaveLength(1);
-    s.host.addThread({ id: "thr_ext", status: "idle" });
-    s.host.tasks.calls.length = 0;
-    await s.dispatchOk(T1, "Implement", "--thread", "thr_ext", "--again");
-    expect(taskCalls(s.host, "listPresets")).toHaveLength(0);
   });
 });
 
@@ -798,7 +740,7 @@ describe("BBP-168 review round 2 repros", () => {
     expect(s.attached(task1!.id, crew1)).toBe(false);
   });
 
-  test("R2-5: ownedBbProjectId waits when listProjects fails and refuses when project is relinked or missing", async () => {
+  test("R2-5: a fallback waits while the task is unread and refuses once its repo left the Captain", async () => {
     const s = await fallbackSession();
     const failedId = await s.dispatch(T1);
     const expectNoFallback = async (at: number, noticed: boolean) => {
@@ -807,13 +749,11 @@ describe("BBP-168 review round 2 repros", () => {
       expect(s.store.noticeSeenAt(NOTICE.noFallback(failedId, at)) !== null).toBe(noticed);
     };
     const t1 = failRateLimit(s.host, failedId);
-    relinkBbProject(s.host, "proj_other");
-    s.host.tasks.failing.add("listProjects");
+    s.host.tasks.failing.add("getTask");
     await expectNoFallback(t1, false);
-    s.host.tasks.failing.delete("listProjects");
+    s.host.tasks.failing.delete("getTask");
+    expectCliOk(await s.as(["repo", "remove", "bb-plugins"]));
     await expectNoFallback(t1, true);
-    s.host.tasks.projects = s.host.tasks.projects.filter((e) => e.prefix !== "BBPLUGINS");
-    await expectNoFallback(failRateLimit(s.host, failedId), true);
     expect(s.spawns()).toHaveLength(1);
   });
 
@@ -847,15 +787,6 @@ describe("BBP-168 review round 3 regressions", () => {
     const s = await spawnSession({ tasks: [{ key, title: "T", status }] });
     return { ...s, crew1: await s.dispatch(key) };
   }
-
-  test("R3-A (M1): a crew thread detached in Tasks stays detached and dispatch starts a new one", async () => {
-    const s = await dispatched();
-    s.host.tasks.taskThreads = s.host.tasks.taskThreads.filter((r) => r.threadId !== s.crew1);
-    await s.pass();
-    expect(s.attached(s.task.id, s.crew1)).toBe(false);
-    expect((await s.dispatchRole()).json.results[0]?.["state"]).toBe("started");
-    expect(s.spawns()).toHaveLength(2);
-  });
 
   test("R3-B/C (M2): backlog task with idle crew and todo task with adopted idle thread keep their status", async () => {
     const s = await spawnSession({ tasks: [T1, T2] });
@@ -901,7 +832,7 @@ describe("BBP-168 review round 3 regressions", () => {
     const moveOut = (host: CaptainHost, task: ReturnType<CaptainHost["addTask"]>) => {
       addOtherProject(host);
       Object.assign(task, {
-        projectId: "tproj_other",
+        projectId: OTHER_TEAM,
         key: "OTHER-1",
         formerKeys: [T1],
         status: "todo",
@@ -934,10 +865,10 @@ describe("BBP-168 review round 3 regressions", () => {
     const s = await spawnSession({
       tasksDeadlineMs: 400,
       captainDeadlineMs: 900,
-      tasks: [T1, T2, "BBPLUGINS-3"],
+      tasks: [T1, T2, "BBP-3"],
     });
     await withAttachFailing(s.host, async () => {
-      for (const key of [T1, T2, "BBPLUGINS-3"]) await s.dispatchRole(key);
+      for (const key of [T1, T2, "BBP-3"]) await s.dispatchRole(key);
     });
     s.host.tasks.attachMode = "hang-unattached";
     expect((await s.pass()).skipped).toEqual([]);
@@ -954,17 +885,13 @@ describe("BBP-168 review round 3 regressions", () => {
     expect(await snapshotsOnPass()).toBe(1);
   });
 
-  test("R3-L6: a fallback whose task was deleted closes and wakes the Captain once with task not found", async () => {
+  test("R3-L6: a failed thread whose task Linear no longer has starts nothing and wakes no one", async () => {
     const s = await fallbackSession();
     const crew1 = await s.dispatchWithoutAttach();
     s.host.tasks.tasks = s.host.tasks.tasks.filter((e) => e.id !== s.task.id);
     failRateLimit(s.host, crew1, "creq_del");
     await s.pass();
-    await s.pass();
-    expect(s.store.fallback(crew1)).toMatchObject({ toRung: null, skipped: ["task not found"] });
-    expect(s.store.fallback(crew1)?.wokeAt).not.toBeNull();
-    expect(s.store.openFallbacks(s.captainId)).toEqual([]);
-    expect(s.wakes()).toMatchObject([{ text: expect.stringContaining("task not found") }]);
+    expect([s.store.fallback(crew1), s.spawns().length, s.wakes()]).toEqual([null, 1, []]);
   });
 
   test("R3-L7: adoption writes metadata before attaching, fails cleanly when metadata write fails, and rolls back metadata if attach fails", async () => {
@@ -990,12 +917,12 @@ describe("BBP-168 review round 3 regressions", () => {
     }
   });
 
-  test("R3-L8: tampered pluginMetadata cannot override spawn-written crew_roles, inject taskKey text, or cross Captains", async () => {
+  test("R3-L8: tampered pluginMetadata cannot override spawn-written crew_roles, inject a task key, or cross Captains", async () => {
     const s = await fallbackSession();
     const crew1 = await s.dispatch(T1);
     s.host.metadata.set(
       `${crew1} captain`,
-      crewMeta(s.captainId, s.task.id, { taskKey: `${T1} && evil`, baseBranch: "evil/branch" }),
+      crewMeta(s.captainId, s.task.id, { taskKey: "BBP-99", baseBranch: "evil/branch" }),
     );
     s.host.addThread({
       id: "thr_foreign_meta",
@@ -1009,13 +936,13 @@ describe("BBP-168 review round 3 regressions", () => {
     expect(s.hasThread("thr_foreign_meta")).toBe(false);
     const wake = s.wakes()[0]?.text ?? "";
     expect(wake).toContain(T1);
-    expect(wake).not.toContain("evil");
+    expect(wake).not.toMatch(/evil|BBP-99/u);
   });
 });
 
 test("native fallback skips a removed binding after a rate-limit error", async () => {
   const v2 = new V2Fake();
-  const s = await fallbackSession(TWO_RUNGS, { tasksMode: "v2", v2, tasks: [] });
+  const s = await fallbackSession(TWO_RUNGS, { v2, tasks: [] });
   const failed = await s.startFailed("BBP-3");
   expectCliOk(await s.as(["repo", "remove", P1]));
   v2.calls = [];
@@ -1036,7 +963,7 @@ test("Review and rate-limit replacement keep the branch and exclude claims, repl
   files[1]!.fileName = "SENTINEL reply.txt";
   files.push({ id: uuid(81), fileName: "SENTINEL unapproved", commentId: null });
   v2.attachments.set(uuid(4), [{ id: uuid(82), fileName: "SENTINEL foreign", commentId: null }]);
-  const s = await spawnSession({ tasksMode: "v2", v2, tasks: [] });
+  const s = await spawnSession({ v2, tasks: [] });
   await s.rpc("setLadder", { ...TWO_RUNGS, role: "review" });
   const first = await s.dispatch("BBP-3", "Review", [
     "--base-branch",

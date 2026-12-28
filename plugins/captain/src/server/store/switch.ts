@@ -208,7 +208,6 @@ export function switchTables(db: Database) {
   return {
     modelMove,
     maintenanceBlockers,
-    activityIds: () => [...activity.keys(), ...moving],
     pendingDelivery,
     holdsDispatch: (id: string) =>
       Boolean(

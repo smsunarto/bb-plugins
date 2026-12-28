@@ -23,6 +23,7 @@ import {
   newCaptain,
   pendingInteraction,
   seedCrewRole,
+  seedIssueThread,
   sleep,
   wireRoutineRun,
   type CaptainHost,
@@ -40,12 +41,12 @@ function longAnswer(length: number): string {
   return text.slice(0, length).trimEnd().padEnd(length, "x");
 }
 
-const T1 = "BBPLUGINS-1";
-const T2 = "BBPLUGINS-2";
+const T1 = "BBP-1";
+const T2 = "BBP-2";
 const CACHE_ASK = "Pick the cache backend";
 const tick = () => new Promise<void>((r) => setImmediate(r));
 
-/** A Captain over bb-plugins with two tasks and one decision ask, a1, on BBPLUGINS-1. */
+/** A Captain over bb-plugins with two tasks and one decision ask, a1, on BBP-1. */
 async function bannerHost() {
   const session = await captainSession({
     tasks: [
@@ -817,10 +818,16 @@ type Roster = {
 describe("crewRoster", () => {
   test("the menu and roster read a whole crew without per-thread SQLite queries", async () => {
     const { host, captainId, rpc } = await captainSession();
+    const task = host.addTask("BBP-90");
     const keys = Array.from({ length: 32 }, (_, i) => {
       const id = `thr_member${i}`;
       host.addThread({ id, parentThreadId: captainId, status: "active" });
       seedCrewRole(host.server.store, captainId, { threadId: id, reportDueSince: 1000 });
+      seedIssueThread(host.server.store, captainId, {
+        threadId: id,
+        taskId: task.id,
+        taskKey: task.key,
+      });
       return id;
     });
     // Count executions including statements prepared at startup.
@@ -833,7 +840,7 @@ describe("crewRoster", () => {
       );
       const roster = await rpc<{ members: { role: string }[] }>("crewRoster", { captainId });
       expect(roster.members.map((m) => m.role)).toEqual(keys.map(() => "Implement"));
-      expect(gets.mock.calls.length + lists.mock.calls.length).toBeLessThan(16);
+      expect(gets.mock.calls.length + lists.mock.calls.length).toBeLessThan(20);
     } finally {
       gets.mockRestore();
       lists.mockRestore();
@@ -845,13 +852,9 @@ describe("crewRoster", () => {
     const specs: [string, string | null, Parameters<CaptainHost["updateThread"]>[1]][] = [
       [T1, null, { status: "idle", updatedAt: 5_000 }],
       [T2, null, { status: "active", updatedAt: 4_000 }],
-      ["BBPLUGINS-3", "Audit permissions", { status: "error", updatedAt: 3_000 }],
-      [
-        "BBPLUGINS-4",
-        "Clean up logs",
-        { status: "idle", hasPendingInteraction: true, updatedAt: 2_000 },
-      ],
-      ["BBPLUGINS-5", "Old archived task", { status: "idle", archivedAt: 6_000, updatedAt: 6_000 }],
+      ["BBP-3", "Audit permissions", { status: "error", updatedAt: 3_000 }],
+      ["BBP-4", "Clean up logs", { status: "idle", hasPendingInteraction: true, updatedAt: 2_000 }],
+      ["BBP-5", "Old archived task", { status: "idle", archivedAt: 6_000, updatedAt: 6_000 }],
     ];
     const [idleCrew, workingCrew, erroredCrew, blockedCrew] = await Promise.all(
       specs.map(async ([key, title, patch]) => {
@@ -869,8 +872,8 @@ describe("crewRoster", () => {
       icon: { kind: "icon", name: "Star" },
     });
     expect(roster.members.map((m) => [m.threadId, m.state, m.task, m.role])).toEqual([
-      [blockedCrew, "needs-input", "BBPLUGINS-4", "Implement"],
-      [erroredCrew, "errored", "BBPLUGINS-3", "Implement"],
+      [blockedCrew, "needs-input", "BBP-4", "Implement"],
+      [erroredCrew, "errored", "BBP-3", "Implement"],
       [workingCrew, "working", T2, "Implement"],
       [idleCrew, "idle", T1, "Implement"],
     ]);

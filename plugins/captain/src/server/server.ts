@@ -19,13 +19,14 @@ import { createTaskGuard } from "./spawn.ts";
 import { holdStopped } from "./stopped.ts";
 import { openNotes } from "./notes.ts";
 import { openStore } from "./store.ts";
+import { onLocalTasks } from "./store/local-tasks.ts";
+import { registerNeedsLinear } from "./needs-linear.ts";
 import { selectTasksClient } from "./tasks-v2.ts";
 import { bindings } from "./native-bindings.ts";
 import { nativeTasks } from "./native-tasks.ts";
 
 export type StartOptions = {
   expectedActorId?: string;
-  tasksMode?: "v1" | "v2";
   captainsDir?: string;
   now?: () => number;
   /** The server machine's time zone for default routines and one-shots; tests override it. */
@@ -61,10 +62,7 @@ function buildTasks(
   warn: (message: string) => void,
   options: StartOptions,
 ) {
-  if (!store.native) {
-    return { tasks: selectTasksClient(bb, "v1", options.tasksDeadlineMs) };
-  }
-  const client = selectTasksClient(bb, "v2");
+  const client = selectTasksClient(bb, "v2", options.tasksDeadlineMs);
   bb.onDispose(() => client.invalidate());
   const native = bindings(client, store, registry, warn, now);
   const tasks = nativeTasks(client, native, store, {
@@ -84,15 +82,11 @@ function warnOn(promise: Promise<unknown>, label: string, warn: (message: string
 
 /** Wires the plugin; holds no logic of its own. Returns the parts tests drive. */
 export async function start(bb: BbPluginApi, options: StartOptions = {}) {
-  const store = openStore(
-    bb,
-    options.tasksMode === undefined ? undefined : options.tasksMode === "v2",
-  );
+  const store = openStore(bb);
   registerEvidence(bb, store);
   registerItemImages(bb, store);
-  const tasksMode = store.native ? "v2" : "v1";
   const warn = (message: string) => bb.log.warn(message);
-  const notes = openNotes(bb, store.native);
+  const notes = openNotes(bb);
   const registry = createRegistry(store);
   const drive = createDrive();
   const files = instructionFiles(import.meta.url);
@@ -112,8 +106,8 @@ export async function start(bb: BbPluginApi, options: StartOptions = {}) {
     defaultTimezone: options.defaultTimezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
   });
   const deps: CommandDeps = {
-    tasksMode,
-    ...(native ? { native, client } : {}),
+    native,
+    client,
     bb,
     registry,
     store,
@@ -172,6 +166,7 @@ export async function start(bb: BbPluginApi, options: StartOptions = {}) {
   );
   return {
     store,
+    tasks,
     registry,
     drive,
     files,
@@ -187,5 +182,7 @@ export async function start(bb: BbPluginApi, options: StartOptions = {}) {
 const CAPTAINS_FOLDER = "Captains";
 
 export default async function plugin(bb: BbPluginApi): Promise<void> {
-  await start(bb);
+  // Before anything that writes: this install's data is not this version's to touch.
+  if (onLocalTasks(bb.storage.database())) registerNeedsLinear(bb);
+  else await start(bb);
 }

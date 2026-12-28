@@ -1,5 +1,5 @@
 import { ensureColumns, idList, IN_IDS } from "./store/migrations.ts";
-import { visibleReference, referenceColumns } from "./store/references.ts";
+import { visibleReference } from "./store/references.ts";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import {
   NOTE_KINDS,
@@ -66,7 +66,7 @@ export type Note = {
   browser: BrowserSessionRef | null;
 };
 
-const NOTE_COLS = `id, captain_id AS captainId, kind, task_key AS taskKey, text, detail,
+const NOTE_COLS = `id, captain_id AS captainId, kind, linear_issue_id AS issueId, linear_issue_key AS taskKey, text, detail,
   posted_at AS postedAt, message_seq AS messageSeq, seen_at AS seenAt,
   dismissed_at AS dismissedAt, link_url, link_label, link_bb_browser, browser_session`;
 type RawNote = Omit<Note, "link" | "browser"> & ActionRecord;
@@ -97,7 +97,7 @@ const ON_BANNER = `dismissed_at IS NULL AND (kind = 'blocker'
  * The `notes` table in `captain/data.db`. Created on its own, like
  * `pending_adoptions`, so it takes no slot in the numbered migrations.
  */
-export function openNotes(bb: Pick<BbPluginApi, "storage">, native = false) {
+export function openNotes(bb: Pick<BbPluginApi, "storage">) {
   const db: Database = bb.storage.database();
   db.exec(`CREATE TABLE IF NOT EXISTS notes (
     id TEXT PRIMARY KEY,
@@ -123,27 +123,23 @@ export function openNotes(bb: Pick<BbPluginApi, "storage">, native = false) {
     "excluded_archive_locator TEXT",
   ]);
   db.exec("CREATE INDEX IF NOT EXISTS notes_native ON notes(captain_id,kind,linear_issue_id)");
-  const visible = visibleReference(native),
-    { keyColumn } = referenceColumns(native);
-  const columns = native
-    ? NOTE_COLS.replace("task_key", "linear_issue_id AS issueId,linear_issue_key")
-    : NOTE_COLS;
+  const visible = visibleReference;
   const windows = (now: number) => [now - NOTE_TTL_MS, now - NOTE_SEEN_TTL_MS] as const;
   const select = db.prepare<[string], RawNote>(
-    `SELECT ${columns} FROM notes WHERE ${visible} AND id = ?`,
+    `SELECT ${NOTE_COLS} FROM notes WHERE ${visible} AND id = ?`,
   );
   const onBanner = db.prepare<[string, number, number], RawNote>(
-    `SELECT ${columns} FROM notes WHERE ${visible} AND captain_id = ? AND ${ON_BANNER} ORDER BY posted_at, rowid`,
+    `SELECT ${NOTE_COLS} FROM notes WHERE ${visible} AND captain_id = ? AND ${ON_BANNER} ORDER BY posted_at, rowid`,
   );
   const unlinked = db.prepare<[string, number, number], RawNote>(
-    `SELECT ${columns} FROM notes WHERE ${visible} AND captain_id = ? AND message_seq IS NULL AND ${ON_BANNER}
+    `SELECT ${NOTE_COLS} FROM notes WHERE ${visible} AND captain_id = ? AND message_seq IS NULL AND ${ON_BANNER}
      ORDER BY posted_at, rowid`,
   );
   const findOnBanner = db.prepare<
     [string, NoteKind, string | null, string, number, number],
     RawNote
   >(
-    `SELECT ${columns} FROM notes WHERE ${visible} AND captain_id = ? AND kind = ? AND ${native ? "linear_issue_id" : "task_key"} IS ? AND text = ?
+    `SELECT ${NOTE_COLS} FROM notes WHERE ${visible} AND captain_id = ? AND kind = ? AND linear_issue_id IS ? AND text = ?
        AND ${ON_BANNER} ORDER BY rowid DESC LIMIT 1`,
   );
   const imageTexts = db.prepare<[number, number], { detail: string }>(
@@ -154,7 +150,7 @@ export function openNotes(bb: Pick<BbPluginApi, "storage">, native = false) {
      WHERE ${visible} AND captain_id = ? AND kind = 'blocker' AND dismissed_at IS NULL`,
   );
   const insert = db.prepare(
-    `INSERT INTO notes (id, captain_id, kind, ${keyColumn}, linear_issue_id, text, detail, posted_at,
+    `INSERT INTO notes (id, captain_id, kind, linear_issue_key, linear_issue_id, text, detail, posted_at,
        link_url, link_label, link_bb_browser, browser_session)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
@@ -201,8 +197,8 @@ export function openNotes(bb: Pick<BbPluginApi, "storage">, native = false) {
       > &
         Partial<Action>,
     ): Note {
-      if (native && Boolean(note.taskKey) !== Boolean(note.issueId))
-        throw new Error("Native note needs an issue UUID and identifier");
+      if (Boolean(note.taskKey) !== Boolean(note.issueId))
+        throw new Error("A note on a task needs an issue UUID and identifier");
       return db.transaction(() => {
         const id = nextPrefixedId(db, "notes", "n");
         insert.run(
@@ -210,7 +206,7 @@ export function openNotes(bb: Pick<BbPluginApi, "storage">, native = false) {
           note.captainId,
           note.kind,
           note.taskKey,
-          native ? (note.issueId ?? null) : null,
+          note.issueId ?? null,
           note.text,
           note.detail,
           note.postedAt,

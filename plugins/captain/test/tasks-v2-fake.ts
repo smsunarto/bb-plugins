@@ -496,6 +496,15 @@ export const excludedEntry = (
   status: "excluded",
   archiveLocator: { exportDigest, page, index },
 });
+/** Store a manifest as the one-time move to Linear left it. */
+export function sealManifest(host: CaptainHost, manifest: object) {
+  const body = JSON.stringify(manifest);
+  const db = host.bb.storage.database();
+  db.prepare("INSERT INTO migration_manifest(version,body) VALUES(1,?)").run(body);
+  db.prepare("INSERT INTO migration_checkpoints(version,digest,audit) VALUES(1,?,'{}')").run(
+    sha256(body),
+  );
+}
 export function migrationManifest(
   pages: unknown[][],
   tasks: unknown[],
@@ -522,7 +531,7 @@ export async function v2Session(
   const { expectedActorId, clearCalls, extraTeam, ...sessionOpts } = opts;
   const v2 = sessionOpts.v2 ?? new V2Fake();
   if (extraTeam) v2.addTeam(extraTeam, "proj_rampage");
-  const session = await captainSession({ tasksMode: "v2", ...sessionOpts, v2 });
+  const session = await captainSession({ tasksDeadlineMs: 10_000, ...sessionOpts, v2 });
   const { host, captainId, run, as, rpc } = session;
   const { store, registry } = host.server;
   const client = selectTasksClient(host.bb, "v2");

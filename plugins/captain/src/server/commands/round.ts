@@ -148,7 +148,7 @@ export function roundCommand(deps: CommandDeps, action: "show" | "update" | "res
             options.json,
           );
         };
-        return action === "show" ? execute() : deps.taskGuard(deps.store.taskRef(t), execute);
+        return action === "show" ? execute() : deps.taskGuard(t.id, execute);
       }),
   });
 }

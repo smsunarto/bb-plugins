@@ -67,7 +67,7 @@ describe("configure", () => {
   test("crew with one pending role gets the crew rules, that role's contract and CREW.md", async () => {
     const { host, captainId, drive, crew } = await setup();
     drive("CREW.md", "Run bun test before every report.");
-    host.server.registry.setPending(captainId, "BBPLUGINS-1", "implement");
+    host.server.registry.setPending(captainId, "BBP-1", "implement");
     const resolved = await crew();
     expect(resolved.instructions).toContain(CREW_LEAD);
     expect(resolved.instructions).toContain("# Role: Implement");
@@ -78,8 +78,8 @@ describe("configure", () => {
 
   test("crew gets no role contract while pending roles disagree", async () => {
     const { host, captainId, crew } = await setup();
-    host.server.registry.setPending(captainId, "BBPLUGINS-1", "implement");
-    host.server.registry.setPending(captainId, "BBPLUGINS-2", "review");
+    host.server.registry.setPending(captainId, "BBP-1", "implement");
+    host.server.registry.setPending(captainId, "BBP-2", "review");
     const resolved = await crew();
     expect(resolved.instructions).toContain(CREW_LEAD);
     expect(resolved.instructions).not.toContain("# Role:");
@@ -132,7 +132,7 @@ describe("configure", () => {
   test("repos/<KEY>.md reaches only crew in that repo", async () => {
     const { drive, crew } = await setup();
     const rule = "Lint with bun scripts/lint.ts.";
-    drive("repos/BBPLUGINS.md", rule);
+    drive("repos/BBP.md", rule);
     expect((await crew("thr_a", "proj_plugins")).instructions).toContain(rule);
     expect((await crew("thr_b", "proj_other")).instructions).not.toContain(rule);
   });
@@ -148,9 +148,9 @@ describe("configure", () => {
 
   test("an oversized CREW.md is cut at the budget, never the role contract", async () => {
     const { host, captainId, drive, crew } = await setup();
-    host.server.registry.setPending(captainId, "BBPLUGINS-1", "review");
+    host.server.registry.setPending(captainId, "BBP-1", "review");
     drive("CREW.md", `Start of crew rules.\n${"x".repeat(60_000)}`);
-    drive("repos/BBPLUGINS.md", "Repo rule that no longer fits.");
+    drive("repos/BBP.md", "Repo rule that no longer fits.");
     const text = (await crew()).instructions ?? "";
     expect(text.length).toBeLessThanOrEqual(MAX);
     expect(text.length).toBeGreaterThan(MAX - 100);
@@ -190,11 +190,11 @@ describe("budget", () => {
 test("spawn metadata wins across mixed pending roles and durable role changes win on rebuild", async () => {
   const { host, captainId, crew, putReview } = await setup();
   const { store, registry } = host.server;
-  registry.setPending(captainId, "BBPLUGINS-1", "implement");
-  registry.setPending(captainId, "BBPLUGINS-2", "review");
+  registry.setPending(captainId, "BBP-1", "implement");
+  registry.setPending(captainId, "BBP-2", "review");
   const resolve = (role: string) =>
     crew("thr_" + role, "proj_plugins", {
-      pluginMetadata: { crew: { captainId, taskId: "id", taskKey: "BBPLUGINS-1", role } },
+      pluginMetadata: { crew: { captainId, taskId: "id", taskKey: "BBP-1", role } },
     });
   const [impl, review, unknown] = await Promise.all(
     ["implement", "review", "retired"].map(resolve),
