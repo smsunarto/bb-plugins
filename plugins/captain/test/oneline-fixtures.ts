@@ -216,7 +216,7 @@ const task = (overrides: Partial<CaptainTaskItem>): CaptainTaskItem =>
     updatedAt: NOW,
     ...overrides,
   });
-const TASKS: CaptainTaskItem[] = [
+export const TASKS: CaptainTaskItem[] = [
   task({
     status: "in_review",
     ready: true,
@@ -230,7 +230,7 @@ export const STOPPED_TASKS: CaptainTaskItem[] = [
   task({ crew: { threadId: "thr_crew", role: "Implement", state: "stopped", since: NOW } }),
   task({ key: "GAMESTUDIO-140", crew: null, status: "backlog", parked: true }),
 ];
-const FILES = [
+export const FILES = [
   "CAPTAIN.md",
   "briefs/gamestudio-137-convex-p0-foundations-auth-bridge-and-schema.md",
   "crew/gamestudio-137-convex-production-deploy-steps.json",

@@ -241,6 +241,8 @@ const adoptOptionsSchema = z
     roles: z.array(z.object({ value: z.enum(LADDER_ROLES), label: z.string() }).strict()),
     /** Tasks did not answer: tasks are missing, and only Captains and repos show. */
     tasksError: z.string().nullable(),
+    /** Tasks is still loading some of the tasks; the read refreshes once they arrive. */
+    loading: z.literal(true).optional(),
     /**
      * The live Captain the thread is crew of now, if any. Adopting into another
      * Captain moves it there (`adopt` with `moveFrom`).
@@ -361,6 +363,8 @@ const captainTasksOutput = z
     crewError: z.string().nullable(),
     /** Repos whose tasks could not be read, by Tasks project name; the others are listed. */
     unavailable: z.array(z.string()),
+    /** Tasks is still loading a repo's tasks: the rows are not all of them yet. Only in `tasks`. */
+    loading: z.literal(true).optional(),
   })
   .strict();
 
@@ -640,7 +644,7 @@ export const captainContract = defineRpcContract({
   },
   needsYou: {
     experimental_description:
-      "Count the Needs you items for each thread id that is a live Captain, as its banner counts them; 0 for any other thread.",
+      "Count the Needs you items for each thread id that is a live Captain, as its banner counts them; 0 for any other thread. Until a Captain's crew is read, only its known items count.",
     input: keysInput,
     output: z.record(z.string(), z.number().int().nonnegative()),
     keyTags: (captainId) => [asksTag(captainId), crewTag(captainId)],

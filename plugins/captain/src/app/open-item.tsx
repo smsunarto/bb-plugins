@@ -456,58 +456,6 @@ function FormRequest({ item }: { item: BlockedItem }) {
 const PROSE_CODE =
   "[&_:not(pre)>code]:rounded-sm! [&_:not(pre)>code]:bg-muted/60! [&_:not(pre)>code]:px-1! [&_:not(pre)>code]:py-0! [&_:not(pre)>code]:text-[0.85em]! [&_:not(pre)>code]:leading-[inherit]! [&_:not(pre)>code]:whitespace-normal! [&_:not(pre)>code]:wrap-anywhere!";
 
-/** The most of a text the loading reserve reads: more than its box can show at any width. */
-const RESERVE_CHARS = 4000;
-const RESERVE_LINES = 12;
-
-/** One line of a text's loading reserve: where it starts, its words, and whether it is a heading. */
-type ReserveLine = { at: number; text: string; heading: boolean };
-
-/**
- * The lines that hold a text's height while bb's Markdown loads (it renders an empty
- * `aria-busy` box first), so the banner does not shrink and grow back as the text arrives: its
- * first `lines` non-empty source lines, one block each as bb's Markdown sets them, wrapped by
- * the browser at the real width. It reads at most `RESERVE_CHARS`, however long the text is.
- */
-export function planReserve(content: string, lines: number): ReserveLine[] {
-  const shown: ReserveLine[] = [];
-  for (
-    let start = 0, budget = RESERVE_CHARS;
-    shown.length < lines && start < content.length && budget > 0;
-  ) {
-    const nl = content.indexOf("\n", start);
-    const end = nl === -1 || nl - start > budget ? Math.min(content.length, start + budget) : nl;
-    const text = content.slice(start, end).trim();
-    const at = start;
-    budget -= end - start + 1;
-    start = end + 1;
-    if (!text) continue;
-    const marker = /^#{1,6}\s+/u.exec(text);
-    shown.push({
-      at,
-      text: marker ? text.slice(marker[0].length) : text,
-      heading: marker !== null,
-    });
-  }
-  return shown;
-}
-
-const reserve = (text: string) => (
-  <div aria-hidden data-plan-reserve="" className="invisible hidden [[aria-busy=true]+&]:block">
-    <div className={cn(PROSE, "break-words whitespace-pre-wrap")}>
-      {planReserve(text, RESERVE_LINES).map((line) => (
-        <div
-          key={line.at}
-          // bb's Markdown gives a heading these margins; other blocks have none collapsed.
-          className={line.heading ? "mt-4 mb-2 font-semibold first:mt-0" : undefined}
-        >
-          {line.text}
-        </div>
-      ))}
-    </div>
-  </div>
-);
-
 /**
  * An item's own words. A long text shows its start, fades out, and opens whole on the chevron
  * under it, where it scrolls with the banner.
@@ -561,7 +509,6 @@ function LongText(props: {
           captainId={captainId}
           content={content}
           className={cn(PROSE, content.trim() !== "" && "min-h-lh")}
-          reserve={reserve}
         />
       </div>
       <button

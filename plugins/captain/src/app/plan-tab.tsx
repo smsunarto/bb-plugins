@@ -23,7 +23,8 @@ import {
 } from "./banner-dismiss.tsx";
 import { PROSE, SMALL_BOX } from "./banner-tokens.ts";
 import { bannerTitle, isPlanAsk, keepFocusIn, sendingText, useNow } from "./item-controls.tsx";
-import { ItemText } from "./item-text.tsx";
+import { ItemText, LoadingShimmer } from "./item-text.tsx";
+import { LoadingStatus, useSettled } from "./loading.tsx";
 import { PlanAnswers, useItemUi } from "./open-item.tsx";
 import { planAskId } from "./plan-tab-id.ts";
 import { useCaptainQuery } from "./rpc-hooks.ts";
@@ -34,7 +35,7 @@ export function PlanTab({
 }: ExperimentalThreadTabProps & { params: JsonValue | null }) {
   const visible = useTabVisible();
   const input = useMemo(() => ({ captainId: threadId }), [threadId]);
-  const asks = useCaptainQuery("asks", input, visible);
+  const asks = useSettled(visible)(useCaptainQuery("asks", input, visible));
   const askId = planAskId(params);
   const live = asks.data?.items.find(
     (item): item is AskItem & { askKind: "plan" } =>
@@ -52,6 +53,10 @@ export function PlanTab({
       // A page to read has room for larger images than a banner.
       className="@container flex h-full min-h-0 min-w-0 flex-col text-sm [--captain-page-image-max:28rem]"
     >
+      <LoadingStatus
+        busy={visible && plan === undefined && asks.data === undefined && asks.error === null}
+        label="Loading the plan…"
+      />
       {plan !== undefined ? (
         <Plan
           captainId={threadId}
@@ -64,12 +69,8 @@ export function PlanTab({
       ) : asks.error !== null ? (
         <div className="flex flex-col items-start gap-2 p-4">
           <ErrorAlert role="alert">Couldn’t load the plan: {asks.error.message}</ErrorAlert>
-          <TapButton
-            variant="outline"
-            disabled={asks.isFetching}
-            onClick={() => void asks.refetch()}
-          >
-            {asks.isFetching ? "Retrying…" : "Retry"}
+          <TapButton variant="outline" onClick={() => void asks.refetch()}>
+            Retry
           </TapButton>
         </div>
       ) : (
@@ -144,7 +145,9 @@ function Plan(props: { captainId: string; item: AskItem; listed: boolean; refetc
           </span>
         </div>
         <div data-captain-prose="">
-          <ItemText captainId={captainId} content={item.detail} className={PROSE} />
+          <LoadingShimmer value>
+            <ItemText captainId={captainId} content={item.detail} className={PROSE} />
+          </LoadingShimmer>
         </div>
       </div>
       {covers ? <DismissRefusalBar refused={refusals} /> : null}
