@@ -41,6 +41,8 @@ test("the plugin imports only the public Plugin SDK, zod, Node, Pierre, sonner, 
   const exempt: Record<string, readonly string[]> = {
     // Shared app test harness.
     "test/review-harness.ts": ["@get-bb/plugin-sdk/testing/app"],
+    // The shared check of what a surface shows before its reads answer.
+    "src/app/page/unanswered.test.tsx": ["@bb-plugins/testing/unanswered"],
     // Root dev tools: measure layout in Chromium with compiled Tailwind.
     "test/compile-css.ts": ["tailwindcss"],
     "src/app/composer-strip-hold.test.tsx": ["playwright"],
