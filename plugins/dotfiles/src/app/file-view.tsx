@@ -266,7 +266,9 @@ function ReadyFileView({
           role="alert"
           className="flex items-center gap-2 border-b border-border px-4 py-2 text-xs text-destructive"
         >
-          <span className="min-w-0 flex-1">Could not reload: {editor.refreshError}</span>
+          <span className="min-w-0 flex-1 truncate" title={editor.refreshError}>
+            Could not reload: {editor.refreshError}
+          </span>
           <Button size="sm" variant="outline" onClick={editor.refresh} disabled={editor.refreshing}>
             {editor.refreshing ? "Retrying…" : "Retry"}
           </Button>

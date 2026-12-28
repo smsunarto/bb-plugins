@@ -1,18 +1,20 @@
 import { afterEach, expect, test } from "bun:test";
 import type { ComponentType } from "react";
 import { installDom } from "@bb-plugins/testing";
-import { mountUnanswered } from "@bb-plugins/testing/unanswered";
+import { failedRead, mountUnanswered } from "@bb-plugins/testing/unanswered";
 import { CompactViewportOverrideProvider } from "@bb-plugins/ui/hooks/use-compact-viewport";
 import type { PluginNavPanelProps } from "@get-bb/plugin-sdk/app";
 
 installDom();
 const { loadPluginApp, renderSlot } = await import("@get-bb/plugin-sdk/testing/app");
-const { act, cleanup, fireEvent } = await import("@testing-library/react");
+const { act, cleanup, fireEvent, waitFor } = await import("@testing-library/react");
 const { queryClient } = await import("./query.ts");
+const defaults = queryClient.getDefaultOptions();
 
 afterEach(() => {
   cleanup();
   queryClient.clear();
+  queryClient.setDefaultOptions(defaults);
   window.localStorage.clear();
 });
 
@@ -75,9 +77,7 @@ test("a phone can go back, and sees the controls' place, before and after a file
   });
   // The machine is still being read, then the file is: the header is the same for both.
   expect(slot.getByRole("button", { name: "Files" })).toBeTruthy();
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 20));
-  });
+  await waitFor(() => expect(fail).toBeDefined());
   const loading = slot.getByLabelText("Loading .zshrc");
   expect(slot.getByRole("button", { name: "Files" })).toBeTruthy();
   expect(loading.querySelectorAll(".animate-pulse").length).toBeGreaterThanOrEqual(2);
@@ -173,3 +173,27 @@ test("a failed reload keeps the open file and its draft, with a Retry that shows
   expect(slot.getByText("draft")).toBeTruthy();
   slot.unmount();
 });
+
+test.each([
+  ["the page", "overview", panel, "", "Retry"],
+  ["a file", "readFile", panel, ".zshrc", "Retry"],
+  ["the Tasks line", "overview", tasksTab, "", "Retry"],
+  [
+    "the machine list",
+    "hosts",
+    async () => ({
+      component: (await panel()).experimental_sidebar as ComponentType<PluginNavPanelProps>,
+    }),
+    "",
+    "Retry machines",
+  ],
+] as const)(
+  "%s goes back to loading while its Retry runs",
+  async (_name, method, view, subPath, button) => {
+    const { read, retry } = failedRead();
+    const slot = renderSlot(await view(), { subPath } as PluginNavPanelProps, {
+      rpc: { ...connected, [method]: read },
+    });
+    await retry(slot.container, button);
+  },
+);

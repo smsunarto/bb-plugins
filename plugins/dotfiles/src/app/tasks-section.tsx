@@ -63,7 +63,7 @@ export function TasksSection(): ReactElement {
             role="alert"
             className="mt-2 flex items-center justify-between gap-2 text-xs text-destructive"
           >
-            <span className="min-w-0 flex-1">
+            <span className="min-w-0 flex-1 truncate" title={errorMessage(overview.error)}>
               Could not read the machine: {errorMessage(overview.error)}
             </span>
             <Button
