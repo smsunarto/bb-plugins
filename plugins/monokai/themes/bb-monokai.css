@@ -1558,53 +1558,53 @@
   .dark [data-sidebar="inset"][data-panel-shelf="full"] {
     translate: -86vw;
   }
-}
 
-/* bb pads the compact right panel's bottom by the home indicator's safe area,
- * so every tab ended in a hard cut above it. Run tab content to the screen's
- * bottom edge, under the indicator, while exposing the safe area inset as a
- * token for sticky panel footers and scroll padding. A chat keeps bb's padding:
- * its composer is the last thing in the tab and stands on that inset, as the main
- * chat's does, with the keyboard open too. app/plugin-page-marker.ts marks the
- * panel while a chat is open in it. */
-.dark [data-testid="secondary-panel-shelf"]:not([data-monokai-panel-chat]) {
-  padding-bottom: 0;
-  --bb-panel-bottom-inset: env(safe-area-inset-bottom, 0px);
-}
+  /* bb pads the compact right panel's bottom by the home indicator's safe area,
+   * so every tab ended in a hard cut above it. Run tab content to the screen's
+   * bottom edge, under the indicator, while exposing the safe area inset as a
+   * token for sticky panel footers and scroll padding. A chat keeps bb's padding:
+   * its composer is the last thing in the tab and stands on that inset, as the main
+   * chat's does, with the keyboard open too. app/plugin-page-marker.ts marks the
+   * panel while a chat is open in it. */
+  .dark [data-testid="secondary-panel-shelf"]:not([data-monokai-panel-chat]) {
+    padding-bottom: 0;
+    --bb-panel-bottom-inset: env(safe-area-inset-bottom, 0px);
+  }
 
-/* The page's rounded corners open onto the layout root. The panel lies under the
- * page, so its ground runs on beneath the page's 14vw strip and shows there. */
-.dark [data-testid="secondary-panel-shelf"][data-monokai-panel-chat] {
-  box-shadow: -14vw 0 0 var(--background);
-}
+  /* The page's rounded corners open onto the layout root. The panel lies under the
+   * page, so its ground runs on beneath the page's 14vw strip and shows there. */
+  .dark [data-testid="secondary-panel-shelf"][data-monokai-panel-chat] {
+    box-shadow: -14vw 0 0 var(--background);
+  }
 
-/* workaround:monokai/panel-chat begin */
-/* A chat in the compact right panel sits on the page color from the status bar
- * to the screen's bottom edge, in Light and Dark. bb paints the panel and its tab
- * row the sidebar color whatever the tab, and mixes the cards above a composer
- * from that color; the cards go back to the page's own fills. */
-[data-testid="secondary-panel-shelf"][data-monokai-panel-chat] {
-  --sidebar: var(--background);
-}
+  /* workaround:monokai/panel-chat begin */
+  /* A chat in the compact right panel sits on the page color from the status bar
+   * to the screen's bottom edge, in Light and Dark. bb paints the panel and its tab
+   * row the sidebar color whatever the tab, and mixes the cards above a composer
+   * from that color; the cards go back to the page's own fills. */
+  [data-testid="secondary-panel-shelf"][data-monokai-panel-chat] {
+    --sidebar: var(--background);
+  }
 
-[data-testid="secondary-panel-shelf"][data-monokai-panel-chat] [data-surface-tone="sidebar"] {
-  --surface-recessed-solid: inherit;
-  --surface-recessed-soft-solid: inherit;
-  --surface-raised-solid: inherit;
-}
+  [data-testid="secondary-panel-shelf"][data-monokai-panel-chat] [data-surface-tone="sidebar"] {
+    --surface-recessed-solid: inherit;
+    --surface-recessed-soft-solid: inherit;
+    --surface-raised-solid: inherit;
+  }
 
-/* The main chat's composer has .chat-prompt-box's 0.5rem below it. bb gives a
- * chat in a panel 1rem. The footer holds bb's fade, then the padded box. Kitchen
- * Sink frames a new side chat's composer, and its placeholder, the same way. */
-[data-monokai-panel-chat] [data-thread-window] [data-scroll-footer] > div > [data-overflow-fade] + div,
-[data-monokai-panel-chat] [data-ks-side-chat-composer] {
-  padding-bottom: 0.5rem;
-}
+  /* The main chat's composer has 0.5rem below it, from this theme's
+   * .chat-prompt-box rule. bb gives a chat in a panel 1rem. The footer holds bb's fade, then the padded box. Kitchen
+   * Sink frames a new side chat's composer, and its placeholder, the same way. */
+  [data-monokai-panel-chat] [data-thread-window] [data-scroll-footer] > div > [data-overflow-fade] + div,
+  [data-monokai-panel-chat] [data-ks-side-chat-composer] {
+    padding-bottom: 0.5rem;
+  }
 
-[data-monokai-panel-chat] [data-testid="side-chats-loading"] {
-  padding-bottom: 1rem;
+  [data-monokai-panel-chat] [data-testid="side-chats-loading"] {
+    padding-bottom: 1rem;
+  }
+  /* workaround:monokai/panel-chat end */
 }
-/* workaround:monokai/panel-chat end */
 
 .dark [data-sidebar="inset"][data-monokai-panel-depth] {
   overflow: clip;

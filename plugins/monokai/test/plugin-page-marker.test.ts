@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { installDom } from "@bb-plugins/testing";
 import { mountPluginPageMarker } from "../app/plugin-page-marker.ts";
 
@@ -207,16 +207,86 @@ test("the main chat marks neither the panel beside it nor the page", async () =>
   dispose();
 });
 
-test("a chat tab nested in plugin content is found with its own conversation", async () => {
-  const chat = marked("data-bb-plugin", "scott-advisor");
-  const { panel: element, tab } = panel();
+/** Source Control's Review tab: a page with its Ask box, a conversation in a dialog, over it. */
+function reviewTab(open: boolean) {
+  const tab = marked("data-bb-plugin", "source-control");
+  const ask = document.createElement("dialog");
+  ask.toggleAttribute("open", open);
+  ask.append(marked("data-thread-window", ""));
+  tab.append(ask);
+  return { tab, ask };
+}
+
+test.each([true, false])("a conversation in a dialog marks no panel (open: %p)", async (open) => {
+  // Present when observing starts, then mounted later.
+  const review = reviewTab(open);
+  const { panel: element, tab } = panel(review.tab);
   const { dispose } = mount();
-  chat.append(marked("data-thread-window", ""));
+  expect(element.hasAttribute(PANEL_CHAT)).toBe(false);
+  tab.replaceChildren(reviewTab(open).tab);
+  await flush();
+  expect(element.hasAttribute(PANEL_CHAT)).toBe(false);
+
+  // bb draws the conversation once its thread loads; closing leaves it mounted.
+  const late = reviewTab(open);
+  late.ask.replaceChildren();
+  tab.replaceChildren(late.tab);
+  await flush();
+  late.ask.append(marked("data-thread-window", ""));
+  await flush();
+  late.ask.toggleAttribute("open", !open);
+  await flush();
+  expect(element.hasAttribute(PANEL_CHAT)).toBe(false);
+  dispose();
+});
+
+test("a tab with its own conversation stays a chat under a dialog that holds another", async () => {
+  const chat = marked("data-thread-window", "");
+  const { ask, tab: over } = reviewTab(true);
+  const { panel: element, tab } = panel(chat, over);
+  const { dispose } = mount();
+  expect(element.hasAttribute(PANEL_CHAT)).toBe(true);
+  ask.remove();
+  await flush();
+  expect(element.hasAttribute(PANEL_CHAT)).toBe(true);
+  chat.remove();
+  await flush();
+  expect(element.hasAttribute(PANEL_CHAT)).toBe(false);
   tab.append(chat);
   await flush();
-  chat.replaceChildren();
-  await flush();
-  // The conversation reloads: the tab is still a chat.
   expect(element.hasAttribute(PANEL_CHAT)).toBe(true);
   dispose();
+});
+
+test("a streaming main chat costs no search, and a marked panel is not written again", async () => {
+  const { main } = shell();
+  const chat = marked("data-thread-window", "");
+  const timeline = document.createElement("div");
+  chat.append(timeline);
+  main.append(chat);
+  const { panel: element, tab } = panel(marked("data-bb-plugin", "side-chat"));
+  const { dispose } = mount();
+  const writes: MutationRecord[] = [];
+  const watcher = new MutationObserver((records) => writes.push(...records));
+  watcher.observe(element, { attributes: true });
+  const search = spyOn(Element.prototype, "querySelectorAll");
+  try {
+    for (let row = 0; row < 5; row++) {
+      const added = document.createElement("p");
+      added.append(document.createElement("b"));
+      timeline.replaceChildren(added);
+      await flush();
+    }
+    expect(search).not.toHaveBeenCalled();
+
+    // The tab's conversation loads: more content, in a panel that is marked already.
+    tab.append(marked("data-thread-window", ""));
+    await flush();
+    expect(element.hasAttribute(PANEL_CHAT)).toBe(true);
+    expect(writes).toHaveLength(0);
+  } finally {
+    search.mockRestore();
+    watcher.disconnect();
+    dispose();
+  }
 });
