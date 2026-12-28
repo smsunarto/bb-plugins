@@ -6,13 +6,34 @@ const prompts = instructionFiles(import.meta.url);
 // marker every posted body must carry, because verification matches on them. In
 // shadow mode it forbids posting entirely and asks for the review as text, so
 // the same rule can be dry-run before it is ever visible on a PR.
-import { buildMarker, buildHeader } from "./marker";
+import path from "node:path";
+import { buildMarker, buildHeader, withoutEchoes } from "./marker";
+import { isTrustedAuthor } from "./matcher";
 import type { GitHubIssue, GitHubTarget, PullRequest, Rule, Trigger } from "./types";
 
 export const AWAITING_CHILDREN_MARKER = "<!-- slopcop:awaiting-children -->";
 
+/**
+ * Written in a rule's instructions, this stands for SlopCop's full review: the
+ * orchestrator role, lens launch and public writing rules. The rule then holds
+ * only its repository's context, and prompt edits here reach every such rule.
+ */
+export const FULL_REVIEW_PLACEHOLDER = "{{fullReview}}";
+
+/** The skill's own scripts and references, read from the installed plugin. */
+export const SKILL_DIR = path.join(prompts.root, "skills", "slopcop");
+
+/** Providers with their own lens launch instructions; others get the generic ones. */
+const LENS_LAUNCH_PROVIDERS = new Set(["claude-code", "acp-antigravity"]);
+
+/**
+ * Whether the turn ended waiting. bb joins a turn's messages, so a wait can
+ * follow progress text or earlier waits.
+ */
 export function isAwaitingChildren(message: string | null): boolean {
-  return message?.trim() === AWAITING_CHILDREN_MARKER;
+  return withoutEchoes(message ?? "")
+    .trimEnd()
+    .endsWith(AWAITING_CHILDREN_MARKER);
 }
 
 export interface DispatchContext {
@@ -32,17 +53,77 @@ export interface DispatchContext {
    * untouched. The agent never sees the token, only this command name.
    */
   ghCommand?: string;
+  /** The provider running the review, when it is not the rule's current one. */
+  providerId?: string;
 }
 
 function shadowBanner(target: GitHubTarget): string {
-  const commands =
-    target.kind === "issue"
-      ? "`gh issue comment` or any other command"
-      : "`gh pr review`, `gh pr comment`, or any other command";
-  return prompts.read("shadow-mode", { commands: commands });
+  if (target.kind === "issue") {
+    return prompts.read("shadow-mode", { commands: "`gh issue comment` or any other command" });
+  }
+  const banner = prompts.read("shadow-mode", {
+    commands: "`gh pr review`, `gh pr comment`, or any other command",
+  });
+  const findings = prompts.read("shadow-findings", { findingTags: prompts.read("finding-tags") });
+  return `${banner}\n\n${findings}`;
 }
 
-function liveBanner(ghCommand: string, target: GitHubTarget, repo: string): string {
+/** Only authors with write access get their PR's code executed on this machine. */
+function mayRunCode(pullRequest: PullRequest): boolean {
+  return isTrustedAuthor(pullRequest.authorAssociation, "write_access");
+}
+
+function runCodeInstructions(target: GitHubTarget): string {
+  if (target.kind === "issue") return "";
+  return mayRunCode(target)
+    ? prompts.read("run-code-allowed", { skillDir: SKILL_DIR })
+    : prompts.read("run-code-forbidden");
+}
+
+export function usesFullReview(rule: Rule): boolean {
+  return rule.prompt.includes(FULL_REVIEW_PLACEHOLDER);
+}
+
+/** The values the full review's first and follow-up messages share. */
+function fullReviewVars(
+  context: DispatchContext & { target: PullRequest },
+  previousHeadSha: string | null,
+) {
+  const { rule, target } = context;
+  const providerId = context.providerId ?? rule.request?.providerId ?? "";
+  const flags = [
+    ...(previousHeadSha === null ? [] : [`--since ${previousHeadSha}`]),
+    // The helper's per-lens models are Claude's; elsewhere a lens runs on the review's own.
+    ...(providerId === "claude-code" ? [] : ["--inherit-model"]),
+    ...(mayRunCode(target) ? ["--allow-running-code"] : []),
+  ];
+  return {
+    repo: rule.repo,
+    number: target.number,
+    baseBranch: target.baseRefName,
+    headSha: target.headRefOid,
+    skillDir: SKILL_DIR,
+    helperFlags: flags.map((flag) => ` \\\n  ${flag}`).join(""),
+    lensLaunch: prompts.read(
+      LENS_LAUNCH_PROVIDERS.has(providerId) ? `launch-lenses-${providerId}` : "launch-lenses",
+    ),
+    reviewWriting: prompts.read("review-writing"),
+  };
+}
+
+function ruleInstructions(context: DispatchContext): string {
+  const { rule, target } = context;
+  const text = rule.prompt.trim();
+  if (!usesFullReview(rule)) return text;
+  const review =
+    target.kind === "issue"
+      ? ""
+      : prompts.read("full-review", fullReviewVars({ ...context, target }, null));
+  return text.replaceAll(FULL_REVIEW_PLACEHOLDER, () => review).trim();
+}
+
+function liveBanner(ghCommand: string, target: GitHubTarget, rule: Rule): string {
+  const { repo } = rule;
   const note =
     ghCommand === "gh" ? "" : "\n\n" + prompts.read("bot-identity", { ghCommand: ghCommand });
   if (target.kind === "issue") {
@@ -56,6 +137,9 @@ function liveBanner(ghCommand: string, target: GitHubTarget, repo: string): stri
   return prompts.read("post-review", {
     number: target.number,
     repo: repo,
+    coverageFlag: usesFullReview(rule) ? " \\\n  --coverage <code>" : "",
+    coverageNote: usesFullReview(rule) ? prompts.read("coverage") + "\n\n" : "",
+    findingTags: prompts.read("finding-tags"),
     identityNote: note,
   });
 }
@@ -121,9 +205,13 @@ function formatPullRequest(pullRequest: PullRequest, repo: string): string {
     headSha: pullRequest.headRefOid,
     fromFork: pullRequest.isCrossRepository ? "yes" : "no",
     labels: labels.length > 0 ? labels : "none",
-    fileCount: pullRequest.files.length,
-    files: "\n" + files.map((path) => `  - ${path}`).join("\n"),
-    overflow: overflow,
+    // Files load only for rules that filter on paths; none loaded is not none changed.
+    changedFiles:
+      files.length === 0
+        ? ""
+        : `- Changed files (${pullRequest.files.length}):\n${files
+            .map((file) => `  - ${file}`)
+            .join("\n")}${overflow}`,
   });
 }
 
@@ -159,7 +247,8 @@ export function buildPrompt(context: DispatchContext): string {
     untrustedWarning: untrustedWarning,
     targetDetails: targetDetails,
     triggerSection: triggerSection,
-    ruleInstructions: rule.prompt.trim(),
+    ruleInstructions: ruleInstructions(context),
+    runCodeInstructions: runCodeInstructions(target),
     reviewEvidenceInstructions:
       target.kind === "pull_request" ? prompts.read("review-evidence") : "",
     awaitingInstructions: prompts.read("awaiting-children", {
@@ -167,7 +256,7 @@ export function buildPrompt(context: DispatchContext): string {
     }),
     postingInstructions: shadow
       ? shadowBanner(target)
-      : liveBanner(context.ghCommand?.trim() || "gh", target, rule.repo),
+      : liveBanner(context.ghCommand?.trim() || "gh", target, rule),
     bodyFormat: formatBodyContract(context),
     finishingInstructions: shadow ? prompts.read("finish-shadow") : prompts.read("finish-live"),
   });
@@ -194,8 +283,28 @@ export function buildFollowUpPrompt(
     targetDetails: formatPullRequest(target, rule.repo),
     ghCommand: ghCommand,
     repo: rule.repo,
+    baseBranch: target.baseRefName,
+    skillDir: SKILL_DIR,
+    fullReviewFollowUp: usesFullReview(rule)
+      ? prompts.read("full-review-follow-up", fullReviewVars(context, previousHeadSha))
+      : "",
+    replyInstructions:
+      rule.mode === "shadow"
+        ? ""
+        : prompts.read("reply-in-thread", {
+            ghCommand: ghCommand,
+            repo: rule.repo,
+            number: target.number,
+            replyMarker: buildMarker({
+              rule: rule.name,
+              run: context.runId,
+              sha: target.headRefOid,
+              kind: "reply",
+            }),
+          }),
+    runCodeInstructions: runCodeInstructions(target),
     postingInstructions:
-      rule.mode === "shadow" ? shadowBanner(target) : liveBanner(ghCommand, target, rule.repo),
+      rule.mode === "shadow" ? shadowBanner(target) : liveBanner(ghCommand, target, rule),
     bodyFormat: formatBodyContract(context),
     finishingInstructions:
       rule.mode === "shadow" ? prompts.read("finish-shadow") : prompts.read("finish-live"),

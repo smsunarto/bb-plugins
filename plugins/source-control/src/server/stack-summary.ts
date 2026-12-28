@@ -5,6 +5,7 @@
  * with bounded concurrency.
  */
 import { Effect } from "effect";
+import { forgeState, unansweredBy } from "../core/status.ts";
 import { findBranch, type Problem } from "../core/change.ts";
 import type { GuidePhase } from "../core/guide.ts";
 import { stackSummaryTag, type ChangeKey } from "../core/ids.ts";
@@ -104,7 +105,8 @@ export function createStackSummary(deps: {
     const branches: StackBranchSummary[] = match.stack.map((row) => {
       const branch = findBranch(match.workspace, row.branch);
       const commits = branch ? branch.commits.length + branch.moreCommits : 0;
-      const pr = store.forge(row.key).read?.value ?? null;
+      const forge = store.forge(row.key);
+      const pr = forge.read?.value ?? null;
       const rev = branchHostRevision(match.workspace, match.placement, row.branch, pr);
       const cached = rev ? store.revisionSummary(rev.base, rev.head) : null;
       if (!cached && rev && commits > 0) {
@@ -128,6 +130,7 @@ export function createStackSummary(deps: {
         title: row.title,
         number: row.number,
         state: row.state,
+        unanswered: unansweredBy(forgeState(row.key, forge)),
         commits,
         current: row.key === key,
         files: cached?.files ?? (commits === 0 ? 0 : null),

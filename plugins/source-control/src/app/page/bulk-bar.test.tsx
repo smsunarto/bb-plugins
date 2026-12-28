@@ -27,7 +27,12 @@ import { ReviewSidebar as ChangesSidebar } from "../review-entry.tsx";
 import { accountTag } from "../../core/ids.ts";
 import { bulkRunScopes, LONG_PRESS_MS, openStackKeys, resetBulkRuns } from "./bulk-bar.tsx";
 
-const SOURCES: PageSources = { hosts: [], accounts: [{ login: "smsunarto", active: true }] };
+const SOURCES: PageSources = {
+  hosts: [],
+  accounts: [{ login: "smsunarto", active: true }],
+  accountsPending: false,
+  accountFailures: [],
+};
 
 const row = (branch: string, number: number, overrides: Partial<ChangeRow> = {}): ChangeRow =>
   makeChangeRow({

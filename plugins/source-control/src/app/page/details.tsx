@@ -21,7 +21,6 @@ import { useCallback, useMemo, type ReactNode } from "react";
 import { describeProblem } from "../../core/change.ts";
 import type { ChangeKey } from "../../core/ids.ts";
 import { parseReviewPath, type ChangeDetail } from "../../core/review.ts";
-import type { StackSummary } from "../../core/stack-summary.ts";
 import { sourceControlContract } from "../../contract/rpc.ts";
 import { cx, plural } from "../format.ts";
 import { useChangeReview } from "../review-data.ts";
@@ -36,7 +35,8 @@ import {
 import { useOpenAsk } from "./ask-panel.tsx";
 import { useGo, type Go } from "./hooks.ts";
 import { BotIcon, Chevron } from "./icons.tsx";
-import { RailSections } from "./rail.tsx";
+import { usePullRequestRead } from "./pull-request-read.ts";
+import { RailSections, stackRead, type StackRead } from "./rail.tsx";
 import { FocusContext, pageFocus } from "./review-focus.ts";
 import { ReviewSection } from "./review-section.tsx";
 
@@ -224,7 +224,7 @@ export function ChangeDetails({
   onReveal,
 }: {
   detail: Ready;
-  summary: StackSummary | null;
+  summary: StackRead;
   go: Go;
   /** Opens the Stack tab; absent outside a stack. */
   onOverview?: () => void;
@@ -232,14 +232,16 @@ export function ChangeDetails({
   onReveal?: () => void;
 }) {
   const { row } = detail;
+  const pr = usePullRequestRead(detail);
   return (
     <>
       <BranchSection detail={detail} />
-      <RailSections detail={detail} summary={summary} go={go} onOverview={onOverview} />
+      <RailSections detail={detail} pr={pr} summary={summary} go={go} onOverview={onOverview} />
       <ReviewSection
         changeKey={row.key}
         repo={row.repo}
         number={row.number}
+        pr={pr}
         decision={detail.ship.find((step) => step.id === "approval") ?? null}
         onReveal={onReveal}
       />
@@ -305,7 +307,7 @@ function TabDetails({ changeKey }: { changeKey: ChangeKey }) {
   return (
     <ChangeDetails
       detail={detail}
-      summary={hasStack ? (stack.data ?? null) : null}
+      summary={hasStack ? stackRead(stack) : null}
       go={go}
       onOverview={hasStack ? onOverview : undefined}
       onReveal={drawer ? () => void panel.close() : undefined}

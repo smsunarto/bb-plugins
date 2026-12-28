@@ -17,7 +17,8 @@
 
 ## Report
 
-- End with your complete findings as your final reply; the orchestrator reads it directly. Do not write report files.
+- Write your complete findings to `{report_file}`, outside the worktree. Make `{done_line}` its last line, once the report is finished.
+- Then end with one line as your final reply: your lens letter and the number of findings. The orchestrator reads the file.
 
 ## Assigned lens definition
 

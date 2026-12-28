@@ -22,6 +22,7 @@ import { ErrorAlert, StillSkeleton } from "./banner-dismiss.tsx";
 import { TOUCH_ROW } from "./banner-tokens.ts";
 import { NO_INPUT } from "./collapsed-storage.ts";
 import { iconImage } from "./icon-image.ts";
+import { LoadingStatus } from "./loading.tsx";
 import { useCaptainMutation, useCaptainQuery } from "./rpc-hooks.ts";
 
 const ACCEPT = "image/png,image/jpeg,image/gif,image/webp,image/svg+xml";
@@ -31,14 +32,22 @@ const UNKNOWN_ICON = "CircleQuestion";
 export function CaptainIconSettings() {
   const list = useCaptainQuery("captainIcons", NO_INPUT);
   return (
-    <div
-      className={list.data === undefined ? "flex flex-col gap-2" : "flex flex-col gap-3"}
-      data-bb-plugin="captain"
-      data-bb-plugin-scope-captain=""
-    >
+    <div className="flex flex-col gap-3" data-bb-plugin="captain" data-bb-plugin-scope-captain="">
+      <LoadingStatus
+        busy={list.data === undefined && list.error === null}
+        label="Loading Captains…"
+      />
+      <p data-captain-prose="" className="max-w-prose text-sm text-muted-foreground">
+        Type a name from bb's icon set, such as Star, Target or Brain; a question mark means bb has
+        no icon by that name. Or upload a picture.
+      </p>
       {list.data === undefined ? (
         list.error === null ? (
-          <StillSkeleton className="h-12" />
+          <ItemGroup variant="divided" aria-busy data-testid="captain-icons-loading">
+            {[0, 1, 2].map((row) => (
+              <LoadingIconRow key={row} />
+            ))}
+          </ItemGroup>
         ) : (
           <div className="flex flex-wrap items-center gap-2">
             <ErrorAlert
@@ -57,26 +66,38 @@ export function CaptainIconSettings() {
             </Button>
           </div>
         )
+      ) : list.data.captains.length === 0 ? (
+        <EmptyState message="No live Captains yet." />
       ) : (
-        <>
-          <p data-captain-prose="" className="max-w-prose text-sm text-muted-foreground">
-            Type a name from bb's icon set, such as Star, Target or Brain; a question mark means bb
-            has no icon by that name. Or upload a picture.
-          </p>
-          {list.data.captains.length === 0 ? (
-            <EmptyState message="No live Captains yet." />
-          ) : (
-            <ItemGroup variant="divided">
-              {list.data.captains.map((captain) => (
-                <CaptainIconRow key={captain.threadId} {...captain} />
-              ))}
-            </ItemGroup>
-          )}
-        </>
+        <ItemGroup variant="divided">
+          {list.data.captains.map((captain) => (
+            <CaptainIconRow key={captain.threadId} {...captain} />
+          ))}
+        </ItemGroup>
       )}
     </div>
   );
 }
+
+/** A `CaptainIconRow` not read yet: its parts at their sizes, wrapping where the row wraps. */
+const LoadingIconRow = () => (
+  <Item aria-hidden size="sm" className="flex-col flex-nowrap items-stretch gap-1">
+    <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2">
+      <span className="flex h-[1lh] min-h-5 min-w-0 flex-1 basis-48 items-center gap-2 text-sm">
+        <StillSkeleton className="size-4 shrink-0 rounded" />
+        <StillSkeleton className="h-4 w-28 max-w-full rounded" />
+      </span>
+      <span className="flex min-w-0 flex-wrap items-center gap-2">
+        <span className="flex min-w-0 items-center gap-2">
+          <span className="size-4 shrink-0" />
+          <StillSkeleton className={`h-8 w-36 min-w-0 ${TOUCH_ROW}`} />
+          <StillSkeleton className={`h-8 w-20 ${TOUCH_ROW}`} />
+        </span>
+        <StillSkeleton className={`h-8 w-32 ${TOUCH_ROW}`} />
+      </span>
+    </div>
+  </Item>
+);
 
 function CaptainIconRow(props: { threadId: string; name: string; icon: CaptainIcon }) {
   const { threadId, name, icon } = props;
