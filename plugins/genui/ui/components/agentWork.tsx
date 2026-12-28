@@ -2,9 +2,9 @@
 // its own work, drawn from uistacks' AI-agent patterns and laid out like Linear's dense
 // lists: one 36px line per row, 13px titles, 12px muted meta, a 14px status
 // icon, and hover lightening the row (no press fill). Every label stays on one
-// line and ends in "…". They share the Project components' Panel frame.
-import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { Badge } from "@bb-plugins/ui/badge";
+// line and ends in "…". Agents, Retries and Waiting share the Project
+// components' Panel frame; Handoff opens the reply, so it has none.
+import { useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Icon } from "@bb-plugins/ui/icon";
 import { Spinner } from "@bb-plugins/ui/spinner";
 import { cn } from "@/lib/utils";
@@ -29,54 +29,103 @@ import {
   type AgentNode,
   type Keyed,
   type AgentStatus,
+  type HandoffStatus,
   type Retries as RetriesShape,
   type TryStatus,
   type WaitItem,
 } from "../../core/agent-work";
-import { isNode } from "../../core/fields";
+import { fieldsOf, isNode, listOf } from "../../core/fields";
+import type { UiNode } from "../../core/types";
 import { RenderNode, RenderNodes } from "../render";
-import { nodes, optionalText, TONE_BADGE, TONE_TEXT, type Props, type Tone } from "../values";
+import { HalfWrittenContext, isHalfWritten, OpenCallsContext } from "../runtime";
+import { nodes, optionalText, TONE_TEXT, type Props, type Tone } from "../values";
 import { ErrorLine, Prose as ReservedProse } from "./display";
 import { ToolText } from "./Findings";
 import { Chevron, Disclosure, Panel, useVisible } from "./kit";
-import { RISE, useEntrance } from "./motion";
+import { answerTexts } from "./inputs";
+import { RISE, useEntrance, type Entrance } from "./motion";
 
 // ---------------------------------------------------------------------------
 // Shared pieces
 
-type Mark = "done" | "failed" | "running" | "waiting" | "stopped" | "partial" | "skipped";
+type Mark =
+  | "done"
+  | "failed"
+  | "running"
+  | "waiting"
+  | "stopped"
+  | "partial"
+  | "skipped"
+  | "blocked"
+  | "begun";
 
-const MARK: Record<Mark, { readonly icon: string; readonly tone: Tone; readonly label: string }> = {
+interface MarkSpec {
+  /** An icon's name, or the share of a ring to fill. */
+  readonly icon: string | number;
+  readonly tone: Tone;
+  readonly label: string;
+}
+
+const MARK: Record<Mark, MarkSpec> = {
   done: { icon: "CircleCheck", tone: "good", label: "Done" },
   failed: { icon: "CircleX", tone: "bad", label: "Failed" },
   running: { icon: "Spinner", tone: "info", label: "Running" },
   waiting: { icon: "AlertCircle", tone: "warn", label: "Waiting" },
   stopped: { icon: "Unavailable", tone: "neutral", label: "Stopped" },
-  partial: { icon: "Circle", tone: "warn", label: "Partly" },
+  partial: { icon: 0.5, tone: "warn", label: "Partly" },
+  blocked: { icon: "Unavailable", tone: "bad", label: "Blocked" },
+  /** Under way when the reply was written: still, unlike a running step. */
+  begun: { icon: 0.25, tone: "info", label: "In progress" },
   skipped: { icon: "Minus", tone: "neutral", label: "Skipped" },
 };
 
-/** A 14px status icon: the only colour a row carries, always beside its words or with a label. */
-function StatusIcon({ mark, label }: { mark: Mark; label?: string }) {
-  const spec = MARK[mark];
-  if (mark === "running")
-    return (
-      <span className="inline-flex shrink-0">
-        <Spinner className={cn("size-3.5", TONE_TEXT.info)} />
-        <span className="sr-only">{label ?? spec.label}</span>
-      </span>
-    );
+/** A ring filled clockwise from the top, as far as the work got. */
+function Pie({ share, className }: { share: number; className: string }) {
+  return (
+    <svg viewBox="0 0 14 14" aria-hidden className={className}>
+      <circle cx="7" cy="7" r="5.75" fill="none" stroke="currentColor" strokeWidth="1.25" />
+      {/* A stroke as wide as its circle's diameter draws a wedge. */}
+      <circle
+        cx="7"
+        cy="7"
+        r="1.75"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="3.5"
+        pathLength="1"
+        strokeDasharray={`${share} 1`}
+        transform="rotate(-90 7 7)"
+      />
+    </svg>
+  );
+}
+
+/** A 14px status icon (unless `className` sizes it): the only colour a row carries, always beside its words or with a label. */
+function StatusIcon({
+  mark,
+  label,
+  className,
+}: {
+  mark: Mark;
+  label?: string;
+  className?: string;
+}) {
+  const { icon, tone, label: named } = MARK[mark];
+  const ink = cn(
+    "size-3.5 shrink-0",
+    tone === "neutral" ? "text-muted-foreground" : TONE_TEXT[tone],
+    className,
+  );
   return (
     <span className="inline-flex shrink-0">
-      <Icon
-        name={spec.icon}
-        aria-hidden
-        className={cn(
-          "size-3.5 shrink-0",
-          spec.tone === "neutral" ? "text-muted-foreground" : TONE_TEXT[spec.tone],
-        )}
-      />
-      <span className="sr-only">{label ?? spec.label}</span>
+      {mark === "running" ? (
+        <Spinner className={ink} />
+      ) : typeof icon === "number" ? (
+        <Pie share={icon} className={ink} />
+      ) : (
+        <Icon name={icon} aria-hidden className={ink} />
+      )}
+      <span className="sr-only">{label ?? named}</span>
     </span>
   );
 }
@@ -119,6 +168,9 @@ function Row({ children }: { children: ReactNode }) {
 // ---------------------------------------------------------------------------
 // Handoff
 
+/** The block enters as one, not row by row. */
+const BLOCK: Entrance = { ...RISE, stagger: false };
+
 const TRY_MARK: Record<TryStatus, Mark> = {
   done: "done",
   partial: "partial",
@@ -126,100 +178,171 @@ const TRY_MARK: Record<TryStatus, Mark> = {
   failed: "failed",
   skipped: "skipped",
 };
-const HANDOFF_TONE = {
-  done: "good",
-  partial: "warn",
-  blocked: "bad",
-  in_progress: "info",
-} as const;
+const HANDOFF_MARK: Record<HandoffStatus, Mark> = {
+  done: "done",
+  partial: "partial",
+  blocked: "blocked",
+  in_progress: "begun",
+};
 
+/** Without a last step still being written, which reads as done until its status arrives. Whatever follows the steps finishes it. */
+function withoutOpenStep(props: Props): Props {
+  if ([props.stopped, props.questions, props.actions].some((later) => later !== undefined))
+    return props;
+  const steps = listOf(props.tried);
+  const last = fieldsOf(steps.at(-1));
+  return last === null || optionalText(last.status) !== null
+    ? props
+    : { ...props, tried: steps.slice(0, -1) };
+}
+
+/**
+ * Laid out like a Linear issue: a title line (status, what was asked, the main
+ * action), then only what exists of the steps, where it stopped and what is
+ * open. No frame, and no name for what the line itself says.
+ */
 export function Handoff({ props }: { props: Props }) {
-  const read = useMemo(() => readHandoff(props), [props]);
+  const halfWritten = useContext(HalfWrittenContext);
+  const read = useMemo(
+    () => readHandoff(halfWritten ? withoutOpenStep(props) : props),
+    [props, halfWritten],
+  );
+  const rise = useEntrance<HTMLElement>(BLOCK);
+  const openCalls = useContext(OpenCallsContext);
   if (!read.ok) return <ErrorLine message={read.error} />;
-  const handoff = read.value;
-  const actions = nodes(props.actions);
+  const { asked, status, tried, stopped, questions } = read.value;
+  // Without a status yet it would read as done; a Button takes its place once it says whether it is primary.
+  const undecided = halfWritten && optionalText(props.status) === null;
+  const actions = nodes(props.actions).filter((action) => !isHalfWritten(openCalls, action));
+  // The one Button that opens or runs something goes on the title line. Buttons that
+  // answer stay together at the end, under the question they answer.
+  const main = actions.find(isMainAction);
+  const others = actions.filter((action) => action !== main);
+  const done = tried.filter((item) => item.status === "done").length;
   return (
-    <Panel
-      label="Handoff"
-      header={
-        <>
-          <Lead icon="Sent" label="Handoff">
-            {facts([
-              handoff.tried.length > 0 &&
-                `${handoff.tried.filter((item) => item.status === "done").length} of ${handoff.tried.length} done`,
-              handoff.questions.length > 0 && `${handoff.questions.length} open`,
-            ])}
-          </Lead>
-          <Badge
-            variant={TONE_BADGE[HANDOFF_TONE[handoff.status]]}
-            className="mr-2 shrink-0 font-medium"
-          >
-            {HANDOFF_LABEL[handoff.status]}
-          </Badge>
-        </>
-      }
+    <section
+      ref={rise}
+      aria-label={undecided ? "Handoff" : `Handoff: ${HANDOFF_LABEL[status]}`}
+      className="@container min-w-0 text-sm text-foreground"
     >
-      <dl className="m-0 flex min-w-0 flex-col py-1">
-        <Field term="Asked">
-          <Prose text={handoff.asked} />
-        </Field>
-        {handoff.tried.length === 0 ? null : (
-          <Field term="Tried">
-            <ul className="m-0 flex min-w-0 list-none flex-col gap-0.5 p-0">
-              {handoff.tried.map((item) => (
-                <li key={item.key} className="flex min-w-0 items-start gap-2">
-                  <span className="mt-[3px]">
-                    <StatusIcon mark={TRY_MARK[item.status]} label={TRY_LABEL[item.status]} />
-                  </span>
-                  <span className="min-w-0 text-[13px] leading-5 text-foreground [overflow-wrap:anywhere]">
-                    <ToolText text={item.text} />
-                    {item.note === null ? null : (
-                      <span className="text-muted-foreground"> — {item.note}</span>
-                    )}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          </Field>
-        )}
-        {handoff.stopped === null ? null : (
-          <Field term="Stopped">
-            <Prose text={handoff.stopped} />
-          </Field>
-        )}
-        {handoff.questions.length === 0 ? null : (
-          <Field term="Open">
-            <ol className="m-0 flex min-w-0 list-none flex-col gap-0.5 p-0">
-              {handoff.questions.map((question, index) => (
-                <li key={question.key} className="flex min-w-0 items-start gap-2">
-                  <span className="mt-px w-3.5 shrink-0 text-center text-xs leading-5 tabular-nums text-muted-foreground">
-                    {index + 1}
-                  </span>
-                  <span className="min-w-0 text-[13px] leading-5 text-foreground [overflow-wrap:anywhere]">
-                    <ToolText text={question.text} />
-                  </span>
-                </li>
-              ))}
-            </ol>
-          </Field>
-        )}
-      </dl>
-      {actions.length === 0 ? null : (
-        // On a coarse pointer each choice gets a 44px box, so wrapped rows' tap areas never overlap.
-        <div className="flex min-w-0 flex-wrap items-center gap-2 border-t border-border px-3 py-2 pointer-coarse:[&_[data-button-group]>div>div]:min-h-11 pointer-coarse:[&_[data-button-group]>div>div]:items-center">
-          <RenderNodes nodes={actions} />
+      <div className="grid min-w-0 grid-cols-1 items-center gap-x-4 @lg:grid-cols-[minmax(0,1fr)_auto]">
+        <div className="flex min-h-8 min-w-0 items-center gap-2">
+          {undecided ? (
+            <span aria-hidden className="size-4 shrink-0" />
+          ) : (
+            <StatusIcon
+              mark={HANDOFF_MARK[status]}
+              label={HANDOFF_LABEL[status]}
+              className="size-4"
+            />
+          )}
+          <h3
+            title={asked}
+            className="m-0 min-w-0 truncate text-nowrap! text-[15px] leading-6 font-semibold tracking-[-0.01em] text-foreground"
+          >
+            <ToolText text={asked} />
+          </h3>
+          <span
+            className={cn(
+              "shrink-0 whitespace-nowrap text-xs leading-6 tabular-nums text-muted-foreground",
+              undecided && "invisible",
+            )}
+          >
+            {/* The icon has said it. */}
+            <span
+              aria-hidden
+              className={cn("font-medium", TONE_TEXT[MARK[HANDOFF_MARK[status]].tone])}
+            >
+              {HANDOFF_LABEL[status]}
+            </span>
+            {status === "done" || tried.length === 0 ? null : (
+              <span className="@max-md:hidden">{` · ${done} of ${tried.length} steps`}</span>
+            )}
+          </span>
         </div>
-      )}
-    </Panel>
+        {tried.length + questions.length === 0 && stopped === null ? null : (
+          <div className="flex min-w-0 flex-col gap-3 pt-2 pl-6 @lg:col-span-2 @lg:row-start-2">
+            {tried.length === 0 ? null : (
+              <ul aria-label="Steps" className="m-0 flex min-w-0 list-none flex-col gap-1 p-0">
+                {tried.map((item) => (
+                  <li key={item.key} className="flex min-w-0 items-start gap-2">
+                    <span className="mt-[3px] flex">
+                      <StatusIcon mark={TRY_MARK[item.status]} label={TRY_LABEL[item.status]} />
+                    </span>
+                    <span className={SENTENCE}>
+                      <ToolText text={item.text} />
+                      {item.note === null ? null : (
+                        <span className="text-muted-foreground"> — {item.note}</span>
+                      )}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {stopped === null ? null : (
+              <Part label="Where it stopped">
+                <div className="min-w-0 [&_p]:text-[13px] [&_p]:leading-5">
+                  <Prose text={stopped} />
+                </div>
+              </Part>
+            )}
+            {questions.length === 0 ? null : (
+              <Part label={questions.length === 1 ? "Open question" : "Open questions"}>
+                <ol className="m-0 flex min-w-0 list-none flex-col gap-1 p-0">
+                  {questions.map((question, index) => (
+                    <li key={question.key} className="flex min-w-0 items-start gap-2">
+                      {questions.length === 1 ? null : (
+                        <span className="w-3.5 shrink-0 text-center text-xs leading-5 tabular-nums text-muted-foreground">
+                          {index + 1}
+                        </span>
+                      )}
+                      <span className={SENTENCE}>
+                        <ToolText text={question.text} />
+                      </span>
+                    </li>
+                  ))}
+                </ol>
+              </Part>
+            )}
+          </div>
+        )}
+        {/* Beside the title where there is room; below what it follows where there isn't. */}
+        {main === undefined ? null : (
+          <div className={cn(ACTIONS, "pt-3 pl-6 @lg:col-start-2 @lg:row-start-1 @lg:p-0")}>
+            <RenderNode node={main} />
+          </div>
+        )}
+        {others.length === 0 ? null : (
+          <div className={cn(ACTIONS, "pt-3 pl-6 @lg:col-span-2 @lg:row-start-3")}>
+            <RenderNodes nodes={others} />
+          </div>
+        )}
+      </div>
+    </section>
   );
 }
 
-/** A term and its body: side by side when the frame is wide, stacked when narrow. */
-function Field({ term, children }: { term: string; children: ReactNode }) {
+const SENTENCE = "min-w-0 text-[13px] leading-5 text-foreground [overflow-wrap:anywhere]";
+
+/** On a coarse pointer each choice gets a 44px box, so wrapped rows' tap areas never overlap. */
+const ACTIONS =
+  "min-w-0 pointer-coarse:[&_[data-button-group]>div>div]:min-h-11 pointer-coarse:[&_[data-button-group]>div>div]:items-center";
+
+/** The Button marked primary, when it does something rather than answer. */
+function isMainAction(node: UiNode): boolean {
   return (
-    <div className="grid min-w-0 grid-cols-1 gap-x-3 gap-y-0.5 px-3 py-1.5 @md:grid-cols-[4.5rem_minmax(0,1fr)]">
-      <dt className="truncate text-xs leading-5 font-medium text-muted-foreground">{term}</dt>
-      <dd className="m-0 min-w-0">{children}</dd>
+    node.type === "Button" &&
+    node.props.variant === "primary" &&
+    answerTexts(node.props).length === 0
+  );
+}
+
+/** A quiet label over what it names. */
+function Part({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="flex min-w-0 flex-col gap-0.5">
+      <p className="m-0 truncate text-xs leading-5 font-medium text-muted-foreground">{label}</p>
+      {children}
     </div>
   );
 }

@@ -392,7 +392,7 @@ it("restores the typed draft and destination after unmount and forwards the requ
   expect(spawn).toHaveBeenLastCalledWith({
     ...options,
     input: [{ type: "text", text: "Review onboarding", mentions: [] }],
-    executionInputSources: { providerId: "explicit" },
+    executionInputSources: { providerId: "explicit", permissionMode: "explicit" },
     visibility: "visible",
     origin: "plugin",
     originPluginId: "t3-composer",

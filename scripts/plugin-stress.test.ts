@@ -35,13 +35,13 @@ test("preview toggles a real RPC read, persists on reload and leaves other pages
       page.evaluate(async (method) => {
         const response = await fetch("/api/v1/plugins/" + method, {
           method: "POST",
-          body: JSON.stringify({ source: "GitHub" }),
+          body: "{}",
           headers: { "Content-Type": "application/json" },
         });
         return (await response.json()).result;
       }, method);
-    await page.goto(new URL("/plugins/inbox/inbox", server.url).href);
-    expect(await read("inbox/rpc/list")).toHaveLength(3);
+    await page.goto(new URL("/plugins/slopcop/slopcop", server.url).href);
+    expect((await read("slopcop/rpc/listRules")).rules).toHaveLength(3);
     for (const [key, label, count] of [
       ["worst", "Worst case", 12],
       ["empty", "Empty", 0],
@@ -51,14 +51,14 @@ test("preview toggles a real RPC read, persists on reload and leaves other pages
       await page.getByRole("link", { name: label, exact: true }).click();
       await page.waitForURL((url) => url.searchParams.get("data") === key);
       expect(new URL(page.url()).searchParams.get("data")).toBe(key);
-      expect(await read("inbox/rpc/list")).toHaveLength(count);
+      expect((await read("slopcop/rpc/listRules")).rules).toHaveLength(count);
     }
     await page.reload();
-    expect(await read("inbox/rpc/list")).toHaveLength(1000);
-    expect(await read("slopcop/rpc/listRules")).toBe("original");
+    expect((await read("slopcop/rpc/listRules")).rules).toHaveLength(1000);
+    expect(await read("agentation/rpc/listAnnotations")).toBe("original");
     await page.goto(server.url.href);
     expect(await page.getByRole("navigation", { name: "Preview data" }).count()).toBe(0);
-    expect(await read("inbox/rpc/list")).toBe("original");
+    expect(await read("slopcop/rpc/listRules")).toBe("original");
   } finally {
     await browser.close();
     server.stop(true);

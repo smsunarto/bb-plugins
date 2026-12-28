@@ -1,0 +1,14 @@
+# Integration tests import the status bar directly.
+dependsOn:
+  - id: kitchen-sink
+    scope: development
+
+tasks:
+  test:
+    inputs:
+      - "/scripts/phone-layout.ts"
+      - "/plugins/monokai/themes/bb-monokai.css"
+    options:
+      priority: high
+  typecheck:
+    inputs: ["/scripts/phone-layout.ts"]

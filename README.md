@@ -75,6 +75,42 @@ bun run build                            # bb plugin build for every plugin
 bb plugin install ./plugins/<id>         # from the repo root
 ```
 
+## Run workspace checks
+
+`bun install --frozen-lockfile` installs the pinned [Moon](https://moonrepo.dev/) CLI.
+`bun run moon` keeps the Bun and Node executables already selected on your PATH,
+including the Node ABI used by the SQLite postinstall. The first run downloads
+Moon's JavaScript and Bun toolchains.
+
+```sh
+bun run check:affected                   # working tree, including downstream consumers
+bun run check:affected --base origin/main --head HEAD
+bun run check                            # lint, typecheck and test everything
+bun run moon run genui:test genui:typecheck  # one plugin, from the repo root
+bun run moon run genui:build                 # restore or rebuild its complete dist/
+bun run test --force                     # rerun every suite without cache hits
+```
+
+`bun run test`, `bun run typecheck`, and `bun run build` reuse successful tasks.
+For a focused test with runner-specific flags, run the package's own script,
+for example `(cd plugins/genui && bun run test core/acceptance.test.ts)`.
+Use `MOON_CONCURRENCY=2 VITEST_MAX_WORKERS=1 bun run check` on a busy machine.
+Locally, checks default to three jobs with up to three Vitest workers each.
+The browser suites need Chromium and Firefox
+(`bunx playwright install --only-shell chromium firefox`). Builds and some tests
+also need the BB CLI.
+
+Moon discovers projects from `plugins/*/package.json` and `packages/*/package.json`.
+Declare shared packages with `workspace:*`. For a test that imports a different
+plugin directly, declare a development dependency in the consumer's `moon.yml`
+as in [GTD Sidebar](plugins/gtd-sidebar/moon.yml). The pre-push hook uses the
+pushed revisions and the same relationships. Test-only imports never trigger
+runtime reloads or pull another plugin into a bundle.
+
+Linked worktrees share cached checks. BB source maps contain absolute paths, so
+build results stay specific to the checkout. If a direct BB build overwrites
+the files in `dist/`, the next Moon build verifies and restores them.
+
 ## Develop a plugin
 
 Use BB's own build-and-reload loop for the plugin you are changing:
@@ -88,6 +124,8 @@ The watcher targets the running BB selected by the CLI. It rebuilds and reloads 
 Use `bb plugin source monokai`, `bb plugin list`, and `bb plugin logs monokai` to inspect it.
 Run focused tests with BB's SDK testing harnesses, then verify the changed user flow in the app.
 For Captain prompt changes, [run the behavioral eval](scripts/captain-eval/README.md) to check actions, approvals, and user-visible replies.
+
+For changes to the advisor's instructions, [run its benchmark](scripts/advisor-eval/README.md) to check that it finds planted faults and approves sound work.
 
 ## Shared UI controls
 

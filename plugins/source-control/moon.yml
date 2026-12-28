@@ -1,0 +1,8 @@
+# The CSS test builds an isolated plugin with the installed BB CLI.
+tasks:
+  test:
+    deps:
+      - target: root:bb
+        cacheStrategy: hash
+    options:
+      priority: high

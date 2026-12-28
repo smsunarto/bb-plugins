@@ -1,0 +1,31 @@
+$schema: "https://moonrepo.dev/schemas/v2/tasks.json"
+
+# video-player is source only. Every other workspace has both scripts.
+inheritedBy:
+  file: tsconfig.json
+
+tasks:
+  typecheck:
+    command: bun run typecheck
+    deps: &dependencies
+      - target: root:runtime
+        cacheStrategy: hash
+      - target: "^:sources"
+        cacheStrategy: hash
+    inputs:
+      - "**/*.{ts,tsx,js,jsx,cjs,mjs,mts,cts,json}"
+      - file: moon.yml
+        optional: true
+      - "/tsconfig.base.json"
+  test:
+    command: bun run test
+    deps: *dependencies
+    inputs:
+      - "**/*"
+      - "!docs/**"
+      - "!CHANGELOG.md"
+      - "/tsconfig.base.json"
+      - "/scripts/test-tmp-root*.mjs"
+    env:
+      # Each Moon job could otherwise start a full machine's worth of forks.
+      VITEST_MAX_WORKERS: "3"

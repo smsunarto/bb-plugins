@@ -141,13 +141,6 @@ export function rubberBand(overshoot: number, dimension: number): number {
   return (overshoot * dimension * RUBBER_BAND) / (dimension + RUBBER_BAND * Math.abs(overshoot));
 }
 
-/** The drag that `rubberBand` draws as `shown`: how a grab mid-bounce picks up where the picture is. */
-export function unRubberBand(shown: number, dimension: number): number {
-  if (!(dimension > 0)) return 0;
-  const capped = Math.sign(shown) * Math.min(Math.abs(shown), dimension * 0.99);
-  return (capped * dimension) / (RUBBER_BAND * (dimension - Math.abs(capped)));
-}
-
 /** One sample of a moving finger: where it was, at an event's timeStamp. */
 export interface Sample extends Point {
   readonly t: number;

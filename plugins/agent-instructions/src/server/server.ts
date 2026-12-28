@@ -1,5 +1,8 @@
 import { defineCli, defineRpcContract, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { join } from "node:path";
+// workaround:agent-instructions/codex-file-citations begin
+import { withCodexFileCitations } from "./codex-file-citations.ts";
+// workaround:agent-instructions/codex-file-citations end
 import { catalogContracts } from "../catalog/contract.ts";
 import { openPublisher, PublishStopped } from "../catalog/publish.ts";
 import {
@@ -286,7 +289,10 @@ async function startPlugin(
   // `configure`, unlike `contributeInstructions`, sees the host, provider,
   // and model a thread resolves with, which is what rules match on.
   bb.agents.configure((session) => {
-    const instructions = store.resolve(session.thread.id, session);
+    let instructions = store.resolve(session.thread.id, session);
+    // workaround:agent-instructions/codex-file-citations begin
+    instructions = withCodexFileCitations(instructions, session.provider.id);
+    // workaround:agent-instructions/codex-file-citations end
     return { tools: [], skills: [], ...(instructions === null ? {} : { instructions }) };
   });
 }
