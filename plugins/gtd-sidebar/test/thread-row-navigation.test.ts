@@ -74,6 +74,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
     readThreads?: (args: {
       threadIds?: readonly string[];
       includeHidden?: boolean;
+      signal?: AbortSignal;
     }) => Promise<readonly PluginSidebarThread[]>;
     /** Hidden children bb has and the sidebar's list never shows, by parent. */
     hiddenChildren?: Readonly<Record<string, readonly string[]>>;
@@ -901,6 +902,61 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       });
       await act(async () => {});
       assert.equal(readThreads.mock.calls.length, 2);
+    });
+
+    it("reads parents once connected, stops an outdated read, and skips threads already left out", async () => {
+      const signals: AbortSignal[] = [];
+      const readThreads = mock(
+        ({ signal }: { threadIds?: readonly string[]; signal?: AbortSignal }) => {
+          signals.push(signal!);
+          return new Promise<never>(() => {});
+        },
+      );
+      const asked = () => readThreads.mock.calls.map(([args]) => args.threadIds);
+      const view = mount(
+        {
+          ...hostState([
+            settledAgo("helper", 1, { parentThreadId: "unlisted" }),
+            settledAgo("crew", 2, { parentThreadId: "unlisted-lead", originPluginId: "captain" }),
+          ]),
+          readThreads,
+        },
+        {},
+        "",
+        { realtimeConnectionState: "connecting" },
+      );
+      await act(async () => {});
+      assert.deepEqual(asked(), []);
+      await view.slot.behavior.setRealtimeConnectionState("connected");
+      assert.deepEqual(asked(), [["unlisted"]]);
+      await view.slot.behavior.setRealtimeConnectionState("reconnecting");
+      assert.equal(signals[0]!.aborted, true);
+      await view.slot.behavior.setRealtimeConnectionState("connected");
+      assert.equal(signals[1]!.aborted, false);
+      view.slot.unmount();
+      assert.equal(signals[1]!.aborted, true);
+      assert.equal(signals.length, 2);
+    });
+
+    it("asks for older archive pages past ones it leaves out, until the window ends", () => {
+      for (const [minutes, pages] of [
+        [1, 1],
+        [3 * 24 * 60, 0],
+      ] as const) {
+        const fetchNextPage = mock(async () => {});
+        const host = hostState([settledAgo("crew", minutes, { originPluginId: "captain" })]);
+        const experimental_archived = {
+          status: "ready" as const,
+          hasNextPage: true,
+          isFetchingNextPage: false,
+          isFetchNextPageError: false,
+          fetchNextPage,
+        };
+        const view = mount({ ...host, sidebar: { ...host.sidebar, experimental_archived } });
+        assert.equal(view.slot.queryByRole("region", { name: "Settled" }), null);
+        assert.equal(fetchNextPage.mock.calls.length, pages);
+        view.slot.unmount();
+      }
     });
 
     it("keeps a thread listed while its parent can't be read, and retries", async () => {

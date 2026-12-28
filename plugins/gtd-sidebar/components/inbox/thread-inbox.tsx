@@ -300,7 +300,7 @@ function InboxList({
   } = useCaptainRoster(threads);
   const captainProjectIds = useCaptainProjectIds(threads);
   const automationIds = useAutomationThreadIds();
-  const lineage = useSettledLineage(threads, drawnThreads);
+  const lineage = useSettledLineage(threads, drawnThreads, captainIds, automationIds);
   const { tree, shelves, foldingThreads, toggleThread, revealFamily } = useInboxTree(
     threads,
     lifecycle,

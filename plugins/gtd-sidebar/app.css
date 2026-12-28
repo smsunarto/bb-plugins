@@ -1178,7 +1178,7 @@ button.gtd-nested-disclosure svg {
   .gtd-rail-row:hover > [role="menuitem"] {
     background: var(--state-hover);
   }
-  .gtd-rail-menu:has(.gtd-rail-pin:hover) .gtd-rail-row:not(:hover) > [data-last-hovered] {
+  .gtd-rail-menu:has(.gtd-rail-pin:hover) [data-last-hovered]:not(.gtd-rail-row:hover > *) {
     background: none;
   }
 }

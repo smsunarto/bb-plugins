@@ -26,6 +26,7 @@ import {
   DropdownMenuSeparator,
 } from "@bb-plugins/ui/dropdown-menu";
 import { TooltipProvider, Tooltip, TooltipTrigger, TooltipContent } from "@bb-plugins/ui/tooltip";
+import { useIsCompactViewport } from "@bb-plugins/ui/hooks/use-compact-viewport";
 import { Icon as BbIcon } from "@bb-plugins/ui/icon";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { Icon } from "../hugeicon";
@@ -110,20 +111,31 @@ function ServerMenu() {
     </RailSubMenu>
   );
 }
-/** Right and Left move between a row and its pin. Radix moves between the rows. */
+/**
+ * Right and Left move between a row and its pin; Up and Down go on from the
+ * pin's own row. Radix moves between the rows.
+ */
 function movePinFocus(event: KeyboardEvent<HTMLElement>) {
   const { key, currentTarget, target } = event;
   const [row, pin] = currentTarget.children as unknown as HTMLElement[];
   if (target !== pin) {
     if (key === "ArrowRight") pin!.focus();
   } else if (key === " ") {
-    event.stopPropagation(); // Radix would start a typeahead.
+    event.stopPropagation(); // Radix would add it to a typeahead.
   } else if (key.startsWith("Arrow")) {
     event.preventDefault();
-    row!.focus();
-    // Up and Down go on from the pin's own row.
-    if (key !== "ArrowLeft")
-      row!.dispatchEvent(new window.KeyboardEvent("keydown", { key, bubbles: true }));
+    const menu = currentTarget.closest(".gtd-rail-menu")!;
+    const rows = [...menu.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+    const at = rows.indexOf(row!);
+    const ahead =
+      key === "ArrowLeft"
+        ? [row!]
+        : key === "ArrowUp"
+          ? rows.slice(0, at).reverse()
+          : key === "ArrowDown"
+            ? rows.slice(at + 1)
+            : [];
+    ahead.find((next) => !next.hasAttribute("data-disabled"))?.focus();
   }
 }
 const More = memo(function More({
@@ -147,18 +159,26 @@ const More = memo(function More({
   const title = failure ? "More · " + failure : moreSummary(hidden).title;
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
-  const openedAt = useRef(0);
+  // The compact sheet has no anchor to follow.
+  const anchored = !useIsCompactViewport();
+  const tiles = items.length - hidden.length;
+  const opened = useRef({ top: 0, tiles });
   const [offset, setOffset] = useState(0);
   // A pin moves this button by a tile. Hold the menu where it opened, so the
   // next pin stays under the pointer.
   useLayoutEffect(() => {
-    if (open) setOffset(openedAt.current - trigger.current!.getBoundingClientRect().top);
-  }, [open, hidden]);
+    if (!open || !anchored || tiles === opened.current.tiles) return;
+    opened.current.tiles = tiles;
+    setOffset(opened.current.top - trigger.current!.getBoundingClientRect().top);
+  }, [open, anchored, tiles]);
   return (
     <DropdownMenu
       open={open}
       onOpenChange={(next) => {
-        if (next) openedAt.current = trigger.current!.getBoundingClientRect().top;
+        if (next && anchored) {
+          opened.current = { top: trigger.current!.getBoundingClientRect().top, tiles };
+          setOffset(0);
+        }
         setOpen(next);
       }}
     >
@@ -229,6 +249,11 @@ const More = memo(function More({
         <DropdownMenuSeparator />
         {options}
         <ServerMenu />
+        {failure && (
+          <div role="alert" className="gtd-rail-failure">
+            {failure}
+          </div>
+        )}
       </RailMenuContent>
     </DropdownMenu>
   );

@@ -55,7 +55,7 @@ function mount({
   gate?: (write: number) => Promise<void>;
 } = {}) {
   setWindowMatchMedia((query) => compact && query === COMPACT_VIEWPORT_QUERY);
-  const server = { value: setting, writes: 0 };
+  const server = { value: setting, writes: 0, display: undefined as boolean | undefined };
   const slot = renderSlot(
     { component: LinearRail },
     { isCompactViewport: compact, placement: "rail", experimental_Original: () => null },
@@ -67,9 +67,14 @@ function mount({
         plugins: {
           list: (async () => ({ plugins: [] })) as never,
           getSettings: (async () => ({ values: { railVisibility: server.value } })) as never,
-          updateSettings: (async ({ values }: { values: { railVisibility: string } }) => {
+          updateSettings: (async ({
+            values,
+          }: {
+            values: { railVisibility?: string; groupThreadsByProject?: boolean };
+          }) => {
             await gate(++server.writes);
-            server.value = values.railVisibility;
+            server.value = values.railVisibility ?? server.value;
+            server.display = values.groupThreadsByProject;
           }) as never,
         },
       },
@@ -146,7 +151,10 @@ describe("rail pins", () => {
         t.open();
         fireEvent.click(t.pin("Docs"));
         assert.equal(checked(t.pin("Docs")), "true");
-        await t.slot.findByText(/Could not save/);
+        const failure = await t.slot.findByText(/Could not save/);
+        // The last line of the menu, after Server.
+        assert.equal(failure.nextElementSibling === null, true);
+        assert.equal(failure.previousElementSibling === t.row("Server"), true);
         assert.equal(checked(t.pin("Docs")), "false");
         assert.deepEqual(t.rail(), [SOURCE_CONTROL, SEARCH]);
         assert.equal(t.more().textContent, "!");
@@ -199,6 +207,66 @@ describe("rail pins", () => {
     assert.ok(t.slot.getByText(/Could not save/));
   });
 
+  it("clears a pin's failure once a later save of that pin works, and keeps another's", async () => {
+    for (const [second, cleared] of [
+      ["Docs", true],
+      ["Skills", false],
+    ] as const) {
+      const t = mount({
+        gate: async (write) => {
+          await settle();
+          if (write === 1) throw new Error("offline");
+        },
+      });
+      t.open();
+      fireEvent.click(t.pin("Docs"));
+      fireEvent.click(t.pin(second));
+      await waitFor(() => assert.notEqual(t.server.value, ""));
+      await settle();
+      assert.equal(t.slot.queryByText(/Could not save/) === null, cleared);
+      assert.equal(t.more().textContent === "!", !cleared);
+      cleanup();
+    }
+  });
+
+  it("measures More only when it opens or a tile moves it, and never in the compact sheet", async () => {
+    const menuAt = () =>
+      document.querySelector<HTMLElement>("[data-radix-popper-content-wrapper]")!.style.transform;
+    const { documentElement } = document;
+    for (const side of ["clientWidth", "clientHeight"])
+      Object.defineProperty(documentElement, side, { value: 900, configurable: true });
+    for (const compact of [false, true]) {
+      const t = mount({ compact });
+      let reads = 0;
+      // More sits below the rail's tiles. Reads by the menu's own positioning don't count.
+      t.more().getBoundingClientRect = () => {
+        if (/linear-rail/.test(new Error().stack!.split("\n")[2]!)) reads++;
+        return new DOMRect(0, t.rail().length * 32, 28, 28);
+      };
+      t.open();
+      assert.equal(reads, compact ? 0 : 1);
+      fireEvent.click(t.pin("Docs"));
+      assert.equal(reads, compact ? 0 : 2);
+      // The save landing renders the rail again and moves nothing.
+      await waitFor(() => assert.notEqual(t.server.value, ""));
+      await settle();
+      assert.equal(reads, compact ? 0 : 2);
+      if (!compact) {
+        assert.equal(menuAt(), "translate(32px, 64px)");
+        fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+        await waitFor(() => assert.equal(t.slot.queryByRole("menu"), null));
+        t.open();
+        assert.equal(reads, 3);
+        // Placed once, beside the button, not first where it stood last time.
+        await settle();
+        assert.equal(menuAt(), "translate(32px, 96px)");
+      }
+      cleanup();
+    }
+    Reflect.deleteProperty(documentElement, "clientWidth");
+    Reflect.deleteProperty(documentElement, "clientHeight");
+  });
+
   it("draws the live setting's rail in the same order", () => {
     assert.deepEqual(mount({ setting: LIVE }).rail(), [
       SOURCE_CONTROL,
@@ -232,7 +300,9 @@ describe("rail pins", () => {
     act(() => t.row("Docs").focus());
     press("ArrowRight");
     assert.equal(focused(), "Pin Docs to rail");
-    press(" ");
+    press("ArrowRight");
+    assert.equal(focused(), "Pin Docs to rail");
+    assert.ok((await t.slot.findAllByText("Pin to rail")).length);
     assert.deepEqual(t.slot.inspection.sidebarNavigationCalls, []);
     press("ArrowLeft");
     assert.equal(focused(), "Docs");
@@ -245,5 +315,44 @@ describe("rail pins", () => {
     press("ArrowRight");
     press("Escape");
     await waitFor(() => assert.equal(t.slot.queryByRole("menu"), null));
+  });
+
+  it("leaves Space on a pin to press it, even just after typing an item's name", async () => {
+    const t = mount();
+    t.open();
+    const press = (key: string) => fireEvent.keyDown(document.activeElement!, { key });
+    for (const key of "search") {
+      press(key);
+      await settle();
+    }
+    press("ArrowRight");
+    assert.equal(press(" "), true);
+    await settle();
+    assert.equal(document.activeElement?.getAttribute("aria-label"), "Pin Search threads to rail");
+  });
+
+  it("moves from a disabled item's pin to its neighbors", () => {
+    const t = mount({ list: items({ isDisabled: true }) });
+    t.open();
+    for (const [key, target] of [
+      ["ArrowLeft", "Pin Docs to rail"],
+      ["ArrowRight", "Pin Docs to rail"],
+      ["ArrowUp", "Agent Instructions"],
+      ["ArrowDown", "Skills"],
+    ] as const) {
+      act(() => t.pin("Docs").focus());
+      fireEvent.keyDown(t.pin("Docs"), { key });
+      assert.equal(document.activeElement?.getAttribute("aria-label"), target, key);
+    }
+  });
+
+  it("keeps Display and Server in More, and saves Display's choice", async () => {
+    const t = mount({ compact: true });
+    t.open();
+    assert.ok(t.row("Server"));
+    fireEvent.click(t.row("Display"));
+    fireEvent.click(t.slot.getByRole("menuitemradio", { name: "Flat list" }));
+    await waitFor(() => assert.equal(t.server.display, false));
+    await settle();
   });
 });

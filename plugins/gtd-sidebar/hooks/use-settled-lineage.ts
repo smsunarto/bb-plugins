@@ -5,6 +5,7 @@ import {
   type PluginSidebarThread,
 } from "@get-bb/plugin-sdk/app";
 import { unreadAncestorIds, type LineageLookup, type LineageThread } from "../lib/lineage";
+import { isOwnWork } from "../lib/settled-threads";
 
 /** bb's most `threadIds` per `threads.list` call. */
 const MAX_IDS = 200;
@@ -18,7 +19,8 @@ const NONE_READ: ReadonlyMap<string, LineageThread | null> = new Map();
 /**
  * Looks threads up by id across `roster`, bb's whole list as the sidebar has
  * it, and reads from bb the ancestors of settled `threads` that the roster
- * lacks: parents archived past the loaded pages, or hidden.
+ * lacks: parents archived past the loaded pages, or hidden. A thread already
+ * known not to be the user's own is off the shelf, so its parents stay unread.
  *
  * Most families are in the roster and cost no read. A read answers one level
  * for every settled thread at once, and an id bb does not know is remembered
@@ -28,6 +30,8 @@ const NONE_READ: ReadonlyMap<string, LineageThread | null> = new Map();
 export function useSettledLineage(
   threads: readonly PluginSidebarThread[],
   roster: readonly PluginSidebarThread[],
+  captainIds: ReadonlySet<string>,
+  automationIds: ReadonlySet<string>,
 ): LineageLookup {
   const sdk = useSdk();
   const connection = useRealtimeConnectionState();
@@ -41,43 +45,53 @@ export function useSettledLineage(
   const unread = useMemo(
     () =>
       unreadAncestorIds(
-        threads.filter((thread) => thread.isArchived),
+        threads.filter(
+          (thread) => thread.isArchived && isOwnWork(thread, lookup, captainIds, automationIds),
+        ),
         lookup,
       )
         .slice(0, MAX_IDS)
         .join(","),
-    [threads, lookup],
+    [threads, lookup, captainIds, automationIds],
   );
 
   useEffect(() => {
     // A reconnect runs this again, with a full set of attempts.
-    if (unread === "" || connection === "reconnecting") return;
+    if (unread === "" || connection !== "connected") return;
     const threadIds = unread.split(",");
     let stopped = false;
+    let request: AbortController | undefined;
     let retry: ReturnType<typeof setTimeout> | undefined;
     const attempt = async (count: number) => {
+      // `AbortSignal.any` is missing on some clients.
+      const current = (request = new AbortController());
+      const deadline = setTimeout(() => current.abort(), READ_TIMEOUT_MS);
       try {
         const found = await sdk.threads.list({
           threadIds,
           includeHidden: true,
           limit: MAX_IDS,
-          signal: AbortSignal.timeout(READ_TIMEOUT_MS),
+          signal: current.signal,
         });
         if (stopped) return;
-        setRead((current) => {
-          const next = new Map(current);
+        setRead((known) => {
+          const next = new Map(known);
           for (const id of threadIds) next.set(id, null);
-          for (const thread of found) next.set(thread.id, thread);
+          for (const { id, parentThreadId, originKind, originPluginId } of found)
+            next.set(id, { id, parentThreadId, originKind, originPluginId });
           return next;
         });
       } catch {
         if (stopped || count >= MAX_ATTEMPTS) return;
         retry = setTimeout(() => void attempt(count + 1), FIRST_RETRY_MS * 2 ** (count - 1));
+      } finally {
+        clearTimeout(deadline);
       }
     };
     void attempt(1);
     return () => {
       stopped = true;
+      request?.abort();
       clearTimeout(retry);
     };
   }, [sdk, unread, connection]);

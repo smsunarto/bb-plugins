@@ -106,7 +106,8 @@ let writes: Promise<unknown> = Promise.resolve();
 export function useRailOptions() {
   const { values } = useSettings();
   const sdk = useSdk();
-  const [error, setError] = useState(false);
+  /** By pin or setting: whether its last save failed. */
+  const [failed, setFailed] = useState<Record<string, boolean>>({});
   const [saving, setSaving] = useState(false);
   const [pressed, setPressed] = useState<Record<string, PressedPin>>({});
   const saved = values?.railVisibility;
@@ -116,16 +117,16 @@ export function useRailOptions() {
   if (waiting.length < Object.keys(pressed).length) setPressed(Object.fromEntries(waiting));
   return useMemo(() => {
     const pluginId = "gtd-sidebar";
-    function save(patch: () => Promise<Record<string, string | boolean>>) {
-      setError(false);
+    function save(key: string, patch: () => Promise<Record<string, string | boolean>>) {
       const write = writes.then(async () => {
+        let ok = true;
         try {
           await sdk.plugins.updateSettings({ pluginId, values: await patch() });
-          return true;
         } catch {
-          setError(true);
-          return false;
+          ok = false;
         }
+        setFailed((keys) => ({ ...keys, [key]: !ok }));
+        return ok;
       });
       writes = write;
       return write;
@@ -134,7 +135,7 @@ export function useRailOptions() {
     async function togglePin(id: string) {
       const pin: PressedPin = { on: !pinned(id) };
       setPressed((pins) => ({ ...pins, [id]: pin }));
-      const ok = await save(async () => {
+      const ok = await save(id, async () => {
         // `saved` can trail a write that has just landed.
         const { railVisibility } = (await sdk.plugins.getSettings({ pluginId })).values;
         const others = String(railVisibility ?? "")
@@ -149,33 +150,28 @@ export function useRailOptions() {
         return ok ? { ...rest, [id]: { ...pin, saved: true } } : rest;
       });
     }
-    const failure = error ? "Could not save settings. Try again." : null;
+    const failure = Object.values(failed).includes(true)
+      ? "Could not save settings. Try again."
+      : null;
     const options = (
-      <>
-        {failure && (
-          <div role="alert" className="gtd-rail-failure">
-            {failure}
-          </div>
-        )}
-        <RailSubMenu label="Display">
-          <DropdownMenuRadioGroup
-            value={values?.groupThreadsByProject === false ? "flat" : "group"}
-            onValueChange={async (v) => {
-              setSaving(true);
-              await save(async () => ({ groupThreadsByProject: v === "group" }));
-              setSaving(false);
-            }}
-          >
-            <DropdownMenuRadioItem disabled={!values || saving} value="group">
-              Group by project
-            </DropdownMenuRadioItem>
-            <DropdownMenuRadioItem disabled={!values || saving} value="flat">
-              Flat list
-            </DropdownMenuRadioItem>
-          </DropdownMenuRadioGroup>
-        </RailSubMenu>
-      </>
+      <RailSubMenu label="Display">
+        <DropdownMenuRadioGroup
+          value={values?.groupThreadsByProject === false ? "flat" : "group"}
+          onValueChange={async (v) => {
+            setSaving(true);
+            await save("display", async () => ({ groupThreadsByProject: v === "group" }));
+            setSaving(false);
+          }}
+        >
+          <DropdownMenuRadioItem disabled={!values || saving} value="group">
+            Group by project
+          </DropdownMenuRadioItem>
+          <DropdownMenuRadioItem disabled={!values || saving} value="flat">
+            Flat list
+          </DropdownMenuRadioItem>
+        </DropdownMenuRadioGroup>
+      </RailSubMenu>
     );
     return { failure, options, pinned, togglePin, ready: Boolean(values) };
-  }, [values, saved, pressed, error, saving, sdk]);
+  }, [values, saved, pressed, failed, saving, sdk]);
 }
