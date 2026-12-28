@@ -91,6 +91,8 @@ export function createKeepFresh(deps: {
   connected: (hostId: string) => Effect.Effect<boolean>;
   /** Ask which accounts are signed in, on the server and each connected host with a checkout. */
   probe: Effect.Effect<unknown, unknown>;
+  /** The same of the hosts that were disconnected when last to be asked; asks bb, never one still away. */
+  probeAway: Effect.Effect<unknown, unknown>;
   /** Forget the machines bb removed, when they are due a look. */
   prune: Effect.Effect<unknown, unknown>;
   /** Read the account's inbox now; with `offline`, only record that its host is away. */
@@ -161,9 +163,14 @@ export function createKeepFresh(deps: {
   };
 
   let probedAt = Number.NEGATIVE_INFINITY;
+  let awayAt = Number.NEGATIVE_INFINITY;
   const probeWhenDue = Effect.gen(function* () {
     const wait = deps.accounts().length > 0 ? PROBE_MS : PROBE_EMPTY_MS;
-    if (now() - probedAt < wait) return;
+    if (now() - probedAt < wait) {
+      if (now() - awayAt < OFFLINE_MS) return;
+      awayAt = now();
+      return yield* logged("Asking a machine that was away who is signed in", deps.probeAway);
+    }
     probedAt = now();
     yield* logged("Asking which GitHub accounts are signed in", deps.probe);
   });
@@ -224,9 +231,8 @@ export function createKeepFresh(deps: {
       tried.set(checkoutId(placement), now());
       return logged(`Reading ${placement.path}`, deps.readCheckout(placement));
     });
-  const hostLoop = (hostId: string) => {
-    let away = false;
-    return loop<Placement>({
+  const hostLoop = (hostId: string) =>
+    loop<Placement>({
       sources: () =>
         store
           .checkouts()
@@ -234,19 +240,11 @@ export function createKeepFresh(deps: {
       read: (placement) =>
         Effect.gen(function* () {
           // Left due, so a host that comes back is read as soon as it is seen.
-          if (yield* deps.connected(hostId)) {
-            // Back: who is signed in there is asked now, not when the next look is due.
-            if (away) probedAt = Number.NEGATIVE_INFINITY;
-            away = false;
-            yield* readCheckout(placement);
-          } else {
-            away = true;
-            yield* Effect.sleep(OFFLINE_MS);
-          }
+          if (yield* deps.connected(hostId)) yield* readCheckout(placement);
+          else yield* Effect.sleep(OFFLINE_MS);
         }),
       gapMs: () => (openedAt === null ? CHECKOUT_GAP_MS : 0),
     });
-  };
 
   /** Keeps one loop per host with a checkout. */
   const hostLoops = Effect.scoped(

@@ -57,6 +57,8 @@ type World = {
   holdInbox?: Promise<void>;
   /** Holds the server's sign-in check open until it resolves. */
   holdAuth?: Promise<void>;
+  /** bb never answers whether a host is connected. */
+  muteHosts?: boolean;
   /** How GitHub answers an inbox read in place of the rows. */
   inboxFails?: Partial<RunResult>;
   rateLimit?: { remaining: number; resetAt: string };
@@ -219,12 +221,14 @@ async function start(world: World) {
         }) as never,
       },
       hosts: {
-        get: (async ({ hostId }: { hostId: string }) =>
-          makeHostResponse({
+        get: (async ({ hostId }: { hostId: string }) => {
+          if (world.muteHosts) await new Promise(() => {});
+          return makeHostResponse({
             id: hostId,
             name: hostId,
             status: world.hosts[hostId]!.online ? "connected" : "disconnected",
-          } as never)) as never,
+          } as never);
+        }) as never,
         list: (async () =>
           Object.keys(world.hosts).map((id) =>
             makeHostResponse({ id, name: id } as never),
@@ -911,6 +915,38 @@ test("a machine that comes back is asked who is signed in at once, not at the ne
   // Its checkout, never read before, is not left for the next five-minute look either.
   expect(world.reads).toHaveLength(1);
   expect((await sources()).accounts).toMatchObject([{ login: "mira" }, { login: "home" }]);
+});
+
+test("a machine still reconnecting when bb restarts is asked soon after, with none of its checkouts due", async () => {
+  const world = makeWorld({
+    hosts: { mac: { online: true, checkouts: ["/srv/work-1"], accounts: ["home"] } },
+  });
+  const { reload, sources } = await start(world);
+  world.hosts.mac!.online = false;
+  world.reads = [];
+  await reload();
+  await advance(20 * SECOND);
+  expect((await sources()).accounts).toMatchObject([{ login: "mira" }]);
+  world.hosts.mac!.online = true;
+  await advance(45 * SECOND);
+  expect(world.reads).toEqual([]);
+  expect((await sources()).accounts).toMatchObject([{ login: "mira" }, { login: "home" }]);
+  expect(world.asleep).toEqual([]);
+});
+
+test("bb never saying whether a machine is connected does not leave its accounts awaited", async () => {
+  const world = makeWorld({
+    hosts: { mac: { online: true, checkouts: ["/srv/work-1"], accounts: ["home"] } },
+  });
+  const { startServices, sources } = await start(world);
+  world.muteHosts = true;
+  startServices();
+  await sources();
+  await advance(5 * SECOND);
+  expect(await sources()).toMatchObject({
+    accounts: [{ login: "mira" }, { login: "home" }],
+    accountsPending: false,
+  });
 });
 
 /** What a host answers for a checkout left on GitButler's own branch: none to list. */

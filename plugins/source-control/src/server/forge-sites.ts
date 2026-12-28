@@ -19,7 +19,7 @@ import {
 } from "../core/change.ts";
 import type { ForgeAccount, HostFailure } from "../contract/host.ts";
 import { runReviewRead, type ReviewAnswer, type ReviewRead } from "../forge/review.ts";
-import { FORGE_DEADLINE_MS } from "../core/deadlines.ts";
+import { CONNECTED_LOOKUP_MS, FORGE_DEADLINE_MS } from "../core/deadlines.ts";
 import type { Repo } from "../core/ids.ts";
 import { pauseEnd } from "../core/watch.ts";
 import { mergeAt, type MergeWrite } from "../forge/merge.ts";
@@ -347,9 +347,10 @@ function createAccountProbes(deps: ForgeSitesDeps) {
   const hosts = new Map<string, Probe>();
   let serverInflight: Promise<Probe> | null = null;
   const hostInflight = new Map<string, Promise<Probe>>();
-  /** The sites asked at least once, whatever came of it; null for the server. */
+  /** The sites that were asked and answered, failed or were away; null for the server. */
   const asked = new Set<string | null>();
-  const askedOnce = (site: string | null) => Effect.ensuring(Effect.sync(() => asked.add(site)));
+  /** The hosts bb had disconnected when they were last to be asked. */
+  const away = new Set<string>();
 
   const fresh = (probe: Probe | null | undefined): probe is Probe =>
     !!probe && deps.now() - probe.at < probe.ttlMs;
@@ -383,6 +384,7 @@ function createAccountProbes(deps: ForgeSitesDeps) {
           server = result;
           serverInflight = null;
         }
+        asked.add(null);
         return result;
       });
     serverInflight = work;
@@ -425,6 +427,7 @@ function createAccountProbes(deps: ForgeSitesDeps) {
           if (cache) hosts.set(hostId, probe);
           hostInflight.delete(hostId);
         }
+        asked.add(hostId);
         return probe;
       });
     hostInflight.set(hostId, work);
@@ -433,15 +436,24 @@ function createAccountProbes(deps: ForgeSitesDeps) {
 
   const serverProbe = Effect.suspend(() =>
     fresh(server) ? Effect.succeed(server) : joinPromise(probeServer()),
-  ).pipe(askedOnce(null));
+  );
 
   const hostProbe = (hostId: string) =>
     Effect.gen(function* () {
       const known = hosts.get(hostId);
       // Asked anew before a call to the host, so one that just came back is not passed over.
-      if (!(yield* deps.connected(hostId, { fresh: !fresh(known) }))) return AWAY;
+      const connected = yield* deps.connected(hostId, { fresh: !fresh(known) }).pipe(
+        Effect.timeout(CONNECTED_LOOKUP_MS),
+        Effect.orElseSucceed(() => true),
+      );
+      if (!connected) {
+        asked.add(hostId);
+        away.add(hostId);
+        return AWAY;
+      }
+      away.delete(hostId);
       return fresh(known) ? known : yield* joinPromise(probeHost(hostId));
-    }).pipe(askedOnce(hostId));
+    });
 
   const serverSource: Effect.Effect<ProbeSource> = serverProbe.pipe(
     Effect.map((probe) => ({
@@ -529,6 +541,14 @@ function createAccountProbes(deps: ForgeSitesDeps) {
       );
     });
 
+  /** The hosts that were away when last to be asked, looked at again; one still away is asked nothing. */
+  const probeAway = (placements: readonly Placement[], answered: Effect.Effect<void>) =>
+    Effect.forEach(
+      uniqueHosts(placements).filter((each) => away.has(each.hostId)),
+      (each) => Effect.andThen(hostProbe(each.hostId), answered),
+      { concurrency: 3, discard: true },
+    );
+
   return {
     serverAccesses,
     hostAccesses,
@@ -538,6 +558,7 @@ function createAccountProbes(deps: ForgeSitesDeps) {
     knownAccounts,
     probeHosts,
     probeSites,
+    probeAway,
     accountsPending,
     /** Whether the host answered its account probe cleanly lately; an unreachable one has not. */
     answered: (hostId: string) => {
@@ -689,6 +710,7 @@ export function createForgeSites(deps: ForgeSitesDeps) {
     knownAccounts,
     probeHosts,
     probeSites,
+    probeAway,
     accountsPending,
   } = probes;
 
@@ -1075,6 +1097,7 @@ export function createForgeSites(deps: ForgeSitesDeps) {
       knownAccounts(placements).pipe(Effect.map((accesses) => accesses.map(toSiteAccount))),
     probeHosts,
     probeSites,
+    probeAway,
     accountsPending,
     inbox,
     repoRead,

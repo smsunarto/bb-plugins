@@ -21,6 +21,7 @@ import {
   type PageSources,
   type SourceRows,
 } from "../core/review.ts";
+import { CONNECTED_LOOKUP_MS } from "../core/deadlines.ts";
 import type { ForgeSites } from "./forge-sites.ts";
 import { CHECKOUT_CONCURRENCY, type LocalReads } from "./local-read.ts";
 import { checkoutId } from "./placement.ts";
@@ -95,8 +96,6 @@ function hostRows(store: Store, hostId: string, connected: boolean): HostRows {
   };
 }
 
-/** How long the list waits for bb to say whether a host is connected; past it, or on a failed answer, it counts as connected. */
-const CONNECTED_LOOKUP_MS = 2_000;
 /** How long a read of bb's machine icons may take before it is given up. */
 const MACHINE_ICON_MS = 10_000;
 /** How long bb's machine icons are kept before the list reads them again; a machine's kind and OS rarely change. */
@@ -175,6 +174,11 @@ export function createReviewSources(deps: {
         yield* tell;
       }),
     ),
+  );
+
+  /** Ask the machines that were away when last asked, telling the page when one is back. */
+  const probeAway = Effect.suspend(() =>
+    deps.sites.probeAway(store.checkouts(), Effect.sync(tellAccounts)),
   );
 
   /** Forgets a machine bb removed, so it is no longer listed or asked. */
@@ -295,6 +299,7 @@ export function createReviewSources(deps: {
     },
     readInbox,
     probe,
+    probeAway,
     /** The accounts known to be signed in, and where. */
     accounts: () => deps.sites.cachedAccounts(store.checkouts()),
     /**

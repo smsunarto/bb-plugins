@@ -134,6 +134,7 @@ export function createReview(deps: {
     accounts: sources.accounts,
     connected: deps.local.connected,
     probe: sources.probe,
+    probeAway: sources.probeAway,
     prune: sources.pruneWhenDue,
     readInbox: (login, offline) =>
       sources.readInbox(login, offline).pipe(
