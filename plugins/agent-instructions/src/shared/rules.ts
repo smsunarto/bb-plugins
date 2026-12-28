@@ -4,7 +4,7 @@ import { z } from "zod";
 export const CONFIGURE_INSTRUCTIONS_MAX_CHARS = 32768;
 
 /**
- * The budget for composed rule text. Rules are the only text this plugin hands
+ * The budget for composed rule text. Rules come first in what this plugin hands
  * `configure`, and it contributes no `contributeInstructions` section, so they
  * get the whole configure cap. The global docs are published to bb's user tier
  * as `<dataDir>/AGENTS.md` (catalog/publish.ts) and do not count against it.
