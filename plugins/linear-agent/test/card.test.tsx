@@ -7,8 +7,10 @@
  * or that it is unavailable. Clicking opens bb's URL for the issue.
  */
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
+import { makeThreadResponse } from "@get-bb/plugin-sdk/testing";
+import { failedRead, mountUnanswered } from "@bb-plugins/testing/unanswered";
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import {
   LinkedIssueRow,
   LinkedIssueSummary,
@@ -17,7 +19,10 @@ import {
 } from "../src/app/linked-issue.tsx";
 import { contract, type IssueStateRead, type LinkedIssue } from "../src/shared/contract.ts";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  localStorage.clear();
+});
 
 const ISSUE: NonNullable<LinkedIssue> = {
   identifier: "ENG-42",
@@ -231,5 +236,111 @@ describe("linked-issue card", () => {
     expect(segment.navigateCalls).toContainEqual(
       expect.objectContaining({ method: "openUrl", url: ISSUE.url }),
     );
+  });
+
+  test("a thread Linear started holds the row's place until its issue is read", async () => {
+    const threads = {
+      thr_1: {
+        status: "ready" as const,
+        thread: {
+          ...makeThreadResponse({ id: "thr_1", originPluginId: "linear-agent" }),
+          workEnvironmentIds: [],
+        },
+      },
+    };
+    const waiting = await mountUnanswered(renderSlot, { component: LinkedIssueRow }, props, {
+      pluginId: "linear-agent",
+      experimental_rpcContract: contract,
+      threads,
+    });
+    expect(waiting.container.querySelector(".animate-pulse")).not.toBeNull();
+    cleanup();
+
+    // Any other thread shows nothing, since most have no issue to wait for.
+    const other = await mountUnanswered(renderSlot, { component: LinkedIssueRow }, props, {
+      pluginId: "linear-agent",
+      experimental_rpcContract: contract,
+    });
+    expect(other.container.innerHTML).toBe("");
+    cleanup();
+
+    let fail = true;
+    renderSlot({ component: LinkedIssueRow }, props, {
+      rpc: {
+        ...rpc(ISSUE),
+        linkedIssue: async () => {
+          if (fail) throw new Error("bb server unreachable");
+          return ISSUE;
+        },
+      },
+      experimental_rpcContract: contract,
+      pluginId: "linear-agent",
+      threads,
+    });
+    await screen.findByText("Linear issue unavailable");
+    fail = false;
+    fireEvent.click(screen.getByRole("button", { name: /Linear issue unavailable/ }));
+    await screen.findByText("ENG-42");
+  });
+
+  test("a thread seen with an issue holds the row's place on its next visit", async () => {
+    const options = { experimental_rpcContract: contract, pluginId: "linear-agent" };
+    renderSlot({ component: LinkedIssueRow }, props, { ...options, rpc: rpc(ISSUE) });
+    await screen.findByText("ENG-42");
+    cleanup();
+    await mountUnanswered(renderSlot, { component: LinkedIssueRow }, props, options);
+    expect(screen.getByLabelText("Loading the Linear issue")).toBeTruthy();
+    cleanup();
+
+    // Once bb says the issue is gone, the next visit expects none.
+    const gone = renderSlot({ component: LinkedIssueRow }, props, { ...options, rpc: rpc(null) });
+    await waitFor(() => expect(gone.container.innerHTML).toBe(""));
+    cleanup();
+    const next = await mountUnanswered(renderSlot, { component: LinkedIssueRow }, props, options);
+    expect(next.container.innerHTML).toBe("");
+  });
+
+  test("Retry on an unread issue holds its place again until bb answers", async () => {
+    localStorage.setItem("linear-agent:linked-threads", '["thr_1"]');
+    const { read, retry } = failedRead();
+    const slot = renderSlot({ component: LinkedIssueRow }, props, {
+      rpc: { ...rpc(ISSUE), linkedIssue: read },
+      experimental_rpcContract: contract,
+      pluginId: "linear-agent",
+    });
+    await retry(slot.container);
+    expect(screen.getByLabelText("Loading the Linear issue")).toBeTruthy();
+  });
+
+  test("the list of linked threads is read for an unread issue and once its answer is in", async () => {
+    const reads = vi.spyOn(Storage.prototype, "getItem");
+    const slot = renderSlot({ component: LinkedIssueRow }, props, {
+      rpc: rpc(ISSUE),
+      experimental_rpcContract: contract,
+      pluginId: "linear-agent",
+    });
+    await screen.findByText("ENG-42");
+    const listReads = () =>
+      reads.mock.calls.filter(([key]) => key === "linear-agent:linked-threads").length;
+    const settled = listReads();
+    expect(settled).toBeLessThanOrEqual(2);
+    await act(async () => slot.lifecycle.rerender(<LinkedIssueRow {...props} />));
+    expect(listReads()).toBe(settled);
+    reads.mockRestore();
+  });
+
+  test("retrying an unavailable state shows the placeholder while Linear is asked again", async () => {
+    const unavailable = { state: null, stale: false, error: "Could not reach Linear." };
+    let read: () => Promise<IssueStateRead> = async () => unavailable;
+    renderSlot({ component: LinkedIssueRow }, props, {
+      rpc: rpc(ISSUE, () => read()),
+      experimental_rpcContract: contract,
+      pluginId: "linear-agent",
+    });
+    await screen.findByText("State unavailable");
+    read = () => new Promise(() => {});
+    fireEvent.click(screen.getByTestId("linear-issue-state-retry"));
+    expect(await screen.findByTestId("linear-issue-state-loading")).toBeTruthy();
+    expect(screen.queryByText("State unavailable")).toBeNull();
   });
 });

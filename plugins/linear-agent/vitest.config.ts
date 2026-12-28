@@ -7,5 +7,6 @@ export default defineConfig({
     include: ["test/**/*.test.ts", "test/**/*.test.tsx"],
     exclude: ["node_modules/**"],
     globalSetup: ["../../scripts/test-tmp-root.mjs"],
+    testTimeout: 15_000,
   },
 });

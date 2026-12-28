@@ -366,7 +366,7 @@ function ThemedFrame({
     return () => window.removeEventListener("message", onMessage);
   }, []);
 
-  if (srcDoc === null) return null;
+  if (srcDoc === null) return <Skeleton className="size-full rounded-none" />;
   return (
     <iframe
       ref={frameRef}
@@ -383,11 +383,24 @@ function ThemedFrame({
   );
 }
 
+/** Holds a frame's place, at the frame's own width and height, until its page is ready. */
+function FramePlaceholder({ label, height }: { label: string; height: number }) {
+  return (
+    <WideBlock fit="fill" className="my-2">
+      <output aria-busy="true" aria-label={label} className="block" style={{ height }}>
+        <span className="sr-only">{label}</span>
+        <Skeleton className="size-full" />
+      </output>
+    </WideBlock>
+  );
+}
+
 function HtmlFrame({
   title,
   content,
   baseHref,
   heightKey,
+  placeKey,
   requested,
   action,
 }: {
@@ -395,6 +408,8 @@ function HtmlFrame({
   content: string;
   baseHref: string;
   heightKey: string;
+  /** Where the page shows, for its placeholder to match before the page itself is known. */
+  placeKey?: string;
   requested: number | null;
   action?: ReactNode;
 }) {
@@ -417,6 +432,8 @@ function HtmlFrame({
           content={content}
           baseHref={baseHref}
           onContentHeight={(reported) => {
+            if (placeKey !== undefined && rememberedFrameHeights.get(placeKey) !== reported)
+              rememberFrameHeight(placeKey, reported);
             rememberFrameHeight(heightKey, reported);
             setContentHeight(reported);
           }}
@@ -552,13 +569,13 @@ function InlineVisDirective({
   if (state.status === "loading") {
     if (isHtmlFile(state.file)) {
       return (
-        <output
-          aria-busy="true"
-          aria-label={`Loading visualization ${state.file}`}
-          style={{
-            height: requestedHeight ?? FRAME_HEIGHT_BEFORE_FIRST_REPORT,
-          }}
-          className="my-2 block"
+        <FramePlaceholder
+          label={`Loading visualization ${state.file}`}
+          height={frameHeight({
+            requested: requestedHeight,
+            contentHeight: undefined,
+            remembered: rememberedFrameHeights.get(cacheKey),
+          })}
         />
       );
     }
@@ -603,6 +620,7 @@ function InlineVisDirective({
         content={state.content}
         baseHref={new URL(state.url, window.location.href).href}
         heightKey={state.sha256}
+        placeKey={cacheKey}
         requested={requestedHeight}
       />
     );
@@ -651,7 +669,7 @@ function InlineVisFence({
 
   if (status === "streaming") {
     return (
-      <output className="my-2 block text-xs text-muted-foreground">Writing visualization…</output>
+      <FramePlaceholder label="Writing visualization…" height={FRAME_HEIGHT_BEFORE_FIRST_REPORT} />
     );
   }
   if (status === "unclosed" || code.trim().length === 0) {
@@ -709,15 +727,12 @@ function InlinedPageFrame({
   baseHref: string;
 }) {
   const rpc = useRpc<typeof inlineVisRpcContract>();
-  const targetKey = JSON.stringify(target);
-  const latestTarget = useRef(target);
-  useLayoutEffect(() => {
-    latestTarget.current = target;
-  }, [target]);
+  // The caller keys this by target, so the first one is the only one.
+  const [ownTarget] = useState(target);
   const [inlined, setInlined] = useState<string | null>(null);
   useEffect(() => {
     const cleanup = new AbortController();
-    rpc.call("inlineAssets", { target: latestTarget.current, content }).then(
+    rpc.call("inlineAssets", { target: ownTarget, content }).then(
       (result) => {
         if (cleanup.signal.aborted) return;
         return setInlined(result.content);
@@ -728,9 +743,8 @@ function InlinedPageFrame({
       },
     );
     return () => cleanup.abort();
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- Re-embed when the target path changes even if the page text is identical.
-  }, [rpc, targetKey, content]);
-  if (inlined === null) return null;
+  }, [rpc, ownTarget, content]);
+  if (inlined === null) return <Skeleton className="size-full rounded-none" />;
   return <ThemedFrame title={title} content={inlined} baseHref={baseHref} onContentHeight={null} />;
 }
 
@@ -745,6 +759,7 @@ function InlineVisPageOpener({ path, source, Original }: PluginFileOpenerProps) 
       renderPreview={(file) =>
         embedAssets ? (
           <InlinedPageFrame
+            key={JSON.stringify(target)}
             title={title}
             target={target}
             content={file.content}

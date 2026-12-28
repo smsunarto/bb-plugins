@@ -8,7 +8,7 @@ import { EmptyState, EmptyStatePanel } from "@bb-plugins/ui/empty-state";
 import { useIsCompactViewport } from "@bb-plugins/ui/hooks/use-compact-viewport";
 import { Icon } from "@bb-plugins/ui/icon";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
-import { FileView } from "./file-view.tsx";
+import { FileView, LoadingFileView } from "./file-view.tsx";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { queryClient } from "./query.ts";
 import { usePanelView, type OverviewStaleness } from "./host-picker.tsx";
@@ -51,6 +51,8 @@ function DotfilesPageBody(props: PluginNavPanelProps): ReactElement {
         </div>
       );
     }
+    if (nav.path !== null)
+      return <LoadingFileView path={nav.path} onBack={isCompactViewport ? nav.clear : undefined} />;
     return <PageSkeleton />;
   }
   return (

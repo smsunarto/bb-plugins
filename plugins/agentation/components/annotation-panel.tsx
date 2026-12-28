@@ -68,16 +68,21 @@ const severityBadge: Record<AnnotationSeverity, BadgeVariant> = {
   suggestion: "outline",
 };
 
+const NO_ANNOTATIONS: StoredAnnotation[] = [];
+const NO_ROUTINGS: Record<string, AnnotationRouting> = {};
+
 function useAnnotations(filter: FilterId) {
   const rpc = useRpc<typeof rpcContract>();
   const [annotations, setAnnotations] = useState<StoredAnnotation[]>([]);
   const [routings, setRoutings] = useState<Record<string, AnnotationRouting>>({});
-  const [hasLoaded, setHasLoaded] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  // Which filter the list belongs to, so one filter's cards, or its empty
+  // state, never show under another filter's tab.
+  const [loadedFor, setLoadedFor] = useState<FilterId | null>(null);
+  const hasLoaded = loadedFor === filter;
+  const [failure, setFailure] = useState<{ filter: FilterId; message: string } | null>(null);
+  // Coming back to a filter reads it again, without the failure from last time.
+  if (failure !== null && failure.filter !== filter) setFailure(null);
   const requestSeq = useRef(0);
-  // Which filter the shown list belongs to, so a failed switch never leaves
-  // one filter's cards under another filter's tab.
-  const loadedFor = useRef<string | null>(null);
 
   const statuses = useMemo(
     () => statusFilters.find((entry) => entry.id === filter)?.statuses ?? null,
@@ -86,8 +91,7 @@ function useAnnotations(filter: FilterId) {
 
   const refresh = useCallback(() => {
     const seq = ++requestSeq.current;
-    const key = statuses?.join(",") ?? "all";
-    return sharedRequest(`listAnnotations:${key}`, () =>
+    return sharedRequest(`listAnnotations:${filter}`, () =>
       rpc.call("listAnnotations", {
         sessionId: null,
         statuses: statuses ? [...statuses] : null,
@@ -98,25 +102,24 @@ function useAnnotations(filter: FilterId) {
         if (seq !== requestSeq.current) return undefined;
         setAnnotations(annotationResult.annotations);
         setRoutings(annotationResult.routings);
-        loadedFor.current = key;
-        setHasLoaded(true);
-        setError(null);
+        setLoadedFor(filter);
+        setFailure(null);
         return undefined;
       })
       .catch((cause: unknown) => {
         if (seq !== requestSeq.current) return;
-        if (loadedFor.current !== key) {
-          loadedFor.current = null;
-          setAnnotations([]);
-          setRoutings({});
-          setHasLoaded(false);
-        }
-        setError(cause instanceof Error ? cause.message : String(cause));
+        setFailure({ filter, message: cause instanceof Error ? cause.message : String(cause) });
       });
-  }, [rpc, statuses]);
+  }, [rpc, filter, statuses]);
 
   useEffect(() => {
     void refresh();
+  }, [refresh]);
+
+  /** Read again as if nothing had failed. */
+  const retry = useCallback(() => {
+    setFailure(null);
+    return refresh();
   }, [refresh]);
 
   useEffect(
@@ -131,12 +134,12 @@ function useAnnotations(filter: FilterId) {
     "annotations",
     useCallback(
       (payload: unknown) => {
-        if (broadcastType(payload) !== "config") void refresh();
+        if (broadcastType(payload) !== "config") void retry();
       },
-      [refresh],
+      [retry],
     ),
   );
-  useReconnectRefresh(refresh);
+  useReconnectRefresh(retry);
 
   /** Show a card's own change at once. The broadcast that change sends
    *  refreshes the list again, which settles anything this misses. */
@@ -165,12 +168,14 @@ function useAnnotations(filter: FilterId) {
     [statuses],
   );
 
-  const retry = useCallback(() => {
-    setError(null);
-    void refresh();
-  }, [refresh]);
-
-  return { annotations, routings, hasLoaded, error, retry, apply };
+  return {
+    annotations: hasLoaded ? annotations : NO_ANNOTATIONS,
+    routings: hasLoaded ? routings : NO_ROUTINGS,
+    hasLoaded,
+    error: failure?.message ?? null,
+    retry,
+    apply,
+  };
 }
 
 /** Titles fetched so far; `null` marks a thread bb could not read. */
@@ -242,9 +247,11 @@ function useReconnectRefresh(refresh: () => Promise<void>): void {
 
 type AnnotationAction = "acknowledge" | "resolve" | "dismiss" | "reopen" | "delete";
 
-function routingLabel(routing: AnnotationRouting, threadTitles: ThreadTitles): string {
+/** Null while the assigned thread's title is still loading. */
+function routingLabel(routing: AnnotationRouting, threadTitles: ThreadTitles): string | null {
   if (routing.state !== "assigned") return routing.state;
   const title = threadTitles[routing.threadId];
+  if (title === undefined) return null;
   return title ? `sent to ${title}` : "sent to a thread";
 }
 
@@ -257,7 +264,7 @@ function AnnotationBadges({
   routing: AnnotationRouting | undefined;
   threadTitles: ThreadTitles;
 }) {
-  const destination = routing && routingLabel(routing, threadTitles);
+  const destination = routing ? routingLabel(routing, threadTitles) : null;
   return (
     <div className="flex flex-wrap items-center gap-2">
       <Badge variant="outline" className="min-w-0 max-w-full font-mono">
@@ -271,9 +278,16 @@ function AnnotationBadges({
           variant={routing.state === "assigned" ? "info" : "outline"}
           className="min-w-0 max-w-full"
         >
-          <span className="truncate" title={destination}>
-            {destination}
-          </span>
+          {destination === null ? (
+            <>
+              sent to
+              <Skeleton className="h-3 w-24" aria-label="Loading thread title" />
+            </>
+          ) : (
+            <span className="truncate" title={destination}>
+              {destination}
+            </span>
+          )}
         </Badge>
       ) : null}
       {annotation.severity ? (
@@ -737,7 +751,7 @@ export function AnnotationPanel() {
         {error}
       </AlertDescription>
       <AlertAction>
-        <Button size="sm" variant="outline" className={TOUCH_TARGET} onClick={retry}>
+        <Button size="sm" variant="outline" className={TOUCH_TARGET} onClick={() => void retry()}>
           Retry
         </Button>
       </AlertAction>

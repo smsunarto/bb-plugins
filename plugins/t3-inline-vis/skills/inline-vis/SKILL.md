@@ -32,7 +32,7 @@ block is the HTML page itself, either a fragment or a full document:
 ````
 
 - The page appears once the closing fence arrives. While you are still
-  writing it, the reader sees a short "Writing visualization…" line, so close
+  writing it, the reader sees a loading placeholder in the page's place, so close
   the fence.
 - It needs no file and no tool call. Nothing is saved, so use the directive
   for anything the user should keep or open later.

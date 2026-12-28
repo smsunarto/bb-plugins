@@ -71,6 +71,8 @@ function resolveInstalledRecord(plugin: InstalledPluginRecord): { context: strin
 }
 
 export default function plugin(bb: BbPluginApi) {
+  /** The last list bb gave, searched when a read is slow or fails: an empty answer says "no match". */
+  let known: readonly InstalledPluginRecord[] = [];
   bb.ui.registerMentionProvider({
     id: "installed",
     label: "Installed plugins",
@@ -82,11 +84,11 @@ export default function plugin(bb: BbPluginApi) {
           (signal) => bb.sdk.plugins.list({ signal }),
           experimental_signal,
         );
-        if (experimental_signal?.aborted) return [];
-        return searchInstalledPlugins(inventory.plugins, query);
+        known = inventory.plugins;
       } catch {
-        return [];
+        // `known` still holds the last answer.
       }
+      return experimental_signal?.aborted ? [] : searchInstalledPlugins(known, query);
     },
     async resolve(itemId) {
       let pluginId: string;

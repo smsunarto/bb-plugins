@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 
 import { subscribeRouteChange } from "../lib/route.ts";
 import { hasLocalAnnotations, startAnnotationToolbar, type ToolbarView } from "../lib/toolbar.ts";
@@ -54,18 +54,12 @@ export function AnnotationToolbarOverlay() {
 
   useEffect(() => {
     if (!shouldRun) return;
-    return startAnnotationToolbar("agentation", setView);
+    return startAnnotationToolbar("agentation", (next) => {
+      setView(next);
+      // The toolbar is turned off, so there is nothing to annotate with.
+      if (next === null) setFeedbackModeActive(false);
+    });
   }, [shouldRun]);
-
-  const hadView = useRef(false);
-  useEffect(() => {
-    if (view !== null) {
-      hadView.current = true;
-    } else if (hadView.current) {
-      hadView.current = false;
-      setFeedbackModeActive(false);
-    }
-  }, [view]);
 
   return view === null ? null : (
     <Agentation
