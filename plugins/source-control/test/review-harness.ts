@@ -15,12 +15,14 @@ import { resetPatchStores } from "../src/app/page/patches.ts";
 import { DetailsTab } from "../src/app/page/details.tsx";
 import { resetPageFocus } from "../src/app/page/review-focus.ts";
 import { resetNavStores } from "../src/app/page/sources.ts";
-import { ReviewPanel } from "../src/app/review-entry.tsx";
+import { ReviewPanel, STARTED_CLOSED } from "../src/app/review-entry.tsx";
 
 export type SourceControlHandlers = PluginRpcTestHandlers<typeof sourceControlContract>;
 
 export function resetReviewStores(): void {
   localStorage.clear();
+  // Not this browser's first visit, which alone closes bb's sidebar.
+  localStorage.setItem(STARTED_CLOSED, "1");
   resetNavStores();
   resetPendingWrites();
   resetPendingViewed();

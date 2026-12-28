@@ -3,9 +3,12 @@
  * its sidebar, the nav badge, which keeps the page's rows current while it is
  * closed, and the page title, which reads only what the page has cached.
  */
-import { experimental_useRpcKeyedQuery as useRpcKeyedQuery } from "@get-bb/plugin-sdk/app";
+import {
+  experimental_useAppPanel as useAppPanel,
+  experimental_useRpcKeyedQuery as useRpcKeyedQuery,
+} from "@get-bb/plugin-sdk/app";
 import { useSidebarColumnFill } from "@bb-plugins/ui/sidebar-fill";
-import { useMemo, useRef } from "react";
+import { useLayoutEffect, useMemo, useReducer, useRef } from "react";
 import { parseReviewPath } from "../core/review.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
 import { useIsCompactViewport } from "@bb-plugins/ui/hooks/use-compact-viewport";
@@ -17,9 +20,39 @@ import { SourceControlTooltips } from "./ui.tsx";
 
 type PanelProps = { subPath: string };
 
+/** Set once a browser has shown the page. */
+export const STARTED_CLOSED = "bb.source-control.sidebar-started-closed";
+
+/**
+ * bb opens a page's sidebar at half the page the first time it is shown. The
+ * header already says what the sidebar holds, so this closes it that once per
+ * browser; from then on bb's remembered state is the reader's. A phone's
+ * drawer starts closed by itself.
+ */
+function useSidebarStartsClosed() {
+  const compact = useIsCompactViewport();
+  const panel = useAppPanel();
+  // bb opens it in a layout effect that runs after this page's own: a second pass, still
+  // before paint, comes after that.
+  const [opened, afterOpening] = useReducer(() => true, false);
+  useLayoutEffect(afterOpening, [afterOpening]);
+  useLayoutEffect(() => {
+    if (!opened || compact) return;
+    try {
+      if (localStorage.getItem(STARTED_CLOSED) !== null) return;
+      // Recorded first: where nothing can be kept, closing it would repeat at every visit.
+      localStorage.setItem(STARTED_CLOSED, "1");
+      if (!panel.close()) localStorage.removeItem(STARTED_CLOSED);
+    } catch {
+      // No storage: bb's own default stands.
+    }
+  }, [opened, compact, panel]);
+}
+
 /** The nav panel's page: the selected Change's review. Escape never leaves it. */
 export function ReviewPanel({ subPath }: PanelProps) {
   useKeepPageOnEscape();
+  useSidebarStartsClosed();
   return (
     <SourceControlTooltips>
       <ReviewPage subPath={subPath} />

@@ -23,7 +23,7 @@ import {
 import type { PullRequest } from "../../core/change.ts";
 import { reviewPath, type ChangeDetail } from "../../core/review.ts";
 import { attentionChips, changeState, shipPath, type ChangeSummary } from "../../core/status.ts";
-import { ReviewPanel } from "../review-entry.tsx";
+import { ReviewPanel, STARTED_CLOSED } from "../review-entry.tsx";
 import { DETAILS_TAB, DetailsTab } from "./details.tsx";
 import { ReviewHostContext } from "./hooks.ts";
 
@@ -160,6 +160,41 @@ test("the tab says what it is doing before a Change is read, and why it cannot b
     handlers(() => answer),
   );
   expect(await missing.findByText("bb doesn't know this change.")).toBeTruthy();
+});
+
+test("a browser's first visit closes the sidebar bb opens; later visits leave it as the reader had it", async () => {
+  localStorage.removeItem(STARTED_CLOSED);
+  const visit = () =>
+    renderSourceControl(
+      Page,
+      { start: reviewPath({ key: KEY }) },
+      handlers((key) => detailOf(key)),
+      { experimental_panel: { close: () => true } },
+    );
+  const first = visit();
+  await first.findByTestId("sc-review-title");
+  act(() => moveTo(""));
+  await first.findByTestId("sc-review-queue");
+  expect(first.experimental_panelCalls).toEqual([{ method: "close" }]);
+  first.unmount();
+
+  const second = visit();
+  await second.findByTestId("sc-review-title");
+  expect(second.experimental_panelCalls).toEqual([]);
+});
+
+test("where nothing can be stored the sidebar is left alone, not closed at every visit", async () => {
+  localStorage.removeItem(STARTED_CLOSED);
+  const store = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+    throw new Error("no storage");
+  });
+  try {
+    const slot = page((key) => detailOf(key));
+    await slot.findByTestId("sc-review-title");
+    expect(slot.experimental_panelCalls).toEqual([]);
+  } finally {
+    store.mockRestore();
+  }
 });
 
 test("with the sidebar closed the header still says what holds the Change back, and a press opens the tab", async () => {

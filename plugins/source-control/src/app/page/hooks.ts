@@ -121,7 +121,7 @@ export const WIDE = 1024;
 export const TWO_PANE = 976;
 /** Narrower than this, diff lines wrap so long lines stay readable without horizontal scrolling. */
 export const DIFF_WRAP = 560;
-/** Narrower than this, the page is the phone list. */
+/** Narrower than this, the page takes its phone layout. */
 export const PHONE = 640;
 
 type TickerBucket = {
