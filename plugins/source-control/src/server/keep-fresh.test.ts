@@ -355,15 +355,14 @@ test("an hour with news on every read stays within the read-ahead budget", async
   const world = makeWorld({ mine: Array.from({ length: 20 }, (_, n) => pr(n + 1)) });
   const { startServices } = await start(world);
   startServices();
-  await advance(MINUTE);
-  world.calls = [];
+  // Counted from the start, when each pull request also has to be found by its branch.
   for (let minute = 0; minute < 60; minute++) {
     for (const each of world.mine) each.head = `beef${minute}${each.number}`;
     await advance(MINUTE);
   }
-  // 60 an hour, and the 6 it may save up.
+  // 60 an hour, and the 12 it may save up.
   expect(times(world, "pr").length).toBeGreaterThan(40);
-  expect(times(world, "pr").length).toBeLessThanOrEqual(66);
+  expect(times(world, "pr").length).toBeLessThanOrEqual(72);
 });
 
 test("checks that are still running are not news; their result is", async () => {

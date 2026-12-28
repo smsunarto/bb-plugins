@@ -2,8 +2,8 @@
  * Pull requests read before they are opened: the ones an account is asked to
  * review, and its own, whenever its inbox shows news on them. The inbox has
  * no check names or review threads, so without this a Change opens on what
- * was read the last time someone looked. One call each, within an hourly
- * budget per account; its files, patches and conversation still load on open.
+ * was read the last time someone looked. It spends an hourly budget of calls
+ * per account; files, patches and the conversation still load on open.
  */
 import { Effect } from "effect";
 import type { PullRequest } from "../core/change.ts";
@@ -15,9 +15,11 @@ import { FACET_CACHE_MAX, type Store } from "./store.ts";
 /** Calls an account may spend reading ahead: this many an hour… */
 export const AHEAD_PER_HOUR = 60;
 /** …of which at most this many at once. */
-export const AHEAD_BURST = 6;
+export const AHEAD_BURST = 12;
 /** A pull request that left the inbox is read by number, then its branch is looked up again. */
 const GONE_CALLS = 3;
+/** One not known to be open is looked up by its branch, then read; an open one is read by number. */
+const FIRST_CALLS = 2;
 
 /** What the inbox and a full read must agree on. Counts that move while checks run are not news. */
 const newsOf = (pr: PullRequest) =>
@@ -90,7 +92,7 @@ export function createReadAhead(deps: {
         const key = inboxRow(entry).key;
         const news = `${newsOf(entry.pullRequest)}@${entry.updatedAt}`;
         if (!behind(key, news, entry)) continue;
-        if (!spend(login, 1)) return;
+        if (!spend(login, store.forge(key).read?.value?.state === "open" ? 1 : FIRST_CALLS)) return;
         if (!(yield* read(key))) return;
         seen.set(key, news);
       }
