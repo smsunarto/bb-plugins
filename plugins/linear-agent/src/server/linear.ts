@@ -395,22 +395,11 @@ export class Linear extends Context.Service<
         ): Effect.Effect<S["Type"], LinearCallError> => {
           const reservation = admission.data
             ? gate.admitData(organizationId, now(), !!admission.stream, admission.data)
-            : gate.take(organizationId, now(), admission);
-          const wait = typeof reservation === "number" ? reservation : 0;
-          if (wait > 0)
-            return Effect.fail(new LinearRateLimited({ retryAfterMs: wait, local: true }));
-          return authorized(
-            organizationId,
-            operation,
-            schema,
-            typeof reservation === "function" ? reservation : undefined,
-            admission,
-          ).pipe(
-            Effect.ensuring(
-              Effect.sync(() => {
-                if (typeof reservation === "function") reservation(null);
-              }),
-            ),
+            : gate.admitSession(organizationId, now(), admission);
+          if (typeof reservation === "number")
+            return Effect.fail(new LinearRateLimited({ retryAfterMs: reservation, local: true }));
+          return authorized(organizationId, operation, schema, reservation, admission).pipe(
+            Effect.ensuring(Effect.sync(() => reservation(null))),
             Effect.tapError((error) =>
               Effect.sync(() => {
                 if (error._tag !== "LinearRateLimited" || error.local) return;
@@ -424,7 +413,7 @@ export class Linear extends Context.Service<
           organizationId: string,
           operation: { query: string; variables?: Record<string, unknown> },
           schema: S,
-          observe: ((headers: Headers | null) => void) | undefined,
+          observe: (headers: Headers | null) => void,
           options: RequestOptions,
         ): Effect.Effect<S["Type"], LinearCallError> =>
           tokenFor(organizationId, null).pipe(
@@ -439,7 +428,7 @@ export class Linear extends Context.Service<
                     : tokenFor(organizationId, token).pipe(
                         Effect.flatMap((replacement) => {
                           if (replacement === token) return Effect.fail(unauthorized);
-                          const retry = observe
+                          const retry = options.data
                             ? gate.admitData(organizationId, now(), !!options.stream, options.data)
                             : undefined;
                           if (typeof retry === "number")
