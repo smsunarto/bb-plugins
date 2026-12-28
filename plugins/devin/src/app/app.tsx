@@ -124,6 +124,47 @@ function minutesLeft(deadline: number, now: number): number {
   return Math.max(1, Math.ceil((deadline - now) / 60_000));
 }
 
+const CLOUD_ROW = "mb-2 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1";
+const CLOUD_PILL =
+  "h-6 gap-1 rounded-full px-2 text-xs max-md:h-11 pointer-coarse:h-11 max-md:px-3 pointer-coarse:px-3";
+
+/** The switch's place while nobody knows whether it is on: its outline, with no state and no
+ *  press. No shimmer, as the row sits in the prompt stack. */
+function UnknownCloudToggle({ failed, onRetry }: { failed: boolean; onRetry: () => void }) {
+  return (
+    <div aria-busy={!failed} className={CLOUD_ROW} data-devin-cloud-unknown="">
+      <Toggle
+        aria-hidden
+        className={`${CLOUD_PILL} text-transparent disabled:opacity-100`}
+        disabled
+        size="sm"
+        variant="outline"
+      >
+        <DevinIcon />
+        Cloud
+      </Toggle>
+      {failed ? (
+        <span
+          className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground"
+          role="alert"
+        >
+          <span className="truncate" title="Couldn't check whether Devin Cloud is on.">
+            Couldn't check whether Devin Cloud is on.
+          </span>
+          <Button
+            className="shrink-0 max-md:min-h-11 pointer-coarse:min-h-11"
+            onClick={onRetry}
+            size="xs"
+            variant="link"
+          >
+            Retry
+          </Button>
+        </span>
+      ) : null}
+    </div>
+  );
+}
+
 /** New-thread banner, shown while Devin is selected. It is a banner rather
  *  than an action so that, while hidden, it does not hold one of bb's three
  *  inline action slots. Pressing it arms Devin
@@ -142,7 +183,8 @@ function CloudToggle() {
     staleTime: CLOUD_INTENT_STALE_MS,
   });
   const setIntent = useRpcMutation("setCloudIntent");
-  const [pressed, setPressed] = useState(false);
+  /** Null until a current read says whether Cloud is on. */
+  const [pressed, setPressed] = useState<boolean | null>(null);
   /** Local-clock time the armed intent ends, from the server's relative expiry. */
   const [deadline, setDeadline] = useState<number | null>(null);
   const [failed, setFailed] = useState<"arm" | "disarm" | null>(null);
@@ -152,6 +194,8 @@ function CloudToggle() {
   const pressedAt = useRef(0);
   const pressSeq = useRef(0);
   useEffect(() => {
+    // A cached answer that a press or a submit has outdated waits for the read replacing it.
+    if (!visible || intent.isStale) return;
     if (intent.data !== undefined && intent.dataUpdatedAt > pressedAt.current) {
       setPressed(intent.data.armed);
       setDeadline(
@@ -159,7 +203,7 @@ function CloudToggle() {
       );
       setNow(intent.dataUpdatedAt);
     }
-  }, [intent.data, intent.dataUpdatedAt]);
+  }, [visible, intent.data, intent.isStale, intent.dataUpdatedAt]);
   const submitting = composer.isSubmitting;
   useEffect(() => {
     if (submitting) markIntentStale(queryClient);
@@ -205,14 +249,17 @@ function CloudToggle() {
     composer.focus();
   };
   if (!visible) return null;
+  if (pressed === null) {
+    return <UnknownCloudToggle failed={intent.isError} onRetry={() => void intent.refetch()} />;
+  }
   const armedLabel = `Next new Devin thread runs in Cloud${deadline === null ? "" : ` · ${minutesLeft(deadline, now)} min left`}`;
   return (
-    <div className="mb-2 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+    <div className={CLOUD_ROW}>
       <TooltipProvider delayDuration={200}>
         <Tooltip>
           <TooltipTrigger asChild>
             <Toggle
-              className="h-6 gap-1 rounded-full px-2 text-xs max-md:h-11 pointer-coarse:h-11 max-md:px-3 pointer-coarse:px-3"
+              className={CLOUD_PILL}
               disabled={submitting}
               onPressedChange={toggle}
               pressed={pressed}
