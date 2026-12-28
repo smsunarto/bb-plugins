@@ -2,9 +2,9 @@ import { describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import ts from "typescript";
+import ts from "typescript6";
 import { compile as compileTailwind } from "tailwindcss";
-import type { CDPSession, Page } from "playwright";
+import type { CDPSession, Page } from "playwright-core";
 import { installDom } from "@bb-plugins/testing";
 import {
   CONTROLS_CSS,

@@ -90,7 +90,7 @@ describe("shipping from a row", () => {
 
   test("Ship N ready sends only the ones that passed everything", async () => {
     const view = render([ship(1), ship(2), ship(3, { checks: FAILED }), ship(4)]);
-    await U.clickFound(view.slot, "Ship 3 ready");
+    await U.clickFound(view.slot, /^Ship 3 ?ready$/u);
     await waitFor(() =>
       expect(view.inputsOf("shipReady")).toEqual([
         { captainId: A.CAPTAIN, askIds: ["a1", "a2", "a4"] },
@@ -110,7 +110,7 @@ describe("shipping from a row", () => {
         ),
       }),
     });
-    await U.clickFound(view.slot, "Ship 2 ready");
+    await U.clickFound(view.slot, /^Ship 2 ?ready$/u);
     await waitFor(() => U.hasText(row(view, "ask:a2"), "New commit"));
     U.noBtns(row(view, "ask:a2"), /^Ship/u);
     U.hasText(row(view, "ask:a1"), "Sent");
@@ -149,7 +149,7 @@ describe("shipping from a row", () => {
     await refresh(view);
     await waitFor(() => expect(rows(view)).toEqual(["ask:a2", "ask:a3"]));
     U.mouse(U.btn(view.slot, "Ship BBP-2"));
-    U.mouse(U.btn(view.slot, "Ship 2 ready"));
+    U.mouse(U.btn(view.slot, /^Ship 2 ?ready$/u));
     await U.settle(550);
     U.mouse(U.btn(view.slot, "Ship BBP-2"), 2);
     expect(["shipReady", "resolveAsk"].map(view.inputsOf)).toEqual([[], []]);
@@ -170,7 +170,7 @@ describe("shipping from a row", () => {
     await refresh(view);
     await waitFor(() => expect(rows(view)).toEqual(["ask:a1", "ask:a2"]));
     U.mouse(U.btn(view.slot, "Ship BBP-1"));
-    U.mouse(U.btn(view.slot, "Ship 2 ready"));
+    U.mouse(U.btn(view.slot, /^Ship 2 ?ready$/u));
     U.mouse(U.dismissBtn("ask:a1"));
     await U.settle();
     expect(["shipReady", "dismiss"].map(view.inputsOf)).toEqual([[], []]);
@@ -253,10 +253,10 @@ describe("shipping from a row", () => {
         askId === "a1" ? reply.promise : ship(2).review,
     });
     expect((await U.findBtn(view.slot, "Ship BBP-1")).disabled).toBe(true);
-    U.noBtns(view.slot, /Ship \d ready/u);
+    U.noBtns(view.slot, /^Ship \d+ ?ready$/u);
     reply.resolve(one.review);
     await waitFor(() => expect(U.btn(view.slot, "Ship BBP-1").disabled).toBe(false));
-    U.btn(view.slot, "Ship 2 ready");
+    U.btn(view.slot, /^Ship 2 ?ready$/u);
   });
 
   test("Don’t ship and Later wait in the opened row; the closed one has neither", async () => {
@@ -318,7 +318,7 @@ describe("the second press of a double tap", () => {
     const second = { x: FIRST.x + 10, at: FIRST.at + ms };
     for (const name of [/^Change 1/u, "Ship BBP-1", "Dismiss BBP-1"])
       U.mouse(U.btn(item, name), nth, second);
-    U.mouse(U.btn(view.slot, "Ship 2 ready"), nth, second);
+    U.mouse(U.btn(view.slot, /^Ship 2 ?ready$/u), nth, second);
     await U.settle();
     expect(U.openKey()).toBeNull();
     nothingSent(view);
@@ -436,7 +436,7 @@ describe("opening rows", () => {
     const clean = render([ship(1)]);
     await waitFor(() => expect(U.btn(clean.slot, "Ship BBP-1").disabled).toBe(false));
     expect(clean.slot.container.querySelector("[data-open]")).toBeNull();
-    U.noBtns(clean.slot, /Ship \d ready/u);
+    U.noBtns(clean.slot, /^Ship \d+ ?ready$/u);
     A.cleanupBannerTest();
 
     const failed = render([ship(1, { checks: FAILED })]);

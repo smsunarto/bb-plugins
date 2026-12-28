@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test } from "bun:test";
 import { installDom } from "@bb-plugins/testing";
 
+installDom();
+const { loadPluginApp, mountPluginContentScripts } = await import("@get-bb/plugin-sdk/testing/app");
+
 test("the settings hit area matches late and replaced switches and is removed on unload", async () => {
-  installDom();
-  const { loadPluginApp, mountPluginContentScripts } =
-    await import("@get-bb/plugin-sdk/testing/app");
   const app = await loadPluginApp(() => import("./app.ts"));
   const instance = await mountPluginContentScripts(app, { pluginId: "nanocode" });
   const selector = "style[data-nanocode-settings]";

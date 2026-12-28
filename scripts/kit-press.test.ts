@@ -7,7 +7,7 @@
  * press looks like the hover under it.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import type { Browser, CDPSession, Page } from "playwright";
+import type { Browser, CDPSession, Page } from "playwright-core";
 import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import {

@@ -5,10 +5,10 @@
     "module": "ESNext",
     "moduleResolution": "bundler",
     "jsx": "react-jsx",
-    "lib": ["ES2022", "DOM"],
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
     "noEmit": true,
     "skipLibCheck": true,
-    "types": ["node"]
+    "types": ["node", "bun-types/vitest"]
   },
   "include": [
     "server.ts",
@@ -17,7 +17,7 @@
     "app.test.tsx",
     "frame.ts",
     "frame.test.ts",
-    "theme.ts",
-    "vitest.config.ts"
+    "assets.test.ts",
+    "theme.ts"
   ]
 }

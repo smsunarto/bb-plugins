@@ -219,7 +219,7 @@ test("Needs you, Tasks and Drive list their items with counts, sublines, and plu
   expect(rowTitle("Cache the builds")).toBe(
     `BBP-53 Cache the builds\nTodo\n${A.issueTitle("BBP-53")}`,
   );
-  expect(U.attr(U.link(tasks, /Cache the builds BBP-53/u), "href")).toBe(A.issueUrl("BBP-53"));
+  expect(U.attr(U.link(tasks, /^Cache the builds ?BBP-53$/u), "href")).toBe(A.issueUrl("BBP-53"));
   U.noText(tasks, "In progress");
   U.noText(tasks, "Todo");
 
@@ -350,7 +350,7 @@ test("ask and crew changes refresh Needs you and Tasks (order and crew state)", 
   state.tasks = [{ ...work, ready: true, crew: crew("working", "Implement", "thr_crew1") }, review];
   await invalidate(crewTag(CAPTAIN));
   await waitFor(() => expect(rowNames()).toEqual(["GAME-5", "BBP-43"]));
-  expect(U.link(document.body, /GAME-5 Updating/u).title).toBe(
+  expect(U.link(document.body, /GAME-5 ?Updating/u).title).toBe(
     "GAME-5 Verify Unity builds\nIn progress · Implement updating the change\nOpens the Implement thread",
   );
 });
@@ -384,7 +384,7 @@ test("a row with crew says what it waits for, and is one link, to its thread", a
   const { el, q } = await sec("Tasks");
   await q.findAllByText("Verify Unity builds");
   for (const [key, over, word, about] of states) {
-    const row = U.link(el, `Verify Unity builds ${key} ${word}`);
+    const row = U.link(el, new RegExp(`^Verify Unity builds ?${key} ?${word}$`, "u"));
     const li = row.closest("li")!;
     expect(li.querySelectorAll("a, button"), key).toHaveLength(1);
     const opens = `Opens the ${over.crew!.role} thread`;
@@ -417,7 +417,7 @@ test("a row without crew says as much on hover as one with it, then that it open
     /^BBP-60 Verify Unity builds\nIn progress\nTests pass\nOpen BBP-60 in Linear/u,
   );
   expect(U.attr(quiet, "aria-description")).toBe("In progress");
-  const found = U.link(el, /BBP-61 Findings/u);
+  const found = U.link(el, /BBP-61 ?Findings/u);
   const said = "In review · Review found something, waiting on Captain";
   expect(U.attr(found, "aria-description")).toBe(said);
   expect(found.title.split("\n")[1]).toBe(said);
@@ -814,7 +814,7 @@ test("a working crew row ticks its elapsed time; reported waits on Captain unles
   expect(clock.textContent).toMatch(/^1m 0\ds$/u);
   const before = clock.textContent;
   await waitFor(() => expect(clock.textContent).not.toBe(before), { timeout: 2_500 });
-  U.hasText(U.link(tasksSection, /BBP-61 Needs Captain/u).closest("li")!, "10m");
+  U.hasText(U.link(tasksSection, /BBP-61 ?Needs Captain/u).closest("li")!, "10m");
   const group = (name: string) => within(tasksSection).getByRole("region", { name });
   U.hasText(group("Working"), "Port the build");
   U.hasText(group("With the Captain"), "Fix the flake");
@@ -829,7 +829,7 @@ test("a working crew row ticks its elapsed time; reported waits on Captain unles
     ],
   }).section("Tasks");
   const ready = await within(readySection).findByRole("link", {
-    name: "Ship the share button BBP-62",
+    name: /^Ship the share button ?BBP-62$/u,
   });
   expect(U.attr(ready, "aria-description")).toBe("Ready to ship. Opens the Review thread");
   U.noText(readySection, "Captain", "10m");
@@ -965,8 +965,7 @@ test("a row's report shows on hover, and its thread opens beside the Captain", a
     ],
   });
   const { el } = await sec("Tasks");
-  await waitFor(() => U.link(el, "Scale BBP-7"));
-  const row = U.link(el, "Scale BBP-7");
+  const row = await waitFor(() => U.link(el, /^Scale ?BBP-7$/u));
   expect(row.title).toBe(
     "BBP-7 Scale\nIn progress · Implement stopped until you continue it\nBlocked: Pick a unit\nOpens the Implement thread",
   );

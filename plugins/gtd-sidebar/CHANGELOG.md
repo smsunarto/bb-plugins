@@ -36,6 +36,12 @@
 
 ### Patch Changes
 
+- The Shelved group on the Captains shelf reads as a labelled divider: a small
+  label, how many Captains it holds and a line to the edge, so it no longer
+  looks like a project or a Captain. Read titles inside it are fainter. Unread
+  ones keep their full strength.
+- In the rail's More menu, an arrow key off a pin unlights the row the pointer
+  was on.
 - In the macOS app, a thread row's focus, drop and selection rings show their
   left side again, and its left corners are round. Rows started one pixel
   left of the sidebar's clip. Titles and icons stay where they were.

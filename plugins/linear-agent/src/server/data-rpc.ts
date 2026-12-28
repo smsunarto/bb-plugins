@@ -5,6 +5,7 @@ import { Effect, Schema } from "effect";
 import { z } from "zod";
 import { Linear } from "./linear.ts";
 import type { Fetch } from "./linear-http.ts";
+import { dataAdmission, type Reserve } from "./rate-gate.ts";
 import type { Store } from "./store.ts";
 import {
   DATA_VERSION,
@@ -145,7 +146,7 @@ export function registerDataRpc(
       const api = client(
         input,
         ctx.experimental_signal,
-        "background" in input && input.background === true,
+        dataAdmission(name, input as { background?: boolean; reserve?: Reserve }),
         ctx.observe,
       );
       try {
@@ -176,9 +177,10 @@ export function registerDataRpc(
   function client(
     input: { organizationId: string; teamId?: string; teamIds?: string[] },
     signal: AbortSignal,
-    background: boolean,
+    admission: ReturnType<typeof dataAdmission>,
     observe?: DataContext["observe"],
   ) {
+    const background = admission.stream;
     const { organizationId: org, teamId } = input;
     // Once submitted, even a permission error can come from a partial result.
     // Only a local refusal or explicit negative acknowledgement clears this.
@@ -219,7 +221,7 @@ export function registerDataRpc(
       const r = await runtime.run(
         Linear.use((l) =>
           l.request(org, { query, variables }, Schema.Unknown, {
-            stream: background,
+            ...admission,
             data: endpoint,
             noAuthRetry: mutation,
             ...watch(endpoint),
@@ -692,7 +694,12 @@ export function registerDataRpc(
       input: Pick<DataInput<"dataIssueUpdate">, "organizationId" | "teamId" | "issueId">,
       ctx: DataContext,
     ) {
-      const api = client(input, ctx.experimental_signal, false, ctx.observe);
+      const api = client(
+        input,
+        ctx.experimental_signal,
+        { stream: false, reserve: "write" },
+        ctx.observe,
+      );
       await api.check(input.issueId);
       await api.mutate("issueArchive(id:$id)", "$id:String!", { id: input.issueId }, "");
     },

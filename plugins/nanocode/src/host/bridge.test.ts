@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test, type TestContext } from "node:test";
+import { onTestFinished, test } from "bun:test";
 import { setTimeout as wait } from "node:timers/promises";
 import {
   experimental_assembleCapturedThreadEvents as assemble,
@@ -36,9 +36,9 @@ async function until<T>(read: () => T | undefined) {
   throw new Error("Timed out waiting for bridge output");
 }
 
-function fixture(t: TestContext) {
+function fixture() {
   const cwd = mkdtempSync(join(tmpdir(), "nanocode-"));
-  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  onTestFinished(() => rmSync(cwd, { recursive: true, force: true }));
   const envVars = {
     HOME: cwd,
     NANOCODE_HOME: join(cwd, ".nanocode"),
@@ -65,7 +65,7 @@ function fixture(t: TestContext) {
   };
   let bridge = boot();
   let id = 0;
-  t.after(() => bridge.onClose?.());
+  onTestFinished(() => bridge.onClose?.());
   async function send(method: string, params: unknown) {
     const num = ++id;
     bridge.handleLine(JSON.stringify({ jsonrpc: "2.0", id: num, method, params }));
@@ -110,8 +110,8 @@ for (const [model, ending] of [
   ["claude-sonnet-5-5", "auth"],
   ["gpt-6-luna", "hold"],
 ] as const) {
-  test(`pooled ${model} isolates endpoints and removes CLI defaults after ${ending}`, async (t) => {
-    const f = fixture(t);
+  test(`pooled ${model} isolates endpoints and removes CLI defaults after ${ending}`, async () => {
+    const f = fixture();
     const standalone = f.envVars.NANOCODE_HOME;
     mkdirSync(standalone);
     const previous = join(standalone, "openai-api-key");
@@ -154,8 +154,8 @@ for (const [model, ending] of [
   });
 }
 
-test("a missing pool route fails before launching the CLI instead of using local credentials", async (t) => {
-  const f = fixture(t);
+test("a missing pool route fails before launching the CLI instead of using local credentials", async () => {
+  const f = fixture();
   const options = { ...f.options, providerOptions: { accountPool: true } };
   const ref = await f.open({ options });
   await f.call("turn/start", { ...ref, options, input: text("hello"), clientRequestId: first });
@@ -164,8 +164,8 @@ test("a missing pool route fails before launching the CLI instead of using local
   assert.match(JSON.stringify(f.messages), /Missing the BB Account Pooler route/);
 });
 
-test("the bridge passes the SDK protocol suite, including concurrent threads and interrupts", async (t) => {
-  const f = fixture(t);
+test("the bridge passes the SDK protocol suite, including concurrent threads and interrupts", async () => {
+  const f = fixture();
   const result = await conformance({
     transport: { send: f.bridge.handleLine, takeMessages: () => f.messages.splice(0) },
     providerId: "nanocode",
@@ -185,8 +185,8 @@ test("the bridge passes the SDK protocol suite, including concurrent threads and
   );
 });
 
-test("a real subprocess produces a stored command, one streamed answer and token usage in order", async (t) => {
-  const f = fixture(t);
+test("a real subprocess produces a stored command, one streamed answer and token usage in order", async () => {
+  const f = fixture();
   const ref = await f.open();
   await f.call("turn/start", {
     ...ref,
@@ -246,8 +246,8 @@ test("a real subprocess produces a stored command, one streamed answer and token
   ]);
 });
 
-test("a fresh process restores just the matching native session and does not resend instructions", async (t) => {
-  const f = fixture(t);
+test("a fresh process restores just the matching native session and does not resend instructions", async () => {
+  const f = fixture();
   const ref = await f.open();
   await f.call("turn/start", {
     ...ref,
@@ -285,8 +285,8 @@ test("a fresh process restores just the matching native session and does not res
   assert.equal(existsSync(join(f.cwd, ref.providerThreadId, "mcp.json")), false);
 });
 
-test("steered input queues behind its run and a late steer cannot start new work", async (t) => {
-  const f = fixture(t);
+test("steered input queues behind its run and a late steer cannot start new work", async () => {
+  const f = fixture();
   const ref = await f.open();
   const request = {
     ...ref,
@@ -320,8 +320,8 @@ test("steered input queues behind its run and a late steer cannot start new work
   );
 });
 
-test("missing, old, and present executables have distinct status and health", async (t) => {
-  const f = fixture(t);
+test("missing, old, and present executables have distinct status and health", async () => {
+  const f = fixture();
   const params = { providerId: "nanocode", envVars: f.envVars };
   const status = providerInstallationStatusSchema.parse(
     await f.call("provider/installation/status", { ...params, checkUpdates: false }),
@@ -356,8 +356,8 @@ for (const [input, kind] of [
   ["limit", "rateLimited"],
   ["eof", null],
 ] as const) {
-  test(`${input} failure settles exactly once without echoing secrets`, async (t) => {
-    const f = fixture(t);
+  test(`${input} failure settles exactly once without echoing secrets`, async () => {
+    const f = fixture();
     const ref = await f.open();
     await f.call("turn/start", {
       ...ref,
@@ -382,8 +382,8 @@ for (const [input, kind] of [
   });
 }
 
-test("preflight refuses an old CLI or unenforceable settings before announcing a session", async (t) => {
-  const f = fixture(t);
+test("preflight refuses an old CLI or unenforceable settings before announcing a session", async () => {
+  const f = fixture();
   for (const [change, pattern] of [
     [{ envVars: { ...f.envVars, VERSION: "0.7.0" } }, /Install 1.0/],
     [{ promptMode: "plan" }, /plan mode/],
@@ -399,8 +399,8 @@ test("preflight refuses an old CLI or unenforceable settings before announcing a
   await f.open();
 });
 
-test("reconfigured skills and instructions reach the open session and inline images are temporary", async (t) => {
-  const f = fixture(t);
+test("reconfigured skills and instructions reach the open session and inline images are temporary", async () => {
+  const f = fixture();
   const ref = await f.open();
   const configure = (description: string) =>
     f.call("skills/configure", {
@@ -460,8 +460,8 @@ test("reconfigured skills and instructions reach the open session and inline ima
   assert.doesNotMatch(b, /first description|BB instructions/);
 });
 
-test("BB tools are scoped to the bound thread and pending calls close on interruption", async (t) => {
-  const f = fixture(t);
+test("BB tools are scoped to the bound thread and pending calls close on interruption", async () => {
+  const f = fixture();
   const tool = {
     name: "lookup_paint",
     description: "Look up paint",

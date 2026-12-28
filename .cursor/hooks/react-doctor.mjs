@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, writeFileSync, unlinkSync } from "node:fs";
+import { readFileSync, writeFileSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -32,24 +32,17 @@ const runReactDoctor = (outputPath) => {
   // `shell: true` is required to run the Windows `.cmd` shims, and an args
   // array with `shell: true` trips Node's DEP0190. A missing command exits
   // 127 via a POSIX shell (no ENOENT error) and 9009 via cmd.exe, so fall
-  // through on those. The local bin is probed with existsSync (its `./`
-  // prefix form is not runnable by cmd.exe at all). With no runner found,
-  // exit 0 silently — stdout is parsed as the hook's JSON.
-  const localBin =
-    process.platform === "win32"
-      ? "node_modules\\.bin\\react-doctor.cmd"
-      : "./node_modules/.bin/react-doctor";
+  // through on those. Prefer the same pinned CLI as the Git hook.
+  const flags = "--verbose --scope changed --include-untracked --blocking warning --no-score";
   const commands = [
-    ...(existsSync(localBin)
-      ? [localBin + " --verbose --scope changed --include-untracked --blocking warning --no-score"]
-      : []),
-    "react-doctor --verbose --scope changed --include-untracked --blocking warning --no-score",
-    "pnpm dlx react-doctor@latest --verbose --scope changed --include-untracked --blocking warning --no-score",
-    "npx --yes react-doctor@latest --verbose --scope changed --include-untracked --blocking warning --no-score",
+    "bun run doctor --",
+    "react-doctor",
+    "pnpm dlx react-doctor@latest",
+    "npx --yes react-doctor@latest",
   ];
 
   for (const command of commands) {
-    const result = spawnSync(command, {
+    const result = spawnSync(`${command} ${flags}`, {
       encoding: "utf8",
       shell: true,
       maxBuffer: SPAWN_MAX_BUFFER_BYTES,

@@ -37,10 +37,10 @@ describe("compact drawer entry", () => {
     const panel = drawer();
     expect(panel.textContent).toContain("In Review");
     expect(panel.querySelector("[data-responsive-drawer-placeholder]")).toBeNull();
-    expect(panel.style.transform).toBe("translate3d(0, 100%, 0)");
+    expect(panel.style.transform).toBe("translate3d(0px, 100%, 0px)");
     expect(panel.getAttribute("data-state")).toBe("open");
 
     act(() => void jest.advanceTimersByTime(200));
-    expect(drawer().style.transform).toBe("translate3d(0, 0, 0)");
+    expect(drawer().style.transform).toBe("translate3d(0px, 0px, 0px)");
   });
 });

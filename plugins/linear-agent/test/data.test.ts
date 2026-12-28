@@ -1,6 +1,12 @@
 import { expect, test, vi } from "vitest";
 import { loadPlugin, registerCleanups, seedInstall, T0, DAY_MS } from "./fixtures.ts";
-import { BURST, STREAM_RESERVE, RateGate } from "../src/server/rate-gate.ts";
+import {
+  BURST,
+  DATA_LIMITS,
+  MAX_QUERY_COST,
+  STREAM_RESERVE,
+  RateGate,
+} from "../src/server/rate-gate.ts";
 import { agentLinear, createdEvent, startPlugin, waitFor } from "./session-fixtures.ts";
 import { type DataInput, dataContract } from "../src/server/data-contract.ts";
 
@@ -75,7 +81,9 @@ async function configured(settings: Record<string, string>, ...answers: unknown[
     }
     const answer = answers.shift();
     if (answer instanceof Error) throw answer;
-    return answer instanceof Response ? answer : Response.json({ data: answer });
+    return answer instanceof Response
+      ? answer
+      : Response.json({ data: answer }, { headers: { "x-complexity": "10" } });
   });
   const { store, harness, clock } = await loadPlugin({ fetch, settings });
   cleanups.push(() => harness.lifecycle.dispose());
@@ -357,17 +365,28 @@ test("bulk pages yield to interactive calls", async () => {
 test("data caps count the whole installation while session capacity stays available", () => {
   const gate = new RateGate({ load: () => null, save: () => {} });
   const headers = new Headers({ "x-complexity": "1" });
-  for (let i = 0; i < 3000; i++) {
-    const record = gate.admitData("org", i * 1000, false);
+  const { requests, points } = DATA_LIMITS.foreground;
+  for (let i = 0; i < requests; i++) {
+    const record = gate.admitData("org", i * 500, false);
     if (typeof record === "number") throw new Error("unexpected denial");
     record(headers);
   }
-  expect(gate.admitData("org", 3000000, false)).toBe(600000);
-  expect(gate.take("org", 3000000)).toBe(0);
+  const end = requests * 500;
+  expect(gate.admitData("org", end, false)).toBe(3600000 - end);
+  expect(gate.take("org", end)).toBe(0);
   expect(typeof gate.admitData("org", 3600000, false)).toBe("function");
-  for (let i = 0; i < 240; i++)
-    expect(typeof gate.admitData("other", i * 1000, false)).toBe("function");
-  expect(gate.admitData("other", 240000, false)).toBe(3360000);
+  const costliest = points / MAX_QUERY_COST;
+  const running = Array.from({ length: costliest }, (_, i) =>
+    gate.admitData("other", i * 1000, false),
+  );
+  const full = costliest * 1000;
+  // Running calls may cost less than the most they are held at.
+  expect(gate.admitData("other", full, false)).toBe(1000);
+  for (const settle of running) {
+    if (typeof settle === "number") throw new Error("unexpected denial");
+    settle(new Headers({ "x-complexity": String(MAX_QUERY_COST) }));
+  }
+  expect(gate.admitData("other", full, false)).toBe(3600000 - full);
 });
 test("reported complexity exhaustion defers data reads", async () => {
   const { call, calls } = await setup(
@@ -566,17 +585,17 @@ test("renewal preserves epoch and reload signals a feed gap", async () => {
   expect(renewed).not.toEqual(epoch);
 });
 test.each([
-  [2400, 1],
-  [200, 10000],
+  [DATA_LIMITS.background.requests, 1],
+  [DATA_LIMITS.background.points / MAX_QUERY_COST, MAX_QUERY_COST],
 ])("background ceiling at %i leaves interactive headroom", (count, cost) => {
   const gate = new RateGate({ load: () => null, save: () => {} });
   for (let n = 0; n < count; n++) {
-    const record = gate.admitData("org", n * 1000, true);
+    const record = gate.admitData("org", n * 500, true);
     if (typeof record === "number") throw new Error("denied early");
     record(new Headers({ "x-complexity": String(cost) }));
   }
-  expect(gate.admitData("org", count * 1000, true)).toBe(3600000 - count * 1000);
-  expect(typeof gate.admitData("org", count * 1000, false)).toBe("function");
+  expect(gate.admitData("org", count * 500, true)).toBe(3600000 - count * 500);
+  expect(typeof gate.admitData("org", count * 500, false)).toBe("function");
 });
 test("10 MiB raw fits but one extra byte fails before grant or upload", async () => {
   const { call, calls } = await setup(
@@ -1292,7 +1311,10 @@ test.each([120, 135])(
   },
 );
 test("probe refuses before writing when the shared gate cannot cover cleanup", async () => {
-  const { report, fetch, exit } = await probe("no costs", 231);
+  const { report, fetch, exit } = await probe(
+    "no costs",
+    DATA_LIMITS.foreground.points / MAX_QUERY_COST - 9,
+  );
   expect(exit).toBe(1);
   expect(report.error).toContain("dataIssueCreate: shared");
   expect(
@@ -1313,15 +1335,16 @@ test("a partial comment failure preserves the error and drains confirmed comment
 });
 test("shared headroom reflects request count, updated charges and expiry without spending", () => {
   const gate = new RateGate({ load: () => null, save: () => {} });
-  for (let i = 0; i < 2999; i++) {
-    const observe = gate.admitData("org", i * 1100, false);
+  const { requests, points } = DATA_LIMITS.foreground;
+  for (let i = 0; i < requests - 1; i++) {
+    const observe = gate.admitData("org", i * 550, false);
     if (typeof observe !== "function") throw new Error("unexpected throttle");
     observe(new Headers({ "x-complexity": "1" }));
   }
   expect(gate.dataHeadroom("org", 3300000)).toBe(1);
   expect(gate.dataHeadroom("org", 3300000)).toBe(1);
-  expect(gate.dataHeadroom("other", 3300000)).toBe(240);
-  expect(gate.dataHeadroom("org", 7000000)).toBe(240);
+  expect(gate.dataHeadroom("other", 3300000)).toBe(points / MAX_QUERY_COST);
+  expect(gate.dataHeadroom("org", 7000000)).toBe(points / MAX_QUERY_COST);
 });
 
 test.each([{ requests: 18 }, { points: 90000 }])(
@@ -1416,6 +1439,50 @@ test("short upstream 429 and background local refusal never wait", async () => {
   });
   expect(spy).toHaveBeenCalledTimes(2);
   expect(calls).toHaveLength(1);
+});
+
+test("a refusal logs what spent the allowance, at most once a minute", async () => {
+  const { call, clock, harness } = await setup(
+    ...Array.from({ length: BURST - STREAM_RESERVE }, () => ({ ...access, result: page() })),
+  );
+  const background = { ...samples.dataIssues, background: true };
+  const lines = () =>
+    harness.inspection.logEntries.filter((e) => e.message.includes("Linear allowance"));
+  for (let i = 0; i < BURST - STREAM_RESERVE; i++) await call("dataIssues", background);
+  expect(lines()).toEqual([]);
+  for (let i = 0; i < 3; i++)
+    expect(await call("dataIssues", background)).toMatchObject({ code: "rate_limited" });
+  expect(lines()).toHaveLength(1);
+  expect(lines()[0]?.message).toContain("lastMinute: issues/background=290 lastHour:");
+  clock.now += 400;
+  expect(await call("dataIssues", background)).toMatchObject({ code: "rate_limited" });
+  expect(lines()).toHaveLength(1);
+});
+
+test("a write and its own checks go ahead of reads once those have used up the hour", async () => {
+  const { call, calls } = await setup(
+    access,
+    write(issue),
+    access,
+    write(issue),
+    access,
+    write(comment),
+  );
+  const gate = new RateGate({ load: () => null, save: () => {} });
+  const { requests } = DATA_LIMITS.foreground;
+  for (let n = requests; n > 0; n--) {
+    const settle = gate.admitData(org.organizationId, T0 - n * 550, false);
+    if (typeof settle === "function") settle(new Headers({ "x-complexity": "1" }));
+  }
+  const admit = gate.admitData.bind(gate);
+  using _spy = vi.spyOn(RateGate.prototype, "admitData").mockImplementation(admit);
+  expect(await call("dataIssue", get)).toMatchObject({ code: "rate_limited" });
+  expect(await call("dataIssue", { ...get, reserve: "refresh", background: true })).toMatchObject({
+    code: "rate_limited",
+  });
+  for (const name of ["dataIssueCreate", "dataIssueUpdate", "dataCommentCreate"] as const)
+    expect(await call(name, samples[name])).toMatchObject({ ok: true });
+  expect(calls).toHaveLength(6);
 });
 
 test("unwaited rate limits warn once per priority every 30 seconds", async () => {
@@ -1633,8 +1700,9 @@ test.each([true, false])(
     const gate = new RateGate({ load: () => null, save: () => {} });
     const admit = gate.admitData.bind(gate);
     // Leave room for one maximum request plus a 500 point fallback.
-    for (let n = 0; n < 199; n++) {
-      const record = admit(org.organizationId, T0 - (199 - n) * 1000, true);
+    const before = DATA_LIMITS.background.points / MAX_QUERY_COST - 1;
+    for (let n = 0; n < before; n++) {
+      const record = admit(org.organizationId, T0 - (before - n) * 1000, true);
       if (typeof record === "number") throw Error();
       record(new Headers({ "x-complexity": n === 0 ? "9500" : "10000" }));
     }

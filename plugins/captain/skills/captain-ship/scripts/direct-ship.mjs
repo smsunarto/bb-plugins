@@ -234,11 +234,7 @@ function unwrap(res) {
   return res;
 }
 
-/**
- * @param {string} reason
- * @param {string} dir
- * @returns {never}
- */
+/** @type {(reason: string, dir: string) => never} */
 const exitLandingUncertain = (reason, dir) =>
   exitStatus(`status: landing-uncertain\nreason: ${reason}\nephemeral_dir: ${dir}`, 4, {
     rollback: false,

@@ -24,6 +24,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
   DropdownMenuSeparator,
+  useMenuItemHover,
 } from "@bb-plugins/ui/dropdown-menu";
 import { TooltipProvider, Tooltip, TooltipTrigger, TooltipContent } from "@bb-plugins/ui/tooltip";
 import { useIsCompactViewport } from "@bb-plugins/ui/hooks/use-compact-viewport";
@@ -113,9 +114,10 @@ function ServerMenu() {
 }
 /**
  * Right and Left move between a row and its pin; Up and Down go on from the
- * pin's own row. Radix moves between the rows.
+ * pin's own row. Radix moves between the rows, whose own keys unlight the
+ * hovered row; the pin's do it here.
  */
-function movePinFocus(event: KeyboardEvent<HTMLElement>) {
+function movePinFocus(event: KeyboardEvent<HTMLElement>, clearHover: () => void) {
   const { key, currentTarget, target } = event;
   const [row, pin] = currentTarget.children as unknown as HTMLElement[];
   if (target !== pin) {
@@ -124,6 +126,7 @@ function movePinFocus(event: KeyboardEvent<HTMLElement>) {
     event.stopPropagation(); // Radix would add it to a typeahead.
   } else if (key.startsWith("Arrow")) {
     event.preventDefault();
+    clearHover();
     const menu = currentTarget.closest(".gtd-rail-menu")!;
     const rows = [...menu.querySelectorAll<HTMLElement>('[role="menuitem"]')];
     const at = rows.indexOf(row!);
@@ -137,6 +140,48 @@ function movePinFocus(event: KeyboardEvent<HTMLElement>) {
             : [];
     ahead.find((next) => !next.hasAttribute("data-disabled"))?.focus();
   }
+}
+/** An item's row in More: the item, then its pin, which lights the row as the item does. */
+function PinRow({
+  label,
+  on,
+  ready,
+  onToggle,
+  onClose,
+  children,
+}: {
+  label: string;
+  on: boolean;
+  ready: boolean;
+  onToggle: () => void;
+  onClose: () => void;
+  children: ReactNode;
+}) {
+  const { hoverProps, clearLastHovered } = useMenuItemHover();
+  return (
+    <div
+      role="none"
+      className="gtd-rail-row"
+      onKeyDown={(event) => movePinFocus(event, clearLastHovered)}
+    >
+      {children}
+      {/* The tooltip takes Escape first, so it closes the menu too. */}
+      <Tip label={on ? "Unpin from rail" : "Pin to rail"} onEscapeKeyDown={onClose}>
+        <button
+          type="button"
+          role="menuitemcheckbox"
+          aria-checked={on}
+          aria-label={"Pin " + label + " to rail"}
+          className="gtd-rail-pin"
+          disabled={!ready}
+          onClick={onToggle}
+          {...hoverProps}
+        >
+          <BbIcon name="Pin" className="size-3.5" aria-hidden />
+        </button>
+      </Tip>
+    </div>
+  );
 }
 const More = memo(function More({
   items,
@@ -202,37 +247,24 @@ const More = memo(function More({
         mobileTitle="More"
         className="gtd-rail-menu"
       >
-        {items.map((item) => {
-          const on = pinned(item.id);
-          return (
-            <div key={item.id} role="none" className="gtd-rail-row" onKeyDown={movePinFocus}>
-              <NavMenuItem
-                item={item}
-                aria-current={item.id === activeItemId ? "page" : undefined}
-                onSelect={() => actions.activate(item.id, { target: "current" })}
-              >
-                {item.shortcut && <span className="gtd-menu-shortcut">{item.shortcut.label}</span>}
-              </NavMenuItem>
-              <Tip
-                label={on ? "Unpin from rail" : "Pin to rail"}
-                // The tooltip takes Escape first, so it closes the menu too.
-                onEscapeKeyDown={() => setOpen(false)}
-              >
-                <button
-                  type="button"
-                  role="menuitemcheckbox"
-                  aria-checked={on}
-                  aria-label={"Pin " + item.label + " to rail"}
-                  className="gtd-rail-pin"
-                  disabled={!ready}
-                  onClick={() => togglePin(item.id)}
-                >
-                  <BbIcon name="Pin" className="size-3.5" aria-hidden />
-                </button>
-              </Tip>
-            </div>
-          );
-        })}
+        {items.map((item) => (
+          <PinRow
+            key={item.id}
+            label={item.label}
+            on={pinned(item.id)}
+            ready={ready}
+            onToggle={() => togglePin(item.id)}
+            onClose={() => setOpen(false)}
+          >
+            <NavMenuItem
+              item={item}
+              aria-current={item.id === activeItemId ? "page" : undefined}
+              onSelect={() => actions.activate(item.id, { target: "current" })}
+            >
+              {item.shortcut && <span className="gtd-menu-shortcut">{item.shortcut.label}</span>}
+            </NavMenuItem>
+          </PinRow>
+        ))}
         {captain && mounted && (
           <DropdownMenuItem onSelect={() => openNewCaptain()}>
             <Icon name="Anchor" className="size-3.5 shrink-0" aria-hidden />

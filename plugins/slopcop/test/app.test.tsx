@@ -279,7 +279,7 @@ it("keeps the same focused New rule action and count slot when an empty list arr
   await slot.findByText("No rules yet");
   expect(slot.getByRole("button", { name: "New rule" })).toBe(action);
   expect(document.activeElement).toBe(action);
-  expect(slot.getByRole("tab", { name: /rules 0/i }).querySelector('[data-slot="count"]')).toBe(
+  expect(slot.getByRole("tab", { name: /^rules ?0$/i }).querySelector('[data-slot="count"]')).toBe(
     count,
   );
 });
@@ -457,11 +457,11 @@ it("updates the activity count without rendering unchanged rule switches", async
     },
   );
   const toggle = await slot.findByRole("switch", { name: `Enable ${rule.name}` });
-  await slot.findByRole("tab", { name: /activity 0/i });
+  await slot.findByRole("tab", { name: /^activity ?0$/i });
   renderSwitch.mockClear();
   runs = [makeRun()];
   await slot.behavior.emitRealtime("runs-changed", {});
-  await slot.findByRole("tab", { name: /activity 1/i });
+  await slot.findByRole("tab", { name: /^activity ?1$/i });
   expect(renderSwitch).not.toHaveBeenCalled();
 
   fireEvent.click(toggle);

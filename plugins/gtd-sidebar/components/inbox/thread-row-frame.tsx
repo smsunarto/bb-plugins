@@ -143,6 +143,9 @@ export const FamilyColumns = createContext<
   "flat" | "shelf" | "shared" | "project" | "shelved" | "flat-shelved"
 >("flat");
 
+/** True inside the Shelved group, whose Captains the user hid. */
+export const ShelvedRows = createContext(false);
+
 function useDisclosureColumn(depth: number) {
   const columns = useContext(FamilyColumns);
   if (columns === "flat" || (columns === "flat-shelved" && depth > 0)) return undefined;

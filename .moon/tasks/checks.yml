@@ -26,6 +26,3 @@ tasks:
       - "!CHANGELOG.md"
       - "/tsconfig.base.json"
       - "/scripts/test-tmp-root*.mjs"
-    env:
-      # Each Moon job could otherwise start a full machine's worth of forks.
-      VITEST_MAX_WORKERS: "3"
