@@ -1,17 +1,17 @@
 # bb-plugins verification map
 
-This directory is the maintained source for verifying bb-plugins features in this thread's test instance. Read this index before driving the app, then follow the file for each feature the change touches.
+This directory is the maintained source for verifying bb-plugins features in the shared test instance. Read this index before driving the app, then follow the file for each feature the change touches.
 
 ## Baseline preconditions
 
 - The test instance is up, and `scripts/doctor.ts --plugin <id>` exits 0 for every plugin under test. [SKILL.md](../SKILL.md) defines `INST`, `TB`, `URL`, `RUN`, and `EV`.
-- The instance mirrors live's enabled plugins, plugin settings, keybindings, and theme. It starts with no projects or threads.
+- The instance mirrors live's enabled plugins, plugin settings, keybindings, and theme. It retains test data between runs. Identify your fixtures by id and leave other runs’ data alone.
 - Browser session `$RUN` was opened with `set viewport 1920 1080 2` and `set media dark` before its first `open`.
 - The [bb Monokai](bb-monokai.md) baseline probe reports Dark and the Monokai palette.
 
 ## Driving conventions
 
-- Start each recipe from `"$URL"` after `wait --text "New thread"` unless its preconditions say otherwise.
+- Start each recipe from `"$URL"` after `wait 'button[aria-label^="New thread"]'` unless its preconditions say otherwise.
 - Prefer roles and accessible names. Use a CSS selector only where a feature file names it as a stable handle.
 - Treat every command as literal. Substitute only `$RUN`, `$URL`, `$TB`, `$EV`, and ids a recipe tells you to record.
 - Create fixtures through `"$TB"` with names starting `verify-`. Keep fixture repositories under `$BB_THREAD_STORAGE/verify/$RUN-fixtures`, outside `$EV`.
@@ -65,7 +65,7 @@ Code and review:
 
 Agents, providers, and automation:
 
-- [Agent Instructions](agent-instructions.md) (`agent-instructions`) covers the instruction and skill catalog.
+- [Agent Instructions](agent-instructions.md) (`agent-instructions`) covers instructions, rules, skills, plugin prompts, and MCP servers.
 - [Captain](captain.md) (`captain`) covers Captain threads and their crews.
 - [Devin](devin.md) (`devin`) covers the Devin provider and its Cloud handoff.
 - [Tasks](scott-tasks.md) (`scott-tasks`) covers the CLI and checks that bb exposes no Tasks UI.

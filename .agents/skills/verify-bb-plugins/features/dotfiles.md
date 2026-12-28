@@ -9,7 +9,7 @@ Dotfiles turns one git-tracked dotfiles repository into an editing console. A **
 - `dot-sections` switches the sidebar between `Files`, `Workflows`, and `Tasks`, and remembers the choice across reloads.
 - `dot-file-list` lists the groups `Agent config`, `Settings overlays`, `Shell`, `Mise`, `Repo policy`, and `Skills` under Files, and `Engineering workflows` under Workflows. It shows the branch and dirty count, the machine picker, and the absolute repo path. Rows mark a dirty file with `uncommitted changes` and an absent file with `missing`; a missing row is disabled and shows its note inline.
 - `dot-host-picker` picks the machine in the `Machine` select and stores it in the `hostId` setting.
-- `dot-instruction-links` sends instruction, skill, workflow, and `AGENTS.md` rows to Agent Instructions instead of the editor. Those rows end in an arrow glyph and carry `Opens in Agent Instructions`.
+- `dot-instruction-links` sends the repository's own `AGENTS.md` to Agent Instructions instead of the editor. Its row ends in an arrow glyph and carries `Opens in Agent Instructions`.
 - `dot-editor` opens a file at `/plugins/dotfiles/dotfiles/<path>` in a source editor. It saves on `Ctrl+S`, on blur, and on leaving the file, and shows the status `Unsaved changes`, `Saving…`, or `Saved`. A failed save shows `Not saved on <machine>: …` with **Retry**. A draft whose save on leaving fails raises a toast, and reopening the file restores it under `Restored changes that were not saved…` with **Discard** and **Save**. Header **Reload** reloads the file from disk; a mouse click saves the draft first (blur save), so it does not discard it.
 - `dot-diff` toggles **Source** and **Diff**. Diff shows a split diff of `HEAD` against the working text when the pane is at least 640px wide and a unified one below that. When they match it shows `No changes from the last commit.` above the plain source.
 - `dot-conflict` refuses a save when the file changed on disk since it was opened. It shows status `Conflict` and a `Changed on disk.` banner with **Reload** and **Overwrite**.
@@ -33,7 +33,7 @@ Dotfiles turns one git-tracked dotfiles repository into an editing console. A **
 
 Preconditions:
 
-- The test instance does not install Dotfiles, and its `exceptions` list says so: the `repoPath` default is a real path, and bb cannot install a plugin disabled. Build the fixture below first, then install it from the source copy and point it at the fixture in one shell line, as **Enable and point at the fixture** explains: `"$TB" plugin install --yes "$INST/src/plugins/dotfiles" && "$TB" plugin config dotfiles set repoPath "$DF"`. <!-- unverified: the install route after BBP-289 -->
+- The mirror enables Dotfiles when live does, with a test-only path under `$INST/home`. Point it at the fixture below before running any tasks.
 - `mise` and `git` are on PATH in the test host daemon's login shell (fish here). Tasks fail with exit 127 otherwise.
 - **The fixture repository.** Build a disposable repo in the plugin's layout whose `mise` tasks only echo. Do not clone `~/git/dotfiles`: its real `render`, `sync:pull`, and `install:*` tasks write into the user's home and push to GitHub. `.dotfiles/.config/starship.toml` is left out on purpose, so its row reads `missing`.
 
@@ -60,11 +60,11 @@ Preconditions:
   ```
 
 - **Do not run `mise trust`.** It writes under `~/.local/state/mise`, and the fixture's echo tasks ran without it on this host. Gate on the first task instead (below).
-- **Enable and point at the fixture, in this order.** bb serves a plugin's settings only while the plugin runs: `plugin config dotfiles set repoPath …` while disabled exits 1 with `unknown plugin, or plugin is not running — settings exist once its factory has run`. Enabling registers only RPC and CLI (no service, schedule, or nav badge reads the repo), so nothing touches the default path until a request arrives. Run enable and set in one shell line with no browser on a Dotfiles page, and run no `"$TB" dotfiles` in between, because the default path is the user's real repo.
+- **Point at the fixture** after each sync. Confirm the test host is selected and the path reads `$DF`.
 
   ```bash
-  "$TB" plugin enable dotfiles && "$TB" plugin config dotfiles set repoPath "$DF"
-  "$TB" plugin config dotfiles --json | jq -c .values   # {"repoPath":"<$DF>"}; hostId is absent (unset)
+  "$TB" plugin config dotfiles set repoPath "$DF"
+  "$TB" plugin config dotfiles --json | jq -c .values
   ```
 
   Then run the doctor with `--plugin dotfiles`.
@@ -77,7 +77,7 @@ Panel and CLI:
 - **Panel (`dot-panel`, `dot-empty-states`).** Run `agent-browser --session "$RUN" open "$URL/plugins/dotfiles/dotfiles"` and `agent-browser --session "$RUN" wait --text "Select a file in the sidebar's Files or Workflows section." --timeout 15000`. The header badge reads `<machine> · main · clean`. Also reach it the user's way from Home: `agent-browser --session "$RUN" find role button click --name "More" --exact`, then `agent-browser --session "$RUN" find role menuitem click --name "Dotfiles"`.
 - **File list (`dot-file-list`).** Run `agent-browser --session "$RUN" snapshot -i -c > "$EV/dot-files.snapshot.txt"`. It shows the groups `Agent config`, `Settings overlays`, `Shell`, `Mise`, `Repo policy`, and `Skills` (rendered uppercase), and the row `verify-fixture-skill` under Skills. The sidebar header reads `main` and `clean`, followed by the `Machine` combobox (`<machine>`) and the absolute path of `$DF`. Editor rows are buttons (`MCP servers`, `Claude settings overlay`, `Codex overlay (macOS)`, `Codex overlay (Linux)`, `fish config`, `.gitconfig`, `mise.toml`, `mise.macos.toml`, `mise.linux.toml`, `.miserc.toml`, `Global mise config`); instruction rows are links (`Instructions: shared|claude|codex`, `AGENTS.md`, `verify-fixture-skill`). The button `starship prompt missing` is disabled.
 - **Sections (`dot-sections`).** Run `agent-browser --session "$RUN" find role tab click --name "Workflows"`. The panel shows the hint `After saving, run Refresh agent skills in Tasks to update installed copies, then start a new agent session.`, `Engineering workflows`, `Engineering guide`, and `Bug fix`; every other playbook row reads `missing`. Choose the `Tasks` tab, reload with `agent-browser --session "$RUN" open "$URL/plugins/dotfiles/dotfiles"`, and run `agent-browser --session "$RUN" wait --text "Run a task to see its output."`. Tasks is still selected. Return to `Files`.
-- **Instruction links (`dot-instruction-links`).** Under Agent config, choose `Instructions: shared` with `agent-browser --session "$RUN" find role link click --name "Instructions: shared"`. Then `agent-browser --session "$RUN" get url` starts with `$URL/plugins/agent-instructions/instructions/global/at/<host-id>/<url-encoded $DF>/.dotfiles/.agents/instructions/shared.md`. Open `"$URL/plugins/dotfiles/dotfiles/AGENTS.md"` directly: the page shows only the link `Edit instructions and skills in Agent Instructions`. Agent Instructions must be enabled on the test instance for the target to render.
+- **Instruction links (`dot-instruction-links`).** Open `"$URL/plugins/dotfiles/dotfiles/AGENTS.md"` directly: the page shows only the link `Open in Agent Instructions`, whose address starts with `/plugins/agent-instructions/instructions/projects/at/<host-id>/<url-encoded $DF>/`. It opens the file when a bb project holds `$DF`; otherwise Agent Instructions opens its start page. Every other row, `Instructions: shared` included, opens in the editor here. <!-- unverified: rewritten with the link change, not driven -->
 - **Editor and save (`dot-editor`).** Choose `mise.toml` under Mise with `agent-browser --session "$RUN" find role button click --name "mise.toml" --exact`, then run `agent-browser --session "$RUN" wait --text "Saved"`. The URL ends `/plugins/dotfiles/dotfiles/mise.toml`, and the header has the `File view` radiogroup (`Source`, `Diff`), `Reload`, and the status. Focus the editor with `agent-browser --session "$RUN" focus '[aria-label="Edit mise.toml"][contenteditable]'`, then `agent-browser --session "$RUN" press Control+End` and `agent-browser --session "$RUN" keyboard type "# verify edit"`. The editor's label is `Edit <repo-relative path>`, for example `Edit .dotfiles/.gitconfig`. The status reads `Unsaved changes`. Press `Control+s` and wait for `Saved`.
   - Prove the save on disk with `tail -n1 "$DF/mise.toml"`, which prints the edit.
   - The row's name becomes `mise.toml uncommitted changes` (a dot marker), and the header badge reads `<machine> · main · 1 dirty`.
@@ -100,24 +100,20 @@ Panel and CLI:
   - Second view of the panel's state: `"$TB" plugin rpc call dotfiles overview --input-file "$FX/empty.json" --json` prints `state: "ready"`, `branch: "main"`, and `gitEntries` (one per dirty path).
 - **Missing repo (`dot-empty-states`, `dot-settings`).** Open `"$URL/settings/plugins/dotfiles"` and wait for `Dotfiles repo path`. The page has bb's switch `Disable dotfiles` and textboxes `Dotfiles repo path` (the fixture path) and `Machine (bb host id)` (empty while unset). Run `"$TB" plugin config dotfiles set repoPath "$FX/absent"`. Then reopen `"$URL/plugins/dotfiles/dotfiles"`: it reads `No dotfiles repository at <$FX/absent>.`, and the badge reads `<machine> · no repository`. `"$TB" dotfiles list` fails with `dotfiles repo not found at <$FX/absent> on <machine>`. Set `repoPath` back to `"$DF"`: the open panel keeps showing the missing-repo text (waited 15 s); reopening the page shows the file list again.
 - **Proof.** Capture `agent-browser --session "$RUN" screenshot "$EV/dot-<state>.png"` before and after each save, conflict, task, and dialog. Save CLI output to `"$EV/dot-cli-<command>.txt"`, keeping stderr.
-- **Cleanup and restore.** `unset repoPath` re-points the running plugin at the real repo, so first leave every Dotfiles page (`agent-browser --session "$RUN" open about:blank`), then unset, read back, and disable in one line. If you disabled first, enable again with the fixture path still set and do the same.
+- **Cleanup and restore.** Leave the Dotfiles page and restore the test path before deleting your fixture.
 
   ```bash
-  "$TB" plugin config dotfiles unset repoPath && "$TB" plugin config dotfiles unset hostId; "$TB" plugin config dotfiles --json | jq -c .values; "$TB" plugin disable dotfiles
-  "$TB" plugin list --json | jq -c '.plugins[] | select(.id=="dotfiles") | {enabled,status}'   # {"enabled":false,"status":"disabled"}
-  rm -rf "$DF"
+  "$TB" plugin config dotfiles set repoPath "$INST/home/git/dotfiles"
+  "$TB" plugin config dotfiles unset hostId
+  "$TB" plugin config dotfiles --json | jq -c .values
   ```
-
-  The read-back prints `{"repoPath":"~/git/dotfiles"}`, the default.
 
 ## Gotchas
 
-- `bun scripts/test-instance.ts sync` disables Dotfiles again every time, because the `repoPath` default is a real path. After any sync mid-run, run `"$TB" plugin enable dotfiles` and confirm `repoPath` still reads `$DF` before driving. The setting survives the disable.
-- `plugin config dotfiles set` answers `unknown plugin, or plugin is not running — settings exist once its factory has run` while the plugin is disabled, and `plugin config dotfiles --json` fails too. That is why the order is enable, then set.
 - Only the fixture's echo tasks make `render`, `sync:pull`, `Refresh agent skills`, `sync`/Publish, and `bb dotfiles sync --publish` safe. Pointed at a clone of the real repo, they write the user's home and push.
 - **Remove skill** acts globally, not on the fixture. The fixture's skill name keeps a misclick from removing a real skill, but the command still runs `npx` with network access.
 - The editor saves on blur. Clicking any control, such as the Diff toggle or Reload, saves the draft first, so Reload never discards a draft by mouse. Keep focus in the editor for the conflict check, and write the disk change from the shell.
-- Every `.md` row and deep link opens Agent Instructions, so the plugin's Markdown editor is unreachable from the UI.
+- The repository's `AGENTS.md` opens in Agent Instructions; every other `.md` row opens in the editor here.
 - The remove-skill button has opacity 0 until hover or keyboard focus, and headless Chrome has no hover. It is in the accessibility tree; reach it by focus and `Enter`.
 - `"$TB"` has no thread, so `bb dotfiles` acts on the panel's machine. The thread's-machine route needs a thread with an environment.
 - The README describes Unified and Split diff views and a header **render** action. The panel has only a split Diff, and render lives in Tasks and the stale banner. Report the README, not the panel, as wrong.

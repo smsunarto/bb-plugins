@@ -22,8 +22,15 @@ export const conditionsSchema = z
     hosts: z.array(z.string().min(1)),
     /** Provider ids, such as `codex` or `claude-code`. */
     providers: z.array(z.string().min(1)),
-    /** Model globs, such as `claude-opus-*`. `*` matches any run of characters. */
-    models: z.array(z.string().trim().min(1).max(200)),
+    /** A model family, such as `opus` or `sol`, or one model's id, such as `claude-opus-5-6`. */
+    models: z.array(
+      z
+        .string()
+        .trim()
+        .min(1)
+        .max(200)
+        .refine((entry) => !entry.includes("*"), "name a model family or a model, not a pattern"),
+    ),
     /** Project ids. */
     projects: z.array(z.string().min(1)),
   })
@@ -59,6 +66,27 @@ export const rulesStateSchema = z.object({
   readOnly: z.boolean().optional(),
 });
 
+/** Why a rule does not reach a session: the first condition that fails, or null when it does. */
+export type Unread = "off" | "empty" | "host" | "provider" | "model" | "project";
+
+/** Two rules with the same name, text, state and conditions. */
+export const sameRule = (a: Rule, b: Rule): boolean =>
+  JSON.stringify(ruleSchema.parse(a)) === JSON.stringify(ruleSchema.parse(b));
+
+/**
+ * One rule's edit. `previous` is the rule the editor loaded, or null for a new one, so an edit
+ * made elsewhere is a conflict instead of being overwritten.
+ */
+export const ruleChangeSchema = z.discriminatedUnion("op", [
+  z.object({ op: z.literal("save"), previous: ruleSchema.nullable(), rule: ruleSchema }).strict(),
+  z.object({ op: z.literal("delete"), previous: ruleSchema }).strict(),
+]);
+export type RuleChange = z.infer<typeof ruleChangeSchema>;
+
+export const ruleChangeResultSchema = rulesStateSchema.extend({
+  outcome: z.enum(["saved", "conflict"]),
+});
+
 /** `saved: false` means the save was based on an old revision. The state is current. */
 export const saveResultSchema = rulesStateSchema.extend({ saved: z.boolean() });
 
@@ -77,50 +105,58 @@ export type Session = {
 
 export const ANYWHERE: Conditions = { hosts: [], providers: [], models: [], projects: [] };
 
-/**
- * `*` matches any run of characters, case-insensitively. Linear backtracking
- * to the last `*` only, so no pattern can stall the thread-start path.
- */
-export function globMatches(pattern: string, value: string): boolean {
-  const glob = pattern.trim().toLowerCase();
-  const text = value.toLowerCase();
-  let g = 0;
-  let t = 0;
-  let star = -1;
-  let resume = 0;
-  while (t < text.length) {
-    if (glob[g] === "*") {
-      star = g++;
-      resume = t;
-    } else if (g < glob.length && glob[g] === text[t]) {
-      g++;
-      t++;
-    } else if (star !== -1) {
-      g = star + 1;
-      t = ++resume;
-    } else {
-      return false;
-    }
-  }
-  while (glob[g] === "*") g++;
-  return g === glob.length;
+/** A model id without its context suffix: `claude-opus-5-6[1m]` runs `claude-opus-5-6`. */
+const bareModel = (id: string) => id.toLowerCase().replace(/\[[^\]]*\]$/, "");
+
+/** `opus` matches every model with that word in its id; a full id matches only that model. */
+export function modelMatches(entry: string, model: string): boolean {
+  const wanted = entry.trim().toLowerCase();
+  const id = bareModel(model);
+  return wanted === id || bareModel(wanted) === id || id.split(/[^a-z0-9]+/).includes(wanted);
 }
 
 function allows(list: readonly string[], test: (entry: string) => boolean): boolean {
   return list.length === 0 || list.some(test);
 }
 
-export function ruleMatches(rule: Rule, session: Session): boolean {
+/** The first reason `rule` does not reach `session`; a null `model` means any model. */
+export function whyUnread(
+  rule: Rule,
+  session: Omit<Session, "provider"> & { provider: { id: string; model: string | null } },
+): Unread | null {
   const { when } = rule;
-  return (
-    rule.enabled &&
-    rule.instructions.trim().length > 0 &&
-    // A thread with no host matches only rules that name no host.
-    allows(when.hosts, (id) => id === session.host?.id) &&
-    allows(when.providers, (id) => id === session.provider.id) &&
-    allows(when.models, (glob) => globMatches(glob, session.provider.model)) &&
-    allows(when.projects, (id) => id === session.project.id)
-  );
+  if (!rule.enabled) return "off";
+  if (rule.instructions.trim().length === 0) return "empty";
+  // A thread with no host matches only rules that name no host.
+  if (!allows(when.hosts, (id) => id === session.host?.id)) return "host";
+  if (!allows(when.providers, (id) => id === session.provider.id)) return "provider";
+  const { model } = session.provider;
+  if (!allows(when.models, (entry) => model !== null && modelMatches(entry, model))) return "model";
+  if (!allows(when.projects, (id) => id === session.project.id)) return "project";
+  return null;
+}
+
+export const ruleMatches = (rule: Rule, session: Session): boolean =>
+  whyUnread(rule, session) === null;
+
+/**
+ * `rules` after a machine or project is removed: its id leaves every rule. A rule that named only
+ * that target is dropped, because an empty list would send it to everyone.
+ */
+export function withoutTarget(
+  rules: readonly Rule[],
+  key: "hosts" | "projects",
+  id: string,
+): { kept: Rule[]; dropped: Rule[] } {
+  const kept: Rule[] = [];
+  const dropped: Rule[] = [];
+  for (const rule of rules) {
+    const left = rule.when[key].filter((entry) => entry !== id);
+    if (left.length === rule.when[key].length) kept.push(rule);
+    else if (left.length === 0) dropped.push(rule);
+    else kept.push({ ...rule, when: { ...rule.when, [key]: left } });
+  }
+  return { kept, dropped };
 }
 
 /** The instructions an agent in `session` receives, in rule order. */

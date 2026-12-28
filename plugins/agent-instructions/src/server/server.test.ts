@@ -77,6 +77,18 @@ async function saveAll(harness: Harness, rules: Rule[]) {
   return harness.callRpc("saveRules", { rules, revision });
 }
 
+const rulesOf = async (harness: Harness) =>
+  ((await harness.callRpc("rules")) as { rules: Rule[] }).rules;
+
+/** Waits for work an event or a read started in the background. */
+async function until(done: () => Promise<boolean>) {
+  const deadline = Date.now() + 5_000;
+  while (!(await done())) {
+    if (Date.now() > deadline) throw new Error("still not done after 5 s");
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}
+
 type Where = {
   /** `null` is a thread with no host, as bb's harness runs one. */
   host?: string | null;
@@ -115,7 +127,7 @@ test("rules apply only where every scope matches, in rule order", async () => {
     rule("opus-here", "Opus on Linux.", {
       hosts: [LINUX],
       providers: ["claude-code"],
-      models: ["claude-opus-*"],
+      models: ["opus"],
     }),
     { ...rule("off", "Disabled."), enabled: false },
     rule("blank", "  \n "),
@@ -202,13 +214,13 @@ test("the CLI adds a rule by names and `here`, lists it, and removes it", async 
       "--provider",
       "Codex",
       "--model",
-      "gpt-*",
+      "gpt-5.5",
     ],
     { cwd: "/", threadId: "thr_1" } as never,
   );
   expect(added.stderr ?? "").toBe("");
   expect(added.stdout).toMatch(
-    /^Added rule_\w+, when host linux-builder or Build Mac · provider Codex · model gpt-\*\n$/,
+    /^Added rule_\w+, when host linux-builder or Build Mac · provider Codex · model gpt-5\.5\n$/,
   );
   const id = added.stdout.match(/rule_\w+/)?.[0] ?? "";
 
@@ -217,12 +229,15 @@ test("the CLI adds a rule by names and `here`, lists it, and removes it", async 
 
   const listed = await harness.runCli(["list"]);
   expect(listed.stdout).toBe(
-    `${id}  Bun\n  when host linux-builder or Build Mac · provider Codex · model gpt-*\n`,
+    `${id}  Bun\n  when host linux-builder or Build Mac · provider Codex · model gpt-5.5\n`,
   );
 
   const unknown = await harness.runCli(["add", "x", "--project", "nope"]);
   expect(unknown.exitCode).not.toBe(0);
   expect(unknown.stderr).toContain('Unknown project "nope"');
+
+  const pattern = await harness.runCli(["add", "x", "--model", "gpt-*"]);
+  expect(pattern.stderr).toContain('"gpt-*" is a pattern');
 
   expect((await harness.runCli(["remove", id])).stdout).toBe(`Removed ${id}\n`);
   expect((await harness.runCli(["list"])).stdout).toBe("No rules yet\n");
@@ -286,14 +301,91 @@ test("a name shared by two projects must be given as an id", async () => {
   expect((await harness.runCli(["list"])).stdout).toBe("No rules yet\n");
 });
 
-test("a pathological model glob still resolves quickly", async () => {
+test("a model condition is a family or one model, never a pattern", async () => {
   const { harness } = await load();
-  await saveAll(harness, [rule("g", "Never.", { models: [`${"*".repeat(150)}z`] })]);
-  const started = performance.now();
+  await expect(saveAll(harness, [rule("g", "Never.", { models: ["claude-*"] })])).rejects.toThrow();
+  await saveAll(harness, [
+    rule("family", "Family.", { models: ["opus"] }),
+    rule("exact", "Exact.", { models: ["claude-opus-5-6"] }),
+  ]);
+  const on = (model: string) => instructionsFor(harness, { model });
+  expect(await on("claude-opus-5-6[1m]")).toBe("Family.\n\nExact.");
+  expect(await on("claude-opus-5-5")).toBe("Family.");
+  expect(await on("claude-opusculum-1")).toBeNull();
+});
+
+test("one rule's edit keeps the others and refuses a stale one", async () => {
+  const { harness } = await load();
+  const before = rule("a", "First.");
+  await saveAll(harness, [before, rule("b", "Second.")]);
+  const change = (input: unknown) =>
+    harness.callRpc("changeRule", input as never) as Promise<{ outcome: string; rules: Rule[] }>;
+
+  const after = { ...before, instructions: "First, edited." };
+  expect(await change({ op: "save", previous: before, rule: after })).toMatchObject({
+    outcome: "saved",
+    rules: [after, rule("b", "Second.")],
+  });
   expect(
-    await instructionsFor(harness, { model: "claude-opus-4-6-with-a-long-suffix" }),
-  ).toBeNull();
-  expect(performance.now() - started).toBeLessThan(100);
+    await change({ op: "save", previous: before, rule: { ...before, instructions: "Lost?" } }),
+  ).toMatchObject({ outcome: "conflict", rules: [after, rule("b", "Second.")] });
+
+  expect(await change({ op: "delete", previous: after })).toMatchObject({ outcome: "saved" });
+  const listing = async () =>
+    (await harness.callRpc("catalog")) as { deleted: { kind: string; key: string }[] };
+  expect((await listing()).deleted).toMatchObject([{ kind: "rule", key: "a" }]);
+  await harness.callRpc("changeCatalog", { op: "restore", kind: "rule", key: "a" });
+  expect((await listing()).deleted).toEqual([]);
+  expect(await instructionsFor(harness)).toContain("First, edited.");
+});
+
+test("removing a machine takes it out of the rules, and deletes a rule for it alone", async () => {
+  const { harness } = await load();
+  await saveAll(harness, [
+    rule("both", "Both.", { hosts: [MAC, LINUX] }),
+    rule("mac", "Mac.", { hosts: [MAC] }),
+    rule("all", "All."),
+  ]);
+  await harness.emitThreadEvent("experimental_host.deleted", {
+    host: makeHostResponse({ id: MAC, name: "Build Mac" }),
+  });
+  await until(async () => (await rulesOf(harness)).length === 2);
+  expect(await rulesOf(harness)).toEqual([
+    rule("both", "Both.", { hosts: [LINUX] }),
+    rule("all", "All."),
+  ]);
+  expect(await harness.callRpc("catalog")).toMatchObject({
+    deleted: [{ kind: "rule", key: "mac", reason: "Its only machine, Build Mac, was removed" }],
+  });
+});
+
+test("a project removed while the page was closed is noticed, an unreachable one is not", async () => {
+  const { bb, harness } = await load();
+  await saveAll(harness, [
+    rule("bb", "bb.", { projects: ["proj_bb"] }),
+    rule("elsewhere", "Another bb's.", { projects: ["proj_never_seen"] }),
+  ]);
+  const ids = async () => (await rulesOf(harness)).map(({ id }) => id);
+  await harness.callRpc("targets");
+  await until(async () => (await bb.storage.kv.get("known-targets")) !== undefined);
+
+  harness.sdk.stub("projects.list", async () => []);
+  let answer: Error = Object.assign(new Error("bb is restarting"), { status: 503 });
+  let asked = 0;
+  harness.sdk.stub("projects.get", async () => {
+    asked++;
+    throw answer;
+  });
+  await harness.callRpc("targets");
+  await until(async () => asked > 0);
+  expect(await ids()).toEqual(["bb", "elsewhere"]);
+
+  answer = Object.assign(new Error("No such project"), { status: 404 });
+  await until(async () => {
+    await harness.callRpc("targets");
+    return (await ids()).length === 1;
+  });
+  expect(await ids()).toEqual(["elsewhere"]);
 });
 
 test("preview shows only what fits in bb's instruction limit", async () => {

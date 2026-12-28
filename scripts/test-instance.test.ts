@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -15,12 +16,17 @@ import { join } from "node:path";
 import {
   EVERYTHING,
   LAYOUT,
+  SHARED,
+  assertReservation,
+  serverEnv,
+  withTransferLock,
   assertInstallSource,
   assertOwnedLayout,
   assertWorkspaceInside,
   assertSeparate,
   changedPaths,
   childEnv,
+  copyRuntimePackage,
   dirs,
   legacyNotice,
   needsInstall,
@@ -339,6 +345,19 @@ describe("settings", () => {
     expect(formatShortcut(null)).toBe("disabled");
   });
 
+  test("the shared server keeps GitHub access on loopback when live allows LAN access", () => {
+    const settingsWithLan = settings({
+      localNetworkEnabled: true,
+      telemetryEnabled: false,
+      onboardingCompletedAt: "now",
+    });
+    const plan = planSettings(settingsWithLan, settingsWithLan);
+    expect(plan.writes.map((w) => w.args)).toEqual([
+      ["settings", "general", "localNetworkEnabled", "false"],
+    ]);
+    expect(plan.exceptions).toEqual(["setting general.localNetworkEnabled: off in test"]);
+  });
+
   test("ui preferences that name live projects stay behind", () => {
     const plan = planUi(
       {
@@ -466,21 +485,14 @@ describe("arguments and ports", () => {
     expect(daemonPort).toBe(serverPort + 1);
   });
 
-  test("a name is required outside a thread", () => {
-    const thread = process.env.BB_THREAD_ID;
-    delete process.env.BB_THREAD_ID;
-    try {
-      expect(() => parseArgs(["up"])).toThrow("--name");
-      expect(parseArgs(["up", "--name", "probe", "--hours", "2"])).toEqual({
-        command: "up",
-        name: "probe",
-        hours: 2,
-      });
-      expect(parseArgs(["status"]).command).toBe("status");
-      expect(() => parseArgs(["nuke"])).toThrow("usage");
-    } finally {
-      if (thread) process.env.BB_THREAD_ID = thread;
-    }
+  test("every launch targets one shared instance, which a stale down command cannot delete", () => {
+    expect(parseArgs(["up"])).toEqual({ command: "up", name: "shared", hours: 1 });
+    expect(parseArgs(["sync", "--hours", "2"])).toMatchObject({ name: "shared", hours: 2 });
+    expect(parseArgs(["release"]).name).toBe("shared");
+    expect(() => parseArgs(["up", "--name", "probe"])).toThrow("shared");
+    expect(() => parseArgs(["down"])).toThrow("release");
+    expect(() => parseArgs(["sync", "--hours", "0"])).toThrow("--hours");
+    expect(() => parseArgs(["nuke"])).toThrow("usage");
   });
 });
 
@@ -489,6 +501,77 @@ const write = (path: string, text: string) => {
   mkdirSync(join(path, ".."), { recursive: true });
   writeFileSync(path, text);
 };
+
+describe("one verification at a time", () => {
+  const held = state({ name: SHARED, expiresAt: new Date(5000).toISOString() });
+
+  test("locks a thread and checkout through cleanup, and only up can recover expiry", () => {
+    for (const command of ["up", "sync", "release"] as const) {
+      expect(() => assertReservation(held, "thr_a", "/repo", command, 1000)).not.toThrow();
+      expect(() => assertReservation(held, "thr_b", "/repo", command, 1000)).toThrow("thr_a");
+      expect(() => assertReservation(held, "thr_a", "/other", command, 1000)).toThrow("/repo");
+    }
+    expect(() => assertReservation(held, "thr_a", "/repo", "sync", 5000)).toThrow("up");
+    expect(() => assertReservation(held, "thr_b", "/other", "up", 5000)).not.toThrow();
+    expect(() => assertReservation(held, "", "/other", "up", 5000)).toThrow("BB_THREAD_ID");
+    expect(() => assertReservation({ ...held, owner: null }, "thr_b", "/other", "sync")).toThrow(
+      "up",
+    );
+  });
+
+  test.skipIf(process.platform !== "linux")(
+    "two simultaneous transfers cannot both start, even before an owner is recorded",
+    async () => {
+      const dir = scratch("handoff");
+      const attempt = () => withTransferLock(dir, async () => "entered");
+      await withTransferLock(dir, async () => {
+        await expect(attempt()).rejects.toThrow("busy");
+      });
+      await expect(attempt()).resolves.toBe("entered");
+      await expect(
+        withTransferLock(dir, async () => {
+          throw new Error("failed sync");
+        }),
+      ).rejects.toThrow("failed sync");
+      await expect(attempt()).resolves.toBe("entered");
+    },
+  );
+
+  test.skipIf(!systemdUserAvailable())(
+    "another thread cannot sync or release, and release retains server data",
+    () => {
+      const root = scratch("shared");
+      const owned = dirs(SHARED, root);
+      const busy = {
+        ...held,
+        layout: LAYOUT,
+        checkout: process.cwd(),
+        expiresAt: new Date(Date.now() + 60000).toISOString(),
+      };
+      write(owned.state, JSON.stringify(busy));
+      write(join(owned.data, "keep"), "data");
+      const call = (command: string, thread: string) =>
+        spawnSync(process.execPath, [join(import.meta.dir, "test-instance.ts"), command], {
+          env: { ...process.env, BB_TEST_INSTANCE_ROOT: root, BB_THREAD_ID: thread },
+          encoding: "utf8",
+        });
+      for (const command of ["up", "sync", "release"]) {
+        const result = call(command, "thr_b");
+        expect(result.status).toBe(1);
+        expect(result.stderr).toContain("reserved by thr_a");
+        expect(JSON.parse(readFileSync(owned.state, "utf8"))).toEqual(busy);
+      }
+      expect(call("release", "thr_a").status).toBe(0);
+      expect(call("release", "thr_a").status).toBe(0);
+      expect(JSON.parse(readFileSync(owned.state, "utf8"))).toEqual({
+        ...busy,
+        owner: null,
+        expiresAt: null,
+      });
+      expect(readFileSync(join(owned.data, "keep"), "utf8")).toBe("data");
+    },
+  );
+});
 
 describe("isolation from the user's environment", () => {
   const base = {
@@ -525,6 +608,45 @@ describe("isolation from the user's environment", () => {
       npm_config_cache: `${home}/.npm`,
       BUN_INSTALL_CACHE_DIR: `${home}/.bun/install/cache`,
     });
+  });
+
+  test("only server gh can use the active GitHub login, fetched afresh without consuming stdin", () => {
+    const root = scratch("github");
+    const home = join(root, "test home");
+    const gh = join(root, "bin", "gh");
+    const config = join(root, "host's config");
+    write(
+      gh,
+      [
+        "#!/bin/sh",
+        'if [ "$*" = "auth token --hostname github.com" ]; then',
+        '  [ "$DBUS_SESSION_BUS_ADDRESS" = fake-bus ] || exit 1',
+        '  cat "$GH_CONFIG_DIR/login"; exit $?',
+        "fi",
+        '[ -z "$DBUS_SESSION_BUS_ADDRESS$GH_CONFIG_DIR" ] || exit 2',
+        '[ "$GH_TOKEN" = "$2" ] || exit 3',
+        "cat",
+      ].join("\n"),
+    );
+    chmodSync(gh, 0o755);
+    const host = {
+      ...base,
+      GH_CONFIG_DIR: config,
+      DBUS_SESSION_BUS_ADDRESS: "fake-bus",
+      PATH: `${root}/bin:/usr/bin`,
+    };
+    const env = serverEnv(home, host);
+    expect(childEnv(home, host).PATH).toBe(host.PATH);
+    expect(env.GH_TOKEN).toBeUndefined();
+    expect(env.GH_CONFIG_DIR).toBeUndefined();
+    expect(env.DBUS_SESSION_BUS_ADDRESS).toBeUndefined();
+    for (const login of ["first", "second"]) {
+      write(join(config, "login"), login);
+      const result = spawnSync("gh", ["api", login], { env, input: "query", encoding: "utf8" });
+      expect([result.status, result.stdout, result.stderr]).toEqual([0, "query", ""]);
+    }
+    write(join(config, "login"), "");
+    expect(spawnSync("gh", ["api", ""], { env }).status).not.toBe(0);
   });
 
   test("the caller's proxies never cross; BB_TEST_PROXY without user info becomes the proxy", () => {
@@ -746,6 +868,57 @@ describe("source copy content", () => {
     expect(existsSync(join(src, ".env"))).toBe(false);
     expect(existsSync(join(src, "plugins", "a", ".env.local"))).toBe(false);
     expect(existsSync(join(src, "plugins", "b", ".env.production"))).toBe(false);
+  });
+
+  test("only runtime files of external plugins are mirrored, with a local API and no install scripts", () => {
+    const source = scratch("external");
+    const dest = scratch("mirror");
+    write(
+      join(source, "package.json"),
+      JSON.stringify({
+        name: "game",
+        scripts: { postinstall: "never" },
+        dependencies: { "@argus-labs/game-studio-api": "workspace:*" },
+        devDependencies: { "@get-bb/plugin-sdk": "1.0.0", other: "workspace:*" },
+      }),
+    );
+    for (const path of [
+      "src/app.ts",
+      "src/.env.local",
+      ".npmrc",
+      "assets/logo.svg",
+      "node_modules/private",
+      "dist/app.js",
+    ])
+      write(join(source, path), "content");
+    symlinkSync(join(source, ".npmrc"), join(source, "src/linked"));
+    expect(copyRuntimePackage(source, dest, true)).toBe(true);
+    expect(JSON.parse(readFileSync(join(dest, "package.json"), "utf8"))).toEqual({
+      name: "game",
+      dependencies: { "@argus-labs/game-studio-api": "file:./api", "@get-bb/plugin-sdk": "1.0.0" },
+    });
+    expect(readdirSync(dest).sort()).toEqual(["assets", "package.json", "src"]);
+    expect(readdirSync(join(dest, "src"))).toEqual(["app.ts"]);
+    expect(copyRuntimePackage(source, dest, true)).toBe(false);
+    write(join(source, "src/app.ts"), "changed");
+    expect(copyRuntimePackage(source, dest, true)).toBe(true);
+    expect(readFileSync(join(dest, "src/app.ts"), "utf8")).toBe("changed");
+  });
+
+  test("switching checkouts reverts the previous crew's edits and removes their extra files", () => {
+    const first = scratch("one");
+    const second = scratch("two");
+    const src = scratch("shared");
+    write(join(first, "plugins/a/server.ts"), "first");
+    write(join(first, "plugins/a/fixture.ts"), "test");
+    write(join(second, "plugins/a/server.ts"), "other");
+    syncSource(src, first);
+    const changed = syncSource(src, second);
+    expect(changed).toContain("plugins/a/server.ts");
+    expect(changed).toContain("plugins/a/fixture.ts");
+    expect(readdirSync(join(src, "plugins/a"))).toEqual(["server.ts"]);
+    expect(readFileSync(join(src, "plugins/a/server.ts"), "utf8")).toBe("other");
+    expect(syncSource(src, second)).toEqual([]);
   });
 
   test("an edit of the same length and mtime is still copied and reported", () => {

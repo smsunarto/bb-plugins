@@ -13,8 +13,8 @@ export const saveContract = {
  * Write the file, then reload its plugin: tool descriptions are captured
  * at registration, so only a reload puts them in front of the agent.
  *
- * This plugin's own files need no reload: it reads them each time an agent
- * starts. A reload would also wait for this save to end, so bb would reject
+ * This plugin's own files need no reload: it reads them each time it
+ * uses them. A reload would also wait for this save to end, so bb would reject
  * the save after it was written.
  */
 export async function save(

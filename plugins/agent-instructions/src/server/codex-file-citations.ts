@@ -13,7 +13,7 @@ export function withCodexFileCitations(
 ): string | null {
   if (providerId !== "codex") return rules;
   const citations = files.read("codex-file-citations");
-  // Blanking the file in Plugin prompts turns the text off.
+  // Blanking the file on its Plugins page turns the text off.
   if (citations === "") return rules;
   return rules === null ? citations : `${rules}\n\n${citations}`;
 }

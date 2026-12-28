@@ -43,7 +43,7 @@ describe("keywordSelection", () => {
     expect(keywordSelection("5", sources)).toBeNull();
     expect(keywordSelection("constructor", sources)).toBeNull();
     expect(keywordSelection("gpt", sources)).toEqual({
-      error: "#gpt matches more than one starred model.",
+      error: "#gpt matches more than one starred model: gpt-6.1-sol, GPT-6-Astra.",
     });
   });
 });
@@ -96,13 +96,87 @@ describe("keywordSelection with a starred model inside another's id", () => {
     };
     expect(keywordSelection("gpt", sources)).toHaveProperty("error");
   });
+});
 
-  it("refuses the same model starred under two providers", () => {
-    const sources: KeywordSources = {
-      reasoningLevels: new Set(),
-      starredModels: [opus, { providerId: "devin", model: "claude-opus-5-5" }],
-    };
-    expect(keywordSelection("opus", sources)).toHaveProperty("error");
+describe("keywordSelection with blends, versions and providers of one model", () => {
+  const star = (providerId: string, model: string) => ({ providerId, model });
+  const starred = (...models: ReturnType<typeof star>[]): KeywordSources => ({
+    reasoningLevels: new Set(),
+    starredModels: models,
+  });
+  const opus = star("claude-code", "claude-opus-5-6");
+  const fable = star("claude-code", "claude-fable-5-2");
+  const listed: KeywordSources = starred(
+    star("devin", "fusion-claude-fable-5-2-medium-sidekick-swe-2-flash-max"),
+    star("devin", "fusion-claude-opus-5-5-medium-sidekick-swe-2-flash-max"),
+    star("antigravity", "gemini-4-neon"),
+    star("antigravity", "gemini-4-carbon"),
+    star("acp-antigravity", "gemini-4-neon"),
+    star("codex", "gpt-6.3-astra"),
+    star("nanocode", "gpt-6.3-astra"),
+    fable,
+    opus,
+  );
+  const labelled: KeywordSources = {
+    ...listed,
+    starredModels: listed.starredModels?.map((entry) => ({
+      ...entry,
+      label: entry.model.replaceAll("-", " "),
+    })),
+  };
+
+  describe.each([
+    ["before BB lists the models", listed],
+    ["once BB lists the models", labelled],
+  ])("%s", (_name, sources) => {
+    it.each([
+      ["opus", opus],
+      ["claude-opus-5-6", opus],
+      ["fable", fable],
+      ["astra", star("codex", "gpt-6.3-astra")],
+      ["neon", star("antigravity", "gemini-4-neon")],
+      ["gemini-4-neon", star("antigravity", "gemini-4-neon")],
+      ["carbon", star("antigravity", "gemini-4-carbon")],
+    ])("#%s sets one model", (word, model) => {
+      expect(keywordSelection(word, sources)).toEqual({ selection: model });
+    });
+
+    it.each(["gemini", "claude", "fusion"])("#%s sets none it cannot tell apart", (word) => {
+      expect(keywordSelection(word, sources)).toHaveProperty("error");
+    });
+  });
+
+  it("names each different model once in the error", () => {
+    expect(keywordSelection("gemini", listed)).toEqual({
+      error: "#gemini matches more than one starred model: gemini-4-neon, gemini-4-carbon.",
+    });
+    expect(keywordSelection("gemini", labelled)).toEqual({
+      error: "#gemini matches more than one starred model: gemini 4 neon, gemini 4 carbon.",
+    });
+  });
+
+  it.each([
+    ["opus", "claude-opus-5-5", "claude-opus-5-6"],
+    ["opus", "claude-opus-5-9", "claude-opus-5-10"],
+    ["opus", "claude-opus-5-9", "claude-opus-6"],
+    ["opus", "claude-opus-4-20250514", "claude-opus-4-5-20251101"],
+    ["gpt", "gpt-5-2025-08-07", "gpt-5.2"],
+    ["astra", "gpt-6.3-astra", "gpt-6.10-astra"],
+    ["kimi", "kimi-k2.5", "kimi-k3"],
+  ])("#%s sets the newest, %s being older than %s", (word, older, newer) => {
+    const [old, latest] = [star("p", older), star("p", newer)];
+    expect(keywordSelection(word, starred(old, latest))).toEqual({ selection: latest });
+    expect(keywordSelection(word, starred(latest, old))).toEqual({ selection: latest });
+    // Its full id still names the older one.
+    expect(keywordSelection(older, starred(old, latest))).toEqual({ selection: old });
+  });
+
+  it("sets the model itself, however new the version a blend is built on", () => {
+    const blend = star("devin", "fusion-claude-opus-5-7-medium");
+    expect(keywordSelection("opus", starred(blend, opus))).toEqual({ selection: opus });
+    expect(
+      keywordSelection("opus", starred(star("claude-code", "claude-opus-5-6[1m]"), opus)),
+    ).toEqual({ selection: opus });
   });
 });
 
@@ -228,7 +302,7 @@ describe("keywordSelection with projects and machines", () => {
       selection: { providerId: "claude-code", model: "claude-opus-5-5" },
     });
     expect(keywordSelection("gpt", shadowing)).toEqual({
-      error: "#gpt matches more than one starred model.",
+      error: "#gpt matches more than one starred model: gpt-6.1-sol, GPT-6-Astra.",
     });
   });
 
@@ -268,6 +342,91 @@ describe("keywordSelection with projects and machines", () => {
       error: "#shared matches more than one project: shared-a, shared-b, shared-c, ….",
       place: true,
     });
+  });
+});
+
+describe("keywordSelection with a machine's short form", () => {
+  const personalMac = { id: "host_pmac", name: "Personal Mac", connected: true };
+  const devMac = { id: "host_dmac", name: "Dev Mac", connected: true };
+  const devPc = { id: "host_dpc", name: "Dev PC", connected: true };
+  const loaded: KeywordSources = {
+    ...sources,
+    projects: [{ id: "proj_web", name: "alpha-web" }],
+    machines: [personalMac, devMac, devPc],
+    placementEditable: true,
+  };
+  const withMachines = (...names: string[]): KeywordSources => ({
+    ...loaded,
+    machines: names.map((name) => ({ id: `host_${name}`, name, connected: true })),
+  });
+  const machineNamed = (word: string, from: KeywordSources) => {
+    const request = keywordSelection(word, from);
+    return request && "machine" in request ? request.machine.name : request;
+  };
+
+  it.each([
+    ["pmac", personalMac],
+    ["dmac", devMac],
+    ["dpc", devPc],
+    ["DMac", devMac],
+    ["DPC", devPc],
+  ])("picks the machine #%s is short for", (word, machine) => {
+    expect(keywordSelection(word, loaded)).toEqual({ machine, place: true });
+  });
+
+  it("refuses an offline machine, and any machine outside a new thread", () => {
+    expect(
+      keywordSelection("dmac", { ...loaded, machines: [{ ...devMac, connected: false }] }),
+    ).toEqual({ error: "Dev Mac is offline.", place: true });
+    expect(keywordSelection("dmac", { ...loaded, placementEditable: false })).toEqual({
+      error: "Only a new thread can change its machine.",
+      place: true,
+    });
+  });
+
+  it("leaves the word as text until every list has loaded", () => {
+    for (const list of ["reasoningLevels", "starredModels", "projects", "machines"] as const) {
+      expect(keywordSelection("dmac", { ...loaded, [list]: undefined })).toBeNull();
+    }
+  });
+
+  it("gives way to every other meaning of the word", () => {
+    // Short forms `full`, `high`, `opus` and `web`, each already taken.
+    const taken = withMachines("F Ull", "H Igh", "O Pus", "W Eb");
+    expect(keywordSelection("full", taken)).toEqual({ selection: { permissionMode: "full" } });
+    expect(keywordSelection("high", taken)).toEqual({ selection: { reasoningLevel: "high" } });
+    expect(keywordSelection("opus", taken)).toEqual({
+      selection: { providerId: "claude-code", model: "claude-opus-5-5" },
+    });
+    expect(keywordSelection("web", taken)).toEqual({
+      selection: { projectId: "proj_web" },
+      place: true,
+    });
+    expect(machineNamed("dmac", withMachines("Dev Mac", "dmac"))).toBe("dmac");
+    expect(machineNamed("dmac", withMachines("Dev Mac", "Old dmac"))).toBe("Old dmac");
+    // Whole words stay ambiguous as they were.
+    expect(keywordSelection("mac", loaded)).toEqual({
+      error: "#mac matches more than one machine: Personal Mac, Dev Mac.",
+      place: true,
+    });
+  });
+
+  it("refuses a short form two machines share", () => {
+    expect(keywordSelection("dpc", withMachines("Dev PC", "Desk PC"))).toEqual({
+      error: "#dpc matches more than one machine: Dev PC, Desk PC.",
+      place: true,
+    });
+  });
+
+  it("gives a one-word name none, and reads other names by their words", () => {
+    expect(keywordSelection("sstudio", withMachines("Studio"))).toBeNull();
+    expect(machineNamed("dpc", withMachines("dev-pc"))).toBe("dev-pc");
+    expect(keywordSelection("ss", withMachines("Scott's"))).toBeNull();
+    expect(machineNamed("smac", withMachines("Scott’s Mac"))).toBe("Scott’s Mac");
+    expect(machineNamed("mm2", withMachines("Mac mini 2"))).toBe("Mac mini 2");
+    expect(machineNamed("éпк", withMachines("Équipe ПК"))).toBe("Équipe ПК");
+    // A short form with no letter is a number, never a setting.
+    expect(keywordSelection("12", withMachines("1 2"))).toBeNull();
   });
 });
 
