@@ -310,6 +310,18 @@
       },
       "afterRemoval": ["cd plugins/kitchen-sink && bun run typecheck && bun run test"],
       "verify": "Remove it once bb itself starts this section closed in every thread. To check whether it still works, connect an MCP server and open a thread in a wide pane: MCP connections is one line with its count and a chevron. Open it, switch threads, reload, and unpin and pin the card: it is closed each time and never drawn open first. The switches and Manage work while it is open. If the heading no longer matches, recapture scripts/fixtures/bb-0.52-thread-context-card and update fold.ts and the probe. After removing the workaround, delete its lines from Kitchen Sink's README and the kitchen-sink-thread-details feature file, and run `bb settings ui reset threadContextCard.collapsedSections`, or bb keeps the section closed as last saved."
+    },
+    {
+      "id": "inbox/reread-threads",
+      "defect": "experimental_useSidebarThreads reports a failed thread list as status error but has no refetch, so a plugin cannot offer Retry. Inbox turns the hook off for one render with experimental_enabled and on again, which makes bb read the list again.",
+      "verifiedOn": "0.52.0",
+      "manual": "In plugins/inbox/src/app.tsx, delete the rereading state, its effect and experimental_enabled, and make the thread list entry's refetch call the one bb's hook returns.",
+      "probe": {
+        "needed": null,
+        "fixed": null
+      },
+      "afterRemoval": ["cd plugins/inbox && bun run typecheck && bun run test"],
+      "verify": "Fail bb's thread list request, open Inbox and let the request work again. Agents unavailable · Retry reads the list once: the rows shimmer, then load, and Nothing needs you never shows in between."
     }
   ]
 }

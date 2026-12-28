@@ -175,6 +175,7 @@ export function useCaptainSource(
       : (!!running.data && !roster.data && !roster.error) || (pane && cold.size > 0);
   const error = running.isError || (!!running.data && (!!roster.error || failed.length > 0));
   const status = {
+    isPending: loading,
     isSuccess: !loading && !error,
     isError: error,
     refetch: () =>

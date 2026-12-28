@@ -86,6 +86,57 @@ test("bb's thread list loading or failing is not an empty Inbox", async () => {
   expect(shimmers(failed)).toBe(0);
 });
 
+test("Retry reads bb's thread list again", async () => {
+  type Hook = (options: { experimental_enabled?: boolean }) => object;
+  const { pluginSdkApp } = (
+    globalThis as unknown as {
+      __bbPluginRuntime: { pluginSdkApp: { experimental_useSidebarThreads: Hook } };
+    }
+  ).__bbPluginRuntime;
+  const original = pluginSdkApp.experimental_useSidebarThreads;
+  // Like bb's: reads again when it is turned back on after a failure.
+  let state = "error";
+  pluginSdkApp.experimental_useSidebarThreads = ({ experimental_enabled }) => {
+    if (experimental_enabled === false) state = "loading";
+    return { status: state, threads: [] };
+  };
+  try {
+    const slot = await open({ plugins: () => ({ plugins: [] }) });
+    fireEvent.click(await slot.findByText("Agents unavailable · Retry"));
+    await waitFor(() => expect(shimmers(slot)).toBeGreaterThan(1));
+    expect(slot.queryByText(/Agents unavailable/) === null).toBe(true);
+    expect(slot.queryByText("Nothing needs you.") === null).toBe(true);
+  } finally {
+    cleanup();
+    pluginSdkApp.experimental_useSidebarThreads = original;
+  }
+});
+
+test("a source with one failed read still waits for the others", async () => {
+  const oneFails = (id: string) => {
+    if (id === "thr_a") throw new Error("offline");
+    return forever();
+  };
+  const captains = await open({
+    rpc: {
+      captains: () => ({ ids: ["thr_a", "thr_b"] }),
+      asks: ({ captainId }: { captainId: string }) => oneFails(captainId),
+    },
+  });
+  await captains.findByText("Captain unavailable · Retry");
+  expect(shimmers(captains)).toBeGreaterThan(1);
+  cleanup();
+  const pending = { hasPendingInteraction: true };
+  const threads = [thread("thr_a", "Atlas", pending), thread("thr_b", "Borealis", pending)];
+  const agents = await open({
+    threads: { threads },
+    rpc: { pending: ({ threadId }: { threadId: string }) => oneFails(threadId) },
+  });
+  await agents.findByText("Agents unavailable · Retry");
+  await agents.findByText("Choose storage");
+  expect(agents.getByTitle("Needs you").textContent).toBe("Needs you");
+});
+
 test("a Captain that is starting is not an empty one", async () => {
   const slot = await open({ plugins: () => captain("starting") });
   await waitFor(() => expect(chip(slot, "Agents")).toContain("0"));

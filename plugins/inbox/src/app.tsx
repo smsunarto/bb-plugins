@@ -66,15 +66,20 @@ function useMoves() {
 // The badge owns background refresh. Both surfaces observe the same revisioned rows.
 function useInbox(pane = true) {
   const rpc = useRpc<typeof contract>();
+  // workaround:inbox/reread-threads
+  // workaround:inbox/reread-threads begin
   // Turning bb's list off and on again is the one way to read it again after it failed.
   const [rereading, reread] = useState(false);
   useEffect(() => {
     // oxlint-disable-next-line react/set-state-in-effect -- bb has to see the list turned off first.
     if (rereading) reread(false);
   }, [rereading]);
+  // workaround:inbox/reread-threads end
   const { threads, status: listed } = experimental_useSidebarThreads({
     experimental_lifecycles: ["active"],
+    // workaround:inbox/reread-threads begin
     experimental_enabled: !rereading,
+    // workaround:inbox/reread-threads end
   });
   const prior = priorPending(client);
   const agents = useQueries(
@@ -103,9 +108,12 @@ function useInbox(pane = true) {
     listed === "ready"
       ? agents
       : {
+          isPending: listed !== "error",
           isSuccess: false,
           isError: listed === "error",
+          // workaround:inbox/reread-threads begin
           refetch: async () => reread(true),
+          // workaround:inbox/reread-threads end
         },
     status,
   ];
@@ -346,7 +354,7 @@ function useView() {
   const { subscriptions, queries, all, now } = useInbox();
   // The first count waits for every source; later ones follow each row.
   const [counted, setCounted] = useState(false);
-  if (!counted && !queries.some(unanswered)) setCounted(true);
+  if (!counted && !queries.some((q) => q.isPending)) setCounted(true);
   const navigate = useBbNavigate();
   const [tab, setTab] = useState<Tab>("Needs you");
   const [source, setSource] = useState("All");
@@ -964,9 +972,6 @@ function ThreadDetail({
     </>
   );
 }
-/** Neither read nor failed, so nothing can be said about it yet. */
-const unanswered = (q: { isSuccess: boolean; isError: boolean }) => !q.isSuccess && !q.isError;
-
 function Threads({ view, actions, popup }: { view: View; actions: Actions; popup: Popup }) {
   const {
     tab,
@@ -990,7 +995,7 @@ function Threads({ view, actions, popup }: { view: View; actions: Actions; popup
   const { restore, move, done } = actions;
   const selected = new Set(active);
   const relevant = queries.filter((_, index) => source === "All" || source === sources[index]);
-  const waiting = list.length === 0 && relevant.some(unanswered);
+  const waiting = list.length === 0 && relevant.some((q) => q.isPending);
   return (
     <>
       <nav className="mb-1 flex shrink-0 flex-col justify-between gap-1 border-b border-border py-1 @3xl:flex-row @3xl:items-center">
