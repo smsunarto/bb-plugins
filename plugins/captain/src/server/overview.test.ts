@@ -219,6 +219,38 @@ describe("tasks", () => {
     expect(await crew()).toMatchObject({ threadId: idle, state: "working" });
   });
 
+  test("a thread that waits for the user speaks for its task before a newer one, at work or idle", async () => {
+    const { host, task, implement, review, crewOf } = await pairHost();
+    host.updateThread(implement, { hasPendingInteraction: true });
+    for (const status of ["active", "idle"] as const) {
+      host.updateThread(review, { status });
+      expect(await crewOf(task), status).toMatchObject({
+        threadId: implement,
+        state: "needs-input",
+      });
+    }
+  });
+
+  test("an errored thread speaks for its task before a newer idle one, and after one at work", async () => {
+    const { host, task, implement, review, crewOf } = await pairHost();
+    host.updateThread(implement, { status: "error" });
+    host.updateThread(review, { status: "idle" });
+    expect(await crewOf(task)).toMatchObject({ threadId: implement, state: "errored" });
+    host.updateThread(review, { status: "active" });
+    expect(await crewOf(task)).toMatchObject({ threadId: review, state: "working" });
+  });
+
+  /** BBP-1 with an Implement and, a minute newer, a Review thread. */
+  async function pairHost() {
+    const s = await roundsHost();
+    const review = await s.review();
+    return Object.assign(s, {
+      review,
+      crewOf: async ({ key }: { key: string }) =>
+        (await s.tasks()).tasks.find((row) => row.key === key)?.crew,
+    });
+  }
+
   /** BBP-1 with an Implement and a Review thread, moved through its rounds a minute a step. */
   async function roundsHost() {
     const s = await overviewHost();

@@ -4,6 +4,7 @@ import { type Dirent, lstatSync, opendirSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import {
   type CaptainTaskItem,
+  type CrewState,
   DRIVE_EXCERPT_BYTES,
   type DriveFileItem,
   isReviewed,
@@ -11,7 +12,7 @@ import {
 import { buildSourceControlLink, FULL_SHA_RE, isShipApproval } from "../contract/ship.ts";
 import type { CommandDeps } from "./commands/deps.ts";
 import { ensureStorageRoot } from "./commands/deps.ts";
-import { type CrewThread, crewThreadState, isActive, joinCrew } from "./crew.ts";
+import { type CrewThread, crewThreadState, joinCrew } from "./crew.ts";
 import { errorMessage, sleep } from "./deadline.ts";
 import { DRIVE_FILES, isInside, readInside } from "./drive.ts";
 import type { CrewRow } from "./issues.ts";
@@ -294,13 +295,21 @@ export const readProjectTasks = (
 ): Promise<{ tasks: TasksTask[]; truncated: boolean }> =>
   deps.tasks.projectSnapshot(projectId, statuses);
 
-/** A busy thread speaks for its task first, then one the user stopped. */
-const speaksFirst = (member: CrewThread, row: CrewRow, now: number): number =>
-  member.thread.stopped
-    ? 1
-    : isActive(member.thread.status) || worksInBackground(member, row, now)
-      ? 2
-      : 0;
+/**
+ * Whose state a task's row shows when several threads are on it, the highest first: one that waits
+ * for the user, then work under way, then what stands still for a reason.
+ */
+const SPEAKS: Record<CrewState, number> = {
+  "needs-input": 4,
+  working: 3,
+  errored: 2,
+  stopped: 1,
+  idle: 0,
+};
+
+/** A thread's state as its task's row shows it: background work it owes a report on is work. */
+const stateOnTask = (member: CrewThread, row: CrewRow, now: number): CrewState =>
+  worksInBackground(member, row, now) ? "working" : crewThreadState(member.thread);
 
 /** When a report landed on the row's task; 0 when none did. */
 const reportedAtOf = (row: CrewRow): number =>
@@ -344,7 +353,7 @@ function reviewSince(
 }
 
 /**
- * Each task's crew thread: a busy one first, then a stopped one, then the last
+ * Each task's crew thread, by its state (`SPEAKS`), then the last
  * one told or to report on it, so a fix's Implement speaks after its Review.
  */
 function crewByTask(
@@ -353,7 +362,7 @@ function crewByTask(
 ): Map<string, NonNullable<CaptainTaskItem["crew"]>> {
   const best = new Map<string, { member: CrewThread; row: CrewRow }>();
   const rank = ({ member, row }: { member: CrewThread; row: CrewRow }) => [
-    speaksFirst(member, row, now),
+    SPEAKS[stateOnTask(member, row, now)],
     Math.max(toldAtOf(member, row), reportedAtOf(row)),
     Date.parse(row.attachedAt) || 0,
   ];
@@ -372,7 +381,7 @@ function crewByTask(
         {
           threadId: member.thread.id,
           role: member.role === null ? null : ROLE_SPECS[member.role].label,
-          state: worksInBackground(member, row, now) ? "working" : crewThreadState(member.thread),
+          state: stateOnTask(member, row, now),
           since: since === 0 ? null : since,
           reportedAt,
         },

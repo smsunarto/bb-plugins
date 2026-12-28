@@ -112,6 +112,8 @@ A change that crew worked on after its review passed is no longer ready, even wi
 
 With no crew thread it reads **In progress** or **In review**, as its status does.
 
+With several crew threads on a task, the row is about the one that waits for you, else one at work, one that failed, one you stopped, or the last one told or to report.
+
 An answered row has no button: it waits for nothing. A press just after **Review** became **Ship**, because the change passed meanwhile, does nothing.
 
 A change ships from its row, without opening it, when its review passed, its checks passed on the reviewed commit, and nothing blocks its task. A draft pull request counts; so does a direct ship with no CI. Any other change says why in its row ("2 checks failed", "New commit") and has to be opened first, which its **Review** does; Ship there is still the user's own call. With two or more changes ready, **Ship N ready** ships them all.
