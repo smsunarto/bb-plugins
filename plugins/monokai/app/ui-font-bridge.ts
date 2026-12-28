@@ -1,9 +1,11 @@
-import { useSettings } from "@get-bb/plugin-sdk/app";
+import { useSettings, type PluginContentScriptContext } from "@get-bb/plugin-sdk/app";
 import { useEffect } from "react";
 
 import { UI_FONT_STACKS, normalizeUiFont } from "../shared/ui-font.ts";
 
 const UI_FONT_PROPERTY = "--bb-monokai-ui-font";
+/** The last font the setting named in this browser. */
+const UI_FONT_KEY = "bb-monokai:ui-font";
 
 interface StyleTarget {
   getPropertyPriority(name: string): string;
@@ -40,12 +42,33 @@ export function applyUiFontPreference(style: StyleTarget, value: unknown): () =>
   };
 }
 
+/** Draw the last known font from the first frame, before the setting is read. */
+export function mountRememberedUiFont({
+  signal,
+}: Pick<PluginContentScriptContext, "signal">): (() => void) | undefined {
+  let remembered: string | null = null;
+  try {
+    remembered = localStorage.getItem(UI_FONT_KEY);
+  } catch {
+    // Without storage the theme's own fallback stands until the setting arrives.
+  }
+  if (remembered === null || signal.aborted) return undefined;
+  const restore = applyUiFontPreference(document.documentElement.style, remembered);
+  signal.addEventListener("abort", restore, { once: true });
+  return restore;
+}
+
 export function UiFontBridge(): null {
   const { values } = useSettings();
   const uiFont = values?.uiFont;
 
   useEffect(() => {
     if (uiFont === undefined) return;
+    try {
+      localStorage.setItem(UI_FONT_KEY, String(uiFont));
+    } catch {
+      // The next load then starts from the theme's fallback again.
+    }
     return applyUiFontPreference(document.documentElement.style, uiFont);
   }, [uiFont]);
 
