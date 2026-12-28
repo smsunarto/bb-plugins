@@ -467,7 +467,8 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
     threadForgeHost: placements.threadForgeHost,
     worktreeHost: deps.worktreeHost,
     paths,
-    hasActiveLease: (placement) => watch.hasActiveLease(placement),
+    checkoutWatched: ({ hostId, path }) => store.threadsAt(hostId, path).some(watch.watched),
+    placeThread: placements.settle,
   });
   const remembered = createRemembered({
     store,
