@@ -101,11 +101,13 @@ describe.each([
   /** Two taps `gap` ms apart on a fresh banner, and what they came to. */
   async function doubleTap(
     page: Page,
-    at: { target: string; across?: number; gap: number; open?: string },
+    at: { target: string; across?: number; gap: number; open?: string; closed?: boolean },
   ) {
-    const { target, across = 0.5, gap, open } = at;
-    await page.evaluate(() => window.captain.mount());
-    await page.locator('[aria-label="Ship BBP-2"]:enabled').waitFor();
+    const { target, across = 0.5, gap, open, closed = false } = at;
+    await page.evaluate((o) => window.captain.mount(o), { closed });
+    await page.locator(closed ? target : '[aria-label="Ship BBP-2"]:enabled').waitFor();
+    // Opening a phone's list slides it in: the rows are where they stay once it has.
+    if (!closed) await page.waitForTimeout(250);
     // A key's click, which is no tap to follow.
     if (open !== undefined)
       await page
@@ -127,7 +129,13 @@ describe.each([
     const before = await page.evaluate(() => window.clicks);
     const start = Date.now() / 1000 - 1;
     await tap(start);
-    await page.waitForFunction((was) => window.captain.state().open !== was, open ?? null);
+    await page.waitForFunction(
+      ([row, list]) =>
+        window.captain.state().open !== row || (list && window.captain.state().list !== null),
+      [open ?? null, closed] as const,
+    );
+    // A list that opens has to slide in before a row is under the finger.
+    if (closed) await page.waitForTimeout(250);
     const under = await page.evaluate(({ x, y }) => {
       const button = document.elementFromPoint(x, y)?.closest("button");
       return button?.ariaLabel || button?.textContent || "";
@@ -139,6 +147,22 @@ describe.each([
     await cdp.detach();
     return { under, ...(await page.evaluate(() => window.captain.state())) };
   }
+
+  // The line moves up from under the finger as its list opens, and a row or its Ship is there next.
+  if (width < 500)
+    test("the second tap on the closed line does nothing", async () => {
+      const page = await openPage(844);
+      for (const across of [0.1, 0.5, 0.9])
+        for (const gap of [150, 450]) {
+          const line = "[data-captain-line] > [aria-expanded]";
+          const came = await doubleTap(page, { target: line, across, gap, closed: true });
+          expect(came, `at ${across}, ${gap} ms`).toMatchObject({ sent: [], open: null });
+          expect(came.list).toMatch(/^Needs you/u);
+          // A row's own button was there to be pressed, and not the line.
+          expect(came.under, `under ${across}`).toMatch(/Change|BBP|cache|Ship|Dismiss/u);
+        }
+      await page.context().close();
+    }, 120_000);
 
   test.each([844, low])(
     "in a window %ipx high the second tap does nothing",

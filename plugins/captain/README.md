@@ -62,6 +62,13 @@ The banner on a Captain's thread is up to three lists, each a tab that exists on
 - **Running:** the Captain's active tasks, with how far along each is (Plan, Build, Review, Merge). A task whose ship question is open shows there instead. Tasks whose thread the user stopped come last, marked Stopped and left out of the count.
 - **Updates:** answers and results that ask for nothing. Opening one marks it seen.
 
+**On a phone** (a window narrower than 48rem) the banner is one line: each list's name and count, then what needs you first by its title, where there is room.
+
+- **Opening:** a tap on a name opens that list, a tap on another switches, and a tap on the open one closes it. Nothing else opens a list: a question that arrives changes the line, not its height.
+- **What stays open:** a Captain keeps its open list while you visit other threads and while rows come and go. The list closes with its last item, and bb opened again starts closed.
+- **From a push:** bb's push names a thread, not a question, so a tap on it lands on the closed line with the question's title.
+- **Loading:** nothing shows until there is something to say, and then it is the closed line, never rows first. A read that failed adds its own line, with Retry.
+
 Every row reads in one order: its icon and title, its task, how it stands, its button, and in Needs you, last at the edge, an X that dismisses it. From 42rem of banner it is one line; narrower, the task and how it stands go under the title.
 
 In Needs you the button names the next step:

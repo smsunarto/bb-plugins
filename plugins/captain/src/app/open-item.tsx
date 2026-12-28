@@ -69,14 +69,14 @@ const CLOSED_UI: ItemUi = { editing: false, error: null, note: null };
 
 /**
  * The open row's state, keyed to its item so a late reply never lands on another. An error that
- * comes once another row is open goes to `onLate` instead.
+ * comes once another row is open, or while its list is not `onShow`, goes to `onLate` too.
  */
-export function useItemUi(key: string | null, onLate?: (error: string) => void) {
+export function useItemUi(key: string | null, onLate?: (error: string) => void, onShow = true) {
   const [state, setState] = useState(() => ({ key, ui: CLOSED_UI }));
   if (state.key !== key) setState({ key, ui: CLOSED_UI });
-  const shown = useRef(key);
+  const shown = useRef<string | null>(null);
   useEffect(() => {
-    shown.current = key;
+    shown.current = onShow ? key : null;
   });
   const patch = useCallback(
     (change: Partial<ItemUi>) => {
