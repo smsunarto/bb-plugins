@@ -1152,8 +1152,10 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
           .flatMap(([, selectors]) => selectors!.split(",").map((selector) => selector.trim()));
       const fine = declaring("32px");
       const coarse = declaring("44px");
-      for (const row of rows) {
-        assert.ok(row.classList.contains("h-(--gtd-thread-row-height)"), row.className);
+      assert.match(css, /\.gtd-placeholder-row \{\s*height: var\(--gtd-thread-row-height\);/);
+      for (const { firstElementChild } of rows) {
+        const row = firstElementChild!;
+        assert.ok(row.classList.contains("gtd-placeholder-row"), row.className);
         assert.ok(
           [...row.classList].some(
             (name) => fine.includes(`.${name}`) && coarse.includes(`.${name}`),

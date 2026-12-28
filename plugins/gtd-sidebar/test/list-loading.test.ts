@@ -612,6 +612,7 @@ describe("rows that wait on their own", () => {
   const family = (hostId: string, config: () => Promise<unknown>) => {
     const host = on(hostId);
     const slot = mount({
+      rpc: { listExpandedThreads: () => ({ threadIds: ["parent"] }) },
       threads: [
         captainOf("two"),
         thread("parent", { projectId: "two", host }),
@@ -635,11 +636,13 @@ describe("rows that wait on their own", () => {
   ])("draws a family on the %s machine in its final columns at once", async (host, columns) => {
     const config = deferred<{ primaryHostId: string }>();
     const first = family(host, () => config.promise);
-    await pause(50);
-    assert.deepEqual(rows(first.slot), []);
-    assert.ok(shimmers(first.slot.container) > 0);
-    await act(async () => config.resolve({ primaryHostId: "local" }));
     await loaded(first.slot);
+    // Only the family waits, in its own two rows; the rest of the list draws.
+    const waits = () => shimmers(first.slot.getByRole("region", { name: "Next Action" }));
+    assert.deepEqual(rows(first.slot), ["thr_captain", "parent", "child", "c", "d"]);
+    assert.equal(waits(), 2);
+    await act(async () => config.resolve({ primaryHostId: "local" }));
+    assert.equal(waits(), 0);
     assert.equal(first.columns(), columns);
     cleanup();
     // The next load has this browser's copy, so it waits for nothing.
@@ -648,11 +651,17 @@ describe("rows that wait on their own", () => {
     assert.equal(next.columns(), columns);
   });
 
-  it("keeps the globe's column while the main machine can't be read", async () => {
-    const { slot, columns } = family("other", fails);
-    await loaded(slot);
-    assert.equal(columns(), "shared");
-    assert.ok(slot.getByText("Couldn’t load the main machine."));
+  it("draws a family whose main machine can't be read, or never answers", async () => {
+    const failed = family("other", fails);
+    await loaded(failed.slot);
+    await waitFor(() => assert.equal(failed.columns(), "shared"));
+    cleanup();
+    jest.useFakeTimers();
+    const silent = family("other", held);
+    await act(async () => {});
+    assert.equal(silent.columns(), undefined);
+    await act(async () => jest.advanceTimersByTime(READ_DEADLINE_MS + 200));
+    assert.equal(silent.columns(), "shared");
   });
 
   it("lists a settled thread whose parent never could be read", async () => {

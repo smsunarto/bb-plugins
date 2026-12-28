@@ -82,8 +82,8 @@ export interface ListGate {
   known: boolean;
   /** The connected deadline passed with reads still out; they count as failed. */
   late: boolean;
-  /** The names of the reads that failed. */
-  failed: readonly string[];
+  /** The names of the reads that failed, for "Couldn’t load …". */
+  failed: string;
   retrying: boolean;
   retry(): void;
 }
@@ -135,7 +135,7 @@ export function useListGate(reads: readonly ListRead[]): ListGate {
     open,
     known: reads.every((read) => read.decorates || read.state === "ready"),
     late,
-    failed: failed.map((read) => read.name),
+    failed: failed.map((read) => read.name).join(", "),
     retrying: run !== null,
     retry,
   };

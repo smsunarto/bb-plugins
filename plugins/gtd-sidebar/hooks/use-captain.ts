@@ -93,10 +93,6 @@ function getAvailabilityCache(sdk: ReturnType<typeof useSdk>): CaptainAvailabili
   return cache;
 }
 
-/** Rejects once `ms` pass without an answer; bb's client can hang on a dead connection. */
-const raceWithTimeout = <T>(promise: Promise<T>, ms: number): Promise<T> =>
-  Promise.race([promise, new Promise<never>((_resolve, reject) => setTimeout(reject, ms))]);
-
 /**
  * Reads bb's plugin list. A failed read, or one that finds a plugin still
  * starting, says nothing about it: the last answer stands and another try
@@ -107,7 +103,11 @@ function refreshAvailability(
   cache: CaptainAvailabilityCache,
 ): Promise<void> {
   clearTimeout(cache.retry);
-  const request = raceWithTimeout(sdk.plugins.list(), AVAILABILITY_TIMEOUT_MS)
+  const request = Promise.race([
+    sdk.plugins.list(),
+    // bb's client can hang on a dead connection.
+    new Promise<never>((_resolve, reject) => setTimeout(reject, AVAILABILITY_TIMEOUT_MS)),
+  ])
     .then(
       ({ plugins }) => {
         const serving = (id: string) => {

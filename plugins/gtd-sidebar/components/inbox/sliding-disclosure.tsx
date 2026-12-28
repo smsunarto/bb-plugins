@@ -130,12 +130,7 @@ export class SlidingDisclosure extends Component<
     content.removeAttribute("id");
     for (const element of content.querySelectorAll("*")) {
       for (const attribute of element.getAttributeNames()) {
-        if (
-          attribute === "id" ||
-          attribute === "data-index" ||
-          attribute === "data-gtd-row" ||
-          attribute.startsWith("data-sidebar-")
-        ) {
+        if (/^(id|data-index|data-gtd-row|data-sidebar-.*)$/.test(attribute)) {
           element.removeAttribute(attribute);
         }
       }

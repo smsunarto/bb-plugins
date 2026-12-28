@@ -1,6 +1,6 @@
-import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { useSdk, type PluginSidebarThread } from "@get-bb/plugin-sdk/app";
-import { readState, type ListRead } from "../../hooks/use-list-gate";
+import { READ_DEADLINE_MS } from "../../hooks/use-list-gate";
 import { useBoatMachineIds } from "../../lib/machine-colors";
 import { z } from "zod";
 import { readUntilAnswered } from "../../lib/read-until-answered";
@@ -8,48 +8,39 @@ import { saveAnswer, useSavedAnswer } from "../../lib/saved-answer";
 import type { SidebarMachine } from "../../lib/machines";
 
 const PRIMARY = "primary-host";
-/** The machine whose threads go unmarked; null until settings and bb's primary host are known. */
-const LocalMachineContext = createContext<string | null>("");
+/** A machine id, null while it is still being read, or undefined when it can't be. */
+type LocalMachineId = string | null | undefined;
+
+const LocalMachineContext = createContext<LocalMachineId>("");
 const BoatMachineContext = createContext<ReadonlySet<string> | undefined>(undefined);
 
 /**
  * The machine whose threads go unmarked: the setting, or bb's primary host when
- * it is empty. `id` is null until that is known.
+ * it is empty. A read that fails or stays out marks no machine and goes on trying.
  */
-export function useLocalMachine(
-  localMachineId: unknown,
-  settingsKnown: boolean,
-): { id: string | null; read: ListRead } {
+export function useLocalMachine(localMachineId: unknown, settingsKnown: boolean): LocalMachineId {
   const setting = typeof localMachineId === "string" ? localMachineId.trim() : "";
   const sdk = useSdk();
   const saved = useSavedAnswer(PRIMARY, z.string());
-  const [answer, setAnswer] = useState<string>();
-  const [failed, setFailed] = useState(false);
-  const load = useCallback(
-    async (signal?: AbortSignal) => {
-      const id = (await sdk.system.config({ signal })).primaryHostId ?? "";
-      saveAnswer(PRIMARY, id);
-      setAnswer(id);
-    },
-    [sdk],
-  );
+  const [answer, setAnswer] = useState<LocalMachineId>(saved ?? null);
   // Reads once, and again only when the setting is cleared.
-  useEffect(
-    () => (setting === "" ? readUntilAnswered(load, undefined, () => setFailed(true)) : undefined),
-    [load, setting],
-  );
-  const state = readState(setting || answer, failed);
-  return {
-    // Until settings load, a saved choice may still name another machine.
-    id: settingsKnown ? setting || (answer ?? saved ?? null) : null,
-    read: {
-      name: "the main machine",
-      state,
-      // It sets a row's columns and never its place, so it only holds the first draw.
-      decorates: state !== "loading" || saved !== undefined,
-      retry: load,
-    },
-  };
+  useEffect(() => {
+    if (setting !== "") return;
+    const giveUp = () => setAnswer((known) => known ?? undefined);
+    // It leaves an answer alone, so nothing needs to clear it.
+    setTimeout(giveUp, READ_DEADLINE_MS);
+    return readUntilAnswered(
+      (signal) => sdk.system.config({ signal }),
+      (config) => {
+        const id = config.primaryHostId ?? "";
+        saveAnswer(PRIMARY, id);
+        setAnswer(id);
+      },
+      giveUp,
+    );
+  }, [sdk, setting]);
+  // Until settings load, a saved choice may still name another machine.
+  return settingsKnown ? setting || answer : undefined;
 }
 
 export function MachineAppearanceProvider({
@@ -57,7 +48,7 @@ export function MachineAppearanceProvider({
   knownMachines,
   children,
 }: {
-  localMachineId: string | null;
+  localMachineId: LocalMachineId;
   /**
    * bb's machine list triggers provider metadata refreshes when hosts join or leave.
    */
@@ -72,11 +63,11 @@ export function MachineAppearanceProvider({
   );
 }
 
-/** Whether a thread runs on another machine; undefined until the local one is known. */
-export function useRemoteMachine(host: PluginSidebarThread["host"]): boolean | undefined {
+/** Whether a thread runs on another machine; null and undefined as in `LocalMachineId`. */
+export function useRemoteMachine(host: PluginSidebarThread["host"]): boolean | null | undefined {
   const localMachineId = useContext(LocalMachineContext);
   if (host === null) return false;
-  return localMachineId === null ? undefined : host.id !== localMachineId;
+  return typeof localMachineId === "string" ? host.id !== localMachineId : localMachineId;
 }
 
 /** Undefined until bb has said which machines are sandboxes. */

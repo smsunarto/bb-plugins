@@ -270,6 +270,14 @@
 .gtd-nest-ghost {
   --gtd-thread-row-height: 32px;
 }
+.gtd-placeholder-row {
+  height: var(--gtd-thread-row-height);
+}
+.gtd-shimmer-row {
+  display: flex;
+  align-items: center;
+  padding: 0 0.5rem 0 var(--gtd-title-inset);
+}
 .gtd-thread-row {
   min-height: var(--gtd-thread-row-height);
   padding: 0 var(--gtd-row-padding) 0

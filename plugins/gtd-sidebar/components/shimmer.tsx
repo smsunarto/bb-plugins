@@ -10,6 +10,24 @@ export function Shimmer({ className }: { className: string }) {
   return <Skeleton className={cn("motion-reduce:animate-none", className)} />;
 }
 
+/** A thread row still loading, as tall as a loaded one, so rows land where it stood. */
+export function RowShimmer({
+  className,
+  isCompactViewport,
+}: {
+  className: string;
+  isCompactViewport: boolean;
+}) {
+  return (
+    <div
+      aria-hidden
+      className={cn("gtd-shimmer-row", isCompactViewport ? "h-11" : "gtd-placeholder-row")}
+    >
+      <Shimmer className={cn("h-3", className)} />
+    </div>
+  );
+}
+
 /** Two rows' worth of space while a menu's or a form's choices load. */
 export function MenuShimmer({ inset = "px-2" }: { inset?: string }) {
   return ["h-3 w-28", "h-3 w-20"].map((size) => (

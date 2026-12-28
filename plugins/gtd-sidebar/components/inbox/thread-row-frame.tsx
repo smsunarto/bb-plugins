@@ -1,3 +1,4 @@
+import { RowShimmer } from "../shimmer";
 import {
   createContext,
   useContext,
@@ -140,7 +141,7 @@ export function familyPanelId(threadId: string): string {
 
 // Shelf roots use a single icon column, including the nested Captains shelf.
 export const FamilyColumns = createContext<
-  "flat" | "shelf" | "shared" | "project" | "shelved" | "flat-shelved"
+  "flat" | "shelf" | "shared" | "project" | "shelved" | "flat-shelved" | "waiting"
 >("flat");
 
 /** True inside the Shelved group, whose Captains the user hid. */
@@ -309,6 +310,9 @@ export function ThreadRowFrame({
 }: ThreadRowFrameProps) {
   const { title, rename, shortcut, unreadId, describedBy } = rowState;
   const columns = useContext(FamilyColumns);
+  if (columns === "waiting") {
+    return <RowShimmer className="w-2/3" isCompactViewport={isCompactViewport} />;
+  }
   return (
     <div
       ref={containerRef}

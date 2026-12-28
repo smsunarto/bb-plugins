@@ -127,7 +127,7 @@ export async function withOpenGate() {
     open: true,
     known: true,
     late: false,
-    failed: [],
+    failed: "",
     retrying: false,
     retry() {},
   };

@@ -26,7 +26,7 @@ import {
 } from "@get-bb/plugin-sdk/app";
 import { toast } from "sonner";
 import { cn } from "@bb-plugins/ui/utils";
-import { FailedRead, Shimmer } from "../shimmer";
+import { FailedRead, RowShimmer, Shimmer } from "../shimmer";
 import { ThreadCard } from "./thread-card";
 import { SlimRow } from "./slim-row";
 import {
@@ -335,7 +335,6 @@ function InboxList({
       retry: () => archive?.fetchNextPage(),
     },
     captainRead,
-    localMachine.read,
   ];
   const gate = useListGate(reads);
   /** Whether the list was on screen before this render. */
@@ -774,7 +773,7 @@ function InboxList({
 
   return (
     <MachineAppearanceProvider
-      localMachineId={localMachine.id}
+      localMachineId={localMachine}
       knownMachines={sidebar.experimental_hosts}
     >
       {pendingActions.runners}
@@ -1374,7 +1373,9 @@ function Family({
     : layout.onShelf
       ? "shelf"
       : "project";
-  return <FamilyColumns value={columns}>{children}</FamilyColumns>;
+  // These columns hang on the machine alone, so the family's rows wait for it.
+  const waiting = columns === "shared" && remote === null;
+  return <FamilyColumns value={waiting ? "waiting" : columns}>{children}</FamilyColumns>;
 }
 
 /**
@@ -2079,7 +2080,7 @@ function InboxContent({
   if (status === "loading" || !gate.open) {
     return <InboxPlaceholder isCompactViewport={isCompactViewport} />;
   }
-  const failed = gate.retrying || gate.failed.length > 0;
+  const failed = gate.retrying || gate.failed;
   if (count === 0 && !failed) {
     return <InboxStatus message="No threads yet" />;
   }
@@ -2087,7 +2088,7 @@ function InboxContent({
   return (
     <>
       {failed ? (
-        <FailedRead name={gate.failed.join(", ")} retrying={gate.retrying} onRetry={gate.retry} />
+        <FailedRead name={gate.failed} retrying={gate.retrying} onRetry={gate.retry} />
       ) : null}
       {children}
     </>
@@ -2142,19 +2143,11 @@ function PlaceholderRows({
   isCompactViewport: boolean;
 }) {
   return Array.from({ length: count }, (_, index) => (
-    <div
-      // oxlint-disable-next-line react/no-array-index-key -- rows without identity
-      key={index}
-      aria-hidden
-      // Loaded rows' height (app.css --gtd-thread-row-height), so the
-      // rows land where the placeholders stood.
-      className={cn(
-        "mt-(--gtd-row-gap) flex items-center pr-2 pl-(--gtd-title-inset)",
-        isCompactViewport ? "h-11" : "gtd-placeholder-row h-(--gtd-thread-row-height)",
-      )}
-    >
-      <Shimmer
-        className={cn("h-3", PLACEHOLDER_TITLE_WIDTHS[index % PLACEHOLDER_TITLE_WIDTHS.length])}
+    // oxlint-disable-next-line react/no-array-index-key -- rows without identity
+    <div key={index} className="mt-(--gtd-row-gap)">
+      <RowShimmer
+        className={PLACEHOLDER_TITLE_WIDTHS[index % PLACEHOLDER_TITLE_WIDTHS.length]!}
+        isCompactViewport={isCompactViewport}
       />
     </div>
   ));
