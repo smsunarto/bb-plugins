@@ -107,6 +107,7 @@ describe("check_ui local images", () => {
 
 it("streams video through a confined SDK lease and renews it without reading bytes", async () => {
   let leases = 0;
+  let livesMs = 3600_000;
   const host = createFakePluginHost({
     pluginId: "genui",
     sdk: {
@@ -126,7 +127,7 @@ it("streams video through a confined SDK lease and renews it without reading byt
           expect(rootPath).toBe("/storage/thr_1");
           return {
             baseUrl: `/api/v1/file-previews/lease-${++leases}`,
-            expiresAtMs: Date.now() + 3600_000,
+            expiresAtMs: Date.now() + livesMs,
           };
         },
         read: async () => {
@@ -139,16 +140,19 @@ it("streams video through a confined SDK lease and renews it without reading byt
   onTestFinished(() => host.harness.lifecycle.dispose());
   try {
     await plugin(host.bb);
-    const preview = (path: string, renew = false) =>
-      host.harness.behavior.callRpc("load_video", { threadId: "thr_1", path, renew });
+    const preview = (path: string) =>
+      host.harness.behavior.callRpc("load_video", { threadId: "thr_1", path });
+    livesMs = 30_000;
+    await preview("$BB_THREAD_STORAGE/demo clip.mp4");
+    expect(leases).toBe(1);
+    // That one is about to expire.
+    livesMs = 3600_000;
     expect(await preview("$BB_THREAD_STORAGE/demo clip.mp4")).toMatchObject({
       ok: true,
-      url: "/api/v1/file-previews/lease-1/demo%20clip.mp4",
+      url: "/api/v1/file-previews/lease-2/demo%20clip.mp4",
       owned: false,
     });
     await preview("$BB_THREAD_STORAGE/other.mp4");
-    expect(leases).toBe(1);
-    await preview("$BB_THREAD_STORAGE/demo clip.mp4", true);
     expect(leases).toBe(2);
     for (const path of [
       "/tmp/clip.mp4",

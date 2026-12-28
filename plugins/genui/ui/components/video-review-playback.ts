@@ -1,19 +1,20 @@
 import type { ReviewScene } from "../../core/video-review";
 import type { UiRuntime, VideoUrl } from "../runtime";
+import { cannotPlay, copyVideo, isFilePath, UNPLAYABLE } from "./video-copy";
 
 type Lease = Extract<VideoUrl, { ok: true }>;
 type Track = {
   video: HTMLVideoElement;
   src: string;
   lease: Lease | null;
-  renewing: boolean;
   duration: number;
-  dispose: () => void;
+  /** Ends its listeners and its download. */
+  events: AbortController;
 };
 
 type Region = { start: number; end: number };
 type PlaybackState = {
-  status: "loading" | "ready" | "buffering" | { error: string };
+  status: "loading" | "ready" | "buffering" | { error: string; file?: string };
   playing: boolean;
   rate: number;
   last: number;
@@ -73,15 +74,18 @@ export class ReviewPlayback {
       window.clearTimeout(this.timeout);
       // Network and decoder waits have a deadline. Playback itself is
       // driven exclusively by the video's media clock.
-      if (change.status === "loading" || change.status === "buffering") {
-        this.timeout = window.setTimeout(
-          () => this.fail("Video stopped responding. Check the host connection and retry."),
-          30_000,
-        );
-      }
+      if (change.status === "loading" || change.status === "buffering") this.startDeadline();
     }
     this.state = { ...this.state, ...change };
     this.notify();
+  }
+
+  private startDeadline() {
+    window.clearTimeout(this.timeout);
+    this.timeout = window.setTimeout(
+      () => this.fail("Video stopped responding. Check the host connection and retry."),
+      30_000,
+    );
   }
 
   private notify() {
@@ -93,6 +97,8 @@ export class ReviewPlayback {
     this.tracks = [this.bind(after, this.scene.after)];
     if (before && this.scene.before) this.tracks.push(this.bind(before, this.scene.before));
     this.update({ status: "loading" });
+    const refused = this.tracks.find((track) => !isFilePath(track.src));
+    if (refused) this.fail("Download remote recordings into $BB_THREAD_STORAGE first.", refused);
     for (const track of this.tracks) void this.read(track);
     return () => this.disconnect();
   }
@@ -101,7 +107,7 @@ export class ReviewPlayback {
     window.clearTimeout(this.timeout);
     this.stop();
     for (const track of this.tracks) {
-      track.dispose();
+      track.events.abort();
       release(track);
     }
     this.tracks = [];
@@ -114,8 +120,7 @@ export class ReviewPlayback {
       src,
       duration: 0,
       lease: null,
-      renewing: false,
-      dispose: () => events.abort(),
+      events,
     };
     const on = (name: keyof HTMLMediaElementEventMap, listener: () => void) =>
       video.addEventListener(name, listener, { signal: events.signal });
@@ -136,10 +141,7 @@ export class ReviewPlayback {
         this.pause();
     });
     on("waiting", () => this.waitForData(video));
-    on("canplay", () => {
-      track.renewing = false;
-      this.resumeIfReady();
-    });
+    on("canplay", () => this.resumeIfReady());
     on("seeked", () => this.resumeIfReady());
     on("playing", () => this.resumeIfReady());
     on("timeupdate", () => {
@@ -180,15 +182,15 @@ export class ReviewPlayback {
     this.start();
   }
 
-  private async read(track: Track) {
-    if (!this.tracks.includes(track)) return;
+  private async read(track: Track, copy = false) {
     if (!this.loader) return this.fail("Videos can't be loaded on this surface.");
-    if (/^[a-z][a-z0-9+.-]*:/i.test(track.src) && !/^[a-z]:[\\/]/i.test(track.src)) {
-      return this.fail("Download remote recordings into $BB_THREAD_STORAGE first.");
-    }
     let result: VideoUrl;
     try {
-      result = await this.loader(track.src, track.renewing);
+      result = await (copy
+        ? copyVideo(track.src, this.loader, track.events.signal, () => {
+            if (this.tracks.includes(track)) this.startDeadline();
+          })
+        : this.loader(track.src));
     } catch (cause) {
       result = { ok: false, error: cause instanceof Error ? cause.message : String(cause) };
     }
@@ -196,40 +198,43 @@ export class ReviewPlayback {
       if (result.ok && result.owned) URL.revokeObjectURL(result.url);
       return;
     }
-    if (!result.ok) return this.fail(`Couldn't open ${track.src}. ${result.error}`);
+    if (!result.ok) return this.fail(result.error, track);
     track.lease = result;
     track.video.src = result.url;
   }
 
   private mediaError(track: Track) {
     if (!track.lease || typeof this.state.status === "object") return;
-    const decode = track.video.error?.code === 3;
-    const expires = track.lease.expiresAtMs;
-    if (expires !== null && !decode && !track.renewing) {
-      this.stop();
-      track.renewing = true;
-      release(track);
-      this.update({ status: "loading" });
-      void this.read(track);
-      return;
-    }
-    this.fail(
-      expires !== null && expires <= Date.now() && !decode
-        ? "The playback link expired. Retry when the host is available."
-        : `Couldn't play ${track.src}. Check the connection and video format.`,
-    );
+    // MEDIA_ERR_DECODE is about the bytes: a copy has the same ones.
+    if (track.video.error?.code === 3) return this.fail(UNPLAYABLE, track);
+    this.fallBack(track, UNPLAYABLE);
   }
 
-  private fail(error: string) {
+  /** The browser could not stream it: play a downloaded copy, once. */
+  private fallBack(track: Track, error: string) {
+    if (track.lease?.owned) return this.fail(error, track);
+    this.stop();
+    // Keep the old source until the copy replaces it: a WebKit video that was emptied in
+    // between often refuses the copy.
+    track.lease = null;
+    track.duration = 0;
+    this.update({ status: "loading" });
+    void this.read(track, true);
+  }
+
+  private fail(error: string, track?: Track) {
     this.disconnect();
-    this.update({ status: { error }, playing: false });
+    this.update({
+      status: track ? { error: cannotPlay(track.src, error), file: track.src } : { error },
+      playing: false,
+    });
   }
 
   private metadata(track: Track) {
     if (!track.lease || typeof this.state.status === "object") return;
     if (!Number.isFinite(track.video.duration) || track.video.duration <= 0) {
-      this.fail("This recording has no usable duration.");
-      return;
+      // WebKit reports Infinity for a stream whose size it doesn't know.
+      return this.fallBack(track, "the recording has no usable duration.");
     }
     track.duration = track.video.duration;
     // Some WebKit hosts leave a paused metadata-only video blank. A tiny

@@ -59,6 +59,7 @@ describe("readCompare", () => {
 
   it("names files without query, fragment or trailing slash; Windows paths too", () => {
     expect(fileName("a/b/c.png#x")).toBe("c.png");
+    expect(fileName(`a/b/c.png${"?".repeat(99_000)}\nx`)).toBe("c.png");
     expect(fileName("C:\\Users\\me\\shot 1.png")).toBe("shot 1.png");
     expect(fileName("https://x.dev/%E2%9C%93.png")).toBe("✓.png");
     expect(fileName("https://x.dev/%E2.png")).toBe("%E2.png");

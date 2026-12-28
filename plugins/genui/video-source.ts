@@ -73,7 +73,6 @@ export async function previewThreadVideo(
   bb: BbPluginApi,
   threadId: string,
   requested: string,
-  renew = false,
 ): Promise<VideoUrl> {
   const source = await resolveThreadVideo(bb, threadId, requested);
   if (!source.ok) return source;
@@ -85,7 +84,7 @@ export async function previewThreadVideo(
       caches.set(bb, cache);
     }
     const key = JSON.stringify([root.hostId, root.path]);
-    const existing = renew ? undefined : cache.get(key);
+    const existing = cache.get(key);
     let lease = existing ? await existing.catch(() => null) : null;
     if (!lease || lease.expiresAtMs - Date.now() < RENEW_MARGIN_MS) {
       const fresh = bb.sdk.files.createPreview({ hostId: root.hostId, rootPath: root.path });

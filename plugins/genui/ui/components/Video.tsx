@@ -2,15 +2,17 @@ import { ExpandButton, useViewer } from "./viewer";
 import { experimental_usePluginId } from "@get-bb/plugin-sdk/app";
 import { persistedStore } from "../reservedHeight";
 import { createElement, useEffect, useRef, useState, type CSSProperties } from "react";
-import { useUiRuntime } from "../runtime";
+import { useUiRuntime, type UiRuntime } from "../runtime";
 import { optionalText, text, type Props } from "../values";
 import { ErrorLine } from "./display";
 import { useHeightHold, useImageUrl } from "./media";
+import { cannotPlay, copyVideo, isFilePath, UNPLAYABLE } from "./video-copy";
+import { fileName } from "../../core/compare";
 import { Button } from "@bb-plugins/ui/button";
 
 type Playback =
   | { status: "loading" }
-  | { status: "ready"; url: string; expiresAtMs: number | null }
+  | { status: "ready"; url: string; owned: boolean }
   | { status: "failed"; error: string };
 
 const playerLoads = new Map<string, Promise<boolean>>();
@@ -44,13 +46,23 @@ const SKIN_STYLE = {
 
 export function Video({ props }: { props: Props }) {
   const src = text(props.src).trim();
-  const { threadId } = useUiRuntime();
+  const { threadId, loadVideo } = useUiRuntime();
   const [retry, setRetry] = useState(0);
+  if (!isFilePath(src))
+    return (
+      <VideoError
+        src={src}
+        error="Video needs a local file path. Download remote clips into $BB_THREAD_STORAGE first."
+      />
+    );
+  if (loadVideo === null)
+    return <VideoError src={src} error="Videos can't be loaded on this surface." />;
   // Reset decoding, error and playback state together when the requested file changes.
   return (
     <VideoFile
       key={`${threadId ?? "gallery"}|${src}|${retry}`}
       onRetry={() => setRetry((value) => value + 1)}
+      loadVideo={loadVideo}
       src={src}
       poster={optionalText(props.poster)?.trim() || null}
       caption={optionalText(props.caption)?.trim() || null}
@@ -58,26 +70,52 @@ export function Video({ props }: { props: Props }) {
   );
 }
 
+function VideoError({ src, error, onRetry }: { src: string; error: string; onRetry?: () => void }) {
+  return (
+    <div className="flex flex-col items-start gap-2">
+      <ErrorLine message={cannotPlay(src, error)} title={src} />
+      {onRetry === undefined ? null : (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="max-md:min-h-11 pointer-coarse:min-h-11"
+          onClick={onRetry}
+        >
+          Retry video
+        </Button>
+      )}
+    </div>
+  );
+}
+
 function VideoFile({
+  loadVideo,
   src,
   poster,
   caption,
   onRetry,
 }: {
+  loadVideo: NonNullable<UiRuntime["loadVideo"]>;
   src: string;
   poster: string | null;
   caption: string | null;
   onRetry: () => void;
 }) {
-  const { loadVideo, threadId } = useUiRuntime();
+  const { threadId } = useUiRuntime();
   const pluginId = experimental_usePluginId();
   const sizeKey = JSON.stringify([threadId, src]);
   const [size, setSize] = useState(() => sizes.store().entry(sizeKey));
-  const [renewal, setRenewal] = useState(0);
+  /** The browser could not stream it: play a downloaded copy. */
+  const [copy, setCopy] = useState(false);
   const [playback, setPlayback] = useState<Playback>({ status: "loading" });
   const [enhanced, setEnhanced] = useState(false);
-  const consecutiveFailures = useRef(0);
-  const resume = useRef<{ time: number; playing: boolean } | null>(null);
+  const resume = useRef<{
+    time: number;
+    playing: boolean;
+    rate: number;
+    muted: boolean;
+  } | null>(null);
   const image = useImageUrl(poster);
   const { preview, viewer } = useViewer(
     image.status === "ready"
@@ -98,22 +136,11 @@ function VideoFile({
 
   useEffect(() => {
     let active = true;
+    const download = new AbortController();
     let ownedUrl: string | null = null;
     const read = async () => {
-      if (!src || (/^[a-z][a-z0-9+.-]*:/i.test(src) && !/^[a-z]:[\\/]/i.test(src))) {
-        setPlayback({
-          status: "failed",
-          error:
-            "Video needs a local file path. Download remote clips into $BB_THREAD_STORAGE first.",
-        });
-        return;
-      }
-      if (loadVideo === null) {
-        setPlayback({ status: "failed", error: "Videos can't be loaded on this surface." });
-        return;
-      }
       try {
-        const result = await loadVideo(src, renewal > 0);
+        const result = await (copy ? copyVideo(src, loadVideo, download.signal) : loadVideo(src));
         if (!active) {
           if (result.ok && result.owned) URL.revokeObjectURL(result.url);
           return;
@@ -123,7 +150,7 @@ function VideoFile({
           return;
         }
         ownedUrl = result.owned ? result.url : null;
-        setPlayback({ status: "ready", url: result.url, expiresAtMs: result.expiresAtMs });
+        setPlayback({ status: "ready", url: result.url, owned: result.owned });
       } catch (cause) {
         if (active)
           setPlayback({
@@ -135,27 +162,23 @@ function VideoFile({
     void read();
     return () => {
       active = false;
+      download.abort();
       if (ownedUrl !== null) URL.revokeObjectURL(ownedUrl);
     };
-  }, [src, loadVideo, renewal]);
+  }, [src, loadVideo, copy]);
 
   useHeightHold(playback.status === "loading");
 
   if (playback.status === "failed")
-    return (
-      <div className="flex flex-col items-start gap-2">
-        <ErrorLine message={`Couldn't show ${src}: ${playback.error}`} />
-        <Button type="button" variant="outline" size="sm" onClick={onRetry}>
-          Retry video
-        </Button>
-      </div>
-    );
+    return <VideoError src={src} error={playback.error} onRetry={onRetry} />;
+
+  const aspectRatio = size === null ? "auto 16 / 9" : `${size[0]} / ${size[1]}`;
 
   return (
     <figure className="relative m-0 flex min-w-0 flex-col gap-2">
       {playback.status === "loading" ? (
         <output
-          style={{ aspectRatio: size === null ? "16 / 9" : `${size[0]} / ${size[1]}` }}
+          style={{ aspectRatio }}
           className="flex max-h-[32rem] items-center justify-center rounded-lg bg-surface-recessed text-sm text-muted-foreground"
         >
           Loading video…
@@ -177,10 +200,9 @@ function VideoFile({
               controls={!enhanced}
               playsInline
               preload="metadata"
+              // Before it knows its size the video would shrink to a default one.
+              style={{ aspectRatio }}
               className="block max-h-[32rem] w-full rounded-lg bg-surface-recessed object-contain"
-              onCanPlay={() => {
-                consecutiveFailures.current = 0;
-              }}
               onLoadedMetadata={(event) => {
                 const pending = resume.current;
                 if (pending !== null) {
@@ -190,6 +212,8 @@ function VideoFile({
                     pending.time,
                     Number.isFinite(video.duration) ? video.duration : pending.time,
                   );
+                  video.playbackRate = pending.rate;
+                  video.muted = pending.muted;
                   if (pending.playing) void video.play().catch(() => undefined);
                 }
                 const { videoWidth, videoHeight } = event.currentTarget;
@@ -201,26 +225,20 @@ function VideoFile({
               }}
               onError={(event) => {
                 const video = event.currentTarget;
-                const expired = playback.expiresAtMs !== null && playback.expiresAtMs <= Date.now();
-                const decodeFailed = video.error?.code === 3; // MEDIA_ERR_DECODE
-                if (
-                  playback.expiresAtMs !== null &&
-                  !decodeFailed &&
-                  consecutiveFailures.current < 1
-                ) {
-                  consecutiveFailures.current += 1;
-                  resume.current = { time: video.currentTime, playing: !video.paused };
-                  setRenewal((value) => value + 1);
-                  setPlayback({ status: "loading" });
-                } else {
-                  setPlayback({
-                    status: "failed",
-                    error:
-                      expired && !decodeFailed
-                        ? "The playback link expired and could not be renewed. Retry when the host is available."
-                        : "The recording could not be loaded or decoded. Check the host connection and file; H.264 MP4 is recommended.",
-                  });
+                // A copy has nothing to fall back to, and MEDIA_ERR_DECODE is about the bytes.
+                if (playback.owned || video.error?.code === 3) {
+                  if (playback.owned) URL.revokeObjectURL(playback.url);
+                  setPlayback({ status: "failed", error: UNPLAYABLE });
+                  return;
                 }
+                resume.current = {
+                  time: video.currentTime,
+                  playing: !video.paused && !video.ended,
+                  rate: video.playbackRate,
+                  muted: video.muted,
+                };
+                setCopy(true);
+                setPlayback({ status: "loading" });
               }}
             />,
           ),
@@ -238,7 +256,10 @@ function VideoFile({
         <figcaption className="text-xs text-muted-foreground">{caption}</figcaption>
       )}
       {poster !== null && image.status === "failed" ? (
-        <ErrorLine message={`Couldn't show the poster: ${image.error}`} />
+        <ErrorLine
+          message={`Couldn't show the poster ${fileName(poster)}: ${image.error}`}
+          title={poster}
+        />
       ) : null}
     </figure>
   );

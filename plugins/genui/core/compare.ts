@@ -74,7 +74,8 @@ function scalarText(value: Value | undefined): string | null {
 
 /** The last path segment of a src (query and fragment dropped), or the src itself. */
 export function fileName(src: string): string {
-  const path = src.replace(/[?#].*$/, "");
+  const cut = src.search(/[?#]/);
+  const path = cut === -1 ? src : src.slice(0, cut);
   const name = path.split(/[\\/]/).filter((part) => part !== "").pop();
   try {
     return name === undefined ? src : decodeURIComponent(name);
