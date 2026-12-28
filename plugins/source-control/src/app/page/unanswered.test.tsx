@@ -99,8 +99,6 @@ test.each(["overview", "files", "commits", "conversation"] as const)(
     expect(slot.container.textContent).not.toMatch(/once b|once it|once the/);
     expect(slot.getByLabelText("Reading checks")).toBeTruthy();
     expect(slot.getByLabelText("Reading the review")).toBeTruthy();
-    // The page is still opening its first connection: nothing was lost, so no strip pushes it down.
-    expect(slot.queryByTestId("sc-review-connection")).toBeNull();
   },
 );
 
@@ -115,6 +113,19 @@ const review = (rpc: Partial<Handlers>, tab: ReviewTab = "overview") =>
       ...rpc,
     },
   );
+
+test("the page's first connection opens with no strip over it; a lost one says so", async () => {
+  const slot = renderSourceControl(
+    PageWithDetails,
+    { subPath: reviewPath({ key: KEY }) },
+    { changeDetail: ({ keys }) => mapKeys(keys, makeChangeDetail({ row: listed })) },
+    { realtimeConnectionState: "connecting" },
+  );
+  await slot.findByTestId("sc-review-title");
+  expect(slot.queryByTestId("sc-review-connection")).toBeNull();
+  await slot.setRealtimeConnectionState("reconnecting");
+  expect(slot.getByTestId("sc-review-connection").textContent).toContain("Reconnecting to bb…");
+});
 
 test("a branch whose pull request is unread shimmers; one with none says so", async () => {
   const local = makeChangeRow({ key: KEY, branch: "scott/route-gh", number: null, state: "local" });
