@@ -215,11 +215,17 @@ function Banner({ captainId }: { captainId: string }) {
         ];
   };
   const unavailable = tasks.data?.unavailable ?? [];
+  const isRead = (read: Read<unknown>) => read.data !== undefined && read.error === null;
+  const known = {
+    items: [asks, crew, notes].every(isRead),
+    tasks: isRead(tasks) && tasks.data?.crewError === null && unavailable.length === 0,
+  };
   return (
     <StepRequestsProvider value={stepRequests}>
       <BannerList
         captainId={captainId}
         prepared={prepared}
+        known={known}
         tasks={
           tasks.data === undefined && failure(tasks.error) === tasks.error ? undefined : active
         }
