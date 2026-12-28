@@ -199,6 +199,103 @@ describe("every item can be dismissed", () => {
   });
 });
 
+/** Each kind's closed row, and the word on its button. A crew's form and a problem keep theirs. */
+const LABELS: [string, QueueItem, string][] = [
+  ["a question", decision, "Answer"],
+  ["an improvement", KINDS.improve, "Answer"],
+  ["access", KINDS.access, "Start"],
+  ["guided steps", KINDS.steps, "Start"],
+  [
+    "guided steps, part done",
+    ask({
+      askKind: "access",
+      options: [],
+      steps: SAMPLE_STEPS,
+      stepProgress: { at: 1, outcomes: SAMPLE_STEPS.map((_, n) => (n ? null : { kind: "done" })) },
+    }),
+    "Resume",
+  ],
+  ["a plan", KINDS.plan, "Review"],
+  // Nothing answers its review here, so why it is on hold is that it could not be read.
+  ["a change on hold", KINDS.ship, "Review"],
+  ["a blocker", KINDS.blocker, "View"],
+  ["a problem with nothing to press", { ...KINDS.health, action: null }, "View"],
+];
+const RUNS: [string, QueueItem, string][] = [
+  ["a crew's approval", KINDS["blocked approval"], "Open"],
+  ["a crew's secret", KINDS["blocked secret"], "Open"],
+  ["a crew's password", KINDS["blocked sudo"], "Open"],
+  ["a crew's plan", KINDS["blocked plan"], "Open"],
+  ["a problem to retry", KINDS.health, "Retry"],
+];
+/** The closed row's buttons, in the order they are read. */
+const buttonsOf = (item: QueueItem) => [
+  ...U.row(item.key).querySelectorAll<HTMLButtonElement>("button"),
+];
+const filled = (button: Element) => button.classList.contains("bg-(--foreground)");
+
+describe("every closed row ends in a labelled button, then Dismiss", () => {
+  /** The row, its own button and Dismiss, in that order, and no chevron or fill. */
+  async function closedRow(item: QueueItem, label: string) {
+    const view = await render([item, TWIN]);
+    await waitFor(() => expect(buttonsOf(item)[1]!.textContent).toBe(label));
+    const [toggle, button, cross, ...rest] = buttonsOf(item);
+    expect(rest).toEqual([]);
+    expect([U.expanded(toggle!), U.expanded(button!)]).toEqual(["false", null]);
+    expect(cross).toBe(U.dismissBtn(item.key));
+    expect(U.row(item.key).querySelector('[data-icon^="Chevron"]')).toBeNull();
+    expect([button!.disabled, filled(button!)]).toEqual([false, false]);
+    return { view, button: button! };
+  }
+
+  test.each(LABELS)("%s, which it opens", async (_, item, label) => {
+    const { view, button } = await closedRow(item, label);
+    const name = item.task ?? U.row(item.key).querySelector("[data-captain-title]")!.textContent;
+    expect(button.getAttribute("aria-label")).toBe(`${label} ${name}`);
+    U.mouse(button);
+    expect(U.openKey()).toBe(item.key);
+    const title = U.row(item.key).querySelector("[data-captain-toggle]")!;
+    expect(U.expanded(title)).toBe("true");
+    U.focused(title);
+    await U.settle();
+    onlyDismissed(view);
+    expect(view.inputsOf("dismiss")).toEqual([]);
+    expect(view.slot.inspection.navigateCalls).toEqual([]);
+  });
+
+  test.each(RUNS)("%s, which acts from the row", async (_, item, label) => {
+    const { button } = await closedRow(item, label);
+    const title = U.row(item.key).querySelector("[data-captain-title]")!.textContent!;
+    expect(button.getAttribute("aria-label")).toContain(title);
+    expect(button.hasAttribute("data-captain-opens")).toBe(false);
+  });
+
+  test("a problem in a thread, whose Open goes to that thread", async () => {
+    const problem: QueueItem = {
+      ...KINDS.health,
+      action: { kind: "open-thread", threadId: "thr_stuck" },
+    };
+    const { view, button } = await closedRow(problem, "Open");
+    expect(button.getAttribute("aria-label")).toBe(`Open thread: ${problem.title}`);
+    fireEvent.click(button);
+    U.toThread(view.slot, "thr_stuck", { split: true });
+    expect(U.openKey()).toBeNull();
+    onlyDismissed(view);
+    expect(view.inputsOf("dismiss")).toEqual([]);
+  });
+
+  test("a change, while its review loads and once it has passed: Ship, the one filled button", async () => {
+    const reply = A.deferred<unknown>();
+    const view = await render([KINDS.ship, TWIN], { rpc: { shipReview: () => reply.promise } });
+    const button = () => buttonsOf(KINDS.ship)[1]!;
+    expect([button().textContent, button().disabled]).toEqual(["Ship", true]);
+    await act(async () => reply.resolve(await passed["shipReview"]!()));
+    await waitFor(() => expect(button().disabled).toBe(false));
+    expect(filled(button())).toBe(true);
+    expect([...view.card.querySelectorAll("li button")].filter(filled)).toEqual([button()]);
+  });
+});
+
 describe("a Dismiss nobody meant", () => {
   test.each([
     ["Needs you", [decision, TWIN]],

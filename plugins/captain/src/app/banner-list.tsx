@@ -53,17 +53,19 @@ import {
   type ItemRead,
 } from "./banner-dismiss.tsx";
 import { useSeeNote } from "./banner-notes.tsx";
-import { ASK_GRID, DISMISS_LANE, Fact, ROW_END, ROW_GRID, RowLine } from "./banner-row.tsx";
+import { Fact, ROW_EDGE, ROW_END, ROW_GRID, RowLine } from "./banner-row.tsx";
 import { isStepsAsk } from "./banner-steps.tsx";
-import { BANNER_PRIMARY, FOCUS_OUTLINE, SMALL_BOX } from "./banner-tokens.ts";
+import { BANNER_PRIMARY, FOCUS_OUTLINE, SMALL_BOX, TOUCH_ROW } from "./banner-tokens.ts";
 import {
   bannerIcon,
+  bannerKind,
   bannerTitle,
   hasBlocker,
   itemActions,
   keepFocusIn,
   useItemCommands,
   useShipHold,
+  type BannerKind,
 } from "./item-controls.tsx";
 import { OpenItem, OpenMeta, useItemUi, type OpenItemProps } from "./open-item.tsx";
 import { OVERVIEW_TAB } from "./overview-default.ts";
@@ -281,7 +283,7 @@ function useOneClickShip(
 }
 
 const FRAME = cn(
-  // A size container, so rows fold by the banner's width (`@lg`), not the window's.
+  // A size container, so rows fold by the banner's width (`@2xl`), not the window's.
   "@container flex min-w-0 flex-col text-xs text-foreground",
   // workaround:captain/composer-banner-clip
   // bb's `chrome: "card"` owns the frame and its edge but does not clip what is inside it.
@@ -373,7 +375,9 @@ function useDropSecondPress() {
     if (at - last.at < SETTLE_MS && Math.hypot(x - last.x, y - last.y) < FINGER_PX) {
       event.preventDefault();
       event.stopPropagation();
-    } else if ((event.target as Element).closest("button[data-captain-toggle]")) {
+    } else if (
+      (event.target as Element).closest("button[data-captain-toggle], [data-captain-opens]")
+    ) {
       toggled.current = { x, y, at };
     }
   }, []);
@@ -541,7 +545,7 @@ export function BannerList(props: BannerListProps) {
             <Rows
               count={running.length}
               opened={false}
-              className="flex flex-col @lg:grid @lg:grid-cols-[minmax(0,1fr)_auto]"
+              className="flex flex-col @2xl:grid @2xl:grid-cols-[minmax(0,1fr)_auto]"
             >
               {running.map((task, index) => (
                 <RunningRow
@@ -663,7 +667,7 @@ function Rows(props: {
       className={cn(
         FOCUS_OUTLINE,
         "flex h-9 w-full items-end justify-center text-muted-foreground hover:text-foreground max-md:h-11 pointer-coarse:h-11",
-        !wideToo && "@lg:hidden",
+        !wideToo && "@2xl:hidden",
         folded
           ? "absolute inset-x-0 bottom-0 bg-linear-to-b from-popover/0 to-popover to-80%"
           : cn(surface.divider, "items-center"),
@@ -681,7 +685,7 @@ function Rows(props: {
         className={cn(
           "min-h-0 min-w-0 scroll-py-1 overflow-y-auto overscroll-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
           folded && "max-h-[20.5rem]",
-          folded && (wideToo ? "@lg:max-h-69" : "@lg:max-h-none"),
+          folded && (wideToo ? "@2xl:max-h-69" : "@2xl:max-h-none"),
         )}
       >
         <div>
@@ -757,10 +761,7 @@ function Row(props: RowProps) {
       )}
       {open ? (
         <div id={body} className="flex min-w-0 flex-col gap-3">
-          <OpenMeta
-            {...{ captainId, item, now, taskUrlOf }}
-            icon={<OpenGlyph captainId={captainId} item={item} />}
-          />
+          <OpenMeta {...{ captainId, item, now, taskUrlOf }} />
           <OpenItem {...props} />
         </div>
       ) : null}
@@ -786,7 +787,7 @@ const glyph = (item: QueueItem, tone = bannerIcon(item).tone) => (
 const shipTone = (hold: ShipHold | null | undefined) =>
   hold === undefined ? undefined : hold === null ? "text-success-foreground" : "text-warning-text";
 
-/** An opened item's glyph: beside its title, or in a narrow pane beside its task. */
+/** An opened item's glyph, where its closed row has it. */
 function OpenGlyph({ captainId, item }: Pick<ShownRow, "captainId" | "item">) {
   const { hold } = useShipHold(captainId, item);
   return glyph(item, item.kind === "ask" && isShipAsk(item) ? shipTone(hold) : undefined);
@@ -797,8 +798,10 @@ const nameOf = (item: QueueItem) => item.task ?? bannerTitle(item);
 
 /**
  * An opened item's title, and Dismiss beside it: in the same place for every kind, in view before
- * any of the text, and at the far end from the answers. The chevron keeps the corner a closed row
- * has it in, so pressing there twice opens and closes.
+ * any of the text, and at the far end from the answers. Where a closed row has its X at the edge,
+ * so has this one its Dismiss. The chevron then follows the title, never within 13.5rem of the edge:
+ * closing slides the closed row's button, which can be Ship, or the list's Ship N ready to there,
+ * and whoever presses once more where the chevron was must not ship.
  */
 function OpenHead({ captainId, item, closable, onToggle, onDismiss, body }: ShownRow) {
   const title = bannerTitle(item);
@@ -808,9 +811,7 @@ function OpenHead({ captainId, item, closable, onToggle, onDismiss, body }: Show
   );
   const inside = (
     <span className="flex min-w-0 items-center gap-2.5">
-      <span className="flex @max-lg:hidden">
-        <OpenGlyph captainId={captainId} item={item} />
-      </span>
+      <OpenGlyph captainId={captainId} item={item} />
       <span
         data-captain-title=""
         title={title}
@@ -824,7 +825,9 @@ function OpenHead({ captainId, item, closable, onToggle, onDismiss, body }: Show
     <div
       className={cn(
         "grid min-w-0 gap-x-1.5",
-        closable ? "grid-cols-[minmax(0,1fr)_auto_auto]" : "grid-cols-[minmax(0,1fr)_auto] pe-1",
+        closable
+          ? "grid-cols-[minmax(0,1fr)_auto_auto] @lg:grid-cols-[fit-content(calc(100%-15rem))_auto_minmax(0,1fr)_auto] @lg:pe-2"
+          : "grid-cols-[minmax(0,1fr)_auto] pe-1",
       )}
     >
       {closable ? (
@@ -833,14 +836,14 @@ function OpenHead({ captainId, item, closable, onToggle, onDismiss, body }: Show
           data-captain-toggle=""
           aria-expanded
           aria-controls={body}
-          className={className}
+          className={cn(className, "@lg:-me-2")}
           onClick={onToggle}
         >
           {inside}
           <Icon
             name="ChevronUp"
             aria-hidden
-            className="col-start-3 size-3.5 text-muted-foreground"
+            className="col-start-3 size-3.5 text-muted-foreground @lg:col-start-2"
           />
         </button>
       ) : (
@@ -855,7 +858,7 @@ function OpenHead({ captainId, item, closable, onToggle, onDismiss, body }: Show
           ROW_BUTTON,
           "col-start-2 row-start-1 mt-2.5 self-start",
           // A finger that aims for the chevron has 44px of its own.
-          closable && "max-md:me-2.5 pointer-coarse:me-2.5",
+          closable && "@max-lg:max-md:me-2.5 @max-lg:pointer-coarse:me-2.5 @lg:col-start-4",
         )}
         onDismiss={(press) => onDismiss(item, press)}
       />
@@ -863,89 +866,126 @@ function OpenHead({ captainId, item, closable, onToggle, onDismiss, body }: Show
   );
 }
 
-/** A row that opens. `end` is its own button, which answers without opening it. */
+/** What a closed row's button does. Without `run` it opens the row. */
+type RowAction = {
+  label: string;
+  /** What a screen reader hears; the label and the item, if not told. */
+  name?: string;
+  title?: string;
+  /** The one filled button: it ships. */
+  primary?: boolean;
+  disabled?: boolean;
+  run?: (press: Press) => void;
+};
+
+/** The word for what waits inside a row, where its button only opens it. */
+const NEXT_STEP: Record<BannerKind, string> = {
+  ship: "Review",
+  plan: "Review",
+  decision: "Answer",
+  improve: "Answer",
+  access: "Start",
+  blocked: "View",
+  health: "View",
+  blocker: "View",
+  answer: "View",
+  result: "View",
+};
+const nextStep = (item: QueueItem): string =>
+  stepsDone(item) > 0 ? "Resume" : NEXT_STEP[bannerKind(item)];
+
+/** When a button last changed what it does: a press just after was aimed at what it did before. */
+function useChangedAt(value: string) {
+  const seen = useRef({ value, at: Number.NEGATIVE_INFINITY });
+  useLayoutEffect(() => {
+    if (seen.current.value !== value) seen.current = { value, at: performance.now() };
+  }, [value]);
+  return seen;
+}
+
+/** A row that opens wherever it is pressed, but for its own button and Dismiss. */
 function OpeningRow(
-  props: ShownRow & {
-    icon: ReactNode;
-    fact: ReactNode;
-    dim?: boolean;
-    end?: ReactNode;
-  },
+  props: ShownRow & { icon: ReactNode; fact: ReactNode; dim?: boolean; action?: RowAction },
 ) {
   const { item, body, onToggle, icon, fact, dim, onDismiss } = props;
+  const { action = { label: nextStep(item) } } = props;
+  const { label, run } = action;
   const [toggle, setToggle] = useState<HTMLButtonElement | null>(null);
-  // A refresh can take the row's own button away, as when a change no longer passes.
+  // A refresh can put another button in the place of one, as when a change no longer passes.
   const endRef = useFocusReturn(toggle);
+  const changed = useChangedAt(label);
   // An update has nothing to answer, so Dismiss is its one button.
   const asks = needsUser(item);
   const dismiss = (
     <DismissButton
       of={nameOf(item)}
       bare={asks}
+      // A mouse presses only what it sees, so the kit's wider target is for a finger alone.
       className={
         asks
           ? cn(
               SMALL_BOX,
-              "size-6.5 px-0 @max-lg:hidden pointer-fine:after:hidden pointer-coarse:size-8.5",
+              "size-6.5 px-0 max-md:size-8.5 pointer-fine:after:hidden pointer-coarse:size-8.5",
             )
-          : ROW_BUTTON
+          : END_BUTTON
       }
       onKeyDown={noEnter}
       onDismiss={(press) => onDismiss(item, press)}
     />
   );
-  const end = asks ? props.end : dismiss;
+  // The space around a button is the row's own, so a press there opens it.
+  const lane = "pointer-events-none relative row-start-1 [&>button]:pointer-events-auto";
   return (
-    <div className="relative flex min-w-0 items-stretch pe-2">
+    <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto_auto] pe-2">
       <button
         ref={setToggle}
         type="button"
         data-captain-toggle=""
         aria-expanded={false}
         aria-controls={body}
-        // All of the row that is no other button opens it, the space around those included.
+        // It is the whole row, under the buttons: all that is no other button opens it.
         className={cn(
           BANNER_CONTROL,
           FOCUS_OUTLINE,
-          "flex min-w-0 flex-1 items-center gap-2.5 before:absolute before:inset-0",
+          "col-span-full row-start-1 -me-2 grid min-w-0 grid-cols-subgrid items-center",
         )}
         onClick={onToggle}
       >
-        <span className={asks ? ASK_GRID : ROW_GRID}>
+        <span className={ROW_GRID}>
           <RowLine
             icon={icon}
             title={bannerTitle(item)}
             taskKey={item.task}
             fact={fact}
             dim={dim}
-            factClassName={asks ? DISMISS_LANE : undefined}
           />
         </span>
-        {end === undefined ? (
-          <span className={cn(ROW_END, "pe-1.5")}>
-            <Icon name="ChevronRight" aria-hidden className="size-3.5 text-muted-foreground" />
-          </span>
-        ) : null}
       </button>
-      {end === undefined ? null : (
-        <span
-          ref={endRef}
-          className={cn(
-            ROW_END,
-            "pointer-events-none relative ms-2.5 [&>button]:pointer-events-auto",
-          )}
-        >
-          {end}
-        </span>
-      )}
-      {asks ? (
-        // In a lane of its own in a wide row, always there and clear of Ship. A narrow row has no
-        // room for one: it opens first. A mouse presses only what it sees, so the kit's wider
-        // target is for a finger alone.
-        <span className="pointer-events-none absolute inset-y-0 end-49 flex w-6.5 items-center justify-center [&>button]:pointer-events-auto">
-          {dismiss}
-        </span>
-      ) : null}
+      {/* A button that does something else is another button, so none keeps the focus of the last. */}
+      <span key={label} ref={endRef} className={cn(ROW_END, lane, "col-start-2")}>
+        {asks ? (
+          <BannerButton
+            size="xs"
+            variant={action.primary ? "default" : "outline"}
+            className={cn(action.primary && BANNER_PRIMARY, END_BUTTON)}
+            disabled={action.disabled}
+            title={action.title}
+            aria-label={action.name ?? `${label} ${nameOf(item)}`}
+            data-captain-opens={run === undefined ? "" : undefined}
+            onKeyDown={action.primary ? noEnter : undefined}
+            onClick={(press) => {
+              if (run === undefined) onToggle();
+              else if (press.detail === 0 || performance.now() - changed.current.at >= SETTLE_MS)
+                run(press);
+            }}
+          >
+            {label}
+          </BannerButton>
+        ) : (
+          dismiss
+        )}
+      </span>
+      {asks ? <span className={cn(ROW_EDGE, lane, "col-start-3")}>{dismiss}</span> : null}
     </div>
   );
 }
@@ -960,6 +1000,9 @@ const ROW_BUTTON = cn(
   "h-6.5 px-2.5 text-xs max-md:h-8.5 max-md:px-3 pointer-coarse:h-8.5",
 );
 
+/** A closed row's button fills its lane, so the buttons are one width down the list. */
+const END_BUTTON = cn(ROW_BUTTON, "w-full px-0 max-md:px-0");
+
 function ShipRow(props: ShownRow & { item: AskItem }) {
   const { captainId, item, stop, onReady, onShip } = props;
   const { hold: read, preview } = useShipHold(captainId, item);
@@ -971,20 +1014,14 @@ function ShipRow(props: ShownRow & { item: AskItem }) {
     onReady(id, ready);
     return () => onReady(id, false);
   }, [id, ready, onReady]);
-  if (hold)
-    return (
-      <OpeningRow
-        {...props}
-        icon={glyph(item, shipTone(hold))}
-        fact={<Fact tone={hold.failed ? "bad" : "warn"}>{hold.reason}</Fact>}
-      />
-    );
   return (
     <OpeningRow
       {...props}
       icon={glyph(item, shipTone(hold))}
       fact={
-        preview === null ? (
+        hold ? (
+          <Fact tone={hold.failed ? "bad" : "warn"}>{hold.reason}</Fact>
+        ) : preview === null ? (
           <StillSkeleton className="h-2 w-16" />
         ) : (
           <span className="flex shrink-0 items-center gap-1.5 font-mono text-2xs tabular-nums">
@@ -993,19 +1030,16 @@ function ShipRow(props: ShownRow & { item: AskItem }) {
           </span>
         )
       }
-      end={
-        <BannerButton
-          size="xs"
-          variant="default"
-          className={cn(BANNER_PRIMARY, ROW_BUTTON)}
-          disabled={!ready}
-          title={ready ? undefined : "Checking the change"}
-          aria-label={`Ship ${nameOf(item)}`}
-          onKeyDown={noEnter}
-          onClick={(event) => onShip(id, event)}
-        >
-          Ship
-        </BannerButton>
+      action={
+        hold
+          ? undefined
+          : {
+              label: "Ship",
+              title: ready ? undefined : "Checking the change",
+              primary: true,
+              disabled: !ready,
+              run: (press) => onShip(id, press),
+            }
       }
     />
   );
@@ -1047,29 +1081,24 @@ function ActionRow(props: ShownRow & { item: BlockedItem | HealthItem }) {
           <Fact tone="warn">{deliveryLabel(item)}</Fact>
         )
       }
-      end={
-        action === undefined ? undefined : (
-          <BannerButton
-            size="xs"
-            variant="outline"
-            className={ROW_BUTTON}
-            title={action.tooltip ?? action.label}
-            aria-label={`${action.label}: ${bannerTitle(item)}`}
-            onClick={(event) => onHurry(event, action.run)}
-          >
-            {label}
-          </BannerButton>
-        )
+      action={
+        action && {
+          label,
+          name: `${action.label}: ${bannerTitle(item)}`,
+          title: action.tooltip ?? action.label,
+          run: (press) => onHurry(press, action.run),
+        }
       }
     />
   );
 }
 
+/** How many of its guided steps are behind it; 0 for an item without any. */
+const stepsDone = (item: QueueItem): number =>
+  isStepsAsk(item) ? (item.stepProgress?.outcomes.filter((each) => each != null).length ?? 0) : 0;
+
 function plainFact(item: QueueItem, now: number): string {
-  if (isStepsAsk(item)) {
-    const done = item.stepProgress?.outcomes.filter((each) => each != null).length ?? 0;
-    return `${done} of ${plural(item.steps.length, "step")}`;
-  }
+  if (isStepsAsk(item)) return `${stepsDone(item)} of ${plural(item.steps.length, "step")}`;
   if (item.kind === "ask") {
     if (item.askKind === "plan") return "Plan";
     if (item.askKind === "access") return "Access";
@@ -1093,8 +1122,8 @@ function PlainRow(props: ShownRow) {
 /** An answered item, still in its place so nothing moves under the pointer. */
 function SentRow({ item, sent }: { item: QueueItem; sent: "sending" | "sent" }) {
   return (
-    <div className="flex min-w-0 pe-2" data-captain-sent={sent}>
-      <span className={ASK_GRID}>
+    <div className={cn(TOUCH_ROW, "flex min-w-0 items-center pe-2")} data-captain-sent={sent}>
+      <span className={ROW_GRID}>
         <RowLine
           icon={glyph(item, "text-muted-foreground")}
           title={bannerTitle(item)}
@@ -1108,10 +1137,10 @@ function SentRow({ item, sent }: { item: QueueItem; sent: "sending" | "sent" }) 
             </output>
           }
           dim
-          factClassName={DISMISS_LANE}
         />
       </span>
-      <span className={cn(ROW_END, "ms-2.5")} />
+      <span className={ROW_END} />
+      <span className={ROW_EDGE} />
     </div>
   );
 }

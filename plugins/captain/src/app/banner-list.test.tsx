@@ -212,6 +212,39 @@ describe("shipping from a row", () => {
     await waitFor(() => expect(view.of("shipReady")).toHaveLength(1));
   });
 
+  test("a change that passes while Review is under the pointer is not shipped by that press", async () => {
+    const pass = stopClock();
+    const view = render([ship(1, { checks: FAILED }), ship(2)]);
+    const review = await U.findBtn(view.slot, "Review BBP-1");
+    await waitFor(() => expect(U.btn(view.slot, "Ship BBP-2").disabled).toBe(false));
+    act(() => review.focus());
+    pass(550);
+    view.reviews.set("a1", ship(1).review);
+    await refresh(view);
+    const button = await U.findBtn(view.slot, "Ship BBP-1");
+    // Nor does a key pressed on Review: its focus is on the row, not on the Ship in its place.
+    U.focused(toggleOf(row(view, "ask:a1")));
+    U.mouse(button);
+    await U.settle();
+    expect(view.inputsOf("shipReady")).toEqual([]);
+    pass(550);
+    U.mouse(button);
+    await waitFor(() => expect(view.of("shipReady")).toHaveLength(1));
+  });
+
+  test("a change that stops passing keeps focus on its row, and Review opens it", async () => {
+    const view = render([ship(1), ship(2)]);
+    await waitFor(() => expect(U.btn(view.slot, "Ship BBP-1").disabled).toBe(false));
+    act(() => U.btn(view.slot, "Ship BBP-1").focus());
+    view.reviews.set("a1", ship(1, { checks: FAILED }).review);
+    await refresh(view);
+    const review = await U.findBtn(view.slot, "Review BBP-1");
+    U.focused(toggleOf(row(view, "ask:a1")));
+    fireEvent.click(review);
+    expect(U.openKey()).toBe("ask:a1");
+    expect(view.inputsOf("shipReady")).toEqual([]);
+  });
+
   test("a row waits for its live review before it offers Ship", async () => {
     const reply = A.deferred<ShipReviewResult>();
     const one = ship(1);
@@ -291,6 +324,22 @@ describe("the second press of a double tap", () => {
     nothingSent(view);
     U.mouse(toggleOf(item), nth, { ...FIRST, at: FIRST.at + 600 });
     expect(U.openKey()).toBe("ask:a1");
+  });
+
+  test.each(presses)("after a row's own button opened it, %i ms on, detail %i", async (ms, nth) => {
+    const pass = stopClock();
+    const view = render([ship(1, { checks: FAILED })], [decision(2)]);
+    const review = await U.findBtn(view.slot, "Review BBP-1");
+    pass(550);
+    const item = row(view, "ask:a1");
+    U.mouse(review, 1, FIRST);
+    expect(U.openKey()).toBe("ask:a1");
+    const second = { x: FIRST.x + 10, at: FIRST.at + ms };
+    for (const name of [/^Change 1/u, /^Dismiss/u, /^Ship/u, "Don’t ship"])
+      U.mouse(U.btn(item, name), nth, second);
+    await U.settle();
+    expect(U.openKey()).toBe("ask:a1");
+    nothingSent(view);
   });
 
   test("after closing a row, Ship counts 600 ms on", async () => {

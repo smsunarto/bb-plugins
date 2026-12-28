@@ -62,7 +62,23 @@ The banner on a Captain's thread is up to three lists, each a tab that exists on
 - **Running:** the Captain's active tasks, with how far along each is (Plan, Build, Review, Merge). A task whose ship question is open shows there instead. Tasks whose thread the user stopped come last, marked Stopped and left out of the count.
 - **Updates:** answers and results that ask for nothing. Opening one marks it seen.
 
-A change ships from its row, without opening it, when its review passed, its checks passed on the reviewed commit, and nothing blocks its task. A draft pull request counts; so does a direct ship with no CI. Any other change says why in its row ("2 checks failed", "New commit") and has to be opened first; Ship there is still the user's own call. With two or more changes ready, **Ship N ready** ships them all.
+Every row reads in one order: its icon and title, its task, how it stands, its button, and in Needs you, last at the edge, an X that dismisses it. From 42rem of banner it is one line; narrower, the task and how it stands go under the title.
+
+In Needs you the button names the next step:
+
+| Button     | On                                                                        | What it does        |
+| ---------- | ------------------------------------------------------------------------- | ------------------- |
+| **Ship**   | a change that is ready; the one filled button, off while its review loads | ships it            |
+| **Review** | any other change, and a plan                                              | opens the row       |
+| **Answer** | a question or a suggestion                                                | opens the row       |
+| **Start**  | an access request or guided steps; **Resume** once a step is behind you   | opens the row       |
+| **View**   | a blocker, or a problem with nothing to retry                             | opens the row       |
+| **Open**   | paused crew, or a problem in a thread                                     | goes to that thread |
+| **Retry**  | a problem that can be tried again                                         | tries it again      |
+
+An answered row has no button: it waits for nothing. A press just after **Review** became **Ship**, because the change passed meanwhile, does nothing.
+
+A change ships from its row, without opening it, when its review passed, its checks passed on the reviewed commit, and nothing blocks its task. A draft pull request counts; so does a direct ship with no CI. Any other change says why in its row ("2 checks failed", "New commit") and has to be opened first, which its **Review** does; Ship there is still the user's own call. With two or more changes ready, **Ship N ready** ships them all.
 
 Both send `shipReady`, and the server reads each change again from GitHub before it records Ship. One that no longer passes stays open with the reason.
 
@@ -149,7 +165,7 @@ Run `bb captain --help` for every option. Every command takes `--json`.
 Every item in the banner has a **Dismiss** button, apart from its answers and quieter than them:
 
 - **Open:** beside the title, for every kind of item. A plan has it beside the title in its tab too, where the tab covers the banner, as on a phone.
-- **A closed row in Needs you:** an X in a lane of its own, always there and clear of Ship. A row in a banner narrower than 32rem, as on a phone, has none: open it first.
+- **A closed row in Needs you:** an X at the edge, always there and clear of the row's button. A row in a banner narrower than 32rem, as on a phone, has none: open it first.
 - **A closed row in Updates:** the word, at the end of the row. An update also leaves on its own.
 
 Nothing on a row appears or moves for Dismiss when the pointer comes, so a click or tap anywhere else on a closed row opens it. On a closed row, Space dismisses and Enter does not, so a row just reached by keyboard is not lost. An item whose answer is being sent has no Dismiss.
