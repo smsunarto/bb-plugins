@@ -161,8 +161,14 @@ export function mountLightboxAnnotate(
     const annotate = (clicked: boolean) => {
       reading ??= annotateViewer(viewer, clicked).finally(() => (reading = null));
     };
-    decorate(viewer.dialog, viewer.close, annotate)?.setAttribute(INLINE, "");
-    viewer.signal.addEventListener("abort", () => release(viewer.dialog), { once: true });
+    const button = decorate(viewer.dialog, viewer.close, annotate);
+    // Announced again: decorated already, and released by the first announcement's listener.
+    if (button === null) return;
+    button.setAttribute(INLINE, "");
+    viewer.signal.addEventListener("abort", () => release(viewer.dialog), {
+      once: true,
+      signal: decorated.get(viewer.dialog)?.signal,
+    });
   }
 
   /** Put the button before `close` and bind `A` on `dialog`; null when it has them already. */

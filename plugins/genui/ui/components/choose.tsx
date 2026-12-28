@@ -58,9 +58,11 @@ function useRovingRadios(pick: (index: number) => void) {
 
 // ── OptionCards ──────────────────────────────────────────────────────────────
 
+/** Whether the browser could draw the picture at `url`. */
+type Decoded = { readonly url: string; readonly ok: boolean };
+
 /** An option's picture, read like every image through the runtime (files and the https proxy). */
-function OptionPicture({ src, picture }: { src: string; picture: ImageState }) {
-  const [decoded, setDecoded] = useState<{ readonly url: string; readonly ok: boolean } | null>(null);
+function OptionPicture({ src, picture, decoded, setDecoded }: { src: string; picture: ImageState; decoded: Decoded | null; setDecoded: (decoded: Decoded) => void }) {
   const url = picture.status === "ready" ? picture.url : null;
   const result = url !== null && decoded?.url === url ? decoded : null;
   const failed = picture.status === "failed" ? picture.error : result?.ok === false ? `Couldn't load ${src}` : null;
@@ -133,9 +135,12 @@ function OptionCard({
   const rise = useEntrance<HTMLDivElement>(RISE);
   const icon = option.icon === null ? null : resolveIconName(option.icon);
   const picture = useImageUrl(option.image);
+  const [decoded, setDecoded] = useState<Decoded | null>(null);
+  // Null for a picture that can't be read or drawn: there is nothing to open, so its place picks the option.
+  const url = picture.status !== "ready" || (decoded?.url === picture.url && !decoded.ok) ? null : picture.url;
   const view = useGroupPicture(
     order,
-    picture.status === "ready" ? { url: picture.url, alt: option.title, caption: option.detail === null ? option.title : `${option.title} · ${option.detail}` } : null,
+    url !== null ? { url, alt: option.title, caption: option.detail === null ? option.title : `${option.title} · ${option.detail}` } : null,
   );
   return (
     // The tile is the option's radio, so the picture is a button of its own over it: a press on the
@@ -156,7 +161,7 @@ function OptionCard({
             : "border-border hover:border-foreground/25 [@media(hover:hover)]:hover:bg-surface-recessed/50",
         )}
       >
-        {option.image === null ? null : <OptionPicture src={option.image} picture={picture} />}
+        {option.image === null ? null : <OptionPicture src={option.image} picture={picture} decoded={decoded} setDecoded={setDecoded} />}
         <span className="flex min-w-0 flex-1 items-start gap-2 px-3 py-3">
           {icon === null ? null : (
             <span className="flex size-8 shrink-0 items-center justify-center rounded-md bg-surface-recessed text-foreground">
@@ -177,7 +182,7 @@ function OptionCard({
         </span>
         {option.image === null ? null : <SelectionMark checked={checked} multiple={multiple} onImage />}
       </button>
-      {option.image === null || picture.status !== "ready" ? null : (
+      {url === null ? null : (
         <button
           type="button"
           aria-label={`View ${option.title} full size`}

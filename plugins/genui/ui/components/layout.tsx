@@ -182,80 +182,101 @@ export function Grid({ props }: { props: Props }) {
   );
 }
 
-function isEvidence(node: UiNode): boolean {
-  // A block still loading its file is already the block it will be.
-  const type = node.type === "Loading" ? node.props.component : node.type;
-  // Layout with no words of its own: what it holds decides.
-  if (node.type === "Row" || node.type === "Stack" || node.type === "Grid") return onlyEvidence(nodes(node.props.children));
-  return type !== null && componentSpec(type)?.evidence === true;
-}
-
-/** Nothing but evidence (catalog `evidence`), or evidence beside a block that failed to draw. */
-function onlyEvidence(children: readonly UiNode[]): boolean {
-  return children.some(isEvidence) && children.every((child) => child.type === "Error" || isEvidence(child));
+/**
+ * What a Details holds, looking through layout, which has no words of its own:
+ * only `evidence` (catalog `evidence`, beside a block that failed to draw or
+ * not), anything else, or `nothing` yet.
+ */
+function holds(children: readonly UiNode[]): "nothing" | "evidence" | "other" {
+  const drawn = children.filter((child) => child.type !== "Error");
+  const kinds = new Set(drawn.map((child) => {
+    if (child.type === "Row" || child.type === "Stack" || child.type === "Grid") return holds(nodes(child.props.children));
+    // A block still loading its file is already the block it will be.
+    const type = child.type === "Loading" ? child.props.component : child.type;
+    return type !== null && componentSpec(type)?.evidence === true ? "evidence" : "other";
+  }));
+  if (kinds.has("other")) return "other";
+  if (kinds.has("evidence")) return "evidence";
+  return drawn.length < children.length ? "other" : "nothing";
 }
 
 const SECTION_TITLE = "text-sm font-medium leading-5 text-foreground";
 
 /**
- * A disclosure: closed unless `open`; its body mounts on first open and glides
- * open and shut. Around only evidence it folds nothing: the title is a plain
- * heading over the open content, because a finished reply shows its proof.
+ * A fold, or around only evidence a plain heading over the open content,
+ * because a finished reply shows its proof. Nothing until it is known which:
+ * a title drawn as one would shift into the other.
  */
 export function Details({ props }: { props: Props }) {
-  const id = useId();
   const children = nodes(props.children);
-  const section = onlyEvidence(children);
-  const requested = props.open === true;
-  const [open, setOpen] = useState(requested || section);
+  const held = holds(children);
+  // Prose streaming in after the evidence makes this a fold: it starts open, so nothing on screen goes.
+  const [shown, setShown] = useState(false);
+  if (held === "evidence" && !shown) setShown(true);
+  if (held === "nothing") return null;
+  const title = text(props.title);
+  if (held === "evidence") return <Section title={title}>{children}</Section>;
+  return <Fold title={title} requested={props.open === true} shown={shown}>{children}</Fold>;
+}
+
+function Section({ title, children }: { title: string; children: readonly UiNode[] }) {
+  const id = useId();
+  return (
+    <section aria-labelledby={id} className="flex min-w-0 flex-col gap-2 not-first:pt-2">
+      {/* BB themes may balance Markdown headings, overriding truncate. */}
+      <h4 id={id} title={title} className={cn("m-0 min-w-0 truncate text-nowrap!", SECTION_TITLE)}>
+        {title}
+      </h4>
+      <div className="flex min-w-0 flex-col gap-3">
+        <SectionTitleContext value>
+          <RenderNodes nodes={children} />
+        </SectionTitleContext>
+      </div>
+    </section>
+  );
+}
+
+/** Closed unless `requested` or already `shown`; its body mounts on first open and glides open and shut. */
+function Fold({ title, requested, shown, children }: { title: string; requested: boolean; shown: boolean; children: readonly UiNode[] }) {
+  const id = useId();
+  const [open, setOpen] = useState(requested || shown);
   // A streamed or re-evaluated `open` wins over the last click.
   const [lastRequested, setLastRequested] = useState(requested);
   if (requested !== lastRequested) {
     setLastRequested(requested);
     setOpen(requested);
   }
-  // Prose streaming in after the evidence makes this a fold again: it stays open, so nothing on screen goes.
-  if (section && !open) setOpen(true);
   const [mounted, setMounted] = useState(open);
   if (open && !mounted) setMounted(true);
   const { outer, inner } = useSmoothHeight<HTMLDivElement, HTMLDivElement>();
-  // Until the first child arrives it is neither: a title drawn as one would shift into the other.
-  if (children.length === 0) return null;
   return (
     <Collapsible open={open} onOpenChange={setOpen} asChild>
-    <div ref={outer} className={cn("min-w-0", section && "not-first:pt-2", SMOOTH_HEIGHT_CLASS)}>
+    <div ref={outer} className={cn("min-w-0", SMOOTH_HEIGHT_CLASS)}>
       <div ref={inner} className="flex min-w-0 flex-col">
-        {section ? (
-          // BB themes may balance Markdown headings, overriding truncate.
-          <h4 id={`${id}-summary`} title={text(props.title)} className={cn("m-0 min-w-0 truncate text-nowrap!", SECTION_TITLE)}>
-            {text(props.title)}
-          </h4>
-        ) : (
-          <CollapsibleTrigger
-            id={`${id}-summary`}
-            className={cn("group flex w-full min-w-0 cursor-pointer items-start gap-1 rounded-sm text-left max-md:min-h-11 pointer-coarse:min-h-11 touch-manipulation max-md:items-center pointer-coarse:items-center focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring", SECTION_TITLE)}
-          >
-            <Icon
-              name="ChevronRight"
-              aria-hidden
-              className={cn(
-                "mt-[3px] size-3.5 shrink-0 text-muted-foreground transition-transform duration-200 group-hover:text-foreground motion-reduce:transition-none",
-                open && "rotate-90",
-              )}
-            />
-            <span className="min-w-0 flex-1 truncate" title={text(props.title)}>
-              {text(props.title)}
-            </span>
-          </CollapsibleTrigger>
-        )}
+        <CollapsibleTrigger
+          id={`${id}-summary`}
+          className={cn("group flex w-full min-w-0 cursor-pointer items-start gap-1 rounded-sm text-left max-md:min-h-11 pointer-coarse:min-h-11 touch-manipulation max-md:items-center pointer-coarse:items-center focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring", SECTION_TITLE)}
+        >
+          <Icon
+            name="ChevronRight"
+            aria-hidden
+            className={cn(
+              "mt-[3px] size-3.5 shrink-0 text-muted-foreground transition-transform duration-200 group-hover:text-foreground motion-reduce:transition-none",
+              open && "rotate-90",
+            )}
+          />
+          <span className="min-w-0 flex-1 truncate" title={title}>
+            {title}
+          </span>
+        </CollapsibleTrigger>
         {/* Kept mounted once opened (forceMount), so a closed body keeps its state; hidden while closed. */}
         <CollapsibleContent
           forceMount
           role="region"
           aria-labelledby={`${id}-summary`}
-          className={cn("min-w-0 flex-col gap-3", section ? "pt-2" : "pl-[18px] pt-3", open ? "flex" : "hidden")}
+          className={cn("min-w-0 flex-col gap-3 pl-[18px] pt-3", open ? "flex" : "hidden")}
         >
-          <SectionTitleContext value={section}>{mounted ? <RenderNodes nodes={children} /> : null}</SectionTitleContext>
+          {mounted ? <RenderNodes nodes={children} /> : null}
         </CollapsibleContent>
       </div>
     </div>

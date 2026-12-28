@@ -134,7 +134,7 @@ const SURFACE = "relative flex min-w-0 justify-center overflow-hidden rounded-lg
 /** A picture the browser decoded (or couldn't), with its natural size when it has one. */
 type Decoded = { readonly url: string; readonly ok: boolean; readonly size: ImageSize | null };
 
-/** One picture; pressing it opens it in bb's lightbox, where a file can also be opened in bb. */
+/** One picture; pressing it opens it in bb's lightbox. */
 export function Image({ props }: { props: Props }) {
   const src = text(props.src).trim();
   const alt = optionalText(props.alt)?.trim() ?? "";

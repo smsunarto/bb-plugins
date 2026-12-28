@@ -81,6 +81,8 @@ function flattenLabel(
 
 /** `svg` (on the page, `size` in its own units) as a PNG data URL on `background`, and where on screen that picture is. */
 export async function diagramPicture(svg: SVGSVGElement, size: Size, background: string) {
+  const drawn = svg.getBoundingClientRect();
+  if (!(size.width > 0 && size.height > 0 && drawn.width > 0)) throw new Error("it has no size");
   const canvas = document.createElement("canvas");
   const context = canvas.getContext("2d");
   if (context === null) throw new Error("no canvas");
@@ -107,11 +109,16 @@ export async function diagramPicture(svg: SVGSVGElement, size: Size, background:
   context.fillStyle = background;
   context.fillRect(0, 0, canvas.width, canvas.height);
   context.drawImage(image, MARGIN * scale, MARGIN * scale, size.width * scale, size.height * scale);
-  const drawn = svg.getBoundingClientRect();
   const margin = (MARGIN * drawn.width) / size.width;
-  return {
+  const picture = {
     src: canvas.toDataURL("image/png"),
     size: { width: canvas.width, height: canvas.height },
+  };
+  // iOS keeps a canvas's pixels until it is collected, and allows only so many.
+  canvas.width = 0;
+  canvas.height = 0;
+  return {
+    ...picture,
     from: {
       x: drawn.x - margin,
       y: drawn.y - margin,

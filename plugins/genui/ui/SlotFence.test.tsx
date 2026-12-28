@@ -7,7 +7,13 @@ import type * as PluginSdkApp from "@get-bb/plugin-sdk/app";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ExperimentalCodeFenceRendererProps, PluginSettingsState } from "@get-bb/plugin-sdk/app";
 import { answerPullRequestReviewAvailability, takePullRequestReviews, type PullRequestReviewRequest } from "@bb-plugins/review-request";
+import { styles } from "../../../packages/ui/src/styles";
 import { SlotFence } from "./SlotFence";
+
+// Before motion.ts reads it: heights glide where `height: auto` interpolates.
+vi.hoisted(() => {
+  CSS.supports = (property: string) => property === "interpolate-size";
+});
 
 /** The plugin's settings as BB serves them: a store its subscribers re-render from, like BB's query. */
 const settings = vi.hoisted(() => {
@@ -173,7 +179,7 @@ describe("Handoff", () => {
 describe("Details around a reply's evidence", () => {
   renderedBlocks();
   const CHECK = 'Acceptance([{name: "Unit tests", status: "passed"}])';
-  const fold = () => container.querySelector("button[aria-expanded]");
+  const fold = () => within(container).queryByRole("button", { name: "Proof" });
 
   it.each([
     ["checks", CHECK],
@@ -207,10 +213,40 @@ describe("Details around a reply's evidence", () => {
     // Neither a heading nor a fold until it is known which.
     expect(container.textContent).not.toContain("Proof");
     render("ui", "streaming", `${start}${CHECK},`);
-    expect(fold()?.textContent).toContain("Unit tests");
-    render("ui", "closed", `${start}${CHECK}, Text("And a note")])])`);
-    expect(within(container).getByRole("button", { name: "Proof" }).getAttribute("aria-expanded")).toBe("true");
+    expect(within(container).getByRole("heading", { name: "Proof" })).toBeTruthy();
+    expect(fold()).toBeNull();
     expect(container.textContent).toContain("Unit tests");
+    render("ui", "closed", `${start}${CHECK}, Text("And a note")])])`);
+    expect(fold()?.getAttribute("aria-expanded")).toBe("true");
+    expect(container.textContent).toContain("Unit tests");
+  });
+
+  it.each(["Row", "Stack", "Grid"])("shows nothing around a %s that is still empty, then never a fold", (layout) => {
+    const source = `Card("Fixes", [Details("Proof", [${layout}([Image("a.png")]), ${layout}([${CHECK}])])])`;
+    rpc.call.mockReturnValue(new Promise(() => {}));
+    let shown = false;
+    for (let end = source.indexOf("Details"); end < source.length; end++) {
+      render("ui", "streaming", source.slice(0, end));
+      expect(fold()).toBeNull();
+      const heading = within(container).queryByRole("heading", { name: "Proof" }) !== null;
+      if (heading) expect(source.slice(0, end)).toContain("Image(");
+      expect(heading || !shown).toBe(true);
+      shown = heading;
+    }
+    expect(shown).toBe(true);
+  });
+
+  it("glides a fold that streamed in, and leaves a plain heading alone", () => {
+    const observed: Element[] = [];
+    vi.stubGlobal("ResizeObserver", class { observe(target: Element) { observed.push(target); } unobserve() {} disconnect() {} });
+    const watched = (title: string) => observed.some((box) => box.firstElementChild?.matches(title));
+    render("ui", "streaming", 'Details("Proof", [');
+    render("ui", "streaming", 'Details("Proof", [Text("Long output"),');
+    expect(watched("button[aria-expanded]")).toBe(true);
+    act(() => root.render(null));
+    render("ui", "closed", 'Details("Proof", [Video("a.mp4")])');
+    expect(within(container).getByRole("heading", { name: "Proof" })).toBeTruthy();
+    expect(watched("h4")).toBe(false);
   });
 });
 
@@ -229,7 +265,13 @@ describe("long evidence lists", () => {
     render("ui", "closed", `Acceptance([${list}])`);
     const collapsed = [...first, "Check 9", "Check 12", "Check 20"];
     expect(rows()).toEqual(collapsed);
+    const control = within(container).getByRole("button", { name: "Show all 40 checks" });
+    const atRest = control.className;
     press("Show all 40 checks");
+    // It looks the same open: the kit's ghost button would stay filled, like a stuck selection.
+    expect(control.getAttribute("aria-expanded")).toBe("true");
+    expect(control.className).toBe(atRest);
+    expect(control.className.split(" ")).not.toContain(styles.ghost);
     // Opening only appends: what was on screen stays where it was.
     expect(rows().slice(0, collapsed.length)).toEqual(collapsed);
     expect(new Set(rows()).size).toBe(40);
@@ -331,6 +373,29 @@ describe("a half-written block", () => {
     render("ui", status, status === "closed" ? `${half}])` : half);
     expect(container.textContent).toContain("Safari");
     expect(container.textContent).toContain("1 not tested");
+  });
+
+  it("draws nothing for checks before the first is complete, and says so of a finished empty list", () => {
+    const source = 'Acceptance([{name: "Unit tests", status: "passed"}])';
+    for (let end = "Acceptance(".length; end < source.length; end++) {
+      render("ui", "streaming", source.slice(0, end));
+      expect(["", "AcceptanceDone: 1 criterion provenUnit testsPassed"]).toContain(container.querySelector("section")?.textContent ?? "");
+      expect(container.textContent).not.toContain("No criteri");
+    }
+    render("ui", "closed", "Acceptance([])");
+    expect(container.textContent).toContain("No criteria yet.");
+  });
+
+  it("keeps every finished step of a Handoff while the rest streams in", () => {
+    const source = `Handoff("Add export", tried: [{text: "Plan"}, {text: "Build", status: "failed"}, {text: "Ship"}], actions: [Button("Open it", OpenUrl("https://example.com")), Button("Hold")])`;
+    let before: string[] = [];
+    for (let end = source.indexOf("tried"); end <= source.length; end++) {
+      render("ui", end === source.length ? "closed" : "streaming", source.slice(0, end));
+      const steps = [...container.querySelectorAll('ul[aria-label="Steps"] > li')].map((step) => step.textContent!);
+      expect(steps.slice(0, before.length)).toEqual(before);
+      before = steps;
+    }
+    expect(before).toEqual(["DonePlan", "FailedBuild", "DoneShip"]);
   });
 
   it("shows no status or button of a Handoff before it is known, then puts both in their place", () => {

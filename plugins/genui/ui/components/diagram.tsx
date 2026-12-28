@@ -110,17 +110,18 @@ const PART_BUTTONS = "(width < 48rem), (pointer: coarse)";
  * then own keyboard focus and accessible names. Tapping the drawing still
  * selects the same part, without a second focus stop for each node. */
 function PartButtons({
-  parts, labels, selected, panelId, toggle,
+  parts, labels, selected, panelId, toggle, className,
 }: {
   parts: readonly DiagramDetail[];
   labels: Readonly<Record<string, string>>;
   selected: string | null;
   panelId: string;
   toggle: (key: string) => void;
+  className?: string;
 }) {
   if (parts.length === 0) return null;
   return (
-    <div className="flex min-w-0 shrink-0 flex-wrap gap-2 pt-3 max-md:flex-nowrap max-md:overflow-x-auto pointer-coarse:flex-nowrap pointer-coarse:overflow-x-auto overscroll-x-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+    <div className={cn("flex min-w-0 shrink-0 flex-wrap gap-2 pt-3 max-md:flex-nowrap max-md:overflow-x-auto pointer-coarse:flex-nowrap pointer-coarse:overflow-x-auto overscroll-x-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden", className)}>
       {parts.map(({ key }) => (
         <button
           key={key}
@@ -389,7 +390,7 @@ export function DiagramViewer({
       }
     >
       <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
-        {buttons ? <PartButtons parts={list} labels={labels} selected={selected} panelId={popupId} toggle={pick} /> : null}
+        {buttons ? <PartButtons parts={list} labels={labels} selected={selected} panelId={popupId} toggle={pick} className="px-3" /> : null}
         <ZoomPane content={size} onBackdropTap={() => setSelected(null)}>
           {/* Delegated: the nodes live in the copied SVG, which React does not render. */}
           <div

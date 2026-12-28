@@ -143,6 +143,25 @@ it("OptionCards: pressing the picture opens it, pressing the card picks it", () 
   expect(lightbox()).toHaveLength(0);
 });
 
+it("OptionCards: a picture that can't be drawn opens nothing, so a press there picks the option", () => {
+  const options = [
+    { value: "sky", title: "Sky", detail: null, image: "sky.png" },
+    { value: "hill", title: "Hill", detail: null, image: "hill.png" },
+  ];
+  const page = show(
+    <OptionCards
+      props={{ value: { name: "mood", value: "sky" }, options, label: null } as never}
+    />,
+  );
+  fireEvent.error(page.container.querySelectorAll("img")[1]!);
+  expect(inline(page)).toEqual(["radio", "View Sky full size", "radio"]);
+  fireEvent.click(page.getByText("Image unavailable"));
+  expect(setValue).toHaveBeenCalledWith("mood", "hill");
+  // Nor does the viewer step to it from another option's.
+  fireEvent.click(page.getByRole("button", { name: "View Sky full size" }));
+  expect(screen.getByTestId("status").textContent).toBe("");
+});
+
 it.each(["A clip", null])(
   "Video: the poster's one button is under the player (caption %s)",
   async (caption) => {

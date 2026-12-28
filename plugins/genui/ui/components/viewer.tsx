@@ -527,8 +527,8 @@ export function usePanZoom(surface: HTMLElement | null, options: PanZoomOptions)
 
 const ZOOM_STEP = 1.5;
 
-/** The zoom bar's buttons: a size down from the top bar's. */
-const ZOOM_BUTTON = "size-9";
+/** The zoom bar's buttons: a size down from the top bar's, except under a finger. */
+const ZOOM_BUTTON = "size-9 max-md:size-11 pointer-coarse:size-11";
 
 /** A round icon control in the viewer's bars. */
 const VIEWER_BUTTON = "size-11 rounded-full bg-surface-recessed text-foreground hover:bg-state-hover [&_[data-icon-root]]:size-4 [&_svg]:size-4";
@@ -644,7 +644,8 @@ export function FullScreen({
   const bounds = usePaneBounds(anchor, true);
 
   useLayoutEffect(() => {
-    close.current?.focus();
+    // Not the close button: focus would open its tooltip, which takes the first Escape.
+    dialog.current?.focus();
     const root = document.documentElement;
     const overflow = root.style.overflow;
     root.style.overflow = "hidden";
@@ -657,7 +658,7 @@ export function FullScreen({
       const { target } = event;
       if (!(target instanceof Element) || dialog.current === null || dialog.current.contains(target)) return;
       const over = (dialog.current.compareDocumentPosition(target) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
-      if (!over || target.closest('[role="dialog"]') === null) close.current?.focus();
+      if (!over || target.closest('[role="dialog"]') === null) dialog.current.focus();
     };
     document.addEventListener("focusin", keep);
     return () => {
@@ -700,7 +701,7 @@ export function FullScreen({
       const focusable = [...(dialog.current?.querySelectorAll<HTMLElement>("button:not(:disabled), a[href], [tabindex='0']") ?? [])];
       const first = focusable[0];
       const last = focusable[focusable.length - 1];
-      if (event.shiftKey && document.activeElement === first) {
+      if (event.shiftKey && (document.activeElement === first || document.activeElement === dialog.current)) {
         event.preventDefault();
         last?.focus();
       } else if (!event.shiftKey && document.activeElement === last) {

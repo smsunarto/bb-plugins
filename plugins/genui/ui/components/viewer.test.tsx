@@ -103,6 +103,18 @@ describe("FullScreen and what opens over it", () => {
     }
   });
 
+  it("closes on the first Escape: no control has focus, so no tooltip is open to take it", () => {
+    host = split(1);
+    const onClose = vi.fn();
+    const view = open(onClose);
+    expect(document.activeElement).toBe(view);
+    expect(document.querySelector('[role="tooltip"]')).toBeNull();
+    act(() => void view.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));
+    expect(onClose).toHaveBeenCalledOnce();
+    act(() => void view.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", shiftKey: true, bubbles: true, cancelable: true })));
+    expect(document.activeElement?.getAttribute("aria-label")).toBe("Close");
+  });
+
   it("keeps focus from the page, but not from a dialog opened over it", () => {
     host = split(1);
     const behind = document.body.appendChild(document.createElement("button"));

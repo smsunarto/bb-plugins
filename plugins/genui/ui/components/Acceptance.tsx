@@ -245,7 +245,7 @@ function Heading({ report, verdict, inCard }: { report: AcceptanceReport; verdic
         {verdict.parts.length > 0 ? (
           <p className="m-0 flex flex-wrap gap-x-4 gap-y-1 text-xs leading-5 text-muted-foreground @max-md:gap-x-3">
             {STATUS_ORDER.filter((status) => status !== "passed" && verdict.counts[status] > 0).map((status) => (
-              <span key={status} className="flex items-center gap-1 tabular-nums">
+              <span key={status} className="flex items-center gap-1 whitespace-nowrap tabular-nums">
                 <StatusMark check={{ status, notApplicable: false }} className="size-3" />
                 <span>
                   <span className={cn("font-medium", STATUS_INK[status])}>{formatNumber(verdict.counts[status])}</span> <span className={cn(terse && "@max-md:sr-only")}>{COUNT_WORD[status]}</span>
@@ -898,6 +898,7 @@ export function Acceptance({ props }: { props: Props }) {
   const verdict = acceptanceVerdict(data);
   const label = data.title ?? "Acceptance";
   if (data.criteria.length === 0) {
+    if (halfWritten) return null;
     return (
       <Frame label={label}>
         <div className="flex min-w-0 flex-col gap-1">

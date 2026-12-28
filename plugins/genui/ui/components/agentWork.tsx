@@ -185,29 +185,35 @@ const HANDOFF_MARK: Record<HandoffStatus, Mark> = {
   in_progress: "begun",
 };
 
+/** Without a last step still being written, which reads as done until its status arrives. Whatever follows the steps finishes it. */
+function withoutOpenStep(props: Props): Props {
+  if ([props.stopped, props.questions, props.actions].some((later) => later !== undefined))
+    return props;
+  const steps = listOf(props.tried);
+  const last = fieldsOf(steps.at(-1));
+  return last === null || optionalText(last.status) !== null
+    ? props
+    : { ...props, tried: steps.slice(0, -1) };
+}
+
 /**
  * Laid out like a Linear issue: a title line (status, what was asked, the main
  * action), then only what exists of the steps, where it stopped and what is
  * open. No frame, and no name for what the line itself says.
  */
 export function Handoff({ props }: { props: Props }) {
-  const read = useMemo(() => readHandoff(props), [props]);
-  const rise = useEntrance<HTMLElement>(BLOCK);
   const halfWritten = useContext(HalfWrittenContext);
+  const read = useMemo(
+    () => readHandoff(halfWritten ? withoutOpenStep(props) : props),
+    [props, halfWritten],
+  );
+  const rise = useEntrance<HTMLElement>(BLOCK);
   const openCalls = useContext(OpenCallsContext);
   if (!read.ok) return <ErrorLine message={read.error} />;
-  const { asked, status, stopped, questions } = read.value;
+  const { asked, status, tried, stopped, questions } = read.value;
   // Without a status yet it would read as done; a Button takes its place once it says whether it is primary.
   const undecided = halfWritten && optionalText(props.status) === null;
   const actions = nodes(props.actions).filter((action) => !isHalfWritten(openCalls, action));
-  const lastTry = fieldsOf(listOf(props.tried).at(-1));
-  const trying =
-    halfWritten &&
-    stopped === null &&
-    questions.length + actions.length === 0 &&
-    lastTry !== null &&
-    optionalText(lastTry.status) === null;
-  const tried = trying ? read.value.tried.slice(0, -1) : read.value.tried;
   // The one Button that opens or runs something goes on the title line. Buttons that
   // answer stay together at the end, under the question they answer.
   const main = actions.find(isMainAction);
@@ -237,13 +243,16 @@ export function Handoff({ props }: { props: Props }) {
             <ToolText text={asked} />
           </h3>
           <span
-            aria-hidden
             className={cn(
               "shrink-0 whitespace-nowrap text-xs leading-6 tabular-nums text-muted-foreground",
               undecided && "invisible",
             )}
           >
-            <span className={cn("font-medium", TONE_TEXT[MARK[HANDOFF_MARK[status]].tone])}>
+            {/* The icon has said it. */}
+            <span
+              aria-hidden
+              className={cn("font-medium", TONE_TEXT[MARK[HANDOFF_MARK[status]].tone])}
+            >
               {HANDOFF_LABEL[status]}
             </span>
             {status === "done" || tried.length === 0 ? null : (

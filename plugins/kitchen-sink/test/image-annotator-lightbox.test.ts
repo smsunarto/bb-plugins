@@ -399,3 +399,30 @@ test("the registered content script opens the annotator from the lightbox and fr
   expect(buttons()).toHaveLength(0);
   expect(document.querySelectorAll("style[data-ks-annotate-style]")).toHaveLength(0);
 });
+
+test("a view announced twice is watched once, and not at all once the annotator is gone", () => {
+  // Built before the annotator mounts, so only the announcements below reach it.
+  const { dialog, close } = diagramView();
+  const controller = new window.AbortController();
+  const dispose = mountLightboxAnnotate(document, controller.signal, availability(), () => {});
+  const { signal } = new window.AbortController();
+  const watching: (AbortSignal | undefined)[] = [];
+  const add = signal.addEventListener.bind(signal);
+  signal.addEventListener = (type: string, listener: never, options?: AddEventListenerOptions) => {
+    watching.push(options?.signal);
+    add(type, listener, options);
+  };
+  const announce = () =>
+    window.dispatchEvent(
+      new window.CustomEvent(ANNOTATE_VIEWER_EVENT, {
+        detail: { dialog, close, signal, picture: async () => null },
+      }),
+    );
+  announce();
+  announce();
+  expect(buttons()).toHaveLength(1);
+  expect(watching).toHaveLength(1);
+  expect(watching[0]?.aborted).toBe(false);
+  dispose();
+  expect(watching[0]?.aborted).toBe(true);
+});

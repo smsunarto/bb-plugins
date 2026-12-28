@@ -526,7 +526,8 @@ export function ShowAll({
         ref={button}
         aria-expanded={open}
         type="button"
-        variant="ghost"
+        // Not ghost, which stays filled while expanded and would read as a stuck selection.
+        variant="plain"
         size="sm"
         onClick={() => {
           const control = button.current;
@@ -538,7 +539,7 @@ export function ShowAll({
           /* workaround:genui/show-all-at-end end */
           onClick();
         }}
-        className="h-auto w-full gap-1 rounded-none border-0 py-2 font-normal text-muted-foreground max-md:min-h-11 pointer-coarse:min-h-11"
+        className="h-auto w-full gap-1 rounded-none border-0 py-2 font-normal text-muted-foreground hover:bg-state-hover max-md:min-h-11 pointer-coarse:min-h-11"
       >
         {open ? "Show fewer" : `Show all ${formatNumber(count)} ${noun}`}
         <Icon name="ChevronDown" aria-hidden className={cn(open && "rotate-180")} />
