@@ -5,7 +5,16 @@ import { join } from "node:path";
 import type { CatalogChange, CatalogListing, ChangeResult } from "../catalog/contract.ts";
 import { editableText, linksInto, pathError } from "../catalog/edit-rules.ts";
 import { readOnlyRefusal } from "../shared/block.ts";
-import { compose, rulesSchema, type Rule, type RulesState, type Session } from "../shared/rules.ts";
+import {
+  compose,
+  rulesSchema,
+  sameRule,
+  withoutTarget,
+  type Rule,
+  type RuleChange,
+  type RulesState,
+  type Session,
+} from "../shared/rules.ts";
 import {
   deleteSyncFileAndPrune,
   ensureSourceFolders,
@@ -33,6 +42,7 @@ import {
   readSkillFileBuffers,
   TrashStore,
   type LoadedDoc,
+  type UnreadableRule,
   type LoadedSkill,
   type SourceLogger,
   type TrashMeta,
@@ -267,6 +277,7 @@ class FileSourceStore {
   /** Rule IDs that parsed validly on the last load; unparseable rule files are never auto-deleted. */
   private validRuleIds = new Set<string>();
   private loadedConflicts: string[] = [];
+  private unreadableRules: UnreadableRule[] = [];
   private deleted: TrashMeta[] = [];
 
   private readonly sessions = new Map<string, Session>();
@@ -575,7 +586,11 @@ class FileSourceStore {
       this.caches.docCache,
       this.bb.log,
     );
-    const { rules: nextRules, validRuleIds: nextValidRuleIds } = await loadRules(
+    const {
+      rules: nextRules,
+      validRuleIds: nextValidRuleIds,
+      unreadable: nextUnreadable,
+    } = await loadRules(
       this.sourceDir,
       rulePaths,
       walked.manifest,
@@ -597,8 +612,18 @@ class FileSourceStore {
       ? nextRulesHash !== this.persistedRulesHash
       : nextRulesJson !== JSON.stringify(this.loadedRules);
     const catalogChanged = hasCatalogChanged(
-      { docs: this.loadedDocs, skills: this.loadedSkills, conflicts: this.loadedConflicts },
-      { docs: nextDocs, skills: nextSkills, conflicts: nextConflicts },
+      {
+        docs: this.loadedDocs,
+        skills: this.loadedSkills,
+        conflicts: this.loadedConflicts,
+        unreadable: this.unreadableRules,
+      },
+      {
+        docs: nextDocs,
+        skills: nextSkills,
+        conflicts: nextConflicts,
+        unreadable: nextUnreadable,
+      },
       trashChanged,
     );
 
@@ -608,6 +633,7 @@ class FileSourceStore {
     this.loadedRules = nextRules;
     this.validRuleIds = nextValidRuleIds;
     this.loadedConflicts = nextConflicts;
+    this.unreadableRules = nextUnreadable;
     this.deleted = nextTrash;
 
     if (catalogChanged) this.currentRevision++;
@@ -687,6 +713,7 @@ class FileSourceStore {
       tmpDir: this.tmpDir,
       getRevision: () => this.currentRevision,
       getDocs: () => this.loadedDocs,
+      getRules: () => this.loadedRules,
       getSkills: () => this.loadedSkills,
       getDeleted: () => this.deleted,
       enabledSkillNames: () => this.enabledSkillNames(),
@@ -801,6 +828,7 @@ class FileSourceStore {
       revision: this.currentRevision,
       sourcePath: this.sourceDir,
       conflicts: [...this.loadedConflicts],
+      unreadable: this.unreadableRules,
       docs: this.loadedDocs.map((d) => ({
         id: d.id,
         name: d.name,
@@ -820,7 +848,7 @@ class FileSourceStore {
           text: f.text,
         })),
       })),
-      deleted: this.deleted.map((d) => ({ kind: d.kind, key: d.key, name: d.name, at: d.at })),
+      deleted: this.deleted.map(({ fileName: _fileName, ...entry }) => entry),
     };
   }
 
@@ -868,6 +896,64 @@ class FileSourceStore {
       await this.writeRulesUnlocked(nextRules);
       await this.commitLocal({ rules: true });
       return { ...this.rulesState(), saved: true };
+    });
+  }
+
+  /** Saves or deletes one rule. Another rule's edit never conflicts with it. */
+  changeRule(change: RuleChange): Promise<RulesState & { outcome: "saved" | "conflict" }> {
+    return this.withLock(async () => {
+      this.assertSourceWritable();
+      await this.reloadUnlocked("disk");
+      const id = change.op === "save" ? change.rule.id : change.previous.id;
+      const stored = this.loadedRules.find((rule) => rule.id === id);
+      const same =
+        change.previous === null
+          ? stored === undefined
+          : stored !== undefined && sameRule(stored, change.previous);
+      if (!same) return { ...this.rulesState(), outcome: "conflict" as const };
+      if (change.op === "delete") {
+        await this.trashRule(change.previous);
+        await this.writeRulesUnlocked(this.loadedRules.filter((rule) => rule.id !== id));
+      } else {
+        await this.writeRulesUnlocked(
+          stored === undefined
+            ? [...this.loadedRules, change.rule]
+            : this.loadedRules.map((rule) => (rule.id === id ? change.rule : rule)),
+        );
+      }
+      await this.commitLocal({ rules: true, catalog: change.op === "delete" });
+      return { ...this.rulesState(), outcome: "saved" as const };
+    });
+  }
+
+  /**
+   * Takes a removed machine or project out of every rule. A rule that named only that target
+   * moves to Recently deleted with `reason`. Returns the names of the rules it deleted.
+   */
+  removeTarget(key: "hosts" | "projects", id: string, reason: string): Promise<string[]> {
+    return this.withLock(async () => {
+      if (this.blockedReason !== null) return [];
+      await this.reloadUnlocked("disk");
+      const { kept, dropped } = withoutTarget(this.loadedRules, key, id);
+      if (dropped.length === 0 && kept.every((rule, i) => rule === this.loadedRules[i])) return [];
+      for (const rule of dropped) await this.trashRule(rule, reason);
+      await this.writeRulesUnlocked(kept);
+      await this.commitLocal({ rules: true, catalog: dropped.length > 0 });
+      return dropped.map((rule) => rule.name || "Untitled rule");
+    });
+  }
+
+  private async trashRule(rule: Rule, reason?: string): Promise<void> {
+    const order = this.loadedRules.findIndex((entry) => entry.id === rule.id);
+    await this.trash.write({
+      kind: "rule",
+      key: rule.id,
+      name: rule.name || "Untitled rule",
+      at: Date.now(),
+      ...(reason === undefined ? {} : { reason }),
+      rawBase64: Buffer.from(serializeRuleFile(rule, Math.max(0, order)), "utf8").toString(
+        "base64",
+      ),
     });
   }
 
