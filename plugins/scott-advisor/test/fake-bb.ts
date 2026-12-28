@@ -10,6 +10,14 @@ import type { Advisor } from "../src/shared/contract.ts";
 
 type Thread = ReturnType<typeof makeThreadResponse> & { hasPendingInteraction: boolean };
 type Event = { type: string; data: Record<string, unknown> };
+/** A checkout. Every thread starts in `env_1`. One without `files` was deleted from its machine. */
+interface Checkout {
+  id: string;
+  hostId: string;
+  path: string | null;
+  status: "ready" | "destroyed";
+  files: readonly string[];
+}
 /** How a turn ends. `stopped` is the user's Stop, `interrupted` bb's own, such as a restart. */
 type End = { text: string } | { error: string } | "stopped" | "interrupted";
 
@@ -20,7 +28,21 @@ export async function start(sdk: Record<string, unknown> = {}) {
   const metadata = new Map<string, Record<string, unknown>>();
   const events = new Map<string, Event[]>();
   const outputs = new Map<string, string | null>();
+  const checkouts = new Map<string, Checkout>();
   let created = 0;
+
+  const addCheckout = (id: string, overrides: Partial<Checkout> = {}) => {
+    checkouts.set(id, {
+      id,
+      hostId: "host_1",
+      path: `/work/${id}`,
+      status: "ready",
+      files: ["README.md"],
+      ...overrides,
+    });
+    return id;
+  };
+  addCheckout("env_1");
 
   function add(overrides: Partial<Thread> = {}): Thread {
     created += 1;
@@ -59,9 +81,14 @@ export async function start(sdk: Record<string, unknown> = {}) {
       threads: {
         list: async (query: Parameters<typeof list>[0]) => list(query),
         get: async ({ threadId }: { threadId: string }) => ({ ...get(threadId) }),
-        spawn: async ({ pluginMetadata, ...request }: Partial<Thread> & { pluginMetadata: {} }) => {
+        spawn: async ({
+          pluginMetadata,
+          environment,
+          ...request
+        }: Partial<Thread> & { pluginMetadata: {}; environment: { environmentId: string } }) => {
           const { providerId, parentThreadId, parentNotifications, visibility } = request;
           const thread = add({
+            environmentId: environment.environmentId,
             providerId,
             parentThreadId,
             parentNotifications,
@@ -90,6 +117,13 @@ export async function start(sdk: Record<string, unknown> = {}) {
         updatePluginMetadata: async ({ threadId, set }: { threadId: string; set: object }) => {
           metadata.set(threadId, { ...metadata.get(threadId), ...set });
         },
+      },
+      environments: {
+        get: async ({ environmentId }: { environmentId: string }) => checkouts.get(environmentId),
+        paths: async ({ environmentId, limit }: { environmentId: string; limit: number }) => ({
+          paths: checkouts.get(environmentId)!.files.slice(0, limit),
+          truncated: false,
+        }),
       },
       plugins: { callRpc: async () => ({ kind: "unavailable" }) },
       ...sdk,
@@ -124,6 +158,7 @@ export async function start(sdk: Record<string, unknown> = {}) {
   return {
     harness,
     add,
+    addCheckout,
     get,
     record,
     calls,

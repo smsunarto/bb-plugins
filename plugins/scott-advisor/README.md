@@ -2,9 +2,10 @@
 
 Gives agents an `advisor` tool, modelled on the one built into Claude Code. An agent calls it before it commits to an approach, when it is stuck, and before it declares a task done. A second model then reads the agent's whole thread and answers with advice, or with `Approved`.
 
-- **The advisor is a bb thread:** a hidden child of the agent's thread, in the same checkout and with the same permission mode. It reads the transcript with `bb thread log`, and may read code and run checks.
+- **The advisor is a bb thread:** a hidden child of the agent's thread, started in its checkout and with its permission mode. It reads the transcript with `bb thread log`, and may read code and run checks.
 - **It is told not to edit.** That is an instruction, not a lock: with full access it could.
-- **Each thread keeps one advisor.** Later calls go to the same advisor thread, which reads what was added since. A different provider or checkout starts a new one.
+- **Each thread keeps one advisor.** Later calls go to the same advisor thread, which reads what was added since. When the agent moves to another checkout, the advisor is told where, and works there too.
+- **A new advisor thread starts** when you pick a model from another provider, or when the agent moved to another machine or away from a checkout that has since been deleted.
 - **It stays out of the sidebar.** A banner above the thread's message box opens it in the side panel, where you can also write to it.
 
 ## While the advisor works

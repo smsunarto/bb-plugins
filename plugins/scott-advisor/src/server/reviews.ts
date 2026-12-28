@@ -97,16 +97,42 @@ export function createReviews(
   const store = (threadId: string, outcome: Outcome | null) =>
     bb.sdk.threads.updatePluginMetadata({ threadId, set: { outcome } });
 
+  /**
+   * The text that asks an advisor again, or null when it cannot go on. bb cannot move a thread, so
+   * the advisor of a caller that moved stays in its own checkout and is told where the caller works.
+   */
+  async function askingAgain(
+    caller: Thread,
+    advisor: Pick<Thread, "environmentId">,
+  ): Promise<string | null> {
+    const text = files.read("consult-again", { threadId: caller.id });
+    if (advisor.environmentId === caller.environmentId) return text;
+    if (advisor.environmentId === null || caller.environmentId === null) return null;
+    const [own, { hostId, path }] = await Promise.all([
+      bb.sdk.environments.get({ environmentId: advisor.environmentId }),
+      bb.sdk.environments.get({ environmentId: caller.environmentId }),
+    ]);
+    if (path === null || own.hostId !== hostId || own.status !== "ready") return null;
+    // Every turn in a deleted checkout fails, and bb lists one as empty.
+    const { paths } = await bb.sdk.environments.paths({
+      environmentId: own.id,
+      folders: "main",
+      includeDirectories: true,
+      includeFiles: true,
+      limit: 1,
+    });
+    return paths.length === 0 ? null : `${text}\n\n${files.read("moved", { path })}`;
+  }
+
   /** Sends a caller's request to its advisor, and returns the advisor's thread ID. */
   async function ask(caller: Thread, { serviceTier, ...model }: AdvisorModel): Promise<string> {
     const tier = serviceTier === undefined ? {} : { serviceTier };
     const parentNotifications = pauses(caller) ? "auto" : "off";
     const advisor = await find(caller.id);
-    // Another provider or checkout takes a new thread. The earlier advice is in the caller's own.
-    if (
-      advisor?.providerId !== model.providerId ||
-      advisor.environmentId !== caller.environmentId
-    ) {
+    const text =
+      advisor?.providerId === model.providerId ? await askingAgain(caller, advisor) : null;
+    // A new advisor finds the earlier advice in the caller's own thread.
+    if (advisor === null || text === null) {
       const { id } = await bb.sdk.threads.spawn({
         ...model,
         ...tier,
@@ -135,9 +161,7 @@ export function createReviews(
       model: model.model,
       reasoningLevel: model.reasoningLevel,
       ...tier,
-      input: [
-        { type: "text", text: files.read("consult-again", { threadId: caller.id }), mentions: [] },
-      ],
+      input: [{ type: "text", text, mentions: [] }],
     });
     return advisor.id;
   }

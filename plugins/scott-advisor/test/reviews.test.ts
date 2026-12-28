@@ -64,7 +64,7 @@ describe("a thread the user drives", () => {
     expect((await bb.view(caller.id))?.status).toEqual({ state: "reviewing" });
   });
 
-  test("gets a new advisor thread for another agent or checkout", async () => {
+  test("gets a new advisor thread when another agent is to advise it", async () => {
     const bb = await start();
     const caller = bb.add();
     await bb.consult(caller.id);
@@ -80,10 +80,41 @@ describe("a thread the user drives", () => {
       threadId: second!.id,
       status: { state: "reviewing" },
     });
-    await bb.finish(second!.id, { text: "Approved" });
-    bb.get(caller.id).environmentId = "env_2";
+  });
+
+  test("keeps its advisor when it moves, which is told the new checkout", async () => {
+    const bb = await start();
+    const caller = bb.add();
     await bb.consult(caller.id);
-    expect(bb.advisorsOf(caller.id)).toHaveLength(3);
+    const [advisor] = bb.advisorsOf(caller.id);
+    await bb.finish(advisor!.id, { text: "Approved" });
+    await bb.consult(caller.id);
+    await bb.finish(advisor!.id, { text: "Approved" });
+    bb.get(caller.id).environmentId = bb.addCheckout("env_2", { path: "/work/worktree" });
+    await bb.consult(caller.id);
+    expect(bb.advisorsOf(caller.id)).toHaveLength(1);
+    const [stayed, moved] = bb.calls("threads.send").map(({ input }) => JSON.stringify(input));
+    expect(stayed).not.toContain("/work/");
+    expect(moved).toContain("/work/worktree");
+  });
+
+  test.each([
+    ["moved to another machine", {}, { hostId: "host_2" }],
+    ["moved and left a checkout bb removed", { status: "destroyed" }, {}],
+    ["moved and left a deleted checkout", { files: [] }, {}],
+  ] as const)("gets a new advisor when it %s", async (_, from, to) => {
+    const bb = await start();
+    const caller = bb.add({ environmentId: bb.addCheckout("env_old") });
+    await bb.consult(caller.id);
+    await bb.finish(bb.advisorsOf(caller.id)[0]!.id, { text: "Approved" });
+    bb.addCheckout("env_old", from);
+    bb.get(caller.id).environmentId = bb.addCheckout("env_new", to);
+    await bb.consult(caller.id);
+    expect(bb.calls("threads.send")).toEqual([]);
+    expect(bb.advisorsOf(caller.id)).toEqual([
+      expect.objectContaining({ environmentId: "env_old" }),
+      expect.objectContaining({ environmentId: "env_new" }),
+    ]);
   });
 
   test("is woken by the plugin when the user stops the advisor", async () => {
