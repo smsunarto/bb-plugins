@@ -1,44 +1,42 @@
-/**
- * The window events other plugins use to open the annotator, so genui's own
- * image viewer can offer Annotate without importing kitchen-sink. genui keeps
- * a copy of these two names in `plugins/genui/ui/components/viewer.tsx`;
- * change both together.
- *
- * - `ANNOTATE_EVENT` (`CustomEvent<{ src: string; alt?: string }>`) opens the
- *   annotator on that image. The listener calls `preventDefault()` to accept it.
- * - `ANNOTATE_PROBE_EVENT` (cancelable `Event`) asks whether an annotator is
- *   listening and has a thread to send to: `dispatchEvent` returns false when so.
- */
-export const ANNOTATE_EVENT = "bb-plugins:annotate-image";
-export const ANNOTATE_PROBE_EVENT = "bb-plugins:annotate-image:probe";
+import type { Size } from "./model.ts";
+import type { Rect } from "./travel.ts";
 
 /**
- * Answer genui's probe and open requests on `window` until `signal` aborts,
- * while `available()` says there is a thread to send to.
+ * The window event by which a plugin's own full-screen view (genui's diagram
+ * viewer) offers its picture, so it gets the same Annotate button and `A`
+ * shortcut as bb's lightbox without importing kitchen-sink. genui sends it
+ * from `plugins/genui/ui/annotate.ts`; change both together.
  */
-export function listenForAnnotateRequests(
+export const ANNOTATE_VIEWER_EVENT = "bb-plugins:annotate-viewer";
+
+export interface AnnotatableViewer {
+  readonly dialog: HTMLElement;
+  /** Its close button: Annotate goes before it, in its style, and presses it once the picture is read. */
+  readonly close: HTMLButtonElement;
+  /** Aborted when the view closes. */
+  readonly signal: AbortSignal;
+  /** The whole picture as pixels (not SVG); null when it can't be read, which the view reports itself. */
+  readonly picture: () => Promise<{
+    readonly src: string;
+    readonly alt: string;
+    readonly size: Size;
+    /** Where the whole picture is on screen, so the editor grows from there. */
+    readonly from: Rect;
+  } | null>;
+}
+
+/** Hand each view announced on `window` to `decorate`, until `signal` aborts. */
+export function listenForViewers(
   view: Window,
   signal: AbortSignal,
-  available: () => boolean,
-  open: (image: { src: string; alt: string }) => void,
+  decorate: (viewer: AnnotatableViewer) => void,
 ): void {
   view.addEventListener(
-    ANNOTATE_PROBE_EVENT,
+    ANNOTATE_VIEWER_EVENT,
     (event) => {
-      if (available()) event.preventDefault();
-    },
-    { signal },
-  );
-  view.addEventListener(
-    ANNOTATE_EVENT,
-    (event) => {
-      const detail = (event as CustomEvent<unknown>).detail as {
-        src?: unknown;
-        alt?: unknown;
-      } | null;
-      if (typeof detail?.src !== "string" || detail.src.length === 0 || !available()) return;
-      event.preventDefault();
-      open({ src: detail.src, alt: typeof detail.alt === "string" ? detail.alt : "" });
+      const viewer = (event as CustomEvent<Partial<AnnotatableViewer> | null>).detail;
+      if (!viewer?.dialog || !viewer.close || !viewer.signal || !viewer.picture) return;
+      decorate(viewer as AnnotatableViewer);
     },
     { signal },
   );

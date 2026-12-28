@@ -1,4 +1,5 @@
-import { ExpandButton, useViewer } from "./viewer";
+import { IconButton } from "./iconButton";
+import { useViewer } from "./viewer";
 import { experimental_usePluginId } from "@get-bb/plugin-sdk/app";
 import { persistedStore } from "../reservedHeight";
 import { createElement, useEffect, useRef, useState, type CSSProperties } from "react";
@@ -9,6 +10,7 @@ import { useHeightHold, useImageUrl } from "./media";
 import { cannotPlay, copyVideo, isFilePath, UNPLAYABLE } from "./video-copy";
 import { fileName } from "../../core/compare";
 import { Button } from "@bb-plugins/ui/button";
+import { Icon } from "@bb-plugins/ui/icon";
 
 type Playback =
   | { status: "loading" }
@@ -117,7 +119,7 @@ function VideoFile({
     muted: boolean;
   } | null>(null);
   const image = useImageUrl(poster);
-  const { preview, viewer } = useViewer(
+  const { open, viewer } = useViewer(
     image.status === "ready"
       ? [{ url: image.url, alt: caption ? `${caption} poster` : "Video poster", caption: null }]
       : [],
@@ -244,16 +246,21 @@ function VideoFile({
           ),
         )
       )}
-      {image.status === "ready" && playback.status === "ready" ? (
-        <ExpandButton
-          label="View video poster"
-          onOpen={(button) => preview(0, button)}
-          className="right-2 top-2"
-        />
-      ) : null}
       {viewer}
-      {caption === null ? null : (
-        <figcaption className="text-xs text-muted-foreground">{caption}</figcaption>
+      {caption === null && image.status !== "ready" ? null : (
+        <figcaption className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
+          <span className="min-w-0 flex-1">{caption}</span>
+          {/* Under the player: pressing the poster plays the video, and the player's own controls fill its corners. */}
+          {image.status === "ready" ? (
+            <IconButton
+              label="View video poster"
+              onClick={(event) => open(0, event.currentTarget)}
+              className="shrink-0 max-md:size-11 pointer-coarse:size-11"
+            >
+              <Icon name="Eye" aria-hidden />
+            </IconButton>
+          ) : null}
+        </figcaption>
       )}
       {poster !== null && image.status === "failed" ? (
         <ErrorLine

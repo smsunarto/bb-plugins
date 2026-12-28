@@ -25,7 +25,7 @@ import { FieldValidationMessage, useFieldValidation } from "./fieldValidation";
 import { ActionHint, CAPTION, InMessageLine, SentLine, useClosedChoices } from "./inputs";
 import { useImageUrl, type ImageState } from "./media";
 import { reducedMotion, RISE, useEntrance } from "./motion";
-import { ExpandButton, useGroupPicture, ViewerGroup } from "./viewer";
+import { useGroupPicture, ViewerGroup } from "./viewer";
 import { keepTyping } from "../keepTyping";
 import { Button } from "@bb-plugins/ui/button";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
@@ -58,9 +58,11 @@ function useRovingRadios(pick: (index: number) => void) {
 
 // ── OptionCards ──────────────────────────────────────────────────────────────
 
+/** Whether the browser could draw the picture at `url`. */
+type Decoded = { readonly url: string; readonly ok: boolean };
+
 /** An option's picture, read like every image through the runtime (files and the https proxy). */
-function OptionPicture({ src, picture }: { src: string; picture: ImageState }) {
-  const [decoded, setDecoded] = useState<{ readonly url: string; readonly ok: boolean } | null>(null);
+function OptionPicture({ src, picture, decoded, setDecoded }: { src: string; picture: ImageState; decoded: Decoded | null; setDecoded: (decoded: Decoded) => void }) {
   const url = picture.status === "ready" ? picture.url : null;
   const result = url !== null && decoded?.url === url ? decoded : null;
   const failed = picture.status === "failed" ? picture.error : result?.ok === false ? `Couldn't load ${src}` : null;
@@ -82,7 +84,7 @@ function OptionPicture({ src, picture }: { src: string; picture: ImageState }) {
           onLoad={() => setDecoded({ url, ok: true })}
           onError={() => setDecoded({ url, ok: false })}
           className={cn(
-            "absolute inset-0 size-full object-cover hover:brightness-110 transition-opacity duration-300 motion-reduce:transition-none",
+            "absolute inset-0 size-full object-cover transition-opacity duration-300 motion-reduce:transition-none",
             result?.ok ? "opacity-100" : "opacity-0",
           )}
         />
@@ -101,6 +103,8 @@ function SelectionMark({ checked, multiple, onImage }: { checked: boolean; multi
         multiple ? "rounded-[5px]" : "rounded-full",
         checked ? "border-transparent bg-primary text-primary-foreground" : "border-border bg-background",
         onImage && "absolute right-2 top-2 shadow-[0_1px_3px_rgb(0_0_0/0.25)]",
+        // Over the picture's own button, so a press on the mark picks.
+        onImage && "z-10",
         onImage && !checked && "border-white/80 bg-black/20 backdrop-blur-sm",
       )}
     >
@@ -131,22 +135,23 @@ function OptionCard({
   const rise = useEntrance<HTMLDivElement>(RISE);
   const icon = option.icon === null ? null : resolveIconName(option.icon);
   const picture = useImageUrl(option.image);
+  const [decoded, setDecoded] = useState<Decoded | null>(null);
+  // Null for a picture that can't be read or drawn: there is nothing to open, so its place picks the option.
+  const url = picture.status !== "ready" || (decoded?.url === picture.url && !decoded.ok) ? null : picture.url;
   const view = useGroupPicture(
     order,
-    picture.status === "ready" ? { url: picture.url, alt: option.title, caption: option.detail === null ? option.title : `${option.title} · ${option.detail}` } : null,
+    url !== null ? { url, alt: option.title, caption: option.detail === null ? option.title : `${option.title} · ${option.detail}` } : null,
   );
   return (
-    // The tile is the option's radio, so the picture's own full-size button sits beside it, over its corner.
+    // The tile is the option's radio, so the picture is a button of its own over it: a press on the
+    // picture opens it, one on the text or the mark picks the option.
     <div ref={rise} className="relative flex min-w-0 flex-col">
       <button
         type="button"
         role={multiple ? "checkbox" : "radio"}
         aria-checked={checked}
         tabIndex={tabIndex}
-        onClick={(event) => {
-          if (event.target instanceof HTMLImageElement) view(event.currentTarget);
-          else onSelect();
-        }}
+        onClick={onSelect}
         {...keepTyping}
         className={cn(
           "relative flex min-w-0 flex-1 cursor-pointer touch-manipulation flex-col overflow-hidden rounded-lg border bg-background text-left transition-[border-color,box-shadow,background-color] duration-150 motion-reduce:transition-none",
@@ -156,7 +161,7 @@ function OptionCard({
             : "border-border hover:border-foreground/25 [@media(hover:hover)]:hover:bg-surface-recessed/50",
         )}
       >
-        {option.image === null ? null : <OptionPicture src={option.image} picture={picture} />}
+        {option.image === null ? null : <OptionPicture src={option.image} picture={picture} decoded={decoded} setDecoded={setDecoded} />}
         <span className="flex min-w-0 flex-1 items-start gap-2 px-3 py-3">
           {icon === null ? null : (
             <span className="flex size-8 shrink-0 items-center justify-center rounded-md bg-surface-recessed text-foreground">
@@ -177,8 +182,13 @@ function OptionCard({
         </span>
         {option.image === null ? null : <SelectionMark checked={checked} multiple={multiple} onImage />}
       </button>
-      {option.image === null || picture.status !== "ready" ? null : (
-        <ExpandButton label={`View ${option.title} full size`} onOpen={view} className="left-2 top-2" />
+      {url === null ? null : (
+        <button
+          type="button"
+          aria-label={`View ${option.title} full size`}
+          onClick={(event) => view(event.currentTarget)}
+          className={cn("absolute inset-x-px top-px aspect-[4/3] cursor-pointer rounded-t-lg hover:backdrop-brightness-110", TILE_FOCUS)}
+        />
       )}
     </div>
   );

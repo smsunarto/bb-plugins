@@ -179,7 +179,7 @@ export function Entity({ props }: { props: Props }) {
   const shown = url !== null && decoded?.url === url && decoded.ok;
   // The detail dialog is modal: it closes while its picture is full screen and comes back after.
   const backToDetail = useRef(false);
-  const { preview: view, viewer } = useViewer(url === null || !shown ? [] : [{ url, alt: name, caption: name }], () => {
+  const { open: view, viewer } = useViewer(url === null || !shown ? [] : [{ url, alt: name, caption: name }], () => {
     if (backToDetail.current) setOpen(true);
     backToDetail.current = false;
   });
@@ -607,7 +607,7 @@ export function Hotspots({ props }: { props: Props }) {
   // Until it decodes, the ratio it had before, so the frame and its pins don't change shape.
   const ratio = size?.ratio ?? (remembered === null ? 16 / 9 : remembered.width / remembered.height);
   const active = points.some((point) => point.number === selected) ? selected : null;
-  const { preview: open, viewer } = useViewer(
+  const { open, viewer } = useViewer(
     url === null || !ready ? [] : [{ url, alt: points.length === 0 ? "Picture" : `Picture with ${points.map((point) => `${point.number}. ${point.title}`).join(", ")}`, caption: null }],
   );
 
