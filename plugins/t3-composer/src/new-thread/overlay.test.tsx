@@ -543,6 +543,44 @@ it.each([
   expect(screen.queryByRole("dialog")).toBeNull();
 });
 
+it.each<{
+  bound: string;
+  shortcuts: Record<string, { label: string; ariaKeyshortcuts: string }>;
+  answer: { label: string; ariaKeyShortcuts: string } | null;
+}>([
+  {
+    bound: "a rebound",
+    shortcuts: { "new-thread": { label: "⌥ ⌘ J", ariaKeyshortcuts: "Alt+Meta+J" } },
+    answer: { label: "⌥ ⌘ J", ariaKeyShortcuts: "Alt+Meta+J" },
+  },
+  { bound: "an unbound", shortcuts: {}, answer: null },
+])("answers other plugins with $bound popup shortcut while mounted", async (row) => {
+  const app = await loadPluginApp(() => import("../../app"));
+  const ask = () => {
+    const detail: { shortcut?: unknown } = {};
+    window.dispatchEvent(new CustomEvent("t3-composer:new-thread-shortcut", { detail }));
+    return detail.shortcut;
+  };
+  const heard: unknown[] = [];
+  const listen = () => heard.push(ask());
+  window.addEventListener("t3-composer:new-thread-shortcut-changed", listen);
+  onTestFinished(() =>
+    window.removeEventListener("t3-composer:new-thread-shortcut-changed", listen),
+  );
+  expect(ask()).toBeUndefined();
+  const slot = renderSlot(
+    app.appOverlays.find((s) => s.id === "new-thread")!,
+    {},
+    { experimental_commandShortcuts: row.shortcuts },
+  );
+  expect(ask()).toEqual(row.answer);
+  expect(ask()).toBe(ask());
+  slot.unmount();
+  expect(ask()).toBeUndefined();
+  expect(heard).toEqual([row.answer, undefined]);
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
 it("routes the New thread command bound to Mod+N to compose at 390px", async () => {
   phone();
   const page = vi.fn();
