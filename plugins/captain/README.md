@@ -160,6 +160,14 @@ Long text goes through a file on the calling machine (`--message-file`, `--detai
 
 Run `bb captain --help` for every option. Every command takes `--json`.
 
+## A final review round
+
+A final round starts no new fix round without the user: a new head, another base ref, a rewritten base or a conflict needs a decision they answered `Fix & check`, passed as `bb captain round rescope <task> --after-ask <id> --reason "<why>"`.
+
+- **When only the base moved:** `bb captain round rescope <task> --reason "<why>"` is enough. Captain checks that the head and base ref are the same, that the base only gained commits, and that the head merges into it without conflicts. It refuses when it cannot find out, and when Review found a serious regression in the round.
+- **How it checks:** with `git merge-tree`, in a temporary clone without file contents, signed in through `gh`. A `Remote: none` task uses its checkout on the server host (Git 2.38 or later). GitHub's own `mergeable` is not used, because it can describe an older base.
+- **What stays:** the round is still final. Its check evidence is cleared, and no report counts until `bb captain tell <task> --role Review --message recheck` has been sent and Review reports again. If the base moves again meanwhile, repeat both commands.
+
 ## Dismiss
 
 Every item in the banner has a **Dismiss** button, apart from its answers and quieter than them:

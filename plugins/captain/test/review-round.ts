@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { expect } from "vitest";
+import type { BaseMove, BaseMoveResult } from "../src/server/base-move.ts";
 import {
   captainSession,
   expectCliOk,
@@ -28,6 +29,8 @@ export async function setup(remote = "yes", stack?: "standalone" | "implement") 
     repo: "org/a",
     pushed: true,
     move: false,
+    baseMove: "clean" as BaseMoveResult | Error,
+    baseMoves: [] as BaseMove[],
   };
   const readPr = async () =>
     live.pr
@@ -45,6 +48,11 @@ export async function setup(remote = "yes", stack?: "standalone" | "implement") 
     shipData: makeShipProvider({
       readBranchHead: async (_, b) =>
         b === parent ? live.parent : b === "main" ? live.base : live.pushed ? live.head : null,
+      readBaseMove: async (_, move) => {
+        live.baseMoves.push(move);
+        if (live.baseMove instanceof Error) throw live.baseMove;
+        return live.baseMove;
+      },
       findPullRequestForHead: readPr,
       readPullRequest: readPr,
       readCompare: async (...args) => {
@@ -112,8 +120,17 @@ export async function setup(remote = "yes", stack?: "standalone" | "implement") 
     expect(store().asksOf(captainId)).toEqual([]);
     expect(task.status).toBe("in_progress");
   };
+  /** Commit on a branch of the `Remote: none` checkout, and return the new commit. */
+  const commitOn = (name: string, ...args: string[]) => {
+    const git = (...rest: string[]) =>
+      execFileSync("git", rest, { cwd: host.storageRoot, encoding: "utf8" }).trim();
+    git("switch", "--quiet", name);
+    git("-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "--quiet", ...args);
+    return git("rev-parse", "HEAD");
+  };
   return {
     ...s,
+    commitOn,
     task,
     live,
     impl,

@@ -103,7 +103,7 @@ export function roundCommand(deps: CommandDeps, action: "show" | "update" | "res
             "after-ask": {
               type: "string" as const,
               description:
-                "Task decision ID answered Fix & check by the user after the final round update",
+                "Task decision ID answered Fix & check by the user after the final round update. Not needed when only the base moved forward and the head still merges into it",
             },
           }
         : {}),

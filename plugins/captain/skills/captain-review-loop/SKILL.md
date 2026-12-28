@@ -43,9 +43,19 @@ bb captain round update <task> --head <sha> --data '{"dispositions":{"F1":"Fixed
 3. After checking the fix, run `bb captain tell <task> --role Review --message recheck`. Add `--final` for the last round. Captain generates the message from the saved prior and current SHAs, open findings, decisions and fixtures. The message argument is ignored for Review. A rate-limit replacement gets the same scope automatically. Never paste Implement claims into round data.
 4. If the base changes, check the target and run `bb captain round rescope <task> --reason "<why>"` before retrying the tell. After a stacked parent lands, retarget with `bb captain round rescope <task> --baseline <ref> --reason "<why>"`. The seed switches to `git range-diff` across bases.
 
+## When the base moves in a final round
+
+1. When `verdict` or `tell` refuses with "base changed without rescope", run `bb captain round rescope <task> --reason "<why>"`. Do not ask the user first.
+   - Captain allows it only when the head and the base ref are the same, the base only gained commits, and the head merges into it without conflicts. It checks this itself.
+   - Record the round's reported findings first. A serious new regression still needs a fresh `Fix & check`.
+2. Run `bb captain tell <task> --role Review --message recheck`. The round stays final. No report counts for the new base until this is sent.
+3. When Review reports, record fresh check evidence and the verdict. If the base moved again, repeat from step 1.
+
+**If the rescope is refused with "final round cannot advance":** follow Reopen a final round when it names the head, the base ref, a rewritten base or a conflict. When it could not check the new base, retry first.
+
 ## Reopen a final round
 
-1. A serious new regression blocks passing even with a disposition. Save the findings first. Run `bb captain ask "Fix and review again?" --task <task> --kind decision --option "Fix & check" --option Hold --detail-file <path>`. Explain the regression in the detail. Stop for the user.
+1. A serious new regression blocks passing even with a disposition, and so does a new head or a conflict with the base. Save the findings first. Run `bb captain ask "Fix and review again?" --task <task> --kind decision --option "Fix & check" --option Hold --detail-file <path>`. Explain the regression or conflict in the detail. Stop for the user.
 2. Only if the user answers `Fix & check`, send the fix to Implement and check the result. The answer must be newer than the last round update. If the round changed, ask again.
 3. Run `bb captain round rescope <task> --after-ask <id> --reason "<why>"` with that decision ID. This starts a non-final round on the same task. Tell Review to recheck and collect fresh evidence before passing.
 
