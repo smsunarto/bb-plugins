@@ -60,8 +60,7 @@ export const ComposerPermissionControl = memo(function ComposerPermissionControl
   const providerId = composer.selection?.providerId ?? null;
   const value = composer.selection?.permissionMode ?? null;
   const info = usePermissionInfo(editable ? routing : null, providerId);
-  const provider = info?.provider ?? null;
-  const options = info && provider ? permissionModeOptions(provider.modes, info.ceiling) : null;
+  const options = info && offeredModes(info);
   const controlRef = useRef<HTMLSpanElement>(null);
   const sdk = useSdk();
   const onRefused = (requested: PermissionMode, applied: PermissionMode | null) => {
@@ -80,12 +79,8 @@ export const ComposerPermissionControl = memo(function ComposerPermissionControl
   // Until the machine answers, a new thread's mode is one bb worked out for another machine.
   // After a failed read BB's own copy shows, as its model picker does.
   const newThread = composer.scope.kind === "new-thread";
-  const shown = Boolean(
-    editable &&
-    providerId &&
-    value &&
-    (info ? provider && options?.length : !newThread || info === undefined),
-  );
+  const usable = info ? Boolean(options?.length) : !newThread || info === undefined;
+  const shown = editable && providerId !== null && value !== null && usable;
   // While this picker shows, the stylesheet hides BB's copy in the tray (see app.css).
   useLayoutEffect(
     () => (shown ? markComposerHost(controlRef.current, "data-t3-permission-host") : undefined),
@@ -100,9 +95,9 @@ export const ComposerPermissionControl = memo(function ComposerPermissionControl
       ) : (
         <PermissionPicker
           value={value}
-          providerName={provider?.name ?? null}
+          providerName={info?.provider?.name ?? null}
           // Read-only until the machine answers, like BB's picker.
-          options={options}
+          options={options ?? null}
           onChange={pick}
         />
       )}
@@ -118,6 +113,10 @@ export const ComposerPermissionControl = memo(function ComposerPermissionControl
     </span>
   );
 });
+
+function offeredModes({ provider, ceiling }: PermissionInfo) {
+  return provider && permissionModeOptions(provider.modes, ceiling);
+}
 
 /** A mode BB applied something else for, in the composer and at the mode it was asked from. */
 interface Refusal {

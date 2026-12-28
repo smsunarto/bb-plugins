@@ -35,6 +35,26 @@ function switchState(option: AgentSwitchTrait, on: boolean | null) {
   return { disabled: false, note: null };
 }
 
+/** Stands in for the switch until its value has been read. */
+function Unknown(props: Pick<AgentSwitchRowProps, "failed" | "large" | "onRetry">) {
+  if (!props.failed)
+    return <Skeleton aria-label="Checking" className={props.large ? "h-5 w-9" : "h-4 w-7"} />;
+  return (
+    <>
+      <span className="shrink-0 text-xs text-muted-foreground">Couldn’t check</span>
+      <Button
+        type="button"
+        variant="link"
+        size="sm"
+        className="h-auto p-0 max-md:size-11 pointer-coarse:size-11"
+        onClick={props.onRetry}
+      >
+        Retry
+      </Button>
+    </>
+  );
+}
+
 export function AgentSwitchRow(props: AgentSwitchRowProps) {
   const { option, on, failed, pending, large, onToggle } = props;
   const id = useId();
@@ -80,7 +100,9 @@ export function AgentSwitchRow(props: AgentSwitchRowProps) {
             {note}
           </span>
         ) : null}
-        {on !== null ? (
+        {on === null ? (
+          <Unknown failed={failed} large={large} onRetry={props.onRetry} />
+        ) : (
           <Switch
             id={id}
             data-t3-agent-switch={option.id}
@@ -90,21 +112,6 @@ export function AgentSwitchRow(props: AgentSwitchRowProps) {
             aria-busy={pending || undefined}
             onCheckedChange={() => onToggle()}
           />
-        ) : failed ? (
-          <>
-            <span className="shrink-0 text-xs text-muted-foreground">Couldn’t check</span>
-            <Button
-              type="button"
-              variant="link"
-              size="sm"
-              className="h-auto p-0 max-md:size-11 pointer-coarse:size-11"
-              onClick={props.onRetry}
-            >
-              Retry
-            </Button>
-          </>
-        ) : (
-          <Skeleton aria-label="Checking" className={large ? "h-5 w-9" : "h-4 w-7"} />
         )}
       </label>
     </LongPressHint>

@@ -269,7 +269,7 @@ export function ModelPicker(props: {
 }
 
 // oxlint-disable-next-line complexity/complexity -- one render function for search, rail, tabs and list states; splitting it is a large refactor.
-function ModelPickerContent(props: {
+export function ModelPickerContent(props: {
   catalog: ModelCatalog;
   providerId: string | undefined;
   model: string | undefined;
@@ -636,7 +636,7 @@ function ModelPickerContent(props: {
 /** Why the rows are incomplete, or a star was not saved. */
 function Notice(props: { children: ReactNode; onRetry?(): void }) {
   return (
-    <output className="block shrink-0 border-t border-border/70 px-3 py-2 text-xs leading-snug text-muted-foreground">
+    <output className="block shrink-0 border-t border-border px-3 py-2 text-xs leading-snug text-muted-foreground">
       <span className="line-clamp-3">{props.children}</span>
       {props.onRetry ? (
         <Button

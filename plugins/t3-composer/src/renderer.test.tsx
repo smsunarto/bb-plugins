@@ -478,7 +478,7 @@ describe("T3 composer SDK integration", () => {
 });
 
 /** BB's picker as the driver sees it: a dialog trigger and a popover with a Daybreak switch. */
-function FakeBbPicker(props: { withSwitch?: boolean }) {
+function FakeBbPicker(props: { withSwitch?: boolean; stuck?: { current: boolean } }) {
   const [open, setOpen] = useState(false);
   const [on, setOn] = useState(false);
   return (
@@ -488,7 +488,7 @@ function FakeBbPicker(props: { withSwitch?: boolean }) {
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-controls={open ? "fake-bb-popover" : undefined}
-        onClick={() => setOpen(!open)}
+        onClick={() => props.stuck?.current || setOpen(!open)}
       >
         BB picker
       </button>
@@ -1151,6 +1151,34 @@ describe("T3 Code effort, Daybreak and fallback pickers", () => {
       expect(await slot.findByRole("button", { name: "Effort: High · Daybreak" })).toBeTruthy();
       // BB's popover closed again, and only the panel is open.
       expect(document.getElementById("fake-bb-popover")).toBeNull();
+    } finally {
+      slot.lifecycle.unmount();
+    }
+  });
+
+  it("says it couldn't check Daybreak after a failed read, and Retry checks again", async () => {
+    window.PointerEvent ??= class extends MouseEvent {} as typeof PointerEvent;
+    const stuck = { current: true };
+    const { slot } = await mountComposer(
+      { executionControls: <FakeBbPicker stuck={stuck} /> },
+      { kind: "new-thread", projectId: "p-stuck" },
+      pickerOptions({ providerId: "codex", model: "gpt-6-luna", reasoningLevel: "low" }),
+    );
+    try {
+      const traits = await slot.findByRole("button", { name: "Effort: Low" });
+      await waitFor(() =>
+        expect(document.activeElement?.getAttribute("contenteditable")).toBe("true"),
+      );
+      fireEvent.pointerDown(traits, { button: 0, ctrlKey: false, pointerType: "mouse" });
+      const row = (await slot.findByText("Daybreak")).closest("label")!;
+      await waitFor(() => expect(row.textContent).toContain("Couldn’t check"), { timeout: 6000 });
+      expect(row.querySelector(".animate-pulse, [role=switch]")).toBeNull();
+      stuck.current = false;
+      fireEvent.click(slot.getByRole("button", { name: "Retry" }));
+      await waitFor(() => expect(row.querySelector(".animate-pulse")).toBeTruthy());
+      await waitFor(() => expect(row.querySelector('[role="switch"]')).toBeTruthy(), {
+        timeout: 4000,
+      });
     } finally {
       slot.lifecycle.unmount();
     }

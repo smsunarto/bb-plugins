@@ -50,6 +50,21 @@ export function MachineSheet(props: {
   );
 }
 
+/**
+ * Whether bb's check of the environments on `hostId` has run too long. bb says nothing when one
+ * fails, so it counts as failed then.
+ */
+function useOverdue(hostId: string | null) {
+  const [overdue, setOverdue] = useState<string | null>(null);
+  if (overdue && !hostId) setOverdue(null);
+  useEffect(() => {
+    if (!hostId) return;
+    const timer = setTimeout(() => setOverdue(hostId), CHECK_DEADLINE_MS);
+    return () => clearTimeout(timer);
+  }, [hostId]);
+  return overdue !== null && overdue === hostId;
+}
+
 /** What the sheet lists, from what has loaded so far. */
 function sheetView(data: MachineData, viewedHostId: string | null) {
   const hosts = pickableHosts(data.hosts.value ?? []);
@@ -58,27 +73,34 @@ function sheetView(data: MachineData, viewedHostId: string | null) {
   // One answer in three: a failed read counts only once none is still running.
   const reads = [data.hosts, data.providers, data.project];
   const loading = reads.some((read) => read.loading || (read.value === undefined && !read.error));
+  // An environment that brings its own machine names none; with one machine, list its own.
+  const viewedHost =
+    hosts.find((host) => host.id === viewedHostId) ?? (hosts.length === 1 ? hosts[0]! : null);
+  /** Null until the project and its environment catalog have loaded. */
+  const choicesFor = (hostId: string) =>
+    providers && project ? environmentChoices(providers, project, hostId) : null;
+  const choices = viewedHost && choicesFor(viewedHost.id);
+  const checks = !loading && viewedHost?.status === "connected" ? choices : null;
   return {
     loading,
     failure: loading ? undefined : reads.find((read) => read.error)?.error,
     hosts,
-    // An environment that brings its own machine names none; with one machine, list its own.
-    viewedHost:
-      hosts.find((host) => host.id === viewedHostId) ?? (hosts.length === 1 ? hosts[0]! : null),
-    /** Null until the project and its environment catalog have loaded. */
-    choicesFor: (hostId: string) =>
-      providers && project ? environmentChoices(providers, project, hostId) : null,
+    viewedHost,
+    choices,
+    choicesFor,
+    /** The machine bb is still checking environments on. */
+    checking: checks?.some((choice) => choice.checking) ? viewedHost!.id : null,
+    listsEnvironments: choices !== null || (loading && (viewedHost !== null || !data.hosts.value)),
     listsMachines: hosts.length > 1 || (!data.hosts.value && loading),
   };
 }
 
-function MachineSheetContent(props: {
+export function MachineSheetContent(props: {
   open: boolean;
   titleId: string;
   onDone(): void;
   onMoreOptions(): void;
 }) {
-  const sdk = useSdk();
   const composer = usePickerComposer();
   const projectId = composer.selection?.projectId;
   const data = useMachineData(projectId, props.open);
@@ -97,20 +119,8 @@ function MachineSheetContent(props: {
   }
 
   const view = sheetView(data, viewedHostId);
-  const { hosts, viewedHost, choicesFor, listsMachines, loading } = view;
-  const choices = viewedHost && choicesFor(viewedHost.id);
-  const checking =
-    !loading &&
-    viewedHost?.status === "connected" &&
-    choices?.some((choice) => choice.checking) === true;
-  // bb says nothing when a check fails, so one that takes this long counts as failed.
-  const [unchecked, setUnchecked] = useState(false);
-  if (unchecked && !checking) setUnchecked(false);
-  useEffect(() => {
-    if (!checking) return;
-    const timer = setTimeout(() => setUnchecked(true), CHECK_DEADLINE_MS);
-    return () => clearTimeout(timer);
-  }, [checking, viewedHostId]);
+  const { hosts, viewedHost, choices, choicesFor, loading } = view;
+  const unchecked = useOverdue(view.checking);
   const failure =
     view.failure ?? (unchecked ? "BB couldn't check every environment on this machine." : null);
 
@@ -133,23 +143,8 @@ function MachineSheetContent(props: {
         ) : null}
       </div>
       <div className="flex min-h-0 flex-col gap-1 overflow-y-auto overscroll-contain px-2 pb-3">
-        {failure && projectId ? (
-          <div
-            role="alert"
-            className="mx-3 mb-1 flex items-center justify-between gap-3 text-sm text-muted-foreground"
-          >
-            <span className="min-w-0">{failure}</span>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => retryMachineData(sdk, projectId)}
-            >
-              Retry
-            </Button>
-          </div>
-        ) : null}
-        {listsMachines ? (
+        <LoadFailure failure={failure} projectId={projectId} />
+        {view.listsMachines ? (
           <MachineSection
             hosts={data.hosts.value ? hosts : null}
             viewedHostId={viewedHost?.id ?? null}
@@ -158,7 +153,7 @@ function MachineSheetContent(props: {
             onPick={pickHost}
           />
         ) : null}
-        {choices || (loading && (viewedHost || !data.hosts.value)) ? (
+        {view.listsEnvironments ? (
           <EnvironmentSection
             host={viewedHost}
             named={hosts.length > 1}
@@ -240,6 +235,28 @@ function usePlacementPicker() {
   };
 
   return { pending, error, apply, clearError: () => setError(null) };
+}
+
+function LoadFailure(props: { failure: string | null; projectId: string | undefined }) {
+  const sdk = useSdk();
+  const { failure, projectId } = props;
+  if (!failure || !projectId) return null;
+  return (
+    <div
+      role="alert"
+      className="mx-3 mb-1 flex items-center justify-between gap-3 text-sm text-muted-foreground"
+    >
+      <span className="min-w-0">{failure}</span>
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        onClick={() => retryMachineData(sdk, projectId)}
+      >
+        Retry
+      </Button>
+    </div>
+  );
 }
 
 function MachineSection(props: {

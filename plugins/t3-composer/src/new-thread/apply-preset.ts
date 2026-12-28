@@ -70,16 +70,16 @@ async function applyAround(
   const place = await pickedPlace(picked, current, request);
   const wanted = presetSelection(item, current, places, picked, place);
   if (!wanted) return null;
+  const start = request.start ?? { selection: current, picked };
   const { hostId } = placementOf(wanted.environment);
   const moves = hostId && hostId !== placementOf(current.environment).hostId;
-  if (moves && picked.model && picked.model === current.model)
+  if (moves && picked.model && picked.model === start.selection.model)
     await assertOffered(picked, wanted.projectId, hostId, request);
   if (hand.asked !== request.asked) return null;
-  const start = request.start ?? { selection: current, picked };
   // bb refuses another project while an attachment uploads.
   const missedIn = (applied: ComposerSelection, error: string | null = null) =>
     !wanted.projectId || wanted.projectId === applied.projectId
-      ? lostPick(picked, current, applied, request)
+      ? lostPick(picked, start.selection, applied, request)
       : (error ?? refusedSettingMessage(wanted, applied));
   const switches = wanted.projectId !== undefined && wanted.projectId !== current.projectId;
   if (switches) onProjectChange({ ...current, ...wanted });
