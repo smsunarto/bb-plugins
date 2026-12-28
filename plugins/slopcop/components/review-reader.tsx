@@ -167,9 +167,11 @@ function Completion({ review, offline }: { review: ReviewDetail; offline: boolea
     enabled: canRecover && !offline,
   });
   if (!missing.length) return null;
+  // Before the first answer, also while bb is still connecting, the excerpt may not be all there is.
+  const unanswered = canRecover && !completion.data && !completion.error;
   return (
     <output className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
-      {completion.isFetching ? (
+      {completion.isFetching || unanswered ? (
         <>
           <Spinner className="size-3" />
           <span className="truncate">Loading full review…</span>
@@ -597,6 +599,16 @@ function ReaderSkeleton() {
         <Skeleton className="h-32 rounded-lg" />
       </div>
     </DelayedLoading>
+  );
+}
+
+/** The reader before the queue says which review to open. */
+export function ReaderPlaceholder() {
+  return (
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col @container/reader">
+      <div className="h-12 shrink-0 border-b border-border max-md:h-14 pointer-coarse:h-14" />
+      <ReaderSkeleton />
+    </div>
   );
 }
 

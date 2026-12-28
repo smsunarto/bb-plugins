@@ -26,6 +26,7 @@ import {
 } from "./types";
 
 const RUNS_CHANNEL = "runs-changed";
+const GH_CHECKED_CHANNEL = "gh-checked";
 
 export const ruleInputSchema = z
   .object({
@@ -169,6 +170,7 @@ export const rpcContract = defineRpcContract({
     output: z.object({
       ghAvailable: z.boolean(),
       ghLogin: z.string().nullable(),
+      ghCheck: z.enum(["pending", "done", "unreachable"]),
       watchedRepos: z.array(z.string()),
       pollSeconds: z.number(),
       defaultThreadSection: z.string(),
@@ -185,6 +187,9 @@ export interface SlopCopSettings {
   settleFinishedThreads: boolean;
 }
 
+/** Whether the account lookup has ended; a null login means signed out only once it is done. */
+type GhCheck = "pending" | "done" | "unreachable";
+
 export interface ServerContext {
   readonly bb: BbPluginApi;
   readonly runtime: PluginRuntime<never>;
@@ -196,6 +201,9 @@ export interface ServerContext {
   readonly setGh: (client: GhClient) => void;
   readonly getGhLogin: () => string | null;
   readonly setGhLogin: (login: string | null) => void;
+  readonly getGhCheck: () => GhCheck;
+  /** GitHub did not answer the account lookup, which bb will start again. */
+  readonly failGhCheck: () => void;
 }
 
 export function newId(prefix: string): string {
@@ -279,6 +287,11 @@ export function createServerContext(
 
   let gh: GhClient = createGhClient("gh");
   let ghLogin: string | null = null;
+  let ghCheck: GhCheck = "pending";
+  const endGhCheck = (result: GhCheck) => {
+    ghCheck = result;
+    bb.realtime.publish(GH_CHECKED_CHANNEL, { at: Date.now() });
+  };
 
   const readSettings = async (): Promise<SlopCopSettings> => {
     const values = await settings.get();
@@ -323,6 +336,12 @@ export function createServerContext(
     getGhLogin: () => ghLogin,
     setGhLogin: (login) => {
       ghLogin = login;
+      endGhCheck("done");
+    },
+    getGhCheck: () => ghCheck,
+    failGhCheck: () => {
+      // An account found earlier still stands through an outage.
+      if (ghCheck !== "done") endGhCheck("unreachable");
     },
   };
 }

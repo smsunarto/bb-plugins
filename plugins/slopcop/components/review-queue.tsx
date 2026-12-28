@@ -96,7 +96,8 @@ function FilterMenu({
   onChange,
 }: {
   params: ReviewSearch;
-  repos: string[];
+  /** Undefined until the first page of reviews names them. */
+  repos: string[] | undefined;
   offline: boolean;
   onChange: Change;
 }) {
@@ -139,7 +140,13 @@ function FilterMenu({
           onValueChange={(repo) => onChange({ repo: repo === EVERY_REPO ? null : repo })}
         >
           <DropdownMenuRadioItem value={EVERY_REPO}>All repositories</DropdownMenuRadioItem>
-          {repos.map((repo) => (
+          {repos === undefined ? (
+            <output className="block px-2 py-2">
+              <span className="sr-only">Loading repositories</span>
+              <Skeleton className="h-4 w-36" />
+            </output>
+          ) : null}
+          {repos?.map((repo) => (
             <DropdownMenuRadioItem key={repo} value={repo}>
               <span className="truncate" title={repo}>
                 {repo}
@@ -400,14 +407,17 @@ function NoReviews({ filtered, clear }: { filtered: boolean; clear: () => void }
 
 function Pagination({
   page,
+  shown,
   data,
   open,
 }: {
   page: number;
+  /** The page `data` is, which trails `page` while the next one loads. */
+  shown: number;
   data: ReviewPage;
   open: (page: number) => void;
 }) {
-  const from = page * PAGE_SIZE;
+  const from = shown * PAGE_SIZE;
   const { length } = data.rows;
   return (
     <div className="flex h-10 shrink-0 items-center border-t border-border pr-1.5 pl-3 max-md:h-12 pointer-coarse:h-12">
@@ -451,12 +461,17 @@ function useNow() {
   return now;
 }
 
-/** The last loaded page stays up while the next one loads, so a filter or page change never
- * blanks the list. `place` changes with what is shown, and a new place starts at its top. */
-function useLatestPage(page: ReviewPage | undefined, params: ReviewSearch) {
-  const [latest, setLatest] = useState({ page, place: params });
-  if (page && page !== latest.page) setLatest({ page, place: params });
-  return page ? { page, place: params, stale: false } : { ...latest, stale: Boolean(latest.page) };
+/** The last loaded rows stay up while the next ones load, so a filter or page change never
+ * blanks the list. An earlier "no reviews" does not, nor do another filter's rows once the
+ * read has failed. `place` changes with what is shown, and a new place starts at its top. */
+function useLatestPage({ data, error }: ReturnType<typeof useReviews>, params: ReviewSearch) {
+  const [latest, setLatest] = useState({ page: data, place: params });
+  if (data && data !== latest.page) setLatest({ page: data, place: params });
+  const repos = (data ?? latest.page)?.repos;
+  if (data) return { page: data, place: params, stale: false, repos };
+  if (error || !latest.page?.rows.length)
+    return { page: undefined, place: params, stale: false, repos };
+  return { ...latest, stale: true, repos };
 }
 
 export function ReviewQueue({
@@ -478,7 +493,7 @@ export function ReviewQueue({
   open: (id: string) => void;
   change: (changes: Partial<ReviewSearch>, replace?: boolean) => void;
 }) {
-  const { page, place, stale } = useLatestPage(list.data, params);
+  const { page, place, stale, repos } = useLatestPage(list, params);
   const now = useNow();
   const filtered = Boolean(params.repo || params.query || params.filter !== "all");
   const filter: Change = (changes) => change({ ...changes, page: 0 }, true);
@@ -503,7 +518,7 @@ export function ReviewQueue({
           </Hint>
           <FilterMenu
             params={params}
-            repos={page?.repos ?? []}
+            repos={repos ?? (list.error ? [] : undefined)}
             offline={offline}
             onChange={filter}
           />
@@ -566,7 +581,12 @@ export function ReviewQueue({
         )}
       </div>
       {page && page.total > 0 ? (
-        <Pagination page={params.page} data={page} open={(next) => change({ page: next })} />
+        <Pagination
+          page={params.page}
+          shown={place.page}
+          data={page}
+          open={(next) => change({ page: next })}
+        />
       ) : null}
     </aside>
   );

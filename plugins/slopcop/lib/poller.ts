@@ -486,7 +486,9 @@ export function createWatcher(ctx: ServerContext, reconciler: Reconciler) {
     const initial = yield* Effect.promise(() => ctx.readSettings());
     const gh = createGhClient(initial.ghPath);
     ctx.setGh(gh);
-    const ghLogin = yield* gh.authenticatedLogin();
+    const ghLogin = yield* gh
+      .authenticatedLogin()
+      .pipe(Effect.tapError(() => Effect.sync(ctx.failGhCheck)));
     ctx.setGhLogin(ghLogin);
     if (ghLogin === null) {
       ctx.bb.status.needsConfiguration(
