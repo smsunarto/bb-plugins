@@ -17,7 +17,11 @@ import { flushSync } from "react-dom";
 import { applySelection } from "../composer-settings/apply-selection";
 import type { PromptLinkSeed } from "../prompt-links/events";
 import { BackgroundFireToastSlot } from "../background-fire/BackgroundFireToastSlot";
-import { dismissDispatchToast, pushDispatchToast } from "../background-fire/toast-store";
+import {
+  dismissDispatchToast,
+  getDispatchToastsSnapshot,
+  pushDispatchToast,
+} from "../background-fire/toast-store";
 import type { FailedSend } from "../background-fire/useNewThreadDispatch";
 import { clearFanoutTargets, setFanoutTargets } from "../multi-model-fanout/store";
 
@@ -43,6 +47,11 @@ interface OpenPopup {
   sheet: boolean;
   opener: HTMLElement | null;
   promptLink?: PromptLinkSeed;
+}
+
+/** False while a toast still offers to reopen the draft, so a new popup starts empty beside it. */
+function isPutAway({ toastId }: PopupDraft) {
+  return !getDispatchToastsSnapshot().some((toast) => toast.id === toastId);
 }
 
 export function NewThreadOverlay() {
@@ -113,7 +122,10 @@ export function NewThreadOverlay() {
             if (current && !promptLink) return current;
             return {
               // A link brings its own prompt, so it never opens on an unsent one.
-              draft: current?.draft ?? (promptLink ? undefined : unsent.current.at(-1)) ?? fresh,
+              draft:
+                current?.draft ??
+                (promptLink ? undefined : [...unsent.current].reverse().find(isPutAway)) ??
+                fresh,
               Popup: component,
               saved: savedPicks(),
               sheet,

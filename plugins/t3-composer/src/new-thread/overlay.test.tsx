@@ -452,13 +452,18 @@ it.each([
     const open = await mount();
     await open();
     fireEvent.click(await screen.findByText("proj_a"));
+    expect(Boolean(document.querySelector("[data-persistent-drawer-backdrop]"))).toBe(
+      pointer === "coarse",
+    );
     const prompt = await write("Draft the changelog");
     if (several) act(() => setFanoutTargets(prompt.dataset.draftKey!, models));
     const start = deferred();
     fireEvent.click(screen.getByText("Send"));
     // The thread is still being created.
     expect(screen.queryByRole("dialog", { hidden: true })).toBeNull();
-    expect(document.querySelector("[data-t3-scrim]")).toBeNull();
+    expect(document.querySelector("[data-t3-scrim],[data-persistent-drawer-backdrop]")).toBeNull();
+    expect(document.querySelector("[inert]")).toBeNull();
+    expect(document.body.style.overflow + document.documentElement.style.overflow).toBe("");
     expect(document.activeElement).toBe(reply);
     expect([reply.value, reply.selectionStart]).toEqual(["half written reply", 4]);
 
@@ -607,14 +612,19 @@ it("reopens a failed send that another composer drew", async () => {
   expect(screen.queryByRole("alert")).toBeNull();
 });
 
-it("offers a dismissed failure at the next open and keeps the draft typed since", async () => {
+it("starts empty beside a failure toast and offers the failure once it is dismissed", async () => {
   const open = await mount();
   await open();
   fireEvent.click(await screen.findByText("proj_a"));
   await write("Not sent");
   mutate.mockRejectedValueOnce(new Error("Machine offline"));
   fireEvent.click(screen.getByText("Send"));
-  fireEvent.click(await screen.findByLabelText("Dismiss notification"));
+  await screen.findByText("Reopen");
+  await open();
+  expect((await screen.findByLabelText<HTMLTextAreaElement>("Prompt")).value).toBe("");
+  fireEvent.click(screen.getByLabelText("Close"));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  fireEvent.click(screen.getByLabelText("Dismiss notification"));
   await open();
   expect(await screen.findByDisplayValue("Not sent")).toBeTruthy();
 });
