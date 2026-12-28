@@ -103,11 +103,9 @@ export function useCaptainProjectGuard(): void {
       return move(next, (id) => hidden.includes(id));
     }
     const { from, to } = left.current ?? {};
-    if (projectId !== to && projectId !== from) left.current = null;
-    else if (from && answered && projectId === to) {
-      if (!hidden.includes(from)) return move(from, (id) => id === to);
-      left.current = null;
-    }
+    if (from && answered && projectId === to && !hidden.includes(from))
+      return move(from, (id) => id === to);
+    if (answered || projectId !== to) left.current = null;
     rememberVisibleProject(projectId);
   }, [composer, projectId, hidden, answered]);
 }

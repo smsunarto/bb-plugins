@@ -26,6 +26,12 @@ function Guarded() {
       <button type="button" onClick={() => void composer.setSelection({ projectId: "proj_b" })}>
         Pick another
       </button>
+      <button
+        type="button"
+        onClick={() => void composer.setSelection({ projectId: PERSONAL_PROJECT_ID })}
+      >
+        Pick personal
+      </button>
     </>
   );
 }
@@ -96,6 +102,11 @@ describe("useCaptainProjectGuard", () => {
       await waitFor(() => expect(project(slot)).toBe(PERSONAL_PROJECT_ID));
       await act(async () => answer({ projectIds: [] }));
       await waitFor(() => expect(project(slot)).toBe(CAPTAINS));
+      // It moves back once: the project it had moved to can still be picked by hand.
+      fireEvent.click(slot.getByRole("button", { name: "Pick personal" }));
+      await waitFor(() => expect(project(slot)).toBe(PERSONAL_PROJECT_ID));
+      await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
+      expect(project(slot)).toBe(PERSONAL_PROJECT_ID);
     } finally {
       slot.lifecycle.unmount();
     }
