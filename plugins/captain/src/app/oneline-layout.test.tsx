@@ -1660,6 +1660,39 @@ const meet = (a: Box, b: Box) =>
   b.y < a.y + a.height - 0.5;
 type Box = { x: number; y: number; width: number; height: number };
 
+test.each([1200, 512, BANNER, 328])(
+  "opening a row %ipx wide moves neither its icon, its title nor its task sideways",
+  async (width) => {
+    const { body, style } = await openMarkup(EVERY_KIND, ship.key, undefined, reviews);
+    const starts = (html: string, sheet: string) =>
+      withRenderedPage(
+        {
+          viewport: { width: width < 500 ? width + 32 : 1280, height: 1600 },
+          touch: width < 500,
+          html: pageHtml(sheet, html, width),
+        },
+        (page) =>
+          page.evaluate((key) => {
+            const li = document.querySelector(`[data-captain-item="${key}"]`)!;
+            const task = li.querySelector(
+              "[data-captain-row-task], [data-testid=captain-task-key]",
+            )!;
+            return [
+              li.querySelector("[data-icon]")!,
+              li.querySelector("[data-captain-title]")!,
+              task,
+            ].map((el) => Math.round(el.getBoundingClientRect().x - li.getBoundingClientRect().x));
+          }, ship.key),
+      );
+    const closed = await starts(drawn("banner: every kind, closed"), css + TOUCH_TYPE);
+    const opened = await starts(body, style);
+    // On one line, the task has a lane of its own instead.
+    const shared = width >= 672 ? 2 : 3;
+    expect(opened.slice(0, shared)).toEqual(closed.slice(0, shared));
+  },
+  60_000,
+);
+
 describe("Dismiss has a place of its own", () => {
   test.each<[string, Queue, string]>([
     ["a question", { asks: [decision] }, decision.key],

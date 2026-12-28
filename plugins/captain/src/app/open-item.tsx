@@ -393,8 +393,8 @@ export function OpenMeta({
     <div
       data-testid="captain-meta"
       className={cn(
-        INDENT,
-        "flex min-h-5 min-w-0 items-center gap-3 text-xs text-muted-foreground",
+        // Where the closed row has its task, so nothing on these two lines moves as it opens.
+        "flex min-h-5 min-w-0 items-center gap-3 ps-9.5 pe-3.5 text-xs text-muted-foreground",
       )}
     >
       {item.task === null ? null : href === null ? (
