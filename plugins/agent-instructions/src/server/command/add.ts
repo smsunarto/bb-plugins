@@ -73,11 +73,18 @@ export function add(ctx: AgentInstructionsContext) {
         type: "string",
         repeatable: true,
         split: ",",
-        description: "Only for models matching this glob, such as claude-opus-*",
-        placeholder: "glob",
+        description:
+          "Only for this model family, such as opus or sol, or one model id, such as claude-opus-5-6",
+        placeholder: "model",
       },
     },
     async run({ positionals, options }, { threadId }) {
+      const pattern = options.model?.find((entry) => entry.includes("*"));
+      if (pattern !== undefined)
+        throw new PluginCliError(`"${pattern}" is a pattern`, {
+          code: "model_pattern",
+          hint: "Name a model family, such as opus, or one model id, such as claude-opus-5-6",
+        });
       const targets = await loadTargets(ctx.bb);
       const rule: Rule = ruleSchema.parse({
         id: newRuleId(),

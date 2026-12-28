@@ -1,3 +1,4 @@
+import { noteTyped } from "./composer-settings/useSettingKeywords";
 import { PopupEditor } from "./new-thread/overlay";
 import {
   experimental_ComposerRoot as ComposerRoot,
@@ -1068,6 +1069,7 @@ export function PromptBoxInternal({
         }
         const nextValue = promptEditorValueFromDoc(updatedEditor.state.doc);
         lastSyncedEditorValueRef.current = nextValue;
+        if (transaction.docChanged) noteTyped(nextValue.text);
         onChangeRef.current(nextValue.text, nextValue.mentions);
         syncTriggerStateRef.current(updatedEditor);
         if (transaction.getMeta("uiEvent") !== undefined) {

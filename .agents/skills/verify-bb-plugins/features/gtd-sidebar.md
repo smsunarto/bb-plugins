@@ -69,7 +69,7 @@ GTD Sidebar replaces bb's thread list with an inbox: threads sit on shelves by w
 - In a terminal: `bb gtd-sidebar rename …`.
 - **Settings → Appearance → Sidebar navigation** lists `Automatic` (which chooses `GTD Sidebar (Capy List) (gtd-sidebar)`) and `GTD Sidebar (Capy List)`. With the plugin installed, the rows above the inbox (`New thread`, `Source Control`, …, `More`) are already the Capy list.
 - Open `More` at the end of the navigation rail and press a row's pin. On a phone, open the sidebar first; the menu is a sheet.
-- The agent-text files and the `configure-gtd-naming` skill appear under **Agent Instructions → Plugin prompts → GTD Sidebar** when the Agent Instructions plugin is enabled. The Capy list's `Agent Instructions` row opens it at `/plugins/agent-instructions/instructions`.
+- The agent-text files and the `configure-gtd-naming` skill appear under **Agent Instructions → Plugins → GTD Sidebar** when the Agent Instructions plugin is enabled. The Capy list's `Agent Instructions` row opens it at `/plugins/agent-instructions/instructions`.
 
 ## Driving it with agent-browser
 
@@ -169,7 +169,7 @@ Preconditions:
   - A child spawned with `--parent-thread <id>` gets no `Thread title (GTD Sidebar)` section, nor does the parent's later turn that bb starts to report the child's result.
   - The skills list in the same prompt includes `configure-gtd-naming` with its `SKILL.md` path.
   - Whether a real model makes `bb gtd-sidebar rename` its first tool call and picks a `[Verify]` title depends on the model, so it needs a real model's paid turn. <!-- unverified -->
-- **Naming skill and prompts (`gtd-naming-skill`).** With the Agent Instructions plugin enabled, open the Capy list's `Agent Instructions` row (`find text "Agent Instructions" click`; it is not a link), choose `Plugin prompts`, then the `GTD Sidebar 4 files` button. Under `PROMPTS` it lists `agent-rename-rules-unloaded.md`, `agent-rename.md`, and `thread-title-format.md`; under `SKILLS`, a `configure-gtd-naming` disclosure. The skill also reaches root threads' skills list (Thread namer above).
+- **Naming skill and prompts (`gtd-naming-skill`).** With the Agent Instructions plugin enabled, open the Capy list's `Agent Instructions` row (`find text "Agent Instructions" click`; it is not a link), then unfold `GTD Sidebar` in the sidebar's `Plugins` group. It lists `agent-rename-rules-unloaded.md`, `agent-rename.md`, `thread-title-format.md`, and the skill `configure-gtd-naming`. The skill also reaches root threads' skills list (Thread namer above).
   - Running the skill writes `.agents/GTD_NAMING.md` of at most 500 characters from what the model reads in the project; that needs a real model's paid turn. <!-- unverified -->
 - **Rename CLI (`gtd-rename-cli`).** Run `"$TB" gtd-sidebar rename <beta-one-id> --title "Beta via CLI"`. It prints `Renamed "Beta fixture one" → "Beta via CLI"`, the row title updates without a reload, and `thread show … | jq -r .thread.title` agrees. Then check the refusals:
   - `"$TB" gtd-sidebar rename notanid` exits 2 with `"notanid" is not a thread id. Pass the title with --title.`

@@ -1,0 +1,52 @@
+/* Item text reads like a document: no field edge, no inner scroll, the page's own size. */
+.ai-text .bb-markdown-editor-surface {
+  overflow: visible;
+}
+.ai-text .bb-markdown-editor-surface .tiptap {
+  min-height: 12rem;
+  padding: 0;
+  font-size: 15px;
+  line-height: 1.6;
+}
+.ai-text .tiptap .is-editor-empty::before {
+  float: left;
+  height: 0;
+  color: var(--muted-foreground);
+  content: attr(data-placeholder);
+  pointer-events: none;
+}
+.ai-text > .bb-markdown-editor-source {
+  min-height: 60vh;
+  resize: none;
+  padding: 0;
+  font-size: 13px;
+  line-height: 1.6;
+  field-sizing: content;
+  /* The caret shows focus, as it does in rich text. */
+  box-shadow: none;
+}
+.ai-text .bb-markdown-editor-notice {
+  padding: 0 0 0.75rem;
+}
+.ai-text .ai-placeholder {
+  border-radius: var(--radius-sm, 0.25rem);
+  background: var(--muted);
+  padding: 0.125rem 0.3rem;
+  color: var(--primary);
+  font-family: var(--font-mono, monospace);
+  font-size: 0.85em;
+}
+/* Headings inside a part never outrank the part's own name. */
+.ai-part h1,
+.ai-part h2,
+.ai-part h3,
+.ai-part h4 {
+  margin: 0.75rem 0 0.25rem;
+  font-size: 0.875rem;
+  line-height: 1.5;
+}
+@media (pointer: coarse) {
+  .ai-text .bb-markdown-editor-source {
+    font-size: 16px;
+  }
+}

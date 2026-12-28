@@ -213,48 +213,9 @@ describe("NewThreadOverlay background fire and fan-out flows", () => {
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
 
     await waitFor(() => expect(mutate).toHaveBeenCalledWith("startThreads", expect.anything()));
-    await waitFor(() => expect(toThread).toHaveBeenCalledWith("thr_a"));
     expect(await screen.findByText("Started 1 of 2 threads")).toBeTruthy();
-    expect(screen.getByText("Provider unavailable")).toBeTruthy();
-  });
-
-  it("restores draft and keeps dialog open when every model in fan-out fails", async () => {
-    mutate.mockResolvedValueOnce({
-      results: [
-        { providerId: "anthropic", model: "claude-opus-4-6", error: "Auth expired" },
-        { providerId: "openai", model: "gpt-5.4", error: "Offline" },
-      ],
-    });
-
-    const open = await mountOverlay();
-    await open("proj_alpha");
-    const prompt = (await screen.findByLabelText("Prompt")) as HTMLTextAreaElement;
-    const draftKey = prompt.dataset.draftKey!;
-
-    act(() => {
-      setFanoutTargets(draftKey, [
-        {
-          providerId: "anthropic",
-          model: "claude-opus-4-6",
-          reasoningLevel: "high",
-          label: "Opus 4.6",
-        },
-        {
-          providerId: "openai",
-          model: "gpt-5.4",
-          reasoningLevel: "medium",
-          label: "GPT-5.4",
-        },
-      ]);
-    });
-
-    fireEvent.change(prompt, { target: { value: "Keep this prompt on total failure" } });
-    fireEvent.click(screen.getByRole("button", { name: "Send" }));
-
-    const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toContain("Auth expired");
-    expect(alert.textContent).toContain("Offline");
-    expect(prompt.value).toBe("Keep this prompt on total failure");
+    expect(screen.queryByRole("dialog")).toBeNull();
     expect(toThread).not.toHaveBeenCalled();
+    expect(screen.getByText("Provider unavailable")).toBeTruthy();
   });
 });

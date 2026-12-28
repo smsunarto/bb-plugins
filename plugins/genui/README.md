@@ -8,7 +8,7 @@ synced with upstream `main` on 2026-11-28, still at
 The upstream Apache-2.0 license and bundled font license are preserved.
 
 Local changes: workspace package metadata and dependency management, local
-build/test commands, and agent text stored in `instructions/` for Agent Instructions → Plugin prompts.
+build/test commands, and agent text stored in `instructions/` for Agent Instructions → Plugins.
 This fork adds visual previews, shared selection context, an on-demand reference and locally bundled app libraries.
 The validator (`core/validate.ts`) carries the input coercions from upstream's
 open pull requests #23, #24, #27 and #28, at `b1aa2eb`, plus local ones marked
