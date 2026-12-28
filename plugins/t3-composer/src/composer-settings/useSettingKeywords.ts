@@ -27,6 +27,7 @@ import { applyMachine } from "./apply-machine";
 import {
   completedKeywords,
   followEdit,
+  hasLetter,
   keywordSelection,
   standsAt,
   cutKeywords,
@@ -170,7 +171,7 @@ export function useSettingKeywords() {
     const decided = candidates.flatMap(({ match, until }) => {
       const request = keywordSelection(match.word, known);
       if (!request) {
-        if (loading) unresolved.current.push({ match, until });
+        if (loading && hasLetter(match.word)) unresolved.current.push({ match, until });
         return [];
       }
       const setsEffort = "selection" in request && request.selection.reasoningLevel !== undefined;

@@ -69,7 +69,7 @@ function words(text: string): string[] {
 }
 
 /** A number such as `#5` is an issue or a version, never a setting. */
-function hasLetter(word: string) {
+export function hasLetter(word: string) {
   return /\p{L}/u.test(word);
 }
 

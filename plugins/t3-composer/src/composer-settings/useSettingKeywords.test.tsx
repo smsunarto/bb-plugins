@@ -347,14 +347,29 @@ describe("#persistent, an effort only a model declares", () => {
       CODEX,
     ]);
     try {
-      await slot.setComposerText("#astra #persistent draft");
+      await slot.setComposerText("#astra #high draft");
       await settle();
-      await slot.setComposerText("#astra persistent draft");
+      await slot.setComposerText("#astra high draft");
       await finish();
       await settle();
       expect(slot.composer.selections).toMatchObject([ASTRA]);
       expect(slot.composer.selections.some((s) => s.reasoningLevel)).toBe(false);
-      expect(slot.composer.draft.text).toBe("persistent draft");
+      expect(slot.composer.draft.text).toBe("high draft");
+    } finally {
+      slot.lifecycle.unmount();
+    }
+  });
+
+  it("does not wait for a number, which never names a model", async () => {
+    const { slot } = await mount({ kind: "new-thread", projectId: "p1" }, lateStars().stars, [
+      ...PROVIDERS,
+      CODEX,
+    ]);
+    try {
+      await slot.setComposerText("Fix #5 #persistent draft");
+      await settle();
+      expect(slot.composer.selections).toMatchObject([{ reasoningLevel: "persistent" }]);
+      expect(slot.composer.draft.text).toBe("Fix #5 draft");
     } finally {
       slot.lifecycle.unmount();
     }
