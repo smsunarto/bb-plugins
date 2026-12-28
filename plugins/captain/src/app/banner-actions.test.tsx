@@ -247,12 +247,12 @@ const ACCESS_BUTTONS = ["DoneRecommended", "Can't now", "Other…", "Later"];
 test("an access link opens without answering and Done still answers", async () => {
   const open = spyOpen();
   const { slot, card, of } = await renderCard({ asks: [signIn] });
-  const link = U.btn(slot, "Sign in to Linear linear.app");
+  const link = U.btn(slot, /^Sign in to Linear ?linear\.app$/u);
   expect(U.answerNames(card)).toEqual(["Sign in to Linearlinear.app", ...ACCESS_BUTTONS]);
   // The link leads: it has a row of its own above the answers, all of a phone's width.
   expect(link.parentElement!.children).toHaveLength(1);
   U.tokens(link, "max-sm:w-full bg-(--foreground)");
-  expect(U.btn(slot, "Done Recommended").className).not.toContain("bg-(--foreground)");
+  expect(U.btn(slot, /^Done ?Recommended$/u).className).not.toContain("bg-(--foreground)");
   expect(U.attr(link, "aria-description")).toBe("Opens linear.app");
 
   fireEvent.click(link);
@@ -260,7 +260,7 @@ test("an access link opens without answering and Done still answers", async () =
   expect(slot.inspection.navigateCalls).toEqual([]);
   expect(open).toHaveBeenCalledTimes(1);
   expect(of("resolveAsk")).toEqual([]);
-  U.clickBtn(slot, "Done Recommended");
+  U.clickBtn(slot, /^Done ?Recommended$/u);
   await U.rpcInputs(of, "resolveAsk", [{ askId: "a7", answer: "Done" }]);
 });
 

@@ -20,9 +20,11 @@ export const StoppedGlyph = ({ className }: { className?: string }) => (
 export function Continue({
   threadId,
   label,
+  className,
 }: {
   threadId: string;
   /** Names the thread where several could be meant. */ label?: string;
+  className?: string;
 }) {
   const { mutate } = useCaptainMutation("continueCrew");
   const [busy, setBusy] = useState(false);
@@ -45,7 +47,7 @@ export function Continue({
       <BannerButton
         action
         variant="outline"
-        className="shrink-0 px-2.5 text-xs"
+        className={cn("shrink-0 px-2.5 text-xs", className)}
         aria-label={label}
         aria-disabled={busy}
         onClick={() => void run()}
@@ -56,7 +58,8 @@ export function Continue({
         <output
           data-captain-prose=""
           className={cn(
-            "block basis-full px-3 pb-2 text-xs break-words",
+            // In front of a row's link, so it can be selected and does not open the thread.
+            "relative z-1 block basis-full px-3 pb-2 text-xs break-words",
             note.failed ? "text-destructive" : "text-muted-foreground",
           )}
         >

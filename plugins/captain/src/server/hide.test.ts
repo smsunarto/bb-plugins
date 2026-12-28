@@ -1,26 +1,14 @@
 import { describe, expect, test } from "vitest";
 import { captainContract, CAPTAINS_TAG, HIDDEN_CAPTAINS_TAG } from "../contract/rpc.ts";
-import { captainHost, newCaptain, type CaptainHost } from "../../test/test-host.ts";
+import { captainHost, giveOwnProject, newCaptain } from "../../test/test-host.ts";
 
 type Ids = { ids: string[] };
-
-/** A Captain moved into the shared "Captains" project, as one started before BBP-292 is. */
-async function sharedProjectCaptain(host: CaptainHost): Promise<string> {
-  const captainId = await newCaptain(host, ["--name", "Shared", "--repo", "bb-plugins"]);
-  host.bb.storage
-    .database()
-    .prepare(
-      "UPDATE captains SET home_project_id = 'proj_captains', own_project = 0 WHERE thread_id = ?",
-    )
-    .run(captainId);
-  host.updateThread(captainId, { projectId: "proj_captains" });
-  return captainId;
-}
 
 async function hideHost() {
   const host = await captainHost();
   const own = await newCaptain(host);
-  const shared = await sharedProjectCaptain(host);
+  await giveOwnProject(host, own);
+  const shared = await newCaptain(host, ["--name", "Shared", "--repo", "bb-plugins"]);
   const rpc = (method: string, input: unknown) => host.callRpc(method, input);
   const hidden = async () => ((await rpc("hiddenCaptains", {})) as Ids).ids;
   return { host, own, shared, rpc, hidden };

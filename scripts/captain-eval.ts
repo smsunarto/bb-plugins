@@ -18,15 +18,18 @@ Only run calls a provider. Use a Claude model ID, gemini-4-neon or gpt-6.3-astra
 Defaults to simulated workers, the dev split and one repetition.
 Only Claude accepts xhigh, max or an omitted effort. Neon and Astra require medium or high.`;
 
-function invoke(action: string, options: object = {}) {
+function invoke(action: "check" | "list" | "run", options: object = {}) {
   const result = spawnSync(
-    "node",
+    resolve(import.meta.dir, "../node_modules/.bin/bun"),
     [
-      "node_modules/vitest/vitest.mjs",
-      "run",
-      "--config",
-      "scripts/captain-eval/vitest.config.ts",
-      "--reporter=dot",
+      "test",
+      "--isolate",
+      "--dots",
+      "--define",
+      '__BB_PLUGIN_ID__:"captain"',
+      "--preload",
+      "./scripts/captain-eval/isolate.ts",
+      action === "check" ? "./scripts/captain-eval" : "./scripts/captain-eval/driver.ts",
     ],
     {
       cwd: resolve(import.meta.dir, ".."),

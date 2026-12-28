@@ -2,27 +2,24 @@
   "name": "@bb-plugins/testing",
   "version": "0.1.0",
   "private": true,
-  "description": "Test helpers shared by the plugins: jsdom and SQLite test preloads, bb's toast markup, and a check for screens that guess before their data arrives.",
+  "description": "Test helpers shared by the plugins: jsdom setup, bb's toast markup, and a check for screens that guess before their data arrives.",
   "type": "module",
   "exports": {
     ".": "./src/install-dom.ts",
     "./bb-toast": "./src/bb-toast.ts",
-    "./sqlite-preload": "./src/sqlite-preload.ts",
     "./unanswered": "./src/unanswered.ts"
   },
   "peerDependencies": {
     "jsdom": "*"
   },
   "devDependencies": {
-    "@types/better-sqlite3": "7.6.13",
     "@types/node": "^22.0.0",
-    "bun-types": "^1.4.0",
-    "jsdom": "^25.0.0",
-    "typescript": "^6.0.0"
+    "bun-types": "1.5.0",
+    "jsdom": "31.3.0"
   },
   "scripts": {
-    "test": "bun test --preload ./src/sqlite-preload.ts src",
-    "typecheck": "tsc --noEmit --incremental --tsBuildInfoFile ../../node_modules/.cache/tsc/packages-testing.tsbuildinfo",
-    "lint": "oxlint"
+    "test": "bun test src",
+    "typecheck": "bun run --bun tsc --noEmit --incremental --tsBuildInfoFile ../../node_modules/.cache/tsc/packages-testing.tsbuildinfo",
+    "lint": "bun run --bun oxlint"
   }
 }

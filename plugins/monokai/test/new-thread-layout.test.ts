@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
-import { chromium, type Browser, type Page } from "playwright";
+import { chromium, type Browser, type Page } from "playwright-core";
 
 const theme = await readFile(new URL("../themes/bb-monokai.css", import.meta.url), "utf8");
 // The tsconfig types only bun:test, so name the one Bun global this file uses.

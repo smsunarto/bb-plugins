@@ -17,6 +17,8 @@ export const feed = z.object({
 });
 export type Scope = { organizationId: string; teamId: string };
 const minute = 60000;
+/** How long a live read may stand in for a refresh, which usually takes no longer to get through. */
+const liveMs = minute;
 export function budget(level: number) {
   return {
     window: level >= 1 ? 120000 : 30000,
@@ -35,6 +37,7 @@ function sharedData(d: Data, stop: AbortSignal) {
     AbortSignal.any([stop, AbortSignal.timeout(30000)]),
     d.background,
     d.invalidateVersion,
+    d.reserve,
   );
 }
 function join<T>(pending: Promise<T>, signal: AbortSignal) {
@@ -44,6 +47,16 @@ function join<T>(pending: Promise<T>, signal: AbortSignal) {
     if (signal.aborted) abort();
     void pending.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
   });
+}
+/** Rows read from Linear while the cached ones were in doubt. */
+type LiveRead = { rows: Issue[]; at: number; uncertain: Binding["uncertain"] };
+/** Drops the reads too old to reuse, and the oldest beyond as many issues as a team's cache holds. */
+function trimLive(reads: Map<string, LiveRead>) {
+  let kept = 0;
+  for (const [key, read] of [...reads].reverse()) {
+    kept += Math.max(1, read.rows.length);
+    if (kept > 2000 || Date.now() - read.at >= liveMs) reads.delete(key);
+  }
 }
 export class Binding {
   revision: string = crypto.randomUUID();
@@ -58,6 +71,85 @@ export class Binding {
   /** Whether a change is unconfirmed for any of these issues, or for any in the team. */
   hasPending(issueIds?: string[]) {
     return issueIds ? issueIds.some((id) => this.dirty.has(id)) : this.dirty.size > 0;
+  }
+  private liveIssues = new Map<string, LiveRead>();
+  private liveChildren = new Map<string, LiveRead>();
+  /** Moves on whenever something is forgotten, so a read that was running then is neither kept nor joined. */
+  liveEpoch = 0;
+  private liveRunning = new Map<string, Promise<{ rows: Issue[]; at: number }>>();
+  /** Reads whole issues or one parent's children, once for all who ask while it runs. */
+  readLive(d: Data, query: LiveQuery) {
+    const key = "parentId" in query ? query.parentId : JSON.stringify([...query.ids].sort());
+    let running = this.liveRunning.get(key);
+    if (!running) {
+      const at = Date.now();
+      const epoch = this.liveEpoch;
+      const read = sharedData(d, this.stop)
+        .pages("dataIssues", { ...this.scope, ...query })
+        .then((rows) => {
+          if (epoch === this.liveEpoch) this.rememberLive(query, rows, at);
+          return { rows, at };
+        })
+        .finally(() => {
+          if (this.liveRunning.get(key) === read) this.liveRunning.delete(key);
+        });
+      this.liveRunning.set(key, (running = read));
+    }
+    return join(running, d.signal);
+  }
+  /** Keeps what a live read begun at `at` returned, the newest last. */
+  rememberLive(query: LiveQuery, rows: Issue[], at: number) {
+    const keep = (reads: Map<string, LiveRead>, key: string, rows: Issue[]) => {
+      reads.delete(key);
+      reads.set(key, { rows, at, uncertain: this.uncertain });
+    };
+    if ("parentId" in query) keep(this.liveChildren, query.parentId, rows);
+    else
+      for (const id of query.ids)
+        keep(
+          this.liveIssues,
+          id,
+          rows.filter((row) => row.id === id),
+        );
+    trimLive(this.liveIssues);
+    trimLive(this.liveChildren);
+  }
+  /**
+   * The live reads that still answer `query`, and the issues left to read. Any
+   * event, write or feed gap since then has dropped them (`change`,
+   * `markUncertain`), the same evidence a finished refresh rests on.
+   */
+  recallLive(query: LiveQuery) {
+    const usable = (read?: LiveRead) =>
+      read && read.uncertain === this.uncertain && Date.now() - read.at < liveMs ? read : undefined;
+    if ("parentId" in query) {
+      const read = usable(this.liveChildren.get(query.parentId));
+      return { rows: read?.rows ?? [], at: read?.at, missing: read ? undefined : query };
+    }
+    const missing = query.ids.filter((id) => !usable(this.liveIssues.get(id)));
+    const reads = query.ids.flatMap((id) => usable(this.liveIssues.get(id)) ?? []);
+    return {
+      rows: reads.flatMap((read) => read.rows),
+      at: reads.length ? Math.min(...reads.map((read) => read.at)) : undefined,
+      missing: missing.length || !query.ids.length ? { ids: missing } : undefined,
+    };
+  }
+  /** Forgets one issue and every list it is in, or everything. */
+  forgetLive(id?: string) {
+    this.liveEpoch++;
+    this.liveRunning.clear();
+    if (id === undefined) {
+      this.liveIssues.clear();
+      this.liveChildren.clear();
+      return;
+    }
+    this.liveIssues.delete(id);
+    for (const [parent, { rows }] of this.liveChildren)
+      if (rows.some((row) => row.id === id)) this.liveChildren.delete(parent);
+  }
+  /** Whether targeted lists are read from Linear until a refresh succeeds. */
+  get readsLive() {
+    return !this.problem && (!this.full || !!this.uncertain || this.stale || this.hasPending());
   }
   written = new WeakSet<Issue>();
   // Webhooks have no timestamp. Confirm a possible write echo on the next
@@ -114,6 +206,7 @@ export class Binding {
     this.change([issueId]);
   }
   markUncertain(immediate = false) {
+    this.forgetLive();
     const previous = this.uncertain;
     this.uncertain = {
       since: previous?.since ?? (immediate ? this.lastUncertainScan : Date.now()),
@@ -128,11 +221,15 @@ export class Binding {
         now - Math.max(this.uncertain.since, this.lastUncertainScan) >= policy.window)
     );
   }
+  /** A stale team reads live until a scan succeeds, so it does not wait for its next one. */
+  needsDelta(now: number, policy: ReturnType<typeof budget>) {
+    return this.stale || now - this.delta >= policy.delta;
+  }
   due(now: number, policy: ReturnType<typeof budget>) {
     return (
       now >= this.retry &&
       (this.needsFull(now, policy) ||
-        now - this.delta >= policy.delta ||
+        this.needsDelta(now, policy) ||
         (this.refetch !== 0 && now - this.refetch >= policy.window))
     );
   }
@@ -140,6 +237,10 @@ export class Binding {
   // breaks the chain, so a watcher can never cross a grant or feed gap.
   change(ids: string[], workflowChanged = false, reset = false) {
     const now = Date.now();
+    if (reset) this.forgetLive();
+    else for (const id of ids) this.forgetLive(id);
+    // A changed issue may now belong to a list it was not in.
+    this.liveChildren.clear();
     if (reset) this.history = [];
     else this.history.push({ from: this.revision, time: now, ids, workflowChanged });
     let count = 0;
@@ -204,6 +305,7 @@ export class Binding {
       : { kind: "changed", issueIds, workflowChanged: entries.some((h) => h.workflowChanged) };
   }
 }
+export type LiveQuery = { ids: string[] } | { parentId: string };
 type Team = { id: string; key: string; name: string };
 class Organization {
   bindings = new Map<string, Binding>();
@@ -273,6 +375,52 @@ class Organization {
   }
   level = 0;
   lastLimit = 0;
+  /** When the rate gate or Linear last refused a refresh or a live list. */
+  refusedAt = 0;
+  /** Until when a refused background refresh keeps the next one waiting. */
+  backgroundUntil = 0;
+  /** Calls are short: refreshes that would end live reads go ahead of them, and live reads are reused. */
+  get throttled() {
+    const now = Date.now();
+    return now < this.backgroundUntil || now - this.refusedAt < 5 * minute;
+  }
+  /**
+   * Whether this refresh may go ahead of live reads. They can hold the
+   * allowance at zero for as long as a background refresh, which would end
+   * them, waits for it.
+   */
+  mayOvertake(next?: Binding) {
+    return this.throttled && (!!next?.readsLive || this.linkUncertain);
+  }
+  /**
+   * Which refreshes wait after a failure. A long wait told to a background
+   * refresh holds one that may go ahead of live reads for a minute only,
+   * whether those reads began before or after the refusal.
+   */
+  waits(now: number) {
+    if (now >= this.retry) return "none";
+    return now < this.backgroundUntil && now - this.lastLimit >= minute ? "background" : "all";
+  }
+  /** Records a refused refresh and returns how long to wait before the next. */
+  refused(retryAfterMs: number | null, cold: boolean, background: boolean) {
+    const now = Date.now();
+    this.refusedAt = now;
+    if (retryAfterMs !== null && retryAfterMs <= 15000)
+      return Math.max(cold ? 1000 : 10000, retryAfterMs);
+    this.lastLimit = now;
+    this.level = Math.min(4, this.level + 1);
+    const wait = Math.max(30000, retryAfterMs ?? 0);
+    if (background) this.backgroundUntil = now + wait;
+    return cold || !background ? Math.min(wait, 2 * minute) : wait;
+  }
+  /** In every team: an issue that left one is announced for its new team only. */
+  forgetLive(issueId?: string | null) {
+    if (issueId) for (const b of this.bindings.values()) b.forgetLive(issueId);
+  }
+  /** Reuse needs a feed that would have reported a later change. */
+  mayReuseLive(b: Binding) {
+    return this.throttled && !!b.full && !b.stale && Date.now() - this.renewal < 5 * minute;
+  }
   linkDirty = 0;
   resets = 0;
   grant = "";
@@ -438,6 +586,7 @@ export class Cache {
   }
   private invalidate(org: Organization, c: z.infer<typeof feed>["changes"][number]) {
     const key = c.entity === "Issue" ? c.id : c.issueId;
+    org.forgetLive(key);
     if (c.entity === "Attachment") {
       org.linkDirty ||= Date.now();
       org.linkDirtySeq++;
@@ -462,9 +611,11 @@ export class Cache {
     const now = Date.now();
     for (const org of this.orgs.values()) {
       if (this.active >= 2 || this.stop.signal.aborted) return;
-      if (!org.bindings.size || org.busy || now < org.retry) continue;
+      const waits = org.waits(now);
+      if (!org.bindings.size || org.busy || waits === "all") continue;
       const policy = budget(org.level);
       const due = [...org.bindings.values()]
+        .filter((b) => waits === "none" || b.readsLive)
         .filter((b) => (b.full !== 0 || now >= org.nextCold) && b.due(now, policy))
         .sort((a, b) => Number(b.firstFill) - Number(a.firstFill) || a.lastAttempt - b.lastAttempt);
       if (
@@ -474,6 +625,8 @@ export class Cache {
         !org.needsLinkFull(now, policy)
       )
         continue;
+      const overtake = org.mayOvertake(due[0]);
+      if (waits === "background" && !overtake) continue;
       org.busy = true;
       this.active++;
       // Renewal or discovery can fail before the selected team gets its scan.
@@ -482,8 +635,9 @@ export class Cache {
       const data = new Data(
         this.bb,
         AbortSignal.any([this.stop.signal, AbortSignal.timeout(120000)]),
-        !startsCold,
+        !startsCold && !overtake,
         this.invalidateVersion,
+        overtake ? "refresh" : undefined,
       );
       const resets = org.resets;
       void this.refresh(org, data, now, due)
@@ -495,16 +649,12 @@ export class Cache {
           const cold = [...org.bindings.values()].some(
             (b) => (!b.full || !b.linkFull) && b.problem !== "unauthorized",
           );
-          let retryInMs = Math.max(30000, retryAfterMs ?? 0);
-          if (code === "rate_limited") {
-            if (retryAfterMs !== null && retryAfterMs <= 15000)
-              retryInMs = Math.max(cold ? 1000 : 10000, retryAfterMs);
-            else {
-              if (cold) retryInMs = Math.min(retryInMs, 2 * minute);
-              org.lastLimit = failedAt;
-              org.level = Math.min(4, org.level + 1);
-            }
-          } else if (code === "unauthorized" && resets === org.resets) org.reset();
+          org.backgroundUntil = 0;
+          const retryInMs =
+            code === "rate_limited"
+              ? org.refused(retryAfterMs, cold, !startsCold && !overtake)
+              : Math.max(30000, retryAfterMs ?? 0);
+          if (code === "unauthorized" && resets === org.resets) org.reset();
           org.retry = failedAt + retryInMs;
           const key = JSON.stringify([org.organizationId, code]);
           for (const [id, expires] of this.warnings) {
@@ -600,7 +750,7 @@ export class Cache {
     }
     const invalidations = b.invalidations;
     const full = b.needsFull(now, policy);
-    const delta = now - b.delta >= policy.delta;
+    const delta = b.needsDelta(now, policy);
     const scan: IssueScan = {
       kind: full ? "full" : delta ? "delta" : "targeted",
       before: new Map(b.issues),
@@ -670,6 +820,7 @@ export class Cache {
     if (kind !== "targeted") b.delta = now;
     b.stale = false;
     if (changed.length) b.change(changed);
+    if (!b.readsLive) b.forgetLive();
   }
   private async refreshLinks(
     org: Organization,

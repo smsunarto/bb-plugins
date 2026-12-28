@@ -17,7 +17,7 @@
  *   desktop-v0.52.0); bb 0.51 has no such label.
  */
 import { readFileSync } from "node:fs";
-import { chromium, type Browser } from "playwright";
+import { chromium, type Browser } from "playwright-core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 const HIDE_CSS = readFileSync(new URL("./hidden-prompt-stack-cards.css", import.meta.url), "utf8");

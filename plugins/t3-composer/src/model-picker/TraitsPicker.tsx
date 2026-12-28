@@ -24,12 +24,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@bb-plugins/ui/tooltip"
 import { TooltipHint } from "../LongPressHint";
 import { cn } from "@/lib/utils";
 import { AGENT_SWITCH, AgentSwitchRow } from "./AgentSwitchRow";
-import {
-  BbSwitchMissing,
-  DRIVING_ATTRIBUTE,
-  readBbSwitch,
-  toggleBbSwitch,
-} from "./bb-picker-driver";
+import { BbSwitchMissing, DRIVING_ATTRIBUTE } from "./bb-picker-switch";
 import { EffortSlider } from "./EffortSlider";
 import { DaybreakGlyph, FastBolt } from "./glyphs";
 import { SpeedToggle, speedCycle } from "./SpeedToggle";
@@ -311,7 +306,8 @@ function useAgentSwitch(
     const controller = new AbortController();
     let retry: number | undefined;
     setDriving((count) => count + 1);
-    readBbSwitch(host, label, controller.signal)
+    import("./bb-picker-driver")
+      .then((driver) => driver.readBbSwitch(host, label, controller.signal))
       .then((on) => {
         settle(key, on, true);
         clearError();
@@ -347,7 +343,8 @@ function useAgentSwitch(
     press.current = controller;
     setPending(true);
     setDriving((count) => count + 1);
-    toggleBbSwitch(host, label, controller.signal)
+    import("./bb-picker-driver")
+      .then((driver) => driver.toggleBbSwitch(host, label, controller.signal))
       .then((on) => {
         // A thread applies the change optimistically and rolls it back if the update fails,
         // so the value stays unconfirmed until a later read sees it hold.

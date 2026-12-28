@@ -254,16 +254,21 @@ export function asksTables(db: Database) {
     shipSnapshotsAt(
       captainId: string,
       heads: ReadonlyMap<string, string>,
-    ): Map<string, string | null> {
-      const found = new Map<string, string | null>();
+    ): Map<string, { data: string | null; answer: string | null }> {
+      const found = new Map<string, { data: string | null; answer: string | null }>();
       if (heads.size === 0) return found;
-      const rows = all<{ task_key: string; head: string | null; ship_data: string | null }>(
-        `SELECT linear_issue_id AS task_key, head, ship_data FROM asks WHERE ${visible} AND captain_id = ? AND kind = 'ship' AND (answer IS NULL OR answer <> ?) AND linear_issue_id ${IN_IDS} ORDER BY asked_at DESC, rowid DESC`,
+      const rows = all<{
+        task_key: string;
+        head: string | null;
+        ship_data: string | null;
+        answer: string | null;
+      }>(
+        `SELECT linear_issue_id AS task_key, head, ship_data, answer FROM asks WHERE ${visible} AND captain_id = ? AND kind = 'ship' AND (answer IS NULL OR answer <> ?) AND linear_issue_id ${IN_IDS} ORDER BY asked_at DESC, rowid DESC`,
         [captainId, SUPERSEDED_ANSWER, idList([...heads.keys()])],
       );
       for (const row of rows)
         if (!found.has(row.task_key) && row.head?.toLowerCase() === heads.get(row.task_key))
-          found.set(row.task_key, row.ship_data);
+          found.set(row.task_key, { data: row.ship_data, answer: row.answer });
       return found;
     },
     openAsk(a: OpenAskInput): Ask {

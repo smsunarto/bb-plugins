@@ -5,7 +5,7 @@
 // shows them moving. Needs a running BB with this plugin loaded, and img2webp
 // (`brew install webp`).
 //
-//   node scripts/readme-media.mjs [--url http://127.0.0.1:38886] [--keep /tmp/slides]
+//   bun scripts/readme-media.mjs [--url http://127.0.0.1:38886] [--keep /tmp/slides]
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";

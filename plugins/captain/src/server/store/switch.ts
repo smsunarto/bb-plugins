@@ -84,7 +84,14 @@ function moveJournalTables(db: Database, { run, get, all }: ReturnType<typeof sq
       )?.id,
     recordHeld: (source: string, id: string) => replacePrefix(source, "held:", id),
     // A null message reverses the same ownership transaction during abort.
-    bindMove(source: string, successor: string, message: string | null, drive: string) {
+    // `rehome` changes the project too, in the same transaction.
+    bindMove(
+      source: string,
+      successor: string,
+      message: string | null,
+      drive: string,
+      rehome?: () => void,
+    ) {
       const journal = message === null ? successor : source;
       db.transaction(() => {
         db.exec("PRAGMA defer_foreign_keys = ON");
@@ -150,6 +157,7 @@ function moveJournalTables(db: Database, { run, get, all }: ReturnType<typeof sq
           ]).changes !== 1
         )
           throw new Error("Missing model move");
+        rehome?.();
       })();
     },
     finishMove(source: string, outcome: "commit" | "abort") {

@@ -27,6 +27,7 @@ import {
   type ShipReviewResult,
   type ShipSummary,
 } from "../contract/ship.ts";
+import { readRemoteBaseMove, type BaseMove, type BaseMoveResult } from "./base-move.ts";
 import { ensureStorageRoot, type CommandDeps } from "./commands/deps.ts";
 import { repoPolicy } from "./repos.ts";
 import { crewOnTask, readCrew, findCaptainRepo, type CrewThread } from "./crew.ts";
@@ -136,6 +137,7 @@ export type ShipDataProvider = {
   ): Promise<CompareData>;
   readChecks(repo: string, head: string, signal: AbortSignal): Promise<ShipChecks>;
   readBranchHead(repo: string, branch: string, signal: AbortSignal): Promise<string | null>;
+  readBaseMove(repo: string, move: BaseMove, signal: AbortSignal): Promise<BaseMoveResult>;
 };
 
 // ── Pure validators & parsers (exported for direct unit testing) ───────
@@ -620,6 +622,11 @@ export function createShipDataProvider(): ShipDataProvider {
         if (/\b404\b|Not Found/iu.test(errorMessage(error))) return null;
         throw error;
       }
+    },
+    async readBaseMove(repo, move, signal) {
+      assertRepo(repo);
+      for (const sha of Object.values(move)) assertSha(sha);
+      return readRemoteBaseMove(`https://github.com/${repo}.git`, move, signal);
     },
   };
 }

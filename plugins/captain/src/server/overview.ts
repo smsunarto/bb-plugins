@@ -4,19 +4,22 @@ import { type Dirent, lstatSync, opendirSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import {
   type CaptainTaskItem,
+  type CrewState,
   DRIVE_EXCERPT_BYTES,
   type DriveFileItem,
-  isWaitingOnShip,
+  isReviewed,
 } from "../contract/rpc.ts";
-import { buildSourceControlLink, FULL_SHA_RE } from "../contract/ship.ts";
+import { buildSourceControlLink, FULL_SHA_RE, isShipApproval } from "../contract/ship.ts";
 import type { CommandDeps } from "./commands/deps.ts";
 import { ensureStorageRoot } from "./commands/deps.ts";
-import { type CrewThread, crewThreadState, isActive, joinCrew } from "./crew.ts";
+import { type CrewThread, crewThreadState, joinCrew } from "./crew.ts";
 import { errorMessage, sleep } from "./deadline.ts";
 import { DRIVE_FILES, isInside, readInside } from "./drive.ts";
+import type { CrewRow } from "./issues.ts";
 import type { CrewSnapshot } from "./queue.ts";
 import { ROLE_SPECS, SHIP_READY_REVIEWS } from "./roles.ts";
 import { parseStoredShipSummary } from "./ship-data.ts";
+import { crewState } from "./status.ts";
 import {
   ACTIVE_STATUSES,
   OPEN_STATUSES,
@@ -72,7 +75,7 @@ export type CaptainTasks = {
   unavailable: string[];
 };
 
-type TasksReadDeps = Pick<CommandDeps, "registry" | "store" | "tasks" | "issues">;
+type TasksReadDeps = Pick<CommandDeps, "registry" | "store" | "tasks" | "issues" | "now">;
 
 /**
  * The open tasks the Captain owns in its repos (done and canceled left out),
@@ -120,7 +123,8 @@ async function readCaptainTasks(
   const owned = deps.store.ownedTaskIds(captainId);
   const mine = read.tasks.filter((task) => owned.has(task.id));
   const fields = deps.issues.verdicts(mine);
-  const crewOf = crewByTask(joined.crew);
+  const crewOf = crewByTask(joined.crew, deps.now());
+  const moved = lastMovesByTask(joined.crew);
   const rank = scope === "active" ? activeRankOf : rankOf;
   const readyReviews = new Map(
     mine.flatMap((task) => {
@@ -138,6 +142,7 @@ async function readCaptainTasks(
   const ranked = mine
     .map((task): CaptainTaskItem => {
       const report = reports.get(task.id);
+      const review = (fields.get(task.id) ?? []).find((field) => field.key === "review");
       const item: CaptainTaskItem = {
         key: task.key,
         taskUrl: task.url ?? null,
@@ -147,16 +152,18 @@ async function readCaptainTasks(
         crew: crewOf.get(task.id) ?? null,
         updatedAt: Date.parse(task.updatedAt) || 0,
       };
+      const since = reviewSince(review, moved.get(task.id));
+      if (since !== undefined) item.review = since;
       if (task.priority === "low" && NOT_STARTED.has(task.status)) item.parked = true;
       if (report !== undefined) item.report = report.slice(0, REPORT_LINE_MAX);
       refs.set(item, task.id);
       return item;
     })
     .sort((a, b) => rank(a) - rank(b) || b.updatedAt - a.updatedAt);
-  const shown = ranked.slice(0, TASKS_SHOWN);
   return {
-    tasks:
-      scope === "active" ? withSourceControl(deps, captainId, shown, readyReviews, refs) : shown,
+    tasks: withShipAsk(deps, captainId, ranked.slice(0, TASKS_SHOWN), readyReviews, refs, {
+      links: scope === "active",
+    }),
     total: ranked.length,
     truncated: read.truncated,
     crewError: joined.error,
@@ -165,42 +172,52 @@ async function readCaptainTasks(
 }
 
 /**
- * The rows waiting on ship with the link to their change, built as the ship
- * ask's links card builds it, and the GitHub PR that snapshot pins, from each
- * task's newest ship ask at its passed review's full head; one store read for
- * the whole list. A row without a full review head, or with no ship ask at
- * that head, keeps opening its task and shows no PR.
+ * The ready rows with what each task's newest ship ask at its passed review's full head says: that
+ * the user answered Ship, and with `links`, where no crew is at work, the link to its change, built
+ * as the ship ask's links card builds it, and the GitHub PR that snapshot pins. One store read for
+ * the whole list. A row without a full review head, or with no ship ask at that head, says neither.
  */
-function withSourceControl(
+function withShipAsk(
   deps: Pick<CommandDeps, "store">,
   captainId: string,
   tasks: CaptainTaskItem[],
   readyReviews: ReadonlyMap<string, TaskFieldValue>,
   refs: Map<CaptainTaskItem, string>,
+  { links }: { links: boolean },
 ): CaptainTaskItem[] {
   const heads = new Map<string, string>();
   for (const task of tasks) {
     const ref = refs.get(task)!;
     const head = readyReviews.get(ref)?.head?.toLowerCase() ?? null;
-    if (isWaitingOnShip(task) && head !== null && FULL_SHA_RE.test(head)) heads.set(ref, head);
+    if (task.ready && head !== null && FULL_SHA_RE.test(head)) heads.set(ref, head);
   }
-  const snapshots = deps.store.shipSnapshotsAt(captainId, heads);
-  if (snapshots.size === 0) return tasks;
+  const asks = deps.store.shipSnapshotsAt(captainId, heads);
+  if (asks.size === 0) return tasks;
   return tasks.map((task) => {
     const ref = refs.get(task)!;
-    const head = heads.get(ref);
-    const raw = head === undefined ? undefined : snapshots.get(ref);
-    if (raw === undefined) return task;
-    const source = parseStoredShipSummary(raw, head!);
-    const sourceControl = buildSourceControlLink(source);
-    const pr = source !== null && source.path !== "direct" ? source.pr : null;
-    if (sourceControl === null && pr === null) return task;
+    const ask = asks.get(ref);
+    if (ask === undefined) return task;
+    const approved = task.review === undefined && isShipApproval(ask.answer);
     return {
       ...task,
-      ...(sourceControl === null ? {} : { sourceControl }),
-      ...(pr === null ? {} : { pullRequests: [{ number: pr.number, url: pr.url }] }),
+      ...(approved ? { review: "approved" as const } : {}),
+      ...(links && isReviewed(task) ? changeLinks(ask.data, heads.get(ref)!) : {}),
     };
   });
+}
+
+/** The change a ship ask's snapshot names, as a row links it. */
+function changeLinks(
+  data: string | null,
+  head: string,
+): Pick<CaptainTaskItem, "sourceControl" | "pullRequests"> {
+  const source = parseStoredShipSummary(data, head);
+  const sourceControl = buildSourceControlLink(source);
+  const pr = source !== null && source.path !== "direct" ? source.pr : null;
+  return {
+    ...(sourceControl === null ? {} : { sourceControl }),
+    ...(pr === null ? {} : { pullRequests: [{ number: pr.number, url: pr.url }] }),
+  };
 }
 
 export type OwnedTasks = {
@@ -278,44 +295,109 @@ export const readProjectTasks = (
 ): Promise<{ tasks: TasksTask[]; truncated: boolean }> =>
   deps.tasks.projectSnapshot(projectId, statuses);
 
-/** A busy thread speaks for its task first, then one the user stopped. */
-const speaksFirst = ({ thread }: CrewThread): number =>
-  thread.stopped ? 1 : isActive(thread.status) ? 2 : 0;
+/** A thread's state as its task's row shows it: background work it owes a report on is work. */
+const stateOnTask = (member: CrewThread, row: CrewRow, now: number): CrewState =>
+  worksInBackground(member, row, now) ? "working" : crewThreadState(member.thread);
 
-/** Each task's crew thread: a busy one first, then a stopped one, then the latest attached. */
+/**
+ * A thread that waits for the user speaks for its task first, then a busy one, then one the user
+ * stopped. An error does not: a newer thread may have taken its work over.
+ */
+const speaksFirst = (member: CrewThread, row: CrewRow, now: number): number => {
+  const state = stateOnTask(member, row, now);
+  if (state === "needs-input") return 3;
+  if (member.thread.stopped) return 1;
+  return state === "working" ? 2 : 0;
+};
+
+/** When a report landed on the row's task; 0 when none did. */
+const reportedAtOf = (row: CrewRow): number =>
+  Date.parse(row.lastNotifyingComment?.createdAt ?? "") || 0;
+
+/** When a crew thread was last told, or for one never told (adopted), attached. */
+const toldAtOf = (member: CrewThread, row: CrewRow): number =>
+  member.crewRole?.reportDueSince ?? (Date.parse(row.attachedAt) || 0);
+
+type Moves = { reported: number; told: number };
+
+/** When each task's crew last reported on it, and was last told. */
+function lastMovesByTask(crew: readonly CrewThread[]): Map<string, Moves> {
+  const last = new Map<string, Moves>();
+  for (const { rows, crewRole } of crew)
+    for (const row of rows) {
+      const before = last.get(row.task.id);
+      last.set(row.task.id, {
+        reported: Math.max(before?.reported ?? 0, reportedAtOf(row)),
+        told: Math.max(before?.told ?? 0, crewRole?.reportDueSince ?? 0),
+      });
+    }
+  return last;
+}
+
+/**
+ * What became of a review verdict. Findings stand while crew fixes them, until a report that
+ * answers them or is a new review's; a pass, only until crew is put to work again. Either way the
+ * Captain has yet to check what came after.
+ */
+function reviewSince(
+  review: TaskFieldValue | undefined,
+  { reported, told }: Moves = { reported: 0, told: 0 },
+): CaptainTaskItem["review"] {
+  if (review === undefined) return undefined;
+  const at = review.recordedAt ?? 0;
+  if (review.value === "findings") return at >= reported ? "findings" : undefined;
+  return SHIP_READY_REVIEWS.has(review.value) && at < Math.max(reported, told)
+    ? "reopened"
+    : undefined;
+}
+
+/**
+ * Each task's crew thread, by `speaksFirst`, then the last one told or to
+ * report on it, so a fix's Implement speaks after its Review.
+ */
 function crewByTask(
   crew: readonly CrewThread[],
+  now: number,
 ): Map<string, NonNullable<CaptainTaskItem["crew"]>> {
-  const best = new Map<string, { member: CrewThread; attachedAt: string }>();
+  const best = new Map<string, { member: CrewThread; row: CrewRow }>();
+  const rank = ({ member, row }: { member: CrewThread; row: CrewRow }) => [
+    speaksFirst(member, row, now),
+    Math.max(toldAtOf(member, row), reportedAtOf(row)),
+    Date.parse(row.attachedAt) || 0,
+  ];
   for (const member of crew)
     for (const row of member.rows) {
       const current = best.get(row.task.id);
-      const busier = current === undefined ? 1 : speaksFirst(member) - speaksFirst(current.member);
-      if (
-        busier > 0 ||
-        (busier === 0 && current !== undefined && row.attachedAt > current.attachedAt)
-      )
-        best.set(row.task.id, { member, attachedAt: row.attachedAt });
+      if (current === undefined || isAbove(rank({ member, row }), rank(current)))
+        best.set(row.task.id, { member, row });
     }
   return new Map(
-    [...best].map(([key, { member, attachedAt }]) => {
+    [...best].map(([key, { member, row }]) => {
       const reportedAt = lastReportAt(member);
-      // Its stretch began when it was last told, or for crew never told (adopted), when attached.
-      const attached = Date.parse(attachedAt);
-      const told = member.crewRole?.reportDueSince ?? (Number.isFinite(attached) ? attached : null);
-      const since = told === null ? reportedAt : Math.max(told, reportedAt ?? 0);
+      const since = Math.max(toldAtOf(member, row), reportedAt ?? 0);
       return [
         key,
         {
           threadId: member.thread.id,
           role: member.role === null ? null : ROLE_SPECS[member.role].label,
-          state: crewThreadState(member.thread),
-          since,
+          state: stateOnTask(member, row, now),
+          since: since === 0 ? null : since,
           reportedAt,
         },
       ];
     }),
   );
+}
+
+/** Whether a thread whose turn ended has yet to report and still runs something, such as its tests. */
+const worksInBackground = (member: CrewThread, row: CrewRow, now: number): boolean =>
+  (member.crewRole?.reportDueSince ?? 0) > reportedAtOf(row) &&
+  crewState(member, now) === "waiting";
+
+/** Whether `a` ranks above `b`, by the first number that differs. */
+function isAbove(a: readonly number[], b: readonly number[]): boolean {
+  const at = a.findIndex((value, index) => value !== b[index]);
+  return at !== -1 && a[at]! > b[at]!;
 }
 
 /** When a crew thread last posted a report on any of its tasks; null when never. */

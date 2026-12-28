@@ -3,7 +3,7 @@
 // annotation may run on another machine where that path does not exist.
 
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "bun:test";
 
 import { createFakePluginHost, makeHostResponse } from "@get-bb/plugin-sdk/testing";
 

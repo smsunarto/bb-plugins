@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { createServer, type IncomingHttpHeaders } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test, type TestContext } from "node:test";
+import { onTestFinished, test } from "bun:test";
 import { text } from "node:stream/consumers";
 import { once } from "node:events";
 import { poolPath, poolUrlEnv, poolTicketEnv, threadHeader, ticketHeader } from "../shared/pool.ts";
@@ -48,9 +48,9 @@ test("Gemini and opt-out use native settings. Pooled turns only accept BB's loca
   }
 });
 
-async function relay(t: TestContext, base: string) {
+async function relay(base: string) {
   const home = mkdtempSync(join(tmpdir(), "nanocode-"));
-  t.after(() => rmSync(home, { recursive: true, force: true }));
+  onTestFinished(() => rmSync(home, { recursive: true, force: true }));
   const input = turn(base + poolPath);
   const stop = new AbortController();
   const client = poolClient({ ...input, signal: stop.signal });
@@ -61,7 +61,7 @@ async function relay(t: TestContext, base: string) {
     home,
     client,
   );
-  t.after(close);
+  onTestFinished(close);
   const env = input.env;
   assert.equal(env.CLAUDE_CODE_USE_VERTEX, undefined);
   assert.equal(env.ANTHROPIC_BASE_URL, undefined);
@@ -75,7 +75,7 @@ async function relay(t: TestContext, base: string) {
   return { url, key, stop };
 }
 
-test("the local listener authenticates both families and sends only model data and the thread grant to BB", async (t) => {
+test("the local listener authenticates both families and sends only model data and the thread grant to BB", async () => {
   const requests: { path?: string; headers: IncomingHttpHeaders; body: string }[] = [];
   const closed = new AbortController();
   const disconnected = once(closed.signal, "abort", { signal: AbortSignal.timeout(5000) });
@@ -87,7 +87,7 @@ test("the local listener authenticates both families and sends only model data a
     if (body === "slow") res.once("close", () => closed.abort());
     else res.end("data: done\n\n");
   });
-  t.after(() => {
+  onTestFinished(() => {
     upstream.close();
     upstream.closeAllConnections();
   });
@@ -95,8 +95,8 @@ test("the local listener authenticates both families and sends only model data a
   const address = upstream.address();
   assert.ok(address && typeof address !== "string");
   const base = "http://127.0.0.1:" + address.port;
-  const { url, key, stop } = await relay(t, base);
-  const other = await relay(t, base);
+  const { url, key, stop } = await relay(base);
+  const other = await relay(base);
   assert.notEqual(key, other.key);
   const codex = { authorization: "Bearer " + key };
   assert.equal((await fetch(url + "/models")).status, 403);

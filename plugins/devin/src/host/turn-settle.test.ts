@@ -1,4 +1,4 @@
-import { test } from "node:test";
+import { onTestFinished, spyOn, test } from "bun:test";
 import assert from "node:assert/strict";
 import { experimental_assembleCapturedThreadEvents as assemble } from "@get-bb/plugin-sdk/provider-bridge/testing";
 import { createTurnSettler } from "./turn-settle.ts";
@@ -75,18 +75,19 @@ const turnStart = (threadId: string) =>
 const CLOUD = ["acp", "--cloud"];
 const LOCAL = ["acp"];
 
-test("streaming text passes without decoding until a Cloud turn end needs settling", (t) => {
+test("streaming text passes without decoding until a Cloud turn end needs settling", () => {
   const { settler, out, advance } = harness();
   settler.beforeInbound(start("thr_l", LOCAL));
-  const parse = t.mock.method(JSON, "parse");
+  const parse = spyOn(JSON, "parse");
+  onTestFinished(() => parse.mockRestore());
   settler.write(text("thr_l", "hello"));
   settler.write(end("thr_l"));
-  assert.equal(parse.mock.callCount(), 0);
+  assert.equal(parse.mock.calls.length, 0);
 
   settler.beforeInbound(start("thr_c", CLOUD));
-  parse.mock.resetCalls();
+  parse.mockClear();
   settler.write(text("thr_c", "stream"));
-  assert.equal(parse.mock.callCount(), 0);
+  assert.equal(parse.mock.calls.length, 0);
   const boundary = end("thr_c").replace("turn.boundary", "turn\\u002eboundary");
   settler.write(boundary);
   settler.write(text("thr_c", "late"));

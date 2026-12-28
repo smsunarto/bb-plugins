@@ -14,7 +14,7 @@ import {
   undrawableFile,
 } from "./patch-file-opener.tsx";
 
-installJsdomShims({ resizeObserver: false });
+installJsdomShims();
 
 const app = await loadPluginApp(() => import("./app.tsx"));
 const opener = app.fileOpeners.find((registration) => registration.id === "patch")!;

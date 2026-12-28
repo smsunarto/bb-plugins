@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { UI_FONT_STACKS } from "../plugins/monokai/shared/ui-font.ts";
-import { chromium } from "playwright";
+import { chromium } from "playwright-core";
 
 import { LAYOUT } from "./test-instance.ts";
 import {

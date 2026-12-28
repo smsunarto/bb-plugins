@@ -155,7 +155,7 @@ bun install
 bun run dev        # watch + rebuild against the BB selected by the CLI
 bun run lint
 bun run typecheck
-bun run test       # node --test --import tsx
+bun run test
 bun run build      # bb plugin build . — needs the bb CLI on PATH
 bun run verify     # lint + typecheck + tests + build
 ```

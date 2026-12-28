@@ -623,12 +623,12 @@ pilot stored.
 ## Develop
 
 ```sh
-npm install
-npm run typecheck && npm test
+bun install --frozen-lockfile
+bun run typecheck && bun run test
 bb plugin build && bb plugin install .   # then: bb plugin reload genui
-node scripts/gallery-shot.mjs Map --mobile   # screenshot gallery/Map.ui at 393 px
-node scripts/gallery-shot.mjs Changes --thread thr_…   # examples that read a thread's state
-node scripts/scroll-jitter.mjs thr_… [--off]   # how far a thread moves while scrolling, vs BB alone
+bun scripts/gallery-shot.mjs Map --mobile   # screenshot gallery/Map.ui at 393 px
+bun scripts/gallery-shot.mjs Changes --thread thr_…   # examples that read a thread's state
+bun scripts/scroll-jitter.mjs thr_… [--off]   # how far a thread moves while scrolling, vs BB alone
 bb genui ask "Plan a day in Lisbon"          # try a prompt in a subthread that gets the instructions
 ```
 

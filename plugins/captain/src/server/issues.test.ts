@@ -112,6 +112,7 @@ describe("writes keep Linear in step and fill Captain's tables", () => {
       value,
       head,
       writtenAt: iso(at),
+      recordedAt: at,
     });
     expect(task.status).toBe("in_review");
     expect(verdicts()).toEqual([
@@ -124,7 +125,7 @@ describe("writes keep Linear in step and fill Captain's tables", () => {
     // A rerun with the same value and head keeps the first written time; a new head takes a new one.
     host.setNow(5_000);
     await verdictOk("review", "passed", HEAD);
-    expect(verdicts()?.[0]?.writtenAt).toBe(iso(3_000));
+    expect(verdicts()?.[0]).toMatchObject({ writtenAt: iso(3_000), recordedAt: 5_000 });
     const next = "e".repeat(40);
     await verdictOk("review", "passed", next);
     expect(verdicts()?.[0]).toMatchObject({ head: next, writtenAt: iso(5_000) });
