@@ -31,6 +31,6 @@ experiments:
 cache:
   unstable_sharedWorktreeCache: true
   cas:
-    maxSize: 2gb
+    maxSize: 16gb
 
 telemetry: false

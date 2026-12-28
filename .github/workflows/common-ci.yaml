@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
 
+# Each CI volume serves a single job, while local worktrees share a larger cache.
+env:
+  MOON_CACHE_CAS_MAX_SIZE: 2gb
+
 # A second push to a branch makes the first run's verdict irrelevant.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
