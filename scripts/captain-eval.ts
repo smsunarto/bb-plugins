@@ -28,8 +28,6 @@ function invoke(action: "check" | "list" | "run", options: object = {}) {
       "--define",
       '__BB_PLUGIN_ID__:"captain"',
       "--preload",
-      "@bb-plugins/testing/sqlite-preload",
-      "--preload",
       "./scripts/captain-eval/isolate.ts",
       action === "check" ? "./scripts/captain-eval" : "./scripts/captain-eval/driver.ts",
     ],

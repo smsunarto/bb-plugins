@@ -95,7 +95,7 @@
     "build": "bb plugin build .",
     "lint": "bun run --bun oxlint",
     "typecheck": "bun run --bun tsc --noEmit --incremental --tsBuildInfoFile ../../node_modules/.cache/tsc/plugins-kitchen-sink.tsbuildinfo",
-    "test": "bun test --isolate --preload @bb-plugins/testing/sqlite-preload src test --timeout=30000",
+    "test": "bun test --isolate src test --timeout=30000",
     "clean": "rm -rf dist"
   }
 }

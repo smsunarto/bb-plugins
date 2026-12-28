@@ -91,8 +91,9 @@ All workspaces use the root TypeScript 7 compiler. Three source checks import
 
 All workspace suites run on Bun. Existing `vitest` imports and jsdom annotations
 use Bun 1.5's built-in compatibility API and `bun-types/vitest` declarations.
-New tests can import `bun:test` directly. The SDK's test host uses the shared
-`@bb-plugins/testing/sqlite-preload` adapter for suites that open a database.
+New tests can import `bun:test` directly. The SDK's fake host and database
+tests use the same `better-sqlite3` driver on Bun and Node. Its test dependency
+and types live at the workspace root.
 
 ```sh
 bun run check:affected                   # working tree, including downstream consumers

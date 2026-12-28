@@ -86,11 +86,9 @@
   "devDependencies": {
     "@bb-plugins/testing": "workspace:*",
     "@radix-ui/react-popover": "^1.1.19",
-    "@types/better-sqlite3": "^7.6.12",
     "@types/node": "^22.0.0",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
-    "better-sqlite3": "13.0.3",
     "bun-types": "1.5.0",
     "react": "19.2.8",
     "react-dom": "19.2.8",
@@ -100,7 +98,7 @@
     "dev": "bb plugin dev .",
     "build": "bb plugin build .",
     "typecheck": "bun run --bun tsc --noEmit --incremental --tsBuildInfoFile ../../node_modules/.cache/tsc/plugins-agentation.tsbuildinfo",
-    "test": "bun test --timeout=30000 --preload @bb-plugins/testing/sqlite-preload test/*.test.ts",
+    "test": "bun test --timeout=30000 test/*.test.ts",
     "clean": "rm -rf dist"
   },
   "bundledDependencies": [

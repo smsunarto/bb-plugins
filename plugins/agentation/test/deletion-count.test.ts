@@ -6,7 +6,7 @@ import Database from "better-sqlite3";
 
 import { expectedDeletionCounts, runDeletionCountContract } from "./deletion-count-contract";
 
-test("deletion counts describe annotation rows under strict Bun SQLite", () => {
+test("deletion counts describe annotation rows under Bun better-sqlite3", () => {
   assert.deepEqual(runDeletionCountContract(Database), expectedDeletionCounts);
 });
 
