@@ -156,11 +156,15 @@ async function deliver(
   return true;
 }
 
-/** Fire each routine once whose schedule was skipped for `reason`, unless its Captain is still moving. */
+/**
+ * Fire each routine once whose schedule was skipped for `reason`, unless its Captain is still moving.
+ * One that cannot fire yet does not hold back the others.
+ */
 export async function resumeSchedules(d: CommandDeps, reason?: OwedReason) {
   const resumed: string[] = [];
   if (d.store.maintenance().enabled) return resumed;
   d.store.recovery.ackConsumedSchedules();
+  const failures: unknown[] = [];
   for (const r of d.store.recovery.missedSchedules(reason)) {
     if (d.store.isMoving(r.captainId)) continue;
     const kind = `routine:${r.id}:${r.missedRunId}`;
@@ -174,8 +178,9 @@ export async function resumeSchedules(d: CommandDeps, reason?: OwedReason) {
         throw new Error(`retry skipped routine ${r.id}`);
       }
       resumed.push(r.id);
-    });
+    }).catch((error: unknown) => failures.push(error));
   }
+  if (failures.length) throw failures[0];
   return resumed;
 }
 

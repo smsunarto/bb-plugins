@@ -231,6 +231,40 @@ describe("a move that fails", () => {
   });
 });
 
+test("a pending switch of model is left for its own retry or --abort", async () => {
+  const s = await ownSession();
+  const { host, id, own, move, store } = s;
+  const model = ["--provider", "codex", "--model", "gpt-6.3-astra", "--reasoning", "medium"];
+  host.sdkFailing.add("projects.get");
+  expect((await host.runCli(["switch-model", "--captain", id, ...model])).exitCode).toBe(1);
+  host.sdkFailing.clear();
+  const pending = store().modelMove(id);
+  expect(pending).not.toBeNull();
+  for (const extra of [["--dry-run"], [], [...model, "--dry-run"], model]) {
+    expect((await move(...extra)).stderr).toContain("Finish the pending switch");
+    expect(store().modelMove(id)).toEqual(pending);
+  }
+  expectCliOk(await host.runCli(["switch-model", "--captain", id, ...model]));
+  expect(store().captain(s.owner())).toMatchObject({ homeProjectId: own, ownProject: true });
+});
+
+test("a dry run leaves an unfinished move between projects alone", async () => {
+  const s = await ownSession();
+  let gone = false;
+  s.host.sdkGate.before = (path) => {
+    gone ||= path === "threads.archive";
+    if (gone) throw new Error("bb is gone");
+  };
+  await s.move();
+  s.host.sdkGate.before = null;
+  const pending = s.store().modelMove(s.id);
+  await s.move("--dry-run");
+  await s.move("--dry-run", "--provider", "codex", "--model", "x", "--reasoning", "medium");
+  expect(s.store().modelMove(s.id)).toEqual(pending);
+  await s.host.server.moves.settle();
+  expect(await s.expectWhole()).toBe(false);
+});
+
 /** The calls to bb one whole move makes, in order. */
 async function callsOfMove(): Promise<string[]> {
   const s = await ownSession();

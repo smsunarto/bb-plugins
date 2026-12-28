@@ -253,7 +253,8 @@ async function moveToShared(
   try {
     result = await transfer(deps, source, name, settings, dry, JSON.stringify(settings));
   } catch (error) {
-    if (!store.modelMove(source)) throw error;
+    // A switch of model that was pending before is not this move's to undo.
+    if (dry || !isUnfinishedHomeMove(deps, source)) throw error;
     const undone = await abortMove(deps, source, name).then(
       (warnings) => [`${name} works in its own project as before`, ...warnings].join(". "),
       (failure: unknown) =>

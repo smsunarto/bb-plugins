@@ -930,9 +930,10 @@ async function reconcile(c: Ctx, signal?: AbortSignal): Promise<boolean> {
     (row) =>
       lockRoutine(c, row.routineId, async () => {
         const routine = c.store.routine(row.routineId);
+        if (routine?.automationId === row.automationId) return true;
         // A move between projects keeps two automations until it ends: look again then.
-        if (routine && c.store.isMoving(routine.captainId)) return false;
-        if (routine?.automationId !== row.automationId) await deleteStray(c, row);
+        if (routine && c.store.isChangingHome(routine.captainId)) return false;
+        await deleteStray(c, row);
         return true;
       }).catch((error: unknown) => {
         c.bb.log.warn(`automation ${row.automationId} not checked: ${errorMessage(error)}`);
@@ -1244,6 +1245,8 @@ function oweMissedRun(c: Ctx, source: string, routine: Routine, nextRunAt: numbe
 
 /** Delete the copies a move made of `captainId`'s routines in `projectId`. */
 async function dropCopies(c: Ctx, captainId: string, projectId: string): Promise<void> {
+  // The next maintenance pass finds what a failure here leaves.
+  c.reconciled = false;
   const current = new Map(c.store.routinesOf(captainId).map((r) => [r.id, r.automationId]));
   for (const row of await c.automations.listRoutineAutomations(projectId)) {
     if (!current.has(row.routineId) || current.get(row.routineId) === row.automationId) continue;
