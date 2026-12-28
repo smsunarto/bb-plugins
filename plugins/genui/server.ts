@@ -167,7 +167,7 @@ export const rpcContract = defineRpcContract({
   },
   // Same-origin SDK preview leases stream thread videos with range requests.
   load_video: {
-    input: z.object({ threadId: z.string().min(1), path: filePath, renew: z.boolean().optional() }),
+    input: z.object({ threadId: z.string().min(1), path: filePath }),
     output: z.discriminatedUnion("ok", [
       z.object({
         ok: z.literal(true),
@@ -508,7 +508,7 @@ export default async function plugin(bb: BbPluginApi) {
     },
     load_data: ({ threadId, path, raw }) => loadThreadFile(bb, threadId, path, { raw }),
     load_image: ({ threadId, path }) => loadThreadImage(bb, threadId, path),
-    load_video: ({ threadId, path, renew }) => previewThreadVideo(bb, threadId, path, renew),
+    load_video: ({ threadId, path }) => previewThreadVideo(bb, threadId, path),
     async render_markdown({ threadId, text }) {
       const markdown = await renderReplyMarkdown(
         text,

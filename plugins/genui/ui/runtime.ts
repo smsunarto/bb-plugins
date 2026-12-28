@@ -73,7 +73,7 @@ export interface UiRuntime {
    */
   readText: ((path: string) => Promise<TextFile>) | null;
   /** Streams a thread video via an SDK lease, or reads a bounded gallery blob. */
-  loadVideo: ((src: string, renew?: boolean) => Promise<VideoUrl>) | null;
+  loadVideo: ((src: string) => Promise<VideoUrl>) | null;
   /**
    * True once the thread has a user message after the reply holding this
    * block (typed, or sent from any UI): its choices are no longer the question.

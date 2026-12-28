@@ -252,7 +252,7 @@ function Scene({ scene, mode, full, fullscreen, retry }: SceneProps) {
         )}
         {typeof state.status === "object" && (
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-surface-recessed p-3">
-            <ErrorLine message={state.status.error} />
+            <ErrorLine message={state.status.error} title={state.status.file} />
             <CompactButton variant="outline" className={TOUCH} onClick={retry}>
               Retry video
             </CompactButton>

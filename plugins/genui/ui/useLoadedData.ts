@@ -219,12 +219,12 @@ export function useTextLoader(scope: FileScope): (path: string) => Promise<TextF
 }
 
 /** Thread recordings stream through SDK preview leases; gallery demos stay bounded blobs. */
-export function useVideoLoader(scope: FileScope): (src: string, renew?: boolean) => Promise<VideoUrl> {
+export function useVideoLoader(scope: FileScope): (src: string) => Promise<VideoUrl> {
   const rpc = useRpc<typeof rpcContract>();
   const threadId = scope === "gallery" ? null : scope.threadId;
-  return useCallback(async (src: string, renew = false): Promise<VideoUrl> => {
+  return useCallback(async (src: string): Promise<VideoUrl> => {
     try {
-      if (threadId !== null) return await rpc.call("load_video", { threadId, path: src, renew });
+      if (threadId !== null) return await rpc.call("load_video", { threadId, path: src });
       const loaded = await rpc.call("gallery_media", { kind: "video", path: src });
       if (!loaded.ok) return loaded;
       const { bytes, type } = decodeDataUrl(loaded.dataUrl);
