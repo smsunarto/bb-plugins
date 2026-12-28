@@ -1,39 +1,48 @@
-import { nanoid } from "nanoid";
-import { openPending, finishPending } from "../new-thread/pending";
-import { useCallback, useMemo, useRef, useState, type RefObject } from "react";
+import { useCallback, useContext, useMemo, useRef, useState, type RefObject } from "react";
 import {
   experimental_useRpcMutation as useRpcMutation,
-  useBbNavigate,
+  type ComposerDraftSnapshot,
+  type ComposerSelection,
   type NewThreadRequest,
 } from "@get-bb/plugin-sdk/app";
 import { newThreadContract } from "../new-thread/contract";
-import { clearFanoutTargets, getFanoutTargets } from "../multi-model-fanout/store";
+import { PopupComposer } from "../new-thread/overlay";
+import type { PopupDraft } from "../new-thread/popup-draft";
+import { getFanoutTargets } from "../multi-model-fanout/store";
+import type { FanoutModelTarget } from "../multi-model-fanout/types";
 import { reportBatchResultToast, summarizeBatchResult } from "../multi-model-fanout/report-batch";
 import type { NewThreadPopupDispatchApi } from "./context";
 import { pushDispatchToast } from "./toast-store";
 
-function errorMessage(cause: unknown, fallback: string): string {
-  return cause instanceof Error && cause.message.trim().length > 0 ? cause.message : fallback;
+/** What a send that did not start any thread had in it. */
+export interface FailedSend {
+  /** Null when another composer drew the popup: bb then puts the prompt back under its key. */
+  prompt: ComposerDraftSnapshot | null;
+  selection: ComposerSelection;
+  targets: readonly FanoutModelTarget[];
+  error: string;
 }
 
 /**
- * Coordinates ordinary submit, Cmd/Ctrl+Enter background fire, and multi-model
- * fan-out inside `NewThreadOverlay`'s `Popup`.
+ * Sends from the New thread popup. Enter closes it through `onSent`; Cmd/Ctrl+Enter keeps it
+ * open for the next prompt. Neither waits for the thread: a toast reports it, and `onFailed`
+ * gets the prompt back when no thread started, even after the popup unmounts.
  */
 export function useNewThreadDispatch({
-  draftKey,
+  draft,
   editorRef,
-  close,
+  onSent,
+  onFailed,
 }: {
-  draftKey: string;
+  draft: PopupDraft;
   editorRef: RefObject<HTMLElement | null>;
-  close: (restore: boolean) => void;
+  onSent: () => void;
+  onFailed: (send: FailedSend) => void;
 }) {
-  const navigate = useBbNavigate();
   const start = useRpcMutation({ contract: newThreadContract, method: "startThread" });
   const startThreads = useRpcMutation({ contract: newThreadContract, method: "startThreads" });
-  const [error, setError] = useState<string | null>(null);
-  const [sending, setSending] = useState(false);
+  const composer = useContext(PopupComposer);
+  const [error, setError] = useState(draft.error);
   const backgroundArmedRef = useRef(false);
 
   const armBackgroundFire = useCallback(() => {
@@ -46,119 +55,71 @@ export function useNewThreadDispatch({
 
   const dispatchContextValue = useMemo<NewThreadPopupDispatchApi>(
     () => ({
-      fanoutScopeKey: draftKey,
+      fanoutScopeKey: draft.key,
       armBackgroundFire,
     }),
-    [armBackgroundFire, draftKey],
+    [armBackgroundFire, draft],
   );
 
-  const submit = useCallback(
-    async (request: NewThreadRequest) => {
-      const isBackground = backgroundArmedRef.current;
-      backgroundArmedRef.current = false;
-      const fanoutTargets = getFanoutTargets(draftKey);
-      const isFanout = fanoutTargets.length >= 2;
+  function submit(request: NewThreadRequest) {
+    const background = backgroundArmedRef.current;
+    backgroundArmedRef.current = false;
+    const prompt = draft.latest;
+    const selection = composer?.current?.selection ?? {
+      projectId: request.projectId,
+      environment: request.environment,
+      providerId: request.providerId,
+      model: request.model,
+      reasoningLevel: request.reasoningLevel,
+      permissionMode: request.permissionMode,
+      serviceTier: request.serviceTier,
+    };
+    const targets = getFanoutTargets(draft.key);
 
-      if (isBackground) {
-        setError(null);
-        // Fire asynchronously without closing or navigating so BB clears the draft
-        // immediately while preserving project, worktree, branch, provider, and model.
-        if (isFanout) {
-          const targetsSnapshot = [...fanoutTargets];
-          void (async () => {
-            try {
-              const result = await startThreads.mutate({
-                request,
-                targets: targetsSnapshot.map(({ providerId, model, reasoningLevel }) => ({
-                  providerId,
-                  model,
-                  reasoningLevel,
-                })),
-              });
-              reportBatchResultToast(summarizeBatchResult(result, targetsSnapshot), {
-                background: true,
-              });
-            } catch (cause) {
-              pushDispatchToast({
-                kind: "error",
-                message: errorMessage(cause, "Could not start threads in background."),
-              });
-            }
-          })();
-        } else {
-          void (async () => {
-            try {
-              const result = await start.mutate(request);
-              pushDispatchToast({
-                kind: "single-success",
-                threadId: result.threadId,
-              });
-            } catch (cause) {
-              pushDispatchToast({
-                kind: "error",
-                message: errorMessage(cause, "Could not start the thread in background."),
-              });
-            }
-          })();
-        }
-        requestAnimationFrame(() => {
-          editorRef.current?.focus({ preventScroll: true });
+    async function launch() {
+      if (targets.length < 2) {
+        const { threadId } = await start.mutate(request);
+        pushDispatchToast({
+          kind: "single-success",
+          threadId,
+          heading: background
+            ? undefined
+            : // A scheduled or held first message has not started a turn.
+              request.sendAt !== undefined || request.pluginSubmission !== undefined
+              ? "Thread created"
+              : "Thread started",
         });
         return;
       }
+      const result = await startThreads.mutate({
+        request,
+        targets: targets.map(({ providerId, model, reasoningLevel }) => ({
+          providerId,
+          model,
+          reasoningLevel,
+        })),
+      });
+      const summary = summarizeBatchResult(result, targets);
+      if (summary.launched.length === 0)
+        throw new Error(summary.errorSummary ?? "Could not start threads.");
+      reportBatchResultToast(summary, { background });
+    }
+    const settled = launch().catch((cause: unknown) => {
+      const message = cause instanceof Error ? cause.message.trim() : "";
+      onFailed({ prompt, selection, targets, error: message || "Could not start the thread." });
+      if (!prompt) throw cause;
+    });
 
-      setError(null);
-      const first = request.input.find((part) => part.type === "text");
-      setSending(true);
-      const id = nanoid();
-      try {
-        openPending(navigate, {
-          id,
-          prompt: first?.text.trim() || "New thread",
-          model: request.model,
-        });
+    if (!background) {
+      onSent();
+      // Otherwise return at once: BB keeps its copy cleared, since `onFailed` has the prompt.
+      return prompt ? undefined : settled;
+    }
+    setError(null);
+    requestAnimationFrame(() => {
+      editorRef.current?.focus({ preventScroll: true });
+    });
+  }
 
-        if (isFanout) {
-          const targetsSnapshot = [...fanoutTargets];
-          const result = await startThreads.mutate({
-            request,
-            targets: targetsSnapshot.map(({ providerId, model, reasoningLevel }) => ({
-              providerId,
-              model,
-              reasoningLevel,
-            })),
-          });
-          const summary = summarizeBatchResult(result, targetsSnapshot);
-          if (summary.launched.length === 0) {
-            const message = summary.errorSummary ?? "Could not start threads.";
-            throw new Error(message);
-          }
-          reportBatchResultToast(summary, { background: false });
-          clearFanoutTargets(draftKey);
-          finishPending(true);
-          close(false);
-          navigate.toThread(summary.launched[0]!.threadId);
-          return;
-        }
-
-        const result = await start.mutate(request);
-        finishPending(true);
-        close(false);
-        navigate.toThread(result.threadId);
-      } catch (cause) {
-        finishPending(false);
-        setSending(false);
-        setError(errorMessage(cause, "Could not start the thread."));
-        throw cause;
-      }
-    },
-    [close, draftKey, editorRef, navigate, start, startThreads],
-  );
-
-  return {
-    submit,
-    error,
-    sending,
-    dispatchContextValue,
-  };
+  return { submit, error, dispatchContextValue };
 }

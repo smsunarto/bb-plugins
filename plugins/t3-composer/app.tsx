@@ -1,4 +1,4 @@
-import { PendingThread, pendingPath } from "./src/new-thread/pending";
+import { PopupDraftContext, syncPrompt } from "./src/new-thread/popup-draft";
 import { PagePresets } from "./src/new-thread/page-presets";
 import { useImperativeHandle, useContext, useLayoutEffect } from "react";
 import {
@@ -31,7 +31,7 @@ import "./app.css";
 import "./src/hidden-prompt-stack-cards.css";
 // workaround:t3-composer/hide-prompt-stack-activity end
 
-/** Applies setting keywords and remembers the popup's selections. */
+/** Applies setting keywords, remembers the popup's selections and prompt, and puts a failed one back. */
 function ComposerSettings() {
   const composer = useComposerHandle();
   useImperativeHandle(useContext(PopupComposer), () => composer, [composer]);
@@ -40,6 +40,11 @@ function ComposerSettings() {
   useLayoutEffect(() => {
     if (selection) changed?.(selection);
   }, [selection, changed]);
+  const popup = useContext(PopupDraftContext);
+  const { draft } = composer;
+  useLayoutEffect(() => {
+    if (popup) syncPrompt(popup, draft, composer);
+  }, [popup, composer, draft]);
   useSettingKeywords();
   return null;
 }
@@ -80,14 +85,6 @@ function T3Composer() {
 }
 
 export default definePluginApp((app) => {
-  app.slots.navPanel({
-    id: pendingPath,
-    path: pendingPath,
-    title: "New thread",
-    icon: "MessageSquare",
-    component: PendingThread,
-    experimental_hideFromNavigation: true,
-  });
   app.commands.register({
     id: "new-thread",
     title: "New thread",
