@@ -145,17 +145,15 @@ export function ProjectGroup({
   );
 }
 
-export const SHELVED_LABEL = "Shelved";
-const CAPTAINS = ["Captain", "Captains"] as const;
-
 /**
  * The Captains shelf's Shelved group: the Captains the user hid, behind a
- * header drawn like a project's. Folded by default; it carries no New thread,
- * reorder menu, drag or drop, since it is no project. Its count is how many
- * Captains it holds: none of them has a Needs you item, since one that does
- * stays in the main list, and unread replies are not Needs you.
+ * quiet divider that reads as neither a project, a shelf nor a Captain. Folded
+ * by default; it carries no New thread, reorder menu, drag or drop, since it is
+ * no project. Its count is how many Captains it holds: none of them has a Needs
+ * you item, since one that does stays in the main list.
  */
 export function ShelvedGroup({
+  grouped,
   families,
   expanded,
   onToggle,
@@ -166,24 +164,32 @@ export function ShelvedGroup({
 }: ShelvedGroupProps) {
   const panelId = useId();
   return (
-    <div className="gtd-project-group" data-gtd-shelved-group="">
-      <ProjectGroupHeader
-        headerRef={measureRef}
-        panelId={panelId}
-        measureIndex={measureIndex}
-        name={SHELVED_LABEL}
-        icon={null}
-        noun="group"
-        countNoun={CAPTAINS}
-        families={families}
-        attention={0}
-        expanded={expanded}
-        isCompactViewport={isCompactViewport}
-        useTouchSheet={false}
-        isDropOver={false}
-        hasReorderMenu={false}
-        onToggle={onToggle}
-      />
+    <div className="gtd-project-group" data-gtd-shelved-group={grouped ? "" : "flat"}>
+      <div
+        ref={measureRef}
+        data-index={measureIndex}
+        className={cn(
+          "gtd-project-group-header",
+          isCompactViewport && "gtd-project-group-header-touch",
+        )}
+      >
+        <button
+          type="button"
+          onClick={onToggle}
+          aria-expanded={expanded}
+          aria-controls={panelId}
+          aria-label={`Shelved, ${families} ${families === 1 ? "Captain" : "Captains"}`}
+          className="gtd-project-group-toggle"
+        >
+          <span className="truncate">Shelved</span>
+          <span className="gtd-shelved-count">{families}</span>
+          <Icon
+            name="ChevronDown"
+            className={cn("gtd-chevron-motion size-3 shrink-0", !expanded && "-rotate-90")}
+          />
+          <span className="gtd-shelved-rule" />
+        </button>
+      </div>
       <SlidingDisclosure id={panelId} open={expanded}>
         <ul className="gtd-project-group-rows flex flex-col">{children}</ul>
       </SlidingDisclosure>
@@ -192,6 +198,8 @@ export function ShelvedGroup({
 }
 
 export interface ShelvedGroupProps extends HeaderMeasureProps {
+  /** Whether the list groups by project; a flat list's titles start further in. */
+  grouped: boolean;
   families: number;
   expanded: boolean;
   onToggle: () => void;
@@ -205,12 +213,6 @@ interface ProjectGroupHeaderProps extends React.HTMLAttributes<HTMLDivElement> {
   /** The folding panel's id, for the toggle's `aria-controls`. */
   panelId: string;
   name: string;
-  /** The glyph before the name, as Linear's team icon; the fold chevron follows the name. */
-  icon?: IconName | null;
-  /** What the toggle's accessible name calls the group, after its name. */
-  noun?: string;
-  /** What the folded count counts, singular and plural, for the accessible name. */
-  countNoun?: readonly [string, string];
   families: number;
   attention: number;
   expanded: boolean;
@@ -233,9 +235,6 @@ const ProjectGroupHeader = forwardRef<HTMLDivElement, ProjectGroupHeaderProps>(
       measureIndex,
       panelId,
       name,
-      icon = "Folder",
-      noun = "project",
-      countNoun = THREADS,
       families,
       attention,
       expanded,
@@ -256,7 +255,7 @@ const ProjectGroupHeader = forwardRef<HTMLDivElement, ProjectGroupHeaderProps>(
     },
     forwardedRef,
   ) {
-    const toggleAriaLabel = `${name} ${noun}${expanded ? "" : `, ${spokenCount(families, attention, countNoun)}`}`;
+    const toggleAriaLabel = `${name} project${expanded ? "" : `, ${spokenCount(families, attention)}`}`;
     const setCombinedRef = useCallback(
       (element: HTMLDivElement | null) => {
         headerRef(element);
@@ -301,11 +300,9 @@ const ProjectGroupHeader = forwardRef<HTMLDivElement, ProjectGroupHeaderProps>(
           aria-label={toggleAriaLabel}
           className="gtd-project-group-toggle"
         >
-          {icon !== null && (
-            <span className="gtd-disclosure gtd-project-group-icon">
-              <Icon name={icon} className={isCompactViewport ? "size-4" : "size-3"} />
-            </span>
-          )}
+          <span className="gtd-disclosure gtd-project-group-icon">
+            <Icon name="Folder" className={isCompactViewport ? "size-4" : "size-3"} />
+          </span>
           <FadingText text={name} className="gtd-project-group-name" />
         </button>
         <HeaderButton
@@ -402,11 +399,9 @@ function ProjectGroupTouchSheet({
   );
 }
 
-const THREADS = ["thread", "threads"] as const;
-
 /** Announce hidden totals without a trailing counter. */
-function spokenCount(families: number, attention: number, [one, many]: readonly [string, string]) {
-  const threads = `${families} ${families === 1 ? one : many}`;
+function spokenCount(families: number, attention: number) {
+  const threads = `${families} ${families === 1 ? "thread" : "threads"}`;
   if (attention <= 0) return threads;
   return `${threads}, ${attention} ${attention === 1 ? "needs" : "need"} you`;
 }

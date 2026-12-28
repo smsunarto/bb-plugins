@@ -44,11 +44,6 @@ export function MenuHoverProvider({ children }: { children: React.ReactNode }) {
   return <MenuHoverContext.Provider value={value}>{children}</MenuHoverContext.Provider>;
 }
 
-/** Unlights the last hovered row, for a control beside the items that moves focus itself. */
-export function useClearMenuHover(): () => void {
-  return React.useContext(MenuHoverContext).clearLastHovered;
-}
-
 export interface MenuItemHoverProps {
   "data-last-hovered": "" | undefined;
   onPointerEnter: React.PointerEventHandler;
@@ -63,6 +58,8 @@ interface MenuItemHoverHandlers {
 export function useMenuItemHover(handlers?: MenuItemHoverHandlers): {
   isLastHovered: boolean;
   hoverProps: MenuItemHoverProps;
+  /** Unlights the menu's hovered row, for a control that moves focus by itself. */
+  clearLastHovered: () => void;
 } {
   const id = React.useId();
   const { lastHoveredId, setLastHovered, clearLastHovered } = React.useContext(MenuHoverContext);
@@ -92,6 +89,7 @@ export function useMenuItemHover(handlers?: MenuItemHoverHandlers): {
 
   return {
     isLastHovered,
+    clearLastHovered,
     hoverProps: {
       "data-last-hovered": isLastHovered ? "" : undefined,
       onPointerEnter,

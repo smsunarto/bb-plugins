@@ -1,6 +1,7 @@
 import {
   memo,
   useCallback,
+  useContext,
   useMemo,
   useRef,
   type KeyboardEvent,
@@ -32,6 +33,7 @@ import { useNestRow, type SidebarDragApi } from "../../hooks/use-nest-drag";
 import type { DragBatchActionKind } from "../../lib/drag-batch-action";
 import { isLongLivedThread } from "../../lib/long-lived";
 import {
+  FamilyColumns,
   ThreadRowFrame,
   threadRowBaseClass,
   useThreadRowState,
@@ -338,7 +340,8 @@ function ThreadTitle({
   // A read child sits at the slim-row tone so it reads as secondary to its
   // parent. An unread title is a step brighter as well as heavier, so unread
   // and read differ by more than a weight.
-  const muted = isChild && !isActive && !isUnread;
+  // The user hid a shelved Captain, so its family's read titles step back again.
+  const isShelved = useContext(FamilyColumns).endsWith("shelved");
   // The editor takes the title's own classes, so a rename keeps its size,
   // weight and tone in every row state.
   const typography = cn(
@@ -346,11 +349,13 @@ function ThreadTitle({
     mobile && "gtd-mobile-title",
     isActive
       ? "text-sidebar-accent-foreground"
-      : muted
-        ? "text-muted-foreground"
-        : isUnread
-          ? "text-foreground"
-          : "text-sidebar-foreground",
+      : isUnread
+        ? "text-foreground"
+        : isShelved
+          ? "text-subtle-foreground"
+          : isChild
+            ? "text-muted-foreground"
+            : "text-sidebar-foreground",
     isUnread && "font-medium",
   );
   if (editor !== null) {

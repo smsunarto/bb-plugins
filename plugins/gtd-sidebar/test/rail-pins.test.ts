@@ -376,12 +376,17 @@ describe("rail pins", () => {
     t.open();
     const lit = () =>
       [...document.querySelectorAll("[data-last-hovered]")].map((row) => row.ariaLabel);
-    for (const key of ["ArrowLeft", "ArrowUp", "ArrowDown"]) {
-      fireEvent.pointerEnter(t.row("Search threads"));
-      act(() => t.pin("Docs").focus());
-      assert.deepEqual(lit(), ["Search threads"]);
-      fireEvent.keyDown(t.pin("Docs"), { key });
-      assert.deepEqual(lit(), [], key);
+    for (const [hovered, name] of [
+      [t.row("Search threads"), "Search threads"],
+      [t.pin("Docs"), "Pin Docs to rail"],
+    ] as const) {
+      for (const key of ["ArrowLeft", "ArrowUp", "ArrowDown"]) {
+        fireEvent.pointerEnter(hovered);
+        act(() => t.pin("Docs").focus());
+        assert.deepEqual(lit(), [name]);
+        fireEvent.keyDown(t.pin("Docs"), { key });
+        assert.deepEqual(lit(), [], key);
+      }
     }
   });
 
