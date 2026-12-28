@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import { makeChangeRow, makeKey } from "../../test/builders.ts";
-import { attention, needOf, unmergedBranches } from "./attention.ts";
+import { attention, needOf } from "./attention.ts";
 import type { ChangeRow, NavRow } from "./review.ts";
 
 const REPO = "smsunarto/bb-plugins";
@@ -19,18 +19,17 @@ const row = (branch: string, chips: string[] = [], over: Partial<ChangeRow> = {}
   }),
   hosts: [],
 });
-const need = (it: NavRow, others: NavRow[] = []) => needOf(it, unmergedBranches([[it, ...others]]));
 
 test("each Change asks for the one thing its owner does next", () => {
-  expect(need(row("a", ["ready", "passed"]))).toBe("merge");
-  expect(need(row("a", ["changes", "passed"]))).toBe("changes");
-  expect(need(row("a", ["failed"]))).toBe("checks");
-  expect(need(row("a", ["conflicts", "failed", "changes"]))).toBe("conflicts");
-  expect(need(row("a", ["conflicted", "local"], { state: "local", number: null }))).toBe(
+  expect(needOf(row("a", ["ready", "passed"]))).toBe("merge");
+  expect(needOf(row("a", ["changes", "passed"]))).toBe("changes");
+  expect(needOf(row("a", ["failed"]))).toBe("checks");
+  expect(needOf(row("a", ["conflicts", "failed", "changes"]))).toBe("conflicts");
+  expect(needOf(row("a", ["conflicted", "local"], { state: "local", number: null }))).toBe(
     "conflicts",
   );
   // A draft is unfinished, but what broke in it is still its owner's to fix.
-  expect(need(row("a", ["failed"], { state: "draft" }))).toBe("checks");
+  expect(needOf(row("a", ["failed"], { state: "draft" }))).toBe("checks");
 });
 
 test("a Change waiting on someone, a machine or a next commit asks nothing", () => {
@@ -43,18 +42,21 @@ test("a Change waiting on someone, a machine or a next commit asks nothing", () 
     row("theirs", ["failed"], { mine: false }),
     row("early", ["asked"], { mine: false, asked: true, state: "draft" }),
   ])
-    expect(need(quiet)).toBeNull();
+    expect(needOf(quiet)).toBeNull();
 });
 
 test("a review asked of the reader comes before the pull request's own problems", () => {
-  expect(need(row("a", ["conflicts", "asked"], { mine: false, asked: true }))).toBe("review");
+  expect(needOf(row("a", ["conflicts", "asked"], { mine: false, asked: true }))).toBe("review");
 });
 
-test("a ready pull request waits for the one it is stacked on, until that one lands", () => {
-  const top = row("top", ["ready"], { baseRef: "origin/bottom" });
-  expect(need(top, [row("bottom", ["ready"])])).toBeNull();
-  expect(need(top, [row("bottom", ["merged"], { state: "merged" })])).toBe("merge");
-  expect(need(top, [row("bottom", ["ready"], { repo: "else/where" })])).toBe("merge");
+test("a ready pull request is listed even when its base has an open one of its own", () => {
+  const rows = [
+    row("feature", ["ready"], { baseRef: "develop" }),
+    row("develop", ["passed"], { baseRef: "main" }),
+  ];
+  expect(attention(rows).needs.map((group) => group.rows.map((each) => each.branch))).toEqual([
+    ["feature"],
+  ]);
 });
 
 test("groups run from people waiting to repairs, newest first, with the rest apart", () => {
@@ -66,7 +68,7 @@ test("groups run from people waiting to repairs, newest first, with the rest apa
     row("ready", ["ready"], at(2)),
     row("asked", ["asked"], { mine: false, asked: true, ...at(1) }),
   ];
-  const { needs, rest } = attention(rows, unmergedBranches([rows]));
+  const { needs, rest } = attention(rows);
   expect(needs.map((group) => [group.need, group.rows.map((each) => each.branch)])).toEqual([
     ["review", ["asked"]],
     ["merge", ["ready"]],

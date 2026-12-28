@@ -3,7 +3,7 @@
  * the chips the server already derived, so the queue, the nav and the cards
  * name one state the same way; only who has to act is decided here.
  */
-import type { ChangeRow, NavRow } from "./review.ts";
+import type { NavRow } from "./review.ts";
 
 /**
  * In the queue's order: someone waits on the reader, then what one click
@@ -12,36 +12,23 @@ import type { ChangeRow, NavRow } from "./review.ts";
 export const NEEDS = ["review", "merge", "changes", "conflicts", "checks"] as const;
 export type Need = (typeof NEEDS)[number];
 
-/** A branch as a pull request names its base, whatever remote the source read it from. */
-const baseId = (repo: string, branch: string) => `${repo}\n${branch.replace(/^origin\//, "")}`;
-
-/** The unmerged branches the sources list: a pull request into one of them waits for it. */
-export function unmergedBranches(sources: readonly (readonly ChangeRow[])[]): ReadonlySet<string> {
-  const branches = new Set<string>();
-  for (const rows of sources)
-    for (const row of rows)
-      if (row.state !== "merged" && row.state !== "closed")
-        branches.add(baseId(row.repo, row.branch));
-  return branches;
-}
-
 /**
  * The one thing the row needs from the reader, or null when it waits on
  * someone else, on a machine, or on the reader's own next commit. A review
  * asked of the reader comes before the pull request's own problems, which are
  * its author's. Otherwise only the reader's own Changes need anything, in the
- * order `statusLine` words them.
+ * order `statusLine` words them. A ready pull request counts even when its base
+ * is another open one's branch: that may be a stack or a long-lived branch, and
+ * a row too many costs less than a hidden one.
  */
-export function needOf(row: NavRow, unmerged: ReadonlySet<string>): Need | null {
+export function needOf(row: NavRow): Need | null {
   if (row.asked && row.state === "open") return "review";
   if (!row.mine) return null;
   const has = (id: string) => row.chips.some((chip) => chip.id === id);
   if (has("conflicted") || has("conflicts")) return "conflicts";
   if (has("failed")) return "checks";
   if (has("changes")) return "changes";
-  // Merging into a branch that has not landed is not the next step: the one below it is.
-  const stacked = row.baseRef !== null && unmerged.has(baseId(row.repo, row.baseRef));
-  return has("ready") && !stacked ? "merge" : null;
+  return has("ready") ? "merge" : null;
 }
 
 const newestFirst = (a: NavRow, b: NavRow) =>
@@ -54,10 +41,10 @@ export type Attention = {
   rest: NavRow[];
 };
 
-export function attention(rows: readonly NavRow[], unmerged: ReadonlySet<string>): Attention {
+export function attention(rows: readonly NavRow[]): Attention {
   const by = new Map<Need | null, NavRow[]>();
   for (const row of rows.toSorted(newestFirst)) {
-    const need = needOf(row, unmerged);
+    const need = needOf(row);
     by.set(need, [...(by.get(need) ?? []), row]);
   }
   return {

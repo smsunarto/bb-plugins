@@ -19,7 +19,7 @@ import {
   type ReactNode,
   type UIEvent,
 } from "react";
-import { attention, unmergedBranches, type Need } from "../../core/attention.ts";
+import { attention, type Need } from "../../core/attention.ts";
 import type { NavRow } from "../../core/review.ts";
 import { cx } from "../format.ts";
 import { DisclosureChevron, RETRY_ROW_CLASS, RetryButton } from "../ui.tsx";
@@ -71,12 +71,13 @@ function stepRows(event: KeyboardEvent<HTMLElement>) {
   stops[to]!.focus();
 }
 
-/** What the row leaves out, for whoever hovers it: the full title, then where it lives. */
+/** What the row leaves out, for whoever hovers it: the full title, then where it lives and its status in full. */
 function rowTip(row: NavRow): string {
   const place = [
     row.number === null ? row.repo : `${row.repo} #${row.number}`,
     row.branch === row.title ? null : row.branch,
     row.mine ? null : row.author,
+    row.line,
   ];
   return `${row.title}\n${place.filter(Boolean).join(" · ")}`;
 }
@@ -94,6 +95,13 @@ const QueueRow = memo(function QueueRow({
   showRepo: boolean;
   go: Go;
 }) {
+  // Whose work it is only when it is someone else's, and the repository only among several.
+  const meta = [
+    row.mine ? null : row.author,
+    showRepo ? row.repo.slice(row.repo.lastIndexOf("/") + 1) : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
   return (
     <li>
       <Item size="row" asChild className={cx("cursor-pointer gap-3 px-3 py-0", LINE)}>
@@ -106,9 +114,7 @@ const QueueRow = memo(function QueueRow({
           onKeyDown={stepRows}
           onClick={() => go({ key: row.key })}
         >
-          <span className={cx(LEAD, "opacity-60 grayscale")}>
-            {quiet ? <StateIcon state={row.state} /> : null}
-          </span>
+          <span className={LEAD}>{quiet ? <StateIcon state={row.state} quiet /> : null}</span>
           <span
             className={cx(
               "min-w-0 flex-1 truncate text-[13px] leading-5 max-md:text-sm",
@@ -117,9 +123,9 @@ const QueueRow = memo(function QueueRow({
           >
             {row.title}
           </span>
-          {showRepo ? (
+          {meta ? (
             <span className="hidden max-w-48 shrink-0 truncate text-xs leading-4 text-muted-foreground @lg:block">
-              {row.repo.slice(row.repo.lastIndexOf("/") + 1)}
+              {meta}
             </span>
           ) : null}
         </button>
@@ -274,7 +280,8 @@ function readState(sources: ChangeSources) {
   if (sources.sourcesError) trouble = "Couldn’t read changes";
   else if (troubled.length === 1) {
     const [only] = troubled;
-    trouble = `${only!.kind === "account" ? "GitHub" : only!.name} couldn’t refresh`;
+    const name = only!.kind === "account" ? "GitHub" : only!.name;
+    trouble = only!.status === "failed" ? `Couldn’t read ${name}` : `${name} couldn’t refresh`;
   } else if (troubled.length > 1) trouble = `${troubled.length} sources couldn’t refresh`;
   return {
     pending:
@@ -375,11 +382,7 @@ export function ReviewQueue({ place }: { place: QueuePlace }) {
   const list = useRef<HTMLDivElement>(null);
   const hasRows = order.length > 0;
   useLayoutEffect(() => restore(list.current, scope, hasRows), [hasRows, scope, restore]);
-  const { rowSets } = sources;
-  const { needs, rest } = useMemo(
-    () => attention(order, unmergedBranches(rowSets)),
-    [order, rowSets],
-  );
+  const { needs, rest } = useMemo(() => attention(order), [order]);
   const showRepo = useMemo(() => new Set(order.map((row) => row.repo)).size > 1, [order]);
   const { pending, trouble, retry, retrying } = readState(sources);
   const searching = Boolean(query.trim());

@@ -24,8 +24,17 @@ const LABEL: Record<RowState, string> = {
 };
 
 /** A Change's state: a branch, a draft, an open, merged or closed pull request. */
-export function StateIcon({ state, size = 14 }: { state: RowState; size?: number }) {
-  const stroke = STATE_STROKE[state];
+export function StateIcon({
+  state,
+  size = 14,
+  quiet = false,
+}: {
+  state: RowState;
+  size?: number;
+  /** The shape alone, in a neutral ink, where the state asks for nothing. */
+  quiet?: boolean;
+}) {
+  const stroke = quiet ? INK_3 : STATE_STROKE[state];
   const top = state === "local" ? [7.5, 2.5] : state === "merged" ? [7.5, 5.6] : [7.5, 8];
   return (
     <svg

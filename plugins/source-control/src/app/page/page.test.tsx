@@ -839,10 +839,12 @@ test("the queue groups by what needs the reader and folds the rest away", async 
   const queue = within(await slot.findByTestId("sc-review-queue"));
   const review = within(await queue.findByRole("region", { name: "Needs your review" }));
   expect(queueKeys(slot)).toEqual([request.key, failing.key]);
-  // The row is its title alone: one repository, and the heading says why it is here.
-  const button = review.getByRole("button", { name: "Search" });
-  expect(button.textContent).toBe("Search");
-  expect(button.title).toBe(`Search\n${request.repo} #28 · design/search · maya`);
+  // One repository, so none is named; the heading says why the row is here.
+  const button = review.getByRole("button", { name: /^Search/ });
+  expect(button.textContent).toBe("Searchmaya");
+  expect(button.title).toBe(
+    `Search\n${request.repo} #28 · design/search · maya · Review requested`,
+  );
   const rest = queue.getByRole("button", { name: "Everything else 1" });
   expect(rest.getAttribute("aria-expanded")).toBe("false");
   fireEvent.click(rest);
