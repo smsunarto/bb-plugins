@@ -26,9 +26,14 @@ function useKeybindingOverrides() {
   const connected = useRealtimeConnectionState() === "connected";
   const [overrides, setOverrides] = useState<readonly KeybindingOverride[] | null>(null);
   const [attempt, setAttempt] = useState(0);
-  // Naming the read that failed lets the next one start without the last one's failure.
-  const readId = `${connected}:${attempt}`;
-  const [failedRead, setFailedRead] = useState<string | null>(null);
+  // Naming the attempt that failed lets the next one start without its failure.
+  const [failedAttempt, setFailedAttempt] = useState<number | null>(null);
+  const [wasConnected, setWasConnected] = useState(connected);
+  // A returning connection reads again. Losing it reads nothing.
+  if (connected !== wasConnected) {
+    setWasConnected(connected);
+    if (connected) setAttempt(attempt + 1);
+  }
   useEffect(() => {
     const controller = new AbortController();
     sdk.system
@@ -38,14 +43,14 @@ function useKeybindingOverrides() {
         return undefined;
       })
       .catch(() => {
-        if (!controller.signal.aborted) setFailedRead(readId);
+        if (!controller.signal.aborted) setFailedAttempt(attempt);
       });
     return () => controller.abort();
-  }, [sdk, readId]);
+  }, [sdk, attempt]);
   return {
     overrides,
     /** Bindings read earlier stay up when a later read fails. */
-    failed: failedRead === readId && overrides === null,
+    failed: failedAttempt === attempt && overrides === null,
     retry: () => setAttempt((current) => current + 1),
   };
 }

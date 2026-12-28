@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { installDom } from "@bb-plugins/testing";
-import { mountUnanswered } from "@bb-plugins/testing/unanswered";
+import { failedRead, mountUnanswered } from "@bb-plugins/testing/unanswered";
 
 installDom();
 const { loadPluginApp, renderSlot } = await import("@get-bb/plugin-sdk/testing/app");
@@ -47,4 +47,24 @@ test("a failed read says so, and Retry or a reconnect reads the shortcuts again"
   };
   await slot.behavior.setRealtimeConnectionState("reconnecting");
   expect(slot.container.textContent).toBe(shown);
+});
+
+test("Retry shows loading again, and losing the connection neither reads nor brings the error back", async () => {
+  const { read, retry } = failedRead();
+  let reads = 0;
+  const slot = renderSlot(
+    await cheatsheet(),
+    { subPath: "" },
+    { sdk: { system: { config: () => (reads++, read()) as never } } },
+  );
+  await slot.findByRole("alert");
+  await slot.behavior.setRealtimeConnectionState("reconnecting");
+  expect(reads).toBe(1);
+  expect(slot.queryByRole("alert")).not.toBeNull();
+  await retry(slot.container);
+  await slot.behavior.setRealtimeConnectionState("connected");
+  expect(reads).toBe(3);
+  await slot.behavior.setRealtimeConnectionState("reconnecting");
+  expect(reads).toBe(3);
+  expect(slot.queryByRole("alert")).toBeNull();
 });
