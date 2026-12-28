@@ -23,6 +23,7 @@ import { useCloseWhenAnchorDetaches } from "./overlay-anchor";
 import {
   MENU_ITEM_LAST_HOVERED_CLASS,
   MenuHoverProvider,
+  useClearMenuHover,
   useMenuItemHover,
 } from "./menu-item-hover";
 import { LIST_HOVER_TRANSITION } from "./motion";
@@ -685,4 +686,5 @@ export {
   DropdownMenuSubContent,
   DropdownMenuSubTrigger,
   DropdownMenuRadioGroup,
+  useClearMenuHover,
 };

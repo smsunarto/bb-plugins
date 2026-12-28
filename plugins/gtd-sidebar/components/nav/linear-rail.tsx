@@ -24,6 +24,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
   DropdownMenuSeparator,
+  useClearMenuHover,
 } from "@bb-plugins/ui/dropdown-menu";
 import { TooltipProvider, Tooltip, TooltipTrigger, TooltipContent } from "@bb-plugins/ui/tooltip";
 import { useIsCompactViewport } from "@bb-plugins/ui/hooks/use-compact-viewport";
@@ -113,9 +114,10 @@ function ServerMenu() {
 }
 /**
  * Right and Left move between a row and its pin; Up and Down go on from the
- * pin's own row. Radix moves between the rows.
+ * pin's own row. Radix moves between the rows, whose own keys unlight the
+ * hovered row; the pin's do it here.
  */
-function movePinFocus(event: KeyboardEvent<HTMLElement>) {
+function movePinFocus(event: KeyboardEvent<HTMLElement>, clearHover: () => void) {
   const { key, currentTarget, target } = event;
   const [row, pin] = currentTarget.children as unknown as HTMLElement[];
   if (target !== pin) {
@@ -124,6 +126,7 @@ function movePinFocus(event: KeyboardEvent<HTMLElement>) {
     event.stopPropagation(); // Radix would add it to a typeahead.
   } else if (key.startsWith("Arrow")) {
     event.preventDefault();
+    clearHover();
     const menu = currentTarget.closest(".gtd-rail-menu")!;
     const rows = [...menu.querySelectorAll<HTMLElement>('[role="menuitem"]')];
     const at = rows.indexOf(row!);
@@ -137,6 +140,19 @@ function movePinFocus(event: KeyboardEvent<HTMLElement>) {
             : [];
     ahead.find((next) => !next.hasAttribute("data-disabled"))?.focus();
   }
+}
+/** An item's row in More: the item, then its pin. */
+function PinRow({ children }: { children: ReactNode }) {
+  const clearHover = useClearMenuHover();
+  return (
+    <div
+      role="none"
+      className="gtd-rail-row"
+      onKeyDown={(event) => movePinFocus(event, clearHover)}
+    >
+      {children}
+    </div>
+  );
 }
 const More = memo(function More({
   items,
@@ -162,23 +178,26 @@ const More = memo(function More({
   // The compact sheet has no anchor to follow.
   const anchored = !useIsCompactViewport();
   const tiles = items.length - hidden.length;
-  const opened = useRef({ top: 0, tiles });
+  /** Where the menu stands beside this button; null while it hangs from none. */
+  const heldTop = useRef<number | null>(null);
   const [offset, setOffset] = useState(0);
-  // A pin moves this button by a tile. Hold the menu where it opened, so the
-  // next pin stays under the pointer.
+  // A pin moves this button by a tile. Hold the menu where it opened, or where
+  // the window widened out of the sheet, so the next pin stays under the pointer.
   useLayoutEffect(() => {
-    if (!open || !anchored || tiles === opened.current.tiles) return;
-    opened.current.tiles = tiles;
-    setOffset(opened.current.top - trigger.current!.getBoundingClientRect().top);
+    if (!open || !anchored) {
+      heldTop.current = null;
+      return;
+    }
+    const { top } = trigger.current!.getBoundingClientRect();
+    heldTop.current ??= top;
+    setOffset(heldTop.current - top);
   }, [open, anchored, tiles]);
   return (
     <DropdownMenu
       open={open}
       onOpenChange={(next) => {
-        if (next && anchored) {
-          opened.current = { top: trigger.current!.getBoundingClientRect().top, tiles };
-          setOffset(0);
-        }
+        // Before the menu mounts, so it never draws first where it last stood.
+        if (next) setOffset(0);
         setOpen(next);
       }}
     >
@@ -205,7 +224,7 @@ const More = memo(function More({
         {items.map((item) => {
           const on = pinned(item.id);
           return (
-            <div key={item.id} role="none" className="gtd-rail-row" onKeyDown={movePinFocus}>
+            <PinRow key={item.id}>
               <NavMenuItem
                 item={item}
                 aria-current={item.id === activeItemId ? "page" : undefined}
@@ -230,7 +249,7 @@ const More = memo(function More({
                   <BbIcon name="Pin" className="size-3.5" aria-hidden />
                 </button>
               </Tip>
-            </div>
+            </PinRow>
           );
         })}
         {captain && mounted && (

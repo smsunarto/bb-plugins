@@ -44,6 +44,11 @@ export function MenuHoverProvider({ children }: { children: React.ReactNode }) {
   return <MenuHoverContext.Provider value={value}>{children}</MenuHoverContext.Provider>;
 }
 
+/** Unlights the last hovered row, for a control beside the items that moves focus itself. */
+export function useClearMenuHover(): () => void {
+  return React.useContext(MenuHoverContext).clearLastHovered;
+}
+
 export interface MenuItemHoverProps {
   "data-last-hovered": "" | undefined;
   onPointerEnter: React.PointerEventHandler;
