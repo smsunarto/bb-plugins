@@ -51,6 +51,7 @@ import {
 import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { formatCompactLines } from "./category-bar.tsx";
 import type { Go } from "./hooks.ts";
+import type { PullRequestRead } from "./pull-request-read.ts";
 import { CheckIcon, Chevron, StackIcon } from "./icons.tsx";
 import { EmptyState } from "@bb-plugins/ui/empty-state";
 import { Item } from "@bb-plugins/ui/item";
@@ -68,6 +69,13 @@ const STATE_LOOK: Record<
   merged: { label: "Merged", variant: "outline", className: MERGED_BADGE },
   closed: { label: "Closed", variant: "danger" },
 };
+
+/** The stack's summary: undefined while it is first read, null when there is none to show. */
+export type StackRead = StackSummary | null | undefined;
+export const stackRead = (query: {
+  data: StackSummary | null | undefined;
+  error: unknown;
+}): StackRead => (query.data === undefined && query.error ? null : query.data);
 
 /** A Change's state as a pill: No PR, Draft, Open, Merged or Closed, or `label` in that state's tone. */
 export function StateBadge({
@@ -87,7 +95,23 @@ export function StateBadge({
   );
 }
 
-function stackRowMeta(entry: StackEntry, summary: StackBranchSummary | undefined) {
+/** A stack's branch's state, once GitHub has said whether it has a pull request. */
+export function StackState({ entry }: { entry: Pick<StackEntry, "state" | "unanswered"> }) {
+  if (entry.unanswered === "unread") return <Skeleton className="h-5 w-12 shrink-0 rounded-full" />;
+  return (
+    <StateBadge
+      state={entry.state}
+      label={entry.unanswered === "failed" ? "Not read" : undefined}
+      className="h-5 shrink-0 whitespace-nowrap"
+    />
+  );
+}
+
+function stackRowMeta(
+  entry: StackEntry,
+  summary: StackBranchSummary | undefined,
+  loading: boolean,
+) {
   const reviewed = summary ? isBranchReviewed(summary) : false;
   const codeStat = summary?.categories?.code;
   const parts = [
@@ -108,7 +132,7 @@ function stackRowMeta(entry: StackEntry, summary: StackBranchSummary | undefined
     reviewed,
     subtitle: parts.join(" · "),
     progress,
-    loading: Boolean(summary && summary.files === null && entry.commits > 0),
+    loading: loading && (summary?.files ?? null) === null && entry.commits > 0,
     attentionTitle:
       openFindings + unsentDrafts > 0 ? `${openFindings} findings, ${unsentDrafts} drafts` : null,
   };
@@ -117,6 +141,7 @@ function stackRowMeta(entry: StackEntry, summary: StackBranchSummary | undefined
 const StackRow = memo(function StackRow({
   entry,
   summary,
+  loading,
   checked,
   selecting,
   onOpen,
@@ -125,6 +150,8 @@ const StackRow = memo(function StackRow({
 }: {
   entry: StackEntry;
   summary: StackBranchSummary | undefined;
+  /** Summaries are still being read, this branch's perhaps among them. */
+  loading: boolean;
   checked: boolean;
   /** Select mode: each row shows its checkbox, and a click checks the row. */
   selecting: boolean;
@@ -132,7 +159,7 @@ const StackRow = memo(function StackRow({
   onCheck: (key: ChangeKey, shift: boolean) => void;
   onKey: (event: KeyboardEvent<HTMLElement>, key: ChangeKey) => void;
 }) {
-  const meta = stackRowMeta(entry, summary);
+  const meta = stackRowMeta(entry, summary, loading);
   return (
     <li className="flex min-w-0 items-start gap-2">
       {selecting ? (
@@ -176,7 +203,7 @@ const StackRow = memo(function StackRow({
             >
               {entry.branch}
             </span>
-            <StateBadge state={entry.state} className="h-5 shrink-0 whitespace-nowrap" />
+            <StackState entry={entry} />
           </span>
           <span className="flex w-full min-w-0 items-center justify-between gap-2 text-xs leading-4 text-(--tertiary-foreground)">
             <span className="min-w-0 truncate tabular-nums">{meta.subtitle}</span>
@@ -216,7 +243,7 @@ function StackSection({
   onOverview,
 }: {
   detail: Ready;
-  summary?: StackSummary | null;
+  summary: StackRead;
   go: Go;
   onOverview?: () => void;
 }) {
@@ -280,6 +307,7 @@ function StackSection({
             key={entry.key}
             entry={entry}
             summary={summaryByKey.get(entry.key)}
+            loading={summary === undefined || summary?.loading === true}
             checked={selection.selected.has(entry.key)}
             selecting={selection.selecting}
             onOpen={onOpen}
@@ -534,26 +562,27 @@ function CheckRevision({ value, head }: { value: ChecksValue; head: string | nul
 function ChecksSection({
   changeKey,
   head,
-  hasPullRequest,
+  pr,
 }: {
   changeKey: ChangeKey;
   head: string | null;
-  hasPullRequest: boolean;
+  pr: PullRequestRead;
 }) {
   const keys = useMemo(() => [changeKey], [changeKey]);
   const query = useRpcKeyedQuery({
     contract: sourceControlContract,
     method: "checksForChange",
     keys,
-    enabled: hasPullRequest,
+    enabled: pr.state !== "none",
   });
   const facet = query.data?.[changeKey];
   const value = facet?.read?.value ?? null;
   let body;
-  if (!hasPullRequest) body = <RailNote message="Checks run once the branch has a pull request." />;
+  if (pr.state === "none")
+    body = <RailNote message="Checks run once the branch has a pull request." />;
   else if (facet?.read)
     body = value ? <CheckList changeKey={changeKey} value={value} problem={facet.problem} /> : null;
-  else if (facet?.problem || query.error)
+  else if (pr.state !== "unread" && !pr.retrying && (facet?.problem || query.error))
     body = (
       <div className="flex min-w-0 flex-col gap-2">
         <RailNote
@@ -563,7 +592,8 @@ function ChecksSection({
           variant="outline"
           size="xs"
           className="self-start pointer-coarse:min-h-11"
-          onClick={() => void query.refetch()}
+          // A call to bb that failed is made again; a pull request GitHub refused is read again.
+          onClick={() => (query.error ? void query.refetch() : pr.retry())}
         >
           Retry checks
         </Button>
@@ -601,23 +631,21 @@ function ChecksSection({
 
 export function RailSections({
   detail,
+  pr,
   summary,
   go,
   onOverview,
 }: {
   detail: Ready;
-  summary?: StackSummary | null;
+  pr: PullRequestRead;
+  summary: StackRead;
   go: Go;
   onOverview?: () => void;
 }) {
   return (
     <>
       <StackSection detail={detail} summary={summary} go={go} onOverview={onOverview} />
-      <ChecksSection
-        changeKey={detail.row.key}
-        head={detail.head}
-        hasPullRequest={detail.row.number !== null}
-      />
+      <ChecksSection changeKey={detail.row.key} head={detail.head} pr={pr} />
     </>
   );
 }

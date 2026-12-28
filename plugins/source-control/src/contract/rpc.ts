@@ -253,6 +253,12 @@ export const sourceControlContract = defineRpcContract({
     input: z.object({ hostId: z.string().min(1).max(128) }).strict(),
     output: z.object({ ok: z.literal(true) }).strict(),
   },
+  retrySignIns: {
+    experimental_description:
+      "Ask again now who is signed in to GitHub wherever that read last failed, and resolve once each place answered. The list's Retry.",
+    input: z.object({}).strict(),
+    output: z.object({ ok: z.literal(true) }).strict(),
+  },
   retryAccount: {
     experimental_description:
       "Read the account's pull requests from GitHub again now, whatever its back-off, and resolve once the read ends. Under a rate limit GitHub is not asked. The list's Retry.",

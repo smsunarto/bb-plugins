@@ -169,6 +169,7 @@ describe("store + createStackSummary", () => {
       match,
       forge: { read: null, problem: null },
       fromInbox: null,
+      forgeOf: store.forge,
       revisionSummary: (base, head) => store.revisionSummary(base, head),
     });
     expect(detail.state).toBe("change");

@@ -21,6 +21,7 @@ import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { PrMarkdown } from "../pr-markdown.tsx";
 import { GitHubAvatar } from "../review-ui.tsx";
 import { RelativeAge, REVIEW_TARGET } from "../ui.tsx";
+import type { PullRequestRead } from "./pull-request-read.ts";
 import { ReviewScroller } from "./review-bar.tsx";
 import { EmptyState } from "@bb-plugins/ui/empty-state";
 
@@ -250,11 +251,18 @@ function Activity({ items }: { items: readonly TimelineItem[] }) {
 
 /** The conversation read, shared by the Conversation tab and the Overview's description. */
 function useConversation(changeKey: ChangeKey) {
-  return useRpcQuery({
+  const { data, error, isFetching, refetch } = useRpcQuery({
     contract: sourceControlContract,
     method: "changeConversation",
     input: { key: changeKey },
   });
+  const failure = data && !data.ok ? describeProblem(data.problem) : (error?.message ?? null);
+  return {
+    answer: data?.ok ? data : null,
+    /** Why there is none; null while it is read, a retry included. */
+    failure: isFetching ? null : failure,
+    retry: () => void refetch(),
+  };
 }
 
 /** Why the conversation shown is an earlier read, and how old it is. */
@@ -368,17 +376,12 @@ export function DescriptionSkeleton() {
 
 /** The pull request's description on the Overview, from the conversation read. */
 export function PullRequestDescription({ changeKey }: { changeKey: ChangeKey }) {
-  const query = useConversation(changeKey);
-  const answer = query.data;
-  if (answer === undefined)
-    return query.error ? (
-      <PatchesProblem text={query.error.message} onRetry={() => void query.refetch()} />
-    ) : (
+  const { answer, failure, retry } = useConversation(changeKey);
+  if (!answer)
+    return failure === null ? (
       <DescriptionSkeleton />
-    );
-  if (!answer.ok)
-    return (
-      <PatchesProblem text={describeProblem(answer.problem)} onRetry={() => void query.refetch()} />
+    ) : (
+      <PatchesProblem text={failure} onRetry={retry} />
     );
   if (!answer.description) return null;
   return (
@@ -391,28 +394,29 @@ export function PullRequestDescription({ changeKey }: { changeKey: ChangeKey }) 
 
 // ── The tab ────────────────────────────────────────────────────────────
 
+function TimelineSkeleton() {
+  return (
+    <div
+      aria-busy="true"
+      aria-label="Reading the conversation"
+      data-testid="sc-conversation-loading"
+      className="flex flex-col gap-2"
+    >
+      <Skeleton className="h-3 w-16" />
+      <Skeleton className="h-20 w-full rounded-lg" />
+      <Skeleton className="h-3 w-2/3" />
+      <Skeleton className="h-20 w-full rounded-lg" />
+    </div>
+  );
+}
+
 function Timeline({ changeKey }: { changeKey: ChangeKey }) {
-  const query = useConversation(changeKey);
-  const answer = query.data;
-  if (answer === undefined)
-    return query.error ? (
-      <PatchesProblem text={query.error.message} onRetry={() => void query.refetch()} />
+  const { answer, failure, retry } = useConversation(changeKey);
+  if (!answer)
+    return failure === null ? (
+      <TimelineSkeleton />
     ) : (
-      <div
-        aria-busy="true"
-        aria-label="Reading the conversation"
-        data-testid="sc-conversation-loading"
-        className="flex flex-col gap-2"
-      >
-        <Skeleton className="h-3 w-16" />
-        <Skeleton className="h-20 w-full rounded-lg" />
-        <Skeleton className="h-3 w-2/3" />
-        <Skeleton className="h-20 w-full rounded-lg" />
-      </div>
-    );
-  if (!answer.ok)
-    return (
-      <PatchesProblem text={describeProblem(answer.problem)} onRetry={() => void query.refetch()} />
+      <PatchesProblem text={failure} onRetry={retry} />
     );
   return (
     <>
@@ -422,13 +426,26 @@ function Timeline({ changeKey }: { changeKey: ChangeKey }) {
   );
 }
 
+function ConversationBody({ changeKey, pr }: { changeKey: ChangeKey; pr: PullRequestRead }) {
+  if (pr.state === "unread") return <TimelineSkeleton />;
+  if (pr.state === "failed")
+    return <PatchesProblem text={describeProblem(pr.problem)} onRetry={pr.retry} />;
+  if (pr.state === "read") return <Timeline changeKey={changeKey} />;
+  return (
+    <EmptyState
+      messageClassName="m-0"
+      message="This change has no pull request yet. Its conversation starts once it has one."
+    />
+  );
+}
+
 export function ConversationView({
   changeKey,
-  hasPullRequest,
+  pr,
   bar,
 }: {
   changeKey: ChangeKey;
-  hasPullRequest: boolean;
+  pr: PullRequestRead;
   /** Review controls at the bottom of the timeline on narrow pages. */
   bar?: ReactNode;
 }) {
@@ -438,14 +455,7 @@ export function ConversationView({
       className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
       contentClassName="mx-auto flex max-w-3xl min-w-0 flex-col gap-4 px-4 pt-4 text-[13px] leading-5 @3xl:px-6 @3xl:pt-6"
     >
-      {hasPullRequest ? (
-        <Timeline changeKey={changeKey} />
-      ) : (
-        <EmptyState
-          messageClassName="m-0"
-          message="This change has no pull request yet. Its conversation starts once it has one."
-        />
-      )}
+      <ConversationBody changeKey={changeKey} pr={pr} />
     </ReviewScroller>
   );
 }
