@@ -218,7 +218,7 @@ function ShipPreview({ ask, captainId }: { ask: Ask; captainId: string }) {
         )}
       </p>
     ) : (
-      // As tall as the box below: its link, three lines of text, gaps, padding and border.
+      // As tall as the box below: its title, three lines of text, gaps, padding and border.
       <Skeleton className="h-[calc(3lh+94px)]" />
     );
   const label = s.pr ? "#" + s.pr.number + " " + s.pr.title : "Direct to " + s.targetBranch;
@@ -237,9 +237,9 @@ function ShipPreview({ ask, captainId }: { ask: Ask; captainId: string }) {
           <span className="truncate">{label}</span>
         </a>
       ) : (
-        <span className="truncate" title={label}>
-          {label}
-        </span>
+        <p className="flex min-h-11 items-center" title={label}>
+          <span className="truncate">{label}</span>
+        </p>
       )}
       <code className="truncate text-muted-foreground" title={s.head}>
         {s.head}

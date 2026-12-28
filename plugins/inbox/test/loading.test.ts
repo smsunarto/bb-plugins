@@ -221,6 +221,13 @@ test("a Captain without a known name shimmers instead of showing its thread id",
   expect(shimmers(missing)).toBe(0);
 });
 
+test("In progress keeps its section control while it loads", async () => {
+  const slot = await open({ rpc: { captains: forever } });
+  fireEvent.click(slot.getByTitle("In progress"));
+  expect(slot.getByText(/Waiting for a reply – · Sent/) !== null).toBe(true);
+  expect(shimmers(slot)).toBeGreaterThan(1);
+});
+
 test("the tab count waits for every source", async () => {
   let answer: ((asks: object) => void) | undefined;
   const slot = await open({

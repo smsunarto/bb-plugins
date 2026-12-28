@@ -1065,7 +1065,7 @@ function Threads({ view, actions, popup }: { view: View; actions: Actions; popup
         className="min-h-0 flex-1 overflow-y-auto overscroll-contain py-1"
         aria-busy={waiting}
       >
-        {!waiting && tab === "In progress" && (
+        {tab === "In progress" && (
           <Button
             variant="ghost"
             onClick={() => {
@@ -1073,17 +1073,25 @@ function Threads({ view, actions, popup }: { view: View; actions: Actions; popup
               collapse(!collapsed);
             }}
           >
-            {collapsed ? "›" : "⌄"} Waiting for a reply {list.length} · Sent
+            {collapsed ? "›" : "⌄"} Waiting for a reply {waiting ? "–" : list.length} · Sent
           </Button>
         )}
         {waiting &&
+          !collapsed &&
           ["w-3/5", "w-4/5", "w-2/5", "w-1/2"].map((width) => (
-            <div
-              key={width}
-              className="flex h-[calc(2lh+1rem)] items-center gap-5 px-2.5 @2xl:h-11"
-            >
+            <div key={width} className="flex items-center gap-5 px-2.5 py-2 @2xl:h-11">
               <Skeleton className="size-6 shrink-0" />
-              <Skeleton className={"h-4 " + width} />
+              {/* A narrow row has two lines, and one more where it says its status. */}
+              <div className="flex-1">
+                <div className="flex h-[2lh] items-center">
+                  <Skeleton className={"h-4 " + width} />
+                </div>
+                {(tab === "In progress" || tab === "Closed") && (
+                  <div className="flex h-[1lh] items-center text-xs @2xl:hidden">
+                    <Skeleton className="h-3 w-1/4" />
+                  </div>
+                )}
+              </div>
             </div>
           ))}
         {!list.length && relevant.every((q) => q.isSuccess) && (
