@@ -63,7 +63,7 @@ export function RowActionButton({
             disabled={disabled || busy}
             {...props}
             // Tablets keep bb's row height, so the 20px chevron gets a 44px hit area instead.
-            className="shrink-0 max-md:pointer-coarse:size-11 md:pointer-coarse:relative md:pointer-coarse:before:absolute md:pointer-coarse:before:-inset-3 md:pointer-coarse:before:content-['']"
+            className="shrink-0 aria-busy:opacity-100 max-md:pointer-coarse:size-11 md:pointer-coarse:relative md:pointer-coarse:before:absolute md:pointer-coarse:before:-inset-3 md:pointer-coarse:before:content-['']"
           >
             {busy ? (
               <Spinner className="max-md:pointer-coarse:size-4" />
