@@ -15,6 +15,7 @@ import {
   type SavedFeedback,
 } from "./feedback-contract";
 import { expandShadow } from "./shadow-findings";
+import { prioritySchema } from "./types";
 
 const RUN_FIELDS = `r.id, r.repo, r.pr_number AS prNumber, r.pr_title AS prTitle,
   r.pr_author AS prAuthor, r.head_sha AS headSha, r.rule_name AS ruleName,
@@ -26,6 +27,7 @@ const HAS_REVIEW = `r.target_kind = 'pull_request'
   AND EXISTS (SELECT 1 FROM run_comments WHERE run_id = r.id)`;
 const listRow = reviewRunSchema.extend({
   findingCount: z.number(),
+  topPriority: prioritySchema.nullable(),
   reviewed: z.number().transform(Boolean),
 });
 const stored = z.object({
@@ -94,13 +96,16 @@ export function createFeedbackStore(db: Database) {
       const start = offset ? 1 : 0;
       const window = db
         .prepare(`SELECT ${RUN_FIELDS}, f.feedback IS NOT NULL AS reviewed,
-        (SELECT count(*) FROM run_comments WHERE run_id = r.id AND kind = 'inline') AS findingCount
+        (SELECT count(*) FROM run_comments WHERE run_id = r.id AND kind = 'inline') AS findingCount,
+        (SELECT min(min(priority, 2)) FROM run_comments WHERE run_id = r.id AND kind = 'inline') AS topPriority
         ${from} ORDER BY r.started_at DESC, r.id DESC LIMIT ? OFFSET ?`)
         .all(...params, PAGE_SIZE + start + 1, offset - start)
         .map((r) => {
           const row = listRow.parse(r);
-          if (row.mode === "shadow") row.findingCount = targets(row.id).length;
-          return row;
+          if (row.mode !== "shadow") return row;
+          const findings = targets(row.id);
+          const [topPriority = null] = findings.flatMap((item) => item.priority ?? []).sort();
+          return Object.assign(row, { findingCount: findings.length, topPriority });
         });
       const { total } = z
         .object({ total: z.number() })

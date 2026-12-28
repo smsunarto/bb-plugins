@@ -1751,7 +1751,7 @@ function Management({ tab }: { tab: "rules" | "activity" }) {
   return (
     // Under bb Monokai on a phone the page runs under the home indicator; its list pads its end by it.
     <div className="flex h-[calc(100%+var(--plugin-page-bottom-inset,0px))] mb-[calc(-1*var(--plugin-page-bottom-inset,0px))] flex-col @container/panel">
-      <div className="flex flex-wrap items-center gap-2 border-b border-border px-4 py-2">
+      <div className="flex flex-wrap items-center gap-2 border-b border-border py-2 pr-4 pl-2">
         <SlopCopViews
           active={tab}
           counts={{

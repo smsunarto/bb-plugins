@@ -1,16 +1,16 @@
-import { useRef, useState } from "react";
 import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectSeparator,
-  SelectTrigger,
-} from "@bb-plugins/ui/select";
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@bb-plugins/ui/dropdown-menu";
+import { Button } from "@bb-plugins/ui/button";
 import { Icon } from "@bb-plugins/ui/icon";
 import { TruncateStart } from "@bb-plugins/ui/truncate-start";
 import { findingKey, type ReviewComment } from "../lib/feedback-contract";
-import { findingLocation, PriorityBadge, splitTags } from "./review-comment";
+import { PriorityGlyph } from "./glyphs";
+import { findingLocation, splitTags } from "./review-comment";
 
 export type ReviewOutline = { anchor: string; findings: ReviewComment[] };
 
@@ -18,75 +18,54 @@ export function findingAnchor(anchor: string, item: ReviewComment) {
   return `${anchor}-${findingKey(item) || item.url || "unlinked"}`;
 }
 
-export function FindingMenu({ anchor, findings }: ReviewOutline) {
-  const destination = useRef<HTMLElement | null>(null);
-  const [open, setOpen] = useState(false);
-  function jump(id: string) {
-    destination.current = document.getElementById(id);
-    destination.current?.scrollIntoView?.({ block: "start" });
-  }
+/** Focus follows the scroll, so the finding is marked and Tab continues from it. */
+export function jumpTo(id: string) {
+  const target = document.getElementById(id);
+  target?.scrollIntoView?.({ block: "start" });
+  target?.focus({ preventScroll: true });
+}
 
+/** The way to each finding where there is no room for the rail that lists them. */
+export function FindingMenu({ anchor, findings }: ReviewOutline) {
   if (!findings.length) return null;
+  const label = findings.length === 1 ? "1 finding" : `${findings.length} findings`;
+  // The menu gives focus back as it closes, so jump once it has.
+  const jump = (id: string) => () => requestAnimationFrame(() => jumpTo(id));
   return (
-    <Select
-      open={open}
-      value=""
-      onValueChange={jump}
-      onOpenChange={(next) => {
-        if (next) destination.current = null;
-        setOpen(next);
-      }}
-    >
-      <SelectTrigger
-        aria-label="Jump to finding"
-        title="Jump to finding"
-        className="h-8 w-fit gap-1.5 border-0 shadow-none hover:bg-state-hover @max-[42rem]/reader:w-11 @max-[42rem]/reader:justify-center @max-[42rem]/reader:px-0 @max-[42rem]/reader:[&>span]:hidden"
-      >
-        <Icon name="ListView" className="size-4 text-muted-foreground" aria-hidden />
-        <span className="whitespace-nowrap text-muted-foreground">
-          {findings.length === 1 ? "1 finding" : `${findings.length} findings`}
-        </span>
-      </SelectTrigger>
-      <SelectContent
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button
+          variant="ghost"
+          tone="muted"
+          size="sm"
+          aria-label="Jump to finding"
+          className="gap-1.5 px-2 text-xs max-md:size-11 max-md:px-0 pointer-coarse:h-11 pointer-coarse:min-w-11"
+        >
+          <Icon name="ListView" className="size-4" aria-hidden />
+          <span className="max-md:hidden">{label}</span>
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent
         align="end"
-        className="w-80 max-w-full [scrollbar-width:none] max-md:w-full [&::-webkit-scrollbar]:hidden"
-        onCloseAutoFocus={(event) => {
-          if (destination.current) {
-            event.preventDefault();
-            destination.current.focus({ preventScroll: true });
-          }
-        }}
+        mobileTitle="Jump to finding"
+        className="max-h-80 w-80 max-w-full overflow-y-auto [scrollbar-width:none] max-md:max-h-none max-md:w-full [&::-webkit-scrollbar]:hidden"
       >
-        <SelectGroup>
-          <SelectItem value={anchor} className="max-md:min-h-11 pointer-coarse:min-h-11">
-            <span className="flex items-center gap-2">
-              <Icon name="ArrowUp" className="size-4" aria-hidden />
-              Back to top
-            </span>
-          </SelectItem>
-          <SelectSeparator />
-          {open &&
-            findings.map((item, index) => {
-              const location = findingLocation(item);
-              const { priority, category } = splitTags(item);
-              const target = findingAnchor(anchor, item);
-              return (
-                <SelectItem
-                  key={target}
-                  value={target}
-                  textValue={location}
-                  aria-label={`${index + 1}. ${location}`}
-                  className="max-md:min-h-11 pointer-coarse:min-h-11"
-                >
-                  <span className="flex min-w-0 items-center gap-2">
-                    <PriorityBadge priority={priority} category={category} />
-                    <TruncateStart className="min-w-0 font-mono text-xs">{location}</TruncateStart>
-                  </span>
-                </SelectItem>
-              );
-            })}
-        </SelectGroup>
-      </SelectContent>
-    </Select>
+        <DropdownMenuItem onSelect={jump(anchor)}>
+          <Icon name="ArrowUp" className="text-muted-foreground" aria-hidden />
+          Back to top
+        </DropdownMenuItem>
+        <DropdownMenuSeparator />
+        {findings.map((item) => {
+          const location = findingLocation(item);
+          const target = findingAnchor(anchor, item);
+          return (
+            <DropdownMenuItem key={target} textValue={location} onSelect={jump(target)}>
+              <PriorityGlyph priority={splitTags(item).priority} />
+              <TruncateStart className="min-w-0 font-mono text-xs">{location}</TruncateStart>
+            </DropdownMenuItem>
+          );
+        })}
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }

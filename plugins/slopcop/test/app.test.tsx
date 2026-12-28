@@ -273,13 +273,13 @@ it("keeps the same focused New rule action and count slot when an empty list arr
   );
   const action = slot.getByRole("button", { name: "New rule" });
   action.focus();
-  const count = slot.getByRole("tab", { name: /rules/i }).querySelector('[data-slot="badge"]');
+  const count = slot.getByRole("tab", { name: /rules/i }).querySelector('[data-slot="count"]');
   expect(count?.getAttribute("aria-hidden")).toBe("true");
   pending.resolve({ rules: [] });
   await slot.findByText("No rules yet");
   expect(slot.getByRole("button", { name: "New rule" })).toBe(action);
   expect(document.activeElement).toBe(action);
-  expect(slot.getByRole("tab", { name: /rules 0/i }).querySelector('[data-slot="badge"]')).toBe(
+  expect(slot.getByRole("tab", { name: /rules 0/i }).querySelector('[data-slot="count"]')).toBe(
     count,
   );
 });

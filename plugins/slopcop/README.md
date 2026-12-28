@@ -88,18 +88,21 @@ bb plugin config slopcop set settleFinishedThreads false
 ## Review feedback
 
 Open **SlopCop → Reviews** (`/plugins/slopcop/slopcop/reviews`) or choose **Open review**
-in Activity. Search by PR number, title, author, repository, rule, or commit. Each
-review run has its own link and feedback, even when a follow-up reuses the same thread.
+in Activity. Search by PR number, title, author, repository, rule, or commit. Each row
+shows the finding count, with a P0 or P1 mark when a finding is that urgent. Each review
+run has its own link and feedback, even when a follow-up reuses the same thread.
 
 - Rate individual findings, add notes, or give the review an overall rating. A note alone
   is enough. **Save feedback** marks the review as reviewed. **Save & next** advances
   after BB confirms the save. To remove feedback, clear the selections and notes, then
   choose **Remove feedback**.
 - Use **/** to search, **J** and **K** to move between reviews, and **Ctrl/⌘ Enter**
-  to save. The findings menu jumps to a file and line or back to the summary.
+  to save. The findings list beside the review, or the findings menu in a narrow pane,
+  jumps to a file and line or back to the summary.
   Drafts stay in this tab. BB stores saved answers per user in SlopCop's database.
   Saving does not post to GitHub, change a rule, or train a model.
-- **Export feedback** downloads all your saved answers as JSON, including run IDs,
+- The **Filter and export** menu narrows the queue by status or repository.
+- **Export feedback**, in that menu, downloads all your saved answers as JSON, including run IDs,
   commit SHAs and locations of rated findings. The export can contain private code
   excerpts and notes.
 

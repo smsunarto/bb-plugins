@@ -81,7 +81,12 @@ export const reviewRunSchema = z.object({
   startedAt: z.number(),
   mode: ruleModeSchema,
 });
-const row = reviewRunSchema.extend({ findingCount: z.number(), reviewed: z.boolean() });
+const row = reviewRunSchema.extend({
+  findingCount: z.number(),
+  /** The most urgent finding. Null without findings, or when none has a priority. */
+  topPriority: prioritySchema.nullable(),
+  reviewed: z.boolean(),
+});
 export type ReviewRow = z.infer<typeof row>;
 
 export const reviewLocationSchema = z.object({

@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
-import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { PluginRpcHandlers } from "@get-bb/plugin-sdk";
+import { shortAge } from "../lib/age";
 import { feedbackContract, reviewTag, type ReviewDetail } from "../lib/feedback-contract";
 
 const run = {
@@ -47,7 +48,7 @@ function detail(id = "first"): ReviewDetail {
 }
 
 const rows = [
-  { ...run, reviewed: false, findingCount: 1 },
+  { ...run, reviewed: false, findingCount: 1, topPriority: 1 as const },
   {
     ...run,
     id: "second",
@@ -55,6 +56,7 @@ const rows = [
     prTitle: "Another review",
     reviewed: false,
     findingCount: 0,
+    topPriority: null,
   },
 ];
 
@@ -136,6 +138,7 @@ it("rates the review and finding, preserves a failed note and navigates only aft
   fireEvent.click(slot.getByText("Mixed"));
   fireEvent.click(slot.getByText("False positive"));
   fireEvent.click(slot.getByRole("button", { name: "Add note · jobs.ts:7" }));
+  expect(document.activeElement).toBe(slot.getByLabelText("Note · jobs.ts:7"));
   fireEvent.change(slot.getByLabelText("Note · jobs.ts:7"), {
     target: { value: "Already retried." },
   });
@@ -270,6 +273,7 @@ it("keeps the note field open while replacing a saved note and removes feedback 
   const save = vi.fn().mockResolvedValue({ revision: 2, updatedAt: 20, feedback: null });
   const slot = await mount({ reviewDetail: () => current, saveFeedback: save });
   const note = await slot.findByLabelText("Note · Overall feedback");
+  expect(document.activeElement).not.toBe(note);
   fireEvent.change(note, { target: { value: "" } });
   expect(slot.getByLabelText("Note · Overall feedback")).toBe(note);
   fireEvent.keyDown(note, { key: "Enter", ctrlKey: true });
@@ -394,15 +398,85 @@ it("focuses search with slash and leaves typing and keyboard navigation in their
   const slot = await mount();
   await slot.findByText("Helpful");
   const root = slot.getByRole("region", { name: "SlopCop review inbox" });
-  const search = slot.getByRole("searchbox", { name: "Search reviews" });
+  expect(slot.queryByRole("searchbox")).toBeNull();
   fireEvent.keyDown(root, { key: "/" });
+  const search = slot.getByRole("searchbox", { name: "Search reviews" });
   expect(document.activeElement).toBe(search);
   fireEvent.keyDown(search, { key: "j" });
   expect(slot.inspection.navigateCalls).toHaveLength(0);
   fireEvent.keyDown(search, { key: "Escape" });
   expect(document.activeElement).toBe(root);
+  expect(slot.queryByRole("searchbox")).toBeNull();
   fireEvent.keyDown(root, { key: "j" });
   expect(slot.inspection.navigateCalls.at(-1)).toMatchObject({
     options: { subPath: "reviews/second" },
   });
+});
+
+it("shows the latest age unit that fits a queue row", () => {
+  const now = Date.UTC(2026, 11, 28, 12);
+  const minutes = (count: number) => shortAge(now - count * 60_000, now);
+  expect([minutes(0), minutes(38), minutes(150), minutes(3 * 1440)]).toEqual([
+    "now",
+    "38m",
+    "2h",
+    "3d",
+  ]);
+  expect(minutes(10 * 1440)).toMatch(/18/);
+  // A server clock slightly ahead of this one never reads as a negative age.
+  expect(minutes(-1)).toBe("now");
+});
+
+it("says in the row whether a review is finished and how urgent its findings are", async () => {
+  const slot = await mount({
+    listReviews: () => ({
+      rows: [{ ...rows[0]!, reviewed: true }, rows[1]!],
+      total: 2,
+      repos: ["orchard/app"],
+      previous: null,
+      next: null,
+    }),
+  });
+  const queue = await slot.findByRole("complementary", { name: "Review queue" });
+  const [first, second] = await within(queue).findAllByRole("button", { name: /#4[01]/ });
+  expect(first!.textContent).toContain("Reviewed");
+  expect(first!.textContent).toContain("1 finding, most urgent P1");
+  expect(second!.textContent).not.toContain("Reviewed");
+  expect(second!.textContent).not.toMatch(/finding|P\d/);
+});
+
+it("filters the queue beside the reader without closing the open review", async () => {
+  const slot = await mount({}, "second");
+  await slot.findByRole("heading", { name: "Another review" });
+  const trigger = slot.getByRole("button", { name: "Filter and export" });
+  trigger.focus();
+  fireEvent.keyDown(trigger, { key: "Enter" });
+  fireEvent.click(await slot.findByRole("menuitemradio", { name: "Needs feedback" }));
+  expect(slot.inspection.navigateCalls.at(-1)).toMatchObject({
+    options: { subPath: "reviews/second", experimental_search: "filter=pending" },
+  });
+});
+
+it("keeps what was typed after a search was sent, and follows a query cleared elsewhere", async () => {
+  const slot = await mount({}, "first", "?q=que");
+  const app = await loadPluginApp(() => import("../app"));
+  const Panel = app.navPanels[0]!.component;
+  const search = (await slot.findByRole("searchbox")) as HTMLInputElement;
+  expect(search.value).toBe("que");
+  fireEvent.change(search, { target: { value: "queu" } });
+  await waitFor(() =>
+    expect(slot.inspection.navigateCalls.at(-1)).toMatchObject({
+      options: { experimental_search: "q=queu" },
+    }),
+  );
+  fireEvent.change(search, { target: { value: "queue" } });
+  slot.lifecycle.rerender(<Panel subPath="reviews/first" experimental_search="?q=queu" />);
+  expect(search.value).toBe("queue");
+  await waitFor(() =>
+    expect(slot.inspection.navigateCalls.at(-1)).toMatchObject({
+      options: { experimental_search: "q=queue" },
+    }),
+  );
+  slot.lifecycle.rerender(<Panel subPath="reviews/first" experimental_search="?q=other" />);
+  expect(search.value).toBe("other");
 });

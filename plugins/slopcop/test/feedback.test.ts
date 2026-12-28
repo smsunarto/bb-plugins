@@ -110,6 +110,34 @@ describe("review inbox", () => {
     expect(execFile).not.toHaveBeenCalled();
   });
 
+  it("lists each review with its most urgent finding", async () => {
+    const [inline] = (seed("mixed"), store.listComments("mixed"));
+    store.replaceComments("mixed", [
+      { ...inline!, githubId: "20", priority: 2 },
+      { ...inline!, githubId: "21", priority: 0 },
+      { ...inline!, githubId: "22", priority: null },
+      // The summary's own rating is not a finding.
+      { ...inline!, githubId: "23", kind: "summary", path: null, line: null, priority: 1 },
+    ]);
+    seed("unrated", {}, { priority: null });
+    seed("minor");
+    // Recorded before P3 folded into P2.
+    host.bb.storage
+      .database()
+      .prepare("UPDATE run_comments SET priority = 3 WHERE run_id = ?")
+      .run("minor");
+    seed("clean", {}, { kind: "summary", path: null, line: null, priority: 0 });
+    const { rows } = feedbackContract.listReviews.output.parse(
+      await host.harness.behavior.callRpc("listReviews", list),
+    );
+    expect(Object.fromEntries(rows.map((row) => [row.id, row.topPriority]))).toEqual({
+      mixed: 0,
+      unrated: null,
+      minor: 2,
+      clean: null,
+    });
+  });
+
   it("isolates users, reruns and exports, survives reload and re-verification, and clears a saved answer", async () => {
     seed("first");
     seed("again");
@@ -315,6 +343,9 @@ describe("review inbox", () => {
       { kind: "inline", body: "Second `case`.", githubId: null },
     ]);
     expect(store.listComments("group")).toHaveLength(1);
+    expect(await api.callRpc("listReviews", list)).toMatchObject({
+      rows: [{ id: "group", findingCount: 2, topPriority: 1 }],
+    });
     const ids = comments.slice(1).map((c) => c.shadowId);
     expect(new Set(ids).size).toBe(2);
     const item = { shadowId: ids[1], rating: "wrong_priority", note: "P2 is enough" };
