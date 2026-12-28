@@ -1,5 +1,6 @@
 import { useEffect, type ReactElement } from "react";
 import { toast } from "sonner";
+import { Button } from "@bb-plugins/ui/button";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
 import {
   Select,
@@ -100,6 +101,13 @@ export function HostPicker(): ReactElement {
     onSuccess: () => queryClient.invalidateQueries({ queryKey: queryKey("hosts") }),
     onError: (error) => toast.error(`Switching machine failed: ${errorMessage(error)}`),
   });
+  if (hosts.data === undefined && hosts.isError) {
+    return (
+      <Button size="xs" variant="outline" className="shrink-0" onClick={() => void hosts.refetch()}>
+        Couldn't load machines. Retry
+      </Button>
+    );
+  }
   if (hosts.data === undefined) {
     // Holds the trigger's place so the repo path beside it does not jump when hosts load.
     return <Skeleton aria-hidden="true" className="h-6 w-24 shrink-0 max-md:h-11" />;

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { ReactElement } from "react";
+import type { ReactElement, ReactNode } from "react";
 import { Alert, AlertAction, AlertDescription } from "@bb-plugins/ui/alert";
 import { Badge, type BadgeProps } from "@bb-plugins/ui/badge";
 import { Button } from "@bb-plugins/ui/button";
@@ -29,42 +29,89 @@ export function FileView({ host, path, onBack }: FileViewProps): ReactElement {
   const editor = useFileEditor(host.id, path);
   const tasks = useTasks();
 
-  if (editor.status === "loading") {
-    // A read usually takes a moment. A skeleton that flashes for it costs more
-    // attention than the wait does, so it shows only for a slow read; the
-    // header keeps its place either way.
-    return (
-      <div className="flex min-h-0 flex-1 flex-col" aria-busy="true" aria-label={`Loading ${path}`}>
-        <div className="flex min-h-11 items-center border-b border-border px-4 py-2">
-          <div className="truncate font-mono text-sm text-foreground" title={path}>
-            {path}
-          </div>
-        </div>
-        <DelayedLoading>
-          <div className="flex flex-col gap-2 p-4">
-            <Skeleton className="h-4 w-3/4" />
-            <Skeleton className="h-4 w-1/2" />
-            <Skeleton className="h-4 w-2/3" />
-          </div>
-        </DelayedLoading>
-      </div>
-    );
-  }
+  if (editor.status === "loading") return <LoadingFileView path={path} onBack={onBack} />;
   if (editor.status === "error") {
     return (
-      <div className="flex flex-1 items-center justify-center p-6">
-        <Alert variant="destructive" className="max-w-md">
-          <AlertDescription>{editor.message}</AlertDescription>
-          <AlertAction>
-            <Button size="sm" variant="outline" onClick={editor.retry}>
-              Retry
-            </Button>
-          </AlertAction>
-        </Alert>
+      <div className="flex min-h-0 flex-1 flex-col">
+        <FileHeader path={path} onBack={onBack} />
+        <div className="flex flex-1 items-center justify-center p-6">
+          <Alert variant="destructive" className="max-w-md">
+            <AlertDescription>{editor.message}</AlertDescription>
+            <AlertAction>
+              <Button size="sm" variant="outline" onClick={editor.retry}>
+                Retry
+              </Button>
+            </AlertAction>
+          </Alert>
+        </div>
       </div>
     );
   }
   return <ReadyFileView host={host} path={path} editor={editor} tasks={tasks} onBack={onBack} />;
+}
+
+/** The back button and path, the same while the file loads, after it fails and once it opens. */
+function FileHeader({
+  path,
+  onBack,
+  badge,
+  children,
+}: {
+  readonly path: string;
+  readonly onBack?: () => void;
+  /** The save state beside the path, on phones only. */
+  readonly badge?: ReactNode;
+  /** The file's controls: a second row on phones, the end of the first elsewhere. */
+  readonly children?: ReactNode;
+}): ReactElement {
+  return (
+    <div className="flex flex-wrap items-center gap-x-2 gap-y-2 border-b border-border px-4 py-2 max-md:[&_button]:min-h-11 max-md:[&_button]:min-w-11">
+      <div className="flex min-w-0 flex-1 basis-full items-center gap-2 sm:basis-auto">
+        {onBack !== undefined && (
+          <Button size="sm" variant="ghost" className="-ml-2 shrink-0" onClick={onBack}>
+            <Icon name="ChevronLeft" />
+            Files
+          </Button>
+        )}
+        <div className="min-w-0 flex-1 truncate font-mono text-sm text-foreground" title={path}>
+          {path}
+        </div>
+        {badge}
+      </div>
+      {children !== undefined && (
+        <div className="flex w-full flex-wrap items-center justify-between gap-2 sm:ml-auto sm:w-auto sm:justify-end">
+          {children}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** A file whose read has not answered: its header at once, and the rest held open in place. */
+export function LoadingFileView({
+  path,
+  onBack,
+}: {
+  readonly path: string;
+  readonly onBack?: () => void;
+}): ReactElement {
+  return (
+    <div className="flex min-h-0 flex-1 flex-col" aria-busy="true" aria-label={`Loading ${path}`}>
+      <FileHeader path={path} onBack={onBack}>
+        <Skeleton className="h-8 w-28 max-md:h-11" />
+        <Skeleton className="h-8 w-16 max-md:h-11" />
+      </FileHeader>
+      {/* A read usually takes a moment. Lines that flash for it cost more attention than the
+          wait does, so they show only for a slow read. */}
+      <DelayedLoading>
+        <div className="flex flex-col gap-2 p-4">
+          <Skeleton className="h-4 w-3/4" />
+          <Skeleton className="h-4 w-1/2" />
+          <Skeleton className="h-4 w-2/3" />
+        </div>
+      </DelayedLoading>
+    </div>
+  );
 }
 
 function saveStatusLabel(editor: ReadyFileEditor): string {
@@ -115,17 +162,10 @@ function ReadyFileView({
         }
       }}
     >
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-2 border-b border-border px-4 py-2">
-        <div className="flex min-w-0 flex-1 basis-full items-center gap-2 sm:basis-auto">
-          {onBack !== undefined && (
-            <Button size="sm" variant="ghost" className="-ml-2 shrink-0" onClick={onBack}>
-              <Icon name="ChevronLeft" />
-              Files
-            </Button>
-          )}
-          <div className="min-w-0 flex-1 truncate font-mono text-sm text-foreground" title={path}>
-            {path}
-          </div>
+      <FileHeader
+        path={path}
+        onBack={onBack}
+        badge={
           <Badge
             aria-live="polite"
             variant={saveStatusVariant(editor)}
@@ -133,48 +173,47 @@ function ReadyFileView({
           >
             {saveStatusLabel(editor)}
           </Badge>
-        </div>
-        <div className="flex w-full flex-wrap items-center justify-between gap-2 sm:ml-auto sm:w-auto sm:justify-end">
-          <ToggleGroup
-            type="single"
-            size="sm"
-            variant="outline"
-            aria-label="File view"
-            value={view}
-            onValueChange={(value) => {
-              if (value === "source" || value === "diff") setView(value);
-            }}
-          >
-            <ToggleGroupItem value="source">Source</ToggleGroupItem>
-            <ToggleGroupItem value="diff">Diff</ToggleGroupItem>
-          </ToggleGroup>
-          <div className="flex items-center gap-2">
-            {editor.dirty && !editor.conflict && (
-              <Button size="sm" onClick={editor.flush} disabled={editor.saving}>
-                Save
-              </Button>
-            )}
-            {!editor.conflict && (
-              <Button
-                size="sm"
-                variant="outline"
-                onMouseDown={keepEditorFocus}
-                onClick={editor.reload}
-                disabled={editor.saving}
-              >
-                Reload
-              </Button>
-            )}
-            <Badge
-              aria-live="polite"
-              variant={saveStatusVariant(editor)}
-              className="hidden sm:inline-flex"
+        }
+      >
+        <ToggleGroup
+          type="single"
+          size="sm"
+          variant="outline"
+          aria-label="File view"
+          value={view}
+          onValueChange={(value) => {
+            if (value === "source" || value === "diff") setView(value);
+          }}
+        >
+          <ToggleGroupItem value="source">Source</ToggleGroupItem>
+          <ToggleGroupItem value="diff">Diff</ToggleGroupItem>
+        </ToggleGroup>
+        <div className="flex items-center gap-2">
+          {editor.dirty && !editor.conflict && (
+            <Button size="sm" onClick={editor.flush} disabled={editor.saving}>
+              Save
+            </Button>
+          )}
+          {!editor.conflict && (
+            <Button
+              size="sm"
+              variant="outline"
+              onMouseDown={keepEditorFocus}
+              onClick={editor.reload}
+              disabled={editor.saving}
             >
-              {saveStatusLabel(editor)}
-            </Badge>
-          </div>
+              Reload
+            </Button>
+          )}
+          <Badge
+            aria-live="polite"
+            variant={saveStatusVariant(editor)}
+            className="hidden sm:inline-flex"
+          >
+            {saveStatusLabel(editor)}
+          </Badge>
         </div>
-      </div>
+      </FileHeader>
 
       {editor.conflict && (
         <div className="flex items-center gap-2 border-b border-border px-4 py-2 text-xs text-destructive">
@@ -221,6 +260,17 @@ function ReadyFileView({
             Save
           </Button>
         </output>
+      )}
+      {editor.refreshError !== null && (
+        <div
+          role="alert"
+          className="flex items-center gap-2 border-b border-border px-4 py-2 text-xs text-destructive"
+        >
+          <span className="min-w-0 flex-1">Could not reload: {editor.refreshError}</span>
+          <Button size="sm" variant="outline" onClick={editor.refresh} disabled={editor.refreshing}>
+            {editor.refreshing ? "Retrying…" : "Retry"}
+          </Button>
+        </div>
       )}
       {editor.saveError !== null && (
         <div
