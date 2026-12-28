@@ -252,6 +252,22 @@ describe("ComposerPermissionControl's machine limit", () => {
     expect(trigger()).toBeTruthy();
   });
 
+  it("keeps a new thread's mode in view while another provider is read on that machine", async () => {
+    openThread(null);
+    const view = renderControl();
+    await waitFor(() => expect((trigger() as HTMLButtonElement).disabled).toBe(false));
+    server.held = [];
+    act(() => {
+      const { selection } = bb.composer!;
+      bb.composer = { ...bb.composer!, selection: { ...selection, providerId: "codex" } } as never;
+      for (const listener of bb.listeners) listener();
+    });
+    await waitFor(() => expect(server.held).toHaveLength(1));
+    expect(view.container.querySelector(".animate-pulse")).toBeNull();
+    expect(trigger().textContent).toContain("Approve for me");
+    await releaseHeld();
+  });
+
   it("hands a new thread's mode back to BB's own control once the read has failed", async () => {
     server.failNext = 1;
     openThread(null);

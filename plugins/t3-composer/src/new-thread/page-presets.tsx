@@ -22,7 +22,7 @@ export type PagePickerProps = {
 /** The preset buttons, or the phone drawer's rows, while they load. */
 export function PresetPlaceholders({ sheet, large }: { sheet?: boolean; large: boolean }) {
   return (
-    <div className={sheet ? "flex flex-col gap-1" : "flex min-w-0 flex-1 gap-1 overflow-hidden"}>
+    <div className={sheet ? "flex flex-col gap-1" : "flex min-w-0 gap-1 overflow-hidden"}>
       {[0, 1, 2].map((index) => (
         <Skeleton
           key={index}
@@ -30,7 +30,7 @@ export function PresetPlaceholders({ sheet, large }: { sheet?: boolean; large: b
             sheet
               ? "h-11"
               : large
-                ? "h-11 w-24 shrink-0 rounded-full"
+                ? "h-11 w-20 shrink-0 rounded-full"
                 : "h-6 w-16 rounded-full pointer-coarse:h-11"
           }
         />

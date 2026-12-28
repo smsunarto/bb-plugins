@@ -1025,6 +1025,9 @@ export function usePermissionInfo(
   return permissions.get(key) ?? (failed ? null : undefined);
 }
 
+/** Whether the routed machine has listed its providers, so bb knows its permission ceiling. */
+export const machineAnswered = (routing: CatalogRouting) => eligibility.has(routingKey(routing));
+
 /** A model's display name from its provider's most recent list, once BB has listed it. */
 export function listedModelName(providerId: string, model: string): string | undefined {
   return findCatalogModel(lastListed.get(providerId) ?? [], model)?.displayName;

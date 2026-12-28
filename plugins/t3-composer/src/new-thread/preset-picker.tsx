@@ -1,4 +1,4 @@
-import { Button } from "@bb-plugins/ui/button";
+import { Button, CompactButton } from "@bb-plugins/ui/button";
 import { ResponsiveDrawerShell } from "@bb-plugins/ui/responsive-overlay";
 import { PresetPlaceholders, type PagePickerProps } from "./page-presets";
 import {
@@ -13,8 +13,8 @@ import {
   useState,
 } from "react";
 import { useSdk, useSettings, type ComposerSelection } from "@get-bb/plugin-sdk/app";
-import { ToggleGroup, ToggleGroupItem } from "@bb-plugins/ui/toggle-group";
 import { Icon } from "@bb-plugins/ui/icon";
+import { cn } from "@bb-plugins/ui/utils";
 import { applyPreset, type PresetRequest } from "./apply-preset";
 import { inTurn, recordPicks } from "./hand-picks";
 import { noHandPicks, takePicks, type HandPicks } from "./pick-by-hand";
@@ -149,36 +149,32 @@ export function usePresetPicker(
     !items.length ? (
       isLoading && <PresetPlaceholders sheet={sheet} large={!!closeSheet} />
     ) : (
-      <ToggleGroup
-        type="single"
+      <fieldset
         aria-label="Thread preset"
-        spacing={1}
-        orientation={sheet ? "vertical" : "horizontal"}
-        className={sheet ? "w-full min-w-0" : "min-w-0"}
-        value={selected}
-        onValueChange={(id) => {
-          const item = items.find((i) => i.id === (id || selected));
-          if (item) void choose(item);
-        }}
+        className={cn("flex min-w-0 gap-1", sheet ? "w-full flex-col" : "w-fit items-center")}
       >
         {items.map((item) => (
-          <ToggleGroupItem
+          <CompactButton
             key={item.id}
-            value={item.id}
+            variant="ghost"
+            tone="muted"
+            aria-pressed={selected === item.id}
             disabled={disabled}
             title={item.label}
-            className={
+            onClick={() => void choose(item)}
+            className={cn(
+              "min-w-0 border bg-clip-border",
               sheet
-                ? "h-11 w-full min-w-0 justify-start gap-2 px-3"
-                : "h-6 min-w-0 shrink rounded-full px-2 text-xs data-[state=on]:border-ring [&:hover]:bg-state-hover [&:hover]:text-foreground pointer-coarse:h-11 pointer-coarse:min-w-11"
-            }
+                ? "h-11 w-full justify-start gap-2 px-3 text-sm"
+                : "h-6 shrink gap-1 rounded-full px-2 text-xs aria-pressed:border-ring pointer-coarse:h-11 pointer-coarse:min-w-11",
+            )}
           >
-            <Icon name={item.icon} className="size-3.5" />
+            <Icon name={item.icon} className="size-4" />
             <span className="truncate">{item.label}</span>
             {sheet && selected === item.id && <Icon name="Check" className="ml-auto size-4" />}
-          </ToggleGroupItem>
+          </CompactButton>
         ))}
-      </ToggleGroup>
+      </fieldset>
     );
   return {
     track,
@@ -234,7 +230,7 @@ export function PagePicker({ compact, disabled, events, trigger, open, setOpen }
         <div
           aria-hidden={open || undefined}
           inert={open}
-          className="min-w-0 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [&_[data-slot=toggle-group]]:w-max [&_button]:h-11 [&_button]:min-w-11 [&_button]:max-w-[60vw] [&_button]:shrink-0"
+          className="min-w-0 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [&_fieldset]:w-max [&_button]:h-11 [&_button]:min-w-11 [&_button]:max-w-[60vw] [&_button]:shrink-0"
         >
           {picker}
         </div>

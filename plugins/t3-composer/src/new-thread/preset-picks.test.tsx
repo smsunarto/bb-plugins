@@ -225,7 +225,7 @@ afterEach(() => {
 });
 
 const press = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
-const preset = (name: string) => fireEvent.click(screen.getByRole("radio", { name }));
+const preset = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
 /** Waits until the composer has stopped changing, unless a provider is still loading. */
 const settle = () =>
   act(async () => {
@@ -254,7 +254,7 @@ async function popup(projectId = "proj_code") {
         }),
       );
     });
-    await screen.findByRole("radio", { name: "Chat" });
+    await screen.findByRole("button", { name: "Chat" });
     await settle();
   };
   await open();
@@ -264,7 +264,7 @@ async function popup(projectId = "proj_code") {
 /** Opens a failed send's prompt from its toast. */
 async function reopen() {
   await act(async () => fireEvent.click(await screen.findByText("Reopen")));
-  await screen.findByRole("radio", { name: "Chat" });
+  await screen.findByRole("button", { name: "Chat" });
   await settle();
 }
 
@@ -278,7 +278,7 @@ async function page() {
       <Renderer />
     </BbHandle.Provider>,
   );
-  await screen.findByRole("radio", { name: "Chat" });
+  await screen.findByRole("button", { name: "Chat" });
   await settle();
   return view;
 }
@@ -312,7 +312,7 @@ for (const [where, open] of [
         environment: { machine: on("host_mac") },
         ...picked,
       });
-      expect(screen.getByRole("radio", { name, checked: true })).toBeTruthy();
+      expect(screen.getByRole("button", { name, pressed: true })).toBeTruthy();
     }
   });
 
@@ -473,7 +473,7 @@ it("keeps #opus in a resumed draft when the preset comes before it is applied", 
   const open = await popup(personal);
   act(() => bb.type("draft"));
   press("Close");
-  await waitFor(() => expect(screen.queryByRole("radio", { name: "Chat" })).toBeNull());
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Chat" })).toBeNull());
   await open();
   expect(bb.selection.model).toBe("astra");
   world.loading.add("claude-code");
@@ -494,7 +494,7 @@ it("keeps the model, effort and permission set with words that are still being a
   const open = await popup();
   act(() => bb.type("draft"));
   press("Close");
-  await waitFor(() => expect(screen.queryByRole("radio", { name: "Chat" })).toBeNull());
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Chat" })).toBeNull());
   await open();
   world.loading.add("codex");
   for (const word of ["#full ", "#high ", "#sol "]) {
@@ -521,7 +521,7 @@ it("keeps a model picked in a resumed draft while it is still being applied", as
   const open = await popup();
   act(() => bb.type("draft"));
   press("Close");
-  await waitFor(() => expect(screen.queryByRole("radio", { name: "Chat" })).toBeNull());
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Chat" })).toBeNull());
   await open();
   world.loading.add("codex");
   press("sol");
@@ -539,7 +539,7 @@ it("keeps the picks of a resumed draft", async () => {
   await settle();
   act(() => bb.type("draft"));
   press("Close");
-  await waitFor(() => expect(screen.queryByRole("radio", { name: "Chat" })).toBeNull());
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Chat" })).toBeNull());
   await open("proj_dotfiles");
   expect(bb.text).toBe("draft");
   preset("Chat");
@@ -556,7 +556,7 @@ it.each(["emptied", "sent"])("starts clean after an %s draft", async (how) => {
   press("bb mac");
   await settle();
   press(how === "sent" ? "Send" : "Close");
-  await waitFor(() => expect(screen.queryByRole("radio", { name: "Chat" })).toBeNull());
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Chat" })).toBeNull());
   await open();
   preset("Chat");
   await settle();
@@ -634,7 +634,7 @@ it.each(["open", "closed"])("sets nothing from a prompt link's words, popup %s",
   await popup();
   if (state === "closed") {
     press("Close");
-    await waitFor(() => expect(screen.queryByRole("radio", { name: "Chat" })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Chat" })).toBeNull());
   }
   act(() => {
     window.dispatchEvent(
@@ -644,7 +644,7 @@ it.each(["open", "closed"])("sets nothing from a prompt link's words, popup %s",
       }),
     );
   });
-  await screen.findByRole("radio", { name: "Chat" });
+  await screen.findByRole("button", { name: "Chat" });
   await expectNothingPicked();
 });
 

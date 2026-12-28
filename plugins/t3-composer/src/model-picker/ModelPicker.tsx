@@ -44,11 +44,10 @@ type Tab = "favorites" | string;
 
 /** The rows one tab or search has shown, in order, and the model highlighted by hand. */
 interface Shown {
-  view: string;
   keys: ReadonlySet<string>;
   highlight?: string;
 }
-const NO_KEYS: ReadonlySet<string> = new Set();
+const NOT_SHOWN: Shown = { keys: new Set() };
 
 interface PickerItem {
   key: string;
@@ -334,16 +333,23 @@ export function ModelPickerContent(props: {
       .sort((a, b) => Number(b.isFavorite) - Number(a.isFavorite));
   }, [allItems, isSearching, query, tab]);
   // Rows and jump keys keep the order they first showed in, so what loads or changes later
-  // never moves another model under them. A new tab or search starts afresh.
+  // never moves another model under them. Each tab and search has its own, until it closes.
   const view = isSearching ? `\u0000${query}` : (tab ?? "");
-  const [shown, setShown] = useState<Shown>({ view, keys: NO_KEYS });
-  const { keys: order, highlight } = shown.view === view ? shown : { keys: NO_KEYS };
+  const [views, setViews] = useState<Record<string, Shown>>({});
+  const { keys: order, highlight } = views[view] ?? NOT_SHOWN;
   const late = ranked.filter((item) => !order.has(item.key));
   if (late.length)
-    setShown({ view, keys: new Set([...order, ...late.map((item) => item.key)]), highlight });
+    setViews({
+      ...views,
+      [view]: { keys: new Set([...order, ...late.map((item) => item.key)]), highlight },
+    });
   const setHighlightedKey = useCallback(
-    (key: string) => setShown((current) => ({ ...current, highlight: key })),
-    [],
+    (key: string) =>
+      setViews((current) => ({
+        ...current,
+        [view]: { ...(current[view] ?? NOT_SHOWN), highlight: key },
+      })),
+    [view],
   );
   const visibleItems = useMemo(() => {
     const listed = new Map(ranked.map((item) => [item.key, item]));
@@ -583,7 +589,7 @@ export function ModelPickerContent(props: {
                   aria-hidden
                   className={cn(
                     "flex shrink-0 flex-col justify-center gap-2 px-2",
-                    sheet ? "h-11" : ["pointer-coarse:h-11", isFavorites ? "h-12" : "h-8"],
+                    sheet ? "h-11" : ["pointer-coarse:h-11", isFavorites ? "h-11.5" : "h-8"],
                   )}
                 >
                   <Skeleton className="h-3 w-2/5" />

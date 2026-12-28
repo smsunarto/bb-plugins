@@ -86,13 +86,13 @@ afterEach(() => {
 it("draws three pills and no preset of its own before the settings answer", async () => {
   const slot = await mountUnanswered(renderSlot, PAGE, {}, { composer });
   expect(slot.container.querySelectorAll(".animate-pulse")).toHaveLength(3);
-  expect(screen.queryByRole("radio")).toBeNull();
+  expect(screen.queryByRole("group", { name: "Thread preset" })).toBeNull();
 });
 
 it("draws the same three pills on a phone before the picker's own code has loaded", () => {
   loaded();
   const slot = open(async () => bbWorld().projects);
-  expect(slot.container.querySelectorAll(".animate-pulse.h-11.w-24")).toHaveLength(3);
+  expect(slot.container.querySelectorAll(".animate-pulse.h-11.w-20")).toHaveLength(3);
 });
 
 it("offers no preset when the settings could not be read", async () => {
@@ -100,7 +100,7 @@ it("offers no preset when the settings could not be read", async () => {
   const slot = open(async () => bbWorld().projects);
   await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
   expect(slot.container.querySelector(".animate-pulse")).toBeNull();
-  expect(screen.queryByRole("radio")).toBeNull();
+  expect(screen.queryByRole("group", { name: "Thread preset" })).toBeNull();
   expect(screen.queryByRole("button", { name: /Preset/ })).toBeNull();
 });
 
@@ -108,7 +108,7 @@ it("applies a preset clicked before the projects have loaded, once they have", a
   loaded();
   let answer!: () => void;
   open(() => new Promise((resolve) => (answer = () => resolve(bbWorld().projects))));
-  fireEvent.click(await screen.findByRole("radio", { name: "Preset two" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Preset two" }));
   await act(async () => {});
   expect(project()).toBe("p");
   await act(async () => answer());
@@ -119,7 +119,7 @@ it("leaves a project picked after that click alone", async () => {
   loaded();
   let answer!: () => void;
   open(() => new Promise((resolve) => (answer = () => resolve(bbWorld().projects))));
-  fireEvent.click(await screen.findByRole("radio", { name: "Preset two" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Preset two" }));
   await act(async () => {});
   fireEvent.click(screen.getByText("Pick a project"));
   await waitFor(() => expect(project()).toBe("proj_hand"));
@@ -132,7 +132,7 @@ it("applies a preset clicked on return to the window, while the lists are read a
   loaded();
   const projects = vi.fn(async () => bbWorld().projects as unknown);
   open(projects);
-  const button = await screen.findByRole("radio", { name: "Preset two" });
+  const button = await screen.findByRole("button", { name: "Preset two" });
   await waitFor(() => expect(projects).toHaveBeenCalled());
   await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
   projects.mockImplementation(() => new Promise(() => {}));
@@ -148,5 +148,5 @@ it("says the projects could not be read, and Retry takes that down", async () =>
   const slot = open(read);
   await screen.findByText("Couldn't load your projects.");
   await retry(slot.container);
-  expect(await screen.findByRole("radio", { name: "Preset two" })).toBeTruthy();
+  expect(await screen.findByRole("button", { name: "Preset two" })).toBeTruthy();
 });

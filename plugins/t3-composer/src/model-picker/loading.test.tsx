@@ -185,6 +185,11 @@ it("adds late rows after the ones on show, under the same highlight and jump key
   await host.release("codex");
   expect(jumps().slice(0, 2)).toEqual(before);
   expect(rows()[2]).toContain("Luna");
+  // Another tab and back keeps them too.
+  fireEvent.click(screen.getByRole("button", { name: "Codex" }));
+  expect(rows()[1]).not.toContain("Sonnet");
+  fireEvent.click(screen.getByRole("button", { name: "Favorites" }));
+  expect(jumps().slice(0, 2)).toEqual(before);
   fireEvent.keyDown(search(), { key: "Enter" });
   expect(model).toContain(picks[0]);
   fireEvent.keyDown(window, { key: "2", ctrlKey: true });

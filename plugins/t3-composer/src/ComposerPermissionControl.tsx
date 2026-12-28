@@ -24,6 +24,7 @@ import { cn } from "@/lib/utils";
 import { applySelection } from "./composer-settings/apply-selection";
 import { pickByHand } from "./new-thread/pick-by-hand";
 import {
+  machineAnswered,
   notePermissionRefused,
   usePermissionInfo,
   useCatalogRouting,
@@ -75,7 +76,7 @@ export const ComposerPermissionControl = memo(function ComposerPermissionControl
   useKeptPermissionMode(composer, editable, info);
   // workaround:t3-composer/thread-permission-reset end
 
-  // Until the machine answers, a new thread's mode is one bb worked out for another machine.
+  // Until the machine answers, a new thread's mode may be above that machine's limit.
   // After a failed read BB's own copy shows, as its model picker does.
   const newThread = composer.scope.kind === "new-thread";
   const usable = info ? Boolean(options?.length) : !newThread || info === undefined;
@@ -89,8 +90,8 @@ export const ComposerPermissionControl = memo(function ComposerPermissionControl
 
   return (
     <span ref={controlRef} data-t3-permission="" className="flex min-w-0 items-center">
-      {newThread && !info ? (
-        <Skeleton className="h-8 w-20" />
+      {newThread && !info && !machineAnswered(routing) ? (
+        <Skeleton className="h-7 w-20" />
       ) : (
         <PermissionPicker
           value={value}
@@ -100,18 +101,23 @@ export const ComposerPermissionControl = memo(function ComposerPermissionControl
           onChange={pick}
         />
       )}
-      {error ? (
-        <span
-          role="alert"
-          className="ml-1 max-w-48 truncate text-xs text-destructive"
-          title={error.text}
-        >
-          {error.text}
-        </span>
-      ) : null}
+      <PickAlert error={error} />
     </span>
   );
 });
+
+function PickAlert({ error }: { error: PickError | null }) {
+  if (!error) return null;
+  return (
+    <span
+      role="alert"
+      className="ml-1 max-w-48 truncate text-xs text-destructive"
+      title={error.text}
+    >
+      {error.text}
+    </span>
+  );
+}
 
 function offeredModes({ provider, ceiling }: PermissionInfo) {
   return provider && permissionModeOptions(provider.modes, ceiling);

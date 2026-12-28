@@ -490,7 +490,7 @@ function SheetRow(props: {
 
 function RowPlaceholders(props: { count: number }) {
   return Array.from({ length: props.count }, (_, index) => (
-    <li key={index} aria-hidden className="flex min-h-14 items-center gap-3 px-3 py-2">
+    <li key={index} aria-hidden className="flex min-h-15.5 items-center gap-3 px-3 py-2">
       <Skeleton className="size-8 shrink-0" />
       <span className="flex flex-1 flex-col gap-1">
         <Skeleton className="h-4 w-32" />

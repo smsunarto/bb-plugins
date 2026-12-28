@@ -377,7 +377,7 @@ it("restores the typed draft and destination after unmount and forwards the requ
   fireEvent.keyDown(prompt, { key: "Escape" });
   await waitFor(() => expect(prompt.isConnected).toBe(false));
   await open();
-  expect(screen.queryByRole("radio", { checked: true })).toBeNull();
+  expect(screen.queryByRole("button", { pressed: true })).toBeNull();
 
   expect(await screen.findByDisplayValue("Review onboarding")).toBeTruthy();
   expect(screen.getByText("proj_b")).toBeTruthy();
@@ -923,14 +923,14 @@ it("applies only on click, stays chosen through a manual edit and reopens on the
   await open();
   const button = (await screen.findByText("Chat")).closest("button")!;
   expect(apply).not.toHaveBeenCalled();
-  expect(screen.queryByRole("radio", { checked: true })).toBeNull();
+  expect(screen.queryByRole("button", { pressed: true })).toBeNull();
   // A click before the lists have loaded waits for them.
   fireEvent.click(button);
   await act(async () => {});
   expect(apply).not.toHaveBeenCalled();
   await act(async () => publishPlaces());
   ready = true;
-  await screen.findByRole("radio", { name: "Chat", checked: true });
+  await screen.findByRole("button", { name: "Chat", pressed: true });
   expect(apply).toHaveBeenCalledWith(
     expect.objectContaining({
       projectId: chat.projectId,
@@ -940,14 +940,14 @@ it("applies only on click, stays chosen through a manual edit and reopens on the
   );
   fireEvent.click(screen.getByText("Manual"));
   expect(screen.getByText("auto/low")).toBeTruthy();
-  expect(button.getAttribute("aria-checked")).toBe("true");
+  expect(button.getAttribute("aria-pressed")).toBe("true");
   fireEvent.click(button);
-  await screen.findByRole("radio", { name: "Chat", checked: true });
+  await screen.findByRole("button", { name: "Chat", pressed: true });
   fireEvent.click(screen.getByRole("button", { name: "Close" }));
   await waitFor(() => expect(screen.queryByLabelText("Prompt")).toBeNull());
   await open("proj_other");
   expect(await screen.findByText("proj_other")).toBeTruthy();
-  expect(screen.queryByRole("radio", { checked: true })).toBeNull();
+  expect(screen.queryByRole("button", { pressed: true })).toBeNull();
   expect(apply).toHaveBeenCalledTimes(2);
 });
 it.each(["high", "low", "machine", "environment"])(
@@ -970,7 +970,7 @@ it.each(["high", "low", "machine", "environment"])(
         result === "low" ? "effort" : result,
       );
     // The project is on either way.
-    await screen.findByRole("radio", { name: "Code", checked: true });
+    await screen.findByRole("button", { name: "Code", pressed: true });
   },
 );
 
@@ -1021,15 +1021,15 @@ it("keeps a phone preset checked across drawer opens and a manual edit", async (
   render(<TestComposer draftKey="page" onSubmit={vi.fn()} />);
   fireEvent.click(screen.getByRole("button", { name: "Preset" }));
   restoreFailure.mockReturnValueOnce("refused");
-  fireEvent.click(await screen.findByRole("radio", { name: "Chat" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Chat" }));
   await screen.findByRole("alert");
-  expect(screen.queryByRole("radio", { checked: true })).toBeNull();
-  fireEvent.click(screen.getByRole("radio", { name: "Chat" }));
+  expect(screen.queryByRole("button", { pressed: true })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Chat" }));
   fireEvent.click(await screen.findByRole("button", { name: "Preset: Chat" }));
-  await screen.findByRole("radio", { name: "Chat", checked: true });
+  await screen.findByRole("button", { name: "Chat", pressed: true });
   expect(screen.getByText("full/high")).toBeTruthy();
   fireEvent.click(screen.getByText("Manual"));
-  expect(screen.getByRole("radio", { name: "Chat", checked: true })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Chat", pressed: true })).toBeTruthy();
 });
 it("leaves the desktop page without a preset trigger", async () => {
   await mount();
@@ -1062,7 +1062,7 @@ for (const dismissal of ["backdrop", "swipe", "rotate", "Escape"]) {
       render(<TestComposer draftKey="page" onSubmit={vi.fn()} />);
       const prompt = screen.getByTestId("editor-mount");
       fireEvent.click(screen.getByRole("button", { name: "Preset" }));
-      fireEvent.click(await screen.findByRole("radio", { name: "Code" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Code" }));
       fireEvent.click(await screen.findByRole("button", { name: "Preset: Code" }));
       let release!: () => void;
       restoreFailure.mockReturnValueOnce(
@@ -1070,7 +1070,7 @@ for (const dismissal of ["backdrop", "swipe", "rotate", "Escape"]) {
           release = () => resolve(result);
         }),
       );
-      fireEvent.click(await screen.findByRole("radio", { name: "Chat" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Chat" }));
       const backdrop = document.querySelector<HTMLElement>("[data-persistent-drawer-backdrop]")!;
       if (dismissal === "rotate") rotate(false);
       else if (dismissal === "swipe") swipeDrawer();
@@ -1102,10 +1102,10 @@ for (const dismissal of ["backdrop", "swipe", "rotate", "Escape"]) {
         }),
       );
       expect(
-        await screen.findByRole("radio", { name: "Code", checked: result === "partial" }),
+        await screen.findByRole("button", { name: "Code", pressed: result === "partial" }),
       ).toBeTruthy();
       expect(
-        screen.getByRole("radio", { name: "Chat", checked: result === "success" }),
+        screen.getByRole("button", { name: "Chat", pressed: result === "success" }),
       ).toBeTruthy();
     },
   );
@@ -1117,14 +1117,14 @@ it("places direct preset choices before the phone form and preserves its editor"
   await mount();
   render(<TestComposer draftKey="page" onSubmit={vi.fn()} />);
   const editor = screen.getByTestId("editor-mount");
-  const chip = await screen.findByRole("radio", { name: "Chat" });
+  const chip = await screen.findByRole("button", { name: "Chat" });
   expect(chip.closest("[data-promptbox]")).toBeNull();
   expect(
     chip.compareDocumentPosition(editor.closest("[data-promptbox]")!) &
       Node.DOCUMENT_POSITION_FOLLOWING,
   ).toBeTruthy();
   fireEvent.click(chip);
-  await screen.findByRole("radio", { name: "Chat", checked: true });
+  await screen.findByRole("button", { name: "Chat", pressed: true });
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(screen.getByTestId("editor-mount")).toBe(editor);
 });
@@ -1138,7 +1138,7 @@ it.each(["recording", "transcribing"])(
     await mount();
     const page = () => <TestComposer draftKey="page" onSubmit={vi.fn()} />;
     const view = render(page());
-    const chip = await screen.findByRole("radio", { name: "Chat" });
+    const chip = await screen.findByRole("button", { name: "Chat" });
     const more = screen.getByRole("button", { name: "Preset" });
     for (const control of [chip, more]) {
       expect(control.hasAttribute("disabled")).toBe(true);
