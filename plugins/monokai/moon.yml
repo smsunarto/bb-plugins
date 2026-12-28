@@ -1,0 +1,6 @@
+# The toast regression test checks the installed BB stylesheet.
+tasks:
+  test:
+    deps:
+      - target: root:bb
+        cacheStrategy: hash

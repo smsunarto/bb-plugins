@@ -1,0 +1,3 @@
+tasks:
+  test:
+    inputs: ["$GENUI_BROWSER_TESTS"]
