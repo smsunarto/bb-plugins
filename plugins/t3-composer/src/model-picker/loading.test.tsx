@@ -141,7 +141,8 @@ it("claims nothing before its reads answer, and holds a full list's height", asy
   expect(shimmers()).toBeGreaterThan(5);
   expect(document.querySelector("[data-t3-model-picker-rail] .animate-pulse")).not.toBeNull();
   const box = slot.container.querySelector<HTMLElement>("[data-t3-model-picker]")!;
-  expect(box.style.minHeight).toContain("86");
+  // 86 units of 4px, and the list's 1px border.
+  expect(box.style.minHeight).toBe("calc(345px)");
 });
 
 it("holds a place for each favorite whose provider is still loading, then fills it", async () => {
