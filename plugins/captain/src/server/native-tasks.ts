@@ -1,4 +1,10 @@
-import { grantDenied, problem, nativeSnapshots, type LinkBatch } from "./native-snapshots.ts";
+import {
+  grantDenied,
+  problem,
+  nativeSnapshots,
+  teamOf,
+  type LinkBatch,
+} from "./native-snapshots.ts";
 import { linearUrl } from "../contract/task-url.ts";
 import { createKeyedLock, mapLimit } from "./deadline.ts";
 import { nativeWrites, type WriteOptions } from "./native-writes.ts";
@@ -21,6 +27,7 @@ import {
 import { collectEvidence, type TasksClientV2 } from "./tasks-v2.ts";
 import { contract, type Result } from "./tasks-v2-contract.ts";
 import type { Store } from "./store.ts";
+import { warmUps, type WarmUps } from "./warm-up.ts";
 
 type NativeTask = Extract<Result<"getTask">, { ok: true }>["task"];
 type Paged = "listTaskThreads" | "listAttachments" | "listComments" | "crewSnapshot" | "listTasks";
@@ -191,7 +198,8 @@ function makeShared(
   store: Store,
   options?: WriteOptions,
 ) {
-  const snapshots = nativeSnapshots(client, bindings);
+  const warm = warmUps();
+  const snapshots = nativeSnapshots(client, bindings, warm);
   const writes = nativeWrites(client, bindings, store, options);
   // A detail call must retain the team of the preceding lookup. Never retry an issue on a different team.
   const seen = new Map<string, Map<string, Scope>>();
@@ -253,6 +261,7 @@ function makeShared(
     bindings,
     store,
     snapshots,
+    warm,
     writes,
     seen,
     remember,
@@ -510,13 +519,27 @@ async function readSnapshotTasks(
   return result;
 }
 
+/** Records whether a crew read found Tasks still loading, as whole-team reads do. */
+async function noteCrew<T>(warm: WarmUps, key: string, read: Promise<T>): Promise<T> {
+  try {
+    const crew = await read;
+    warm.note(key, { ok: true });
+    return crew;
+  } catch (error) {
+    warm.note(key, { ok: false, error: { code: problem(error) ?? "" } });
+    throw error;
+  }
+}
+
 function readMethods(
   shared: Shared,
   { scopes, byId, localScope, target, lookupScope }: ScopeCtx,
+  captainId = "",
 ): Omit<TasksClient, "forCaptain" | WriteKeys> {
   const { client, bindings, store, snapshots, remember, rows, readDetail } = shared;
   const byProject = (id: string) => one(scopes().filter((s) => projectId(s) === id));
   const captainRepos = (id: string) => store.captain(id)?.repos ?? [];
+  const crewKey = `crew ${captainId}`;
 
   return {
     watchBinding: (id, signal, notify) => watchBinding(bindings, snapshots, id, signal, notify),
@@ -530,6 +553,9 @@ function readMethods(
       }
       return denied ? null : linearUrl(store.issueScope(issueId)?.url ?? stored);
     },
+    // Says no rather than fail where the repo is gone since: its own error is the one to show.
+    stillLoading: (id, error) =>
+      scopes().some((s) => projectId(s) === id && shared.warm.loading(teamOf(s), error)),
     async projectSnapshot(id, statuses) {
       const scope = byProject(id);
       const page = await snapshots.read(scope);
@@ -621,17 +647,16 @@ function readMethods(
       if (q.projectId && !q.taskIds) {
         const scope = one(selected);
         const { organizationId, teamId } = await bindings.validate(scope);
-        const page = unwrap(
-          await client.listTasks(
-            contract.listTasks.input.parse({
-              organizationId,
-              teamId,
-              limit: q.limit,
-              cursor: q.cursor,
-              filter: { kind: "team", statuses },
-            }),
-          ),
+        const answer = await client.listTasks(
+          contract.listTasks.input.parse({
+            organizationId,
+            teamId,
+            limit: q.limit,
+            cursor: q.cursor,
+            filter: { kind: "team", statuses },
+          }),
         );
+        const page = unwrap(shared.warm.note(teamOf(scope), answer));
         if (!page.snapshot.complete || page.snapshot.freshness !== "current" || page.truncated)
           pause("incomplete native task page", CHANGED);
         return { tasks: page.items.map((t) => remember(scope, t)), nextCursor: page.nextCursor };
@@ -704,7 +729,9 @@ function readMethods(
           attachments: files.filter((a) => a.commentId === c.id),
         }));
     },
-    nativeCrew: (ids, signal, denied) => readNativeCrew(shared, scopes(), ids, signal, denied),
+    nativeCrew: (ids, signal, denied) =>
+      noteCrew(shared.warm, crewKey, readNativeCrew(shared, scopes(), ids, signal, denied)),
+    crewLoading: shared.warm.loading.bind(null, crewKey),
   };
 }
 
@@ -863,7 +890,11 @@ export function nativeTasks(
   const shared = makeShared(client, bindings, store, options);
   const scoped = (captainId?: string, bbProjectId?: string): TasksClient => {
     const ctx = makeScopeCtx(shared, captainId, bbProjectId);
-    return { forCaptain: scoped, ...readMethods(shared, ctx), ...writeMethods(shared, ctx) };
+    return {
+      forCaptain: scoped,
+      ...readMethods(shared, ctx, captainId),
+      ...writeMethods(shared, ctx),
+    };
   };
   return scoped();
 }

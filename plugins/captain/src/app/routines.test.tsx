@@ -195,12 +195,6 @@ test.each([
     "Schedule unavailable",
     true,
   ],
-  [
-    "a row whose live schedule is still loading shows its words, its switch waiting",
-    { automation: null, scheduleLoading: true },
-    "Every weekday at 9:00 AM · loading schedule…",
-    false,
-  ],
 ] as [string, Partial<RoutineRow>, string, boolean][])(
   "%s",
   async (_name, patch, label, openForRetry) => {

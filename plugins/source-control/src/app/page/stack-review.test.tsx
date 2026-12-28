@@ -88,6 +88,7 @@ function makeDetail(key: ChangeKey): ChangeDetail {
       state: "local" as const,
       commits: 0,
       current: key === KEY_TOP,
+      unanswered: null,
     },
     {
       key: KEY_02,
@@ -96,6 +97,7 @@ function makeDetail(key: ChangeKey): ChangeDetail {
       state: "draft" as const,
       commits: 3,
       current: key === KEY_02,
+      unanswered: null,
     },
     {
       key: KEY_01,
@@ -104,6 +106,7 @@ function makeDetail(key: ChangeKey): ChangeDetail {
       state: "draft" as const,
       commits: 5,
       current: key === KEY_01,
+      unanswered: null,
     },
   ];
   if (key === KEY_TOP) {
@@ -157,6 +160,7 @@ function makeStackSummary(currentKey: ChangeKey): StackSummary {
         state: "local",
         commits: 0,
         current: currentKey === KEY_TOP,
+        unanswered: null,
         files: 0,
         additions: 0,
         deletions: 0,
@@ -178,6 +182,7 @@ function makeStackSummary(currentKey: ChangeKey): StackSummary {
         state: "draft",
         commits: 3,
         current: currentKey === KEY_02,
+        unanswered: null,
         files: s02.files,
         additions: s02.additions,
         deletions: s02.deletions,
@@ -199,6 +204,7 @@ function makeStackSummary(currentKey: ChangeKey): StackSummary {
         state: "draft",
         commits: 5,
         current: currentKey === KEY_01,
+        unanswered: null,
         files: s01.files,
         additions: s01.additions,
         deletions: s01.deletions,

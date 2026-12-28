@@ -168,6 +168,8 @@ function changeReadHandlers(runtime: Runtime, review: Changes["review"], dispose
     stackSummary: ({ key }) => review.stackSummary(key),
     refreshChange: ({ key }, context) =>
       runFireAndObserve(runtime, review.retry(key), context.experimental_signal, disposed),
+    retrySignIns: (_input, context) =>
+      runFireAndObserve(runtime, review.retrySignIns, context.experimental_signal, disposed),
     retryAccount: ({ login }, context) =>
       runFireAndObserve(runtime, review.retryAccount(login), context.experimental_signal, disposed),
     changeFiles: ({ key, revision }, context) =>

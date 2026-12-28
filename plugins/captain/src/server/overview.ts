@@ -73,6 +73,8 @@ export type CaptainTasks = {
   truncated: boolean;
   crewError: string | null;
   unavailable: string[];
+  /** Tasks is still loading a repo's tasks, so these are not all of them. */
+  loading?: true;
 };
 
 type TasksReadDeps = Pick<CommandDeps, "registry" | "store" | "tasks" | "issues" | "now">;
@@ -107,11 +109,29 @@ async function readCaptainTasks(
   const crewRead = readCrew(captainId);
   // The crew is read while Tasks answers; its failure is labelled, not fatal.
   const crew = Promise.all([crewRead.threads, crewRead.rows, crewRead.rowsError]).then(
-    ([threads, rows, error]) => ({ crew: joinCrew(deps, threads, rows), error }),
-    (error: unknown) => ({ crew: [] as CrewThread[], error: errorMessage(error) }),
+    ([threads, rows, error]) => ({
+      crew: joinCrew(deps, threads, rows),
+      error: error?.message ?? null,
+      loading: scope === "open" && error?.loading === true,
+    }),
+    (error: unknown) => ({
+      crew: [] as CrewThread[],
+      error: errorMessage(error),
+      loading: false,
+    }),
   );
-  const read = await readScopedTasks(deps, captainId, SCOPE_STATUSES[scope]);
+  const read = await readScopedTasks(deps, captainId, scope);
   const joined = await crew;
+  // Who works on a task decides where it lists, so none shows before the crew is known.
+  if (joined.loading)
+    return {
+      tasks: [],
+      total: 0,
+      truncated: false,
+      crewError: null,
+      unavailable: read.unavailable,
+      loading: true,
+    };
   // The parallel link read may have revoked access after the project pages
   // resolved. Recheck synchronously before exposing any of those rows.
   const denied = new Map(deps.tasks.deniedProjects(captainId));
@@ -168,6 +188,7 @@ async function readCaptainTasks(
     truncated: read.truncated,
     crewError: joined.error,
     unavailable: read.unavailable,
+    ...(read.loading ? { loading: true as const } : {}),
   };
 }
 
@@ -253,30 +274,39 @@ export async function ownedTasks(
   return { tasks };
 }
 
-type OpenTasksRead = { tasks: TasksTask[]; truncated: boolean; unavailable: string[] };
+type OpenTasksRead = {
+  tasks: TasksTask[];
+  truncated: boolean;
+  unavailable: string[];
+  loading: boolean;
+};
 
 /**
  * Every task in `statuses` in the Captain's repos, each repo paged to `TASKS_READ_MAX`;
  * a repo with no bound team reads none. Repos are read side by side, and
  * one that fails is named in `unavailable`. When every repo with a project
- * fails, or Tasks cannot list its projects, the read rejects.
+ * fails, or Tasks cannot list its projects, the read rejects. In the open
+ * scope a repo Tasks is still loading is not a failure: it sets `loading`,
+ * and the watch reads the list again once its tasks arrive.
  */
 async function readScopedTasks(
   deps: Pick<CommandDeps, "registry" | "tasks">,
   captainId: string,
-  statuses: readonly string[],
+  scope: TaskScope,
 ): Promise<OpenTasksRead> {
   const projects = await deps.tasks.forCaptain(captainId).listProjects();
   const settled = await Promise.allSettled(
-    projects.map((project) => readProjectTasks(deps, project.id, statuses)),
+    projects.map((project) => readProjectTasks(deps, project.id, SCOPE_STATUSES[scope])),
   );
-  const read: OpenTasksRead = { tasks: [], truncated: false, unavailable: [] };
+  const read: OpenTasksRead = { tasks: [], truncated: false, unavailable: [], loading: false };
   let failure: unknown = null;
   let denied = false;
   settled.forEach((result, index) => {
     if (result.status === "fulfilled") {
       read.tasks.push(...result.value.tasks);
       read.truncated ||= result.value.truncated;
+    } else if (scope === "open" && deps.tasks.stillLoading(projects[index]!.id, result.reason)) {
+      read.loading = true;
     } else {
       failure = result.reason;
       denied ||= grantDenied(result.reason);

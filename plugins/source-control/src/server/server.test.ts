@@ -8253,7 +8253,8 @@ describe("a thread whose checkout is on a leftover GitButler branch", () => {
         expect(row).toMatchObject({
           state: "checkout",
           branch: "scott/route-gh",
-          local: { problem: { kind: "failed" } },
+          // Not on the list when Retry was pressed, so Retry read nothing of it.
+          local: { problem: null },
         });
     },
   );

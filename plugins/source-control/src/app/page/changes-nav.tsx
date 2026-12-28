@@ -66,6 +66,7 @@ import {
 import { PANEL_PATH, useGo, useNow } from "./hooks.ts";
 import { Chevron, HostIcon, StackIcon, StateIcon } from "./icons.tsx";
 import {
+  accountsTrouble,
   chooseAccount,
   chooseFilter,
   resumeHost,
@@ -405,13 +406,16 @@ const ItemView = memo(function ItemView({ item, ...props }: ItemProps) {
 
 // ── Header: account picker and filters ─────────────────────────────────
 
-function AccountPicker({ sources }: { sources: ChangeSources["sources"] }) {
+function AccountPicker({ sources: { sources, sourcesError } }: { sources: ChangeSources }) {
   const choice = useAccountChoice();
-  if (sources === undefined) {
-    return <Skeleton className="h-6 w-28 self-start rounded-md" aria-hidden />;
-  }
-  const accounts = sources.accounts;
-  if (accounts.length === 0) return null;
+  const accounts = sources?.accounts ?? [];
+  if (accounts.length === 0)
+    return (sources ? sources.accountsPending : !sourcesError) ? (
+      <Skeleton
+        className="h-6 w-28 self-start rounded-md max-md:h-11 pointer-coarse:h-11"
+        aria-hidden
+      />
+    ) : null;
   const chosen = accounts.find((account) => account.login === choice);
   const label = chosen ? chosen.login : accounts.length === 1 ? accounts[0]!.login : "All accounts";
   const dots = (chosen ? [chosen] : accounts).slice(0, 3);
@@ -467,8 +471,10 @@ const FILTERS: readonly { id: Filter; label: string }[] = [
   { id: "asked", label: "Asked" },
 ];
 
-function Filters({ counts }: { counts: Record<Filter, number> }) {
+function Filters({ counts, sources }: { counts: Record<Filter, number>; sources: ChangeSources }) {
   const filter = useFilter();
+  // A source never read may hold any number of rows: no count is true then.
+  const unknown = !sources.sources || sources.states.some((state) => state.status === "failed");
   return (
     <ToggleGroup
       type="single"
@@ -498,7 +504,13 @@ function Filters({ counts }: { counts: Record<Filter, number> }) {
             <span className="min-w-0 truncate" title={option.label}>
               {option.label}
             </span>{" "}
-            <span className="shrink-0 tabular-nums">{counts[option.id].toLocaleString()}</span>
+            {sources.pending ? (
+              <Skeleton className="h-3 w-4 shrink-0" />
+            ) : unknown ? null : (
+              <span className="min-w-4 shrink-0 text-start tabular-nums">
+                {counts[option.id].toLocaleString()}
+              </span>
+            )}
           </ToggleGroupItem>
         );
       })}
@@ -601,8 +613,6 @@ function SourceProblemItem({
   const { problem, label, failed } = state.problem
     ? sourceProblemLine(where, state.problem, state.status === "stale" ? state.at : null, now)
     : checkoutsProblemLine(where, state.checkouts, now);
-  const retry = () =>
-    state.kind === "host" ? sources.refetchHost(state.id) : sources.refetchAccount(state.id);
 
   return (
     <Item
@@ -624,14 +634,17 @@ function SourceProblemItem({
           {label}
           {problem ? <span className="sr-only">. {problem}</span> : null}
         </span>
-        <RetryButton pending={sources.retrying.has(state.id)} onClick={retry} />
+        <RetryButton
+          pending={sources.retrying.has(state.id)}
+          onClick={() => sources.refetch(state)}
+        />
       </li>
     </Item>
   );
 }
 
 function SourceLine({ state, sources }: { state: SourceState; sources: ChangeSources }) {
-  const where = state.kind === "host" ? state.name : `GitHub (${state.name})`;
+  const where = state.kind === "account" ? `GitHub (${state.name})` : state.name;
   if (state.status === "pending")
     return (
       <Item
@@ -642,7 +655,7 @@ function SourceLine({ state, sources }: { state: SourceState; sources: ChangeSou
         data-source={state.id}
       >
         <li>
-          <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-warning" />
+          <Skeleton aria-hidden className="size-1.5 shrink-0 rounded-full" />
           <span className="min-w-0 flex-1 truncate text-xs leading-4 text-(--tertiary-foreground)">
             Still reading {where}
           </span>
@@ -695,7 +708,7 @@ function SourcesFooter({ sources, drawer }: { sources: ChangeSources; drawer: bo
           >
             {sources.sources ? "Sources couldn’t refresh" : "Couldn’t load sources"}
           </span>
-          <RetryButton pending={false} onClick={sources.retrySources} />
+          <RetryButton pending={sources.sourcesFetching} onClick={sources.retrySources} />
         </li>
       ) : null}
       {shown.map((state) => (
@@ -762,9 +775,10 @@ const FILTER_EMPTY: Record<Filter, string> = {
 
 /** What the list says instead of rows, or null when it has rows to show. */
 function notListing(sources: ChangeSources, count: number, filter: Filter, search: string) {
+  if (count > 0) return null;
+  if (sources.pending) return <LoadingRows />;
   const page = sources.sources;
-  if (!page) {
-    if (!sources.sourcesError) return <LoadingRows />;
+  if (!page)
     return (
       <EmptyState
         className="mx-4 my-6"
@@ -772,7 +786,8 @@ function notListing(sources: ChangeSources, count: number, filter: Filter, searc
         message={`Couldn't ask the bb server what to list. ${sources.sourcesError}`}
       />
     );
-  }
+  const unknown = sources.states.find((state) => state.kind === "accounts");
+  if (unknown) return <EmptyText>{`${accountsTrouble(unknown)} Retry below.`}</EmptyText>;
   if (page.hosts.length === 0 && page.accounts.length === 0)
     return (
       <EmptyText>
@@ -780,8 +795,6 @@ function notListing(sources: ChangeSources, count: number, filter: Filter, searc
         or a connected host has a signed-in GitHub CLI.
       </EmptyText>
     );
-  if (count > 0) return null;
-  if (sources.states.some((state) => state.status === "pending")) return <LoadingRows />;
   if (sources.states.some((state) => state.status === "failed" || state.status === "stale")) {
     return <EmptyText>Some changes may be missing. Retry the sources below.</EmptyText>;
   }
@@ -991,11 +1004,11 @@ export function ChangesList({ subPath, drawer = false }: { subPath: string; draw
             </Hint>
           </h2>
           <div className="flex min-h-6 min-w-0 items-center justify-end gap-1">
-            <AccountPicker sources={sources.sources} />
+            <AccountPicker sources={sources} />
             <SelectToggle selection={selection} />
           </div>
         </div>
-        <Filters counts={counts} />
+        <Filters counts={counts} sources={sources} />
         <InputGroup className="h-8 max-md:pointer-coarse:h-11">
           <InputGroupInput
             type="search"

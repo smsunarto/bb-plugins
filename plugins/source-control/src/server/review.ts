@@ -17,7 +17,7 @@ import type { Placement } from "../core/change.ts";
 import type { Viewer } from "../core/items.ts";
 import { parseChangeKey } from "../core/review.ts";
 import { createBatches } from "./batches.ts";
-import type { BeginForgeRead } from "./forge-read.ts";
+import { FORGE_ACTIVE_MS, type BeginForgeRead } from "./forge-read.ts";
 import type { ForgeHost, ForgeSites } from "./forge-sites.ts";
 import type { HostCalls } from "./host-calls.ts";
 import { createKeepFresh } from "./keep-fresh.ts";
@@ -55,6 +55,29 @@ function createAgain(deps: { store: Store; local: LocalReads; now: () => number 
       return work;
     });
 }
+
+/**
+ * While the Change is open: reads the pull requests of its stack that GitHub
+ * never answered about, one at a time, so none is shown as having none.
+ * Nothing else reads a branch that is in no inbox and has no thread.
+ */
+const readStack = (
+  deps: { store: Store; invalidate: (tags: readonly string[]) => void },
+  change: ReturnType<typeof createReviewChange>,
+  key: ChangeKey,
+) =>
+  Effect.gen(function* () {
+    while (true) {
+      for (const { key: member } of localMatch(deps.store, key)?.stack ?? []) {
+        if (member === key || parseChangeKey(member)?.kind !== "gh") continue;
+        if (deps.store.forge(member).read || !change.forgeDue(member)) continue;
+        yield* Effect.ignore(change.readForge(member));
+        // The open Change's stack shows what the read found.
+        deps.invalidate([changeTag(key)]);
+      }
+      yield* Effect.sleep(FORGE_ACTIVE_MS);
+    }
+  });
 
 export function createReview(deps: {
   bb: BbPluginApi;
@@ -111,6 +134,7 @@ export function createReview(deps: {
     accounts: sources.accounts,
     connected: deps.local.connected,
     probe: sources.probe,
+    probeAway: sources.probeAway,
     prune: sources.pruneWhenDue,
     readInbox: (login, offline) =>
       sources.readInbox(login, offline).pipe(
@@ -131,6 +155,7 @@ export function createReview(deps: {
           }),
         ),
       ),
+    readAt: deps.local.readAt,
     place: deps.placeThread,
   });
   let stackSummaryApi: ReturnType<typeof createStackSummary> | null = null;
@@ -239,6 +264,7 @@ export function createReview(deps: {
     turnEnded: fresh.turnEnded,
     hostChanges: sources.hostChanges,
     retryHost: sources.retryHost,
+    retrySignIns: sources.retrySignIns,
     retryAccount: fresh.retryAccount,
     checkoutHosts: sources.checkoutHosts,
     /** Whether a Review page is open, so any host's change signals bring a read. */
@@ -266,7 +292,12 @@ export function createReview(deps: {
      * first reads it.
      */
     watchChange: (key: ChangeKey) =>
-      deps.paths.names(key) ? deps.paths.watch(key) : change.watchChange(key),
+      deps.paths.names(key)
+        ? deps.paths.watch(key)
+        : Effect.all([change.watchChange(key), readStack(deps, change, key)], {
+            concurrency: "unbounded",
+            discard: true,
+          }),
     forgeAction: change.forgeAction,
     mergePolicy: change.mergePolicy,
     files: revision.files,

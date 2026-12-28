@@ -1,4 +1,3 @@
-import { ItemText } from "./item-text.tsx";
 /**
  * The Overview tab beside a Captain thread: what needs you, its tasks, its
  * routines and the Drive, as stacked sections that collapse. Asks come from the banner's own
@@ -13,6 +12,7 @@ import {
   experimental_useCanOpenFileExternally as useCanOpenFileExternally,
   experimental_usePanelTabs as usePanelTabs,
   experimental_useTabVisible as useTabVisible,
+  experimental_usePluginId as usePluginId,
   type ExperimentalThreadTabProps,
   useBbNavigate,
   useSdk,
@@ -63,7 +63,13 @@ import {
   useNow,
 } from "./item-controls.tsx";
 import { FOCUS_OUTLINE, TAP } from "./banner-tokens.ts";
-import { createKeyedStore, NO_INPUT, useStoredThreadState } from "./collapsed-storage.ts";
+import {
+  createKeyedStore,
+  NO_INPUT,
+  readStoredJson,
+  useStoredThreadState,
+  writeStoredJson,
+} from "./collapsed-storage.ts";
 import { useCaptainQuery } from "./rpc-hooks.ts";
 import { EmptyState } from "@bb-plugins/ui/empty-state";
 import { Item } from "@bb-plugins/ui/item";
@@ -74,10 +80,17 @@ import { useOtherDraft } from "./other-drafts.ts";
 import { itemTitle, SnoozedList, useOnRevealSnoozed } from "./snooze.tsx";
 import { TASK_GROUPS, taskGroup, TaskRow, type TaskGroup } from "./task-status.tsx";
 import { SurfaceLive } from "./elapsed.tsx";
+import { useIsCaptain } from "./header-hints.ts";
+import { ItemText, LoadingShimmer } from "./item-text.tsx";
+import { LoadingStatus, useLastLoaded, useSettled } from "./loading.tsx";
 
-/** Shown only on a live Captain's thread: one shared, cached read of the Captain ids. */
+/**
+ * Shown only on a live Captain's thread: one shared, cached read of the Captain ids. bb closes a
+ * panel whose tab is hidden, and takes the first answer for the last, so until the ids are read
+ * this answers from what the browser last knew of the thread.
+ */
 export function useOverviewVisible({ threadId }: ExperimentalThreadTabProps): boolean {
-  return useCaptainQuery("captains", NO_INPUT).data?.ids.includes(threadId) ?? false;
+  return useIsCaptain(threadId, useCaptainQuery("captains", NO_INPUT).data?.ids);
 }
 
 type SectionId = "needs" | "tasks" | "routines" | "drive";
@@ -113,38 +126,34 @@ function overflowLabel(
 export function OverviewTab({ threadId }: ExperimentalThreadTabProps) {
   const visible = useTabVisible();
   const input = useMemo(() => ({ captainId: threadId }), [threadId]);
-  const asks = useCaptainQuery("asks", input, visible);
-  const notes = useCaptainQuery("notes", input, visible);
-  // Independent so a crew timeout cannot stall decisions or notes.
-  const crew = useCaptainQuery("crew", input, visible);
+  const { grouped, snoozed, dismissal, now, stepRequests, needs } = useNeedsYou(
+    threadId,
+    input,
+    visible,
+  );
   const tasks = useCaptainQuery("tasks", input, visible);
   const routines = useCaptainQuery("routines", input, visible);
   const drive = useCaptainQuery("drive", input, visible);
   const [collapsed, toggle] = useCollapsed(threadId);
   const scheduled = routines.data;
-  const now = useNow([asks.data?.items, notes.data?.items, crew.data?.items], visible);
-  const prepared = useMemo(
-    () => prepareQueue(asks.data, crew.data, notes.data, now),
-    [asks.data, crew.data, notes.data, now],
+  const { reads, listed, pending, more, offline } = useSectionReads(
+    { needs, tasks, routines, drive },
+    grouped.length,
+    { threadId, visible },
   );
-  const dismissal = useDismiss(threadId, prepared.items, {
-    labelOf: (item) => (item.kind === "note" || item.kind === "ask" ? item.text : item.title),
-    refetch: (read) => void { asks, notes, crew }[read].refetch(),
-  });
-  const grouped = prepared.group(dismissal.shown).filter(needsUser);
-  const needs = needsRead([asks, crew, notes], grouped.length);
-  const snoozed = useMemo(
-    () => snoozedItems([...(asks.data?.items ?? []), ...(crew.data?.items ?? [])], now),
-    [asks.data, crew.data, now],
-  );
-  const { data: listed } = tasks;
   // A task in Needs you is the user's to act on, and is listed there alone.
   const asked = (listed?.tasks ?? []).filter((task) =>
     grouped.some((item) => item.task === task.key),
   );
   const { data: drived } = drive;
   const openDrive = useOpenDrive(drived?.folder ?? null);
-  const stepRequests = useStepRequests(crew, asks);
+  const last = useLastHeights(threadId);
+  const place = (id: SectionId) => ({
+    read: reads[id],
+    offline,
+    height: last.heights[id],
+    content: pending[id] ? undefined : last.watch[id],
+  });
   const section = (
     id: SectionId,
     title: string,
@@ -155,7 +164,7 @@ export function OverviewTab({ threadId }: ExperimentalThreadTabProps) {
     <Section
       id={id}
       title={title}
-      count={count}
+      count={pending[id] ? null : count}
       collapsed={collapsed[id]}
       onToggle={toggle}
       action={action}
@@ -170,97 +179,135 @@ export function OverviewTab({ threadId }: ExperimentalThreadTabProps) {
       data-bb-plugin="captain"
       data-bb-plugin-scope-captain=""
       data-testid="captain-overview"
-      className="h-full min-h-0 overflow-y-auto overscroll-contain"
+      className="relative h-full min-h-0 overflow-y-auto overscroll-contain"
     >
+      <LoadingStatus
+        busy={visible && Object.values(pending).includes(true)}
+        label="Loading the Overview…"
+      />
       <SurfaceLive value={visible}>
-        {/* On a phone the tab runs to the screen's bottom edge: the last row clears the home indicator. */}
-        <div className="flex min-w-0 flex-col gap-3 p-2 pb-[max(0.5rem,var(--bb-safe-area-bottom,env(safe-area-inset-bottom)))] text-sm leading-5">
-          {section(
-            "needs",
-            "Needs you",
-            needs.data === undefined ? undefined : grouped.length,
-            <>
-              <ReadState read={needs} rows={2}>
-                {needs.partial ? <Placeholder rows={1} line={false} cards={false} /> : null}
-                {grouped.length === 0 ? (
-                  <EmptyState message="Nothing needs you." className="m-2" />
-                ) : (
-                  <StepRequestsProvider value={stepRequests}>
-                    <NeedsYouRows
-                      captainId={threadId}
-                      items={grouped}
-                      now={now}
-                      dismiss={dismissal.dismiss}
-                    />
-                  </StepRequestsProvider>
-                )}
-              </ReadState>
-              <DismissRefusalBar refused={dismissal.refused} />
-              <SnoozedList captainId={threadId} items={snoozed} now={now} />
-            </>,
-          )}
-          {section(
-            "tasks",
-            "Tasks",
-            formatCount(listed && { ...listed, total: listed.total - asked.length }),
-            <ReadState
-              read={tasks}
-              rows={3}
-              line
-              partialProblem={listed?.crewError ? `Crew unavailable · ${listed.crewError}` : null}
-            >
-              {listed === undefined ? null : (
-                <TasksBody listing={listed} asked={asked} collapsed={collapsed} toggle={toggle} />
-              )}
-            </ReadState>,
-          )}
-          {section(
-            "routines",
-            "Routines",
-            scheduled?.routines.length,
-            <ReadState read={routines} rows={1}>
-              {scheduled === undefined ? null : (
-                <RoutinesBody
-                  captainId={threadId}
-                  listing={scheduled}
-                  visible={visible}
-                  onRetry={() => void routines.refetch()}
-                />
-              )}
-            </ReadState>,
-            <NewRoutineButton
-              captainId={threadId}
-              onOpen={() => collapsed.routines && toggle("routines")}
-            />,
-          )}
-          {section(
-            "drive",
-            "Drive",
-            formatCount(drived),
-            <ReadState read={drive} rows={0} cards>
-              {drived === undefined ? null : (
-                <DriveBody threadId={threadId} listing={drived} openDrive={openDrive} />
-              )}
-            </ReadState>,
-            // ↗ in the Drive header; its space stays reserved while the Drive loads.
-            openDrive ? (
-              <TapButton
-                size="icon"
-                aria-label={openDrive.label}
-                className="size-6 text-muted-foreground"
-                onClick={openDrive.run}
+        <LoadingShimmer value>
+          {/* On a phone the tab runs to the screen's bottom edge: the last row clears the home indicator. */}
+          <div className="flex min-w-0 flex-col gap-3 p-2 pb-[max(0.5rem,var(--bb-safe-area-bottom,env(safe-area-inset-bottom)))] text-sm leading-5">
+            {section(
+              "needs",
+              "Needs you",
+              reads.needs.data === undefined ? undefined : grouped.length,
+              <>
+                <ReadState {...place("needs")} rows={2}>
+                  {grouped.length === 0 ? (
+                    <EmptyState message="Nothing needs you." className="m-2" />
+                  ) : (
+                    <StepRequestsProvider value={stepRequests}>
+                      <NeedsYouRows
+                        captainId={threadId}
+                        items={grouped}
+                        now={now}
+                        dismiss={dismissal.dismiss}
+                      />
+                    </StepRequestsProvider>
+                  )}
+                  {more.needs ? <Placeholder rows={1} /> : null}
+                </ReadState>
+                <DismissRefusalBar refused={dismissal.refused} />
+                <SnoozedList captainId={threadId} items={snoozed} now={now} />
+              </>,
+            )}
+            {section(
+              "tasks",
+              "Tasks",
+              // Not known while a repo's tasks are missing.
+              listed?.loading
+                ? undefined
+                : formatCount(listed && { ...listed, total: listed.total - asked.length }),
+              <ReadState
+                {...place("tasks")}
+                rows={2}
+                lines={1}
+                heading
+                partialProblem={listed?.crewError ? `Crew unavailable · ${listed.crewError}` : null}
               >
-                <Icon name="ArrowUpRight" aria-hidden className="size-4" />
-              </TapButton>
-            ) : (
-              <span aria-hidden className="size-6 shrink-0" />
-            ),
-          )}
-        </div>
+                {listed === undefined ? null : (
+                  <TasksBody listing={listed} asked={asked} collapsed={collapsed} toggle={toggle} />
+                )}
+                {more.tasks ? <Placeholder rows={1} lines={1} /> : null}
+              </ReadState>,
+            )}
+            {section(
+              "routines",
+              "Routines",
+              scheduled?.routines.length,
+              <ReadState {...place("routines")} rows={4} lines={3}>
+                {scheduled === undefined ? null : (
+                  <RoutinesBody
+                    captainId={threadId}
+                    listing={scheduled}
+                    visible={visible}
+                    onRetry={() => void routines.refetch()}
+                  />
+                )}
+              </ReadState>,
+              <NewRoutineButton
+                captainId={threadId}
+                onOpen={() => collapsed.routines && toggle("routines")}
+              />,
+            )}
+            {section(
+              "drive",
+              "Drive",
+              formatCount(drived),
+              <ReadState {...place("drive")} rows={0} cards>
+                {drived === undefined ? null : (
+                  <DriveBody threadId={threadId} listing={drived} openDrive={openDrive} />
+                )}
+              </ReadState>,
+              <OpenDriveButton open={openDrive} />,
+            )}
+          </div>
+        </LoadingShimmer>
       </SurfaceLive>
     </div>
   );
 }
+
+/** The items in Needs you, from the three reads they come from, less those the user dismissed here. */
+function useNeedsYou(threadId: string, input: { captainId: string }, visible: boolean) {
+  const asks = useCaptainQuery("asks", input, visible);
+  const notes = useCaptainQuery("notes", input, visible);
+  // Independent so a crew timeout cannot stall decisions or notes.
+  const crew = useCaptainQuery("crew", input, visible);
+  const now = useNow([asks.data?.items, notes.data?.items, crew.data?.items], visible);
+  const prepared = useMemo(
+    () => prepareQueue(asks.data, crew.data, notes.data, now),
+    [asks.data, crew.data, notes.data, now],
+  );
+  const dismissal = useDismiss(threadId, prepared.items, {
+    labelOf: (item) => (item.kind === "note" || item.kind === "ask" ? item.text : item.title),
+    refetch: (read) => void { asks, notes, crew }[read].refetch(),
+  });
+  const grouped = prepared.group(dismissal.shown).filter(needsUser);
+  const snoozed = useMemo(
+    () => snoozedItems([...(asks.data?.items ?? []), ...(crew.data?.items ?? [])], now),
+    [asks.data, crew.data, now],
+  );
+  const stepRequests = useStepRequests(crew, asks);
+  return { grouped, snoozed, dismissal, now, stepRequests, needs: [asks, crew, notes] };
+}
+
+/** ↗ in the Drive header; its space stays reserved while the Drive loads. */
+const OpenDriveButton = ({ open }: { open: ReturnType<typeof useOpenDrive> }) =>
+  open ? (
+    <TapButton
+      size="icon"
+      aria-label={open.label}
+      className="size-6 text-muted-foreground"
+      onClick={open.run}
+    >
+      <Icon name="ArrowUpRight" aria-hidden className="size-4" />
+    </TapButton>
+  ) : (
+    <span aria-hidden className="size-6 shrink-0" />
+  );
 
 /**
  * The tasks by who acts next, a line for each part that could not be read alongside them, and what
@@ -272,7 +319,7 @@ function TasksBody({
   collapsed,
   toggle,
 }: {
-  listing: { tasks: CaptainTaskItem[]; total: number; truncated: boolean; unavailable: string[] };
+  listing: Listing;
   /** Its tasks that Needs you lists. */
   asked: readonly CaptainTaskItem[];
   collapsed: Collapsed;
@@ -296,7 +343,7 @@ function TasksBody({
         </output>
       )}
       {listing.tasks.length === 0 ? (
-        notice === null ? (
+        notice === null && !listing.loading ? (
           <EmptyState
             message="No open tasks for this Captain. Tasks it creates or hands to crew show here; ask it to take over one made elsewhere."
             className="m-2"
@@ -313,7 +360,11 @@ function TasksBody({
           />
         ))
       )}
-      {rest.length === 0 && listing.tasks.length > 0 && more === null ? (
+      {rest.length === 0 &&
+      listing.tasks.length > 0 &&
+      more === null &&
+      notice === null &&
+      !listing.loading ? (
         <EmptyState message="Every open task is in Needs you." className="m-2" />
       ) : null}
       {more === null ? null : (
@@ -406,6 +457,15 @@ function DriveBody(props: {
 const CARD_GRID =
   "grid grid-cols-[repeat(auto-fill,minmax(7rem,1fr))] max-md:grid-cols-[repeat(auto-fill,minmax(9rem,1fr))] gap-2";
 
+type Listing = {
+  tasks: CaptainTaskItem[];
+  total: number;
+  truncated: boolean;
+  crewError: string | null;
+  unavailable: string[];
+  loading?: true | undefined;
+};
+
 type Read = {
   data: unknown;
   error: { message: string } | null;
@@ -413,13 +473,62 @@ type Read = {
   refetch: () => Promise<void>;
 };
 
+/**
+ * What each section shows of its reads: `pending` while its count is not known, `more` while rows
+ * may still join those already there.
+ */
+function useSectionReads(
+  raw: { needs: Read[]; tasks: Read & { data?: Listing }; routines: Read; drive: Read },
+  needsCount: number,
+  { threadId, visible }: { threadId: string; visible: boolean },
+) {
+  const settle = useSettled(visible);
+  const offline = useOffline();
+  const needs = needsRead(raw.needs.map(settle), needsCount);
+  const listed = useLastLoaded(raw.tasks.data, threadId);
+  const loadingTasks = listed?.loading === true;
+  // Which tasks wait in Needs you is unknown until its reads are in, or will not come. Rows of the
+  // repos already loaded, or a repo that failed, show while the others load. Once shown, they stay.
+  const [shown, setShown] = useState<string | null>(null);
+  const held =
+    shown !== threadId &&
+    ((needs.waiting && !offline) ||
+      (loadingTasks && listed.tasks.length === 0 && listed.unavailable.length === 0));
+  if (listed !== undefined && !held && shown !== threadId) setShown(threadId);
+  const reads = {
+    needs,
+    // An answer that says tasks still load is data to bb, which then keeps the error while it
+    // retries. With no row shown yet, that is loading again.
+    tasks: settle({
+      ...raw.tasks,
+      data: held ? undefined : listed,
+      error: held && raw.tasks.isFetching ? null : raw.tasks.error,
+    }),
+    routines: settle(raw.routines),
+    drive: settle(raw.drive),
+  };
+  const first = (read: Read) => read.data === undefined && read.error === null && !offline;
+  const more = {
+    needs: needs.data !== undefined && needs.waiting && !offline,
+    tasks: reads.tasks.data !== undefined && reads.tasks.error === null && loadingTasks && !offline,
+  };
+  const pending: Record<SectionId, boolean> = {
+    needs: first(needs) || more.needs,
+    tasks: first(reads.tasks) || more.tasks,
+    routines: first(reads.routines),
+    drive: first(reads.drive),
+  };
+  return { reads, listed, pending, more, offline };
+}
+
 function needsRead(reads: Read[], count: number) {
   const failed = reads.filter((r) => r.error !== null);
   const waiting = reads.some((r) => r.data === undefined && r.error === null);
   const retry = failed.length ? failed : reads;
   return {
     data: count || (!waiting && !failed.length) ? count : undefined,
-    partial: waiting && count > 0,
+    /** One of the reads has not answered yet: more items may come. */
+    waiting,
     error: failed.length ? { message: failed.map((r) => r.error?.message).join(" · ") } : null,
     isFetching: retry.some((r) => r.isFetching),
     refetch: async () => {
@@ -428,32 +537,40 @@ function needsRead(reads: Read[], count: number) {
   };
 }
 
+/** What stands in the way of a section's rows, if anything. A partial problem is about rows shown. */
+function problemOf(read: Read, offline: boolean, partial: string | null): string | null {
+  const loaded = read.data !== undefined;
+  if (offline)
+    return loaded ? "Offline · showing the last loaded" : "Offline · waiting for bb to reconnect";
+  if (read.error !== null)
+    return `${loaded ? "Couldn't refresh" : "Couldn't load"} · ${read.error.message}`;
+  return loaded ? partial : null;
+}
+
 /**
  * A section's read state around its content: a placeholder the loaded
  * content's size while it first loads, and a labelled line with Retry when
- * the read failed or the connection is down. Loaded rows stay visible under
+ * the read failed or the connection was lost. Loaded rows stay visible under
  * a failed refresh or while offline, labelled as possibly out of date.
  */
 function ReadState(props: {
+  /** How tall the content was when this browser last loaded it, for the placeholder to keep. */
+  height: number | undefined;
+  /** Watches the content for that height, once it shows whole. */
+  content: ((node: HTMLElement | null) => (() => void) | undefined) | undefined;
   read: Read;
+  offline: boolean;
   rows: number;
-  /** Rows of one line, as Tasks has; the others have a subline. */
-  line?: boolean;
+  lines?: 1 | 2 | 3;
+  heading?: boolean;
   cards?: boolean;
   partialProblem?: string | null;
   children: ReactNode;
 }) {
-  const { read, rows, line = false, cards = false, partialProblem = null, children } = props;
-  const connection = useRealtimeConnectionState();
-  const offline = !useBrowserOnline() || connection !== "connected";
+  const { read, offline, rows, lines, heading, cards } = props;
+  const { partialProblem = null, height, content, children } = props;
   const loaded = read.data !== undefined;
-  const problem = offline
-    ? loaded
-      ? "Offline · showing the last loaded"
-      : "Offline · waiting for bb to reconnect"
-    : read.error === null
-      ? partialProblem
-      : `${loaded ? "Couldn't refresh" : "Couldn't load"} · ${read.error.message}`;
+  const problem = problemOf(read, offline, partialProblem);
   return (
     <>
       {problem === null ? null : (
@@ -476,12 +593,61 @@ function ReadState(props: {
         </output>
       )}
       {loaded ? (
-        children
+        <div ref={content} className="flow-root">
+          {children}
+        </div>
       ) : problem === null ? (
-        <Placeholder rows={rows} line={line} cards={cards} />
+        <Placeholder rows={rows} lines={lines} heading={heading} cards={cards} height={height} />
       ) : null}
     </>
   );
+}
+
+type Heights = Partial<Record<SectionId, number>>;
+const NO_HEIGHTS: Heights = {};
+/** A taller section is cut to this, so a long list does not leave a page of blank space. */
+const HEIGHT_MAX = 640;
+const heightsFrom = (raw: unknown): Heights =>
+  Object.fromEntries(
+    Object.entries(raw ?? {}).flatMap(([id, height]) =>
+      typeof height === "number" && height > 0 ? [[id, Math.min(height, HEIGHT_MAX)]] : [],
+    ),
+  );
+
+/**
+ * How tall each section was when it last loaded in this browser, read once. Its placeholder takes
+ * that height, so the sections under it stay put when the rows arrive.
+ */
+function useLastHeights(threadId: string) {
+  const key = `${usePluginId()}:overview-heights:${threadId}`;
+  return useMemo(() => {
+    const heights = readStoredJson(key, heightsFrom, NO_HEIGHTS);
+    const now = { ...heights };
+    /** Keeps a section's first height, before the user opens a row in it. Reads no layout itself. */
+    const watch = (id: SectionId) => (node: HTMLElement | null) => {
+      if (node === null || typeof ResizeObserver === "undefined") return;
+      const observer = new ResizeObserver(([entry]) => {
+        const height = Math.min(Math.round(entry?.contentRect.height ?? 0), HEIGHT_MAX);
+        // Zero while its tab is hidden.
+        if (height === 0) return;
+        observer.disconnect();
+        if (now[id] === height) return;
+        now[id] = height;
+        writeStoredJson(key, now);
+      });
+      observer.observe(node);
+      return () => observer.disconnect();
+    };
+    return {
+      heights,
+      watch: {
+        needs: watch("needs"),
+        tasks: watch("tasks"),
+        routines: watch("routines"),
+        drive: watch("drive"),
+      },
+    };
+  }, [key]);
 }
 
 /**
@@ -497,6 +663,12 @@ const subscribeOnline = (onChange: () => void) => {
   };
 };
 const useBrowserOnline = () => useSyncExternalStore(subscribeOnline, () => navigator.onLine);
+
+/** A page still making its first connection is loading, not offline. */
+const useOffline = () => {
+  const lost = useRealtimeConnectionState() === "reconnecting";
+  return !useBrowserOnline() || lost;
+};
 
 /** Which sections are collapsed, kept per thread in this browser. */
 function useCollapsed(threadId: string): [Collapsed, (id: keyof Collapsed) => void] {
@@ -534,8 +706,8 @@ function parseCollapsed(raw: unknown): Collapsed {
 function Section(p: {
   id: SectionId;
   title: string;
-  /** Undefined while loading: the space stays reserved, so nothing shifts. */
-  count: number | string | undefined;
+  /** Null while it loads, undefined when it is not known: both keep the space two digits take. */
+  count: number | string | null | undefined;
   collapsed: boolean;
   onToggle: (id: SectionId) => void;
   action?: ReactNode;
@@ -554,13 +726,12 @@ function Section(p: {
             onClick={() => p.onToggle(p.id)}
           >
             <span className="truncate leading-5 font-medium text-foreground">{p.title}</span>
-            <span
-              className={cn(
-                "leading-5 text-muted-foreground tabular-nums",
-                p.count === undefined && "invisible",
+            <span className="min-w-[2ch] shrink-0 leading-5 text-muted-foreground tabular-nums">
+              {p.count === null ? (
+                <StillSkeleton aria-hidden className="h-4 w-[2ch] rounded" />
+              ) : (
+                (p.count ?? "\u00a0")
               )}
-            >
-              {p.count ?? "\u00a0"}
             </span>
             <Icon
               name={p.collapsed ? "ChevronRight" : "ChevronDown"}
@@ -973,43 +1144,90 @@ function useOpenDrive(
     : null;
 }
 
+/** A loaded row's height by its lines of text, as on a phone: one line is 38px with a mouse. */
+const ROW_PX = { 1: 44, 2: 54, 3: 70 };
+/** A Drive card with the gap under it. */
+const CARD_PX = 160;
+/** How many of `most` fit in the space, one at least, so that the placeholder is never taller. */
+const fitting = (most: number, px: number, space = Infinity) =>
+  Math.min(most, Math.max(1, Math.floor((space + 1) / px)));
+
 /**
- * Space for rows or cards while they first load, each the loaded one's height:
- * two-line rows by default, one-line rows with `line`.
+ * Space for rows or cards while they first load, each the loaded one's height: two-line rows by
+ * default. With a known height it takes that height, and draws only what fits in it.
  */
 function Placeholder({
   rows,
-  line = false,
+  lines = 2,
+  heading = false,
   cards = false,
+  height,
 }: {
   rows: number;
-  line?: boolean;
+  /** Lines of text in each loaded row. */
+  lines?: 1 | 2 | 3;
+  /** A group's title above the rows, as over tasks. */
+  heading?: boolean;
   cards?: boolean;
+  /** How tall the content was last time. */
+  height?: number | undefined;
 }) {
+  // Last time it held only a few words, such as "Nothing needs you."
+  if (height !== undefined && height < (cards ? CARD_PX : ROW_PX[lines]))
+    return (
+      <div aria-busy className="flex flex-col" style={{ minHeight: height }}>
+        <StillSkeleton className="m-2 h-5 w-1/2 rounded" />
+      </div>
+    );
+  const titled = heading && (height ?? Infinity) >= 2 * ROW_PX[1];
+  const space = height === undefined || !titled ? height : height - ROW_PX[1];
+  const cardRows = fitting(3, CARD_PX, space);
+  // Loaded row: 8 + 20px (+ 16px for each further line) + 8 inside its edge, 44px on coarse pointer
+  // for one-line.
   return (
-    <div aria-busy className="flex flex-col">
-      {Array.from({ length: rows }, (_, index) => (
-        // Loaded row: 8 + 20px (+ 16px subline for two-line) + 8 inside its edge, 44px on coarse pointer for one-line.
+    <div aria-busy className="flex flex-col" style={{ minHeight: height }}>
+      {titled ? (
+        <Item size="xs" className={cn(TAP, "flex-nowrap items-center")}>
+          <StillSkeleton className="size-4 shrink-0 rounded" />
+          <StillSkeleton className="h-3 w-20 rounded" />
+        </Item>
+      ) : null}
+      {Array.from({ length: fitting(rows, ROW_PX[lines], space) }, (_, index) => (
         <Item
           key={index}
           size="xs"
-          className={cn(line && TAP, "flex-nowrap", line ? "items-center" : "items-start")}
+          className={cn("flex-nowrap", lines === 1 ? [TAP, "items-center"] : "items-start")}
         >
-          <StillSkeleton className={cn("size-4 shrink-0 rounded", !line && "mt-0.5")} />
-          <span className={line ? "flex h-5 flex-1 items-center" : "flex flex-1 flex-col gap-2"}>
-            <StillSkeleton className="h-4 w-3/4 rounded" />
-            {line ? null : <StillSkeleton className="h-3 w-1/2 rounded" />}
+          <StillSkeleton className={cn("size-4 shrink-0 rounded", lines > 1 && "mt-0.5")} />
+          <span className="flex min-w-0 flex-1 flex-col">
+            <span className="flex h-5 items-center">
+              <StillSkeleton className="h-4 w-3/4 rounded" />
+            </span>
+            {["w-1/4", "w-1/2"].slice(3 - lines).map((width) => (
+              <span key={width} className="flex h-4 items-center">
+                <StillSkeleton className={cn("h-3 rounded", width)} />
+              </span>
+            ))}
           </span>
         </Item>
       ))}
       {cards ? (
-        <div className={cn("px-2 py-1", CARD_GRID)}>
-          {[0, 1, 2, 3, 4, 5].map((index) => (
-            <span key={index} className="flex flex-col gap-1">
-              <StillSkeleton className="h-32 rounded-lg" />
-              <StillSkeleton className="h-5 w-1/2 rounded" />
-            </span>
-          ))}
+        <div className="@container">
+          <div className={cn("px-2 py-1", CARD_GRID)}>
+            {Array.from({ length: 2 * cardRows }, (_, index) => (
+              <span
+                key={index}
+                // Two side by side, or half as many where the panel has room for one.
+                className={cn(
+                  "flex-col gap-1",
+                  index < cardRows ? "flex" : "hidden @min-[19.5rem]:flex",
+                )}
+              >
+                <StillSkeleton className="h-32 rounded-lg" />
+                <StillSkeleton className="h-5 w-1/2 rounded" />
+              </span>
+            ))}
+          </div>
         </div>
       ) : null}
     </div>
