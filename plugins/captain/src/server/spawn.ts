@@ -512,15 +512,17 @@ export async function applyPushLevel(
  * True when a child carries this Captain's crew metadata and its link or its
  * task's status is not confirmed yet (and it is not mid-adoption). Once `attachedAt` is recorded,
  * Tasks detaches and manual status changes are respected. A thread whose start
- * is not settled is not crew yet: bb may still delete it.
+ * is not settled is not crew yet: bb may still delete it. Nor is a fork, which
+ * copies the metadata of its source.
  */
 export function isNeverAttachedCrew(
   deps: Pick<SpawnDeps, "store">,
   captainId: string,
-  threadId: string,
+  { id: threadId, originKind }: Pick<CrewThread["thread"], "id" | "originKind">,
   meta: CrewMetadata | null,
 ): boolean {
   if (meta === null || meta.captainId !== captainId || !meta.issueId) return false;
+  if (originKind !== null) return false;
   if (deps.store.pendingAdoption(threadId, captainId) !== null) return false;
   if (meta.start && deps.store.crewStart(meta.start) !== null) return false;
   const existing = deps.store.crewRole(threadId);
@@ -573,7 +575,7 @@ export function findExistingCrewForTask(
   if (attached !== undefined) return attached;
   return crew
     .filter((member) => {
-      if (!isNeverAttachedCrew(deps, captainId, member.thread.id, member.meta)) return false;
+      if (!isNeverAttachedCrew(deps, captainId, member.thread, member.meta)) return false;
       if (member.meta?.taskId !== taskId || member.meta.role !== role) return false;
       // An errored or held thread is taken back only when no fallback has it.
       if (member.thread.status !== "error" && !member.held) return true;
@@ -655,7 +657,7 @@ export async function reconcileCrewMember(
   options: ReconcileOptions = {},
 ): Promise<LinkResult> {
   const { threadId: captainId } = captain;
-  if (!isNeverAttachedCrew(deps, captainId, thread.id, meta) || meta === null) return LINKED;
+  if (!isNeverAttachedCrew(deps, captainId, thread, meta) || meta === null) return LINKED;
   const { signal } = options;
   signal?.throwIfAborted();
   const bindings = crewBindings(deps.store, captainId, thread.id);
@@ -703,7 +705,7 @@ export async function reconcileCrew(
   const todo = crew.filter(
     ({ thread, meta }) =>
       meta !== null &&
-      isNeverAttachedCrew(deps, captain.threadId, thread.id, meta) &&
+      isNeverAttachedCrew(deps, captain.threadId, thread, meta) &&
       thread.stopped === false &&
       !deps.taskGuard.busy(meta.taskId),
   );

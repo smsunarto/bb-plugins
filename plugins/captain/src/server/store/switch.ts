@@ -1,6 +1,7 @@
 import { Refusal, refuseWith } from "../output.ts";
 import type { Database } from "./migrations.ts";
 import { sqlOps } from "./references.ts";
+import { START_EXPIRY_MS } from "./starts.ts";
 
 // Every table with a Captain id column moves here. switch-model.test.ts lists the
 // deliberate exceptions and fails on a table that is in neither place.
@@ -188,7 +189,7 @@ export function switchTables(db: Database) {
     moveRow<Move & { message: string }>("model_deliveries", id);
   const moving = new Set<string>();
   const activity = new Map<string, number>();
-  const maintenanceBlockers = (id: string) => {
+  const maintenanceBlockers = (id: string, now: number) => {
     const counts = get<{ write_intents: number; crew_reports: number }>(
       `SELECT
       (SELECT COUNT(*) FROM write_intents WHERE captain_id=? AND status='pending') AS write_intents,
@@ -196,8 +197,9 @@ export function switchTables(db: Database) {
       [id, id],
     )!;
     const starts = all<{ role: string; key: string }>(
-      "SELECT role, linear_issue_key AS key FROM crew_starts WHERE captain_id=?",
-      [id],
+      // One that failed or ran out waits only for its wake, which goes to the successor.
+      "SELECT role, linear_issue_key AS key FROM crew_starts WHERE captain_id=? AND failure IS NULL AND started_at>?",
+      [id, now - START_EXPIRY_MS],
     );
     return [
       ...Object.entries({ activity: activity.get(id) ?? 0, ...counts })
@@ -249,8 +251,8 @@ export function switchTables(db: Database) {
         else activity.delete(id);
       }
     },
-    async withMaintenance<T>(id: string, work: () => Promise<T>): Promise<T> {
-      const blockers = maintenanceBlockers(id);
+    async withMaintenance<T>(id: string, now: number, work: () => Promise<T>): Promise<T> {
+      const blockers = maintenanceBlockers(id, now);
       if (blockers.length) throw new Refusal(blockers);
       moving.add(id);
       try {

@@ -4,6 +4,9 @@ import type { Database } from "./migrations.ts";
 import { parseColumn, sqlOps } from "./references.ts";
 import type { Round } from "./rounds.ts";
 
+/** Far past bb's own 75 s wait for an answer, and what its server may still do after that. */
+export const START_EXPIRY_MS = 10 * 60_000;
+
 /**
  * A crew thread Captain asked bb for and has not taken in yet. The row is
  * written before the request, and `settle` in `starts.ts` ends it.

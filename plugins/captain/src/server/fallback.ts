@@ -32,6 +32,7 @@ import {
   SpawnError,
   type LinkResult,
 } from "./spawn.ts";
+import { openStart } from "./starts.ts";
 import { reportedSince } from "./status.ts";
 import { isStopped } from "./stopped.ts";
 import { NOTICE, type Fallback } from "./store.ts";
@@ -599,7 +600,7 @@ function findExistingFallbackRestart(
       (member) =>
         member.thread.id !== fallback.failedThreadId &&
         member.thread.status !== "error" &&
-        isNeverAttachedCrew(deps, captainId, member.thread.id, member.meta) &&
+        isNeverAttachedCrew(deps, captainId, member.thread, member.meta) &&
         member.meta?.taskId === fallback.taskId &&
         member.meta.role === role &&
         isAfterFailure(member),
@@ -657,6 +658,9 @@ async function restartOrRetryFallback(
     deps.store.dropFallback(fallback.failedThreadId);
     return null;
   }
+  // bb may still delete a thread it lists for an open start, so that is no restart yet.
+  const open = openStart(deps, captain.threadId, fallback.taskId, role);
+  if (open) throw open;
   const existing = findExistingFallbackRestart(deps, captain.threadId, crew, fallback, role);
   if (
     fallback.bbProjectId != null &&

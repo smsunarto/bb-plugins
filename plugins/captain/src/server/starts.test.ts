@@ -10,7 +10,7 @@ import {
   writeDrive,
 } from "../../test/test-host.ts";
 import { refusal, uuid, v2Session } from "../../test/tasks-v2-fake.ts";
-import { START_EXPIRY_MS } from "./starts.ts";
+import { START_EXPIRY_MS } from "./store/starts.ts";
 
 /** One dispatch makes one thread, however late or lost bb's answer to the spawn is. */
 
@@ -22,12 +22,6 @@ const STARTING = {
   thread: null,
   pending: ["thread", "link", "status"],
   pendingReason: expect.stringContaining("bb has not confirmed the thread"),
-};
-
-/** The same for `--thread` on the thread itself. */
-const STARTING_THAT = {
-  ...STARTING,
-  pendingReason: expect.stringContaining("bb has not confirmed"),
 };
 
 const timeout = () =>
@@ -218,8 +212,20 @@ describe("bb creates no thread", () => {
     const thread = lastCrew(s.host);
     await s.passes(2);
     expect(await s.dispatch()).toMatchObject(STARTING);
-    expect(await s.dispatch(` --thread ${thread}`)).toMatchObject(STARTING_THAT);
-    expect((await s.ok("status")).stdout).toMatch(/BBP-3 {2}starting {2}- {2}Implement {2}bb has/u);
+    expect(await s.dispatch(` --thread ${thread}`)).toMatchObject(STARTING);
+    expect(await s.dispatch(` --again --thread ${thread}`)).toMatchObject(STARTING);
+    s.v2.tasks.push({ ...s.v2.tasks[0]!, id: uuid(4), key: "BBP-4" });
+    const elsewhere = await s.fail(`dispatch BBP-4 --role Implement --thread ${thread}`);
+    expect(elsewhere.stderr).toContain(
+      `bb is still starting ${thread} as the Implement thread for BBP-3; fix: retry shortly`,
+    );
+    s.host.addThread({ id: "thr_other", parentThreadId: s.captainId });
+    expect(await s.dispatch(" --thread thr_other")).toMatchObject(STARTING);
+    expect(s.store.crewRole("thr_other")).toBeNull();
+    const { stdout } = await s.ok("status --all");
+    expect(stdout).toMatch(/^1 starting · 1 idle · cursor/u);
+    expect(stdout).toMatch(/BBP-3 {2}starting {2}- {2}Implement {2}bb has/u);
+    expect(stdout).not.toContain(thread);
     expect(s.store.crewRole(thread)).toBeNull();
     s.host.threads.delete(thread);
     gate.resolve(Promise.reject(refusedSpawn()));
@@ -385,8 +391,11 @@ describe("a crew thread reports before its link exists", () => {
       throw timeout();
     };
     expect(await s.dispatch()).toMatchObject(STARTING);
-    s.host.threadFaults.list = null;
     const thread = lastCrew(s.host);
+    expect((await s.fail(FINAL, thread)).stderr).toContain(
+      `bb cannot confirm ${thread} right now: list down; fix: rerun the same command shortly`,
+    );
+    s.host.threadFaults.list = null;
     expect(s.store.crewRole(thread)).toBeNull();
     s.host.addThread({ id: "thr_forged", parentThreadId: s.captainId });
     s.host.metadata.set("thr_forged captain", {
@@ -412,7 +421,7 @@ describe("a crew thread reports before its link exists", () => {
     }));
     const { stderr } = await s.fail([...FINAL, "--attach", "/proof.txt"], lastCrew(s.host));
     expect(stderr).toContain("its files go to Linear first");
-    expect(stderr).toContain("rerun the same command shortly");
+    expect(stderr).toContain("retry shortly; then rerun the same command");
     expect(s.store.pendingIntents()).toEqual([]);
   });
 
@@ -448,6 +457,14 @@ describe("around an open start", () => {
     expect(stdout + stderr).toContain(
       "bb has not said yet whether it started the implement thread for BBP-3",
     );
+    // One that ran out blocks it no more, though its wake can not be sent.
+    s.host.sendFails.add(s.captainId);
+    s.host.setNow(s.host.now() + START_EXPIRY_MS);
+    await s.passes();
+    expect(s.store.crewStarts()).toHaveLength(1);
+    const later = await s.run(plan);
+    expect(later.stdout + later.stderr).not.toContain("bb has not said yet");
+    s.host.sendFails.clear();
     await s.ok("archive");
     expect(s.store.crewStarts()).toEqual([]);
     gate.resolve(Promise.reject(refusedSpawn()));
@@ -471,6 +488,7 @@ describe("around an open start", () => {
     const of = (path: string, text: string) =>
       calls.filter(([p, args]) => p === path && args!.includes(text)).length;
     expect(of("threads.list", '"archived":true')).toBe(1);
+    expect(of("threads.list", '"archived":false')).toBe(1);
     expect(of("threads.experimental_listPluginMetadata", "thr_old")).toBe(0);
     expect(s.lost()).toHaveLength(2);
   });
@@ -481,6 +499,8 @@ describe("around an open start", () => {
     const stamp = s.host.metadata.get(`${lastCrew(s.host)} captain`)!;
     s.host.addThread({ id: "thr_fork", parentThreadId: s.captainId, originKind: "fork" });
     s.host.metadata.set("thr_fork captain", stamp);
+    await s.passes();
+    expect(s.store.crewRole("thr_fork")).toBeNull();
     expect((await s.fail(`${DISPATCH} --thread thr_fork`)).stderr).toContain("is a fork");
     writeDrive(s.host, s.captainId, "repos/BBP.md", "Repo: org/a");
     const review = "dispatch BBP-3 --role Review";

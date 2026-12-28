@@ -806,6 +806,26 @@ describe("BBP-168 review round 2 repros", () => {
     expect(s.wakes()).toEqual([]);
   });
 
+  test("a fallback takes no thread bb lists as pending and then deletes", async () => {
+    const s = await abortedFallbackSession();
+    const failedId = s.ids[0]!;
+    s.host.spawn.onSpawn = (id) => {
+      s.host.spawn.onSpawn = undefined;
+      s.host.updateThread(id, { status: "pending" });
+      throw Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" });
+    };
+    await s.pass();
+    const pending = lastCrew(s.host);
+    await s.pass();
+    expect(s.store.fallback(failedId)).toMatchObject({ newThreadId: null, archived: false });
+    expect([s.spawns().length, s.wakes()]).toEqual([2, []]);
+    s.host.threads.delete(pending);
+    s.store.failStart(s.store.crewStarts()[0]!.id, "no such model");
+    await s.pass();
+    expect(s.store.fallback(failedId)?.newThreadId).toBe(lastCrew(s.host));
+    expect([s.spawns().length, s.wakes().length]).toEqual([3, 1]);
+  });
+
   test("a fallback cut off before bb refuses its thread starts another on the next pass", async () => {
     const s = await abortedFallbackSession();
     const gate = deferred();

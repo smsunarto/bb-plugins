@@ -3,6 +3,7 @@ import {
   joinCrew,
   listChildren,
   listCrew,
+  listCrewMetadata,
   readInteractions,
   tasksOrRefuse,
   type CrewThread,
@@ -38,6 +39,7 @@ export function statusCommand(deps: CommandDeps) {
           }
         }
         const all = input.options.all;
+        const starts = deps.store.crewStarts(captain.threadId);
         // Step 1, the Captain's own thread for its health row, and step 4's
         // archived children only for --all.
         const [live, archived, own] = await Promise.all([
@@ -59,7 +61,15 @@ export function statusCommand(deps: CommandDeps) {
             live.filter((thread) => thread.hasPendingInteraction).map((thread) => thread.id),
           ),
         ]);
-        const crew: CrewThread[] = joinCrew(deps, live, rows);
+        // Only an open start's row and its thread's need the metadata to be told apart.
+        const meta = starts.length
+          ? await listCrewMetadata(
+              deps.bb,
+              captain.threadId,
+              live.map((thread) => thread.id),
+            )
+          : undefined;
+        const crew: CrewThread[] = joinCrew(deps, live, rows, meta);
         const status = deriveStatus({
           now: deps.now(),
           captain: own,
@@ -68,7 +78,7 @@ export function statusCommand(deps: CommandDeps) {
           interactions,
           heldComments: new Map(deps.store.heldComments().map((c) => [c.id, c.attempts])),
           asks: deps.store.asksOf(captain.threadId),
-          starts: deps.store.crewStarts(captain.threadId),
+          starts,
           taskRows: rows,
           since,
           all,

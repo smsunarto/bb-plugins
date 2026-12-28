@@ -515,8 +515,8 @@ async function checkCaptain(
 ): Promise<{ crew: number }> {
   const now = deps.now();
   await surfaceOverdue(deps, captain, signal, now, overdueMs);
-  // Before the crew is listed, so this pass also links a thread it takes in.
-  await settleStarts(deps, captain.threadId, signal);
+  // Read before the crew, which then lists the thread of each start that ended by now.
+  const starts = deps.store.crewStarts(captain.threadId);
   const threads = await listCrew(deps.bb, captain.threadId, signal);
   signal.throwIfAborted();
   for (const thread of threads) seenLiveThreadIds.add(thread.id);
@@ -535,10 +535,12 @@ async function checkCaptain(
     (thread) =>
       (thread.status === "idle" && !thread.hasPendingInteraction) || !roles.has(thread.id),
   );
+  await settleStarts(deps, starts, threads, signal);
+  signal.throwIfAborted();
   const neverAttached = threads.filter(
     (thread) =>
       roles.get(thread.id)?.attachedAt == null &&
-      isNeverAttachedCrew(deps, captain.threadId, thread.id, metaByThread.get(thread.id) ?? null),
+      isNeverAttachedCrew(deps, captain.threadId, thread, metaByThread.get(thread.id) ?? null),
   );
   const needsFallback = hasFallbackCandidates(deps, captain, threads, metaByThread);
   const snapshotIds = needsFallback ? threadIds : needRows.map((thread) => thread.id);

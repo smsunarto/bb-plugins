@@ -32,7 +32,7 @@ import {
   SPAWN_SDK_DEADLINE_MS,
   type LinkResult,
 } from "./spawn.ts";
-import { bindCrewIssue, crewBindings, settleTask } from "./starts.ts";
+import { bindCrewIssue, crewBindings, openStart, settleTask } from "./starts.ts";
 import { stopBlocker } from "./stopped.ts";
 import {
   delegateTask,
@@ -534,10 +534,22 @@ async function deliverAdoptionContract(
   return contract;
 }
 
+/** The start bb made this thread for, while that is open, whichever Captain asked. */
+async function startOf({ bb, store }: CommandDeps, threadId: string) {
+  if (store.crewStarts().length === 0) return null;
+  const metadata = await withDeadline(
+    (signal) => bb.sdk.threads.getPluginMetadata({ threadId, signal }),
+    SPAWN_SDK_DEADLINE_MS,
+  );
+  const id = parseCrewMetadata(metadata)?.start;
+  return id === undefined ? null : store.crewStart(id);
+}
+
 /**
  * `--thread` on a thread dispatch started for this very task and role: finish
  * its start as a rerun of dispatch does, instead of adopting it, which would
- * drop its rung. Null for any other thread, by Captain's own record, and for a
+ * drop its rung. While bb may still start a thread for them, no other is brought
+ * in beside it. Null for any other thread, by Captain's own record, and for a
  * Review that is under way, which adopting then refuses.
  */
 async function finishOwnCrew(
@@ -547,19 +559,27 @@ async function finishOwnCrew(
   task: TasksTask,
   role: Role,
   threadId: string,
-  { dryRun }: AdoptFlags,
+  { again, dryRun }: AdoptFlags,
 ): Promise<{ item: Item; notes: string[] } | null> {
   const { store } = deps;
   const { threadId: captainId } = captain;
-  const member = crew.find((entry) => entry.thread.id === threadId);
-  if (!member || store.pendingAdoption(threadId, captainId) !== null) return null;
   if (!dryRun) await settleTask(deps, captainId, task.id, [role]);
-  if (member.meta?.start && store.crewStart(member.meta.start)) {
+  const mine = await startOf(deps, threadId);
+  if (mine && (mine.captainId !== captainId || mine.taskId !== task.id || mine.role !== role)) {
     deps.wakeCheck();
-    const reason = new Error(`bb has not confirmed that ${threadId} runs`);
-    const extra = pendingPart(task.key, ["thread", "link", "status"], reason);
+    refuseWith(
+      `bb is still starting ${threadId} as the ${ROLE_SPECS[mine.role].label} thread for ${mine.taskKey}`,
+      "retry shortly, or pass another thread",
+    );
+  }
+  const open = mine || !again ? openStart(deps, captainId, task.id, role) : null;
+  if (open) {
+    deps.wakeCheck();
+    const extra = pendingPart(task.key, ["thread", "link", "status"], open);
     return { item: crewResultItem(task.key, role, "starting", extra), notes: [] };
   }
+  const member = crew.find((entry) => entry.thread.id === threadId);
+  if (!member || store.pendingAdoption(threadId, captainId) !== null) return null;
   const own = crewBindings(store, captainId, threadId).find((bound) => bound.taskId === task.id);
   if (!own || own.role !== role || own.rung === null) return null;
   const done = own.attachedAt !== null;

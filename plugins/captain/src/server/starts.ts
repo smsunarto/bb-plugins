@@ -14,7 +14,7 @@ import { ROLE_SPECS, type Role } from "./roles.ts";
 import { attachReviewer } from "./rounds.ts";
 import { servedCrewContract } from "./served.ts";
 import { NOTICE } from "./store.ts";
-import type { CrewStart } from "./store/starts.ts";
+import { START_EXPIRY_MS, type CrewStart } from "./store/starts.ts";
 import type { TasksTask } from "./tasks-client.ts";
 
 /**
@@ -26,8 +26,6 @@ import type { TasksTask } from "./tasks-client.ts";
  */
 
 const SPAWN_THREAD_DEADLINE_MS = 30_000;
-/** Far past bb's own 75 s wait for an answer, and what its server may still do after that. */
-export const START_EXPIRY_MS = 10 * 60_000;
 const WAKE_DEADLINE_MS = 10_000;
 
 type StartDeps = Pick<
@@ -89,6 +87,7 @@ export async function settle(
     thread?: Spawned;
     error?: unknown;
     wake?: boolean;
+    live?: Listing;
     archived?: Listing;
     signal?: AbortSignal;
   } = {},
@@ -103,7 +102,7 @@ export async function settle(
   const list = (archived: boolean) => () => listChildren(bb, captainId, archived, signal);
   if (thread) return recordStart(deps, start, thread, true);
   if (status === null || status >= 500) {
-    const made = await findMade(deps, start, list(false), signal);
+    const made = await findMade(deps, start, options.live ?? list(false), signal);
     signal?.throwIfAborted();
     const expired = deps.now() - start.startedAt >= START_EXPIRY_MS;
     // bb lists a thread as pending before it knows it can start it, and deletes it when it cannot.
@@ -135,17 +134,27 @@ export async function settleTask(
   return (await Promise.all(ends)).some((end) => end !== "open");
 }
 
-/** The background check's part. Reads bb only, so a Linear outage does not hold it back. */
+/**
+ * The background check's part, for one Captain's `starts` as they stood before
+ * its live children, `threads`, were listed. Reads bb only, so a Linear outage
+ * does not hold it back.
+ */
 export async function settleStarts(
   deps: StartDeps,
-  captainId: string,
+  starts: readonly CrewStart[],
+  threads: ListedThread[],
   signal: AbortSignal,
 ): Promise<void> {
-  const archived = memoOnce(() => listChildren(deps.bb, captainId, true, signal));
-  for (const { id, taskId, taskKey } of deps.store.crewStarts(captainId)) {
+  const live = async () => threads;
+  const archived = memoOnce(() => listChildren(deps.bb, starts[0]!.captainId, true, signal));
+  for (const { id, taskId, taskKey, failure } of starts) {
     if (deps.taskGuard.busy(taskId)) continue;
     try {
-      await deps.taskGuard(taskId, () => settle(deps, id, { wake: true, archived, signal }));
+      await deps.taskGuard(taskId, async () => {
+        // bb answered since, and `threads` may be older than what it did: left to the next pass.
+        if (deps.store.crewStart(id)?.failure !== failure) return;
+        await settle(deps, id, { wake: true, live, archived, signal });
+      });
     } catch (error) {
       signal.throwIfAborted();
       deps.bb.log.warn(

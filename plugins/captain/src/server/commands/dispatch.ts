@@ -547,7 +547,7 @@ async function reconcileExistingUnit(
   const finished =
     existing.meta === null
       ? await converge(deps, captain, unit, existing.thread.id, existing.thread.createdAt)
-      : isNeverAttachedCrew(deps, captain.threadId, existing.thread.id, existing.meta)
+      : isNeverAttachedCrew(deps, captain.threadId, existing.thread, existing.meta)
         ? await reconcileCrewMember(deps, captain, existing, {
             knownTasks: new Map([[unit.task.id, unit.task]]),
             listProjects: plan.listProjects,
