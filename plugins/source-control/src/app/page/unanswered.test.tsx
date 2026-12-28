@@ -480,3 +480,78 @@ test("rows on screen stay when a restarted server cannot read who is signed in",
   expect(await slot.findByTestId("sc-source-problem")).toBeTruthy();
   expect(slot.getAllByTestId("sc-nav-row")).toHaveLength(1);
 });
+
+test("after a failed first read, a restarted server's check is still a first answer; an empty one stays", async () => {
+  let sources = signInsFailed;
+  const slot = list({ pageSources: () => sources });
+  const answer = async (next: PageSources) => {
+    sources = next;
+    await slot.experimental_invalidateRpc([PAGE_SOURCES_TAG]);
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 50)));
+  };
+  const queue = within(slot.getByTestId("sc-review-queue"));
+  await queue.findByText(/Couldn’t read GitHub accounts/);
+  const pending = { ...signInsFailed, accountsPending: true, accountFailures: [] };
+  await answer(pending);
+  expect(queue.getByLabelText("Loading changes")).toBeTruthy();
+  expect(slot.queryByText(/No open changes|Nothing to list yet/)).toBeNull();
+  // Nobody is signed in: an answer, which stays while the server asks again.
+  await answer({ ...pending, accountsPending: false });
+  expect(queue.getByText("No open changes")).toBeTruthy();
+  await answer(pending);
+  expect(queue.getByText("No open changes")).toBeTruthy();
+});
+
+const inboxFailed = { read: null, problem: FAILED };
+const hostFailed = {
+  read: null,
+  problem: null,
+  checkouts: [{ path: "/srv/api", problem: FAILED, at: null }],
+};
+test.each<{ what: string; failed: Partial<Handlers>; retry: keyof Handlers; read: keyof Handlers }>(
+  [
+    {
+      what: "who is signed in",
+      failed: { pageSources: () => signInsFailed },
+      retry: "retrySignIns",
+      read: "pageSources",
+    },
+    {
+      what: "an account",
+      failed: { inbox: ({ keys }) => mapKeys(keys, inboxFailed) },
+      retry: "retryAccount",
+      read: "inbox",
+    },
+    {
+      what: "a machine",
+      failed: {
+        pageSources: () => ({ ...SOURCES, hosts: [{ hostId: "mac", name: "studio-mac" }] }),
+        hostChanges: ({ keys }) => mapKeys(keys, hostFailed),
+      },
+      retry: "retryHost",
+      read: "hostChanges",
+    },
+  ],
+)(
+  "Retry of $what is trying until the read that brings the answer ends, also when that fails",
+  async ({ failed, retry, read }) => {
+    const asked = deferred<{ ok: true }>();
+    const answer = deferred<never>();
+    let hold = false;
+    const first = failed[read] as (input: unknown) => unknown;
+    const slot = list({
+      ...failed,
+      [retry]: () => asked.promise,
+      [read]: (input: unknown) => (hold ? answer.promise : first(input)),
+    });
+    const queue = within(slot.getByTestId("sc-review-queue"));
+    fireEvent.click(await queue.findByRole("button", { name: "Retry" }));
+    expect(await queue.findByRole("button", { name: "Retrying…" })).toBeTruthy();
+    hold = true;
+    await act(async () => asked.resolve({ ok: true }));
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 50)));
+    expect(queue.getByRole("button", { name: "Retrying…" })).toBeTruthy();
+    await act(async () => answer.reject(new Error("bb is away")));
+    expect(await queue.findByRole("button", { name: "Retry" }, { timeout: 5_000 })).toBeTruthy();
+  },
+);

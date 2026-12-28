@@ -111,6 +111,21 @@ const nodeOf = (each: Pr) => ({
 
 const ok = (data: unknown): RunResult => ({ code: 0, stdout: JSON.stringify(data), stderr: "" });
 
+/** What `gh auth status` prints for these logins, the active one first. */
+const authStatus = (accounts: readonly string[]): RunResult =>
+  accounts.length === 0
+    ? { code: 1, stdout: "", stderr: "You are not logged into any GitHub hosts." }
+    : {
+        code: 0,
+        stdout: accounts
+          .map(
+            (each, index) =>
+              `  ✓ Logged in to github.com account ${each} (keyring)\n  - Active account: ${index === 0}`,
+          )
+          .join("\n"),
+        stderr: "",
+      };
+
 function github(world: World): Exec {
   return async (args, { stdin, env }) => {
     const login = env?.GH_TOKEN?.replace("token-", "") ?? world.accounts[0] ?? "";
@@ -120,16 +135,7 @@ function github(world: World): Exec {
     if (args[0] === "auth") {
       if (world.accounts.length > 0) count("auth");
       await world.holdAuth;
-      return {
-        code: world.accounts.length > 0 ? 0 : 1,
-        stdout: world.accounts
-          .map(
-            (each, index) =>
-              `  ✓ Logged in to github.com account ${each} (keyring)\n  - Active account: ${index === 0}`,
-          )
-          .join("\n"),
-        stderr: "",
-      };
+      return authStatus(world.accounts);
     }
     const { query, variables } = JSON.parse(stdin!) as {
       query: string;

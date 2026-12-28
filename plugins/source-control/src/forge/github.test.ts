@@ -15,14 +15,31 @@ import { readLanded, readWatch } from "./watch.ts";
 
 const repo = { owner: "acme", name: "api" };
 
-test("an account gh could not check is a failed read; one it refused is signed out", async () => {
-  const status = (line: string) => async () => ({
-    code: 1,
-    stdout: "",
-    stderr: `github.com\n  X ${line} github.com account mira (keyring)\n`,
-  });
-  await expect(readAccounts(status("Timeout trying to log in to"))).rejects.toThrow("timed out");
-  expect(await readAccounts(status("Failed to log in to"))).toEqual([]);
+test.each([
+  "You are not logged into any GitHub hosts. To log in, run: gh auth login",
+  "You are not logged into any accounts on github.com",
+  "github.com\n  X Failed to log in to github.com account mira (keyring)",
+])("nobody is signed in when gh says so: %s", async (stderr) => {
+  expect(await readAccounts(async () => ({ code: 1, stdout: "", stderr }))).toEqual([]);
+});
+
+const TIMED_OUT = "github.com\n  X Timeout trying to log in to github.com account mira (keyring)";
+const spawnFailed = Object.assign(new Error("spawn gh EACCES"), { code: "EACCES" });
+test.each([
+  ["gh could not start", runResult(spawnFailed as unknown as ExecFileException, "", "")],
+  ["it said nothing", { code: 0, stdout: "", stderr: "" }],
+  ["it broke", { code: 1, stdout: "", stderr: "failed to read configuration" }],
+  ["it could not reach an account", { code: 1, stdout: "", stderr: TIMED_OUT }],
+  [
+    "it could not reach one of two",
+    {
+      code: 1,
+      stdout: "",
+      stderr: `${TIMED_OUT}\n  X Failed to log in to github.com account work (keyring)`,
+    },
+  ],
+])("no login is a failed read, not signed out, when %s", async (_what, result) => {
+  await expect(readAccounts(async () => result)).rejects.toBeInstanceOf(GhError);
 });
 const node = (number: number, state: "OPEN" | "MERGED", headRefName = "feature") => ({
   number,

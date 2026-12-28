@@ -83,6 +83,8 @@ export function classifyFailure(result: RunResult): GhError {
 const ACCOUNT =
   /(Logged|Failed to log) in to github\.com (?:account|as) ([A-Za-z0-9][A-Za-z0-9_-]*)(?: \(([^)]*)\))?/;
 const ACTIVE = /Active account: (true|false)/;
+/** `gh auth status` saying nobody is signed in: no login, or only ones whose token stopped working. */
+const SIGNED_OUT = /not logged in|Failed to log in/i;
 
 /**
  * The signed-in github.com logins in `gh auth status` output, the active one
@@ -103,17 +105,18 @@ export function parseAuthStatus(text: string): string[] {
   return accounts.toSorted((a, b) => Number(b.active) - Number(a.active)).map(({ login }) => login);
 }
 
-/** The logins `gh` is signed in as here. Empty when it is installed but signed out. */
+/** The logins `gh` is signed in as here. Empty only when `gh` says it is signed out; anything else it says without a login is a failed read. */
 export async function readAccounts(exec: Exec, signal?: AbortSignal): Promise<string[]> {
   const result = await exec(["auth", "status", "--hostname", "github.com"], { signal });
   if (result.code === 127 || result.failure) throw classifyFailure(result);
   // gh exits non-zero when any account fails, and older versions print to stderr.
   const status = `${result.stdout}\n${result.stderr}`;
   const accounts = parseAuthStatus(status);
-  // It names the account and reached no verdict on it: that is not signed out.
-  if (accounts.length === 0 && /Timeout trying to log in/.test(status))
-    throw new GhError("failed", "GitHub CLI timed out.");
-  return accounts;
+  if (accounts.length > 0) return accounts;
+  // An account it could not reach may be signed in, whatever it says of the others.
+  if (/Timeout trying to log in/.test(status)) throw new GhError("failed", "GitHub CLI timed out.");
+  if (!SIGNED_OUT.test(status)) throw classifyFailure(result);
+  return [];
 }
 
 /** How many checks one read brings; GitHub has more only on unusually large suites. */
