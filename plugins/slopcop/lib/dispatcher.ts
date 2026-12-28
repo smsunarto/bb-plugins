@@ -14,7 +14,14 @@ import type { GitHubTarget, PullRequest, Rule, Trigger } from "./types";
 export type ReviewThread =
   | { kind: "none" }
   | { kind: "busy"; threadId: string }
-  | { kind: "reuse"; threadId: string; hostId: string; path: string; previousHeadSha: string };
+  | {
+      kind: "reuse";
+      threadId: string;
+      providerId: string;
+      hostId: string;
+      path: string;
+      previousHeadSha: string;
+    };
 
 export interface DispatchOptions {
   forcedReason?: string | null;
@@ -85,6 +92,7 @@ export async function findReviewThread(
   return {
     kind: "reuse",
     threadId,
+    providerId: thread.providerId,
     hostId: environment.hostId,
     path: environment.path,
     previousHeadSha: previous.headSha,
@@ -219,7 +227,7 @@ export async function dispatchTarget(
       }
       if (reviewThread.kind === "reuse") {
         const followUpPrompt = buildFollowUpPrompt(
-          { ...promptContext, target },
+          { ...promptContext, target, providerId: reviewThread.providerId },
           reviewThread.previousHeadSha,
         );
         const continued = await tryContinueReviewThread(

@@ -44,8 +44,17 @@ const detail: ChangeDetail = makeChangeDetail({
       state: "open",
       commits: 1,
       current: false,
+      unanswered: null,
     },
-    { key, branch: "scott/panel", number: 12, state: "open", commits: 2, current: true },
+    {
+      key,
+      branch: "scott/panel",
+      number: 12,
+      state: "open",
+      commits: 2,
+      current: true,
+      unanswered: null,
+    },
   ],
   status: { label: "Open", tone: "open", number: 12, noPullRequest: false },
 });
@@ -208,8 +217,17 @@ test("a Stack row steps to that branch in place inside the same Review tab", asy
         state: "open",
         commits: 1,
         current: true,
+        unanswered: null,
       },
-      { key, branch: "scott/panel", number: 12, state: "open", commits: 2, current: false },
+      {
+        key,
+        branch: "scott/panel",
+        number: 12,
+        state: "open",
+        commits: 2,
+        current: false,
+        unanswered: null,
+      },
     ],
   };
   const slot = render({ key }, "thread-a", {

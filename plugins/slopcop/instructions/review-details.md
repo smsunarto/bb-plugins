@@ -8,4 +8,5 @@
 - Head SHA: {{headSha}}
 - From a fork: {{fromFork}}
 - Labels: {{labels}}
-- Changed files ({{fileCount}}):{{files}}{{overflow}}
+
+{{changedFiles}}

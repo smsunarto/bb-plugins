@@ -13,6 +13,7 @@ import type { ChangeKey } from "../../core/ids.ts";
 import {
   groupItems,
   YOU_GROUP,
+  type ChangeReview,
   type Draft,
   type ItemGroup,
   type ReviewItem,
@@ -53,6 +54,7 @@ import {
   TEXT_LINK,
 } from "../ui.tsx";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
+import type { PullRequestRead } from "./pull-request-read.ts";
 import { ReviewPager } from "./review-bar.tsx";
 import { FocusContext, useIsFocused, type Spot } from "./review-focus.ts";
 
@@ -62,7 +64,7 @@ const NOTE = "m-0 px-2 text-xs leading-4 text-muted-foreground";
 
 type SlopCopInput = { repo: string; number: number };
 
-/** SlopCop's state for the pull request; null when SlopCop is not installed or did not answer. */
+/** SlopCop's state for the pull request; null when SlopCop is not installed or did not answer, undefined until it has. */
 function useSlopCop(input: SlopCopInput | null) {
   const query = useRpcQuery({
     contract: slopCopContract,
@@ -71,7 +73,8 @@ function useSlopCop(input: SlopCopInput | null) {
     input: input ?? { repo: "-/-", number: 1 },
     enabled: input !== null,
   });
-  return input && !query.error ? (query.data ?? null) : null;
+  if (!input || query.error) return null;
+  return query.data;
 }
 
 function SlopCopStatus({
@@ -446,6 +449,33 @@ function ReviewUnread({ error, refetch }: { error: string | null; refetch: () =>
   );
 }
 
+/** What is known of the comments besides the rows: still to come, none, or a read that failed. */
+function ForgeComments({
+  forge,
+  pr,
+  hasRows,
+  slopCopUnread,
+}: {
+  forge: ChangeReview["forge"];
+  pr: PullRequestRead;
+  hasRows: boolean;
+  slopCopUnread: boolean;
+}) {
+  const unread = pr.state === "unread" || (pr.state === "read" && forge.at === null);
+  if (pr.retrying && forge.at === null) return <ReviewUnread error={null} refetch={pr.retry} />;
+  if (forge.problem && pr.state !== "unread")
+    return forge.at === null ? (
+      <ReviewUnread error={describeProblem(forge.problem)} refetch={pr.retry} />
+    ) : (
+      <p className={cx(NOTE, "pt-1")}>
+        {describeProblem(forge.problem)} These are the last GitHub comments bb read.
+      </p>
+    );
+  if (hasRows) return null;
+  if (unread || slopCopUnread) return <ReviewUnread error={null} refetch={pr.retry} />;
+  return <p className={NOTE}>No comments yet.</p>;
+}
+
 /** Select all, and what a send would carry: "2 findings · 1 reply queued" (board A). */
 function SelectionBar({
   all,
@@ -541,6 +571,7 @@ export const ReviewSection = memo(function ReviewSection({
   changeKey,
   repo,
   number,
+  pr,
   decision,
   onReveal,
 }: {
@@ -551,6 +582,7 @@ export const ReviewSection = memo(function ReviewSection({
   /** "owner/name" and the pull request's number, for SlopCop's run; number null without one. */
   repo: string;
   number: number | null;
+  pr: PullRequestRead;
 }) {
   const { review, stable, error, refetch } = useChangeReview(changeKey);
   const actions = useReviewActions(changeKey);
@@ -583,14 +615,13 @@ export const ReviewSection = memo(function ReviewSection({
     slopcop: slopCopStatus,
   };
   const hasGroup = (id: string) => groups.some((entry) => entry.group.id === id);
-  const lateSlopCop = !hasGroup("slopcop") && slopCop !== null && slopCop.state !== "none";
-  const empty = groups.length === 0 && !lateSlopCop && !review?.forge.problem;
+  const lateSlopCop = !hasGroup("slopcop") && !!slopCop && slopCop.state !== "none";
+  const hasRows = groups.length > 0 || lateSlopCop;
 
   const body = !review ? (
     <ReviewUnread error={error} refetch={refetch} />
   ) : (
     <>
-      {empty ? <p className={NOTE}>No comments yet.</p> : null}
       <ItemGroups
         groups={groups}
         stable={stable}
@@ -603,11 +634,12 @@ export const ReviewSection = memo(function ReviewSection({
           {slopCopStatus}
         </GroupHeader>
       ) : null}
-      {review.forge.problem ? (
-        <p className={cx(NOTE, "pt-1")}>
-          {describeProblem(review.forge.problem)} These are the last GitHub comments bb read.
-        </p>
-      ) : null}
+      <ForgeComments
+        forge={review.forge}
+        pr={pr}
+        hasRows={hasRows}
+        slopCopUnread={slopCop === undefined}
+      />
       {all.length > 0 ? (
         <SelectionBar
           all={all}

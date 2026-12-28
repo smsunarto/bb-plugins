@@ -5,7 +5,7 @@
 // there is nothing to poll, so it asserts the agent produced a well-formed body
 // instead. Both paths converge on the same status vocabulary.
 import { Effect } from "effect";
-import { attributeBody, hasVisibleHeader, parseMarker } from "./marker";
+import { attributeBody, hasVisibleHeader, parseMarker, withoutEchoes } from "./marker";
 import type { GhClient, GhComment, GhError } from "./gh";
 import type { CommentKind, RunComment, RunStatus, TargetKind } from "./types";
 
@@ -91,6 +91,29 @@ function commentAttribution(
   }
   return attribution === "header" || hasVisibleHeader(comment.body) ? "header" : "account";
 }
+
+/** The review or inline comment this run already posted on the PR, if any. */
+export const findPostedReview = Effect.fnUntraced(function* (options: {
+  gh: GhClient;
+  repo: string;
+  prNumber: number;
+  runId: string;
+}): Effect.fn.Return<GhComment | null, GhError> {
+  const { gh, repo, prNumber, runId } = options;
+  // SlopCop marks the inline comments itself, so they still name the run when
+  // the agent left the marker out of its summary.
+  const [reviews, inline] = yield* Effect.all(
+    [gh.listReviews(repo, prNumber), gh.listReviewComments(repo, prNumber)],
+    { concurrency: 2 },
+  );
+  // Thread replies carry the run's marker too, and can go out before the review.
+  return (
+    [...reviews, ...inline].find((comment) => {
+      const marker = parseMarker(comment.body);
+      return marker?.run === runId && marker.kind !== "reply";
+    }) ?? null
+  );
+});
 
 /**
  * Live verification. Sweeps all three surfaces because GitHub keeps top-level
@@ -188,6 +211,16 @@ export const verifyLive = Effect.fnUntraced(function* (options: {
 });
 
 /**
+ * The last review in a turn's joined messages. A lens report that arrives late
+ * makes the agent write its review again, and the later one is complete.
+ */
+function lastReview(message: string): string {
+  const text = withoutEchoes(message);
+  const start = [...text.matchAll(/^🚨\s*(?:\*\*)?\s*SLOP\s*COP/gim)].at(-1)?.index;
+  return start === undefined ? text : text.slice(start);
+}
+
+/**
  * Shadow verification. Nothing was posted, so correctness means "the agent
  * produced a body we could have posted" — which is exactly what we want to
  * confirm before promoting a rule to live.
@@ -196,7 +229,7 @@ export function verifyShadow(options: {
   runId: string;
   finalMessage: string | null;
 }): VerifyResult {
-  const body = options.finalMessage ?? "";
+  const body = lastReview(options.finalMessage ?? "");
   if (body.trim().length === 0) {
     return {
       status: "no_comment",

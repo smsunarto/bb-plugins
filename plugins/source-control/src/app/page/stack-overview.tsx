@@ -22,7 +22,6 @@ import {
   isBranchReviewed,
   walkableStackBranches,
   type StackBranchSummary,
-  type StackSummary,
 } from "../../core/stack-summary.ts";
 import { useEscapeLayer } from "../escape.ts";
 import { cx, plural } from "../format.ts";
@@ -39,7 +38,7 @@ import {
   useStackSelection,
 } from "./bulk-bar.tsx";
 import { StackIcon } from "./icons.tsx";
-import { StateBadge } from "./rail.tsx";
+import { StackState, type StackRead } from "./rail.tsx";
 import { ReviewScroller } from "./review-bar.tsx";
 
 type Ready = Extract<ChangeDetail, { state: "change" }>;
@@ -70,6 +69,7 @@ function fallbackBranches(detail: Ready): StackBranchSummary[] {
     title: entry.branch,
     number: entry.number,
     state: entry.state,
+    unanswered: entry.unanswered,
     commits: entry.commits,
     current: entry.current,
     files: entry.commits === 0 ? 0 : null,
@@ -147,11 +147,13 @@ function branchProgressMeta(branch: StackBranchSummary, reviewed: boolean) {
 function BranchCategorySizes({
   files,
   categories,
+  loading,
 }: {
   files: number | null;
+  loading: boolean;
   categories: CategoryCounts | null;
 }) {
-  if (files === null) return <Skeleton className="h-3 w-24 shrink-0" />;
+  if (files === null) return loading ? <Skeleton className="h-3 w-24 shrink-0" /> : null;
   if (!categories) return null;
   const noiseAdditions = categories.generated.additions + categories.testdata.additions;
   return (
@@ -177,9 +179,11 @@ function BranchCategorySizes({
 
 function BranchReviewDetails({
   branch,
+  loading,
   reviewed,
 }: {
   branch: StackBranchSummary;
+  loading: boolean;
   reviewed: boolean;
 }) {
   const progress = branchProgressMeta(branch, reviewed);
@@ -195,7 +199,11 @@ function BranchReviewDetails({
         <span className="shrink-0 whitespace-nowrap text-(--tertiary-foreground) tabular-nums">
           {plural(branch.commits, "commit")}
         </span>
-        <BranchCategorySizes files={branch.files} categories={branch.categories} />
+        <BranchCategorySizes
+          files={branch.files}
+          categories={branch.categories}
+          loading={loading}
+        />
         {attention ? (
           <Badge
             variant="count"
@@ -217,6 +225,7 @@ function BranchReviewDetails({
 
 const OverviewBranchRow = memo(function OverviewBranchRow({
   branch,
+  loading,
   stepNumber,
   checked,
   selecting,
@@ -225,6 +234,8 @@ const OverviewBranchRow = memo(function OverviewBranchRow({
   onKey,
 }: {
   branch: StackBranchSummary;
+  /** Branch sizes are still being read. */
+  loading: boolean;
   stepNumber: number;
   checked: boolean;
   /** Select mode: the checkbox stands in for the step badge, and a click checks the row. */
@@ -287,10 +298,10 @@ const OverviewBranchRow = memo(function OverviewBranchRow({
               #{branch.number}
             </span>
           ) : null}
-          <StateBadge state={branch.state} className="h-5 shrink-0 whitespace-nowrap" />
+          <StackState entry={branch} />
         </div>
 
-        <BranchReviewDetails branch={branch} reviewed={reviewed} />
+        <BranchReviewDetails branch={branch} loading={loading} reviewed={reviewed} />
       </button>
       {/* Over the step badge's place: 12px in, centred on its 20px line 10px down. */}
       {selecting ? (
@@ -320,7 +331,7 @@ export const StackOverview = memo(function StackOverview({
   bar,
 }: {
   detail: Ready;
-  summary: StackSummary | null;
+  summary: StackRead;
   targetTab: Exclude<ReviewTab, "stack">;
   /**
    * Whether the overview offers Select and bulk actions: only the explicit Stack tab does. The
@@ -334,6 +345,7 @@ export const StackOverview = memo(function StackOverview({
     () => walkableStackBranches(summary?.branches ?? fallbackBranches(detail)),
     [summary, detail],
   );
+  const loading = summary === undefined || summary?.loading === true;
   const totals = useMemo(() => {
     let commits = 0;
     let reviewed = 0;
@@ -405,9 +417,9 @@ export const StackOverview = memo(function StackOverview({
             </span>
             {totals.loaded > 0 ? (
               <CategoryProportionBar totals={totals.categories} />
-            ) : (
+            ) : loading ? (
               <Skeleton className="h-5 w-full" />
-            )}
+            ) : null}
             {summary?.loading ? (
               <p className="m-0 text-xs leading-4 text-(--tertiary-foreground)">
                 Calculating remaining branches… ({totals.loaded}/{branches.length})
@@ -441,6 +453,7 @@ export const StackOverview = memo(function StackOverview({
               <OverviewBranchRow
                 key={branch.key}
                 branch={branch}
+                loading={loading}
                 stepNumber={index + 1}
                 checked={selectable && selection.selected.has(branch.key)}
                 selecting={selectable && selection.selecting}
