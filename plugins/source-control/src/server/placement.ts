@@ -296,7 +296,7 @@ export function createPlacements(deps: {
       tellMoved(moves);
       return { where, environment: resolved.environment, changed };
     }),
-    /** Mark every thread on a checkout as having no Change, for `reason`; returns those that moved. */
+    /** Mark threads as having no checkout, for `reason`; returns those that moved. */
     clear(threadIds: readonly string[], reason: string): string[] {
       const moves: ThreadMove[] = [];
       const cleared = threadIds.filter((threadId) =>

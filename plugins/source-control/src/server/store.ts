@@ -60,6 +60,13 @@ const threadsFacetSchema = facetSchema(z.array(forgeThreadSchema));
 
 type Database = ReturnType<BbPluginApi["storage"]["database"]>;
 
+/**
+ * What a checkout's last answer found in place of a branch a thread could
+ * work on: no repository, no branch checked out, or a branch GitButler left.
+ */
+const checkoutGoneSchema = z.enum(["not-git", "detached", "gitbutler"]);
+export type CheckoutGone = z.infer<typeof checkoutGoneSchema>;
+
 /** Why a thread on a machine bb removed has no checkout. */
 export const HOST_REMOVED = "This thread's machine was removed from bb.";
 
@@ -140,6 +147,11 @@ export const MIGRATIONS = [
   `DELETE FROM finding WHERE json_extract(json, '$.origin.kind') = 'bb'`,
   `DELETE FROM selection WHERE item_id LIKE 'bb:%'`,
   `DELETE FROM dismissed WHERE item_id LIKE 'bb:%'`,
+  // Why a checkout has no branch to show, kept so a restart knows it before the machine answers.
+  `ALTER TABLE local_facet ADD COLUMN gone TEXT`,
+  // Reads stored on a leftover GitButler branch say so too. JSON escapes quotes inside strings, so only the key matches.
+  `UPDATE local_facet SET gone = 'gitbutler', json = '{"read":null,"problem":null}'
+   WHERE instr(json, '"checkedOut":"gitbutler/') > 0`,
 ];
 
 export type Store = ReturnType<typeof openStore>;
@@ -749,9 +761,12 @@ function placementTables(db: Database, onHostForgotten: (hostId: string) => void
   const getLocal = db.prepare<[string, string], { json: string }>(
     `SELECT json FROM local_facet WHERE host_id = ? AND path = ?`,
   );
+  const goneRows = db.prepare<[], { host_id: string; path: string; gone: string }>(
+    `SELECT host_id, path, gone FROM local_facet WHERE gone IS NOT NULL`,
+  );
   const putLocal = db.prepare(
-    `INSERT INTO local_facet (host_id, path, json) VALUES (?, ?, ?)
-     ON CONFLICT (host_id, path) DO UPDATE SET json = excluded.json`,
+    `INSERT INTO local_facet (host_id, path, json, gone) VALUES (?, ?, ?, ?)
+     ON CONFLICT (host_id, path) DO UPDATE SET json = excluded.json, gone = excluded.gone`,
   );
   const getBranch = db.prepare<[string], { branch: string | null }>(
     `SELECT branch FROM thread_branch WHERE thread_id = ?`,
@@ -794,6 +809,17 @@ function placementTables(db: Database, onHostForgotten: (hostId: string) => void
     const facet = (row && parsed(localFacetSchema, row.json)) ?? EMPTY_FACET;
     localCache.set(cacheKey, facet);
     return facet;
+  };
+  /** The checkouts with no branch to show, read once: asked of every checkout at a time, so apart from their reads. */
+  let goneCache: Map<string, CheckoutGone> | null = null;
+  const goneCheckouts = (): Map<string, CheckoutGone> => {
+    goneCache ??= new Map(
+      goneRows.all().flatMap((row) => {
+        const gone = checkoutGoneSchema.safeParse(row.gone);
+        return gone.success ? [[localKey(row.host_id, row.path), gone.data] as const] : [];
+      }),
+    );
+    return goneCache;
   };
   const checkouts = (): readonly Placement[] => {
     checkoutsCache ??= placementRows.all().flatMap((row) => {
@@ -893,6 +919,7 @@ function placementTables(db: Database, onHostForgotten: (hostId: string) => void
         placementCache.set(threadId, nonePlacement);
       }
       const reads = dropLocalOn.run(hostId).changes;
+      goneCache = null;
       const settings = dropReadAsOn.run(hostId).changes;
       for (const cacheKey of localCache.keys()) {
         if ((JSON.parse(cacheKey) as [string, string])[0] === hostId) {
@@ -909,20 +936,32 @@ function placementTables(db: Database, onHostForgotten: (hostId: string) => void
       return threadsAt.all(hostId, path).map((row) => row.thread_id);
     },
     local,
-    setLocal(hostId: string, path: string, facet: Facet<WorkspaceValue>): boolean {
+    /** Why the checkout has no branch to show, as its last answer said; null when it has one or never answered. */
+    gone: (hostId: string, path: string): CheckoutGone | null =>
+      goneCheckouts().get(localKey(hostId, path)) ?? null,
+    /** Stores the checkout's last read; with `gone`, that it has none, which a failed read since leaves standing. */
+    setLocal(
+      hostId: string,
+      path: string,
+      facet: Facet<WorkspaceValue>,
+      gone: CheckoutGone | null = null,
+    ): boolean {
       const cacheKey = localKey(hostId, path);
-      const before = local(hostId, path);
-      const changed = !sameFacet(before, facet);
+      const known = goneCheckouts();
+      const goneMoved = (known.get(cacheKey) ?? null) !== gone;
+      const changed = !sameFacet(local(hostId, path), facet) || goneMoved;
       const persisted = localPersistedAt.get(cacheKey);
       const nextAt = facet.read?.at ?? 0;
       const skipWrite =
         !changed && persisted !== undefined && Math.abs(nextAt - persisted) < PERSIST_TIMESTAMP_MS;
       if (!skipWrite) {
-        putLocal.run(hostId, path, JSON.stringify(facet));
+        putLocal.run(hostId, path, JSON.stringify(facet), gone);
         localPersistedAt.set(cacheKey, nextAt);
       }
       // Write-through: callers immediately read the stored value without SQLite + Zod re-parse.
       localCache.set(cacheKey, facet);
+      if (gone) known.set(cacheKey, gone);
+      else known.delete(cacheKey);
       // The same branches keep the same keys, so an unchanged read leaves the index.
       if (changed) {
         changeIndex = null;
