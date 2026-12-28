@@ -19,6 +19,7 @@ GTD Sidebar replaces bb's thread list with an inbox: threads sit on shelves by w
 - `gtd-settled-shelf` expands the folded `Settled` shelf to the last 24 hours of archives, project groups folded, each row with `Un-settle`.
 - `gtd-settle-undo` restores a settled thread from the toast's `Undo`: `Thread archived` for an instant settle, bb's `Archived <title>` otherwise.
 - `gtd-settle-advance` opens the next row in the same shelf when the open thread is settled.
+- `gtd-auto-settle` settles a family you have read and left idle for **Auto-settle idle threads (days)**, and keeps it while any thread in it is unread, failed, pinned, snoozed, working, opted out, asks you something in its last reply, or has an open pull request, or when any of that can't be read. A merged pull request or a 🚀 title settles nothing.
 - `gtd-settle-palette` adds `GTD Sidebar: settle thread` to bb's command palette.
 - `gtd-row-menu` opens one right-click / `Shift+F10` menu per row: GTD moves first, then every bb and plugin thread action except Archive.
 - `gtd-rename-inline` renames a row in place from the menu's `Rename`; a click or double-click on a row only opens it.

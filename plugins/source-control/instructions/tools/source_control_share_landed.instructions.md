@@ -6,6 +6,7 @@ and pushed commits, separated by spaces:
 `::source-control-landed{prs="owner/repo#12 owner/repo#15" commits="owner/repo@<sha>"}`
 
 No tool call is needed: when your turn ends bb checks the list with GitHub, and
-the thread title gets 🚀 once all of it has landed. The card lets the human
-settle the thread. Call source_control_share_landed instead when you need the
-answer in this turn: whether everything landed, or why a list was refused.
+the thread title gets 🚀 once all of it has landed. Settling the thread is the
+human's click on the card: do not archive it yourself unless the human asks.
+Call source_control_share_landed instead when you need the answer in this turn:
+whether everything landed, or why a list was refused.

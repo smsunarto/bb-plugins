@@ -2,31 +2,29 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { makeThreadResponse } from "@get-bb/plugin-sdk/testing";
 import {
+  abandonedFamilies,
   createAutoSettleService,
-  evaluateAutoSettleCandidates,
-  hasLandedTitleMarker,
+  HELD_RECHECK_MS,
   parseAutoSettleIdleDays,
+  rowKeepReason,
   selectNextActionThread,
+  type AutoSettleServiceDeps,
+  type KeepContext,
+  type KeepReason,
   type SweepThread,
 } from "../lib/auto-settle.ts";
+import plugin from "../server.ts";
 import { withGtdPlugin } from "./helpers.ts";
+import {
+  ARCHIVED_AT,
+  DAY_MS,
+  familyWith,
+  pastWorld,
+  type PastFamily,
+  type PastThread,
+} from "./settled-too-early.fixtures.ts";
 
-const DAY_MS = 24 * 60 * 60 * 1000;
-
-function sweepRows<Row extends { id: string }>(rows: Row[]) {
-  return {
-    sidebarPage: async () => ({ nextCursor: null, threads: rows }),
-    list: async ({ threadIds, limit }: { threadIds?: readonly string[]; limit: number }) => {
-      assert.ok(threadIds && threadIds.length > 0 && threadIds.length <= 200);
-      assert.equal(limit, threadIds.length);
-      return rows.filter((row) => threadIds.includes(row.id));
-    },
-  };
-}
-
-async function independentThreads({ threadIds }: { threadIds: readonly string[] }) {
-  return { threads: threadIds.map((threadId) => ({ threadId, cascadeThreadIds: [] as string[] })) };
-}
+const NOW = ARCHIVED_AT + 8 * DAY_MS;
 
 function makeSweepThread(id: string, overrides: Partial<SweepThread> = {}): SweepThread {
   return {
@@ -47,12 +45,48 @@ function makeSweepThread(id: string, overrides: Partial<SweepThread> = {}): Swee
     createdAt: 1_000,
     updatedAt: 1_000,
     latestAttentionAt: 1_000,
+    lastReadAt: 1_000,
     statusChangedAt: 1_000,
     ...overrides,
   };
 }
 
-describe("auto-settle pure rules", () => {
+type World = ReturnType<typeof pastWorld>;
+
+/** Runs `body` with the auto-settle service of a plugin over `world`. */
+async function withService(
+  world: World,
+  body: (service: ReturnType<typeof createAutoSettleService>) => Promise<void>,
+  deps: Partial<AutoSettleServiceDeps> = {},
+) {
+  await withGtdPlugin({ sdk: world.sdk }, async ({ bb }) => {
+    await body(
+      createAutoSettleService({
+        bb,
+        now: () => NOW,
+        readConfig: async () => ({ idleDays: 7 }),
+        readSnoozes: () => [],
+        readAutoSettleOverrides: () => new Map(),
+        ...deps,
+      }),
+    );
+  });
+}
+
+/** One finished, read thread, idle for eight days, with nothing open. */
+const abandoned = (overrides: Partial<PastThread> = {}): PastFamily => {
+  const { threads, ...family } = familyWith({});
+  return { ...family, threads: [{ ...threads[0], ...overrides }] };
+};
+
+/** Replaces Source Control's answer to one method. */
+function answer(world: World, method: string, reply: (input: unknown) => unknown) {
+  const others = world.sdk.plugins.callRpc;
+  world.sdk.plugins.callRpc = async (call) =>
+    call.method === method ? (reply(call.input) as never) : others(call);
+}
+
+describe("auto-settle row rule", () => {
   it("wakes a parked thread with a pending interaction for Next Action", () => {
     const snooze = { threadId: "a", snoozedAt: 2000, snoozedUntil: 5000 };
     const context = {
@@ -78,347 +112,421 @@ describe("auto-settle pure rules", () => {
     assert.equal(parseAutoSettleIdleDays(null), 0);
   });
 
-  it("detects landed rocket title marker", () => {
-    assert.equal(hasLandedTitleMarker("🚀 Fix login bug"), true);
-    assert.equal(hasLandedTitleMarker("  🚀 Shipped"), true);
-    assert.equal(hasLandedTitleMarker("Fix login bug"), false);
-    assert.equal(hasLandedTitleMarker(null), false);
+  const context: KeepContext = {
+    now: NOW,
+    idleDays: 7,
+    snoozeByThreadId: new Map([
+      ["snoozed", { threadId: "snoozed", snoozedAt: 1_000, snoozedUntil: NOW + DAY_MS }],
+    ]),
+    autoSettleBehaviorByThreadId: new Map([["never", "never"]]),
+  };
+
+  it("lets an abandoned thread through, whatever its title says", () => {
+    assert.equal(rowKeepReason(makeSweepThread("a"), context), null);
+    assert.equal(rowKeepReason(makeSweepThread("a", { title: "🚀 Shipped" }), context), null);
   });
 
-  it("settles idle and PR-merged threads while respecting every safety guard", () => {
-    const now = 100 * DAY_MS;
-    const oldTs = now - 10 * DAY_MS;
-    const recentTs = now - 1 * DAY_MS;
+  const kept: [KeepReason, Partial<SweepThread>][] = [
+    ["gone", { archivedAt: 2_000 }],
+    ["gone", { deletedAt: 2_000 }],
+    ["hidden", { visibility: "hidden" }],
+    ["pinned", { pinnedAt: 2_000 }],
+    ["working", { status: "active" }],
+    ["working", { runtimeDisplayStatus: "waiting-for-host" }],
+    ["working", { isWorkingActivity: true }],
+    ["working", { queuedWork: "waiting" }],
+    ["failed", { status: "error" }],
+    ["waiting on the user", { hasPendingInteraction: true }],
+    ["waiting on the user", { hasPendingInteraction: null }],
+    ["stays open", { originPluginId: "captain" }],
+    ["snoozed", { id: "snoozed" }],
+    ["opted out", { id: "never" }],
+    ["recent", { updatedAt: NOW - 6 * DAY_MS }],
+    ["recent", { statusChangedAt: NOW - 6 * DAY_MS }],
+    ["recent", { title: "🚀 Shipped", latestAttentionAt: NOW - 1, lastReadAt: NOW }],
+    ["unread", { lastReadAt: 999 }],
+    ["unread", { lastReadAt: null }],
+  ];
+  for (const [reason, change] of kept) {
+    it(`keeps a thread as "${reason}" with ${JSON.stringify(change)}`, () => {
+      assert.equal(rowKeepReason(makeSweepThread("a", change), context), reason);
+    });
+  }
 
-    const threads: SweepThread[] = [
-      // Eligible: idle > 7 days
-      makeSweepThread("thr_idle_old", {
-        updatedAt: oldTs,
-        latestAttentionAt: oldTs,
-        statusChangedAt: oldTs,
-      }),
-      // Eligible: recent but PR merged via source-control
-      makeSweepThread("thr_pr_merged", {
-        updatedAt: recentTs,
-        latestAttentionAt: recentTs,
-        statusChangedAt: recentTs,
-      }),
-      // Eligible: recent with 🚀 landed title marker
-      makeSweepThread("thr_rocket", {
-        title: "🚀 Landed PR",
-        updatedAt: recentTs,
-        latestAttentionAt: recentTs,
-        statusChangedAt: recentTs,
-      }),
-      // Ineligible: recent and not merged
-      makeSweepThread("thr_recent", {
-        updatedAt: recentTs,
-        latestAttentionAt: recentTs,
-        statusChangedAt: recentTs,
-      }),
-      // Guard: pinned
-      makeSweepThread("thr_pinned", {
-        pinnedAt: oldTs,
-        updatedAt: oldTs,
-        latestAttentionAt: oldTs,
-        statusChangedAt: oldTs,
-      }),
-      // Guard: working status
-      makeSweepThread("thr_working", {
-        status: "active",
-        updatedAt: oldTs,
-        latestAttentionAt: oldTs,
-        statusChangedAt: oldTs,
-      }),
-      // Guard: background workflow activity
-      makeSweepThread("thr_bg_work", {
-        isWorkingActivity: true,
-        updatedAt: oldTs,
-        latestAttentionAt: oldTs,
-        statusChangedAt: oldTs,
-      }),
-      // Guard: pending user interaction / approval
-      makeSweepThread("thr_pending_input", {
-        hasPendingInteraction: true,
-        updatedAt: oldTs,
-        latestAttentionAt: oldTs,
-        statusChangedAt: oldTs,
-      }),
-      // Guard: long-lived Captain root
-      makeSweepThread("thr_captain", {
-        originPluginId: "captain",
-        parentThreadId: null,
-        updatedAt: oldTs,
-        latestAttentionAt: oldTs,
-        statusChangedAt: oldTs,
-      }),
-      // Guard: snoozed
-      makeSweepThread("thr_snoozed", {
-        updatedAt: oldTs,
-        latestAttentionAt: oldTs,
-        statusChangedAt: oldTs,
-      }),
-      // Guard: watching a PR
-      makeSweepThread("thr_watching_pr", {
-        title: "🚀 Watching follow-up PR",
-        updatedAt: oldTs,
-        latestAttentionAt: oldTs,
-        statusChangedAt: oldTs,
-      }),
-      // Guard: per-thread opt-out (never)
-      makeSweepThread("thr_opt_out", {
-        title: "🚀 Keep open",
-        updatedAt: oldTs,
-        latestAttentionAt: oldTs,
-        statusChangedAt: oldTs,
-      }),
-      // Guard: parent of an ineligible (working) child
-      makeSweepThread("thr_parent_blocked", {
-        updatedAt: oldTs,
-        latestAttentionAt: oldTs,
-        statusChangedAt: oldTs,
-      }),
-      makeSweepThread("thr_child_working", {
-        parentThreadId: "thr_parent_blocked",
-        status: "active",
-        updatedAt: oldTs,
-        latestAttentionAt: oldTs,
-        statusChangedAt: oldTs,
-      }),
+  it("takes families whole, from the thread at their top", () => {
+    const child = (id: string, parentThreadId: string, change: Partial<SweepThread> = {}) =>
+      makeSweepThread(id, { parentThreadId, ...change });
+    const threads = [
+      makeSweepThread("done"),
+      child("done-child", "done"),
+      child("done-grandchild", "done-child"),
+      makeSweepThread("busy", { status: "active" }),
+      child("busy-child", "busy"),
+      child("busy-fork", "busy", { originKind: "fork" }),
+      makeSweepThread("deep"),
+      child("deep-child", "deep"),
+      child("deep-grandchild", "deep-child", { lastReadAt: null }),
+      makeSweepThread("captain", { originPluginId: "captain" }),
+      child("crew", "captain", { originPluginId: "captain" }),
+      child("orphan", "not-listed"),
     ];
-
-    const candidates = evaluateAutoSettleCandidates(
-      threads,
-      { idleDays: 7, onPrMerge: true },
-      {
-        now,
-        snoozeByThreadId: new Map([
-          [
-            "thr_snoozed",
-            { threadId: "thr_snoozed", snoozedAt: oldTs, snoozedUntil: now + DAY_MS },
-          ],
-        ]),
-        autoSettleBehaviorByThreadId: new Map([["thr_opt_out", "never"]]),
-        watchingPrThreadIds: new Set(["thr_watching_pr"]),
-        mergedPrThreadIds: new Set(["thr_pr_merged"]),
-      },
-    );
-
-    assert.deepEqual(candidates, [
-      { threadId: "thr_idle_old", reason: "idle" },
-      { threadId: "thr_pr_merged", reason: "pr-merged" },
-      { threadId: "thr_rocket", reason: "pr-merged" },
-    ]);
+    assert.deepEqual(abandonedFamilies(threads, context), ["done", "busy-fork", "crew"]);
   });
 
-  it("disables idle auto-settle when idleDays is 0 while still allowing PR merge", () => {
-    const now = 100 * DAY_MS;
-    const oldTs = now - 30 * DAY_MS;
-    const candidates = evaluateAutoSettleCandidates(
-      [
-        makeSweepThread("thr_idle", { updatedAt: oldTs, latestAttentionAt: oldTs }),
-        makeSweepThread("thr_merged", { updatedAt: now, latestAttentionAt: now }),
-      ],
-      { idleDays: 0, onPrMerge: true },
-      {
-        now,
-        snoozeByThreadId: new Map(),
-        autoSettleBehaviorByThreadId: new Map(),
-        watchingPrThreadIds: new Set(),
-        mergedPrThreadIds: new Set(["thr_merged"]),
-      },
-    );
-    assert.deepEqual(candidates, [{ threadId: "thr_merged", reason: "pr-merged" }]);
+  it("keeps every thread when the days are 0", () => {
+    assert.equal(rowKeepReason(makeSweepThread("a"), { ...context, idleDays: 0 }), "recent");
   });
 });
 
-describe("auto-settle server RPCs, settings, sweep service, and nextActionThread", () => {
-  for (const scenario of [
-    "inventory",
-    "missing watch",
-    "unlisted child",
-    "child opts out",
-    "child starts work",
-    "parent pinned",
-    "parent loses marker",
-    "child needs attention",
-    "child missing",
-    "child watched",
-    "disabled",
-    "new child",
-    "opt in",
-    "snooze",
-    "safe",
-  ]) {
-    it(`checks the full archive family after watch reads and earlier writes (${scenario})`, async () => {
-      const now = 10 * DAY_MS;
-      const overrides = new Map<string, "never">();
-      if (scenario === "opt in") overrides.set("parent", "never");
-      const archived: string[] = [];
-      const snoozes: { threadId: string; snoozedAt: number; snoozedUntil: number }[] = [];
-      const row = (id: string, parentThreadId: string | null = null) => ({
-        ...makeThreadResponse({
-          id,
-          parentThreadId,
-          latestAttentionAt: now - 10,
-          title: parentThreadId ? "Fresh" : "🚀 Done",
-        }),
-        activity: {
-          activeBackgroundAgentCount: 0,
-          activeBackgroundCommandCount: 0,
-          activePlanModeCount: 0,
-          activeWorkflowCount: 0,
-        },
-        hasPendingInteraction: false,
-        queuedWork: "none",
+describe("auto-settle sweep", () => {
+  it("settles an abandoned thread and leaves no other mark", async () => {
+    const world = pastWorld(abandoned());
+    await withService(world, async ({ sweep }) => {
+      assert.deepEqual(await sweep(), { settled: ["thr_root"], kept: [] });
+      assert.deepEqual(world.archived, ["thr_root"]);
+      assert.deepEqual(await sweep(), { settled: [], kept: [] });
+    });
+  });
+
+  it("leaves a merged thread alone until it is idle", async () => {
+    const world = pastWorld(abandoned());
+    await withService(
+      world,
+      async ({ sweep }) => assert.deepEqual(await sweep(), { settled: [], kept: [] }),
+      { now: () => ARCHIVED_AT + 6 * DAY_MS },
+    );
+    assert.deepEqual(world.archived, []);
+  });
+
+  const offline = () => {
+    throw new Error("offline");
+  };
+  const change = (forge: string, state: string | null) => () => ({
+    thr_root: {
+      state: "change",
+      forge: { state: forge },
+      pullRequest: state && { number: 1, state },
+    },
+  });
+  const held: [what: string, reason: KeepReason, arrange: (world: World) => void][] = [
+    [
+      "watches a pull request",
+      "open pull request",
+      (world) => answer(world, "prWatches", () => ({ thr_root: { watches: [{ ended: false }] } })),
+    ],
+    [
+      "has an open pull request",
+      "open pull request",
+      (world) => answer(world, "statusForThread", change("read", "open")),
+    ],
+    [
+      "has a draft pull request",
+      "open pull request",
+      (world) => answer(world, "statusForThread", change("read", "draft")),
+    ],
+    [
+      "names an open pull request",
+      "open pull request",
+      (world) =>
+        answer(world, "landedCard", () => ({ ok: true, landed: { prs: [{ state: "open" }] } })),
+    ],
+    [
+      "has a last reply bb can't read",
+      "unreadable",
+      (world) => {
+        world.sdk.threads.output = offline;
+      },
+    ],
+    [
+      "has no last reply",
+      "unreadable",
+      (world) => {
+        world.sdk.threads.output = async () => ({ output: null });
+      },
+    ],
+    [
+      "shows a card for a branch it doesn't name",
+      "unreadable",
+      (world) => {
+        world.sdk.threads.output = async () => ({
+          output: '::source-control{path="/tmp/x" branch="scott/x"}',
+        });
+      },
+    ],
+    [
+      "has a family bb can't list",
+      "unreadable",
+      (world) => {
+        world.sdk.threads.experimental_listCascade = offline;
+      },
+    ],
+    [
+      "has a row bb can't read again",
+      "unreadable",
+      (world) => {
+        world.sdk.threads.list = offline;
+      },
+    ],
+    [
+      "has no Source Control to ask",
+      "unreadable",
+      (world) => {
+        world.sdk.plugins.callRpc = offline;
+      },
+    ],
+    [
+      "has watches Source Control can't read",
+      "unreadable",
+      (world) => answer(world, "prWatches", offline),
+    ],
+    [
+      "has watches Source Control leaves out",
+      "unreadable",
+      (world) => answer(world, "prWatches", () => ({})),
+    ],
+    [
+      "has a checkout Source Control can't refresh",
+      "unreadable",
+      (world) => answer(world, "refreshThread", offline),
+    ],
+    [
+      "has a branch Source Control can't read",
+      "unreadable",
+      (world) => answer(world, "statusForThread", offline),
+    ],
+    [
+      "has a branch Source Control leaves out",
+      "unreadable",
+      (world) => answer(world, "statusForThread", () => ({})),
+    ],
+    [
+      "has a branch not read yet",
+      "unreadable",
+      (world) => answer(world, "statusForThread", () => ({ thr_root: { state: "pending" } })),
+    ],
+    [
+      "has a pull request not read yet",
+      "unreadable",
+      (world) => answer(world, "statusForThread", change("unread", null)),
+    ],
+    [
+      "has a pull request GitHub wouldn't show",
+      "unreadable",
+      (world) => answer(world, "statusForThread", change("failed", "merged")),
+    ],
+    [
+      "names a pull request GitHub wouldn't show",
+      "unreadable",
+      (world) =>
+        answer(world, "landedCard", () => ({ ok: false, message: "Not found", away: false })),
+    ],
+    [
+      "names a pull request Source Control leaves out",
+      "unreadable",
+      (world) => answer(world, "landedCard", () => ({ ok: true, landed: { prs: [] } })),
+    ],
+  ];
+  for (const [what, reason, arrange] of held) {
+    it(`keeps an idle thread that ${what}`, async () => {
+      const world = pastWorld(abandoned());
+      arrange(world);
+      await withService(world, async ({ sweep }) => {
+        assert.deepEqual(await sweep(), { settled: [], kept: [{ threadId: "thr_root", reason }] });
       });
-      const rows = [row("first"), row("parent"), row("child", "parent")];
-      const current = () => archived.length > 0;
-      await withGtdPlugin(
-        {
-          sdk: {
-            plugins: {
-              list: async () => {
-                if (scenario === "inventory") throw new Error("offline");
-                return { plugins: [{ id: "source-control", enabled: true, status: "running" }] };
-              },
-              callRpc: async ({ method, input }: { method: string; input?: unknown }) => {
-                if (method !== "prWatches") return {};
-                if (scenario === "opt in") overrides.clear();
-                if (scenario === "snooze")
-                  snoozes.push({
-                    threadId: "parent",
-                    snoozedAt: now,
-                    snoozedUntil: now + DAY_MS,
-                  });
-                const { keys } = input as { keys: string[] };
-                return Object.fromEntries(
-                  keys
-                    .filter((id) => scenario !== "missing watch" || id !== "parent")
-                    .map((id) => [
-                      id,
-                      {
-                        watches:
-                          current() && scenario === "child watched" && id === "child"
-                            ? [{ ended: false }]
-                            : [],
-                      },
-                    ]),
-                );
-              },
-            },
-            threads: {
-              ...sweepRows(rows),
-              experimental_listCascade: async ({
-                threadIds,
-              }: {
-                threadIds: readonly string[];
-              }) => ({
-                threads: threadIds.map((threadId) => ({
-                  threadId,
-                  cascadeThreadIds:
-                    threadId === "parent"
-                      ? scenario === "unlisted child" || (current() && scenario === "new child")
-                        ? ["child", "unseen"]
-                        : ["child"]
-                      : [],
-                })),
-              }),
-              archive: async ({ threadId }: { threadId: string }) => {
-                archived.push(threadId);
-                if (scenario === "child starts work") rows[2]!.activity.activeWorkflowCount++;
-                if (scenario === "parent pinned") rows[1]!.pinnedAt = now;
-                if (scenario === "parent loses marker") rows[1]!.title = "Reopened";
-                if (scenario === "child needs attention") rows[2]!.hasPendingInteraction = true;
-                if (scenario === "child missing") rows.pop();
-                if (scenario === "child opts out") overrides.set("child", "never");
-                return { ok: true, archivedThreadIds: [threadId] };
-              },
-            },
-          },
-        },
-        async ({ bb }) => {
-          const result = await createAutoSettleService({
-            bb,
-            now: () => now,
-            readConfig: async () => ({
-              idleDays: 0,
-              onPrMerge: !(current() && scenario === "disabled"),
-            }),
-            readAutoSettleOverrides: () => new Map(overrides),
-            readSnoozes: () => snoozes,
-          }).sweep();
-          const failed = scenario === "inventory" || scenario === "missing watch";
-          assert.equal(result.skippedDueToWatchReadFailure, failed);
-          assert.deepEqual(
-            archived,
-            failed ? [] : scenario === "safe" ? ["first", "parent"] : ["first"],
-          );
-        },
-      );
+      assert.deepEqual(world.archived, []);
     });
   }
+
+  it("keeps an idle thread whose last reply asks something", async () => {
+    const world = pastWorld(abandoned({ reply: "Done. Should I deploy it?" }));
+    await withService(world, async ({ sweep }) => {
+      assert.deepEqual((await sweep()).kept, [{ threadId: "thr_root", reason: "asks the user" }]);
+    });
+    assert.deepEqual(world.archived, []);
+  });
+
+  it("settles a thread whose pull requests are closed, or not on GitHub", async () => {
+    for (const status of [change("read", "closed"), change("unsupported", null)]) {
+      const world = pastWorld(abandoned());
+      answer(world, "statusForThread", status);
+      await withService(world, async ({ sweep }) => {
+        assert.deepEqual((await sweep()).settled, ["thr_root"]);
+      });
+    }
+  });
+
+  it("reads a kept thread again only after the recheck wait, then settles it", async () => {
+    const world = pastWorld(abandoned());
+    let now = NOW;
+    let reads = 0;
+    let reply: string | null = null;
+    world.sdk.threads.output = async () => {
+      reads++;
+      return { output: reply };
+    };
+    await withService(
+      world,
+      async ({ sweep }) => {
+        await sweep();
+        reply = "Done.";
+        now += HELD_RECHECK_MS - 1;
+        assert.deepEqual(await sweep(), { settled: [], kept: [] });
+        assert.equal(reads, 1);
+        now += 1;
+        assert.deepEqual((await sweep()).settled, ["thr_root"]);
+      },
+      { now: () => now },
+    );
+  });
+
+  it("gets past a full list of kept threads to an abandoned one", async () => {
+    const [root] = abandoned().threads;
+    const asking = Array.from({ length: 30 }, (_, i) => ({
+      ...root,
+      id: `thr_asking_${i}`,
+      reply: "Which one?",
+    }));
+    const world = pastWorld({ ...abandoned(), threads: [asking[0]!, ...asking.slice(1), root] });
+    await withService(world, async ({ sweep }) => {
+      const first = await sweep();
+      assert.equal(first.kept.length, 25);
+      const second = await sweep();
+      assert.equal(second.kept.length, 5);
+      assert.deepEqual(second.settled, ["thr_root"]);
+    });
+  });
 
   for (const children of [24, 25]) {
     it(`counts all ${children} children against the 25-thread archive budget`, async () => {
-      const members = Array.from({ length: children }, (_, i) => `child-${i}`);
-      const ids = ["parent", ...members];
-      const rows = ids.map((id) => ({
-        ...makeThreadResponse({
-          id,
-          title: id === "parent" ? "🚀 Done" : "Fresh",
-          parentThreadId: id === "parent" ? null : "parent",
-        }),
-        activity: {
-          activeBackgroundAgentCount: 0,
-          activeBackgroundCommandCount: 0,
-          activePlanModeCount: 0,
-          activeWorkflowCount: 0,
-        },
-        hasPendingInteraction: false,
-      }));
-      const written: string[] = [];
-      await withGtdPlugin(
-        {
-          sdk: {
-            plugins: { list: async () => ({ plugins: [] }) },
-            threads: {
-              ...sweepRows(rows),
-              experimental_listCascade: async () => ({
-                threads: [{ threadId: "parent", cascadeThreadIds: members }],
-              }),
-              archive: async ({ threadId }) => {
-                written.push(threadId);
-                return { ok: true, archivedThreadIds: ids };
-              },
-            },
-          },
-        },
-        async ({ bb }) => {
-          await createAutoSettleService({
-            bb,
-            readConfig: async () => ({ idleDays: 0, onPrMerge: true }),
-            readAutoSettleOverrides: () => new Map(),
-            readSnoozes: () => [],
-          }).sweep();
-        },
-      );
-      assert.deepEqual(written, children === 24 ? ["parent"] : []);
+      const [root, child] = familyWith({}).threads;
+      const members = Array.from({ length: children }, (_, i) => ({ ...child!, id: `child-${i}` }));
+      const world = pastWorld({ ...familyWith({}), threads: [root, ...members] });
+      await withService(world, async ({ sweep }) => {
+        assert.deepEqual((await sweep()).settled, children === 24 ? ["thr_root"] : []);
+      });
+      assert.equal(world.archived.length, children === 24 ? 25 : 0);
     });
   }
 
-  it("registers settings defaults and auto-settle background service", async () => {
+  // Each family is checked after the archives before it, and again after its
+  // own slow reads, so a change at either time keeps it.
+  const races: [what: string, change: (race: Race) => void][] = [
+    ["the child opts out", ({ overrides }) => overrides.set("thr_child", "never")],
+    ["the child starts work", ({ child }) => child.activity.activeWorkflowCount++],
+    ["the child needs attention", ({ child }) => (child.hasPendingInteraction = true)],
+    ["the child replies", ({ child }) => (child.statusChangedAt = NOW)],
+    ["the child goes away", ({ world }) => world.rows.splice(1, 1)],
+    ["the parent is pinned", ({ parent }) => (parent.pinnedAt = NOW)],
+    ["the parent is marked unread", ({ parent }) => (parent.lastReadAt = null)],
+    [
+      "the parent is snoozed",
+      ({ snoozes }) =>
+        snoozes.push({ threadId: "thr_root", snoozedAt: NOW, snoozedUntil: NOW + DAY_MS }),
+    ],
+    ["the setting goes off", ({ config }) => (config.idleDays = 0)],
+    ["a child appears", ({ world }) => world.unlisted.push("thr_unseen")],
+  ];
+  function race() {
+    const world = pastWorld(familyWith({}));
+    const [parent, child] = world.rows;
+    return {
+      world,
+      parent: parent!,
+      child: child!,
+      overrides: new Map<string, "never">(),
+      snoozes: [] as { threadId: string; snoozedAt: number; snoozedUntil: number }[],
+      config: { idleDays: 7 },
+    };
+  }
+  type Race = ReturnType<typeof race>;
+  const sweepRace = async (state: Race) => {
+    await withService(state.world, async ({ sweep }) => void (await sweep()), {
+      readConfig: async () => state.config,
+      readSnoozes: () => state.snoozes,
+      readAutoSettleOverrides: () => new Map(state.overrides),
+    });
+    return state.world.archived;
+  };
+  for (const [what, change] of races) {
+    it(`keeps a family when ${what} after the list was read`, async () => {
+      const state = race();
+      const listed = state.world.sdk.threads.sidebarPage;
+      state.world.sdk.threads.sidebarPage = async () => {
+        const page = structuredClone(await listed());
+        change(state);
+        return page;
+      };
+      assert.deepEqual(await sweepRace(state), []);
+    });
+    it(`keeps a family when ${what} while GitHub is being read`, async () => {
+      const state = race();
+      answer(state.world, "landedCard", () => {
+        change(state);
+        return { ok: true, landed: { prs: [{ state: "merged" }] } };
+      });
+      assert.deepEqual(await sweepRace(state), []);
+    });
+  }
+  it("settles the same family when nothing changes", async () => {
+    const state = race();
+    assert.deepEqual(await sweepRace(state), ["thr_root", "thr_child"]);
+  });
+
+  it("starts and stops the background service cleanly", async () => {
+    const world = pastWorld(abandoned());
+    await withService(world, async ({ service }) => {
+      const controller = new AbortController();
+      const running = service.start(controller.signal);
+      controller.abort();
+      await running;
+    });
+    assert.deepEqual(world.archived, []);
+  });
+
+  it("archives nothing once stopped in the middle of a family's reads", async () => {
+    const world = pastWorld(abandoned());
+    const controller = new AbortController();
+    answer(world, "landedCard", () => {
+      controller.abort();
+      return { ok: true, landed: { prs: [{ state: "merged" }] } };
+    });
+    await withService(world, async ({ sweep }) => void (await sweep(controller.signal)));
+    assert.deepEqual(world.archived, []);
+  });
+});
+
+describe("auto-settle settings, RPCs and nextActionThread", () => {
+  it("registers the idle setting and service, and no merge setting", async () => {
     await withGtdPlugin(async ({ harness }) => {
-      const descriptors = harness.inspection.registrations.settingsDescriptors;
-      assert.equal(descriptors.autoSettleIdleDays?.default, "7");
-      assert.equal(descriptors.autoSettleOnPrMerge?.default, true);
-      assert.equal(descriptors.enableThreadGroups?.default, true);
+      const { settingsDescriptors, services } = harness.inspection.registrations;
+      assert.equal(settingsDescriptors.autoSettleIdleDays?.default, "7");
+      assert.equal(settingsDescriptors.autoSettleOnPrMerge, undefined);
+      assert.equal(settingsDescriptors.enableThreadGroups?.default, true);
       assert.equal(
-        harness.inspection.registrations.services.some((s) => s.name === "auto-settle"),
+        services.some((service) => service.name === "auto-settle"),
         true,
       );
     });
   });
+
+  for (const stored of [true, false]) {
+    it(`loads and reloads over a stored autoSettleOnPrMerge of ${stored}`, async () => {
+      await withGtdPlugin(
+        { settings: { autoSettleOnPrMerge: stored, autoSettleIdleDays: "3" } },
+        async ({ harness: initial }) => {
+          const { harness } = await initial.lifecycle.reload(plugin);
+          for (const { inspection, behavior } of [initial, harness]) {
+            assert.equal(
+              inspection.registrations.settingsDescriptors.autoSettleOnPrMerge,
+              undefined,
+            );
+            if (behavior === harness.behavior)
+              assert.deepEqual(await behavior.callRpc("listAutoSettle", {}), { overrides: {} });
+          }
+        },
+      );
+    });
+  }
 
   it("persists per-thread autoSettleBehavior overrides, invalidates cache, and cleans up on delete", async () => {
     await withGtdPlugin(async ({ harness }) => {
@@ -460,353 +568,53 @@ describe("auto-settle server RPCs, settings, sweep service, and nextActionThread
     });
   });
 
-  it("opts a thread out of auto-settle when manually un-settled (thread.unarchived)", async () => {
-    const now = 50 * DAY_MS;
-    const oldTs = now - 10 * DAY_MS;
-    const archived: string[] = [];
-
-    await withGtdPlugin(
-      {
-        sdk: {
-          plugins: { list: async () => ({ plugins: [] }) },
-          threads: {
-            experimental_listCascade: independentThreads,
-            ...sweepRows([
-              {
-                ...makeThreadResponse({
-                  id: "thr_unsettled",
-                  title: "🚀 Landed PR",
-                  updatedAt: oldTs,
-                  latestAttentionAt: oldTs,
-                }),
-                activity: {
-                  activeBackgroundAgentCount: 0,
-                  activeBackgroundCommandCount: 0,
-                  activePlanModeCount: 0,
-                  activeWorkflowCount: 0,
-                },
-                hasPendingInteraction: false,
-                queuedWork: "none",
-                statusChangedAt: oldTs,
-              },
-            ]),
-            archive: async ({ threadId }: { threadId: string }) => {
-              archived.push(threadId);
-              return { ok: true, archivedThreadIds: [threadId] };
-            },
-          },
-        },
-      },
-      async ({ bb, harness }) => {
-        // Hidden threads unarchived by infrastructure are ignored.
-        await harness.behavior.emitThreadEvent("thread.unarchived", {
-          thread: makeThreadResponse({ id: "thr_hidden", visibility: "hidden" }),
-        });
-        assert.deepEqual(await harness.behavior.callRpc("listAutoSettle", {}), { overrides: {} });
-
-        const invalidationsBefore = harness.inspection.experimental_rpcInvalidations.length;
-        await harness.behavior.emitThreadEvent("thread.unarchived", {
-          thread: makeThreadResponse({ id: "thr_unsettled", title: "🚀 Landed PR" }),
-        });
-        assert.deepEqual(await harness.behavior.callRpc("listAutoSettle", {}), {
-          overrides: { thr_unsettled: "never" },
-        });
-        const invalidationsAfterFirst = harness.inspection.experimental_rpcInvalidations.length;
-        assert.ok(invalidationsAfterFirst > invalidationsBefore);
-
-        // Repeating thread.unarchived is idempotent and does not redundantly invalidate.
-        await harness.behavior.emitThreadEvent("thread.unarchived", {
-          thread: makeThreadResponse({ id: "thr_unsettled", title: "🚀 Landed PR" }),
-        });
-        assert.equal(
-          harness.inspection.experimental_rpcInvalidations.length,
-          invalidationsAfterFirst,
-        );
-
-        // Subsequent sweeps never re-settle the un-settled thread (even idle + 🚀).
-        const overrides = (await harness.behavior.callRpc("listAutoSettle", {})) as {
-          overrides: Record<string, "default" | "never">;
-        };
-        const svc = createAutoSettleService({
+  it("opts a thread out of auto-settle when it is un-settled, until the user opts back in", async () => {
+    const world = pastWorld(abandoned());
+    await withGtdPlugin({ sdk: world.sdk }, async ({ bb, harness }) => {
+      const overrides = async () =>
+        (
+          (await harness.behavior.callRpc("listAutoSettle", {})) as {
+            overrides: Record<string, "default" | "never">;
+          }
+        ).overrides;
+      const sweep = async () => {
+        const stored = new Map(Object.entries(await overrides()));
+        const service = createAutoSettleService({
           bb,
-          readConfig: async () => ({ idleDays: 7, onPrMerge: true }),
+          now: () => NOW,
+          readConfig: async () => ({ idleDays: 7 }),
           readSnoozes: () => [],
-          readAutoSettleOverrides: () => new Map(Object.entries(overrides.overrides)),
-          now: () => now,
+          readAutoSettleOverrides: () => stored,
         });
-        const firstSweep = await svc.sweep();
-        assert.deepEqual(firstSweep.settled, []);
-        assert.deepEqual(archived, []);
-
-        // User can still explicitly re-enable Auto-settle → Default.
-        await harness.behavior.callRpc("setAutoSettle", {
-          threadId: "thr_unsettled",
-          behavior: "default",
-        });
-        assert.deepEqual(await harness.behavior.callRpc("listAutoSettle", {}), { overrides: {} });
-        const afterReset = (await harness.behavior.callRpc("listAutoSettle", {})) as {
-          overrides: Record<string, "default" | "never">;
-        };
-        const svcAfterReset = createAutoSettleService({
-          bb,
-          readConfig: async () => ({ idleDays: 7, onPrMerge: true }),
-          readSnoozes: () => [],
-          readAutoSettleOverrides: () => new Map(Object.entries(afterReset.overrides)),
-          now: () => now,
-        });
-        const secondSweep = await svcAfterReset.sweep();
-        assert.deepEqual(secondSweep.settled, [{ threadId: "thr_unsettled", reason: "pr-merged" }]);
-        assert.deepEqual(archived, ["thr_unsettled"]);
-      },
-    );
-  });
-
-  it("honors a mid-sweep opt-out that lands while Source Control RPCs are in flight", async () => {
-    const now = 50 * DAY_MS;
-    const oldTs = now - 10 * DAY_MS;
-    const archived: string[] = [];
-    const overrides = new Map<string, "default" | "never">();
-
-    await withGtdPlugin(
-      {
-        sdk: {
-          plugins: {
-            list: async () => ({
-              plugins: [{ id: "source-control", enabled: true, status: "running" }],
-            }),
-            callRpc: async ({ method, input }: { method: string; input?: unknown }) => {
-              const keys = (input as { keys: string[] }).keys;
-              if (method === "prWatches") {
-                // Simulate the user un-settling / opting out thr_race during the RPC wait.
-                overrides.set("thr_race", "never");
-                return Object.fromEntries(keys.map((id) => [id, { watches: [] }]));
-              }
-              if (method === "statusForThread") {
-                return Object.fromEntries(keys.map((id) => [id, { state: "none" }]));
-              }
-              throw new Error(`Unexpected RPC ${method}`);
-            },
-          },
-          threads: {
-            experimental_listCascade: independentThreads,
-            ...sweepRows([
-              {
-                ...makeThreadResponse({
-                  id: "thr_race",
-                  updatedAt: oldTs,
-                  latestAttentionAt: oldTs,
-                }),
-                activity: {
-                  activeBackgroundAgentCount: 0,
-                  activeBackgroundCommandCount: 0,
-                  activePlanModeCount: 0,
-                  activeWorkflowCount: 0,
-                },
-                hasPendingInteraction: false,
-                queuedWork: "none",
-                statusChangedAt: oldTs,
-              },
-            ]),
-            archive: async ({ threadId }: { threadId: string }) => {
-              archived.push(threadId);
-              return { ok: true, archivedThreadIds: [threadId] };
-            },
-          },
-        },
-      },
-      async ({ bb }) => {
-        const svc = createAutoSettleService({
-          bb,
-          readConfig: async () => ({ idleDays: 7, onPrMerge: true }),
-          readSnoozes: () => [],
-          readAutoSettleOverrides: () => new Map(overrides),
-          now: () => now,
-        });
-        const result = await svc.sweep();
-        assert.deepEqual(result.settled, []);
-        assert.deepEqual(archived, []);
-      },
-    );
-  });
-
-  it("runs a bounded sweep against source-control RPCs and disposes cleanly on abort", async () => {
-    const now = 50 * DAY_MS;
-    const oldTs = now - 10 * DAY_MS;
-    const recentTs = now - 60_000;
-    const archived: string[] = [];
-
-    await withGtdPlugin(
-      {
-        sdk: {
-          plugins: {
-            list: async () => ({
-              plugins: [{ id: "source-control", enabled: true, status: "running" }],
-            }),
-            callRpc: async ({ method, input }: { method: string; input?: unknown }) => {
-              const keys = (input as { keys: string[] }).keys;
-              if (method === "prWatches") {
-                return Object.fromEntries(
-                  keys.map((id) => [
-                    id,
-                    { watches: id === "thr_watched" ? [{ ended: false }] : [] },
-                  ]),
-                );
-              }
-              if (method === "statusForThread") {
-                return Object.fromEntries(
-                  keys.map((id) => [
-                    id,
-                    id === "thr_merged"
-                      ? { state: "change", pullRequest: { state: "merged" } }
-                      : { state: "none" },
-                  ]),
-                );
-              }
-              throw new Error(`Unexpected RPC ${method}`);
-            },
-          },
-          threads: {
-            experimental_listCascade: independentThreads,
-            ...sweepRows([
-              {
-                ...makeThreadResponse({
-                  id: "thr_idle",
-                  updatedAt: oldTs,
-                  latestAttentionAt: oldTs,
-                }),
-                activity: {
-                  activeBackgroundAgentCount: 0,
-                  activeBackgroundCommandCount: 0,
-                  activePlanModeCount: 0,
-                  activeWorkflowCount: 0,
-                },
-                hasPendingInteraction: false,
-                queuedWork: "none",
-                statusChangedAt: oldTs,
-              },
-              {
-                ...makeThreadResponse({
-                  id: "thr_merged",
-                  updatedAt: recentTs,
-                  latestAttentionAt: recentTs,
-                }),
-                activity: {
-                  activeBackgroundAgentCount: 0,
-                  activeBackgroundCommandCount: 0,
-                  activePlanModeCount: 0,
-                  activeWorkflowCount: 0,
-                },
-                hasPendingInteraction: false,
-                queuedWork: "none",
-                statusChangedAt: recentTs,
-              },
-              {
-                ...makeThreadResponse({
-                  id: "thr_watched",
-                  title: "🚀 Watched PR",
-                  updatedAt: oldTs,
-                  latestAttentionAt: oldTs,
-                }),
-                activity: {
-                  activeBackgroundAgentCount: 0,
-                  activeBackgroundCommandCount: 0,
-                  activePlanModeCount: 0,
-                  activeWorkflowCount: 0,
-                },
-                hasPendingInteraction: false,
-                queuedWork: "none",
-                statusChangedAt: oldTs,
-              },
-            ]),
-            archive: async ({ threadId }: { threadId: string }) => {
-              archived.push(threadId);
-              return { ok: true, archivedThreadIds: [threadId] };
-            },
-          },
-        },
-      },
-      async ({ bb }) => {
-        const svc = createAutoSettleService({
-          bb,
-          readConfig: async () => ({ idleDays: 7, onPrMerge: true }),
-          readSnoozes: () => [],
-          readAutoSettleOverrides: () => new Map(),
-          now: () => now,
-          initialDelayMs: 60_000,
-          intervalMs: 60_000,
+        return (await service.sweep()).settled;
+      };
+      const unarchive = (id: string, visibility: "visible" | "hidden" = "visible") =>
+        harness.behavior.emitThreadEvent("thread.unarchived", {
+          thread: makeThreadResponse({ id, visibility }),
         });
 
-        const result = await svc.sweep();
-        assert.equal(result.skippedDueToWatchReadFailure, false);
-        assert.deepEqual(archived, ["thr_idle", "thr_merged"]);
+      // Hidden threads unarchived by infrastructure are ignored.
+      await unarchive("thr_hidden", "hidden");
+      assert.deepEqual(await overrides(), {});
 
-        // Background service starts and resolves cleanly on abort.
-        const controller = new AbortController();
-        const running = svc.service.start(controller.signal);
-        controller.abort();
-        await running;
-      },
-    );
-  });
+      const invalidations = () => harness.inspection.experimental_rpcInvalidations.length;
+      const before = invalidations();
+      await unarchive("thr_root");
+      assert.deepEqual(await overrides(), { thr_root: "never" });
+      const afterFirst = invalidations();
+      assert.ok(afterFirst > before);
+      // The same event again changes nothing.
+      await unarchive("thr_root");
+      assert.equal(invalidations(), afterFirst);
 
-  it("fails closed when source-control is running but prWatches throws", async () => {
-    const now = 50 * DAY_MS;
-    const oldTs = now - 10 * DAY_MS;
-    const archived: string[] = [];
-
-    await withGtdPlugin(
-      {
-        sdk: {
-          plugins: {
-            list: async () => ({
-              plugins: [{ id: "source-control", enabled: true, status: "running" }],
-            }),
-            callRpc: async () => {
-              throw new Error("timeout");
-            },
-          },
-          threads: {
-            sidebarPage: async () => ({
-              nextCursor: null,
-              threads: [
-                {
-                  ...makeThreadResponse({
-                    id: "thr_old",
-                    updatedAt: oldTs,
-                    latestAttentionAt: oldTs,
-                  }),
-                  activity: {
-                    activeBackgroundAgentCount: 0,
-                    activeBackgroundCommandCount: 0,
-                    activePlanModeCount: 0,
-                    activeWorkflowCount: 0,
-                  },
-                  hasPendingInteraction: false,
-                  queuedWork: "none",
-                  statusChangedAt: oldTs,
-                },
-              ],
-            }),
-            archive: async ({ threadId }: { threadId: string }) => {
-              archived.push(threadId);
-              return { ok: true, archivedThreadIds: [threadId] };
-            },
-          },
-        },
-      },
-      async ({ bb }) => {
-        const svc = createAutoSettleService({
-          bb,
-          readConfig: async () => ({ idleDays: 7, onPrMerge: true }),
-          readSnoozes: () => [],
-          readAutoSettleOverrides: () => new Map(),
-          now: () => now,
-        });
-        const result = await svc.sweep();
-        assert.equal(result.skippedDueToWatchReadFailure, true);
-        assert.deepEqual(archived, []);
-      },
-    );
+      assert.deepEqual(await sweep(), []);
+      await harness.behavior.callRpc("setAutoSettle", {
+        threadId: "thr_root",
+        behavior: "default",
+      });
+      assert.deepEqual(await overrides(), {});
+      assert.deepEqual(await sweep(), ["thr_root"]);
+    });
   });
 
   it("exposes nextActionThread RPC returning the next visible Next Action thread", async () => {
