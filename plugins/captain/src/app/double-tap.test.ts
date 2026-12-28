@@ -70,7 +70,7 @@ const ROWS = ["ask:a1", "ask:a2", "ask:a3", "ask:a4"];
  * `end`: how far along a closed row is beside its Ship, and over an open title's Dismiss.
  */
 describe.each([
-  { width: 360, low: 480, end: 0.75 },
+  { width: 360, low: 380, end: 0.75 },
   { width: 512, low: 384, end: 0.898 },
   { width: 728, low: 400, end: 0.929 },
 ])("in a banner $width px wide", ({ width, low, end }) => {
@@ -179,7 +179,9 @@ describe.each([
       120_000,
     );
 
-  test.each([844, low])(
+  // A phone's list has more room once a row is open, so its answers are there in a taller window.
+  const answers = width < 512 ? 480 : low;
+  test.each([...new Set([844, answers, low])])(
     "in a window %ipx high the second tap does nothing",
     async (height) => {
       const page = await openPage(height);
@@ -214,13 +216,12 @@ describe.each([
           under.push(came.under);
         }
       // Each was there to be pressed.
-      if (height === low)
-        for (const name of [
-          ...(width < 512 ? [/^Ship BBP-1$/u] : []),
-          /^Dismiss/u,
-          /^(?:Don’t ship|Redis)/u,
-        ])
-          expect(under).toContainEqual(expect.stringMatching(name));
+      const names = [
+        ...(height === low && width < 512 ? [/^Ship BBP-1$/u] : []),
+        ...(height === low ? [/^Dismiss/u] : []),
+        ...(height === answers ? [/^(?:Don’t ship|Redis)/u] : []),
+      ];
+      for (const name of names) expect(under).toContainEqual(expect.stringMatching(name));
       await page.context().close();
     },
     120_000,
