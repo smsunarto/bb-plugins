@@ -43,6 +43,7 @@ import {
   ShowAll,
   useNow,
   useProjectQuery,
+  useVisible,
 } from "./kit";
 import { Badge } from "@bb-plugins/ui/badge";
 import { IconButton } from "./iconButton";
@@ -84,13 +85,16 @@ export function Changes({ props }: { props: Props }) {
 
 function useChanges(threadId: string, blockKey: string | null, target: ChangesTarget, paths: readonly string[] | null) {
   const rpc = useRpc<typeof rpcContract>();
+  const [ref, visible] = useVisible<HTMLDivElement>();
   // A commit cannot change: nothing to keep, nothing to refresh.
   const keep = target.kind === "commit" ? null : blockKey;
-  return useProjectQuery<ChangesResult>(
+  const read = useProjectQuery<ChangesResult>(
     `changes\0${threadId}\0${keep ?? ""}\0${JSON.stringify(target)}\0${JSON.stringify(paths)}`,
     (refresh) =>
       rpc.call("project_changes", { threadId, target: wireTarget(target), paths: paths === null ? null : [...paths], blockKey: keep, refresh }),
+    { visible },
   );
+  return { ref, ...read };
 }
 
 function ChangesPanel({
@@ -104,33 +108,35 @@ function ChangesPanel({
   target: ChangesTarget;
   paths: readonly string[] | null;
 }) {
-  const { query, refresh, retry } = useChanges(threadId, blockKey, target, paths);
+  const { ref, query, refresh, retry } = useChanges(threadId, blockKey, target, paths);
   const now = useNow();
   const answer = query.status === "ready" ? query.answer : null;
   const view = answer?.ok ? answer : null;
   return (
-    <Panel
-      label="Changes"
-      header={
-        <>
-          {view === null ? <TargetHeading target={target} /> : <ScopeHeading scope={view.scope} />}
-          {view === null ? null : <Totals view={view} />}
-          {query.status === "loading" ? (
-            target.kind === "commit" ? null : <FreshnessPlaceholder settingUp={query.settingUp} />
-          ) : view === null || view.scope.kind === "commit" ? null : (
-            <Freshness at={view.takenAt} stored={view.stored} refreshing={query.refreshing} onRefresh={refresh} now={now} />
-          )}
-        </>
-      }
-    >
-      {answer === null ? (
-        <LoadingRows label="Loading changes" row="file" />
-      ) : !answer.ok ? (
-        <FailureLine failure={answer} onRetry={retry} />
-      ) : (
-        <FileList threadId={threadId} target={target} view={answer} />
-      )}
-    </Panel>
+    <div ref={ref} className="min-w-0">
+      <Panel
+        label="Changes"
+        header={
+          <>
+            {view === null ? <TargetHeading target={target} /> : <ScopeHeading scope={view.scope} />}
+            {view === null ? null : <Totals view={view} />}
+            {query.status === "loading" ? (
+              target.kind === "commit" ? null : <FreshnessPlaceholder settingUp={query.settingUp} />
+            ) : view === null || view.scope.kind === "commit" ? null : (
+              <Freshness at={view.takenAt} stored={view.stored} refreshing={query.refreshing} onRefresh={refresh} now={now} />
+            )}
+          </>
+        }
+      >
+        {answer === null ? (
+          <LoadingRows label="Loading changes" row="file" />
+        ) : !answer.ok ? (
+          <FailureLine failure={answer} onRetry={retry} />
+        ) : (
+          <FileList threadId={threadId} target={target} view={answer} />
+        )}
+      </Panel>
+    </div>
   );
 }
 
@@ -140,10 +146,22 @@ function ChangesPanel({
  */
 export function CommitChanges({ threadId, sha }: { threadId: string; sha: string }) {
   const target: ChangesTarget = { kind: "commit", sha };
-  const { query, retry } = useChanges(threadId, null, target, null);
-  if (query.status === "loading") return <LoadingRows label={`Loading the changes of ${sha.slice(0, 7)}`} row="file" rows={2} />;
-  const answer = query.answer;
-  if (!answer.ok) return <FailureLine failure={answer} onRetry={retry} />;
+  const { ref, query, retry } = useChanges(threadId, null, target, null);
+  const answer = query.status === "ready" ? query.answer : null;
+  return (
+    <div ref={ref} className="min-w-0">
+      {answer === null ? (
+        <LoadingRows label={`Loading the changes of ${sha.slice(0, 7)}`} row="file" rows={2} />
+      ) : !answer.ok ? (
+        <FailureLine failure={answer} onRetry={retry} />
+      ) : (
+        <CommitFiles threadId={threadId} target={target} view={answer} />
+      )}
+    </div>
+  );
+}
+
+function CommitFiles({ threadId, target, view: answer }: { threadId: string; target: ChangesTarget; view: ChangesView }) {
   return (
     <div className="min-w-0">
       <div className="flex min-w-0 flex-wrap items-center gap-x-3 px-3 pb-1 pt-1 text-xs leading-5 text-muted-foreground">
@@ -473,11 +491,24 @@ function PatchView({ patch }: { patch: FilePatch }) {
 
 function LivePatch({ threadId, target, path }: { threadId: string; target: ChangesTarget; path: string }) {
   const rpc = useRpc<typeof rpcContract>();
-  const { query, retry } = useProjectQuery<PatchesResult>(`patch\0${threadId}\0${JSON.stringify(target)}\0${path}`, () =>
-    rpc.call("project_patches", { threadId, target: wireTarget(target), paths: [path] }),
+  const [ref, visible] = useVisible<HTMLDivElement>();
+  const { query, retry } = useProjectQuery<PatchesResult>(
+    `patch\0${threadId}\0${JSON.stringify(target)}\0${path}`,
+    () => rpc.call("project_patches", { threadId, target: wireTarget(target), paths: [path] }),
+    { visible },
   );
-  if (query.status === "loading") return <LoadingRows label={`Loading the diff of ${path}`} row="file" rows={2} />;
-  const answer = query.answer;
+  return (
+    <div ref={ref} className="min-w-0">
+      {query.status === "loading" ? (
+        <LoadingRows label={`Loading the diff of ${path}`} row="file" rows={2} />
+      ) : (
+        <PatchAnswer answer={query.answer} path={path} retry={retry} />
+      )}
+    </div>
+  );
+}
+
+function PatchAnswer({ answer, path, retry }: { answer: PatchesResult; path: string; retry: () => void }) {
   if (!answer.ok) return <DiffBox><FailureLine failure={answer} onRetry={retry} /></DiffBox>;
   const patch = answer.patches.find((candidate) => candidate.path === path);
   return patch === undefined ? <DiffNote icon="Info">BB has no diff for this file any more.</DiffNote> : <PatchView patch={patch} />;

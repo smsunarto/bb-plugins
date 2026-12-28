@@ -149,7 +149,8 @@ function useKnownSize(decoded: Decoded, src: string): Size | null {
   if (decoded.status === "ready") return decoded.size;
   if (decoded.status === "failed") return null;
   const target = imageTarget(imageSource(src));
-  return SIZES.get(src) ?? (target === null ? null : (loadImage?.size(target) ?? null));
+  // The same path is another file in another thread, so the size this block remembers comes first.
+  return (target === null ? null : (loadImage?.size(target) ?? null)) ?? SIZES.get(src) ?? null;
 }
 
 // ---------------------------------------------------------------------------

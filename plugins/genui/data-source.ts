@@ -97,13 +97,15 @@ export async function threadRoots(bb: BbPluginApi, threadId: string): Promise<Th
     bb.sdk.threads.storageLocation({ threadId }).catch(() => null),
   ]);
   const environment = "environment" in thread ? thread.environment : null;
-  const own = rootOf(environment);
+  // While bb creates it, its path may be known and hold nothing yet.
+  const settingUpOwn = isSettingUp(environment?.status);
+  const own = settingUpOwn ? null : rootOf(environment);
   const storage = storageLocation === null ? null : { path: storageLocation.storageRootPath, hostId: storageLocation.hostId };
-  const tempHost = own?.hostId ?? storage?.hostId ?? null;
+  const tempHost = rootOf(environment)?.hostId ?? storage?.hostId ?? null;
   if (own !== null) return { workspace: own, storage, tempHost, workspaceFailure: null };
   // A bb harness thread has no environment of its own: its checkout is its first ready work environment.
   const working = await workEnvironment(bb.sdk, thread);
-  const settingUp = working.status === "pending" || isSettingUp(environment?.status);
+  const settingUp = settingUpOwn || working.status === "pending";
   return {
     workspace: working.status === "found" ? rootOf(working.environment) : null,
     storage,

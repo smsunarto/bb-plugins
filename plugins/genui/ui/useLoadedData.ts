@@ -4,7 +4,7 @@
 // plugin's gallery/ folder) and fetches https images through its
 // address-checked proxy (web/lookups.ts), so every surface shows them the
 // same way whatever its CSP, and the webLookups setting governs them.
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRpc, useSettings } from "@get-bb/plugin-sdk/app";
 import { collectLoads, dataKey, type DataRequest, type LoadedData, type Program } from "../core";
 import type { rpcContract } from "../server";
@@ -17,24 +17,89 @@ export type FileScope = { readonly threadId: string } | "gallery";
 
 type LoadedImage = { ok: true; dataUrl: string } | { ok: false; error: string; off?: boolean };
 
-/** How many mounted blocks read each thread's files: with none left, nothing asks again. */
-const READERS = new Map<string, number>();
+/** A file being read, however many blocks wait for it. */
+interface SharedRead {
+  readonly answer: Promise<object>;
+  /** The mounted blocks it is read for. */
+  readonly readers: Set<AbortSignal>;
+  /** Aborted once the last of them is gone. */
+  readonly over: AbortController;
+}
+const READS = new Map<string, SharedRead>();
+
+/** Resolves after `ms`, or once the page is seen again if it is hidden then; at once when `over` aborts. */
+function rest(ms: number, over: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", wake);
+      over.removeEventListener("abort", done);
+      resolve();
+    };
+    const wake = () => {
+      if (document.visibilityState !== "hidden") done();
+    };
+    const timer = setTimeout(() => {
+      document.addEventListener("visibilitychange", wake);
+      wake();
+    }, ms);
+    over.addEventListener("abort", done);
+  });
+}
 
 /**
  * The answer of `read`, asked again while the thread's checkout is still being
  * created: that is loading, not a failure. The server ends the wait, as soon as
- * the checkout is ready or couldn't be made. Rests while the page is hidden.
+ * the checkout is ready or couldn't be made. Blocks reading the same `key` at
+ * once share one read, which ends with the last block's `reader`.
  */
-async function onceSetUp<T extends object>(threadId: string, read: () => Promise<T>): Promise<T> {
-  for (let asked = 0; ; asked++) {
-    const answer = await read();
-    if (!("pending" in answer)) return answer;
-    await new Promise((resolve) => setTimeout(resolve, settingUpDelay(asked)));
-    if (document.visibilityState === "hidden") {
-      await new Promise((resolve) => document.addEventListener("visibilitychange", resolve, { once: true }));
-    }
-    if (!READERS.has(threadId)) return answer;
+function readShared<T extends object>(key: string, read: () => Promise<T>, reader: AbortSignal): Promise<T> {
+  const shared = READS.get(key) ?? startRead(key, read);
+  if (!shared.readers.has(reader)) {
+    shared.readers.add(reader);
+    reader.addEventListener("abort", () => {
+      shared.readers.delete(reader);
+      if (shared.readers.size > 0) return;
+      if (READS.get(key) === shared) READS.delete(key);
+      shared.over.abort();
+    }, { once: true });
   }
+  return shared.answer as Promise<T>;
+}
+
+function startRead(key: string, read: () => Promise<object>): SharedRead {
+  const over = new AbortController();
+  const ask = async () => {
+    for (let asked = 0; ; asked++) {
+      const answer = await read();
+      if (!("pending" in answer) || over.signal.aborted) return answer;
+      await rest(settingUpDelay(asked), over.signal);
+      if (over.signal.aborted) return answer;
+    }
+  };
+  const shared: SharedRead = {
+    over,
+    readers: new Set(),
+    answer: ask().finally(() => {
+      if (READS.get(key) === shared) READS.delete(key);
+    }),
+  };
+  READS.set(key, shared);
+  return shared;
+}
+
+/** The signal of this block's reads in a thread: it aborts when the block unmounts. */
+function useReader(threadId: string | null): () => AbortSignal {
+  const reader = useRef<AbortController | null>(null);
+  useEffect(
+    () => () => {
+      reader.current?.abort();
+      reader.current = null;
+    },
+    [threadId],
+  );
+  // Made on the first read: a child's effect may read before this one runs.
+  return useCallback(() => (reader.current ??= new AbortController()).signal, []);
 }
 
 interface Loaders {
@@ -46,28 +111,25 @@ interface Loaders {
 function useLoaders(scope: FileScope): Loaders {
   const rpc = useRpc<typeof rpcContract>();
   const threadId = scope === "gallery" ? null : scope.threadId;
-  useEffect(() => {
-    if (threadId === null) return;
-    READERS.set(threadId, (READERS.get(threadId) ?? 0) + 1);
-    return () => {
-      const left = (READERS.get(threadId) ?? 1) - 1;
-      if (left > 0) READERS.set(threadId, left);
-      else READERS.delete(threadId);
-    };
-  }, [threadId]);
+  const reader = useReader(threadId);
   return useMemo(() => {
-    const file: Loaders["image"] =
-      threadId === null
-        ? (path) => rpc.call("gallery_media", { kind: "image", path })
-        : (path) => onceSetUp(threadId, () => rpc.call("load_image", { threadId, path }));
+    const shared = <T extends object>(kind: string, path: string, read: () => Promise<T>) =>
+      readShared(`${threadId ?? "gallery"}|${kind}|${path}`, read, reader());
     return {
-      data:
+      data: (path, raw) =>
         threadId === null
-          ? (path, raw) => rpc.call("gallery_data", { path, raw })
-          : (path, raw) => onceSetUp(threadId, () => rpc.call("load_data", { threadId, path, raw })),
-      image: (src, intent) => (/^https:\/\//i.test(src) ? rpc.call("web_image", intent ? { url: src, intent } : { url: src }) : file(src)),
+          ? rpc.call("gallery_data", { path, raw })
+          : shared(raw === true ? "text" : "data", path, () => rpc.call("load_data", { threadId, path, raw })),
+      image: (src, intent) =>
+        shared(intent ?? "image", src, () =>
+          /^https:\/\//i.test(src)
+            ? rpc.call("web_image", intent ? { url: src, intent } : { url: src })
+            : threadId === null
+              ? rpc.call("gallery_media", { kind: "image", path: src })
+              : rpc.call("load_image", { threadId, path: src }),
+        ),
     };
-  }, [rpc, threadId]);
+  }, [rpc, threadId, reader]);
 }
 
 /**
@@ -130,19 +192,17 @@ export function useLoadedData(scope: FileScope, program: Program | null): Readon
 }
 
 const WEB_OFF: ImageUrl = { ok: false, off: true, error: "Web lookups are off" };
-interface ImageEntry { readonly pending: Promise<ImageUrl>; read: ImageUrl | null }
+type ReadImage = Extract<ImageUrl, { ok: true }>;
 /** Remounts reuse successful reads. Later blocks recheck settings and file contents. */
-const IMAGES = new Map<string, ImageEntry>();
+const IMAGES = new Map<string, ReadImage>();
 const MAX_IMAGE_CHARS = 64 * 1024 * 1024;
 let imageChars = 0;
 
 function trimImages(): void {
-  for (const [key, entry] of IMAGES) {
+  for (const [key, image] of IMAGES) {
     if (imageChars <= MAX_IMAGE_CHARS || IMAGES.size <= 1) return;
-    // Still being read: nothing held yet.
-    if (entry.read?.ok !== true) continue;
     IMAGES.delete(key);
-    imageChars -= entry.read.url.length;
+    imageChars -= image.url.length;
   }
 }
 
@@ -157,36 +217,39 @@ export function useImageLoader(scope: FileScope, block: string | null = null, in
   return useMemo(() => {
     const disabled = (src: string) => webOff && /^https:\/\//i.test(src);
     const imageKey = (src: string) => `${scopeKey}|${src}`;
-    const load = (src: string, intent?: "viewer-original"): Promise<ImageUrl> => {
-      if (disabled(src)) return Promise.resolve(WEB_OFF);
+    const load = async (src: string, intent?: "viewer-original"): Promise<ImageUrl> => {
+      if (disabled(src)) return WEB_OFF;
       const key = imageKey(src);
-      const cached = IMAGES.get(key);
-      if (cached && (!intent || cached.read)) {
-        // Most recently used last, so the oldest unused image goes first.
+      /** The picture this page holds, now the most recently used, so the oldest unused one goes first. */
+      const held = () => {
+        const image = IMAGES.get(key);
+        if (image === undefined) return null;
         IMAGES.delete(key);
-        IMAGES.set(key, cached);
-        return cached.pending;
+        IMAGES.set(key, image);
+        return image;
+      };
+      const known = held();
+      if (known !== null) return known;
+      let image: ImageUrl;
+      try {
+        const loaded = await loaders.image(src, intent);
+        image = loaded.ok ? { ok: true, url: loaded.dataUrl } : loaded;
+      } catch (cause) {
+        image = { ok: false, error: cause instanceof Error ? cause.message : String(cause) };
       }
-      const pending = loaders.image(src, intent).then(
-        (loaded): ImageUrl => (loaded.ok ? { ok: true, url: loaded.dataUrl } : loaded),
-        (cause: unknown): ImageUrl => ({ ok: false, error: cause instanceof Error ? cause.message : String(cause) }),
-      );
       // Only inline-sized results belong in the page memo. The server shares
       // original bytes by URL and applies each caller's limit on read.
-      if (intent) return pending;
-      const entry: ImageEntry = { pending, read: null };
-      IMAGES.set(key, entry);
-      void pending.then((image) => {
-        if (IMAGES.get(key) !== entry) return;
-        if (!image.ok) return void IMAGES.delete(key);
-        entry.read = image;
-        imageChars += image.url.length;
-        trimImages();
-      });
-      return pending;
+      if (intent || !image.ok) return image;
+      // Two pictures of one file arrive together: both show the first one's copy.
+      const first = held();
+      if (first !== null) return first;
+      IMAGES.set(key, image);
+      imageChars += image.url.length;
+      trimImages();
+      return image;
     };
     return Object.assign(load, {
-      peek: (src: string) => disabled(src) ? WEB_OFF : IMAGES.get(imageKey(src))?.read ?? null,
+      peek: (src: string) => disabled(src) ? WEB_OFF : IMAGES.get(imageKey(src)) ?? null,
       size: (src: string): ImageSize | null => {
         const entry = imageSizes.store().entry(`${scopeKey}|${src}`);
         if (entry !== null) return { width: entry[0], height: entry[1] };
@@ -202,10 +265,10 @@ export function useImageLoader(scope: FileScope, block: string | null = null, in
       },
       forget: (src: string) => {
         const key = imageKey(src);
-        const entry = IMAGES.get(key);
-        if (entry === undefined) return;
+        const image = IMAGES.get(key);
+        if (image === undefined) return;
         IMAGES.delete(key);
-        if (entry.read?.ok === true) imageChars -= entry.read.url.length;
+        imageChars -= image.url.length;
       },
     });
   }, [loaders, scopeKey, initialSizes, webOff]);
@@ -252,9 +315,10 @@ export function useTextLoader(scope: FileScope): (path: string) => Promise<TextF
 export function useVideoLoader(scope: FileScope): (src: string) => Promise<VideoUrl> {
   const rpc = useRpc<typeof rpcContract>();
   const threadId = scope === "gallery" ? null : scope.threadId;
+  const reader = useReader(threadId);
   return useCallback(async (src: string): Promise<VideoUrl> => {
     try {
-      if (threadId !== null) return await onceSetUp(threadId, () => rpc.call("load_video", { threadId, path: src }));
+      if (threadId !== null) return await readShared(`${threadId}|video|${src}`, () => rpc.call("load_video", { threadId, path: src }), reader());
       const loaded = await rpc.call("gallery_media", { kind: "video", path: src });
       if (!loaded.ok) return loaded;
       const { bytes, type } = decodeDataUrl(loaded.dataUrl);
@@ -262,5 +326,5 @@ export function useVideoLoader(scope: FileScope): (src: string) => Promise<Video
     } catch (cause) {
       return { ok: false, error: cause instanceof Error ? cause.message : String(cause) };
     }
-  }, [rpc, threadId]);
+  }, [rpc, threadId, reader]);
 }

@@ -139,6 +139,16 @@ describe("loadThreadFile", () => {
     expect(reads).toEqual([]);
   });
 
+  it("waits for the thread's own checkout too, whose path bb may know before it holds anything", async () => {
+    const reads: string[] = [];
+    const bb = fakeBb({}, reads);
+    const environment = { id: "env_1", status: "creating", path: WORKSPACE, hostId: "host_1" };
+    Object.assign(bb.sdk.threads, { get: async () => ({ id: "thr_1", environmentId: "env_1", environment }) });
+    expect(await loadThreadFile(bb, "thr_1", "bench/results.json")).toMatchObject({ ok: false, pending: true });
+    expect(await loadThreadFile(bb, "thr_1", `${WORKSPACE}/bench/results.json`)).toMatchObject({ ok: false, pending: true });
+    expect(reads).toEqual([]);
+  });
+
   it("reports a missing file as a value, not a throw", async () => {
     expect(await loadThreadFile(fakeBb({}), "thr_1", "nope.json")).toEqual({ ok: false, error: "file not found" });
   });

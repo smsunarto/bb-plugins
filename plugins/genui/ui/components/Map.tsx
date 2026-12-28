@@ -106,7 +106,9 @@ function useLookups(places: readonly (MapPlace | null)[]): ReadonlyMap<string, P
 }
 
 /** One map tile: fetched when drawn, faded in once decoded. */
-function MapTile({ z, x, y, left, top, size, onOff, onAnswer }: {
+function MapTile({ id, z, x, y, left, top, size, onOff, onAnswer }: {
+  /** The tile's place on the map; a world drawn twice has two of a tile. */
+  id: string;
   z: number;
   x: number;
   y: number;
@@ -115,7 +117,7 @@ function MapTile({ z, x, y, left, top, size, onOff, onAnswer }: {
   size: number;
   onOff: () => void;
   /** Its picture is in, or won't come. */
-  onAnswer: (key: string) => void;
+  onAnswer: (id: string) => void;
 }) {
   const rpc = useRpc<typeof rpcContract>();
   const key = `${z}/${x}/${y}`;
@@ -129,14 +131,14 @@ function MapTile({ z, x, y, left, top, size, onOff, onAnswer }: {
     let live = true;
     void loadTile(rpc, z, x, y).then((result) => {
       if (!live) return;
-      onAnswer(key);
+      onAnswer(id);
       if (result.ok) setUrl({ key, url: result.dataUrl });
       else if (result.off === true) onOff();
     });
     return () => {
       live = false;
     };
-  }, [rpc, z, x, y, key, url, onOff, onAnswer]);
+  }, [rpc, id, z, x, y, key, url, onOff, onAnswer]);
   if (url?.key !== key) return null;
   return (
     <img
@@ -360,8 +362,8 @@ export function MapView({ props }: { props: Props }) {
   /** The level whose tiles finished loading last: drawn as a backdrop while another loads. */
   const [backdropZ, setBackdropZ] = useState<number | null>(null);
   /** The first level's tiles are in, so nothing shimmers under the map. */
-  const [drawn, setDrawn] = useState(false);
-  const [answered, setAnswered] = useState<ReadonlySet<string>>(() => new Set());
+  const [answered, setAnswered] = useState<ReadonlySet<string> | "drawn">(() => new Set());
+  const drawn = answered === "drawn";
   const moved = useRef(false);
   const animation = useRef<number | null>(null);
   const pointers = useRef(new Map<number, { x: number; y: number }>());
@@ -593,11 +595,9 @@ export function MapView({ props }: { props: Props }) {
   useEffect(() => {
     if (z === null || tiles.length === 0) return;
     if (tiles.every((tile) => cachedTile(tile.z, tile.x, tile.y) !== null)) setBackdropZ(z);
-    if (tiles.every((tile) => answered.has(tile.key) || cachedTile(tile.z, tile.x, tile.y) !== null)) setDrawn(true);
+    if (answered !== "drawn" && tiles.every((tile) => answered.has(tile.key) || cachedTile(tile.z, tile.x, tile.y) !== null)) setAnswered("drawn");
   });
-  const onAnswer = useCallback((key: string) => {
-    if (!drawn) setAnswered((previous) => new Set(previous).add(key));
-  }, [drawn]);
+  const onAnswer = useCallback((id: string) => setAnswered((previous) => (previous === "drawn" ? previous : new Set(previous).add(id))), []);
   const onWebOff = useCallback(() => setWebOff(true), []);
 
   if (places.length === 0) return <ErrorLine message="Map needs places: {name, lat?, lng?, note?, day?, wiki?}" />;
@@ -657,7 +657,7 @@ export function MapView({ props }: { props: Props }) {
                   <Backdrop view={view} size={size} z={backdropZ} />
                 ) : null}
                 {tiles.map((tile) => (
-                  <MapTile key={tile.key} z={tile.z} x={tile.x} y={tile.y} left={tile.left} top={tile.top} size={tile.size} onOff={onWebOff} onAnswer={onAnswer} />
+                  <MapTile key={tile.key} id={tile.key} z={tile.z} x={tile.x} y={tile.y} left={tile.left} top={tile.top} size={tile.size} onOff={onWebOff} onAnswer={onAnswer} />
                 ))}
               </div>
               {routes.length === 0 ? null : (

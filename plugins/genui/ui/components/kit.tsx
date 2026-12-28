@@ -313,6 +313,11 @@ function retryable(answer: { readonly ok: boolean }): ProjectFailure | null {
   return failure.reason === "unavailable" || failure.reason === "pending" ? failure : null;
 }
 
+/** Whether BB is still creating the checkout `answer` would come from. */
+function isPending(answer: { readonly ok: boolean }): boolean {
+  return retryable(answer)?.reason === "pending";
+}
+
 /** A dropped connection is tried again this often before it is shown as a failure. */
 const READ_RETRIES = 2;
 const READ_RETRY_MS = 1_000;
@@ -323,12 +328,12 @@ const READ_RETRY_MS = 1_000;
  * `retry` asks again after a failure. While `live(answer)` holds and the
  * component is `visible`, the read repeats with backoff (`pollDelay`). A
  * later read that fails keeps what is shown; a failure is shown only while
- * nothing is being read.
+ * nothing is being read. Nothing repeats off screen.
  */
 export function useProjectQuery<T extends { readonly ok: boolean }>(
   key: string,
   read: (refresh: boolean) => Promise<T>,
-  { live, visible = false }: { live?: (answer: T) => boolean; visible?: boolean } = {},
+  { live, visible }: { live?: (answer: T) => boolean; visible: boolean },
 ): { query: Query<T>; refresh: () => Promise<void>; retry: () => void } {
   const [refreshing, setRefreshing] = useState(false);
   const queryKey = ["genui-project", key];
@@ -351,10 +356,11 @@ export function useProjectQuery<T extends { readonly ok: boolean }>(
       gcTime: Number.POSITIVE_INFINITY,
       refetchInterval: (q) => {
         const answer = q.state.data;
-        if (answer === undefined) return false;
+        if (answer === undefined || !visible) return false;
         const unchanged = pollState.get(key)?.unchanged ?? 0;
-        if (retryable(answer)?.reason === "pending") return settingUpDelay(unchanged);
-        if (!visible || live === undefined || !live(answer)) return false;
+        // A read that failed meanwhile is shown with its Retry, which asks again.
+        if (isPending(answer)) return q.state.error === null && settingUpDelay(unchanged);
+        if (live === undefined || !live(answer)) return false;
         return pollDelay(unchanged);
       },
     },
@@ -382,10 +388,13 @@ export function useProjectQuery<T extends { readonly ok: boolean }>(
     }
   };
 
+  // An answer stays through a later read's error, unless it only said to ask again.
   const answer =
-    result.data ?? (result.error === null ? undefined : (failed(result.error) as unknown as T));
+    result.error !== null && (result.data === undefined || isPending(result.data))
+      ? (failed(result.error) as unknown as T)
+      : result.data;
   const failure = answer === undefined ? null : retryable(answer);
-  const settingUp = failure?.reason === "pending";
+  const settingUp = answer !== undefined && isPending(answer);
   const query: Query<T> =
     answer === undefined || settingUp || (failure !== null && result.isFetching)
       ? { status: "loading", settingUp }

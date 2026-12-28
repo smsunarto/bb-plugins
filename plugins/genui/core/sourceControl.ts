@@ -186,6 +186,12 @@ export function environmentPull(
   return { ok: false, message: `Source Control has no thread on ${branch}` };
 }
 
+/** Whether Source Control is still reading a thread's row, so a missing pull request isn't the answer yet. */
+export function statusPending(row: ThreadStatus | undefined): boolean {
+  if (row?.state === "change") return row.pullRequest === null && row.forge.state === "unread";
+  return row?.state === "pending";
+}
+
 /** Whether Source Control is still reading what `pull` says, so its words aren't the answer yet. */
 export function pullPending(pull: EnvironmentPull): boolean {
   return pull.ok

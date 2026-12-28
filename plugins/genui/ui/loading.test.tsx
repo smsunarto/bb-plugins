@@ -63,6 +63,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   observers.clear();
 });
@@ -226,6 +227,7 @@ describe("a question in a thread BB hasn't read yet", () => {
       "Go with B",
     ],
     ["a list", 'List([{title: "Ship it", action: Send("ship")}])', "Ship it"],
+    ["follow-ups", 'FollowUps(["Ship it?", "Wait?"])', "Ship it?"],
   ])("can't be answered through %s until it is known to be open", async (_name, code, control) => {
     const { container, readOutline } = block(code, { answered: null });
     const buttons = () =>
@@ -272,28 +274,38 @@ const VIEW = {
 
 describe("Changes, Commits, Threads and Plugins", () => {
   it.each([
-    ["Changes()", "project_changes", "Loading changes", 3],
-    ["Commits()", "project_commits", "Loading commits", 3],
+    ["Changes()", "project_changes", "Loading changes", 3, "h-8"],
+    ["Commits()", "project_commits", "Loading commits", 3, "h-9"],
     [
       'Threads(["thr_a", "thr_b", "thr_c", "thr_d", "thr_e"])',
       "project_threads",
       "Loading threads",
       5,
+      "h-14",
     ],
     [
       `Plugins([${[1, 2, 3, 4, 5, 6].map((id) => `{id: "p${id}", action: "reloaded"}`).join(", ")}])`,
       "project_plugins",
       "Loading plugins",
       6,
+      "h-14",
     ],
-  ])("%s holds the space of its header and of the rows it expects", (code, method, label, rows) => {
-    const { container } = block(code, { rpc: { [method]: held } });
-    expect(container.querySelector("header .animate-pulse")).not.toBeNull();
-    expect(waits(container, label)!.childElementCount).toBe(rows);
-    expect(
-      waits(container, label)!.querySelector('[class*="h-14"], [class*="h-9"], [class*="h-8"]'),
-    ).not.toBeNull();
-  });
+  ])(
+    "%s holds the space of its header and of the rows it expects",
+    (code, method, label, rows, height) => {
+      const { container } = block(code, { rpc: { [method]: held } });
+      expect(container.querySelector("header .animate-pulse")).not.toBeNull();
+      // Every row as tall as the panel's own rows, not some row of some height.
+      const placeholders = [...waits(container, label)!.children].map(
+        (row) => row.firstElementChild!,
+      );
+      expect(placeholders).toHaveLength(rows);
+      for (const row of placeholders) {
+        expect([...row.classList]).toContain(height);
+        expect(shimmer(row)).not.toBeNull();
+      }
+    },
+  );
 
   it("waits for a checkout BB is still creating, and then shows its files by itself", async () => {
     let ready = false;
@@ -336,6 +348,50 @@ describe("Changes, Commits, Threads and Plugins", () => {
     const again = block("Commits()", { ...options, rpc: { project_commits: held } });
     expect(again.container.textContent).not.toContain("offline");
     expect(waits(again.container, "Loading commits")).not.toBeNull();
+  });
+
+  /** Moves fake time on, with what it sets off. */
+  const pass = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+  const SETTING_UP = { ok: false, reason: "pending", message: "BB is still setting up" };
+
+  it("says so when a read fails while the checkout is set up, and asks no more until Retry", async () => {
+    vi.useFakeTimers();
+    let answer = (): unknown => SETTING_UP;
+    const project_changes = vi.fn(() => answer());
+    const { container, getByRole } = block("Changes()", { rpc: { project_changes } });
+    await pass(100);
+    expect(container.textContent).toContain("Setting up the checkout…");
+    answer = () => {
+      throw new Error("m1 is offline");
+    };
+    await pass(8_000);
+    expect(container.textContent).toContain("m1 is offline");
+    expect(container.textContent).not.toContain("Setting up");
+    expect(shimmer(container)).toBeNull();
+    const asked = project_changes.mock.calls.length;
+    await pass(60_000);
+    expect(project_changes).toHaveBeenCalledTimes(asked);
+    answer = held;
+    fireEvent.click(getByRole("button", { name: "Retry" }));
+    await pass(10);
+    expect(container.textContent).not.toContain("offline");
+    expect(waits(container, "Loading changes")).not.toBeNull();
+  });
+
+  it.each([
+    ["Changes()", "project_changes"],
+    ["Commits()", "project_commits"],
+  ])("%s asks for a checkout being set up only while it is on screen", async (code, method) => {
+    vi.useFakeTimers();
+    const read = vi.fn(() => SETTING_UP);
+    block(code, { rpc: { [method]: read } });
+    await pass(100);
+    for (const observer of observers) observer.appear(false);
+    await pass(60_000);
+    expect(read).toHaveBeenCalledTimes(1);
+    for (const observer of observers) observer.appear(true);
+    await pass(5_000);
+    expect(read).toHaveBeenCalledTimes(2);
   });
 
   it("shows an answer that asking again won't change at once, with no Retry", async () => {
@@ -423,8 +479,15 @@ describe("Environments", () => {
         uncommitted: { files: 0, additions: 0, deletions: 0, complete: true },
       },
     }) as EnvironmentDetail;
-  const card = (rpc: Options, life = "ready", thread?: string) =>
-    block("Environments()", {
+  const card = (
+    rpc: Options,
+    {
+      life = "ready",
+      thread,
+      code = "Environments()",
+    }: { life?: string; thread?: string; code?: string } = {},
+  ) =>
+    block(code, {
       ...(thread === undefined ? {} : { thread }),
       rpc: {
         project_environments: () => ({
@@ -469,12 +532,50 @@ describe("Environments", () => {
     expect(waits(failed.container, "Reading the pull request")).toBeNull();
   }, 12_000);
 
+  it("shimmers while a failed pull request is read again, though other rows are in", async () => {
+    const pending = { ok: false, pending: true, message: "Not read yet" };
+    let answer = (): unknown => {
+      throw new Error("no gh");
+    };
+    const { container, findByRole } = card(
+      {
+        project_environment: () => detail(pending),
+        // The block's own thread is read first and stays in the shared rows.
+        statusForThread: ({ keys }: { keys: string[] }) =>
+          keys.includes("thr_e1") ? answer() : { [keys[0]!]: { state: "none" } },
+      },
+      { code: 'Card("Work", [PullRequest(), Environments()])' },
+    );
+    const retry = await findByRole("button", { name: "PR unknown: retry" }, { timeout: 8000 });
+    answer = held;
+    fireEvent.click(retry);
+    await waitFor(() => expect(waits(container, "Reading the pull request")).not.toBeNull());
+    expect(container.textContent).not.toContain("PR unknown");
+  }, 12_000);
+
+  it("shows the pull request a thread's row names when another thread's can't be read", async () => {
+    const pending = { ok: false, pending: true, message: "Not read yet" };
+    const { findByText } = card(
+      {
+        project_environment: () => ({ ...detail(pending), threadIds: ["thr_e1", "thr_e2"] }),
+        statusForThread: ({ keys }: { keys: string[] }) => {
+          if (keys.includes("thr_e2")) throw new Error("no gh");
+          return {
+            thr_e1: { state: "change", key: "gh:1", branch: "feat", chips: [], sort: 3, ...PULL },
+          };
+        },
+      },
+      { code: 'Card("Work", [PullRequest(), Environments()])', thread: "thr_e1" },
+    );
+    await findByText("#7", {}, { timeout: 8000 });
+  }, 12_000);
+
   it("shimmers for a worktree BB is still creating and doesn't read it", async () => {
     const project_environment = vi.fn(() => ({
       ...detail(null),
       checkout: { ok: false, reason: "not-git", message: "Not a git checkout", path: null },
     }));
-    const { container, findByText } = card({ project_environment }, "creating");
+    const { container, findByText } = card({ project_environment }, { life: "creating" });
     await findByText("feat");
     await act(async () => {});
     expect(container.textContent).not.toContain("Not a git checkout");
@@ -487,12 +588,12 @@ describe("Environments", () => {
       ...detail(null),
       checkout: { ok: false, reason: "unavailable", message: "m1 is offline", path: null },
     });
-    const first = card({ project_environment: offline }, "ready", "thr_env_back");
+    const first = card({ project_environment: offline }, { thread: "thr_env_back" });
     await first.findByText("m1 is offline");
     first.lifecycle.unmount();
     await new Promise((resolve) => setTimeout(resolve, 5));
     const project_environment = vi.fn(held);
-    const again = card({ project_environment }, "ready", "thr_env_back");
+    const again = card({ project_environment }, { thread: "thr_env_back" });
     await waitFor(() => expect(project_environment).toHaveBeenCalled());
     expect(again.container.textContent).not.toContain("offline");
     expect(waits(again.container, "Reading git status")).not.toBeNull();
@@ -588,6 +689,18 @@ describe("a retired PullRequest", () => {
     await waitFor(() => expect(container.textContent).toContain("#7 Fix"));
   });
 
+  it("shimmers while GitHub hasn't been read for its branch", async () => {
+    const unread = { ...ROW, pullRequest: null, forge: { state: "unread" } };
+    const { container, thread } = block("PullRequest()", {
+      thread: "thr_unread",
+      rpc: { statusForThread: () => ({ thr_unread: unread }) },
+    });
+    expect(thread).toBe("thr_unread");
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
+    expect(container.textContent).not.toContain("Source Control card");
+    expect(waits(container, "Loading the pull request")).not.toBeNull();
+  });
+
   it("holds the place of a named one's state", () => {
     const { container } = block('PullRequest(["acme/app#7"])', { rpc: { statusForThread: held } });
     expect(container.textContent).toContain("acme/app#7");
@@ -611,10 +724,12 @@ describe("an app that uses a library", () => {
     expect(placeholder.style.height).toBe("480px");
   });
 
+  // workaround:genui/split-pane-width begin
   it("is as wide as its column where bb gives a wide block no width, as in a split pane", () => {
     const { container } = block("<p>Hi</p>", { language: "app" });
     expect(container.querySelector('[class~="[--md-wide-block-max:100%]"]')).not.toBeNull();
   });
+  // workaround:genui/split-pane-width end
 });
 
 /** Holds one answer back until the test gives it. */
@@ -681,6 +796,25 @@ describe("Map", () => {
     await waitFor(() => expect(waits(container, "Loading the map")).toBeNull());
   });
 
+  it.each([
+    ["on land", 13.5, 20.5],
+    ["past the date line", 14.5, 179.999],
+  ])(
+    "stops shimmering, and asks for each tile once, when tiles %s fail",
+    async (_where, lat, lng) => {
+      measured(600, 300);
+      const web_tile = vi.fn((_tile: object) => ({ ok: false, error: "no tile" }));
+      const { container } = block(`Map([{name: "Edge", lat: ${lat}, lng: ${lng}}])`, {
+        rpc: { web_tile },
+      });
+      await waitFor(() => expect(web_tile).toHaveBeenCalled());
+      await waitFor(() => expect(waits(container, "Loading the map")).toBeNull());
+      await act(async () => new Promise((resolve) => setTimeout(resolve, 50)));
+      const asked = web_tile.mock.calls.map(([tile]) => JSON.stringify(tile));
+      expect(new Set(asked).size).toBe(asked.length);
+    },
+  );
+
   it("is one line from the start with web lookups off", () => {
     measured(600, 300);
     const { container } = block('Map([{name: "Here", lat: 11.5, lng: 21.5}])', {
@@ -699,7 +833,8 @@ describe("Map", () => {
     await waitFor(() => expect(waits(container, "Loading a photo of Tower")).not.toBeNull());
     const [photo, credit] = waits(container, "Loading a photo of Tower")!.children;
     expect(photo!.className).toContain("aspect-[16/9]");
-    expect(credit!.querySelector(".animate-pulse") ?? credit).not.toBeNull();
+    expect([...credit!.classList]).toEqual(expect.arrayContaining(["h-4", "max-md:h-11"]));
+    expect(shimmer(credit!)).not.toBeNull();
   });
 });
 
@@ -748,6 +883,18 @@ describe("Diagram", () => {
     expect(
       [...container.querySelectorAll("button")].map((button) => button.textContent),
     ).not.toContain("n1");
+  });
+});
+
+describe("markdown in a table cell, a value and a note", () => {
+  it.each([
+    'Table(["Note"], [["a **bold** word"]])',
+    'KeyValue({Note: "a **bold** word"})',
+    'Status([{name: "API", status: "ok", note: "a **bold** word"}])',
+  ])("keeps its space until bb's Markdown is in: %s", (code) => {
+    const { container } = block(code);
+    const placeholder = container.querySelector('[data-prose="a **bold** word"]');
+    expect(placeholder?.classList).toContain("animate-pulse");
   });
 });
 

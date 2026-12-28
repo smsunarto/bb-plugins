@@ -243,7 +243,11 @@ export function Entity({ props }: { props: Props }) {
                 alt=""
                 decoding="async"
                 referrerPolicy="no-referrer"
-                onLoad={() => settle(true)}
+                onLoad={(event) => {
+                  settle(true);
+                  const size = decodedSize(event.currentTarget);
+                  if (size !== null && pictureRef.kind === "load") loadImage?.rememberSize(pictureRef.src, size);
+                }}
                 onError={() => settle(false)}
                 // Opacity inline, never a toggled class: BB's image preview rewrites an <img>'s class from a stale copy.
                 style={{ opacity: shown ? 1 : 0 }}

@@ -5,7 +5,7 @@
 // a few at a time (project_environment). A row opens its newest thread in BB,
 // each thread line its own thread. Read-only: nothing here changes a checkout.
 // It polls, with backoff, only while visible and while a thread runs.
-import { useCallback, useEffect, useMemo, useReducer, useRef, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from "react";
 import { experimental_useRpcKeyedQuery as useRpcKeyedQuery, UrlLink, useBbNavigate, useRpc } from "@get-bb/plugin-sdk/app";
 import { Icon } from "@bb-plugins/ui/icon";
 import { cn } from "@/lib/utils";
@@ -57,7 +57,7 @@ import {
   useVisible,
 } from "./kit";
 import { LiveDot, statusTone } from "./threads";
-import { Button } from "@bb-plugins/ui/button";
+import { Button, CompactButton } from "@bb-plugins/ui/button";
 import { Badge } from "@bb-plugins/ui/badge";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
 
@@ -576,17 +576,13 @@ function Facts({
 
 function FactLine({ icon, tone = "neutral", title, onRetry, children }: { icon: string; tone?: Tone; title?: string; onRetry?: () => void; children: ReactNode }) {
   return (
-    <span title={title} className={cn("flex min-h-5 min-w-0 items-start gap-1 text-[11.5px] leading-5", tone === "neutral" ? "text-muted-foreground" : TONE_TEXT[tone])}>
-      <Icon name={icon} aria-hidden className="mt-[3px] size-3.5 shrink-0" />
+    <span title={title} className={cn("flex min-h-5 min-w-0 gap-1 text-[11.5px] leading-5", onRetry === undefined ? "items-start" : "items-center", tone === "neutral" ? "text-muted-foreground" : TONE_TEXT[tone])}>
+      <Icon name={icon} aria-hidden className={cn("size-3.5 shrink-0", onRetry === undefined && "mt-[3px]")} />
       <span className="min-w-0 [overflow-wrap:anywhere]">{children}</span>
       {onRetry === undefined ? null : (
-        <button
-          type="button"
-          onClick={onRetry}
-          className={cn("-my-3 ml-1 shrink-0 cursor-pointer rounded-sm py-3 font-medium text-foreground underline-offset-2 hover:underline max-md:min-w-11 pointer-coarse:min-w-11", FOCUS_RING)}
-        >
+        <CompactButton variant="ghost" size="sm" onClick={onRetry} className="shrink-0 max-md:min-h-11 pointer-coarse:min-h-11">
           Retry
-        </button>
+        </CompactButton>
       )}
     </span>
   );
@@ -639,19 +635,39 @@ const STATUS_TONE: Record<StatusTone, Tone> = { neutral: "neutral", warning: "wa
  * replaces the one the detail carried. Says when the pull request was read,
  * when the row tells.
  */
-function PullFact({ pull, threadIds, branch }: { pull: EnvironmentPull; threadIds: readonly string[]; branch: string | null }) {
+/**
+ * Source Control's rows for threads. `reading`: some are on their way, or the
+ * read that failed runs again. bb asks only once the component is on the
+ * page, so its first frame waits too.
+ */
+export function useThreadStatuses(threadIds: readonly string[], enabled: boolean) {
   const rows = useRpcKeyedQuery({
     pluginId: SOURCE_CONTROL_PLUGIN_ID,
     contract: sourceControlContract,
     method: "statusForThread",
     keys: threadIds,
-    enabled: threadIds.length > 0 && branch !== null,
+    enabled: enabled && threadIds.length > 0,
   });
+  const [asked, setAsked] = useState(false);
+  useEffect(() => setAsked(true), []);
+  const missing = threadIds.some((id) => !Object.hasOwn(rows.data ?? {}, id));
+  return {
+    statuses: parseThreadStatuses(rows.data),
+    error: rows.error,
+    refetch: rows.refetch,
+    reading: enabled && (rows.isLoading || (missing && !asked) || (rows.error !== null && rows.isFetching)),
+  };
+}
+
+function PullFact({ pull, threadIds, branch }: { pull: EnvironmentPull; threadIds: readonly string[]; branch: string | null }) {
+  const rows = useThreadStatuses(threadIds, branch !== null);
   const now = useNow();
-  // The detail's answer stands until every live row is in and settled.
-  const live = branch === null || threadIds.some((id) => rows.data?.[id] === undefined) ? null : environmentPull(threadIds, parseThreadStatuses(rows.data), branch);
-  const shown = live !== null && (!pullPending(live) || !pull.ok) ? live : pull;
-  if (rows.error === null && (pullPending(shown) || (!shown.ok && rows.isLoading))) {
+  const live = branch === null ? null : environmentPull(threadIds, rows.statuses, branch);
+  const says = (answer: EnvironmentPull) => answer.ok && !pullPending(answer);
+  // The live rows' answer, a missing pull request only once they are all in; else the one that came with the detail.
+  const liveSays = live?.ok === true && says(live) && (live.pullRequest !== null || !rows.reading);
+  const shown = live !== null && (liveSays || !says(pull)) ? live : pull;
+  if (!says(shown) && (rows.reading || (rows.error === null && pullPending(shown)))) {
     return (
       <span role="status" aria-label="Reading the pull request" className="flex h-5 items-center">
         <Skeleton className="h-2 w-20 rounded-sm motion-reduce:animate-none" />

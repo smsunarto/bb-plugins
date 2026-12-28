@@ -70,7 +70,12 @@ function StoredUi({
     return source === undefined ? { status: "loading" } : { status: "ready", source };
   });
   useEffect(() => {
-    if (SOURCES.has(id)) return;
+    // Another copy of it may have read it since this one rendered.
+    const known = SOURCES.get(id);
+    if (known !== undefined) {
+      setLoad((previous) => (previous.status === "ready" ? previous : { status: "ready", source: known }));
+      return;
+    }
     let live = true;
     rpc.call("get_ui", { id }).then(
       ({ source }) => {

@@ -134,6 +134,7 @@ function renderedBlocks() {
   beforeEach(() => {
     settings.set({ animations: false });
     vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+    vi.stubGlobal("IntersectionObserver", class { observe() {} unobserve() {} disconnect() {} });
     Object.defineProperty(Element.prototype, "animate", { configurable: true, value: () => ({ cancel() {}, finished: Promise.resolve() }) });
   });
   afterEach(() => {

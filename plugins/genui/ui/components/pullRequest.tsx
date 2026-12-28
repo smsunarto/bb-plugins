@@ -4,22 +4,20 @@
 // read from its `statusForThread` row (watched, so Source Control reads it
 // again when it hasn't lately). Other refs stay plain links: Source Control
 // knows pull requests by thread, not by number.
-import { experimental_useRpcKeyedQuery as useRpcKeyedQuery, UrlLink } from "@get-bb/plugin-sdk/app";
+import { UrlLink } from "@get-bb/plugin-sdk/app";
 import { Icon } from "@bb-plugins/ui/icon";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { cn } from "@/lib/utils";
 import { PR_STATE_LABEL } from "../../core/project";
 import {
   parsePullRequestRef,
-  parseThreadStatuses,
   samePullRequest,
-  SOURCE_CONTROL_PLUGIN_ID,
+  statusPending,
   type ThreadPullRequest,
 } from "../../core/sourceControl";
 import type { PropsOf } from "../../core/types";
-import { sourceControlContract } from "../../source-control-contract";
 import { useUiRuntime } from "../runtime";
-import { STATE_ICON, STATE_TEXT } from "./environments";
+import { STATE_ICON, STATE_TEXT, useThreadStatuses } from "./environments";
 import { CAPTION, FOCUS_RING } from "./inputs";
 
 interface Item {
@@ -31,15 +29,9 @@ interface Item {
 
 export function PullRequest({ props }: { props: PropsOf<"PullRequest"> }) {
   const { threadId } = useUiRuntime();
-  const rows = useRpcKeyedQuery({
-    pluginId: SOURCE_CONTROL_PLUGIN_ID,
-    contract: sourceControlContract,
-    method: "statusForThread",
-    keys: threadId === null ? [] : [threadId],
-    enabled: threadId !== null,
-  });
-  const row = threadId === null || rows.data === undefined ? undefined : parseThreadStatuses(rows.data)[threadId];
-  const waits = rows.error === null && (rows.isLoading || row?.state === "pending");
+  const rows = useThreadStatuses(threadId === null ? [] : [threadId], threadId !== null);
+  const row = threadId === null ? undefined : rows.statuses[threadId];
+  const waits = rows.reading || (rows.error === null && statusPending(row));
   const own = row?.state === "change" && row.pullRequest !== null ? { pullRequest: row.pullRequest, line: row.line } : null;
   const refs = (props.refs ?? []).filter((ref): ref is string => typeof ref === "string");
   const items: Item[] = refs.map((text) => {

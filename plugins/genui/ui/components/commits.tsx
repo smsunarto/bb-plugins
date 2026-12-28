@@ -13,7 +13,7 @@ import { CommitChanges } from "./changes";
 import { ErrorLine } from "./display";
 import { FOCUS_RING } from "./inputs";
 import { RISE, SMOOTH_HEIGHT_CLASS, useEntrance, useSmoothHeight } from "./motion";
-import { EXACT_TIME, FailureLine, Freshness, FreshnessPlaceholder, LoadingRows, NeedsThread, Panel, QuietLine, ShowAll, useNow, useProjectQuery } from "./kit";
+import { EXACT_TIME, FailureLine, Freshness, FreshnessPlaceholder, LoadingRows, NeedsThread, Panel, QuietLine, ShowAll, useNow, useProjectQuery, useVisible } from "./kit";
 
 /** Commits listed before "Show all" when no limit is given. */
 const COLLAPSED_COMMITS = 10;
@@ -36,42 +36,47 @@ export function Commits({ props }: { props: Props }) {
 
 function CommitsPanel({ threadId, blockKey, limit }: { threadId: string; blockKey: string | null; limit: number | null }) {
   const rpc = useRpc<typeof rpcContract>();
-  const { query, refresh, retry } = useProjectQuery<CommitsResult>(`commits\0${threadId}\0${blockKey ?? ""}`, (refresh) =>
-    rpc.call("project_commits", { threadId, blockKey, refresh }),
+  const [ref, visible] = useVisible<HTMLDivElement>();
+  const { query, refresh, retry } = useProjectQuery<CommitsResult>(
+    `commits\0${threadId}\0${blockKey ?? ""}`,
+    (refresh) => rpc.call("project_commits", { threadId, blockKey, refresh }),
+    { visible },
   );
   const now = useNow();
   const answer = query.status === "ready" ? query.answer : null;
   const view = answer?.ok ? answer : null;
   return (
-    <Panel
-      label="Commits"
-      header={
-        <>
-          <span className="flex min-w-0 max-w-full items-center gap-1">
-            <Icon name="GitBranch" aria-hidden className="size-3.5 shrink-0" />
-            {view === null ? (
-              <span className="font-medium text-foreground">Commits</span>
-            ) : (
-              <span className="min-w-0 truncate font-mono text-[11.5px] font-medium text-foreground" title={view.branch ?? undefined}>
-                {view.branch ?? (view.head === null ? "detached HEAD" : `detached ${view.head}`)}
-              </span>
+    <div ref={ref} className="min-w-0">
+      <Panel
+        label="Commits"
+        header={
+          <>
+            <span className="flex min-w-0 max-w-full items-center gap-1">
+              <Icon name="GitBranch" aria-hidden className="size-3.5 shrink-0" />
+              {view === null ? (
+                <span className="font-medium text-foreground">Commits</span>
+              ) : (
+                <span className="min-w-0 truncate font-mono text-[11.5px] font-medium text-foreground" title={view.branch ?? undefined}>
+                  {view.branch ?? (view.head === null ? "detached HEAD" : `detached ${view.head}`)}
+                </span>
+              )}
+            </span>
+            {view === null || view.onBase || view.ahead === null ? null : <Divergence view={view} />}
+            {query.status === "loading" ? <FreshnessPlaceholder settingUp={query.settingUp} /> : view === null ? null : (
+              <Freshness at={view.takenAt} stored={view.stored} refreshing={query.refreshing} onRefresh={refresh} now={now} />
             )}
-          </span>
-          {view === null || view.onBase || view.ahead === null ? null : <Divergence view={view} />}
-          {query.status === "loading" ? <FreshnessPlaceholder settingUp={query.settingUp} /> : view === null ? null : (
-            <Freshness at={view.takenAt} stored={view.stored} refreshing={query.refreshing} onRefresh={refresh} now={now} />
-          )}
-        </>
-      }
-    >
-      {answer === null ? (
-        <LoadingRows label="Loading commits" row="commit" />
-      ) : !answer.ok ? (
-        <FailureLine failure={answer} onRetry={retry} />
-      ) : (
-        <CommitList threadId={threadId} view={answer} limit={limit} now={now} />
-      )}
-    </Panel>
+          </>
+        }
+      >
+        {answer === null ? (
+          <LoadingRows label="Loading commits" row="commit" />
+        ) : !answer.ok ? (
+          <FailureLine failure={answer} onRetry={retry} />
+        ) : (
+          <CommitList threadId={threadId} view={answer} limit={limit} now={now} />
+        )}
+      </Panel>
+    </div>
   );
 }
 

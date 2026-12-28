@@ -22,7 +22,7 @@ import { actionIntent, sendEffect, type SendEffect } from "./action-logic";
 import { cardOptions, followUpPrompts, sameColor, swatchColors, togglePick, type CardOption } from "../../core/choose-logic";
 import { CheckMark, ErrorLine } from "./display";
 import { FieldValidationMessage, useFieldValidation } from "./fieldValidation";
-import { ActionHint, CAPTION, InMessageLine, SentLine, useClosedChoices } from "./inputs";
+import { ActionHint, AnswerControls, CAPTION, InMessageLine, SentLine, useClosedChoices } from "./inputs";
 import { useImageUrl, type ImageState } from "./media";
 import { reducedMotion, RISE, useEntrance } from "./motion";
 import { useGroupPicture, ViewerGroup } from "./viewer";
@@ -428,7 +428,7 @@ function SwatchChip({
 export function FollowUps({ props }: { props: Props }) {
   const { staged, sent, target, stage } = useAnswers();
   const question = useContext(NodeKeyContext);
-  const { closed, gone } = useClosedChoices(question);
+  const { closed, gone, waits } = useClosedChoices(question);
   const prompts = followUpPrompts(props.prompts);
   const answered = sentFor(sent, question, (text) => prompts.includes(text));
   if (gone) return answered === null ? null : <SentLine text={answered.text} />;
@@ -436,24 +436,26 @@ export function FollowUps({ props }: { props: Props }) {
   const picked = staged.get(question)?.selection ?? null;
   return (
     <div data-genui-question={question} className="flex min-w-0 flex-col gap-2">
-      <ul
-        aria-label="Suggested follow-ups"
-        inert={closed}
-        className={cn(
-          "m-0 flex min-w-0 list-none flex-col p-0 transition-opacity duration-200 ease-out motion-reduce:transition-none",
-          closed && "opacity-0",
-        )}
-      >
-        {prompts.map((prompt) => (
-          <FollowUpRow
-            key={prompt}
-            prompt={prompt}
-            pressed={picked === prompt}
-            effect={sendEffect(target, !closed, picked === prompt)}
-            onPick={() => void stage(question, picked === prompt ? null : { text: prompt, selection: prompt })}
-          />
-        ))}
-      </ul>
+      <AnswerControls waits={waits} className="flex-1">
+        <ul
+          aria-label="Suggested follow-ups"
+          inert={closed}
+          className={cn(
+            "m-0 flex min-w-0 flex-1 list-none flex-col p-0 transition-opacity duration-200 ease-out motion-reduce:transition-none",
+            closed && "opacity-0",
+          )}
+        >
+          {prompts.map((prompt) => (
+            <FollowUpRow
+              key={prompt}
+              prompt={prompt}
+              pressed={picked === prompt}
+              effect={sendEffect(target, !closed, picked === prompt)}
+              onPick={() => void stage(question, picked === prompt ? null : { text: prompt, selection: prompt })}
+            />
+          ))}
+        </ul>
+      </AnswerControls>
       {picked !== null && !closed ? <InMessageLine /> : null}
     </div>
   );

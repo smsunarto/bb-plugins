@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 // What each surface GenUI registers shows before bb has answered anything.
-import { act } from "@testing-library/react";
+import { useLayoutEffect, useState, type FunctionComponent } from "react";
+import { act, waitFor } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { mountUnanswered } from "@bb-plugins/testing/unanswered";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
@@ -95,6 +96,37 @@ it("a stored UI holds the height it had, and is there at once the next time", as
   );
   slots.push(again);
   expect(again.container.textContent).toContain("18.2k");
+  expect(get_ui).toHaveBeenCalledTimes(1);
+});
+
+it("a copy of a stored UI shows it when the first copy reads it as the second appears", async () => {
+  const Directive = app.messageDirectives[0]!.component as unknown as FunctionComponent<object>;
+  let answer!: (ui: { source: string }) => void;
+  const get_ui = vi.fn(() => new Promise<{ source: string }>((resolve) => (answer = resolve)));
+  // The answer lands after the second copy rendered and before its effects run.
+  function Copies(props: object) {
+    const [second, setSecond] = useState(false);
+    useLayoutEffect(() => {
+      if (second) answer({ source: 'Metric("Requests", "18.2k")' });
+    }, [second]);
+    return (
+      <>
+        <button type="button" onClick={() => setTimeout(() => setSecond(true))}>
+          Show another
+        </button>
+        <Directive {...props} />
+        {second ? <Directive {...props} /> : null}
+      </>
+    );
+  }
+  const slot = await unanswered(
+    { component: Copies },
+    { attributes: { id: "storedui03" }, source: "", message, openWorkspaceFile: null },
+    { rpc: { get_ui } },
+  );
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", false);
+  slot.container.querySelector("button")!.click();
+  await waitFor(() => expect(slot.container.textContent!.match(/18\.2k/g)).toHaveLength(2));
   expect(get_ui).toHaveBeenCalledTimes(1);
 });
 

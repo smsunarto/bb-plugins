@@ -1,5 +1,4 @@
 import { useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { Markdown } from "@get-bb/plugin-sdk/app";
 import { toast } from "sonner";
 import type { Value } from "../../core/types";
 import { Icon as HostIcon } from "@bb-plugins/ui/icon";
@@ -95,7 +94,7 @@ function PairValue({ value }: { value: Value }): ReactNode {
   if (typeof value === "object") return JSON.stringify(value);
   if (typeof value === "number") return <span className="tabular-nums">{String(value)}</span>;
   if (typeof value === "string" && INLINE_MARKDOWN.test(value)) {
-    return <Markdown content={value} className="text-sm [&_p]:m-0" />;
+    return <Prose content={value} className="text-sm [&_p]:m-0" />;
   }
   return String(value);
 }

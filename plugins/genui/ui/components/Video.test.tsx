@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act } from "react";
+import { waitFor } from "@testing-library/react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { UiRuntimeContext, type UiRuntime, type VideoUrl } from "../runtime";
@@ -46,12 +47,14 @@ beforeEach(() => {
   root = createRoot(container);
 });
 afterEach(() => {
+  plugin.id = "genui-test";
   act(() => root.unmount());
   container.remove();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
-async function render(src: string) {
+/** Shows a video, as it is right after its first effects. */
+async function mount(src: string) {
   await act(async () =>
     root.render(
       <UiRuntimeContext value={runtime}>
@@ -59,14 +62,16 @@ async function render(src: string) {
       </UiRuntimeContext>,
     ),
   );
+}
+/** Shows a video and waits until it has loaded. */
+async function render(src: string) {
+  await mount(src);
   await playerSettled();
 }
 const loading = () => container.querySelector('[role="status"][aria-label="Loading video"]');
-/** The player's own file can't load here, which is known a few ticks after a video mounts. */
-async function playerSettled() {
-  for (let tick = 0; tick < 20 && loading() !== null; tick++)
-    await act(async () => new Promise((resolve) => setTimeout(resolve, 5)));
-}
+/** Waits until the video, or why it can't play, stands in place of the shimmer. */
+const playerSettled = () => waitFor(() => expect(loading()).toBeNull(), { timeout: 10_000 });
+
 it("keeps native controls when enhancement fails and never autoplays", async () => {
   await render("a.mp4");
   const video = container.querySelector("video")!;
@@ -95,7 +100,7 @@ it("ignores a late load after replacement", async () => {
         finish = resolve;
       }),
   );
-  await render("slow.mp4");
+  await mount("slow.mp4");
   await render("ready.mp4");
   await act(async () => finish(bytes));
   expect(revoke).toHaveBeenCalledWith("blob:first");
@@ -296,11 +301,10 @@ it("shimmers, and keeps the poster button's row, until the video and bb's player
 
 it("shows no browser controls while bb's player may still load", async () => {
   plugin.id = "genui-slow";
-  await render("a.mp4");
+  await mount("a.mp4");
   expect(player()).toBeNull();
   expect(loading()).not.toBeNull();
   await act(async () => plugin.settled());
   await playerSettled();
   expect(player().controls).toBe(true);
-  plugin.id = "genui-test";
 });

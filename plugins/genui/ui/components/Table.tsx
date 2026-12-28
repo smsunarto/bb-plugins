@@ -1,5 +1,4 @@
 import type { ReactNode } from "react";
-import { Markdown } from "@get-bb/plugin-sdk/app";
 import type { Value } from "../../core/types";
 import {
   Table as TableView,
@@ -13,6 +12,7 @@ import { cn } from "@/lib/utils";
 import { RenderNode } from "../render";
 import { InTableContext } from "../runtime";
 import { isNode, list, type Props } from "../values";
+import { Prose } from "./display";
 import { RISE, useEntrance } from "./motion";
 
 /** Models write `**bold**`, `code` and links in cells as they would in a markdown table. */
@@ -32,7 +32,7 @@ function Cell({ value }: { value: Value }): ReactNode {
   }
   if (typeof value === "object") return JSON.stringify(value);
   if (typeof value === "string" && INLINE_MARKDOWN.test(value)) {
-    return <Markdown content={value} className="text-sm [&_p]:m-0" />;
+    return <Prose content={value} className="text-sm [&_p]:m-0" />;
   }
   return String(value);
 }
