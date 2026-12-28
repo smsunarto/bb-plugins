@@ -2223,7 +2223,7 @@ test("a leftover GitButler branch saved from an earlier visit is not painted whi
     "source-control:snapshot:v1",
     JSON.stringify({ "thread-a": { row: saved, savedAt: Date.now() } }),
   );
-  const reason = "This thread's checkout is still on an old GitButler branch.";
+  const reason = "This checkout is on an old GitButler branch.";
   const read = deferred<ThreadChange>();
   const slot = renderSlot(
     tab,

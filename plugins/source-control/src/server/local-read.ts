@@ -38,7 +38,7 @@ export function goneReason(found: CheckoutSeen | null, placement: Placement): st
   const where = `${placement.path} on ${placement.hostName}`;
   if (found === "not-git") return `No git repository bb can read at ${where}.`;
   if (found === "detached") return `${where} has no branch checked out.`;
-  if (found === "gitbutler") return `${where} is still on an old GitButler branch.`;
+  if (found === "gitbutler") return `${where} is on an old GitButler branch.`;
   return null;
 }
 
@@ -46,7 +46,7 @@ export function goneReason(found: CheckoutSeen | null, placement: Placement): st
 const THREAD_GONE_REASON: Record<Exclude<CheckoutSeen, "read">, string> = {
   "not-git": "This thread's checkout is not a git repository.",
   detached: "This thread's checkout has no branch checked out.",
-  gitbutler: "This thread's checkout is still on an old GitButler branch.",
+  gitbutler: "This checkout is on an old GitButler branch.",
 };
 
 type HostAnswer = Extract<Awaited<ReturnType<HostCalls["workspace"]>>, { ok: true }>["value"];

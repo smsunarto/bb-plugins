@@ -8099,7 +8099,7 @@ test("a leftover GitButler branch is no thread's work: every surface leaves it o
     stacks: [{ key: name, branches: [branch({ name }), branch({ name: "scott/below" })] }],
   });
   await refresh(harness, "thread-a", "thread-a2");
-  const reason = "This thread's checkout is still on an old GitButler branch.";
+  const reason = "This checkout is on an old GitButler branch.";
   // The tab, the header button and the composer strip all draw this row.
   expect(await read("thread-a")).toEqual({ state: "none", reason });
   expect(await read("thread-a2")).toEqual({ state: "none", reason });
