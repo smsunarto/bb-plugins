@@ -82,6 +82,9 @@ test("a page opened after its rows moved draws the new ones in its first frame, 
 });
 
 test("an opened list draws rows already read in its first pass, with none thrown away", async () => {
+  const inbox = vi.fn(({ keys }: { keys: readonly string[] }) =>
+    mapKeys(keys, makeSourceRows([row("a", "First ask")])),
+  );
   const slot = renderSourceControl(
     Window,
     {},
@@ -89,10 +92,11 @@ test("an opened list draws rows already read in its first pass, with none thrown
       // Held, as its answer would draw the list again.
       reviewPageOpen: () => new Promise(() => {}),
       pageSources: () => ({ hosts: [], accounts: [{ login: "mira", active: true }] }),
-      inbox: ({ keys }) => mapKeys(keys, makeSourceRows([row("a", "First ask")])),
+      inbox,
     },
   );
   const toggle = slot.getByRole("button", { name: "Toggle" });
+  await vi.waitFor(() => expect(inbox).toHaveBeenCalled(), 10_000);
   await new Promise((resolve) => setTimeout(resolve, 50));
   passes.length = 0;
   fireEvent.click(toggle);
