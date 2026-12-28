@@ -26,7 +26,13 @@ import { sourceControlContract } from "../../contract/rpc.ts";
 import { cx, plural } from "../format.ts";
 import { useChangeReview } from "../review-data.ts";
 import { SurfaceActive, useSurfaceActive } from "../surface-active.ts";
-import { Hint, REVIEW_TARGET, SourceControlTooltips } from "../ui.tsx";
+import {
+  Hint,
+  RetryButton,
+  REVIEW_TARGET,
+  SECTION_LABEL_CLASS,
+  SourceControlTooltips,
+} from "../ui.tsx";
 import { useOpenAsk } from "./ask-panel.tsx";
 import { useGo, type Go } from "./hooks.ts";
 import { BotIcon, Chevron } from "./icons.tsx";
@@ -103,7 +109,7 @@ export function ReviewSignals({
     ...signals.map((signal) => signal.label),
     ...(items > 0 ? [plural(items, "open item")] : []),
   ].join(" · ");
-  const action = `${fold?.open ? "Hide" : "Show"} checks and review`;
+  const action = fold ? `${fold.open ? "Hide" : "Show"} checks and review` : "Checks and review";
   return (
     <Hint label={told ? `${action} · ${told}` : action}>
       <Button
@@ -178,6 +184,35 @@ function Conversation({ changeKey, onOpen }: { changeKey: ChangeKey; onOpen?: ()
   );
 }
 
+/** Signals the checks and the review below already list; the rest have nowhere else to be read. */
+const LISTED = new Set(["failed", "running", "changes"]);
+
+/**
+ * What holds the Change back besides its checks and review: a conflict, or
+ * work the remote lacks. The header names each where it has room, and only
+ * counts them where it does not.
+ */
+function BranchSection({ detail }: { detail: Ready }) {
+  const signals = signalsOf(detail).filter((signal) => !LISTED.has(signal.id));
+  if (signals.length === 0) return null;
+  return (
+    <section className="flex flex-col gap-1" aria-label="Branch" data-testid="sc-details-branch">
+      <h2 className={cx(SECTION_LABEL_CLASS, "pb-2")}>Branch</h2>
+      <ul className="m-0 flex list-none flex-col p-0">
+        {signals.map((signal) => (
+          <li
+            key={signal.id}
+            title={signal.label}
+            className={cx("min-w-0 truncate px-2 py-1 text-[13px] leading-5", TONE[signal.tone])}
+          >
+            {signal.label}
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
 export function ChangeDetails({
   detail,
   summary,
@@ -196,6 +231,7 @@ export function ChangeDetails({
   const { row } = detail;
   return (
     <>
+      <BranchSection detail={detail} />
       <RailSections detail={detail} summary={summary} go={go} onOverview={onOverview} />
       <ReviewSection
         changeKey={row.key}
@@ -246,7 +282,10 @@ function TabDetails({ changeKey }: { changeKey: ChangeKey }) {
   const panel = useAppPanel();
   if (!detail || detail.state === "pending")
     return query.error ? (
-      <Note>Couldn't read this change. {query.error.message}</Note>
+      <Note>
+        Couldn't read this change. {query.error.message}{" "}
+        <RetryButton onClick={() => void query.refetch()} pending={false} />
+      </Note>
     ) : (
       <div aria-busy="true" aria-label="Reading this change" className="flex flex-col gap-2">
         <Skeleton className="h-3 w-24" />

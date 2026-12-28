@@ -31,7 +31,7 @@ export function CopyBranch({ branch, className }: { branch: string; className?: 
         data-testid="sc-copy-branch"
         onClick={() => void copyValue(branch, "branch name")}
         className={cx(
-          "m-0 cursor-pointer truncate rounded-sm border-0 bg-transparent p-0 text-start outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:min-h-11",
+          "m-0 cursor-pointer truncate rounded-sm border-0 bg-transparent p-0 text-start outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:min-h-11",
           className,
         )}
       >

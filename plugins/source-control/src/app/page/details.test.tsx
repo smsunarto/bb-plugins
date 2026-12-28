@@ -177,10 +177,17 @@ test("with the sidebar closed the header still says what holds the Change back, 
   const signals = await slot.findByTestId("sc-review-signals");
   await waitFor(() =>
     expect(signals.getAttribute("aria-label")).toBe(
-      "Show checks and review: Conflicts with main · 2 checks failed · Changes requested · " +
+      "Checks and review: Conflicts with main · 2 checks failed · Changes requested · " +
         "1 check running · 2 uncommitted · Unpushed commits · 1 open item",
     ),
   );
+  // Where the header has room for one word of it, the tab still lists what nothing else does.
+  const branch = await slot.findByTestId("sc-details-branch");
+  expect(
+    within(branch)
+      .getAllByRole("listitem")
+      .map((line) => line.textContent),
+  ).toEqual(["Conflicts with main", "2 uncommitted", "Unpushed commits"]);
   fireEvent.click(signals);
   expect(slot.experimental_panelCalls).toEqual([
     { method: "openTab", options: { tab: DETAILS_TAB } },

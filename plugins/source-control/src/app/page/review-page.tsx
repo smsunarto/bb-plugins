@@ -309,7 +309,7 @@ function BranchMetadata({ detail }: { detail: Ready }) {
       {titleIsBranch ? null : (
         <>
           {page ? null : <span aria-hidden>·</span>}
-          <CopyBranch branch={row.branch} className="font-mono text-foreground" />
+          <CopyBranch branch={row.branch} className="font-mono" />
         </>
       )}
       {row.baseRef ? (
