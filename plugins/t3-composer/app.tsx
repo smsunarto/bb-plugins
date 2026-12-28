@@ -38,8 +38,8 @@ function ComposerSettings() {
   const changed = useContext(PopupSelection);
   const selection = composer.selection;
   useLayoutEffect(() => {
-    if (selection) changed?.(selection);
-  }, [selection, changed]);
+    if (selection) changed?.(composer, selection);
+  }, [composer, selection, changed]);
   const popup = useContext(PopupDraftContext);
   const { draft } = composer;
   useLayoutEffect(() => {

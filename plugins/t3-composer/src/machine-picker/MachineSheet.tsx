@@ -19,6 +19,7 @@ import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { cn } from "@/lib/utils";
 import { usePickerComposer } from "../composer-handle";
 import { applySelection } from "../composer-settings/apply-selection";
+import { pickByHand } from "../new-thread/pick-by-hand";
 import { hasEditablePickers } from "../model-picker/ComposerModelControls";
 import { retryMachineData, useMachineData, type MachineData } from "./machine-data";
 import {
@@ -156,10 +157,7 @@ function MachineSheetContent(props: {
   const pickHost = (host: Host) => {
     setViewedHostId(host.id);
     const provider = environmentForHost(choicesFor(host.id) ?? [], placement.providerId);
-    if (!provider || (host.id === placement.hostId && provider.id === placement.providerId)) {
-      return;
-    }
-    picker.apply(`host:${host.id}`, host.id, provider.id);
+    if (provider) picker.apply(`host:${host.id}`, { machine: host.id }, provider.id);
   };
 
   return (
@@ -189,7 +187,12 @@ function MachineSheetContent(props: {
             chosenProviderId={viewedHost?.id === placement.hostId ? placement.providerId : null}
             pending={picker.pending}
             onPick={(host, providerId) =>
-              picker.apply(`env:${providerId}`, host.id, providerId, props.onDone)
+              picker.apply(
+                `env:${providerId}`,
+                { machine: host.id, workspace: providerId },
+                providerId,
+                props.onDone,
+              )
             }
           />
         ) : null}
@@ -223,25 +226,36 @@ function usePlacementPicker() {
   const [error, setError] = useState<string | null>(null);
   const latestPick = useRef(0);
 
-  const apply = (key: string, hostId: string, providerId: string, onApplied?: () => void) => {
+  const apply = (
+    key: string,
+    picked: { machine: string; workspace?: string },
+    providerId: string,
+    onApplied?: () => void,
+  ) => {
+    const hostId = picked.machine;
     const pick = ++latestPick.current;
     setPending(key);
     setError(null);
-    void applySelection(composer, placementSelection(hostId, providerId)).then(
-      ({ applied, error }) => {
-        if (pick !== latestPick.current) return null;
-        const landed = placementOf(applied?.environment);
-        const refused =
-          error ??
-          (applied && (landed.hostId !== hostId || landed.providerId !== providerId)
-            ? "BB kept the current environment."
-            : null);
-        setPending(null);
-        setError(refused);
-        if (!refused) onApplied?.();
-        return null;
-      },
-    );
+    void pickByHand(composer, picked, async () => {
+      const { selection } = composer;
+      const now = placementOf(selection?.environment);
+      // Already there: the tap still makes it the user's pick, and keeps its branch.
+      return now.hostId === hostId && now.providerId === providerId
+        ? { applied: selection, error: null }
+        : applySelection(composer, placementSelection(hostId, providerId));
+    }).then(({ applied, error }) => {
+      if (pick !== latestPick.current) return null;
+      const landed = placementOf(applied?.environment);
+      const refused =
+        error ??
+        (applied && (landed.hostId !== hostId || landed.providerId !== providerId)
+          ? "BB kept the current environment."
+          : null);
+      setPending(null);
+      setError(refused);
+      if (!refused) onApplied?.();
+      return null;
+    });
   };
 
   return { pending, error, apply, clearError: () => setError(null) };

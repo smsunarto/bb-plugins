@@ -212,7 +212,12 @@ function TestComposer(props: NewThreadComposerProps) {
               setSelection(next);
               return next;
             }
-          : apply,
+          : async (change: ComposerSelection) => {
+              if (!Object.keys(change).length) return selection;
+              const next = { ...selection, ...(await apply(change)) };
+              setSelection(next);
+              return next;
+            },
         isEmpty: !text,
         draft: { text, ...added },
         focus: () => {},
@@ -313,6 +318,7 @@ vi.mock("@get-bb/plugin-sdk/app", async (original) => ({
       voice: { state: voiceState },
     },
   }),
+  useSdk: () => ({}),
   useBbNavigate: () => ({ toThread, toPluginPanel }),
   experimental_useRpcMutation: ({ method }: { method: string }) => ({
     mutate: (request: NewThreadRequest) => mutate(method, request),
@@ -913,7 +919,7 @@ it.each(["rotate", "supersede", "escape"])(
   },
 );
 
-it("applies only on click, clears on manual edit and reopens on the current project", async () => {
+it("applies only on click, stays chosen through a manual edit and reopens on the current project", async () => {
   ready = false;
   const open = await mount();
   await open();
@@ -933,7 +939,7 @@ it("applies only on click, clears on manual edit and reopens on the current proj
   );
   fireEvent.click(screen.getByText("Manual"));
   expect(screen.getByText("auto/low")).toBeTruthy();
-  expect(button.getAttribute("aria-checked")).toBe("false");
+  expect(button.getAttribute("aria-checked")).toBe("true");
   fireEvent.click(button);
   await screen.findByRole("radio", { name: "Chat", checked: true });
   fireEvent.click(screen.getByRole("button", { name: "Close" }));
@@ -962,7 +968,8 @@ it.each(["high", "low", "machine", "environment"])(
       expect((await screen.findByRole("alert")).textContent).toContain(
         result === "low" ? "effort" : result,
       );
-    await screen.findByRole("radio", { name: "Code", checked: result === "high" });
+    // The project is on either way.
+    await screen.findByRole("radio", { name: "Code", checked: true });
   },
 );
 
@@ -1006,7 +1013,7 @@ it("remembers the fallback picker selection after it replaces the popup default"
   );
 });
 
-it("keeps a phone preset checked across drawer opens and clears it on a manual edit", async () => {
+it("keeps a phone preset checked across drawer opens and a manual edit", async () => {
   phone();
   withPicker = true;
   await mount();
@@ -1021,7 +1028,7 @@ it("keeps a phone preset checked across drawer opens and clears it on a manual e
   await screen.findByRole("radio", { name: "Chat", checked: true });
   expect(screen.getByText("full/high")).toBeTruthy();
   fireEvent.click(screen.getByText("Manual"));
-  expect(screen.queryByRole("radio", { checked: true })).toBeNull();
+  expect(screen.getByRole("radio", { name: "Chat", checked: true })).toBeTruthy();
 });
 it("leaves the desktop page without a preset trigger", async () => {
   await mount();
@@ -1082,15 +1089,20 @@ for (const dismissal of ["backdrop", "swipe", "rotate", "Escape"]) {
       }
       if (dismissal === "rotate") rotate(true);
       expect(screen.getByTestId("editor-mount")).toBe(prompt);
-      expect(screen.getByText("full/high")).toBeTruthy();
+      // A preset that can't be applied leaves what was on.
+      expect(!!screen.queryByText("full/high")).toBe(result === "success");
       if (result === "partial") {
         fireEvent.click(screen.getByRole("button", { name: "Dismiss preset error" }));
         expect(screen.queryByRole("alert")).toBeNull();
       }
       fireEvent.click(
-        screen.getByRole("button", { name: result === "partial" ? "Preset" : "Preset: Chat" }),
+        screen.getByRole("button", {
+          name: result === "partial" ? "Preset: Code" : "Preset: Chat",
+        }),
       );
-      expect(await screen.findByRole("radio", { name: "Code", checked: false })).toBeTruthy();
+      expect(
+        await screen.findByRole("radio", { name: "Code", checked: result === "partial" }),
+      ).toBeTruthy();
       expect(
         screen.getByRole("radio", { name: "Chat", checked: result === "success" }),
       ).toBeTruthy();

@@ -7,6 +7,8 @@ import {
 } from "@get-bb/plugin-sdk/app";
 import { newThreadContract } from "../new-thread/contract";
 import { PopupComposer } from "../new-thread/overlay";
+import { takePicks } from "../new-thread/hand-picks";
+import type { Picked } from "../new-thread/pick-by-hand";
 import type { PopupDraft } from "../new-thread/popup-draft";
 import { getFanoutTargets } from "../multi-model-fanout/store";
 import type { FanoutModelTarget } from "../multi-model-fanout/types";
@@ -20,6 +22,7 @@ export interface FailedSend {
   prompt: ComposerDraftSnapshot | null;
   selection: ComposerSelection;
   targets: readonly FanoutModelTarget[];
+  picked: Picked;
   error: string;
 }
 
@@ -75,6 +78,8 @@ export function useNewThreadDispatch({
       serviceTier: request.serviceTier,
     };
     const targets = getFanoutTargets(draft.key);
+    // The popup may stay open for another prompt, which starts clean.
+    const picked = takePicks(draft.hand);
 
     async function launch() {
       if (targets.length < 2) {
@@ -106,7 +111,13 @@ export function useNewThreadDispatch({
     }
     const settled = launch().catch((cause: unknown) => {
       const message = cause instanceof Error ? cause.message.trim() : "";
-      onFailed({ prompt, selection, targets, error: message || "Could not start the thread." });
+      onFailed({
+        prompt,
+        selection,
+        targets,
+        picked,
+        error: message || "Could not start the thread.",
+      });
       if (!prompt) throw cause;
     });
 

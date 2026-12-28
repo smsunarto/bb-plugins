@@ -22,7 +22,9 @@ import {
 import type { FailedSend } from "../background-fire/useNewThreadDispatch";
 import { clearFanoutTargets, setFanoutTargets } from "../multi-model-fanout/store";
 
-export const PopupSelection = createContext<((selection: ComposerSelection) => void) | null>(null);
+/** Hears each selection of a composer with presets, before it paints. */
+export type TrackSelection = (composer: PluginComposerApi, selection: ComposerSelection) => void;
+export const PopupSelection = createContext<TrackSelection | null>(null);
 export const PopupComposer = createContext<RefObject<PluginComposerApi | null> | null>(null);
 
 type PopupComponent = typeof import("./popup").default;
@@ -179,10 +181,11 @@ export function NewThreadOverlay() {
     current.current?.opener?.focus({ preventScroll: true });
   }
   // The send settles after its popup closed, and perhaps after another opened.
-  function keepFailed(popup: OpenPopup, { prompt, selection, targets, error }: FailedSend) {
+  function keepFailed(popup: OpenPopup, { prompt, selection, targets, picked, error }: FailedSend) {
     const failed = prompt
       ? newDraft({ selection, restore: prompt, error })
       : Object.assign(popup.draft, { selection, error });
+    failed.hand.picked = picked;
     setFanoutTargets(failed.key, targets);
     // Behind any draft the user has moved on to.
     unsent.current.unshift(failed);

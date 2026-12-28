@@ -158,7 +158,10 @@ function Popup({
     if (restored) composer.current?.focus();
   }, [restored, composer]);
   const picks = useMemo<PopupPicks>(() => ({ following, applying: 0 }), [following]);
-  const { track, picker } = usePresetPicker(closing, picks);
+  // bb resets an embedded composer to its defaults when the project changes, so a preset makes
+  // them what it applies: no other machine or model shows on the way, or lands late.
+  const [defaults, setDefaults] = useState(seed);
+  const { track, picker } = usePresetPicker(closing, draft.hand, picks, setDefaults);
   const reduced = usePrefersReducedMotion();
 
   function dismiss(open: boolean) {
@@ -187,12 +190,12 @@ function Popup({
                 draftKey={draft.key}
                 initialPrompt={initialPrompt}
                 defaultProjectId={seed.projectId}
-                defaultEnvironment={seed.environment}
-                defaultProviderId={seed.providerId}
-                defaultModel={seed.model}
-                defaultReasoningLevel={seed.reasoningLevel}
-                defaultPermissionMode={seed.permissionMode}
-                defaultServiceTier={seed.serviceTier}
+                defaultEnvironment={defaults.environment}
+                defaultProviderId={defaults.providerId}
+                defaultModel={defaults.model}
+                defaultReasoningLevel={defaults.reasoningLevel}
+                defaultPermissionMode={defaults.permissionMode}
+                defaultServiceTier={defaults.serviceTier}
                 layout="document"
                 focusRequest={1}
                 onSubmit={submit}

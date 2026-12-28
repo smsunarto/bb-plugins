@@ -5,6 +5,7 @@ import type {
   ComposerSelection,
   PluginComposerApi,
 } from "@get-bb/plugin-sdk/app";
+import { noHandPicks, type HandPicks } from "./pick-by-hand";
 
 /** One prompt written in the New thread popup, with the picks it opens on. */
 export interface PopupDraft {
@@ -19,6 +20,8 @@ export interface PopupDraft {
   /** Why that send failed. */
   error: string | null;
   toastId?: string;
+  /** What the user picked by hand, which presets keep. */
+  hand: HandPicks;
 }
 
 export function newDraft(from: Partial<PopupDraft> = {}): PopupDraft {
@@ -27,6 +30,7 @@ export function newDraft(from: Partial<PopupDraft> = {}): PopupDraft {
     latest: null,
     restore: null,
     error: null,
+    hand: noHandPicks(),
     ...from,
     key: "t3-composer:new-thread:" + nanoid(),
   };

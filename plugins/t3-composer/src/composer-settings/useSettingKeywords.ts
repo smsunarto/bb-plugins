@@ -1,3 +1,4 @@
+import { pickByHand } from "../new-thread/pick-by-hand";
 import { applyPick, PopupPicksContext, type PopupPicks } from "../new-thread/saved-picks";
 import { useIsCompactViewport } from "@bb-plugins/ui/hooks/use-compact-viewport";
 import { useContext, useEffect, useEffectEvent, useRef, useState } from "react";
@@ -282,7 +283,13 @@ function applyRequest(
   request: KeywordRequest,
 ): Promise<{ applied: ComposerSelection | null; error: string | null }> {
   if ("error" in request) return Promise.resolve({ applied: null, error: request.error });
-  if ("machine" in request) return applyMachine(sdk, composer, current, request.machine, live);
+  if ("machine" in request) {
+    const { machine } = request;
+    // A preset applied meanwhile moved the project, so its environments are read then.
+    return pickByHand(composer, { machine: machine.id }, () =>
+      applyMachine(sdk, composer, composer.selection ?? current, machine, live),
+    );
+  }
   return applyPick(composer, popup, current, request.selection);
 }
 

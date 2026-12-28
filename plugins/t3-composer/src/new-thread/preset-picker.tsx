@@ -1,73 +1,103 @@
 import { Button } from "@bb-plugins/ui/button";
 import { ResponsiveDrawerShell } from "@bb-plugins/ui/responsive-overlay";
 import type { PagePickerProps } from "./page-presets";
-import { useId, useImperativeHandle, useCallback, useContext, useMemo, useState } from "react";
-import { useSettings, type ComposerSelection } from "@get-bb/plugin-sdk/app";
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useId,
+  useImperativeHandle,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { useSdk, useSettings, type ComposerSelection } from "@get-bb/plugin-sdk/app";
 import { ToggleGroup, ToggleGroupItem } from "@bb-plugins/ui/toggle-group";
 import { Icon } from "@bb-plugins/ui/icon";
-import { refusedSettingMessage } from "../composer-settings/apply-selection";
-import { applyPick, type PopupPicks } from "./saved-picks";
-import { PopupComposer } from "./overlay";
+import { applyPreset } from "./apply-preset";
+import { inTurn, recordPicks, takePicks } from "./hand-picks";
+import { noHandPicks, type HandPicks } from "./pick-by-hand";
+import type { PopupPicks } from "./saved-picks";
+import { watchPicks } from "./watch-picks";
+import { PopupComposer, type TrackSelection } from "./overlay";
 import { useCurrentPlaces } from "../machine-picker/machine-data";
-import {
-  presetSetting,
-  readPresets,
-  destinationError,
-  presetSelection,
-  type Preset,
-} from "./presets";
+import { chosenPreset, presetSetting, readPresets, type Preset } from "./presets";
 
-type ActivePreset = { id: string; selection: ComposerSelection };
 export function usePresetPicker(
   disabled: boolean,
+  hand: HandPicks,
   picks: PopupPicks | null,
+  onReset?: (defaults: ComposerSelection) => void,
   closeSheet?: () => void,
 ) {
   const { projects, hosts } = useCurrentPlaces();
+  const sdk = useSdk();
   const { values, isLoading } = useSettings();
   const raw = values?.[presetSetting];
   const items = useMemo(() => readPresets(raw), [raw]);
-  const [active, setActive] = useState<ActivePreset | null>(null);
-  const track = useCallback((selection: ComposerSelection) => {
-    setActive((prev) => {
-      if (!prev) return null;
-      // BB can briefly omit the environment while resolving the new project.
-      // Validate the applied destination in choose, then compare concrete updates.
-      if (
-        refusedSettingMessage(prev.selection, selection) ||
-        (selection.environment && destinationError(prev.selection, selection))
-      )
-        return null;
-      return prev;
-    });
-  }, []);
-  const selected = active?.id ?? "";
   const composer = useContext(PopupComposer);
+  const [selection, setSelection] = useState(composer?.current?.selection ?? null);
+  const [clicked, setClicked] = useState<string | null>(null);
+  const activeItem = chosenPreset(items, clicked, selection);
+  const selected = activeItem?.id ?? "";
+
+  /** What bb is to show once a preset's project is on. */
+  const target = useRef<ComposerSelection>(null);
+  const watcher = useRef<ReturnType<typeof watchPicks>>(null);
+  const track = useCallback<TrackSelection>(
+    (handle, next) => {
+      recordPicks(handle, hand);
+      watcher.current?.see(next);
+      setSelection(next);
+      // Runs before the new project paints, so its defaults never show.
+      if (target.current && target.current.projectId === next.projectId) {
+        onReset?.(target.current);
+        target.current = null;
+      }
+    },
+    [hand, onReset],
+  );
+  useLayoutEffect(() => {
+    const watching = watchPicks(hand);
+    watcher.current = watching;
+    // On the page the composer is there before this chunk.
+    const handle = composer?.current;
+    if (handle) recordPicks(handle, hand);
+    if (handle?.selection) watching.see(handle.selection);
+    return () => {
+      watcher.current = null;
+      watching.stop();
+    };
+  }, [composer, hand]);
 
   const [error, setError] = useState<string | null>(null);
-  const [pending, setPending] = useState(false);
+  const latest = useRef(0);
   async function choose(item: Preset) {
     const handle = composer?.current;
-    if (!handle || !projects || !hosts || pending || disabled) return;
-    const current = handle.selection ?? {};
-    const selection = presetSelection(item, current, { projects, hosts });
-    if (!Object.keys(selection).length) return;
+    if (!handle || !projects || !hosts || disabled) return;
+    const turn = ++latest.current;
     setError(null);
-    setPending(true);
-    try {
-      const { applied, error: refusal } = await applyPick(handle, picks, current, selection);
-      if (composer?.current !== handle) return;
-      const failure = refusal ?? (applied && destinationError(selection, applied));
-      if (failure) {
-        setActive(null);
-        setError(failure);
-      } else if (applied) {
-        closeSheet?.();
-        setActive({ id: item.id, selection: applied });
-      }
-    } finally {
-      setPending(false);
-    }
+    const failure = await inTurn(hand, async () =>
+      // A preset clicked since is the one to apply.
+      turn === latest.current && composer?.current === handle
+        ? applyPreset({
+            sdk,
+            composer: handle,
+            hand,
+            popup: picks,
+            item,
+            places: { projects, hosts },
+            onProjectChange: (next) => {
+              target.current = next;
+            },
+          })
+        : null,
+    );
+    if (turn !== latest.current || composer?.current !== handle) return;
+    if (failure) return setError(failure);
+    setClicked(item.id);
+    closeSheet?.();
   }
   const alert = error && (
     <span
@@ -96,7 +126,6 @@ export function usePresetPicker(
           key={item.id}
           value={item.id}
           disabled={disabled || isLoading || !projects || !hosts}
-          aria-disabled={pending}
           title={item.label}
           className={
             sheet
@@ -123,18 +152,35 @@ export function usePresetPicker(
     error,
     alert,
     dismissError: () => setError(null),
-    activeItem: items.find((item) => item.id === selected),
+    activeItem,
   };
 }
+
+/** The page has one draft, which outlives the visit. */
+const pageHand = noHandPicks();
 
 export function PagePicker({ compact, disabled, events, trigger, open, setOpen }: PagePickerProps) {
   const title = useId();
   const { track, picker, drawer, activeItem, error, alert, dismissError } = usePresetPicker(
     disabled,
+    pageHand,
     null,
+    undefined,
     () => setOpen(false),
   );
   useImperativeHandle(events, () => ({ track }), [track]);
+  const composer = useContext(PopupComposer);
+  useEffect(() => {
+    const handle = composer?.current;
+    if (!handle) return;
+    const clear = () => void takePicks(pageHand);
+    const stop = handle.onSubmitted?.(clear);
+    return () => {
+      stop?.();
+      // Leaving the page keeps the picks only with a draft to come back to.
+      if (handle.isEmpty) clear();
+    };
+  }, [composer]);
 
   // Keep one accessible result even if the sheet was dismissed or the phone rotated.
   return (
@@ -154,7 +200,7 @@ export function PagePicker({ compact, disabled, events, trigger, open, setOpen }
           <p
             role="alert"
             title={error}
-            className="min-w-0 line-clamp-2 text-xs leading-5 text-destructive"
+            className="min-w-0 truncate text-xs leading-5 text-destructive"
           >
             {error}
           </p>
