@@ -636,7 +636,7 @@ export const changeDetailSchema = z.discriminatedUnion("state", [
       stack: z.array(stackBranchSchema).nullable(),
       /** Mark ready for the owner of a draft: the expected head for the write. */
       canMarkReady: z.boolean(),
-      /** `shipPath` of the Change's summary: Committed → Merged, as the header draws it. */
+      /** `shipPath` of the Change's summary: Committed → Merged, which the header and the sidebar tab read blockers from. */
       ship: z.array(shipStepSchema).max(6),
       /** `changeState` of the same summary: the chip the chat card shows, as the strip words it. */
       status: changeStateSchema,
