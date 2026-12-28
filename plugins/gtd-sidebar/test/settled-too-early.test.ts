@@ -4,7 +4,7 @@
  * file runs on the build that archived them.
  */
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { describe, it } from "bun:test";
 import { createAutoSettleService } from "../lib/auto-settle.ts";
 import { withGtdPlugin } from "./helpers.ts";
 import {

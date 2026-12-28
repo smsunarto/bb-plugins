@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
-import { afterEach, beforeEach, it } from "bun:test";
+import { afterAll, afterEach, beforeEach, it } from "bun:test";
 import { installDom } from "@bb-plugins/testing";
+import { setWindowMatchMedia } from "./helpers.ts";
 
 installDom();
 const { mountPhoneDrawer } = await import("../lib/phone-drawer.ts");
+afterAll(setWindowMatchMedia((query) => query === "(max-width: 767px)"));
 
 // Each step is one task of bb's sidebar code; the observer sees its batch after.
 const task = (mutate: () => void) => {

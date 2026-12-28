@@ -52,13 +52,10 @@ jobs:
           bb-cli: "true"
 
       - name: Install Chromium and Firefox for browser regression tests
-        run: bunx playwright install --with-deps --only-shell chromium firefox
+        run: bunx playwright-core install --with-deps --only-shell chromium firefox
 
       - name: Test
         run: bun run test
-        env:
-          # Three concurrent suites share the eight cores with browsers and Git.
-          VITEST_MAX_WORKERS: "2"
 
   build:
     name: Build

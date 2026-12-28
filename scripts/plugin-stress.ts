@@ -6,7 +6,7 @@
  * Ctrl+C and reload to use real data. Nothing here is imported by a plugin.
  */
 import { SHARED, assertReservation, dirs } from "./test-instance";
-import { chromium, type Page } from "playwright";
+import { chromium, type Page } from "playwright-core";
 import { z } from "zod";
 import type { CatalogListing } from "../plugins/agent-instructions/src/catalog/contract";
 import type { StoredAnnotation } from "../plugins/agentation/lib/afs";

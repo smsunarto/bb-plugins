@@ -61,20 +61,19 @@
     "@bb-plugins/testing": "workspace:*",
     "@bb-plugins/ui": "workspace:*",
     "@get-bb/plugin-sdk": "0.6.255",
-    "@testing-library/react": "16.3.2",
+    "@testing-library/react": "16.3.3",
     "@types/node": "^22.0.0",
     "@types/react": "^19.0.0",
-    "bun-types": "^1.4.0",
-    "jsdom": "25.0.1",
+    "bun-types": "1.5.0",
+    "jsdom": "31.3.0",
     "react": "19.2.8",
-    "react-dom": "19.2.8",
-    "typescript": "^6.0.0"
+    "react-dom": "19.2.8"
   },
   "scripts": {
     "dev": "bb plugin dev .",
     "build": "bb plugin build .",
-    "lint": "oxlint",
-    "typecheck": "tsc --noEmit --incremental --tsBuildInfoFile ../../node_modules/.cache/tsc/plugins-scott-secrets.tsbuildinfo",
+    "lint": "bun run --bun oxlint",
+    "typecheck": "bun run --bun tsc --noEmit --incremental --tsBuildInfoFile ../../node_modules/.cache/tsc/plugins-scott-secrets.tsbuildinfo",
     "test": "bun test test",
     "clean": "rm -rf dist"
   }

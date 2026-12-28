@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { describe, it } from "bun:test";
 import { DRAG_KIND, sidebarDragPayload } from "../lib/sidebar-drag.ts";
 
 /** A dnd-kit entry as `active`/`over` present it: an id plus `data.current`. */

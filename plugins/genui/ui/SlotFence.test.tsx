@@ -81,7 +81,11 @@ function render(language: "ui" | "app", status: ExperimentalCodeFenceRendererPro
   act(() => root.render(<SlotFence language={language} status={status} code={code} index={0} message={{ ...message, id }} Original={original} />));
 }
 
+// Every mounted block can animate, including buttons in non-motion tests.
+const animate = vi.fn(() => ({ cancel() {}, finished: Promise.resolve() }));
 beforeEach(() => {
+  animate.mockClear();
+  Object.defineProperty(Element.prototype, "animate", { configurable: true, value: animate });
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("matchMedia", () => ({ addEventListener() {}, removeEventListener() {} }));
   settings.set({ animations: true });
@@ -92,6 +96,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   container.remove();
+  Reflect.deleteProperty(Element.prototype, "animate");
   vi.unstubAllGlobals();
 });
 
@@ -129,15 +134,10 @@ describe("SlotFence completion", () => {
   });
 });
 
-/** A rendered block: no entrance to play, and jsdom's missing observers stubbed. */
+/** Render the block without an entrance. */
 function renderedBlocks() {
   beforeEach(() => {
     settings.set({ animations: false });
-    vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
-    Object.defineProperty(Element.prototype, "animate", { configurable: true, value: () => ({ cancel() {}, finished: Promise.resolve() }) });
-  });
-  afterEach(() => {
-    Reflect.deleteProperty(Element.prototype, "animate");
   });
 }
 
@@ -482,17 +482,6 @@ describe("the retired PullRequest", () => {
 });
 
 describe("the Animations setting", () => {
-  // jsdom has no Web Animations or ResizeObserver; an entrance that plays is recorded here.
-  const animate = vi.fn(() => ({ cancel() {} }));
-  beforeEach(() => {
-    animate.mockClear();
-    Object.defineProperty(Element.prototype, "animate", { configurable: true, value: animate });
-    vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
-  });
-  afterEach(() => {
-    Reflect.deleteProperty(Element.prototype, "animate");
-  });
-
   // Each test is its own reply: a block mounted before in this page doesn't replay its entrance (LiveUi's MOUNTED).
   it("plays a block's entrance while it is on", () => {
     render("ui", "closed", 'Text("Hello")', "moving:assistant:1");

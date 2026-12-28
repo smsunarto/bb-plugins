@@ -406,7 +406,7 @@ describe("SwipeableThreadRow component", () => {
       touchEnd(row);
     });
     assert.equal(row.getAttribute("data-gtd-swipe-state"), "closed");
-    assert.equal(content.style.transform, "translate3d(0px, 0, 0)");
+    assert.equal(content.style.transform, "translate3d(0px, 0px, 0px)");
 
     // Exit path 2 (Bug 2 repro): drag 60px rightward, second finger lands on touchstart, lift both
     act(() => {
@@ -419,7 +419,7 @@ describe("SwipeableThreadRow component", () => {
       touchEnd(row);
     });
     assert.equal(row.getAttribute("data-gtd-swipe-state"), "closed");
-    assert.equal(content.style.transform, "translate3d(0px, 0, 0)");
+    assert.equal(content.style.transform, "translate3d(0px, 0px, 0px)");
 
     // Exit path 3: drag rightward then touchcancel
     act(() => {
@@ -428,7 +428,7 @@ describe("SwipeableThreadRow component", () => {
       touchEnd(row, "touchcancel");
     });
     assert.equal(row.getAttribute("data-gtd-swipe-state"), "closed");
-    assert.equal(content.style.transform, "translate3d(0px, 0, 0)");
+    assert.equal(content.style.transform, "translate3d(0px, 0px, 0px)");
   });
 
   it("closes an open row and swallows taps anywhere outside its action tiles", () => {

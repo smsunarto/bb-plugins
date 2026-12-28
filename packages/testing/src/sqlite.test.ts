@@ -10,6 +10,16 @@ function open() {
   return db;
 }
 
+test("the SDK can identify the database and read its foreign key setting in both forms", () => {
+  const db = open();
+  expect(db.name).toBe(":memory:");
+  expect(db.prepare("SELECT 1").database).toBe(db);
+  expect(db.pragma("foreign_keys")).toEqual([{ foreign_keys: 1 }]);
+  expect(db.pragma("foreign_keys", { simple: true })).toBe(1);
+  db.pragma("foreign_keys = OFF");
+  expect(db.pragma("foreign_keys", { simple: true })).toBe(0);
+});
+
 test("an unbound insert aborts the transaction before writing a null key", () => {
   const db = open();
   const insert = db.prepare("INSERT INTO items VALUES (@id, @value)");

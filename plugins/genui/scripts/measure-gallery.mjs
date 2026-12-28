@@ -6,7 +6,7 @@
 // Needs a running BB with this plugin built and reloaded, the bb Monokai theme
 // and web lookups on (some examples load pictures from the web).
 //
-//   node scripts/measure-gallery.mjs [--url http://127.0.0.1:38886] [--cdp ws://…] [--widths 280,335,…]
+//   bun scripts/measure-gallery.mjs [--url http://127.0.0.1:38886] [--cdp ws://…] [--widths 280,335,…]
 //
 // --cdp attaches to a running Chrome (an agent-browser session's
 // `get cdp-url`); otherwise Playwright launches Chromium. Widths up to 400 are

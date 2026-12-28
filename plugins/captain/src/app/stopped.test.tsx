@@ -46,7 +46,7 @@ function render(over: { crewOf?: string | null; reply?: () => unknown } = {}) {
 test("a stopped thread says who leaves it alone, and Continue sends once and goes when it runs", async () => {
   const reply = A.deferred<{ state: string }>();
   const { slot, inputsOf, moved } = render({ reply: () => reply.promise });
-  const el = await waitFor(() => strip(slot.container) ?? expect.fail("no strip"));
+  const el = await waitFor(() => strip(slot.container) ?? A.missing("no strip"));
   U.hasText(el, "Stopped", "Kitchen will leave it until you continue");
   const button = U.btn(el, "Continue");
   fireEvent.click(button);
@@ -71,7 +71,7 @@ test("a Continue that fails says why, and keeps the strip and its button", async
       return { state: "continued" };
     },
   });
-  const el = await waitFor(() => strip(slot.container) ?? expect.fail("no strip"));
+  const el = await waitFor(() => strip(slot.container) ?? A.missing("no strip"));
   fireEvent.click(U.btn(el, "Continue"));
   await slot.findByText("Couldn’t continue: the machine is offline");
   failing = false;

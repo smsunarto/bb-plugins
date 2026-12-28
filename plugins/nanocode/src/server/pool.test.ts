@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { localPath, localSignature, signatureHeader } from "../shared/local-pool.ts";
 import { createServer, type IncomingHttpHeaders } from "node:http";
-import { test, type TestContext } from "node:test";
+import { onTestFinished, test } from "bun:test";
 import { createFakePluginHost, type FakeSdkOverrides } from "@get-bb/plugin-sdk/testing";
 import {
   poolPath,
@@ -19,9 +19,9 @@ const context = { hostId: "host_mac", threadId: "thr_test", projectId: "proj_dem
 const machine = { kind: "machine", hostId: context.hostId } as const;
 const owner = { kind: "owner", serverHostId: context.hostId } as const;
 
-function setup(t: TestContext, loopbackBaseUrl?: string, sdk?: FakeSdkOverrides) {
+function setup(loopbackBaseUrl?: string, sdk?: FakeSdkOverrides) {
   const { bb, harness } = createFakePluginHost({ pluginId: "nanocode", loopbackBaseUrl, sdk });
-  t.after(() => harness.lifecycle.dispose());
+  onTestFinished(() => harness.lifecycle.dispose());
   nanocode(bb);
   return { ...harness, files: () => bb.storage.experimental_directory() };
 }
@@ -43,8 +43,8 @@ async function enabled(harness: ReturnType<typeof setup>) {
   };
 }
 
-test("pooling is opt-in and cannot mint a thread grant for model discovery", async (t) => {
-  const harness = setup(t);
+test("pooling is opt-in and cannot mint a thread grant for model discovery", async () => {
+  const harness = setup();
   const { behavior } = harness;
   const provider = harness.inspection.registrations.providerRegistrations[0];
   assert.ok(provider?.deriveProviderOptions);
@@ -73,8 +73,8 @@ test("pooling is opt-in and cannot mint a thread grant for model discovery", asy
   );
 });
 
-test("the pool command reports each route independently, without exposing credentials or starting a turn", async (t) => {
-  const harness = setup(t);
+test("the pool command reports each route independently, without exposing credentials or starting a turn", async () => {
+  const harness = setup();
   const { behavior, sdk } = harness;
   const cmd = () => behavior.runCli(["pool", "--json"]);
   assert.deepEqual(JSON.parse((await cmd()).stdout), {
@@ -113,8 +113,8 @@ test("the pool command reports each route independently, without exposing creden
   assert.match((await behavior.runCli(["pool"])).stdout, /Claude +available\nCodex +available/);
 });
 
-test("grants are bound to this host, thread and plugin load, and stop working when disabled", async (t) => {
-  const harness = setup(t);
+test("grants are bound to this host, thread and plugin load, and stop working when disabled", async () => {
+  const harness = setup();
   const { behavior } = harness;
   const headers = await enabled(harness);
   for (const init of [
@@ -131,7 +131,7 @@ test("grants are bound to this host, thread and plugin load, and stop working wh
   ]) {
     assert.equal((await behavior.fetchHttp("POST", routes.claude.path, init)).status, 403);
   }
-  const next = setup(t);
+  const next = setup();
   await enabled(next);
   const init = { headers, experimental_caller: machine };
   assert.equal((await next.behavior.fetchHttp("POST", routes.codex.path, init)).status, 403);
@@ -142,8 +142,8 @@ test("grants are bound to this host, thread and plugin load, and stop working wh
   assert.equal(harness.sdk.callsTo("plugins.callRpc").length, 0);
 });
 
-test("the same-machine webhook requires both the local signature and a current thread grant", async (t) => {
-  const harness = setup(t);
+test("the same-machine webhook requires both the local signature and a current thread grant", async () => {
+  const harness = setup();
   const headers = await enabled(harness);
   const ticket = headers[ticketHeader];
   const key = readFileSync(join(harness.files(), "pool-" + ticket.split(".")[0]));
@@ -177,8 +177,8 @@ test("the same-machine webhook requires both the local signature and a current t
   assert.equal(harness.sdk.callsTo("plugins.callRpc").length, 1);
 });
 
-test("route refusals, disabled accounts and non-local destinations fail without leaking details", async (t) => {
-  const harness = setup(t);
+test("route refusals, disabled accounts and non-local destinations fail without leaking details", async () => {
+  const harness = setup();
   const headers = await enabled(harness);
   const check = async (pattern: RegExp) => {
     const reply = await harness.behavior.fetchHttp("POST", routes.codex.path, {
@@ -204,7 +204,7 @@ test("route refusals, disabled accounts and non-local destinations fail without 
   await check(/Cannot reach/);
 });
 
-test("both streaming APIs use fresh plugin routes, isolate credentials and preserve retry hints", async (t) => {
+test("both streaming APIs use fresh plugin routes, isolate credentials and preserve retry hints", async () => {
   const requests: { path: string | undefined; headers: IncomingHttpHeaders; body: string }[] = [];
   const upstream = createServer(async (req, res) => {
     const chunks = [];
@@ -220,7 +220,7 @@ test("both streaming APIs use fresh plugin routes, isolate credentials and prese
     res.write("data: hello\n\n");
     res.end("data: world\n\n");
   });
-  t.after(() => {
+  onTestFinished(() => {
     upstream.close();
     upstream.closeAllConnections();
   });
@@ -229,7 +229,7 @@ test("both streaming APIs use fresh plugin routes, isolate credentials and prese
   assert.ok(address && typeof address !== "string");
   const url = "http://127.0.0.1:" + address.port;
   const calls: unknown[] = [];
-  const harness = setup(t, url, {
+  const harness = setup(url, {
     plugins: {
       callRpc: ({ pluginId, method, input }) => {
         calls.push({ pluginId, method, input });

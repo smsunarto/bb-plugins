@@ -28,8 +28,8 @@
   "scripts": {
     "dev": "bb plugin dev .",
     "build": "bb plugin build .",
-    "typecheck": "tsc --noEmit --incremental --tsBuildInfoFile ../../node_modules/.cache/tsc/plugins-t3-composer.tsbuildinfo",
-    "test": "vitest run --config vitest.config.ts"
+    "typecheck": "bun run --bun tsc --noEmit --incremental --tsBuildInfoFile ../../node_modules/.cache/tsc/plugins-t3-composer.tsbuildinfo",
+    "test": "bun test --parallel=${BUN_TEST_WORKERS:-2} --timeout=15000"
   },
   "dependencies": {
     "@bb-plugins/instructions": "workspace:*",
@@ -51,26 +51,24 @@
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "diff": "^9.0.0",
+    "mdast-util-from-markdown": "2.0.3",
     "nanoid": "^5.1.6",
-    "remark-parse": "^11.0.0",
     "tailwind-merge": "^3.4.0",
-    "unified": "^11.0.5",
     "zod": "^4.3.6"
   },
   "devDependencies": {
     "@bb-plugins/ui": "workspace:*",
     "@get-bb/plugin-sdk": "0.6.255",
     "@testing-library/dom": "^10.4.1",
-    "@testing-library/react": "^16.3.2",
+    "@testing-library/react": "16.3.3",
     "@types/mdast": "^4.0.4",
     "@types/node": "^22.0.0",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
-    "jsdom": "25.0.1",
+    "bun-types": "1.5.0",
+    "jsdom": "31.3.0",
     "react": "^19.0.0",
-    "react-dom": "^19.0.0",
-    "typescript": "^6.0.0",
-    "vitest": "4.1.11"
+    "react-dom": "^19.0.0"
   },
   "license": "MIT",
   "author": "Scott Sunarto",

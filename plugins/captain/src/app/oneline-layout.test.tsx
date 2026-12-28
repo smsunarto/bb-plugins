@@ -17,7 +17,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { act, fireEvent, waitFor } from "@testing-library/react";
-import { chromium, type Browser, type Page } from "playwright";
+import { chromium, type Browser, type Page } from "playwright-core";
 import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from "vitest";
 import { onelineProbeScript, type OnelineReport } from "../../test/oneline-probe.ts";
 import type { AskItem } from "../contract/queue.ts";
@@ -1122,7 +1122,7 @@ const dark = (...page: Parameters<typeof pageHtml>) =>
 const undrawn = new Map<string, unknown>();
 const drawn = (name: string): string => {
   if (undrawn.has(name)) throw undrawn.get(name);
-  return markup.get(name) ?? expect.fail(`no surface named ${name}`);
+  return markup.get(name) ?? A.missing(`no surface named ${name}`);
 };
 
 beforeAll(async () => {

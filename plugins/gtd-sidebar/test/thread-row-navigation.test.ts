@@ -1543,7 +1543,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
         list.fold(false);
         assert.deepEqual(list.slides.at(-1)?.heights, ["484px", "0px"]);
         const exit = list.panel.firstElementChild as HTMLElement;
-        assert.equal(exit.style.translate, "0 -932px", "the rows on screen keep their place");
+        assert.equal(exit.style.translate, "0px -932px", "the rows on screen keep their place");
         assert.equal(list.scrollTop, 568, "the header returns to its own place, still at the top");
       } finally {
         list.dispose();
@@ -3317,7 +3317,8 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
           // A submenu off its row, on the same material as the menu.
           fireEvent.click(trigger);
           const submenu = await screen.findByRole("menu", { name: "Notifications" });
-          assert.equal(submenu.style.background, "transparent");
+          assert.equal(submenu.style.backgroundColor, "transparent");
+          assert.equal(submenu.style.backgroundImage, "none");
           assert.match(submenu.firstElementChild?.className ?? "", /backdrop-blur-xl/);
         }
         assert.ok(screen.getByText("Children follow their parent."));

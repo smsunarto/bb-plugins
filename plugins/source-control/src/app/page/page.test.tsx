@@ -865,7 +865,7 @@ test("the queue groups by what needs the reader and folds the rest away", async 
   expect(button.title).toBe(
     `Search\n${request.repo} #28 · design/search · maya · Review requested`,
   );
-  const rest = queue.getByRole("button", { name: "Everything else 1" });
+  const rest = queue.getByRole("button", { name: /^Everything else ?1$/u });
   expect(rest.getAttribute("aria-expanded")).toBe("false");
   fireEvent.click(rest);
   expect(queueKeys(slot)).toEqual([request.key, failing.key, waiting.key]);
@@ -936,7 +936,7 @@ test("arrow keys, Home and End step through the queue across its groups", async 
 test("returning to the queue keeps the rest unfolded, and the nav's heading leads back", async () => {
   const rows = [row("red", { chips: [chip("failed")] }), row("quiet")];
   const slot = render({ inbox: () => ({ smsunarto: read(rows) }) });
-  fireEvent.click(await slot.findByRole("button", { name: "Everything else 1" }));
+  fireEvent.click(await slot.findByRole("button", { name: /^Everything else ?1$/u }));
   expect(queueKeys(slot)).toHaveLength(2);
   act(() => moveTo(reviewPath({ key: rows[1]!.key })));
   await slot.findByTestId("sc-review-missing");
@@ -1065,7 +1065,7 @@ test("desktop search narrows the queue and nav together, Enter opens and Escape 
   const other = row("calendar/dates", { number: 490, author: "Maya" });
   const slot = render({ inbox: () => ({ smsunarto: read([target, other]) }) });
   const queue = within(await slot.findByTestId("sc-review-queue"));
-  await queue.findByRole("button", { name: "Everything else 2" });
+  await queue.findByRole("button", { name: /^Everything else ?2$/u });
   const input = slot.getByRole("searchbox", { name: "Filter changes" });
   fireEvent.change(input, { target: { value: "Calendar @maya #48" } });
   expect(navRows(slot)).toEqual([target.key]);

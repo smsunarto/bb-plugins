@@ -3,7 +3,7 @@
   "compilerOptions": {
     "target": "es2023",
     "lib": ["es2023", "DOM", "DOM.Iterable"],
-    "types": ["node"],
+    "types": ["node", "bun-types/test"],
     "erasableSyntaxOnly": true,
     "useUnknownInCatchVariables": true,
     "noImplicitReturns": true
