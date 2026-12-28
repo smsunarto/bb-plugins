@@ -148,7 +148,7 @@ export function Image({ props }: { props: Props }) {
   // Already read in this page and of a known size: shown on the first frame, without a fade.
   const [decoded, setDecoded] = useState<Decoded | null>(() => (url !== null && remembered !== null ? { url, ok: true, size: remembered } : null));
   const { open, viewer } = useViewer(
-    url === null ? [] : [{ url, alt: alt || (source.kind === "file" ? source.path.split("/").pop() : null) || "Image", caption: null, path: source.kind === "file" ? source.path : undefined }],
+    url === null ? [] : [{ url, alt: alt || (source.kind === "file" ? source.path.split("/").pop() : null) || "Image", caption: null }],
   );
   // Read but not decoded yet: the box may still be the placeholder.
   useHeightHold(url !== null && decoded?.url !== url);

@@ -43,7 +43,6 @@ vi.mock("@get-bb/plugin-sdk/app", async (original) => ({
     ),
 }));
 
-const openFile = vi.fn(async (_path: string) => true);
 const setValue = vi.fn();
 /** Each file is read whole: its URL names it. */
 const loadImage = Object.assign(
@@ -60,7 +59,7 @@ function show(node: ReactNode) {
   const runtime = {
     setValue,
     run: async () => {},
-    openFile,
+    openFile: async () => true,
     loadImage,
     holdHeight: () => () => {},
     readText: null,
@@ -82,7 +81,6 @@ const inline = (page: ReturnType<typeof show>) =>
 beforeEach(() => {
   vi.stubGlobal("CSS", { supports: () => true });
   URL.revokeObjectURL = vi.fn();
-  openFile.mockClear();
   setValue.mockClear();
 });
 afterEach(() => {
@@ -104,25 +102,13 @@ it("Image: the picture is the only control, and gives focus back when the lightb
   expect(document.activeElement).toBe(button);
 });
 
-it("Image: the lightbox can open the file in bb, and stays when bb can't", async () => {
-  openFile.mockResolvedValueOnce(false);
+it("Image: GenUI adds no button to bb's lightbox", () => {
   const page = show(<Image props={{ src: "shot.png", alt: "Shot" }} />);
   fireEvent.click(page.getByRole("button"));
-  const open = () => screen.getByRole("button", { name: "Open shot.png in bb" });
-  expect(lightbox()[0]!.contains(open())).toBe(true);
-  fireEvent.click(open());
-  await vi.waitFor(() => expect(openFile).toHaveBeenCalledTimes(1));
-  expect(lightbox()).toHaveLength(1);
-  fireEvent.click(open());
-  await vi.waitFor(() => expect(lightbox()).toHaveLength(0));
-  expect(openFile).toHaveBeenLastCalledWith("shot.png");
-});
-
-it("Image: a web picture has no file to open", () => {
-  const page = show(<Image props={{ src: "https://example.test/a.png", alt: "Web" }} />);
-  fireEvent.click(page.getByRole("button"));
-  expect(picture()).toBe("blob:https://example.test/a.png");
-  expect(screen.queryByRole("button", { name: /in bb$/ })).toBeNull();
+  const labels = [...lightbox()[0]!.querySelectorAll("button")].map((button) =>
+    button.getAttribute("aria-label"),
+  );
+  expect(labels).toEqual(["Next image", "Close image preview"]);
 });
 
 it("Gallery: each tile's picture is its only control, and the lightbox steps through them", () => {

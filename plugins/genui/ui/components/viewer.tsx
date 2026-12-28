@@ -63,8 +63,6 @@ export interface Viewable {
   readonly caption: string | null;
   /** For a web thumbnail, the source to read on activation through the runtime. */
   readonly originalUrl?: string;
-  /** A file of the thread, which the viewer offers to open in BB. */
-  readonly path?: string;
   /**
    * The entry's identity in its component, such as a gallery tile's index,
    * stable while other entries load or leave. Lists that show pictures as
@@ -767,35 +765,6 @@ export function FullScreen({
   );
 }
 
-/** bb's lightbox, by its close button: `image-lightbox.tsx` in bb has no slot for more buttons. */
-const LIGHTBOX = 'body > [role="dialog"][aria-modal="true"]:has(> button[aria-label="Close image preview"])';
-
-/**
- * DOM hack: "Open in bb" on the open lightbox, for a picture that is a file of
- * the thread. The one thing GenUI's pictures offer beyond bb's lightbox. A
- * portal, so it comes and goes with the lightbox and nothing watches the page;
- * if bb changes the lightbox's markup, there is no button.
- */
-function OpenPictureFile({ path, onClose }: { path: string; onClose: () => void }) {
-  const { openFile } = useUiRuntime();
-  const [lightbox, setLightbox] = useState<Element | null>(null);
-  useLayoutEffect(() => setLightbox(document.querySelector(LIGHTBOX)), []);
-  if (openFile === null || lightbox === null) return null;
-  return createPortal(
-    <IconButton
-      label={`Open ${path} in bb`}
-      className="absolute bottom-[max(0.5rem,env(safe-area-inset-bottom))] right-[max(0.5rem,env(safe-area-inset-right))] size-11 rounded-full bg-black/45 text-white hover:bg-black/60 hover:text-white [&_[data-icon-root]]:size-4 [&_svg]:size-4"
-      onClick={async () => {
-        if (await openFile(path)) onClose();
-        else toast.error(`Couldn't open ${path}`);
-      }}
-    >
-      <Icon name="FileText" />
-    </IconButton>,
-    lightbox,
-  );
-}
-
 /** Keyed by original URL. Navigating or closing drops any late result.
  * Keep bb's loading lightbox empty until the original is available so
  * Annotate can never pick up the inline thumbnail.
@@ -857,22 +826,19 @@ export function useViewer(items: readonly Viewable[], onClose?: () => void) {
   const many = items.length > 1;
   const render = (url: string | null) =>
     current === undefined ? null : (
-      <>
-        <ImageLightbox
-          isOpen
-          imageSrc={url}
-          imageAlt={current.alt || current.caption || `Image ${index + 1}`}
-          title={current.caption || current.alt || "Image preview"}
-          hasMultipleImages={many}
-          navigationStatus={many ? `${index + 1} / ${items.length}` : undefined}
-          previousDisabled={index === 0}
-          nextDisabled={index === items.length - 1}
-          onPrevious={() => show(index - 1)}
-          onNext={() => show(index + 1)}
-          onClose={close}
-        />
-        {current.path === undefined ? null : <OpenPictureFile path={current.path} onClose={close} />}
-      </>
+      <ImageLightbox
+        isOpen
+        imageSrc={url}
+        imageAlt={current.alt || current.caption || `Image ${index + 1}`}
+        title={current.caption || current.alt || "Image preview"}
+        hasMultipleImages={many}
+        navigationStatus={many ? `${index + 1} / ${items.length}` : undefined}
+        previousDisabled={index === 0}
+        nextDisabled={index === items.length - 1}
+        onPrevious={() => show(index - 1)}
+        onNext={() => show(index + 1)}
+        onClose={close}
+      />
     );
   return {
     open,

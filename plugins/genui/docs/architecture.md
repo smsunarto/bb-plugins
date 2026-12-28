@@ -485,8 +485,7 @@ nothing on top of it. Two places keep a button because a press there already
 does something else: Compare's wipe, overlay and difference views (in the zoom
 controls) and a Video's poster (under the player). The lightbox steps through
 the component's pictures and zooms; a found photo is read at full size when it
-opens. The one thing added to it is "Open in bb" for an Image of a file, a
-portal into the lightbox (`OpenPictureFile`), since bb has no slot there.
+opens. GenUI adds no button of its own to it.
 
 Diagrams are drawings with parts to open, so they have the plugin's own
 full-screen view (`FullScreen`, `ZoomPane`), which zooms with the wheel, a
