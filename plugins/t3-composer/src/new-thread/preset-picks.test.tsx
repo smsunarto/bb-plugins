@@ -26,7 +26,10 @@ const { providers, stars } = vi.hoisted(() => ({
     available: true,
     reasoningLevels: [{ id: "medium" }, { id: "high" }],
   })),
-  stars: [{ providerId: "codex", model: "sol" }],
+  stars: [
+    { providerId: "codex", model: "sol" },
+    { providerId: "claude-code", model: "opus" },
+  ],
 }));
 let world: World;
 let bb: BbComposer;
@@ -378,16 +381,40 @@ it("does not count a model bb swapped on a new machine as picked", async () => {
   expect(bb.selection.model).toBe("astra");
 });
 
-it("keeps a machine word's machine when the preset comes before it is applied", async () => {
-  await popup();
-  act(() => bb.type("#mac "));
-  preset("Chat");
-  await waitFor(() => expect(bb.text).toBe(""));
+it.each(["#mac ", "#dmac "])(
+  "keeps %s when the preset comes before it is applied",
+  async (word) => {
+    await popup();
+    act(() => bb.type(word));
+    preset("Chat");
+    await waitFor(() => expect(bb.text).toBe(""));
+    await settle();
+    expect(bb.selection).toMatchObject({
+      projectId: personal,
+      environment: { machine: on("host_mac"), environmentProviderId: "personal-workspace" },
+    });
+  },
+);
+
+it("keeps #opus in a resumed draft when the preset comes before it is applied", async () => {
+  const open = await popup(personal);
+  act(() => bb.type("draft"));
+  press("Close");
+  await waitFor(() => expect(screen.queryByRole("radio", { name: "Chat" })).toBeNull());
+  await open();
+  expect(bb.selection.model).toBe("astra");
+  world.loading.add("claude-code");
+  act(() => bb.type("draft #opus "));
   await settle();
-  expect(bb.selection).toMatchObject({
-    projectId: personal,
-    environment: { machine: on("host_mac"), environmentProviderId: "personal-workspace" },
-  });
+  preset("Chat");
+  await settle();
+  act(() => bb.release("claude-code"));
+  await settle();
+  for (const name of ["Chat", "Code", "Chat"]) {
+    preset(name);
+    await settle();
+    expect(bb.selection).toMatchObject({ providerId: "claude-code", model: "opus" });
+  }
 });
 
 it("keeps the model, effort and permission set with words that are still being applied", async () => {
