@@ -53,6 +53,42 @@ const TABLET: BrowserContextOptions = {
 };
 const DESKTOP: BrowserContextOptions = { viewport: { width: 1280, height: 900 } };
 
+describe("pasted thread mentions", () => {
+  const body = `<div data-t3-composer style="line-height:20px">
+    <span id="above">Above</span><br>
+    <span data-prompt-mention role="button" style="display:inline-flex; height:20px; border:1px solid">@a</span><br>
+    <span id="below">Below</span>
+  </div>`;
+  it.each([
+    ["phone", PHONE, true],
+    ["narrow window", { viewport: PHONE.viewport }, true],
+    ["touch tablet", TABLET, true],
+    ["desktop", DESKTOP, false],
+  ] as const)("keeps taps clear of adjacent lines on a %s", async (_, device, enlarged) => {
+    const { result } = await measure(device, body, () => {
+      const pill = document.querySelector("[data-prompt-mention]")!;
+      const box = pill.getBoundingClientRect();
+      const hit = (y: number) => document.elementFromPoint(box.left + 4, y) === pill;
+      return {
+        height: box.height,
+        wideEnough: box.width >= 44,
+        top: hit(box.top - 10),
+        bottom: hit(box.bottom + 10),
+        above: hit(document.getElementById("above")!.getBoundingClientRect().bottom - 1),
+        below: hit(document.getElementById("below")!.getBoundingClientRect().top + 1),
+      };
+    });
+    expect(result).toEqual({
+      height: 22,
+      wideEnough: enlarged,
+      top: enlarged,
+      bottom: enlarged,
+      above: false,
+      below: false,
+    });
+  });
+});
+
 describe("the footer machine label pill", () => {
   const footer = (icon: string) => `
     <div data-follow-up-composer="" data-t3-composer-host="">

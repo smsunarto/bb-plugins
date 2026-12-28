@@ -945,6 +945,22 @@
   min-height: 20px;
 }
 
+/* Keep the SDK's 22px mention pill. Reserve the extra tap area in its own
+   line so a press on text above or below still moves the caret. */
+@media (width < 48rem), (pointer: coarse) {
+  [data-t3-composer] [data-prompt-mention][role="button"] {
+    position: relative;
+    min-width: 44px;
+    margin-block: 11px;
+  }
+
+  [data-t3-composer] [data-prompt-mention][role="button"]::after {
+    content: "";
+    position: absolute;
+    inset: min(0px, calc(50% - 22px)) 0;
+  }
+}
+
 /* Let a wrapped placeholder size the empty editor while the real caret stays
    on its first line. The negative margin keeps the trailing break beside it. */
 [data-t3-composer][data-promptbox]:not([data-promptbox-compact])
