@@ -16,7 +16,7 @@ import {
 } from "@get-bb/plugin-sdk/app";
 import { useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
-import { findBranch, tabView, type ThreadChange } from "../core/change.ts";
+import { findBranch, isInternalBranch, tabView, type ThreadChange } from "../core/change.ts";
 import {
   STATE_WORDS,
   changeState,
@@ -136,7 +136,9 @@ function awaitsBranch(row: ThreadChange | undefined): boolean {
  */
 export function stripVisible(row: ThreadChange | undefined, knownBranch: string | null): boolean {
   if (awaitsBranch(row)) return true;
-  return tabView(row).kind === "loading" ? knownBranch !== null : stripSummary(row) !== null;
+  return tabView(row).kind === "loading"
+    ? knownBranch !== null && !isInternalBranch(knownBranch)
+    : stripSummary(row) !== null;
 }
 
 type Step = {

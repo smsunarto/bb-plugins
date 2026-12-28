@@ -1,5 +1,5 @@
-import { servedCrewContract } from "./served.ts";
-import { dispatchRound, roundSeed, attachReviewer } from "./rounds.ts";
+import { randomUUID } from "node:crypto";
+import { dispatchRound, roundSeed } from "./rounds.ts";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import type { LadderRole, Rung } from "../contract/ladder.ts";
 import type { CommandDeps } from "./commands/deps.ts";
@@ -10,7 +10,7 @@ import {
   taskPrefix,
   type CrewMetadata,
   type CrewThread,
-  recordDispatched,
+  isPassing,
 } from "./crew.ts";
 import { createKeyedLock, errorMessage, mapLimit, withDeadline } from "./deadline.ts";
 import { rungPresetName } from "./ladder.ts";
@@ -19,7 +19,8 @@ import type { Captain } from "./registry.ts";
 import { ROLE_SPECS, type Role, type RoleExecutionDefaults } from "./roles.ts";
 import { findConnectedSource } from "./rung-checks.ts";
 import { NOTICE, type Repo } from "./store.ts";
-import { delegateTask, tasksFor } from "./tasks-client.ts";
+import { openStart, crewBindings, recordCrew, StartPendingError, startThread } from "./starts.ts";
+import { delegateTask, tasksFor, TasksError } from "./tasks-client.ts";
 import type { TasksAttachment, TasksComment, TasksProject, TasksTask } from "./tasks-client.ts";
 import { truncateToWidth } from "./width.ts";
 
@@ -27,16 +28,33 @@ import { truncateToWidth } from "./width.ts";
  * Starting and reconciling crew threads directly through `bb.sdk.threads.spawn`,
  * shared by `dispatch`, `check`, and the rate-limit fallback. Every crew thread
  * carries its own binding (`taskId`, `taskKey`, `role`, `rung`, `baseBranch`) in
- * Captain's `pluginMetadata.crew` from the moment bb creates it, so attach,
- * status advancement, and `crew_roles` converge idempotently across timeouts,
- * outages, and restarts without a secondary pending-attach table.
+ * Captain's `pluginMetadata.crew` from the moment bb creates it.
+ *
+ * A start has three steps, and each one that is cut off is finished later by a
+ * rerun of dispatch or by the background check:
+ * 1. bb creates the thread. `crew_starts` holds the request until `settle`
+ *    (`starts.ts`) sees the thread or knows that it will not come.
+ * 2. `recordCrew` writes all Captain knows about it, before any call to Linear.
+ * 3. `linkCrew` tells Linear: the link, then the status. `attachedAt` stays null
+ *    until both are confirmed.
  */
 
 export type TaskGuard = ReturnType<typeof createTaskGuard>;
 
 type SpawnDeps = Pick<
   CommandDeps,
-  "bb" | "store" | "registry" | "tasks" | "issues" | "files" | "now" | "ship" | "drive"
+  | "bb"
+  | "store"
+  | "registry"
+  | "tasks"
+  | "issues"
+  | "files"
+  | "now"
+  | "ship"
+  | "drive"
+  | "taskGuard"
+  | "wakeCheck"
+  | "spawnDeadlineMs"
 >;
 
 export type SpawnEnvironment = Parameters<BbPluginApi["sdk"]["threads"]["spawn"]>[0]["environment"];
@@ -55,7 +73,6 @@ export class SpawnError extends Error {
 
 const MAX_CREW_THREAD_TITLE_WIDTH = 120;
 export const SPAWN_SDK_DEADLINE_MS = 10_000;
-const SPAWN_THREAD_DEADLINE_MS = 30_000;
 export const RECONCILE_BUDGET_MS = 5_000;
 const RECONCILE_CONCURRENCY = 2;
 
@@ -333,7 +350,8 @@ async function mapSpawnTargetError(
 
 /** Per-task guard: runs on one task wait for each other; different tasks run in parallel. */
 export function createTaskGuard() {
-  const lock = createKeyedLock();
+  const running = new Map<string, Promise<unknown>>();
+  const lock = createKeyedLock(running);
   // A free lock can still have run work since dispatch read crew. Track completions
   // even on failure (a lost spawn reply can leave a thread). One counter avoids
   // retaining task IDs. Unrelated completions only cause an extra validation.
@@ -346,7 +364,11 @@ export function createTaskGuard() {
         revision++;
       }
     });
-  return Object.assign(guard, { revision: () => revision });
+  return Object.assign(guard, {
+    revision: () => revision,
+    /** Whether work on this key runs, for a caller that would sooner come back later. */
+    busy: (key: string) => running.has(key),
+  });
 }
 
 export type OwnedProjectResult =
@@ -433,27 +455,37 @@ async function readSpawnContext(
   };
 }
 
-/** Move a `backlog` or `todo` task to `in_progress`, leaving `in_review` and other statuses alone. */
-export async function advanceTaskToInProgress(
+const NOT_STARTED: readonly string[] = ["backlog", "todo"];
+
+/**
+ * Move a task to `in_progress` when Linear says now that it is `backlog` or
+ * `todo`: `task` can be older than a change by the user, whose word stands.
+ */
+async function advanceTaskToInProgress(
   deps: Pick<SpawnDeps, "tasks">,
   captain: Pick<Captain, "name">,
   task: Pick<TasksTask, "id" | "key" | "status">,
   signal?: AbortSignal,
-): Promise<string | null> {
+): Promise<{ note: string | null; owed: TasksError | null }> {
   signal?.throwIfAborted();
-  if (task.status !== "backlog" && task.status !== "todo")
-    return delegateTask(deps.tasks, task, "app", signal);
+  if (!NOT_STARTED.includes(task.status))
+    return { note: await delegateTask(deps.tasks, task, "app", signal), owed: null };
   try {
     await deps.tasks.updateTaskStatus({
       delegate: "app",
       taskId: task.id,
       status: "in_progress",
+      from: NOT_STARTED,
       authorName: `${captain.name} Captain`,
     });
-    return null;
+    return { note: null, owed: null };
   } catch (error) {
     if (signal?.aborted) throw error;
-    return `warning: ${task.key} stayed ${task.status}: ${errorMessage(error)}`;
+    if (error instanceof TasksError && isPassing(error)) return { note: null, owed: error };
+    return {
+      note: `warning: ${task.key} stayed ${task.status}: ${errorMessage(error)}`,
+      owed: null,
+    };
   }
 }
 
@@ -476,73 +508,25 @@ export async function applyPushLevel(
   }
 }
 
-/** Who a crew attach binds, as `issue_threads` records it. */
-export type CrewBinding = {
-  bbProjectId?: string;
-  captainId: string;
-  role: Role;
-  rung: number | null;
-};
-
-/** Record one thread's binding to its task in Captain's `issue_threads`. */
-export function bindCrewIssue(
-  deps: Pick<SpawnDeps, "issues" | "now">,
-  input: CrewBinding & {
-    threadId: string;
-    task: Pick<TasksTask, "id" | "key">;
-    presetName: string | null;
-    liveStatus?: string | null;
-    attachedAt?: number;
-  },
-): number {
-  const now = deps.now();
-  const attachedAt = input.attachedAt ?? now;
-  deps.issues.bind({
-    threadId: input.threadId,
-    bbProjectId: input.bbProjectId,
-    taskId: input.task.id,
-    taskKey: input.task.key,
-    captainId: input.captainId,
-    role: input.role,
-    rung: input.rung,
-    presetName: input.presetName,
-    liveStatus: input.liveStatus ?? null,
-    source: "dispatch",
-    attachedAt,
-    updatedAt: now,
-  });
-  return attachedAt;
-}
-
-/** Attach one known thread to `task`, then bind it in Captain's `issue_threads`. */
-export async function attachKnownThread(
-  deps: Pick<SpawnDeps, "tasks" | "issues" | "now">,
-  task: Pick<TasksTask, "id" | "key">,
-  threadId: string,
-  presetName: string,
-  binding: CrewBinding,
-  signal?: AbortSignal,
-): Promise<void> {
-  await deps.tasks.attachThread({ taskId: task.id, threadId, presetName }, signal);
-  bindCrewIssue(deps, { ...binding, threadId, task, presetName });
-}
-
 /**
- * True when a child carries this Captain's crew metadata and has never finished
- * its first attach (and is not mid-adoption). Once `attachedAt` is recorded,
- * Tasks detaches and manual status changes are respected.
+ * True when a child carries this Captain's crew metadata and its link or its
+ * task's status is not confirmed yet (and it is not mid-adoption). Once `attachedAt` is recorded,
+ * Tasks detaches and manual status changes are respected. A thread that names its
+ * start is recorded by `settle` alone: until then bb may still delete it. Nor is
+ * a fork crew, which copies the metadata of its source.
  */
 export function isNeverAttachedCrew(
   deps: Pick<SpawnDeps, "store">,
   captainId: string,
-  threadId: string,
+  { id: threadId, originKind }: Pick<CrewThread["thread"], "id" | "originKind">,
   meta: CrewMetadata | null,
 ): boolean {
   if (meta === null || meta.captainId !== captainId || !meta.issueId) return false;
+  if (originKind !== null) return false;
   if (deps.store.pendingAdoption(threadId, captainId) !== null) return false;
   const existing = deps.store.crewRole(threadId);
   if (existing !== null) return existing.captainId === captainId && existing.attachedAt === null;
-  return !deps.store.hasCrewRow(threadId);
+  return meta.start === undefined && !deps.store.hasCrewRow(threadId);
 }
 
 function attachedCrew(
@@ -590,7 +574,7 @@ export function findExistingCrewForTask(
   if (attached !== undefined) return attached;
   return crew
     .filter((member) => {
-      if (!isNeverAttachedCrew(deps, captainId, member.thread.id, member.meta)) return false;
+      if (!isNeverAttachedCrew(deps, captainId, member.thread, member.meta)) return false;
       if (member.meta?.taskId !== taskId || member.meta.role !== role) return false;
       // An errored or held thread is taken back only when no fallback has it.
       if (member.thread.status !== "error" && !member.held) return true;
@@ -603,30 +587,54 @@ export function findExistingCrewForTask(
     .sort((a, b) => b.thread.createdAt - a.thread.createdAt)[0];
 }
 
-function recordReconciledRole(
-  deps: Pick<SpawnDeps, "store" | "now">,
-  captain: Captain,
-  thread: CrewThread["thread"],
-  meta: CrewMetadata,
-  rulesInCrewMd: number,
+/** What Linear has not confirmed for a thread that runs, and why. */
+export type Unfinished = { steps: ("link" | "status")[]; error: Error };
+export type LinkResult = { notes: string[]; unfinished: Unfinished | null };
+
+const LINKED: LinkResult = { notes: [], unfinished: null };
+const notLinked = (error: Error): LinkResult => ({
+  notes: [],
+  unfinished: { steps: ["link", "status"], error },
+});
+
+/** Move the task on, and only then count the thread as attached: until then it is finished again. */
+export async function finishCrew(
+  deps: Pick<SpawnDeps, "tasks" | "store" | "now">,
+  captain: Pick<Captain, "name">,
+  task: Pick<TasksTask, "id" | "key" | "status">,
+  threadId: string,
   signal?: AbortSignal,
-): boolean {
+): Promise<LinkResult> {
+  const { note, owed } = await advanceTaskToInProgress(deps, captain, task, signal);
+  if (owed) return { notes: [], unfinished: { steps: ["status"], error: owed } };
   signal?.throwIfAborted();
-  const attachedAt = deps.now();
-  // Never overwrite spawn-written fields from metadata; only backfill missing rows and stamp first attach.
-  const wrote = deps.store.backfillCrewRole({
-    threadId: thread.id,
-    captainId: captain.threadId,
-    role: meta.role,
-    reportDueSince: thread.createdAt,
-    contractSent: servedCrewContract(deps.store, thread.id, captain.threadId, meta.role),
-    rung: meta.rung,
-    baseBranch: meta.baseBranch,
-    attachedAt,
-  });
-  if (wrote) deps.store.markRulesSeen(thread.id, rulesInCrewMd);
-  else deps.store.markCrewAttached(thread.id, attachedAt);
-  return wrote;
+  deps.store.markCrewAttached(threadId, deps.now());
+  return { notes: note === null ? [] : [note], unfinished: null };
+}
+
+/** Link a recorded thread to its task in Linear and move the task to `in_progress`. */
+async function linkCrew(
+  deps: Pick<SpawnDeps, "tasks" | "store" | "now">,
+  captain: Pick<Captain, "name">,
+  task: Pick<TasksTask, "id" | "key" | "status">,
+  threadId: string,
+  signal?: AbortSignal,
+): Promise<LinkResult> {
+  const { role, rung } = deps.store.crewRole(threadId)!;
+  try {
+    await deps.tasks.attachThread(
+      {
+        taskId: task.id,
+        threadId,
+        presetName: rung === null ? ROLE_SPECS[role].label : rungPresetName(role, rung),
+      },
+      signal,
+    );
+  } catch (error) {
+    if (signal?.aborted || !(error instanceof TasksError)) throw error;
+    return notLinked(error);
+  }
+  return finishCrew(deps, captain, task, threadId, signal);
 }
 
 export type ReconcileOptions = {
@@ -635,86 +643,52 @@ export type ReconcileOptions = {
   signal?: AbortSignal;
 };
 
-export async function finishAttachedCrew(
-  deps: Pick<SpawnDeps, "bb" | "tasks" | "store" | "now">,
-  captain: Pick<Captain, "name" | "threadId">,
-  task: Pick<TasksTask, "id" | "key" | "status">,
-  threadId: string,
-  notes: string[],
-  setPush: boolean,
-  signal?: AbortSignal,
-): Promise<string[]> {
-  // Publish ownership before the first remote delegation. A concurrent release must stay released.
-  recordDispatched(deps, captain, task);
-  const statusNote = await advanceTaskToInProgress(deps, captain, task, signal);
-  if (statusNote !== null) notes.push(statusNote);
-  if (setPush) {
-    const pushNote = await applyPushLevel(deps.bb, threadId, signal);
-    if (pushNote !== null) notes.push(pushNote);
-  }
-  return notes;
-}
-
 /**
- * Idempotently complete the first attach for one never-attached child carrying
- * this Captain's `pluginMetadata.crew`: verify `captain.repos`, attach in Tasks
- * when missing, record `crew_roles` + `attachedAt`, advance `backlog`/`todo` to
- * `in_progress` once (keeping `in_review`), and set push level.
+ * Finish what is left of one crew thread's start: link it, move its task to
+ * `in_progress` (keeping `in_review`) and set its push level. Its task is the
+ * one Captain recorded. A thread with no record, from before `crew_starts`, is
+ * recorded from its metadata once Linear confirms the task is in this Captain's repos.
  */
 export async function reconcileCrewMember(
   deps: SpawnDeps,
   captain: Captain,
-  member: CrewThread,
+  { meta, thread }: Pick<CrewThread, "meta" | "thread">,
   options: ReconcileOptions = {},
-): Promise<string[]> {
-  const { meta, thread } = member;
-  if (!isNeverAttachedCrew(deps, captain.threadId, thread.id, meta) || meta === null) return [];
+): Promise<LinkResult> {
+  const { threadId: captainId } = captain;
+  if (!isNeverAttachedCrew(deps, captainId, thread, meta) || meta === null) return LINKED;
   const { signal } = options;
   signal?.throwIfAborted();
-  const issue = await deps.tasks.forCaptain(captain.threadId).getTask(meta.taskId);
-  if (!issue) throw new SpawnError("task_not_found", `Task not found: ${meta.taskId}`);
-  const teamRepo = requireCaptainRepo(captain, meta.taskKey, issue.projectId);
-  deps = { ...deps, tasks: tasksFor(deps.tasks, captain.threadId, teamRepo.bbProjectId) };
-
-  const rulesInCrewMd = deps.store.latestRuleId(captain.threadId);
-  const attachedRow = member.rows.find((row) => row.task.id === meta.taskId);
-  const task = options.knownTasks?.get(meta.taskId) ?? issue;
-  const projects = await (options.listProjects?.() ?? deps.tasks.listProjects());
-  signal?.throwIfAborted();
-  verifyOwnedProject(teamRepo, task, projects);
-
-  const binding = {
-    bbProjectId: executionRepo(captain, thread.projectId).bbProjectId,
-    captainId: captain.threadId,
-    role: meta.role,
-    rung: meta.rung,
+  const bindings = crewBindings(deps.store, captainId, thread.id);
+  const recorded = bindings.find((bound) => bound.taskId === meta.taskId) ?? bindings[0];
+  const { taskId, taskKey } = recorded ?? meta;
+  const link = async (): Promise<LinkResult> => {
+    const issue = await deps.tasks.forCaptain(captainId).getTask(taskId);
+    if (!issue) throw new SpawnError("task_not_found", `Task not found: ${taskId}`);
+    const teamRepo = requireCaptainRepo(captain, taskKey, issue.projectId);
+    const tasks = tasksFor(deps.tasks, captainId, teamRepo.bbProjectId);
+    const task = options.knownTasks?.get(taskId) ?? issue;
+    const projects = await (options.listProjects?.() ?? tasks.listProjects());
+    signal?.throwIfAborted();
+    verifyOwnedProject(teamRepo, task, projects);
+    executionRepo(captain, thread.projectId);
+    if (!recorded) deps.store.transaction(() => recordCrew(deps, thread, meta));
+    return linkCrew({ ...deps, tasks }, captain, task, thread.id, signal);
   };
-  if (attachedRow !== undefined) {
-    const wroteRole = recordReconciledRole(deps, captain, thread, meta, rulesInCrewMd, signal);
-    // Tasks already holds the attachment; Captain's binding names who it is for.
-    bindCrewIssue(deps, {
-      ...binding,
-      threadId: thread.id,
-      task: attachedRow.task,
-      presetName: attachedRow.presetName,
-      liveStatus: attachedRow.liveStatus,
-      attachedAt: Date.parse(attachedRow.attachedAt) || deps.now(),
-    });
-    return finishAttachedCrew(deps, captain, task, thread.id, [], wroteRole, signal);
-  }
-  const presetName =
-    meta.rung === null ? ROLE_SPECS[meta.role].label : rungPresetName(meta.role, meta.rung);
-  await attachKnownThread(deps, task, thread.id, presetName, binding, signal);
-  recordReconciledRole(deps, captain, thread, meta, rulesInCrewMd, signal);
-  const notes = await finishAttachedCrew(deps, captain, task, thread.id, [], true, signal);
+  const result = await link().catch((error: unknown) => {
+    if (signal?.aborted || !(error instanceof TasksError)) throw error;
+    return notLinked(error);
+  });
+  // Once, when it is finished: on each try it would undo the user's choice.
+  const push = result.unfinished === null ? await applyPushLevel(deps.bb, thread.id, signal) : null;
   signal?.throwIfAborted();
-  return notes;
+  return { ...result, notes: [...result.notes, ...(push === null ? [] : [push])] };
 }
 
 /**
- * Reconcile never-attached children carrying this Captain's metadata within a
- * bounded time budget and concurrency. Errors are logged per thread and retried
- * on the next pass; an outer abort rethrows immediately.
+ * The background check's part: finish every start of this Captain that is not
+ * finished, within a bounded time and concurrency. Left for a later pass: a
+ * task another command works on, and crew the user stopped. Errors are logged per thread; an outer abort rethrows immediately.
  */
 export async function reconcileCrew(
   deps: SpawnDeps,
@@ -727,8 +701,12 @@ export async function reconcileCrew(
     concurrency?: number;
   } = {},
 ): Promise<void> {
-  const todo = crew.filter((member) =>
-    isNeverAttachedCrew(deps, captain.threadId, member.thread.id, member.meta),
+  const todo = crew.filter(
+    ({ thread, meta }) =>
+      meta !== null &&
+      isNeverAttachedCrew(deps, captain.threadId, thread, meta) &&
+      thread.stopped === false &&
+      !deps.taskGuard.busy(meta.taskId),
   );
   if (todo.length === 0) return;
   const listProjects = options.listProjects ?? memoOnce(() => deps.tasks.listProjects());
@@ -741,18 +719,20 @@ export async function reconcileCrew(
           todo,
           concurrency,
           async (member) => {
+            const { taskId, taskKey } = member.meta!;
+            const paused = (error: unknown) =>
+              deps.bb.log.warn(
+                `reconcile for ${member.thread.id} (${taskKey}) paused, next pass retries: ${errorMessage(error)}`,
+              );
             try {
-              const notes = await reconcileCrewMember(deps, captain, member, {
-                listProjects,
-                signal: scoped,
-              });
+              const { notes, unfinished } = await deps.taskGuard(taskId, () =>
+                reconcileCrewMember(deps, captain, member, { listProjects, signal: scoped }),
+              );
               for (const note of notes) deps.bb.log.info(note);
+              if (unfinished) paused(unfinished.error);
             } catch (error) {
               if (options.signal?.aborted) throw error;
-              if (scoped.aborted) return;
-              deps.bb.log.warn(
-                `reconcile for ${member.thread.id} (${member.meta?.taskKey ?? "?"}) paused, next pass retries: ${errorMessage(error)}`,
-              );
+              if (!scoped.aborted) paused(error);
             }
           },
           scoped,
@@ -769,9 +749,10 @@ export async function reconcileCrew(
 }
 
 /**
- * Spawn one crew thread directly through bb with its binding stamped in
- * Captain's `pluginMetadata.crew`, record its role row, attach it to its task
- * in Tasks, move backlog/todo tasks to `in_progress`, and set its push level.
+ * Start one crew thread through bb, record it, link it to its task and set its
+ * push level. Throws only when no thread is known to run: `StartPendingError`
+ * while bb may still create one, anything else when it will not. What Linear
+ * did not confirm for a thread that runs comes back as `unfinished`.
  */
 export async function spawnCrew(
   deps: SpawnDeps,
@@ -791,6 +772,8 @@ export async function spawnCrew(
     baseBranch: string | undefined;
     /** Crew thread ids before the spawn. */
     known: ReadonlySet<string>;
+    /** Start even while bb may still create an earlier thread for this task and role. */
+    again?: boolean;
     /** Failed thread id this spawn restarts, when launched by rate-limit fallback. */
     restarts?: string;
     /** Optional memoized host/project reader shared with rung checks. */
@@ -800,12 +783,14 @@ export async function spawnCrew(
     /** Optional abort signal (from background fallback pass) checked before SDK and store writes. */
     signal?: AbortSignal;
   },
-): Promise<{ threadId: string; notes: string[] }> {
+): Promise<LinkResult & { threadId: string }> {
   const { signal } = start;
   signal?.throwIfAborted();
   const teamRepo = requireCaptainRepo(captain, start.taskKey, start.task?.projectId);
   const { bbProjectId } = executionRepo(captain, start.bbProjectId ?? teamRepo.bbProjectId);
   deps = { ...deps, tasks: tasksFor(deps.tasks, captain.threadId, teamRepo.bbProjectId) };
+  const open = start.again ? null : openStart(deps, captain.threadId, start.taskId, start.role);
+  if (open) throw open;
   // Read before the spawn: the new session's CREW.md holds at least these rules.
   const rulesInCrewMd = deps.store.latestRuleId(captain.threadId);
   deps.registry.setPending(captain.threadId, start.taskKey, start.role, start.known);
@@ -847,81 +832,66 @@ export async function spawnCrew(
           )
         : null;
     signal?.throwIfAborted();
-    const thread = await withDeadline(
-      () =>
-        deps.bb.sdk.threads.spawn({
-          projectId: bbProjectId,
-          environment,
-          parentThreadId: captain.threadId,
-          parentNotifications: "stuck",
-          senderThreadId: captain.threadId,
-          providerId: start.spec.providerId,
-          model: start.spec.model,
-          reasoningLevel: start.spec.reasoningLevel,
-          ...(start.spec.serviceTier === undefined ? {} : { serviceTier: start.spec.serviceTier }),
-          permissionMode: start.defaults.permissionMode,
-          title: crewThreadTitle(context.task),
-          prompt: buildSeedPrompt({
-            ...context,
-            bbProjectId,
-            role: start.role,
-            neutralAttachmentIds: start.neutralAttachmentIds,
-            baseBranch: start.baseBranch ?? start.defaults.baseBranch ?? undefined,
-            presetInstructions: start.defaults.instructions,
-            extraInstructions:
-              deps.files.read("crew-recovery", { role: ROLE_SPECS[start.role].label }) +
-              (round ? "\n\n" + roundSeed(deps, round) : ""),
-          }),
-          pluginMetadata: crewMetadataPayload({
-            captainId: captain.threadId,
-            taskId: context.task.id,
-            taskKey: context.task.key,
-            issueId: context.task.id,
-            issueKey: context.task.key,
-            role: start.role,
-            rung: start.rung,
-            baseBranch: start.baseBranch ?? null,
-            ...(start.restarts === undefined ? {} : { restarts: start.restarts }),
-          }),
-        }),
-      SPAWN_THREAD_DEADLINE_MS,
-      signal,
-    ).catch((error: unknown) => mapSpawnTargetError(deps.bb, error, environment, signal));
-
-    signal?.throwIfAborted();
-    if (round) attachReviewer(deps, round, thread.id);
-    deps.store.putCrewRole({
-      threadId: thread.id,
+    const crew = {
       captainId: captain.threadId,
+      taskId: context.task.id,
+      taskKey: context.task.key,
       role: start.role,
-      reportDueSince: deps.now(),
-      contractSent: true,
       rung: start.rung,
       baseBranch: start.baseBranch ?? null,
-      attachedAt: null,
+    };
+    const { restarts } = start;
+    const id = randomUUID();
+    const row = { ...crew, id, ruleId: rulesInCrewMd, round, restarts: restarts ?? null };
+    const thread = await startThread(deps, row, signal, () =>
+      deps.bb.sdk.threads.spawn({
+        projectId: bbProjectId,
+        environment,
+        parentThreadId: captain.threadId,
+        parentNotifications: "stuck",
+        senderThreadId: captain.threadId,
+        providerId: start.spec.providerId,
+        model: start.spec.model,
+        reasoningLevel: start.spec.reasoningLevel,
+        ...(start.spec.serviceTier === undefined ? {} : { serviceTier: start.spec.serviceTier }),
+        permissionMode: start.defaults.permissionMode,
+        title: crewThreadTitle(context.task),
+        prompt: buildSeedPrompt({
+          ...context,
+          bbProjectId,
+          role: start.role,
+          neutralAttachmentIds: start.neutralAttachmentIds,
+          baseBranch: start.baseBranch ?? start.defaults.baseBranch ?? undefined,
+          presetInstructions: start.defaults.instructions,
+          extraInstructions:
+            deps.files.read("crew-recovery", { role: ROLE_SPECS[start.role].label }) +
+            (round ? "\n\n" + roundSeed(deps, round) : ""),
+        }),
+        pluginMetadata: crewMetadataPayload({
+          ...crew,
+          issueId: crew.taskId,
+          issueKey: crew.taskKey,
+          restarts,
+          start: id,
+        }),
+      }),
+    ).catch((error: unknown) => {
+      if (error instanceof StartPendingError) throw error;
+      return mapSpawnTargetError(deps.bb, error, environment, signal);
     });
-    deps.store.markRulesSeen(thread.id, rulesInCrewMd);
-
-    await attachKnownThread(
-      deps,
-      context.task,
-      thread.id,
-      rungPresetName(start.role, start.rung),
-      { bbProjectId, captainId: captain.threadId, role: start.role, rung: start.rung },
-      signal,
-    );
-    signal?.throwIfAborted();
-    deps.store.markCrewAttached(thread.id, deps.now());
-    const notes = await finishAttachedCrew(
-      deps,
-      captain,
-      context.task,
-      thread.id,
-      [],
-      true,
-      signal,
-    );
-    return { threadId: thread.id, notes };
+    const [link, push] = await Promise.all([
+      linkCrew(deps, captain, context.task, thread.id, signal).catch((error: unknown) => {
+        // The thread runs, so not even an unforeseen fault may read as a failed start.
+        if (signal?.aborted || !(error instanceof Error)) throw error;
+        return notLinked(error);
+      }),
+      applyPushLevel(deps.bb, thread.id, signal),
+    ]);
+    return {
+      threadId: thread.id,
+      notes: [...link.notes, ...(push === null ? [] : [push])],
+      unfinished: link.unfinished,
+    };
   } finally {
     deps.registry.clearPending(captain.threadId, start.taskKey);
   }

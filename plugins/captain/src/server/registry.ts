@@ -9,7 +9,9 @@ const THREAD_ID = /^thr_[A-Za-z0-9_-]+$/;
 /**
  * The live Captains in memory, so `configure` answers "is this thread's parent
  * a Captain?" with one Map lookup. Every write goes to `data.db` first, then
- * here; the map is rebuilt from `data.db` at startup.
+ * here; the map is built from `data.db` on its first use. A bb reload starts
+ * the new plugin before the old one has finished its running calls, such as a
+ * move, and sends the new one its first call only after they end.
  *
  * It also holds what lives only in memory: the server machine's thread-storage
  * root (async to read, so cached for the synchronous `configure`) and the
@@ -18,9 +20,9 @@ const THREAD_ID = /^thr_[A-Za-z0-9_-]+$/;
 export type Registry = ReturnType<typeof createRegistry>;
 
 export function createRegistry(store: Store) {
-  const captains = new Map<string, Captain>(
-    store.liveCaptains().map((row) => [row.threadId, withoutArchived(row)]),
-  );
+  let loaded: Map<string, Captain> | null = null;
+  const captains = () =>
+    (loaded ??= new Map(store.liveCaptains().map((row) => [row.threadId, withoutArchived(row)])));
 
   /** Captain id → task key → role, and the Captain's children before that dispatch. */
   const pending = new Map<string, Map<string, { role: Role; known: ReadonlySet<string> }>>();
@@ -34,7 +36,7 @@ export function createRegistry(store: Store) {
   const repoChangeListeners = new Set<(captainId: string) => void>();
   function publish(id: string) {
     for (const listen of repoChangeListeners) listen(id);
-    for (const listen of listeners.get(id) ?? []) listen(captains.get(id)?.repos ?? []);
+    for (const listen of listeners.get(id) ?? []) listen(captains().get(id)?.repos ?? []);
   }
 
   return {
@@ -57,14 +59,14 @@ export function createRegistry(store: Store) {
         },
         { once: true },
       );
-      listen(captains.get(id)?.repos ?? []);
+      listen(captains().get(id)?.repos ?? []);
     },
     get(threadId: string | null): Captain | null {
-      return threadId === null ? null : (captains.get(threadId) ?? null);
+      return threadId === null ? null : (captains().get(threadId) ?? null);
     },
     byName(name: string): Captain | null {
       const wanted = name.trim().toLowerCase();
-      for (const captain of captains.values()) {
+      for (const captain of captains().values()) {
         if (captain.name.toLowerCase() === wanted) return captain;
       }
       return null;
@@ -72,26 +74,26 @@ export function createRegistry(store: Store) {
     switched(source: string, successor: string): void {
       const row = store.captain(successor);
       if (!row) throw new Error("Missing successor");
-      captains.delete(source);
+      captains().delete(source);
       pending.delete(source);
       driveBaselines.delete(source);
-      captains.set(successor, withoutArchived(row));
+      captains().set(successor, withoutArchived(row));
       publish(source);
       publish(successor);
     },
     put(captain: Captain): void {
       store.putCaptain(captain);
-      captains.set(captain.threadId, captain);
+      captains().set(captain.threadId, captain);
       publish(captain.threadId);
     },
     setRepos(captainId: string, repos: Repo[]): void {
-      const captain = captains.get(captainId);
-      if (captain !== undefined) captains.set(captainId, { ...captain, repos });
+      const captain = captains().get(captainId);
+      if (captain !== undefined) captains().set(captainId, { ...captain, repos });
       publish(captainId);
     },
     archive(captainId: string, at: number): void {
       store.archiveCaptain(captainId, at);
-      captains.delete(captainId);
+      captains().delete(captainId);
       pending.delete(captainId);
       publish(captainId);
     },

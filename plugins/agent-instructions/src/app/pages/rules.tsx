@@ -1,6 +1,6 @@
 import { experimental_Icon as Icon } from "@get-bb/plugin-sdk/app";
 import { useMemo, useState } from "react";
-import { newRuleId } from "../../shared/rule-text.ts";
+import { newRuleId } from "../../shared/rule-editor.ts";
 import type { Conditions, Rule } from "../../shared/rules.ts";
 import type { Targets } from "../../shared/targets.ts";
 import {

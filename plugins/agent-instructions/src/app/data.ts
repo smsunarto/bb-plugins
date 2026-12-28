@@ -3,8 +3,8 @@ import { useQueries, useQueryClient, type QueryClient } from "@tanstack/react-qu
 import { useEffect, useMemo } from "react";
 import type { CatalogListing } from "../catalog/contract.ts";
 import type { LocalServer, McpHealth, McpServer } from "../mcp/contract.ts";
-import { modelFamilies } from "../shared/model-families.ts";
 import type { RulesState } from "../shared/rules.ts";
+import { modelFamilies } from "../shared/rule-editor.ts";
 import type { Target, Targets } from "../shared/targets.ts";
 import { queryKey, useAgentInstructionsRpc, useRpcMutation, useRpcQuery } from "./rpc.ts";
 

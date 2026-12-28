@@ -317,7 +317,6 @@ export const StackOverview = memo(function StackOverview({
   targetTab,
   go,
   selectable,
-  lead,
   bar,
 }: {
   detail: Ready;
@@ -329,7 +328,6 @@ export const StackOverview = memo(function StackOverview({
    */
   selectable: boolean;
   go: Go;
-  lead?: ReactNode;
   bar?: ReactNode;
 }) {
   const branches = useMemo(
@@ -372,9 +370,8 @@ export const StackOverview = memo(function StackOverview({
     <ReviewScroller
       bar={bar}
       className="min-h-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-      contentClassName="flex min-w-0 flex-col gap-4 px-4 py-4 @3xl:px-8"
+      contentClassName="flex min-w-0 flex-col gap-4 px-3 py-4 @lg:px-4 @3xl:px-6"
     >
-      {lead}
       <div data-testid="sc-stack-overview" className="flex min-w-0 flex-col gap-4">
         <Card size="xs">
           <CardHeader>

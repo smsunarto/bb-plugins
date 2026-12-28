@@ -207,18 +207,21 @@ test("Needs you, Tasks and Drive list their items with counts, sublines, and plu
   await within(tasks).findByText("Fix the sidebar");
   U.hasText(tasks, "Tasks3", "Cache the buildsBBP-53");
   // One line a task: the status and crew state are in the row's tooltip, not under it.
-  const rowTitle = (title: string) => U.attr(within(tasks).getByText(title), "title");
+  const rowTitle = (title: string) =>
+    U.attr(within(tasks).getByText(title).closest("[title]"), "title");
   expect(rowTitle("Fix the sidebar")).toBe(
-    "BBP-54 Fix the sidebar\nReady to ship · Review working",
+    "BBP-54 Fix the sidebar\nIn review · Review running\nOpens the Review thread",
   );
   expect(rowTitle("Verify Unity builds")).toBe(
-    "GAME-5 Verify Unity builds\nIn progress · Implement idle",
+    "GAME-5 Verify Unity builds\nIn progress · Implement idle\nOpens the Implement thread",
   );
-  expect(rowTitle("Cache the builds")).toBe("BBP-53 Cache the builds\nTodo");
+  // A task without crew has no chat: its row opens the task, and says so.
+  expect(rowTitle("Cache the builds")).toBe(
+    `BBP-53 Cache the builds\nTodo\n${A.issueTitle("BBP-53")}`,
+  );
+  expect(U.attr(U.link(tasks, /^Cache the builds ?BBP-53$/u), "href")).toBe(A.issueUrl("BBP-53"));
   U.noText(tasks, "In progress");
-  expect(U.attr(U.link(tasks, /Fix the sidebar BBP-54/u), "href")).toBe(A.issueUrl("BBP-54"));
-  // A task without crew has no thread link.
-  expect(U.queryBtn(slot, /BBP-53's/u)).toBeNull();
+  U.noText(tasks, "Todo");
 
   const drive = await section("Drive");
   await U.findBtn(drive, "Open briefs/BBP-43.md");
@@ -227,11 +230,8 @@ test("Needs you, Tasks and Drive list their items with counts, sublines, and plu
 
 test("rows and cards open their targets, and without an external target ↗ shows Info", async () => {
   const { slot } = render(seeded);
-  for (const name of [
-    "Open BBP-54's Review thread, working",
-    "Open briefs/BBP-43.md",
-    "Open the Drive folder",
-  ]) {
+  fireEvent.click(await slot.findByRole("link", { name: /BBP-54/u }));
+  for (const name of ["Open briefs/BBP-43.md", "Open the Drive folder"]) {
     await U.clickFound(slot, name);
   }
   expect(slot.inspection.navigateCalls).toEqual([
@@ -343,38 +343,84 @@ test("ask and crew changes refresh Needs you and Tasks (order and crew state)", 
 
   const { q: tasks } = await sec("Tasks");
   await tasks.findByText("Review the cache");
-  const rowNames = () => tasks.getAllByRole("link").map((r) => r.textContent?.slice(-6));
+  const rowNames = () =>
+    tasks.getAllByRole("link").map((r) => /[A-Z]+-\d+/u.exec(r.textContent!)?.[0]);
   expect(rowNames()).toEqual(["BBP-43", "GAME-5"]);
   // The server orders ready to ship first, then in review.
   state.tasks = [{ ...work, ready: true, crew: crew("working", "Implement", "thr_crew1") }, review];
   await invalidate(crewTag(CAPTAIN));
   await waitFor(() => expect(rowNames()).toEqual(["GAME-5", "BBP-43"]));
-  expect(U.attr(tasks.getByText("Verify Unity builds"), "title")).toBe(
-    "GAME-5 Verify Unity builds\nReady to ship · Implement working",
+  expect(U.link(document.body, /GAME-5 ?Updating/u).title).toBe(
+    "GAME-5 Verify Unity builds\nIn progress · Implement updating the change\nOpens the Implement thread",
   );
 });
 
-test("a crew that errored or needs input names its state and puts status in the shared tooltip", async () => {
-  const { slot } = render({
-    ...seeded,
+test("a row with crew says what it waits for, and is one link, to its thread", async () => {
+  const states: [key: string, over: Partial<CaptainTaskItem>, word: string, about: string][] = [
+    ["BBP-50", { crew: crew("errored", "Review", "thr_50") }, "Errored", "Review errored"],
+    [
+      "BBP-51",
+      { crew: crew("needs-input", "Implement", "thr_51") },
+      "Needs you",
+      "Implement needs input",
+    ],
+    ["BBP-52", { crew: crew("idle", "Implement", "thr_52") }, "Idle", "Implement idle"],
+    ["BBP-53", { crew: crew("working", "Implement", "thr_53") }, "Build", "Implement working"],
+    ["BBP-54", { crew: crew("working", "Review", "thr_54") }, "Review", "Review running"],
+    [
+      "BBP-55",
+      { crew: reportedCrew("Implement", "thr_55") },
+      "Needs Captain",
+      "Implement waiting on Captain",
+    ],
+    [
+      "BBP-56",
+      { crew: reportedCrew("Review", "thr_56"), review: "findings" },
+      "Findings",
+      "Review found something, waiting on Captain",
+    ],
+  ];
+  const { slot, sec } = render({ tasks: states.map(([key, over]) => task({ key, ...over })) });
+  const { el, q } = await sec("Tasks");
+  await q.findAllByText("Verify Unity builds");
+  for (const [key, over, word, about] of states) {
+    const row = U.link(el, new RegExp(`^Verify Unity builds ?${key} ?${word}$`, "u"));
+    const li = row.closest("li")!;
+    expect(li.querySelectorAll("a, button"), key).toHaveLength(1);
+    const opens = `Opens the ${over.crew!.role} thread`;
+    expect(U.attr(row, "aria-description")).toBe(`In progress · ${about}. ${opens}`);
+    expect(row.title.split("\n").at(-1)).toBe(opens);
+    expect(li.outerHTML).not.toMatch(/linear/iu);
+    expect(U.attr(row, "href")).toContain(over.crew!.threadId);
+    fireEvent.click(row);
+    expect(slot.inspection.navigateCalls.at(-1)).toEqual({
+      method: "toThread",
+      threadId: over.crew!.threadId,
+      options: { split: true },
+    });
+  }
+});
+
+test("a row without crew says as much on hover as one with it, then that it opens the task", async () => {
+  const bare = (key: string, over: Partial<CaptainTaskItem>) =>
+    task({ key, crew: null, taskUrl: `https://linear.app/x/issue/${key}`, ...over });
+  const { sec } = render({
     tasks: [
-      task({ key: "BBP-50", crew: crew("errored", "Review", "thr_err") }),
-      task({ key: "BBP-51", crew: crew("needs-input", "Implement", "thr_ask") }),
-      task({ key: "BBP-52" }),
+      bare("BBP-60", { report: "Tests pass" }),
+      bare("BBP-61", { status: "in_review", review: "findings" }),
     ],
   });
-  const tooltip = "BBP-50 Verify Unity builds\nIn progress · Review errored";
-  const button = await U.findBtn(slot, "Open BBP-50's Review thread, errored");
-  expect(U.btn(slot, "Open BBP-51's Implement thread, needs input")).toBeTruthy();
-  expect(U.btn(slot, "Open BBP-52's Implement thread, idle")).toBeTruthy();
-  const link = U.link(slot, "Verify Unity builds BBP-50");
-  expect(U.attr(link, "title")).toBe(A.issueTitle("BBP-50"));
-  expect(U.attr(link.querySelector('[title^="BBP-50"]')!, "title")).toBe(tooltip);
-  // Button takes no title; hovering it shows the nearest ancestor's.
-  expect(U.attr(button.closest("[title]"), "title")).toBe(tooltip);
-  const row = link.closest("li")!;
-  expect(row.hasAttribute("title")).toBe(false);
-  expect(row.contains(button.closest("[title]"))).toBe(true);
+  const { el, q } = await sec("Tasks");
+  await q.findAllByText("Verify Unity builds");
+  const quiet = U.link(el, /BBP-60/u);
+  expect(quiet.title).toMatch(
+    /^BBP-60 Verify Unity builds\nIn progress\nTests pass\nOpen BBP-60 in Linear/u,
+  );
+  expect(U.attr(quiet, "aria-description")).toBe("In progress");
+  const found = U.link(el, /BBP-61 ?Findings/u);
+  const said = "In review · Review found something, waiting on Captain";
+  expect(U.attr(found, "aria-description")).toBe(said);
+  expect(found.title.split("\n")[1]).toBe(said);
 });
 
 test.each([
@@ -428,7 +474,7 @@ test("retrying unavailable crew, failed first read, and failed refresh keep or r
   crewView.state.crewError = null;
   crewView.state.tasks = seeded.tasks;
   U.clickBtn(crewEl, "Retry");
-  await U.findBtn(crewEl, "Open BBP-54's Review thread, working");
+  await crewQ.findByText("Review");
   expect(crewQ.queryByText(/Crew unavailable/u)).toBeNull();
   cleanup();
 
@@ -768,7 +814,7 @@ test("a working crew row ticks its elapsed time; reported waits on Captain unles
   expect(clock.textContent).toMatch(/^1m 0\ds$/u);
   const before = clock.textContent;
   await waitFor(() => expect(clock.textContent).not.toBe(before), { timeout: 2_500 });
-  U.hasText(U.btn(tasksSection, "Open BBP-61's Implement thread, waiting on Captain"), "10m");
+  U.hasText(U.link(tasksSection, /BBP-61 ?Needs Captain/u).closest("li")!, "10m");
   const group = (name: string) => within(tasksSection).getByRole("region", { name });
   U.hasText(group("Working"), "Port the build");
   U.hasText(group("With the Captain"), "Fix the flake");
@@ -782,8 +828,11 @@ test("a working crew row ticks its elapsed time; reported waits on Captain unles
       }),
     ],
   }).section("Tasks");
-  await U.findBtn(readySection, "Open BBP-62's Review thread, idle");
-  U.noText(readySection, "waiting on Captain", "10m");
+  const ready = await within(readySection).findByRole("link", {
+    name: /^Ship the share button ?BBP-62$/u,
+  });
+  expect(U.attr(ready, "aria-description")).toBe("Ready to ship. Opens the Review thread");
+  U.noText(readySection, "Captain", "10m");
 });
 
 test("a pending crew read cannot claim an empty queue", async () => {
@@ -849,7 +898,7 @@ const inGroups = (section: HTMLElement) =>
     .getAllByRole("region")
     .map((el) => {
       const links = within(el).queryAllByRole("link");
-      const keys = links.map((link) => /BBP-\d+$/u.exec(link.textContent ?? "")?.[0]);
+      const keys = links.map((link) => /BBP-\d+/u.exec(link.textContent ?? "")?.[0]);
       return [U.attr(el, "aria-label")].concat(keys as string[]);
     });
 
@@ -916,11 +965,11 @@ test("a row's report shows on hover, and its thread opens beside the Captain", a
     ],
   });
   const { el } = await sec("Tasks");
-  await waitFor(() => U.link(el, "Scale BBP-7"));
-  expect(U.attr(within(el).getByText("Scale"), "title")).toBe(
-    "BBP-7 Scale\nIn progress · Implement stopped\nBlocked: Pick a unit",
+  const row = await waitFor(() => U.link(el, /^Scale ?BBP-7$/u));
+  expect(row.title).toBe(
+    "BBP-7 Scale\nIn progress · Implement stopped until you continue it\nBlocked: Pick a unit\nOpens the Implement thread",
   );
-  fireEvent.click(U.btn(el, "Open BBP-7's Implement thread, stopped"));
+  fireEvent.click(row);
   U.toThread(slot, "thr_5", { split: true });
 });
 

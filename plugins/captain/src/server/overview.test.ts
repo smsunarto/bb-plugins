@@ -10,8 +10,11 @@ import {
   crewTag,
   DRIVE_EXCERPT_BYTES,
   driveTag,
+  isWaitingOnShip,
 } from "../contract/rpc.ts";
 import { readInside } from "./drive.ts";
+import { COMMAND_ALLOWANCE_MS } from "./status.ts";
+import { NOTICE } from "./store.ts";
 import { DRIVE_WALK_MAX, listDrive, TASKS_READ_MAX, TASKS_SHOWN, watchDrive } from "./overview.ts";
 import {
   captainHost,
@@ -107,6 +110,13 @@ async function overviewHost(options: Parameters<typeof captainHost>[0] = {}) {
     },
   });
 }
+
+const background = (activeBackgroundCommandCount: number) => ({
+  activePlanModeCount: 0,
+  activeBackgroundAgentCount: 0,
+  activeWorkflowCount: 0,
+  activeBackgroundCommandCount,
+});
 
 describe("tasks", () => {
   test("open tasks of the Captain's repos, waiting on the user first, with their crew", async () => {
@@ -205,6 +215,169 @@ describe("tasks", () => {
     expect(await crew()).toMatchObject({ threadId: stopped, state: "stopped" });
     host.updateThread(idle, { status: "active" });
     expect(await crew()).toMatchObject({ threadId: idle, state: "working" });
+    // Its turn ended with its tests still running.
+    host.updateThread(idle, { status: "idle", activity: background(1) });
+    expect(await crew()).toMatchObject({ threadId: idle, state: "working" });
+  });
+
+  test("a thread that waits for the user speaks for its task before a newer one, at work or idle", async () => {
+    const { host, task, implement, review, crewOf } = await pairHost();
+    host.updateThread(implement, { hasPendingInteraction: true });
+    for (const status of ["active", "idle"] as const) {
+      host.updateThread(review, { status });
+      expect(await crewOf(task), status).toMatchObject({
+        threadId: implement,
+        state: "needs-input",
+      });
+    }
+  });
+
+  test("an errored thread that a newer one replaced does not take a passed review off Ready to ship", async () => {
+    const s = await pairHost();
+    s.host.updateThread(s.implement, { status: "error" });
+    await s.reports(s.review);
+    s.verdict("passed");
+    for (const read of [s.tasks, s.activeTasks]) {
+      const row = (await read()).tasks.find(({ key }) => key === s.task.key)!;
+      expect(row.crew).toMatchObject({ threadId: s.review, state: "idle" });
+      // What the row's "Ready" and the Overview's Ready to ship both read.
+      expect(isWaitingOnShip(row)).toBe(true);
+    }
+  });
+
+  /** BBP-1 with an Implement and, a minute newer, a Review thread. */
+  async function pairHost() {
+    const s = await roundsHost();
+    const review = await s.review();
+    return Object.assign(s, {
+      review,
+      crewOf: async ({ key }: { key: string }) =>
+        (await s.tasks()).tasks.find((row) => row.key === key)?.crew,
+    });
+  }
+
+  /** BBP-1 with an Implement and a Review thread, moved through its rounds a minute a step. */
+  async function roundsHost() {
+    const s = await overviewHost();
+    const { host, captainId, dispatch, tasks, activeTasks } = s;
+    writeDrive(host, captainId, "repos/BBP.md", "Repo: org/a");
+    const task = host.addTask("BBP-1", { status: "in_progress" });
+    const { store } = host.server;
+    let at = host.now();
+    const next = () => (host.setNow((at += 60_000)), at);
+    const implement = await dispatch("BBP-1");
+    return Object.assign(s, {
+      task,
+      next,
+      implement,
+      review: () => (next(), dispatch("BBP-1", "Review", ["--base-branch", "x"])),
+      tell(thread: string) {
+        store.setReportDue(thread, next());
+        host.updateThread(thread, { status: "active" });
+      },
+      async reports(thread: string) {
+        next();
+        await report(host, "BBP-1", thread);
+        host.updateThread(thread, { status: "idle" });
+      },
+      verdict: (value: "findings" | "passed", head = "a".repeat(40)) =>
+        store.putVerdict(
+          {
+            taskId: task.id,
+            taskKey: "BBP-1",
+            field: "review",
+            value,
+            head,
+            writtenAt: new Date(next()).toISOString(),
+          },
+          at,
+        ),
+      /** Who speaks for the task and what became of its review, the same in both lists. */
+      async stands() {
+        const [row] = (await tasks()).tasks;
+        const [active] = (await activeTasks()).tasks;
+        expect(active).toMatchObject({ crew: row!.crew });
+        expect(active!.review).toBe(row!.review);
+        return [row!.crew!.role, row!.crew!.state, row!.review ?? null];
+      },
+    });
+  }
+
+  test("through a fix round the thread last told or to report speaks, and findings stand until a crew reports", async () => {
+    const s = await roundsHost();
+    const { implement, stands, reports, tell } = s;
+    expect(await stands()).toEqual(["Implement", "working", null]);
+    await reports(implement);
+    expect(await stands()).toEqual(["Implement", "idle", null]);
+    const review = await s.review();
+    expect(await stands()).toEqual(["Review", "working", null]);
+    // Every round is at one head, which keeps the verdict's first written time.
+    for (const round of [1, 2]) {
+      await reports(review);
+      expect(await stands(), `round ${round}: reported`).toEqual(["Review", "idle", null]);
+      s.verdict("findings");
+      expect(await stands(), `round ${round}: recorded`).toEqual(["Review", "idle", "findings"]);
+      tell(implement);
+      expect(await stands(), `round ${round}: fixing`).toEqual([
+        "Implement",
+        "working",
+        "findings",
+      ]);
+      await reports(implement);
+      expect(await stands(), `round ${round}: fixed`).toEqual(["Implement", "idle", null]);
+      tell(review);
+      expect(await stands(), `round ${round}: rechecking`).toEqual(["Review", "working", null]);
+    }
+    // Told to fix and errored before it reported: its error is not behind the Review's report.
+    await reports(review);
+    s.verdict("findings");
+    tell(implement);
+    s.host.updateThread(implement, { status: "error" });
+    expect(await stands()).toEqual(["Implement", "errored", "findings"]);
+  });
+
+  test("a change crew updates after its review passed is not at its merge, whatever the user answered, until a new verdict", async () => {
+    const s = await roundsHost();
+    const { implement, stands, reports, tell, host, captainId } = s;
+    await reports(implement);
+    const review = await s.review();
+    await reports(review);
+    s.verdict("passed");
+    expect(await stands()).toEqual(["Review", "idle", null]);
+    const askShip = (head: string) =>
+      openStoredAsk(
+        host.server.store,
+        captainId,
+        { taskKey: "BBP-1", head, verdict: "passed", text: "Ship BBP-1?", askedAt: s.next() },
+        host.tasks.tasks,
+      ).id;
+    const answer = (id: string, text: string) =>
+      host.server.store.answerAsk(id, text, "user", s.next());
+
+    const first = askShip("a".repeat(40));
+    expect(await stands()).toEqual(["Review", "idle", null]);
+    // The target moved: crew updates the branch, and the user answers for the head before it.
+    tell(implement);
+    expect(await stands()).toEqual(["Implement", "working", "reopened"]);
+    answer(first, "Ship");
+    expect(await stands()).toEqual(["Implement", "working", "reopened"]);
+    // Its turn ended while its checks still run in the background.
+    host.updateThread(implement, { status: "idle", activity: background(1) });
+    expect(await stands()).toEqual(["Implement", "working", "reopened"]);
+    host.updateThread(implement, { activity: background(0) });
+    expect(await stands()).toEqual(["Implement", "idle", "reopened"]);
+    // What still runs after its report is no work of the task's.
+    host.updateThread(implement, { activity: background(1) });
+    await reports(implement);
+    expect(await stands()).toEqual(["Implement", "idle", "reopened"]);
+
+    s.verdict("passed", "c".repeat(40));
+    expect(await stands()).toEqual(["Implement", "idle", null]);
+    const second = askShip("c".repeat(40));
+    answer(second, "Hold");
+    expect(await stands()).toEqual(["Implement", "idle", null]);
+    answer(askShip("c".repeat(40)), "Ship");
+    expect(await stands()).toEqual(["Implement", "idle", "approved"]);
   });
 
   test("pages past Tasks' page size, ranks all rows, and distinguishes exact page vs read bound", async () => {
@@ -373,6 +546,75 @@ describe("crew status changes & shared crew read", () => {
 });
 
 describe("the Tasks recheck & crew poll", () => {
+  test("background work that ends, or outlasts its half hour, refreshes the lists", async () => {
+    const s = await overviewHost();
+    const { host, captainId, tasks, trackTags } = s;
+    writeDrive(host, captainId, "repos/BBP.md", "Repo: org/a");
+    host.addTask("BBP-1", { status: "in_progress" });
+    const crew = await s.dispatch("BBP-1");
+    const state = async () => (await tasks()).tasks[0]?.crew?.state;
+    const refreshes = async (change: () => void) => {
+      const tags = trackTags();
+      change();
+      await vi.waitFor(() => expect(tags()).toContain(crewTag(captainId)));
+    };
+    host.updateThread(crew, { status: "idle", activity: background(1) });
+    await s.withWatch("activeTasks", async () => {
+      expect(await state()).toBe("working");
+      await refreshes(() => host.updateThread(crew, { activity: background(0) }));
+      expect(await state()).toBe("idle");
+      await refreshes(() => host.updateThread(crew, { activity: background(1) }));
+      const { store } = host.server;
+      const due = store.crewRole(crew)!.reportDueSince!;
+      store.noticeFirstSeen(NOTICE.command(crew, due), host.now());
+      await refreshes(() => host.setNow(host.now() + COMMAND_ALLOWANCE_MS));
+      expect(await state()).toBe("idle");
+    });
+  });
+
+  test.each(["tell", "Continue"])(
+    "a %s refreshes the lists once its report is due, not only when it is sent",
+    async (how) => {
+      const s = await overviewHost();
+      const { host, captainId } = s;
+      writeDrive(host, captainId, "repos/BBP.md", "Repo: org/a");
+      host.addTask("BBP-1", { status: "in_progress" });
+      const crew = await s.dispatch("BBP-1");
+      if (how === "tell") host.updateThread(crew, { status: "idle" });
+      else host.stopThread(crew);
+      const { store } = host.server;
+      const wrote = vi.spyOn(store, "setReportDue");
+      const tags = s.trackTags();
+      let before = -1;
+      wrote.mockImplementationOnce((...args) => {
+        before = tags().length;
+        wrote.mockRestore();
+        store.setReportDue(...args);
+      });
+      if (how === "tell") expectCliOk(await s.as(["tell", "BBP-1", "--message", "Go on."]));
+      else await s.rpc("continueCrew", { threadId: crew });
+      expect(before).toBeGreaterThanOrEqual(0);
+      expect(tags().slice(before)).toContain(crewTag(captainId));
+    },
+  );
+
+  test("the watch reads no crew record while nothing runs in the background", async () => {
+    const s = await overviewHost();
+    const { host } = s;
+    writeDrive(host, s.captainId, "repos/BBP.md", "Repo: org/a");
+    host.addTask("BBP-1", { status: "in_progress" });
+    const crew = await s.dispatch("BBP-1");
+    host.updateThread(crew, { status: "idle" });
+    await s.withWatch("activeTasks", async () => {
+      const joined = vi.spyOn(host.server.store, "heldFallbacks");
+      await settle(120);
+      expect(joined).not.toHaveBeenCalled();
+      host.updateThread(crew, { activity: background(1) });
+      await vi.waitFor(() => expect(joined).toHaveBeenCalledWith([crew]));
+      joined.mockRestore();
+    });
+  });
+
   test("refreshes when only the count changes from exact to truncated", async () => {
     const s = await overviewHost();
     for (let i = 1; i <= TASKS_READ_MAX; i += 1) s.own(`BBP-${i}`);

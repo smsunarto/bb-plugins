@@ -16,11 +16,11 @@ import { PatchesProblem } from "../file-cards.tsx";
 import { absoluteTime, cx, plural, shortId } from "../format.ts";
 import { Badge, type BadgeProps } from "@bb-plugins/ui/badge";
 import { Button } from "@bb-plugins/ui/button";
-import { Card, CardContent } from "@bb-plugins/ui/card";
+import { Card } from "@bb-plugins/ui/card";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { PrMarkdown } from "../pr-markdown.tsx";
 import { GitHubAvatar } from "../review-ui.tsx";
-import { RelativeAge, REVIEW_TARGET, SECTION_LABEL_CLASS } from "../ui.tsx";
+import { RelativeAge, REVIEW_TARGET } from "../ui.tsx";
 import { ReviewScroller } from "./review-bar.tsx";
 import { EmptyState } from "@bb-plugins/ui/empty-state";
 
@@ -149,7 +149,7 @@ function TimelineEntry({ item }: { item: TimelineItem }) {
             {body ? (
               <PrMarkdown
                 content={body}
-                className="min-w-0 overflow-x-auto px-3 py-3 text-[13px] leading-5 [overflow-wrap:anywhere] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+                className="min-w-0 overflow-x-auto px-3 py-3 [overflow-wrap:anywhere] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
               />
             ) : null}
           </Card>
@@ -266,32 +266,10 @@ function StaleNote({ stale, readAt }: { stale: Problem; readAt: number }) {
   );
 }
 
-/** Height ceiling (`max-h-64` = 256px) past which a description starts clipped so the guide stays in view. */
-const DESCRIPTION_MAX_HEIGHT = 256;
+/** Height ceiling (`max-h-96` = 384px) past which a description starts clipped so the guide stays in view. */
+const DESCRIPTION_MAX_HEIGHT = 384;
 /** Fallback character estimate used before ResizeObserver delivers a real layout measurement. */
-const LONG_DESCRIPTION = 800;
-
-/**
- * shadcn's typography recipe (ui.shadcn.com/docs/components/typography),
- * scaled from its 16px page to this card. bb's Markdown takes only a
- * className and gives each element its own utilities, so these descendant
- * rules out-rank them; its `first:mt-0` and `last:mb-0` still win, which
- * keeps the card's padding even.
- */
-const DESCRIPTION_TYPOGRAPHY = [
-  "text-[13px] leading-5.5",
-  "[&_p]:mb-3",
-  "[&_h1]:mt-5 [&_h1]:text-lg [&_h1]:font-bold [&_h1]:tracking-tight [&_h1]:text-balance",
-  "[&_h2]:mt-5 [&_h2]:border-b [&_h2]:border-solid [&_h2]:border-border-hairline [&_h2]:pb-2 [&_h2]:text-base [&_h2]:tracking-tight",
-  "[&_h3]:mt-4 [&_h3]:tracking-tight",
-  "[&_h4]:text-[13px] [&_h4]:font-semibold",
-  "[&_ul]:mb-3 [&_ol]:mb-3 [&_li]:mb-2",
-  "[&_blockquote]:my-3 [&_blockquote]:pl-4 [&_blockquote]:italic",
-  "[&_a]:font-medium [&_a]:underline-offset-4",
-  // Inline code only: a fenced block's code sits inside its <pre>.
-  "[&_:not(pre)>code]:bg-muted [&_:not(pre)>code]:px-1 [&_:not(pre)>code]:font-semibold",
-  "[&_th]:font-semibold [&_tbody_tr]:even:bg-muted/50",
-].join(" ");
+const LONG_DESCRIPTION = 1200;
 
 /** The pull request's description as GitHub's opening post: its author, when, and the body. */
 function DescriptionCard({ description }: { description: Description }) {
@@ -322,11 +300,11 @@ function DescriptionCard({ description }: { description: Description }) {
     <article
       aria-label="Description"
       data-testid="sc-description"
-      className="min-w-0 text-xs leading-4"
+      className="max-w-3xl min-w-0 text-xs leading-4"
     >
-      <header className="flex min-w-0 items-center gap-3 py-1 pointer-coarse:py-0">
-        <h2 className={SECTION_LABEL_CLASS}>Description</h2>
-        <span className="ms-auto flex min-w-0 items-center gap-1 text-muted-foreground">
+      {/* Who wrote it and when, as GitHub heads the post: no label to outrank the body's headings. */}
+      <header className="flex min-w-0 items-center py-1 pointer-coarse:py-0">
+        <span className="flex min-w-0 items-center gap-1.5 text-muted-foreground">
           <GitHubAvatar login={author.login} url={author.avatarUrl} className="size-4" />
           <span className="truncate font-medium text-foreground" title={author.login}>
             {author.login}
@@ -337,15 +315,12 @@ function DescriptionCard({ description }: { description: Description }) {
       </header>
       {body ? (
         <>
-          <div className={cx("relative", clipped && "max-h-64 overflow-hidden")}>
+          <div className={cx("relative", clipped && "max-h-96 overflow-hidden")}>
             <div ref={contentRef} className="py-1 pointer-coarse:pt-0">
               {/* Allow wide tables and fenced code blocks to scroll horizontally inside the card padding. */}
               <PrMarkdown
                 content={body}
-                className={cx(
-                  "min-w-0 overflow-x-auto [overflow-wrap:anywhere] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
-                  DESCRIPTION_TYPOGRAPHY,
-                )}
+                className="min-w-0 overflow-x-auto [overflow-wrap:anywhere] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
               />
             </div>
             {clipped ? (
@@ -376,7 +351,22 @@ function DescriptionCard({ description }: { description: Description }) {
   );
 }
 
-/** The Overview's first card: the pull request's description, from the conversation read. */
+export function DescriptionSkeleton() {
+  return (
+    <div
+      aria-busy="true"
+      aria-label="Reading the description"
+      data-testid="sc-description-loading"
+      className="flex max-w-3xl flex-col gap-2 py-1"
+    >
+      <Skeleton className="h-4 w-40" />
+      <Skeleton className="h-3 w-full" />
+      <Skeleton className="h-3 w-2/3" />
+    </div>
+  );
+}
+
+/** The pull request's description on the Overview, from the conversation read. */
 export function PullRequestDescription({ changeKey }: { changeKey: ChangeKey }) {
   const query = useConversation(changeKey);
   const answer = query.data;
@@ -384,18 +374,7 @@ export function PullRequestDescription({ changeKey }: { changeKey: ChangeKey }) 
     return query.error ? (
       <PatchesProblem text={query.error.message} onRetry={() => void query.refetch()} />
     ) : (
-      <Card
-        size="xs"
-        aria-busy="true"
-        aria-label="Reading the description"
-        data-testid="sc-description-loading"
-      >
-        <CardContent className="flex flex-col gap-2">
-          <Skeleton className="h-3 w-1/3" />
-          <Skeleton className="h-3 w-full" />
-          <Skeleton className="h-3 w-2/3" />
-        </CardContent>
-      </Card>
+      <DescriptionSkeleton />
     );
   if (!answer.ok)
     return (

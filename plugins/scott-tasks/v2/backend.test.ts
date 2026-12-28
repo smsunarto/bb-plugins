@@ -2,13 +2,19 @@ import { Data } from "./data";
 import samples from "../shared/v2-fixtures/methods.json";
 import { stateMap } from "../../linear-agent/src/server/state-map";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
-import { test, expect, onTestFinished, vi } from "vitest";
+import { describe, test, expect, onTestFinished, vi } from "vitest";
 import { dataContract } from "../../linear-agent/src/server/data-contract";
+import {
+  BURST,
+  DATA_LIMITS,
+  RateGate,
+  dataAdmission,
+} from "../../linear-agent/src/server/rate-gate";
 import { selectTasksClient, collectEvidence } from "../../captain/src/server/tasks-v2";
 import { contract, wireName, type Method, type Input } from "../shared/v2-contract";
 import { registerTasksCli } from "../cli";
 import { registerV2 } from "./index";
-import { applyLinks, budget, Binding } from "./cache";
+import { applyLinks, budget, Binding, type LiveQuery } from "./cache";
 import {
   organizationId,
   teamId,
@@ -2950,4 +2956,580 @@ test("native transport failure after negotiation forces one RPC recheck", async 
   expect(await poll()).toMatchObject({ ok: true });
   expect(await poll()).toMatchObject({ ok: true });
   expect(calls.filter((c) => c.method === "dataVersion")).toHaveLength(1);
+});
+
+/**
+ * Sends the fixture's Linear calls through the real rate gate from now on. A
+ * foreground call waits up to 3 s for a token, as linear-agent's data-rpc.ts
+ * lets it. `other` keeps calls coming that no cache can absorb.
+ */
+function rateGated({ replies }: Pick<ReturnType<typeof setup>, "replies">) {
+  const gate = new RateGate({ load: () => null, save: () => {} });
+  type Call = { method: string; ids?: string[]; refused: boolean; overtakes: boolean };
+  const seen: Call[] = [];
+  async function admit(method: string, input: { ids?: string[]; background?: boolean }) {
+    const { stream, reserve } = dataAdmission(method, input);
+    for (let patience = stream ? 0 : 3000; ;) {
+      const answer = gate.admitData(organizationId, Date.now(), stream, method, reserve);
+      const call = { method, ids: input.ids, overtakes: reserve === "refresh" };
+      if (typeof answer === "function") {
+        answer(new Headers({ "x-complexity": "50" }));
+        seen.push({ ...call, refused: false });
+        return;
+      }
+      if (answer > patience) {
+        seen.push({ ...call, refused: true });
+        return { ...denied("rate_limited"), retryAfterMs: answer };
+      }
+      patience -= answer;
+      await new Promise((resolve) => setTimeout(resolve, answer));
+    }
+  }
+  for (const method of [
+    "dataTeams",
+    "dataStateMap",
+    "dataIssue",
+    "dataIssues",
+    "dataComments",
+    "dataAttachments",
+    "dataIssueCreate",
+    "dataIssueUpdate",
+    "dataCommentCreate",
+  ] as const) {
+    const reply = replies[method] ?? ok(page([]));
+    replies[method] = async (input: object) =>
+      (await admit(method, input)) ?? (typeof reply === "function" ? reply(input) : reply);
+  }
+  return {
+    gate,
+    seen,
+    drain() {
+      while (gate.take(organizationId, Date.now()) === 0);
+    },
+    /** Foreground reads that filled the hourly ceiling, the oldest expiring in five minutes. */
+    useUpHour(reads: number = DATA_LIMITS.foreground.requests, apartMs = 550, points = 1) {
+      for (let n = reads; n > 0; n--) {
+        const settle = gate.admitData(organizationId, Date.now() - n * apartMs, false);
+        if (typeof settle !== "function") throw Error();
+        settle(new Headers({ "x-complexity": String(points) }));
+      }
+    },
+    /** Calls Linear has yet to answer, each held at the most it can cost for five seconds. */
+    run(calls: number) {
+      for (let n = 0; n < calls; n++) {
+        const settle = gate.admitData(organizationId, Date.now(), false);
+        if (typeof settle !== "function") throw Error();
+        setTimeout(() => settle(new Headers({ "x-complexity": "50" })), 5000);
+      }
+    },
+    other: (every: number) => setInterval(() => void admit("dataComments", {}), every),
+  };
+}
+
+test.each([
+  ["a feed gap", 2, 60],
+  ["an ordinary change", 1, 90],
+])("the cache recovers from %s on an empty bucket under steady live reads", async (_, seq, s) => {
+  const fixture = await warmPair();
+  const { org, call, client } = fixture;
+  const linear = rateGated(fixture);
+  linear.drain();
+  await call(
+    "linearDataChanged",
+    { feedEpoch: epoch, seq, changes: [{ ...scope, entity: "Issue", id: taskId }] },
+    "linear-agent",
+  );
+  // Twice the refill: half the reads repeat, half can only be read live.
+  const timers = [
+    setInterval(() => void client.listTasks(byIds), 500),
+    setInterval(() => void client.listTasks(children), 500),
+    linear.other(500),
+    setInterval(() => void client.getTask(sample("getTask", { consistency: "fresh" })), 500),
+  ];
+  const settled = () => [...org.bindings.values()].every((b) => !b.readsLive) && !org.linkUncertain;
+  expect(settled()).toBe(false);
+  await vi.advanceTimersByTimeAsync(s * 1000);
+  expect(settled()).toBe(true);
+  linear.seen.length = 0;
+  expect(await client.listTasks(byIds)).toMatchObject({ snapshot: { freshness: "current" } });
+  expect(linear.seen).toEqual([]);
+  timers.forEach(clearInterval);
+});
+
+// 79 calls fit the 120 a refresh may pass reads for in ten minutes; 170 do not.
+test.each([
+  [5, 60],
+  [12, 720],
+])("thirteen teams of %i pages recover from a feed gap within %i s", async (pages, s) => {
+  const fixture = await warmPair();
+  const { org, call, client, replies } = fixture;
+  const teams = [team, ...Array.from({ length: 12 }, () => ({ ...team, id: crypto.randomUUID() }))];
+  replies.dataTeams = ok(page(teams));
+  org.teams = 0;
+  replies.dataIssues = ({ teamId: id, ids, after }: Record<string, string>) => {
+    const n = ids ? pages : Number(after ?? 1);
+    return ok(page(id === teamId && n === 1 ? [issue] : [], n < pages ? String(n + 1) : null));
+  };
+  for (const { id } of teams)
+    await client.watchChanges(sample("watchChanges", { ...watch, teamId: id }));
+  await vi.advanceTimersByTimeAsync(20000);
+  const settled = () =>
+    org.bindings.size === 13 && [...org.bindings.values()].every((b) => !b.readsLive);
+  expect(settled()).toBe(true);
+  const linear = rateGated(fixture);
+  linear.drain();
+  await call(
+    "linearDataChanged",
+    { feedEpoch: epoch, seq: 2, changes: [{ ...scope, entity: "Issue", id: taskId }] },
+    "linear-agent",
+  );
+  const timer = linear.other(250);
+  let seconds = 0;
+  for (; seconds < 3000 && !settled(); seconds++) await vi.advanceTimersByTimeAsync(1000);
+  expect(seconds).toBeLessThanOrEqual(s);
+  clearInterval(timer);
+});
+
+test("the cache recovers when reads have used up the hour", async () => {
+  const fixture = await warmPair();
+  const { org, call, client } = fixture;
+  const linear = rateGated(fixture);
+  linear.useUpHour();
+  await call(
+    "linearDataChanged",
+    { feedEpoch: epoch, seq: 2, changes: [{ ...scope, entity: "Issue", id: taskId }] },
+    "linear-agent",
+  );
+  expect(await client.listTasks(byIds)).toMatchObject({ error: { code: "rate_limited" } });
+  const timer = linear.other(250);
+  await vi.advanceTimersByTimeAsync(150000);
+  expect([...org.bindings.values()].some((b) => b.readsLive)).toBe(false);
+  expect(linear.seen.some((c) => !c.overtakes && !c.refused)).toBe(false);
+  clearInterval(timer);
+});
+
+describe("a refresh refused while the cache is healthy does not hold back a later one", () => {
+  type Linear = ReturnType<typeof rateGated>;
+  const spent: [string, number, (linear: Linear) => void][] = [
+    ["the background ceiling is reached", 30, (l) => l.useUpHour(4800, 600)],
+    ["the background ceiling was reached minutes ago", 400, (l) => l.useUpHour(4800, 600)],
+    ["the foreground ceiling is reached", 30, (l) => l.useUpHour()],
+    [
+      "calls are running on top of 1.2M points",
+      1,
+      (l) => {
+        l.useUpHour(120, 10000, 10000);
+        l.run(140);
+      },
+    ],
+    ["only running calls hold the allowance", 1, (l) => l.run(215)],
+  ];
+  const doubts = ["change", "gap", "stale mark"] as const;
+  test.each(
+    spent.flatMap(([state, after, spend]) =>
+      doubts.map((doubt) => ({ state, doubt, after, spend })),
+    ),
+  )("$state, then a $doubt", async ({ doubt, after, spend }) => {
+    const fixture = await warmPair();
+    const { org, call, client } = fixture;
+    const bindings = [...org.bindings.values()];
+    const linear = rateGated(fixture);
+    spend(linear);
+    for (const b of bindings) b.delta = 0;
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(linear.seen.some((c) => c.refused)).toBe(true);
+    expect(bindings.some((b) => b.readsLive)).toBe(false);
+    await vi.advanceTimersByTimeAsync((after - 1) * 1000);
+
+    if (doubt === "stale mark") for (const b of bindings) b.stale = true;
+    else
+      await call(
+        "linearDataChanged",
+        {
+          feedEpoch: epoch,
+          seq: doubt === "gap" ? 2 : 1,
+          changes: [{ ...scope, entity: "Issue", id: taskId }],
+        },
+        "linear-agent",
+      );
+    expect(bindings.some((b) => b.readsLive)).toBe(true);
+    linear.seen.length = 0;
+    let seconds = 0;
+    for (; seconds < 4000 && bindings.some((b) => b.readsLive); seconds++) {
+      if (seconds % 5 === 0) void client.listTasks(byIds);
+      await vi.advanceTimersByTimeAsync(1000);
+    }
+    const live = linear.seen.filter((c) => c.ids && !c.overtakes && !c.refused);
+    expect(seconds).toBeLessThanOrEqual(150);
+    expect(live.length).toBeLessThanOrEqual(30);
+  });
+
+  test("nor one that was already waiting for its turn", async () => {
+    const fixture = await warmPair();
+    const { org, call, other } = fixture;
+    const changed = org.bindings.get(teamId)!;
+    const healthy = org.bindings.get(other.id)!;
+    const linear = rateGated(fixture);
+    linear.useUpHour(4800, 600);
+    org.level = 1;
+    org.lastLimit = Date.now();
+    await call(
+      "linearDataChanged",
+      { feedEpoch: epoch, seq: 1, changes: [{ ...scope, entity: "Issue", id: taskId }] },
+      "linear-agent",
+    );
+    await vi.advanceTimersByTimeAsync(60000);
+    healthy.delta = 0;
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(linear.seen.at(-1)).toMatchObject({ refused: true });
+    expect(changed.readsLive).toBe(true);
+    await vi.advanceTimersByTimeAsync(65000);
+    expect(changed.readsLive).toBe(false);
+  });
+
+  test("and one that fails for another reason is not tried every second", async () => {
+    const fixture = await warmPair();
+    const { org, call, calls, replies } = fixture;
+    replies.dataIssues = ({ reserve }: { reserve?: string }) =>
+      reserve ? denied("offline") : { ...denied("rate_limited"), retryAfterMs: 700000 };
+    for (const b of org.bindings.values()) b.delta = 0;
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(org.retry).toBe(Date.now() + 700000);
+    await call(
+      "linearDataChanged",
+      { feedEpoch: epoch, seq: 2, changes: [{ ...scope, entity: "Issue", id: taskId }] },
+      "linear-agent",
+    );
+    calls.length = 0;
+    await vi.advanceTimersByTimeAsync(59000);
+    expect(calls.filter((c) => c.method === "dataIssues")).toEqual([]);
+    await vi.advanceTimersByTimeAsync(241000);
+    const tries = calls.filter((c) => c.method === "dataIssues").length;
+    expect(tries).toBeGreaterThan(1);
+    expect(tries).toBeLessThanOrEqual(9);
+  });
+});
+
+test("while refreshes are refused, repeated reads of the same tasks reuse one live read", async () => {
+  const { org, call, calls, client, replies } = await warmPair();
+  let title = "first";
+  replies.dataIssues = ({ background, reserve }: { background?: boolean; reserve?: string }) =>
+    background || reserve === "refresh"
+      ? { ...denied("rate_limited"), retryAfterMs: 1000 }
+      : ok(page([{ ...issue, title }]));
+  let seq = 0;
+  const event = (id: string) =>
+    call(
+      "linearDataChanged",
+      { feedEpoch: epoch, seq: ++seq, changes: [{ ...scope, entity: "Issue", id }] },
+      "linear-agent",
+    );
+  const reads = () => {
+    const live = (c: (typeof calls)[number]) =>
+      c.method === "dataIssues" && !c.input.background && !c.input.reserve;
+    const count = calls.filter(live).length;
+    calls.length = 0;
+    return count;
+  };
+  const expectRead = (input: Input<"listTasks">, row: object) =>
+    client
+      .listTasks(input)
+      .then((r) => expect(r).toMatchObject({ items: [row], snapshot: { freshness: "current" } }));
+  seq++; // A gap leaves every row in doubt.
+  await event(taskId);
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(org.throttled).toBe(true);
+  reads();
+
+  const readAt = new Date().toISOString();
+  for (let n = 0; n < 50; n++) {
+    await expectRead(byIds, { title });
+    await vi.advanceTimersByTimeAsync(1000);
+  }
+  expect(reads()).toBe(1);
+  expect(await client.listTasks(byIds)).toMatchObject({ snapshot: { asOf: readAt } });
+
+  // An unrelated change keeps the row; its own change, a write or a gap does not.
+  await event(crypto.randomUUID());
+  await expectRead(byIds, { title });
+  expect(reads()).toBe(0);
+  title = "second";
+  await event(taskId);
+  await expectRead(byIds, { title });
+  await expectRead(byIds, { title });
+  expect(reads()).toBe(1);
+  await client.createComment(sample("createComment"));
+  await expectRead(byIds, { title });
+  expect(reads()).toBe(1);
+  seq++;
+  title = "third";
+  await event(crypto.randomUUID());
+  await expectRead(byIds, { title });
+  expect(reads()).toBe(1);
+
+  // A write that may have landed leaves nothing to reuse either.
+  const update = replies.dataIssueUpdate;
+  replies.dataIssueUpdate = denied("unknown_outcome");
+  expect(
+    await client.updateTask(sample("updateTask", { expectedStateId: issue.state.id })),
+  ).toMatchObject({ error: { outcome: "unknown" } });
+  replies.dataIssueUpdate = update;
+  await expectRead(byIds, { title });
+  expect(reads()).toBe(1);
+
+  // Only the issues not yet read are asked for, and a missing one stays missing.
+  const second = crypto.randomUUID();
+  const both = sample("listTasks", {
+    filter: { kind: "ids", taskIds: [taskId, second], statuses: [issue.state.status] },
+  });
+  await expectRead(both, { title });
+  expect(calls.map((c) => c.input.ids)).toEqual([[second]]);
+  await expectRead(both, { title });
+  expect(reads()).toBe(1);
+
+  // An outage leaves the feed unknown, and a read is never reused past a minute.
+  org.bindings.get(teamId)!.stale = true;
+  await expectRead(byIds, { title });
+  await expectRead(byIds, { title });
+  expect(reads()).toBe(2);
+  org.bindings.get(teamId)!.stale = false;
+  await vi.advanceTimersByTimeAsync(61000);
+  reads();
+  await expectRead(byIds, { title });
+  expect(reads()).toBe(1);
+});
+
+test("repeated child lists reuse one live read until anything in the team changes", async () => {
+  const { org, call, calls, client, replies } = await warmPair();
+  const child = { ...issue, id: crypto.randomUUID(), parent: { id: taskId } };
+  replies.dataIssues = ok(page([child]));
+  const change = (seq: number) =>
+    call(
+      "linearDataChanged",
+      { feedEpoch: epoch, seq, changes: [{ ...scope, entity: "Issue", id: child.id }] },
+      "linear-agent",
+    );
+  await change(1);
+  org.refusedAt = Date.now();
+  calls.length = 0;
+  for (let n = 0; n < 5; n++)
+    expect(await client.listTasks(children)).toMatchObject({ items: [{ id: child.id }] });
+  expect(calls.filter((c) => c.method === "dataIssues")).toHaveLength(1);
+  await change(2);
+  await client.listTasks(children);
+  expect(calls.filter((c) => c.method === "dataIssues")).toHaveLength(2);
+});
+
+test("writes still go through once reads have used up the hour and the bucket", async () => {
+  const fixture = await warmPair();
+  const { client } = fixture;
+  const linear = rateGated(fixture);
+  linear.useUpHour();
+  const readTask = () => client.getTask(sample("getTask", { consistency: "fresh" }));
+  expect(await readTask()).toMatchObject({ error: { code: "rate_limited" } });
+  for (let n = 0; n < BURST; n++) linear.gate.take(organizationId, Date.now(), {}, 4);
+  expect(await client.createTask(sample("createTask"))).toMatchObject({ ok: true });
+  expect(
+    await client.updateTask(sample("updateTask", { expectedStateId: issue.state.id })),
+  ).toMatchObject({ ok: true });
+  expect(await client.createComment(sample("createComment"))).toMatchObject({ ok: true });
+  expect(await readTask()).toMatchObject({ error: { code: "rate_limited" } });
+});
+
+describe("a reused live read never hides a later change", () => {
+  /** A cache left in doubt whose refreshes are refused, so targeted lists are read live and reused. */
+  async function inDoubt() {
+    const fixture = await warmPair();
+    const linear = { title: "first", ids: undefined as string[] | undefined };
+    type Query = { background?: boolean; reserve?: string; ids?: string[]; parentId?: string };
+    const answer = (input: Query) => {
+      if (input.background || input.reserve === "refresh")
+        return { ...denied("rate_limited"), retryAfterMs: 1000 };
+      const ids = linear.ids ?? input.ids ?? [taskId];
+      const parent = input.parentId ? { id: input.parentId } : null;
+      return ok(page(ids.map((id) => ({ ...issue, id, parent, title: linear.title }))));
+    };
+    fixture.replies.dataIssues = answer;
+    let seq = 1;
+    const event = (id: string, team: string = teamId) =>
+      fixture.call(
+        "linearDataChanged",
+        {
+          feedEpoch: epoch,
+          seq: ++seq,
+          changes: [{ organizationId, teamId: team, entity: "Issue", id }],
+        },
+        "linear-agent",
+      );
+    await event(taskId);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(fixture.org.throttled).toBe(true);
+    return { ...fixture, linear, answer, event };
+  }
+
+  test.each(["ids", "children"] as const)(
+    "an issue the cache never held moves to another team (%s)",
+    async (kind) => {
+      const { client, event, linear } = await inDoubt();
+      const moved = crypto.randomUUID();
+      linear.ids = [moved];
+      const input =
+        kind === "children"
+          ? children
+          : sample("listTasks", {
+              filter: { kind, taskIds: [moved], statuses: [issue.state.status] },
+            });
+      expect(await client.listTasks(input)).toMatchObject({ items: [{ id: moved }] });
+      linear.ids = [];
+      // The event names only the team it moved to.
+      await event(moved, crypto.randomUUID());
+      expect(await client.listTasks(input)).toMatchObject({
+        items: [],
+        snapshot: { freshness: "current" },
+      });
+    },
+  );
+
+  test("a read that was running during a write with an unknown outcome", async () => {
+    const { client, replies, linear, answer } = await inDoubt();
+    const gate = deferred();
+    replies.dataIssues = async (input: { background?: boolean; reserve?: string }) => {
+      const before = answer(input);
+      if (!input.background && !input.reserve) await gate.promise;
+      return before;
+    };
+    const running = client.listTasks(byIds);
+    await vi.advanceTimersByTimeAsync(0);
+    replies.dataIssueUpdate = denied("unknown_outcome");
+    await client.updateTask(sample("updateTask", { expectedStateId: issue.state.id }));
+    linear.title = "second";
+    gate.resolve();
+    await running;
+    replies.dataIssues = answer;
+    expect(await client.listTasks(byIds)).toMatchObject({
+      items: [{ title: "second" }],
+      snapshot: { freshness: "current" },
+    });
+  });
+
+  /** Holds foreground lists until released; `asked` counts them. */
+  function held({ replies, answer }: Awaited<ReturnType<typeof inDoubt>>) {
+    const gate = deferred();
+    const reads = { asked: 0, release: () => gate.resolve() };
+    replies.dataIssues = async (input: { background?: boolean; reserve?: string }) => {
+      const before = answer(input);
+      if (input.background || input.reserve) return before;
+      reads.asked++;
+      await gate.promise;
+      return before;
+    };
+    return reads;
+  }
+
+  test.each([
+    ["ids", byIds],
+    ["children", children],
+  ])("callers asking for the same %s at once share one read", async (_, input) => {
+    const fixture = await inDoubt();
+    const { client } = fixture;
+    const reads = held(fixture);
+    const leaves = new AbortController();
+    const first = client.listTasks(input, leaves.signal);
+    const others = Array.from({ length: 9 }, () => client.listTasks(input));
+    await vi.advanceTimersByTimeAsync(0);
+    leaves.abort();
+    expect(await first).toMatchObject({ error: { code: "aborted" } });
+    const askedAt = new Date().toISOString();
+    await vi.advanceTimersByTimeAsync(5000);
+    reads.release();
+    for (const result of await Promise.all(others))
+      expect(result).toMatchObject({
+        items: [{ title: "first" }],
+        snapshot: { freshness: "current", asOf: askedAt },
+      });
+    expect(reads.asked).toBe(1);
+  });
+
+  test.each([
+    ["ids", byIds],
+    ["children", children],
+  ])("a change during a shared read of %s reaches every caller", async (_, input) => {
+    const fixture = await inDoubt();
+    const { client, event, linear } = fixture;
+    const reads = held(fixture);
+    const before = Array.from({ length: 5 }, () => client.listTasks(input));
+    await vi.advanceTimersByTimeAsync(0);
+    linear.title = "second";
+    await event(taskId);
+    const after = Array.from({ length: 5 }, () => client.listTasks(input));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reads.asked).toBe(2);
+    reads.release();
+    for (const result of await Promise.all([...before, ...after]))
+      expect(result).toMatchObject({
+        items: [{ title: "second" }],
+        snapshot: { freshness: "current" },
+      });
+    expect(reads.asked).toBe(2);
+  });
+
+  test("a refused shared read is refused to all who wait and asked again by the next", async () => {
+    const { client, replies, answer } = await inDoubt();
+    const gate = deferred();
+    let asked = 0;
+    replies.dataIssues = async (input: { background?: boolean; reserve?: string }) => {
+      if (input.background || input.reserve) return answer(input);
+      asked++;
+      await gate.promise;
+      return { ...denied("rate_limited"), retryAfterMs: 1000 };
+    };
+    const waiting = Array.from({ length: 5 }, () => client.listTasks(byIds));
+    await vi.advanceTimersByTimeAsync(0);
+    gate.resolve();
+    for (const result of await Promise.all(waiting))
+      expect(result).toMatchObject({ error: { code: "rate_limited" } });
+    expect(asked).toBe(1);
+    replies.dataIssues = answer;
+    expect(await client.listTasks(byIds)).toMatchObject({ items: [{ title: "first" }] });
+  });
+
+  test("live reads are kept for a minute, and for as many issues as a team's cache holds", () => {
+    vi.useFakeTimers();
+    const b = new Binding(scope, new AbortController().signal);
+    const uses = (query: LiveQuery) => !b.recallLive(query).missing;
+    const kept = () => {
+      const { liveIssues, liveChildren } = b as unknown as Record<string, Map<string, unknown>>;
+      return [liveIssues.size, liveChildren.size];
+    };
+    for (let n = 0; n < 3000; n++) {
+      b.rememberLive({ ids: [`${n}`] }, [], Date.now());
+      b.rememberLive({ parentId: `${n}` }, [issue, issue], Date.now());
+    }
+    expect(kept()).toEqual([2000, 1000]);
+    expect([uses({ ids: ["999"] }), uses({ ids: ["1000"] })]).toEqual([false, true]);
+    expect([uses({ parentId: "1999" }), uses({ parentId: "2000" })]).toEqual([false, true]);
+    vi.advanceTimersByTime(60000);
+    b.rememberLive({ ids: ["new"] }, [], Date.now());
+    expect(kept()).toEqual([1, 0]);
+  });
+
+  test("a missed event is seen within a minute, sooner than by a warm cache", async () => {
+    const { client, linear } = await inDoubt();
+    await client.listTasks(byIds);
+    linear.title = "second";
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(await client.listTasks(byIds)).toMatchObject({ items: [{ title: "second" }] });
+  });
+
+  test("a warm cache sees a missed event at its next safety scan, up to five minutes later", async () => {
+    const { client, replies } = await warmPair();
+    replies.dataIssues = ok(page([{ ...issue, title: "second" }]));
+    await vi.advanceTimersByTimeAsync(240000);
+    expect(await client.listTasks(byIds)).toMatchObject({
+      items: [{ title: issue.title }],
+      snapshot: { freshness: "current" },
+    });
+    await vi.advanceTimersByTimeAsync(65000);
+    expect(await client.listTasks(byIds)).toMatchObject({ items: [{ title: "second" }] });
+  });
 });

@@ -11,7 +11,8 @@
       "DOM.Iterable"
     ],
     "types": [
-      "node"
+      "node",
+      "bun-types/vitest"
     ],
     "paths": {
       "@/*": [
@@ -29,7 +30,6 @@
     "app.tsx",
     "instructions.ts",
     "*.test.ts",
-    "vitest.config.ts",
     "test-setup.ts",
     "core",
     "ui",

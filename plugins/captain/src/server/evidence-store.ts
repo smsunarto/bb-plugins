@@ -96,6 +96,27 @@ export async function localEvidence(bb: BB, token: string, id: string) {
     return;
   }
 }
+async function put(bb: BB, token: string, name: string, data: string | Buffer) {
+  if (!safe(token)) throw new Error("Invalid evidence identifier");
+  const dir = pathInside(await root(bb), token);
+  await mkdir(dir, { recursive: true });
+  if ((await realpath(dir)) !== dir) throw new Error("Invalid evidence directory");
+  const dest = join(dir, name);
+  const tmp = dest + "." + randomUUID();
+  await writeFile(tmp, data, { flag: "wx", mode: 0o600 });
+  await rename(tmp, dest);
+}
+const uploadFile = async (bb: BB, token: string, index: number) =>
+  pathInside(await root(bb), token, index + ".url");
+/** Keep the address of an uploaded file until Linear has its attachment. */
+export const keepUpload = (bb: BB, token: string, index: number, url: string) =>
+  put(bb, token, index + ".url", url);
+export async function keptUpload(bb: BB, token: string, index: number) {
+  const kept = await readFile(await uploadFile(bb, token, index), "utf8").catch(() => null);
+  return z.url().safeParse(kept).data ?? null;
+}
+export const dropUpload = async (bb: BB, token: string, index: number) =>
+  rm(await uploadFile(bb, token, index), { force: true });
 export async function mirror(
   bb: BB,
   token: string,
@@ -104,19 +125,12 @@ export async function mirror(
   bytes: Buffer,
   index: number,
 ) {
-  if (!safe(token) || !safe(id)) throw new Error("Invalid evidence identifier");
-  const dir = pathInside(await root(bb), token);
-  await mkdir(dir, { recursive: true });
-  if ((await realpath(dir)) !== dir) throw new Error("Invalid evidence directory");
-  async function put(ext: string, data: string | Buffer) {
-    const dest = join(dir, id + ext);
-    const tmp = dest + "." + randomUUID();
-    await writeFile(tmp, data, { flag: "wx", mode: 0o600 });
-    await rename(tmp, dest);
-  }
-  await put(".bin", bytes);
+  if (!safe(id)) throw new Error("Invalid evidence identifier");
+  await put(bb, token, id + ".bin", bytes);
   await put(
-    ".json",
+    bb,
+    token,
+    id + ".json",
     JSON.stringify({ fileName, size: bytes.length, sha256: digest(bytes), index }),
   );
 }

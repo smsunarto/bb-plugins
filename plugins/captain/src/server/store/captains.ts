@@ -23,7 +23,7 @@ export type CaptainRow = {
   createdAt: number;
   archivedAt: number | null;
   repos: Repo[];
-  /** Whether the home project is this Captain's alone, so its Drive and repos are its folders. */
+  /** Whether the home project is this Captain's alone, as from BBP-292 to BBP-205: its Drive and repos are its folders. */
   ownProject: boolean;
 };
 
@@ -66,11 +66,6 @@ export function captainsTables(db: Database) {
       ]);
       return row === undefined ? null : toCaptain(row);
     },
-    /** Every Captain ever registered, archived ones included, oldest first. */
-    allCaptains: (): CaptainRow[] =>
-      all<RawCaptain>(`SELECT ${CAPTAIN_COLS} FROM captains ORDER BY created_at, thread_id`).map(
-        toCaptain,
-      ),
     /** Insert a Captain and its repos, or converge an existing row to them. */
     putCaptain(c: CaptainInput): void {
       db.transaction(() => {
@@ -81,6 +76,21 @@ export function captainsTables(db: Database) {
         );
         for (const repo of c.repos) putRepo(c.threadId, repo);
       })();
+    },
+    /** Change a Captain's home project, and with it each routine's automation. */
+    rehome(
+      threadId: string,
+      projectId: string,
+      ownProject: boolean,
+      automations: ReadonlyMap<string, string | null>,
+    ): void {
+      run("UPDATE captains SET home_project_id = ?, own_project = ? WHERE thread_id = ?", [
+        projectId,
+        ownProject ? 1 : 0,
+        threadId,
+      ]);
+      for (const [routineId, automationId] of automations)
+        run("UPDATE routines SET automation_id = ? WHERE id = ?", [automationId, routineId]);
     },
     /** Live Captains the user hid into the sidebar's Shelved group, oldest first. */
     hiddenCaptainIds: (): string[] =>
@@ -96,7 +106,7 @@ export function captainsTables(db: Database) {
           [at, threadId],
         );
     },
-    /** Archive a Captain; its icon goes with it, since only live Captains draw one. */
+    /** Archive a Captain. Its icon goes, since only live Captains draw one, and so do its open starts. */
     archiveCaptain(threadId: string, at: number): void {
       db.transaction(() => {
         run("UPDATE captains SET archived_at = ? WHERE thread_id = ? AND archived_at IS NULL", [
@@ -104,6 +114,7 @@ export function captainsTables(db: Database) {
           threadId,
         ]);
         run("DELETE FROM captain_icons WHERE thread_id = ?", [threadId]);
+        run("DELETE FROM crew_starts WHERE captain_id = ?", [threadId]);
       })();
     },
     putRepo,

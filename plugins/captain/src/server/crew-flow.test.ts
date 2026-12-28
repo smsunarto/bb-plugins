@@ -151,7 +151,12 @@ describe("crew flow end to end", () => {
     expect(typeof reviewRow?.["baseBranch"]).toBe("string");
 
     // 5. Record Review's Final: report and pass the review verdict; task becomes ready.
-    await finish(taskKey, reviewThreadId, 40_000, `Final: 0 findings at ${HEAD_SHA}`);
+    await finish(
+      taskKey,
+      reviewThreadId,
+      40_000,
+      `Final: 0 findings at ${HEAD_SHA} on ${"b".repeat(40)}`,
+    );
     host.setNow(45_000);
     const token = host.server.store.latestReviewReport(
       captainId,
@@ -204,7 +209,7 @@ describe("crew flow end to end", () => {
     expect(shown.result.exitCode).toBe(0);
     expect(shown.json.reports.map((r) => [r["threadId"], r["firstLine"], r["notify"]])).toEqual([
       [implThreadId, "Final: implemented tracker seam", true],
-      [reviewThreadId, `Final: 0 findings at ${HEAD_SHA}`, true],
+      [reviewThreadId, `Final: 0 findings at ${HEAD_SHA} on ${"b".repeat(40)}`, true],
     ]);
 
     await expectOverview({ key: taskKey, status: "in_review", ready: true });

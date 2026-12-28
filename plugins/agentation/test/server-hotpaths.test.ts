@@ -2,7 +2,7 @@
 // not reach bb or kv when nothing in Agentation's own store needs them.
 
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "bun:test";
 
 import {
   createFakePluginHost,

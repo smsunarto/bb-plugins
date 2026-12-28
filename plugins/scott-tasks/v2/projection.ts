@@ -3,7 +3,7 @@ import { z } from "zod";
 import { pullRequestsForThreads } from "../api";
 import { liveStatusFromThread } from "../lifecycle/live-status";
 import { failure, type Input, type Method } from "../shared/v2-contract";
-import { applyLinks, budget, type Cache, type Scope } from "./cache";
+import { applyLinks, budget, type Binding, type Cache, type LiveQuery, type Scope } from "./cache";
 import {
   MissingGrant,
   fail,
@@ -259,6 +259,30 @@ async function issue(d: Data, scope: Scope, id: string) {
   if (row.id !== id) fail("scope_mismatch");
   return row;
 }
+/** Rows from Linear. While calls are short, only what no usable live read covers is asked for. */
+async function liveIssues({ b, org }: ReturnType<Cache["bind"]>, d: Data, query: LiveQuery) {
+  const known = org.mayReuseLive(b) ? b.recallLive(query) : undefined;
+  const missing = known ? known.missing : query;
+  if (!missing) return { rows: known?.rows ?? [], at: known?.at ?? Date.now() };
+  const start = Date.now();
+  const read = known
+    ? b.readLive(d, missing)
+    : d.pages("dataIssues", { ...b.scope, ...missing }).then((rows) => ({ rows, at: start }));
+  const { rows, at } = await read.catch((e) => {
+    if (failure.safeParse(e).data?.error.code === "rate_limited") org.refusedAt = Date.now();
+    throw e;
+  });
+  return { rows: [...(known?.rows ?? []), ...rows], at: Math.min(at, known?.at ?? at) };
+}
+// Even a write with an unknown outcome may have changed what was read before it.
+function issueWrite(
+  b: Binding,
+  d: Data,
+  method: "dataIssueCreate" | "dataIssueUpdate",
+  input: object,
+) {
+  return d.call(method, input).finally(() => b.forgetLive());
+}
 function knowsState(map: Workflow | undefined, row: Issue) {
   return map?.states.some((s) => s.id === row.state.id);
 }
@@ -283,9 +307,9 @@ export function handlers(cache: Cache, d: Data, scope: Scope, consumer: "rpc" | 
         : "current",
   });
   const target = (issueId: string) => ({ ...scope, issueId });
-  async function workflow(fresh = false, check = false) {
+  async function workflow(fresh = false, check = false, reads = d) {
     if (!fresh && b.workflow && !b.stale) return b.workflow;
-    const map = await b.loadMap(d).catch((e) => {
+    const map = await b.loadMap(reads).catch((e) => {
       if (failure.safeParse(e).data?.error.code === "invalid_state_map") {
         b.workflow = undefined;
         b.problem = "invalid_state_map";
@@ -307,8 +331,8 @@ export function handlers(cache: Cache, d: Data, scope: Scope, consumer: "rpc" | 
       const revision = b.revision;
       // A repeated gap replaces uncertainty without advancing the revision.
       const uncertain = b.uncertain;
-      const [fresh, map] = await Promise.all([
-        d.pages("dataIssues", { ...scope, ...query }),
+      const [{ rows: fresh, at }, map] = await Promise.all([
+        liveIssues({ b, org }, d, query),
         workflow(),
       ]);
       if (invalidations !== b.invalidations) fail(i.cursor ? "stale_cursor" : "warming", 2000);
@@ -321,7 +345,14 @@ export function handlers(cache: Cache, d: Data, scope: Scope, consumer: "rpc" | 
           ? requestedIssues(scope, new Set(f.taskIds), new Map(), fresh)
           : fresh.filter((row) => !row.archivedAt && !row.trashed);
       const items = projectTasks(scope, rows, map, f);
-      return page("listTasks", i, items, snapshot(), false, overflowRevision(rows, new Map()));
+      return page(
+        "listTasks",
+        i,
+        items,
+        { ...snapshot(), asOf: new Date(at).toISOString() },
+        false,
+        overflowRevision(rows, new Map()),
+      );
     }
     fail("stale_cursor");
   }
@@ -459,12 +490,12 @@ export function handlers(cache: Cache, d: Data, scope: Scope, consumer: "rpc" | 
       return { ...p, items: await live(p.items) };
     },
     async createTask(i) {
-      const map = await workflow(b.workflow?.mapRevision !== i.mapRevision, true);
+      const map = await workflow(b.workflow?.mapRevision !== i.mapRevision, true, d.forWrite());
       if (map.mapRevision !== i.mapRevision) fail("conflict");
       const delegate = await delegation(d, scope, i.delegate);
       return recordWrite(
         b,
-        await d.call("dataIssueCreate", {
+        await issueWrite(b, d, "dataIssueCreate", {
           ...scope,
           id: i.id,
           fields: {
@@ -480,12 +511,13 @@ export function handlers(cache: Cache, d: Data, scope: Scope, consumer: "rpc" | 
       );
     },
     async updateTask(i) {
+      const reads = d.forWrite();
       const [current, map] =
         i.status === undefined
-          ? [undefined, await workflow()]
+          ? [undefined, await workflow(false, false, reads)]
           : await Promise.all([
-              d.call("dataIssue", { ...scope, id: i.taskId }),
-              workflow(b.workflow?.mapRevision !== i.mapRevision, true),
+              reads.call("dataIssue", { ...scope, id: i.taskId }),
+              workflow(b.workflow?.mapRevision !== i.mapRevision, true, reads),
             ]);
       if (
         current &&
@@ -497,7 +529,7 @@ export function handlers(cache: Cache, d: Data, scope: Scope, consumer: "rpc" | 
       const delegate = await delegation(d, scope, i.delegate);
       return recordWrite(
         b,
-        await d.call("dataIssueUpdate", {
+        await issueWrite(b, d, "dataIssueUpdate", {
           ...target(i.taskId),
           fields: {
             ...delegate,

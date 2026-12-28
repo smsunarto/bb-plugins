@@ -21,6 +21,7 @@ import type { ForgeAccount, HostFailure } from "../contract/host.ts";
 import { runReviewRead, type ReviewAnswer, type ReviewRead } from "../forge/review.ts";
 import { FORGE_DEADLINE_MS } from "../core/deadlines.ts";
 import type { Repo } from "../core/ids.ts";
+import { pauseEnd } from "../core/watch.ts";
 import { mergeAt, type MergeWrite } from "../forge/merge.ts";
 import {
   accountExec,
@@ -146,12 +147,22 @@ function noImage(
 /** Where a call runs and as whom. `hostId` null: the bb server. */
 type Access = { hostId: string | null; site: string; account: { login: string; active: boolean } };
 type Probe = { accounts: string[]; at: number; ok: boolean; ttlMs: number };
+/** What a host that cannot be asked answers. */
+const AWAY: Probe = { accounts: [], at: 0, ok: false, ttlMs: 0 };
 type ProbeSource = { accesses: Access[]; probeFailed: boolean };
 /** A machine a forge read can run on: a checkout's host, with or without the checkout. */
 export type ForgeHost = { hostId: string; hostName: string };
 type Placement = ForgeHost;
 /** A signed-in account and the site it is signed in on. */
 export type SiteAccount = { login: string; active: boolean; hostId: string | null; site: string };
+
+type ForgeSitesDeps = {
+  serverExec: Exec;
+  host: HostForge;
+  now: () => number;
+  /** Whether bb has the host connected; asks bb, never the host. A sleeping host is asked nothing. */
+  connected: (hostId: string, options?: { fresh: boolean }) => Effect.Effect<boolean>;
+};
 
 const repoName = (query: { repo: { owner: string; name: string } }) =>
   `${query.repo.owner}/${query.repo.name}`.toLowerCase();
@@ -328,9 +339,10 @@ function joinPromise<T>(promise: Promise<T>): Effect.Effect<T> {
 /**
  * The signed-in `gh` accounts on the server and on each host, probed at most
  * once per PROBE_TTL_MS on clean non-empty success, and per NEGATIVE_PROBE_TTL_MS
- * on empty or failed probes. Concurrent callers coalesce onto one probe.
+ * on empty or failed probes. Concurrent callers coalesce onto one probe. A
+ * host that is away is not asked, and its known accounts stay listed.
  */
-function createAccountProbes(deps: { serverExec: Exec; host: HostForge; now: () => number }) {
+function createAccountProbes(deps: ForgeSitesDeps) {
   let server: Probe | null = null;
   const hosts = new Map<string, Probe>();
   let serverInflight: Promise<Probe> | null = null;
@@ -403,15 +415,11 @@ function createAccountProbes(deps: { serverExec: Exec; host: HostForge; now: () 
           },
         };
       })
-      .catch((): { probe: Probe; cache: boolean } => ({
-        // An unreachable/offline host is not cached: ask again on the next read once it reconnects.
-        cache: false,
-        probe: { accounts: [], at: deps.now(), ok: false, ttlMs: 0 },
-      }))
+      // An unreachable host's answer is not cached: ask again on the next read once it reconnects.
+      .catch(() => ({ cache: false, probe: AWAY }))
       .then(({ probe, cache }) => {
         if (hostInflight.get(hostId) === work) {
           if (cache) hosts.set(hostId, probe);
-          else hosts.delete(hostId);
           hostInflight.delete(hostId);
         }
         return probe;
@@ -425,9 +433,11 @@ function createAccountProbes(deps: { serverExec: Exec; host: HostForge; now: () 
   );
 
   const hostProbe = (hostId: string) =>
-    Effect.suspend(() => {
+    Effect.gen(function* () {
       const known = hosts.get(hostId);
-      return fresh(known) ? Effect.succeed(known) : joinPromise(probeHost(hostId));
+      // Asked anew before a call to the host, so one that just came back is not passed over.
+      if (!(yield* deps.connected(hostId, { fresh: !fresh(known) }))) return AWAY;
+      return fresh(known) ? known : yield* joinPromise(probeHost(hostId));
     });
 
   const serverSource: Effect.Effect<ProbeSource> = serverProbe.pipe(
@@ -477,7 +487,8 @@ function createAccountProbes(deps: { serverExec: Exec; host: HostForge; now: () 
         const all = [...serverList];
         for (const placement of uniqueHosts(placements)) {
           const known = hosts.get(placement.hostId);
-          if (!fresh(known)) continue;
+          // Past its time too: a login since gone is refused by the read itself.
+          if (!known) continue;
           all.push(...toAccesses(placement.hostId, placement.hostName, known.accounts));
         }
         return mergeUnique(all);
@@ -540,7 +551,8 @@ function createAccountProbes(deps: { serverExec: Exec; host: HostForge; now: () 
     reset() {
       server = null;
       serverInflight = null;
-      hosts.clear();
+      // Known until asked again: a host that is away keeps its accounts listed.
+      for (const probe of hosts.values()) probe.ttlMs = 0;
       hostInflight.clear();
     },
   };
@@ -583,6 +595,14 @@ class FirstFailed extends Schema.TaggedError<FirstFailed>()("FirstFailed", {
   probeFailed: Schema.Boolean,
 }) {}
 
+/** Until when an answer asks to leave its account alone; only a watch and an inbox say. */
+function askedPause(value: unknown): number | null | undefined {
+  const answer = value as ReviewAnswer | ForgeRead | null | undefined;
+  if (!answer || !("kind" in answer)) return null;
+  if (answer.kind === "watch") return answer.read.pausedUntil;
+  return answer.kind === "inbox" ? answer.pausedUntil : null;
+}
+
 function createRateLimitGuard(now: () => number) {
   const rateLimits = boundedCache<string, { until: number; message: string }>(RATE_LIMIT_MAX);
   const rateKey = (access: Access) =>
@@ -611,23 +631,13 @@ function createRateLimitGuard(now: () => number) {
       return run.pipe(
         Effect.tap((value) =>
           Effect.sync(() => {
-            if (
-              typeof value === "object" &&
-              value !== null &&
-              "kind" in value &&
-              value.kind === "watch" &&
-              "read" in value
-            ) {
-              const pausedUntil = (value as Extract<ReviewAnswer, { kind: "watch" }>).read
-                .pausedUntil;
-              if (pausedUntil !== null && pausedUntil > now()) {
-                noteRateLimited(
-                  access,
-                  pausedUntil,
-                  "GitHub GraphQL rate limit is low; waiting for reset.",
-                );
-              }
-            }
+            const until = pauseEnd(askedPause(value), now());
+            if (until !== null)
+              noteRateLimited(
+                access,
+                until,
+                "GitHub GraphQL rate limit is low; waiting for reset.",
+              );
           }),
         ),
         Effect.tapError((refused) =>
@@ -666,7 +676,7 @@ function makeReadAt(
     );
 }
 
-export function createForgeSites(deps: { serverExec: Exec; host: HostForge; now: () => number }) {
+export function createForgeSites(deps: ForgeSitesDeps) {
   /** The access that last read each repository. */
   const seen = boundedCache<string, Access>(SEEN_MAX);
   const { guarded } = createRateLimitGuard(deps.now);
@@ -750,7 +760,7 @@ export function createForgeSites(deps: { serverExec: Exec; host: HostForge; now:
         });
       });
       const last = seen.get(repo);
-      if (last && mayTry(last)) {
+      if (last && mayTry(last) && (!last.hostId || (yield* deps.connected(last.hostId)))) {
         const read = yield* attempt(last);
         if (read) return read;
       }
@@ -894,7 +904,7 @@ export function createForgeSites(deps: { serverExec: Exec; host: HostForge; now:
       }),
     );
 
-  /** One account's inbox, on the site it is signed in on. */
+  /** One account's inbox, on the site it is signed in on, and until when its rate limit asks for a pause. */
   const inbox = (login: string, placements: readonly Placement[]) =>
     withinDeadline(
       Effect.gen(function* () {
@@ -910,7 +920,9 @@ export function createForgeSites(deps: { serverExec: Exec; host: HostForge; now:
         const answer = yield* reviewAt(access, { kind: "inbox" }).pipe(
           Effect.mapError((refused) => unavailable(refusedProblem(refused))),
         );
-        return answer.kind === "inbox" ? answer.entries : [];
+        return answer.kind === "inbox"
+          ? { entries: answer.entries, pausedUntil: answer.pausedUntil ?? null }
+          : { entries: [], pausedUntil: null };
       }),
     );
 

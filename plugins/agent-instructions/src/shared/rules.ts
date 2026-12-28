@@ -1,7 +1,12 @@
 import { z } from "zod";
-import { MAX_INSTRUCTIONS_LENGTH } from "./rule-text.ts";
+import {
+  MAX_INSTRUCTIONS_LENGTH,
+  newRuleId,
+  overflowingProviders,
+  RULE_SEPARATOR,
+} from "./rule-editor.ts";
 
-export * from "./rule-text.ts";
+export { MAX_INSTRUCTIONS_LENGTH, newRuleId, overflowingProviders };
 
 /**
  * What a rule can be scoped to. Every field is an allow-list: empty matches
@@ -156,6 +161,6 @@ export function compose(rules: readonly Rule[], session: Session): string | null
   const text = rules
     .filter((rule) => ruleMatches(rule, session))
     .map((rule) => rule.instructions.trim())
-    .join("\n\n");
+    .join(RULE_SEPARATOR);
   return text.length > 0 ? text : null;
 }

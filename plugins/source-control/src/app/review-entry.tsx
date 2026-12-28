@@ -1,29 +1,68 @@
 /**
  * The Source Control nav panel's parts: the review page, the Changes nav as
- * its sidebar, and the nav badge and page title, which read only what the
- * page has already cached.
+ * its sidebar, the nav badge, which keeps the page's rows current while it is
+ * closed, and the page title, which reads only what the page has cached.
  */
 import {
+  experimental_useAppPanel as useAppPanel,
   experimental_useRpcKeyedQuery as useRpcKeyedQuery,
-  experimental_useRpcQuery as useRpcQuery,
 } from "@get-bb/plugin-sdk/app";
 import { useSidebarColumnFill } from "@bb-plugins/ui/sidebar-fill";
-import { useMemo, useRef } from "react";
-import type { ChangeKey } from "../core/ids.ts";
+import { useLayoutEffect, useMemo, useReducer, useRef } from "react";
 import { parseReviewPath } from "../core/review.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
 import { useIsCompactViewport } from "@bb-plugins/ui/hooks/use-compact-viewport";
 import { useKeepPageOnEscape } from "./escape.ts";
 import { ChangesList } from "./page/changes-nav.tsx";
-import { usePagePhoneList } from "./page/phone-list.ts";
 import { ReviewPage } from "./page/review-page.tsx";
+import { useWarmList } from "./page/sources.ts";
 import { SourceControlTooltips } from "./ui.tsx";
 
 type PanelProps = { subPath: string };
 
+/** Set once a browser has shown the page. */
+export const STARTED_CLOSED = "bb.source-control.sidebar-started-closed";
+/** Whether this is not a browser's first visit; where nothing can be stored, bb's own default stands. */
+function startedClosed(): boolean {
+  try {
+    return localStorage.getItem(STARTED_CLOSED) !== null;
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * bb opens a page's sidebar at half the page the first time it is shown. The
+ * header already says what the sidebar holds, so this closes it that once per
+ * browser; from then on bb's remembered state is the reader's. A phone's
+ * drawer starts closed by itself. workaround:source-control/sidebar-starts-closed
+ */
+function useSidebarStartsClosed() {
+  const compact = useIsCompactViewport();
+  const panel = useAppPanel();
+  const [opened, afterOpening] = useReducer(() => true, false);
+  useLayoutEffect(() => {
+    if (compact || startedClosed()) return;
+    // bb opens it in a layout effect that runs after this page's own: a second pass, still
+    // before paint, comes after that.
+    if (!opened) {
+      afterOpening();
+      return;
+    }
+    try {
+      // Recorded first: where nothing can be kept, closing it would repeat at every visit.
+      localStorage.setItem(STARTED_CLOSED, "1");
+      if (!panel.close()) localStorage.removeItem(STARTED_CLOSED);
+    } catch {
+      // Nothing kept: bb's own default stands.
+    }
+  }, [opened, compact, panel]);
+}
+
 /** The nav panel's page: the selected Change's review. Escape never leaves it. */
 export function ReviewPanel({ subPath }: PanelProps) {
   useKeepPageOnEscape();
+  useSidebarStartsClosed();
   return (
     <SourceControlTooltips>
       <ReviewPage subPath={subPath} />
@@ -34,21 +73,15 @@ export function ReviewPanel({ subPath }: PanelProps) {
 /**
  * The nav panel's sidebar: the Changes nav. In a phone drawer it fills the column and scrolls its
  * own list, so its footer sits at the screen's edge rather than above the home indicator's strip.
- * While the sidebar is a phone drawer and the page draws the list itself, the drawer leaves it out
- * and keeps only bb's "Back to app" row, so the list shows once. bb draws its usual sidebar only
- * for panels that register none, which a plugin cannot choose per viewport. An inline sidebar
- * beside a narrow page keeps its list: emptied, it would leave a bare column.
  */
 export function ReviewSidebar({ subPath }: PanelProps) {
   const compact = useIsCompactViewport();
-  const pageList = usePagePhoneList(subPath) && compact;
   const root = useRef<HTMLDivElement>(null);
-  // Only a drawer with the list in it has anything to fill the column with.
-  useSidebarColumnFill(root, compact && !pageList);
+  useSidebarColumnFill(root, compact);
   return (
     <SourceControlTooltips>
       <div ref={root} className="flex min-h-0 min-w-0 flex-col">
-        {pageList ? null : <ChangesList subPath={subPath} variant="nav" drawer={compact} />}
+        <ChangesList subPath={subPath} drawer={compact} />
       </div>
     </SourceControlTooltips>
   );
@@ -57,31 +90,11 @@ export function ReviewSidebar({ subPath }: PanelProps) {
 const NO_KEYS: readonly string[] = [];
 
 /**
- * Reviews the reader is asked for, from inbox reads already cached by the
- * page. Disabled reads: the badge never asks the server or GitHub for
- * anything itself, so it shows only after the page has been opened.
+ * Reviews the reader is asked for, counted by the always-mounted hook that
+ * keeps the page's rows current. It shows only after the page has been opened.
  */
 export function useReviewBadge() {
-  const sources = useRpcQuery({
-    contract: sourceControlContract,
-    method: "pageSources",
-    input: {},
-    enabled: false,
-  });
-  const accounts = sources.data?.accounts;
-  const logins = useMemo(() => accounts?.map((account) => account.login) ?? NO_KEYS, [accounts]);
-  const inbox = useRpcKeyedQuery({
-    contract: sourceControlContract,
-    method: "inbox",
-    keys: logins,
-    enabled: false,
-  });
-  const asked = useMemo(() => {
-    const keys = new Set<ChangeKey>();
-    for (const source of Object.values(inbox.data ?? {}))
-      for (const row of source.read?.rows ?? []) if (row.asked) keys.add(row.key);
-    return keys.size;
-  }, [inbox.data]);
+  const asked = useWarmList();
   if (asked === 0) return null;
   return {
     count: asked,

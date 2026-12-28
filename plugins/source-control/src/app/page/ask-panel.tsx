@@ -34,11 +34,12 @@ import { useEscapeLayer } from "../escape.ts";
 import { cx } from "../format.ts";
 import { Hint } from "../ui.tsx";
 import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
+import { useIsPage } from "./hooks.ts";
 import { BotIcon } from "./icons.tsx";
 
 export { BotIcon };
 
-/** Where a question comes from: the header's button, or a diff line with its text. */
+/** Where the panel is opened from: the details' way back into it, or a diff line with its text. */
 export type AskRequest = {
   trigger: HTMLElement | null;
   /** A question typed under a diff line: sent at once, naming the line. */
@@ -50,6 +51,27 @@ const AskContext = createContext<((request: AskRequest) => void) | null>(null);
 /** Opens the Ask panel; null outside the review page. */
 export function useAskAgent(): ((request: AskRequest) => void) | null {
   return useContext(AskContext);
+}
+
+/** The review page's openers, by Change: its tab in bb's sidebar is mounted outside `AskHost`. */
+const pageOpeners = new Map<ChangeKey, (request: AskRequest) => void>();
+
+/** Offers the page's opener to its sidebar tab while the page shows the Change. */
+function usePageOpener(key: ChangeKey | null, open: (request: AskRequest) => void): void {
+  const page = useIsPage();
+  useEffect(() => {
+    if (!page || !key) return;
+    pageOpeners.set(key, open);
+    return () => {
+      if (pageOpeners.get(key) === open) pageOpeners.delete(key);
+    };
+  }, [page, key, open]);
+}
+
+/** Opens the Change's panel from beside its review as well as from inside it. */
+export function useOpenAsk(key: ChangeKey): (request: AskRequest) => void {
+  const inside = useAskAgent();
+  return useCallback((request) => (inside ?? pageOpeners.get(key))?.(request), [inside, key]);
 }
 
 // ── Icons ──────────────────────────────────────────────────────────────
@@ -632,10 +654,8 @@ export function AskHost({
       back.focus();
       return;
     }
-    // Ask-from-line unmounts its composer trigger; fall back to the Ask header button if connected.
-    const root = panelRef.current?.closest("[data-bb-plugin='source-control']");
-    const headerButton = root?.querySelector<HTMLElement>('[data-testid="sc-ask-agent"]');
-    if (headerButton?.isConnected) headerButton.focus();
+    // Ask-from-line unmounts its composer trigger; focus goes back to the review it was asked in.
+    panelRef.current?.closest<HTMLElement>("[data-testid=sc-review-page]")?.focus();
   }, []);
 
   const asks = useRpcKeyedQuery({
@@ -657,6 +677,7 @@ export function AskHost({
     [shown, send],
   );
   const value = useMemo(() => (changeKey ? openAsk : null), [changeKey, openAsk]);
+  usePageOpener(changeKey, openAsk);
   return (
     <AskContext.Provider value={value}>
       {children}

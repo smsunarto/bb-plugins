@@ -6,7 +6,7 @@
  * Tailwind classes at the same one-class specificity, so app.css wins where it would in bb.
  */
 import { readFileSync } from "node:fs";
-import { chromium, type Browser, type Page } from "playwright";
+import { chromium, type Browser, type Page } from "playwright-core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 const APP_CSS = readFileSync(new URL("../app.css", import.meta.url), "utf8");

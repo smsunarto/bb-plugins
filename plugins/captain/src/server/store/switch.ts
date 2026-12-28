@@ -1,6 +1,7 @@
 import { Refusal, refuseWith } from "../output.ts";
 import type { Database } from "./migrations.ts";
 import { sqlOps } from "./references.ts";
+import { START_EXPIRY_MS } from "./starts.ts";
 
 // Every table with a Captain id column moves here. switch-model.test.ts lists the
 // deliberate exceptions and fails on a table that is in neither place.
@@ -12,6 +13,7 @@ export const OWNER_TABLES = [
   "notes",
   "last_seen",
   "crew_rules",
+  "crew_starts",
   "fallbacks",
   "served_instructions",
   "routines",
@@ -82,7 +84,14 @@ function moveJournalTables(db: Database, { run, get, all }: ReturnType<typeof sq
       )?.id,
     recordHeld: (source: string, id: string) => replacePrefix(source, "held:", id),
     // A null message reverses the same ownership transaction during abort.
-    bindMove(source: string, successor: string, message: string | null, drive: string) {
+    // `rehome` changes the project too, in the same transaction.
+    bindMove(
+      source: string,
+      successor: string,
+      message: string | null,
+      drive: string,
+      rehome?: () => void,
+    ) {
       const journal = message === null ? successor : source;
       db.transaction(() => {
         db.exec("PRAGMA defer_foreign_keys = ON");
@@ -148,6 +157,7 @@ function moveJournalTables(db: Database, { run, get, all }: ReturnType<typeof sq
           ]).changes !== 1
         )
           throw new Error("Missing model move");
+        rehome?.();
       })();
     },
     finishMove(source: string, outcome: "commit" | "abort") {
@@ -184,7 +194,7 @@ export function switchTables(db: Database) {
    CREATE TABLE IF NOT EXISTS model_deliveries (
     source TEXT PRIMARY KEY, successor TEXT UNIQUE NOT NULL, settings TEXT NOT NULL, message TEXT NOT NULL);`);
   const ops = sqlOps(db);
-  const { run, get } = ops;
+  const { run, get, all } = ops;
   const moveRow = <T>(table: string, id: string) =>
     get<T>(`SELECT * FROM ${table} WHERE source=? OR successor=?`, [id, id]) ?? null;
   const modelMove = (id: string) => moveRow<Move>("model_moves", id);
@@ -192,19 +202,30 @@ export function switchTables(db: Database) {
     moveRow<Move & { message: string }>("model_deliveries", id);
   const moving = new Set<string>();
   const activity = new Map<string, number>();
-  const maintenanceBlockers = (id: string) => {
+  const maintenanceBlockers = (id: string, now: number) => {
     const counts = get<{ write_intents: number; crew_reports: number }>(
       `SELECT
       (SELECT COUNT(*) FROM write_intents WHERE captain_id=? AND status='pending') AS write_intents,
       (SELECT COUNT(*) FROM crew_reports WHERE captain_id=? AND delivery_state='pending') AS crew_reports`,
       [id, id],
     )!;
-    return Object.entries({ activity: activity.get(id) ?? 0, ...counts })
-      .filter(([, count]) => count > 0)
-      .map(([key, count]) => ({
-        reason: `Captain ${id} in flight: ${key}=${count}`,
-        fix: "Wait for delivery and retry",
-      }));
+    const starts = all<{ role: string; key: string }>(
+      // One that failed or ran out waits only for its wake, which goes to the successor.
+      "SELECT role, linear_issue_key AS key FROM crew_starts WHERE captain_id=? AND failure IS NULL AND started_at>?",
+      [id, now - START_EXPIRY_MS],
+    );
+    return [
+      ...Object.entries({ activity: activity.get(id) ?? 0, ...counts })
+        .filter(([, count]) => count > 0)
+        .map(([key, count]) => ({
+          reason: `Captain ${id} in flight: ${key}=${count}`,
+          fix: "Wait for delivery and retry",
+        })),
+      ...starts.map(({ role, key }) => ({
+        reason: `bb has not said yet whether it started the ${role} thread for ${key}`,
+        fix: "Retry once bb captain status no longer shows it as starting, in 10 minutes at most",
+      })),
+    ];
   };
   const isMoving = (id: string) => moving.has(id) || modelMove(id) !== null;
   const requireAvailable = (id: string) => {
@@ -243,8 +264,8 @@ export function switchTables(db: Database) {
         else activity.delete(id);
       }
     },
-    async withMaintenance<T>(id: string, work: () => Promise<T>): Promise<T> {
-      const blockers = maintenanceBlockers(id);
+    async withMaintenance<T>(id: string, now: number, work: () => Promise<T>): Promise<T> {
+      const blockers = maintenanceBlockers(id, now);
       if (blockers.length) throw new Refusal(blockers);
       moving.add(id);
       try {

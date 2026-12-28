@@ -439,7 +439,7 @@ describe("issue tables", () => {
 
     const reopened = openStore(bb);
     expect(reopened.issueThreadsOf(["thr_crew"])).toEqual([{ ...binding, bbProjectId: null }]);
-    expect(reopened.verdictsOf(["task_1"]).get("task_1")).toEqual([verdict]);
+    expect(reopened.verdictsOf(["task_1"]).get("task_1")).toEqual([{ ...verdict, recordedAt: 30 }]);
     expect(reopened.latestReports(["thr_crew"])).toMatchObject([
       {
         commentId: "c1",
@@ -486,7 +486,7 @@ test("migration 55 preserves repo order, folders and legacy keys and constrains 
     INSERT INTO captain_repos(rowid,captain_id,bb_project_id,tasks_project_key,folder_path,folder_source_id) VALUES (8,'thr_c','a','BBP','/a','src'),(3,'thr_c','z','Z',NULL,NULL);
   `);
   const store = openStore(bb);
-  expect(store.allCaptains().map((c) => c.repos.map((r) => r.bbProjectId))).toEqual([
+  expect(store.liveCaptains().map((c) => c.repos.map((r) => r.bbProjectId))).toEqual([
     ["z", "a"],
     [],
   ]);

@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
-import ts from "typescript";
+import ts from "typescript6";
 
 import { expect, test } from "bun:test";
 import { affected, readWorkspaces } from "./workspace-dependencies";

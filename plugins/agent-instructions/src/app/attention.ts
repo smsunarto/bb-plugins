@@ -1,6 +1,6 @@
 import type { CatalogListing } from "../catalog/contract.ts";
 import type { McpHealth, McpServer } from "../mcp/contract.ts";
-import { overflowingProviders } from "../shared/rule-text.ts";
+import { overflowingProviders } from "../shared/rule-editor.ts";
 import type { RulesState } from "../shared/rules.ts";
 import type { Targets } from "../shared/targets.ts";
 import {

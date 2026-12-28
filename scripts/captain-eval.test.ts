@@ -1,8 +1,7 @@
 import { test, expect } from "bun:test";
 import { join } from "node:path";
 
-// Run under Node like Captain's package tests (the SDK host uses SQLite
-// and Vitest lifecycle hooks). Never invoke a provider in repository CI.
+// Only "run" can invoke a provider. CI exercises the offline grader.
 test("Captain behavior scenarios accept the reference and reject a near miss", async () => {
   const child = Bun.spawn([process.execPath, join(import.meta.dir, "captain-eval.ts"), "check"], {
     stdout: "pipe",

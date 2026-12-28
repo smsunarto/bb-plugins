@@ -2,7 +2,7 @@
 // a thread. Needs the plugin built and reloaded (`bb plugin build && bb plugin
 // reload genui`) and a running BB.
 //
-//   node scripts/gallery-shot.mjs <name>... [--out dir] [--mobile] [--dark] [--webkit]
+//   bun scripts/gallery-shot.mjs <name>... [--out dir] [--mobile] [--dark] [--webkit]
 //                                 [--click "text"]... [--wait ms] [--thread thr_…] [--url http://127.0.0.1:38886]
 //
 // <name> is a gallery/<name>.ui file without the extension. --mobile is an
@@ -40,7 +40,7 @@ for (let index = 0; index < args.length; index += 1) {
   else names.push(arg);
 }
 if (names.length === 0) {
-  console.error("usage: node scripts/gallery-shot.mjs <name>... [--out dir] [--mobile] [--dark] [--webkit] [--click text]");
+  console.error("usage: bun scripts/gallery-shot.mjs <name>... [--out dir] [--mobile] [--dark] [--webkit] [--click text]");
   process.exit(2);
 }
 const engine = (engineName ?? (mobile ? "webkit" : "chromium")) === "webkit" ? webkit : chromium;

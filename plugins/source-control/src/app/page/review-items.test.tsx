@@ -17,6 +17,7 @@ import {
 import { installJsdomShims } from "../../../test/jsdom.ts";
 import {
   renderSourceControl,
+  PageWithDetails,
   resetReviewStores,
   type SourceControlHandlers as Handlers,
 } from "../../../test/review-harness.ts";
@@ -150,7 +151,7 @@ function reviewServer(items: ReviewItem[], extra: Partial<ChangeReview> = {}) {
 function Both() {
   return (
     <>
-      <ReviewPanel subPath={reviewPath({ key: KEY })} />
+      <PageWithDetails subPath={reviewPath({ key: KEY })} />
       <div data-testid="thread-tab">
         <FindingsCard changeKey={KEY} threadId="thread-a" head={HEAD} visible />
       </div>
@@ -534,6 +535,8 @@ test("in a thread's side panel, the tray asks for agent targets with that thread
     DETAIL,
     InThreadPanel,
   );
+  // No sidebar of bb's holds the details here: one press folds them out in place.
+  fireEvent.click(await slot.findByTestId("sc-review-signals"));
   const rail = await slot.findByTestId("sc-rail-review");
   fireEvent.click(within(rail).getAllByTestId("sc-review-check")[0]!);
   fireEvent.click(slot.getByTestId("sc-send"));

@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import test from "node:test";
+import { test } from "bun:test";
 import Database from "better-sqlite3";
 
 import { expectedDeletionCounts, runDeletionCountContract } from "./deletion-count-contract";
 
-test("deletion counts describe annotation rows under strict Bun SQLite", () => {
+test("deletion counts describe annotation rows under Bun better-sqlite3", () => {
   assert.deepEqual(runDeletionCountContract(Database), expectedDeletionCounts);
 });
 

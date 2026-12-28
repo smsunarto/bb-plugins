@@ -21,7 +21,9 @@ import {
   closeAt,
   submitReviewAt,
 } from "../forge/github.ts";
+import { isInternalBranch, type WorkspaceValue } from "../core/change.ts";
 import type { CheckoutTarget } from "../core/checkout-reads.ts";
+import { githubHome } from "../core/ids.ts";
 import type { Checkout } from "./checkout.ts";
 import { waitForPendingExits } from "./cli.ts";
 import { readBaseHistory } from "./history.ts";
@@ -55,6 +57,22 @@ function ghFailure(error: unknown): HostFailure {
     return { code, message: error.message };
   }
   return { code: "failed", message: error instanceof Error ? error.message : String(error) };
+}
+
+/** The answer for a checkout whose branch is never shown: which branch it is, with nothing read. */
+function unreadWorkspace({ path, commonDir, remotes }: Checkout, branch: string): WorkspaceValue {
+  return {
+    provider: "git",
+    path,
+    commonDir,
+    checkedOut: branch,
+    github: githubHome(remotes),
+    uncommitted: [],
+    moreUncommitted: 0,
+    conflicted: [],
+    stacks: [],
+    target: null,
+  };
 }
 
 /** Keeps the checkout watched without blocking the workspace read's critical path. */
@@ -110,7 +128,7 @@ export default experimental_defineHostEntry({
   contract: sourceControlHostContract,
   experimental_signals: sourceControlHostSignals,
   handlers: {
-    async workspace({ path, fresh }, context) {
+    async workspace({ path, fresh, unwatched }, context) {
       const { signal } = context;
       try {
         const result = await share(
@@ -141,7 +159,13 @@ export default experimental_defineHostEntry({
                 checkout: resolved.checkout,
               };
             }
-            const value = await readGitWorkspace(resolved.checkout, shared);
+            // A leftover GitButler branch is shown nowhere, so nothing of it is read. It answers as a
+            // workspace, which a server of any version accepts, and its branch says what it is.
+            const { branch } = resolved.checkout;
+            const value =
+              branch !== null && isInternalBranch(branch)
+                ? unreadWorkspace(resolved.checkout, branch)
+                : await readGitWorkspace(resolved.checkout, shared);
             return {
               outcome: { state: "workspace" as const, value },
               checkout: resolved.checkout,
@@ -150,7 +174,7 @@ export default experimental_defineHostEntry({
           fresh,
           knownCommonDir(path),
         );
-        if (result.checkout) ensureWatching(path, result.checkout, context);
+        if (result.checkout && !unwatched) ensureWatching(path, result.checkout, context);
         return { ok: true as const, value: result.outcome };
       } catch (error) {
         if (signal.aborted) throw error;

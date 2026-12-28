@@ -7,9 +7,6 @@ description: Write the brief for a crew thread, the description of the task the 
 
 A brief is the task's description. Every role dispatched on the task reads the same brief: Implement builds against it, and Review checks the change against it. It holds only what this task needs: the change, done means, scope, and what the threads can rely on. The role contracts and `CREW.md` already carry the standing rules.
 
-- **If it is your own `<name> Captain` project:** the Drive and each repo's checkout are its folders, and `bb captain repo add`/`remove` keep them in step.
-- **If it is the shared Captains project:** you have no folders, and `repo add` records the repo only. You stay there until bb can move a thread between projects.
-
 ## Write it
 
 1. **Before the first dispatch to a project:** run `bb captain repo list --json` and `bb project show <id>` to check its checkout path and default execution host. Compare that host against `CAPTAIN.md`; if shared project defaults disagree, open one `bb captain ask` covering them before dispatching. If the repo reloads or deploys from a local checkout, record `Live checkout: <path>` in `repos/<bbProjectId>.md` (only bound repos can fall back to `repos/<KEY>.md`). Without a branch from the user, the target is the repo's default branch (from git in the checkout or `bb project branches <id>`).

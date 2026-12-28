@@ -18,7 +18,7 @@
  * be asleep, and must not hold this thread's read up.
  */
 import { Effect } from "effect";
-import type { ThreadChange } from "../core/change.ts";
+import { isInternalBranch, type ThreadChange } from "../core/change.ts";
 import type { ChangeKey, Repo } from "../core/ids.ts";
 import { parseChangeKey } from "../core/review.ts";
 import { rememberedStatus, threadStatus, type ThreadStatus } from "../core/status.ts";
@@ -92,11 +92,12 @@ export function createRemembered(deps: {
   };
 
   /**
-   * Whether a GitHub Change is its repository's own default branch, which no
-   * thread's pull request is: a pull request from it, such as `main` into a
-   * release branch, is never a thread's work.
+   * Whether a GitHub Change is on a branch that is never a thread's work: a
+   * leftover GitButler branch, or its repository's own default branch, whose
+   * pull request, such as `main` into a release branch, is no thread's.
    */
-  function ownDefault(parsed: Extract<ReturnType<typeof parseChangeKey>, { kind: "gh" }>) {
+  function nobodys(parsed: Extract<ReturnType<typeof parseChangeKey>, { kind: "gh" }>) {
+    if (isInternalBranch(parsed.branch)) return true;
     if (parsed.headOwner.toLowerCase() !== parsed.repo.owner.toLowerCase()) return false;
     return store.isOwnDefault(parsed.repo, parsed.branch);
   }
@@ -105,7 +106,7 @@ export function createRemembered(deps: {
   function last(threadId: string) {
     const remembered = store.lastChange(threadId);
     const parsed = remembered ? parseChangeKey(remembered.key) : null;
-    if (!remembered || parsed?.kind !== "gh" || ownDefault(parsed)) {
+    if (!remembered || parsed?.kind !== "gh" || nobodys(parsed)) {
       dropShowing(threadId);
       dropInference(threadId);
       return null;

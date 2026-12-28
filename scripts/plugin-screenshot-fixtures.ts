@@ -14,7 +14,13 @@
  *   bun run screenshots:fixtures --output-dir /tmp/bb-plugin-fixtures
  */
 import { isAbsolute, join, relative, resolve } from "node:path";
-import { type Browser, type BrowserContext, type Locator, type Page, type Route } from "playwright";
+import {
+  type Browser,
+  type BrowserContext,
+  type Locator,
+  type Page,
+  type Route,
+} from "playwright-core";
 import {
   createScreenshotContext,
   createScreenshotPage,
