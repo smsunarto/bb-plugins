@@ -1,14 +1,14 @@
-import { memo, useRef, type MouseEvent } from "react";
+import { memo, useRef } from "react";
 import {
   experimental_ShortcutHint as ShortcutHint,
   experimental_SidebarNavigationIcon as NavigationIcon,
   experimental_useSidebarNavigation as useSidebarNavigation,
-  experimental_useSidebarNavigationSplit as useSidebarNavigationSplit,
   type ExperimentalSidebarNavigationActions as NavigationActions,
   type ExperimentalSidebarNavigationItem as NavigationItem,
   type ExperimentalSidebarNavigationProps,
 } from "@get-bb/plugin-sdk/app";
-import { moreSummary, navigationLabel } from "./navigation-label";
+import { activationTarget, BadgeDot, NavMenuItem, useDestination } from "./nav-item";
+import { moreSummary } from "./navigation-label";
 import { cn } from "@bb-plugins/ui/utils";
 import { usePointerCoarse } from "@bb-plugins/ui/hooks/use-pointer-coarse";
 import {
@@ -52,11 +52,6 @@ const ROW_CLASS = cn(
 
 /** Vertical padding expands truncate's clip box for descenders without moving the baseline. */
 const LABEL_CLASS = "min-w-0 flex-1 truncate py-1 -my-1";
-
-/** Modifier clicks open the destination in a browser tab, as in bb's own navigation. */
-function activationTarget(event: MouseEvent): "current" | "tab" {
-  return event.metaKey || event.ctrlKey || event.button === 1 ? "tab" : "current";
-}
 
 export const NEW_CAPTAIN_NAV_ITEM_ID = "gtd-sidebar/new-captain";
 
@@ -150,27 +145,10 @@ const NavigationRow = memo(function NavigationRow({
   showShortcut: boolean;
   actions: NavigationActions;
 }) {
-  const { splitProps } = useSidebarNavigationSplit(item.id);
+  const props = useDestination(item, actions, isActive);
   const { badge } = item;
   return (
-    <button
-      type="button"
-      {...splitProps}
-      // bb's own list rows carry the item id here; keyboard tools such as
-      // Vimium find rows by it rather than by their translatable labels.
-      data-sidebar-navigation-item={item.id}
-      className={ROW_CLASS}
-      disabled={item.isDisabled}
-      aria-busy={item.isLoading || undefined}
-      aria-current={isActive ? "page" : undefined}
-      aria-label={navigationLabel(item)}
-      title={navigationLabel(item)}
-      aria-keyshortcuts={item.shortcut?.ariaKeyShortcuts}
-      onClick={(event) => actions.activate(item.id, { target: activationTarget(event) })}
-      onAuxClick={(event) => {
-        if (event.button === 1) actions.activate(item.id, { target: "tab" });
-      }}
-    >
+    <button {...props} className={ROW_CLASS} title={props["aria-label"]}>
       <NavigationIcon icon={item.icon} className="gtd-nav-icon size-4 shrink-0" />
       <span className={LABEL_CLASS}>{item.label}</span>
       {showShortcut && item.shortcut !== null ? (
@@ -215,41 +193,20 @@ function MoreRow({ hidden, actions }: { hidden: NavigationItem[]; actions: Navig
         >
           <Icon name="MoreHorizontal" className="gtd-nav-icon size-4 shrink-0" aria-hidden />
           <span className={LABEL_CLASS}>More</span>
-          {tone && (
-            <span
-              aria-hidden
-              data-tone={tone}
-              className="gtd-menu-dot size-1.5 shrink-0 rounded-full bg-primary"
-            />
-          )}
+          {tone && <BadgeDot tone={tone} />}
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent side="bottom" align="start" mobileTitle="More" className="min-w-48">
         <DropdownMenuGroup>
           {hidden.map((item) => (
-            <DropdownMenuItem
+            <NavMenuItem
               key={item.id}
-              textValue={item.label}
-              aria-label={navigationLabel(item)}
-              aria-busy={item.isLoading || undefined}
-              disabled={item.isDisabled}
+              item={item}
               onClick={(event) => {
                 target.current = activationTarget(event);
               }}
               onSelect={() => activate(item.id)}
-            >
-              <NavigationIcon icon={item.icon} className="size-3.5 shrink-0" />
-              <span className="max-w-52 truncate" title={navigationLabel(item)}>
-                {item.label}
-              </span>
-              {item.badge && (
-                <span
-                  aria-hidden
-                  data-tone={item.badge.tone}
-                  className="gtd-menu-dot size-1.5 shrink-0 rounded-full bg-primary"
-                />
-              )}
-            </DropdownMenuItem>
+            />
           ))}
         </DropdownMenuGroup>
         <DropdownMenuSeparator />

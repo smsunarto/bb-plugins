@@ -162,7 +162,8 @@ export function AdoptOverlay() {
 function AdoptDialog({ threadId, open }: { threadId: string; open: number }) {
   // Keyed by the open, so the form always seeds from a read made for this open.
   const options = useCaptainQuery("adoptOptions", { threadId, open });
-  const { error } = options;
+  // Shows only while there is no form, and not while Retry reads again.
+  const error = options.isFetching ? null : options.error;
   // A form in use stays, even if Tasks starts again behind it.
   const read = useLastLoaded(options.data, `${open}`);
   const data = read?.loading ? undefined : read;

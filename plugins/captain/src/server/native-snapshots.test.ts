@@ -243,6 +243,22 @@ test("the Needs you count has the crew's questions while Tasks loads or is away,
   expect(await count()).toEqual({ [captainId]: 0 });
 });
 
+test("a team that changes between two pages of its first load is read again, not shown as failed", async () => {
+  const { v2, snapshots, scope, watchSnap } = await setup();
+  let pages = 0;
+  v2.intercept((method, _input, next) => {
+    if (method !== "v2ListTasks" || ++pages > 2) return next();
+    const { snapshot } = v2.success;
+    return pages === 1
+      ? { ...(next() as object), nextCursor: "page-x" }
+      : { ...v2.pageOf(v2.tasks), snapshot: { ...snapshot, revision: "moved" } };
+  });
+  await watchSnap(async () => {
+    expect((await snapshots.read(scope)).items.length).toBeGreaterThan(0);
+    expect(pages).toBe(3);
+  });
+});
+
 test("asking whether a repo is still loading never fails, so a repo gone since shows its own error", async () => {
   const { v2, tasks } = await setup();
   const [project] = await tasks.listProjects();

@@ -605,6 +605,44 @@ test("captain-19, captain-27: a routine whose schedule is still read is neither 
   expect(shimmers(routines)).toBe(0);
 });
 
+test("Retry after a failed first read shows the shimmer again, not the old error", async () => {
+  const fail = () => {
+    throw new Error("bb is restarting");
+  };
+  const failing = Object.fromEntries(
+    ["asks", "notes", "crew", "tasks", "routines", "drive"].map((read) => [read, fail]),
+  );
+  let icons: () => unknown = fail;
+  let options: () => unknown = fail;
+  let asks: () => unknown = fail;
+  let drive: () => unknown = fail;
+  const surfaces: [open: () => ReturnType<typeof planPage>, hold: () => void][] = [
+    [() => planPage({ asks: () => asks() }), () => (asks = never)],
+    [() => adoptDialog({ adoptOptions: () => options() }), () => (options = never)],
+    [
+      () =>
+        A.renderCaptainSlot(
+          slots.captainIcons,
+          {},
+          { pluginId: "captain", rpc: { captainIcons: () => icons() } },
+        ),
+      () => (icons = never),
+    ],
+    [() => overview({ ...failing, drive: () => drive() }).slot, () => (drive = never)],
+  ];
+  for (const [open, hold] of surfaces) {
+    const slot = open();
+    const buttons = await slot.findAllByRole("button", { name: "Retry" });
+    const root = buttons.at(-1)!.closest("section, [role=dialog]") ?? slot.container;
+    expect(shimmers(root)).toBe(0);
+    hold();
+    fireEvent.click(buttons.at(-1)!);
+    await waitFor(() => expect(shimmers(root)).toBeGreaterThan(0));
+    U.noText(root, /restarting|retry/iu);
+    cleanup();
+  }
+});
+
 test("captain-24: Captain icons shows its explanation at once and rows in place of the list", async () => {
   const icons = A.deferred<{ captains: object[] }>();
   const slot = A.renderCaptainSlot(

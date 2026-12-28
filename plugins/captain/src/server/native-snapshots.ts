@@ -1,5 +1,5 @@
 import { sleep } from "./deadline.ts";
-import { pause, unwrap, type Bindings, type Scope } from "./native-bindings.ts";
+import { CHANGED, pause, unwrap, type Bindings, type Scope } from "./native-bindings.ts";
 import { contract, type Result } from "./tasks-v2-contract.ts";
 import type { TasksClientV2 } from "./tasks-v2.ts";
 import { ALL_STATUSES } from "./tasks-client.ts";
@@ -10,6 +10,8 @@ type View = Pick<Page, "items" | "snapshot" | "truncated">;
 type Change = Extract<Result<"watchChanges">, { ok: true }>;
 const statuses = [...ALL_STATUSES];
 export const TASKS_READ_MAX = 2_000;
+/** Tries of one read whose data keeps changing before it is given up. */
+const READ_TRIES = 3;
 type CrewPage = Extract<Result<"crewSnapshot">, { ok: true }>;
 export type LinkBatch = { items: CrewPage["items"]; complete: boolean };
 
@@ -62,7 +64,7 @@ async function loadPages(page: (cursor?: string) => Promise<Page>): Promise<View
       snapshot.revision !== result.snapshot.revision ||
       snapshot.generation !== result.snapshot.generation
     )
-      pause("mixed projection revisions");
+      pause("mixed projection revisions", CHANGED);
     snapshot.complete &&= result.snapshot.complete;
     if (result.snapshot.freshness === "stale") snapshot.freshness = "stale";
     items.push(...result.items);
@@ -103,7 +105,8 @@ export function nativeSnapshots(
     try {
       return await loadPages(page);
     } catch (error) {
-      if (problem(error) !== "stale_cursor") throw error;
+      // Kept as the entry's failure, a change between two pages would show for 30 s before any task.
+      if (!["stale_cursor", CHANGED.code].includes(problem(error) ?? "")) throw error;
       return loadPages(page);
     }
   }
@@ -134,8 +137,9 @@ export function nativeSnapshots(
       details.clear();
     };
     const throwFailure = () => {
-      if (!denial && lastError !== undefined) throw lastError;
-      pause("binding unavailable", denial);
+      if (denial) pause("binding unavailable", denial);
+      if (lastError !== undefined) throw lastError;
+      pause("Linear changed during the read", CHANGED);
     };
     const checkEpoch = (before: number) => {
       signal.throwIfAborted();
@@ -182,7 +186,7 @@ export function nativeSnapshots(
       const read = load(signal)
         .then((value) => {
           checkEpoch(before);
-          if (cache.get(id) !== read) pause("snapshot revision changed");
+          if (cache.get(id) !== read) pause("snapshot revision changed", CHANGED);
           return value;
         })
         .catch((error) => {
@@ -330,7 +334,25 @@ export function nativeSnapshots(
     };
   }
 
+  /**
+   * Run `read` against the scope's watched data, or none, and again when that
+   * data changed under it.
+   */
+  async function reread<T>(
+    scope: Scope,
+    read: (entry: ReturnType<typeof create> | undefined) => Promise<T>,
+  ): Promise<T> {
+    for (let left = READ_TRIES - 1; ; left--) {
+      try {
+        return await read(entries.get(teamOf(scope)));
+      } catch (error) {
+        if (problem(error) !== CHANGED.code || left === 0) throw error;
+      }
+    }
+  }
+
   return {
+    reread,
     watch(scope: Scope, signal: AbortSignal, notify: () => void) {
       if (signal.aborted) return;
       const id = teamOf(scope);
@@ -358,16 +380,16 @@ export function nativeSnapshots(
       }
     },
     active: (scope: Scope) => entries.get(teamOf(scope)),
-    async read(scope: Scope) {
-      const existing = entries.get(teamOf(scope));
-      if (existing) return existing.read();
-      try {
-        await bindings.validate(scope);
-        return await readPages(scope);
-      } catch (error) {
-        if (shouldInvalidateBinding(error)) bindings.invalidateSnapshot(scope);
-        throw error;
-      }
-    },
+    read: (scope: Scope) =>
+      reread(scope, async (existing) => {
+        if (existing) return existing.read();
+        try {
+          await bindings.validate(scope);
+          return await readPages(scope);
+        } catch (error) {
+          if (shouldInvalidateBinding(error)) bindings.invalidateSnapshot(scope);
+          throw error;
+        }
+      }),
   };
 }

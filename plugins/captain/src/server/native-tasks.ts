@@ -8,7 +8,15 @@ import {
 import { linearUrl } from "../contract/task-url.ts";
 import { createKeyedLock, mapLimit } from "./deadline.ts";
 import { nativeWrites, type WriteOptions } from "./native-writes.ts";
-import { pause, projectId, unwrap, type Scope, type Bindings } from "./native-bindings.ts";
+import {
+  CHANGED,
+  pause,
+  projectId,
+  UNBOUND,
+  unwrap,
+  type Bindings,
+  type Scope,
+} from "./native-bindings.ts";
 import {
   ALL_STATUSES,
   OPEN_STATUSES,
@@ -31,7 +39,7 @@ const SNAPSHOT_TASK_BATCH_SIZE = 50;
 function one(options: Scope[]) {
   const [scope] = options;
   if (!scope || options.length !== 1)
-    pause("unbound or ambiguous team; select one bound bb project");
+    pause("unbound or ambiguous team; select one bound bb project", UNBOUND);
   return scope;
 }
 
@@ -58,14 +66,14 @@ async function readLinksOnce(
     const row = unwrap(page);
     if (revision && revision !== row.snapshot.revision) {
       if (retryable) return null;
-      pause("inconsistent crew revision");
+      pause("inconsistent crew revision", CHANGED);
     }
     revision = row.snapshot.revision;
     result.complete &&=
       row.snapshot.complete && row.snapshot.freshness === "current" && !row.truncated;
     result.items.push(...row.items);
     if (!row.nextCursor) return result;
-    if (cursors.has(row.nextCursor)) pause("invalid crew continuation");
+    if (cursors.has(row.nextCursor)) pause("invalid crew continuation", CHANGED);
     cursor = row.nextCursor;
     cursors.add(cursor);
   } while (cursor);
@@ -87,7 +95,7 @@ function checkRevision(
   if (!prior || (prior.revision === next.revision && prior.generation === next.generation))
     return "ok";
   if (retryable) return "retry";
-  pause("inconsistent task revision");
+  pause("inconsistent task revision", CHANGED);
 }
 
 async function readTaskPagesOnce(
@@ -117,7 +125,7 @@ async function readTaskPagesOnce(
     if (opts.maxItems !== undefined && items.length >= opts.maxItems)
       return items.slice(0, opts.maxItems);
     if (row.truncated || !row.nextCursor) return items;
-    if (cursors.has(row.nextCursor)) pause("invalid task continuation");
+    if (cursors.has(row.nextCursor)) pause("invalid task continuation", CHANGED);
     cursor = row.nextCursor;
     cursors.add(cursor);
   }
@@ -135,7 +143,9 @@ async function readTaskPages(
   const first = await readTaskPagesOnce(client, input, { ...opts, retryable: true });
   if (first !== "retry") return first;
   const second = await readTaskPagesOnce(client, input, { ...opts, retryable: false });
-  return second === "retry" ? pause("stale_cursor: task list incomplete after restart") : second;
+  return second === "retry"
+    ? pause("stale_cursor: task list incomplete after restart", CHANGED)
+    : second;
 }
 
 const excludedMessage = (taskKey: string, archiveLocator: unknown) =>
@@ -198,7 +208,7 @@ function makeShared(
     const scopes = seen.get(task.id) ?? new Map<string, Scope>();
     const previous = scopes.get(scope.captainId);
     if (previous && projectId(previous) !== projectId(scope) && bindings.isCurrent(previous))
-      pause("wrong_team: issue moved, rebind before continuing");
+      pause("wrong_team: issue moved, rebind before continuing", UNBOUND);
     scopes.set(scope.captainId, scope);
     seen.set(task.id, scopes);
     return { ...task, url: linearUrl(task.url), projectId: projectId(scope) };
@@ -211,13 +221,23 @@ function makeShared(
       }),
     ).items;
   }
+  /** One issue from the scope's watched data, or read afresh when nothing watches it. */
+  const readDetail = (scope: Scope, taskId: string) =>
+    snapshots.reread(scope, async (entry) => {
+      if (entry) return entry.detail(taskId);
+      const { teamId, organizationId } = await bindings.validate(scope);
+      const result = await client.getTask(
+        contract.getTask.input.parse({ organizationId, teamId, taskId, consistency: "fresh" }),
+      );
+      return !result.ok && result.error.code === "not_found" ? null : unwrap(result).task;
+    });
   async function discover(candidates: Scope[], taskId: string, snapshot: boolean) {
     // A UUID-only command or a cold restart may have no remembered team. Only
     // discover among this Captain's grants. Never rediscover a pinned issue.
     const found = await mapLimit(candidates, 4, async (scope) => {
-      const entry = snapshot ? snapshots.active(scope) : undefined;
       try {
-        if (entry) return (await entry.detail(taskId)) ? scope : null;
+        if (snapshot && snapshots.active(scope))
+          return (await readDetail(scope, taskId)) ? scope : null;
         const { teamId, organizationId } = await bindings.validate(scope);
         const r = await client.getTask(
           contract.getTask.input.parse({ organizationId, teamId, taskId, consistency: "fresh" }),
@@ -246,6 +266,7 @@ function makeShared(
     seen,
     remember,
     rows,
+    readDetail,
     discover,
     repairDelegate: createKeyedLock(),
   };
@@ -340,9 +361,8 @@ async function readNativeCrew(
   const batches: string[][] = [];
   for (let start = 0; start < ids.length; start += SNAPSHOT_MAX_THREADS)
     batches.push(ids.slice(start, start + SNAPSHOT_MAX_THREADS));
-  const groups = await Promise.allSettled(
-    candidates.map(async (scope) => {
-      const entry = snapshots.active(scope);
+  const readScope = (scope: Scope) =>
+    snapshots.reread(scope, async (entry) => {
       if (entry) await entry.read();
       const { organizationId, teamId } = await (entry
         ? bindings.snapshot(scope)
@@ -373,8 +393,8 @@ async function readNativeCrew(
             parentTask: r.parentTask ? remember(scope, r.parentTask) : null,
           })),
       };
-    }),
-  );
+    });
+  const groups = await Promise.allSettled(candidates.map(readScope));
   signal?.throwIfAborted();
   groups.forEach((group, i) => {
     if (group.status === "rejected" && grantDenied(group.reason)) {
@@ -395,6 +415,7 @@ async function readNativeCrew(
 type WriteKeys =
   | "recoverWrites"
   | "reserveAskComment"
+  | "reserveReport"
   | "createTask"
   | "setTaskDelegate"
   | "updateTaskStatus"
@@ -515,7 +536,7 @@ function readMethods(
   { scopes, byId, localScope, target, lookupScope }: ScopeCtx,
   captainId = "",
 ): Omit<TasksClient, "forCaptain" | WriteKeys> {
-  const { client, bindings, store, snapshots, remember, rows } = shared;
+  const { client, bindings, store, snapshots, remember, rows, readDetail } = shared;
   const byProject = (id: string) => one(scopes().filter((s) => projectId(s) === id));
   const captainRepos = (id: string) => store.captain(id)?.repos ?? [];
   const crewKey = `crew ${captainId}`;
@@ -560,12 +581,11 @@ function readMethods(
         if (task) return remember(scope, task);
       }
       const scope = await byId(id, true);
-      const entry = snapshots.active(scope);
-      if (!entry) {
+      if (!snapshots.active(scope)) {
         const t = await target(id);
         return remember(t.scope, t.task);
       }
-      const task = await entry.detail(id);
+      const task = await readDetail(scope, id);
       return task ? remember(scope, task) : null;
     },
     snapshotTasks: (ids, signal, denied) =>
@@ -588,7 +608,7 @@ function readMethods(
         if (!looked) return archived();
         const { scope, organizationId, teamId, prefix } = looked;
         if (old && (old.teamId !== teamId || old.organizationId !== organizationId))
-          pause("wrong team");
+          pause("wrong team", UNBOUND);
         if (bindings.current(scope).linearTeamKey !== prefix)
           pause("team renamed; use its current key");
         const result = await client.getTaskByKey(
@@ -608,7 +628,11 @@ function readMethods(
           pause("legacy key collision");
         return remember(scope, task);
       } catch (error) {
-        if (old) pause(`${String(error)}; migrated to ${destination}`);
+        if (old)
+          pause(
+            `${String(error)}; migrated to ${destination}`,
+            (error as { cause?: unknown }).cause,
+          );
         throw error;
       }
     },
@@ -634,7 +658,7 @@ function readMethods(
         );
         const page = unwrap(shared.warm.note(teamOf(scope), answer));
         if (!page.snapshot.complete || page.snapshot.freshness !== "current" || page.truncated)
-          pause("incomplete native task page");
+          pause("incomplete native task page", CHANGED);
         return { tasks: page.items.map((t) => remember(scope, t)), nextCursor: page.nextCursor };
       }
       const filter = q.taskIds
@@ -686,7 +710,7 @@ function readMethods(
       const comments = await rows("listComments", detail, signal);
       const ids = new Set<string>(comments.map((c) => c.id));
       if (files.some((f) => f.commentId != null && !ids.has(f.commentId)))
-        pause("incomplete comments: dangling attachment");
+        pause("incomplete comments: dangling attachment", CHANGED);
       const owned = new Map(
         store.evidence(detail.organizationId, detail.teamId, taskId).map((e) => [e.id, e]),
       );
@@ -744,6 +768,20 @@ function writeMethods(
         author,
       );
     },
+    reserveReport(task, { body, evidence, author, threadId }) {
+      // Any repo on the team will do: the comment names the team, not the repo.
+      const scope = one(
+        scopes()
+          .filter((s) => sameTeam(s, task))
+          .slice(0, 1),
+      );
+      writes.reserve(
+        scope,
+        { body, taskId: task.id, taskKey: task.key, evidence },
+        threadId,
+        author,
+      );
+    },
     async createTask(input) {
       const scope = one(scopes().filter((s) => projectId(s) === input.projectId));
       const { organizationId, teamId } = await bindings.validate(scope);
@@ -773,9 +811,11 @@ function writeMethods(
       }
       remember(scope, unwrap(r).task);
     },
-    async updateTaskStatus({ taskId, status, delegate }) {
+    async updateTaskStatus({ taskId, status, delegate, from }) {
       const t = await target(taskId);
       const delegating = delegate !== undefined && (await client.supports("delegate-app"));
+      if (from && !from.includes(t.task.status))
+        return delegating ? reconcileDelegate(t.scope, taskId) : remember(t.scope, t.task);
       for (let attempt = 0; ; attempt++) {
         const delegation = delegating ? { delegate: desired(taskId) } : {};
         const args = contract.updateTask.input.parse({
@@ -788,14 +828,16 @@ function writeMethods(
         const r = await client.updateTask(args);
         if (r.ok && delegating && delegation.delegate !== desired(taskId))
           return reconcileDelegate(t.scope, taskId);
+        if (!r.ok && r.error.code === "conflict") pause(`conflict: ${r.error.message}`, CHANGED);
         if (r.ok || r.error.outcome !== "unknown") return remember(t.scope, unwrap(r).task);
         const current = unwrap(await client.getTask(t.detail)).task;
         if (current.status === status) {
           if (!delegating) return remember(t.scope, current);
           return reconcileDelegate(t.scope, taskId);
         }
-        if (current.stateId !== args.expectedStateId) pause("conflict: intervening status change");
-        if (attempt) pause("status change unconfirmed");
+        if (current.stateId !== args.expectedStateId)
+          pause("conflict: intervening status change", CHANGED);
+        if (attempt) pause("status change unconfirmed", CHANGED);
       }
     },
     async attachThread({ taskId, ...fields }, signal) {
@@ -807,7 +849,7 @@ function writeMethods(
       );
       if (!r.ok && r.error.outcome === "unknown") {
         if (await hasThread(detail, fields.threadId, signal).catch(() => unwrap(r))) return;
-        pause("attach not confirmed");
+        pause("attach not confirmed", CHANGED);
       }
       unwrap(r);
     },

@@ -1,8 +1,15 @@
 /// <reference types="vitest/jsdom" />
 import { installTestPluginRuntime } from "@get-bb/plugin-sdk/testing/app";
-import { vi } from "vitest";
+import { afterAll, vi } from "vitest";
 
 installTestPluginRuntime();
+
+// tiptap destroys an unmounted editor from a 1 ms timer, which needs `document`. Without this,
+// vitest can remove the page first. Node runs timers of one duration in the order they were set,
+// so by the time this one fires, those have. Hooks run last-registered first, so this one runs
+// after a file's own cleanup. The timer is taken here because a test may leave fake ones behind.
+const setRealTimeout = globalThis.setTimeout;
+afterAll(() => new Promise<void>((resolve) => void setRealTimeout(resolve, 1)));
 
 if (typeof window !== "undefined" && !window.ResizeObserver) {
   window.ResizeObserver = class ResizeObserverPolyfill {
