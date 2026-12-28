@@ -58,12 +58,14 @@ export function mountRememberedUiFont({
   }
   if (remembered === null || signal.aborted) return undefined;
   const restore = applyUiFontPreference(document.documentElement.style, remembered);
-  releaseRemembered = () => {
-    signal.removeEventListener("abort", restore);
+  const release = () => {
+    signal.removeEventListener("abort", release);
+    if (releaseRemembered === release) releaseRemembered = undefined;
     restore();
   };
-  signal.addEventListener("abort", restore, { once: true });
-  return releaseRemembered;
+  releaseRemembered = release;
+  signal.addEventListener("abort", release, { once: true });
+  return release;
 }
 
 export function UiFontBridge(): null {
