@@ -86,6 +86,8 @@ test("an install on Linear keeps every row through the upgrade and a second rest
   for (const table of ["captains", "asks", "notes", "issue_threads", "review_rounds", "routines"])
     expect(before[table]!.length, table).toBeGreaterThan(0);
   await runPasses(host);
+  // A table this version adds, and nothing else, differs.
+  Object.assign(before, { crew_starts: [] });
   expect(dump(host.database())).toEqual(before);
   await host.reload();
   await runPasses(host);

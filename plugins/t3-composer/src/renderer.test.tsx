@@ -71,6 +71,7 @@ type SlotOptions = NonNullable<Parameters<typeof renderSlot>[2]>;
 // The catalog and the project and machine lists are one store per page; each test starts
 // from a page that has read nothing.
 beforeEach(() => {
+  autofocused.clear();
   catalogStore.forgetCatalogs();
   resetMachineDataForTest();
 });
@@ -110,6 +111,12 @@ function freshDevice() {
   localStorage.clear();
   resetStarredModelsForTest();
 }
+
+/**
+ * By composer container, resolves when its editor first takes focus. An editor focuses itself
+ * in an animation frame after it mounts, which on a busy machine can come long after.
+ */
+const autofocused = new Map<HTMLElement, Promise<void>>();
 
 async function mountComposer(
   inputOverrides: Partial<ExperimentalComposerInput> = {},
@@ -170,6 +177,18 @@ async function mountComposer(
       ...(options.sdk ? { sdk: options.sdk } : {}),
       rpc: options.rpc ?? starServer().rpc,
     },
+  );
+  const { container } = slot;
+  autofocused.set(
+    container,
+    new Promise((resolve) => {
+      const onFocus = (event: FocusEvent) => {
+        if (!(event.target as Element).matches("[contenteditable]")) return;
+        container.removeEventListener("focusin", onFocus);
+        resolve();
+      };
+      container.addEventListener("focusin", onFocus);
+    }),
   );
   return { slot, run, app, renderer, scope };
 }
@@ -641,8 +660,12 @@ function pickerOptions(selection: ComposerSelection, sdk: Record<string, unknown
   };
 }
 
-/** Opens the picker once the composer's mount-time editor autofocus has run, so it cannot dismiss it. */
+/** Opens the picker once every composer's mount-time editor autofocus has run, so none can dismiss it. */
 async function openModelPicker(slot: Awaited<ReturnType<typeof mountComposer>>["slot"]) {
+  for (const [container, focused] of autofocused) {
+    // An unmounted composer's frame was cancelled with it.
+    if (container.querySelector("[contenteditable]")) await focused;
+  }
   await waitFor(() => expect(document.activeElement?.getAttribute("contenteditable")).toBe("true"));
   fireEvent.click(await slot.findByRole("button", { name: "Opus 5.5" }));
   return slot.findByPlaceholderText("Search models...");

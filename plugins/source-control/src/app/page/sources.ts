@@ -10,7 +10,7 @@ import {
   experimental_useRpcMutation as useRpcMutation,
   experimental_useRpcQuery as useRpcQuery,
 } from "@get-bb/plugin-sdk/app";
-import { useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { Problem } from "../../core/change.ts";
 import type { ChangeKey } from "../../core/ids.ts";
 import {
@@ -21,6 +21,7 @@ import {
   type Filter,
   type NavRow,
   type PageSources,
+  type SourceRows,
 } from "../../core/review.ts";
 import { sourceControlContract } from "../../contract/rpc.ts";
 import { sameArray } from "../review-model.ts";
@@ -107,6 +108,7 @@ export function resetNavStores(): void {
   stoppedHosts.set(NO_HOSTS);
   filterChoice.set("all");
   searchChanges("");
+  listShown.set(false);
 }
 
 // ── Sources ────────────────────────────────────────────────────────────
@@ -168,13 +170,78 @@ export type ChangeSources = {
   /** Hosts the reader stopped, still known to the placement table. */
   stopped: readonly { hostId: string; name: string }[];
   rowSets: readonly (readonly ChangeRow[])[];
-  /** Hosts whose Retry is still reading. */
+  /** Hosts and accounts whose Retry is still reading. */
   retrying: ReadonlySet<string>;
   refetchHost(hostId: string): void;
   refetchAccount(login: string): void;
 };
 
+const NO_STATES: readonly SourceState[] = [];
+const NO_ROW_SETS: readonly (readonly ChangeRow[])[] = [];
+
+/** Whether this window has shown the list yet: the navigation badge waits for it. */
+const listShown = store(false);
+
+const NOTHING = () => null;
+/** Distinct Changes the reader is asked to review, across the accounts. */
+const askedCount = (inboxes: Record<string, SourceRows>) =>
+  new Set(
+    Object.values(inboxes).flatMap(({ read }) =>
+      (read?.rows ?? []).flatMap((row) => (row.asked ? [row.key] : [])),
+    ),
+  ).size;
+/**
+ * Keeps the list's rows current in this window while the page is closed, so
+ * opening it draws them at once and none move a moment later. Stored rows
+ * only: the server reads GitHub and the checkouts on its own schedule. For a
+ * component that is always on screen; returns how many Changes wait for the
+ * reader's review, so a refresh that leaves the count alone redraws nothing.
+ */
+export function useWarmList(): number {
+  const page = useRpcQuery({ contract: sourceControlContract, method: "pageSources", input: {} });
+  const shown = useSyncExternalStore(listShown.subscribe, listShown.get, listShown.get);
+  const logins = useMemo(() => page.data?.accounts.map(({ login }) => login) ?? [], [page.data]);
+  const hostIds = useMemo(() => page.data?.hosts.map(({ hostId }) => hostId) ?? [], [page.data]);
+  const inbox = useRpcKeyedQuery({
+    contract: sourceControlContract,
+    method: "inbox",
+    keys: logins,
+    enabled: logins.length > 0,
+    select: askedCount,
+  });
+  // Held, not drawn: a checkout that moves redraws nothing here.
+  useRpcKeyedQuery({
+    contract: sourceControlContract,
+    method: "hostChanges",
+    keys: hostIds,
+    enabled: hostIds.length > 0,
+    select: NOTHING,
+  });
+  return shown ? (inbox.data ?? 0) : 0;
+}
+
+/** The longest the list waits to draw every source's stored rows at once. */
+const FIRST_ROWS_MS = 400;
+/**
+ * Whether the first stored rows are still on their way from bb's server, as
+ * just after the browser loaded. They come in two answers a moment apart, and
+ * drawing the first would move its rows when the second lands.
+ */
+function useFirstRows(asked: boolean, waiting: boolean): boolean {
+  const [drawn, setDrawn] = useState(asked && !waiting);
+  if (!drawn && asked && !waiting) setDrawn(true);
+  useEffect(() => {
+    if (!asked || drawn) return;
+    const timer = setTimeout(() => setDrawn(true), FIRST_ROWS_MS);
+    return () => clearTimeout(timer);
+  }, [asked, drawn]);
+  return asked && waiting && !drawn;
+}
+
 export function useChangeSources(): ChangeSources {
+  // Held open for the server, which reads more often while a list is on screen.
+  useRpcQuery({ contract: sourceControlContract, method: "reviewPageOpen", input: {} });
+  useEffect(() => listShown.set(true), []);
   const page = useRpcQuery({ contract: sourceControlContract, method: "pageSources", input: {} });
   const choice = useAccountChoice();
   const stopped = useStoppedHosts();
@@ -201,6 +268,11 @@ export function useChangeSources(): ChangeSources {
     keys: hostIds,
     enabled: hostIds.length > 0,
   });
+  const arriving = useFirstRows(
+    page.data !== undefined,
+    (!inbox.error && logins.some((login) => !inbox.data?.[login])) ||
+      (!local.error && hostIds.some((id) => !local.data?.[id])),
+  );
   const rowSets = useSameArray([
     ...logins.map((login) => inbox.data?.[login]?.read?.rows ?? NO_ROWS),
     ...hostIds.map((id) => local.data?.[id]?.read?.rows ?? NO_ROWS),
@@ -243,46 +315,41 @@ export function useChangeSources(): ChangeSources {
     [hosts, stopped],
   );
   const retryHost = useRpcMutation({ contract: sourceControlContract, method: "retryHost" });
-  const refetchHosts = useRef(local.refetchKeys);
-  const refetchInbox = useRef(inbox.refetchKeys);
-  const retryHostNow = useRef(retryHost.mutate);
-  // The hosts a Retry is reading, from this hook's calls still waiting on the server.
-  const retrying = useMemo<ReadonlySet<string>>(
-    () =>
-      retryHost.pendingInputs.length === 0
-        ? NO_HOSTS
-        : new Set(retryHost.pendingInputs.map((input) => input.hostId)),
-    [retryHost.pendingInputs],
-  );
+  const retryAccount = useRpcMutation({ contract: sourceControlContract, method: "retryAccount" });
+  const current = { local, inbox, retryHost, retryAccount };
+  const latest = useRef(current);
   useLayoutEffect(() => {
-    refetchHosts.current = local.refetchKeys;
-    refetchInbox.current = inbox.refetchKeys;
-    retryHostNow.current = retryHost.mutate;
+    latest.current = current;
   });
-  const refetch = useMemo(
-    () => ({
-      // Retry reads the host's troubled checkouts on the host, then the rows again.
-      refetchHost: (id: string) => {
-        if (local.error) {
-          void refetchHosts.current([id]);
-          return;
-        }
-        void retryHostNow
-          .current({ hostId: id })
-          .catch(() => undefined)
-          .finally(() => void refetchHosts.current([id]));
-      },
-      refetchAccount: (login: string) => void refetchInbox.current([login]),
-    }),
-    [local.error],
-  );
+  // What a Retry is reading, from this hook's calls still waiting on the server.
+  const retrying = useMemo<ReadonlySet<string>>(() => {
+    const ids = [
+      ...retryHost.pendingInputs.map((input) => input.hostId),
+      ...retryAccount.pendingInputs.map((input) => input.login),
+    ];
+    return ids.length === 0 ? NO_HOSTS : new Set(ids);
+  }, [retryHost.pendingInputs, retryAccount.pendingInputs]);
+  const refetch = useMemo(() => {
+    // Retry has the server read the source again, then reads its rows; a failed call to bb itself only the rows.
+    const again = async (query: "local" | "inbox", id: string, retry: () => Promise<unknown>) => {
+      if (!latest.current[query].error) await retry().catch(() => undefined);
+      void latest.current[query].refetchKeys([id]);
+    };
+    return {
+      refetchHost: (hostId: string) =>
+        void again("local", hostId, () => latest.current.retryHost.mutate({ hostId })),
+      refetchAccount: (login: string) =>
+        void again("inbox", login, () => latest.current.retryAccount.mutate({ login })),
+    };
+  }, []);
   return {
-    sources: page.data,
+    // Unknown until its rows can be drawn with it.
+    sources: arriving ? undefined : page.data,
     sourcesError: page.error?.message ?? null,
     retrySources: () => void page.refetch(),
-    states,
+    states: arriving ? NO_STATES : states,
     stopped: stoppedList,
-    rowSets,
+    rowSets: arriving ? NO_ROW_SETS : rowSets,
     retrying,
     ...refetch,
   };

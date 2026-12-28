@@ -4,7 +4,7 @@ import type { Evidence } from "./tasks-client.ts";
 import { createHash, randomUUID } from "node:crypto";
 import type { Store } from "./store.ts";
 import type { Intent } from "./store/journal.ts";
-import { pause, unwrap, type Bindings, type Scope } from "./native-bindings.ts";
+import { CHANGED, pause, UNBOUND, unwrap, type Bindings, type Scope } from "./native-bindings.ts";
 import { contract, type Input, type Result, type Failure } from "./tasks-v2-contract.ts";
 import { faultOf, type TasksClientV2 } from "./tasks-v2.ts";
 import { reportFirstLine } from "./reports.ts";
@@ -124,7 +124,7 @@ export function nativeWrites(
     const repo = store
       .captain(i.captain_id)
       ?.repos.find((r) => r.linearOrganizationId === organizationId && r.linearTeamId === teamId);
-    if (!repo) pause("original team binding unavailable");
+    if (!repo) pause("original team binding unavailable", UNBOUND);
     const scope = { captainId: i.captain_id, repo };
     const { mapRevision } = await bindings.validate(scope);
     signal?.throwIfAborted();
@@ -139,7 +139,7 @@ export function nativeWrites(
             );
       if (result.ok) {
         if (!result.snapshot.complete || result.snapshot.freshness !== "current")
-          pause("incomplete reconciliation");
+          pause("incomplete reconciliation", CHANGED);
         return commit(i, p, "task" in result ? result.task : result.comment);
       }
       if (result.error.code !== "not_found") failure(i, result);
@@ -191,7 +191,7 @@ export function nativeWrites(
       const confirmed = (await send(left)) ?? (await read());
       if (confirmed) return confirmed;
     }
-    pause(`write still pending ${id}`);
+    pause(`write still pending ${id}`, CHANGED);
   }
 
   const run = (i: Intent, fresh: boolean, signal?: AbortSignal) => {

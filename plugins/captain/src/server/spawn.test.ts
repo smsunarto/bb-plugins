@@ -1,9 +1,16 @@
 import { V2Fake, target, uuid } from "../../test/tasks-v2-fake.ts";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { resolveRoleDefaults } from "./roles.ts";
-import { buildSeedPrompt, crewThreadTitle, presetSpawnEnvironment, spawnCrew } from "./spawn.ts";
+import {
+  buildSeedPrompt,
+  createTaskGuard,
+  crewThreadTitle,
+  presetSpawnEnvironment,
+  spawnCrew,
+} from "./spawn.ts";
 import { NOTICE } from "./store.ts";
 import {
+  deferred,
   writeDrive,
   addComment,
   captainHost,
@@ -311,7 +318,7 @@ async function spawnSession(options?: Parameters<typeof captainSession>[0]) {
     });
   const hangLateAttach = async (taskId: string, presetName: string, run = () => dispatchRole()) => {
     host.tasks.attachMode = "hang-unattached";
-    expect((await run()).result.exitCode).toBe(1);
+    expect((await run()).json.results[0]).toMatchObject({ ok: true, pending: ["link", "status"] });
     const late = lastCrew(host);
     host.tasks.attachMode = "ok";
     host.attach(taskId, late, presetName);
@@ -492,8 +499,13 @@ describe("spawn durability, error handling, role defaults, and repo boundaries",
   test("H1: attach failure records durable crew row and retry attaches without spawning a duplicate", async () => {
     const s = await spawnSession();
     const spawned = await withAttachFailing(s.host, async () => {
-      expect((await s.dispatchRole()).result.exitCode).toBe(1);
+      const first = await s.dispatchOk();
       const id = lastCrew(s.host);
+      expect(first.json.results[0]).toMatchObject({
+        state: "started",
+        thread: id,
+        pending: ["link", "status"],
+      });
       expect(id).not.toBe("");
       expect(s.store.crewRole(id)).toMatchObject({
         captainId: s.captainId,
@@ -501,7 +513,7 @@ describe("spawn durability, error handling, role defaults, and repo boundaries",
         rung: 1,
         baseBranch: null,
       });
-      expect(s.meta(id)).toEqual(crewMeta(s.captainId, s.task.id));
+      expect(s.meta(id)).toEqual(crewMeta(s.captainId, s.task.id, { start: expect.any(String) }));
       // --dry-run must report exists and write nothing while attach is still missing.
       const dryRun = await s.dispatchOk(T1, "Implement", "--dry-run");
       expect(dryRun.json.results[0]).toMatchObject({ state: "exists", thread: id });
@@ -529,7 +541,13 @@ describe("spawn durability, error handling, role defaults, and repo boundaries",
       expect(s.spawns()).toHaveLength(2);
       const id = lastCrew(s.host);
       expect(id).not.toBe(failedId);
-      expect(s.meta(id)).toEqual(crewMeta(s.captainId, s.task.id, { rung: 2, restarts: failedId }));
+      expect(s.meta(id)).toEqual(
+        crewMeta(s.captainId, s.task.id, {
+          rung: 2,
+          restarts: failedId,
+          start: expect.any(String),
+        }),
+      );
       expect(s.store.fallback(failedId)?.newThreadId).toBeNull();
       return id;
     });
@@ -564,7 +582,12 @@ describe("spawn durability, error handling, role defaults, and repo boundaries",
       s.host.addThread({ id: "thr_stranger", parentThreadId: s.captainId, status: "idle" });
       s.host.attach(s.task.id, "thr_stranger", "Implement");
     };
-    expect((await s.dispatchRole()).result.exitCode).toBe(1);
+    const { json } = await s.dispatchOk();
+    expect(json.results[0]).toMatchObject({
+      thread: lastCrew(s.host),
+      pending: ["link", "status"],
+    });
+    expect(lastCrew(s.host)).not.toBe("thr_stranger");
     expect(s.store.crewRole("thr_stranger")).toBeNull();
   });
 
@@ -613,6 +636,8 @@ describe("spawn durability, error handling, role defaults, and repo boundaries",
       issues,
       files,
       now: host.now,
+      wakeCheck: () => {},
+      taskGuard: createTaskGuard(),
     };
     await expect(
       spawnCrew(deps, registry.get(captainId)!, {
@@ -779,6 +804,43 @@ describe("BBP-168 review round 2 repros", () => {
     expect(callsAfterAbort).toBe(0);
     expect(origFallback(failedId)?.newThreadId).toBeNull();
     expect(s.wakes()).toEqual([]);
+  });
+
+  test("a fallback takes no thread bb lists as pending and then deletes", async () => {
+    const s = await abortedFallbackSession();
+    const failedId = s.ids[0]!;
+    s.host.spawn.onSpawn = (id) => {
+      s.host.spawn.onSpawn = undefined;
+      s.host.updateThread(id, { status: "pending" });
+      throw Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" });
+    };
+    await s.pass();
+    const pending = lastCrew(s.host);
+    await s.pass();
+    expect(s.store.fallback(failedId)).toMatchObject({ newThreadId: null, archived: false });
+    expect([s.spawns().length, s.wakes()]).toEqual([2, []]);
+    s.host.threads.delete(pending);
+    s.store.failStart(s.store.crewStarts()[0]!.id, "no such model");
+    await s.pass();
+    expect(s.store.fallback(failedId)?.newThreadId).toBe(lastCrew(s.host));
+    expect([s.spawns().length, s.wakes().length]).toEqual([3, 1]);
+  });
+
+  test("a fallback cut off before bb refuses its thread starts another on the next pass", async () => {
+    const s = await abortedFallbackSession();
+    const gate = deferred();
+    s.host.spawn.beforeCreate = () => {
+      s.host.spawn.beforeCreate = undefined;
+      s.controller.abort(new Error("pass deadline"));
+      return gate.promise as Promise<void>;
+    };
+    await expect(s.pass(s.controller.signal)).rejects.toThrow("pass deadline");
+    expect(s.store.crewStarts()).toHaveLength(1);
+    gate.resolve(Promise.reject(Object.assign(new Error("no such model"), { status: 422 })));
+    await vi.waitFor(() => expect(s.store.crewStarts()).toEqual([]));
+    await s.pass();
+    expect(s.store.fallback(s.ids[0]!)?.newThreadId).toBe(lastCrew(s.host));
+    expect(s.wakes()).toHaveLength(1);
   });
 });
 

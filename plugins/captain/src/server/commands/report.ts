@@ -1,10 +1,19 @@
 import { randomUUID } from "node:crypto";
 import { declarations, readReport } from "../report-files.ts";
 
-import { ISSUE_OPTION, JSON_OPTION, requireTask, textOption, type CommandDeps } from "./deps.ts";
+import { ISSUE_OPTION, JSON_OPTION, textOption, type CommandDeps } from "./deps.ts";
 import { cliCommand, type PluginCliContext } from "@get-bb/plugin-sdk";
 import { actingFor, readCallerBytes } from "../caller.ts";
-import { firstLine as summaryLine, listCrewMetadata } from "../crew.ts";
+import {
+  firstLine as summaryLine,
+  isPassing,
+  listCrewMetadata,
+  ownedElsewhere,
+  resolveTask,
+  taskPrefix,
+  tasksBlocker,
+  tasksOrRefuse,
+} from "../crew.ts";
 import { Refusal, render, type Blocker, type Item, refuseWith } from "../output.ts";
 import type { Captain } from "../registry.ts";
 import {
@@ -15,11 +24,23 @@ import {
   wakeLine,
 } from "../reports.ts";
 import type { ReportDelivery } from "../store.ts";
+import { errorMessage } from "../deadline.ts";
+import { problem } from "../native-snapshots.ts";
+import { crewBindings, settle } from "../starts.ts";
 import { tasksFor, TasksError, type TasksTask } from "../tasks-client.ts";
 
 import { basename } from "node:path";
 import { z } from "zod";
-import { digest, mirror, maxFile, priorIds, prune } from "../evidence-store.ts";
+import {
+  digest,
+  dropUpload,
+  keepUpload,
+  keptUpload,
+  mirror,
+  maxFile,
+  priorIds,
+  prune,
+} from "../evidence-store.ts";
 const ATTACH_HINT =
   "Attach evidence with bb captain report <key> --body-file <path> --attach <path>. Repeat --attach for each file.";
 
@@ -35,7 +56,20 @@ async function readAttachments(deps: CommandDeps, ctx: PluginCliContext, paths: 
   }
   return files;
 }
-async function upload(deps: CommandDeps, task: TasksTask, fileName: string, bytes: Buffer) {
+/** linear-agent's refusals under the names Captain has words for; the others keep their own. */
+const REFUSALS: Partial<Record<string, string>> = {
+  missing_grant: "unauthorized",
+  uninstalled: "unauthorized",
+  unknown_outcome: "timeout",
+};
+/** Upload one file and attach it to the task. A rerun uses an upload whose attachment was refused. */
+async function upload(
+  deps: CommandDeps,
+  task: BoundTask,
+  { fileName, bytes }: { fileName: string; bytes: Buffer },
+  token: string,
+  index: number,
+) {
   const { organizationId, teamId } = task;
   if (!organizationId || !teamId) throw new Error("Missing task scope");
   const scope = { organizationId, teamId };
@@ -48,46 +82,69 @@ async function upload(deps: CommandDeps, task: TasksTask, fileName: string, byte
       method,
       input: { ...scope, ...args },
       signal: AbortSignal.timeout(30000),
-      outputSchema: z.object({ ok: z.literal(true), value: z.unknown() }),
+      outputSchema: z.discriminatedUnion("ok", [
+        z.object({ ok: z.literal(true), value: z.unknown() }),
+        z.object({
+          ok: z.literal(false),
+          code: z.string(),
+          retryAfterMs: z.number().nullish().catch(null),
+        }),
+      ]),
     });
-    return result.value;
+    if (result.ok) return result.value;
+    const { code, retryAfterMs } = result;
+    throw new TasksError(`Linear did not take ${fileName}: ${code}`, {
+      cause: { code: REFUSALS[code] ?? code, message: code, retryAfterMs },
+      timedOut: false,
+    });
   }
-  const url = z.url().parse(
-    await call("dataUpload", {
-      filename: fileName,
-      contentType: "application/octet-stream",
-      base64: bytes.toString("base64"),
-    }),
-  );
+  let url = await keptUpload(deps.bb, token, index);
+  if (url === null) {
+    url = z.url().parse(
+      await call("dataUpload", {
+        filename: fileName,
+        contentType: "application/octet-stream",
+        base64: bytes.toString("base64"),
+      }),
+    );
+    await keepUpload(deps.bb, token, index, url);
+  }
   return z.object({ id: z.uuid() }).parse(
     await call("dataAttachmentUpsert", {
       issueId: task.id,
       title: fileName,
       url,
       metadata: { size: bytes.length, sha256: digest(bytes) },
+    }).catch(async (error: unknown) => {
+      // Refused for good, so the rerun uploads the file anew.
+      if (["rejected", "invalid"].includes(problem(error) ?? ""))
+        await dropUpload(deps.bb, token, index);
+      throw error;
     }),
   ).id;
 }
 
 async function attachFiles(
   deps: CommandDeps,
-  crew: { threadId: string; captain: Captain; task: TasksTask },
+  crew: BoundCrew,
   token: string,
   body: string,
   files: Awaited<ReturnType<typeof readAttachments>>,
 ) {
-  const { captain, threadId, task } = crew;
+  const { captain, threadId, task, outage } = crew;
+  if (outage) throw outage;
   // A lost reply can leave only the journal. Its body owns the remote IDs even after eviction.
   const pending = deps.store.activeReportBody(captain.threadId, threadId, task.id, token);
   const recorded = pending === undefined ? undefined : declarations(pending).slice(-files.length);
   const ids = await priorIds(deps.bb, token);
   let wrote = false;
   try {
-    for (const [i, { fileName, bytes }] of files.entries()) {
+    for (const [i, file] of files.entries()) {
+      const { fileName, bytes } = file;
       let id = recorded ? recorded[i] : ids[i];
       if (!id) {
         if (recorded) throw new Error("Missing attachment in pending report");
-        id = await upload(deps, task, fileName, bytes);
+        id = await upload(deps, task, file, token, i);
       }
       if (ids[i] !== id) {
         wrote = true;
@@ -108,7 +165,7 @@ async function attachFiles(
 function verifyCrewBinding(
   deps: CommandDeps,
   captain: Captain,
-  task: TasksTask,
+  task: BoundTask,
   threadId: string,
   metaRole: string,
   refuse: (reason: string) => Refusal,
@@ -126,6 +183,53 @@ function verifyCrewBinding(
   return bound.presetName;
 }
 
+/** The task a crew thread is bound to: from Linear, or as Captain knows it while Linear does not answer. */
+type BoundTask = Pick<TasksTask, "id" | "key" | "organizationId" | "teamId">;
+
+type BoundCrew = {
+  threadId: string;
+  captain: Captain;
+  task: BoundTask;
+  presetName: string | null;
+  /** Why Linear did not give the task just now; it passes. */
+  outage: TasksError | null;
+};
+
+/** The Linear team of a task key, by the Captain's repos, for a task Linear does not give now. */
+function teamOf(captain: Captain, taskKey: string) {
+  const repo = captain.repos.find((r) => r.linearTeamKey === taskPrefix(taskKey));
+  return {
+    organizationId: repo?.linearOrganizationId ?? undefined,
+    teamId: repo?.linearTeamId ?? undefined,
+  };
+}
+
+/** The task a key or ID names: from Linear, or by Captain's own record while Linear does not answer. */
+async function reportedTask(
+  deps: CommandDeps,
+  captain: Captain,
+  threadId: string,
+  key: string,
+  issue?: string,
+): Promise<Pick<BoundCrew, "task" | "outage">> {
+  const { threadId: captainId } = captain;
+  try {
+    const resolved = await resolveTask(deps, captain, key, issue);
+    if ("blocker" in resolved) throw new Refusal([resolved.blocker]);
+    return { task: resolved.task, outage: null };
+  } catch (error) {
+    if (!(error instanceof TasksError) || !isPassing(error)) throw error;
+    const bound = crewBindings(deps.store, captainId, threadId).find((b) =>
+      issue === undefined ? b.taskKey === key : b.taskId === issue,
+    );
+    if (!bound) throw error;
+    const { taskId: id, taskKey } = bound;
+    const elsewhere = ownedElsewhere(deps.store, captainId, id);
+    if (elsewhere) throw new Refusal([elsewhere]);
+    return { task: { id, key: taskKey, ...teamOf(captain, taskKey) }, outage: error };
+  }
+}
+
 /** The calling crew thread, its Captain, its task and the preset it was attached under, or a refusal. */
 async function boundCrew(
   deps: CommandDeps,
@@ -133,7 +237,7 @@ async function boundCrew(
   address: string,
   posts: string,
   issue?: string,
-): Promise<{ threadId: string; captain: Captain; task: TasksTask; presetName: string | null }> {
+): Promise<BoundCrew> {
   const key = address.trim().toUpperCase();
   const fix = `run this from a crew thread bound to ${key}`;
   const refuse = (reason: string) => new Refusal([{ reason, fix }]);
@@ -148,47 +252,78 @@ async function boundCrew(
   }
   const { captain, crew } = acting;
   if (!crew) throw refuse(`${threadId} is the ${captain.name} Captain; only its crew ${posts}`);
-  const task = await requireTask(deps, captain, key, issue);
   // The thread's own crew stamp is the binding; a bare Tasks attachment grants nothing.
   const meta = (await listCrewMetadata(deps.bb, captain.threadId, [threadId])).get(threadId);
   if (meta === undefined) throw refuse(`${threadId} is not crew of the ${captain.name} Captain`);
+  // It can report before Captain has seen it, when bb's answer to the spawn is late or lost.
+  const start = meta.start === undefined ? null : deps.store.crewStart(meta.start);
+  if (start?.captainId === captain.threadId) {
+    await deps
+      .taskGuard(start.taskId, () => settle(deps, start.id, { wake: true }))
+      .catch((error: unknown) =>
+        refuseWith(
+          `bb cannot confirm ${threadId} right now: ${errorMessage(error)}`,
+          "rerun the same command shortly",
+        ),
+      );
+    deps.wakeCheck();
+  }
+  const { task, outage } = await tasksOrRefuse(() =>
+    reportedTask(deps, captain, threadId, key, issue),
+  );
   if (meta.issueId !== task.id)
     throw refuse(`${threadId} is not crew on ${task.key}; it works on ${meta.taskKey}`);
   const presetName = verifyCrewBinding(deps, captain, task, threadId, meta.role, refuse);
-  return { threadId, captain, task, presetName };
+  return { threadId, captain, task, presetName, outage };
 }
 
-/** Post the body to the task as the crew thread; the write journal records its report. */
+/**
+ * Post the body to the task as the crew thread; the write journal records its
+ * report. While Linear does not take it, the journal keeps a report, posts it
+ * once and wakes the Captain then: `kept` says why. A milestone is refused.
+ */
 async function postAndRecord(
   deps: CommandDeps,
-  crew: { threadId: string; captain: Captain; task: TasksTask },
+  crew: Omit<BoundCrew, "presetName">,
   body: string,
   wakeText: string | null,
   token: string = randomUUID(),
   obligationSeq = deps.store.obligation(crew.threadId),
 ) {
-  const { threadId, captain, task } = crew;
+  const { threadId, captain, task, outage } = crew;
   const firstLine = reportFirstLine(body);
+  const tasks = tasksFor(deps.tasks, captain.threadId);
+  const comment = {
+    body,
+    evidence: {
+      kind: wakeText === null ? ("milestone" as const) : ("report" as const),
+      role: deps.store.crewRole(threadId)!.role,
+      wake: wakeText,
+      token,
+      obligationSeq,
+    },
+    author: `agent (${threadId})`,
+    threadId,
+  };
+  const refused = (error: unknown): never => {
+    if (!(error instanceof TasksError)) throw error;
+    return refuseWith(`not posted to ${task.key}: ${error.message}`, "rerun the same command");
+  };
   try {
-    const { id: commentId } = await tasksFor(deps.tasks, captain.threadId).createComment({
-      taskId: task.id,
-      body,
-      evidence: {
-        kind: wakeText === null ? "milestone" : "report",
-        role: deps.store.crewRole(threadId)!.role,
-        wake: wakeText,
-        token,
-        obligationSeq,
-      },
-      author: `agent (${threadId})`,
-      threadId,
-    });
+    if (outage) throw outage;
+    const { id: commentId } = await tasks.createComment({ taskId: task.id, ...comment });
     const report =
       wakeText === null ? null : deps.store.crewReport(deps.store.reportForComment(commentId)!)!;
-    return { commentId, firstLine, report };
+    return { commentId, firstLine, report, kept: null };
   } catch (error) {
-    if (!(error instanceof TasksError)) throw error;
-    refuseWith(`not posted to ${task.key}: ${error.message}`, "rerun the same command");
+    if (wakeText === null || !(error instanceof TasksError) || !isPassing(error))
+      return refused(error);
+    try {
+      tasks.reserveReport(task, comment);
+    } catch (cause) {
+      return refused(cause);
+    }
+    return { commentId: null, firstLine, report: null, kept: tasksBlocker(error).reason };
   }
 }
 
@@ -282,7 +417,7 @@ bb captain report "$key" --body-file "$BB_THREAD_STORAGE/report.md"`,
         const paths = [...(options.attach ?? []), ...(options.file ?? [])];
         const files = await readAttachments(deps, ctx, paths);
         const seq = deps.store.obligation(threadId);
-        const { commentId, firstLine, report } = await deps.taskGuard(
+        const { commentId, firstLine, report, kept } = await deps.taskGuard(
           "report:" + threadId,
           async () => {
             // Bind retries to the same files and assignment, even across an interrupted comment.
@@ -310,14 +445,36 @@ bb captain report "$key" --body-file "$BB_THREAD_STORAGE/report.md"`,
                   commentId: saved.commentId,
                   firstLine: saved.firstLine,
                   report: deps.store.crewReport(saved.id)!,
+                  kept: null,
                 };
               }
-              body = await attachFiles(deps, crew, token, body, files);
+              // An attachment's ID is Linear's, and the report names it.
+              body = await attachFiles(deps, crew, token, body, files).catch((error: unknown) => {
+                if (!(error instanceof TasksError)) throw error;
+                const { reason, fix } = tasksBlocker(error);
+                return refuseWith(
+                  `not posted to ${task.key}, its files go to Linear first: ${reason}`,
+                  `${fix}; then rerun the same command, which keeps the files already uploaded, or report without the files`,
+                );
+              });
             }
             const wakeText = wakeLine({ token, taskKey: task.key, body, threadId, presetName });
             return postAndRecord(deps, crew, body, wakeText, token, seq);
           },
         );
+        if (kept !== null) {
+          deps.wakeCheck();
+          refreshReportReads(deps.bb, captain.threadId);
+          const item: Item = {
+            id: task.key,
+            ok: true,
+            state: "kept",
+            lead: threadId,
+            detail: `Linear has not taken it yet: ${kept}; Captain posts it and wakes ${captain.threadId} once, do not report again`,
+            data: { comment: null, thread: threadId, captain: captain.threadId, firstLine },
+          };
+          return render([item], options.json);
+        }
         // Not tied to the caller: a send cut off by a disconnect may still land,
         // and a retry the check then sends would wake the Captain twice.
         const delivery =
@@ -386,7 +543,7 @@ export function milestoneCommand(deps: CommandDeps) {
             id: crew.task.key,
             ok: true,
             state: "posted",
-            lead: commentId,
+            lead: commentId ?? "-",
             data: { comment: commentId, thread: crew.threadId },
           },
         ],

@@ -3,7 +3,7 @@ import { grid } from "../../lib/inbox-window";
 import { requestNewThread, useNewThreadShortcut } from "../../lib/new-thread";
 import { RailSubMenu } from "./rail-menu";
 import { navigationLabel } from "./navigation-label";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import {
   experimental_useSidebarNavigation as useNavigation,
   experimental_useSidebarNavigationSplit as useSplit,
@@ -11,32 +11,22 @@ import {
   useBbContext,
   useSdk,
   type ExperimentalSidebarHeaderProps,
-  type ExperimentalSidebarNavigationItem as Item,
 } from "@get-bb/plugin-sdk/app";
-import {
-  DropdownMenuItem,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
-} from "@bb-plugins/ui/dropdown-menu";
+import { DropdownMenuRadioGroup, DropdownMenuRadioItem } from "@bb-plugins/ui/dropdown-menu";
 import { Icon } from "../hugeicon";
 
 export const SOURCE_CONTROL = "source-control/source-control";
 export const defaults = [SOURCE_CONTROL, "__bb__/search-threads"];
-const modes = ["Always show", "When badged", "More"] as const;
-type Mode = (typeof modes)[number];
-export function visibility(value: unknown, id: string): Mode {
-  const entry =
-    typeof value === "string"
-      ? value.split(",").find((part) => part.startsWith(id + "="))
-      : undefined;
-  return (
-    modes.find((mode) => entry === id + "=" + mode) ??
-    (defaults.includes(id) ? "Always show" : "More")
-  );
-}
-export function onRail(item: Item, value: unknown) {
-  const mode = visibility(value, item.id);
-  return mode === "Always show" || (mode === "When badged" && item.badge !== null);
+const ALWAYS = "Always show";
+/** Whether the saved setting puts an item on the rail. */
+function savedPin(value: unknown, id: string) {
+  const mode = String(value ?? "")
+    .split(",")
+    .find((part) => part.startsWith(id + "="))
+    ?.slice(id.length + 1);
+  // "When badged" is an older choice. It now means More.
+  if (mode === "More" || mode === "When badged") return false;
+  return mode === ALWAYS || defaults.includes(id);
 }
 
 export function RailHeader({
@@ -103,57 +93,75 @@ export function RailHeader({
   );
 }
 
+/** A pressed pin, shown until the saved setting agrees with it. */
+interface PressedPin {
+  on: boolean;
+  saved?: boolean;
+}
+
+// All pins share one saved string, so writes run one at a time. This lives
+// outside the component so a remounted rail still waits for earlier writes.
+let writes: Promise<unknown> = Promise.resolve();
+
 export function useRailOptions() {
-  const { items } = useNavigation();
   const { values } = useSettings();
   const sdk = useSdk();
-  const [error, setError] = useState(false);
+  /** By pin or setting: whether its last save failed. */
+  const [failed, setFailed] = useState<Record<string, boolean>>({});
   const [saving, setSaving] = useState(false);
-  async function save(patch: Record<string, string | boolean>) {
-    setSaving(true);
-    try {
-      await sdk.plugins.updateSettings({ pluginId: "gtd-sidebar", values: patch });
-      setError(false);
-    } catch {
-      setError(true);
-    } finally {
-      setSaving(false);
+  const [pressed, setPressed] = useState<Record<string, PressedPin>>({});
+  const saved = values?.railVisibility;
+  const waiting = Object.entries(pressed).filter(
+    ([id, pin]) => !pin.saved || pin.on !== savedPin(saved, id),
+  );
+  if (waiting.length < Object.keys(pressed).length) setPressed(Object.fromEntries(waiting));
+  return useMemo(() => {
+    const pluginId = "gtd-sidebar";
+    function save(key: string, patch: () => Promise<Record<string, string | boolean>>) {
+      const write = writes.then(async () => {
+        let ok = true;
+        try {
+          await sdk.plugins.updateSettings({ pluginId, values: await patch() });
+        } catch {
+          ok = false;
+        }
+        setFailed((keys) => ({ ...keys, [key]: !ok }));
+        return ok;
+      });
+      writes = write;
+      return write;
     }
-  }
-  const raw = String(values?.railVisibility ?? "");
-  const failure = error ? "Could not save settings. Try again." : null;
-  const options = (
-    <>
-      {failure && <DropdownMenuItem disabled>{failure}</DropdownMenuItem>}
-      <RailSubMenu label="Customize rail">
-        {items
-          .filter((i) => i.action.kind !== "new-thread")
-          .map((i) => (
-            <RailSubMenu key={i.id} label={i.label} disabled={!values || saving}>
-              <DropdownMenuRadioGroup
-                value={visibility(raw, i.id)}
-                onValueChange={(mode) =>
-                  void save({
-                    railVisibility: [
-                      ...raw.split(",").filter((part) => part && !part.startsWith(i.id + "=")),
-                      i.id + "=" + mode,
-                    ].join(","),
-                  })
-                }
-              >
-                {modes.map((mode) => (
-                  <DropdownMenuRadioItem key={mode} value={mode}>
-                    {mode}
-                  </DropdownMenuRadioItem>
-                ))}
-              </DropdownMenuRadioGroup>
-            </RailSubMenu>
-          ))}
-      </RailSubMenu>
+    const pinned = (id: string) => pressed[id]?.on ?? savedPin(saved, id);
+    async function togglePin(id: string) {
+      const pin: PressedPin = { on: !pinned(id) };
+      setPressed((pins) => ({ ...pins, [id]: pin }));
+      const ok = await save(id, async () => {
+        // `saved` can trail a write that has just landed.
+        const { railVisibility } = (await sdk.plugins.getSettings({ pluginId })).values;
+        const others = String(railVisibility ?? "")
+          .split(",")
+          .filter((part) => part && !part.startsWith(id + "="));
+        return { railVisibility: [...others, id + "=" + (pin.on ? ALWAYS : "More")].join(",") };
+      });
+      setPressed((pins) => {
+        // A later press of the same pin replaced this one.
+        if (pins[id] !== pin) return pins;
+        const { [id]: _, ...rest } = pins;
+        return ok ? { ...rest, [id]: { ...pin, saved: true } } : rest;
+      });
+    }
+    const failure = Object.values(failed).includes(true)
+      ? "Could not save settings. Try again."
+      : null;
+    const options = (
       <RailSubMenu label="Display">
         <DropdownMenuRadioGroup
           value={values?.groupThreadsByProject === false ? "flat" : "group"}
-          onValueChange={(v) => void save({ groupThreadsByProject: v === "group" })}
+          onValueChange={async (v) => {
+            setSaving(true);
+            await save("display", async () => ({ groupThreadsByProject: v === "group" }));
+            setSaving(false);
+          }}
         >
           <DropdownMenuRadioItem disabled={!values || saving} value="group">
             Group by project
@@ -163,7 +171,7 @@ export function useRailOptions() {
           </DropdownMenuRadioItem>
         </DropdownMenuRadioGroup>
       </RailSubMenu>
-    </>
-  );
-  return { failure, options };
+    );
+    return { failure, options, pinned, togglePin, ready: Boolean(values) };
+  }, [values, saved, pressed, failed, saving, sdk]);
 }

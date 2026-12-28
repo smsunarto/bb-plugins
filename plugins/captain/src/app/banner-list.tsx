@@ -1,13 +1,16 @@
 /**
  * The banner on a Captain's thread: what needs the user, what is running, and what is news, as
  * lists you answer on. One row opens at a time, in place. A change that passed everything ships
- * from its row; anything else opens first.
+ * from its row; anything else opens first. On a phone the lists stay closed behind one line until
+ * one is tapped.
  */
 import {
   experimental_useAppPanel as useAppPanel,
   useBbNavigate,
   useSdk,
 } from "@get-bb/plugin-sdk/app";
+import { useIsCompactViewport } from "@bb-plugins/ui/hooks/use-compact-viewport";
+import { usePrefersReducedMotion } from "@bb-plugins/ui/hooks/use-media-query";
 import { Icon } from "@bb-plugins/ui/icon";
 import { surface } from "@bb-plugins/ui/surface";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@bb-plugins/ui/tabs";
@@ -53,6 +56,7 @@ import {
   type ItemRead,
 } from "./banner-dismiss.tsx";
 import { useSeeNote } from "./banner-notes.tsx";
+import { createKeyedStore } from "./collapsed-storage.ts";
 import { Fact, ROW_EDGE, ROW_END, ROW_GRID, RowLine } from "./banner-row.tsx";
 import { isStepsAsk } from "./banner-steps.tsx";
 import { BANNER_PRIMARY, FOCUS_OUTLINE, SMALL_BOX, TOUCH_ROW } from "./banner-tokens.ts";
@@ -84,6 +88,8 @@ export type BannerListProps = {
   /** The active tasks, or undefined until their first read. */
   tasks: readonly CaptainTaskItem[] | undefined;
   problems: readonly ReadProblem[];
+  /** Whether what fills each list has been read in full, so an empty one is empty. */
+  known: Record<TabId, boolean>;
   refetch: (read: ItemRead) => void;
   snoozed: number;
   now: number;
@@ -295,18 +301,39 @@ const FRAME = cn(
 );
 
 /**
- * The list on show: the one the user picked, else Updates while one is open there (`reading`),
+ * The list each Captain has open on a phone, for as long as bb stays loaded: it outlasts a visit to
+ * another thread, and bb opened again starts closed.
+ */
+export const phoneLists = createKeyedStore<TabId | null>(null);
+
+/**
+ * The list on show, or undefined for none. On a phone it is the one the user tapped open, and
+ * nothing else opens, switches or replaces it: it closes with a tap, or with its last item. On a
+ * wider screen it is the one the user picked, else Updates while one is open there (`reading`),
  * else the first that has anything in it.
  */
-function useTab(lists: Record<TabId, readonly unknown[]>, reading: boolean) {
+function useTab(
+  captainId: string,
+  lists: Record<TabId, readonly unknown[]>,
+  { phone, reading, known }: { phone: boolean; reading: boolean; known: BannerListProps["known"] },
+) {
   const tabs = (["needs", "running", "updates"] as const).filter((id) => lists[id].length > 0);
   const [picked, pick] = useState<TabId | null>(null);
   /** How often the user chose a list; one also comes forward on its own. */
   const [picks, setPicks] = useState(0);
+  const tapped = phoneLists.use(captainId);
+  const open = tapped !== null && tabs.includes(tapped) ? tapped : undefined;
   const onPick = (id: TabId) => {
-    pick(id);
+    if (phone) phoneLists.set(captainId, id === open ? null : id);
+    else pick(id);
     setPicks((n) => n + 1);
   };
+  // Forgotten once it is empty, so the next thing to arrive does not open it. One that is only
+  // unread, or whose read failed, may still have what it had.
+  const emptied = phone && tapped !== null && open === undefined && known[tapped];
+  useLayoutEffect(() => {
+    if (emptied) phoneLists.set(captainId, null);
+  }, [emptied, captainId]);
   // The first thing to need the user brings its list forward, unless something is being read.
   const waiting = lists.needs.length > 0;
   const [waited, setWaited] = useState(waiting);
@@ -315,7 +342,36 @@ function useTab(lists: Record<TabId, readonly unknown[]>, reading: boolean) {
     if (waiting) pick(picked === "running" ? "needs" : null);
   }
   const wanted = picked ?? (reading ? "updates" : null);
-  return { tabs, tab: wanted !== null && tabs.includes(wanted) ? wanted : tabs[0], picks, onPick };
+  const shown = wanted !== null && tabs.includes(wanted) ? wanted : tabs[0];
+  return { tabs, tab: phone ? open : shown, picks, onPick };
+}
+
+/** bb's own motion for a card above the composer that opens: its `AnimatedBody`. */
+const SLIDE_MS = 200;
+const SLIDE =
+  "grid min-h-0 min-w-0 transition-[grid-template-rows,opacity] duration-200 ease-out motion-reduce:transition-none";
+
+/**
+ * The list to draw: a closed one stays until it has slid shut, and then its rows leave the page.
+ * One that closed because it is empty has nothing to slide, and nothing does off the phone or with
+ * reduced motion.
+ */
+function useSlidingShut(
+  tab: TabId | undefined,
+  tabs: readonly TabId[],
+  phone: boolean,
+): TabId | undefined {
+  const still = usePrefersReducedMotion() || !phone;
+  const [last, setLast] = useState(still ? undefined : tab);
+  const sliding = last !== undefined && tabs.includes(last) ? last : undefined;
+  const kept = still ? undefined : (tab ?? sliding);
+  if (last !== kept) setLast(kept);
+  useEffect(() => {
+    if (tab !== undefined || last === undefined) return;
+    const timer = setTimeout(() => setLast(undefined), SLIDE_MS);
+    return () => clearTimeout(timer);
+  }, [tab, last]);
+  return tab ?? kept;
 }
 
 /** The items on show: none in Running, so a list that takes its place by itself counts as moved. */
@@ -323,6 +379,9 @@ const itemsOf = (
   tab: TabId | undefined,
   { needs, updates }: Record<"needs" | "updates", QueueItem[]>,
 ) => (tab === "needs" ? needs : tab === "updates" ? updates : []);
+
+const holds = (items: readonly QueueItem[], key: string | null) =>
+  items.some((item) => item.key === key);
 
 /** Which ship questions one click may ship, as their rows report it. */
 function useReady() {
@@ -390,11 +449,12 @@ function useDropSecondPress() {
 function useOpenRow(
   captainId: string,
   needs: readonly QueueItem[],
-  shown: boolean,
+  { shown, phone }: { shown: boolean; phone: boolean },
   chosen: Chosen,
 ) {
   const [selected, select] = chosen;
-  const lone = needs.length === 1 ? needs[0] : undefined;
+  // A phone's list is closed until it is tapped, and what it does not show it does not check.
+  const lone = needs.length === 1 && (shown || !phone) ? needs[0] : undefined;
   const { hold } = useShipHold(captainId, lone);
   let auto: string | null = null;
   if (shown && lone !== undefined && !isSending(lone)) {
@@ -410,7 +470,7 @@ function useOpenRow(
 }
 
 export function BannerList(props: BannerListProps) {
-  const { captainId, tasks, problems, snoozed, now } = props;
+  const { captainId, tasks, problems, known, snoozed, now } = props;
   const [root, setRoot] = useState<HTMLElement | null>(null);
   const lists = useLists(props);
   const { needs, updates, running, dismissal, recorded, onAnswered } = lists;
@@ -420,17 +480,22 @@ export function BannerList(props: BannerListProps) {
   const oneClick = useOneClickShip(captainId, root, onAnswered, setNotice);
   const chosen = useSelectedKey(captainId);
   const [selected, select] = chosen;
-  const { tabs, tab, picks, onPick } = useTab(
-    lists,
-    updates.some(({ key }) => key === selected),
-  );
+  const phone = useIsCompactViewport();
+  const { tabs, tab, picks, onPick } = useTab(captainId, lists, {
+    phone,
+    reading: holds(updates, selected),
+    known,
+  });
+  const drawn = useSlidingShut(tab, tabs, phone);
   const { ready, onReady } = useReady();
   const see = useSeeNote(captainId);
   const focusReturnRef = useFocusReturn(root);
-  const { open, auto } = useOpenRow(captainId, needs, tab === "needs", chosen);
-  const items = itemsOf(tab, lists);
-  const state = useItemUi(open, setNotice);
-  const settled = useSettled(picks, items);
+  const { open, auto } = useOpenRow(captainId, needs, { shown: drawn === "needs", phone }, chosen);
+  const items = itemsOf(drawn, lists);
+  const onShow = itemsOf(tab, lists);
+  const state = useItemUi(open, setNotice, !phone || holds(onShow, open));
+  // Of the list on show: the end of its slide moves nothing under the finger.
+  const settled = useSettled(picks, onShow);
   const moveFocus = useFocusMove(root);
   const dropSecondPress = useDropSecondPress();
 
@@ -482,12 +547,12 @@ export function BannerList(props: BannerListProps) {
   };
   const strips = (
     <>
-      <ProblemStrip problems={problems} alone={tab === undefined} stripRef={focusReturnRef} />
+      <ProblemStrip problems={problems} alone={tabs.length === 0} stripRef={focusReturnRef} />
       <DismissRefusalBar refused={dismissal.refused} />
       {notice === null ? null : <Notice>{notice}</Notice>}
     </>
   );
-  if (tab === undefined) {
+  if (tabs.length === 0) {
     return (
       // The same element as with items, so focus on the banner outlasts its last one.
       <section {...frame} data-captain-empty={captainId} className={cn(FRAME, "empty:hidden")}>
@@ -499,12 +564,59 @@ export function BannerList(props: BannerListProps) {
     );
   }
   const shipIds = [...ready].filter((id) => !oneClick.shipping.has(id));
+  const unsent = needs.filter((item) => !isSending(item));
   const counts: Record<TabId, number> = {
-    needs: needs.filter((item) => !isSending(item)).length,
+    needs: unsent.length,
     // Crew the user stopped is listed last, and is not running.
     running: running.filter((task) => !isStopped(task)).length,
     updates: updates.length,
   };
+  const extras = (
+    <>
+      <SnoozedChip
+        captainId={captainId}
+        count={snoozed}
+        // It makes room for what is done with the whole list.
+        className={cn({
+          "@max-lg:hidden": shipIds.length > 1,
+          "max-md:@max-lg:hidden": oneClick.shipping.size > 1,
+        })}
+      />
+      <OverviewIcon className="@max-lg:hidden" />
+    </>
+  );
+  const head = {
+    tabs,
+    counts,
+    tab,
+    onPick,
+    extras,
+    action:
+      tab === "needs" ? (
+        <ShipReadyButton
+          ready={shipIds.length}
+          shipping={oneClick.shipping.size}
+          late={phone}
+          onShip={(press) => settled(press, () => void oneClick.ship(shipIds))}
+        />
+      ) : null,
+  };
+  const rows =
+    drawn === "running" ? (
+      <Rows
+        count={running.length}
+        opened={false}
+        className="flex flex-col @2xl:grid @2xl:grid-cols-[minmax(0,1fr)_auto]"
+      >
+        {running.map((task, index) => (
+          <RunningRow key={task.key} task={task} divider={index > 0} rowRef={focusReturnRef} />
+        ))}
+      </Rows>
+    ) : (
+      <Rows key={drawn} count={items.length} opened={holds(items, open)}>
+        {items.map(row)}
+      </Rows>
+    );
   return (
     <section
       {...frame}
@@ -514,55 +626,13 @@ export function BannerList(props: BannerListProps) {
       className={FRAME}
       onClickCapture={dropSecondPress}
     >
-      <Tabs
-        value={tab}
-        onValueChange={(next) => onPick(next as TabId)}
-        className="flex min-h-0 min-w-0 flex-col"
-      >
-        <div className="flex h-9 min-w-0 shrink-0 items-center justify-between gap-1.5 px-1.5 max-md:h-11 pointer-coarse:h-11">
-          <ListTabs tabs={tabs} counts={counts} />
-          <div className="flex shrink-0 items-center gap-0.5">
-            {tab === "needs" ? (
-              <ShipReadyButton
-                ready={shipIds.length}
-                shipping={oneClick.shipping.size}
-                onShip={(press) => settled(press, () => void oneClick.ship(shipIds))}
-              />
-            ) : null}
-            <SnoozedChip
-              captainId={captainId}
-              count={snoozed}
-              className={shipIds.length > 1 ? "@max-lg:hidden" : undefined}
-            />
-            <OverviewIcon className="@max-lg:hidden" />
-          </div>
-        </div>
-        <TabsContent
-          value={tab}
-          className={cn(surface.divider, "mt-0 flex min-h-0 min-w-0 flex-col bg-popover")}
-        >
-          {tab === "running" ? (
-            <Rows
-              count={running.length}
-              opened={false}
-              className="flex flex-col @2xl:grid @2xl:grid-cols-[minmax(0,1fr)_auto]"
-            >
-              {running.map((task, index) => (
-                <RunningRow
-                  key={task.key}
-                  task={task}
-                  divider={index > 0}
-                  rowRef={focusReturnRef}
-                />
-              ))}
-            </Rows>
-          ) : (
-            <Rows key={tab} count={items.length} opened={items.some(({ key }) => key === open)}>
-              {items.map(row)}
-            </Rows>
-          )}
-        </TabsContent>
-      </Tabs>
+      {phone ? (
+        <PhoneLists {...head} drawn={drawn} next={unsent[0]}>
+          {rows}
+        </PhoneLists>
+      ) : (
+        <WideLists {...head}>{rows}</WideLists>
+      )}
       {strips}
       <output className="sr-only">{oneClick.said}</output>
     </section>
@@ -577,7 +647,7 @@ function ListTabs(props: { tabs: readonly TabId[]; counts: Record<TabId, number>
         <TabsTrigger
           key={id}
           value={id}
-          className="group/tab h-6 min-w-0 flex-none shrink px-2 text-xs @max-lg:gap-1 @max-lg:px-1.5 data-[state=active]:bg-(--surface-selected) data-[state=active]:shadow-none max-md:h-8 pointer-coarse:h-8"
+          className="group/tab h-6 min-w-0 flex-none shrink px-2 text-xs @max-lg:gap-1 @max-lg:px-1.5 data-[state=active]:bg-(--surface-selected) data-[state=active]:shadow-none pointer-coarse:h-8"
         >
           <span className="min-w-0 truncate">{TAB_LABEL[id]}</span>
           {counts[id] > 0 ? (
@@ -589,6 +659,135 @@ function ListTabs(props: { tabs: readonly TabId[]; counts: Record<TabId, number>
         </TabsTrigger>
       ))}
     </TabsList>
+  );
+}
+
+/** The lists by name, over the rows of the one on show. */
+type ListsProps = {
+  tabs: readonly TabId[];
+  counts: Record<TabId, number>;
+  /** The list on show. */
+  tab: TabId | undefined;
+  onPick: (id: TabId) => void;
+  /** What can be done with the whole list on show. */
+  action: ReactNode;
+  extras: ReactNode;
+  children: ReactNode;
+};
+
+function WideLists({ tabs, counts, tab, onPick, action, extras, children }: ListsProps) {
+  return (
+    <Tabs
+      value={tab}
+      onValueChange={(next) => onPick(next as TabId)}
+      className="flex min-h-0 min-w-0 flex-col"
+    >
+      <div className="flex h-9 min-w-0 shrink-0 items-center justify-between gap-1.5 px-1.5 pointer-coarse:h-11">
+        <ListTabs tabs={tabs} counts={counts} />
+        <div className="flex shrink-0 items-center gap-0.5">
+          {action}
+          {extras}
+        </div>
+      </div>
+      <TabsContent
+        value={tab ?? ""}
+        className={cn(surface.divider, "mt-0 flex min-h-0 min-w-0 flex-col bg-popover")}
+      >
+        {children}
+      </TabsContent>
+    </Tabs>
+  );
+}
+
+/**
+ * On a phone the lists are one line until one is tapped. Their names are buttons that open and
+ * close, as in bb's own one-line banner, and they share the whole line, so all of it can be
+ * tapped. While Needs you is not open, its button also says what waits, where there is room.
+ */
+function PhoneLists(
+  props: ListsProps & {
+    /** The list whose rows are drawn: the one on show, or the one sliding shut. */
+    drawn: TabId | undefined;
+    /** The first item that needs the user. */
+    next: QueueItem | undefined;
+  },
+) {
+  const { tabs, counts, tab, onPick, action, extras, drawn, next, children } = props;
+  const body = useId();
+  const widest = tabs.includes("needs") ? "needs" : tabs.at(-1);
+  return (
+    <div className="flex min-h-0 min-w-0 flex-col">
+      <div data-captain-line="" className="flex h-11 min-w-0 shrink-0 items-center gap-0.5 px-1.5">
+        {tabs.map((id) => (
+          <button
+            key={id}
+            type="button"
+            aria-expanded={tab === id}
+            aria-controls={body}
+            // It moves away from the finger as its list opens, and a row takes its place.
+            data-captain-opens={tab === id ? undefined : ""}
+            className={cn(
+              FOCUS_OUTLINE,
+              "flex h-11 items-center text-start text-xs transition-colors hover:text-foreground motion-reduce:transition-none",
+              "touch-manipulation select-none [-webkit-touch-callout:none]",
+              // Needs you gives up its title, then the others their counts, and never its own name.
+              id === "needs" ? "min-w-min" : "min-w-11",
+              id === widest && "flex-1",
+              id === "needs" || tab === id ? "text-foreground" : "text-muted-foreground",
+            )}
+            onClick={() => onPick(id)}
+          >
+            <span
+              className={cn(
+                // Where the count does not fit it wraps out of sight, and is still read out.
+                "flex h-8 flex-wrap content-start gap-x-1 overflow-hidden rounded-md px-1.5 leading-8 font-medium",
+                id === "needs" ? "shrink-0 flex-nowrap" : "min-w-0",
+                tab === id && "bg-(--surface-selected)",
+              )}
+            >
+              <span className="min-w-0 truncate">{TAB_LABEL[id]}</span>
+              {counts[id] > 0 ? (
+                <span className="shrink-0 font-normal text-muted-foreground tabular-nums">
+                  {counts[id]}
+                </span>
+              ) : null}
+            </span>
+            {id === "needs" && tab !== id && next !== undefined ? (
+              // Under about six letters it would say nothing, so it leaves.
+              <span className="@container/next w-0 flex-1 px-1.5">
+                <span
+                  data-captain-next=""
+                  title={bannerTitle(next)}
+                  className="block truncate text-muted-foreground [unicode-bidi:plaintext] @max-[4rem]/next:hidden"
+                >
+                  {bannerTitle(next)}
+                </span>
+              </span>
+            ) : null}
+          </button>
+        ))}
+        {action}
+        {extras}
+      </div>
+      <section
+        id={body}
+        aria-label={drawn && TAB_LABEL[drawn]}
+        inert={tab === undefined}
+        className={cn(
+          SLIDE,
+          tab === undefined ? "grid-rows-[0fr] opacity-0" : "grid-rows-[1fr] opacity-100",
+        )}
+      >
+        {/* Clipped, not hidden: a row that scrolls itself into view cannot move it. */}
+        <div className="flex min-h-0 min-w-0 flex-col overflow-clip">
+          {drawn === undefined ? null : (
+            <div className={cn(surface.divider, "flex min-h-0 min-w-0 flex-col bg-popover")}>
+              {children}
+            </div>
+          )}
+        </div>
+      </section>
+    </div>
   );
 }
 
@@ -609,22 +808,34 @@ const Notice = ({ children }: { children: string }) => (
 function ShipReadyButton(props: {
   ready: number;
   shipping: number;
+  /** It can come up under a finger that is on its way to the button that was there. */
+  late: boolean;
   onShip: (press: Press) => void;
 }) {
-  const { ready, shipping, onShip } = props;
+  const { ready, shipping, late, onShip } = props;
+  const several = ready > 1;
+  const cameUp = useRef(Number.NEGATIVE_INFINITY);
+  useLayoutEffect(() => {
+    if (several) cameUp.current = performance.now();
+  }, [several]);
   if (ready < 2 && shipping < 2) return null;
   return (
     <BannerButton
       action
       size="xs"
       variant="outline"
-      className={cn(HEAD_BUTTON, "px-2.5")}
+      className={cn(HEAD_BUTTON, "px-2.5 max-md:@max-xs:px-1.5")}
       disabled={shipping > 0}
       title="Ship every change that passed review and its checks. Each is checked once more first."
-      onClick={onShip}
+      onClick={(press) => {
+        const fresh = late && performance.now() - cameUp.current < SETTLE_MS;
+        if (press.detail === 0 || !fresh) onShip(press);
+      }}
     >
       {shipping > 0 ? (
-        `Sending ${shipping}…`
+        <span>
+          Sending<span className="max-md:@max-sm:sr-only"> {shipping}</span>…
+        </span>
       ) : (
         // One text run, so the button's gap does not split it.
         <span>

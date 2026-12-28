@@ -23,7 +23,15 @@ import { ImageGone, resolveImage } from "./images.ts";
 import { readJobLogs, type JobLog } from "./job-logs.ts";
 import { readMergePolicy } from "./merge.ts";
 import { readTimeline } from "./timeline.ts";
-import { prState, readLanded, readPrHead, readWatch } from "./watch.ts";
+import {
+  pausedUntil,
+  prState,
+  RATE_LIMIT_FIELD,
+  readLanded,
+  readPrHead,
+  readWatch,
+  type RateLimit,
+} from "./watch.ts";
 import type { CommitRef, Landed, PrHead, PrRef, WatchRead } from "../core/watch.ts";
 
 export type { InboxEntry };
@@ -49,6 +57,7 @@ const PR_FIELDS = `
 const INBOX = `query($mine: String!, $asked: String!) {
   mine: search(query: $mine, type: ISSUE, first: ${INBOX_LIMIT}) { nodes { ${PR_FIELDS} } }
   asked: search(query: $asked, type: ISSUE, first: ${INBOX_LIMIT}) { nodes { ${PR_FIELDS} } }
+  ${RATE_LIMIT_FIELD}
 }`;
 
 type InboxNode = {
@@ -133,9 +142,13 @@ function entryOf(node: InboxNode, list: "mine" | "asked"): InboxEntry | null {
 
 /**
  * The account's open pull requests: the ones it opened and the ones it is
- * asked to review, newest first, one entry per pull request.
+ * asked to review, newest first, one entry per pull request. With little of
+ * the account's hourly limit left, `pausedUntil` is when it resets.
  */
-export async function readInbox(exec: Exec, signal?: AbortSignal): Promise<InboxEntry[]> {
+export async function readInbox(
+  exec: Exec,
+  signal?: AbortSignal,
+): Promise<{ entries: InboxEntry[]; pausedUntil: number | null }> {
   const variables: Record<string, string> = {
     mine: "is:pr is:open archived:false author:@me sort:updated-desc",
     asked: "is:pr is:open archived:false review-requested:@me sort:updated-desc",
@@ -143,6 +156,7 @@ export async function readInbox(exec: Exec, signal?: AbortSignal): Promise<Inbox
   const data = await graphql<{
     mine?: { nodes?: (InboxNode | null)[] };
     asked?: { nodes?: (InboxNode | null)[] };
+    rateLimit?: RateLimit | null;
   }>(exec, INBOX, variables, signal, { hasData: (d) => d.mine != null || d.asked != null });
   const byUrl = new Map<string, InboxEntry>();
   const add = (entry: InboxEntry | null) => {
@@ -161,7 +175,7 @@ export async function readInbox(exec: Exec, signal?: AbortSignal): Promise<Inbox
   };
   for (const list of ["mine", "asked"] as const)
     for (const node of data[list]?.nodes ?? []) add(node ? entryOf(node, list) : null);
-  return [...byUrl.values()];
+  return { entries: [...byUrl.values()], pausedUntil: pausedUntil(data.rateLimit) };
 }
 
 /** GitHub's REST file statuses as the model's kinds. */
@@ -335,7 +349,7 @@ export type ReviewRead =
   | { kind: "jobLogs"; repo: Repo; jobIds: number[] }
   | { kind: "image"; repo: Repo; src: string; refs?: string[] };
 export type ReviewAnswer =
-  | { kind: "inbox"; entries: InboxEntry[] }
+  | { kind: "inbox"; entries: InboxEntry[]; pausedUntil?: number | null }
   | { kind: "files"; files: ForgeFile[] }
   | { kind: "commits"; commits: Commit[] }
   | ({ kind: "timeline" } & Conversation)
@@ -353,7 +367,7 @@ export async function runReviewRead(
 ): Promise<ReviewAnswer> {
   switch (read.kind) {
     case "inbox":
-      return { kind: "inbox", entries: await readInbox(exec, signal) };
+      return { kind: "inbox", ...(await readInbox(exec, signal)) };
     case "files":
       return {
         kind: "files",

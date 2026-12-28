@@ -13,8 +13,11 @@ const ships = [1, 2, 3].map((n) => {
 });
 const question = A.makeAsk({ id: "a4", key: "ask:a4", task: "BBP-4", since: 4 });
 
-/** Draws the banner afresh: two changes that are ready, one that is not, and a question. */
-async function mount(): Promise<void> {
+/**
+ * Draws the banner afresh: two changes that are ready, one that is not, and a question. A phone
+ * has its list opened, unless told to leave it `closed`.
+ */
+async function mount({ closed = false } = {}): Promise<void> {
   A.cleanupBannerTest();
   const { banner } = await slots;
   const { calls } = A.renderCaptainBanner(banner, {
@@ -36,16 +39,20 @@ async function mount(): Promise<void> {
   window.captain.state = () => ({
     sent: calls.map(({ method }) => method).filter((method) => answers.has(method)),
     open: A.ui.openKey(),
+    list: A.ui.openList(),
   });
+  if (closed || !matchMedia("(max-width: 767px)").matches) return;
+  while (A.ui.lines().length === 0) await A.ui.settle(10);
+  A.ui.lines()[0]!.click();
 }
 
 declare global {
   interface Window {
     captain: {
       mount: typeof mount;
-      /** The answers the banner has sent, and the row that is open. */
-      state: () => { sent: string[]; open: string | null };
+      /** The answers the banner has sent, the row that is open, and a phone's open list. */
+      state: () => { sent: string[]; open: string | null; list: string | null };
     };
   }
 }
-window.captain = { mount, state: () => ({ sent: [], open: null }) };
+window.captain = { mount, state: () => ({ sent: [], open: null, list: null }) };
