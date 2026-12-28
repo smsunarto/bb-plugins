@@ -144,6 +144,7 @@ export function useIssues(mcp: McpState): Issues {
   const shadows = useShadows();
   const targets = useTargetNames();
   const failed = [catalog, rules, shadows].find(({ isLoadingError }) => isLoadingError);
+  const error = failed?.error?.message ?? (mcp.retry === null ? null : mcp.unavailable);
   return {
     issues: issuesOf({
       catalog: catalog.data,
@@ -160,13 +161,18 @@ export function useIssues(mcp: McpState): Issues {
       mcp.loading ||
       mcp.servers.some(({ id, enabled }) => enabled && !mcp.health.has(id)),
     failed:
-      failed !== undefined
-        ? {
-            error: failed.error!.message,
-            retry: () => void retryFailed(queryClient, ["catalog", "rules", "catalogShadows"]),
-          }
-        : mcp.retry !== null
-          ? { error: mcp.unavailable!, retry: mcp.retry }
-          : null,
+      error === null
+        ? null
+        : {
+            error,
+            retry: () =>
+              void retryFailed(queryClient, [
+                "catalog",
+                "rules",
+                "catalogShadows",
+                "targets",
+                "mcpServers",
+              ]),
+          },
   };
 }

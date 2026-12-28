@@ -125,7 +125,7 @@ export function PreviewPage() {
           : documentSource(project.id, checkout),
     },
     // Changing one picker keeps the last text until the new one is ready.
-    { enabled: chosen !== null && !sources.isPending, placeholderData: (last) => last },
+    { enabled: chosen !== null && sources.data !== undefined, placeholderData: (last) => last },
   );
   // One that is being read again is not a failure any more.
   const failed = [targets, sources, preview].filter(
@@ -138,7 +138,8 @@ export function PreviewPage() {
     <>
       <Toolbar>
         {chosen === null || targets.data === undefined ? (
-          // Four pickers, as below.
+          // Four pickers, as below, unless what they list could not be read.
+          !targets.isError &&
           ["agent", "machine", "project", "model"].map((picker) => (
             <Skeleton key={picker} className="h-8 w-36 max-md:h-11" />
           ))
@@ -165,8 +166,8 @@ export function PreviewPage() {
                 ...(host.connected ? {} : { note: "Offline" }),
               }))}
             />
-            {sources.isPending ? (
-              <Skeleton className="h-8 w-36 max-md:h-11" />
+            {sources.data === undefined ? (
+              sources.isPending && <Skeleton className="h-8 w-36 max-md:h-11" />
             ) : (
               <Pick
                 label="Project"

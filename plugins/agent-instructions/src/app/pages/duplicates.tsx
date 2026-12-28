@@ -514,11 +514,14 @@ function Compared({ skill, project }: { skill: DuplicateSkill; project: string }
     ...skill.source,
     path: `${skill.directory}/SKILL.md`,
   });
-  const error = mine.error ?? theirs.error;
+  const failed = [mine, theirs].filter(({ isLoadingError }) => isLoadingError);
   return (
     <div className="px-5 pb-4 @max-5xl:px-4">
-      {error !== null ? (
-        <Failed error={error.message} />
+      {failed.length > 0 ? (
+        <Failed
+          error={messageOf(failed[0]!.error)}
+          retry={() => failed.forEach((read) => void read.refetch())}
+        />
       ) : mine.data === undefined || theirs.data === undefined ? (
         <TextSkeleton lines={3} />
       ) : (

@@ -10,7 +10,14 @@ import {
 } from "@bb-plugins/ui/select";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
 import type { UseQueryResult } from "@tanstack/react-query";
-import { createContext, useContext, useMemo, type MouseEvent, type ReactNode } from "react";
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useMemo,
+  type MouseEvent,
+  type ReactNode,
+} from "react";
 import { cn } from "../../lib/utils.ts";
 import { askToLeave } from "./drafts.ts";
 import { hrefOf, PANEL_PATH, subPathOf, type Route } from "./routes.ts";
@@ -323,7 +330,8 @@ type ListRead = Pick<
 
 /**
  * Stands for an item its list does not hold. A list kept from an earlier visit can miss one made
- * since, so this says that it is gone (`children`) only once a read since then agrees.
+ * since, however recent it is, so this reads the list again and says that the item is gone
+ * (`children`) only once that agrees.
  */
 export function Missing({
   list,
@@ -334,15 +342,20 @@ export function Missing({
   loading?: ReactNode;
   children: string;
 }) {
+  const { isFetchedAfterMount, refetch } = list;
+  useEffect(() => {
+    // Joins a read that is already running.
+    if (!isFetchedAfterMount) void refetch({ cancelRefetch: false });
+  }, [isFetchedAfterMount, refetch]);
   const looking =
     list.data === undefined
       ? !list.isError
-      : list.isFetching && (list.isError || !list.isFetchedAfterMount);
+      : !isFetchedAfterMount || (list.isError && list.isFetching);
   if (looking) return loading ?? <ItemSkeleton />;
   if (!list.isError) return <Nothing>{children}</Nothing>;
   return (
     <Column>
-      <Failed error={list.error?.message ?? ""} retry={() => void list.refetch()} />
+      <Failed error={list.error?.message ?? ""} retry={() => void refetch()} />
     </Column>
   );
 }
