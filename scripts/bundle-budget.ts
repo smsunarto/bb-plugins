@@ -19,7 +19,9 @@ const limits: Record<string, number | { initial: number; total: number }> = {
   monokai: 70,
   nanocode: 6,
   "scott-secrets": 250,
-  slopcop: 330,
+  // The reader and rule execution settings share a deferred validation chunk. The review
+  // inbox's menus and tooltips load with the page, not at startup.
+  slopcop: { initial: 120, total: 395 },
   "source-control": 820,
   "t3-composer": { initial: 870, total: 1020 },
   "t3-inline-vis": 30,

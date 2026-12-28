@@ -769,6 +769,78 @@ describe("Linear rail", () => {
     ]);
   });
 
+  it("names the popup's shortcut while t3-composer answers and bb's otherwise", async () => {
+    const { RailHeader } = await import("../components/nav/rail-header.tsx");
+    const page = { label: "⇧ ⌘ O", ariaKeyShortcuts: "Shift+Meta+O" };
+    const slot = renderSlot(
+      { component: RailHeader },
+      { width: 70, controlSize: 32, isCompactViewport: false },
+      { sidebarNavigation: { items: [{ ...items()[0]!, shortcut: page }] } },
+    );
+    const button = slot.getByRole("button", { name: /^New thread/ });
+    const hint = () => [button.title, button.ariaLabel, button.getAttribute("aria-keyshortcuts")];
+    const pageHint = ["New thread · ⇧ ⌘ O", "New thread · ⇧ ⌘ O", "Shift+Meta+O"];
+    assert.deepEqual(hint(), pageHint);
+
+    // The popup's overlay, as t3-composer's src/new-thread/shortcut.ts answers for it.
+    let popup: typeof page | null = null;
+    const answer = (event: Event) => {
+      (event as CustomEvent).detail.shortcut = popup;
+    };
+    const announce = (shortcut: typeof page | null) =>
+      act(() => {
+        popup = shortcut;
+        window.dispatchEvent(new Event("t3-composer:new-thread-shortcut-changed"));
+      });
+    window.addEventListener("t3-composer:new-thread-shortcut", answer);
+    try {
+      announce({ label: "⌘ N", ariaKeyShortcuts: "Meta+N" });
+      assert.deepEqual(hint(), ["New thread · ⌘ N", "New thread · ⌘ N", "Meta+N"]);
+      announce({ label: "⌥ ⌘ J", ariaKeyShortcuts: "Alt+Meta+J" });
+      assert.deepEqual(hint(), ["New thread · ⌥ ⌘ J", "New thread · ⌥ ⌘ J", "Alt+Meta+J"]);
+      // Unbound: the click still opens the popup, so bb's shortcut stays out.
+      announce(null);
+      assert.deepEqual(hint(), ["New thread", "New thread", null]);
+    } finally {
+      window.removeEventListener("t3-composer:new-thread-shortcut", answer);
+    }
+    // t3-composer disabled: the click opens bb's page again.
+    announce(null);
+    assert.deepEqual(hint(), pageHint);
+  });
+
+  it("asks a popup that is already mounted when the header mounts", async () => {
+    const { RailHeader } = await import("../components/nav/rail-header.tsx");
+    const page = { label: "⇧ ⌘ O", ariaKeyShortcuts: "Shift+Meta+O" };
+    for (const [popup, hint] of [
+      [
+        { label: "⌘ N", ariaKeyShortcuts: "Meta+N" },
+        ["New thread · ⌘ N", "New thread · ⌘ N", "Meta+N"],
+      ],
+      [null, ["New thread", "New thread", null]],
+    ] as const) {
+      const answer = (event: Event) => {
+        (event as CustomEvent).detail.shortcut = popup;
+      };
+      window.addEventListener("t3-composer:new-thread-shortcut", answer);
+      try {
+        const slot = renderSlot(
+          { component: RailHeader },
+          { width: 70, controlSize: 32, isCompactViewport: false },
+          { sidebarNavigation: { items: [{ ...items()[0]!, shortcut: page }] } },
+        );
+        const button = slot.getByRole("button", { name: /^New thread/ });
+        assert.deepEqual(
+          [button.title, button.ariaLabel, button.getAttribute("aria-keyshortcuts")],
+          hint,
+        );
+        slot.unmount();
+      } finally {
+        window.removeEventListener("t3-composer:new-thread-shortcut", answer);
+      }
+    }
+  });
+
   it("exposes loading independently of disabled and announces hidden status", async () => {
     const { LinearRail } = await import("../components/nav/linear-rail.tsx");
     const slot = renderSlot(

@@ -66,6 +66,7 @@ export interface GhComment {
   author: string | null;
   path: string | null;
   line: number | null;
+  diffHunk?: string | null;
   createdAt: number;
 }
 
@@ -160,6 +161,7 @@ function toComment(raw: unknown): GhComment {
     url: typeof row.html_url === "string" ? row.html_url : null,
     author: typeof user.login === "string" ? user.login : null,
     path: typeof row.path === "string" ? row.path : null,
+    diffHunk: typeof row.diff_hunk === "string" ? row.diff_hunk : null,
     line:
       typeof row.line === "number"
         ? row.line

@@ -26,13 +26,16 @@ export interface VerifyResult {
   comments: RunComment[];
 }
 
-function excerpt(body: string, limit = 240): string {
-  const stripped = body
+export function reviewBody(body: string): string {
+  return body
     .replace(/<!--[\s\S]*?-->/g, "")
     .replace(/🚨\s*(\*\*)?\s*SLOP\s*COP\s*(\*\*)?\s*🚨[^\n]*/i, "")
     .replace(/🚨\s*`?slopcop\/[^`]*`?\s*—?/i, "")
-    .trim()
-    .replace(/\s+/g, " ");
+    .trim();
+}
+
+export function excerpt(body: string, limit = 240): string {
+  const stripped = body.replace(/\s+/g, " ");
   return stripped.length > limit ? `${stripped.slice(0, limit - 1)}…` : stripped;
 }
 
@@ -43,6 +46,7 @@ function toRunComment(
   attribution: "marker" | "header" | "account",
 ): RunComment {
   const marker = parseMarker(comment.body);
+  const body = reviewBody(comment.body);
   return {
     runId,
     githubId: comment.id,
@@ -50,7 +54,9 @@ function toRunComment(
     path: comment.path,
     line: comment.line,
     url: comment.url,
-    bodyExcerpt: excerpt(comment.body),
+    bodyExcerpt: excerpt(body),
+    body,
+    diffHunk: comment.diffHunk,
     attribution,
     priority: marker?.priority ?? null,
   };
@@ -201,6 +207,7 @@ export function verifyShadow(options: {
 
   const marker = parseMarker(body);
   const header = hasVisibleHeader(body);
+  const text = reviewBody(body);
   const comment: RunComment = {
     runId: options.runId,
     githubId: null,
@@ -208,7 +215,8 @@ export function verifyShadow(options: {
     path: null,
     line: null,
     url: null,
-    bodyExcerpt: excerpt(body, 2000),
+    bodyExcerpt: excerpt(text, 2000),
+    body: text,
     attribution: marker !== null ? "marker" : header ? "header" : "account",
     priority: marker?.priority ?? null,
   };

@@ -33,7 +33,7 @@ Dotfiles turns one git-tracked dotfiles repository into an editing console. A **
 
 Preconditions:
 
-- The test instance does not install Dotfiles, and its `exceptions` list says so: the `repoPath` default is a real path, and bb cannot install a plugin disabled. Build the fixture below first, then install it from the source copy and point it at the fixture in one shell line, as **Enable and point at the fixture** explains: `"$TB" plugin install --yes "$INST/src/plugins/dotfiles" && "$TB" plugin config dotfiles set repoPath "$DF"`. <!-- unverified: the install route after BBP-289 -->
+- The mirror enables Dotfiles when live does, with a test-only path under `$INST/home`. Point it at the fixture below before running any tasks.
 - `mise` and `git` are on PATH in the test host daemon's login shell (fish here). Tasks fail with exit 127 otherwise.
 - **The fixture repository.** Build a disposable repo in the plugin's layout whose `mise` tasks only echo. Do not clone `~/git/dotfiles`: its real `render`, `sync:pull`, and `install:*` tasks write into the user's home and push to GitHub. `.dotfiles/.config/starship.toml` is left out on purpose, so its row reads `missing`.
 
@@ -60,11 +60,11 @@ Preconditions:
   ```
 
 - **Do not run `mise trust`.** It writes under `~/.local/state/mise`, and the fixture's echo tasks ran without it on this host. Gate on the first task instead (below).
-- **Enable and point at the fixture, in this order.** bb serves a plugin's settings only while the plugin runs: `plugin config dotfiles set repoPath …` while disabled exits 1 with `unknown plugin, or plugin is not running — settings exist once its factory has run`. Enabling registers only RPC and CLI (no service, schedule, or nav badge reads the repo), so nothing touches the default path until a request arrives. Run enable and set in one shell line with no browser on a Dotfiles page, and run no `"$TB" dotfiles` in between, because the default path is the user's real repo.
+- **Point at the fixture** after each sync. Confirm the test host is selected and the path reads `$DF`.
 
   ```bash
-  "$TB" plugin enable dotfiles && "$TB" plugin config dotfiles set repoPath "$DF"
-  "$TB" plugin config dotfiles --json | jq -c .values   # {"repoPath":"<$DF>"}; hostId is absent (unset)
+  "$TB" plugin config dotfiles set repoPath "$DF"
+  "$TB" plugin config dotfiles --json | jq -c .values
   ```
 
   Then run the doctor with `--plugin dotfiles`.
@@ -100,20 +100,16 @@ Panel and CLI:
   - Second view of the panel's state: `"$TB" plugin rpc call dotfiles overview --input-file "$FX/empty.json" --json` prints `state: "ready"`, `branch: "main"`, and `gitEntries` (one per dirty path).
 - **Missing repo (`dot-empty-states`, `dot-settings`).** Open `"$URL/settings/plugins/dotfiles"` and wait for `Dotfiles repo path`. The page has bb's switch `Disable dotfiles` and textboxes `Dotfiles repo path` (the fixture path) and `Machine (bb host id)` (empty while unset). Run `"$TB" plugin config dotfiles set repoPath "$FX/absent"`. Then reopen `"$URL/plugins/dotfiles/dotfiles"`: it reads `No dotfiles repository at <$FX/absent>.`, and the badge reads `<machine> · no repository`. `"$TB" dotfiles list` fails with `dotfiles repo not found at <$FX/absent> on <machine>`. Set `repoPath` back to `"$DF"`: the open panel keeps showing the missing-repo text (waited 15 s); reopening the page shows the file list again.
 - **Proof.** Capture `agent-browser --session "$RUN" screenshot "$EV/dot-<state>.png"` before and after each save, conflict, task, and dialog. Save CLI output to `"$EV/dot-cli-<command>.txt"`, keeping stderr.
-- **Cleanup and restore.** `unset repoPath` re-points the running plugin at the real repo, so first leave every Dotfiles page (`agent-browser --session "$RUN" open about:blank`), then unset, read back, and disable in one line. If you disabled first, enable again with the fixture path still set and do the same.
+- **Cleanup and restore.** Leave the Dotfiles page and restore the test path before deleting your fixture.
 
   ```bash
-  "$TB" plugin config dotfiles unset repoPath && "$TB" plugin config dotfiles unset hostId; "$TB" plugin config dotfiles --json | jq -c .values; "$TB" plugin disable dotfiles
-  "$TB" plugin list --json | jq -c '.plugins[] | select(.id=="dotfiles") | {enabled,status}'   # {"enabled":false,"status":"disabled"}
-  rm -rf "$DF"
+  "$TB" plugin config dotfiles set repoPath "$INST/home/git/dotfiles"
+  "$TB" plugin config dotfiles unset hostId
+  "$TB" plugin config dotfiles --json | jq -c .values
   ```
-
-  The read-back prints `{"repoPath":"~/git/dotfiles"}`, the default.
 
 ## Gotchas
 
-- `bun scripts/test-instance.ts sync` disables Dotfiles again every time, because the `repoPath` default is a real path. After any sync mid-run, run `"$TB" plugin enable dotfiles` and confirm `repoPath` still reads `$DF` before driving. The setting survives the disable.
-- `plugin config dotfiles set` answers `unknown plugin, or plugin is not running — settings exist once its factory has run` while the plugin is disabled, and `plugin config dotfiles --json` fails too. That is why the order is enable, then set.
 - Only the fixture's echo tasks make `render`, `sync:pull`, `Refresh agent skills`, `sync`/Publish, and `bb dotfiles sync --publish` safe. Pointed at a clone of the real repo, they write the user's home and push.
 - **Remove skill** acts globally, not on the fixture. The fixture's skill name keeps a misclick from removing a real skill, but the command still runs `npx` with network access.
 - The editor saves on blur. Clicking any control, such as the Diff toggle or Reload, saves the draft first, so Reload never discards a draft by mouse. Keep focus in the editor for the conflict check, and write the disk change from the shell.

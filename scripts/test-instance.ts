@@ -1,27 +1,24 @@
 #!/usr/bin/env bun
 /**
- * A separate bb for plugin verification, kept in step with live.
+ * One dedicated Linux bb for plugin verification, kept in step with live.
  *
- *   bun scripts/test-instance.ts up      # launch (or reuse) this thread's instance, then sync
- *   bun scripts/test-instance.ts sync    # copy source, reload changed plugins, mirror plugins and settings
- *   bun scripts/test-instance.ts status  # every instance: owner, server, running, memory
- *   bun scripts/test-instance.ts down    # stop this thread's instance and delete it
- *   bun scripts/test-instance.ts gc      # delete stopped instances whose owner thread is archived
+ *   bun scripts/test-instance.ts status   # owner, checkout, reservation expiry, server
+ *   bun scripts/test-instance.ts up       # reserve for this BB thread and checkout, start if needed, sync
+ *   bun scripts/test-instance.ts sync     # owner only, mirror changes and renew the reservation
+ *   bun scripts/test-instance.ts release  # after cleanup, leave the shared server warm
  *
- * The instance is named after BB_THREAD_ID; pass `--name <name>` outside a
- * thread or to share one. Everything it owns lives in
- * ~/.bb-test/instances/<name>/: `data` (bb's data directory), `src` (a copy of
- * this checkout that the test server builds and loads plugins from), `bb` (the
- * bb CLI routed to the test server), `state.json`, and `parity.json`.
+ * Everything lives in ~/.bb-test/instances/shared/ including data, src (a copy
+ * of the owner's checkout), the bb CLI wrapper, state.json and parity.json.
+ * A kernel lock serializes transfers. Ownership lasts across commands until
+ * release or expiry (--hours, default one), including browser checks.
  *
  * Run it from the checkout under test. When that is a linked worktree and live
  * loads plugins from another checkout of this repository, the test server
  * loads the same plugin directories from this checkout's copy instead.
  *
  * `up` and `sync` are safe to repeat and to rerun after a crash: each step
- * reads what exists and applies only the difference. The server stops by
- * itself after `--hours` (default 4); the next `up` relaunches it on the kept
- * data and source in seconds.
+ * reads what exists and applies only the difference. A stopped server resumes
+ * on the next `up` with its existing settings and ports when available.
  *
  * Live is only ever read. Every write goes through `testBb`, which pins the
  * test server, drops the calling thread's BB_* variables, and refuses a target
@@ -30,7 +27,10 @@
  * Threat model: the instance must not *accidentally* read or write the user's
  * real files and credentials. The server, its plugins, and the dependency
  * install get an environment built from an allowlist, with HOME, XDG, TMPDIR,
- * and package caches under `home` and no provider directories or credentials;
+ * and package caches under `home`. Only the server's gh helper can request
+ * the host's active github.com login. GitHub actions are real. No secret
+ * goes in systemd arguments, the source copy, or the install environment.
+ * Other credentials and provider directories stay separate;
  * the instance, `src`, and `data` roots and every local `path:` plugin source
  * must resolve inside the instance, and so must every copied workspace
  * directory and its @bb-plugins links before dependencies install; `.env` files
@@ -38,17 +38,13 @@
  * one, without credentials, in BB_TEST_PROXY). The server runs as the transient
  * systemd user service `bb-test-<name>-<hash>` (the hash of the canonical
  * instance directory), so every process it starts, detached
- * ones included, lives in that unit's cgroup; `down` stops the unit, waits until
- * the cgroup is empty, and only then deletes data. Linux with a systemd user
+ * ones included, lives in that unit's cgroup. Linux with a systemd user
  * manager only: on macOS the processes would share the login Keychain.
  * Links or files planted inside an instance directory on purpose are out of
  * scope: only this script writes there.
  *
- * An instance made by an older layout of this script is never reused or touched:
- * `up`, `sync`, and `down` stop before changing anything, keep its data, and say
- * where it is so its owner can stop it and delete it; `gc` skips it. `down` works for any current instance, even
- * after its bb package is gone, but deletes data only once systemd confirms the
- * unit is gone or stopped with an empty cgroup. Copied changes are
+ * Keep older layouts untouched. The shared server survives release and is
+ * excluded from both `down` and `gc`. Copied changes are
  * journaled in `pending.json` before the copy and kept until dependencies
  * install and every changed plugin reloads, so a failed or interrupted run
  * leaves its work to the next one.
@@ -58,15 +54,16 @@
  *   provider-acp's custom agents;
  * - plugins whose settings default to a real path (such as a repository):
  *   bb cannot install a plugin disabled, so they are not installed; one
- *   installed by hand is kept disabled;
+ *   installed by hand is kept disabled. Dotfiles uses a test-only path;
  * - a server at another bb version than live's: `up` relaunches it, `sync`
  *   stops and says so;
- * - secrets, schedules, projects, threads, and plugin databases, never copied.
+ * - secrets, schedules, projects, threads and plugin databases are never copied.
  */
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
-  chmodSync,
+  closeSync,
+  openSync,
   existsSync,
   mkdirSync,
   readFileSync,
@@ -80,9 +77,12 @@ import { createServer } from "node:net";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { z } from "zod";
 import { affected, readWorkspaces, type Workspace } from "./workspace-dependencies";
 
-const CHECKOUT = fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/, "");
+// A crew on a pre-migration branch may run the shared launcher from its own repo root.
+const launcherRepo = fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/, "");
+const CHECKOUT = process.cwd();
 const ROOT = process.env.BB_TEST_INSTANCE_ROOT ?? join(homedir(), ".bb-test", "instances");
 
 export type State = {
@@ -103,12 +103,14 @@ export type State = {
  * Bump when the instance's layout or launch environment changes. An instance of
  * another layout is never reused, migrated, stopped, or deleted (see legacyNotice).
  */
-export const LAYOUT = 5;
+export const LAYOUT = 6;
+export const SHARED = "shared";
 
 export type Plugin = {
   id: string;
   enabled: boolean;
   version: string;
+  status?: string;
   source: string;
   rootDir: string;
 };
@@ -124,6 +126,7 @@ export const dirs = (name: string, root = ROOT) => {
     dir,
     data: join(dir, "data"),
     src: join(dir, "src"),
+    external: join(dir, "external"),
     /** HOME and XDG directories of the server, its providers, and its plugins. */
     home: join(dir, "home"),
     state: join(dir, "state.json"),
@@ -177,7 +180,7 @@ export function assertOwnedLayout(name: string, root = ROOT): void {
   const owned = dirs(name, root);
   if (!existsSync(owned.dir)) return;
   const canonical = join(realpathSync(root), name);
-  for (const path of [owned.dir, owned.data, owned.src, owned.home]) {
+  for (const path of [owned.dir, owned.data, owned.src, owned.home, owned.external]) {
     if (!existsSync(path)) continue;
     const real = realpathSync(path);
     if (real !== (path === owned.dir ? canonical : join(canonical, basename(path)))) {
@@ -305,6 +308,7 @@ type PluginPlanInput = {
   checkout: string;
   src: string;
   isolated: Map<string, string>;
+  external?: Map<string, string>;
   /**
    * Other checkouts of this repository that live loads plugins from, such as
    * the main checkout when this one is a linked worktree. A plugin there is
@@ -323,6 +327,8 @@ const inside = (root: string, path: string) => {
 /** Where the test server should load a live plugin from, or why it cannot. */
 function testSource(plugin: Plugin, input: PluginPlanInput): { source: string } | { skip: string } {
   if (!plugin.source.startsWith("path:")) return { source: plugin.source };
+  const external = input.external?.get(plugin.id);
+  if (external) return { source: `path:${external}` };
   let rel = inside(input.checkout, plugin.rootDir);
   if (rel === null) {
     for (const sibling of input.siblings ?? []) {
@@ -423,7 +429,12 @@ const same = (a: Json | undefined, b: Json | undefined) =>
   JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 
 /** General settings that describe the instance itself, or reach an outside service. */
-const GENERAL_SKIP = new Set(["machineServerUrl", "onboardingCompletedAt", "telemetryEnabled"]);
+const GENERAL_SKIP = new Set([
+  "machineServerUrl",
+  "onboardingCompletedAt",
+  "telemetryEnabled",
+  "localNetworkEnabled",
+]);
 
 type Settings = {
   generalSettings: Record<string, Json>;
@@ -458,6 +469,14 @@ function planGeneral(live: Settings, test: Settings): Plan {
   if (live.generalSettings.telemetryEnabled !== false) {
     plan.exceptions.push("setting general.telemetryEnabled: off in test");
   }
+  if (test.generalSettings.localNetworkEnabled) {
+    plan.writes.push({
+      args: ["settings", "general", "localNetworkEnabled", "false"],
+      label: "general.localNetworkEnabled=false",
+    });
+  }
+  if (live.generalSettings.localNetworkEnabled)
+    plan.exceptions.push("setting general.localNetworkEnabled: off in test");
   if (!test.generalSettings.onboardingCompletedAt) {
     plan.writes.push({
       args: ["settings", "general", "onboardingCompletedAt", new Date().toISOString()],
@@ -538,6 +557,9 @@ const PLUGIN_CONFIG_SKIP: Record<string, Record<string, string>> = {
     publicBaseUrl: "points callbacks at live bb",
   },
   "game-studio": {
+    pageAnnotationThread: "targets a live thread",
+    hookdeckCommand: "runs the live Hookdeck client",
+    midjourneyCommand: "runs the live Midjourney client",
     studioUrl: "selects the live Game Studio service",
     accessClientId: "identifies the live Cloudflare Access client",
   },
@@ -547,6 +569,10 @@ const PLUGIN_CONFIG_SKIP: Record<string, Record<string, string>> = {
   antigravity: {
     googleCloudBilling: "configures live Google Cloud billing",
     googleCloudProject: "selects the live Google Cloud project",
+  },
+  dotfiles: {
+    repoPath: "uses a disposable repo in test",
+    hostId: "belongs to the live checkout host",
   },
   slopcop: { botGhPath: "runs GitHub commands as the live review bot" },
   // Agent definitions hold commands, paths, and environment variables, which
@@ -708,7 +734,9 @@ function readState(name: string): State | null {
 function writeState(state: State): void {
   const { dir, state: path } = dirs(state.name);
   mkdirSync(dir, { recursive: true });
-  writeFileSync(path, `${JSON.stringify(state, null, 2)}\n`);
+  const temp = `${path}.${process.pid}.tmp`;
+  writeFileSync(temp, `${JSON.stringify(state, null, 2)}\n`);
+  renameSync(temp, path);
 }
 
 function instanceNames(): string[] {
@@ -786,7 +814,7 @@ export function startUnit(
     env: NodeJS.ProcessEnv;
     cwd: string;
     log: string;
-    maxSeconds: number;
+    maxSeconds?: number;
     /** How long systemd waits after TERM before it KILLs what is left. */
     stopSeconds?: number;
   },
@@ -802,7 +830,7 @@ export function startUnit(
     "--collect",
     "--quiet",
     `--working-directory=${options.cwd}`,
-    `--property=RuntimeMaxSec=${options.maxSeconds}`,
+    ...(options.maxSeconds ? [`--property=RuntimeMaxSec=${options.maxSeconds}`] : []),
     `--property=TimeoutStopSec=${options.stopSeconds ?? 15}`,
     `--property=StandardOutput=append:${options.log}`,
     `--property=StandardError=append:${options.log}`,
@@ -880,11 +908,10 @@ async function healthy(state: State): Promise<boolean> {
   }
 }
 
-async function launch(state: State, hours: number): Promise<State> {
+async function launch(state: State): Promise<State> {
   const { dir, data } = dirs(state.name);
   mkdirSync(data, { recursive: true });
-  const seconds = Math.round(hours * 3600);
-  const env = childEnv(prepareHome(state.name));
+  const env = serverEnv(prepareHome(state.name));
   const node = Bun.which("node", { PATH: env.PATH ?? "" });
   if (!node) throw new Error("node is not on PATH");
   startUnit(
@@ -901,12 +928,12 @@ async function launch(state: State, hours: number): Promise<State> {
       String(state.daemonPort),
       "--no-in-app-updates",
     ],
-    { env, cwd: dir, log: join(dir, "launcher.log"), maxSeconds: seconds },
+    { env, cwd: dir, log: join(dir, "launcher.log") },
   );
   const next: State = {
     ...state,
     startedAt: new Date().toISOString(),
-    expiresAt: new Date(Date.now() + seconds * 1000).toISOString(),
+    expiresAt: null,
   };
   writeState(next);
   for (let i = 0; i < 90; i++) {
@@ -931,6 +958,8 @@ export function syncSource(src: string, checkout = CHECKOUT): string[] {
     // Compare content, not size and mtime: an edit of the same length within
     // one second would otherwise not be copied.
     "--checksum",
+    // Switching worktrees changes mtimes even on identical source files.
+    "--no-times",
     "--itemize-changes",
     // Local credentials stay out of the copy at every depth. Sender-side only,
     // so `--delete` also removes any a previous version copied.
@@ -1005,18 +1034,63 @@ export function writePending(path: string, paths: string[]): void {
   renameSync(temp, path);
 }
 
+/** Quote a literal for a generated shell script. */
+const shellLiteral = (text: string) => "'" + text.replaceAll("'", "'\\''") + "'";
+
+/**
+ * Only gh looks up the active github.com credential. Its config, host keyring
+ * connection and token are never part of the service or install environment.
+ * Run the requested command against the test HOME, so gh config changes stay local.
+ */
+export function serverEnv(home: string, base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const env = childEnv(home, base);
+  const gh = Bun.which("gh", { PATH: env.PATH ?? "" });
+  if (!gh) throw new Error("gh is required for the shared GitHub login");
+  const config =
+    base.GH_CONFIG_DIR ?? join(base.XDG_CONFIG_HOME ?? join(homedir(), ".config"), "gh");
+  const bus = base.DBUS_SESSION_BUS_ADDRESS ?? `unix:path=/run/user/${process.getuid?.()}/bus`;
+  const bin = join(home, "bb-tools");
+  mkdirSync(bin, { recursive: true });
+  const script = [
+    "#!/bin/sh",
+    "set -eu",
+    "unset HTTP_PROXY HTTPS_PROXY http_proxy https_proxy ALL_PROXY all_proxy",
+    `gh=${shellLiteral(realpathSync(gh))}`,
+    `GH_TOKEN=$(GH_CONFIG_DIR=${shellLiteral(config)} DBUS_SESSION_BUS_ADDRESS=${shellLiteral(bus)} "$gh" auth token --hostname github.com </dev/null)`,
+    'test -n "$GH_TOKEN"',
+    "export GH_TOKEN GH_PROMPT_DISABLED=1 GH_NO_UPDATE_NOTIFIER=1",
+    'exec "$gh" "$@"',
+    "",
+  ].join("\n");
+  const helper = join(bin, "gh");
+  const temp = `${helper}.${process.pid}.tmp`;
+  writeFileSync(temp, script, { mode: 0o700 });
+  renameSync(temp, helper);
+  env.PATH = `${bin}:${env.PATH}`;
+  return env;
+}
+
 function writeWrapper(state: State): string {
   const path = join(dirs(state.name).dir, "bb");
   const lines = [
     "#!/usr/bin/env bash",
     `# The bb CLI routed to the ${state.name} test server. Written by scripts/test-instance.ts.`,
-    'for name in "${!BB_@}"; do case "$name" in BB_ACCOUNT_POOL_PARENT_URL|BB_ACCOUNT_POOL_PARENT_TOKEN|BB_TEST_*|BB_SKIP_*) ;; *) unset "$name" ;; esac; done',
+    "set -eu",
+    `dir=${shellLiteral(dirs(state.name).dir)}`,
+    'exec 9>>"$dir/transfer.lock"',
+    'flock -sn 9 || { echo "shared BB transfer in progress" >&2; exit 1; }',
+    `remaining=$(jq -e --arg id "\${BB_THREAD_ID:-}" 'select(.owner == $id and $id != "" and .serverPort == ${state.serverPort} and .daemonPort == ${state.daemonPort}) | ((.expiresAt | split(".")[0] + "Z" | fromdateiso8601) - now | ceil) | select(. > 0)' "$dir/state.json") || { echo "reserve the shared BB with up first" >&2; exit 1; }`,
+    'for name in "${!BB_@}"; do case "$name" in BB_TEST_*|BB_SKIP_*) ;; *) unset "$name" ;; esac; done',
+    'if [[ -n "${BB_TEST_AS_THREAD:-}" ]]; then export BB_THREAD_ID="$BB_TEST_AS_THREAD"; fi',
+    'if [[ -n "${BB_TEST_AS_PROJECT:-}" ]]; then export BB_PROJECT_ID="$BB_TEST_AS_PROJECT"; fi',
     `export BB_SERVER_URL=${serverUrl(state)} BB_HOST_DAEMON_PORT=${state.daemonPort}`,
-    `exec "${appPaths(state).cli}" "$@"`,
+    // A forgotten watcher must not keep the lock past the reservation.
+    `exec timeout --kill-after=5s "$remaining" ${shellLiteral(appPaths(state).cli)} "$@"`,
     "",
   ];
-  writeFileSync(path, lines.join("\n"));
-  chmodSync(path, 0o755);
+  const temp = `${path}.${process.pid}.tmp`;
+  writeFileSync(temp, lines.join("\n"), { mode: 0o700 });
+  renameSync(temp, path);
   return path;
 }
 
@@ -1063,25 +1137,116 @@ function siblingCheckouts(live: Plugin[]): string[] {
   return [...roots];
 }
 
-/** Same plugins enabled as live, loaded from the test-owned copy. Returns the ids just installed. */
-function mirrorPlugins(mirror: Mirror): Set<string> {
-  const { state, report } = mirror;
-  const live = liveRead<{ plugins: Plugin[] }>(["plugin", "list", "--json"]).plugins;
+/**
+ * The two live path plugins outside bb-plugins need their own source and
+ * dependencies. Copy only their runtime inputs, never live links, dist, caches,
+ * .env, package manager configuration or install scripts.
+ */
+export function copyRuntimePackage(source: string, dest: string, api = false): boolean {
+  mkdirSync(dest, { recursive: true });
+  const copy = run("rsync", [
+    "-rci",
+    "--delete",
+    "--exclude=.env*",
+    "--exclude=node_modules",
+    "--include=/src/***",
+    "--include=/assets/***",
+    "--include=/skills/***",
+    "--include=/instructions/***",
+    "--include=/*.ts",
+    "--exclude=*",
+    `${source}/`,
+    `${dest}/`,
+  ]);
+  if (!copy.ok) throw new Error("could not copy runtime source");
+  const pkg = z
+    .object({
+      dependencies: z.record(z.string(), z.string()).default({}),
+      devDependencies: z.record(z.string(), z.string()).default({}),
+    })
+    .passthrough()
+    .parse(JSON.parse(readFileSync(join(source, "package.json"), "utf8")));
+  const { devDependencies, scripts: _scripts, ...manifest } = pkg;
+  const sdk = devDependencies["@get-bb/plugin-sdk"];
+  if (sdk) manifest.dependencies["@get-bb/plugin-sdk"] = sdk;
+  // Game Studio builds against a sibling workspace. Install a local copy.
+  if (api) manifest.dependencies["@argus-labs/game-studio-api"] = "file:./api";
+  const file = join(dest, "package.json");
+  const json = JSON.stringify(manifest, null, 2) + "\n";
+  if (existsSync(file) && readFileSync(file, "utf8") === json)
+    // rsync also announces skipped symlinks on stdout. Only file transfers
+    // and deletions make the installed package stale.
+    return /^(?:>f|\*deleting )/m.test(copy.stdout);
+  writeFileSync(file, json);
+  return true;
+}
+
+function externalCopy(plugin: Plugin, state: State) {
+  const { external, home } = dirs(state.name);
+  const dest = join(external, plugin.id);
+  const game = plugin.id === "game-studio";
+  const pending = join(external, plugin.id + ".pending");
+  const retry = existsSync(pending);
+  writeFileSync(pending, "");
+  const changed = copyRuntimePackage(plugin.rootDir, dest, game);
+  const apiChanged =
+    game &&
+    copyRuntimePackage(
+      realpathSync(join(plugin.rootDir, "node_modules/@argus-labs/game-studio-api")),
+      join(dest, "api"),
+    );
+  if (changed || apiChanged || retry || !existsSync(join(dest, "node_modules"))) {
+    const install = run("bun", ["install", "--ignore-scripts", "--production", "--force"], {
+      cwd: dest,
+      env: childEnv(home),
+    });
+    if (!install.ok) throw new Error("runtime dependencies unavailable");
+  } else {
+    rmSync(pending);
+  }
+  return { dest, pending };
+}
+
+function prepareSources(mirror: Mirror, live: Plugin[]) {
+  const { state } = mirror;
   const isolated = new Map<string, string>();
+  const external = new Map<string, string>();
+  const rebuild = new Map<string, string>();
   for (const plugin of live.filter((entry) => entry.enabled)) {
     const config = liveRead<Partial<PluginConfig>>(["plugin", "config", plugin.id, "--json"]);
     if (!config.schema) continue;
     mirror.liveConfigs.set(plugin.id, { schema: config.schema, values: config.values ?? {} });
-    const key = defaultsToRealPath(config.schema);
-    if (!key) continue;
-    isolated.set(
-      plugin.id,
-      `its ${key} setting defaults to a real path; install it by hand only to test it, and point ${key} at a disposable copy before enabling it`,
-    );
+    // Dotfiles expands ~ in the isolated host HOME and only on request.
+    const schema = { ...config.schema };
+    if (plugin.id === "dotfiles" && schema.repoPath?.default === "~/git/dotfiles")
+      delete schema.repoPath;
+    const key = defaultsToRealPath(schema);
+    if (key) {
+      isolated.set(plugin.id, `its ${key} setting defaults to a real path`);
+      continue;
+    }
+    if (plugin.source.startsWith("path:") && ["game-studio", "afterbell"].includes(plugin.id)) {
+      try {
+        const { dest, pending } = externalCopy(plugin, state);
+        external.set(plugin.id, dest);
+        if (existsSync(pending)) rebuild.set(plugin.id, pending);
+      } catch {
+        isolated.set(plugin.id, "could not prepare an independent copy of its external package");
+      }
+    }
   }
+  return { external, rebuild, isolated };
+}
+
+/** Same plugins enabled as live, loaded from the test-owned copy. Returns the ids just installed. */
+function mirrorPlugins(mirror: Mirror): Set<string> {
+  const { state, report } = mirror;
+  const live = liveRead<{ plugins: Plugin[] }>(["plugin", "list", "--json"]).plugins;
+  const { external, rebuild, isolated } = prepareSources(mirror, live);
   const plan = planPlugins({
     live,
-    test: testPlugins(state),
+    test: testPlugins(state).filter((plugin) => !rebuild.has(plugin.id)),
+    external,
     checkout: CHECKOUT,
     src: dirs(state.name).src,
     isolated,
@@ -1090,15 +1255,21 @@ function mirrorPlugins(mirror: Mirror): Set<string> {
   });
   report.exceptions.push(...plan.exceptions);
   const installed = new Set<string>();
+  const owned = dirs(state.name);
   for (const action of plan.actions) {
     const install = action.kind === "install";
-    if (install) assertInstallSource(dirs(state.name).src, action.path);
+    if (install)
+      assertInstallSource(external.has(action.id) ? owned.external : owned.src, action.path);
     const args = install
       ? ["plugin", "install", "--yes", action.path]
       : ["plugin", action.kind, action.id];
     const result = testBb(state, args);
     (result.ok ? report.applied : report.failed).push(`${action.kind} ${action.id}`);
-    if (install && result.ok) installed.add(action.id);
+    if (install && result.ok) {
+      installed.add(action.id);
+      const pending = rebuild.get(action.id);
+      if (pending) rmSync(pending, { force: true });
+    }
   }
   return installed;
 }
@@ -1122,14 +1293,13 @@ function reloadChanged(
   const stale = (plugin: Plugin) =>
     plugin.enabled &&
     plugin.source.startsWith("path:") &&
+    plugin.rootDir.startsWith(src + sep) &&
     !installed.has(plugin.id) &&
     (touched.has("*") || touched.has(relative(src, plugin.rootDir)));
   for (const plugin of plugins.filter(stale)) {
     // bb rebuilds only when a source file is newer than the bundle. A restored
     // or deleted file is not, so drop the copy's bundle to force the build.
-    if (plugin.rootDir.startsWith(src + sep)) {
-      rmSync(join(plugin.rootDir, "dist"), { recursive: true, force: true });
-    }
+    rmSync(join(plugin.rootDir, "dist"), { recursive: true, force: true });
     // A reload whose rebuild failed still exits 0 and keeps serving the old bundle.
     const result = testBb(state, ["plugin", "reload", plugin.id]);
     const error = /rebuild failed[^\n]*(\n[^\n]*ERROR[^\n]*)?/.exec(
@@ -1157,6 +1327,8 @@ function mirrorSettings(mirror: Mirror, plugins: Plugin[], testSettings: Setting
   for (const plugin of plugins.filter((entry) => entry.enabled)) {
     const liveConfig = mirror.liveConfigs.get(plugin.id);
     if (!liveConfig) continue;
+    if (plugin.status === "needs-configuration")
+      report.exceptions.push(`plugin ${plugin.id}: needs configuration on the test server`);
     const config = testJson<Partial<PluginConfig>>(state, [
       "plugin",
       "config",
@@ -1164,6 +1336,20 @@ function mirrorSettings(mirror: Mirror, plugins: Plugin[], testSettings: Setting
       "--json",
     ]);
     const test = { schema: config.schema ?? {}, values: config.values ?? {} };
+    if (plugin.id === "dotfiles") {
+      if (test.values.hostId)
+        applyWrites(mirror, [
+          { args: ["plugin", "config", "dotfiles", "unset", "hostId"], label: "dotfiles.hostId" },
+        ]);
+      const path = join(dirs(state.name).home, "git", "dotfiles");
+      if (test.values.repoPath !== path)
+        applyWrites(mirror, [
+          {
+            args: ["plugin", "config", "dotfiles", "set", "repoPath", path],
+            label: "dotfiles.repoPath",
+          },
+        ]);
+    }
     const planned = planPluginConfig(plugin.id, liveConfig, test);
     applyWrites(mirror, planned.writes);
     report.exceptions.push(...planned.exceptions);
@@ -1199,7 +1385,7 @@ function readLive(): { version: string; settings: Settings } {
 function print(state: State, report: Report, wrapper: string): void {
   const lines = [
     `test instance ${state.name}`,
-    `  server   ${serverUrl(state)}  (bb ${state.version}, stops ${state.expiresAt})`,
+    `  server   ${serverUrl(state)}  (bb ${state.version}, reserved by ${state.owner} until ${state.expiresAt})`,
     `  cli      ${wrapper}`,
     `  source   ${dirs(state.name).src}`,
     `  reloaded ${report.reloaded.join(" ") || "nothing"}`,
@@ -1231,15 +1417,79 @@ export function refuseReuse(
   return null;
 }
 
-async function up(name: string, hours: number, launchIfStopped: boolean): Promise<number> {
+/** Refuse a conflicting checkout even if both commands came from the same thread. */
+export function assertReservation(
+  state: Pick<State, "owner" | "checkout" | "expiresAt">,
+  thread: string,
+  checkout: string,
+  command: "up" | "sync" | "release",
+  now = Date.now(),
+): void {
+  if (!/^thr_\w+$/.test(thread)) throw new Error("run from a BB thread with BB_THREAD_ID set");
+  const mine = state.owner === thread && state.checkout === checkout;
+  const expired = state.expiresAt !== null && Date.parse(state.expiresAt) <= now;
+  if (state.owner && !mine && !(command === "up" && expired)) {
+    throw new Error(
+      `shared BB reserved by ${state.owner} in ${state.checkout} until ${state.expiresAt}; coordinate with the bb Captain`,
+    );
+  }
+  if (command === "sync" && (!mine || expired)) {
+    throw new Error("reserve the shared BB with up first");
+  }
+}
+
+/** The lock file stays in place. Closing the last fd (including on a crash) releases it. */
+export async function withTransferLock<T>(dir: string, work: () => Promise<T>): Promise<T> {
+  mkdirSync(dir, { recursive: true });
+  const fd = openSync(join(dir, "transfer.lock"), "a");
+  try {
+    const lock = spawnSync("flock", ["-xn", "3"], { stdio: ["ignore", "ignore", "inherit", fd] });
+    if (lock.status !== 0)
+      throw new Error(
+        "shared BB busy with a transfer or CLI call; check status and close your watcher",
+      );
+    return await work();
+  } finally {
+    closeSync(fd);
+  }
+}
+
+async function transfer(command: "up" | "sync" | "release", hours: number): Promise<number> {
+  const name = SHARED;
+  const thread = process.env.BB_THREAD_ID ?? "";
+  const state = readState(name);
+  if (state && (state.name !== name || state.layout !== LAYOUT))
+    throw new Error(legacyNotice(name));
+  assertReservation(
+    state ?? { owner: null, checkout: "", expiresAt: null },
+    thread,
+    CHECKOUT,
+    command,
+  );
+  if (command === "release") {
+    if (state?.owner) writeState({ ...state, owner: null, expiresAt: null });
+    console.log("shared BB available");
+    return 0;
+  }
+  return up(state, thread, hours, command === "up");
+}
+
+function assertCheckout() {
+  if (CHECKOUT === launcherRepo) return;
+  const repo = gitCheckout(CHECKOUT);
+  if (!repo || repo.root !== CHECKOUT || repo.common !== gitCheckout(launcherRepo)?.common)
+    throw new Error("run from the bb-plugins checkout root under test");
+}
+
+async function up(state: State | null, thread: string, hours: number, launchIfStopped: boolean) {
+  const name = SHARED;
+  assertCheckout();
   const live = readLive();
-  assertOwnedLayout(name);
-  let state = readState(name);
   if (!state) {
     if (!launchIfStopped) throw new Error(`no instance ${name}; run \`up\` first`);
     state = {
       name,
-      owner: process.env.BB_THREAD_ID ?? null,
+      owner: null,
       ...(await pickPorts(name)),
       startedAt: null,
       expiresAt: null,
@@ -1250,6 +1500,13 @@ async function up(name: string, hours: number, launchIfStopped: boolean): Promis
     };
     writeState(state);
   }
+  if (state.live.dataDir !== live.settings.dataDir)
+    throw new Error("shared BB belongs to a different live instance");
+  state = {
+    ...state,
+    checkout: CHECKOUT,
+    live: { serverUrl: live.settings.serverUrl, dataDir: live.settings.dataDir },
+  };
   assertSeparate(state, live.settings.hostDaemonPort);
   const owned = dirs(name);
   let running = unitActive(unitName(name)) && (await healthy(state));
@@ -1272,17 +1529,29 @@ async function up(name: string, hours: number, launchIfStopped: boolean): Promis
   writePending(owned.pending, pending);
   assertWorkspaceInside(owned.src);
   installDependencies(name, pending);
-  if (!running) {
+  if (running) {
+    // Refresh the gh helper after an upgrade without restarting the daemon.
+    serverEnv(prepareHome(name));
+  } else {
     stop(state);
     if (state.version !== live.version) state = { ...state, version: live.version };
     if (!(await portFree(state.serverPort)) || !(await portFree(state.daemonPort))) {
       state = { ...state, ...(await pickPorts(name)) };
     }
-    state = await launch(state, hours);
+    state = await launch(state);
   }
   const report = mirror(state, pending);
   if (!report.reloadFailed) writePending(owned.pending, []);
-  print(state, report, writeWrapper(state));
+  const wrapper = writeWrapper(state);
+  if (!report.failed.length) {
+    state = {
+      ...state,
+      owner: thread,
+      expiresAt: new Date(Date.now() + hours * 3600000).toISOString(),
+    };
+    writeState(state);
+  }
+  print(state, report, wrapper);
   return report.failed.length ? 1 : 0;
 }
 
@@ -1296,23 +1565,31 @@ function remove(state: State): void {
 }
 
 function status(): number {
-  const names = instanceNames();
-  if (!names.length) console.log(`no test instances under ${ROOT}`);
-  for (const name of names) {
-    const state = readState(name)!;
-    const unit = unitName(name);
-    const unitState = unitStatus(unit);
-    const memory = Number(systemctl(["show", "-p", "MemoryCurrent", "--value", unit]).stdout);
-    const running =
-      state.layout !== LAYOUT
-        ? "older launcher: data kept; stop it yourself (`down` explains)"
-        : !unitState
-          ? "unknown: systemd did not answer"
-          : stopped(unitState)
-            ? "stopped"
-            : `running ${unit}, ${Math.round((memory || 0) / 2 ** 20)} MB, stops ${state.expiresAt}`;
-    console.log(`${name}  ${serverUrl(state)}  owner ${state.owner ?? "none"}  ${running}`);
+  const name = SHARED;
+  const state = readState(name);
+  if (!state) {
+    console.log("no shared BB yet");
+    return 0;
   }
+  const unit = unitName(name);
+  const unitState = unitStatus(unit);
+  const memory = Number(systemctl(["show", "-p", "MemoryCurrent", "--value", unit]).stdout);
+  const running =
+    state.layout !== LAYOUT
+      ? "older launcher: data kept; stop it yourself (`down` explains)"
+      : !unitState
+        ? "unknown: systemd did not answer"
+        : stopped(unitState)
+          ? "stopped"
+          : `running ${unit}, ${Math.round((memory || 0) / 2 ** 20)} MB`;
+  const holder = state.owner
+    ? `${state.owner} in ${state.checkout} until ${state.expiresAt}`
+    : "none";
+  const expired = state.expiresAt && Date.parse(state.expiresAt) <= Date.now();
+  const busy = !run("flock", ["-xn", join(dirs(name).dir, "transfer.lock"), "true"]).ok;
+  console.log(
+    `${name}  ${serverUrl(state)}  owner ${holder}${expired ? " (expired)" : ""}  ${running}${busy ? "  transfer or CLI busy" : ""}`,
+  );
   return 0;
 }
 
@@ -1321,7 +1598,7 @@ function gc(): number {
   for (const name of instanceNames()) {
     const state = readState(name)!;
     // An older layout is never collected: it may still run outside any unit.
-    if (state.layout !== LAYOUT) continue;
+    if (name === SHARED || state.layout !== LAYOUT) continue;
     const status = unitStatus(unitName(name));
     if (!status || !stopped(status) || !state.owner) continue;
     let archived = false;
@@ -1350,22 +1627,21 @@ function gc(): number {
 
 export function parseArgs(argv: string[]): { command: string; name: string; hours: number } {
   const [command = "", ...rest] = argv;
-  let name = process.env.BB_THREAD_ID ?? "";
-  let hours = 4;
+  let name = SHARED;
+  let hours = 1;
   for (let i = 0; i < rest.length; i++) {
     if (rest[i] === "--name") name = rest[++i] ?? "";
     else if (rest[i] === "--hours") hours = Number(rest[++i]);
     else throw new Error(`unknown argument ${rest[i]}`);
   }
-  if (!["up", "sync", "status", "down", "gc"].includes(command)) {
-    throw new Error(
-      "usage: bun scripts/test-instance.ts up|sync|status|down|gc [--name <name>] [--hours <n>]",
-    );
+  if (!["up", "sync", "release", "status", "down", "gc"].includes(command)) {
+    throw new Error("usage: bun scripts/test-instance.ts up|sync|release|status [--hours <n>]");
   }
-  if (["up", "sync", "down"].includes(command) && !/^[\w-]+$/.test(name)) {
-    throw new Error("pass --name <name> (letters, digits, - and _) when BB_THREAD_ID is not set");
-  }
-  if (!(hours > 0 && hours <= 24)) throw new Error("--hours takes a number up to 24");
+  if (!/^[\w-]+$/.test(name)) throw new Error("invalid instance name");
+  if (command === "down" && name === SHARED)
+    throw new Error("use release to leave the shared BB running");
+  if (command !== "down" && name !== SHARED) throw new Error("only the shared BB can be reserved");
+  if (!(hours >= 1 / 60 && hours <= 24)) throw new Error("--hours takes 1 minute to 24 hours");
   return { command, name, hours };
 }
 
@@ -1393,7 +1669,10 @@ export async function main(argv: string[]): Promise<number> {
     console.log(`removed ${name}`);
     return 0;
   }
-  return up(name, hours, command === "up");
+  if (command !== "up" && command !== "sync" && command !== "release")
+    throw new Error("unknown command");
+  assertOwnedLayout(name);
+  return withTransferLock(dirs(name).dir, () => transfer(command, hours));
 }
 
 if (import.meta.main) {
