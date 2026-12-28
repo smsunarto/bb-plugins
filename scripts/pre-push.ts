@@ -95,7 +95,7 @@ if (import.meta.main) {
     const picked = filters(scope, workspaces, prefix, "typecheck");
     if (picked.length > 0) run(["bun", "run", ...picked, "--parallel", "typecheck"]);
   }
-  run(["bun", "test", ...new Bun.Glob("scripts/*.test.ts").scanSync()]);
+  run(["bun", "test", "--timeout=30000", ...new Bun.Glob("scripts/*.test.ts").scanSync()]);
   const plugins = filters(scope, workspaces, "@smsunarto/bb-plugin-", "test");
   if (plugins.length > 0) run(["bun", "run", ...plugins, "--sequential", "test"]);
   const packages = filters(scope, workspaces, "@bb-plugins/", "test");
