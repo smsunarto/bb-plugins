@@ -676,13 +676,6 @@ export const captainContract = defineRpcContract({
     input: adoptInputSchema,
     output: adoptResultSchema,
   },
-  icons: {
-    experimental_description:
-      "Read the sidebar icon of each thread id: a live Captain's default glyph, bb icon name, or image data URL; null for any other thread.",
-    input: keysInput,
-    output: z.record(z.string(), captainIconSchema.nullable()),
-    keyTags: (captainId) => [iconTag(captainId)],
-  },
   captainIcons: {
     input: noInput,
     output: z
@@ -752,10 +745,10 @@ export const captainContract = defineRpcContract({
       .strict(),
     output: saveRoutineResultSchema,
   },
-  /** Set a Captain's sidebar icon, as `bb captain icon` does; null goes back to the default. */
+  /** Set a Captain's icon, as `bb captain icon` does; null goes back to the default. */
   setIcon: {
     experimental_description:
-      "Set a live Captain's sidebar icon to a bb icon name or an image data URL; null restores the default Captain glyph.",
+      "Set a live Captain's icon, shown in its crew threads' Back to link, to a bb icon name or an image data URL; null restores the default Captain glyph.",
     input: z.object({ captainId: threadId, icon: iconChoiceSchema }).strict(),
     output: captainIconSchema,
   },

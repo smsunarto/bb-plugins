@@ -49,7 +49,7 @@ import { StaleRoutine } from "./routines.ts";
 import { recordRecovery, maintenanceStatus, type Policy } from "./maintenance.ts";
 import { tasksFor } from "./tasks-client.ts";
 import { startCaptain } from "./commands/new.ts";
-import { captainIcons, setCaptainIcon } from "./icon.ts";
+import { setCaptainIcon } from "./icon.ts";
 import {
   captainActiveTasks,
   captainTasks,
@@ -253,7 +253,6 @@ function settingsHandlers(deps: CommandDeps, live: LiveCaptain) {
     homeProjects: () => ({
       projectIds: [...new Set(deps.store.liveCaptainIdentities().map((c) => c.homeProjectId))],
     }),
-    icons: ({ keys }) => captainIcons(deps, keys),
     captainIcons: () => ({
       captains: deps.store.liveCaptainIdentities().map(({ threadId, name }) => ({
         threadId,

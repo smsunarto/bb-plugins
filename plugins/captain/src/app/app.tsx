@@ -42,7 +42,7 @@ export default definePluginApp((app) => {
   app.slots.settingsSection({
     id: "captain-icons",
     title: "Captain icons",
-    description: "The icon or picture each Captain shows in the sidebar.",
+    description: "The icon or picture each Captain shows in its crew threads' “Back to” link.",
     component: CaptainIconSettings,
   });
   // Captain ↔ Crew orientation and quick switching directly under the thread header.

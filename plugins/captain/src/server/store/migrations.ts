@@ -124,7 +124,7 @@ export const MIGRATIONS: readonly string[] = [
     fingerprint TEXT NOT NULL,
     served_at INTEGER NOT NULL
   )`,
-  // A Captain's sidebar icon, set by `bb captain icon` or Captain settings: a
+  // A Captain's icon, set by `bb captain icon` or Captain settings: a
   // bb icon name, or an image as a data URL. No row means the default glyph.
   `CREATE TABLE captain_icons (
     thread_id TEXT PRIMARY KEY CHECK (thread_id GLOB 'thr_*'),

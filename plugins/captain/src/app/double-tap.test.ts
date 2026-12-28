@@ -71,7 +71,7 @@ const ROWS = ["ask:a1", "ask:a2", "ask:a3", "ask:a4"];
  */
 describe.each([
   { width: 360, low: 480, end: 0.75 },
-  { width: 512, low: 360, end: 0.898 },
+  { width: 512, low: 384, end: 0.898 },
   { width: 728, low: 400, end: 0.929 },
 ])("in a banner $width px wide", ({ width, low, end }) => {
   /** The banner over a composer, as bb places it: a taller one grows upward until it has to scroll. */
