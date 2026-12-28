@@ -57,8 +57,7 @@ export const ComposerPermissionControl = memo(function ComposerPermissionControl
   const composer = usePickerComposer();
   const editable = hasEditablePickers(composer);
   const routing = useCatalogRouting(composer, editable);
-  const providerId = composer.selection?.providerId ?? null;
-  const value = composer.selection?.permissionMode ?? null;
+  const { providerId = null, permissionMode: value = null } = composer.selection ?? {};
   const info = usePermissionInfo(editable ? routing : null, providerId);
   const options = info && offeredModes(info);
   const controlRef = useRef<HTMLSpanElement>(null);
