@@ -91,7 +91,7 @@ export function createKeepFresh(deps: {
   connected: (hostId: string) => Effect.Effect<boolean>;
   /** Ask which accounts are signed in, on the server and each connected host with a checkout. */
   probe: Effect.Effect<unknown, unknown>;
-  /** The same of the hosts that were disconnected when last to be asked; asks bb, never one still away. */
+  /** The same of the hosts that were away or failed when last asked; one still away is asked nothing. */
   probeAway: Effect.Effect<unknown, unknown>;
   /** Forget the machines bb removed, when they are due a look. */
   prune: Effect.Effect<unknown, unknown>;
@@ -163,14 +163,9 @@ export function createKeepFresh(deps: {
   };
 
   let probedAt = Number.NEGATIVE_INFINITY;
-  let awayAt = Number.NEGATIVE_INFINITY;
   const probeWhenDue = Effect.gen(function* () {
     const wait = deps.accounts().length > 0 ? PROBE_MS : PROBE_EMPTY_MS;
-    if (now() - probedAt < wait) {
-      if (now() - awayAt < OFFLINE_MS) return;
-      awayAt = now();
-      return yield* logged("Asking a machine that was away who is signed in", deps.probeAway);
-    }
+    if (now() - probedAt < wait) return;
     probedAt = now();
     yield* logged("Asking which GitHub accounts are signed in", deps.probe);
   });
@@ -198,6 +193,14 @@ export function createKeepFresh(deps: {
         );
       }),
     );
+
+  /** On its own, so a machine that is slow to answer holds up no account's read. */
+  const awayLoop = Effect.forever(
+    Effect.andThen(
+      Effect.sleep(OFFLINE_MS),
+      logged("Asking a machine that was away who is signed in", deps.probeAway),
+    ),
+  );
 
   const accountLoop = loop<Account>({
     before: probeWhenDue,
@@ -269,7 +272,10 @@ export function createKeepFresh(deps: {
     /** The service: runs until the plugin stops it. */
     run: Effect.suspend(() => {
       startedAt = now();
-      return Effect.all([accountLoop, hostLoops], { concurrency: "unbounded", discard: true });
+      return Effect.all([accountLoop, awayLoop, hostLoops], {
+        concurrency: "unbounded",
+        discard: true,
+      });
     }),
     /** While a Review page is open. */
     watchPage: Effect.acquireUseRelease(

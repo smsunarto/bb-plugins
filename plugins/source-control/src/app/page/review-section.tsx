@@ -462,6 +462,7 @@ function ForgeComments({
   slopCopUnread: boolean;
 }) {
   const unread = pr.state === "unread" || (pr.state === "read" && forge.at === null);
+  if (pr.retrying && forge.at === null) return <ReviewUnread error={null} refetch={pr.retry} />;
   if (forge.problem && pr.state !== "unread")
     return forge.at === null ? (
       <ReviewUnread error={describeProblem(forge.problem)} refetch={pr.retry} />

@@ -582,7 +582,7 @@ function ChecksSection({
     body = <RailNote message="Checks run once the branch has a pull request." />;
   else if (facet?.read)
     body = value ? <CheckList changeKey={changeKey} value={value} problem={facet.problem} /> : null;
-  else if (pr.state !== "unread" && (facet?.problem || query.error))
+  else if (pr.state !== "unread" && !pr.retrying && (facet?.problem || query.error))
     body = (
       <div className="flex min-w-0 flex-col gap-2">
         <RailNote

@@ -21,6 +21,7 @@ import type { ForgeAccount, HostFailure } from "../contract/host.ts";
 import { runReviewRead, type ReviewAnswer, type ReviewRead } from "../forge/review.ts";
 import { CONNECTED_LOOKUP_MS, FORGE_DEADLINE_MS } from "../core/deadlines.ts";
 import type { Repo } from "../core/ids.ts";
+import type { PageSources } from "../core/review.ts";
 import { pauseEnd } from "../core/watch.ts";
 import { mergeAt, type MergeWrite } from "../forge/merge.ts";
 import {
@@ -146,15 +147,27 @@ function noImage(
 
 /** Where a call runs and as whom. `hostId` null: the bb server. */
 type Access = { hostId: string | null; site: string; account: { login: string; active: boolean } };
-type Probe = { accounts: string[]; at: number; ok: boolean; ttlMs: number };
+type Probe = {
+  accounts: string[];
+  at: number;
+  ok: boolean;
+  /** Why the read failed. Null once it answered, "no gh there" included. */
+  failure: string | null;
+  ttlMs: number;
+};
 /** What a host that cannot be asked answers. */
-const AWAY: Probe = { accounts: [], at: 0, ok: false, ttlMs: 0 };
+const AWAY: Probe = { accounts: [], at: 0, ok: false, failure: null, ttlMs: 0 };
+/** Why a sign-in read failed; null where there is no gh, which answers it: nobody is signed in. */
+const failureOf = ({ code, message }: { code: string; message: string }) =>
+  code === "gh-missing" ? null : message;
 type ProbeSource = { accesses: Access[]; probeFailed: boolean };
 /** A machine a forge read can run on: a checkout's host, with or without the checkout. */
 export type ForgeHost = { hostId: string; hostName: string };
 type Placement = ForgeHost;
 /** A signed-in account and the site it is signed in on. */
 export type SiteAccount = { login: string; active: boolean; hostId: string | null; site: string };
+
+type AccountFailure = PageSources["accountFailures"][number];
 
 type ForgeSitesDeps = {
   serverExec: Exec;
@@ -349,8 +362,8 @@ function createAccountProbes(deps: ForgeSitesDeps) {
   const hostInflight = new Map<string, Promise<Probe>>();
   /** The sites that were asked and answered, failed or were away; null for the server. */
   const asked = new Set<string | null>();
-  /** The hosts bb had disconnected when they were last to be asked. */
-  const away = new Set<string>();
+  /** The hosts to ask again soon, and why their last read failed: null for one bb had disconnected. */
+  const askAgain = new Map<string, string | null>();
 
   const fresh = (probe: Probe | null | undefined): probe is Probe =>
     !!probe && deps.now() - probe.at < probe.ttlMs;
@@ -370,9 +383,11 @@ function createAccountProbes(deps: ForgeSitesDeps) {
         accounts,
         at: deps.now(),
         ok: true,
+        failure: null,
         ttlMs: accounts.length > 0 ? PROBE_TTL_MS : NEGATIVE_PROBE_TTL_MS,
       }))
-      .catch((): Probe => ({
+      .catch((error: unknown): Probe => ({
+        failure: error instanceof GhError ? failureOf(error) : "GitHub CLI did not answer.",
         // Retain last-known accounts briefly across transient failures rather than poisoning to [].
         accounts: prior && prior.accounts.length > 0 ? prior.accounts : [],
         at: deps.now(),
@@ -406,6 +421,7 @@ function createAccountProbes(deps: ForgeSitesDeps) {
               accounts,
               at: deps.now(),
               ok: true,
+              failure: null,
               ttlMs: accounts.length > 0 ? PROBE_TTL_MS : NEGATIVE_PROBE_TTL_MS,
             },
           };
@@ -416,15 +432,18 @@ function createAccountProbes(deps: ForgeSitesDeps) {
             accounts: prior && prior.accounts.length > 0 ? prior.accounts : [],
             at: deps.now(),
             ok: false,
+            failure: failureOf(answer.error),
             ttlMs: NEGATIVE_PROBE_TTL_MS,
           },
         };
       })
       // An unreachable host's answer is not cached: ask again on the next read once it reconnects.
-      .catch(() => ({ cache: false, probe: AWAY }))
+      .catch(() => ({ cache: false, probe: { ...AWAY, failure: "It did not answer." } }))
       .then(({ probe, cache }) => {
         if (hostInflight.get(hostId) === work) {
           if (cache) hosts.set(hostId, probe);
+          if (probe.failure === null) askAgain.delete(hostId);
+          else askAgain.set(hostId, probe.failure);
           hostInflight.delete(hostId);
         }
         asked.add(hostId);
@@ -448,11 +467,12 @@ function createAccountProbes(deps: ForgeSitesDeps) {
       );
       if (!connected) {
         asked.add(hostId);
-        away.add(hostId);
+        askAgain.set(hostId, null);
         return AWAY;
       }
-      away.delete(hostId);
-      return fresh(known) ? known : yield* joinPromise(probeHost(hostId));
+      if (!fresh(known)) return yield* joinPromise(probeHost(hostId));
+      if (known.failure === null) askAgain.delete(hostId);
+      return known;
     });
 
   const serverSource: Effect.Effect<ProbeSource> = serverProbe.pipe(
@@ -526,25 +546,43 @@ function createAccountProbes(deps: ForgeSitesDeps) {
     !asked.has(null) || placements.some((each) => !asked.has(each.hostId));
 
   /** Refresh stale server and host probes in the background; `answered` runs after each one. */
-  const probeSites = (placements: readonly Placement[], answered: Effect.Effect<void>) =>
-    Effect.suspend(() => {
-      const staleHosts = uniqueHosts(placements).filter((each) => !fresh(hosts.get(each.hostId)));
-      return Effect.all(
-        [
-          fresh(server) ? Effect.void : Effect.andThen(serverProbe, answered),
-          Effect.forEach(staleHosts, (each) => Effect.andThen(hostProbe(each.hostId), answered), {
-            concurrency: 3,
-            discard: true,
-          }),
-        ],
-        { concurrency: "unbounded", discard: true },
-      );
-    });
+  const probeSites = (placements: readonly Placement[], answered: Effect.Effect<void>) => {
+    const staleHosts = uniqueHosts(placements).filter((each) => !fresh(hosts.get(each.hostId)));
+    return Effect.all(
+      [
+        fresh(server) ? Effect.void : Effect.andThen(serverProbe, answered),
+        Effect.forEach(staleHosts, (each) => Effect.andThen(hostProbe(each.hostId), answered), {
+          concurrency: 3,
+          discard: true,
+        }),
+      ],
+      { concurrency: "unbounded", discard: true },
+    );
+  };
 
-  /** The hosts that were away when last to be asked, looked at again; one still away is asked nothing. */
+  /** The sites whose last read failed with no account known: `cachedAccounts` is then no full answer. */
+  const accountFailures = (placements: readonly Placement[]): AccountFailure[] => {
+    const failed: AccountFailure[] = [];
+    const sites = [{ hostId: null, hostName: SERVER_SITE_NAME }, ...uniqueHosts(placements)];
+    for (const { hostId, hostName: name } of sites) {
+      const known = hostId === null ? server : hosts.get(hostId);
+      const detail = hostId === null ? server?.failure : askAgain.get(hostId);
+      if (detail && !known?.accounts.length)
+        failed.push({ hostId, name, problem: { kind: "unavailable", detail } });
+    }
+    return failed;
+  };
+
+  /** Asks every site whose last read failed again now, however lately that was. */
+  const retryFailed = (placements: readonly Placement[], answered: Effect.Effect<void>) => {
+    for (const probe of [server, ...hosts.values()]) if (probe?.failure) probe.ttlMs = 0;
+    return probeSites(placements, answered);
+  };
+
+  /** The hosts that were away or failed when last asked, looked at again; one still away is asked nothing. */
   const probeAway = (placements: readonly Placement[], answered: Effect.Effect<void>) =>
     Effect.forEach(
-      uniqueHosts(placements).filter((each) => away.has(each.hostId)),
+      uniqueHosts(placements).filter((each) => askAgain.has(each.hostId)),
       (each) => Effect.andThen(hostProbe(each.hostId), answered),
       { concurrency: 3, discard: true },
     );
@@ -560,6 +598,8 @@ function createAccountProbes(deps: ForgeSitesDeps) {
     probeSites,
     probeAway,
     accountsPending,
+    accountFailures,
+    retryFailed,
     /** Whether the host answered its account probe cleanly lately; an unreachable one has not. */
     answered: (hostId: string) => {
       const known = hosts.get(hostId);
@@ -712,6 +752,8 @@ export function createForgeSites(deps: ForgeSitesDeps) {
     probeSites,
     probeAway,
     accountsPending,
+    accountFailures,
+    retryFailed,
   } = probes;
 
   /** The account that read the repository: every write on it runs as that one, never another. */
@@ -1099,6 +1141,8 @@ export function createForgeSites(deps: ForgeSitesDeps) {
     probeSites,
     probeAway,
     accountsPending,
+    accountFailures,
+    retryFailed,
     inbox,
     repoRead,
     imageRead,

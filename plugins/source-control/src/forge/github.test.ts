@@ -4,6 +4,7 @@ import { runResult } from "./exec-gh.ts";
 import {
   accountExec,
   GhError,
+  readAccounts,
   graphql,
   graphqlError,
   readPullRequest,
@@ -13,6 +14,16 @@ import { mergeAt, readMergePolicy } from "./merge.ts";
 import { readLanded, readWatch } from "./watch.ts";
 
 const repo = { owner: "acme", name: "api" };
+
+test("an account gh could not check is a failed read; one it refused is signed out", async () => {
+  const status = (line: string) => async () => ({
+    code: 1,
+    stdout: "",
+    stderr: `github.com\n  X ${line} github.com account mira (keyring)\n`,
+  });
+  await expect(readAccounts(status("Timeout trying to log in to"))).rejects.toThrow("timed out");
+  expect(await readAccounts(status("Failed to log in to"))).toEqual([]);
+});
 const node = (number: number, state: "OPEN" | "MERGED", headRefName = "feature") => ({
   number,
   url: `https://github.com/acme/api/pull/${number}`,

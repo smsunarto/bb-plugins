@@ -11,7 +11,7 @@ import {
   experimental_useRpcQuery as useRpcQuery,
 } from "@get-bb/plugin-sdk/app";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import type { Problem } from "../../core/change.ts";
+import { describeProblem, type Problem } from "../../core/change.ts";
 import type { ChangeKey } from "../../core/ids.ts";
 import {
   filterOf,
@@ -124,7 +124,8 @@ export type SourceStatus =
 
 export type SourceState = {
   id: string;
-  kind: "host" | "account";
+  /** `accounts`: a place whose read of who is signed in failed, so its accounts are unknown. */
+  kind: "host" | "account" | "accounts";
   name: string;
   status: SourceStatus;
   /** The source's own problem: an account's read, or a host bb reports disconnected. */
@@ -175,9 +176,13 @@ export type ChangeSources = {
   rowSets: readonly (readonly ChangeRow[])[];
   /** Hosts and accounts whose Retry is still reading. */
   retrying: ReadonlySet<string>;
-  refetchHost(hostId: string): void;
-  refetchAccount(login: string): void;
+  /** The source's Retry: the server reads it again, then its rows are read. */
+  refetch(state: SourceState): void;
 };
+
+/** What the reader is told of an `accounts` source, and why. */
+export const accountsTrouble = ({ name, problem }: SourceState) =>
+  `Couldn’t read ${name}.${problem ? ` ${describeProblem(problem)}` : ""}`;
 
 const NO_STATES: readonly SourceState[] = [];
 const NO_ROW_SETS: readonly (readonly ChangeRow[])[] = [];
@@ -242,16 +247,26 @@ function useFirstRows(asked: boolean, waiting: boolean): boolean {
 }
 
 /**
- * The sources as last settled, while a server that just restarted asks again
- * who is signed in: rows on screen stay there meanwhile.
+ * Keeps the accounts last listed while a server that just restarted asks
+ * again who is signed in, and while a place cannot say: rows on screen stay.
  */
 class SettledSources {
   private settled: PageSources | undefined;
 
   current(next: PageSources | undefined): PageSources | undefined {
-    if (next?.accountsPending && this.settled) return { ...this.settled, hosts: next.hosts };
-    if (next && !next.accountsPending) this.settled = next;
-    return next;
+    if (!next) return next;
+    const partial = next.accountsPending || next.accountFailures.length > 0;
+    const kept = (partial && this.settled?.accounts) || [];
+    const all = {
+      ...next,
+      accounts: [
+        ...kept,
+        ...next.accounts.filter(({ login }) => !kept.some((each) => each.login === login)),
+      ],
+      accountsPending: next.accountsPending && !this.settled,
+    };
+    if (!next.accountsPending) this.settled = all;
+    return all;
   }
 }
 
@@ -279,6 +294,7 @@ export function useChangeSources(): ChangeSources {
   const sources = useSettledSources(page.data);
   const accounts = sources?.accounts;
   const hosts = sources?.hosts;
+  const failures = sources?.accountFailures;
   const logins = useMemo(() => {
     const all = (accounts ?? []).map((account) => account.login);
     // A chosen account that is gone falls back to all of them.
@@ -314,6 +330,17 @@ export function useChangeSources(): ChangeSources {
     const accountFailure = readFailure(inbox.error);
     const hostFailure = readFailure(local.error);
     return [
+      ...(failures ?? [])
+        .filter((each) => each.hostId === null || !stopped.has(each.hostId))
+        .map((each) => ({
+          id: `accounts:${each.hostId ?? ""}`,
+          kind: "accounts" as const,
+          name: `GitHub accounts on ${each.name}`,
+          status: "failed" as const,
+          problem: each.problem,
+          checkouts: NO_CHECKOUTS,
+          at: null,
+        })),
       ...logins.map((login) => {
         const source = inbox.data?.[login];
         const problem = source?.problem ?? accountFailure;
@@ -341,14 +368,15 @@ export function useChangeSources(): ChangeSources {
         };
       }),
     ];
-  }, [logins, hostIds, hosts, inbox.data, local.data, inbox.error, local.error]);
+  }, [failures, stopped, logins, hostIds, hosts, inbox.data, local.data, inbox.error, local.error]);
   const stoppedList = useMemo(
     () => (hosts ?? []).filter((host) => stopped.has(host.hostId)),
     [hosts, stopped],
   );
   const retryHost = useRpcMutation({ contract: sourceControlContract, method: "retryHost" });
   const retryAccount = useRpcMutation({ contract: sourceControlContract, method: "retryAccount" });
-  const current = { local, inbox, retryHost, retryAccount };
+  const retrySignIns = useRpcMutation({ contract: sourceControlContract, method: "retrySignIns" });
+  const current = { page, local, inbox, retryHost, retryAccount, retrySignIns };
   const latest = useRef(current);
   useLayoutEffect(() => {
     latest.current = current;
@@ -358,20 +386,28 @@ export function useChangeSources(): ChangeSources {
     const ids = [
       ...retryHost.pendingInputs.map((input) => input.hostId),
       ...retryAccount.pendingInputs.map((input) => input.login),
+      ...(retrySignIns.isPending
+        ? states.flatMap((state) => (state.kind === "accounts" ? [state.id] : []))
+        : []),
     ];
     return ids.length === 0 ? NO_HOSTS : new Set(ids);
-  }, [retryHost.pendingInputs, retryAccount.pendingInputs]);
+  }, [retryHost.pendingInputs, retryAccount.pendingInputs, retrySignIns.isPending, states]);
   const refetch = useMemo(() => {
     // Retry has the server read the source again, then reads its rows; a failed call to bb itself only the rows.
     const again = async (query: "local" | "inbox", id: string, retry: () => Promise<unknown>) => {
       if (!latest.current[query].error) await retry().catch(() => undefined);
       void latest.current[query].refetchKeys([id]);
     };
-    return {
-      refetchHost: (hostId: string) =>
-        void again("local", hostId, () => latest.current.retryHost.mutate({ hostId })),
-      refetchAccount: (login: string) =>
-        void again("inbox", login, () => latest.current.retryAccount.mutate({ login })),
+    return ({ kind, id }: SourceState) => {
+      const { page, retryHost, retryAccount, retrySignIns } = latest.current;
+      if (kind === "host") void again("local", id, () => retryHost.mutate({ hostId: id }));
+      else if (kind === "account")
+        void again("inbox", id, () => retryAccount.mutate({ login: id }));
+      else
+        void retrySignIns
+          .mutate({})
+          .catch(() => undefined)
+          .then(() => page.refetch());
     };
   }, []);
   return {
@@ -385,7 +421,7 @@ export function useChangeSources(): ChangeSources {
     stopped: stoppedList,
     rowSets: arriving ? NO_ROW_SETS : rowSets,
     retrying,
-    ...refetch,
+    refetch,
   };
 }
 

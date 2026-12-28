@@ -31,6 +31,7 @@ const SOURCES: PageSources = {
   hosts: [],
   accounts: [{ login: "smsunarto", active: true }],
   accountsPending: false,
+  accountFailures: [],
 };
 
 const row = (branch: string, number: number, overrides: Partial<ChangeRow> = {}): ChangeRow =>

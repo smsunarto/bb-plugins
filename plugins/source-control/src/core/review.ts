@@ -150,6 +150,12 @@ export const pageSourcesSchema = z
     accounts: z.array(z.object({ login: z.string(), active: z.boolean() }).strict()),
     /** Somewhere has not said yet who is signed in, so `accounts` may be missing some. */
     accountsPending: z.boolean(),
+    /** Where the read of who is signed in failed with no account known, so `accounts` may be missing some. Signed out is no failure. */
+    accountFailures: z.array(
+      z
+        .object({ hostId: z.string().nullable(), name: z.string(), problem: problemSchema })
+        .strict(),
+    ),
   })
   .strict();
 export type PageSources = z.infer<typeof pageSourcesSchema>;

@@ -152,6 +152,7 @@ export function createReviewSources(deps: {
         .cachedAccounts(checkouts)
         .map(({ login, active }) => ({ login, active })),
       accountsPending: deps.sites.accountsPending(checkouts),
+      accountFailures: deps.sites.accountFailures(checkouts),
     };
   };
   /** The accounts as the page was last told, so it hears of a move whoever's read found it, and only then. */
@@ -176,7 +177,12 @@ export function createReviewSources(deps: {
     ),
   );
 
-  /** Ask the machines that were away when last asked, telling the page when one is back. */
+  /** The list's Retry on a failed read of who is signed in. */
+  const retrySignIns = Effect.suspend(() =>
+    deps.sites.retryFailed(store.checkouts(), Effect.sync(tellAccounts)),
+  );
+
+  /** Ask the machines that were away or failed when last asked, telling the page what changed. */
   const probeAway = Effect.suspend(() =>
     deps.sites.probeAway(store.checkouts(), Effect.sync(tellAccounts)),
   );
@@ -300,6 +306,7 @@ export function createReviewSources(deps: {
     readInbox,
     probe,
     probeAway,
+    retrySignIns,
     /** The accounts known to be signed in, and where. */
     accounts: () => deps.sites.cachedAccounts(store.checkouts()),
     /**

@@ -31,6 +31,7 @@ const SOURCES: PageSources = {
   hosts: [],
   accounts: [{ login: "smsunarto", active: true }],
   accountsPending: false,
+  accountFailures: [],
 };
 const FAILED = { kind: "failed" as const, site: "GitHub", detail: "HTTP 502" };
 
@@ -68,7 +69,12 @@ beforeEach(resetReviewStores);
 afterEach(cleanup);
 
 test("the page list claims nothing while a restarted server still asks who is signed in", async () => {
-  const pageSources = () => ({ hosts: [], accounts: [], accountsPending: true });
+  const pageSources = () => ({
+    hosts: [],
+    accounts: [],
+    accountsPending: true,
+    accountFailures: [],
+  });
   const slot = await mountUnanswered(
     renderSlot,
     { component: PageList },
@@ -206,6 +212,26 @@ test("the details' Retry reads the pull request again, and never calls unread co
   await act(async () => again.resolve({ ok: true }));
   expect(await slot.findByRole("button", { name: "Retry checks" })).toBeTruthy();
   expect(rail.queryByLabelText("Reading the review")).toBeNull();
+});
+
+test("Retry says it is trying where only the comments and the checks were never read", async () => {
+  const again = deferred<{ ok: true }>();
+  const slot = review({
+    changeDetail: ({ keys }) => mapKeys(keys, makeChangeDetail({ row: listed })),
+    checksForChange: ({ keys }) => mapKeys(keys, { read: null, problem: FAILED }),
+    reviewForChange: ({ keys }) =>
+      mapKeys(keys, makeChangeReview({ forge: { at: null, problem: FAILED } })),
+    refreshChange: () => again.promise,
+  });
+  const rail = within(await slot.findByTestId("sc-rail-review"));
+  fireEvent.click(await rail.findByRole("button", { name: "Try again" }));
+  expect(await rail.findByLabelText("Reading the review")).toBeTruthy();
+  expect(rail.queryByText(/Couldn't read the review/)).toBeNull();
+  expect(slot.getByLabelText("Reading checks")).toBeTruthy();
+  // It failed again: both say so, each with its Retry.
+  await act(async () => again.resolve({ ok: true }));
+  expect(await rail.findByRole("button", { name: "Try again" })).toBeTruthy();
+  expect(slot.getByRole("button", { name: "Retry checks" })).toBeTruthy();
 });
 
 test("no comments is not said while SlopCop has not answered", async () => {
@@ -378,13 +404,13 @@ test("rows and counts on screen stay while a restarted server asks again who is 
     inbox: ({ keys }) => mapKeys(keys, makeSourceRows([listed])),
   });
   await waitFor(() => expect(slot.getByTestId("sc-filter-all").textContent).toBe("All 1"));
-  sources = { hosts: [], accounts: [], accountsPending: true };
+  sources = { hosts: [], accounts: [], accountsPending: true, accountFailures: [] };
   await slot.experimental_invalidateRpc([PAGE_SOURCES_TAG]);
   await act(async () => new Promise((resolve) => setTimeout(resolve, 50)));
   expect(slot.getAllByTestId("sc-nav-row")).toHaveLength(1);
   expect(slot.getByTestId("sc-filter-all").textContent).toBe("All 1");
   // The check ended, and nobody is signed in any more.
-  sources = { hosts: [], accounts: [], accountsPending: false };
+  sources = { hosts: [], accounts: [], accountsPending: false, accountFailures: [] };
   await slot.experimental_invalidateRpc([PAGE_SOURCES_TAG]);
   await waitFor(() => expect(slot.queryByTestId("sc-nav-row")).toBeNull());
 });
@@ -403,4 +429,54 @@ test("a source being read for the first time shimmers in the list's footer, the 
   expect(queue.textContent).toContain("Needs your review");
   // The last thing in the queue, so nothing below it moves when it goes.
   expect(queue.lastElementChild?.getAttribute("aria-label")).toBe("Loading changes");
+});
+
+const signInsFailed: PageSources = {
+  hosts: [],
+  accounts: [],
+  accountsPending: false,
+  accountFailures: [
+    {
+      hostId: null,
+      name: "the bb server",
+      problem: { kind: "unavailable", detail: "GitHub CLI timed out." },
+    },
+  ],
+};
+
+test("a failed read of who is signed in says why in the list and the queue, and its Retry reads again", async () => {
+  let sources = signInsFailed;
+  const again = deferred<{ ok: true }>();
+  const slot = list({
+    pageSources: () => sources,
+    inbox: ({ keys }) => mapKeys(keys, makeSourceRows([listed])),
+    retrySignIns: () => again.promise,
+  });
+  const nav = within(slot.getByTestId("sc-changes-nav"));
+  const queue = within(slot.getByTestId("sc-review-queue"));
+  const why = /Couldn’t read GitHub accounts on the bb server. GitHub CLI timed out./;
+  expect(await nav.findByText(why)).toBeTruthy();
+  expect(queue.getByText(why)).toBeTruthy();
+  expect(slot.queryByText(/No open changes|Nothing to list yet|Nothing needs you/)).toBeNull();
+  expect(slot.getByTestId("sc-filter-all").textContent?.trim()).toBe("All");
+  expect(slot.container.querySelector(".animate-pulse")).toBeNull();
+  fireEvent.click(queue.getByRole("button", { name: "Retry" }));
+  expect(await queue.findByRole("button", { name: "Retrying…" })).toBeTruthy();
+  sources = SOURCES;
+  await act(async () => again.resolve({ ok: true }));
+  expect(await nav.findByTestId("sc-nav-row")).toBeTruthy();
+  expect(slot.queryByText(why)).toBeNull();
+});
+
+test("rows on screen stay when a restarted server cannot read who is signed in", async () => {
+  let sources = SOURCES;
+  const slot = list({
+    pageSources: () => sources,
+    inbox: ({ keys }) => mapKeys(keys, makeSourceRows([listed])),
+  });
+  await slot.findByTestId("sc-nav-row");
+  sources = signInsFailed;
+  await slot.experimental_invalidateRpc([PAGE_SOURCES_TAG]);
+  expect(await slot.findByTestId("sc-source-problem")).toBeTruthy();
+  expect(slot.getAllByTestId("sc-nav-row")).toHaveLength(1);
 });

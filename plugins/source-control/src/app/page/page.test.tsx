@@ -63,6 +63,7 @@ const SOURCES: PageSources = {
   ],
   accounts: [{ login: "smsunarto", active: true }],
   accountsPending: false,
+  accountFailures: [],
 };
 
 const revision = (head: string): ReviewRevision => ({
@@ -737,7 +738,7 @@ test("the desktop account row keeps its height when no accounts load", async () 
   const row = (await slot.findByTestId("sc-select-toggle")).parentElement!;
   expect(row.classList.contains("min-h-6")).toBe(true);
   await act(async () => {
-    sources.resolve({ accounts: [], accountsPending: false, hosts: [] });
+    sources.resolve({ accounts: [], accountsPending: false, accountFailures: [], hosts: [] });
   });
   await waitFor(() => expect(row.childElementCount).toBe(1));
   expect(slot.getByTestId("sc-select-toggle").parentElement).toBe(row);

@@ -17,7 +17,11 @@ export type PullRequestRead = (
   | { state: "unread" | "none" | "read" }
   /** GitHub never answered. A read that failed after a good one is `read` or `none`. */
   | { state: "failed"; problem: Problem }
-) & { retry: () => void };
+) & {
+  retry: () => void;
+  /** A Retry runs: what failed with the pull request, as its comments and checks, is being read. */
+  retrying: boolean;
+};
 
 export function usePullRequestRead({ row, forge }: Ready): PullRequestRead {
   const { key, number } = row;
@@ -38,10 +42,11 @@ export function usePullRequestRead({ row, forge }: Ready): PullRequestRead {
       .then(refetch)
       .finally(() => setRetrying(false));
   }, [mutate, key, refetch]);
+  const again = { retry, retrying };
   if (forge.state === "failed" && forge.at === null)
     return retrying
-      ? { state: "unread", retry }
-      : { state: "failed", problem: forge.problem, retry };
-  if (forge.state === "unread") return { state: "unread", retry };
-  return { state: number === null ? "none" : "read", retry };
+      ? { state: "unread", ...again }
+      : { state: "failed", problem: forge.problem, ...again };
+  if (forge.state === "unread") return { state: "unread", ...again };
+  return { state: number === null ? "none" : "read", ...again };
 }

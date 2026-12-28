@@ -826,7 +826,7 @@ test("with no account signed in GitHub is not asked; a sign-in is noticed within
 
 const signInsFail = () => Promise.reject(new Error("gh exploded"));
 
-test.each<{ what: string; overrides: Partial<World>; logins: string[] }>([
+test.each<{ what: string; overrides: Partial<World>; logins: string[]; failed?: string[] }>([
   { what: "no machine at all", overrides: {}, logins: ["mira"] },
   { what: "nobody signed in on the server", overrides: { accounts: [] }, logins: [] },
   {
@@ -840,10 +840,11 @@ test.each<{ what: string; overrides: Partial<World>; logins: string[] }>([
       hosts: { mac: { online: true, checkouts: ["/srv/work-1"], signIns: signInsFail } },
     },
     logins: ["mira"],
+    failed: ["mac"],
   },
 ])(
   "with $what, the accounts are awaited until each place was asked once, and the page is told",
-  async ({ overrides, logins }) => {
+  async ({ overrides, logins, failed = [] }) => {
     let release = () => {};
     const world = makeWorld({ ...overrides, holdAuth: new Promise((done) => (release = done)) });
     const { sources, told } = await start(world);
@@ -854,6 +855,8 @@ test.each<{ what: string; overrides: Partial<World>; logins: string[] }>([
     const settled = await sources();
     expect(settled.accountsPending).toBe(false);
     expect(settled.accounts.map((each) => each.login)).toEqual(logins);
+    // Signed out, and asleep, are no failed reads; what failed says where.
+    expect(settled.accountFailures.map((each) => each.name)).toEqual(failed);
     // The page asks again whenever it is told, so being told nothing new would never end.
     const before = told(PAGE_SOURCES_TAG);
     for (let look = 0; look < 30; look++) {
@@ -932,6 +935,64 @@ test("a machine still reconnecting when bb restarts is asked soon after, with no
   expect(world.reads).toEqual([]);
   expect((await sources()).accounts).toMatchObject([{ login: "mira" }, { login: "home" }]);
   expect(world.asleep).toEqual([]);
+});
+
+test("a machine whose first read failed, and then went away, is asked once it is back", async () => {
+  let failing = true;
+  const signIns = async () =>
+    failing
+      ? { ok: false, error: { code: "failed", message: "GitHub CLI timed out." } }
+      : { ok: true, value: { accounts: ["home"] } };
+  // No GitHub remote, so no other read asks who is signed in there.
+  const workspace = (path: string) => ({
+    ok: true,
+    value: { state: "workspace", value: makeWorkspace({ path, github: null }) },
+  });
+  const mac = { online: true, checkouts: ["/srv/work-1"], signIns, workspace };
+  const world = makeWorld({ hosts: { mac } });
+  const { startServices, sources } = await start(world);
+  startServices();
+  await advance(SECOND);
+  expect((await sources()).accountFailures).toEqual([
+    {
+      hostId: "mac",
+      name: "mac",
+      problem: { kind: "unavailable", detail: "GitHub CLI timed out." },
+    },
+  ]);
+  mac.online = false;
+  await advance(35 * SECOND);
+  failing = false;
+  mac.online = true;
+  await advance(45 * SECOND);
+  expect(await sources()).toMatchObject({
+    accounts: [{ login: "mira" }, { login: "home" }],
+    accountFailures: [],
+  });
+  expect(world.asleep).toEqual([]);
+});
+
+test("a failed first read of the server's accounts is told as one, and Retry reads them at once", async () => {
+  let refuse = (_error: Error) => {};
+  const world = makeWorld({ holdAuth: new Promise((_, reject) => (refuse = reject)) });
+  const { behavior, sources, told } = await start(world);
+  expect(await sources()).toMatchObject({ accountsPending: true, accountFailures: [] });
+  refuse(new Error("spawn failed"));
+  await advance(SECOND);
+  expect(await sources()).toMatchObject({
+    accounts: [],
+    accountsPending: false,
+    accountFailures: [
+      { hostId: null, problem: { kind: "unavailable", detail: "GitHub CLI did not answer." } },
+    ],
+  });
+  delete world.holdAuth;
+  const before = told(PAGE_SOURCES_TAG);
+  const retry = behavior().callRpc("retrySignIns", {});
+  await advance(SECOND);
+  expect(await retry).toEqual({ ok: true });
+  expect(told(PAGE_SOURCES_TAG)).toBeGreaterThan(before);
+  expect(await sources()).toMatchObject({ accounts: [{ login: "mira" }], accountFailures: [] });
 });
 
 test("bb never saying whether a machine is connected does not leave its accounts awaited", async () => {

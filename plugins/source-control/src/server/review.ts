@@ -264,6 +264,7 @@ export function createReview(deps: {
     turnEnded: fresh.turnEnded,
     hostChanges: sources.hostChanges,
     retryHost: sources.retryHost,
+    retrySignIns: sources.retrySignIns,
     retryAccount: fresh.retryAccount,
     checkoutHosts: sources.checkoutHosts,
     /** Whether a Review page is open, so any host's change signals bring a read. */

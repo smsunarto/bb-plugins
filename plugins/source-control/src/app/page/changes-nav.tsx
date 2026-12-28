@@ -66,6 +66,7 @@ import {
 import { PANEL_PATH, useGo, useNow } from "./hooks.ts";
 import { Chevron, HostIcon, StackIcon, StateIcon } from "./icons.tsx";
 import {
+  accountsTrouble,
   chooseAccount,
   chooseFilter,
   resumeHost,
@@ -612,8 +613,6 @@ function SourceProblemItem({
   const { problem, label, failed } = state.problem
     ? sourceProblemLine(where, state.problem, state.status === "stale" ? state.at : null, now)
     : checkoutsProblemLine(where, state.checkouts, now);
-  const retry = () =>
-    state.kind === "host" ? sources.refetchHost(state.id) : sources.refetchAccount(state.id);
 
   return (
     <Item
@@ -635,14 +634,17 @@ function SourceProblemItem({
           {label}
           {problem ? <span className="sr-only">. {problem}</span> : null}
         </span>
-        <RetryButton pending={sources.retrying.has(state.id)} onClick={retry} />
+        <RetryButton
+          pending={sources.retrying.has(state.id)}
+          onClick={() => sources.refetch(state)}
+        />
       </li>
     </Item>
   );
 }
 
 function SourceLine({ state, sources }: { state: SourceState; sources: ChangeSources }) {
-  const where = state.kind === "host" ? state.name : `GitHub (${state.name})`;
+  const where = state.kind === "account" ? `GitHub (${state.name})` : state.name;
   if (state.status === "pending")
     return (
       <Item
@@ -784,6 +786,8 @@ function notListing(sources: ChangeSources, count: number, filter: Filter, searc
         message={`Couldn't ask the bb server what to list. ${sources.sourcesError}`}
       />
     );
+  const unknown = sources.states.find((state) => state.kind === "accounts");
+  if (unknown) return <EmptyText>{`${accountsTrouble(unknown)} Retry below.`}</EmptyText>;
   if (page.hosts.length === 0 && page.accounts.length === 0)
     return (
       <EmptyText>

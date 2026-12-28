@@ -108,7 +108,12 @@ export async function readAccounts(exec: Exec, signal?: AbortSignal): Promise<st
   const result = await exec(["auth", "status", "--hostname", "github.com"], { signal });
   if (result.code === 127 || result.failure) throw classifyFailure(result);
   // gh exits non-zero when any account fails, and older versions print to stderr.
-  return parseAuthStatus(`${result.stdout}\n${result.stderr}`);
+  const status = `${result.stdout}\n${result.stderr}`;
+  const accounts = parseAuthStatus(status);
+  // It names the account and reached no verdict on it: that is not signed out.
+  if (accounts.length === 0 && /Timeout trying to log in/.test(status))
+    throw new GhError("failed", "GitHub CLI timed out.");
+  return accounts;
 }
 
 /** How many checks one read brings; GitHub has more only on unusually large suites. */

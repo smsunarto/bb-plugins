@@ -26,6 +26,7 @@ import { DisclosureChevron, RETRY_ROW_CLASS, RetryButton } from "../ui.tsx";
 import { useGo, type Go } from "./hooks.ts";
 import { StateIcon } from "./icons.tsx";
 import {
+  accountsTrouble,
   chooseFilter,
   searchChanges,
   useAccountChoice,
@@ -281,7 +282,8 @@ function readState(sources: ChangeSources) {
   else if (troubled.length === 1) {
     const [only] = troubled;
     const name = only!.kind === "account" ? "GitHub" : only!.name;
-    trouble = only!.status === "failed" ? `Couldn’t read ${name}` : `${name} couldn’t refresh`;
+    if (only!.kind === "accounts") trouble = accountsTrouble(only!);
+    else trouble = only!.status === "failed" ? `Couldn’t read ${name}` : `${name} couldn’t refresh`;
   } else if (troubled.length > 1) trouble = `${troubled.length} sources couldn’t refresh`;
   return {
     trouble,
@@ -292,9 +294,10 @@ function readState(sources: ChangeSources) {
       troubled.some((state) => sources.retrying.has(state.id)),
     retry: () => {
       if (sources.sourcesError) sources.retrySources();
-      for (const state of troubled)
-        if (state.kind === "host") sources.refetchHost(state.id);
-        else sources.refetchAccount(state.id);
+      const signIns = troubled.find((state) => state.kind === "accounts");
+      // One ask covers every place that failed.
+      if (signIns) sources.refetch(signIns);
+      for (const state of troubled) if (state.kind !== "accounts") sources.refetch(state);
     },
   };
 }
