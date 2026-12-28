@@ -85,6 +85,28 @@ for you to inspect. To keep every thread open:
 bb plugin config slopcop set settleFinishedThreads false
 ```
 
+## Review feedback
+
+Open **SlopCop → Reviews** (`/plugins/slopcop/slopcop/reviews`) or choose **Open review**
+in Activity. Search by PR number, title, author, repository, rule, or commit. Each
+review run has its own link and feedback, even when a follow-up reuses the same thread.
+
+- Rate individual findings, add notes, or give the review an overall rating. A note alone
+  is enough. **Save feedback** marks the review as reviewed. **Save & next** advances
+  after BB confirms the save. To remove feedback, clear the selections and notes, then
+  choose **Remove feedback**.
+- Use **J** and **K** to move between reviews and **Ctrl/⌘ Enter** to save. Drafts
+  stay in this browser tab. BB stores saved answers per user in SlopCop's database.
+  Saving does not post to GitHub, change a rule, or train a model.
+- **Export feedback** downloads all your saved answers as JSON, including run IDs,
+  commit SHAs and locations of rated findings. The export can contain private code
+  excerpts and notes.
+
+New reviews retain their full text and GitHub's inline diff context. For an older
+posted review, the reader shows saved excerpts immediately and asks GitHub for the
+matching comments on that PR. It caches matching text for future reads. Older shadow
+reviews have only their original excerpts. Open the review thread for more context.
+
 ## Design notes
 
 Three decisions do most of the work.

@@ -515,6 +515,13 @@ it("handles getRunComments and setRuleEnabled RPC failures without unhandled rej
   const activityTab = slot.getByRole("tab", { name: /activity/i });
   fireEvent.mouseDown(activityTab);
   fireEvent.click(activityTab);
+  expect(slot.inspection.navigateCalls.at(-1)).toMatchObject({
+    method: "toPluginPanel",
+    path: "slopcop",
+    options: { subPath: "activity" },
+  });
+  const Panel = app.navPanels[0]!.component;
+  slot.lifecycle.rerender(<Panel subPath="activity" />);
   fireEvent.click(await slot.findByRole("button", { name: "1 comment" }));
   await slot.findByText("Comments unavailable");
   fireEvent.click(slot.getByRole("button", { name: "Retry" }));
