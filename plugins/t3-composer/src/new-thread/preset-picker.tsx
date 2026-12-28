@@ -16,8 +16,8 @@ import { useSdk, useSettings, type ComposerSelection } from "@get-bb/plugin-sdk/
 import { ToggleGroup, ToggleGroupItem } from "@bb-plugins/ui/toggle-group";
 import { Icon } from "@bb-plugins/ui/icon";
 import { applyPreset } from "./apply-preset";
-import { inTurn, recordPicks, takePicks } from "./hand-picks";
-import { noHandPicks, type HandPicks } from "./pick-by-hand";
+import { inTurn, recordPicks } from "./hand-picks";
+import { noHandPicks, takePicks, type HandPicks } from "./pick-by-hand";
 import type { PopupPicks } from "./saved-picks";
 import { watchPicks } from "./watch-picks";
 import { PopupComposer, type TrackSelection } from "./overlay";
@@ -78,23 +78,34 @@ export function usePresetPicker(
     if (!handle || !projects || !hosts || disabled) return;
     const turn = ++latest.current;
     setError(null);
-    const failure = await inTurn(hand, async () =>
-      // A preset clicked since is the one to apply.
-      turn === latest.current && composer?.current === handle
-        ? applyPreset({
-            sdk,
-            composer: handle,
-            hand,
-            popup: picks,
-            item,
-            places: { projects, hosts },
-            onProjectChange: (next) => {
-              target.current = next;
-            },
-          })
-        : null,
-    );
-    if (turn !== latest.current || composer?.current !== handle) return;
+    // A preset clicked since is the one to apply.
+    const stale = () => turn !== latest.current || composer?.current !== handle;
+    let failure: string | null;
+    let asked: number;
+    do {
+      ({ asked } = hand);
+      const request = {
+        sdk,
+        composer: handle,
+        hand,
+        asked,
+        popup: picks,
+        item,
+        places: { projects, hosts },
+        onProjectChange(next: ComposerSelection) {
+          target.current = next;
+        },
+      };
+      // oxlint-disable-next-line no-await-in-loop -- a newer pick goes first, then this again.
+      failure = await inTurn(hand, async () => {
+        if (stale()) return null;
+        const error = await applyPreset(request);
+        // The project it was for is on by now, or never will be.
+        target.current = null;
+        return error;
+      });
+      if (stale()) return;
+    } while (asked !== hand.asked);
     if (failure) return setError(failure);
     setClicked(item.id);
     closeSheet?.();

@@ -4,12 +4,13 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import type { ComposerSelection, NewThreadComposerProps } from "@get-bb/plugin-sdk/app";
-import { useContext, type ComponentType } from "react";
+import { useContext, useRef, type ComponentType } from "react";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import {
   BbComposer,
   BbHandle,
   bbWorld,
+  editor,
   EmbeddedComposer,
   personal,
   useBbComposer,
@@ -18,20 +19,33 @@ import {
 } from "../../test/bb-composer";
 import { stubMatchMedia } from "../../test-setup";
 import { useComposerHandle } from "../composer-handle";
+import { useComposerDispatch } from "../background-fire/useComposerDispatch";
+import { ComposerPermissionControl } from "../ComposerPermissionControl";
+import { NewThreadMachineSheet } from "../machine-picker/MachineSheet";
+import { setFanoutTargets } from "../multi-model-fanout/store";
+import { inTurn } from "./hand-picks";
+import { noHandPicks } from "./pick-by-hand";
+import { noteTyped } from "../composer-settings/useSettingKeywords";
 import { applyPick, PopupPicksContext } from "./saved-picks";
+import { watchPicks } from "./watch-picks";
 
-const { providers, stars } = vi.hoisted(() => ({
+const { providers, permissions, stars } = vi.hoisted(() => ({
   providers: ["codex", "claude-code"].map((id) => ({
     id,
     available: true,
-    reasoningLevels: [{ id: "medium" }, { id: "high" }],
+    reasoningLevels: [{ id: "medium" }, { id: "high" }, { id: "xhigh" }],
   })),
+  permissions: {
+    provider: { displayName: "Agent", modes: ["auto", "accept-edits", "full"] },
+    ceiling: null,
+  },
   stars: [
     { providerId: "codex", model: "sol" },
     { providerId: "claude-code", model: "opus" },
   ],
 }));
 let world: World;
+let sdk: ReturnType<typeof worldSdk>;
 let bb: BbComposer;
 let Renderer: ComponentType;
 let presets: object[];
@@ -65,6 +79,8 @@ vi.mock("../captain-projects/useCaptainProjectGuard", () => ({ useCaptainProject
 vi.mock("../model-picker/catalog", async (original) => ({
   ...(await original<typeof import("../model-picker/catalog")>()),
   useListedProviders: () => providers,
+  useCatalogRouting: () => null,
+  usePermissionInfo: () => permissions,
 }));
 /** The plugin's pickers and bb's menus, each reduced to the call its row makes. */
 vi.mock("../PromptBoxInternal", () => ({
@@ -79,16 +95,59 @@ vi.mock("../PromptBoxInternal", () => ({
     const menu = (label: string, picked: ComposerSelection) => (
       <button onClick={() => bb.pick(picked)}>{label}</button>
     );
+    /** A row of bb's machine menu, which names its value. */
+    const row = (label: string, host: string, provider: string, disabled = false) => (
+      <button
+        cmdk-item=""
+        data-value={`provider:${host}:${provider}`}
+        aria-disabled={disabled}
+        onClick={() => !disabled && bb.pick(place(host, provider))}
+      >
+        {label}
+      </button>
+    );
+    const anchor = useRef<HTMLDivElement>(null);
+    const { handleDispatchKeyDown, submitFanoutIfActive } = useComposerDispatch({
+      surface: "new-thread",
+      composer,
+      isRunning: false,
+      hasModifierSubmit: false,
+      primaryShortcut: undefined,
+      canPrimarySubmit: true,
+      canQueue: false,
+      queued: false,
+      submitPrompt: () => {},
+      focusEditor: () => {},
+    });
     return (
       <>
         {pick("sol", { providerId: "codex", model: "sol" })}
         {pick("sonnet", { providerId: "claude-code", model: "sonnet" })}
         {pick("high", { reasoningLevel: "high" })}
         {pick("fast", { serviceTier: "fast" })}
+        {pick("personal", { projectId: personal })}
+        {pick("edits", { permissionMode: "accept-edits" })}
         {menu("bb full", { permissionMode: "full" })}
-        {menu("bb mac", place("host_mac", "project-checkout"))}
-        {menu("bb mac worktree", place("host_mac", "git-worktree"))}
+        {row("bb mac", "host_mac", "project-checkout")}
+        {row("bb mac worktree", "host_mac", "git-worktree")}
+        {row("bb mac disabled", "host_mac", "project-checkout", true)}
+        {row("bb pc", "host_pc", "project-checkout")}
         {menu("bb dotfiles", { projectId: "proj_dotfiles" })}
+        {menu("bb personal", { projectId: personal })}
+        <ComposerPermissionControl />
+        <div data-app-composer="" data-new-thread-footer="">
+          <button aria-label="Machine">Machine</button>
+          <div ref={anchor} />
+          <NewThreadMachineSheet anchor={anchor} />
+        </div>
+        <button
+          onClick={() =>
+            handleDispatchKeyDown(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true }))
+          }
+        >
+          Fire
+        </button>
+        <button onClick={submitFanoutIfActive}>Fan out</button>
       </>
     );
   },
@@ -96,7 +155,10 @@ vi.mock("../PromptBoxInternal", () => ({
 vi.mock("@get-bb/plugin-sdk/app", async (original) => ({
   ...(await original<typeof import("@get-bb/plugin-sdk/app")>()),
   useSettings: () => ({ values: { newThreadPresets: JSON.stringify(presets) } }),
-  useSdk: () => worldSdk(world),
+  useSdk: () => sdk,
+  experimental_machineIconName: () => "Monitor",
+  experimental_ProviderIcon: () => null,
+  useBbNavigate: () => ({ toThread: () => {} }),
   experimental_useProviders: () => ({ status: "ready", providers }),
   useComposer: useBbComposer,
   experimental_useComposerRenderer: () => ({
@@ -136,6 +198,8 @@ vi.mock("@get-bb/plugin-sdk/app", async (original) => ({
 beforeAll(() => Promise.all([import("./popup"), import("./preset-picker"), import("../../app")]));
 beforeEach(() => {
   world = bbWorld();
+  editor.noteTyped = noteTyped;
+  sdk = worldSdk(world);
   started = async () => ({ threadId: "thr_new" });
   const pc = { hostId: "host_pc", environmentProviderId: "project-checkout" };
   presets = [
@@ -193,6 +257,13 @@ async function popup(projectId = "proj_code") {
   };
   await open();
   return open;
+}
+
+/** Opens a failed send's prompt from its toast. */
+async function reopen() {
+  await act(async () => fireEvent.click(await screen.findByText("Reopen")));
+  await screen.findByRole("radio", { name: "Chat" });
+  await settle();
 }
 
 async function page() {
@@ -494,15 +565,13 @@ it("keeps the picks of a draft whose send failed", async () => {
   started = async () => {
     throw new Error("Machine offline");
   };
-  const open = await popup();
+  await popup();
   press("bb mac");
   await settle();
   act(() => bb.type("draft"));
   press("Send");
   await settle();
-  await act(async () => fireEvent.click(await screen.findByText(/Reopen|Edit/)));
-  await settle();
-  if (!screen.queryByRole("radio", { name: "Chat" })) await open();
+  await reopen();
   preset("Chat");
   await settle();
   expect(bb.selection.environment).toMatchObject({ machine: on("host_mac") });
@@ -522,3 +591,319 @@ it("phone page: drops the picks once the draft is sent, or left empty", async ()
   await settle();
   expect(bb.selection.environment).toMatchObject({ machine: on("host_pc") });
 });
+
+const WORDS = "fix #full #mac #dotfiles #high now";
+const seeded = { permissionMode: "auto", reasoningLevel: "medium" };
+async function expectNothingPicked(projectId = "proj_code") {
+  await settle();
+  expect(bb.text).toBe(WORDS);
+  expect(bb.selection).toMatchObject({
+    projectId,
+    ...seeded,
+    environment: { machine: on("host_pc") },
+  });
+  preset("Chat");
+  await settle();
+  expect(bb.selection).toMatchObject({
+    projectId: personal,
+    ...seeded,
+    environment: { machine: on("host_pc") },
+  });
+}
+
+it("sets nothing from the words of a reopened prompt, and still from typed ones", async () => {
+  started = async () => {
+    throw new Error("Machine offline");
+  };
+  await popup();
+  act(() => bb.replace({ text: WORDS }));
+  await settle();
+  press("Send");
+  await settle();
+  await reopen();
+  await expectNothingPicked();
+  act(() => bb.type(`${WORDS} #full `));
+  await settle();
+  expect(bb.selection.permissionMode).toBe("full");
+  expect(bb.text).toBe(`${WORDS} `);
+});
+
+it.each(["open", "closed"])("sets nothing from a prompt link's words, popup %s", async (state) => {
+  await popup();
+  if (state === "closed") {
+    press("Close");
+    await waitFor(() => expect(screen.queryByRole("radio", { name: "Chat" })).toBeNull());
+  }
+  act(() => {
+    window.dispatchEvent(
+      new CustomEvent("t3-composer:new-thread", {
+        cancelable: true,
+        detail: { projectId: "proj_code", source: "command", promptLink: { text: WORDS } },
+      }),
+    );
+  });
+  await screen.findByRole("radio", { name: "Chat" });
+  await expectNothingPicked();
+});
+
+it("does not count a disabled row of bb's machine menu", async () => {
+  await popup();
+  press("bb mac disabled");
+  preset("Chat");
+  await settle();
+  expect(bb.selection.environment).toMatchObject({ machine: on("host_pc") });
+});
+
+it("counts the machine row already checked, from bb's data-value", async () => {
+  presets[1] = { ...presets[1], hostId: "host_mac" };
+  await popup();
+  press("bb pc");
+  preset("Chat");
+  await settle();
+  expect(bb.selection.environment).toMatchObject({ machine: on("host_pc") });
+});
+
+it.each([
+  [true, "host_pc"],
+  [false, "host_mac"],
+])("takes Enter on a machine row unless it ends a composition (%s)", (isComposing, host) => {
+  const hand = noHandPicks();
+  const watching = watchPicks(hand);
+  const list = document.createElement("div");
+  list.setAttribute("cmdk-root", "");
+  list.innerHTML = `<input /><p cmdk-item data-selected="true" data-value="provider:host_mac:w">`;
+  document.body.append(list);
+  watching.see(place("host_pc", "w"));
+  fireEvent.keyDown(list.firstElementChild!, { key: "Enter", isComposing });
+  watching.see(place(host, "w"));
+  watching.stop();
+  list.remove();
+  expect(hand.picked).toEqual(isComposing ? {} : { machine: "host_mac", workspace: "w" });
+});
+
+it("gives each press its own time to change the selection, and none after stop", () => {
+  const timers = new Map<number, () => void>();
+  let id = 0;
+  vi.stubGlobal("setTimeout", (run: () => void) => (timers.set(++id, run), id));
+  vi.stubGlobal("clearTimeout", (key: number) => timers.delete(key));
+  const hand = noHandPicks();
+  const watching = watchPicks(hand);
+  watching.see({ permissionMode: "auto" });
+  fireEvent.keyDown(document.body, { key: "a" });
+  fireEvent.keyDown(document.body, { key: "Enter" });
+  timers.get(1)?.();
+  watching.see({ permissionMode: "full" });
+  watching.stop();
+  expect(hand.picked).toEqual({ permissionMode: "full" });
+  expect(timers.size).toBe(0);
+});
+
+it("does not take a preset's own change for a pick when a key is pressed meanwhile", async () => {
+  const hand = noHandPicks();
+  const watching = watchPicks(hand);
+  watching.see({ permissionMode: "auto" });
+  await inTurn(hand, async () => {
+    fireEvent.keyDown(document.body, { key: "a" });
+    watching.see({ permissionMode: "full" });
+  });
+  watching.stop();
+  expect(hand.picked).toEqual({});
+});
+
+it.each(["at once", "halfway"])(
+  "settles a model picked %s while a preset applies, then keeps it or says why not",
+  async (when) => {
+    world.models = (host, provider) =>
+      provider === "codex" ? (host === "host_pc" ? ["astra"] : ["astra", "sol"]) : ["opus"];
+    await popup();
+    await act(async () => void (await bb.setSelection({ projectId: "proj_mac" })));
+    preset("Chat");
+    if (when === "halfway") await waitFor(() => expect(bb.selection.projectId).toBe(personal));
+    press("sol");
+    await settle();
+    expect(screen.getByRole("alert").textContent).toBe("sol isn't available in Chat on Dev PC.");
+    expect(bb.selection).toMatchObject({
+      projectId: "proj_mac",
+      providerId: "codex",
+      model: "sol",
+    });
+  },
+);
+
+it("lets a project typed after a preset have the last word", async () => {
+  await popup();
+  preset("Chat");
+  act(() => bb.type("#dotfiles "));
+  await waitFor(() => expect(bb.text).toBe(""));
+  await settle();
+  expect(bb.selection.projectId).toBe("proj_dotfiles");
+});
+
+it.each([
+  ["effort", "high", "#xhigh ", "xhigh", { reasoningLevel: "low" }, { reasoningLevel: "high" }],
+  [
+    "mode",
+    "edits",
+    "#full ",
+    "full",
+    { permissionMode: "auto" },
+    { permissionMode: "accept-edits" },
+  ],
+])("keeps the picked %s when bb refuses another", async (_, first, word, lacking, own, kept) => {
+  world.lacks = (_model, value) => value === lacking;
+  presets[1] = { ...presets[1], ...own };
+  await popup();
+  press(first);
+  await settle();
+  act(() => bb.type(word));
+  await settle();
+  preset("Chat");
+  await settle();
+  expect(bb.selection).toMatchObject({ projectId: personal, ...kept });
+});
+
+it("keeps the picked machine when bb refuses another", async () => {
+  await popup("proj_mac");
+  press("bb mac");
+  await settle();
+  act(() => bb.type("#dpc "));
+  await settle();
+  preset("Chat");
+  await settle();
+  expect(bb.selection.environment).toMatchObject({ machine: on("host_mac") });
+});
+
+it("leaves a hand-picked project alone after bb refused the preset's", async () => {
+  presets[1] = { ...presets[1], reasoningLevel: "high" };
+  await popup();
+  world.uploading = true;
+  preset("Chat");
+  await settle();
+  expect(screen.getByRole("alert")).toBeTruthy();
+  world.uploading = false;
+  press("bb personal");
+  await settle();
+  expect(bb.selection).toMatchObject({ projectId: personal, reasoningLevel: "medium" });
+});
+
+it.each(["#dotfiles ", "bb dotfiles"])("keeps the picks when %s sets the project", async (how) => {
+  await popup();
+  for (const name of ["bb pc", "sol", "high", "edits"]) {
+    press(name);
+    await settle();
+  }
+  if (how.startsWith("#")) act(() => bb.type(how));
+  else press(how);
+  await waitFor(() => expect(bb.selection.projectId).toBe("proj_dotfiles"));
+  await settle();
+  preset("Chat");
+  await settle();
+  expect(bb.selection).toMatchObject({
+    projectId: personal,
+    model: "sol",
+    reasoningLevel: "high",
+    permissionMode: "accept-edits",
+  });
+});
+
+it("phone page: starts clean after a background send", async () => {
+  await page();
+  press("bb mac");
+  await settle();
+  act(() => bb.type("draft"));
+  press("Fire");
+  await settle();
+  expect(bb.text).toBe("");
+  preset("Chat");
+  await settle();
+  expect(bb.selection.environment).toMatchObject({ machine: on("host_pc") });
+});
+
+it.each([true, false])(
+  "phone page: a fan-out send takes the picks, back if it fails (%s)",
+  async (fails) => {
+    started = async () => {
+      if (fails) throw new Error("Machine offline");
+      return new Promise(() => {});
+    };
+    await page();
+    press("bb mac");
+    await settle();
+    act(() => bb.type("draft"));
+    const target = (model: string) => ({ providerId: "codex", model, reasoningLevel: "medium" });
+    setFanoutTargets("page", [target("astra"), target("sol")] as never);
+    press("Fan out");
+    await settle();
+    expect(bb.text).toBe(fails ? "draft" : "");
+    setFanoutTargets("page", []);
+    preset("Chat");
+    await settle();
+    expect(bb.selection.environment).toMatchObject({ machine: on(fails ? "host_mac" : "host_pc") });
+  },
+);
+
+async function pickInSheet(name: string) {
+  const row = await screen.findByRole("button", { name: new RegExp(`^${name}`) });
+  fireEvent.click(row);
+}
+
+it("phone page: keeps a machine picked in the sheet", async () => {
+  await page();
+  press("Machine");
+  await pickInSheet("Dev Mac");
+  await settle();
+  preset("Chat");
+  await settle();
+  expect(bb.selection).toMatchObject({
+    projectId: personal,
+    environment: { machine: on("host_mac") },
+  });
+});
+
+it.each(["at once", "halfway"])(
+  "phone page: keeps a machine tapped in the sheet %s while a preset applies",
+  async (when) => {
+    await page();
+    press("Machine");
+    const row = await screen.findByRole("button", { name: /^Dev Mac/ });
+    preset("Chat");
+    if (when === "halfway") await waitFor(() => expect(bb.calls).toHaveLength(1));
+    fireEvent.click(row);
+    await settle();
+    expect(bb.selection).toMatchObject({
+      projectId: personal,
+      environment: { machine: on("host_mac") },
+    });
+    expect(screen.queryByRole("alert")).toBeNull();
+  },
+);
+
+it("phone page: finds the machine's environment for a project set since the tap", async () => {
+  await page();
+  press("Machine");
+  const row = await screen.findByRole("button", { name: /^Dev Mac/ });
+  press("personal");
+  fireEvent.click(row);
+  await settle();
+  expect(bb.selection).toMatchObject({
+    projectId: personal,
+    environment: { machine: on("host_mac"), environmentProviderId: "personal-workspace" },
+  });
+});
+
+for (const [where, open] of [
+  ["popup", popup],
+  ["phone page", page],
+] as const)
+  it(`${where}: keeps a permission mode picked in its menu`, async () => {
+    presets[1] = { ...presets[1], permissionMode: "auto" };
+    await open();
+    fireEvent.keyDown(screen.getByRole("button", { name: /^Permission mode/ }), { key: "Enter" });
+    if (where === "phone page") press("Permission mode: Approve for me");
+    fireEvent.click(await screen.findByText(/Full Access|Full access/));
+    await settle();
+    expect(bb.selection.permissionMode).toBe("full");
+    preset("Chat");
+    await settle();
+    expect(bb.selection).toMatchObject({ projectId: personal, permissionMode: "full" });
+  });

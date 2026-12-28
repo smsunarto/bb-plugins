@@ -19,6 +19,7 @@ import type {
 } from "@get-bb/plugin-sdk/app";
 import { resetMachineDataForTest } from "../machine-picker/machine-data";
 import * as catalogStore from "../model-picker/catalog";
+import { noteTyped } from "./useSettingKeywords";
 import { resetStarredModelsForTest } from "../starred-models/useStarredModels";
 
 const picks = { following: false, applying: 0 };
@@ -106,6 +107,12 @@ async function mount(
   return { slot, showError };
 }
 
+/** Typing, which the editor reports. Text set without that was put in by code. */
+function typeText(slot: Awaited<ReturnType<typeof mount>>["slot"], text: string) {
+  noteTyped(text);
+  return slot.setComposerText(text);
+}
+
 describe("setting keywords by composer", () => {
   beforeEach(() => {
     localStorage.clear();
@@ -125,7 +132,7 @@ describe("setting keywords by composer", () => {
     try {
       expect(slot.composer.selection).toBeNull();
       await settle();
-      await slot.setComposerText("#high fix it");
+      await typeText(slot, "#high fix it");
       await settle();
       expect(slot.composer.draft.text).toBe("#high fix it");
       expect(slot.composer.selections).toEqual([]);
@@ -144,7 +151,7 @@ describe("setting keywords by composer", () => {
     });
     try {
       await settle();
-      await slot.setComposerText("#high fix it");
+      await typeText(slot, "#high fix it");
       await settle();
       expect(slot.composer.selections).toMatchObject([{ reasoningLevel: "high" }]);
       expect(slot.composer.draft.text).toBe("fix it");
@@ -168,10 +175,10 @@ it.each([false, true])(
     });
     const { slot } = await mount({ kind: "new-thread", projectId: "p1" }, () => delayed);
     try {
-      await slot.setComposerText("#opus ");
+      await typeText(slot, "#opus ");
       await settle();
       expect(slot.composer.selections).toEqual([]);
-      await slot.setComposerText(edited ? "#other draft" : "#opus draft");
+      await typeText(slot, edited ? "#other draft" : "#opus draft");
       await act(async () => finish());
       await settle();
       expect(slot.composer.draft.text).toBe(edited ? "#other draft" : "draft");
@@ -195,7 +202,7 @@ it.each(["#full #opus #high draft", "#full #opus draft", "#opus #high draft", "#
     });
     const { slot } = await mount({ kind: "new-thread", projectId: "p1" }, () => delayed);
     try {
-      await slot.setComposerText(text);
+      await typeText(slot, text);
       await settle();
       await act(async () => finish());
       await settle();
@@ -276,7 +283,7 @@ describe("a machine's short form", () => {
       });
       try {
         await settle();
-        await slot.setComposerText(`#web ${word} fix it`);
+        await typeText(slot, `#web ${word} fix it`);
         await waitFor(() => expect(slot.composer.draft.text).toBe("fix it"));
         expect(slot.composer.selections).toMatchObject([
           { projectId: "proj_web" },
@@ -295,7 +302,7 @@ describe("a machine's short form", () => {
       });
       try {
         await settle();
-        await slot.setComposerText("#omac fix it");
+        await typeText(slot, "#omac fix it");
         await waitFor(() =>
           expect(showError).toHaveBeenCalledExactlyOnceWith("Old Mac is offline."),
         );
@@ -314,7 +321,7 @@ describe("a machine's short form", () => {
       const { slot } = await mount(NEW_THREAD, undefined, { popup, sdk: sdkWith(() => hosts) });
       try {
         await settle();
-        await slot.setComposerText("#web #dmac fix it");
+        await typeText(slot, "#web #dmac fix it");
         await settle();
         expect(slot.composer.selections).toEqual([]);
         await act(async () => load());
@@ -339,7 +346,7 @@ describe("a machine's short form", () => {
     );
     try {
       await settle();
-      await slot.setComposerText("#dmac fix it");
+      await typeText(slot, "#dmac fix it");
       await waitFor(() =>
         expect(showError).toHaveBeenCalledExactlyOnceWith(
           "Only a new thread can change its machine.",
@@ -386,7 +393,7 @@ describe("#persistent, which bb's Codex provider does not declare", () => {
     });
     try {
       await settle();
-      await slot.setComposerText("#astra #Persistent fix it");
+      await typeText(slot, "#astra #Persistent fix it");
       await settle();
       expect(slot.composer.selections).toMatchObject([ASTRA, { reasoningLevel: "persistent" }]);
       expect(slot.composer.draft.text).toBe("fix it");
@@ -402,7 +409,7 @@ describe("#persistent, which bb's Codex provider does not declare", () => {
     const { slot } = await mount(THREAD, undefined, { providers });
     try {
       await settle();
-      await slot.setComposerText("#persistent fix it");
+      await typeText(slot, "#persistent fix it");
       await settle();
       expect(slot.composer.selections).toEqual([]);
       expect(slot.composer.draft.text).toBe("#persistent fix it");

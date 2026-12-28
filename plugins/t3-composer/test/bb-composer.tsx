@@ -1,6 +1,7 @@
 import {
   createContext,
   useContext,
+  useEffect,
   useLayoutEffect,
   useState,
   useSyncExternalStore,
@@ -16,7 +17,8 @@ import type { EnvironmentProvider, Host, Project } from "../src/machine-picker/m
  * - `setSelection` calls run one after another, each project, environment, provider, model,
  *   effort, speed, then permission, and each waits for the provider's models to load;
  * - a model or effort is skipped when its provider did not land, and an unknown model becomes
- *   the machine's default;
+ *   the machine's default; an effort, speed or mode the model lacks is skipped too;
+ * - a new project is refused while an attachment uploads;
  * - while models load, bb shows Full Access and no model;
  * - in a popup, a new project resets every picker to the `default*` props, else to the
  *   project's own defaults; bb's page keeps its execution picks and a machine per project.
@@ -72,6 +74,9 @@ export function bbWorld() {
       string,
       { providerId: string; model: string }
     >,
+    /** An effort, speed or permission mode a model does not offer. */
+    lacks: (_model: string | undefined, _value: unknown) => false,
+    uploading: false,
     /** Holds a provider's models back until released. */
     loading: new Set<string>(),
   };
@@ -80,6 +85,7 @@ export type World = ReturnType<typeof bbWorld>;
 
 export function worldSdk(world: World) {
   return {
+    hosts: { list: async () => world.hosts },
     environments: { listProviders: async () => world.providers },
     projects: {
       get: async ({ projectId }: { projectId: string }) =>
@@ -94,6 +100,9 @@ export function worldSdk(world: World) {
     },
   };
 }
+
+/** The plugin's editor, as far as it reports what the user typed. A test connects it. */
+export const editor = { noteTyped(_text: string) {} };
 
 const STEPS = [
   "projectId",
@@ -206,12 +215,17 @@ export class BbComposer {
     for (const listener of this.submitted) listener();
     this.publish();
   }
+  /** The user's typing, which the editor reports, against text that code puts in. */
   type(text: string) {
+    editor.noteTyped(text);
+    this.put(text);
+  }
+  private put(text: string) {
     this.text = text;
     this.publish();
   }
   replace = (next: { text: string } | ((draft: { text: string }) => { text: string })) => {
-    this.type((typeof next === "function" ? next(this.draft) : next).text);
+    this.put((typeof next === "function" ? next(this.draft) : next).text);
   };
   focus = () => {};
 
@@ -254,6 +268,8 @@ export class BbComposer {
     for (const key of STEPS) {
       if (change[key] === undefined) continue;
       const placed = key === "projectId" || key === "environment";
+      if (placed && this.world.uploading) continue;
+      if (this.world.lacks(this.view.model, change[key])) continue;
       // oxlint-disable-next-line no-await-in-loop -- bb applies and commits one step at a time.
       if (!placed) await this.settled();
       if (key !== "providerId") this.pick({ [key]: change[key] });
@@ -307,5 +323,10 @@ export function EmbeddedComposer(
     return made;
   });
   useLayoutEffect(() => composer.reseed(seed));
+  // bb puts it in after its composer has mounted.
+  const { initialPrompt } = props;
+  useEffect(() => {
+    if (typeof initialPrompt === "string") composer.replace({ text: initialPrompt });
+  }, [composer, initialPrompt]);
   return <BbHandle.Provider value={composer}>{props.children}</BbHandle.Provider>;
 }

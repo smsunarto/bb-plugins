@@ -84,3 +84,13 @@ it("shows the preset clicked, or whose project is on", () => {
   expect(id([mode], "mode", { permissionMode: "auto" })).toBeUndefined();
   expect(id([mode], null, { permissionMode: "full" })).toBeUndefined();
 });
+
+it("passes the current speed on only with its model, or when it was picked", () => {
+  const item = { ...code, model: "small" };
+  const current = { providerId: "codex", model: "big", serviceTier: "fast" } as const;
+  expect(presetSelection(item, current, targets)?.serviceTier).toBeUndefined();
+  expect(presetSelection(item, current, targets, { serviceTier: "fast" })?.serviceTier).toBe(
+    "fast",
+  );
+  expect(presetSelection(code, current, targets)?.serviceTier).toBe("fast");
+});

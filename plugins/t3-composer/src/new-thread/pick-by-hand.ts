@@ -24,21 +24,32 @@ export interface HandPicks {
   picked: Picked;
   /** Settles once every pick and preset asked for so far has. */
   idle: Promise<unknown>;
-  /** During a click or key whose change of the selection would be bb's own (`watchPicks`). */
-  acting: boolean;
+  /** Whether one of them is being applied, so a change of the selection is its own. */
+  running: boolean;
+  /** Counts the picks asked for, so a preset knows when there is a newer one. */
+  asked: number;
+  record?: (picked: Picked, apply: () => Promise<Outcome>) => Promise<Outcome>;
 }
 
 export const noHandPicks = (): HandPicks => ({
   picked: {},
   idle: Promise.resolve(),
-  acting: false,
+  running: false,
+  asked: 0,
 });
 
-export type PickRecorder = (picked: Picked, apply: () => Promise<Outcome>) => Promise<Outcome>;
-export const recorders = new WeakMap<object, PickRecorder>();
+/** The picks of each composer that has presets. */
+export const hands = new WeakMap<object, HandPicks>();
+
+/** Takes the picks for a draft being sent, and leaves none for the prompt after it. */
+export function takePicks(hand: HandPicks): Picked {
+  const { picked } = hand;
+  hand.picked = {};
+  return picked;
+}
 
 /** Applies a pick made by hand, which a preset then keeps where the composer has presets. */
 export function pickByHand(composer: object, picked: Picked, apply: () => Promise<Outcome>) {
-  const record = recorders.get(composer);
+  const record = hands.get(composer)?.record;
   return record ? record(picked, apply) : apply();
 }

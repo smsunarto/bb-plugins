@@ -1,6 +1,7 @@
 import type { ComposerSelection } from "@get-bb/plugin-sdk/app";
 import { placementOf } from "../machine-picker/machine-options";
-import { stillPicked, withPick } from "./hand-picks";
+import { isImeComposing } from "@bb-plugins/ui/lib/ime-keyboard";
+import { adopt } from "./hand-picks";
 import type { HandPicks, Picked } from "./pick-by-hand";
 
 /**
@@ -33,27 +34,48 @@ function chosenPlace(event: Event): Picked | null {
       ? event.key === "Enter" &&
         event.target.closest("[cmdk-root]")?.querySelector('[cmdk-item][data-selected="true"]')
       : event.target.closest("[cmdk-item]");
-  const value = row ? row.getAttribute("data-value") : null;
+  if (!row || row.matches('[aria-disabled="true"], [data-disabled="true"]')) return null;
   const [, machine, workspace] =
-    /^(?:(?:provider|machine):)?(host_\w+)(?::(.+))?$/.exec(value ?? "") ?? [];
+    /^(?:(?:provider|machine):)?(host_\w+)(?::(.+))?$/.exec(row.getAttribute("data-value") ?? "") ??
+    [];
   return machine ? { machine, workspace } : null;
 }
 
 /**
  * Records the picks made in bb's own menus, which the SDK reports only as a changed selection.
  * bb commits such a pick inside its click or key event, so a change in the same task is one,
- * and a default, a reset or a slow catalog filling in is not. bb's machine rows also name
- * their value in `data-value`, which counts choosing the one already checked.
+ * and a default, a reset or a slow catalog filling in is not. While a pick or preset of this
+ * plugin is applied, a change is taken for its own. bb's machine rows name their value in
+ * `data-value`, so one of those counts even then, or when it was the one already checked.
  */
 export function watchPicks(hand: HandPicks) {
   let seen: ComposerSelection | null = null;
+  let acting = false;
+  let row: Picked | null = null;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  function take(pick: Picked, now: ComposerSelection) {
+    hand.asked++;
+    // bb gives a new model its own effort and speed. A new machine's catalog is still loading.
+    adopt(hand, pick, now, !!pick.model);
+  }
+  /** Takes the row chosen once the composer is on it. */
+  function takeRow(now: ComposerSelection) {
+    const { hostId, providerId } = placementOf(now.environment);
+    if (!row || row.machine !== hostId || (row.workspace ?? providerId) !== providerId)
+      return false;
+    take(row, now);
+    row = null;
+    return true;
+  }
   function act(event: Event) {
-    hand.acting = true;
-    setTimeout(() => {
-      hand.acting = false;
+    if (event instanceof KeyboardEvent && isImeComposing(event)) return;
+    clearTimeout(timer);
+    acting = true;
+    timer = setTimeout(() => {
+      acting = false;
     }, 0);
-    const place = chosenPlace(event);
-    if (place) hand.picked = withPick(hand.picked, place);
+    row = chosenPlace(event);
+    if (seen) takeRow(seen);
   }
   // bb's menus render in portals on the body, outside this composer.
   document.addEventListener("click", act, true);
@@ -61,16 +83,14 @@ export function watchPicks(hand: HandPicks) {
   return {
     /** Takes each selection as it commits. */
     see(selection: ComposerSelection) {
-      const pick = hand.acting && seen && changedByHand(seen, selection);
+      const pick = acting && !hand.running && seen && changedByHand(seen, selection);
       seen = selection;
       // One change per press. What it sets off, such as a new project's saved model, is not one.
-      hand.acting = false;
-      if (!pick) return;
-      hand.picked = withPick(hand.picked, pick);
-      // bb gives a new model its own effort and speed. A new machine's catalog is still loading.
-      if (pick.model) hand.picked = stillPicked(hand.picked, selection);
+      acting = false;
+      if (!takeRow(selection) && pick) take(pick, selection);
     },
     stop() {
+      clearTimeout(timer);
       document.removeEventListener("click", act, true);
       document.removeEventListener("keydown", act, true);
     },

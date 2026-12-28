@@ -123,7 +123,7 @@ function presetExecution(
       item.reasoningLevel ??
       (changedModel ? undefined : current.reasoningLevel),
     permissionMode: picked.permissionMode ?? item.permissionMode ?? current.permissionMode,
-    serviceTier: picked.serviceTier ?? current.serviceTier,
+    serviceTier: picked.serviceTier ?? (changedModel ? undefined : current.serviceTier),
   };
 }
 

@@ -28,6 +28,8 @@ export interface PresetRequest {
   sdk: Sdk;
   composer: Pick<PluginComposerApi, "setSelection">;
   hand: HandPicks;
+  /** `hand.asked` when the preset was queued. A newer pick goes before it. */
+  asked: number;
   popup: PopupPicks | null;
   item: Preset;
   places: Places;
@@ -37,20 +39,16 @@ export interface PresetRequest {
 
 /**
  * Applies a preset around what was picked by hand. A preset that cannot keep every pick
- * changes nothing and says which one stands in its way. Never rejects.
+ * changes nothing and says which one stands in its way. One that sees a newer pick puts
+ * things back and stops, for the caller to queue it again behind that pick. Never rejects.
  */
 export async function applyPreset(request: PresetRequest): Promise<string | null> {
   try {
-    for (;;) {
-      // An empty change waits for bb to settle. Until then it shows stand-ins, such as Full
-      // Access while a provider loads, and sending those back would make them the user's.
-      // oxlint-disable-next-line no-await-in-loop -- a pick made meanwhile starts this over.
-      const current = await request.composer.setSelection({});
-      const { picked } = request.hand;
-      // oxlint-disable-next-line no-await-in-loop -- as above.
-      const error = await applyAround(picked, current, request);
-      if (request.hand.picked === picked) return error;
-    }
+    if (request.hand.asked !== request.asked) return null;
+    // An empty change waits for bb to settle. Until then it shows stand-ins, such as Full
+    // Access while a provider loads, and sending those back would make them the user's.
+    const current = await request.composer.setSelection({});
+    return await applyAround(request.hand.picked, current, request);
   } catch (reason) {
     if (reason instanceof DOMException && reason.name === "TimeoutError")
       return "BB took too long to answer.";
@@ -71,14 +69,17 @@ async function applyAround(
   const moves = hostId && hostId !== placementOf(current.environment).hostId;
   if (moves && picked.model && picked.model === current.model)
     await assertOffered(picked, wanted.projectId, hostId, request);
-  if (hand.picked !== picked) return null;
+  if (hand.asked !== request.asked) return null;
   const switches = wanted.projectId !== undefined && wanted.projectId !== current.projectId;
   if (switches) onProjectChange({ ...current, ...wanted });
   const { applied, error } = await applyAndSave(composer, popup, current, wanted);
+  // Picked in bb's own menu meanwhile, so it is on already and putting back would undo it.
+  if (hand.picked !== picked) return null;
   // bb refuses another project while an attachment uploads.
   const moved = applied && (!wanted.projectId || wanted.projectId === applied.projectId);
   const missed = moved ? lostPick(picked, current, applied, request) : error;
-  if (!missed) return error ?? (applied && destinationError(wanted, applied));
+  if (!missed && hand.asked === request.asked)
+    return error ?? (applied && destinationError(wanted, applied));
   if (applied?.projectId !== current.projectId) onProjectChange(current);
   await applySelection(composer, current);
   return missed;

@@ -7,8 +7,7 @@ import {
 } from "@get-bb/plugin-sdk/app";
 import { newThreadContract } from "../new-thread/contract";
 import { PopupComposer } from "../new-thread/overlay";
-import { takePicks } from "../new-thread/hand-picks";
-import type { Picked } from "../new-thread/pick-by-hand";
+import { takePicks, type Picked } from "../new-thread/pick-by-hand";
 import type { PopupDraft } from "../new-thread/popup-draft";
 import { getFanoutTargets } from "../multi-model-fanout/store";
 import type { FanoutModelTarget } from "../multi-model-fanout/types";
