@@ -25,7 +25,7 @@ import { FieldValidationMessage, useFieldValidation } from "./fieldValidation";
 import { ActionHint, CAPTION, InMessageLine, SentLine, useClosedChoices } from "./inputs";
 import { useImageUrl, type ImageState } from "./media";
 import { reducedMotion, RISE, useEntrance } from "./motion";
-import { ExpandButton, useGroupPicture, ViewerGroup } from "./viewer";
+import { useGroupPicture, ViewerGroup } from "./viewer";
 import { keepTyping } from "../keepTyping";
 import { Button } from "@bb-plugins/ui/button";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
@@ -82,7 +82,7 @@ function OptionPicture({ src, picture }: { src: string; picture: ImageState }) {
           onLoad={() => setDecoded({ url, ok: true })}
           onError={() => setDecoded({ url, ok: false })}
           className={cn(
-            "absolute inset-0 size-full object-cover hover:brightness-110 transition-opacity duration-300 motion-reduce:transition-none",
+            "absolute inset-0 size-full object-cover transition-opacity duration-300 motion-reduce:transition-none",
             result?.ok ? "opacity-100" : "opacity-0",
           )}
         />
@@ -100,7 +100,7 @@ function SelectionMark({ checked, multiple, onImage }: { checked: boolean; multi
         "flex size-4 shrink-0 items-center justify-center border transition-colors duration-150 motion-reduce:transition-none",
         multiple ? "rounded-[5px]" : "rounded-full",
         checked ? "border-transparent bg-primary text-primary-foreground" : "border-border bg-background",
-        onImage && "absolute right-2 top-2 shadow-[0_1px_3px_rgb(0_0_0/0.25)]",
+        onImage && "absolute right-2 top-2 z-10 shadow-[0_1px_3px_rgb(0_0_0/0.25)]",
         onImage && !checked && "border-white/80 bg-black/20 backdrop-blur-sm",
       )}
     >
@@ -136,17 +136,15 @@ function OptionCard({
     picture.status === "ready" ? { url: picture.url, alt: option.title, caption: option.detail === null ? option.title : `${option.title} · ${option.detail}` } : null,
   );
   return (
-    // The tile is the option's radio, so the picture's own full-size button sits beside it, over its corner.
+    // The tile is the option's radio, so the picture is a button of its own over it: a press on the
+    // picture opens it, one on the text or the mark picks the option.
     <div ref={rise} className="relative flex min-w-0 flex-col">
       <button
         type="button"
         role={multiple ? "checkbox" : "radio"}
         aria-checked={checked}
         tabIndex={tabIndex}
-        onClick={(event) => {
-          if (event.target instanceof HTMLImageElement) view(event.currentTarget);
-          else onSelect();
-        }}
+        onClick={onSelect}
         {...keepTyping}
         className={cn(
           "relative flex min-w-0 flex-1 cursor-pointer touch-manipulation flex-col overflow-hidden rounded-lg border bg-background text-left transition-[border-color,box-shadow,background-color] duration-150 motion-reduce:transition-none",
@@ -178,7 +176,12 @@ function OptionCard({
         {option.image === null ? null : <SelectionMark checked={checked} multiple={multiple} onImage />}
       </button>
       {option.image === null || picture.status !== "ready" ? null : (
-        <ExpandButton label={`View ${option.title} full size`} onOpen={view} className="left-2 top-2" />
+        <button
+          type="button"
+          aria-label={`View ${option.title} full size`}
+          onClick={(event) => view(event.currentTarget)}
+          className={cn("absolute inset-x-px top-px aspect-[4/3] cursor-pointer rounded-t-lg hover:backdrop-brightness-110", TILE_FOCUS)}
+        />
       )}
     </div>
   );

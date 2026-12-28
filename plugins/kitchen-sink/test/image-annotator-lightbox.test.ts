@@ -3,8 +3,7 @@ import { installDom } from "@bb-plugins/testing";
 
 installDom();
 const { mountLightboxAnnotate } = await import("../src/app/image-annotator/lightbox-hook.ts");
-const { ANNOTATE_EVENT, ANNOTATE_PROBE_EVENT } =
-  await import("../src/app/image-annotator/bridge.ts");
+const { ANNOTATE_VIEWER_EVENT } = await import("../src/app/image-annotator/bridge.ts");
 const { annotateRequest, closeAnnotator, setAnnotateTarget } =
   await import("../src/app/image-annotator/request.ts");
 const { loadPluginApp, mountPluginContentScripts } = await import("@get-bb/plugin-sdk/testing/app");
@@ -276,23 +275,114 @@ test("opening and closing the lightbox many times leaks no observer or listener"
   }
 });
 
-test("the registered content script opens the annotator from the lightbox and from genui", async () => {
+const PICTURE = {
+  src: "data:image/png;base64,AA",
+  alt: "Diagram",
+  size: { width: 800, height: 400 },
+  from: { x: 10, y: 20, width: 400, height: 200 },
+};
+
+/** genui's diagram view (`FullScreen` in its viewer.tsx): a dialog inside a portal, its buttons in a row. */
+function diagramView(read: () => Promise<typeof PICTURE | null> = async () => PICTURE) {
+  const portal = document.createElement("div");
+  portal.innerHTML = `<dialog open aria-modal="true" aria-label="Diagram" tabindex="-1">
+    <div><button aria-label="Copy"></button><button aria-label="Close" class="size-11 bg-surface-recessed"></button></div>
+  </dialog>`;
+  document.body.append(portal);
+  const dialog = portal.querySelector("dialog")!;
+  const close = portal.querySelector<HTMLButtonElement>('[aria-label="Close"]')!;
+  const controller = new window.AbortController();
+  close.addEventListener("click", () => {
+    portal.remove();
+    controller.abort();
+  });
+  let reads = 0;
+  const picture = () => {
+    reads++;
+    return read();
+  };
+  window.dispatchEvent(
+    new window.CustomEvent(ANNOTATE_VIEWER_EVENT, {
+      detail: { dialog, close, signal: controller.signal, picture },
+    }),
+  );
+  return { portal, dialog, close, reads: () => reads };
+}
+const pressA = (target: Element) =>
+  target.dispatchEvent(new window.KeyboardEvent("keydown", { key: "a", bubbles: true }));
+
+test("a view another plugin announces gets the lightbox's button: same place, look and shortcut", async () => {
+  const opened: unknown[] = [];
+  const controller = new window.AbortController();
+  mountLightboxAnnotate(document, controller.signal, availability(), (image) => opened.push(image));
+  document.body.append(lightbox());
+  await flush();
+  const inLightbox = buttons()[0]!;
+  document.body.replaceChildren();
+  await flush();
+  const view = diagramView();
+  expect(buttons()).toHaveLength(1);
+  const button = buttons()[0] as HTMLButtonElement;
+  expect(button.nextElementSibling).toBe(view.close);
+  expect(button.className).toBe(view.close.className);
+  expect(button.innerHTML).toBe(inLightbox.innerHTML);
+  for (const name of ["title", "aria-keyshortcuts", "type"]) {
+    expect(button.getAttribute(name)).toBe(inLightbox.getAttribute(name));
+  }
+
+  // A press reads the picture once, then closes the view and opens the editor where the picture was.
+  button.click();
+  button.click();
+  await flush();
+  expect(view.reads()).toBe(1);
+  expect(view.portal.isConnected).toBe(false);
+  expect(opened).toEqual([PICTURE]);
+
+  const second = diagramView();
+  pressA(second.dialog);
+  await flush();
+  expect(opened[1]).toEqual({ ...PICTURE, from: undefined });
+  controller.abort();
+});
+
+test("an announced view stays open when its picture can't be read, and opens nothing once closed", async () => {
+  const opened: unknown[] = [];
+  const controller = new window.AbortController();
+  mountLightboxAnnotate(document, controller.signal, availability(), (image) => opened.push(image));
+  const unreadable = diagramView(async () => null);
+  (buttons()[0] as HTMLButtonElement).click();
+  await flush();
+  expect(unreadable.portal.isConnected).toBe(true);
+  unreadable.close.click();
+
+  let finish = (_picture: typeof PICTURE) => {};
+  const slow = diagramView(() => new Promise((resolve) => (finish = resolve)));
+  (buttons()[0] as HTMLButtonElement).click();
+  slow.close.click();
+  finish(PICTURE);
+  await flush();
+  expect(opened).toEqual([]);
+  expect(buttons()).toHaveLength(0);
+  controller.abort();
+});
+
+test("the registered content script opens the annotator from the lightbox and from genui's diagram view", async () => {
   const captured = await loadPluginApp(() => import("../src/app/app.tsx"));
   const mounted = await mountPluginContentScripts(captured, { pluginId: "kitchen-sink" });
   expect(mounted.inspection.mountedIds).toContain("image-annotator");
-  const probe = () =>
-    window.dispatchEvent(new window.Event(ANNOTATE_PROBE_EVENT, { cancelable: true }));
-  const request = (src: string) =>
-    window.dispatchEvent(
-      new window.CustomEvent(ANNOTATE_EVENT, { cancelable: true, detail: { src, alt: "chart" } }),
-    );
 
-  // No thread to send to: genui's probe goes unanswered and requests are left alone.
-  expect(probe()).toBe(true);
-  expect(request("data:image/png;base64,AA")).toBe(true);
-  expect(annotateRequest()).toBeNull();
+  // No thread to send to: the button is hidden and A does nothing.
+  const view = diagramView();
+  expect(buttons()[0]?.hasAttribute("data-ks-annotate-off")).toBe(true);
+  pressA(view.dialog);
+  await flush();
+  expect(view.reads()).toBe(0);
 
   setAnnotateTarget("thr_1");
+  (buttons()[0] as HTMLButtonElement).click();
+  await flush();
+  expect(annotateRequest()).toMatchObject(PICTURE);
+
   document.body.append(lightbox());
   await flush();
   (buttons()[0] as HTMLButtonElement).click();
@@ -301,11 +391,11 @@ test("the registered content script opens the annotator from the lightbox and fr
     alt: "shot.png",
   });
 
-  expect(probe()).toBe(false);
-  expect(request("data:image/png;base64,AA")).toBe(false);
-  expect(annotateRequest()).toMatchObject({ src: "data:image/png;base64,AA", alt: "chart" });
-
+  const left = diagramView();
   await mounted.lifecycle.dispose();
-  expect(probe()).toBe(true);
+  expect(left.dialog.querySelector("[data-ks-annotate]")).toBeNull();
+  left.close.click();
+  diagramView();
+  expect(buttons()).toHaveLength(0);
   expect(document.querySelectorAll("style[data-ks-annotate-style]")).toHaveLength(0);
 });

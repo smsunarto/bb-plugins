@@ -64,7 +64,7 @@ export default definePluginApp((app) => {
   });
   // The script editor outlives the card rows, which bb unmounts when its popover closes.
   app.slots.experimental_appOverlay({ id: "script-editor", component: ScriptEditorOverlay });
-  // Annotate in bb's image lightbox and genui's viewer; the overlay draws the annotator.
+  // Annotate in bb's image lightbox and genui's diagram viewer; the overlay draws the annotator.
   app.contentScripts.register({
     id: "image-annotator",
     mount: ({ signal }) => mountImageAnnotator(document, signal),

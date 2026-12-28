@@ -478,22 +478,35 @@ also says, for each tool-backed component, the commands that save the file
 it reads.
 
 Every picture a component shows (Image, ImageSearch, Gallery, Entity,
-Hotspots, OptionCards, Compare and Acceptance evidence) opens in one
-full-screen viewer (`ui/components/viewer.tsx`): a press on the picture,
-or, where pressing it already does something (Hotspots' pins, an option
-card's selection, an Entity card's detail, Compare's wipe), an expand button
-at its corner (Compare's in its zoom controls). The viewer fits the picture,
-then zooms with the wheel, a trackpad pinch, two fingers or a double tap, and
-pans by dragging; arrows, buttons or a swipe step through the component's
-pictures; Escape, the close button, a tap beside the picture or a swipe down
-closes it. Its caption is the picture's caption or alt, and an Image of a
-file can be opened in BB from there. Like an app's full screen, it covers
-only the block's own pane when BB shows several (a tap on the dimmed rest
-closes it). Touch goes through touch events, not
+Hotspots, OptionCards, Compare, Map photos, Video posters and Acceptance
+evidence) opens in bb's own image lightbox, as chat attachments do
+(`useViewer` in `ui/components/viewer.tsx`): a press on the picture, and
+nothing on top of it. Two places keep a button because a press there already
+does something else: Compare's wipe, overlay and difference views (in the zoom
+controls) and a Video's poster (under the player). The lightbox steps through
+the component's pictures and zooms; a found photo is read at full size when it
+opens. The one thing added to it is "Open in bb" for an Image of a file, a
+portal into the lightbox (`OpenPictureFile`), since bb has no slot there.
+
+Diagrams are drawings with parts to open, so they have the plugin's own
+full-screen view (`FullScreen`, `ZoomPane`), which zooms with the wheel, a
+trackpad pinch, two fingers or a double tap, and pans by dragging. Like an
+app's full screen, it covers only the block's own pane when BB shows several (a
+tap on the dimmed rest closes it). It sits on bb's dialog layer, so a picture
+opened from a node's detail covers it. Touch goes through touch events, not
 pointer events, so a gesture the browser starts (a scroll under two
 fingers) can't cancel it, and cancelling them is what keeps iOS from zooming
 the whole page. The zoom and pan geometry is `zoomMath.ts`, shared with
-Compare. Every surface a finger drags or pinches (the viewer, inline
+Compare.
+
+Annotate has one owner, kitchen-sink's image annotator: it puts its button and
+`A` shortcut on bb's lightbox and on any view announced with
+`announceViewer` (`ui/annotate.ts`), in the same place. The annotator draws on
+pixels, so a diagram is handed over as a PNG of the whole drawing
+(`diagramPicture.ts`), with Mermaid's HTML labels redrawn as SVG text, because
+WebKit won't read back a canvas that HTML was drawn on.
+
+Every surface a finger drags or pinches (the full-screen view, inline
 diagrams, Compare, Map) carries BB's
 `data-no-sidebar-swipe` and `data-no-secondary-panel-swipe` (`NO_BB_SWIPE`):
 BB's mobile swipes otherwise take a sideways pan, or the outer finger of a

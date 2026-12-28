@@ -2,7 +2,7 @@
 // Gallery (paths, https URLs and searches mixed, in a grid or a strip), opened
 // full size in the shared viewer (viewer.tsx). Searches go to Wikimedia
 // Commons through the backend (web/lookups.ts); every found photo is credited
-// with its author, licence and Commons page, beside it and in the viewer.
+// with its author, licence and Commons page beside it.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { UrlLink } from "@get-bb/plugin-sdk/app";
 import { cn } from "@/lib/utils";
@@ -13,7 +13,7 @@ import { useUiRuntime, type ImageSize } from "../runtime";
 import { croppable, singleBox, tileLayout, type TileLayout } from "./gallery-logic";
 import { decodedSize, imageSource, imageTarget, useImageUrl, WebOffLine, type ImageState } from "./media";
 import { RISE, useEntrance } from "./motion";
-import { ExpandButton, useViewer, type Viewable } from "./viewer";
+import { useViewer, type Viewable } from "./viewer";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
 
 /** A Gallery tile's picture, once it can be shown. */
@@ -24,13 +24,10 @@ interface TilePicture {
   readonly credit: FoundImage | null;
 }
 
-/** The viewer's credit line for a found photo. */
-const VIEWER_CREDIT = "justify-center text-white/60 [&_a:hover]:text-white";
-
 /** Photo credit: author and licence, linked to the file's Commons page (which holds the full attribution). Map cards use it too. */
-export function Credit({ image, compact = false, className }: { image: FoundImage; compact?: boolean; className?: string }) {
+export function Credit({ image, compact = false }: { image: FoundImage; compact?: boolean }) {
   return (
-    <p className={cn("flex min-w-0 items-center gap-1 text-[11px] leading-4 text-muted-foreground max-md:min-h-11 pointer-coarse:min-h-11", className)}>
+    <p className="flex min-w-0 items-center gap-1 text-[11px] leading-4 text-muted-foreground max-md:min-h-11 pointer-coarse:min-h-11">
       <span className="flex min-w-0 items-center gap-1" title={`${image.creator} · ${image.license}`}>
         <span className="min-w-0 truncate">{image.creator}</span>
         <span aria-hidden>·</span>
@@ -133,8 +130,8 @@ export function ImageSearch({ props }: { props: Props }) {
   const [broken, setBroken] = useState<string | null>(null);
   const url = image.status === "ready" ? image.url : null;
   const credit = found?.ok ? found.image : null;
-  const { preview: open, viewer } = useViewer(
-    url === null || credit === null ? [] : [{ url, originalUrl: credit.originalUrl ?? credit.sourceUrl, alt, caption: null, credit: <Credit image={credit} className={VIEWER_CREDIT} /> }],
+  const { open, viewer } = useViewer(
+    url === null || credit === null ? [] : [{ url, originalUrl: credit.originalUrl ?? credit.sourceUrl, alt, caption: null }],
   );
 
   if (query === "") return <ErrorLine message="ImageSearch needs a description to search for" />;
@@ -228,13 +225,11 @@ function Tile({
   layout,
   onState,
   onOpen,
-  onExpand,
 }: {
   entry: Entry;
   layout: TileLayout;
   onState: (state: TileState) => void;
   onOpen: (opener: HTMLButtonElement) => void;
-  onExpand: (opener: HTMLButtonElement) => void;
 }) {
   const rise = useEntrance<HTMLElement>(RISE);
   const found = useImageSearch(query ?? "");
@@ -280,7 +275,6 @@ function Tile({
         ) : (
           <Skeleton role="status" aria-label={label === "" ? "Loading picture" : `Loading ${label}`} className={cn("absolute inset-0 rounded-none", SKELETON)} />
         )}
-        {url !== null ? <ExpandButton label={`Expand gallery: ${label || "picture"}`} onOpen={onExpand} className="right-2 top-2" /> : null}
       </div>
       {caption === null && query === null ? null : (
         <figcaption className="flex min-w-0 flex-col gap-1">
@@ -324,15 +318,14 @@ export function Gallery({ props }: { props: Props }) {
     const state = states.get(index);
     return state?.status === "ready" ? [{ index, view: state.view }] : [];
   });
-  const { preview, open, viewer } = useViewer(
-    // Keyed by tile, so the shown photo and its zoom stay put while earlier tiles finish loading.
+  const { open, viewer } = useViewer(
+    // Keyed by tile, so the shown photo stays put while earlier tiles finish loading.
     views.map(({ index, view: { url, alt, caption, credit } }): Viewable => ({
       id: index,
       url,
       originalUrl: credit?.originalUrl ?? credit?.sourceUrl,
       alt: alt || `Gallery image ${index + 1}`,
       caption,
-      credit: credit === null ? undefined : <Credit image={credit} className={VIEWER_CREDIT} />,
     })),
   );
 
@@ -363,8 +356,7 @@ export function Gallery({ props }: { props: Props }) {
               entry={item}
               layout={tileLayout(strip, columns ?? auto)}
               onState={reporter(index)}
-              onOpen={(button) => preview(views.findIndex((view) => view.index === index), button)}
-              onExpand={(button) => open(views.findIndex((view) => view.index === index), button)}
+              onOpen={(button) => open(views.findIndex((view) => view.index === index), button)}
             />
           </div>
         ))}

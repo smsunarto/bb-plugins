@@ -7,6 +7,7 @@
 // only and re-found by a MutationObserver; events are delegated.
 import { useEffectEvent, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import { Markdown } from "@get-bb/plugin-sdk/app";
+import { toast } from "sonner";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@bb-plugins/ui/collapsible";
 import { useMediaQuery } from "@bb-plugins/ui/hooks/use-media-query";
 import { Icon } from "@bb-plugins/ui/icon";
@@ -19,7 +20,8 @@ import { detailFor, mermaidNodeId, type DiagramDetail } from "./explain-logic";
 import { FOCUS_RING } from "./inputs";
 import { SMOOTH_HEIGHT_CLASS, useSmoothHeight } from "./motion";
 import { sketchPalette, type SketchPalette } from "./sketch";
-import { FullScreen, VIEWER_TOOLTIP_LAYER, ViewerButton, ZoomPane } from "./viewer";
+import { diagramPicture } from "./diagramPicture";
+import { FullScreen, ViewerButton, ZoomPane } from "./viewer";
 import { IconButton } from "./iconButton";
 
 /** The attribute that marks a decorated node; its value is the detail key. */
@@ -349,6 +351,19 @@ export function DiagramViewer({
     setLabels((previous) => (JSON.stringify(previous) === JSON.stringify(next) ? previous : next));
   }, [markup, list, selected, popupId, buttons]);
 
+  // For Annotate: the whole drawing on the viewer's own background, whatever part of it is on screen.
+  const picture = async () => {
+    const svg = drawing.current?.querySelector<SVGSVGElement>(DIAGRAM_SVG);
+    const viewer = svg?.closest("dialog");
+    if (!svg || !viewer) return null;
+    try {
+      return { ...(await diagramPicture(svg, size, getComputedStyle(viewer).backgroundColor)), alt: "Diagram" };
+    } catch (cause) {
+      toast.error(`Couldn't turn this diagram into a picture: ${cause instanceof Error ? cause.message : String(cause)}`);
+      return null;
+    }
+  };
+
   const pick = (key: string) => {
     setSelected((current) => (current === key ? null : key));
     setFolded(false);
@@ -359,7 +374,7 @@ export function DiagramViewer({
   return (
     <FullScreen
       label="Diagram"
-      tone="page"
+      picture={picture}
       onClose={onClose}
       onKeyDown={(event) => {
         if (event.key === "Escape" && selected !== null) {
@@ -368,14 +383,14 @@ export function DiagramViewer({
         }
       }}
       actions={
-        <ViewerButton tone="page" label="Copy Mermaid source" onClick={() => void run([{ kind: "action", type: "copy", text: source }])} className="[&_[data-icon-root]]:size-4">
+        <ViewerButton label="Copy Mermaid source" onClick={() => void run([{ kind: "action", type: "copy", text: source }])}>
           <Icon name="Copy" />
         </ViewerButton>
       }
     >
       <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
         {buttons ? <PartButtons parts={list} labels={labels} selected={selected} panelId={popupId} toggle={pick} /> : null}
-        <ZoomPane content={size} tone="page" onBackdropTap={() => setSelected(null)}>
+        <ZoomPane content={size} onBackdropTap={() => setSelected(null)}>
           {/* Delegated: the nodes live in the copied SVG, which React does not render. */}
           <div
             ref={drawing}
@@ -409,7 +424,7 @@ export function DiagramViewer({
                 <Icon name="ChevronDown" aria-hidden className={cn("size-4 shrink-0 text-muted-foreground transition-transform duration-150 motion-reduce:transition-none", folded && "-rotate-90")} />
                 <h4 className="m-0 min-w-0 truncate text-sm font-medium leading-5" title={title}>{title}</h4>
               </CollapsibleTrigger>
-              <IconButton label={`Close ${title}`} tooltipLayer={VIEWER_TOOLTIP_LAYER} onClick={() => setSelected(null)} className="size-7 max-md:size-11 pointer-coarse:size-11 [&_[data-icon-root]]:size-4">
+              <IconButton label={`Close ${title}`} onClick={() => setSelected(null)} className="size-7 max-md:size-11 pointer-coarse:size-11 [&_[data-icon-root]]:size-4">
                 <Icon name="X" aria-hidden />
               </IconButton>
             </div>
