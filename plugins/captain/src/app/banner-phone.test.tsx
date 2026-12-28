@@ -26,6 +26,22 @@ afterEach(() => (A.cleanupBannerTest(), media.restore(), vi.restoreAllMocks()));
 
 const question = (n: number) =>
   A.makeAsk({ id: `a${n}`, text: `Question ${n}`, task: `BBP-${n}`, since: 1_000 + n });
+const ship = (n: number) =>
+  A.makeShipAsk(A.makeShipSummary(), { id: `a${n}`, key: `ask:a${n}`, task: `BBP-${n}`, since: n });
+const reviewOf = (summary = A.makeShipSummary()) => ({
+  summary,
+  unavailableReason: null,
+  liveHead: "matched",
+});
+/** Holds the banner's clock still, and moves it on by hand. */
+function stopClock() {
+  let now = performance.now();
+  vi.spyOn(performance, "now").mockImplementation(() => now);
+  return (ms: number) => void (now += ms);
+}
+const offline = () => {
+  throw new Error("offline");
+};
 const note = A.makeNote({ text: "An answer", detail: "All of it." });
 const task = A.makeTaskItem({ key: "BBP-9", title: "Under way" });
 
@@ -87,7 +103,7 @@ describe("closed", () => {
   test("the question's title is one line that names itself whole, and leaves while its list is open", async () => {
     render({ asks: [question(1)], tasks: [task] });
     await loaded("Needs you");
-    U.tokens(next()!, "truncate min-w-0");
+    U.tokens(next()!, "truncate");
     expect(U.attr(next(), "title")).toBe("Question 1");
     U.tapList("Running");
     expect(next()).not.toBeNull();
@@ -99,7 +115,7 @@ describe("closed", () => {
     render({ asks: [question(1)], notes: [note], tasks: [task] });
     await loaded("Needs you");
     U.tokens(line()!, "h-11");
-    for (const each of U.lines()) U.tokens(each, "h-11 min-w-11");
+    for (const each of U.lines()) U.tokens(each, "h-11 touch-manipulation select-none");
     U.tokens(U.lines()[0]!, "flex-1");
     for (const each of U.lines()) expect(each.querySelector("svg, [data-icon]")).toBeNull();
     cleanup();
@@ -143,13 +159,52 @@ describe("closed", () => {
     U.noBtns(document.body, /^Ship/u);
   });
 
+  test("a lone change is not checked until its list is open, nor once it is closed again", async () => {
+    const pending = A.makeShipSummary({ checks: A.makeShipChecks({ status: "pending" }) });
+    const { of } = render({ asks: [ship(1)] }, { shipReview: () => reviewOf(pending) });
+    await loaded("Needs you");
+    vi.useFakeTimers();
+    try {
+      const reads = () => of("shipReview").length;
+      await U.tick(130_000);
+      expect(reads()).toBe(0);
+      U.tapList("Needs you");
+      await U.tick(1_000);
+      const first = reads();
+      expect(first).toBeGreaterThan(0);
+      await U.tick(61_000);
+      expect(reads()).toBeGreaterThan(first);
+      U.tapList("Needs you");
+      await U.tick(1_000);
+      const last = reads();
+      await U.tick(180_000);
+      expect(reads()).toBe(last);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("an answer that fails once its list is closed says so under the line", async () => {
+    const reply = deferred<never>();
+    const { of } = render({ asks: [question(1)] }, { resolveAsk: () => reply.promise });
+    await loaded("Needs you");
+    U.tapList("Needs you");
+    U.clickBtn(document.body, /^Redis/u);
+    await waitFor(() => expect(of("resolveAsk")).toHaveLength(1));
+    U.tapList("Needs you");
+    await waitFor(isClosed);
+    await act(async () => (reply.reject(new Error("no connection")), await U.settle(20)));
+    await waitFor(() =>
+      U.hasText(document.querySelector('[role="alert"]') ?? document.body, "no connection"),
+    );
+    isClosed();
+  });
+
   test("a read that failed still says so under the line, with Retry", async () => {
     render(
       { tasks: [task] },
       {
-        notes: () => {
-          throw new Error("offline");
-        },
+        notes: offline,
       },
     );
     await loaded("Running");
@@ -229,6 +284,72 @@ describe("a tap", () => {
     isClosed();
   });
 
+  test("a tap that closes a list does not swallow the one that opens it again", async () => {
+    render({ asks: [question(1), question(2)] });
+    await loaded("Needs you");
+    const tap = (at: number) => U.mouse(U.lines()[0]!, 1, { x: 40, at });
+    tap(1_000);
+    expect(U.openList()).toMatch(/^Needs you/u);
+    // The second tap on a line that opens is the one that is dropped.
+    tap(1_150);
+    expect(U.openList()).toMatch(/^Needs you/u);
+    tap(2_000);
+    expect(U.openList()).toBeNull();
+    tap(2_150);
+    expect(U.openList()).toMatch(/^Needs you/u);
+  });
+
+  test.each(["while it slides shut", "once it has"])(
+    "opened again %s, a row's Ship counts at once, and Ship 2 once it is no surprise",
+    async (when) => {
+      const pass = stopClock();
+      const { of, slot } = render(
+        { asks: [ship(1), ship(2)] },
+        { shipReview: () => reviewOf(), shipReady: () => new Promise(() => {}) },
+      );
+      await loaded("Needs you");
+      U.tapList("Needs you");
+      await waitFor(() => U.btn(slot, /^Ship 2/u));
+      pass(600);
+      U.tapList("Needs you");
+      if (when === "once it has") await waitFor(isClosed);
+      pass(200);
+      U.tapList("Needs you");
+      await waitFor(() => expect(U.btn(slot, "Ship BBP-1").disabled).toBe(false));
+      pass(100);
+      U.mouse(U.btn(slot, /^Ship 2/u));
+      expect(of("shipReady")).toEqual([]);
+      U.mouse(U.btn(slot, "Ship BBP-1"));
+      await waitFor(() => expect(of("shipReady")).toHaveLength(1));
+    },
+  );
+
+  test("Ship 2 that comes up under a finger takes a tap only half a second on", async () => {
+    const pass = stopClock();
+    const second = deferred<ReturnType<typeof reviewOf>>();
+    const { of, slot } = render(
+      { asks: [ship(1), ship(2)] },
+      {
+        shipReview: ({ askId }: { askId: string }) =>
+          askId === "a1" ? reviewOf() : second.promise,
+      },
+    );
+    await loaded("Needs you");
+    U.tapList("Needs you");
+    await waitFor(() => expect(U.btn(slot, "Ship BBP-1").disabled).toBe(false));
+    pass(5_000);
+    U.noBtns(slot, /^Ship 2/u);
+    second.resolve(reviewOf());
+    const both = await U.findBtn(slot, /^Ship 2/u);
+    pass(400);
+    U.mouse(both);
+    await U.settle();
+    expect(of("shipReady")).toEqual([]);
+    pass(200);
+    U.mouse(both);
+    await waitFor(() => expect(of("shipReady")).toHaveLength(1));
+  });
+
   test("the second of two taps at one place falls on no row", async () => {
     render({ asks: [question(1), question(2)] });
     await loaded("Needs you");
@@ -291,9 +412,7 @@ describe("the choice", () => {
     const { to } = render(
       { asks: [question(1)], notes: [note] },
       {
-        activeTasks: () => {
-          throw new Error("offline");
-        },
+        activeTasks: offline,
       },
     );
     await loaded("Needs you");
@@ -303,6 +422,42 @@ describe("the choice", () => {
     await waitFor(isClosed);
     await to({ asks: [question(2)] });
     await loaded("Needs you");
+    isClosed();
+  });
+
+  test.each<[string, Partial<Server>, Partial<Server>, Record<string, () => unknown>]>([
+    ["Updates", { notes: [note] }, { notes: [] }, { asks: offline }],
+    ["Running", { tasks: [task] }, { tasks: [] }, { notes: offline }],
+  ])(
+    "%s ends with its last item while another list’s read keeps failing",
+    async (name, has, none, rpc) => {
+      const { to } = render(has, rpc);
+      await loaded(name);
+      U.tapList(name);
+      await to(none);
+      await waitFor(() => expect(says()).toEqual([]));
+      await to(has);
+      await loaded(name);
+      isClosed();
+    },
+  );
+
+  test("Running ends with its last task though the crew could not be read", async () => {
+    let tasks = [task];
+    const { to } = render(
+      {},
+      {
+        activeTasks: () => ({ ...EMPTY_TASKS, tasks, total: tasks.length, crewError: "offline" }),
+      },
+    );
+    await loaded("Running");
+    U.tapList("Running");
+    tasks = [];
+    await to({});
+    await waitFor(() => expect(says()).toEqual([]));
+    tasks = [task];
+    await to({});
+    await loaded("Running");
     isClosed();
   });
 
@@ -412,6 +567,22 @@ describe("wider than a phone", () => {
     expect(line()).toBeNull();
   });
 
+  test.each([
+    ["on a wide screen", 1440, false],
+    ["on a phone with reduced motion", 390, true],
+  ])("%s no timer waits for a slide", async (_, width, still) => {
+    Object.assign(screen, { width, still });
+    const timers = vi.spyOn(globalThis, "setTimeout");
+    const { to, slot } = render({ tasks: [task], notes: [note] });
+    if (width < 768) {
+      await loaded("Running");
+      U.tapList("Running");
+      U.tapList("Running");
+    } else await slot.findByRole("tab", { name: /^Running/u });
+    await to({ tasks: [], notes: [] });
+    expect(timers.mock.calls.filter(([, ms]) => ms === 200)).toEqual([]);
+  });
+
   test("turning a phone on its side shows the lists, and back it is as it was", async () => {
     const { slot } = render({ asks: [question(1), question(2)] });
     await loaded("Needs you");
@@ -424,7 +595,6 @@ describe("wider than a phone", () => {
     await slot.findByRole("tab", { name: /^Needs you/u });
     // The words are kept with the question, as they are across threads.
     expect(U.openKey()).toBe("ask:a1");
-    if (slot.queryByRole("textbox") === null) await U.clickFound(slot, /^Other/u);
     expect((slot.getByRole("textbox") as HTMLTextAreaElement).value).toBe("Half a thought");
     screen.width = 390;
     media.fire();

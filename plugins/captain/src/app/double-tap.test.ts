@@ -134,6 +134,8 @@ describe.each([
         window.captain.state().open !== row || (list && window.captain.state().list !== null),
       [open ?? null, closed] as const,
     );
+    // A list that opens has to slide in before a row is under the finger.
+    if (closed) await page.waitForTimeout(250);
     const under = await page.evaluate(({ x, y }) => {
       const button = document.elementFromPoint(x, y)?.closest("button");
       return button?.ariaLabel || button?.textContent || "";
@@ -156,6 +158,8 @@ describe.each([
           const came = await doubleTap(page, { target: line, across, gap, closed: true });
           expect(came, `at ${across}, ${gap} ms`).toMatchObject({ sent: [], open: null });
           expect(came.list).toMatch(/^Needs you/u);
+          // A row's own button was there to be pressed, and not the line.
+          expect(came.under, `under ${across}`).toMatch(/Change|BBP|cache|Ship|Dismiss/u);
         }
       await page.context().close();
     }, 120_000);

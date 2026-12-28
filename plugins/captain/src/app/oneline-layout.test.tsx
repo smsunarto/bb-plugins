@@ -458,6 +458,13 @@ const EVERY_KIND: Queue = {
   notes: [F.note("n3", "blocker", { task: "GAMESTUDIO-140" })],
 };
 const SNOOZED = { ...decision, id: "a73", key: "ask:a73", snoozedUntil: F.NOW + F.DAY };
+const READY_SHIPS = [
+  { ...ship, id: "a61", key: "ask:a61" },
+  { ...ship, id: "a62", key: "ask:a62" },
+  { ...ship, id: "a63", key: "ask:a63" },
+];
+const THREE_LISTS = "one line, three lists and a snoozed question";
+const BEING_SENT = "three lists and a snoozed question, changes being sent";
 const TITLE_90 =
   "Count kills and damage again so matches pay out their kill rewards and every quest moves on";
 const LONG_REVIEW = { liveHead: "matched", unavailableReason: null };
@@ -569,7 +576,7 @@ const SURFACES: Surface[] = [
 
   bSurf("one line, a question waiting", { asks: [decision] }, ASK, [ASK], () => {}),
   bSurf(
-    "one line, three lists and a snoozed question",
+    THREE_LISTS,
     { ...withBlocker, asks: [...EVERY_KIND.asks!, SNOOZED], notes: UPDATES },
     "Running",
     [],
@@ -589,16 +596,22 @@ const SURFACES: Surface[] = [
   bSurf(
     "three lists, changes to ship at once and a snoozed one",
     {
-      asks: [
-        { ...ship, id: "a61", key: "ask:a61" },
-        { ...ship, id: "a62", key: "ask:a62" },
-        { ...ship, id: "a63", key: "ask:a63" },
-        { ...decision, snoozedUntil: F.NOW + F.DAY },
-      ],
+      asks: [...READY_SHIPS, { ...decision, snoozedUntil: F.NOW + F.DAY }],
       notes: [F.note("n1", "answer"), F.note("n2", "result", { seenAt: F.NOW })],
     },
     /Ship 3/u,
     [TASK_TITLE],
+  ),
+  bSurf(
+    BEING_SENT,
+    { asks: [...READY_SHIPS, SNOOZED], notes: UPDATES },
+    /Sending 3/u,
+    [],
+    async (slot) => {
+      await openList()(slot);
+      await U.clickFound(slot, /^Ship 3/u);
+    },
+    { ...activeTasks(IP_TASKS), shipReady: () => new Promise(() => {}) },
   ),
   bSurf("updates, closed", { notes: UPDATES }, NOTE, [NOTE], openList("Updates")),
   bSurf("every task under way", {}, TASK_TITLE, [TASK_TITLE], undefined, activeTasks(IP_TASKS)),
@@ -1167,6 +1180,44 @@ describe.each([390, 320])("on a %ipx touch phone, Captain's labels stay on one l
     60_000,
   );
 });
+
+test.each([390, 360, 320])(
+  "on a %ipx phone the line holds what is on it, and Needs you is whole",
+  async (phone) => {
+    for (const name of [THREE_LISTS, BEING_SENT, "one line, a question waiting"])
+      await onPhone(
+        drawn(`banner: ${name}`),
+        phone - (PHONE_WIDTH - BANNER),
+        async (page) => {
+          const line = await page.locator("[data-captain-line]").evaluate((el) => {
+            const width = (each: Element | null) => each?.getBoundingClientRect().width ?? 0;
+            const shown = [...el.children].filter((each) => width(each) > 0);
+            const label = el.querySelector("button span span")!;
+            return {
+              past: Math.ceil(
+                shown.at(-1)!.getBoundingClientRect().right -
+                  (el.getBoundingClientRect().right -
+                    Number.parseFloat(getComputedStyle(el).paddingRight)),
+              ),
+              cut: label.scrollWidth - label.clientWidth,
+              narrowest: Math.min(...[...el.querySelectorAll("[aria-expanded]")].map(width)),
+              chip: width(el.querySelector("[data-testid=captain-later-chip]")),
+              title: width(el.querySelector("[data-captain-next]")),
+            };
+          });
+          expect(line.past, `${name}: past the end of the line`).toBeLessThanOrEqual(0);
+          expect(line.cut, `${name}: cut from Needs you`).toBeLessThanOrEqual(0);
+          expect(line.narrowest, name).toBeGreaterThanOrEqual(44);
+          // The title says a few words, or is not there.
+          if (line.title > 0) expect(line.title, name).toBeGreaterThanOrEqual(64);
+          if (name === BEING_SENT) expect(line.chip).toBe(0);
+          if (name === THREE_LISTS) expect(line.chip).toBeGreaterThan(0);
+        },
+        phone,
+      );
+  },
+  60_000,
+);
 
 test("a task group's heading keeps one line where it does not fit", () =>
   onPhone(drawn(STOPPED), 120, async (page) => {

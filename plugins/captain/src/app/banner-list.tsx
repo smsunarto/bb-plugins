@@ -88,8 +88,8 @@ export type BannerListProps = {
   /** The active tasks, or undefined until their first read. */
   tasks: readonly CaptainTaskItem[] | undefined;
   problems: readonly ReadProblem[];
-  /** Whether what each list is made of has been read in full, so an empty one is empty. */
-  known: { items: boolean; tasks: boolean };
+  /** Whether what fills each list has been read in full, so an empty one is empty. */
+  known: Record<TabId, boolean>;
   refetch: (read: ItemRead) => void;
   snoozed: number;
   now: number;
@@ -330,8 +330,7 @@ function useTab(
   };
   // Forgotten once it is empty, so the next thing to arrive does not open it. One that is only
   // unread, or whose read failed, may still have what it had.
-  const read = tapped === "running" ? known.tasks : known.items;
-  const emptied = phone && read && tapped !== null && open === undefined;
+  const emptied = phone && tapped !== null && open === undefined && known[tapped];
   useLayoutEffect(() => {
     if (emptied) phoneLists.set(captainId, null);
   }, [emptied, captainId]);
@@ -354,19 +353,25 @@ const SLIDE =
 
 /**
  * The list to draw: a closed one stays until it has slid shut, and then its rows leave the page.
- * One that closed because it is empty has nothing to slide.
+ * One that closed because it is empty has nothing to slide, and nothing does off the phone or with
+ * reduced motion.
  */
-function useSlidingShut(tab: TabId | undefined, tabs: readonly TabId[]): TabId | undefined {
-  const still = usePrefersReducedMotion();
-  const [last, setLast] = useState(tab);
-  const kept = tab ?? (last !== undefined && tabs.includes(last) ? last : undefined);
+function useSlidingShut(
+  tab: TabId | undefined,
+  tabs: readonly TabId[],
+  phone: boolean,
+): TabId | undefined {
+  const still = usePrefersReducedMotion() || !phone;
+  const [last, setLast] = useState(still ? undefined : tab);
+  const sliding = last !== undefined && tabs.includes(last) ? last : undefined;
+  const kept = still ? undefined : (tab ?? sliding);
   if (last !== kept) setLast(kept);
   useEffect(() => {
     if (tab !== undefined || last === undefined) return;
     const timer = setTimeout(() => setLast(undefined), SLIDE_MS);
     return () => clearTimeout(timer);
   }, [tab, last]);
-  return still ? tab : kept;
+  return tab ?? kept;
 }
 
 /** The items on show: none in Running, so a list that takes its place by itself counts as moved. */
@@ -374,6 +379,9 @@ const itemsOf = (
   tab: TabId | undefined,
   { needs, updates }: Record<"needs" | "updates", QueueItem[]>,
 ) => (tab === "needs" ? needs : tab === "updates" ? updates : []);
+
+const holds = (items: readonly QueueItem[], key: string | null) =>
+  items.some((item) => item.key === key);
 
 /** Which ship questions one click may ship, as their rows report it. */
 function useReady() {
@@ -441,11 +449,12 @@ function useDropSecondPress() {
 function useOpenRow(
   captainId: string,
   needs: readonly QueueItem[],
-  shown: boolean,
+  { shown, phone }: { shown: boolean; phone: boolean },
   chosen: Chosen,
 ) {
   const [selected, select] = chosen;
-  const lone = needs.length === 1 ? needs[0] : undefined;
+  // A phone's list is closed until it is tapped, and what it does not show it does not check.
+  const lone = needs.length === 1 && (shown || !phone) ? needs[0] : undefined;
   const { hold } = useShipHold(captainId, lone);
   let auto: string | null = null;
   if (shown && lone !== undefined && !isSending(lone)) {
@@ -474,17 +483,19 @@ export function BannerList(props: BannerListProps) {
   const phone = useIsCompactViewport();
   const { tabs, tab, picks, onPick } = useTab(captainId, lists, {
     phone,
-    reading: updates.some(({ key }) => key === selected),
+    reading: holds(updates, selected),
     known,
   });
-  const drawn = useSlidingShut(tab, tabs);
+  const drawn = useSlidingShut(tab, tabs, phone);
   const { ready, onReady } = useReady();
   const see = useSeeNote(captainId);
   const focusReturnRef = useFocusReturn(root);
-  const { open, auto } = useOpenRow(captainId, needs, drawn === "needs", chosen);
+  const { open, auto } = useOpenRow(captainId, needs, { shown: drawn === "needs", phone }, chosen);
   const items = itemsOf(drawn, lists);
-  const state = useItemUi(open, setNotice);
-  const settled = useSettled(picks, items);
+  const onShow = itemsOf(tab, lists);
+  const state = useItemUi(open, setNotice, !phone || holds(onShow, open));
+  // Of the list on show: the end of its slide moves nothing under the finger.
+  const settled = useSettled(picks, onShow);
   const moveFocus = useFocusMove(root);
   const dropSecondPress = useDropSecondPress();
 
@@ -553,8 +564,9 @@ export function BannerList(props: BannerListProps) {
     );
   }
   const shipIds = [...ready].filter((id) => !oneClick.shipping.has(id));
+  const unsent = needs.filter((item) => !isSending(item));
   const counts: Record<TabId, number> = {
-    needs: needs.filter((item) => !isSending(item)).length,
+    needs: unsent.length,
     // Crew the user stopped is listed last, and is not running.
     running: running.filter((task) => !isStopped(task)).length,
     updates: updates.length,
@@ -564,7 +576,11 @@ export function BannerList(props: BannerListProps) {
       <SnoozedChip
         captainId={captainId}
         count={snoozed}
-        className={shipIds.length > 1 ? "@max-lg:hidden" : undefined}
+        // It makes room for what is done with the whole list.
+        className={cn({
+          "@max-lg:hidden": shipIds.length > 1,
+          "max-md:@max-lg:hidden": oneClick.shipping.size > 1,
+        })}
       />
       <OverviewIcon className="@max-lg:hidden" />
     </>
@@ -597,7 +613,7 @@ export function BannerList(props: BannerListProps) {
         ))}
       </Rows>
     ) : (
-      <Rows key={drawn} count={items.length} opened={items.some(({ key }) => key === open)}>
+      <Rows key={drawn} count={items.length} opened={holds(items, open)}>
         {items.map(row)}
       </Rows>
     );
@@ -611,7 +627,7 @@ export function BannerList(props: BannerListProps) {
       onClickCapture={dropSecondPress}
     >
       {phone ? (
-        <PhoneLists {...head} drawn={drawn} next={needs.find((item) => !isSending(item))}>
+        <PhoneLists {...head} drawn={drawn} next={unsent[0]}>
           {rows}
         </PhoneLists>
       ) : (
@@ -709,18 +725,23 @@ function PhoneLists(
             aria-expanded={tab === id}
             aria-controls={body}
             // It moves away from the finger as its list opens, and a row takes its place.
-            data-captain-opens=""
+            data-captain-opens={tab === id ? undefined : ""}
             className={cn(
               FOCUS_OUTLINE,
-              "flex h-11 min-w-11 items-center gap-1.5 text-start text-xs",
-              id === widest ? "@container/widest flex-1" : "shrink",
+              "flex h-11 items-center text-start text-xs transition-colors hover:text-foreground motion-reduce:transition-none",
+              "touch-manipulation select-none [-webkit-touch-callout:none]",
+              // Needs you gives up its title, then the others their counts, and never its own name.
+              id === "needs" ? "min-w-min" : "min-w-11",
+              id === widest && "flex-1",
               id === "needs" || tab === id ? "text-foreground" : "text-muted-foreground",
             )}
             onClick={() => onPick(id)}
           >
             <span
               className={cn(
-                "flex h-8 min-w-0 items-center gap-1 rounded-md px-1.5 font-medium",
+                // Where the count does not fit it wraps out of sight, and is still read out.
+                "flex h-8 flex-wrap content-start gap-x-1 overflow-hidden rounded-md px-1.5 leading-8 font-medium",
+                id === "needs" ? "shrink-0 flex-nowrap" : "min-w-0",
                 tab === id && "bg-(--surface-selected)",
               )}
             >
@@ -732,12 +753,15 @@ function PhoneLists(
               ) : null}
             </span>
             {id === "needs" && tab !== id && next !== undefined ? (
-              <span
-                data-captain-next=""
-                title={bannerTitle(next)}
-                className="min-w-0 flex-1 truncate pe-1.5 text-muted-foreground [unicode-bidi:plaintext] @max-[9rem]/widest:hidden"
-              >
-                {bannerTitle(next)}
+              // Under about six letters it would say nothing, so it leaves.
+              <span className="@container/next w-0 flex-1 px-1.5">
+                <span
+                  data-captain-next=""
+                  title={bannerTitle(next)}
+                  className="block truncate text-muted-foreground [unicode-bidi:plaintext] @max-[4rem]/next:hidden"
+                >
+                  {bannerTitle(next)}
+                </span>
               </span>
             ) : null}
           </button>
@@ -789,23 +813,29 @@ function ShipReadyButton(props: {
   onShip: (press: Press) => void;
 }) {
   const { ready, shipping, late, onShip } = props;
-  const changed = useChangedAt(String(ready > 1));
+  const several = ready > 1;
+  const cameUp = useRef(Number.NEGATIVE_INFINITY);
+  useLayoutEffect(() => {
+    if (several) cameUp.current = performance.now();
+  }, [several]);
   if (ready < 2 && shipping < 2) return null;
   return (
     <BannerButton
       action
       size="xs"
       variant="outline"
-      className={cn(HEAD_BUTTON, "px-2.5")}
+      className={cn(HEAD_BUTTON, "px-2.5 max-md:@max-xs:px-1.5")}
       disabled={shipping > 0}
       title="Ship every change that passed review and its checks. Each is checked once more first."
       onClick={(press) => {
-        const fresh = late && performance.now() - changed.current.at < SETTLE_MS;
+        const fresh = late && performance.now() - cameUp.current < SETTLE_MS;
         if (press.detail === 0 || !fresh) onShip(press);
       }}
     >
       {shipping > 0 ? (
-        `Sending ${shipping}…`
+        <span>
+          Sending<span className="max-md:@max-sm:sr-only"> {shipping}</span>…
+        </span>
       ) : (
         // One text run, so the button's gap does not split it.
         <span>
