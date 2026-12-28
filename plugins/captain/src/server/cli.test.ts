@@ -49,7 +49,7 @@ describe("bb captain new", () => {
     expect([state, name]).toEqual(["started", "Plugins"]);
     expect(host.sdkCalls("threads.spawn")).toEqual([
       expect.objectContaining({
-        projectId: "proj_cap_plugins",
+        projectId: "proj_captains",
         providerId: "claude-code",
         model: "claude-opus-5-6",
         reasoningLevel: "high",
@@ -64,16 +64,6 @@ describe("bb captain new", () => {
         prompt:
           "Start as the Plugins Captain: read CAPTAIN.md and NOTES.md, then ask me what to start.",
       }),
-    ]);
-    // Its own project: main folder under ~/Captains, the Drive and the repo's checkout as folders.
-    expect(host.sdkCalls("projects.create")[0]).toMatchObject({
-      name: "Plugins Captain",
-      source: { type: "local_path", hostId: SERVER_HOST, path: join(host.captainsDir, "plugins") },
-    });
-    expect(fs.existsSync(join(host.captainsDir, "plugins"))).toBe(true);
-    expect(host.projectFolders.get("proj_cap_plugins")?.map((f) => f.path)).toEqual([
-      join(host.storageRoot, threadId ?? ""),
-      join(host.root, "git", "bb-plugins"),
     ]);
     for (const f of ["CAPTAIN.md", "CREW.md", "NOTES.md"])
       expect(fs.readFileSync(join(host.storageRoot, threadId ?? "", f), "utf8")).toBe("");

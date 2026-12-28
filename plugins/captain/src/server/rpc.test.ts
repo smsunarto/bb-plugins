@@ -27,6 +27,7 @@ import {
   sleep,
   wireRoutineRun,
   type CaptainHost,
+  giveOwnProject,
 } from "../../test/test-host.ts";
 
 type Items = { items: Record<string, unknown>[] };
@@ -112,9 +113,10 @@ describe("the banner's reads", () => {
     const home = host.threads.get(captainId)?.projectId;
     expect(home).toBeTruthy();
     expect(await rpc("homeProjects", {})).toEqual({ projectIds: [home] });
-    // Each Captain lives in its own project, so a second one adds its own.
+    // Captains share a project, so it is listed once; one still in its own adds that.
     const second = await newCaptain(host, ["--name", "Second", "--repo", "bb-plugins"]);
-    const secondProj = host.threads.get(second)?.projectId;
+    expect(await rpc("homeProjects", {})).toEqual({ projectIds: [home] });
+    const secondProj = await giveOwnProject(host, second);
     expect(secondProj).not.toBe(home);
     expect(await rpc("homeProjects", {})).toEqual({ projectIds: [home, secondProj] });
     await expectInvalidated(invalidations, CAPTAINS_TAG, () =>

@@ -34,7 +34,7 @@ export type CommandDeps = {
   issues: Issues;
   files: InstructionFiles;
   now: () => number;
-  /** The folder that holds each Captain project's main folder, on the server's machine; the shared "Captains" project of Captains started before BBP-292 lives here too. */
+  /** The shared Captains project's folder, on the server's machine; folders of Captains that still have their own project lie inside it. */
   captainsDir: string;
   /** Run the background check soon, such as after a failed answer send; never waits for it. */
   wakeCheck: () => void;

@@ -23,7 +23,7 @@ export type CaptainRow = {
   createdAt: number;
   archivedAt: number | null;
   repos: Repo[];
-  /** Whether the home project is this Captain's alone, so its Drive and repos are its folders. */
+  /** Whether the home project is this Captain's alone, as from BBP-292 to BBP-205: its Drive and repos are its folders. */
   ownProject: boolean;
 };
 
@@ -122,6 +122,12 @@ export function captainsTables(db: Database) {
         "UPDATE captain_repos SET folder_path = ?, folder_source_id = ? WHERE captain_id = ? AND bb_project_id = ?",
         [folder?.path ?? null, folder?.sourceId ?? null, captainId, bbProjectId],
       );
+    },
+    /** Forget a Captain's folder records, once it left the project they were on. */
+    clearRepoFolders(captainId: string): void {
+      run("UPDATE captain_repos SET folder_path=NULL, folder_source_id=NULL WHERE captain_id=?", [
+        captainId,
+      ]);
     },
     removeRepo(captainId: string, bbProjectId: string): void {
       run("DELETE FROM captain_repos WHERE captain_id = ? AND bb_project_id = ?", [

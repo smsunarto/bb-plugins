@@ -1,5 +1,6 @@
 import { cliCommand } from "@get-bb/plugin-sdk";
 import { CAPTAINS_TAG } from "../../contract/rpc.ts";
+import { isNotFound } from "../audience.ts";
 import { actingFor } from "../caller.ts";
 import { render, type Item } from "../output.ts";
 import { CAPTAIN_OPTION, JSON_OPTION, type CommandDeps } from "./deps.ts";
@@ -34,8 +35,14 @@ export function archiveCommand(deps: CommandDeps) {
           });
           return render(items, json);
         }
-        const thread = await deps.bb.sdk.threads.get({ threadId: captain.threadId });
-        if (thread.archivedAt === null)
+        const thread = await deps.bb.sdk.threads
+          .get({ threadId: captain.threadId })
+          .catch((error: unknown) => {
+            // bb no longer has the thread: only Captain's own record is left to archive.
+            if (isNotFound(error)) return null;
+            throw error;
+          });
+        if (thread?.archivedAt === null)
           await deps.bb.sdk.threads.archive({ threadId: captain.threadId });
         deps.registry.archive(captain.threadId, deps.now());
         deps.bb.rpc.experimental_invalidate([CAPTAINS_TAG]);

@@ -28,6 +28,30 @@ export const OWNER_TABLES = [
 type Forward = { from: string; id: string; before: string[]; copy?: string };
 type Move = { source: string; successor: string; settings: string; message: string | null };
 
+/** Which project a move takes a Captain from and to; kept in the move's `settings`. */
+export type HomeMove = {
+  from: string;
+  ownProject: boolean;
+  to: string;
+  /** The old project's folder: the Captain's files stay there. */
+  folder: string;
+  /** The bb server's machine, where both folders and every Drive are. */
+  hostId: string;
+};
+export type MoveSettings = {
+  providerId: string;
+  model: string;
+  reasoningLevel: string;
+  home?: HomeMove;
+};
+export const moveSettings = (settings: string): MoveSettings => JSON.parse(settings);
+
+/** A project change with the automation each routine has after it. */
+type Rehome = { home: HomeMove; automations: ReadonlyMap<string, string | null> };
+
+const HOME = "json_extract(settings,'$.home') IS NOT NULL";
+const AUTOMATION = "automation:";
+
 function moveJournalTables(db: Database, { run, get, all }: ReturnType<typeof sqlOps>) {
   const moveStep = (source: string, step: string) =>
     Boolean(get("SELECT 1 FROM model_move_steps WHERE source=? AND step=?", [source, step]));
@@ -37,6 +61,27 @@ function moveJournalTables(db: Database, { run, get, all }: ReturnType<typeof sq
       if (value !== null)
         run("INSERT INTO model_move_steps VALUES(?,?)", [source, `${prefix}${value}`]);
     })();
+  };
+  /** The project half of `bindMove`: the home, and each routine's automation with its old one journaled. */
+  const rebindHome = (
+    journal: string,
+    captainId: string,
+    forward: boolean,
+    { home, automations }: Rehome,
+  ) => {
+    run("UPDATE captains SET home_project_id=?, own_project=? WHERE thread_id=?", [
+      forward ? home.to : home.from,
+      !forward && home.ownProject ? 1 : 0,
+      captainId,
+    ]);
+    for (const [routineId, automationId] of automations) {
+      if (forward)
+        run(
+          "INSERT INTO model_move_steps SELECT ?, ? || json_array(id,automation_id) FROM routines WHERE id=?",
+          [journal, AUTOMATION, routineId],
+        );
+      run("UPDATE routines SET automation_id=? WHERE id=?", [automationId, routineId]);
+    }
   };
   return {
     moveStep,
@@ -81,8 +126,35 @@ function moveJournalTables(db: Database, { run, get, all }: ReturnType<typeof sq
         [source],
       )?.id,
     recordHeld: (source: string, id: string) => replacePrefix(source, "held:", id),
+    /** Each routine's automation from before a move between projects, from its journal. */
+    movedAutomations: (source: string) =>
+      all<{ entry: string }>(
+        "SELECT substr(step,?) AS entry FROM model_move_steps WHERE source=? AND step GLOB ?",
+        [AUTOMATION.length + 1, source, `${AUTOMATION}*`],
+      ).map(({ entry }) => {
+        const [routineId, automationId]: [string, string | null] = JSON.parse(entry);
+        return { routineId, automationId };
+      }),
+    /** When a paused routine was due next; null when the pause cost it nothing. */
+    dueStep(source: string, routineId: string): number | null {
+      const prefix = `due:${routineId}:`;
+      const row = get<{ at: string }>(
+        "SELECT substr(step,?) AS at FROM model_move_steps WHERE source=? AND step GLOB ?",
+        [prefix.length + 1, source, `${prefix}*`],
+      );
+      return row ? Number(row.at) : null;
+    },
+    clearDueStep: (source: string, routineId: string) =>
+      replacePrefix(source, `due:${routineId}:`, null),
     // A null message reverses the same ownership transaction during abort.
-    bindMove(source: string, successor: string, message: string | null, drive: string) {
+    // `rehome` also changes the project, and with it each routine's automation.
+    bindMove(
+      source: string,
+      successor: string,
+      message: string | null,
+      drive: string,
+      rehome?: Rehome,
+    ) {
       const journal = message === null ? successor : source;
       db.transaction(() => {
         db.exec("PRAGMA defer_foreign_keys = ON");
@@ -93,6 +165,7 @@ function moveJournalTables(db: Database, { run, get, all }: ReturnType<typeof sq
           ]).changes !== 1
         )
           throw new Error("Captain changed during switch");
+        if (rehome) rebindHome(journal, successor, message !== null, rehome);
         for (const table of OWNER_TABLES)
           run(`UPDATE ${table} SET captain_id=? WHERE captain_id=?`, [successor, source]);
         // Abort transferred the history back to its original owner. Drop only its self-entry.
@@ -148,8 +221,10 @@ function moveJournalTables(db: Database, { run, get, all }: ReturnType<typeof sq
           throw new Error("Missing model move");
       })();
     },
-    finishMove(source: string, outcome: "commit" | "abort") {
+    /** `also` runs in the same transaction, while the journal is still there. */
+    finishMove(source: string, outcome: "commit" | "abort", also?: () => void) {
       db.transaction(() => {
+        also?.();
         // Older versions released before reparenting. Never resend on upgrade.
         if (
           outcome === "commit" &&
@@ -179,13 +254,14 @@ export function switchTables(db: Database) {
    CREATE TABLE IF NOT EXISTS model_deliveries (
     source TEXT PRIMARY KEY, successor TEXT UNIQUE NOT NULL, settings TEXT NOT NULL, message TEXT NOT NULL);`);
   const ops = sqlOps(db);
-  const { run, get } = ops;
+  const { run, get, all } = ops;
   const moveRow = <T>(table: string, id: string) =>
     get<T>(`SELECT * FROM ${table} WHERE source=? OR successor=?`, [id, id]) ?? null;
   const modelMove = (id: string) => moveRow<Move>("model_moves", id);
   const pendingDelivery = (id: string) =>
     moveRow<Move & { message: string }>("model_deliveries", id);
   const moving = new Set<string>();
+  const changingHome = new Set<string>();
   const activity = new Map<string, number>();
   const maintenanceBlockers = (id: string) => {
     const counts = get<{ write_intents: number; crew_reports: number }>(
@@ -201,12 +277,21 @@ export function switchTables(db: Database) {
         fix: "Wait for delivery and retry",
       }));
   };
+  const isChangingHome = (id: string) =>
+    changingHome.has(id) ||
+    Boolean(get(`SELECT 1 FROM model_moves WHERE (source=? OR successor=?) AND ${HOME}`, [id, id]));
   const isMoving = (id: string) => moving.has(id) || modelMove(id) !== null;
   const requireAvailable = (id: string) => {
     if (isMoving(id)) refuseWith("Captain is moving; retry", "wait for switch-model to finish");
   };
   return {
     modelMove,
+    /** Moves between projects that a failure or a reload left unfinished, delivery included. */
+    unfinishedHomeMoves: () =>
+      all<{ source: string }>(
+        `SELECT source FROM model_moves WHERE ${HOME} UNION SELECT source FROM model_deliveries WHERE ${HOME}`,
+      ).map((row) => row.source),
+    isChangingHome,
     maintenanceBlockers,
     pendingDelivery,
     holdsDispatch: (id: string) =>
@@ -238,14 +323,16 @@ export function switchTables(db: Database) {
         else activity.delete(id);
       }
     },
-    async withMaintenance<T>(id: string, work: () => Promise<T>): Promise<T> {
+    async withMaintenance<T>(id: string, work: () => Promise<T>, home = false): Promise<T> {
       const blockers = maintenanceBlockers(id);
       if (blockers.length) throw new Refusal(blockers);
       moving.add(id);
+      if (home) changingHome.add(id);
       try {
         return await work();
       } finally {
         moving.delete(id);
+        changingHome.delete(id);
       }
     },
     ...moveJournalTables(db, ops),

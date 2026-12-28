@@ -8,6 +8,7 @@ import {
   deferred,
   expectCliOk,
   fireRoutine,
+  giveOwnProject,
   makeShipProvider,
   parseCliJson,
   queuedRow,
@@ -462,6 +463,8 @@ test.each(["pause", "copy", "reparent", "archive", "resume"] as const)(
   async (stage) => {
     const s = await switchSession({ queueSendDown: false });
     const { host, id, store, registry } = s;
+    // A Captain not moved yet: its project's folders follow the switch and its undo.
+    await giveOwnProject(host, id);
     const db = host.bb.storage.database();
     const drive = join(host.storageRoot, id);
     setRoutineInstruction(host, store.routinesOf(id)[0]!.id, "Custom  bytes\n", "r18");

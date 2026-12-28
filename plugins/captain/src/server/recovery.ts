@@ -6,6 +6,7 @@ import { mapLimit } from "./deadline.ts";
 import { Refusal, refuseWith } from "./output.ts";
 import { NO_CREW_WORK, PENDING_QUEUE_STATES, wakeToken } from "./routines.ts";
 import { readStopped } from "./stopped.ts";
+import type { OwedReason } from "./store/recovery.ts";
 
 const REPORT_NOTICE =
   "Maintenance ended. Check report delivery and retry a freeze-refused bb captain report only if still unposted.";
@@ -155,11 +156,13 @@ async function deliver(
   return true;
 }
 
-async function resumeSchedules(d: CommandDeps) {
+/** Fire each routine once whose schedule was skipped for `reason`, unless its Captain is still moving. */
+export async function resumeSchedules(d: CommandDeps, reason?: OwedReason) {
   const resumed: string[] = [];
   if (d.store.maintenance().enabled) return resumed;
   d.store.recovery.ackConsumedSchedules();
-  for (const r of d.store.recovery.missedSchedules()) {
+  for (const r of d.store.recovery.missedSchedules(reason)) {
+    if (d.store.isMoving(r.captainId)) continue;
     const kind = `routine:${r.id}:${r.missedRunId}`;
     await deliver(d, r.captainId, kind, wakeToken(r.id), async () => {
       const result = await d.routines.fire(r.id, { automationId: r.automationId, runId: null });
