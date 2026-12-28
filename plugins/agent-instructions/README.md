@@ -64,7 +64,7 @@ Each plugin under **Plugins** lists:
 - **Prompts**: `instructions/*.md` files the plugin reads at runtime.
 - **Skills**: `skills/**/*.md`.
 
-**Save** writes the file into the plugin's source directory and reloads the plugin, so new tool descriptions reach agents at once.
+**Save** writes the file into the plugin's source directory and reloads the plugin, so new tool descriptions reach agents at once. Agent Instructions' own files are saved without a reload, because it reads them each time it uses them.
 
 ### Limits
 
