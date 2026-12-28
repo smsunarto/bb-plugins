@@ -478,3 +478,29 @@ test("a blocked new-thread send retains the draft with every annotation pill for
     ),
   ).toEqual([annotationMentionItemId("ann_1", null), annotationMentionItemId("ann_2", null)]);
 });
+
+test("a failed refresh keeps the last batch, and a failed first read retries by itself", async () => {
+  const batch = { annotations: [staged("ann_1", "Save is misaligned")], threadTitles: {} };
+  let reads = 0;
+  let reachable = false;
+  const slot = renderAction({
+    rpc: {
+      listStagedAnnotations: () => {
+        reads += 1;
+        if (!reachable) throw new Error("offline");
+        return batch;
+      },
+    },
+  });
+  await waitFor(() => expect(reads).toBe(1));
+  expect(slot.container.textContent).toBe("");
+
+  reachable = true;
+  await slot.findByRole("button", { name: "1 annotation" }, { timeout: 5_000 });
+
+  reachable = false;
+  await slot.behavior.emitRealtime("annotations", { type: "annotations" });
+  await waitFor(() => expect(reads).toBe(3));
+  await act(async () => {});
+  expect(slot.queryByRole("button", { name: "1 annotation" })).not.toBeNull();
+});

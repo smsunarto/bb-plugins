@@ -72,7 +72,9 @@ if (
     let intervalCalls = 0;
     let view: AgentationProps | null = null;
     const timers = new Map<number, Timer>();
-    const storage = new Map<string, string>();
+    // This browser last saw the toolbar on, as every load after the first does.
+    const storage = new Map([["bb-agentation-toolbar-on", "1"]]);
+    let toolbarEnabled = true;
     const annotations = new Map<string, Annotation[]>();
     const listeners = new Set<EventListenerOrEventListenerObject>();
     type FakeStream = EventTarget & {
@@ -97,7 +99,7 @@ if (
       session: { id: `session:${route}` },
       annotations: annotations.get(route) ?? [],
       cursor: 1,
-      config: { toolbarEnabled: true },
+      config: { toolbarEnabled },
     });
     let opening: Promise<SessionSnapshot> | null = null;
     const call = mock(async (method: string, input: Record<string, unknown>) => {
@@ -140,6 +142,7 @@ if (
     replaceGlobal("localStorage", {
       getItem: (key: string) => storage.get(key) ?? null,
       setItem: (key: string, value: string) => storage.set(key, value),
+      removeItem: (key: string) => storage.delete(key),
     });
     replaceGlobal("EventSource", FakeEventSource);
     replaceGlobal("setTimeout", addTimer);
@@ -153,6 +156,10 @@ if (
     replaceGlobal("cancelAnimationFrame", timers.delete.bind(timers));
     return {
       annotations,
+      storage,
+      turnToolbar: (on: boolean) => {
+        toolbarEnabled = on;
+      },
       listeners,
       streams,
       opened,
@@ -277,6 +284,35 @@ if (
     expect(active.streams.size).toBe(0);
     expect(active.listeners.size).toBe(0);
     expect(active.timers.size).toBe(0);
+  });
+
+  test("nothing shows until the server says the toolbar is on, and a later load shows it at once", async () => {
+    active = harness();
+    active.storage.delete("bb-agentation-toolbar-on");
+    const release = active.holdInitialSession();
+    let dispose = await mount();
+    await active.advance(0);
+    expect(active.setView).not.toHaveBeenCalled();
+    release();
+    await settle();
+    expect(typeof active.view()?.onAnnotationAdd).toBe("function");
+    await dispose();
+
+    active.holdInitialSession();
+    dispose = await mount();
+    expect(typeof active.view()?.onAnnotationAdd).toBe("function");
+    await dispose();
+  });
+
+  test("a toolbar that is turned off never flashes on load", async () => {
+    active = harness();
+    active.storage.delete("bb-agentation-toolbar-on");
+    active.turnToolbar(false);
+    const dispose = await mount();
+    await settle();
+    expect(active.setView.mock.calls).toEqual([[null]]);
+    expect(active.storage.has("bb-agentation-toolbar-on")).toBe(false);
+    await dispose();
   });
 
   test("effect replay leaves one active toolbar lifetime", async () => {
