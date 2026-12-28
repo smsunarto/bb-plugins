@@ -3463,6 +3463,55 @@ diffs-container {
   }
 }
 
+/* One action and no description: icon, title, "Show more", action and dismiss
+ * share one line, and only the title gives way. app/toast-tags.ts tags the
+ * parts. Each rule names its part, so a page without a toast tests none of
+ * them, and names the toaster to outrank the stacked layout above. */
+.dark [data-sonner-toaster] [data-sonner-toast].bb-app-toast[data-monokai-toast-row] [data-monokai-toast-part="row"] {
+  align-items: center;
+  gap: 8px;
+}
+
+.dark [data-sonner-toaster] [data-sonner-toast].bb-app-toast[data-monokai-toast-row] [data-monokai-toast-part="flat"] {
+  display: contents;
+}
+
+.dark [data-sonner-toaster] [data-sonner-toast].bb-app-toast[data-monokai-toast-row] [data-monokai-toast-part="icon"] {
+  margin: 0 2px 0 0;
+}
+
+.dark [data-sonner-toaster] [data-sonner-toast].bb-app-toast[data-monokai-toast-row] [data-monokai-toast-part="title"] {
+  flex: 1;
+  min-width: 0;
+}
+
+/* 12px after the action: the dismiss's 44px hit area reaches that far left. */
+.dark [data-sonner-toaster] [data-sonner-toast].bb-app-toast[data-monokai-toast-row] [data-monokai-toast-part="dismiss"] {
+  margin-left: 4px;
+}
+
+/* Side by side, so each hit area is centered on its button. A short action
+ * keeps its whole 44px, and a pixel more each side for rounding. */
+@media (width < 48rem), (pointer: coarse) {
+  .dark [data-sonner-toaster] [data-sonner-toast].bb-app-toast[data-monokai-toast-row] [data-monokai-toast-part="action"] {
+    min-width: 46px;
+  }
+
+  .dark [data-sonner-toaster] [data-sonner-toast].bb-app-toast[data-monokai-toast-row] [data-monokai-toast-part="action"]::after,
+  .dark [data-sonner-toaster] [data-sonner-toast].bb-app-toast[data-monokai-toast-row] [data-monokai-toast-part="more"]::after {
+    top: 50%;
+    bottom: auto;
+    transform: translate(-50%, -50%);
+  }
+}
+
+/* A phone's row has no room for both a plain message's "i" and its title. */
+@media (max-width: 767px) {
+  .dark [data-sonner-toaster] [data-sonner-toast].bb-app-toast[data-monokai-toast-row="plain"] [data-monokai-toast-part="icon"] {
+    display: none;
+  }
+}
+
 /* Archive confirmations follow the single-row card: title, Undo, dismiss.
  * The dismiss stays trailing, where every other toast keeps it.
  * The content script tags the native toast; React keeps every handler. */

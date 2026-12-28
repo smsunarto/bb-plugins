@@ -251,6 +251,10 @@ Syntax rules may never borrow these for non-feedback meaning:
   actions, and inline dismissal. Under a coarse pointer the actions and dismissal
   keep their compact look with a 44 px hit area. Desktop placement is top-centered over the
   focused conversation; compact layouts keep bb's native placement and stacking.
+- A toast with one action and no description is a single row: tone icon, title,
+  action, dismiss. Only the title gives way, with an ellipsis and bb's "Show
+  more" beside it. At compact widths a plain message drops its info icon so the
+  title fits. Toasts with a description or two actions stay stacked.
 - Archive confirmations with Undo use a single-row card: dismiss, title, Undo.
   Their thread-title description is hidden; other toast details remain visible.
 - Native browser and operating-system banners delivered by bb's push

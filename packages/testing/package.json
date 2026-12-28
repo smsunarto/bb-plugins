@@ -2,10 +2,11 @@
   "name": "@bb-plugins/testing",
   "version": "0.1.0",
   "private": true,
-  "description": "Test helpers shared by the plugins: jsdom and SQLite test preloads.",
+  "description": "Test helpers shared by the plugins: jsdom and SQLite test preloads, and bb's toast markup.",
   "type": "module",
   "exports": {
     ".": "./src/install-dom.ts",
+    "./bb-toast": "./src/bb-toast.ts",
     "./sqlite-preload": "./src/sqlite-preload.ts"
   },
   "peerDependencies": {
