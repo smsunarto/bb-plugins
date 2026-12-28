@@ -57,7 +57,6 @@ export function combinePending(results: UseQueryResult<Item | null>[]) {
   return {
     data: results.flatMap((r) => (r.data ? [r.data] : [])),
     isError: results.some((r) => r.isError),
-    isPending: results.length > 0 && results.every((r) => r.isPending),
     isSuccess: results.every((r) => r.isSuccess),
     refetch: () => Promise.all(results.filter((r) => r.isError).map((r) => r.refetch())),
   };

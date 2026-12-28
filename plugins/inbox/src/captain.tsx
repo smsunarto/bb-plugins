@@ -1,5 +1,6 @@
 import { CompactButton as Button } from "@bb-plugins/ui/button";
 import { Kbd } from "@bb-plugins/ui/kbd";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { Textarea } from "@bb-plugins/ui/textarea";
 import type { StandardSchemaV1 } from "@get-bb/plugin-sdk";
 import {
@@ -65,9 +66,10 @@ function useCaptains(client: QueryClient) {
       queryKey: availability,
       queryFn: async ({ signal }) => {
         const { plugins } = await sdk.plugins.list({ signal });
-        return plugins.some(
-          (p) => p.id === "captain" && p.enabled && ["running", "degraded"].includes(p.status),
-        );
+        const status = plugins.find((p) => p.id === "captain" && p.enabled)?.status;
+        // Null is not known yet. A Captain that restarts stays as it was meanwhile.
+        if (status === "starting") return client.getQueryData<boolean>(availability) || null;
+        return status === "running" || status === "degraded";
       },
     },
     client,
@@ -99,7 +101,8 @@ function useCaptains(client: QueryClient) {
   };
 }
 
-type Feed = { asks: Ask[]; retry?: () => Promise<void> };
+/** `asks` is unset while a read that failed runs again. */
+type Feed = { asks?: Ask[]; retry?: () => Promise<void> };
 const feedKey = (id: string) => ["Captain feed", id];
 // Each SDK tag subscription has a stable component identity. Publish the
 // latest snapshot once to Inbox's shared cache for all panes and the badge.
@@ -115,7 +118,10 @@ function AskFeed({ id, client }: { id: string; client: QueryClient }) {
   }, [refetch]);
   const retry = useMemo(() => (error ? () => latest.current() : undefined), [error]);
   useEffect(() => {
-    if (!data && !retry) return;
+    if (!data && !retry) {
+      client.setQueryData<Feed>(feedKey(id), (feed) => feed?.retry && {});
+      return;
+    }
     const asks = data?.items.filter(openAsk) ?? [];
     client.setQueryData<Feed>(feedKey(id), { asks, retry });
     if (!retry) {
@@ -141,6 +147,7 @@ function openAsk(a: Ask | { kind: "health" }): a is Ask {
 export function useCaptainSource(
   client: QueryClient,
   threads: readonly { id: string; displayTitle: string }[],
+  listing: boolean,
   pane: boolean,
 ) {
   const { ids, roster, running } = useCaptains(client);
@@ -157,46 +164,61 @@ export function useCaptainSource(
   );
   // Keep settled subscriptions mounted for tag updates. Each first response
   // (including an error) frees a slot without waiting on the other Captains.
-  const cold = new Set(ids.filter((_, i) => !feeds[i]).slice(0, 4));
+  const cold = new Set(ids.filter((_, i) => !feeds[i]?.asks).slice(0, 4));
   const subscriptions =
     pane &&
     ids.map((id, i) => (feeds[i] || cold.has(id)) && <AskFeed key={id} id={id} client={client} />);
   const failed = feeds.filter((f) => f?.retry);
-  const loading = running.isPending || roster.isLoading || cold.size > 0;
-  const error = running.isError || (running.data && (!!roster.error || failed.length > 0));
+  const loading =
+    (running.data ?? null) === null
+      ? !running.isError
+      : (!!running.data && !roster.data && !roster.error) || (pane && cold.size > 0);
+  const error = running.isError || (!!running.data && (!!roster.error || failed.length > 0));
   const status = {
     isSuccess: !loading && !error,
-    isPending: loading,
     isError: error,
-    refetch: () => {
-      if (running.isError) void running.refetch();
-      if (roster.error) void roster.refetch();
-      for (const feed of failed) void feed?.retry?.();
-    },
+    refetch: () =>
+      Promise.all([
+        running.isError && running.refetch(),
+        roster.error && roster.refetch(),
+        ...failed.map((feed) => feed?.retry?.()),
+      ]),
   };
   const asks = useMemo(() => {
     const titles = new Map(threads.map((t) => [t.id, t.displayTitle]));
     return ids.flatMap(
       (target, index) =>
-        feeds[index]?.asks.map((ask) => ({
+        feeds[index]?.asks?.map((ask) => ({
           id: target + ":" + ask.id,
           target,
           ask,
-          place: titles.get(target) || target,
+          place: titles.get(target) ?? (listing ? undefined : ""),
           sender: "Captain",
           title: ask.text,
           body: ask.detail,
           time: ask.since,
         })) ?? [],
     );
-  }, [threads, ids, feeds]);
+  }, [threads, listing, ids, feeds]);
   return { subscriptions, asks, status, ids };
 }
 function ShipPreview({ ask, captainId }: { ask: Ask; captainId: string }) {
   const review = useRead({ ...captain, method: "shipReview", input: { captainId, askId: ask.id } });
   const s = review.data?.summary ?? ask.ship;
   const warning = review.error?.message ?? review.data?.unavailableReason ?? s?.unavailableReason;
-  if (!s) return <p className="wrap-anywhere">Preview unavailable · {ask.head}</p>;
+  if (!s)
+    return review.data || review.error ? (
+      <p className="wrap-anywhere">
+        Preview unavailable · {ask.head}{" "}
+        {review.error && (
+          <Button variant="ghost" onClick={() => void review.refetch()}>
+            Retry
+          </Button>
+        )}
+      </p>
+    ) : (
+      <Skeleton className="h-38.5" />
+    );
   const label = s.pr ? "#" + s.pr.number + " " + s.pr.title : "Direct to " + s.targetBranch;
   const c = s.checks;
   const totals = `${c.passed} passed · ${c.pending} pending · ${c.failed} failed`;
@@ -308,7 +330,6 @@ export function AskDetail({
     !!ask.browser ||
     (access &&
       (!crew.data ||
-        !!crew.error ||
         crew.data.sessions?.some((s) => (s.issueId ?? s.task) === (ask.issueId ?? ask.task))));
   const plan = ask.askKind === "plan";
   const options = plan
@@ -344,7 +365,13 @@ export function AskDetail({
       </span>
       {ask.detail && <p className="whitespace-pre-wrap wrap-anywhere">{ask.detail}</p>}
       {ask.askKind === "ship" && <ShipPreview ask={ask} captainId={row.target} />}
-      {guided ? (
+      {access && !crew.data && !crew.error ? (
+        <div className="flex flex-col gap-2">
+          {(options.length ? options : [""]).map((label) => (
+            <Skeleton key={label} className="h-8 max-md:h-11 pointer-coarse:h-11" />
+          ))}
+        </div>
+      ) : guided ? (
         <p>Continue in the Captain thread to complete this request.</p>
       ) : editing || !options.length ? (
         <AnswerForm plan={plan} busy={busy} send={send} cancel={() => setEditing(false)} />
