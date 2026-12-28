@@ -32,7 +32,7 @@ python3 "{{skillDir}}/scripts/start_review.py" \
   --context-file <context-file>{{helperFlags}}
 ```
 
-- Launch all eleven lenses A,B,C,D,E,F,G,H,J,K,I at once, one subagent per manifest entry. Never group or skip lenses. Give each subagent this prompt: `Read <prompt_file> in full and follow it exactly. Your final reply is your lens report.`
+- Launch all eleven lenses A,B,C,D,E,F,G,H,J,K,I at once, one subagent per manifest entry. Never group or skip lenses. Give each subagent this prompt: `Read <prompt_file> in full and follow it exactly.`
 - {{lensLaunch}}
 - Keep a per-lens ledger: model, subagent ID, report collected, failure observed, and whether its one retry is used.
 
@@ -50,13 +50,22 @@ python3 "{{skillDir}}/scripts/start_review.py" \
 ## Collect and recover
 
 - Retry a failed lens once with the same prompt file. If the retry fails too, record the exact error; run that lens yourself as a sequential pass only when its launch itself failed.
-- **Deliver once, after the last lens.** Before you write the review, count the ledger: all eleven lenses need a collected report or a recorded failure. If one is still running, wait for it, however complete the others look.
-- If a report arrives after you delivered, do not post or rewrite the review. Note what it adds in your final response.
+- Each lens writes its report to its `report_file` and replies with one line. If one replies with the report itself, save it to that file and end the file with `<!-- lens <letter> done -->`.
+- **Deliver once, after the last lens.** Before you write the review, run the check below. It names the lenses that have not reported, or prints the `--coverage` code when all have. While it names any, wait. Trust it over your own count: the last lens is often the one that corrects the others.
+
+```sh
+python3 "{{skillDir}}/scripts/lens_reports.py" <prompts_dir>
+```
+
+- For a lens whose retry failed too, add `--failed <letter>="<exact error>"`.
 - Never present partial coverage as a complete review. Record missing lenses in your ledger as coverage gaps.
 
 ## Validate and merge findings
 
 - Validate every lens finding against pinned source before using it. Drop what does not hold; downgrade what you cannot verify to a question per the appendix's calibration rules.
+- **Before you rate a finding P0 or P1, or repeat it in the summary,** read the code that makes it fail yourself. For a claim about order or timing, read where each step is registered. If the code does not show it, ask it as a P2 question.
+- When two reports disagree, settle it in the code.
+- **One concern per comment.** When reports raise different problems at one place, give each its own comment. Before posting, cut every comment over about 55 words to its failure, consequence, and fix, unless the extra detail changes the fix.
 - Lead with the reconciled architectural judgment and any material unresolved design question. Do not let mechanical nits displace a supported architectural concern.
 - Merge duplicates and drop taste-only speculation. Keep every verified one-line nit as its own inline comment, and keep external-context items as questions.
 - Do not invent findings or rewrite the profile or appendix.

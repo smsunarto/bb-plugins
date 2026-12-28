@@ -1,4 +1,6 @@
 import { cliCommand, defineCli, type PluginCliResult } from "@get-bb/plugin-sdk";
+import { coverageProblem } from "./coverage";
+import { usesFullReview } from "./dispatch";
 import { dispatchTarget } from "./dispatcher";
 import { createGhClient } from "./gh";
 import { describeTrust, isDangerousCombination } from "./matcher";
@@ -550,6 +552,7 @@ interface ReviewInput {
   body: string | undefined;
   comments: string | undefined;
   commit: string | undefined;
+  coverage: string | undefined;
   json: boolean;
 }
 
@@ -602,6 +605,14 @@ function resolveReviewTarget(
   return { ok: true, repo, number, commitId, reviewRun };
 }
 
+/** Why a full review's run may not post yet: a lens has not reported. */
+function missingCoverage(ctx: ServerContext, runId: string, coverage: string | undefined) {
+  const run = ctx.store.getRun(runId);
+  const rule = run === null ? null : ctx.store.getRule(run.ruleId);
+  if (run === null || rule === null || !usesFullReview(rule)) return null;
+  return coverageProblem(coverage, run.headSha);
+}
+
 /**
  * `bb slopcop review`: one GitHub review with its verdict and inline
  * comments. Takes the SDK's parsed options, so review text is never
@@ -616,6 +627,9 @@ function handleReview(
     const resolved = resolveReviewTarget(ctx, input, context.threadId);
     if (!resolved.ok) return fail(resolved.error);
     const { repo, number, commitId, reviewRun } = resolved;
+    const uncovered =
+      reviewRun === null ? null : missingCoverage(ctx, reviewRun.run, input.coverage);
+    if (uncovered !== null) return fail(uncovered);
 
     const parsed = parseReviewRequest({
       event: input.event,
@@ -793,7 +807,7 @@ export function createSlopCopCli(ctx: ServerContext) {
       review: cliCommand({
         summary: "Submit a pull request review with inline comments",
         description:
-          "Usage: bb slopcop review [number] --repo <owner/repo> --event approve|request-changes|comment --body <markdown> [--comments <json>] [--commit <sha>] [--json]. Posts the summary, verdict, and inline comments as one GitHub review under SlopCop's gh identity (botGhPath when set). Inside a SlopCop review thread, number, --repo, and --commit default to the run's PR and reviewed head, and shadow runs refuse to post. Each inline line must fall inside the PR diff; side defaults to RIGHT (new code), LEFT targets removed lines, and startLine makes a multi-line range. Pass multi-line text with a quoted heredoc. Inside a SlopCop review thread, each run posts one review and a second call is refused; if the outcome is unknown, report it without retrying: SlopCop checks GitHub itself. Elsewhere it is not idempotent: check the PR's reviews before retrying.",
+          "Usage: bb slopcop review [number] --repo <owner/repo> --event approve|request-changes|comment --body <markdown> [--comments <json>] [--commit <sha>] [--coverage <code>] [--json]. Posts the summary, verdict, and inline comments as one GitHub review under SlopCop's gh identity (botGhPath when set). Inside a SlopCop review thread, number, --repo, and --commit default to the run's PR and reviewed head, and shadow runs refuse to post. Each inline line must fall inside the PR diff; side defaults to RIGHT (new code), LEFT targets removed lines, and startLine makes a multi-line range. Pass multi-line text with a quoted heredoc. Inside a SlopCop review thread, each run posts one review and a second call is refused; if the outcome is unknown, report it without retrying: SlopCop checks GitHub itself. Elsewhere it is not idempotent: check the PR's reviews before retrying.",
         options: {
           repo: SHARED_OPTIONS.repo,
           event: {
@@ -807,6 +821,11 @@ export function createSlopCopCli(ctx: ServerContext) {
               'Inline comments as a JSON array of {"path","line","body"} objects, with "priority" (0-2 for P0-P2) and "category" (premise, architecture, or lens letter A-K), required inside a SlopCop review, and optional "side" (RIGHT or LEFT), "startLine", and "startSide". SlopCop prefixes each body with its priority and category tag.',
           },
           commit: { type: "string", description: "Commit SHA the inline comments refer to." },
+          coverage: {
+            type: "string",
+            description:
+              "Code from the lens report check, required in a full review's thread: `premise-only` or `no-code` when it rightly launched no lenses.",
+          },
           json: SHARED_OPTIONS.json,
         },
         positionals: [{ name: "number", description: "Pull request number." }],
@@ -820,6 +839,7 @@ export function createSlopCopCli(ctx: ServerContext) {
               body: input.options.body,
               comments: input.options.comments,
               commit: input.options.commit,
+              coverage: input.options.coverage,
               json: input.options.json === true,
             },
             cliContext,

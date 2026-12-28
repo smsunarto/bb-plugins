@@ -9,11 +9,11 @@ import re
 import subprocess
 import tempfile
 
+from lens_reports import LENS_IDS, done_line, report_file
 from review_range import RangeError, review_range
 
 COMMAND_TIMEOUT_SECONDS = 60
 ASSETS = Path(__file__).resolve().parent.parent / "references"
-LENS_IDS = tuple("ABCDEFGHJKI")
 # Mechanical, inventory-style lenses run on Sonnet; lenses that simulate
 # behavior, trace contracts, or judge security and concurrency stay on Opus.
 LENS_MODELS = {
@@ -44,7 +44,7 @@ def parse_args(argv=None):
         description=__doc__,
         epilog="Runs in the orchestrator worktree. Fetches the PR title and description with gh, "
         "verifies the pinned head, writes the prompts, and prints a JSON manifest of "
-        "{lens, model, effort, prompt_file}, without model and effort under --inherit-model. "
+        "{lens, model, effort, prompt_file, report_file}, without model and effort under --inherit-model. "
         "Launches nothing. Returns 1 on asset or "
         "metadata failure and 2 on invalid input.",
     )
@@ -120,15 +120,19 @@ def main(argv=None):
         role = (ASSETS / 'lens-role.md').read_text(encoding='utf-8')
         appendix = (ASSETS / 'appendix.md').read_bytes().decode('utf-8')
         output_dir.mkdir(parents=True, exist_ok=True)
+        (output_dir / 'target.json').write_text(json.dumps(target), encoding='utf-8')
         for lens in dict.fromkeys(args.lens or LENS_IDS):
             prompt = output_dir / f'lens-{lens}.md'
+            report = report_file(output_dir, lens)
+            # An earlier attempt's report must not count for this one.
+            report.unlink(missing_ok=True)
             # Keep preference assets byte-exact, contiguous and in the required order.
             prompt.write_bytes(role.format(
                 lens_id=lens, lens_definition=lenses[lens], context=context,
                 checkout_instructions=checkout_role, review_profile=profile,
-                appendix=appendix).encode('utf-8'))
+                appendix=appendix, report_file=report, done_line=done_line(lens)).encode('utf-8'))
             launch = {} if args.inherit_model else dict(model=LENS_MODELS[lens], effort=LENS_EFFORT)
-            written.append(dict(lens=lens, **launch, prompt_file=str(prompt)))
+            written.append(dict(lens=lens, **launch, prompt_file=str(prompt), report_file=str(report)))
     except (RangeError, OSError, subprocess.SubprocessError, ValueError, KeyError) as exc:
         errors.append(error_text(exc))
     ok = not errors and bool(written)

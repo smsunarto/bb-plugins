@@ -1,6 +1,7 @@
 import { createFakePluginHost, makeThreadResponse } from "@get-bb/plugin-sdk/testing";
 import { describe, expect, it, vi } from "vitest";
 import { createStore, MIGRATIONS } from "../lib/db";
+import { coverageCode } from "../lib/coverage";
 import { AWAITING_CHILDREN_MARKER } from "../lib/dispatch";
 import type { GhClient, GhComment } from "../lib/gh";
 import { buildHeader, buildMarker } from "../lib/marker";
@@ -273,6 +274,37 @@ it("submits one review with its verdict and inline comments, anchored to the run
       number: 3,
       review: { event: "REQUEST_CHANGES", body: "Blocking.", comments: [] },
     });
+  } finally {
+    await harness.lifecycle.dispose();
+  }
+});
+
+it("posts a full review only once every lens has reported", async () => {
+  const { bb, harness } = createFakePluginHost({ pluginId: "slopcop" });
+  github.submittedReviews = [];
+  try {
+    await plugin(bb);
+    const { rule } = rpcContract.saveRule.output.parse(
+      await harness.behavior.callRpc("saveRule", {
+        id: null,
+        rule: { name: "settle", repo: "example/example", prompt: "{{fullReview}}", enabled: false },
+      }),
+    );
+    createStore(bb.storage.database() as never).insertRun(
+      makeRun({ id: "run_live", ruleId: rule.id, threadId: "thr_live", mode: "live" }),
+    );
+    const post = (...coverage: string[]) =>
+      harness.behavior.runCli(
+        ["review", "--event", "comment", "--body", "Findings.", ...coverage],
+        { threadId: "thr_live" },
+      );
+    const early = await post();
+    expect(early.exitCode).not.toBe(0);
+    expect(early.stderr).toContain("lens_reports.py");
+    expect((await post("--coverage", "guess")).exitCode).not.toBe(0);
+    expect(github.submittedReviews).toEqual([]);
+    expect(await post("--coverage", coverageCode("abc123"))).toMatchObject({ exitCode: 0 });
+    expect(github.submittedReviews).toHaveLength(1);
   } finally {
     await harness.lifecycle.dispose();
   }

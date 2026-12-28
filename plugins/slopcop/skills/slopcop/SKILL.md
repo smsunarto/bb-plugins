@@ -86,13 +86,14 @@ bb slopcop rules edit|enable|disable|rm <rule>
 - SlopCop writes as an automated reviewer. Sign-off, playtests, and product or scope decisions stay with the maintainers.
 - The SlopCop orchestrator is the only BB thread. It runs the profile's premise pass (P0–P5), launches the eleven lenses A,B,C,D,E,F,G,H,J,K,I as subagents inside its own thread, does the architecture assessment while they run, validates and merges their findings, and posts under the rule's live/shadow policy.
 - A verified premise failure skips the lenses and yields a premise-only review.
-- Lenses are leaves: they launch no subagents or threads and report through their final reply.
+- Lenses are leaves: they launch no subagents or threads. Each writes its report to its `report_file`.
+- `scripts/lens_reports.py <prompts_dir>` names the lenses that have not reported and prints a code once all have. `bb slopcop review` posts a full review only with that code in `--coverage`.
 
 ### Lens models
 
 - **On Claude Code**, `scripts/start_review.py` owns the lens model table. Mechanical, inventory-style lenses (B, C, D, E, I, K) run on Sonnet; lenses that simulate behavior or judge security and concurrency (A, F, G, H, J) run on Opus. All run at high effort.
 - **On other providers**, every lens runs on the rule's own model and effort (`--inherit-model`).
-- The helper writes one prompt file per lens and prints `{lens, model, effort, prompt_file}`. The orchestrator launches each subagent with a short prompt that points at the file.
+- The helper writes one prompt file per lens and prints `{lens, model, effort, prompt_file, report_file}`. The orchestrator launches each subagent with a short prompt that points at the file.
 
 ```sh
 python3 <slopcop-skill-directory>/scripts/start_review.py \

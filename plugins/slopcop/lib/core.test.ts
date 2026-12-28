@@ -19,6 +19,7 @@ import {
   buildPrompt,
   isAwaitingChildren,
 } from "./dispatch";
+import { coverageCode, coverageProblem } from "./coverage";
 import { expandShadow } from "./shadow-findings";
 import type { ReviewComment } from "./feedback-contract";
 import { verifyLive, verifyShadow } from "./verify";
@@ -315,6 +316,25 @@ describe("full review", () => {
     expect(prompt.indexOf("Repo context.")).toBeGreaterThan(prompt.indexOf("Write as SlopCop"));
     expect(prompt).not.toContain("{{");
     expect(buildPrompt(context({ prompt: "Review it." }))).not.toContain("orchestrator");
+  });
+
+  it("asks for the lens report check wherever it launches lenses", () => {
+    const base = context();
+    for (const prompt of [buildPrompt(base), buildFollowUpPrompt(base, "0ld5ha")]) {
+      expect(prompt).toContain("lens_reports.py");
+      expect(prompt).toContain("--event comment \\\n  --coverage <code>");
+    }
+    expect(buildPrompt(context({ prompt: "Review it." }))).not.toContain("--coverage");
+  });
+
+  it("accepts the check's code, or a stated reason to have no lenses", () => {
+    const head = "b".repeat(40);
+    // scripts/test_lens_reports.py pins the same value.
+    expect(coverageCode(head)).toBe("74e6ff747b55");
+    for (const given of [coverageCode(head), "premise-only", "no-code"])
+      expect(coverageProblem(given, head)).toBeNull();
+    expect(coverageProblem(undefined, head)).toContain("--coverage is missing");
+    expect(coverageProblem(coverageCode("c".repeat(40)), head)).toContain("is not the code");
   });
 
   it("launches lenses the way the running provider does", () => {

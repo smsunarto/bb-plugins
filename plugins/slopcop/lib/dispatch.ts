@@ -21,7 +21,7 @@ export const AWAITING_CHILDREN_MARKER = "<!-- slopcop:awaiting-children -->";
 export const FULL_REVIEW_PLACEHOLDER = "{{fullReview}}";
 
 /** The skill's own scripts and references, read from the installed plugin. */
-const SKILL_DIR = path.join(prompts.root, "skills", "slopcop");
+export const SKILL_DIR = path.join(prompts.root, "skills", "slopcop");
 
 /** Providers with their own lens launch instructions; others get the generic ones. */
 const LENS_LAUNCH_PROVIDERS = new Set(["claude-code", "acp-antigravity"]);
@@ -122,7 +122,8 @@ function ruleInstructions(context: DispatchContext): string {
   return text.replaceAll(FULL_REVIEW_PLACEHOLDER, () => review).trim();
 }
 
-function liveBanner(ghCommand: string, target: GitHubTarget, repo: string): string {
+function liveBanner(ghCommand: string, target: GitHubTarget, rule: Rule): string {
+  const { repo } = rule;
   const note =
     ghCommand === "gh" ? "" : "\n\n" + prompts.read("bot-identity", { ghCommand: ghCommand });
   if (target.kind === "issue") {
@@ -136,6 +137,8 @@ function liveBanner(ghCommand: string, target: GitHubTarget, repo: string): stri
   return prompts.read("post-review", {
     number: target.number,
     repo: repo,
+    coverageFlag: usesFullReview(rule) ? " \\\n  --coverage <code>" : "",
+    coverageNote: usesFullReview(rule) ? prompts.read("coverage") + "\n\n" : "",
     findingTags: prompts.read("finding-tags"),
     identityNote: note,
   });
@@ -253,7 +256,7 @@ export function buildPrompt(context: DispatchContext): string {
     }),
     postingInstructions: shadow
       ? shadowBanner(target)
-      : liveBanner(context.ghCommand?.trim() || "gh", target, rule.repo),
+      : liveBanner(context.ghCommand?.trim() || "gh", target, rule),
     bodyFormat: formatBodyContract(context),
     finishingInstructions: shadow ? prompts.read("finish-shadow") : prompts.read("finish-live"),
   });
@@ -301,7 +304,7 @@ export function buildFollowUpPrompt(
           }),
     runCodeInstructions: runCodeInstructions(target),
     postingInstructions:
-      rule.mode === "shadow" ? shadowBanner(target) : liveBanner(ghCommand, target, rule.repo),
+      rule.mode === "shadow" ? shadowBanner(target) : liveBanner(ghCommand, target, rule),
     bodyFormat: formatBodyContract(context),
     finishingInstructions:
       rule.mode === "shadow" ? prompts.read("finish-shadow") : prompts.read("finish-live"),

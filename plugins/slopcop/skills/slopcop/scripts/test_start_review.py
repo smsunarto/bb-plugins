@@ -73,6 +73,8 @@ class StartReviewTest(unittest.TestCase):
             prompt = Path(entry['prompt_file']).read_text()
             self.assertEqual(Path(entry['prompt_file']).parent, self.out)
             self.assertIn(f'You are lens {entry["lens"]}', prompt)
+            self.assertIn(f'findings to `{entry["report_file"]}`', prompt)
+            self.assertIn(f'`<!-- lens {entry["lens"]} done -->`', prompt)
             self.assertIn(f'- **Lens {entry["lens"]} — ', prompt)
             self.assertIn(profile + appendix, prompt)
             self.assertEqual(prompt.count(profile), 1)
@@ -80,6 +82,16 @@ class StartReviewTest(unittest.TestCase):
             self.assertIn('Repo guidance: `no shell` $(touch PWNED)\nSecond line ☃', prompt)
             self.assertIn(f'`git diff {BASE} {HEAD}`', prompt)
         self.assertFalse((self.checkout / 'PWNED').exists())
+
+    def test_a_retry_drops_only_its_own_earlier_report(self):
+        self.run_script()
+        for lens in 'AH':
+            (self.out / f'report-{lens}.md').write_text('earlier attempt')
+        completed, _ = self.run_script(['--lens', 'H'])
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertFalse((self.out / 'report-H.md').exists())
+        self.assertTrue((self.out / 'report-A.md').exists())
+        self.assertEqual(json.loads((self.out / 'target.json').read_text())['head_sha'], HEAD)
 
     def test_repeated_lenses_emit_one_prompt_each_in_selection_order(self):
         completed, _ = self.run_script(['--lens', 'B', '--lens', 'A', '--lens', 'B'])
@@ -120,7 +132,7 @@ class StartReviewTest(unittest.TestCase):
 
     def test_inherited_models_stay_out_of_the_manifest(self):
         completed, _ = self.run_script(['--inherit-model', '--lens', 'A'])
-        self.assertEqual(set(json.loads(completed.stdout)['lenses'][0]), {'lens', 'prompt_file'})
+        self.assertEqual(set(json.loads(completed.stdout)['lenses'][0]), {'lens', 'prompt_file', 'report_file'})
 
     def test_lenses_run_code_only_when_allowed(self):
         for extra, expected, absent in (([], 'Do not run the PR\'s code', 'you may run the PR\'s code'),

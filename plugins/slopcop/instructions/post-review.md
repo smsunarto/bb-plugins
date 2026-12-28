@@ -5,7 +5,7 @@ every inline comment together as one GitHub review under SlopCop's identity,
 anchored to the head SHA above:
 
 ```sh
-bb slopcop review {{number}} --repo {{repo}} --event comment \
+bb slopcop review {{number}} --repo {{repo}} --event comment{{coverageFlag}} \
   --body "$(cat <<'EOF'
 <summary>
 EOF
@@ -19,7 +19,7 @@ EOF
 - Use `--event comment`. Use `approve` or `request-changes` only when the rule
   instructions ask for that verdict.
 
-{{findingTags}}
+{{coverageNote}}{{findingTags}}
 
 - SlopCop prefixes each comment with its priority and category tag, such as
   `` `P1` `J · lost behavior` ``; do not write your own tag.

@@ -10,5 +10,11 @@
   ```
 
 - {{lensLaunch}}
+- Each lens writes its report to the `report_file` in the manifest. Write the review only when this check
+  prints the `--coverage` code. While it names a lens, wait for that lens:
+
+  ```sh
+  python3 "{{skillDir}}/scripts/lens_reports.py" <prompts_dir>
+  ```
 
 {{reviewWriting}}
