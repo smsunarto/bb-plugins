@@ -3749,10 +3749,11 @@ diffs-container {
   font-style: normal;
 }
 
-/* Keep inline-vis frames aligned with assistant prose. Override bb's
- * inline measurement so the width and negative end margin agree even
- * during a panel resize. GenUI apps also use fill and need the breakout. */
-.dark [data-message-column="assistant"] [data-bb-plugin="inline-vis"] > [data-wide-block="fill"] {
+/* Keep inline visuals aligned with assistant prose, from bb's inline-vis
+ * and from this repo's fork of it, t3-inline-vis. Override bb's inline
+ * measurement so the width and negative end margin agree even during a
+ * panel resize. GenUI apps also use fill and need the breakout. */
+.dark [data-message-column="assistant"] :is([data-bb-plugin="inline-vis"], [data-bb-plugin="t3-inline-vis"]) > [data-wide-block="fill"] {
   --md-wide-block-max: 100% !important;
 }
 

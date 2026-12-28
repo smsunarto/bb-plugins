@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useEffectEvent } from "react";
 import type { ComposerSelection, PluginComposerApi } from "@get-bb/plugin-sdk/app";
+import { pickByHand } from "./pick-by-hand";
 import { applySelection, refusedSettingMessage } from "../composer-settings/apply-selection";
 
 // The popup shares the picks bb's own New thread page saves, so either one opens on the last
@@ -112,11 +113,16 @@ async function follow(composer: Settable, popup: PopupPicks, current: ComposerSe
   return (await applySelection(composer, saved)).applied ?? current;
 }
 
+/** Applies a pick made by hand, which presets then leave alone. */
+export function applyPick(...args: Parameters<typeof applyAndSave>) {
+  return pickByHand(args[0], args[3], () => applyAndSave(...args));
+}
+
 /**
- * Applies a user's pick. In the popup it also does what bb's page does: a provider switch
+ * Applies a pick or a preset. In the popup it also does what bb's page does: a provider switch
  * brings back that provider's saved model, effort and speed, and the result is saved.
  */
-export async function applyPick(
+export async function applyAndSave(
   composer: Settable,
   popup: PopupPicks | null,
   before: ComposerSelection | null,

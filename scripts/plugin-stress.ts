@@ -137,6 +137,7 @@ export function stressData(dataset: Dataset, now: number) {
       ? "/workspaces/northwind-industries-holdings/shared/agent-instructions"
       : "/workspace/instructions",
     conflicts: [],
+    unreadable: [],
     deleted: [],
     published: null,
     skills: [],

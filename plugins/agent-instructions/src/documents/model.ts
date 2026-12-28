@@ -2,7 +2,6 @@ import { z } from "zod";
 
 export const sourceSchema = z
   .object({
-    scope: z.enum(["global", "project"]),
     projectId: z.string().min(1),
     sourceId: z.string().min(1),
     hostId: z.string().min(1),
@@ -17,7 +16,7 @@ export { textFilePattern as textExtensions } from "../shared/text-files.ts";
 import { textFilePattern as textExtensions } from "../shared/text-files.ts";
 
 /** The narrow authored directory that the native file API confines each operation to. */
-export function documentBoundary(scope: DocumentSource["scope"], path: string): string | null {
+export function documentBoundary(path: string): string | null {
   if (path.includes("\\") || path.split("/").some((s) => !s || s === "." || s === ".."))
     return null;
   if (
@@ -25,13 +24,6 @@ export function documentBoundary(scope: DocumentSource["scope"], path: string): 
     path.split("/").some((s) => s.startsWith(".bb-tmp") || s === "node_modules" || s === ".git")
   )
     return null;
-  if (scope === "global") {
-    if (path.startsWith(".dotfiles/.agents/instructions/")) return ".dotfiles/.agents/instructions";
-    const skill = path.match(
-      /^(\.dotfiles\/\.agents\/(?:skills\/[^/]+|plugins\/[^/]+\/skills\/[^/]+))\//,
-    );
-    return skill?.[1] ?? null;
-  }
   if (path === "AGENTS.md" || path === "CLAUDE.md") return ".";
   if (path === ".bb/AGENTS.md") return ".bb";
   const skill = path.match(/^(\.(?:agents|bb|claude|codex)\/skills\/[^/]+)\//);
@@ -39,7 +31,6 @@ export function documentBoundary(scope: DocumentSource["scope"], path: string): 
 }
 
 export const metadataSchema = z.object({
-  globalProjectId: z.string().nullable(),
   projects: z.array(
     z.object({
       id: z.string(),
@@ -79,10 +70,6 @@ export const documentHostMethods = {
 
 export const documentContracts = {
   documentSources: { input: z.null(), output: metadataSchema },
-  setGlobalProject: {
-    input: z.object({ projectId: z.string().min(1) }).strict(),
-    output: z.null(),
-  },
   documentFiles: {
     input: sourceSchema.extend({ query: z.string().max(200).optional() }),
     output: z.object({
@@ -110,10 +97,6 @@ export const documentContracts = {
       z.object({ outcome: z.literal("written"), sha256: z.string() }),
       z.object({ outcome: z.literal("conflict") }),
     ]),
-  },
-  applyDocuments: {
-    input: sourceSchema.extend({ task: z.enum(["render", "install:agent-plugins"]) }),
-    output: z.object({ exitCode: z.number().int(), output: z.string() }),
   },
 };
 
