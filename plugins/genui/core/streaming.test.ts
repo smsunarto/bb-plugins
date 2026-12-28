@@ -124,12 +124,12 @@ describe("compileStreaming", () => {
     );
     const source = `$n = 3\nCard("Many rows", [\n${rows.join("\n")}\n  Text("done")\n])`;
     expect(source.length).toBeGreaterThan(3000);
-    // The fastest of five passes: other test files run in parallel workers,
-    // and a busy CPU must not fail a check on the compiler's own cost.
+    // CPU time, and the fastest of five passes: other work on the machine
+    // must not fail a check on the compiler's own cost.
     const passes = Array.from({ length: 5 }, () => {
-      const started = performance.now();
+      const started = process.cpuUsage();
       for (let k = 1; k <= 50; k++) compileStreaming(source.slice(0, Math.floor((source.length * k) / 50)));
-      return performance.now() - started;
+      return process.cpuUsage(started).user / 1000;
     });
     expect(Math.min(...passes)).toBeLessThan(100);
   });
