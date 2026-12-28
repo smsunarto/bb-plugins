@@ -53,7 +53,7 @@ jobs:
       - if: ${{ steps.release.outputs.releases_created == 'true' }}
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.4.4
+          bun-version-file: package.json
           no-cache: true
 
       - name: Choose the released packages npm publishes
@@ -88,7 +88,7 @@ jobs:
 
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.4.4
+          bun-version-file: package.json
           no-cache: true
 
       # Trusted publishing requires npm >=11.5.1. Pin it so an image update
@@ -103,14 +103,14 @@ jobs:
         env:
           RELEASE_PATH: ${{ matrix.path }}
         run: |
-          package_name="$(node -p "require('./$RELEASE_PATH/package.json').name")"
+          package_name="$(bun -p "require('./$RELEASE_PATH/package.json').name")"
           bun run --filter "$package_name" build
 
       - name: Verify packed frontend before publishing
         env:
           RELEASE_PATH: ${{ matrix.path }}
         run: |
-          frontend=$(node -p 'Boolean(require("./" + process.env.RELEASE_PATH + "/package.json").bb?.app)')
+          frontend=$(bun -p 'Boolean(require("./" + process.env.RELEASE_PATH + "/package.json").bb?.app)')
           if [[ "$frontend" == true ]]; then
             bun scripts/plugin-frontend-check.ts "$RELEASE_PATH"
           fi
@@ -130,7 +130,7 @@ jobs:
         env:
           RELEASE_PATH: ${{ matrix.path }}
         run: |
-          package_name="$(node -p "require('./package.json').name")"
-          npm pkg set "name=${package_name##*/}"
+          package_name="$(bun -p "require('./package.json').name")"
+          bun pm pkg set "name=${package_name##*/}"
           bun pm pack --ignore-scripts --filename "$RUNNER_TEMP/release-unscoped.tgz"
           npm publish "$RUNNER_TEMP/release-unscoped.tgz" --access public

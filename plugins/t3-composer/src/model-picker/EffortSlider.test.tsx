@@ -38,15 +38,18 @@ function mount(current = "low") {
 
 /** Where the thumb (by its translate) or fill (by its transform) sits along the stops' span. */
 function along(element: HTMLElement) {
-  const value = element.hasAttribute("data-t3-effort-thumb")
-    ? element.style.getPropertyValue("translate") ||
-      (element.style as { translate?: string }).translate
-    : element.style.transform;
-  const match =
-    /^calc\(\(100cqw - 32px\) \* (-?[\d.e-]+) - 50%\) -50%$/.exec(value ?? "") ??
-    /^translateX\(calc\(\(100% - 32px\) \* (-?[\d.e-]+)\)\)$/.exec(value ?? "");
+  // CSSOM expands the multiplication into a track fraction and a pixel
+  // correction for the 32px thumb. Check both parts of the displacement.
+  const thumb = element.hasAttribute("data-t3-effort-thumb");
+  const value = thumb ? element.style.translate : element.style.transform;
+  const match = thumb
+    ? /^calc\(-50% \+ ([\d.]+)cqw ([+-]) ([\d.]+)px\) -50%$/.exec(value)
+    : /^translateX\(calc\((-?[\d.]+)% ([+-]) ([\d.]+)px\)\)$/.exec(value);
   if (!match) throw new Error(`unexpected position ${value}`);
-  return Number(match[1]);
+  const fraction = Number(match[1]) / 100;
+  const correction = (match[2] === "-" ? -1 : 1) * Number(match[3]);
+  expect(correction).toBeCloseTo(-32 * fraction);
+  return fraction;
 }
 
 /** Whether the element carries `token` as a class of its own, not as part of another. */

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { chromium } from "playwright";
+import { chromium } from "playwright-core";
 import { catalogListing } from "../plugins/agent-instructions/src/catalog/contract";
 import { storedAnnotationSchema } from "../plugins/agentation/lib/afs";
 import { ruleSchema } from "../plugins/slopcop/lib/types";

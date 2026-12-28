@@ -1,4 +1,4 @@
-import { test } from "node:test";
+import { test } from "bun:test";
 import assert from "node:assert/strict";
 import type { AvailableModel } from "@get-bb/plugin-sdk/provider-bridge";
 import { createSessionOptionTranslator, withDevinSpeed } from "./session-options.ts";

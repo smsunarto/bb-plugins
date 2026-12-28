@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
-import { chromium } from "playwright";
+import { chromium } from "playwright-core";
 
 test("Sonner wrappers stay bare around bb’s toast card", async () => {
   const css = await readFile(new URL("../themes/bb-monokai.css", import.meta.url), "utf8");

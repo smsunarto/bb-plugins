@@ -12,7 +12,7 @@ export const MAX_REPLY_LENGTH = 256 * 1024;
 /**
  * GenUI calls the user answers with: every `Inputs` component, `Plan` (which
  * waits for approval), `Decision`, and the `Send` action of a pickable row.
- * test/last-reply.node.ts checks the list against GenUI's catalog.
+ * test/last-reply.test.ts checks the list against GenUI's catalog.
  */
 export const ASKING_CALLS = [
   "Button",

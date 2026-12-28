@@ -5,7 +5,7 @@
 // (nothing is scrolling). Compare with --off, the same page without this
 // plugin, which is BB's own baseline.
 //
-//   node scripts/scroll-jitter.mjs <threadId> [--off] [--steps 40] [--profile dir]
+//   bun scripts/scroll-jitter.mjs <threadId> [--off] [--steps 40] [--profile dir]
 //                                  [--verbose] [--url http://127.0.0.1:38886]
 //
 // --profile keeps a browser profile between runs (localStorage survives, like
@@ -18,7 +18,7 @@ const args = process.argv.slice(2);
 const option = (name, fallback) => (args.includes(name) ? args[args.indexOf(name) + 1] : fallback);
 const thread = args.find((arg) => /^thr_[a-z0-9]+$/.test(arg));
 if (thread === undefined) {
-  console.error("usage: node scripts/scroll-jitter.mjs <threadId> [--off] [--steps N] [--profile dir] [--verbose]");
+  console.error("usage: bun scripts/scroll-jitter.mjs <threadId> [--off] [--steps N] [--profile dir] [--verbose]");
   process.exit(2);
 }
 const off = args.includes("--off");

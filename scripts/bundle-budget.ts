@@ -6,7 +6,8 @@ import { workspacePlugins } from "./plugin-package";
 // Minified JS in decimal kB, before compression. Allow modest growth above
 // the measured build. A single limit applies to both sizes for unsplit apps.
 const limits: Record<string, number | { initial: number; total: number }> = {
-  "agent-instructions": { initial: 430, total: 1060 },
+  // The rule editor uses plain helpers. Its validation schemas stay on the server.
+  "agent-instructions": { initial: 250, total: 870 },
   agentation: 590,
   captain: 520,
   devin: 90,

@@ -65,7 +65,7 @@ tasks:
       - "**/*.{js,jsx,ts,tsx,mjs,mts,cjs,cts,json}"
 
   typecheck:
-    command: bun run tsc -p tsconfig.json --incremental --tsBuildInfoFile node_modules/.cache/tsc/scripts.tsbuildinfo
+    command: bun run --bun tsc -p tsconfig.json --incremental --tsBuildInfoFile node_modules/.cache/tsc/scripts.tsbuildinfo
     deps: *runtime
     inputs:
       - "tsconfig*.json"

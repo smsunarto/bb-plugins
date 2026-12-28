@@ -8,10 +8,10 @@
     "lib": ["ES2022", "DOM", "DOM.Iterable"],
     "noEmit": true,
     "skipLibCheck": true,
-    "types": ["node"],
+    "types": ["node", "bun-types/vitest"],
     "paths": {
       "@/*": ["./*"]
     }
   },
-  "include": ["server.ts", "app.tsx", "lib", "src", "test", "test-setup.ts", "vitest.config.ts"]
+  "include": ["server.ts", "app.tsx", "lib", "src", "test", "test-setup.ts"]
 }

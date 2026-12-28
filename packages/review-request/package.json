@@ -9,12 +9,11 @@
     "./pull-request-url": "./src/pull-request-url.ts"
   },
   "devDependencies": {
-    "bun-types": "^1.4.0",
-    "typescript": "^6.0.0"
+    "bun-types": "1.5.0"
   },
   "scripts": {
-    "typecheck": "tsc --noEmit --incremental --tsBuildInfoFile ../../node_modules/.cache/tsc/packages-review-request.tsbuildinfo",
+    "typecheck": "bun run --bun tsc --noEmit --incremental --tsBuildInfoFile ../../node_modules/.cache/tsc/packages-review-request.tsbuildinfo",
     "test": "bun test src",
-    "lint": "oxlint"
+    "lint": "bun run --bun oxlint"
   }
 }

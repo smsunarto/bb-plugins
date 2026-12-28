@@ -141,7 +141,7 @@
         "fixed": null
       },
       "afterRemoval": [
-        "cd plugins/source-control && bun run typecheck && bunx vitest run src/app/page/review-items.test.tsx"
+        "cd plugins/source-control && bun run typecheck && bun run test src/app/page/review-items.test.tsx"
       ],
       "verify": "On a pull request's Files tab, add comments on three lines one after another: all three stay on screen without a reload. Tick two findings one after another: both stay ticked. Dismiss two findings one after another: neither comes back."
     },
@@ -298,7 +298,7 @@
         "fixed": null
       },
       "afterRemoval": [
-        "cd plugins/source-control && bun run typecheck && bunx vitest run src/app/composer-strip.test.tsx"
+        "cd plugins/source-control && bun run typecheck && bun run test src/app/composer-strip.test.tsx"
       ],
       "verify": "In banner layout (thread column under about 1072px wide), show bb's pull request Merge and Source Control's Ship it together: they sit side by side at the strip's right edge with no gap between them beyond bb's own inset."
     },

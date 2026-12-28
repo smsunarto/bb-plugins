@@ -9,7 +9,7 @@ import {
   type BrowserContextOptions,
   type CDPSession,
   type Page,
-} from "playwright";
+} from "playwright-core";
 
 export const CONTROLS_CSS = readFileSync("packages/ui/src/controls.css", "utf8");
 export const MONOKAI_CSS = readFileSync("plugins/monokai/themes/bb-monokai.css", "utf8");

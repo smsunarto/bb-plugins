@@ -177,14 +177,14 @@ The full picture, from the instructions agents receive to how blocks stay steady
 ## Develop
 
 ```sh
-npm install
-npm run typecheck && npm test
+bun install --frozen-lockfile
+bun run typecheck && bun run test
 bb plugin build && bb plugin install .   # then, after changes: bb plugin reload genui
 ```
 
 - `core/` is the spec language (lexer, parser, validator, an interpreter with no `eval`) and `core/catalog.ts` the list of components.
 - `ui/components/` holds one renderer per component; `gallery/` the examples the gallery page and the `ui_examples` tool show.
-- `node scripts/gallery-shot.mjs Map --mobile` screenshots one example; `node scripts/readme-media.mjs` rebuilds the carousel above from a running BB.
+- `bun scripts/gallery-shot.mjs Map --mobile` screenshots one example; `bun scripts/readme-media.mjs` rebuilds the carousel above from a running BB.
 
 ## License
 

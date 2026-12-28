@@ -3,7 +3,7 @@ import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { installDom } from "@bb-plugins/testing";
 import { BB_TOAST_CSS, bbToast, type BbToast } from "@bb-plugins/testing/bb-toast";
-import { chromium, type Browser } from "playwright";
+import { chromium, type Browser } from "playwright-core";
 import { createElement, type ReactElement } from "react";
 import { mountToastTags } from "../app/toast-tags.ts";
 

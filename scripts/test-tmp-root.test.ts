@@ -34,7 +34,7 @@ function deadPid(): number {
   return child.pid;
 }
 
-/** Claims and releases a root in a fresh node process; returns the root it claimed. */
+/** Claims and releases a root in a fresh Bun process; returns the root it claimed. */
 function claimOnce(env: Record<string, string>, cwd: string): string {
   const script = `import(${JSON.stringify(moduleUrl)}).then((m) => {
     const release = m.claimTestTmpRoot();
@@ -43,7 +43,11 @@ function claimOnce(env: Record<string, string>, cwd: string): string {
   });`;
   const childEnv: Record<string, string | undefined> = { ...process.env, ...env };
   if (!("BB_TEST_TMP_ROOT" in env)) delete childEnv.BB_TEST_TMP_ROOT;
-  const result = spawnSync("node", ["-e", script], { cwd, env: childEnv, encoding: "utf8" });
+  const result = spawnSync(process.execPath, ["-e", script], {
+    cwd,
+    env: childEnv,
+    encoding: "utf8",
+  });
   expect(result.status, result.stderr).toBe(0);
   return result.stdout.trim();
 }

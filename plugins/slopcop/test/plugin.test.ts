@@ -750,8 +750,8 @@ it("writes only changed PR and issue cursors during a poll", async () => {
       makePullRequest({ number: 3, headRefOid: "new", isDraft: true }),
     ];
     github.issueNumbers = [4, 5];
-    const changes = db.prepare("SELECT total_changes()").pluck();
-    const before = changes.get();
+    const changes = db.prepare<[], { count: number }>("SELECT total_changes() AS count");
+    const before = changes.get()!.count;
     const service = harness.behavior.runService("watcher");
     await vi.waitFor(() => expect(store.isIssueBootstrapped(repo)).toBe(true));
     service.controller.abort();
@@ -761,7 +761,7 @@ it("writes only changed PR and issue cursors during a poll", async () => {
     expect(store.getSeen(repo, 3)).toEqual({ headSha: "new", wasDraft: true });
     expect(store.hasSeenIssue(repo, 5)).toBe(true);
     // Two changed draft cursors, one unseen issue and the issue bootstrap marker.
-    expect(changes.get()).toBe(Number(before) + 4);
+    expect(changes.get()!.count).toBe(before + 4);
     expect(harness.inspection.sdk.callsTo("threads.spawn")).toHaveLength(0);
   } finally {
     github.pullRequests = [];

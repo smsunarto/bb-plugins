@@ -1,3 +1,4 @@
+import { DatabaseSync } from "node:sqlite";
 import { BURST, STREAM_RESERVE } from "../src/server/rate-gate.ts";
 /**
  * Phase 5: the linked-issue card's server reads (rpc.ts). `linkedIssue`
@@ -61,10 +62,14 @@ describe("linked-issue card reads", () => {
     expect(await rpc(started, "issueState", { threadId: "thr_1" })).toMatchObject({
       state: { name: "Backlog" },
     });
-    const columns = prepared.mock.results.flatMap((result) =>
-      result.type === "return" && result.value.reader
-        ? result.value.columns().map((c) => c.column)
-        : [],
+    // bun:sqlite exposes result aliases. Read the underlying column names
+    // from Bun's node:sqlite metadata without executing the queries again.
+    using metadata = new DatabaseSync(bb.storage.database().name, { readOnly: true });
+    const columns = prepared.mock.calls.flatMap(([sql]) =>
+      metadata
+        .prepare(sql)
+        .columns()
+        .map((c) => c.column),
     );
     expect(columns).toContain("issue_identifier");
     expect(columns).not.toContain("turn_message");

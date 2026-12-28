@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { describe, it } from "bun:test";
 import type { PluginSidebarThread } from "@get-bb/plugin-sdk";
 import { SettleOwner } from "../lib/settle-owner.ts";
 import { deferred, makeSidebarThread as thread } from "./helpers.ts";
