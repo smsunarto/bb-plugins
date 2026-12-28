@@ -36,15 +36,17 @@ vi.mock("@get-bb/plugin-sdk/app", async (importOriginal) => {
 const { ComposerPermissionControl } = await import("./ComposerPermissionControl");
 
 const REFUSED = "BB kept the current permission mode.";
-/** Each different thing the pill showed, checked against the composer at every commit. */
+/** Each different thing the pill showed once a commit was done, and so could be painted. */
 let frames: string[] = [];
+/** Modes shown that were not on; every test expects none. */
+let wrong: string[] = [];
 function record() {
   const button = document.querySelector("button[aria-label^='Permission mode: ']");
   const name = button?.getAttribute("aria-label")?.replace("Permission mode: ", "");
   const shimmer = document.querySelector("[data-t3-permission] .animate-pulse") && "shimmer";
-  const frame = name ?? shimmer ?? "nothing";
   const on = permissionModeOption(bb.composer!.selection!.permissionMode!)!.label;
-  if (name !== undefined) expect(name).toBe(on);
+  if (name && name !== on) wrong.push(`${name} while on ${on}`);
+  const frame = name ?? shimmer ?? "nothing";
   if (frame !== frames.at(-1)) frames.push(frame);
 }
 /** Opens a composer on Full Access, in a tray BB has made inert or not. */
@@ -55,18 +57,18 @@ function open(threadId: string | null, inert = false) {
   render(
     <CompactViewportOverrideProvider isCompactViewport>
       <div inert={inert}>
-        <Profiler id="pill" onRender={record}>
+        <Profiler id="pill" onRender={() => queueMicrotask(record)}>
           <ComposerPermissionControl />
         </Profiler>
       </div>
     </CompactViewportOverrideProvider>,
   );
 }
-/** The same mode in the next composer, as when a thread starts somewhere else. */
-function openNext() {
+/** The same mode in another composer, as when a thread starts somewhere else. */
+function openNext(which: "a" | "b" = "b") {
   act(() => {
-    if (bb.threadId) bb.threadId = "b";
-    else bb.newThreadKey = "new-thread:2";
+    if (bb.threadId) bb.threadId = which;
+    else bb.newThreadKey = which;
     bb.mode = "full";
     publish();
   });
@@ -76,9 +78,11 @@ const settle = () => act(async () => new Promise((resolve) => setTimeout(resolve
 beforeEach(() => {
   resetFakeComposer();
   frames = [];
+  wrong = [];
 });
 afterEach(() => {
   cleanup();
+  expect(wrong).toEqual([]);
   // workaround:t3-composer/thread-permission-reset begin
   forgetAllPermissionModes();
   // workaround:t3-composer/thread-permission-reset end
@@ -92,7 +96,11 @@ const limited = (more: () => void) => () => {
   more();
 };
 const running = limited(() => (bb.hold = { release() {} }));
-const applied = limited(() => {});
+/** BB takes a tick, so the frames before it applies are seen. */
+const applied = limited(() => {
+  bb.hold = { release() {} };
+  setTimeout(() => bb.hold?.release());
+});
 const refused = limited(() => bb.refuses.add("auto"));
 const failed = limited(() => (bb.fails = "BB is offline"));
 const FULL = "Full Access";
@@ -141,6 +149,28 @@ it.each(["new", "existing"])(
     expect(trigger().textContent).toContain(AUTO);
   },
 );
+
+it("shows the first composer's mode on return, whatever became of the next one's settle", async () => {
+  bb.ceiling = "auto";
+  bb.refuses.add("auto");
+  bb.newThreadKey = "a";
+  open(null);
+  await screen.findByText(REFUSED);
+  bb.refuses.clear();
+  bb.hold = { release() {} };
+  openNext("b");
+  await waitFor(() => expect(bb.calls).toHaveLength(2));
+  await settle();
+  expect(frames.at(-1)).toBe("shimmer");
+  const next = bb.hold;
+  frames = [];
+  openNext("a");
+  await settle();
+  await act(async () => next.release());
+  await settle();
+  expect(frames).toEqual([FULL]);
+  expect(bb.calls).toHaveLength(2);
+});
 
 it("does not settle again after a pick by hand that BB refuses, and keeps its message", async () => {
   bb.ceiling = "auto";

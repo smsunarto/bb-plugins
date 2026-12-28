@@ -1,13 +1,4 @@
-import {
-  memo,
-  useCallback,
-  useEffect,
-  useId,
-  useLayoutEffect,
-  useRef,
-  useState,
-  type RefObject,
-} from "react";
+import { memo, useCallback, useId, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { useSdk, type PluginComposerApi } from "@get-bb/plugin-sdk/app";
 import { Button } from "@bb-plugins/ui/button";
 import {
@@ -123,22 +114,11 @@ function offeredModes({ provider, ceiling }: PermissionInfo) {
   return provider && permissionModeOptions(provider.modes, ceiling);
 }
 
-/** A settle that has ended, in the composer it was asked in, and the mode that was on then. */
-interface EndedSettle {
+/** A mode BB applied something else for, in the composer and at the mode it was asked from. */
+interface Refusal {
   key: string;
   mode: PermissionMode;
   seen: PermissionMode | null;
-  /** BB applied something else, so it is not asked again. */
-  refused: boolean;
-}
-
-function isFor(
-  ended: EndedSettle,
-  key: string,
-  mode: PermissionMode | null,
-  seen: PermissionMode | null,
-) {
-  return ended.key === key && ended.mode === mode && ended.seen === seen;
 }
 
 /** Why the last pick did not apply, for the mode it was raised against in its composer. */
@@ -151,9 +131,9 @@ interface PickError {
 /**
  * The composer's pick, and why the last one did not apply. A mode the machine's limit does not
  * allow settles as BB's picker settles it, and a settle BB refused, such as on a permission
- * snapshot, is not retried until the mode changes. `settling` lasts from the moment the mode is
- * not allowed until that settle ends, applied or not. `onRefused` hears each pick BB did not
- * apply, for the machine the pick was made on.
+ * snapshot, is not retried until the mode changes. `settling` is true while a settle for this
+ * composer and mode is in flight. `onRefused` hears each pick BB did not apply, for the machine
+ * the pick was made on.
  */
 function usePermissionMode(
   composer: PluginComposerApi,
@@ -167,9 +147,8 @@ function usePermissionMode(
   // A message speaks for the mode it was raised against, in the composer it was raised in.
   if (error && (error.key !== key || error.mode !== value)) setError(null);
   const latestPick = useRef(0);
-  const [ended, setEnded] = useState<EndedSettle | null>(null);
-  const refused = useRef<EndedSettle | null>(null);
-  const latestSettle = useRef(0);
+  const [settling, setSettling] = useState(false);
+  const refused = useRef<Refusal | null>(null);
   const composerRef = useRef(composer);
   const onRefusedRef = useRef(onRefused);
   // `apply` runs from the picker's selection or the effect below, both after this sync.
@@ -180,38 +159,29 @@ function usePermissionMode(
 
   // Stable, so the effect below does not re-run for a new callback.
   const apply = useCallback(
-    (permissionMode: PermissionMode, byHand?: boolean) => {
+    async (permissionMode: PermissionMode, byHand?: boolean) => {
       const target = composerRef.current;
       const pickKey = target.key;
       const current = target.selection?.permissionMode ?? null;
       const pick = ++latestPick.current;
       const refusedOn = onRefusedRef.current;
-      const settle = byHand ? 0 : ++latestSettle.current;
-      const end = (seen: PermissionMode | null, refusal: boolean) => {
-        if (!settle || settle !== latestSettle.current) return;
-        const last = { key: pickKey, mode: permissionMode, seen, refused: refusal };
-        refused.current = refusal ? last : null;
-        setEnded(last);
-      };
       setError(null);
       if (controlRef.current && !isAnchorInteractive(controlRef.current)) {
         setError({ key: pickKey, mode: current, text: "Answer the agent's question first." });
-        end(current, false);
         return;
       }
       const run = () => applySelection(target, { permissionMode });
-      void (byHand ? pickByHand(target, { permissionMode }, run) : run()).then(
-        ({ applied, error }) => {
-          const appliedMode = applied?.permissionMode ?? null;
-          const refusal = applied !== null && appliedMode !== permissionMode;
-          end(refusal ? (appliedMode ?? current) : current, refusal);
-          if (appliedMode !== permissionMode) refusedOn(permissionMode, appliedMode);
-          if (error && pick === latestPick.current) {
-            setError({ key: pickKey, mode: applied ? appliedMode : current, text: error });
-          }
-          return applied;
-        },
-      );
+      const { applied, error } = await (byHand
+        ? pickByHand(target, { permissionMode }, run)
+        : run());
+      const appliedMode = applied?.permissionMode ?? null;
+      if (applied && appliedMode !== permissionMode && !byHand) {
+        refused.current = { key: pickKey, mode: permissionMode, seen: appliedMode };
+      }
+      if (appliedMode !== permissionMode) refusedOn(permissionMode, appliedMode);
+      if (error && pick === latestPick.current) {
+        setError({ key: pickKey, mode: applied ? appliedMode : current, text: error });
+      }
     },
     [controlRef],
   );
@@ -220,17 +190,22 @@ function usePermissionMode(
   // Once the machine answers, a value it does not allow settles as BB's picker settles it.
   const settled =
     info && provider && value ? resolvePermissionMode(value, provider.modes, info.ceiling) : null;
-  // An ended settle speaks only for the composer and mode it came from.
-  const over = ended !== null && isFor(ended, key, settled, value);
-  if (ended && !ended.refused && !over) setEnded(null);
-  useEffect(() => {
+  // Before paint, so a mode about to change never shows. Only the latest run ends the wait.
+  useLayoutEffect(() => {
     if (!settled || settled === value) return;
-    if (refused.current && isFor(refused.current, key, settled, value)) return;
-    apply(settled);
+    // A refusal holds only for the composer and mode it came from.
+    const last = refused.current;
+    if (last?.key === key && last.mode === settled && last.seen === value) return;
+    let stale = false;
+    setSettling(true);
+    void apply(settled).then(() => stale || setSettling(false));
+    return () => {
+      stale = true;
+      setSettling(false);
+    };
   }, [apply, key, settled, value]);
 
-  const settling = settled !== null && settled !== value && !over;
-  return { error, settling, pick: (mode) => apply(mode, true) };
+  return { error, settling, pick: (mode) => void apply(mode, true) };
 }
 
 const WARNING_TEXT = "text-warning-text";

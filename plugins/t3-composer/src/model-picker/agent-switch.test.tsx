@@ -19,6 +19,8 @@ const effort = {
   currentLabel: "low",
 };
 const daybreak = { id: "daybreak", label: "Daybreak" };
+/** What a failed read says, which a failed press or pick can say too. */
+const UNREAD = "BB's picker did not open";
 const never = () => new Promise<boolean>(() => {});
 /** The switch row's text at every commit, since a stale frame is gone before a query can run. */
 let frames: string[] = [];
@@ -41,6 +43,7 @@ function Panel({ model }: { model: string }) {
         />
       </Profiler>
       <button onClick={() => setMessage("No such effort")}>Fail a pick</button>
+      <button onClick={() => setMessage(UNREAD)}>Fail a pick alike</button>
       <output data-testid="toolbar">{message}</output>
     </TooltipProvider>
   );
@@ -57,7 +60,7 @@ beforeEach(() => {
   window.PointerEvent ??= class extends MouseEvent {} as typeof PointerEvent;
   stubMatchMedia(() => false);
   vi.useFakeTimers({ shouldAdvanceTime: true });
-  driver.read.mockReset().mockRejectedValue(new Error("BB's picker did not open"));
+  driver.read.mockReset().mockRejectedValue(new Error(UNREAD));
   driver.toggle.mockReset();
 });
 afterEach(() => {
@@ -70,7 +73,7 @@ it("takes the toolbar's message down too when Retry is pressed", async () => {
   render(<Panel model="retry" />);
   await press(pill());
   await screen.findByText("Couldn’t check");
-  expect(toolbar()).toBe("BB's picker did not open");
+  expect(toolbar()).toBe(UNREAD);
   driver.read.mockImplementation(never);
   fireEvent.click(screen.getByRole("button", { name: "Retry" }));
   await settle();
@@ -81,7 +84,7 @@ it("takes the toolbar's message down too when Retry is pressed", async () => {
 it("shows a failure only for the model it was read for, and not after the panel closed", async () => {
   const view = render(<Panel model="first" />);
   const failOn = async (model: string) => {
-    driver.read.mockRejectedValue(new Error("BB's picker did not open"));
+    driver.read.mockRejectedValue(new Error(UNREAD));
     view.rerender(<Panel model={model} />);
     await settle();
     await screen.findByText("Couldn’t check");
@@ -114,38 +117,68 @@ it("shows a failure only for the model it was read for, and not after the panel 
   expect(frames.join()).not.toContain("Couldn’t check");
 });
 
-it.each(["Retry", "a model change", "closing the panel", "a successful press"])(
-  "takes down no later message when a read succeeds after %s",
-  async (end) => {
-    const model = `ends with ${end}`;
-    let answer!: (on: boolean) => void;
-    const held = () => new Promise<boolean>((resolve) => (answer = resolve));
-    // A press needs a value already read, which a later read then fails to confirm.
-    if (end === "a successful press") driver.read.mockResolvedValueOnce(false);
-    const view = render(<Panel model={model} />);
-    await press(pill());
-    if (end === "a successful press") {
-      driver.toggle.mockResolvedValue(true);
-      fireEvent.click(await screen.findByRole("switch"));
-      await settle(3000);
-    }
-    await waitFor(() => expect(toolbar()).toBe("BB's picker did not open"));
-    driver.read.mockImplementation(held);
-    if (end === "Retry") fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-    if (end === "a model change") view.rerender(<Panel model={`${model}, next`} />);
-    if (end === "closing the panel")
-      fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
-    if (end === "a successful press") fireEvent.click(screen.getByRole("switch"));
-    await settle();
-    expect(toolbar()).toBe("");
-    fireEvent.click(screen.getByText("Fail a pick"));
-    if (end === "closing the panel") await press(pill());
+it.each(
+  ["Retry", "a model change", "closing the panel", "a successful press"].flatMap((end) => [
+    [end, "Fail a pick", "No such effort"],
+    [end, "Fail a pick alike", UNREAD],
+  ]),
+)("takes down no later message when a read succeeds after %s: %s", async (end, fail, message) => {
+  const model = `ends with ${end}, ${fail}`;
+  let answer!: (on: boolean) => void;
+  const held = () => new Promise<boolean>((resolve) => (answer = resolve));
+  // A press needs a value already read, which a later read then fails to confirm.
+  if (end === "a successful press") driver.read.mockResolvedValueOnce(false);
+  const view = render(<Panel model={model} />);
+  await press(pill());
+  if (end === "a successful press") {
+    driver.toggle.mockResolvedValue(true);
+    fireEvent.click(await screen.findByRole("switch"));
     await settle(3000);
-    await act(async () => answer(true));
-    expect(screen.getByRole("switch", { checked: true })).toBeTruthy();
-    expect(toolbar()).toBe("No such effort");
-  },
-);
+  }
+  await waitFor(() => expect(toolbar()).toBe(UNREAD));
+  driver.read.mockImplementation(held);
+  if (end === "Retry") fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  if (end === "a model change") view.rerender(<Panel model={`${model}, next`} />);
+  if (end === "closing the panel")
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+  if (end === "a successful press") fireEvent.click(screen.getByRole("switch"));
+  await settle();
+  expect(toolbar()).toBe("");
+  fireEvent.click(screen.getByText(fail!));
+  if (end === "closing the panel") await press(pill());
+  await settle(3000);
+  await act(async () => answer(true));
+  expect(screen.getByRole("switch", { checked: true })).toBeTruthy();
+  expect(toolbar()).toBe(message);
+});
+
+it("keeps another pick's message when Retry is pressed", async () => {
+  render(<Panel model="replaced" />);
+  await press(pill());
+  await screen.findByText("Couldn’t check");
+  fireEvent.click(screen.getByText("Fail a pick"));
+  driver.read.mockImplementation(never);
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  await settle();
+  expect(screen.queryByText("Couldn’t check")).toBeNull();
+  expect(toolbar()).toBe("No such effort");
+});
+
+it("keeps the message of a press that failed as the read before it did", async () => {
+  driver.read.mockResolvedValueOnce(false);
+  render(<Panel model="alike" />);
+  await press(pill());
+  driver.toggle.mockResolvedValueOnce(true).mockRejectedValueOnce(new Error(UNREAD));
+  fireEvent.click(await screen.findByRole("switch"));
+  await settle(3000);
+  expect(toolbar()).toBe(UNREAD);
+  fireEvent.click(screen.getByRole("switch"));
+  await settle();
+  fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+  await settle();
+  expect(row()).toBe("");
+  expect(toolbar()).toBe(UNREAD);
+});
 
 it("keeps the message of a press that failed when BB's picker is read again by itself", async () => {
   driver.read.mockResolvedValue(false);

@@ -294,10 +294,11 @@ function useAgentSwitch(
     props.onError(readError.current);
   });
   // Another message may have replaced the read's since, and is not this one's to take down.
-  const endReadError = useEffectEvent(() => {
+  const clearReadError = () => {
     if (readError.current !== null && readError.current === props.error) props.onError(null);
     readError.current = null;
-  });
+  };
+  const endReadError = useEffectEvent(clearReadError);
   const later = useEffectEvent((ms: number) =>
     window.setTimeout(() => setRecheck((count) => count + 1), ms),
   );
@@ -404,8 +405,7 @@ function useAgentSwitch(
     on: label && typeof known?.on === "boolean" ? known.on : null,
     failed: failed === key,
     retry: () => {
-      readError.current = null;
-      props.onError(null);
+      clearReadError();
       setRecheck((count) => count + 1);
     },
     pending,
