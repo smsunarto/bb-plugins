@@ -25,6 +25,7 @@ import {
   needsPlaces,
   ownerContradiction,
   readAcceptance,
+  splitCriteria,
   STATUS_LABEL,
   STATUS_ORDER,
   type AcceptanceReport,
@@ -35,22 +36,19 @@ import {
   type NeedsYou,
   type Verdict,
 } from "../../core/acceptance";
-import { CardDepthContext, useUiRuntime } from "../runtime";
+import { CardDepthContext, HalfWrittenContext, SectionTitleContext, useUiRuntime } from "../runtime";
 import { propsKey, usePersistedState } from "../usePersistedState";
 import { formatNumber, TONE_TEXT, type Props } from "../values";
-import { CodeExcerpt, Disclosure, ReportPathsContext, Segmented, useFileOpener, useFileText, useShownPath, useWorkspaceRoot, type MarkTone } from "./kit";
+import { CodeExcerpt, Disclosure, ReportPathsContext, Segmented, ShowAll, useFileOpener, useFileText, useShownPath, useWorkspaceRoot, type MarkTone } from "./kit";
 import { ErrorLine } from "./display";
 import { CAPTION, FOCUS_RING } from "./inputs";
 import { useImageUrl } from "./media";
 import { FADE, GROW_X, RISE, SMOOTH_HEIGHT_CLASS, useEntrance, useSmoothHeight } from "./motion";
 import { useGroupPicture, ViewerGroup } from "./viewer";
-import { Button } from "@bb-plugins/ui/button";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@bb-plugins/ui/table";
 import { IconButton, WithTooltip } from "./iconButton";
 
-/** Criteria shown before "Show N more", and how many each press adds. */
-const PAGE = 30;
 /** Places a "needs you" item names before "and N more". */
 const NEEDS_PLACES = 2;
 
@@ -202,10 +200,22 @@ function StatusText({ check, className }: { check: Check; className?: string }) 
 // ---------------------------------------------------------------------------
 // Header
 
-function Heading({ report, verdict }: { report: AcceptanceReport; verdict: Verdict }) {
+/**
+ * The report without what is still being written: a last criterion whose
+ * result hasn't arrived reads as "not tested", which would change the verdict,
+ * and be taken back, with every row.
+ */
+function withoutHalfWritten(report: AcceptanceReport): AcceptanceReport {
+  const pending = report.criteria.at(-1)?.own.status === "untested";
+  return { ...report, unnamed: 0, criteria: pending ? report.criteria.slice(0, -1) : report.criteria };
+}
+
+function Heading({ report, verdict, inCard }: { report: AcceptanceReport; verdict: Verdict; inCard: boolean }) {
   const fade = useEntrance<HTMLDivElement>(FADE);
+  // A section heading right above already says what this is.
+  const titled = useContext(SectionTitleContext);
   const meta = [
-    report.title ?? "Acceptance",
+    report.title ?? (titled ? null : "Acceptance"),
     report.columns.length > 0 ? `${formatNumber(report.columns.length)} ${report.columns.length === 1 ? "condition" : "conditions"}` : null,
     verdict.optional.total > 0 ? `${formatNumber(verdict.optional.total)} optional, ${verdict.optional.proven === 0 ? "none" : formatNumber(verdict.optional.proven)} proven` : null,
     verdict.notApplicable > 0 ? `${formatNumber(verdict.notApplicable)} not applicable` : null,
@@ -213,25 +223,38 @@ function Heading({ report, verdict }: { report: AcceptanceReport; verdict: Verdi
     report.unnamed > 0 ? `${formatNumber(report.unnamed)} without a name left out` : null,
   ].filter((part) => part !== null);
   const contradiction = ownerContradiction(report, verdict);
+  // With gaps to count, a phone drops the words the rows repeat, so another kind of gap doesn't wrap the line.
+  const [count, proven] = verdict.proven.split(` ${verdict.noun} `);
+  const terse = verdict.parts.length > 2;
   return (
     <div ref={fade} className="flex min-w-0 flex-col gap-1">
-      <p className={cn(CAPTION, "m-0")}>{meta.join(" · ")}</p>
-      <h3 className="m-0 min-w-0 truncate text-[17px] font-semibold leading-6 tracking-[-0.01em] text-foreground">
-        <span className={TONE_TEXT[verdict.tone]}>{verdict.headline}</span>
-        {verdict.headline === "No criteria" ? null : <span>: {verdict.proven}</span>}
-      </h3>
-      {verdict.parts.length > 0 ? (
-        <p className="m-0 flex flex-wrap gap-x-4 gap-y-1 text-xs leading-5 text-muted-foreground">
-          {STATUS_ORDER.filter((status) => status !== "passed" && verdict.counts[status] > 0).map((status) => (
-            <span key={status} className="flex items-center gap-1 tabular-nums">
-              <StatusMark check={{ status, notApplicable: false }} className="size-3" />
-              <span>
-                <span className={cn("font-medium", STATUS_INK[status])}>{formatNumber(verdict.counts[status])}</span> {COUNT_WORD[status]}
-              </span>
+      {meta.length === 0 ? null : <p className={cn(CAPTION, "m-0")}>{meta.join(" · ")}</p>}
+      {/* The counts share the verdict's line where they fit, so the first gap to stream in moves no row. */}
+      <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1">
+        <h3 title={`${verdict.headline}: ${verdict.proven}`} className={cn("m-0 min-w-0 truncate text-nowrap! text-foreground", titled ? "text-[13px] font-normal leading-5" : cn("font-semibold leading-6 tracking-[-0.01em]", inCard ? "text-[15px]" : "text-[17px]"))}>
+          <span className={cn("font-medium", !titled && "font-semibold", TONE_TEXT[verdict.tone])}>{verdict.headline}</span>
+          {verdict.headline === "No criteria" ? null : proven === undefined || verdict.parts.length === 0 ? (
+            <span>: {verdict.proven}</span>
+          ) : (
+            <span>
+              : {count} <span className="@max-md:hidden">{verdict.noun} </span>
+              {proven}
             </span>
-          ))}
-        </p>
-      ) : null}
+          )}
+        </h3>
+        {verdict.parts.length > 0 ? (
+          <p className="m-0 flex flex-wrap gap-x-4 gap-y-1 text-xs leading-5 text-muted-foreground @max-md:gap-x-3">
+            {STATUS_ORDER.filter((status) => status !== "passed" && verdict.counts[status] > 0).map((status) => (
+              <span key={status} className="flex items-center gap-1 tabular-nums">
+                <StatusMark check={{ status, notApplicable: false }} className="size-3" />
+                <span>
+                  <span className={cn("font-medium", STATUS_INK[status])}>{formatNumber(verdict.counts[status])}</span> <span className={cn(terse && "@max-md:sr-only")}>{COUNT_WORD[status]}</span>
+                </span>
+              </span>
+            ))}
+          </p>
+        ) : null}
+      </div>
       {contradiction === null ? null : (
         <p className="m-0 flex items-start gap-1 text-xs leading-5 text-warning-text">
           <Icon name="AlertTriangle" aria-hidden className="mt-0.5 size-3.5 shrink-0" />
@@ -850,12 +873,18 @@ function Frame({ label, children }: { label: string; children: ReactNode }) {
 }
 
 export function Acceptance({ props }: { props: Props }) {
-  const read = useMemo(() => readAcceptance(props.criteria, props.columns), [props.criteria, props.columns]);
+  const halfWritten = useContext(HalfWrittenContext);
+  const read = useMemo(() => {
+    const given = readAcceptance(props.criteria, props.columns);
+    return given.ok && halfWritten ? { ok: true as const, report: withoutHalfWritten(given.report) } : given;
+  }, [props.criteria, props.columns, halfWritten]);
   const id = useMemo(() => propsKey([props.criteria ?? null, props.columns ?? null]), [props.criteria, props.columns]);
   const drawerId = useId();
+  // Read outside Frame, which sets the depth for what it holds.
+  const inCard = useContext(CardDepthContext) > 0;
   const [filter, setFilter] = usePersistedState<Filter>(`${id}:acceptance-filter`, "all", (stored) => (stored === "all" || stored === "gaps" ? stored : null));
   const [opened, setOpened] = usePersistedState<string | null>(`${id}:acceptance-open`, null, (stored) => (typeof stored === "string" ? stored : null));
-  const [shown, setShown] = usePersistedState<number>(`${id}:acceptance-shown`, PAGE, (stored) => (typeof stored === "number" && Number.isSafeInteger(stored) && stored > 0 ? stored : null));
+  const [all, setAll] = usePersistedState<boolean>(`${id}:acceptance-all`, false, (stored) => (typeof stored === "boolean" ? stored : null));
   const report = read.ok ? read.report : null;
   const absolute = useMemo(
     () => report?.criteria.some((criterion) => [criterion.own, ...(criterion.cells ?? [])].some((check) => check.evidence.some((item) => item.kind === "file" && item.path.startsWith("/")))) ?? false,
@@ -884,72 +913,67 @@ export function Acceptance({ props }: { props: Props }) {
 
   const matrix = data.columns.length > 0;
   const gaps = data.criteria.filter(isGap);
-  const gapsOnly = filter === "gaps" && gaps.length > 0 && gaps.length < data.criteria.length;
+  // A plain list already shows every gap that needs the reader; only a matrix has rows worth filtering.
+  const filterable = matrix && gaps.length > 0 && gaps.length < data.criteria.length;
+  const gapsOnly = filter === "gaps" && filterable;
   const list = gapsOnly ? gaps : data.criteria;
-  const visible = list.slice(0, shown);
-  const rest = list.length - visible.length;
+  const { first, rest } = splitCriteria(list);
+  const visible = all ? [...first, ...rest] : first;
   const toggle = (key: string) => setOpened((current) => (current === key ? null : key));
   const cellCounts = verdict.cells?.counts ?? null;
   const cells = cellsLine(verdict);
-  const barCounts = cellCounts ?? verdict.counts;
 
   return (
     <Frame label={label}>
       {resolver}
       <ReportPathsContext value={paths}>
-        <Heading report={data} verdict={verdict} />
-        <div className="flex min-w-0 flex-col gap-1">
-          <StatusBar counts={barCounts} label={cells ?? verdict.parts.join(", ")} />
-          {cells === null ? null : <p className="m-0 text-xs leading-5 tabular-nums text-muted-foreground">{cells}</p>}
-        </div>
-        <NeedsYouBox items={verdict.needsYou} />
+        <Heading report={data} verdict={verdict} inCard={inCard} />
+        {cellCounts === null || cells === null ? null : (
+          <div className="flex min-w-0 flex-col gap-1">
+            <StatusBar counts={cellCounts} label={cells} />
+            <p className="m-0 text-xs leading-5 tabular-nums text-muted-foreground">{cells}</p>
+          </div>
+        )}
         <Limitations items={data.limitations} />
-        <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-2">
-          {gaps.length > 0 && gaps.length < data.criteria.length ? (
-            <Segmented
-              label="Show criteria"
-              value={gapsOnly ? "gaps" : "all"}
-              onChange={(next) => {
-                setFilter(next);
-                setShown(PAGE);
-              }}
-              options={[
-                { value: "all", label: `All ${formatNumber(data.criteria.length)}` },
-                { value: "gaps", label: `Gaps only ${formatNumber(gaps.length)}` },
-              ]}
-            />
-          ) : (
-            <span />
-          )}
-          {matrix ? <Legend report={data} /> : null}
-        </div>
         {matrix ? (
-          <>
-            <MatrixTable report={data} criteria={visible} opened={opened} toggle={toggle} drawerId={drawerId} />
-            <ul aria-label="Criteria" className="m-0 flex min-w-0 list-none flex-col gap-2 p-0 @lg:hidden">
+          <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-2">
+            {filterable ? (
+              <Segmented
+                label="Show criteria"
+                value={gapsOnly ? "gaps" : "all"}
+                onChange={setFilter}
+                options={[
+                  { value: "all", label: `All ${formatNumber(data.criteria.length)}` },
+                  { value: "gaps", label: `Gaps only ${formatNumber(gaps.length)}` },
+                ]}
+              />
+            ) : (
+              <span />
+            )}
+            <Legend report={data} />
+          </div>
+        ) : null}
+        <div className="flex min-w-0 flex-col">
+          {matrix ? (
+            <>
+              <MatrixTable report={data} criteria={visible} opened={opened} toggle={toggle} drawerId={drawerId} />
+              <ul aria-label="Criteria" className="m-0 flex min-w-0 list-none flex-col gap-2 p-0 @lg:hidden">
+                {visible.map((criterion) => (
+                  <CriterionCard key={criterion.index} report={data} criterion={criterion} opened={opened} toggle={toggle} drawerId={drawerId} />
+                ))}
+              </ul>
+            </>
+          ) : (
+            <ul aria-label="Criteria" className="m-0 flex min-w-0 list-none flex-col p-0">
               {visible.map((criterion) => (
-                <CriterionCard key={criterion.index} report={data} criterion={criterion} opened={opened} toggle={toggle} drawerId={drawerId} />
+                <CheckRow key={criterion.index} criterion={criterion} open={opened === String(criterion.index)} onToggle={() => toggle(String(criterion.index))} />
               ))}
             </ul>
-          </>
-        ) : (
-          <ul aria-label="Criteria" className="m-0 flex min-w-0 list-none flex-col p-0">
-            {visible.map((criterion) => (
-              <CheckRow key={criterion.index} criterion={criterion} open={opened === String(criterion.index)} onToggle={() => toggle(String(criterion.index))} />
-            ))}
-          </ul>
-        )}
-        {rest > 0 ? (
-          <Button
-            type="button"
-            variant="link"
-            size="sm"
-            onClick={() => setShown((count) => count + PAGE)}
-            className="h-auto w-fit p-0 font-normal text-muted-foreground hover:text-foreground max-md:min-h-11 pointer-coarse:min-h-11 max-md:min-w-11 pointer-coarse:min-w-11"
-          >
-            Show {formatNumber(Math.min(rest, PAGE))} more of {formatNumber(rest)}
-          </Button>
-        ) : null}
+          )}
+          {rest.length > 0 ? <ShowAll count={list.length} noun="checks" open={all} onClick={() => setAll(!all)} /> : null}
+        </div>
+        {/* After the list, and only once every criterion is in, so it moves no row that is on screen. */}
+        {halfWritten ? null : <NeedsYouBox items={verdict.needsYou} />}
       </ReportPathsContext>
     </Frame>
   );

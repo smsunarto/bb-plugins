@@ -4,7 +4,7 @@ import { Markdown } from "@get-bb/plugin-sdk/app";
 import { toast } from "sonner";
 import { Icon } from "@bb-plugins/ui/icon";
 import { cn } from "@/lib/utils";
-import { InTableContext, useUiRuntime } from "../runtime";
+import { HalfWrittenContext, InTableContext, useUiRuntime } from "../runtime";
 import {
   finiteNumber,
   formatNumber,
@@ -269,7 +269,9 @@ export function Steps({ props }: { props: Props }) {
   );
 }
 
+/** What a component can't use, in its place. Nothing while its call is still arriving: the rest may be on its way. */
 export function ErrorLine({ message, title }: { message: string; title?: string }) {
+  if (useContext(HalfWrittenContext)) return null;
   return (
     // Wraps rather than truncates: the recovery is often in the second half, and a phone has no hover.
     <p title={title} className="m-0 text-xs text-destructive [overflow-wrap:anywhere]">
