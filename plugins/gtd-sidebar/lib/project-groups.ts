@@ -355,15 +355,11 @@ export function groupIdFromCollapseKey(key: string): string | null {
 }
 
 /**
- * Settled groups start folded: the shelf is a look-back, opened one project at
- * a time. The Captains shelf's Shelved group starts folded too: hiding a
- * Captain is asking not to see it.
+ * Only the Captains shelf's Shelved group starts folded: hiding a Captain is
+ * asking not to see it.
  */
 export function groupStartsCollapsed(key: string): boolean {
-  return (
-    key.startsWith(groupCollapseKey("settled", "")) ||
-    key === groupCollapseKey("captains", SHELVED_GROUP_ID)
-  );
+  return key === groupCollapseKey("captains", SHELVED_GROUP_ID);
 }
 
 const NO_UNGROUPED_PROJECTS: ReadonlySet<string> = new Set();

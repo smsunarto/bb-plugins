@@ -88,9 +88,9 @@ export function ProjectGroup({
     mouse: false,
   });
   const hasReorderMenu = onMoveUp !== undefined || onMoveDown !== undefined;
-  // Snoozed and Settled hold threads the user put away: their headers carry
-  // no attention color and no quick New thread, which belongs on live work.
-  const parked = shelf === "snoozed" || shelf === "settled";
+  // Snoozed holds threads the user put away: its headers carry no attention
+  // color and no quick New thread, which belongs on live work.
+  const parked = shelf === "snoozed";
   const panelId = useId();
 
   const header = (
