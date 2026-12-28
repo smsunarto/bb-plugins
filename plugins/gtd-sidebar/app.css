@@ -1031,18 +1031,17 @@ button.gtd-nested-disclosure svg {
     background: var(--state-hover);
   }
 }
-/* New thread, the header's main action, after Linear's compose button: a filled
-   disc with a hairline ring and a full-contrast glyph. The disc keeps bb's
-   title-bar control size while the button grows to a 44px touch target. Hover
-   lightens: Dark steps the fill up, Light clears it to the page ground. */
+/* New thread, the header's main action, after Linear's compose button: a white
+   disc with a dark glyph. Dark takes the theme's white, its ink, and needs no
+   ring; Light takes the page ground and a hairline ring. The disc keeps bb's
+   title-bar control size while the button grows to a 44px touch target. */
 .gtd-tile.gtd-compose {
   --gtd-tile-size: var(--bb-title-bar-control-size, 28px);
-  --gtd-compose-fill-hover: var(--background);
   color: var(--foreground);
   background: none;
 }
 .dark .gtd-tile.gtd-compose {
-  --gtd-compose-fill-hover: var(--control-primary-hover, var(--muted));
+  color: var(--background);
 }
 .gtd-compose-disc {
   display: flex;
@@ -1051,25 +1050,43 @@ button.gtd-nested-disclosure svg {
   width: var(--gtd-tile-size);
   height: var(--gtd-tile-size);
   border-radius: 50%;
-  background: var(--control-primary, var(--secondary));
+  background: var(--background);
   box-shadow: inset 0 0 0 1px var(--sidebar-border);
   transition:
     background-color 150ms,
-    box-shadow 150ms;
+    filter 150ms;
 }
+.dark .gtd-compose-disc {
+  background: var(--foreground);
+  box-shadow: none;
+}
+/* Linear's ink is 12.25px across a 28px disc, drawn 1.3px thick. The pen's
+   weight sits low and right of its box, so it moves up and left to look
+   centered. A scale keeps the fractions that a 13px box would round away. */
+.gtd-compose-disc svg {
+  transform: translate(-0.3px, -0.3px) scale(0.82);
+}
+.gtd-compose-disc path {
+  stroke-width: 2.4;
+}
+/* Light steps down to a gray, as Linear does. Dark can still lighten. */
 @media not (pointer: coarse) {
   .gtd-compose:enabled:hover .gtd-compose-disc {
-    background: var(--gtd-compose-fill-hover);
-    box-shadow: inset 0 0 0 1px var(--input);
+    background: var(--secondary);
+  }
+  .dark .gtd-compose:enabled:hover .gtd-compose-disc {
+    background: var(--foreground);
+    filter: brightness(1.08);
   }
 }
-/* bb's header slot clips at the button's edge, so the ring sits inside it. */
+/* bb's header slot clips at the button's edge, so the ring sits inside it, in
+   the glyph's ink with a white rim. The theme's ring color fades out on white. */
 .gtd-tile.gtd-compose:focus-visible {
   outline: none;
 }
 .gtd-compose:focus-visible .gtd-compose-disc {
-  outline: 2px solid var(--sidebar-ring);
-  outline-offset: -2px;
+  outline: 1.5px solid currentColor;
+  outline-offset: -3px;
 }
 .gtd-rail-scroll {
   height: 100%;
@@ -1091,6 +1108,10 @@ button.gtd-nested-disclosure svg {
 .gtd-rail-menu {
   scrollbar-width: none;
 }
+/* Fits the failure line whole. */
+.gtd-rail-menu:has(.gtd-rail-row) {
+  min-width: 15rem;
+}
 .gtd-rail-menu::-webkit-scrollbar {
   display: none;
 }
@@ -1099,6 +1120,81 @@ button.gtd-nested-disclosure svg {
   .gtd-rail-menu [role="menuitem"],
   .gtd-rail-menu [role="menuitemradio"] {
     min-height: 44px;
+  }
+}
+.gtd-rail-row {
+  --gtd-pin-size: 28px;
+  position: relative;
+}
+@media (pointer: coarse), (max-width: 767px) {
+  .gtd-rail-row {
+    --gtd-pin-size: 44px;
+  }
+}
+.gtd-rail-row > [role="menuitem"] {
+  padding-right: calc(var(--gtd-pin-size) + 4px);
+}
+.gtd-rail-pin {
+  position: absolute;
+  inset: 0 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--gtd-pin-size);
+  border-radius: var(--radius-sm);
+  outline: none;
+  color: var(--muted-foreground);
+  transition: color 150ms;
+  -webkit-tap-highlight-color: transparent;
+}
+.gtd-rail-pin[aria-checked="true"] {
+  color: var(--foreground);
+}
+.gtd-rail-pin[aria-checked="true"] path {
+  fill: currentColor;
+}
+.gtd-rail-pin:focus-visible {
+  background: var(--state-hover);
+  color: var(--foreground);
+}
+.gtd-menu-shortcut {
+  flex-shrink: 0;
+  margin-left: auto;
+  font-size: var(--text-xs);
+  line-height: var(--text-xs--line-height);
+  white-space: nowrap;
+}
+/* Sticks to the menu's edge, above the compact sheet's bottom fade. It never
+   widens the menu, so the pins stay put when it shows. */
+.gtd-rail-failure {
+  width: 0;
+  min-width: 100%;
+  position: sticky;
+  bottom: 0;
+  flex-shrink: 0;
+  overflow: hidden;
+  padding: 6px 8px;
+  background: var(--popover);
+  font-size: var(--text-sm);
+  line-height: var(--text-sm--line-height);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@media (max-width: 767px) {
+  .gtd-rail-failure {
+    padding-bottom: 24px;
+  }
+}
+/* The pin sits beside its row's menu item, so light the whole row from here. */
+@media (hover: hover) {
+  .gtd-rail-pin:hover {
+    color: var(--foreground);
+  }
+  .gtd-rail-row:hover > [role="menuitem"] {
+    background: var(--state-hover);
+  }
+  .gtd-rail-menu:has(.gtd-rail-pin:hover) [data-last-hovered]:not(.gtd-rail-row:hover > *) {
+    background: none;
   }
 }
 /* Subtract the menu surface's p-1 on each side. */
@@ -1111,6 +1207,11 @@ button.gtd-nested-disclosure svg {
 .gtd-menu-scroll::-webkit-scrollbar {
   display: none;
 }
+/* Keep the thumb in the menu's own padding, clear of the pins. */
+.gtd-menu-scroll + .gtd-scrollbar {
+  right: -3px;
+  width: 3px;
+}
 .gtd-menu-scroll:hover + .gtd-scrollbar[data-overflow="true"] > .gtd-scrollbar-thumb {
   opacity: 1;
 }
@@ -1121,6 +1222,13 @@ button.gtd-nested-disclosure svg {
 .gtd-tile[aria-busy="true"],
 .gtd-tile:disabled {
   opacity: 0.6;
+}
+.gtd-menu-dot {
+  flex-shrink: 0;
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background: var(--primary);
 }
 .gtd-menu-dot[data-tone="warning"] {
   background: var(--attention);

@@ -102,7 +102,7 @@ export default async function plugin(bb: BbPluginApi) {
     railVisibility: {
       type: "string",
       label: "Rail visibility",
-      description: "Per-item visibility overrides. Use Threads → Customize rail to edit.",
+      description: "What the rail shows. Use the pins in the rail's More menu to edit.",
       default: "",
     },
     localMachineId: {
@@ -114,7 +114,7 @@ export default async function plugin(bb: BbPluginApi) {
     groupThreadsByProject: {
       type: "boolean",
       label: "Group threads by project",
-      description: "Organize each sidebar shelf into project groups.",
+      description: "Organize sidebar shelves into project groups. Settled stays one flat list.",
       default: true,
     },
     enableThreadGroups: {

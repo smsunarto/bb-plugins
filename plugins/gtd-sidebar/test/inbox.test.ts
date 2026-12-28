@@ -241,6 +241,71 @@ describe("inbox families", () => {
     ]);
   });
 
+  it("nests a settled thread under its nearest settled ancestor", () => {
+    const settled = (id: string, archivedAt: number, parentThreadId: string | null = null) =>
+      thread({ id, parentThreadId, isArchived: true, archivedAt });
+    const offShelf = [
+      thread({ id: "aged-out", parentThreadId: "root", isArchived: true, archivedAt: 1 }),
+      thread({ id: "fork", parentThreadId: "root", originKind: "fork" }),
+    ];
+    const listed = [
+      settled("root", 100),
+      thread({ id: "open", parentThreadId: "root" }),
+      thread({ id: "open-below", parentThreadId: "open" }),
+      settled("under-open", 100, "open-below"),
+      settled("under-aged-out", 100, "aged-out"),
+      settled("deeper", 100, "under-aged-out"),
+      settled("under-fork", 90, "fork"),
+      settled("under-unread", 80, "nobody-read-this"),
+      // A loop through an open thread has no ancestor to nest under.
+      settled("looped", 70, "loop"),
+      thread({ id: "loop", parentThreadId: "looped" }),
+    ];
+    const all = new Map([...listed, ...offShelf].map((entry) => [entry.id, entry]));
+    const tree = buildInboxTree(listed, active, { lineage: (id) => all.get(id) });
+    const rows = visibleInboxRows(
+      tree.filter((node) => node.shelf === "settled"),
+      new Set(),
+    );
+    assert.deepEqual(
+      rows.map((row) => [row.node.thread.id, row.parentId, row.depth]),
+      [
+        ["root", null, 0],
+        ["under-aged-out", "root", 1],
+        ["deeper", "under-aged-out", 2],
+        ["under-open", "root", 1],
+        ["under-fork", null, 0],
+        ["under-unread", null, 0],
+        ["looped", null, 0],
+      ],
+    );
+    // Active threads keep to a parent on their own shelf.
+    assert.deepEqual(
+      visibleInboxRows(
+        tree.filter((node) => node.lifecycle === "active"),
+        new Set(),
+      ).flatMap((row) => (row.parentId === null ? [] : [[row.node.thread.id, row.parentId]])),
+      [["open-below", "open"]],
+    );
+  });
+
+  it("sorts settled families by the newest settle anywhere in them", () => {
+    const tree = buildInboxTree(
+      [
+        thread({ id: "alone", isArchived: true, archivedAt: 200 }),
+        thread({ id: "family", isArchived: true, archivedAt: 100 }),
+        thread({ id: "child", parentThreadId: "family", isArchived: true, archivedAt: 150 }),
+        thread({ id: "grandchild", parentThreadId: "child", isArchived: true, archivedAt: 300 }),
+        thread({ id: "newest", isArchived: true, archivedAt: 400 }),
+      ],
+      active,
+    );
+    assert.deepEqual(
+      tree.map((node) => node.thread.id),
+      ["newest", "family", "alone"],
+    );
+  });
+
   it("keeps forks and orphans reachable and breaks cycles", () => {
     const input = [
       thread({ id: "root" }),
