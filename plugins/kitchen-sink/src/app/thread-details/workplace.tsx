@@ -116,11 +116,14 @@ function useMachinesLoading(unnamed: boolean): boolean {
   const machines = useQuery({
     queryKey: ["machines"],
     // Only whether it answered matters, so a failure counts and once is enough.
-    queryFn: () =>
-      sdk.hosts.list().then(
-        () => true,
-        () => false,
-      ),
+    queryFn: async () => {
+      try {
+        await sdk.hosts.list();
+        return true;
+      } catch {
+        return false;
+      }
+    },
     enabled: unnamed,
     staleTime: Infinity,
   });
