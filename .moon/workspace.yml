@@ -1,0 +1,36 @@
+$schema: "https://moonrepo.dev/schemas/v2/workspace.json"
+
+projects:
+  sources:
+    root: "."
+  globs:
+    - "plugins/*/package.json"
+    - "packages/*/package.json"
+
+vcs:
+  defaultBranch: main
+  provider: github
+
+# Bun owns the hoisted install, postinstall and package manifests. A check
+# should never rewrite the checkout or try to repair dependencies.
+pipeline:
+  installDependencies: false
+  syncProjects: false
+  syncWorkspace: false
+
+# root:runtime already hashes the complete hoisted lockfile. Don't parse
+# the same dependency resolutions again for every individual task.
+hasher:
+  optimization: performance
+
+# Share content-addressed results across linked Git worktrees. Run state,
+# locks, and the actual dist directories stay local to each checkout.
+experiments:
+  casOutputsCache: true
+  explicitTaskOutputStyle: true
+cache:
+  unstable_sharedWorktreeCache: true
+  cas:
+    maxSize: 16gb
+
+telemetry: false

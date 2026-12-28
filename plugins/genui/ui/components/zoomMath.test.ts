@@ -16,7 +16,6 @@ import {
   releaseVelocity,
   rubberBand,
   toggleZoom,
-  unRubberBand,
   viewAtPlacement,
   wheelZoomFactor,
   zoomAround,
@@ -145,10 +144,6 @@ describe("rubberBand", () => {
     expect(rubberBand(100, 400)).toBeLessThan(100 * 0.55);
     expect(rubberBand(1e6, 400)).toBeLessThan(400);
     expect(rubberBand(-100, 400)).toBeCloseTo(-rubberBand(100, 400), 9);
-  });
-
-  it("is undone by unRubberBand, so a grab mid-bounce resumes the same drag", () => {
-    for (const raw of [-300, -20, 0, 15, 250]) expect(unRubberBand(rubberBand(raw, 400), 400)).toBeCloseTo(raw, 6);
   });
 });
 

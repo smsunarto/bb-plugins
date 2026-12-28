@@ -1,0 +1,5 @@
+tasks:
+  test:
+    inputs:
+      - "/scripts/fixtures/bb-0.51-prompt-stack/**/*"
+      - "/workarounds.json"
