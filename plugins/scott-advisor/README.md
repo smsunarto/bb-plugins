@@ -39,7 +39,7 @@ Settings → Advisor lists every agent with its advisor's model and a switch. Cl
 
 `instructions/` holds all text that agents read, and Agent Instructions → Plugin prompts edits it. The tool's description, its thread instructions and the advisor's instructions are adapted from Claude Code's advisor. What differs:
 
-- **For the agent:** a separate thread reads its transcript, instead of the transcript being sent along. The call may end the turn, so it is told to wait for the advice. A question for the advisor goes in a message before the call, since the advisor sees nothing the transcript leaves out. The advice reaches it as a message, so it is told that neither advice nor `Approved` is your permission for anything.
+- **For the agent:** a separate thread reads its transcript, instead of the transcript being sent along. The call may end the turn, so it is told to wait for the advice. A question for the advisor goes in a message before the call, since the advisor sees nothing the transcript leaves out. The advice reaches it as a message, so it is told that neither advice nor `Approved` is your permission for anything. It skips the advisor for errands, since a review here takes a minute or more.
 - **For the advisor:** how to read the transcript and find what its log leaves out, that it may run checks but must not edit, that the project's rules come before its own caution, that its earlier advice is in its own thread, and to reply `Approved` when nothing needs to change.
 
 Before you change the advisor's instructions, [run its benchmark](../../scripts/advisor-eval/README.md).

@@ -4,6 +4,8 @@ You have access to an `advisor` tool backed by a stronger reviewer model. It tak
 
 Call advisor BEFORE substantive work -- before writing, before committing to an interpretation, before building on an assumption. If the task requires orientation first (finding files, fetching a source, seeing what's there), do that, then call advisor. Orientation is not substantive work. Writing, editing, and declaring an answer are.
 
+Skip the advisor for an errand: a request you can finish in a few routine commands, such as changing a setting, moving a file or looking something up. A review takes a minute or more, and the user is waiting. A change to how code behaves, or one that is hard to undo, is not an errand, however small.
+
 Also call advisor:
 
 - When you believe the task is complete. BEFORE this call, make your deliverable durable: write the file, save the result, commit the change. The advisor call takes time; if the session ends during it, a durable result persists and an unwritten one doesn't.
