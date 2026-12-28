@@ -29,6 +29,8 @@ bun scripts/advisor-eval.ts summary "$out/neon.jsonl"
 
 `run` starts a real advisor per case, with full access to this machine as in bb. It takes about a minute per case and uses the login of `agy` or `claude`. `--help` lists the options.
 
+Only the `agy` route has been used so far. The `claude` route has never run, because no machine had a login for it.
+
 **When the CLI for a model has no login,** as `claude` on Dev PC, where Account Pooler holds it:
 
 1. `prepare --out <new folder>` builds each case with a `prompt.md`.
@@ -39,7 +41,7 @@ bun scripts/advisor-eval.ts summary "$out/neon.jsonl"
 
 1. Copy `advisor.md`, edit the copy, and pass it with `--prompt`. Try it on the `dev` cases that fail, and on the ones that must get `Approved`.
 2. `summary old.jsonl new.jsonl` puts both runs side by side. A single run can go either way: repeat a case with `--runs` before you believe a difference.
-3. When the prompt is final, run `--split holdout` once.
+3. When the prompt is final, run `--split holdout` once. That uses its cases up, so the next change needs new ones. The present four have been used.
 
 Read the replies behind a failure before you trust it. Both default models have found real bugs in cases that were meant to be clean. Fix the case or the check then: `summary` grades the stored replies again, and leaves out replies to a case that has changed.
 
