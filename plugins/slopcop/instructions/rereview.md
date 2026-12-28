@@ -44,7 +44,10 @@ except where this message changes them.
   maintainers: say what the author decided, and do not approve it yourself.
 - In the new review, lead with what is still open, then new findings. Do not
   repeat resolved findings or restate comments that still stand unchanged.
-  {{fullReviewFollowUp}}{{replyInstructions}}
+
+{{fullReviewFollowUp}}
+
+{{replyInstructions}}
 
 {{runCodeInstructions}}
 

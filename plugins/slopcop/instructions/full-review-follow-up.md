@@ -5,7 +5,7 @@
   ```sh
   python3 "{{skillDir}}/scripts/start_review.py" \
     --repository {{repo}} --pr-number {{number}} \
-    --base-sha <full-base-sha> --head-sha {{headSha}} \
+    --base-sha "$(git merge-base {{headSha}} origin/{{baseBranch}})" --head-sha {{headSha}} \
     --context-file <context-file>{{helperFlags}}
   ```
 

@@ -327,6 +327,7 @@ describe("full review", () => {
     expect(followUp).toContain("subagent_type: general-purpose");
     expect(followUp).toContain("--since 0ld5ha");
     expect(followUp).toContain("--base origin/main");
+    expect(followUp).toContain('--base-sha "$(git merge-base a1b2c3d origin/main)"');
     expect(followUp).toContain("Write as SlopCop");
     expect(followUp).not.toContain("{{");
     const plain = buildFollowUpPrompt({ ...base, rule: makeRule({ mode: "live" }) }, "0ld5ha");
@@ -359,6 +360,21 @@ describe("running a PR's code", () => {
     expect(prompt(association)).toContain("DO NOT RUN THIS PR'S CODE");
     expect(prompt(association)).not.toContain("--allow-running-code");
   });
+});
+
+it("keeps inserted blocks out of the lists above them", () => {
+  const context = { target: makePr(), runId: "run_1" };
+  for (const mode of ["live", "shadow"] as const) {
+    const rule = makeRule({ mode, prompt: "{{fullReview}}" });
+    for (const prompt of [
+      buildPrompt({ ...context, rule }),
+      buildFollowUpPrompt({ ...context, rule }, "0ld5ha"),
+    ]) {
+      expect(prompt).toMatch(/^- Changed files \(1\):$/m);
+      expect(prompt).toMatch(/^- Give every inline comment a priority/m);
+      expect(prompt).toMatch(/^# SlopCop’s review voice$/m);
+    }
+  }
 });
 
 it("asks shadow runs for the layout the inbox can split", () => {

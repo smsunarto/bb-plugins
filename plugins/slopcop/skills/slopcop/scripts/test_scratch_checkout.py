@@ -20,6 +20,8 @@ with open(os.environ['CALL_LOG'], 'a') as log:
     log.write(json.dumps(args) + '\n')
 if args[:2] == ['environment', 'create']:
     print(json.dumps({'id': 'env_scratch'}))
+elif args[:2] == ['environment', 'list']:
+    print(os.environ.get('FAKE_LIST', '[]'))
 elif args[:2] == ['environment', 'delete']:
     print('{}')
 elif args[2] == 'env_thread':
@@ -63,7 +65,7 @@ class ScratchCheckoutTest(unittest.TestCase):
     def test_runs_at_the_pr_head_and_deletes_the_checkout(self):
         done, calls = self.run_script('cat', 'feature.txt')
         self.assertEqual((done.returncode, done.stdout), (0, 'pr\n'), done.stderr)
-        create = calls[1]
+        create = calls[2]
         self.assertEqual(create[create.index('--machine') + 1], 'host_here')
         self.assertEqual(json.loads(create[create.index('--inputs') + 1])['folders'], [str(self.repo.path)])
         self.assertEqual(calls[-1], ['environment', 'delete', 'env_scratch'])
@@ -78,6 +80,14 @@ class ScratchCheckoutTest(unittest.TestCase):
         self.assertEqual(done.returncode, 1)
         self.assertIn('checkout is error: why', done.stderr)
         self.assertEqual(calls[-1][:2], ['environment', 'delete'])
+
+    def test_removes_what_a_killed_run_left_on_this_machine(self):
+        left = [{'id': 'env_left', 'name': 'slopcop-scratch-abc', 'hostId': 'host_here'},
+                {'id': 'env_other_machine', 'name': 'slopcop-scratch-abc', 'hostId': 'host_there'},
+                {'id': 'env_unrelated', 'name': None, 'hostId': 'host_here'}]
+        done, calls = self.run_script('true', FAKE_LIST=json.dumps(left))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual([call[2] for call in calls if call[1] == 'delete'], ['env_left', 'env_scratch'])
 
     def test_no_room_creates_nothing(self):
         done, calls = self.run_script('true', flags=['--min-free-gb', '1000000', '--wait', '0'])

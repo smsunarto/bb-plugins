@@ -14,6 +14,7 @@ import tempfile
 import time
 
 POLL_SECONDS = 3
+NAME_PREFIX = 'slopcop-scratch-'
 BUSY = 75  # EX_TEMPFAIL: nothing ran; the machine had no room.
 
 
@@ -62,12 +63,26 @@ def wait_for_room(lock, min_free_gb, deadline):
         time.sleep(POLL_SECONDS)
 
 
-def create(args):
+def delete(environment):
+    try:
+        bb('environment', 'delete', environment)
+        say(f'deleted {environment}')
+    except ScratchError as exc:
+        say(f'could not delete {environment}; run `bb environment delete {environment}`: {exc}')
+
+
+def sweep(machine):
+    """Delete checkouts a killed run left behind. The lock proves no other run owns one."""
+    for environment in bb('environment', 'list'):
+        if (environment.get('name') or '').startswith(NAME_PREFIX) and environment['hostId'] == machine:
+            delete(environment['id'])
+
+
+def create(args, machine):
     inputs = {'branch': {'kind': 'default'}, 'folders': [args.folder] if args.folder else []}
-    machine = args.machine or bb('environment', 'show', os.environ['BB_ENVIRONMENT_ID'])['hostId']
     return bb('environment', 'create', '--project', args.project, '--machine', machine,
               '--provider', 'git-worktree', '--inputs', json.dumps(inputs),
-              '--name', f'slopcop-scratch-{args.head[:12]}')['id']
+              '--name', NAME_PREFIX + args.head[:12])['id']
 
 
 def wait_until_ready(environment, deadline):
@@ -154,7 +169,9 @@ def main(argv=None):
             return BUSY
         environment = None
         try:
-            environment = create(args)
+            machine = args.machine or bb('environment', 'show', os.environ['BB_ENVIRONMENT_ID'])['hostId']
+            sweep(machine)
+            environment = create(args, machine)
             say(f'preparing {environment}')
             path = checkout_path(wait_until_ready(environment, time.monotonic() + 1800), args.folder)
             pin(path, args.head, args.pr_number)
@@ -165,11 +182,7 @@ def main(argv=None):
             return 1
         finally:
             if environment:
-                try:
-                    bb('environment', 'delete', environment)
-                    say(f'deleted {environment}')
-                except ScratchError as exc:
-                    say(f'could not delete {environment}; run `bb environment delete {environment}`: {exc}')
+                delete(environment)
 
 
 if __name__ == '__main__':

@@ -15,4 +15,5 @@ them into separate comments:
 - Repeat the bold line and its text for each finding: path, line in the PR's diff,
   priority, and category.
 - Use inline code only. A fenced code block anywhere in the message stops the split.
-  {{findingTags}}
+
+{{findingTags}}

@@ -277,13 +277,12 @@ export function buildFollowUpPrompt(
     baseBranch: target.baseRefName,
     skillDir: SKILL_DIR,
     fullReviewFollowUp: usesFullReview(rule)
-      ? prompts.read("full-review-follow-up", fullReviewVars(context, previousHeadSha)) + "\n"
+      ? prompts.read("full-review-follow-up", fullReviewVars(context, previousHeadSha))
       : "",
     replyInstructions:
       rule.mode === "shadow"
         ? ""
-        : "\n" +
-          prompts.read("reply-in-thread", {
+        : prompts.read("reply-in-thread", {
             ghCommand: ghCommand,
             repo: rule.repo,
             number: target.number,

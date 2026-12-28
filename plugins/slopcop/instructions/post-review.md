@@ -18,7 +18,9 @@ EOF
 
 - Use `--event comment`. Use `approve` or `request-changes` only when the rule
   instructions ask for that verdict.
-  {{findingTags}}
+
+{{findingTags}}
+
 - SlopCop prefixes each comment with its priority and category tag, such as
   `` `P1` `J · lost behavior` ``; do not write your own tag.
 - Each inline `line` must fall inside the PR's diff. `side` defaults to `RIGHT`
