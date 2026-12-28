@@ -589,7 +589,7 @@ export function ZoomPane({ content, onBackdropTap, children }: { content: Size; 
       </div>
       <fieldset
         aria-label="Zoom"
-        className="absolute bottom-3 left-1/2 m-0 flex min-w-0 -translate-x-1/2 items-center gap-1 rounded-full border-0 bg-surface-scrim/90 p-1 shadow-[0_1px_4px_rgb(0_0_0/0.15)] backdrop-blur-md"
+        className="absolute bottom-3 left-1/2 m-0 flex min-w-0 -translate-x-1/2 items-center gap-1 rounded-full border-0 bg-surface-scrim/90 p-1 shadow-sm backdrop-blur-md"
       >
         <ViewerButton label="Zoom out" tooltip="Zoom out (−)" disabled={!zoom.zoomed} onClick={() => zoom.zoomBy(1 / ZOOM_STEP)} className={ZOOM_BUTTON}>
           <Icon name="ZoomOut" aria-hidden />

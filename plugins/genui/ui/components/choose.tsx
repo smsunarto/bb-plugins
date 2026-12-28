@@ -100,7 +100,9 @@ function SelectionMark({ checked, multiple, onImage }: { checked: boolean; multi
         "flex size-4 shrink-0 items-center justify-center border transition-colors duration-150 motion-reduce:transition-none",
         multiple ? "rounded-[5px]" : "rounded-full",
         checked ? "border-transparent bg-primary text-primary-foreground" : "border-border bg-background",
-        onImage && "absolute right-2 top-2 z-10 shadow-[0_1px_3px_rgb(0_0_0/0.25)]",
+        onImage && "absolute right-2 top-2 shadow-[0_1px_3px_rgb(0_0_0/0.25)]",
+        // Over the picture's own button, so a press on the mark picks.
+        onImage && "z-10",
         onImage && !checked && "border-white/80 bg-black/20 backdrop-blur-sm",
       )}
     >

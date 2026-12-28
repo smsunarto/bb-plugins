@@ -620,11 +620,6 @@
     "source": "style={{ left: `${left}%`, width: `${width}%`, background: `color-mix(in oklch, ${color} 24%, transparent)` }}"
   },
   {
-    "file": "plugins/genui/ui/components/viewer.tsx",
-    "rule": "arbitrary-edge",
-    "source": "bar: \"bg-surface-scrim/90 shadow-[0_1px_4px_rgb(0_0_0/0.15)]\","
-  },
-  {
     "file": "plugins/gtd-sidebar/app.css",
     "rule": "hairline-literal",
     "source": "border: 0.5px solid var(--border);"
