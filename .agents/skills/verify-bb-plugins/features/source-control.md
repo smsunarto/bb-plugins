@@ -57,7 +57,9 @@ Needs a paid agent turn:
 - `sc-tool-write-guide` covers `source_control_write_guide`, offered only to hidden guide runs.
 - `sc-tool-watch-pr` covers `source_control_watch_pr` (`Updating pull request watch`), `source_control_share_landed`, and the `babysit-pr` skill. These are offered to author threads only while the `code-review` plugin is not running.
 
-Needs GitHub: a GitHub remote plus a signed-in `gh` on the server or the checkout host, and usually an open pull request:
+The shared server uses the active GitHub login. Verify PR reads with a known accessible PR through `"$TB" plugin rpc call source-control legacyChange --input-file "$EV/pr.json" --json` using `{"keys":["pr:OWNER/REPO#NUMBER"]}`. Expect a non-null change key and no problem. Keep private data out of evidence. Use the fake guide provider before opening a real PR. GitHub mutations need explicit user authorization.
+
+The following checks need a GitHub remote and usually an open pull request.
 
 - `sc-pr-chip` covers the tab's pull request chip (`Open`, `Draft`, `Merged`, `Closed`, `No PR`) with `Mark ready for review`/`Convert to draft` and `Close pull request`, plus `Open #N on GitHub`.
 - `sc-create-pr` covers `Create PR for <branch>` when GitHub has no pull request for a pushed branch. It starts a child thread, a paid turn.

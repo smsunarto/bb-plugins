@@ -1,23 +1,24 @@
 ---
 name: verify-bb-plugins
-description: Drive bb-plugins features in this thread's isolated bb test instance and capture browser proof. Use when verifying a plugin change in the real bb UI, reproducing plugin behavior, or collecting handoff evidence.
+description: Drive bb-plugins features in the shared bb test instance and capture browser proof. Use when verifying a plugin change in the real bb UI, reproducing plugin behavior, or collecting handoff evidence.
 ---
 
 # Verify bb plugins
 
-Prove a plugin's user path in the web UI of this thread's bb test instance. This skill adds a doctor, driving recipes, and a feature map on top of [AGENTS.md](../../../AGENTS.md) **Environment** and **Verification**. Those sections own the test-instance policy, the Monokai and Dark requirements, and the handoff to live. Where they differ from this file, they win.
+Prove a plugin's user path in the web UI of the reserved bb test instance. This skill adds a doctor, driving recipes, and a feature map on top of [AGENTS.md](../../../AGENTS.md) **Environment** and **Verification**. Those sections own the test-instance policy, the Monokai and Dark requirements, and the handoff to live. Where they differ from this file, they win.
 
 ## Launch
 
-1. Start or update the instance from the repository root, on a Linux host. The script refuses on macOS, where the instance would share the login Keychain; for iOS-app checks, run it on Linux and connect the Dev Mac to that server. On the first verification in a thread, run:
+1. Reserve the shared instance on Dev PC from the checkout root. For Captain work, take the integration turn the bb Captain assigned. Other work can proceed offline.
 
    ```bash
-   bun scripts/test-instance.ts up --hours 1
+   bun scripts/test-instance.ts status
+   bun scripts/test-instance.ts up
    ```
 
-   - The server runs as the systemd user service `bb-test-<thread>-<hash>`, outside bb's own service, so a bb restart does not stop it. The script refuses where `systemctl --user` is unavailable.
-   - Before a heavy run, check `bun scripts/test-instance.ts status` and available host capacity. Stagger browser and build work when busy. Keep each thread isolated. Choose a longer lifetime up front for a continuous check that needs it.
-   - Before later verification run `bun scripts/test-instance.ts sync`. If the service has expired, repeat the launch command on the retained data.
+   - If busy, tell Captain the owner and finish available offline work. If verification is the only step left, report `Blocked:` with the owner and wait for Captain to resume you. Never spawn a fallback server or clear another reservation.
+   - `up` starts or reuses the dedicated service and mirrors the checkout. The reservation lasts one hour by default. Pass `--hours <n>` to `up` or `sync` for longer checks.
+   - Before rechecking edits, stop your dev watcher and run `bun scripts/test-instance.ts sync`. If the service stopped or your reservation expired, run `up` and confirm your source again.
    - Ready means exit 0 and a printed `server`, `cli`, and `reloaded` line. A `FAILED` line means a mirrored write did not apply: read it before driving.
    - A first `up` installs dependencies and builds every plugin, which can take well over two minutes; a relaunch on kept data takes about two. Run it in the background or with a timeout of at least 10 minutes, and wait for it to exit. Its output appears only at the end.
    - Note every `exceptions` line for the handoff.
@@ -26,8 +27,8 @@ Prove a plugin's user path in the web UI of this thread's bb test instance. This
 2. Start a run once. This writes the run's variables to a file that every later shell loads:
 
    ```bash
-   INST=~/.bb-test/instances/$BB_THREAD_ID
-   RUN="verify-$(date +%Y%m%d-%H%M%S)"
+   INST=~/.bb-test/instances/shared
+   RUN="verify-$BB_THREAD_ID-$(date +%Y%m%d-%H%M%S)"
    mkdir -p "$BB_THREAD_STORAGE/verify/$RUN"
    printf 'INST=%s\nTB=%s\nURL=%s\nRUN=%s\nEV=%s\n' "$INST" "$INST/bb" \
      "http://127.0.0.1:$(jq -r .serverPort "$INST/state.json")" "$RUN" \
@@ -36,7 +37,7 @@ Prove a plugin's user path in the web UI of this thread's bb test instance. This
 
 3. Begin every later shell command with `set -a; . "$BB_THREAD_STORAGE/verify/current.env"; set +a`.
    - `TB` is the bb CLI routed to the test server. Send every test CLI call through `"$TB"`; a bare `bb` targets live.
-   - `RUN` names the browser session. `EV` is the evidence directory, which survives cleanup and `down`.
+   - `RUN` names the browser session. `EV` is the evidence directory, which survives cleanup and release.
    - `URL` changes when `up` relaunches on new ports. Rewrite `current.env` with the same `RUN` after a relaunch.
 
 ## Doctor
@@ -54,15 +55,16 @@ Run the doctor before the first drive, after any bb restart, and after any drive
 
 ## Drive
 
-1. Open one browser session per run. Set the viewport and dark media before the first `open`:
+1. Open one browser session per run. Reuse it for all sizes and states. Use the shared server's authenticated GitHub reads for normal PR checks. Do not launch parallel browser processes or build a mock just to work around a missing login. Use Aside for signed-in browser work. For local checks that touch no accounts, use headless agent-browser. Set the viewport and dark media before the first `open`:
 
    ```bash
    agent-browser --session "$RUN" set viewport 1920 1080 2
    agent-browser --session "$RUN" set media dark
    agent-browser --session "$RUN" open "$URL"
-   agent-browser --session "$RUN" wait --text "New thread"
+   agent-browser --session "$RUN" wait --fn 'document.querySelector(`button[aria-label^="New thread"]`) !== null' --timeout 45000
    ```
 
+   - The New thread control can be icon-only. Check its accessible label before driving the page.
    - The instance mirrors live's theme, plugin settings, and keybindings, and skips onboarding. Confirm Dark and Monokai with the [bb Monokai](features/bb-monokai.md) baseline probe before judging any visual result.
    - Confirm the page draws SF Pro, live's UI font, before the first screenshot, and again after a viewport change or relaunch: `bun scripts/ui-font.ts check --session "$RUN"`. It catches a wrong setup: the page's UI font stack is not SF Pro's (uiFont Inter, or bb Monokai not applied), or an element it inserts with the SF Pro stack fell back because the font is missing. It exits 1 with the `fix:` to run. `phone-shot.ts shot` runs the same check itself.
    - Known limit: bb core's mobile E2E harness (`apps/mobile/e2e` in bb core) runs core's own backend in Inter. This flow does not configure it, so an iOS-app E2E screenshot from that harness is not SF Pro evidence.
@@ -107,7 +109,7 @@ Many features render only after an agent turn: a thread's environment, message d
 
 ## Evidence
 
-Save everything under `$EV`, which survives cleanup and `down`:
+Save everything under `$EV`, which survives cleanup and release:
 
 - Capture the state before the action, the action's result, and the final URL:
 
@@ -126,31 +128,30 @@ Save everything under `$EV`, which survives cleanup and `down`:
 
 ## Cleanup
 
-After every run, including a failed one:
+While you still own the reservation, including after a failed check:
 
 1. Close this run's browser session: `agent-browser --session "$RUN" close`.
 2. Delete fixture records this run created: `"$TB" project delete <project-id> --yes` deletes a fixture project and its threads. Then remove `$BB_THREAD_STORAGE/verify/$RUN-fixtures`.
 3. Restore any setting the run changed, as each feature file's Gotchas say.
 4. Confirm the proof survived: `test -s "$EV/result.md" && ls "$EV"`.
-
-At the end of the thread's work, once it has shipped or been dropped, run `bun scripts/test-instance.ts down`. It deletes everything under `$INST`, never `$EV`. Never stop processes by name. `down` stops only the instance it owns: it stops the unit `bb-test-<thread>-<hash>`, whose cgroup holds every process the instance started, detached providers included, and deletes nothing until systemd confirms the unit stopped and that cgroup is empty. When systemd does not answer, `down` keeps the data and exits 1.
+5. Stop your dev watcher and run `bun scripts/test-instance.ts release`. Include release in your report to Captain. Keep the server warm and its data intact. If cleanup failed, name what remains and alert Captain before another handoff.
 
 ## Helpers
 
-- `scripts/doctor.ts [--name <instance>] [--plugin <id>]...` is the read-only health check described under Doctor. `--name` defaults to `BB_THREAD_ID`.
+- `scripts/doctor.ts [--name <instance>] [--plugin <id>]...` is the read-only health check described under Doctor. The thread and checkout must own the reservation.
 - `scripts/fake-agent.mjs` is the free local agent described under Free agent turns. It reads `FAKE_AGENT_REPLY` and `FAKE_AGENT_LOG` from its environment.
-- `scripts/as-thread.sh <thread-id> <cwd> <bb args…>` runs the test CLI as a thread, for commands that act on the calling thread. `"$TB"` drops `BB_THREAD_ID`, so it never can. The helper refuses any server that is not a loopback test port.
-- The repository owns the instance lifecycle: `bun scripts/test-instance.ts up|sync|status|down|gc`. Its header documents the layout.
+- `scripts/as-thread.sh <thread-id> <cwd> <bb args…>` runs the test CLI as a thread, for commands that act on the calling thread. The wrapper checks ownership before switching to the fixture id. The helper refuses any server that is not a loopback test port.
+- The repository owns the instance lifecycle: `bun scripts/test-instance.ts up|sync|status|release`. Its header documents the layout.
 
 ## Gotchas
 
 - A bb restart stops this agent's background shells and subagents, but not the test server, which runs in its own unit. If the doctor fails `instance … is not running`, run `up` again; it relaunches on the kept data in about two minutes, and fixtures survive.
-- The test server stops after the lifetime chosen at launch. Repeat the launch command to resume on kept data.
+- The reservation expires independently of the service. Check `status` before a handoff. Keep the slot only while testing.
 - After live upgrades bb, `sync` exits 1 with `test runs bb <old>, live <new>`. Run `up`, which relaunches the server at live's version on the kept data.
-- The server, its providers, and its plugins run with an allowlisted environment: HOME, XDG, temp, and caches under `$INST/home`, and no provider directories, tokens, pooled login, or proxy settings (set `BB_TEST_PROXY`, without credentials, when a test needs a proxy). No DISPLAY or session bus either. Provider logins on the host (`~/.codex`, `~/.claude`, `~/.pi`) are invisible there, so a real-provider turn reports it is not logged in. Use the fake agent below.
-- After the script changes its layout, `up`, `sync`, and `down` refuse the old instance, keep its data, and print its directory and the units it may have used (`systemctl --user status 'bb-test-<thread>*'`). Stop it yourself, delete the directory once it has stopped, then run `up`. Fixtures and test threads in the old instance are lost, and `gc` never collects an old-layout instance.
+- The service isolates HOME, XDG, temp and caches under `$INST/home`. Its `gh` helper obtains the active github.com login at call time. Confirm a read through `"$TB" slopcop status --json | jq '{ghAvailable,ghLogin}'` when SlopCop is enabled. GitHub writes are real. Follow the authorization and privacy rules in AGENTS.md. Other provider logins stay separate. Use the fake agent for turns.
+- On a layout mismatch, keep the data and report the launcher error. Never delete the shared instance or start a per-thread substitute.
 - A relaunched browser session forgets `set viewport` and `set media dark`, and the app renders light. Run both again and reopen the page whenever agent-browser prints `launched browser`.
-- `up` and `sync` exit 1 when a plugin live has enabled is not running there, such as one in a build error: `live bb plugin config <id> --json failed`. The server can still be up. Changed paths stay in `$INST/pending.json` until a run installs and reloads them, so the next `up` or `sync` retries them. Run the doctor with `--plugin <id>` and follow its `plugin reload` fix. Report the live plugin's state in the handoff.
+- `up` and `sync` exit 1 when a plugin live has enabled is not running there, such as one in a build error: `live bb plugin config <id> --json failed`. The server can still be up. Changed paths stay in `$INST/pending.json` until a run installs and reloads them, so the next `up` or `sync` retries them. Run the doctor after the next successful sync. Report the live plugin's state in the handoff.
 - Plugin keybindings register a few seconds after `New thread` renders. A bound key pressed earlier does nothing. See [Vimium](features/vimium.md).
 - Home autofocuses the composer, and composer drafts persist across reloads. A bare key pressed there types into the draft. Press `Escape` first, and clear a stray draft before capturing evidence.
 - A row's hover buttons in the sidebar sit under the row's full-size link, so `click @ref` refuses them. See [GTD Sidebar](features/gtd-sidebar.md).
