@@ -12,30 +12,39 @@ const CARD_HTML = readFileSync(
   "utf8",
 );
 
-/** bb's card, folding as bb does: its state is shared, and a closed section has no body or Manage. */
-function bbCard({ open = true } = {}) {
+/** What bb saves: whether the section is open, for every card at once. */
+let saved: { open: boolean; draw: Set<() => void> };
+function setOpen(open: boolean) {
+  saved.open = open;
+  for (const draw of saved.draw) draw();
+}
+
+/** One of bb's cards, folding as bb does: a closed section has no body or Manage. */
+function bbCard() {
   const holder = document.createElement("div");
   holder.innerHTML = CARD_HTML;
   const card = holder.querySelector<HTMLElement>("[data-thread-context-card]")!;
   const section = card.querySelector('section[aria-label="MCP connections"]')!;
   const toggle = section.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
+  const line = section.firstElementChild!;
   const body = section.lastElementChild!;
-  const manage = section.firstElementChild!.lastElementChild!;
-  const draw = (next: boolean) => {
-    toggle.setAttribute("aria-expanded", String(next));
-    if (next) {
+  const manage = line.lastElementChild!;
+  const draw = () => {
+    toggle.setAttribute("aria-expanded", String(saved.open));
+    if (saved.open) {
       section.append(body);
-      section.firstElementChild!.append(manage);
+      line.append(manage);
     } else {
       body.remove();
       manage.remove();
     }
   };
-  draw(open);
-  const pressed = mock(() => draw(!isOpen()));
+  draw();
+  saved.draw.add(draw);
+  const pressed = mock(() => setOpen(!saved.open));
   toggle.addEventListener("click", pressed);
   const isOpen = () => toggle.getAttribute("aria-expanded") === "true";
-  return { holder, card, section, toggle, isOpen, pressed };
+  return { holder, card, section, line, toggle, isOpen, pressed };
 }
 
 /** Mutation observers have run, as they have before a browser paints. */
@@ -44,6 +53,7 @@ const observed = () => new Promise<void>((done) => queueMicrotask(() => queueMic
 let script: AbortController;
 beforeEach(() => {
   script = new AbortController();
+  saved = { open: true, draw: new Set() };
 });
 afterEach(() => {
   script.abort();
@@ -67,26 +77,54 @@ test("a section that arrives open is closed before paint, once", async () => {
   expect(bb.isOpen()).toBe(true);
 });
 
-test("a section already on screen, already closed, or arriving after its card is closed too", async () => {
-  const early = bbCard();
-  document.body.append(early.holder);
+test("a section already on screen is closed when the script starts", () => {
+  const bb = bbCard();
+  document.body.append(bb.holder);
   mount();
-  expect(early.isOpen()).toBe(false);
+  expect(bb.isOpen()).toBe(false);
+});
 
-  const closed = bbCard({ open: false });
-  document.body.append(closed.holder);
+test("a section that arrives closed is not pressed", async () => {
+  mount();
+  setOpen(false);
+  const bb = bbCard();
+  document.body.append(bb.holder);
   await observed();
-  expect(closed.pressed).not.toHaveBeenCalled();
+  expect(bb.pressed).not.toHaveBeenCalled();
+});
 
-  // bb mounts the section's root with the card and draws the section after a request.
-  const late = bbCard();
-  const root = late.section.parentElement!;
-  late.section.remove();
-  document.body.append(late.holder);
+test("a section drawn after its card, as bb does once a request returns, is closed", async () => {
+  mount();
+  const bb = bbCard();
+  const root = bb.section.parentElement!;
+  bb.section.remove();
+  document.body.append(bb.holder);
   await observed();
-  root.append(late.section);
+  root.append(bb.section);
   await observed();
-  expect(late.isOpen()).toBe(false);
+  expect(bb.isOpen()).toBe(false);
+});
+
+test("a section opened in one pane stays open beside another pane's hidden card", async () => {
+  mount();
+  // Unpinned, a wide pane keeps its card mounted but hidden; a narrow one shows it in a popover.
+  const wide = bbCard();
+  wide.card.hidden = true;
+  const popover = bbCard();
+  document.body.append(wide.holder, popover.holder);
+  await observed();
+  expect(popover.isOpen()).toBe(false);
+
+  popover.toggle.click();
+  await observed();
+  expect(popover.isOpen()).toBe(true);
+  wide.section.append(document.createElement("p"));
+  await observed();
+  expect(popover.isOpen()).toBe(true);
+
+  wide.card.hidden = false;
+  await observed();
+  expect(wide.isOpen()).toBe(false);
 });
 
 test("the next thread's card, a card shown again, and leaving the page start closed", async () => {
@@ -103,8 +141,10 @@ test("the next thread's card, a card shown again, and leaving the page start clo
   expect(next.isOpen()).toBe(false);
 
   next.toggle.click();
+  await observed();
   next.card.hidden = true;
   await observed();
+  expect(next.isOpen()).toBe(false);
   next.card.hidden = false;
   await observed();
   expect(next.isOpen()).toBe(false);
@@ -143,16 +183,19 @@ test("markup the script does not know is left as bb drew it", async () => {
 
 test("disposal removes every trace and stops closing", async () => {
   const dispose = mount();
-  const bb = bbCard({ open: false });
+  setOpen(false);
+  const bb = bbCard();
   const before = bb.holder.innerHTML;
   document.body.append(bb.holder);
   await observed();
   expect(bb.toggle.getAttribute("data-ks-mcp-fold")).toBe("toggle");
+  expect(bb.line.getAttribute("data-ks-mcp-fold")).toBe("line");
   expect(document.querySelector("[data-ks-mcp-fold-style]")).not.toBeNull();
 
   dispose();
   expect(bb.holder.innerHTML).toBe(before);
   expect(document.querySelector("[data-ks-mcp-fold-style]")).toBeNull();
+  setOpen(true);
   const later = bbCard();
   document.body.append(later.holder);
   await observed();

@@ -22,11 +22,12 @@ const PART = "data-ks-mcp-fold";
 const CHEVRON = `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 4l4 4-4 4'/%3E%3C/svg%3E")`;
 
 /*
- * The heading fills its line, so all of it opens and closes the section. On
- * touch, a 44px target surrounds bb's shorter heading.
+ * The heading fills its line, so all of it opens and closes the section. bb's
+ * margin under the line is for the open list. On touch, a 44px target surrounds
+ * bb's shorter heading.
  */
 const CSS = `
-[${PART}] { flex: 1 1 0%; }
+[${PART}="fill"], [${PART}="toggle"] { flex: 1 1 0%; }
 [${PART}="toggle"] { position: relative; text-align: start; }
 [${PART}="toggle"]::after {
   content: "";
@@ -36,9 +37,13 @@ const CSS = `
   margin-inline-start: 0.25rem;
   background: var(--subtle-foreground);
   mask: ${CHEVRON} center / contain no-repeat;
-  transition: transform 150ms;
+  transition: transform 150ms, background-color 150ms;
 }
 [${PART}="toggle"][aria-expanded="true"]::after { transform: rotate(90deg); }
+[${PART}="line"]:has([aria-expanded="false"]) { margin-bottom: 0; }
+@media (hover: hover) {
+  [${PART}="toggle"]:hover::after { background: var(--foreground); }
+}
 @media (pointer: coarse) {
   [${PART}="toggle"]::before {
     content: "";
@@ -60,17 +65,20 @@ interface FollowedCard {
 /** Follows one card until it leaves the page. */
 function followCard(card: HTMLElement): FollowedCard {
   let toggle: HTMLElement | null = null;
+  let { hidden } = card;
 
   function close() {
     if (toggle?.getAttribute("aria-expanded") === "true") toggle.click();
   }
 
-  /** The button, its heading, and the group that holds them share the line's width. */
+  /** The button, the heading and group it fills, and the line that holds them. */
   function mark(on: boolean) {
-    const heading = toggle?.parentElement;
-    for (const part of [toggle, heading, heading?.parentElement])
-      if (on) part?.setAttribute(PART, part === toggle ? "toggle" : "");
+    let part = toggle;
+    for (const name of ["toggle", "fill", "fill", "line"]) {
+      if (on) part?.setAttribute(PART, name);
       else part?.removeAttribute(PART);
+      part = part?.parentElement ?? null;
+    }
   }
 
   function pass() {
@@ -82,8 +90,12 @@ function followCard(card: HTMLElement): FollowedCard {
       // Observers run before the browser paints, and React applies a click at once.
       close();
     }
-    // Unpinning hides the card without unmounting it; it must come back closed.
-    if (card.hidden) close();
+    // Unpinning hides the card without unmounting it; it must come back closed. bb
+    // shares the open state, so a card that stays hidden must leave it to the others.
+    if (card.hidden !== hidden) {
+      hidden = card.hidden;
+      close();
+    }
   }
 
   const changes = new MutationObserver(pass);
