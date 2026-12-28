@@ -3080,7 +3080,7 @@ test("on the next visit every Overview section loads at the height it had", asyn
   };
   const reads = ["asks", "notes", "crew", "tasks", "routines", "routinePresets", "drive"];
   const held = Object.fromEntries(reads.map((read) => [read, () => new Promise<never>(() => {})]));
-  type Section = { name: string; id: string; section: number; body: number };
+  type Section = { name: string; id: string; body: number };
   /** Each case's Overview, of a Captain of its own: loaded, or loading after a visit that `had` these. */
   const draw = async (had?: Section[]) => {
     const pages: string[] = [];
@@ -3104,17 +3104,16 @@ test("on the next visit every Overview section loads at the height it had", asyn
     }
     return pages.join("");
   };
-  /** Each section's height, and that of what is under its heading. */
-  const measure = async (html: string, touch: boolean): Promise<Section[]> => {
+  /** How tall what is under each section's heading is. */
+  const measure = async (html: string, touch: boolean, width: number): Promise<Section[]> => {
     const style = (await compileCss(html)) + CONTROLS_CSS + (touch ? TOUCH_TYPE : "");
     const viewport = { width: touch ? PHONE_WIDTH : 1200, height: 1600 };
-    const page = pageHtml(style, html, touch ? PHONE_WIDTH : 775);
+    const page = pageHtml(style, html, width);
     return withRenderedPage({ viewport, touch, html: page }, (at) =>
       at.locator("[data-section]").evaluateAll((all) =>
         all.map((el) => ({
           name: el.closest<HTMLElement>("[data-case]")!.dataset["case"]!,
           id: (el as HTMLElement).dataset["section"]!,
-          section: Math.round(el.getBoundingClientRect().height),
           body: Math.round(
             el.querySelector(".flow-root, [aria-busy=true]")!.getBoundingClientRect().height,
           ),
@@ -3123,16 +3122,21 @@ test("on the next visit every Overview section loads at the height it had", asyn
     );
   };
   const loaded = await draw();
-  for (const touch of [true, false]) {
-    const had = await measure(loaded, touch);
+  // A phone, a wide panel, and one so narrow that the Drive has one column.
+  for (const [touch, width] of [
+    [true, PHONE_WIDTH],
+    [false, 775],
+    [false, 240],
+  ] as const) {
+    const had = await measure(loaded, touch, width);
     expect(had).toHaveLength(12);
-    const has = await measure(await draw(had), touch);
-    const moved = had.flatMap(({ name, id, section, body }, i) =>
+    const has = await measure(await draw(had), touch, width);
+    const moved = had.flatMap(({ name, id, body }, i) =>
       // A longer section is cut to 640px.
-      body <= 640 && Math.abs(has[i]!.section - section) > 1
-        ? [`${name} ${id}: ${section} -> ${has[i]!.section}`]
+      Math.abs(has[i]!.body - Math.min(body, 640)) > 1
+        ? [`${name} ${id}: ${body} -> ${has[i]!.body}`]
         : [],
     );
-    expect(moved, touch ? "phone" : "desktop").toEqual([]);
+    expect(moved, `${width}px`).toEqual([]);
   }
 }, 60_000);

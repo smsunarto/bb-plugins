@@ -497,7 +497,13 @@ function useSectionReads(
   if (listed !== undefined && !held && shown !== threadId) setShown(threadId);
   const reads = {
     needs,
-    tasks: settle({ ...raw.tasks, data: held ? undefined : listed }),
+    // An answer that says tasks still load is data to bb, which then keeps the error while it
+    // retries. With no row shown yet, that is loading again.
+    tasks: settle({
+      ...raw.tasks,
+      data: held ? undefined : listed,
+      error: held && raw.tasks.isFetching ? null : raw.tasks.error,
+    }),
     routines: settle(raw.routines),
     drive: settle(raw.drive),
   };
@@ -601,9 +607,12 @@ type Heights = Partial<Record<SectionId, number>>;
 const NO_HEIGHTS: Heights = {};
 /** A taller section is cut to this, so a long list does not leave a page of blank space. */
 const HEIGHT_MAX = 640;
-const cutHeight = (height: unknown) => Math.min(Math.round(Number(height) || 0), HEIGHT_MAX);
 const heightsFrom = (raw: unknown): Heights =>
-  Object.fromEntries(Object.entries(raw ?? {}).map(([id, height]) => [id, cutHeight(height)]));
+  Object.fromEntries(
+    Object.entries(raw ?? {}).flatMap(([id, height]) =>
+      typeof height === "number" && height > 0 ? [[id, Math.min(height, HEIGHT_MAX)]] : [],
+    ),
+  );
 
 /**
  * How tall each section was when it last loaded in this browser, read once. Its placeholder takes
@@ -618,7 +627,7 @@ function useLastHeights(threadId: string) {
     const watch = (id: SectionId) => (node: HTMLElement | null) => {
       if (node === null || typeof ResizeObserver === "undefined") return;
       const observer = new ResizeObserver(([entry]) => {
-        const height = cutHeight(entry?.contentRect.height);
+        const height = Math.min(Math.round(entry?.contentRect.height ?? 0), HEIGHT_MAX);
         // Zero while its tab is hidden.
         if (height === 0) return;
         observer.disconnect();
@@ -1137,7 +1146,7 @@ function useOpenDrive(
 
 /** A loaded row's height by its lines of text, as on a phone: one line is 38px with a mouse. */
 const ROW_PX = { 1: 44, 2: 54, 3: 70 };
-/** A Drive card with the gap under it. Every width shows at least two side by side. */
+/** A Drive card with the gap under it. */
 const CARD_PX = 160;
 /** How many of `most` fit in the space, one at least, so that the placeholder is never taller. */
 const fitting = (most: number, px: number, space = Infinity) =>
@@ -1172,6 +1181,7 @@ function Placeholder({
     );
   const titled = heading && (height ?? Infinity) >= 2 * ROW_PX[1];
   const space = height === undefined || !titled ? height : height - ROW_PX[1];
+  const cardRows = fitting(3, CARD_PX, space);
   // Loaded row: 8 + 20px (+ 16px for each further line) + 8 inside its edge, 44px on coarse pointer
   // for one-line.
   return (
@@ -1202,13 +1212,22 @@ function Placeholder({
         </Item>
       ))}
       {cards ? (
-        <div className={cn("px-2 py-1", CARD_GRID)}>
-          {Array.from({ length: 2 * fitting(3, CARD_PX, space) }, (_, index) => (
-            <span key={index} className="flex flex-col gap-1">
-              <StillSkeleton className="h-32 rounded-lg" />
-              <StillSkeleton className="h-5 w-1/2 rounded" />
-            </span>
-          ))}
+        <div className="@container">
+          <div className={cn("px-2 py-1", CARD_GRID)}>
+            {Array.from({ length: 2 * cardRows }, (_, index) => (
+              <span
+                key={index}
+                // Two side by side, or half as many where the panel has room for one.
+                className={cn(
+                  "flex-col gap-1",
+                  index < cardRows ? "flex" : "hidden @min-[19.5rem]:flex",
+                )}
+              >
+                <StillSkeleton className="h-32 rounded-lg" />
+                <StillSkeleton className="h-5 w-1/2 rounded" />
+              </span>
+            ))}
+          </div>
         </div>
       ) : null}
     </div>

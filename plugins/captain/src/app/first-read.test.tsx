@@ -188,10 +188,20 @@ test("a section keeps the height it last loaded at, so nothing under it moves on
 
   // Nor does a taller one that is already stored.
   const [key] = Object.entries(localStorage).find(([, value]) => value.includes("640"))!;
-  localStorage.setItem(key, JSON.stringify({ drive: 5_000 }));
-  const later = overview({ drive: never });
-  const drives = await later.section("Drive");
-  expect(drives.querySelector<HTMLElement>("[aria-busy]")!.style.minHeight).toBe("640px");
+  // What is no height is left out.
+  localStorage.setItem(key, JSON.stringify({ drive: 5_000, tasks: "90", needs: 0, routines: -8 }));
+  const later = overview({
+    asks: never,
+    notes: never,
+    crew: never,
+    tasks: never,
+    routines: never,
+    drive: never,
+  });
+  const minHeight = async (name: string) =>
+    (await later.section(name)).querySelector<HTMLElement>("[aria-busy]")!.style.minHeight;
+  expect(await minHeight("Drive")).toBe("640px");
+  for (const name of ["Tasks", "Needs you", "Routines"]) expect(await minHeight(name)).toBe("");
 });
 
 test("a repo that failed leaves no word that every task is in Needs you", async () => {
@@ -276,6 +286,23 @@ test("captain-4: tasks the Tasks plugin is still loading shimmer, and come in by
   await within(third).findByText("Couldn't load game-studio");
   U.noText(third, /no open tasks/iu);
   expect(shimmers(third)).toBe(3);
+});
+
+test("captain-4: Retry after a first load that failed shows the shimmer again, not the old error", async () => {
+  let answer: () => object = () => tasksOf([], { loading: true });
+  const { slot, section } = overview({ tasks: () => answer() });
+  const tasks = await section("Tasks");
+  await waitFor(() => expect(U.inputsOf(slot, "tasks")).toHaveLength(1));
+  answer = () => {
+    throw new Error("Tasks is offline");
+  };
+  await slot.behavior.experimental_invalidateRpc([crewTag(CAPTAIN)]);
+  await within(tasks).findByText(/Tasks is offline/u);
+  expect(shimmers(tasks)).toBe(0);
+  answer = never as never;
+  fireEvent.click(within(tasks).getByRole("button", { name: "Retry" }));
+  await waitFor(() => expect(shimmers(tasks)).toBeGreaterThan(0));
+  U.noText(tasks, WRONG);
 });
 
 test("captain-4: tasks on screen stay when Needs you is read again after a failure", async () => {

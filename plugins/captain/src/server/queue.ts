@@ -641,12 +641,12 @@ export function createNeedsYouCounts(deps: QueueDeps, readCrew: CrewReads["read"
     }
     const last = lastCrew.get(captainId);
     if (!last) return count(crew);
-    // Of the last good read, keep what this one could not know: with bb's list in hand, all but the
-    // crew's questions.
+    // Of the last good read, keep what this one could not know. With bb's list in hand that is only
+    // the reports Tasks could not deliver: bb and Captain's own store know every other row.
     const kept = last.items.filter(
       (item) =>
         !deps.store.noticeDismissed(item.key) &&
-        !(crew && (item.kind === "blocked" || crew.items.some(({ key }) => key === item.key))),
+        (!crew || item.key.startsWith(NOTICE.reportHealth(""))),
     );
     return count({ ...(crew ?? last), items: [...(crew?.items ?? []), ...kept] });
   };

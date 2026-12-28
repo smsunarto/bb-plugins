@@ -481,6 +481,16 @@ describe("the sidebar's Needs you count", () => {
     expect(await needsYou()).toEqual({ [captainId]: 3 });
   });
 
+  test("a Captain thread that errored and recovered while Tasks is down no longer counts", async () => {
+    const { host, captainId, dispatch, needsYou } = await bannerHost();
+    await dispatch(T2);
+    host.updateThread(captainId, { status: "error", updatedAt: 7_000 });
+    expect(await needsYou()).toEqual({ [captainId]: 2 });
+    host.tasks.down = true;
+    host.updateThread(captainId, { status: "idle" });
+    expect(await needsYou()).toEqual({ [captainId]: 1 });
+  });
+
   test("needsYou counts banner items, health rows (even while Tasks is down), sending answers, and interaction events refresh crew", async () => {
     const { host, captainId, resolve, blockCrew, needsYou, invalidations } = await bannerHost();
     host.updateThread(captainId, { status: "error", updatedAt: 7_000 });
