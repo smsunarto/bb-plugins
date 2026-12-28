@@ -49,7 +49,8 @@ const { loadPluginApp, renderSlot } = await import("@get-bb/plugin-sdk/testing/a
  *    `PROMPT_STACK_BANNER_CSS`.
  * 3. Rendered Chromium contract across bb Monokai dark, default dark, and
  *    default light: renders the REAL React plugin banners (`NeedsYouBanner` idle
- *    and ask, `StripSummary`, `PrWatchBanner`, `TodoBanner`, `CloudBanner`),
+ *    and ask, `StripSummary`, `PrWatchBanner`, `TodoBanner`, `CloudBanner`,
+ *    `AdvisorBanner`),
  *    compiles real Tailwind v4 CSS for their classes alongside `controls.css`,
  *    `plugins/t3-composer/app.css`, `CAPTAIN_EMPTY_HIDE_CSS`, and real
  *    `bb-monokai.css` / BB `oklch`/`oklab` tokens, runs the bundled real
@@ -104,7 +105,7 @@ const SINGLE_CARD_PATTERNS: readonly { name: string; pattern: RegExp }[] = [
   {
     name: "per-card plugin banner aria-label selector",
     pattern:
-      /section\[aria-label="(?!Thread details"|Recent")[^"]+"\]|\[aria-label="(?:captain|Captain|source-control|Source Control|kitchen-sink|Kitchen Sink|devin|Devin|Devin Cloud|agentation|Agentation|t3-composer|T3 Composer|Needs you[^"]*|PR watch[^"]*|rpiv-todo)"\]/g,
+      /section\[aria-label="(?!Thread details"|Recent")[^"]+"\]|\[aria-label="(?:captain|Captain|source-control|Source Control|kitchen-sink|Kitchen Sink|devin|Devin|Devin Cloud|agentation|Agentation|scott-advisor|Advisor|t3-composer|T3 Composer|Needs you[^"]*|PR watch[^"]*|rpiv-todo)"\]/g,
   },
   {
     name: "per-card plugin banner testid selector",
@@ -171,6 +172,7 @@ interface RenderedPluginMarkup {
   /** The To-do banner as a phone renders it, open, with a truncated row opened as a plain kit button. */
   readonly rpivTodoCoarseHtml: string;
   readonly devinStartingHtml: string;
+  readonly advisorHtml: string;
 }
 
 /**
@@ -266,6 +268,7 @@ async function renderRealPluginBanners(): Promise<RenderedPluginMarkup> {
     { PrWatchBanner },
     { TodoBanner },
     { queryClient: devinQueryClient },
+    { advisorContract },
   ] = await Promise.all([
     import(resolve("plugins/captain/src/contract/rpc.ts")),
     import(resolve("plugins/source-control/src/app/composer-strip.tsx")),
@@ -274,6 +277,7 @@ async function renderRealPluginBanners(): Promise<RenderedPluginMarkup> {
     import(resolve("plugins/source-control/src/app/pr-watch-banner.tsx")),
     import(resolve("plugins/kitchen-sink/src/app/rpiv-todo/banner.tsx")),
     import(resolve("plugins/devin/src/app/query.ts")),
+    import(resolve("plugins/scott-advisor/src/shared/contract.ts")),
   ]);
 
   const captainBanner = await composerBanner(
@@ -583,6 +587,33 @@ async function renderRealPluginBanners(): Promise<RenderedPluginMarkup> {
     await devinStarting.findByText("Starting");
     const devinStartingHtml = devinStarting.container.innerHTML;
     devinStarting.unmount();
+    cleanup();
+
+    // 7. Real Advisor banner after a review: a summary of the advice, and its age.
+    const advisor = renderSlot(
+      await composerBanner(resolve("plugins/scott-advisor/src/app/app.tsx"), "advisor"),
+      {},
+      {
+        pluginId: "scott-advisor",
+        experimental_rpcContract: advisorContract,
+        composer: threadScope("thr_guard_advisor"),
+        rpc: {
+          advisors: () => ({
+            thr_guard_advisor: {
+              threadId: "thr_guard_advisor_child",
+              status: {
+                state: "advised",
+                finishedAt: now - 5 * 60_000,
+                summary: "Cover the retry path",
+              },
+            },
+          }),
+        } as never,
+      },
+    );
+    await advisor.findByText("Cover the retry path");
+    const advisorHtml = advisor.container.innerHTML;
+    advisor.unmount();
 
     return {
       captainIdleHtml,
@@ -593,6 +624,7 @@ async function renderRealPluginBanners(): Promise<RenderedPluginMarkup> {
       rpivTodoHtml,
       rpivTodoCoarseHtml,
       devinStartingHtml,
+      advisorHtml,
     };
   } finally {
     cleanup();
@@ -826,6 +858,13 @@ function buildBodyMarkup(plugins: RenderedPluginMarkup): string {
             </section>
           </div>
 
+          <!-- REAL Plugin: AdvisorBanner -->
+          <div data-bb-plugin-root="" data-bb-plugin="scott-advisor" class="contents">
+            <section data-card-kind="plugin-advisor" aria-label="scott-advisor" class="rounded-lg border border-border bg-surface-raised-solid empty:hidden">
+              ${plugins.advisorHtml}
+            </section>
+          </div>
+
           <!-- Loading / empty plugin banners: must render zero height until they have content -->
           <div data-bb-plugin-root="" data-bb-plugin="captain" class="contents">
             <section data-check-loading-empty="captain-loading" aria-label="captain" class="rounded-lg border border-border bg-surface-raised-solid empty:hidden"><span hidden data-captain-overview-anchor=""></span></section>
@@ -967,7 +1006,7 @@ async function assertHoverAndFocusContract(page: Page, themeName: string): Promi
   expect(interactiveHoverFills.size, `${themeName} shared hover fill`).toBe(1);
   const sharedToggleHoverBg = [...interactiveHoverFills][0]!;
 
-  // Small header controls (Captain Overview on both its banners, PrWatch Open on GitHub, Unwatch) and PR watch check-details ACTION must all share the exact toggle hover fill,
+  // Small header controls (Captain Overview on both its banners, PrWatch Open on GitHub, Unwatch, the Advisor row) and PR watch check-details ACTION must all share the exact toggle hover fill,
   // use the same inset hairline Light hover edge, and stay borderless in Dark even under an
   // opposite OS colorScheme.
   const smallControls: readonly { name: string; selector: string; onPopover?: boolean }[] = [
@@ -989,6 +1028,7 @@ async function assertHoverAndFocusContract(page: Page, themeName: string): Promi
       selector: '[data-card-kind="plugin-pr-watch"] a[aria-label^="Details for"]',
       onPopover: true,
     },
+    { name: "advisor-open", selector: '[data-card-kind="plugin-advisor"] button' },
   ];
   for (const ctrl of smallControls) {
     const check = await measureHoverSurface(
@@ -1452,6 +1492,11 @@ async function assertThemeBannerContract(
               (s) => s.textContent?.trim() === "Devin Cloud",
             ) ?? null
           );
+        case "plugin-advisor":
+          return (
+            [...card.querySelectorAll("button > span")].find((s) => s.textContent === "Advisor") ??
+            null
+          );
         default:
           return null;
       }
@@ -1472,6 +1517,10 @@ async function assertThemeBannerContract(
         case "plugin-devin":
           return [...card.querySelectorAll("span")].filter((s) =>
             s.textContent?.includes("Starting a cloud session"),
+          );
+        case "plugin-advisor":
+          return [...card.querySelectorAll("button > span, button > time")].filter(
+            (s) => s.textContent !== "" && s.textContent !== "Advisor",
           );
         default:
           return [];
@@ -1593,7 +1642,7 @@ async function assertThemeBannerContract(
     };
   }, CARD_ATTR);
 
-  expect(report.cardMetrics.length, theme.name).toBe(13);
+  expect(report.cardMetrics.length, theme.name).toBe(14);
 
   // Every visible card shares identical frame, surface fill, and ::after hairline.
   const shadows = new Set(report.cardMetrics.map((m) => m.afterShadow));
@@ -1619,6 +1668,7 @@ async function assertThemeBannerContract(
     "core-context-strip",
     "plugin-rpiv-todo",
     "plugin-devin",
+    "plugin-advisor",
   ]);
   for (const m of report.cardMetrics) {
     assertCardMetric(theme.name, m, {

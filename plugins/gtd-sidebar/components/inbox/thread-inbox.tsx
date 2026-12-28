@@ -2060,7 +2060,7 @@ function InboxPlaceholder({ isCompactViewport }: { isCompactViewport: boolean })
           // Loaded rows' height (app.css --gtd-thread-row-height), so the
           // rows land where the placeholders stood.
           className={cn(
-            "mt-(--gtd-row-gap) flex items-center pr-2 pl-(--gtd-shelf-inset)",
+            "mt-(--gtd-row-gap) flex items-center pr-2 pl-(--gtd-title-inset)",
             isCompactViewport ? "h-11" : "gtd-placeholder-row h-(--gtd-thread-row-height)",
           )}
         >

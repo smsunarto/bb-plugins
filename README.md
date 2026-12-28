@@ -89,6 +89,8 @@ Use `bb plugin source monokai`, `bb plugin list`, and `bb plugin logs monokai` t
 Run focused tests with BB's SDK testing harnesses, then verify the changed user flow in the app.
 For Captain prompt changes, [run the behavioral eval](scripts/captain-eval/README.md) to check actions, approvals, and user-visible replies.
 
+For changes to the advisor's instructions, [run its benchmark](scripts/advisor-eval/README.md) to check that it finds planted faults and approves sound work.
+
 ## Shared UI controls
 
 Shared controls live in `packages/ui`: buttons, inputs, textareas, class merging,

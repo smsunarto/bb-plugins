@@ -618,6 +618,26 @@
         "typescript": "^6.0.0",
       },
     },
+    "plugins/scott-advisor": {
+      "name": "@smsunarto/bb-plugin-scott-advisor",
+      "version": "0.1.0",
+      "dependencies": {
+        "@bb-plugins/instructions": "workspace:*",
+        "@get-bb/plugin-sdk": "0.6.255",
+        "zod": "^4.4.3",
+      },
+      "devDependencies": {
+        "@bb-plugins/ui": "workspace:*",
+        "@testing-library/react": "16.3.2",
+        "@types/node": "^22.0.0",
+        "@types/react": "^19.0.0",
+        "jsdom": "25.0.1",
+        "react": "19.2.8",
+        "react-dom": "19.2.8",
+        "typescript": "^6.0.0",
+        "vitest": "^4.1.1",
+      },
+    },
     "plugins/scott-secrets": {
       "name": "@smsunarto/bb-plugin-scott-secrets",
       "version": "0.1.0",
@@ -1541,6 +1561,8 @@
     "@smsunarto/bb-plugin-nanocode": ["@smsunarto/bb-plugin-nanocode@workspace:plugins/nanocode"],
 
     "@smsunarto/bb-plugin-sauce": ["@smsunarto/bb-plugin-sauce@workspace:plugins/sauce"],
+
+    "@smsunarto/bb-plugin-scott-advisor": ["@smsunarto/bb-plugin-scott-advisor@workspace:plugins/scott-advisor"],
 
     "@smsunarto/bb-plugin-scott-secrets": ["@smsunarto/bb-plugin-scott-secrets@workspace:plugins/scott-secrets"],
 
