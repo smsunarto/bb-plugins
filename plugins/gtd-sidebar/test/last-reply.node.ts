@@ -82,6 +82,8 @@ describe("whether a reply shows a change", () => {
   }
 
   it("passes the landed cards of a thread with the 🚀, and an issue's number", () => {
+    const linked = `Merged https://github.com/acme/web/pull/1.\n\n${landed}`;
+    assert.equal(replyKeepReason(linked, "🚀 Ship it"), null);
     assert.equal(replyKeepReason(`Shipped.\n\n${landed}\n${landed}`, "🚀 Ship it"), null);
     assert.equal(replyKeepReason("Fixes acme/web#9.", null), null);
   });

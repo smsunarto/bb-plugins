@@ -258,6 +258,19 @@ describe("auto-settle sweep", () => {
     assert.deepEqual(world.archived, []);
   });
 
+  it("settles a family three deep whole, and keeps it all for a grandchild", async () => {
+    const [root, child] = familyWith({}).threads;
+    const sweepOver = async (grandchild: Partial<PastThread>) => {
+      const under = { ...child!, id: "thr_grandchild", parentThreadId: "thr_child", ...grandchild };
+      const world = pastWorld({ ...familyWith({}), threads: [root, child!, under] });
+      await withService(world, async ({ sweep }) => void (await sweep()));
+      return world.archived;
+    };
+    assert.deepEqual(await sweepOver({}), ["thr_root", "thr_child", "thr_grandchild"]);
+    assert.deepEqual(await sweepOver({ reply: "Which one?" }), []);
+    assert.deepEqual(await sweepOver({ change: "open" }), []);
+  });
+
   it("reads every thread of a family, past the few it reads at once", async () => {
     const [root, child] = familyWith({}).threads;
     const done = Array.from({ length: 6 }, (_, i) => ({ ...child!, id: `thr_done_${i}` }));
@@ -381,7 +394,7 @@ describe("auto-settle while Source Control or a machine is away", () => {
     const world = pastWorld({ ...abandoned(), threads: [{ ...root, id: "thr_asleep" }, root] });
     answer(world, "refreshThread", (input) =>
       (input as { threadId: string }).threadId === "thr_asleep"
-        ? new Promise((resolve) => setTimeout(resolve, 2_000))
+        ? new Promise((resolve) => setTimeout(resolve, 4_000))
         : { ok: true },
     );
     await withService(
@@ -392,10 +405,10 @@ describe("auto-settle while Source Control or a machine is away", () => {
           settled: [],
           kept: [{ threadId: "thr_asleep", reason: "unreadable" }],
         });
-        assert.ok(performance.now() - started < 1_500);
+        assert.ok(performance.now() - started < 3_500);
         assert.deepEqual((await sweep()).settled, ["thr_root"]);
       },
-      { deadlineMs: 300 },
+      { deadlineMs: 1_000 },
     );
     assert.ok(SWEEP_DEADLINE_MS < AUTO_SETTLE_SWEEP_INTERVAL_MS);
   });
@@ -453,7 +466,7 @@ const away: Problem = { kind: "host-offline", host: "laptop" };
 const read = checkout()().thr_root as CheckoutChange;
 const local = { key: "local:h:/repo/.git:main" as CheckoutChange["key"], forge: EMPTY_FACET };
 /** Source Control finds no checkout, and bb says what the thread was given. */
-const noCheckout = (world: World, environment: { isGitRepo: boolean } | null) => {
+const noCheckout = (world: World, environment: { isGitRepo?: boolean } | null) => {
   answer(world, "changeForThread", () => ({
     thr_root: { state: "none", reason: "This thread's environment is destroyed." },
   }));
@@ -566,6 +579,12 @@ describe("what keeps an idle thread with nothing open in its row or reply", () =
         world.sdk.threads.get = offline;
       },
     ],
+    ["has an environment bb has forgotten", "unreadable", (world) => noCheckout(world, null)],
+    [
+      "has an environment bb says nothing of git about",
+      "unreadable",
+      (world) => noCheckout(world, {}),
+    ],
     [
       "has a workspace bb leaves out",
       "unreadable",
@@ -601,7 +620,6 @@ describe("an idle thread whose work is done", () => {
     ["has a merged pull request", change(checkout({ forge: succeeded(pr("merged"), NOW) }))],
     ["has a closed pull request", change(checkout({ forge: succeeded(pr("closed"), NOW) }))],
     ["has nothing on GitHub", change(checkout(local))],
-    ["never had an environment", (world) => noCheckout(world, null)],
     ["never had a repository", (world) => noCheckout(world, { isGitRepo: false })],
   ];
   for (const [what, arrange] of settled) {

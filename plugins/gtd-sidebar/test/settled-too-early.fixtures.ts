@@ -246,11 +246,11 @@ export function pastWorld(family: PastFamily) {
   const byId = new Map(family.threads.map((thread) => [thread.id, thread]));
   /** Children bb archives with their parent that its list doesn't show. */
   const unlisted: string[] = [];
-  const cascade = (threadId: string) =>
+  const under = (threadId: string): string[] =>
     family.threads
       .filter((thread) => thread.parentThreadId === threadId)
-      .map(({ id }) => id)
-      .concat(unlisted);
+      .flatMap(({ id }) => [id].concat(under(id)));
+  const cascade = (threadId: string) => [...under(threadId), ...unlisted];
   const live = () => rows.filter((row) => !archived.includes(row.id));
   const sdk = {
     threads: {
@@ -265,7 +265,7 @@ export function pastWorld(family: PastFamily) {
       }),
       get: async ({ threadId }: { threadId: string }) => ({
         id: threadId,
-        environment: null as { isGitRepo: boolean } | null,
+        environment: { isGitRepo: false } as { isGitRepo?: boolean } | null,
       }),
       archive: async ({ threadId }: { threadId: string }) => {
         const ids = [threadId, ...cascade(threadId)];

@@ -91,7 +91,7 @@ export async function ownsOpenPullRequest(
   await ask(bb, signal, "refreshThread", { threadId }, ok, REFRESH_TIMEOUT_MS);
   const changes = await ask(bb, signal, "changeForThread", { keys: [threadId] }, changesSchema);
   const change = changes[threadId];
-  if (change?.state === "none" && !(await hasRepository(bb, threadId, signal))) return false;
+  if (change?.state === "none" && (await worksOutsideGit(bb, threadId, signal))) return false;
   if (change?.state !== "checkout")
     throw new Error(`Source Control has no checkout to read for ${threadId}`);
   const { key, local, forge, stackForges = {} } = change;
@@ -102,11 +102,13 @@ export async function ownsOpenPullRequest(
   return [forge.read?.value, ...Object.values(stackForges)].some((pr) => pr?.state === "open");
 }
 
-/** Whether bb ever gave the thread a repository, even one since removed. */
-async function hasRepository(bb: BbPluginApi, threadId: string, signal: AbortSignal) {
+/**
+ * Whether bb gave the thread a folder that isn't a repository. A thread with no
+ * environment may have had one: bb forgets an environment it deletes.
+ */
+async function worksOutsideGit(bb: BbPluginApi, threadId: string, signal: AbortSignal) {
   const thread = await within(signal, RPC_TIMEOUT_MS, (bounded) =>
     bb.sdk.threads.get({ threadId, include: "environment", signal: bounded }),
   );
-  if (!("environment" in thread)) throw new Error(`bb did not say where ${threadId} works`);
-  return thread.environment?.isGitRepo ?? false;
+  return "environment" in thread && thread.environment?.isGitRepo === false;
 }
