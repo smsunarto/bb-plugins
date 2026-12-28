@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { promisify } from "node:util";
+import { isDeepStrictEqual, promisify } from "node:util";
 import { readLocalBaseMove } from "./base-move.ts";
 import { errorMessage } from "./deadline.ts";
 import { repoPolicy } from "./repos.ts";
@@ -381,6 +381,31 @@ function covers(round: Round, report: Report | undefined) {
   return head?.toLowerCase() === round.currentSha && base?.toLowerCase() === round.baseSha;
 }
 
+/** Whether one save only settled reports by token, each of them on the task before `at`. */
+function onlySettles(deps: Pick<Deps, "store">, earlier: Round, later: Round, at: number) {
+  const rest = (round: Round) => ({ ...round, version: 0, updatedAt: 0, dispositions: {} });
+  if (!isDeepStrictEqual(rest(earlier), rest(later))) return false;
+  const [was, now] = [earlier.dispositions, later.dispositions];
+  return Object.keys({ ...was, ...now })
+    .filter((id) => !isDeepStrictEqual(was[id], now[id]))
+    .every((id) => (deps.store.reportLandedAt(later.captainId, id) ?? at) < at);
+}
+
+/**
+ * Whether the user's answer still covers the round: nothing was saved since, other than settling
+ * reports that were there when they answered.
+ */
+function answerHolds(deps: Pick<Deps, "store">, round: Round, answeredAt: number) {
+  const history = deps.store.roundHistory(round.captainId, round.taskId);
+  const seen = history.findIndex(({ updatedAt }) => updatedAt < answeredAt);
+  return (
+    seen >= 0 &&
+    history
+      .slice(0, seen)
+      .every((later, i) => onlySettles(deps, history[i + 1]!, later, answeredAt))
+  );
+}
+
 type Rescope = { baseline: string | undefined; reason: string; afterAsk: string | undefined };
 
 function rescopeReason(deps: Deps, task: TasksTask, round: Round, { reason, afterAsk }: Rescope) {
@@ -396,7 +421,7 @@ function rescopeReason(deps: Deps, task: TasksTask, round: Round, { reason, afte
     ask.dismissedAt !== null ||
     ask.answer !== "Fix & check" ||
     ask.answeredAt === null ||
-    ask.answeredAt <= round.updatedAt
+    !answerHolds(deps, round, ask.answeredAt)
   )
     refuseWith("invalid final round approval", freshApproval(task.key));
   return `After ${afterAsk}: ${reason}`;
@@ -577,50 +602,74 @@ const isNew = (round: Round, f: Finding) => (f.reopened ?? f.introduced) === rou
 /** Whether a first line alone shows that a report holds nothing to record. */
 const holdsNothing = (line: string) => !line.startsWith("Final:") || countOf(line) === 0;
 
+type Unrecorded = { token: string; reason: string; fix: (settle: string) => string };
+
 /**
- * Refuse while fewer findings of this round stand in a report by ID than it counts, so what one
- * report found never answers for another. What the text says about a finding is not judged here:
- * the Captain records it, or settles the report by its token.
+ * What is missing while fewer findings of this round stand in a report by ID than it counts, so
+ * what one report found never answers for another. What the text says about a finding is not
+ * judged here: the Captain records it, or settles the report by its token.
  */
-function checkCounted(round: Round, token: string, text: string, update: string, settle: string) {
+function unrecorded(
+  round: Round,
+  token: string,
+  text: string,
+  update: string,
+): Omit<Unrecorded, "token"> | null {
   const line = firstLine(text);
-  if (holdsNothing(line)) return;
+  if (holdsNothing(line)) return null;
   const count = countOf(line);
   if (count === null)
-    return refuseWith(
-      `cannot tell how many findings Review report ${token} holds`,
-      `read it with bb captain report show ${token}, record each finding, then ${settle}`,
-    );
+    return {
+      reason: `cannot tell how many findings Review report ${token} holds`,
+      fix: (settle) =>
+        `read it with bb captain report show ${token}, record each finding, then ${settle}`,
+    };
   const named = new Set<string>(text.match(/\bF[0-9]+\b/gu));
   const recorded = round.findings.filter((f) => isNew(round, f) && named.has(f.id)).length;
   const known = new Set(round.findings.map((f) => f.id));
   const unknown = [...named].filter((id) => !known.has(id));
-  if (recorded < count || unknown.length)
-    refuseWith(
+  if (recorded >= count && !unknown.length) return null;
+  return {
+    reason:
       `record all reported finding IDs first: Review report ${token} counts ${count}, this round has ${recorded} by the IDs it names` +
-        (unknown.length ? ", and does not know " + unknown.join(", ") : ""),
+      (unknown.length ? ", and does not know " + unknown.join(", ") : ""),
+    fix: (settle) =>
       `${update} '{"findings":[...]}' with each new or reopened finding; if all are recorded and it gives one no ID, ${settle}`,
-    );
+  };
 }
+
+/** Refuse once for all reports that still hold something to record. */
 async function requireRecorded(deps: Deps, key: string, round: Round, reports: readonly Report[]) {
   const readText = reportTexts(deps, round.captainId, round.taskId);
   const update = `bb captain round update ${key} --head ${round.currentSha} --data`;
+  const missing: Unrecorded[] = [];
   for (const report of reports) {
     const token = report.token ?? "";
     // A settled report stays settled even when nobody can read it any more.
     if (Object.hasOwn(round.dispositions, token)) continue;
     if (report.firstLine !== null && holdsNothing(report.firstLine)) continue;
-    const settle =
-      `settle it with ${update} '{"dispositions":{"${token}":"<what it holds>"}}'` +
-      (round.finalRound ? "; a serious new finding then needs bb captain ask" : "");
-    const text = await readText(report).catch((error: unknown) =>
-      refuseWith(
-        `cannot read Review report ${token} (${errorMessage(error)})`,
-        "retry; if it stays unreadable, record the findings you know of, then " + settle,
-      ),
+    const found = await readText(report).then(
+      (text) => unrecorded(round, token, text, update),
+      (error: unknown) => ({
+        reason: `cannot read Review report ${token} (${errorMessage(error)})`,
+        fix: (settle: string) =>
+          "retry; if it stays unreadable, record the findings you know of, then " + settle,
+      }),
     );
-    checkCounted(round, token, text, update, settle);
+    if (found) missing.push({ token, ...found });
   }
+  const [first, ...more] = missing;
+  if (!first) return;
+  const tokens = missing.map(({ token }) => `"${token}":"<what it holds>"`).join(",");
+  const settle =
+    `settle ${more.length ? "them together" : "it"} with ${update} '{"dispositions":{${tokens}}}'` +
+    (round.finalRound ? "; a serious new finding then needs bb captain ask" : "");
+  refuseWith(
+    missing.map(({ reason }) => reason).join("; "),
+    more.length
+      ? `read each with bb captain report show <token> and record its new or reopened findings with ${update} '{"findings":[...]}'; if some have no count, stay unreadable or give a finding no ID, ${settle}, without the ones that need no settling`
+      : first.fix(settle),
+  );
 }
 const hasFinalRegression = (round: Round) =>
   round.finalRound && round.findings.some((f) => isNew(round, f) && serious(f));
