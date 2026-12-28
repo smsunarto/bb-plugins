@@ -16,6 +16,7 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@bb-plugins/ui
 import { useIsCompactViewport } from "@bb-plugins/ui/hooks/use-compact-viewport";
 import { isImeComposing } from "@bb-plugins/ui/lib/ime-keyboard";
 import { observeSharedResize } from "@bb-plugins/ui/lib/shared-resize-observer";
+import { cn } from "@bb-plugins/ui/utils";
 import { TooltipProvider } from "@bb-plugins/ui/tooltip";
 import { feedbackContract, filters, PAGE_SIZE, type ReviewSearch } from "../lib/feedback-contract";
 import { ReviewQueue, useReviews } from "./review-queue";
@@ -119,10 +120,10 @@ const RAIL_WIDTH = 770;
 function useColumns(root: React.RefObject<HTMLElement | null>) {
   const compact = useIsCompactViewport();
   // Wait for the actual pane width before selecting a review in a desktop split.
-  const [columns, setColumns] = useState(() => ({
-    split: !compact && typeof ResizeObserver === "undefined",
-    rail: false,
-  }));
+  const [columns, setColumns] = useState(() => {
+    const measured = typeof ResizeObserver === "undefined";
+    return { measured, split: measured && !compact, rail: false };
+  });
   useEffect(() => {
     if (!root.current || typeof ResizeObserver === "undefined") return;
     return observeSharedResize(root.current, {
@@ -133,7 +134,11 @@ function useColumns(root: React.RefObject<HTMLElement | null>) {
         // The queue takes 28% of the pane, from 20rem to 23rem.
         const queue = split ? Math.min(368, Math.max(320, width * 0.28)) : 0;
         const rail = width - queue >= RAIL_WIDTH;
-        setColumns((now) => (now.split === split && now.rail === rail ? now : { split, rail }));
+        setColumns((now) =>
+          now.measured && now.split === split && now.rail === rail
+            ? now
+            : { measured: true, split, rail },
+        );
       },
     });
   }, [root]);
@@ -212,7 +217,7 @@ function useInbox(subPath: string, search: string, split: boolean) {
 
 export default function ReviewInbox({ subPath, search }: { subPath: string; search: string }) {
   const root = useRef<HTMLElement>(null);
-  const { split, rail } = useColumns(root);
+  const { measured, split, rail } = useColumns(root);
   const online = useSyncExternalStore(subscribeOnline, () => navigator.onLine);
   const offline = useRealtimeConnectionState() !== "connected" || !online;
   const { params, list, requested, selected, steps, open, change, close } = useInbox(
@@ -241,7 +246,8 @@ export default function ReviewInbox({ subPath, search }: { subPath: string; sear
         aria-label="SlopCop review inbox"
       >
         {offline ? <ConnectionNotice online={online} /> : null}
-        <div className="flex min-h-0 flex-1">
+        {/* The first frame has no pane width yet, so its columns would jump. */}
+        <div className={cn("flex min-h-0 flex-1", !measured && "invisible")}>
           <ReviewQueue
             list={list}
             selected={selected}

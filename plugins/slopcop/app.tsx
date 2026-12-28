@@ -1,5 +1,6 @@
 import { lazy, Suspense, memo, useCallback, useEffect, useId, useRef, useState } from "react";
 import {
+  Markdown,
   definePluginApp,
   type PluginNavPanelProps,
   useBbNavigate,
@@ -1672,7 +1673,18 @@ const ReviewInbox = lazy(() => import("./components/review-inbox"));
 function SlopCopPanel({ subPath, experimental_search }: PluginNavPanelProps) {
   if (subPath === "reviews" || subPath.startsWith("reviews/")) {
     return (
-      <Suspense fallback={<ListSkeleton label="Loading reviews…" rowClassName="h-20" />}>
+      <Suspense
+        fallback={
+          <>
+            <ListSkeleton label="Loading reviews…" rowClassName="h-14" />
+            {/* bb loads its Markdown renderer on first use and shows nothing until then.
+                Start that here, so a review's text arrives with the review. */}
+            <div hidden>
+              <Markdown content="Loading" />
+            </div>
+          </>
+        }
+      >
         <ReviewInbox subPath={subPath} search={experimental_search ?? ""} />
       </Suspense>
     );
