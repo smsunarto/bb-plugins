@@ -103,8 +103,13 @@ export function HostPicker(): ReactElement {
   });
   if (hosts.data === undefined && hosts.isError) {
     return (
-      <Button size="xs" variant="outline" className="shrink-0" onClick={() => void hosts.refetch()}>
-        Couldn't load machines. Retry
+      <Button
+        size="xs"
+        variant="outline"
+        className="shrink-0 max-md:h-11"
+        onClick={() => void hosts.refetch()}
+      >
+        <span title="Couldn't load machines">Retry machines</span>
       </Button>
     );
   }

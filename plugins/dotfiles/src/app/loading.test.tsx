@@ -129,7 +129,7 @@ test("a failed machine list says so instead of shimmering on", async () => {
       },
     },
   );
-  await slot.findByRole("button", { name: /Couldn't load machines/ }, { timeout: 4_000 });
+  await slot.findByRole("button", { name: "Retry machines" }, { timeout: 4_000 });
 });
 
 test("a failed reload keeps the open file and its draft, with a Retry that shows it is running", async () => {

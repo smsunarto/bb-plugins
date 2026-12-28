@@ -449,6 +449,65 @@ function AgentPickers({
   );
 }
 
+/** Where a rule's threads run, with the machine's place held until its name loads. */
+function TargetLabel({
+  label,
+  machineId,
+  machines,
+}: {
+  label: string;
+  machineId: string | null;
+  machines: Machines | undefined;
+}) {
+  if (machineId !== null && machines === undefined) {
+    return (
+      <div className="truncate">
+        {label} ·{" "}
+        <Skeleton
+          className="inline-block h-3 w-20 align-middle"
+          aria-label="Loading the machine's name"
+        />
+      </div>
+    );
+  }
+  const name =
+    machineId === null
+      ? label
+      : `${label} · ${machineName(machines ?? NO_MACHINES, machineId, "Selected machine")}`;
+  return (
+    <div className="truncate" title={name}>
+      {name}
+    </div>
+  );
+}
+
+/** Machines a rule's threads can run on: where the project is, or any for a personal one. */
+function projectHosts(project: Projects[number] | undefined, machines: Machines): string[] {
+  const hosts = new Set(project?.sources.map((source) => source.hostId));
+  return project?.kind === "personal" ? [...hosts, ...machines.map((item) => item.id)] : [...hosts];
+}
+
+function ListFailure({ failed, onRetry }: { failed: string | null; onRetry: () => void }) {
+  if (failed === null) return null;
+  return (
+    <div
+      role="alert"
+      className="flex items-center justify-between gap-2 text-xs text-destructive-text"
+    >
+      Could not load {failed}.
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        className="max-md:min-h-11 pointer-coarse:min-h-11"
+        onClick={onRetry}
+      >
+        Retry
+      </Button>
+    </div>
+  );
+}
+
 /**
  * The rule's agent settings. The caller owns whether the section is open, so the
  * choice survives bb remounting the panel, and owns the save-time `error`.
@@ -482,26 +541,8 @@ export function ExecutionSettings({
     value,
     onChange,
   );
-  const machine =
-    machineId === null || machines === undefined
-      ? null
-      : machineName(machines, machineId, "Selected machine");
-  const targetName = machine === null ? label : `${label} · ${machine}`;
-  const targetLabel =
-    machineId !== null && machine === null ? (
-      <>
-        {label} ·{" "}
-        <Skeleton
-          className="inline-block h-3 w-20 align-middle"
-          aria-label="Loading the machine's name"
-        />
-      </>
-    ) : (
-      targetName
-    );
+  const targetLabel = <TargetLabel label={label} machineId={machineId} machines={machines} />;
   const project = projects?.find((item) => item.id === value.projectId);
-  const hosts = [...new Set(project?.sources.map((source) => source.hostId) ?? [])];
-  if (project?.kind === "personal") hosts.push(...(machines ?? []).map((item) => item.id));
 
   function pickHost(hostId: string) {
     cancelDefaults();
@@ -529,11 +570,7 @@ export function ExecutionSettings({
       </div>
       <AgentSummary
         value={value}
-        targetLabel={
-          <div className="truncate" title={targetName}>
-            {targetLabel}
-          </div>
-        }
+        targetLabel={targetLabel}
         loadingDefaults={loadingDefaults}
         missing={missingAgentSettings(value, savedRequest)}
         error={validationError}
@@ -554,7 +591,7 @@ export function ExecutionSettings({
               fieldId={fieldId}
               disabled={!value.projectId}
               targetLabel={targetLabel}
-              hosts={projects && machines ? hosts : undefined}
+              hosts={projects && machines ? projectHosts(project, machines) : undefined}
               machines={machines ?? NO_MACHINES}
               onPickHost={pickHost}
             />
@@ -570,23 +607,7 @@ export function ExecutionSettings({
             disabled={loadingDefaults || !value.projectId || !routing}
             onChange={onChange}
           />
-          {failed ? (
-            <div
-              role="alert"
-              className="flex items-center justify-between gap-2 text-xs text-destructive-text"
-            >
-              Could not load {failed}.
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                className="max-md:min-h-11 pointer-coarse:min-h-11"
-                onClick={retry}
-              >
-                Retry
-              </Button>
-            </div>
-          ) : null}
+          <ListFailure failed={failed} onRetry={retry} />
           {error ? (
             <p role="alert" className="text-xs text-destructive-text">
               {error}

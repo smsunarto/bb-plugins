@@ -329,6 +329,7 @@ test("a failed arm reverts the toggle and says the thread will run locally", asy
 test("the Cloud toggle follows the provider picker as the user switches", async () => {
   const toggle = await cloudToggleBanner();
   const Toggle = toggle.component;
+  let answers: () => unknown = () => ({ armed: false, expiresInMs: null });
   function PickerAndToggle() {
     const composer = useComposer();
     return (
@@ -352,14 +353,20 @@ test("the Cloud toggle follows the provider picker as the user switches", async 
         scope: { kind: "new-thread", projectId: "prj_1" },
         selection: { providerId: "codex" },
       },
-      rpc: TOGGLE_RPC,
+      rpc: { ...TOGGLE_RPC, cloudIntent: () => answers() },
     },
   );
   expect(slot.queryByRole("button", { name: "Cloud" })).toBeNull();
   await act(async () => fireEvent.click(slot.getByText("Pick Devin")));
   expect(await slot.findByRole("button", { name: "Cloud" })).toBeTruthy();
+  await act(async () => fireEvent.click(slot.getByRole("button", { name: "Cloud" })));
   await act(async () => fireEvent.click(slot.getByText("Pick Codex")));
   expect(slot.queryByRole("button", { name: "Cloud" })).toBeNull();
+
+  // The press outdated the last read, so coming back waits for a new one.
+  answers = () => new Promise(() => {});
+  await act(async () => fireEvent.click(slot.getByText("Pick Devin")));
+  expect(slot.container.querySelector("[data-devin-cloud-unknown]")).not.toBeNull();
 });
 
 test("copying the attach command goes through bb's clipboard writer", async () => {

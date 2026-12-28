@@ -91,13 +91,14 @@ const project = {
   sources: [{ hostId: "host-1" }],
 };
 
-it.each(["", "activity", "reviews"])(
-  "claims nothing on /%s before its data arrives",
-  async (subPath) => {
-    const slot = await mountUnanswered(renderSlot, await nav(), { subPath });
-    await waitFor(() => expect(shimmer(slot.container)).not.toBeNull());
-  },
-);
+it.each([
+  ["", "main, section, div"],
+  ["activity", "main, section, div"],
+  ["reviews", "[data-review-inbox]"],
+])("claims nothing on /%s before its data arrives", async (subPath, until) => {
+  const slot = await mountUnanswered(renderSlot, await nav(), { subPath }, { until });
+  await waitFor(() => expect(shimmer(slot.container)).not.toBeNull());
+});
 
 it("waits for the server's own gh check, hears it end, and says when GitHub did not answer", async () => {
   let answer: object = { ghLogin: null, ghCheck: "pending" };

@@ -173,15 +173,16 @@ function UnknownCloudToggle({ failed, onRetry }: { failed: boolean; onRetry: () 
  *  last read is stale or a submit may have consumed it. While armed, the row
  *  says so in words, with the time left, because the intent is server-wide. */
 function CloudToggle() {
-  const composer = useComposer();
   // The composer reports its picker's provider, so split panes each gate on
-  // their own composer.
-  const visible = composer.selection?.providerId === DEVIN_PROVIDER_ID;
+  // their own composer. Unmounting the switch while another provider is picked
+  // drops what it last showed, which may no longer be true on return.
+  return useComposer().selection?.providerId === DEVIN_PROVIDER_ID ? <CloudSwitch /> : null;
+}
+
+function CloudSwitch() {
+  const composer = useComposer();
   const queryClient = useQueryClient();
-  const intent = useRpcQuery("cloudIntent", null, {
-    enabled: visible,
-    staleTime: CLOUD_INTENT_STALE_MS,
-  });
+  const intent = useRpcQuery("cloudIntent", null, { staleTime: CLOUD_INTENT_STALE_MS });
   const setIntent = useRpcMutation("setCloudIntent");
   /** Null until a current read says whether Cloud is on. */
   const [pressed, setPressed] = useState<boolean | null>(null);
@@ -195,7 +196,7 @@ function CloudToggle() {
   const pressSeq = useRef(0);
   useEffect(() => {
     // A cached answer that a press or a submit has outdated waits for the read replacing it.
-    if (!visible || intent.isStale) return;
+    if (intent.isStale) return;
     if (intent.data !== undefined && intent.dataUpdatedAt > pressedAt.current) {
       setPressed(intent.data.armed);
       setDeadline(
@@ -203,13 +204,13 @@ function CloudToggle() {
       );
       setNow(intent.dataUpdatedAt);
     }
-  }, [visible, intent.data, intent.isStale, intent.dataUpdatedAt]);
+  }, [intent.data, intent.isStale, intent.dataUpdatedAt]);
   const submitting = composer.isSubmitting;
   useEffect(() => {
     if (submitting) markIntentStale(queryClient);
   }, [submitting, queryClient]);
   // Tick while armed so the minutes count down, and drop the armed look once it expires.
-  const armedUntil = visible && pressed ? deadline : null;
+  const armedUntil = pressed ? deadline : null;
   useEffect(() => {
     if (armedUntil === null) return;
     const timer = setInterval(() => {
@@ -248,7 +249,6 @@ function CloudToggle() {
     );
     composer.focus();
   };
-  if (!visible) return null;
   if (pressed === null) {
     return <UnknownCloudToggle failed={intent.isError} onRetry={() => void intent.refetch()} />;
   }

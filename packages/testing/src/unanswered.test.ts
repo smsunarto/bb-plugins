@@ -51,6 +51,18 @@ test("reads neighbouring text nodes as one sentence", async () => {
   await expect(mountUnanswered(() => draw("0", " open"), {}, {})).rejects.toThrow('"0 open"');
 });
 
+test("reads a lazy screen rather than its fallback", async () => {
+  const draw = (late: string) => {
+    const container = document.createElement("div");
+    container.textContent = "Loading";
+    setTimeout(() => (container.innerHTML = late), 80);
+    return { container, behavior: { setRealtimeConnectionState: async () => {} } };
+  };
+  await expect(
+    mountUnanswered(() => draw("<main>No rules yet</main>"), {}, {}, { until: "main" }),
+  ).rejects.toThrow("No rules yet");
+});
+
 test("holds every read, answers the given ones, and starts at connecting", async () => {
   let seen!: Options;
   const { container } = await mountUnanswered(

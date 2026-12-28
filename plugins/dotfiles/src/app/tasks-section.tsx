@@ -66,7 +66,12 @@ export function TasksSection(): ReactElement {
             <span className="min-w-0 flex-1">
               Could not read the machine: {errorMessage(overview.error)}
             </span>
-            <Button size="xs" variant="outline" onClick={() => void overview.refetch()}>
+            <Button
+              size="xs"
+              variant="outline"
+              className="max-md:min-h-11 pointer-coarse:min-h-11"
+              onClick={() => void overview.refetch()}
+            >
               Retry
             </Button>
           </div>

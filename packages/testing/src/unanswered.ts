@@ -2,6 +2,8 @@
 type SlotOptions = Record<string, unknown> & {
   rpc?: object;
   sdk?: object;
+  /** Selector for the screen itself, when a `lazy()` import shows a fallback before it. */
+  until?: string;
 };
 
 type MountedSlot = {
@@ -17,6 +19,7 @@ const CLAIMS = [
   /\bunbound\b/i,
   /\boffline\b/i,
   /\bdisconnected\b/i,
+  /\breconnecting\b/i,
   /\b(?:couldn['’]t|could not|can['’]t reach)\b/i,
   /\bunavailable\b/i,
   /\bfailed\b/i,
@@ -44,6 +47,8 @@ function holdReads() {
       released = true;
       for (const reject of waiting) reject(gone());
     }, 5);
+    // A test that never removes its slot must not keep the process alive.
+    (timer as { unref?: () => void }).unref?.();
   };
   return { read, releaseAfter };
 }
@@ -64,6 +69,14 @@ function holdSdk(provided: object | undefined, read: Read): object {
       return holdMissing(given as object | undefined, read);
     },
   });
+}
+
+async function appears(container: Element, selector: string): Promise<void> {
+  const deadline = Date.now() + 10_000;
+  while (container.querySelector(selector) === null) {
+    if (Date.now() > deadline) throw new Error(`${selector} never appeared, so nothing was read.`);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
 }
 
 /** Each run of text and each label a person can see or have read out. */
@@ -107,6 +120,9 @@ function statedText(container: Element): string[] {
  * Keep that last line: without it a screen that draws nothing also passes. The
  * composer's prompt stack is the exception, where nothing is the right wait.
  *
+ * A page behind `lazy()` shows its fallback first. Name the real page's root with
+ * `{ until: "[data-review-inbox]" }`, or only the fallback gets read.
+ *
  * The fourth argument takes `renderSlot`'s options. Handlers given in `rpc` or
  * `sdk` do answer, which is how to test one late read after an earlier one.
  * Every held read fails once the test's `cleanup()` removes the slot.
@@ -116,7 +132,7 @@ export async function mountUnanswered<Slot extends MountedSlot>(
   renderSlot: (registration: never, props: never, options?: never) => Slot,
   registration: object,
   props: object,
-  options: SlotOptions = {},
+  { until, ...options }: SlotOptions = {},
 ): Promise<Slot> {
   const realFetch = globalThis.fetch;
   const { read, releaseAfter } = holdReads();
@@ -136,6 +152,7 @@ export async function mountUnanswered<Slot extends MountedSlot>(
       } as never,
     );
     releaseAfter(slot.container);
+    if (until !== undefined) await appears(slot.container, until);
     // Long enough for effects, resolved handlers and the renders they cause.
     await new Promise((resolve) => setTimeout(resolve, 50));
     await slot.behavior.setRealtimeConnectionState("connecting");
