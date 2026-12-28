@@ -24,7 +24,7 @@ import { cx, plural } from "../format.ts";
 import type { Reading } from "./files-view.tsx";
 
 /** With fewer steps the column's own headings say it all. */
-export const FEWEST_STEPS = 3;
+const FEWEST_STEPS = 3;
 
 /** How long the pointer rests on the lines before the list opens, and may leave it before it closes. */
 const OPEN_AFTER = 80;

@@ -604,7 +604,7 @@ function MissingRevision({
     <ReviewScroller
       bar={bar}
       className="min-h-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-      contentClassName="flex flex-col gap-4 px-4 pt-4 @3xl:px-6"
+      contentClassName={cx("flex flex-col gap-4 pt-4", PAD)}
     >
       {description}
       {/* EmptyState takes no testid: the wrapper carries it. */}
