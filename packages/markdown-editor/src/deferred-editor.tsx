@@ -1,6 +1,7 @@
 import { useEffect, useState, type ComponentType } from "react";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { Button } from "@bb-plugins/ui/button";
+import { cn } from "@bb-plugins/ui/utils";
 
 /** Cache successful loads across mounts; failed loads can be retried without losing drafts. */
 export function deferredEditor<Props extends object>(load: () => Promise<ComponentType<Props>>) {
@@ -36,33 +37,35 @@ export function deferredEditor<Props extends object>(load: () => Promise<Compone
       };
     }, [Editor, attempt]);
     if (Editor) return <Editor {...props} />;
+    // The editor's own classes hold the height its caller gave it. The inner minimum is
+    // the editor's own: its toolbar above six lines of text.
+    const { className } = props as { className?: string };
     return (
-      <div
-        className="relative flex min-h-32 flex-1 items-center justify-center gap-3 overflow-hidden p-4"
-        aria-busy={!failed}
-      >
+      <div className={cn("relative flex flex-1 overflow-hidden", className)} aria-busy={!failed}>
         {!failed && (
           <Skeleton
             aria-hidden="true"
             className="absolute inset-0 rounded-none motion-reduce:animate-none"
           />
         )}
-        <output className="relative truncate text-sm text-muted-foreground">
-          {failed ? "Could not load editor." : "Loading editor…"}
-        </output>
-        {failed && (
-          <Button
-            type="button"
-            className="min-h-11 min-w-11"
-            variant="outline"
-            onClick={() => {
-              setFailed(false);
-              setAttempt((value) => value + 1);
-            }}
-          >
-            Retry
-          </Button>
-        )}
+        <div className="relative flex min-h-32 min-w-0 flex-1 items-center justify-center gap-3 p-4">
+          <output className={failed ? "truncate text-sm text-muted-foreground" : "sr-only"}>
+            {failed ? "Could not load editor." : "Loading editor…"}
+          </output>
+          {failed && (
+            <Button
+              type="button"
+              className="min-h-11 min-w-11"
+              variant="outline"
+              onClick={() => {
+                setFailed(false);
+                setAttempt((value) => value + 1);
+              }}
+            >
+              Retry
+            </Button>
+          )}
+        </div>
       </div>
     );
   };
