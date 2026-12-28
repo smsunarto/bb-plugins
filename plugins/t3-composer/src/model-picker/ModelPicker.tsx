@@ -15,6 +15,7 @@ import {
   type ReactNode,
 } from "react";
 import { experimental_ProviderIcon as ProviderIcon } from "@get-bb/plugin-sdk/app";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { Button } from "@bb-plugins/ui/button";
 import { isImeComposing, isNonImeKey } from "@bb-plugins/ui/lib/ime-keyboard";
 import { useIsCompactViewport } from "@bb-plugins/ui/hooks/use-compact-viewport";
@@ -321,7 +322,12 @@ function ModelPickerContent(props: {
     0,
     visibleItems.findIndex((item) => item.key === activeKey),
   );
-  const tabCatalog = noticeCatalog(catalog, props.providerId, isSearching ? null : tab);
+  const notice = noticeCatalog(
+    catalog,
+    props.providerId,
+    isSearching ? null : tab,
+    visibleItems.length,
+  );
 
   const [resetFor, setResetFor] = useState(`${tab}\u0000${query}`);
   if (resetFor !== `${tab}\u0000${query}`) {
@@ -533,7 +539,8 @@ function ModelPickerContent(props: {
           ) : null}
           <ListNotice
             visibleCount={visibleItems.length}
-            tabCatalog={tabCatalog}
+            tabCatalog={notice?.entry ?? null}
+            providerName={isSearching ? notice?.name : undefined}
             loading={!catalog.providersKnown}
             emptyLabel={
               tab === "favorites" && !isSearching ? "No favorites yet" : "No models found"
@@ -545,7 +552,7 @@ function ModelPickerContent(props: {
                   : `Press ${isMacPlatform() ? "⌘" : "Ctrl+"}D on a model, or click its star, to pin it here.`
                 : null
             }
-            onRetry={() => catalog.loadAll({ force: true })}
+            onRetry={() => notice && catalog.retry(notice.id)}
           />
         </div>
       </div>
@@ -560,16 +567,30 @@ function useHeldHeight(known: boolean, units: number) {
   return known ? units : held;
 }
 
-/**
- * The read whose state the list's notice shows: the open provider tab's, or, while the
- * machine's list is read again, the selected provider's, which is the read under way.
- */
-function noticeCatalog(catalog: ModelCatalog, providerId: string | undefined, tab: Tab | null) {
-  if (!catalog.providersKnown) return providerId ? catalog.catalogFor(providerId) : null;
-  return tab && tab !== "favorites" ? catalog.catalogFor(tab) : null;
+/** Search spans every available provider. A miss is final only after they all answer. */
+function noticeCatalog(
+  catalog: ModelCatalog,
+  providerId: string | undefined,
+  tab: Tab | null,
+  visibleCount: number,
+) {
+  if (!catalog.providersKnown)
+    return providerId ? { id: providerId, entry: catalog.catalogFor(providerId) } : null;
+  if (tab) return tab === "favorites" ? null : { id: tab, entry: catalog.catalogFor(tab) };
+  if (visibleCount) return null;
+  let failure;
+  for (const provider of catalog.providers) {
+    if (!provider.available && provider.id !== providerId) continue;
+    const entry = catalog.catalogFor(provider.id);
+    if (entry.status === "loading") return { id: provider.id, entry };
+    if (entry.status === "error")
+      failure ??= { id: provider.id, name: provider.displayName, entry };
+  }
+  return failure;
 }
 
 function ListNotice(props: {
+  providerName?: string;
   visibleCount: number;
   tabCatalog: ReturnType<ModelCatalog["catalogFor"]> | null;
   /** The machine's list is being read: nothing is offered until it answers. */
@@ -582,13 +603,16 @@ function ListNotice(props: {
   if (tabCatalog?.status === "error") {
     return (
       <div className="shrink-0 border-t border-border/70 px-3 py-2 text-xs leading-snug text-muted-foreground">
-        <p className="line-clamp-3">{tabCatalog.message}</p>
+        <p className="line-clamp-3">
+          {props.providerName && <strong>{props.providerName} · </strong>}
+          {tabCatalog.message}
+        </p>
         <Button
           type="button"
           variant="link"
           size="sm"
           onClick={props.onRetry}
-          className="mt-1 h-auto p-0 text-foreground underline-offset-2"
+          className="mt-1 h-auto p-0 text-foreground underline-offset-2 max-md:min-h-11 max-md:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
         >
           Retry
         </Button>
@@ -597,7 +621,13 @@ function ListNotice(props: {
   }
   if (props.visibleCount > 0) return null;
   if (props.loading || tabCatalog?.status === "loading") {
-    return <p className="p-2 text-center text-sm text-muted-foreground">Loading models…</p>;
+    return (
+      <div className="flex flex-col gap-2 p-3">
+        <output className="text-sm text-muted-foreground">Loading models…</output>
+        <Skeleton className="h-5 w-2/3" />
+        <Skeleton className="h-5 w-1/2" />
+      </div>
+    );
   }
   return (
     <div className="flex flex-col gap-1 p-2 text-center text-sm text-muted-foreground">
