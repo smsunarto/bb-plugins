@@ -17,7 +17,8 @@ export type DispatchToast =
       id: string;
       kind: "single-success";
       threadId: string;
-      label?: string;
+      /** Defaults to the heading of a background send. */
+      heading?: string;
     }
   | {
       id: string;
@@ -30,6 +31,10 @@ export type DispatchToast =
       id: string;
       kind: "error";
       message: string;
+      /** Starts the prompt that was not sent, to tell two failures apart. */
+      prompt?: string;
+      /** Opens the prompt that was not sent. The toast then stays until it is used or dismissed. */
+      reopen?: () => void;
     };
 
 type NewDispatchToast =
@@ -73,15 +78,21 @@ export function clearAllDispatchToasts(): void {
   emit();
 }
 
+function staysOpen(toast: DispatchToast): boolean {
+  return toast.kind === "error" && toast.reopen !== undefined;
+}
+
 export function pushDispatchToast(toast: NewDispatchToast): string {
   const id = `t3-dispatch-toast-${nextToastId++}`;
   const entry = { ...toast, id } as DispatchToast;
-  const trimmed = toasts.slice(-(MAX_TOASTS - 1));
-  for (const dropped of toasts) {
-    if (!trimmed.includes(dropped)) clearTimer(dropped.id);
+  if (toasts.length >= MAX_TOASTS) {
+    const dropped = toasts.find((item) => !staysOpen(item)) ?? toasts[0]!;
+    clearTimer(dropped.id);
+    toasts = toasts.filter((item) => item !== dropped);
   }
-  toasts = [...trimmed, entry];
+  toasts = [...toasts, entry];
   emit();
+  if (staysOpen(entry)) return id;
 
   const durationMs =
     entry.kind === "error" || (entry.kind === "batch-result" && entry.failed.length > 0)

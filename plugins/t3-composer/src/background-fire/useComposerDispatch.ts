@@ -14,6 +14,7 @@ import {
   useFanoutScopeKey,
 } from "../multi-model-fanout/store";
 import { reportBatchResultToast, summarizeBatchResult } from "../multi-model-fanout/report-batch";
+import { hands, takePicks } from "../new-thread/pick-by-hand";
 import { buildNewThreadRequestFromComposer } from "./build-request";
 import { NewThreadPopupDispatchContext } from "./context";
 import { advanceAfterThreadSend } from "./next-action";
@@ -86,6 +87,14 @@ export function useComposerDispatch({
 
       // Clear draft immediately while preserving project, environment, branch, provider, and model.
       composer.replace({ text: "", mentions: [], attachments: [] });
+      const hand = hands.get(composer);
+      const picked = hand && takePicks(hand);
+      /** A send that stays on the page and started nothing gives its prompt and picks back. */
+      const putBack = () => {
+        if (background) return;
+        composer.replace(previousDraft);
+        if (picked) hand.picked = { ...picked, ...hand.picked };
+      };
 
       if (isFanout) {
         const targetsSnapshot = [...fanoutTargets];
@@ -101,13 +110,7 @@ export function useComposerDispatch({
             });
             const summary = summarizeBatchResult(result, targetsSnapshot);
             if (summary.launched.length === 0) {
-              if (!background) {
-                composer.replace({
-                  text: previousDraft.text,
-                  mentions: previousDraft.mentions,
-                  attachments: previousDraft.attachments,
-                });
-              }
+              putBack();
               pushDispatchToast({
                 kind: "error",
                 message: summary.errorSummary ?? "Could not start threads.",
@@ -120,13 +123,7 @@ export function useComposerDispatch({
               navigate.toThread(summary.launched[0]!.threadId);
             }
           } catch (cause) {
-            if (!background) {
-              composer.replace({
-                text: previousDraft.text,
-                mentions: previousDraft.mentions,
-                attachments: previousDraft.attachments,
-              });
-            }
+            putBack();
             pushDispatchToast({
               kind: "error",
               message: errorMessage(cause, "Could not start threads."),
