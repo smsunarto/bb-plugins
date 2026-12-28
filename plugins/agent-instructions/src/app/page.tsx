@@ -299,17 +299,23 @@ export function TextSkeleton({ lines = 6 }: { lines?: number }) {
   );
 }
 
-/** One item's place while it loads: its name, a box of `facts` about it, then its text. */
-export function ItemSkeleton({ facts = 0 }: { facts?: number }) {
+/**
+ * One item's place while it loads: its name, a box of `facts` about it, then its text. On a phone
+ * the title bar has the name, unless the page edits it (`fields`); fields are taller there too.
+ */
+export function ItemSkeleton({ facts = 0, fields = false }: { facts?: number; fields?: boolean }) {
   return (
     <Column>
-      <Skeleton className="h-8 w-64 max-w-full max-md:hidden" />
+      <Skeleton className={cn("h-8 w-64 max-w-full", fields ? "max-md:h-11" : "max-md:hidden")} />
       {facts > 0 && (
         <div className="flex flex-col rounded-lg border border-border px-3.5 max-md:rounded-none max-md:border-0 max-md:px-0">
           {WIDTHS.slice(0, facts).map((width) => (
             <div
               key={width}
-              className="flex min-h-10.5 items-center gap-3 border-b border-border last:border-b-0 max-md:min-h-12"
+              className={cn(
+                "flex min-h-10.5 items-center gap-3 border-b border-border last:border-b-0",
+                fields ? "max-md:box-content max-md:min-h-14" : "max-md:min-h-12",
+              )}
             >
               <Skeleton className="h-3.5 w-16 shrink-0" />
               <Skeleton className="h-3.5 w-40" />

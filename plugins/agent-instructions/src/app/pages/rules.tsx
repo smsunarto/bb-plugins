@@ -190,7 +190,7 @@ export function RulePage({ id }: { id: string }) {
   const { value } = editing;
   if (value === undefined || (!fresh && rule === undefined && !editing.dirty))
     return (
-      <Missing list={rules} loading={<ItemSkeleton facts={4} />}>
+      <Missing list={rules} loading={<ItemSkeleton facts={4} fields />}>
         This rule was deleted. Recently deleted still has it.
       </Missing>
     );
