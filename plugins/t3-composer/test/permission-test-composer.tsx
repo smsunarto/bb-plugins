@@ -108,6 +108,7 @@ export const catalogMock = {
     bb.machineKnown
       ? { ceiling: bb.ceiling, provider: { name: "Claude Code", modes: ALL } }
       : undefined,
+  knownCeiling: () => (bb.machineKnown ? bb.ceiling : undefined),
   notePermissionRefused: () => {},
 };
 

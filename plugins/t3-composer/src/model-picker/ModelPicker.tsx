@@ -345,10 +345,11 @@ export function ModelPickerContent(props: {
     });
   const setHighlightedKey = useCallback(
     (key: string) =>
-      setViews((current) => ({
-        ...current,
-        [view]: { ...(current[view] ?? NOT_SHOWN), highlight: key },
-      })),
+      setViews((current) => {
+        const now = current[view] ?? NOT_SHOWN;
+        // Every pointer move over a row lands here.
+        return now.highlight === key ? current : { ...current, [view]: { ...now, highlight: key } };
+      }),
     [view],
   );
   const visibleItems = useMemo(() => {
@@ -382,13 +383,16 @@ export function ModelPickerContent(props: {
     (waiting.length > 0 ||
       (lister && (lister.status === "loading" || (!count && !starless))) ||
       (!isSearching && (tab === null || (isFavorites && !stars.loaded && !stars.failed))));
-  // Favorites are known by key before their models load, so each holds its own place.
+  // Favorites are known by key before their models load, so each not listed holds its own place.
   const placeholders = !loading
     ? 0
     : isFavorites && stars.loaded
-      ? (catalog.providers.length ? waiting.flatMap(starsOf) : [...favorites]).filter(
-          (key) => !order.has(key),
-        ).length
+      ? Math.max(
+          count ? 0 : 1,
+          (catalog.providers.length ? waiting.flatMap(starsOf) : [...favorites]).filter(
+            (key) => !visibleItems.some((item) => item.key === key),
+          ).length,
+        )
       : count
         ? 2
         : 8;
@@ -589,11 +593,11 @@ export function ModelPickerContent(props: {
                   aria-hidden
                   className={cn(
                     "flex shrink-0 flex-col justify-center gap-2 px-2",
-                    sheet ? "h-11" : ["pointer-coarse:h-11", isFavorites ? "h-11.5" : "h-8"],
+                    sheet ? "h-11" : ["pointer-coarse:h-11", rowsMixProviders ? "h-11.5" : "h-8"],
                   )}
                 >
                   <Skeleton className="h-3 w-2/5" />
-                  {isFavorites ? <Skeleton className="h-2 w-1/4" /> : null}
+                  {rowsMixProviders ? <Skeleton className="h-2 w-1/4" /> : null}
                 </div>
               ))}
             </div>

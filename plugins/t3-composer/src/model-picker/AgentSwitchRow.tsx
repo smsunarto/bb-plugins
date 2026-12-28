@@ -38,7 +38,7 @@ function switchState(option: AgentSwitchTrait, on: boolean | null) {
 /** Stands in for the switch until its value has been read. */
 function Unknown(props: Pick<AgentSwitchRowProps, "failed" | "large" | "onRetry">) {
   if (!props.failed)
-    return <Skeleton aria-label="Checking" className={props.large ? "h-5 w-9" : "h-4 w-7"} />;
+    return <Skeleton aria-hidden className={props.large ? "h-5 w-9" : "h-4 w-7"} />;
   return (
     <>
       <span className="shrink-0 text-xs text-muted-foreground">Couldn’t check</span>

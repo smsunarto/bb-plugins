@@ -1,4 +1,4 @@
-import { useEffect, useRef, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   experimental_useRpcQuery as useRpcQuery,
   type PluginComposerApi,
@@ -37,7 +37,7 @@ function wait(ms: number, signal: AbortSignal): Promise<void> {
 /**
  * Moves a new-thread composer to `next`, retrying a refusal a few times: BB answers a refused
  * project change with the selection unchanged. Stops when the composer leaves the hidden
- * projects, after `attempts`, or when `signal` aborts.
+ * projects, after `attempts`, or when `signal` aborts. Resolves to whether it landed on `next`.
  */
 export async function moveOffHiddenProject(
   composer: Pick<PluginComposerApi, "setSelection">,
@@ -45,19 +45,27 @@ export async function moveOffHiddenProject(
   isHidden: (projectId: string) => boolean,
   signal: AbortSignal,
   { attempts = MOVE_ATTEMPTS, retryMs = MOVE_RETRY_MS } = {},
-): Promise<void> {
+): Promise<boolean> {
   for (let attempt = 1; attempt <= attempts; attempt++) {
     // oxlint-disable-next-line no-await-in-loop -- each attempt waits on the one before.
     const { applied } = await applySelection(composer, { projectId: next });
-    if (signal.aborted) return;
     const landed = applied?.projectId;
-    if (landed !== undefined && !isHidden(landed)) return;
+    if (landed === next) return true;
+    if (signal.aborted || (landed !== undefined && !isHidden(landed))) return false;
     if (attempt < attempts) {
       // oxlint-disable-next-line no-await-in-loop -- the retry is paced on purpose.
       await wait(retryMs, signal);
-      if (signal.aborted) return;
+      if (signal.aborted) return false;
     }
   }
+  return false;
+}
+
+interface Trip {
+  from: string;
+  to: string;
+  /** Whether it is being taken back. */
+  returning?: boolean;
 }
 
 /**
@@ -83,8 +91,10 @@ export function useCaptainProjectGuard(): void {
   const answered = query.data?.projectIds;
   const cached = useSyncExternalStore(subscribeHiddenProjectIds, hiddenProjectIds);
   const hidden = answered ?? cached;
-  /** The project left on the cached ids alone, and the one moved to. */
-  const left = useRef<{ from: string; to: string }>(null);
+  /** A move made on the cached ids alone, until it is taken back or stands. */
+  const trip = useRef<Trip>(null);
+  /** The last such move to land. The answer may come first, and only a landed one is taken back. */
+  const [landed, setLanded] = useState<Trip | null>(null);
 
   useEffect(() => {
     if (answered) publishHiddenProjectIds(answered);
@@ -93,19 +103,30 @@ export function useCaptainProjectGuard(): void {
   useEffect(() => {
     if (projectId === null) return;
     const controller = new AbortController();
-    const move = (to: string, off: (id: string) => boolean) => {
-      void moveOffHiddenProject(composer, to, off, controller.signal);
-      return () => controller.abort();
-    };
+    const move = (to: string, off: (id: string) => boolean) =>
+      moveOffHiddenProject(composer, to, off, controller.signal);
+    const stop = () => controller.abort();
     const next = fallbackProjectId(projectId, hidden);
     if (next !== null) {
-      left.current = answered ? null : { from: projectId, to: next };
-      return move(next, (id) => hidden.includes(id));
+      const leaving: Trip | null = answered ? null : { from: projectId, to: next };
+      trip.current = leaving;
+      void move(next, (id) => hidden.includes(id)).then((there) => {
+        if (trip.current === leaving) trip.current = there ? leaving : null;
+        if (there) setLanded(leaving);
+        return there;
+      });
+      return stop;
     }
-    const { from, to } = left.current ?? {};
-    if (from && answered && projectId === to && !hidden.includes(from))
-      return move(from, (id) => id === to);
-    if (answered || projectId !== to) left.current = null;
+    const last = trip.current;
+    const away = last !== null && last === landed && projectId === last.to;
+    if (away && answered && !hidden.includes(last.from)) {
+      last.returning = true;
+      void move(last.from, (id) => id === last.to);
+      return stop;
+    }
+    // The answer agrees with it, it was taken back, or another project was picked since.
+    if ((away && answered) || (projectId === last?.from ? last.returning : projectId !== last?.to))
+      trip.current = null;
     rememberVisibleProject(projectId);
-  }, [composer, projectId, hidden, answered]);
+  }, [composer, projectId, hidden, answered, landed]);
 }

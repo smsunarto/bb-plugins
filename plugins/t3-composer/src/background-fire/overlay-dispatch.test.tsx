@@ -21,7 +21,8 @@ vi.mock("../PromptBoxInternal", () => ({ PromptBoxInternal: () => null }));
 vi.mock("../composer-settings/useSettingKeywords", () => ({ useSettingKeywords: () => {} }));
 vi.mock("../captain-projects/useCaptainProjectGuard", () => ({ useCaptainProjectGuard: () => {} }));
 vi.mock("../machine-picker/machine-data", () => ({
-  usePlacesFailed: () => false,
+  usePlacesFailed: () => null,
+  useCurrentPlaces: () => ({}),
   placesOnHand: () => ({ projects: [], hosts: [] }),
 }));
 

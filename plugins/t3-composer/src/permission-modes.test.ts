@@ -3,6 +3,7 @@ import {
   allowedPermissionModes,
   permissionModeOptions,
   resolvePermissionMode,
+  shownPermissionMode,
 } from "./permission-modes";
 
 const ALL = ["accept-edits", "auto", "full"] as const;
@@ -36,5 +37,21 @@ describe("permission modes", () => {
       ["accept-edits", false],
       ["full", true],
     ]);
+  });
+
+  it.each([
+    // value, ceiling, the provider's modes once read, refused by bb, shown
+    ["full", undefined, undefined, false, null],
+    ["full", undefined, ALL, false, null],
+    ["full", "full", undefined, false, "full"],
+    ["full", "auto", undefined, false, "auto"],
+    ["auto", "accept-edits", undefined, false, "accept-edits"],
+    ["accept-edits", "full", undefined, false, "accept-edits"],
+    ["full", "full", ["accept-edits", "auto"], false, "auto"],
+    ["full", "auto", ["accept-edits", "full"], false, "accept-edits"],
+    ["full", "auto", ALL, true, "full"],
+  ] as const)("shows %s under a ceiling of %s and modes %s, refused %s, as %s", (...row) => {
+    const [value, ceiling, modes, refused, shown] = row;
+    expect(shownPermissionMode(value, { ceiling, modes, refused })).toBe(shown);
   });
 });

@@ -38,7 +38,7 @@ const { providers, permissions, stars } = vi.hoisted(() => ({
   })),
   permissions: {
     provider: { displayName: "Agent", modes: ["auto", "accept-edits", "full"] },
-    ceiling: null,
+    ceiling: "full",
   },
   stars: [
     { providerId: "codex", model: "sol" },
@@ -67,7 +67,7 @@ vi.mock("../machine-picker/machine-data", async (original) => ({
   useCurrentPlaces: () => ({ projects: world.projects, hosts: world.hosts }),
   currentPlaces: () => ({ projects: world.projects, hosts: world.hosts }),
   useHeldPlaces: () => {},
-  usePlacesFailed: () => false,
+  usePlacesFailed: () => null,
   placesOnHand: () => ({ projects: world.projects, hosts: world.hosts }),
 }));
 vi.mock("../starred-models/useStarredModels", () => ({
@@ -83,6 +83,7 @@ vi.mock("../model-picker/catalog", async (original) => ({
   ...(await original<typeof import("../model-picker/catalog")>()),
   useListedProviders: () => providers,
   useCatalogRouting: () => null,
+  knownCeiling: () => permissions.ceiling,
   usePermissionInfo: () => permissions,
 }));
 /** The plugin's pickers and bb's menus, each reduced to the call its row makes. */

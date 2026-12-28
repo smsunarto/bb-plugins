@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // The New thread presets before their settings and lists have loaded, on a phone's page.
-import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, render } from "@testing-library/react";
 import { failedRead, mountUnanswered } from "@bb-plugins/testing/unanswered";
 import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { useContext, useEffect, type ReactNode } from "react";
@@ -8,7 +8,11 @@ import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { stubMatchMedia } from "../../test-setup";
 import { bbWorld } from "../../test/bb-composer";
 import { ComposerHandleProvider, usePickerComposer } from "../composer-handle";
-import { resetMachineDataForTest, useHeldPlaces } from "../machine-picker/machine-data";
+import {
+  resetMachineDataForTest,
+  useHeldPlaces,
+  usePlacesFailed,
+} from "../machine-picker/machine-data";
 import { PopupComposer } from "./overlay";
 import { PagePresets } from "./page-presets";
 
@@ -58,12 +62,12 @@ const composer = {
   scope: { kind: "new-thread" as const, projectId: "p" },
   selection: { projectId: "p" },
 };
-const open = (projects: () => Promise<unknown>) =>
+const open = (projects: () => Promise<unknown>, hosts?: () => Promise<unknown>) =>
   renderSlot(PAGE as never, {}, {
     composer,
     sdk: {
       projects: { list: projects },
-      hosts: { list: async () => bbWorld().hosts },
+      hosts: { list: hosts ?? (async () => bbWorld().hosts) },
       subscribe: () => () => {},
     },
   } as never);
@@ -78,8 +82,10 @@ beforeEach(() => {
   resetMachineDataForTest();
   settings.state = { values: undefined, isLoading: true };
 });
-afterEach(() => {
+afterEach(async () => {
   cleanup();
+  // The reads a test held fail now, before the next one starts afresh.
+  await new Promise((resolve) => setTimeout(resolve, 20));
   vi.unstubAllGlobals();
 });
 
@@ -149,4 +155,63 @@ it("says the projects could not be read, and Retry takes that down", async () =>
   await screen.findByText("Couldn't load your projects.");
   await retry(slot.container);
   expect(await screen.findByRole("button", { name: "Preset two" })).toBeTruthy();
+});
+
+it("offers one Retry when the lists a clicked preset waited for could not be read", async () => {
+  loaded();
+  let fail!: () => void;
+  open(() => new Promise((_, reject) => (fail = () => reject(new Error("BB is offline")))));
+  fireEvent.click(await screen.findByRole("button", { name: "Preset two" }));
+  await act(async () => fail());
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
+  expect((await screen.findByRole("alert")).textContent).toBe("Couldn't load your projects.");
+  expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Dismiss preset error" })).toBeNull();
+});
+
+it("keeps the presets when a refresh fails after Retry has read the lists", async () => {
+  loaded();
+  let answer!: (projects?: unknown) => void;
+  const settle = () => act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
+  open(
+    () =>
+      new Promise((resolve, reject) => {
+        answer = (projects) => (projects ? resolve(projects) : reject(new Error("BB is offline")));
+      }),
+  );
+  fireEvent.click(await screen.findByRole("button", { name: "Preset two" }));
+  await act(async () => answer());
+  fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
+  await settle();
+  await act(async () => answer(bbWorld().projects));
+  await settle();
+  await act(async () => window.dispatchEvent(new Event("focus")));
+  await act(async () => answer());
+  await settle();
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.getByRole("button", { name: "Preset two" })).toBeTruthy();
+});
+
+it("names the machines when they are what could not be read", async () => {
+  loaded();
+  open(
+    async () => bbWorld().projects,
+    () => Promise.reject(new Error("BB is offline")),
+  );
+  expect(await screen.findByText("Couldn't load your machines.")).toBeTruthy();
+});
+
+it("draws nothing again for list reads that leave the failure as it was", async () => {
+  const drawn = vi.fn();
+  function Failure() {
+    usePlacesFailed(false);
+    useEffect(() => drawn());
+    return null;
+  }
+  loaded();
+  render(<Failure />);
+  open(async () => bbWorld().projects);
+  await screen.findByRole("button", { name: "Preset two" });
+  await act(async () => window.dispatchEvent(new Event("focus")));
+  expect(drawn).toHaveBeenCalledTimes(1);
 });

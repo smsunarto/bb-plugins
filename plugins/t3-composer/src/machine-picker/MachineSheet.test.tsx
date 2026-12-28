@@ -3,6 +3,7 @@
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { failedRead, mountUnanswered } from "@bb-plugins/testing/unanswered";
 import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
+import { useState } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { bbWorld } from "../../test/bb-composer";
 import { ComposerHandleProvider } from "../composer-handle";
@@ -15,13 +16,16 @@ vi.mock("@get-bb/plugin-sdk/app", async (original) => ({
   experimental_machineIconName: () => "Monitor",
 }));
 
-const SHEET = {
-  component: () => (
+function Sheet() {
+  const [open, setOpen] = useState(true);
+  return (
     <ComposerHandleProvider>
-      <MachineSheetContent open titleId="title" onDone={() => {}} onMoreOptions={() => {}} />
+      <button onClick={() => setOpen(!open)}>Open or close</button>
+      <MachineSheetContent open={open} titleId="title" onDone={() => {}} onMoreOptions={() => {}} />
     </ComposerHandleProvider>
-  ),
-};
+  );
+}
+const SHEET = { component: Sheet };
 const composer = {
   scope: { kind: "new-thread" as const, projectId: "proj_code" },
   selection: { projectId: "proj_code", ...placementSelection("host_pc", "project-checkout") },
@@ -90,7 +94,7 @@ it("applies only the last of two machines tapped before the environments load", 
   await act(async () => waiting.reverse().forEach((answer) => answer()));
   await wait();
   const hosts = slot.inspection.composer.selections.map((selection) => selection.environment);
-  expect(JSON.stringify(hosts)).not.toContain("host_mac");
+  expect(hosts).toEqual([placementSelection("host_pc", "project-checkout").environment]);
 });
 
 it("says why a tapped machine could not be applied", async () => {
@@ -158,4 +162,20 @@ it("says so with Retry when bb never finishes a check", async () => {
   await wait();
   expect(screen.queryByRole("alert")).toBeNull();
   expect(shimmers(slot)).toBe(1);
+});
+
+it("does not time a check while it is closed", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const world = bbWorld();
+  const [checkout] = world.providers;
+  open(
+    sdk({ listProviders: async () => [{ ...checkout, machineAvailability: { host_pc: null } }] }),
+  );
+  await screen.findByRole("button", { name: /^project-checkout/ });
+  fireEvent.click(screen.getByText("Open or close"));
+  await act(async () => vi.advanceTimersByTimeAsync(11_000));
+  expect(screen.queryByRole("alert")).toBeNull();
+  fireEvent.click(screen.getByText("Open or close"));
+  await wait();
+  expect(screen.queryByRole("alert")).toBeNull();
 });

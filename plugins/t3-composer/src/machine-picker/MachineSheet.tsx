@@ -120,7 +120,7 @@ export function MachineSheetContent(props: {
 
   const view = sheetView(data, viewedHostId);
   const { hosts, viewedHost, choices, choicesFor, loading } = view;
-  const unchecked = useOverdue(view.checking);
+  const unchecked = useOverdue(props.open ? view.checking : null);
   const failure =
     view.failure ?? (unchecked ? "BB couldn't check every environment on this machine." : null);
 
@@ -244,7 +244,7 @@ function LoadFailure(props: { failure: string | null; projectId: string | undefi
   return (
     <div
       role="alert"
-      className="mx-3 mb-1 flex items-center justify-between gap-3 text-sm text-muted-foreground"
+      className="mx-3 my-1.5 flex items-center justify-between gap-3 text-sm text-muted-foreground"
     >
       <span className="min-w-0">{failure}</span>
       <Button

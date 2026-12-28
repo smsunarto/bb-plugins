@@ -265,10 +265,14 @@ function currentList<T>(key: string): T | undefined {
 
 const ignoreChanges = () => () => {};
 
-/** Whether a list the presets need could not be read and none is on hand. */
-export function usePlacesFailed() {
-  useSyncExternalStore(subscribe, () => version);
-  return lists().some((list) => list.error && !list.value) && !lists().some((list) => list.loading);
+/** The list that could not be read with none on hand, or with one on hand too if `current` is needed. */
+export function usePlacesFailed(current: boolean): "projects" | "machines" | null {
+  return useSyncExternalStore(subscribe, () => {
+    const [projects, hosts] = lists();
+    if (projects.loading || hosts.loading) return null;
+    const failed = (list: Resource<unknown>) => list.error && (current || !list.value);
+    return failed(projects) ? "projects" : failed(hosts) ? "machines" : null;
+  });
 }
 
 const lists = () => [cache.get("projects") ?? EMPTY, cache.get("hosts") ?? EMPTY] as const;

@@ -64,7 +64,8 @@ let ready = true;
 let publishPlaces: () => void;
 const apply = vi.fn(async (s: ComposerSelection) => s);
 vi.mock("../machine-picker/machine-data", () => ({
-  usePlacesFailed: () => false,
+  usePlacesFailed: () => null,
+  useCurrentPlaces: () => ({}),
   placesOnHand: () => (ready ? places : null),
   readPlaces: () => new Promise((resolve) => (publishPlaces = () => resolve(places))),
 }));

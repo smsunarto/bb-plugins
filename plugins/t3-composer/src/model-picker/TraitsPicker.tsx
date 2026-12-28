@@ -273,7 +273,10 @@ function useAgentSwitch(
   const key = `${props.switchKey}|${label ?? ""}`;
   const [known, setKnown] = useState<KnownSwitch | undefined>(() => knownSwitches.get(key));
   const [pending, setPending] = useState(false);
-  const [failed, setFailed] = useState(false);
+  // The composer and model whose read failed while this panel was open.
+  const [failed, setFailed] = useState<string | null>(null);
+  // Whether the message on show came from a read, so only a read takes it down again.
+  const readFailed = useRef(false);
   const [host, setHost] = useState<HTMLElement | null>(null);
   // A drive in flight keeps BB's picker mounted until it has closed it.
   const [driving, setDriving] = useState(0);
@@ -286,7 +289,10 @@ function useAgentSwitch(
   const reportError = useEffectEvent((error: unknown) => {
     if (!isAbort(error)) props.onError(error instanceof Error ? error.message : String(error));
   });
-  const clearError = useEffectEvent(() => props.onError(null));
+  const clearReadError = useEffectEvent(() => {
+    if (readFailed.current) props.onError(null);
+    readFailed.current = false;
+  });
   const later = useEffectEvent((ms: number) =>
     window.setTimeout(() => setRecheck((count) => count + 1), ms),
   );
@@ -302,6 +308,7 @@ function useAgentSwitch(
   useEffect(() => {
     currentKey.current = key;
     setKnown(knownSwitches.get(key));
+    setFailed(null);
     return () => press.current?.abort(new DOMException("The model changed.", "AbortError"));
   }, [key]);
 
@@ -310,13 +317,13 @@ function useAgentSwitch(
     if (!open || !label || !host || isFresh(knownSwitches.get(key))) return;
     const controller = new AbortController();
     let retry: number | undefined;
-    setFailed(false);
+    setFailed(null);
     setDriving((count) => count + 1);
     import("./bb-picker-driver")
       .then((driver) => driver.readBbSwitch(host, label, controller.signal))
       .then((on) => {
         settle(key, on, true);
-        clearError();
+        clearReadError();
         return on;
       })
       .catch((error: unknown) => {
@@ -326,7 +333,8 @@ function useAgentSwitch(
           retried.current = true;
           retry = later(RETRY_AFTER_MS);
         } else if (!controller.signal.aborted) {
-          setFailed(true);
+          setFailed(key);
+          readFailed.current = true;
           reportError(error);
         }
       })
@@ -342,6 +350,7 @@ function useAgentSwitch(
   useEffect(() => {
     retried.current = false;
     if (open) return;
+    setFailed(null);
     press.current?.abort(new DOMException("The panel closed.", "AbortError"));
   }, [open]);
 
@@ -369,6 +378,7 @@ function useAgentSwitch(
           // The press may or may not have landed; read again on the next look.
           if (cached) settle(forKey, cached.on, false);
           if (!isAbort(error)) {
+            readFailed.current = false;
             props.onError(error instanceof Error ? error.message : String(error));
           }
         }
@@ -385,8 +395,11 @@ function useAgentSwitch(
     /** Hidden where BB's picker does not offer the switch, until it is read again. */
     missing,
     on: label && typeof known?.on === "boolean" ? known.on : null,
-    failed,
-    retry: () => setRecheck((count) => count + 1),
+    failed: failed === key,
+    retry: () => {
+      props.onError(null);
+      setRecheck((count) => count + 1);
+    },
     pending,
     mounted: (open && label !== null) || driving > 0,
     attachHost: setHost,

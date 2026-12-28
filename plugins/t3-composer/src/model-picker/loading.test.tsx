@@ -3,6 +3,7 @@
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { failedRead, mountUnanswered } from "@bb-plugins/testing/unanswered";
 import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
+import { Profiler } from "react";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { ComposerHandleProvider, usePickerComposer } from "../composer-handle";
 import { starKey } from "../starred-models/contract";
@@ -65,6 +66,7 @@ function machine(...held: string[]) {
 }
 
 let picks: string[];
+let renders = 0;
 const PICKER = { component: Picker };
 function Picker() {
   return (
@@ -78,13 +80,15 @@ function Content() {
   return (
     <>
       <button onClick={catalog.loadAll}>Load all</button>
-      <ModelPickerContent
-        catalog={catalog}
-        providerId="claude"
-        model="Opus"
-        sheet={false}
-        onSelect={(_, model) => picks.push(model)}
-      />
+      <Profiler id="picker" onRender={() => (renders += 1)}>
+        <ModelPickerContent
+          catalog={catalog}
+          providerId="claude"
+          model="Opus"
+          sheet={false}
+          onSelect={(_, model) => picks.push(model)}
+        />
+      </Profiler>
     </>
   );
 }
@@ -96,9 +100,9 @@ const starred = (...models: [string, string][]) => ({
   starredModels: () => ({ models: models.map(([providerId, model]) => ({ providerId, model })) }),
 });
 
-async function open(host: ReturnType<typeof machine>, rpc: object) {
+async function open(host: ReturnType<typeof machine>, rpc: object, projectId = "p") {
   const slot = renderSlot(PICKER as never, {}, {
-    composer,
+    composer: { ...composer, selection: { ...composer.selection, projectId } },
     rpc,
     sdk: { providers: { models: host.read }, subscribe: host.subscribe },
   } as never);
@@ -126,7 +130,11 @@ beforeEach(() => {
   forgetCatalogs();
   resetStarredModelsForTest();
 });
-afterEach(cleanup);
+afterEach(async () => {
+  cleanup();
+  // The reads a test held fail now, before the next one starts afresh.
+  await new Promise((resolve) => setTimeout(resolve, 20));
+});
 
 it("claims nothing before its reads answer, and holds a full list's height", async () => {
   const slot = await mountUnanswered(renderSlot, PICKER, {}, { composer });
@@ -198,21 +206,56 @@ it("adds late rows after the ones on show, under the same highlight and jump key
 
 it("picks no other model when the highlighted one leaves", async () => {
   const host = machine();
-  await open(host, starred(["codex", "Luna"], ["claude", "Opus"]));
-  fireEvent.keyDown(search(), { key: "ArrowDown" });
-  expect(rows()[1]).toContain("Luna");
+  await open(host, starred(["codex", "Luna"], ["devin", "Swift"]));
+  expect(rows()[0]).toContain("Luna");
   const [codex] = PROVIDERS.splice(0, 1);
   try {
     await host.configChanged();
     await waitFor(() => expect(rows()).toHaveLength(1));
     fireEvent.keyDown(search(), { key: "Enter" });
-    fireEvent.keyDown(window, { key: "2", ctrlKey: true });
-    expect(picks).toEqual([]);
     fireEvent.keyDown(window, { key: "1", ctrlKey: true });
-    expect(picks).toEqual(["Opus"]);
+    expect(picks).toEqual([]);
+    fireEvent.keyDown(window, { key: "2", ctrlKey: true });
+    expect(picks).toEqual(["Swift"]);
   } finally {
     PROVIDERS.unshift(codex!);
   }
+});
+
+it("holds a row for a favorite no listed provider has, while the machine is read again", async () => {
+  const host = machine();
+  await open(host, starred(["other", "Ghost"]));
+  host.held.push("claude");
+  await host.configChanged();
+  expect(rows()).toHaveLength(0);
+  expect(shimmers()).toBe(2);
+});
+
+it("shows no other machine's models while a list that failed here is retried", async () => {
+  await open(machine(), starred());
+  cleanup();
+  const host = machine("codex");
+  await open(host, starred(), "another");
+  fireEvent.click(screen.getByRole("button", { name: "Codex" }));
+  expect(rows()).toHaveLength(2);
+  await host.release("codex", false);
+  expect(rows()).toHaveLength(0);
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  await act(async () => {});
+  expect(rows()).toHaveLength(0);
+  expect(shimmers()).toBeGreaterThan(0);
+});
+
+it("draws nothing again for a pointer moving over the highlighted row", async () => {
+  await open(machine(), starred());
+  const second = screen.getAllByRole("option")[1]!;
+  fireEvent.pointerMove(second);
+  // React may still render once before it sees that nothing changed.
+  fireEvent.pointerMove(second);
+  const before = renders;
+  fireEvent.pointerMove(second);
+  fireEvent.pointerMove(second);
+  expect(renders).toBe(before);
 });
 
 it("keeps the rail and rows on show, unpickable, while the machine's list is read again", async () => {

@@ -77,10 +77,10 @@ async function applyAround(
     await assertOffered(picked, wanted.projectId, hostId, request);
   if (hand.asked !== request.asked) return null;
   // bb refuses another project while an attachment uploads.
-  const missedIn = (applied: ComposerSelection, error: string | null = null) =>
+  const missedIn = (applied: ComposerSelection) =>
     !wanted.projectId || wanted.projectId === applied.projectId
       ? lostPick(picked, start.selection, applied, request)
-      : (error ?? refusedSettingMessage(wanted, applied));
+      : refusedSettingMessage(wanted, applied);
   const switches = wanted.projectId !== undefined && wanted.projectId !== current.projectId;
   if (switches) onProjectChange({ ...current, ...wanted });
   const { applied, error } = await applyAndSave(

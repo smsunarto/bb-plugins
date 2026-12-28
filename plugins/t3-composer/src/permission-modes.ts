@@ -77,6 +77,25 @@ export function resolvePermissionMode(
   return candidates[0] ?? "auto";
 }
 
+/**
+ * The mode to show for the composer's `value`: the one it will settle to, as far as is known, so
+ * never more than will be used. `modes` is undefined until the provider's have been read, and
+ * `refused` says BB would not lower the value, which is then what is really on. Null while the
+ * machine's ceiling is unknown.
+ */
+export function shownPermissionMode(
+  value: PermissionMode,
+  known: {
+    ceiling: PermissionMode | undefined;
+    modes: readonly PermissionMode[] | undefined;
+    refused: boolean;
+  },
+): PermissionMode | null {
+  if (known.refused) return value;
+  const modes = known.modes ?? OPTIONS.map((option) => option.value);
+  return known.ceiling ? resolvePermissionMode(value, modes, known.ceiling) : null;
+}
+
 /** The provider's modes in BB's order, those above the ceiling disabled. */
 export function permissionModeOptions(
   modes: readonly PermissionMode[],

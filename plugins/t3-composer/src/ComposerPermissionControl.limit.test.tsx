@@ -268,6 +268,58 @@ describe("ComposerPermissionControl's machine limit", () => {
     await releaseHeld();
   });
 
+  it("never shows more than a machine that answered before allows a provider it is now asked for", async () => {
+    server.limits.set("mac", "auto");
+    openThread(null);
+    renderControl();
+    await waitFor(() => expect((trigger() as HTMLButtonElement).disabled).toBe(false));
+    server.held = [];
+    act(() => {
+      bb.composer = {
+        ...bb.composer!,
+        selection: { ...bb.composer!.selection, providerId: "codex", permissionMode: "full" },
+      } as never;
+      for (const listener of bb.listeners) listener();
+    });
+    await waitFor(() => expect(server.held).toHaveLength(1));
+    expect(trigger().textContent).toContain("Approve for me");
+    await releaseHeld();
+  });
+
+  it("shows the mode a new thread settles to before BB has applied it", async () => {
+    server.limits.set("mac", "auto");
+    openThread(null);
+    act(() => {
+      bb.mode = "full";
+      publish();
+    });
+    bb.hold = { release: () => {} };
+    const view = renderControl();
+    const shown: string[] = [];
+    const watch = new MutationObserver(() => shown.push(view.container.textContent ?? ""));
+    watch.observe(view.container, { childList: true, subtree: true, characterData: true });
+    await waitFor(() => expect(bb.calls).toHaveLength(1));
+    await settle();
+    expect(bb.mode).toBe("full");
+    expect(trigger().textContent).toContain("Approve for me");
+    expect(shown.join()).not.toContain("Full Access");
+    watch.disconnect();
+    await act(async () => bb.hold?.release());
+  });
+
+  it("shows what is really on when BB refuses to lower it", async () => {
+    server.limits.set("mac", "auto");
+    bb.refuses.add("auto");
+    openThread(null);
+    act(() => {
+      bb.mode = "full";
+      publish();
+    });
+    renderControl();
+    await waitFor(() => expect(trigger().textContent).toContain("Full Access"));
+    expect(bb.calls).toHaveLength(1);
+  });
+
   it("hands a new thread's mode back to BB's own control once the read has failed", async () => {
     server.failNext = 1;
     openThread(null);

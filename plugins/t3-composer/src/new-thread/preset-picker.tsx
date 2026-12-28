@@ -21,7 +21,12 @@ import { noHandPicks, takePicks, type HandPicks } from "./pick-by-hand";
 import type { PopupPicks } from "./saved-picks";
 import { watchPicks } from "./watch-picks";
 import { PopupComposer, type TrackSelection } from "./overlay";
-import { placesOnHand, readPlaces, usePlacesFailed } from "../machine-picker/machine-data";
+import {
+  placesOnHand,
+  readPlaces,
+  useCurrentPlaces,
+  usePlacesFailed,
+} from "../machine-picker/machine-data";
 import { chosenPreset, presetSelection, presetSetting, readPresets, type Preset } from "./presets";
 
 export function usePresetPicker(
@@ -32,7 +37,12 @@ export function usePresetPicker(
   closeSheet?: () => void,
 ) {
   const sdk = useSdk();
-  const placesFailed = usePlacesFailed();
+  // Set by a preset that could not do with the lists on hand.
+  const [needsCurrent, setNeedsCurrent] = useState(false);
+  const placesFailed = usePlacesFailed(needsCurrent);
+  // Once both lists are read, a later failure leaves them usable.
+  const current = useCurrentPlaces(needsCurrent);
+  if (needsCurrent && current.projects && current.hosts) setNeedsCurrent(false);
   const { values, isLoading } = useSettings();
   const raw = values?.[presetSetting];
   const known = values !== undefined;
@@ -79,6 +89,7 @@ export function usePresetPicker(
     if (!handle || disabled) return;
     const turn = ++latest.current;
     setError(null);
+    setNeedsCurrent(false);
     // A preset clicked since is the one to apply.
     const stale = () => turn !== latest.current || composer?.current !== handle;
     // The lists on hand will do while they are read again, unless one lacks the preset's place.
@@ -90,8 +101,8 @@ export function usePresetPicker(
       const project = idle.then(() => handle.selection?.projectId);
       try {
         places = await readPlaces(sdk);
-      } catch (reason) {
-        return stale() || setError((reason as Error).message);
+      } catch {
+        return stale() || setNeedsCurrent(true);
       }
       // A project chosen by hand while the lists loaded is the later pick.
       if ((await project) !== handle.selection?.projectId) return;
@@ -130,7 +141,7 @@ export function usePresetPicker(
     ? { text: error, action: "Dismiss preset error", icon: "X" as const, act: () => setError(null) }
     : placesFailed
       ? {
-          text: "Couldn't load your projects.",
+          text: `Couldn't load your ${placesFailed}.`,
           action: "Retry",
           icon: "RefreshCw" as const,
           act: retry,
