@@ -508,12 +508,19 @@ describe("Captains", () => {
       threads: [thread("a"), captain("thr_one")],
       sdk: { plugins: { list: async () => starting } },
     });
-    for (let second = 0; second < 40; second++) {
-      await act(async () => jest.advanceTimersByTime(1_000));
-    }
+    const wait = async (seconds: number) => {
+      for (let second = 0; second < seconds; second++) {
+        await act(async () => jest.advanceTimersByTime(1_000));
+      }
+    };
+    await wait(40);
     assert.deepEqual(rows(slot), ["a"]);
     assert.equal(shimmers(slot.getByRole("region", { name: "Captains" })), 1);
     assert.ok(slot.queryByText(/Couldn’t load/) === null);
+    // One that never starts stops shimmering in the end.
+    await wait(80);
+    assert.ok(slot.getByText("Couldn’t load Captains."));
+    assert.equal(shimmers(slot.container), 0);
   });
 
   it("names Captains, and stops waiting, when bb's plugin list keeps failing", async () => {
@@ -563,9 +570,8 @@ describe("rows that wait on their own", () => {
     assert.ok(slot.queryByLabelText("On local") === null);
   });
 
-  it("keeps the machine's column until the main machine is known", async () => {
-    const config = deferred<{ primaryHostId: string }>();
-    const host = on("other");
+  const family = (hostId: string, config: () => Promise<unknown>) => {
+    const host = on(hostId);
     const slot = mount({
       threads: [
         captainOf("two"),
@@ -574,18 +580,40 @@ describe("rows that wait on their own", () => {
         thread("c"),
         thread("d", { projectId: "three" }),
       ],
-      sdk: { system: { config: () => config.promise } },
+      sdk: { system: { config } },
     });
-    await loaded(slot);
     const columns = () =>
       slot.container
         .querySelector('[data-gtd-row="parent"] [data-gtd-columns]')
         ?.getAttribute("data-gtd-columns");
-    // Projects are grouped, so this one's rows carry the column by themselves.
-    assert.equal(columns(), "shared");
+    return { slot, columns };
+  };
+
+  // Projects are grouped, so a remote family's rows carry the globe's column themselves.
+  it.each([
+    ["local", "shelf"],
+    ["other", "shared"],
+  ])("draws a family on the %s machine in its final columns at once", async (host, columns) => {
+    const config = deferred<{ primaryHostId: string }>();
+    const first = family(host, () => config.promise);
+    await pause(50);
+    assert.deepEqual(rows(first.slot), []);
+    assert.ok(shimmers(first.slot.container) > 0);
     await act(async () => config.resolve({ primaryHostId: "local" }));
-    assert.ok(slot.getAllByLabelText("On other").length > 0);
+    await loaded(first.slot);
+    assert.equal(first.columns(), columns);
+    cleanup();
+    // The next load has this browser's copy, so it waits for nothing.
+    const next = family(host, held);
+    await loaded(next.slot);
+    assert.equal(next.columns(), columns);
+  });
+
+  it("keeps the globe's column while the main machine can't be read", async () => {
+    const { slot, columns } = family("other", fails);
+    await loaded(slot);
     assert.equal(columns(), "shared");
+    assert.ok(slot.getByText("Couldn’t load the main machine."));
   });
 
   it("lists a settled thread whose parent never could be read", async () => {
@@ -635,7 +663,7 @@ describe("New Captain's projects", () => {
 
   it("shimmer while they load, then tick the project the person is in", async () => {
     const { update } = await render("loading");
-    assert.equal(shimmers(screen.getByRole("dialog")), 4);
+    assert.equal(shimmers(screen.getByRole("dialog")), 2);
     assert.ok(screen.queryByText(/No bb projects/) === null);
     update("ready", [
       { id: "one", name: "One" },

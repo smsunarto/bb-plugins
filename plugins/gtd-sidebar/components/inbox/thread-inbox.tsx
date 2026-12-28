@@ -133,7 +133,7 @@ import { useAutomationThreadIds } from "../../hooks/use-automation-threads";
 import { useListGate, type ListGate, type ListRead } from "../../hooks/use-list-gate";
 import { useSidebarSettings } from "../../hooks/use-sidebar-settings";
 import { repoChoices } from "../../lib/new-captain";
-import { MachineAppearanceProvider, useRemoteMachine } from "./machine-appearance";
+import { MachineAppearanceProvider, useLocalMachine, useRemoteMachine } from "./machine-appearance";
 import { RenameProvider } from "./inline-rename";
 import {
   CompactViewportOverrideProvider,
@@ -320,6 +320,7 @@ function InboxList({
     undecided,
   );
   const archive = sidebar.experimental_archived;
+  const localMachine = useLocalMachine(settingValues?.localMachineId, settingValues !== undefined);
   const reads: ListRead[] = [
     lifecycle.read,
     workerActivity.read,
@@ -334,6 +335,7 @@ function InboxList({
       retry: () => archive?.fetchNextPage(),
     },
     captainRead,
+    localMachine.read,
   ];
   const gate = useListGate(reads);
   useSidebarRefresh(refetchCaptain, workerActivity.refresh);
@@ -767,8 +769,7 @@ function InboxList({
 
   return (
     <MachineAppearanceProvider
-      localMachineId={settingValues?.localMachineId}
-      settingsKnown={settingValues !== undefined}
+      localMachineId={localMachine.id}
       knownMachines={sidebar.experimental_hosts}
     >
       {pendingActions.runners}

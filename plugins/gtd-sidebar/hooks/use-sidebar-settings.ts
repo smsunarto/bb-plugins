@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect } from "react";
 import { useRealtimeConnectionState, useSdk, useSettings } from "@get-bb/plugin-sdk/app";
 import { useStore } from "zustand";
 import { createStore } from "zustand/vanilla";
 import { z } from "zod";
-import { savedAnswer, saveAnswer } from "../lib/saved-answer";
+import { saveAnswer, useSavedAnswer } from "../lib/saved-answer";
 import type { ListRead } from "./use-list-gate";
 
 type SettingValues = NonNullable<ReturnType<typeof useSettings>["values"]>;
@@ -24,7 +24,7 @@ export function useSidebarSettings() {
   const connected = useRealtimeConnectionState() === "connected";
   const sdk = useSdk();
   const again = useStore(retried);
-  const [saved] = useState(() => savedAnswer(SAVED, z.record(z.string(), z.any())));
+  const saved = useSavedAnswer(SAVED, z.record(z.string(), z.any()));
   const values = live ?? again.values;
   useEffect(() => {
     if (values !== undefined) saveAnswer(SAVED, values);

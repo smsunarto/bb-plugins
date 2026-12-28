@@ -5,8 +5,8 @@
 // from first paint, unioned with Captain's `captains` RPC ids when that answer
 // exists (the RPC only adds, never removes). Availability gates only the New
 // Captain navigation row and Captain RPCs, via one per-SDK cached read raced
-// against `AbortSignal.timeout` and refreshed on `plugins-changed` and real
-// realtime reconnects.
+// against a timeout and refreshed on `plugins-changed` and real realtime
+// reconnects.
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import {
   experimental_useRpcKeyedQuery as useRpcKeyedQuery,
@@ -16,7 +16,7 @@ import {
 } from "@get-bb/plugin-sdk/app";
 import { z } from "zod";
 import { CAPTAIN_PLUGIN_ID, captainContract, threadId } from "../lib/captain-contract";
-import { savedAnswer, saveAnswer } from "../lib/saved-answer";
+import { savedAnswer, saveAnswer, useSavedAnswer } from "../lib/saved-answer";
 import { confirmNeedsYou, shelvedCaptainIds } from "../lib/project-groups";
 import { readState, type ListRead } from "./use-list-gate";
 import { useRetained } from "./use-retained";
@@ -31,6 +31,8 @@ const SERVING = new Set(["running", "degraded"]);
 const AVAILABILITY_TIMEOUT_MS = 5_000;
 /** Failed tries at bb's plugin list before the sidebar stops showing it as loading. */
 const AVAILABILITY_TRIES = 4;
+/** The same for a plugin bb keeps calling "starting": about a minute and a half. */
+const STARTING_TRIES = 8;
 /**
  * The last `hiddenCaptains` answer and each hidden Captain's last confirmed
  * Needs you count, kept in this browser. Hidden Captains draw in the Shelved
@@ -55,7 +57,7 @@ const CAPTAIN_ROW = "captain-row";
 interface SidebarPlugins {
   captain?: boolean;
   sourceControl?: boolean;
-  /** bb's list went unanswered `AVAILABILITY_TRIES` times. Tries go on. */
+  /** The tries above ran out without an answer. Tries go on. */
   failed: boolean;
 }
 
@@ -93,12 +95,7 @@ function getAvailabilityCache(sdk: ReturnType<typeof useSdk>): CaptainAvailabili
 
 /** Rejects once `ms` pass without an answer; bb's client can hang on a dead connection. */
 const raceWithTimeout = <T>(promise: Promise<T>, ms: number): Promise<T> =>
-  Promise.race([
-    promise,
-    new Promise<never>((_resolve, reject) => {
-      AbortSignal.timeout(ms).addEventListener("abort", reject);
-    }),
-  ]);
+  Promise.race([promise, new Promise<never>((_resolve, reject) => setTimeout(reject, ms))]);
 
 /**
  * Reads bb's plugin list. A failed read, or one that finds a plugin still
@@ -142,7 +139,7 @@ function refreshAvailability(
       const available = {
         captain,
         sourceControl,
-        failed: !next && cache.tries >= AVAILABILITY_TRIES,
+        failed: cache.tries >= (next ? STARTING_TRIES : AVAILABILITY_TRIES),
       };
       if (JSON.stringify(available) !== JSON.stringify(last)) {
         cache.available = available;
@@ -287,7 +284,7 @@ export function useCaptainRoster(threads: readonly PluginSidebarThread[]): Capta
     input: NO_INPUT,
     enabled: available,
   });
-  const [cached] = useState(() => savedAnswer(HIDDEN, hiddenCopy));
+  const cached = useSavedAnswer(HIDDEN, hiddenCopy);
   // The last answer holds while Captain is away, such as during a reload.
   const answeredHidden = useRetained(hidden.data?.ids.join(","));
   const joinedHidden = answeredHidden ?? cached?.ids.join(",") ?? "";

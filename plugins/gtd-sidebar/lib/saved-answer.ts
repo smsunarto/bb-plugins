@@ -1,9 +1,11 @@
+import { useState } from "react";
 import type { z } from "zod";
 
 /**
  * This browser's copy of a read's last answer, so the sidebar opens on what it
- * last showed while the read runs. Entries name bb's own ids, which another
- * server's threads do not match. Never act on a copy: it may be out of date.
+ * last showed while the read runs. bb Desktop and mobile load each server from
+ * its own origin, so servers never share a copy. Never act on a copy: it may be
+ * out of date.
  */
 const PREFIX = "gtd-sidebar:";
 
@@ -14,6 +16,10 @@ export function savedAnswer<T>(name: string, schema: z.ZodType<T>): T | undefine
     return undefined;
   }
 }
+
+/** The copy as it was when the component mounted. */
+export const useSavedAnswer = <T>(name: string, schema: z.ZodType<T>): T | undefined =>
+  useState(() => savedAnswer(name, schema))[0];
 
 export function saveAnswer(name: string, answer: unknown): void {
   try {

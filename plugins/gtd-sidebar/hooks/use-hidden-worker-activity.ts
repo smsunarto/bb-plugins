@@ -6,7 +6,7 @@ import {
   type PluginSidebarThread,
 } from "@get-bb/plugin-sdk/app";
 import { z } from "zod";
-import { savedAnswer, saveAnswer } from "../lib/saved-answer";
+import { saveAnswer, useSavedAnswer } from "../lib/saved-answer";
 import type { ListRead } from "./use-list-gate";
 
 type WorkerList = Awaited<ReturnType<PluginBrowserBbSdk["threads"]["list"]>>;
@@ -86,7 +86,7 @@ export function useHiddenWorkerActivity(
   const refreshRef = useRef<(() => void) | null>(null);
   const refreshNowRef = useRef<(() => unknown) | null>(null);
   const previousConnection = useRef(connection);
-  const [saved] = useState(() => savedAnswer(SAVED, z.array(z.tuple([z.string(), z.number()]))));
+  const saved = useSavedAnswer(SAVED, z.array(z.tuple([z.string(), z.number()])));
   const [counts, setCounts] = useState<ReadonlyMap<string, number>>(() => new Map(saved));
   const [state, setState] = useState<ListRead["state"]>("loading");
 

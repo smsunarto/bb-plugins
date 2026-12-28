@@ -2,20 +2,19 @@ import { CompactButton } from "@bb-plugins/ui/button";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { cn } from "@bb-plugins/ui/utils";
 
+/** As tall as a menu row, on a phone too. */
+const LINE = "flex h-8 items-center max-md:h-11 pointer-coarse:h-11";
+
 /** The place of something still loading, still under reduced motion. */
 export function Shimmer({ className }: { className: string }) {
   return <Skeleton className={cn("motion-reduce:animate-none", className)} />;
 }
 
-/** Two menu rows' worth of space while a menu's choices load. */
+/** Two rows' worth of space while a menu's or a form's choices load. */
 export function MenuShimmer({ inset = "px-2" }: { inset?: string }) {
-  return ["w-28", "w-20"].map((width) => (
-    <div
-      key={width}
-      aria-hidden
-      className={cn("flex h-8 items-center max-md:h-11 pointer-coarse:h-11", inset)}
-    >
-      <Shimmer className={cn("h-3", width)} />
+  return ["h-3 w-28", "h-3 w-20"].map((size) => (
+    <div key={size} aria-hidden className={cn(LINE, inset)}>
+      <Shimmer className={size} />
     </div>
   ));
 }
@@ -35,7 +34,7 @@ export function FailedRead({
     <div
       // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- polite live region
       role="status"
-      className="flex h-8 items-center gap-2 px-2 text-xs text-muted-foreground max-md:h-11 pointer-coarse:h-11"
+      className={cn(LINE, "gap-2 px-2 text-xs text-muted-foreground")}
     >
       {retrying ? (
         <Shimmer className="h-3 w-3/4" />

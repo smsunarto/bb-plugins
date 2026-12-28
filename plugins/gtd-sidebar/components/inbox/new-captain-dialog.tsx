@@ -19,7 +19,7 @@ import { EmptyState } from "@bb-plugins/ui/empty-state";
 import { Field, FieldError, FieldLabel, FieldLegend, FieldSet } from "@bb-plugins/ui/field";
 import { Input } from "@bb-plugins/ui/input";
 import { cn } from "@bb-plugins/ui/utils";
-import { FailedRead, Shimmer } from "../shimmer";
+import { FailedRead, MenuShimmer } from "../shimmer";
 import { CAPTAIN_PLUGIN_ID, captainContract } from "../../lib/captain-contract";
 import { newCaptainProblems, type RepoChoice } from "../../lib/new-captain";
 
@@ -169,14 +169,7 @@ export function NewCaptainForm({
         {attempt > 0 ? <ProjectsReader key={attempt} /> : null}
         {reposStatus === "loading" ? (
           <div className="flex flex-col rounded-md border">
-            {[0, 1, 2, 3].map((row) => (
-              <div
-                key={row}
-                className="flex min-h-9 items-center border-t px-3 first:border-t-0 pointer-coarse:min-h-11"
-              >
-                <Shimmer className="h-3 w-1/2" />
-              </div>
-            ))}
+            <MenuShimmer inset="h-9 border-t px-3 first:border-t-0" />
           </div>
         ) : reposStatus === "error" ? (
           <FailedRead name="projects" onRetry={retry} />

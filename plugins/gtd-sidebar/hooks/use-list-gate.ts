@@ -5,7 +5,7 @@ import {
   useRealtimeConnectionState,
 } from "@get-bb/plugin-sdk/app";
 import { gtdSidebarRpcContract } from "../lib/rpc-contract";
-import { savedAnswer, saveAnswer } from "../lib/saved-answer";
+import { saveAnswer, useSavedAnswer } from "../lib/saved-answer";
 import { useCommittedEvent } from "./use-committed-event";
 
 /** How long a connected read may go unanswered before it counts as failed. */
@@ -59,8 +59,9 @@ export function useListRead<Method extends PlainRead>(
     enabled,
   });
   type Answer = NonNullable<typeof live>;
-  const [copy] = useState(() =>
-    savedAnswer(method, gtdSidebarRpcContract[method].output as unknown as z.ZodType<Answer>),
+  const copy = useSavedAnswer(
+    method,
+    gtdSidebarRpcContract[method].output as unknown as z.ZodType<Answer>,
   );
   useEffect(() => {
     if (live !== undefined) saveAnswer(method, live);
