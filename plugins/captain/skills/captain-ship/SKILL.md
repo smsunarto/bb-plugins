@@ -47,6 +47,8 @@ Any new head needs re-verification and a new ship ask, whatever made it: a fix, 
 1. Have the implementer produce the new head, and re-verify it with the task's Review thread.
 2. Open the new ask with `bb captain verdict <task> review passed --head <new sha> --report <token> --ship`. That call supersedes the open ask for the old head.
 
+**If only the base moved while Review ran:** the head is not new, so `verdict` refuses until you follow “When the base moves in a final round” in `captain-review-loop`, or step 4 of “Send one follow-up” there for any other round.
+
 The old Ship answer never covers a new head. Open ship asks only through `verdict --report <token> --ship`, so each ask records its head and classified ship path. `--reason` is optional context; `verdict --report <token> --ship` classifies the ship path from that Drive file, `gh repo view`, the brief's `Remote:` line, and open PRs rather than free text.
 
 ### Shipping by PR

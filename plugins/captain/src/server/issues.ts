@@ -134,11 +134,18 @@ function join(
   });
 }
 
-const toFieldValue = ({ field: key, value, head, writtenAt }: IssueVerdict): TaskFieldValue => ({
+const toFieldValue = ({
+  field: key,
+  value,
+  head,
+  writtenAt,
+  recordedAt,
+}: IssueVerdict): TaskFieldValue => ({
   key,
   value,
   head,
   writtenAt,
+  ...(recordedAt === undefined ? {} : { recordedAt }),
 });
 
 export function liveStatusFromThread(thread: {

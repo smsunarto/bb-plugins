@@ -119,11 +119,17 @@ const captainTask = z
     status: z.string(),
     /** Its review passed or was skipped: it waits only on shipping. */
     ready: z.boolean(),
+    /**
+     * What became of its last review: it found something, and no crew has reported since; it
+     * passed, and crew was told or reported since, so the change may have moved on; or it passed
+     * and the user answered Ship. Absent for a task that is none of these.
+     */
+    review: z.enum(["findings", "reopened", "approved"]).optional(),
     /** A low-priority follow-up not started: filed for later. Absent from older servers. */
     parked: z.boolean().optional(),
     /** The first line of its latest report. */
     report: z.string().optional(),
-    /** The crew thread on it, the live one first; null when none is attached. */
+    /** The crew thread on it: a busy or stopped one, else the last to be told or to report; null when none is attached. */
     crew: z
       .object({
         threadId,
@@ -777,14 +783,18 @@ export type AdoptInput = z.infer<typeof adoptInputSchema>;
 export type AdoptResult = z.infer<typeof adoptResultSchema>;
 export type CaptainTaskItem = z.infer<typeof captainTask>;
 
-/**
- * A ready task whose crew, if any, sits idle: only shipping is left. The
- * banner labels it "Ready" (in full, "Waiting on ship") and opens its change; the server looks
- * up `sourceControl` only for these rows.
- */
-export function isWaitingOnShip(task: Pick<CaptainTaskItem, "ready" | "crew">): boolean {
-  return task.ready && (task.crew === null || task.crew.state === "idle");
-}
+/** A task whose review passed, with no crew at work on it. */
+export const isReviewed = (task: Pick<CaptainTaskItem, "ready" | "crew">): boolean =>
+  task.ready && (task.crew === null || task.crew.state === "idle");
+
+/** A reviewed task whose change has not moved since: only shipping is left. */
+export const isAtMerge = (task: Pick<CaptainTaskItem, "ready" | "crew" | "review">): boolean =>
+  isReviewed(task) && task.review !== "reopened";
+
+/** One that is the user's to ship. The banner labels it "Ready", in full "Waiting on ship". */
+export const isWaitingOnShip = (
+  task: Pick<CaptainTaskItem, "ready" | "crew" | "review">,
+): boolean => isAtMerge(task) && task.review !== "approved";
 export type CrewRosterMember = z.infer<typeof crewRosterMemberSchema>;
 export type CrewRoster = z.infer<typeof crewRosterSchema>;
 export type DriveFileItem = z.infer<typeof driveFile>;

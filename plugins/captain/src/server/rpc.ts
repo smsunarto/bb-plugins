@@ -29,7 +29,15 @@ import { shipReady } from "./ship-ready.ts";
 import { createIdleLinker } from "./ship-links.ts";
 import { dismissNote, noteItems, seeNotes } from "./notes.ts";
 import type { CommandDeps } from "./commands/deps.ts";
-import { continueCrew, isActive, linearProblem, listCrew } from "./crew.ts";
+import {
+  continueCrew,
+  isActive,
+  joinCrew,
+  linearProblem,
+  listCrew,
+  type ListedThread,
+} from "./crew.ts";
+import { crewState } from "./status.ts";
 import { askToReopen } from "./links.ts";
 import { sleep, createKeyedPass, errorMessage, pollSignature, withDeadline } from "./deadline.ts";
 import { DEFAULT_LADDERS, roleLadder } from "./ladder.ts";
@@ -493,6 +501,14 @@ async function recoverCrew(id: string, signal: AbortSignal, opts: WatchOptions) 
   }
 }
 
+/** An idle thread that still runs an agent, a workflow or a command. */
+const runsInBackground = ({ status, activity }: ListedThread): boolean =>
+  status === "idle" &&
+  activity.activeBackgroundAgentCount +
+    activity.activeWorkflowCount +
+    activity.activeBackgroundCommandCount >
+    0;
+
 /**
  * One crew poll per Captain however many of its reads are watched: the first
  * watcher starts it, the last one to leave stops it. Resolves for each
@@ -537,6 +553,10 @@ function createCrewWatch(deps: CommandDeps, opts: WatchOptions, lifetime: AbortC
               (thread) =>
                 `${thread.id}:${thread.title ?? ""}:${thread.status}:${thread.hasPendingInteraction}:${thread.stopped}`,
             ),
+            // Background work ends, or outlasts its allowance, with no thread event.
+            ...joinCrew(deps, threads.filter(runsInBackground), [])
+              .filter((member) => crewState(member, deps.now()) === "waiting")
+              .map((member) => `${member.thread.id}:background`),
           ].join(",");
         } catch (error) {
           if (signal.aborted) return null;

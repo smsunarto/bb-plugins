@@ -55,6 +55,8 @@ export type TaskFieldValue = {
   value: string;
   head: string | null;
   writtenAt: string;
+  /** When Captain last recorded it, in ms. */
+  recordedAt?: number;
 };
 
 /** One attached thread on one task, as `nativeCrew` joins it. */

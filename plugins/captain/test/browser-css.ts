@@ -15,6 +15,19 @@ const BB_TYPE = `@theme {
   --text-base: 0.9375rem; --text-base--line-height: 1.375rem;
 }`;
 
+/** bb's colors, as Captain's classes name them: a page draws them once it has a theme. */
+const BB_COLORS = [
+  "background",
+  "foreground",
+  "muted-foreground",
+  "warning-text",
+  "destructive",
+  "success-foreground",
+  "timeline-accent",
+]
+  .map((name) => `--color-${name}: var(--${name});`)
+  .join(" ");
+
 let tailwindCompiler: ReturnType<typeof compileTailwind> | undefined;
 
 /** The CSS of every class these pages' markup uses. */
@@ -28,7 +41,7 @@ export const compileCss = (html: string): Promise<string> =>
 /** The CSS of these classes. Words that are no class are passed over. */
 export async function compileClasses(words: Iterable<string>): Promise<string> {
   tailwindCompiler ??= compileTailwind(
-    `@import "tailwindcss";\n@theme inline { --color-background: var(--background); }\n${BB_TYPE}`,
+    `@import "tailwindcss";\n@theme inline { ${BB_COLORS} }\n${BB_TYPE}`,
     {
       loadStylesheet: async (id) => {
         if (id !== "tailwindcss") throw new Error(`Unexpected stylesheet import: ${id}`);

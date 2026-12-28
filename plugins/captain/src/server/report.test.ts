@@ -842,7 +842,8 @@ test("a durable tell handles only the addressed crew report", async () => {
   const store = host.server.store;
   await report(crew);
   await report(second);
-  expectCliOk(await as(["round", "rescope", reviewKey, "--reason", "no changes"]));
+  const rescope = await as(["round", "rescope", reviewKey, "--reason", "no changes"]);
+  expect(rescope.stderr).toContain("Review already reported");
   const pending = store.pendingObligations(captainId, 1e7);
   expect(pending).toHaveLength(2);
   const other = pending.find((row) => store.reportByToken(captainId, row.id)?.threadId === second);

@@ -1,5 +1,6 @@
-import { execFileSync } from "node:child_process";
 import { expect } from "vitest";
+import type { BaseMove, BaseMoveResult } from "../src/server/base-move.ts";
+import { testGit } from "./git.ts";
 import {
   captainSession,
   expectCliOk,
@@ -28,6 +29,8 @@ export async function setup(remote = "yes", stack?: "standalone" | "implement") 
     repo: "org/a",
     pushed: true,
     move: false,
+    baseMove: "clean" as BaseMoveResult | Error,
+    baseMoves: [] as BaseMove[],
   };
   const readPr = async () =>
     live.pr
@@ -45,6 +48,11 @@ export async function setup(remote = "yes", stack?: "standalone" | "implement") 
     shipData: makeShipProvider({
       readBranchHead: async (_, b) =>
         b === parent ? live.parent : b === "main" ? live.base : live.pushed ? live.head : null,
+      readBaseMove: async (_, move) => {
+        live.baseMoves.push(move);
+        if (live.baseMove instanceof Error) throw live.baseMove;
+        return live.baseMove;
+      },
       findPullRequestForHead: readPr,
       readPullRequest: readPr,
       readCompare: async (...args) => {
@@ -84,14 +92,24 @@ export async function setup(remote = "yes", stack?: "standalone" | "implement") 
   const update = (data: unknown) =>
     as(["round", "update", key, "--head", round().currentSha, "--data", JSON.stringify(data)]);
   const updateOk = async (data: unknown) => expectCliOk(await update(data));
-  const report = async (id = rev, extra = "", count = 0) => {
+  const report = async (id = rev, extra = "", count = 0, base = round().baseSha) => {
     expectCliOk(
       await run(
-        ["report", key, "--body", "Final: " + count + " findings at " + live.head + extra],
+        [
+          "report",
+          key,
+          "--body",
+          "Final: " + count + " findings at " + live.head + " on " + base + extra,
+        ],
         id,
       ),
     );
     return store().latestReviewReport(captainId, task.id, id)!.token!;
+  };
+  /** Post a Review report with exactly this text, and return its token. */
+  const raw = async (body: string) => {
+    expectCliOk(await run(["report", key, "--body", body], rev));
+    return store().latestReviewReport(captainId, task.id, rev)!.token!;
   };
   const pass = (token: string, ship = false, head = live.head) =>
     as([
@@ -112,8 +130,16 @@ export async function setup(remote = "yes", stack?: "standalone" | "implement") 
     expect(store().asksOf(captainId)).toEqual([]);
     expect(task.status).toBe("in_progress");
   };
+  /** Commit on a branch of the `Remote: none` checkout, and return the new commit. */
+  const commitOn = (name: string, ...args: string[]) => {
+    const git = testGit(host.storageRoot);
+    git("switch", "--quiet", name);
+    git("commit", "--quiet", ...args);
+    return git("rev-parse", "HEAD");
+  };
   return {
     ...s,
+    commitOn,
     task,
     live,
     impl,
@@ -122,6 +148,7 @@ export async function setup(remote = "yes", stack?: "standalone" | "implement") 
     update,
     updateOk,
     report,
+    raw,
     pass,
     tell,
     untouched,
@@ -131,30 +158,11 @@ export async function setup(remote = "yes", stack?: "standalone" | "implement") 
 
 export function localReviewRepo({ host, captainId }: Awaited<ReturnType<typeof captainSession>>) {
   const branch = "feature";
-  const git = (...args: string[]) =>
-    execFileSync("git", args, { cwd: host.storageRoot, encoding: "utf8" }).trim();
+  const git = testGit(host.storageRoot);
   git("init", "-b", "main");
-  git(
-    "-c",
-    "user.name=test",
-    "-c",
-    "user.email=test@example.com",
-    "commit",
-    "--allow-empty",
-    "-m",
-    "base",
-  );
+  git("commit", "--allow-empty", "-m", "base");
   git("switch", "-c", branch);
-  git(
-    "-c",
-    "user.name=test",
-    "-c",
-    "user.email=test@example.com",
-    "commit",
-    "--allow-empty",
-    "-m",
-    "feature",
-  );
+  git("commit", "--allow-empty", "-m", "feature");
   host.projectSources.set(host.server.registry.get(captainId)!.repos[0]!.bbProjectId, [
     { hostId: SERVER_HOST, isDefault: true, path: host.storageRoot },
   ]);

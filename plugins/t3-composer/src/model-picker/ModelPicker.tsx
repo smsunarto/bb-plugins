@@ -15,6 +15,7 @@ import {
   type ReactNode,
 } from "react";
 import { experimental_ProviderIcon as ProviderIcon } from "@get-bb/plugin-sdk/app";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { Button } from "@bb-plugins/ui/button";
 import { isImeComposing, isNonImeKey } from "@bb-plugins/ui/lib/ime-keyboard";
 import { useIsCompactViewport } from "@bb-plugins/ui/hooks/use-compact-viewport";
@@ -97,6 +98,10 @@ function pickerItems(
   favorites: ReadonlySet<string>,
 ) {
   const allItems: PickerItem[] = [];
+  // Search covers the same providers as the rows. A miss is final only
+  // after they all answer. Prefer loading over an unrelated failure.
+  let pending: CatalogProvider | undefined;
+  const failed: CatalogProvider[] = [];
   const heights = new Map<Tab, number>();
   let tallest = 0;
   const addRow = (tab: Tab, units: number) => {
@@ -108,6 +113,8 @@ function pickerItems(
   for (const provider of catalog.providers) {
     if (!provider.available && provider.id !== providerId) continue;
     const entry = catalog.catalogFor(provider.id);
+    if (entry.status === "loading") pending ??= provider;
+    if (entry.status === "error" && !entry.models.length) failed.push(provider);
     const disabled = catalog.pickable(provider.id).length === 0;
     for (const model of entry.models) {
       const key = starKey(provider.id, model.model);
@@ -117,7 +124,12 @@ function pickerItems(
       if (isFavorite) addRow("favorites", TWO_LINE_ROW_UNITS);
     }
   }
-  return { allItems, height: Math.min(tallest + LIST_CHROME_UNITS, MAX_HEIGHT_UNITS) };
+  return {
+    allItems,
+    pending,
+    failed,
+    height: Math.min(tallest + LIST_CHROME_UNITS, MAX_HEIGHT_UNITS),
+  };
 }
 
 export function ModelPicker(props: {
@@ -290,7 +302,7 @@ function ModelPickerContent(props: {
   // The catalog changes as providers answer. Moving the highlight needs neither a new
   // catalog walk nor another search.
   const { providerId, onSelect } = props;
-  const { allItems, height } = useMemo(
+  const { allItems, height, pending, failed } = useMemo(
     () => pickerItems(catalog, providerId, favorites),
     [catalog, providerId, favorites],
   );
@@ -321,7 +333,14 @@ function ModelPickerContent(props: {
     0,
     visibleItems.findIndex((item) => item.key === activeKey),
   );
-  const tabCatalog = noticeCatalog(catalog, props.providerId, isSearching ? null : tab);
+  const searchNotice = isSearching && !visibleItems.length ? (pending ?? failed[0]) : undefined;
+  const noticeId = !catalog.providersKnown
+    ? providerId
+    : isSearching
+      ? searchNotice?.id
+      : tab === "favorites"
+        ? undefined
+        : tab;
 
   const [resetFor, setResetFor] = useState(`${tab}\u0000${query}`);
   if (resetFor !== `${tab}\u0000${query}`) {
@@ -533,7 +552,8 @@ function ModelPickerContent(props: {
           ) : null}
           <ListNotice
             visibleCount={visibleItems.length}
-            tabCatalog={tabCatalog}
+            tabCatalog={noticeId ? catalog.catalogFor(noticeId) : null}
+            failures={isSearching ? failed : []}
             loading={!catalog.providersKnown}
             emptyLabel={
               tab === "favorites" && !isSearching ? "No favorites yet" : "No models found"
@@ -545,7 +565,11 @@ function ModelPickerContent(props: {
                   : `Press ${isMacPlatform() ? "⌘" : "Ctrl+"}D on a model, or click its star, to pin it here.`
                 : null
             }
-            onRetry={() => catalog.loadAll({ force: true })}
+            onRetry={() => {
+              if (isSearching && catalog.providersKnown) {
+                for (const provider of failed) catalog.retry(provider.id);
+              } else if (noticeId) catalog.retry(noticeId);
+            }}
           />
         </div>
       </div>
@@ -560,16 +584,8 @@ function useHeldHeight(known: boolean, units: number) {
   return known ? units : held;
 }
 
-/**
- * The read whose state the list's notice shows: the open provider tab's, or, while the
- * machine's list is read again, the selected provider's, which is the read under way.
- */
-function noticeCatalog(catalog: ModelCatalog, providerId: string | undefined, tab: Tab | null) {
-  if (!catalog.providersKnown) return providerId ? catalog.catalogFor(providerId) : null;
-  return tab && tab !== "favorites" ? catalog.catalogFor(tab) : null;
-}
-
 function ListNotice(props: {
+  failures: CatalogProvider[];
   visibleCount: number;
   tabCatalog: ReturnType<ModelCatalog["catalogFor"]> | null;
   /** The machine's list is being read: nothing is offered until it answers. */
@@ -582,13 +598,17 @@ function ListNotice(props: {
   if (tabCatalog?.status === "error") {
     return (
       <div className="shrink-0 border-t border-border/70 px-3 py-2 text-xs leading-snug text-muted-foreground">
-        <p className="line-clamp-3">{tabCatalog.message}</p>
+        <p className="line-clamp-3">
+          {props.failures.length
+            ? `Couldn’t load models from ${props.failures.map((p) => p.displayName).join(", ")}.`
+            : tabCatalog.message}
+        </p>
         <Button
           type="button"
           variant="link"
           size="sm"
           onClick={props.onRetry}
-          className="mt-1 h-auto p-0 text-foreground underline-offset-2"
+          className="mt-1 h-auto p-0 text-foreground underline-offset-2 max-md:size-11 pointer-coarse:size-11"
         >
           Retry
         </Button>
@@ -597,7 +617,13 @@ function ListNotice(props: {
   }
   if (props.visibleCount > 0) return null;
   if (props.loading || tabCatalog?.status === "loading") {
-    return <p className="p-2 text-center text-sm text-muted-foreground">Loading models…</p>;
+    return (
+      <div className="flex flex-col gap-2 p-3">
+        <output className="text-sm text-muted-foreground">Loading models…</output>
+        <Skeleton className="h-5 w-2/3" />
+        <Skeleton className="h-5 w-1/2" />
+      </div>
+    );
   }
   return (
     <div className="flex flex-col gap-1 p-2 text-center text-sm text-muted-foreground">
@@ -628,9 +654,9 @@ function modelRowClass({ large, selected, highlighted, item: { disabled } }: Mod
   return cn(
     "group relative flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-sm px-2 text-sm",
     large
-      ? "min-h-11 py-1 outline-none focus-visible:ring-1 focus-visible:ring-ring"
+      ? "min-h-11 outline-none focus-visible:ring-1 focus-visible:ring-ring"
       : // A touch screen's popover rows fit the star's 44px target.
-        "min-h-7 py-1 pointer-coarse:min-h-11",
+        "min-h-7 pointer-fine:py-1 pointer-coarse:min-h-11",
     selected && "bg-foreground/[0.06] text-foreground",
     highlighted && "bg-foreground/[0.09] text-accent-foreground",
     disabled && "cursor-not-allowed opacity-50",
@@ -728,8 +754,7 @@ const ModelRow = memo(function ModelRow(props: ModelRowProps) {
               event.stopPropagation();
               toggleFavorite();
             }}
-            // 44px to a finger, reaching into the row's own padding, not its neighbours'.
-            className="-mr-1 pointer-coarse:-my-1 pointer-coarse:size-11"
+            className="max-md:size-11 pointer-coarse:size-11"
           >
             <Icon
               name="Star"

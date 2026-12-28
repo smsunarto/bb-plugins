@@ -2833,6 +2833,8 @@ describe("providers the model picker offers", () => {
       /** BB's notice that a checkout host, `id` or one unnamed, connected again, as after it was away. */
       hostConnected: (id?: string) =>
         act(() => emit("host:changed", { id, changes: ["host-connected"] })),
+      catalogChanged: (id: string) =>
+        act(() => emit("host:changed", { id, changes: ["provider-model-catalog-changed"] })),
       /** BB's realtime connection dropping and coming back, with no notice of what changed meanwhile. */
       reconnect: () =>
         act(() => {
@@ -2848,6 +2850,169 @@ describe("providers the model picker offers", () => {
       .map((tab) => tab.dataset.t3RailTab)
       .filter((tab) => tab !== "favorites");
   }
+
+  function openCodeMachine(selection: ComposerSelection = OPUS_HIGH, withDevin = false) {
+    const host = machine(
+      {
+        ...selection,
+        environment: { type: "host", hostId: "dev", workspace: { type: "unmanaged", path: null } },
+      },
+      () => [
+        { id: "claude-code" },
+        ...(withDevin ? [{ id: "devin" }] : []),
+        {
+          id: "acp-opencode",
+          displayName: "OpenCode",
+          available: true,
+          capabilities: { permissionModes: PERMISSION_MODES, modelCatalogScope: "workspace" },
+        },
+      ],
+    );
+    const providers = (host.options.sdk as { providers: { models: Models } }).providers;
+    const models = providers.models;
+    const reads: { providerId?: string; preferCached?: boolean; signal?: AbortSignal }[] = [];
+    const state = { fail: false, name: "Big Pickle" };
+    providers.models = async (args) => {
+      reads.push(args);
+      const { fail, name } = state;
+      const result = await models(args);
+      if (args.providerId === "devin") throw new Error("Sign in required");
+      if (args.providerId !== "acp-opencode") return result;
+      if (fail) throw new Error("Catalog unavailable");
+      return { ...result, models: [catalogModel("opencode/big-pickle", name)] };
+    };
+    return { ...host, reads, state };
+  }
+
+  it("keeps search pending for a slow OpenCode workspace and accepts its late models", async () => {
+    const host = openCodeMachine();
+    host.control.hold = (args) => args.providerId === "acp-opencode";
+    const { slot } = await mountComposer({}, undefined, host.options);
+    const deadline = vi.spyOn(AbortSignal, "timeout");
+    try {
+      const search = await openModelPicker(slot);
+      await slot.findByText("Sonnet 5.5");
+      fireEvent.change(search, { target: { value: "opencode" } });
+      expect(slot.queryByText("No models found")).toBeNull();
+      expect(slot.getByText("Loading models…")).toBeTruthy();
+      const read = host.reads.find((entry) => entry.providerId === "acp-opencode");
+      expect(read?.preferCached).toBe(true);
+      const request = deadline.mock.results.findIndex((result) => result.value === read?.signal);
+      expect(deadline.mock.calls[request]?.[0]).toBeGreaterThan(30_000);
+      await act(async () => host.control.release());
+      fireEvent.click(await slot.findByText("Big Pickle"));
+      await waitFor(() =>
+        expect(slot.composer.selections.at(-1)).toMatchObject({
+          providerId: "acp-opencode",
+          model: "opencode/big-pickle",
+        }),
+      );
+    } finally {
+      deadline.mockRestore();
+      slot.lifecycle.unmount();
+    }
+  });
+
+  it("recovers a failed OpenCode search on a catalog change from its own machine", async () => {
+    const host = openCodeMachine();
+    host.state.fail = true;
+    const { slot } = await mountComposer({}, undefined, host.options);
+    try {
+      const search = await openModelPicker(slot);
+      fireEvent.change(search, { target: { value: "pickle" } });
+      await slot.findByRole("button", { name: "Retry" });
+      host.state.fail = false;
+      host.catalogChanged("mac");
+      await act(async () => {});
+      expect(host.reads.map((read) => read.providerId)).toEqual(["claude-code", "acp-opencode"]);
+      host.catalogChanged("dev");
+      await slot.findByText("Big Pickle");
+      host.state.name = "Big Pickle v2";
+      host.catalogChanged("dev");
+      await slot.findByText("Big Pickle v2");
+      expect(host.reads.filter((read) => read.providerId === "claude-code")).toHaveLength(1);
+    } finally {
+      slot.lifecycle.unmount();
+    }
+  });
+
+  it("recovers the selected OpenCode model on a push without opening the picker", async () => {
+    const host = openCodeMachine({ providerId: "acp-opencode", model: "opencode/big-pickle" });
+    host.state.fail = true;
+    const { slot } = await mountComposer({}, undefined, host.options);
+    try {
+      await slot.findByText("Host model picker");
+      host.state.fail = false;
+      host.catalogChanged("dev");
+      await slot.findByRole("button", { name: "Big Pickle" });
+      expect(host.reads.map((read) => read.providerId)).toEqual(["acp-opencode", "acp-opencode"]);
+    } finally {
+      slot.lifecycle.unmount();
+    }
+  });
+
+  it("can retry OpenCode from search even when an earlier provider stays signed out", async () => {
+    const host = openCodeMachine(OPUS_HIGH, true);
+    host.state.fail = true;
+    const { slot } = await mountComposer({}, undefined, host.options);
+    try {
+      const search = await openModelPicker(slot);
+      fireEvent.change(search, { target: { value: "pickle" } });
+      const retry = await slot.findByRole("button", { name: "Retry" });
+      host.state.fail = false;
+      fireEvent.click(retry);
+      await slot.findByText("Big Pickle");
+      expect(host.reads.filter((read) => read.providerId === "claude-code")).toHaveLength(1);
+    } finally {
+      slot.lifecycle.unmount();
+    }
+  });
+
+  it("coalesces OpenCode catalog changes that arrive during an older read", async () => {
+    const host = openCodeMachine();
+    host.control.hold = (args) => args.providerId === "acp-opencode";
+    host.state.fail = true;
+    const { slot } = await mountComposer({}, undefined, host.options);
+    try {
+      const search = await openModelPicker(slot);
+      fireEvent.change(search, { target: { value: "pickle" } });
+      await waitFor(() => expect(host.control.held).toHaveLength(1));
+      host.state.fail = false;
+      host.catalogChanged("dev");
+      host.catalogChanged("dev");
+      host.control.hold = () => false;
+      await act(async () => host.control.release());
+      await slot.findByText("Big Pickle");
+      expect(host.reads.filter((read) => read.providerId === "acp-opencode")).toHaveLength(2);
+    } finally {
+      slot.lifecycle.unmount();
+    }
+  });
+
+  it("retries only the failed provider from search and shows loading until the answer", async () => {
+    const host = openCodeMachine();
+    host.state.fail = true;
+    const { slot } = await mountComposer({}, undefined, host.options);
+    try {
+      const search = await openModelPicker(slot);
+      fireEvent.change(search, { target: { value: "pickle" } });
+      const retry = await slot.findByRole("button", { name: "Retry" });
+      host.state.fail = false;
+      host.control.hold = () => true;
+      fireEvent.click(retry);
+      await slot.findByText("Loading models…");
+      expect(host.reads.map((read) => read.providerId)).toEqual([
+        "claude-code",
+        "acp-opencode",
+        "acp-opencode",
+      ]);
+      expect(host.reads.at(-1)?.preferCached).toBeUndefined();
+      await act(async () => host.control.release());
+      await slot.findByText("Big Pickle");
+    } finally {
+      slot.lifecycle.unmount();
+    }
+  });
 
   it("offers eligible providers when a composer returns during a superseded read's limit lookup", async () => {
     // Host A's first read answers with fallback models and a load error after host A connected

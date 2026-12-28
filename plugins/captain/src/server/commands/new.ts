@@ -15,7 +15,7 @@ import { TasksError } from "../tasks-client.ts";
 import { ensureStorageRoot, JSON_OPTION, type CommandDeps } from "./deps.ts";
 import { refreshIcon } from "../icon.ts";
 import {
-  ensureCaptainProject,
+  ensureSharedProject,
   syncCaptainFolders,
   type ProjectWithSources,
 } from "../captain-project.ts";
@@ -240,29 +240,21 @@ async function applyTo(
   planned: Plan,
   existing: Captain | null,
 ): Promise<StartedCaptain> {
-  // A rerun keeps the Captain's home: a thread cannot change project, and one started in the
-  // shared "Captains" project stays there until bb can move a thread between projects. A new Captain gets its own.
-  const home = existing
-    ? { id: existing.homeProjectId, ownProject: existing.ownProject === true, source: null }
-    : await ensureCaptainProject(deps, { name: planned.name, hostId: planned.hostId }).then(
-        (m) => ({
-          id: m.projectId,
-          ownProject: true,
-          source: m.source,
-        }),
-      );
+  // A rerun keeps the Captain's home: `switch-model --shared-project` moves one with its own project.
+  const homeProjectId =
+    existing?.homeProjectId ?? (await ensureSharedProject(deps, planned.hostId));
   const repos = new Map((existing?.repos ?? []).map((repo) => [repo.bbProjectId, repo]));
   for (const repo of planned.repos)
     if (!repos.has(repo.bbProjectId)) repos.set(repo.bbProjectId, repo);
 
-  const threadId = existing?.threadId ?? (await spawnCaptain(deps, planned, home.id));
+  const threadId = existing?.threadId ?? (await spawnCaptain(deps, planned, homeProjectId));
   const captain = {
     threadId,
     name: existing?.name ?? planned.name,
-    homeProjectId: home.id,
+    homeProjectId,
     createdAt: existing?.createdAt ?? deps.now(),
     repos: [...repos.values()],
-    ownProject: home.ownProject,
+    ownProject: existing?.ownProject === true,
   };
   deps.registry.put(captain);
   const driveDir = join(planned.storageRoot, threadId);
@@ -271,8 +263,6 @@ async function applyTo(
     ...createDriveFiles(deps, driveDir),
     ...(await syncCaptainFolders(deps, captain, {
       hostId: planned.hostId,
-      driveDir,
-      source: home.source,
       projects: planned.projects,
     })),
   ];
@@ -282,7 +272,7 @@ async function applyTo(
     threadId,
     state: existing === null ? "started" : "exists",
     name: planned.name,
-    homeProjectId: home.id,
+    homeProjectId,
     repos: captain.repos,
     warnings,
     notes: warnings.map((warning) => `warning: ${warning}`),

@@ -13,16 +13,13 @@
 // lets them through to the effort panel, and a click there closes BB's popover, which ends
 // the drive. Drives are short and rare: one read per composer and model, and one per press.
 
-/** Set on <html> while a drive runs; app.css hides BB's popover under it. */
-export const DRIVING_ATTRIBUTE = "data-t3-driving-bb-picker";
+import { BbSwitchMissing, DRIVING_ATTRIBUTE } from "./bb-picker-switch";
+
 const DEADLINE_MS = 2500;
 /** A freshly mounted picker lists agent options only once it has loaded the model's. */
 const LOAD_DEADLINE_MS = 10_000;
 /** Once the picker shows its options, how long the switch may take to join them. */
 const SETTLE_MS = 1500;
-
-/** BB's picker does not offer the option here: no trigger, or no such switch once loaded. */
-export class BbSwitchMissing extends Error {}
 
 let queue: Promise<unknown> = Promise.resolve();
 
