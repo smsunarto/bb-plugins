@@ -1669,7 +1669,9 @@ test.each([
   [1280, 400, "touch"],
   [1280, 320, "mouse"],
   [390, 390, "touch"],
-  [360, 360, "touch"],
+  // What a phone's side panel leaves its rows.
+  [390, 319, "touch"],
+  [360, 294, "touch"],
 ] as const)(
   "in a %ipx window and a %ipx Overview with a %s, a task's row says what it waits for, and all of it opens its chat",
   async (viewport, width, pointer) => {
@@ -1696,7 +1698,10 @@ test.each([
             return {
               key: key!.textContent!.slice(-3),
               word: word?.textContent ?? null,
-              clock: li.querySelector("time")?.textContent ?? null,
+              clock: li.querySelector<HTMLElement>("time")?.checkVisibility()
+                ? li.querySelector("time")!.textContent
+                : null,
+              wide: box.width >= 384,
               opens: link.title.split("\n").at(-1)!,
               under: [...new Set(under)].toSorted(),
               controls: li.querySelectorAll("a, button").length,
@@ -1714,33 +1719,41 @@ test.each([
         const linear = (key: string) => `Open GAMESTUDIO-${key} in Linear`;
         expect(
           rows.map(({ key, word, clock, opens }) => [key, word, clock, opens] as const),
-        ).toEqual([
-          ["140", "Review", "1h 02m", "Opens the Review thread"],
-          ["141", "Needs you", null, thread],
-          ["146", "Build", null, thread],
-          ["147", "Findings", "1m 29s", thread],
-          ["152", "Updating", "1m 29s", thread],
-          ["153", "Build", "12m 34s", thread],
-          ["154", "Build", "47h 59m", thread],
-          ["143", "Build", "1m 29s", thread],
-          ["139", "Needs Captain", "6d", thread],
-          ["142", "In progress", null, linear("142")],
-          ["144", "Errored", null, thread],
-          ["145", "Idle", null, thread],
-          ["150", "Merge", null, thread],
-          ["151", "Needs Captain", "6d", thread],
-          // Their group's heading says it: Ready to ship, Stopped, Not started.
-          ["137", null, null, thread],
-          ["138", null, null, linear("138")],
-          ["148", null, null, thread],
-          ["149", null, null, linear("149")],
-        ]);
+        ).toEqual(
+          (
+            [
+              ["140", "Review", "1h 02m", "Opens the Review thread"],
+              ["141", "Needs you", null, thread],
+              ["146", "Build", null, thread],
+              ["147", "Findings", "1m 29s", thread],
+              ["152", "Updating", "1m 29s", thread],
+              ["153", "Build", "12m 34s", thread],
+              ["154", "Build", "47h 59m", thread],
+              ["143", "Build", "1m 29s", thread],
+              ["139", "Needs Captain", "6d", thread],
+              ["142", "In progress", null, linear("142")],
+              ["144", "Errored", null, thread],
+              ["145", "Idle", null, thread],
+              ["150", "Merge", null, thread],
+              ["151", "Needs Captain", "6d", thread],
+              // Their group's heading says it: Ready to ship, Stopped, Not started.
+              ["137", null, null, thread],
+              ["138", null, null, linear("138")],
+              ["148", null, null, thread],
+              ["149", null, null, linear("149")],
+            ] as const
+          ).map(([key, word, clock, opens], n) => [key, word, rows[n]!.wide ? clock : null, opens]),
+        );
+        // A phone's side panel has room for the title or for the clock.
+        expect(new Set(rows.map((row) => row.wide))).toEqual(new Set([width >= 400]));
         for (const row of rows) {
           const stopped = row.key === "148";
           expect(row, row.key).toMatchObject({ overflow: 0, nested: 0 });
           expect(row.under, row.key).toEqual(stopped ? ["other", "row"] : ["row"]);
           expect(row.controls, row.key).toBe(stopped ? 2 : 1);
-          expect(row.title, `${row.key}: its title`).toBeGreaterThanOrEqual(0.3);
+          expect(row.title, `${row.key}: its title`).toBeGreaterThanOrEqual(
+            width < 400 ? 0.4 : 0.3,
+          );
           if (touch) expect(row.height, row.key).toBeGreaterThanOrEqual(44);
         }
         // Every row with a word has it in one lane, after its key's and before its clock's.

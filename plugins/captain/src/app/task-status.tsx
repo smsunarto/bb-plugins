@@ -534,8 +534,9 @@ export function TaskRow({ task }: { task: CaptainTaskItem }) {
         </span>
       )}
       {word === null ? null : (
-        // Its lane stays on a row with no clock, so the words line up.
-        <span className="flex min-w-16 shrink-0 max-md:min-w-18 justify-end pe-2.5">
+        // Its lane stays on a row with no clock, so the words line up. A phone's panel has room
+        // for the title or for this.
+        <span className="@max-sm/task:hidden flex min-w-16 shrink-0 max-md:min-w-18 justify-end pe-2.5">
           {crew === null || isAtMerge(task) ? null : (
             <CrewClock crew={crew} compact className={CLOCK} />
           )}
