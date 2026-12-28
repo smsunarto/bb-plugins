@@ -266,7 +266,7 @@ function PhaseTrack({ task, state }: { task: CaptainTaskItem; state: ActiveTaskS
   const stopped = isStopped(task) || state.tone === "destructive" || state.tone === "warning";
   const ink = stopped ? ACTIVE_TONE_CLASS[state.tone] : "text-foreground";
   return (
-    <span className={cn("flex min-w-0 items-center gap-2.5 text-xs @lg:w-full", ink)}>
+    <span className={cn("flex min-w-0 items-center gap-2.5 text-xs @2xl:w-full", ink)}>
       <span aria-hidden className="flex shrink-0 gap-0.75">
         {PHASES.map((name, index) => (
           <span
@@ -317,7 +317,7 @@ export function RunningRow(props: {
     <li
       ref={rowRef}
       className={cn(
-        "flex min-w-0 items-stretch pe-2 @lg:col-span-full @lg:grid @lg:grid-cols-subgrid",
+        "flex min-w-0 items-stretch pe-2 @2xl:col-span-full @2xl:grid @2xl:grid-cols-subgrid",
         divider && surface.divider,
       )}
     >
@@ -347,7 +347,7 @@ export function RunningRow(props: {
         />
       </TaskLink>
       {/* In a wide pane the widest one sizes them all, so the lanes before it line up. */}
-      <span className={cn(ROW_END, "ms-2.5")}>
+      <span className={ROW_END}>
         {firstPr === null ? null : <RowPrLinks first={firstPr} prs={prs} />}
         {crew === null ? null : (
           <BannerButton

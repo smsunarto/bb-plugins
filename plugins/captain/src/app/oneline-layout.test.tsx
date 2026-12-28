@@ -443,6 +443,16 @@ const EVERY_KIND: Queue = {
   crew: [F.secret, F.sudo, F.planRequest, F.form],
   notes: [F.note("n3", "blocker", { task: "GAMESTUDIO-140" })],
 };
+const TITLE_90 =
+  "Count kills and damage again so matches pay out their kill rewards and every quest moves on";
+const LONG_REVIEW = { liveHead: "matched", unavailableReason: null };
+/** A change on hold with a long title and key, and a question that keeps it closed. */
+const LONGEST: Queue = {
+  asks: [
+    { ...failedShip, task: LONG_TASK_KEY, text: `Ship ${LONG_TASK_KEY}: ${TITLE_90}` },
+    { ...decision, task: LONG_TASK_KEY },
+  ],
+};
 const closedRows = async () => {
   await waitFor(() => expect(document.querySelectorAll("[data-captain-item]")).toHaveLength(14));
   await shows("2 checks failed");
@@ -542,6 +552,14 @@ const SURFACES: Surface[] = [
   ),
 
   bSurf("every kind, closed", EVERY_KIND, "Sending", [ASK, LONG_TASK_KEY], closedRows, reviews),
+  bSurf(
+    "a long title and key beside its fact, closed",
+    LONGEST,
+    "2 checks failed",
+    [TITLE_90, LONG_TASK_KEY],
+    undefined,
+    { shipReview: () => ({ ...LONG_REVIEW, summary: F.failedChecksSummary }) },
+  ),
   bSurf(
     "three lists, changes to ship at once and a snoozed one",
     {
@@ -1142,9 +1160,8 @@ type RowLanes = {
   task: number | null;
   /** Where the fact ends, which is where the last lane starts. */
   fact: number;
-  /** The right edge of its button, or of the chevron that says it opens. */
+  /** The right edge of its button. */
   button: number | null;
-  chevron: number | null;
   /** The left edge of the X that dismisses it. */
   dismiss: number | null;
   height: number;
@@ -1163,17 +1180,22 @@ const readLanes = (page: Page): Promise<RowLanes[]> =>
     const round = (n: number) => Math.round(n * 2) / 2;
     return [...document.querySelectorAll<HTMLElement>("[data-captain-body] li")].map((li) => {
       const title = li.querySelector<HTMLElement>("[data-captain-title]")!;
-      const cells = [...title.parentElement!.children].filter((el) => el !== title);
-      const [icon, ...rest] = cells.map((el) => el.getBoundingClientRect());
-      const fact = rest.at(-1)!;
-      const task = rest.length > 1 ? rest[0]! : null;
+      const icon = title.previousElementSibling!.getBoundingClientRect();
+      const fact = li.querySelector("[data-captain-fact]")!.getBoundingClientRect();
+      const name = li.querySelector("[data-captain-row-task]");
+      const task = name && name.getBoundingClientRect();
       const at = title.getBoundingClientRect();
       const start = document.createRange();
       start.setStart(title.firstChild!, 0);
       start.setEnd(title.firstChild!, 10);
-      const line = [icon!, ...(task ? [task] : []), fact];
-      const stacked = at.bottom <= Math.min(...line.map((box) => box.top)) + 1;
-      const middles = (stacked ? line : [at, ...line]).map((box) => (box.top + box.bottom) / 2);
+      const under = [...(task ? [task] : []), fact];
+      const stacked = at.bottom <= Math.min(...under.map((box) => box.top)) + 1;
+      // The icon is on the title's line, and so is all the rest where there is one line.
+      const apart = (boxes: DOMRect[]) => {
+        const middles = boxes.map((box) => (box.top + box.bottom) / 2);
+        return Math.max(...middles) - Math.min(...middles);
+      };
+      const lines = stacked ? [[icon, at], under] : [[icon, at, ...under]];
       const ends = [
         ...li.querySelectorAll("button:not([aria-expanded]), a:not(:has([data-captain-title]))"),
       ]
@@ -1181,19 +1203,17 @@ const readLanes = (page: Page): Promise<RowLanes[]> =>
         .map((el) => el.getBoundingClientRect())
         .filter((box) => box.width > 0);
       const cross = li.querySelector('[data-icon="X"]')?.closest("button")?.getBoundingClientRect();
-      const chevron = li.querySelector('[data-icon="ChevronRight"]')?.getBoundingClientRect();
       return {
-        key: li.getAttribute("data-captain-item") ?? title.nextElementSibling!.textContent!,
-        icon: round(icon!.left - frame.left),
+        key: li.getAttribute("data-captain-item") ?? name!.textContent!,
+        icon: round(icon.left - frame.left),
         title: round(at.left - frame.left),
         task: task && round(task.left - frame.left),
         fact: round(fact.right - frame.left),
         button:
           ends.length === 0 ? null : round(Math.max(...ends.map((box) => box.right)) - frame.left),
-        chevron: chevron ? round(chevron.right - frame.left) : null,
         dismiss: cross && cross.width > 0 ? round(cross.left - frame.left) : null,
         height: li.getBoundingClientRect().height,
-        spread: round(Math.max(...middles) - Math.min(...middles)),
+        spread: round(Math.max(...lines.map(apart))),
         stacked,
         readable: at.width >= start.getBoundingClientRect().width - 0.5,
       };
@@ -1208,8 +1228,11 @@ describe.each(["every kind, closed", "updates, closed", "every task under way"])
   "%s: the lanes line up",
   (name) => {
     test.each([
-      [720, "mouse"],
-      // A row folds by the banner's own width: 32rem holds one line, a pixel less does not.
+      [1200, "mouse"],
+      [728, "mouse"],
+      // A row folds by the banner's own width: 42rem holds one line, a pixel less does not.
+      [672, "mouse"],
+      [671, "mouse"],
       [512, "mouse"],
       [511, "mouse"],
       [BANNER, "touch"],
@@ -1226,7 +1249,7 @@ describe.each(["every kind, closed", "updates, closed", "every task under way"])
           },
           readLanes,
         );
-        const oneLine = width >= 512;
+        const oneLine = width >= 672;
         expect(rows.length).toBeGreaterThan(2);
         for (const row of rows) {
           expect(row, row.key).toMatchObject({ stacked: !oneLine, readable: true });
@@ -1241,8 +1264,132 @@ describe.each(["every kind, closed", "updates, closed", "every task under way"])
           ...(oneLine ? ["fact" as const] : []),
         ] as const)
           expect(lanesOf(rows, lane), lane).toHaveLength(1);
-        for (const lane of ["button", "chevron", "dismiss"] as const)
+        for (const lane of ["button", "dismiss"] as const)
           expect(lanesOf(rows, lane).length, lane).toBeLessThanOrEqual(1);
+      },
+      60_000,
+    );
+  },
+);
+
+/** The whole list, so no row waits under the fold. */
+const UNFOLDED = `[data-captain-review], [data-captain-body] { max-height: none !important }
+  button[aria-label^="Show all"] { display: none !important }`;
+
+/** A closed row's parts, in the order they are read, and what is under each point past its fact. */
+const readParts = (page: Page) =>
+  page.evaluate(() =>
+    [
+      ...document.querySelectorAll<HTMLElement>(
+        "[data-captain-item]:not([data-open], :has([data-captain-sent]))",
+      ),
+    ].map((li) => {
+      li.scrollIntoView({ block: "center" });
+      const row = li.getBoundingClientRect();
+      const parts = [
+        ...li.querySelectorAll<HTMLElement>(
+          "[data-captain-title], [data-captain-row-task], [data-captain-fact], button:not([aria-expanded])",
+        ),
+      ].filter((el) => el.getBoundingClientRect().width > 0);
+      const of = (el: Element | null) =>
+        el === null || !li.contains(el)
+          ? "nothing"
+          : el.hasAttribute("data-captain-toggle")
+            ? "opens"
+            : el.hasAttribute("data-captain-dismiss")
+              ? "dismiss"
+              : "button";
+      const text = document.createRange();
+      const button = li.querySelector("button:not([aria-expanded])")!.getBoundingClientRect();
+      /** What each pixel from the middle of its button to the edge does, as runs. */
+      const under: [does: string, wide: number][] = [];
+      for (let x = Math.round(button.x + button.width / 2); x < row.right - 1; x++) {
+        const does = of(document.elementFromPoint(x, row.y + row.height / 2)!.closest("button"));
+        if (under.at(-1)?.[0] === does) under.at(-1)![1]++;
+        else under.push([does, 1]);
+      }
+      return {
+        key: li.getAttribute("data-captain-item")!,
+        width: row.width,
+        icon: li.querySelector("[data-icon]")!.getBoundingClientRect().right,
+        parts: parts.map((el) => {
+          text.selectNodeContents(el);
+          const { x, y, width, height } = el.getBoundingClientRect();
+          const lines = new Set([...text.getClientRects()].map((box) => Math.round(box.bottom)));
+          const name = el.matches("button")
+            ? of(el)
+            : ["title", "row-task", "fact"].find((each) => el.matches(`[data-captain-${each}]`))!;
+          const cut = [el, ...el.querySelectorAll(".truncate")].some(
+            (each) => each.scrollWidth > each.clientWidth,
+          );
+          return { name, x, y, width, height, cut, lines: name === "fact" ? 1 : lines.size };
+        }),
+        under,
+      };
+    }),
+  );
+
+/** Each part is after the one before it, or starts the row's second line; none is cut but a name. */
+const readsInOrder = (key: string, parts: Awaited<ReturnType<typeof readParts>>[number]["parts"]) =>
+  parts.forEach((part, n) => {
+    const at = `${key}: ${part.name}`;
+    expect(part.lines, at).toBe(1);
+    if (part.name === "fact") expect(part.cut, `${at} is cut`).toBe(false);
+    if (n === 0) return;
+    const before = parts[n - 1]!;
+    const after = part.x >= before.x + before.width - 0.5;
+    const below = n === 1 && part.y >= before.y + before.height - 0.5;
+    expect(after || below, `${at} after ${before.name}`).toBe(true);
+  });
+
+describe.each(["every kind, closed", "a long title and key beside its fact, closed"])(
+  "%s: what it is, how it stands, what to do",
+  (name) => {
+    test.each([
+      [360, "touch"],
+      [390, "touch"],
+      [511, "mouse"],
+      [512, "mouse"],
+      [512, "touch"],
+      [671, "mouse"],
+      [672, "mouse"],
+      [728, "mouse"],
+      [728, "touch"],
+      [1200, "mouse"],
+    ] as const)(
+      "at %ipx with a %s",
+      async (width, pointer) => {
+        const touch = pointer === "touch";
+        const rows = await withRenderedPage(
+          {
+            // Wide with a finger is a tablet.
+            viewport: { width: touch && width < 500 ? width + 32 : 1280, height: 1600 },
+            touch,
+            html: pageHtml(css + TOUCH_TYPE, drawn(`banner: ${name}`), width),
+          },
+          async (page) => {
+            await page.addStyleTag({ content: UNFOLDED });
+            return readParts(page);
+          },
+        );
+        expect(rows.length).toBeGreaterThan(1);
+        for (const { key, icon, parts, under, ...row } of rows) {
+          const cross = width >= 512 ? ["dismiss"] : [];
+          expect(
+            parts.map((part) => part.name).filter((part) => part !== "row-task"),
+            key,
+          ).toEqual(["title", "fact", "button", ...cross]);
+          const [title] = parts;
+          expect(icon, key).toBeLessThan(title!.x);
+          expect(title!.width / row.width, `${key}: its title`).toBeGreaterThanOrEqual(0.4);
+          readsInOrder(key, parts);
+          // From the button to the edge: the button, then open ground, then the X.
+          expect(
+            under.map(([does]) => does),
+            key,
+          ).toEqual(["button", "opens", ...cross, ...cross.map(() => "opens")]);
+          if (width >= 512) expect(under[1]![1], `${key}: the gap`).toBeGreaterThanOrEqual(8);
+        }
       },
       60_000,
     );
@@ -1269,7 +1416,7 @@ test.each([
           return [...document.querySelectorAll<HTMLElement>("[data-captain-body] li")].map((li) => {
             const crew = li.querySelector<HTMLElement>('button[aria-label$=" thread"]');
             return {
-              key: li.querySelector("[data-captain-title]")!.nextElementSibling!.textContent!,
+              key: li.querySelector("[data-captain-row-task]")!.textContent!,
               status: li.querySelector("[data-icon]")?.getAttribute("data-icon") ?? null,
               // The clock, or without one the arrow that says the button leaves.
               crew:
@@ -1553,7 +1700,9 @@ describe("Dismiss has a place of its own", () => {
           const chevron = row.locator('[data-icon="ChevronUp"]').first();
           if ((await row.locator("button[data-captain-toggle]").count()) > 0) {
             const mark = (await chevron.boundingBox())!;
-            expect(mark.x, at).toBeGreaterThan(box.x + box.width);
+            // At the edge where a closed row has its X, so closing leaves no pointer over that X.
+            if (size[0] >= 1000) expect(mark.x + mark.width, at).toBeLessThan(box.x);
+            else expect(mark.x, at).toBeGreaterThan(box.x + box.width);
             // A finger that closes the row has 44px beside Dismiss to do it in.
             if (size[0] < 768)
               expect(view.x + view.width - box.x - box.width, at).toBeGreaterThanOrEqual(43.5);
@@ -1583,11 +1732,7 @@ describe("Dismiss has a place of its own", () => {
       },
       async (page) => {
         page.setDefaultTimeout(5_000);
-        // The whole list, so no row waits under the fold.
-        await page.addStyleTag({
-          content: `[data-captain-review], [data-captain-body] { max-height: none !important }
-            button[aria-label^="Show all"] { display: none !important }`,
-        });
+        await page.addStyleTag({ content: UNFOLDED });
         return use(page);
       },
     );
@@ -1705,8 +1850,11 @@ describe("Dismiss has a place of its own", () => {
             others.filter((each) => !inside(each) && meet(box, each)),
             `${key}, covered`,
           ).toEqual([]);
-          for (const each of rest.filter(({ of }) => of === "Ship"))
-            expect(each.x - box.x - box.width, key).toBeGreaterThanOrEqual(100);
+          // Its row's button is before it, with a clear gap that opens the row.
+          const own = (await row
+            .locator("button:not([aria-expanded], [data-captain-dismiss])")
+            .boundingBox())!;
+          expect(box.x - own.x - own.width, key).toBeGreaterThanOrEqual(10);
           // A mouse presses no more than it sees.
           const beyond = await button.evaluate((el) => {
             const { left, right, top, bottom } = el.getBoundingClientRect();

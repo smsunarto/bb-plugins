@@ -60,11 +60,11 @@ const ROWS = ["ask:a1", "ask:a2", "ask:a3", "ask:a4"];
 
 /**
  * `low`: a window where the list scrolls, open or closed, so its rows keep their place at the top.
- * `end`: how far along a closed row is short of its Ship, and over an open title's Dismiss.
+ * `end`: how far along a closed row is beside its Ship, and over an open title's Dismiss.
  */
 describe.each([
   { width: 360, low: 480, end: 0.75 },
-  { width: 728, low: 400, end: 0.88 },
+  { width: 728, low: 400, end: 0.929 },
 ])("in a banner $width px wide", ({ width, low, end }) => {
   /** The banner over a composer, as bb places it: a taller one grows upward until it has to scroll. */
   async function openPage(height: number): Promise<Page> {
@@ -139,6 +139,14 @@ describe.each([
           const target = `[data-captain-item="${key}"]`;
           const came = await doubleTap(page, { target, across, gap: 300 });
           expect(came, `${key} at ${across}`).toMatchObject({ sent: [], open: key });
+          under.push(came.under);
+        }
+      // The rows whose own button opens them.
+      for (const key of ["ask:a3", "ask:a4"])
+        for (const gap of [200, 450]) {
+          const target = `[data-captain-item="${key}"] [data-captain-opens]`;
+          const came = await doubleTap(page, { target, gap });
+          expect(came, `the button of ${key}`).toMatchObject({ sent: [], open: key });
           under.push(came.under);
         }
       // Each was there to be pressed.

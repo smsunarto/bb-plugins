@@ -382,8 +382,7 @@ export function OpenMeta({
   item,
   now,
   taskUrlOf,
-  icon,
-}: Pick<OpenItemProps, "captainId" | "item" | "now" | "taskUrlOf"> & { icon: ReactNode }) {
+}: Pick<OpenItemProps, "captainId" | "item" | "now" | "taskUrlOf">) {
   const { review } = useShipAskReview(captainId, item);
   const own = "taskUrl" in item ? item.taskUrl : undefined;
   const href = item.task
@@ -398,7 +397,6 @@ export function OpenMeta({
         "flex min-h-5 min-w-0 items-center gap-3 text-xs text-muted-foreground",
       )}
     >
-      <span className="flex @lg:hidden">{icon}</span>
       {item.task === null ? null : href === null ? (
         <span data-testid="captain-task-key" title={item.task} className={keyClass}>
           {item.task}
