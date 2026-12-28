@@ -141,6 +141,28 @@ describe("Next Action resolution and advance", () => {
     expect(dest2).toEqual({ kind: "compose", projectId: "proj_1" });
     expect(toCompose).toHaveBeenCalledWith({ projectId: "proj_1", focusPrompt: true });
   });
+
+  it("stays on the thread while the sidebar's list has not loaded", () => {
+    const toThread = vi.fn();
+    const toCompose = vi.fn();
+    const args = {
+      currentThreadId: "thr_1",
+      projectId: "proj_1",
+      navigate: { toThread, toCompose },
+    };
+
+    expect(
+      advanceAfterThreadSend({ ...args, win: { __bbGtdSidebarNextAction: () => undefined } }),
+    ).toEqual({ kind: "stay" });
+    expect(toThread).not.toHaveBeenCalled();
+    expect(toCompose).not.toHaveBeenCalled();
+
+    // Without the sidebar there is no list to wait for.
+    expect(advanceAfterThreadSend({ ...args, win: {} })).toEqual({
+      kind: "compose",
+      projectId: "proj_1",
+    });
+  });
 });
 
 describe("buildNewThreadRequestFromComposer", () => {
