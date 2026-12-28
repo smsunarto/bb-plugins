@@ -439,7 +439,7 @@ describe("issue tables", () => {
 
     const reopened = openStore(bb);
     expect(reopened.issueThreadsOf(["thr_crew"])).toEqual([{ ...binding, bbProjectId: null }]);
-    expect(reopened.verdictsOf(["task_1"]).get("task_1")).toEqual([verdict]);
+    expect(reopened.verdictsOf(["task_1"]).get("task_1")).toEqual([{ ...verdict, recordedAt: 30 }]);
     expect(reopened.latestReports(["thr_crew"])).toMatchObject([
       {
         commentId: "c1",

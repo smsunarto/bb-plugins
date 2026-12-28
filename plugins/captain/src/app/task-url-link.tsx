@@ -1,6 +1,6 @@
 import { isNativeShell } from "@bb-plugins/ui/lib/native-shell";
 import { UrlLink, useBbNavigate, type UrlLinkProps } from "@get-bb/plugin-sdk/app";
-import { useEffect } from "react";
+import { useEffect, type MouseEvent } from "react";
 import { linearUrl } from "../contract/task-url.ts";
 import { createValueStore } from "./collapsed-storage.ts";
 
@@ -68,6 +68,12 @@ export function linearDeepLink(href: string) {
   return "linear://" + url.host + url.pathname + url.search + url.hash;
 }
 
+/** A click that asks for nothing special, so the link may choose where it opens. */
+export const isPlainClick = (event: MouseEvent): boolean =>
+  !event.defaultPrevented &&
+  event.button === 0 &&
+  !(event.metaKey || event.ctrlKey || event.shiftKey || event.altKey);
+
 export function TaskUrlLink({ href, title, onClick, ...props }: UrlLinkProps) {
   const navigate = useBbNavigate();
   const enabled = useLinearApp();
@@ -80,17 +86,7 @@ export function TaskUrlLink({ href, title, onClick, ...props }: UrlLinkProps) {
       title={`${title || "Open in Linear"} app (${webShortcut()} for web)`}
       onClick={(event) => {
         onClick?.(event);
-        if (
-          event.defaultPrevented ||
-          event.button !== 0 ||
-          event.metaKey ||
-          event.ctrlKey ||
-          event.shiftKey ||
-          event.altKey ||
-          props.target ||
-          props.download
-        )
-          return;
+        if (!isPlainClick(event) || props.target || props.download) return;
         event.preventDefault();
         navigate.openUrl(deepLink);
       }}

@@ -475,7 +475,7 @@ export async function openAsk(
       );
       if (warning !== null) notes.push(`warning: ${warning}`);
     }
-    deps.bb.rpc.experimental_invalidate(newAskTags(captain.threadId, ask));
+    deps.bb.rpc.experimental_invalidate(askTags(captain.threadId, ask));
   }
   const pushKey = NOTICE.askPush(ask.id);
   if (deps.store.noticeSentAt(pushKey) === null) {
@@ -600,12 +600,13 @@ function askedComment(ask: Ask, options: readonly string[]): string {
     .join("\n\n");
 }
 
-/** The reads a new ask refreshes. */
-function newAskTags(captainId: string, ask: Ask): string[] {
+/** The reads an ask refreshes when it opens or is answered. */
+function askTags(captainId: string, ask: Ask): string[] {
   const tags = [asksTag(captainId)];
   // A ship ask carries the link the banner's waiting-on-ship row opens, so its
   // active tasks read refreshes too: the verdict refreshed it before the ask existed.
-  if (ask.kind === "ship") tags.push(activeTasksTag(captainId));
+  // Its answer moves that row, and the Overview's, from waiting on ship to merging.
+  if (ask.kind === "ship") tags.push(activeTasksTag(captainId), crewTag(captainId));
   // The crew read finds a session the task's crew thread holds for an access ask.
   if (ask.kind === "access" && ask.taskKey !== null) tags.push(crewTag(captainId));
   return tags;
@@ -992,7 +993,7 @@ export async function resolveAsk(
     recordAnswer(deps, captain, ask, answer, by, feedback)
   ) {
     deps.ship.evict(ask.id);
-    deps.bb.rpc.experimental_invalidate([asksTag(ask.captainId)]);
+    deps.bb.rpc.experimental_invalidate(askTags(ask.captainId, ask));
     if (!deps.store.maintenance().enabled) {
       const warning = await postAnsweredComment(deps, captain, ask, answer, feedback);
       if (warning !== null) notes.push(`warning: ${warning}`);
@@ -1101,7 +1102,7 @@ export async function dismissAsk(
     ]);
   }
   deps.ship.evict(ask.id);
-  deps.bb.rpc.experimental_invalidate(newAskTags(ask.captainId, ask));
+  deps.bb.rpc.experimental_invalidate(askTags(ask.captainId, ask));
   const dismissed = requireAnswered(deps.store, ask.id);
   const warning = await deliverAnswer(deps, dismissed);
   return { ask: deps.store.ask(ask.id) ?? dismissed, warning };

@@ -108,6 +108,13 @@ async function overviewHost(options: Parameters<typeof captainHost>[0] = {}) {
   });
 }
 
+const background = (activeBackgroundCommandCount: number) => ({
+  activePlanModeCount: 0,
+  activeBackgroundAgentCount: 0,
+  activeWorkflowCount: 0,
+  activeBackgroundCommandCount,
+});
+
 describe("tasks", () => {
   test("open tasks of the Captain's repos, waiting on the user first, with their crew", async () => {
     const s = await overviewHost();
@@ -205,6 +212,130 @@ describe("tasks", () => {
     expect(await crew()).toMatchObject({ threadId: stopped, state: "stopped" });
     host.updateThread(idle, { status: "active" });
     expect(await crew()).toMatchObject({ threadId: idle, state: "working" });
+  });
+
+  /** BBP-1 with an Implement and a Review thread, moved through its rounds a minute a step. */
+  async function roundsHost() {
+    const s = await overviewHost();
+    const { host, captainId, dispatch, tasks, activeTasks } = s;
+    writeDrive(host, captainId, "repos/BBP.md", "Repo: org/a");
+    const task = host.addTask("BBP-1", { status: "in_progress" });
+    const { store } = host.server;
+    let at = host.now();
+    const next = () => (host.setNow((at += 60_000)), at);
+    const implement = await dispatch("BBP-1");
+    return Object.assign(s, {
+      task,
+      next,
+      implement,
+      review: () => (next(), dispatch("BBP-1", "Review", ["--base-branch", "x"])),
+      tell(thread: string) {
+        store.setReportDue(thread, next());
+        host.updateThread(thread, { status: "active" });
+      },
+      async reports(thread: string) {
+        next();
+        await report(host, "BBP-1", thread);
+        host.updateThread(thread, { status: "idle" });
+      },
+      verdict: (value: "findings" | "passed", head = "a".repeat(40)) =>
+        store.putVerdict(
+          {
+            taskId: task.id,
+            taskKey: "BBP-1",
+            field: "review",
+            value,
+            head,
+            writtenAt: new Date(next()).toISOString(),
+          },
+          at,
+        ),
+      /** Who speaks for the task and what became of its review, the same in both lists. */
+      async stands() {
+        const [row] = (await tasks()).tasks;
+        const [active] = (await activeTasks()).tasks;
+        expect(active).toMatchObject({ crew: row!.crew });
+        expect(active!.review).toBe(row!.review);
+        return [row!.crew!.role, row!.crew!.state, row!.review ?? null];
+      },
+    });
+  }
+
+  test("through a fix round the thread last told or to report speaks, and findings stand until a crew reports", async () => {
+    const s = await roundsHost();
+    const { implement, stands, reports, tell } = s;
+    expect(await stands()).toEqual(["Implement", "working", null]);
+    await reports(implement);
+    expect(await stands()).toEqual(["Implement", "idle", null]);
+    const review = await s.review();
+    expect(await stands()).toEqual(["Review", "working", null]);
+    // Every round is at one head, which keeps the verdict's first written time.
+    for (const round of [1, 2]) {
+      await reports(review);
+      expect(await stands(), `round ${round}: reported`).toEqual(["Review", "idle", null]);
+      s.verdict("findings");
+      expect(await stands(), `round ${round}: recorded`).toEqual(["Review", "idle", "findings"]);
+      tell(implement);
+      expect(await stands(), `round ${round}: fixing`).toEqual([
+        "Implement",
+        "working",
+        "findings",
+      ]);
+      await reports(implement);
+      expect(await stands(), `round ${round}: fixed`).toEqual(["Implement", "idle", null]);
+      tell(review);
+      expect(await stands(), `round ${round}: rechecking`).toEqual(["Review", "working", null]);
+    }
+    // Told to fix and errored before it reported: its error is not behind the Review's report.
+    await reports(review);
+    s.verdict("findings");
+    tell(implement);
+    s.host.updateThread(implement, { status: "error" });
+    expect(await stands()).toEqual(["Implement", "errored", "findings"]);
+  });
+
+  test("a change crew updates after its review passed is not at its merge, whatever the user answered, until a new verdict", async () => {
+    const s = await roundsHost();
+    const { implement, stands, reports, tell, host, captainId } = s;
+    await reports(implement);
+    const review = await s.review();
+    await reports(review);
+    s.verdict("passed");
+    expect(await stands()).toEqual(["Review", "idle", null]);
+    const askShip = (head: string) =>
+      openStoredAsk(
+        host.server.store,
+        captainId,
+        { taskKey: "BBP-1", head, verdict: "passed", text: "Ship BBP-1?", askedAt: s.next() },
+        host.tasks.tasks,
+      ).id;
+    const answer = (id: string, text: string) =>
+      host.server.store.answerAsk(id, text, "user", s.next());
+
+    const first = askShip("a".repeat(40));
+    expect(await stands()).toEqual(["Review", "idle", null]);
+    // The target moved: crew updates the branch, and the user answers for the head before it.
+    tell(implement);
+    expect(await stands()).toEqual(["Implement", "working", "reopened"]);
+    answer(first, "Ship");
+    expect(await stands()).toEqual(["Implement", "working", "reopened"]);
+    // Its turn ended while its checks still run in the background.
+    host.updateThread(implement, { status: "idle", activity: background(1) });
+    expect(await stands()).toEqual(["Implement", "working", "reopened"]);
+    host.updateThread(implement, { activity: background(0) });
+    expect(await stands()).toEqual(["Implement", "idle", "reopened"]);
+    // What still runs after its report is no work of the task's.
+    host.updateThread(implement, { activity: background(1) });
+    await reports(implement);
+    expect(await stands()).toEqual(["Implement", "idle", "reopened"]);
+
+    s.verdict("passed", "c".repeat(40));
+    expect(await stands()).toEqual(["Implement", "idle", null]);
+    const second = askShip("c".repeat(40));
+    answer(second, "Hold");
+    expect(await stands()).toEqual(["Implement", "idle", null]);
+    answer(askShip("c".repeat(40)), "Ship");
+    expect(await stands()).toEqual(["Implement", "idle", "approved"]);
   });
 
   test("pages past Tasks' page size, ranks all rows, and distinguishes exact page vs read bound", async () => {

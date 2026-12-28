@@ -20,9 +20,11 @@ export const StoppedGlyph = ({ className }: { className?: string }) => (
 export function Continue({
   threadId,
   label,
+  className,
 }: {
   threadId: string;
   /** Names the thread where several could be meant. */ label?: string;
+  className?: string;
 }) {
   const { mutate } = useCaptainMutation("continueCrew");
   const [busy, setBusy] = useState(false);
@@ -45,7 +47,7 @@ export function Continue({
       <BannerButton
         action
         variant="outline"
-        className="shrink-0 px-2.5 text-xs"
+        className={cn("shrink-0 px-2.5 text-xs", className)}
         aria-label={label}
         aria-disabled={busy}
         onClick={() => void run()}

@@ -33,6 +33,8 @@ export type IssueVerdict = {
   value: string;
   head: string | null;
   writtenAt: string;
+  /** When it was last recorded, a repeat of the same value and head included. */
+  recordedAt?: number;
 };
 
 /** Where a notifying report's delivery to the Captain stands. */
@@ -309,7 +311,7 @@ export function issuesTables(db: Database) {
     source, attached_at AS attachedAt, updated_at AS updatedAt`;
   const threadInsert = `INSERT INTO issue_threads (thread_id, linear_issue_id, linear_issue_key, captain_id,
     role, rung, preset_name, live_status, source, attached_at, updated_at,bb_project_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
-  const verdictCols = `linear_issue_id AS taskId, linear_issue_key AS taskKey, field, value, head, written_at AS writtenAt`;
+  const verdictCols = `linear_issue_id AS taskId, linear_issue_key AS taskKey, field, value, head, written_at AS writtenAt, recorded_at AS recordedAt`;
   const threadsOfStmt = db.prepare<[string], RawIssueThread>(
     `SELECT ${threadCols} FROM issue_threads WHERE linear_issue_id IS NOT NULL AND thread_id ${IN_IDS} ORDER BY thread_id, attached_at, rowid`,
   );
