@@ -112,6 +112,8 @@ it("fails the watcher, so bb restarts it, when gh cannot reach GitHub", async ()
       ghLogin: null,
       ghCheck: "unreachable",
     });
+    // bb restarts the failed service; the same outage is not told again.
+    await expect(harness.behavior.runService("watcher").done).rejects.toThrow();
     expect(harness.inspection.realtimeSignals.map((sent) => sent.channel)).toEqual(["gh-checked"]);
     expect(harness.inspection.needsConfigurationMessages).toEqual([]);
   } finally {

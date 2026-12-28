@@ -1,12 +1,4 @@
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  useSyncExternalStore,
-  type KeyboardEvent,
-} from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import {
   experimental_useRpcQuery as useRpcQuery,
   useBbNavigate,
@@ -21,16 +13,7 @@ import { TooltipProvider } from "@bb-plugins/ui/tooltip";
 import { feedbackContract, filters, PAGE_SIZE, type ReviewSearch } from "../lib/feedback-contract";
 import { ReviewQueue, useReviews } from "./review-queue";
 import { ReaderPlaceholder, ReviewReader } from "./review-reader";
-
-// The browser may stop sending requests before BB notices its socket dropping.
-function subscribeOnline(changed: () => void) {
-  window.addEventListener("offline", changed);
-  window.addEventListener("online", changed);
-  return () => {
-    window.removeEventListener("offline", changed);
-    window.removeEventListener("online", changed);
-  };
-}
+import { useOnline } from "./use-online";
 
 function readSearch(search: string): ReviewSearch {
   const params = new URLSearchParams(search);
@@ -218,7 +201,7 @@ function useInbox(subPath: string, search: string, split: boolean) {
 export default function ReviewInbox({ subPath, search }: { subPath: string; search: string }) {
   const root = useRef<HTMLElement>(null);
   const { measured, split, rail } = useColumns(root);
-  const online = useSyncExternalStore(subscribeOnline, () => navigator.onLine);
+  const online = useOnline();
   const connection = useRealtimeConnectionState();
   const offline = connection !== "connected" || !online;
   const { params, list, requested, selected, steps, open, change, close } = useInbox(

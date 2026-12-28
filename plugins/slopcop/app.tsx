@@ -1411,6 +1411,17 @@ function GhStatusLabel({
   ghLogin: string | null;
   onRetry: () => void;
 }) {
+  // An account read earlier stays while a later read runs or fails.
+  if (ghLogin !== null) {
+    return (
+      <span
+        className={`${ACCOUNT_LABEL} text-muted-foreground`}
+        title={statusError === null ? `gh: ${ghLogin}` : `gh: ${ghLogin}. ${statusError}`}
+      >
+        gh: {ghLogin}
+      </span>
+    );
+  }
   if (statusState === "loading" || statusState === "checking") {
     return (
       <span className={ACCOUNT_LABEL}>
@@ -1435,14 +1446,7 @@ function GhStatusLabel({
       </span>
     );
   }
-  if (ghLogin === null) {
-    return <span className={`${ACCOUNT_LABEL} text-warning-text`}>gh not authenticated</span>;
-  }
-  return (
-    <span className={`${ACCOUNT_LABEL} text-muted-foreground`} title={`gh: ${ghLogin}`}>
-      gh: {ghLogin}
-    </span>
-  );
+  return <span className={`${ACCOUNT_LABEL} text-warning-text`}>gh not authenticated</span>;
 }
 
 function useMountedRef() {
@@ -1546,7 +1550,7 @@ function useStatusLoader(
     try {
       const result = await rpc.call("status", null);
       if (!mountedRef.current || seqRef.current !== seq) return;
-      setGhLogin(result.ghLogin);
+      if (result.ghCheck === "done") setGhLogin(result.ghLogin);
       if (result.ghCheck === "unreachable") setError("GitHub did not answer.");
       setState(
         result.ghCheck === "unreachable"
@@ -1567,14 +1571,15 @@ function useStatusLoader(
     useCallback(() => void load(), [load]),
   );
   const connected = useRealtimeConnectionState() === "connected";
+  const [early] = useState(!connected);
 
   return {
     ghLogin,
     state,
     error,
     load,
-    /** The check may have ended before this page could hear that it did. */
-    mayHaveMissedCheck: connected && state === "checking",
+    /** The check may have ended before this page, opened while bb connected, could hear it. */
+    mayHaveMissedCheck: early && connected && state === "checking",
   };
 }
 

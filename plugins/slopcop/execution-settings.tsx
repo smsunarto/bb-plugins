@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   experimental_PermissionModePicker as PermissionModePicker,
   experimental_ProviderModelPicker as ProviderModelPicker,
@@ -77,14 +77,16 @@ function describeTarget(environment: unknown) {
 /** What the section is set to, and what it still needs. */
 function AgentSummary({
   value,
-  targetLabel,
+  target,
+  loadingMachine,
   loadingDefaults,
   missing,
   error,
   errorId,
 }: {
   value: ThreadRequest;
-  targetLabel: ReactNode;
+  target: string;
+  loadingMachine: boolean;
   /** The project's saved model is on its way, so its absence says nothing yet. */
   loadingDefaults: boolean;
   missing: readonly string[];
@@ -103,7 +105,18 @@ function AgentSummary({
           {model}
         </p>
       )}
-      {targetLabel}
+      <div className="truncate" title={target}>
+        {target}
+        {loadingMachine ? (
+          <>
+            {" · "}
+            <Skeleton
+              className="inline-block h-3 w-20 align-middle"
+              aria-label="Loading the machine's name"
+            />
+          </>
+        ) : null}
+      </div>
       {error !== undefined ? (
         <p id={errorId} className="text-destructive-text">
           {error}
@@ -152,19 +165,17 @@ function labelledMachine(routing: Routing, label: string): string | null {
 }
 
 /**
- * One list from bb, read when first wanted and again whenever `editing` changes.
+ * One list from bb, read when first wanted and again for each new `attempt`.
  * `items` is undefined until the first answer and stays through later reads.
  */
 function useList<Items>(
   wanted: boolean,
-  editing: boolean,
+  attempt: number,
   read: (signal: AbortSignal) => Promise<Items>,
 ) {
   const [items, setItems] = useState<Items>();
-  const [attempt, setAttempt] = useState(0);
-  // Naming the read that failed lets the next one start without the last one's failure.
-  const readId = `${editing}:${attempt}`;
-  const [failedRead, setFailedRead] = useState<string | null>(null);
+  // Naming the attempt that failed lets the next one start without its failure.
+  const [failedAttempt, setFailedAttempt] = useState<number | null>(null);
 
   useEffect(() => {
     if (!wanted) return;
@@ -173,20 +184,16 @@ function useList<Items>(
       (answer) => {
         if (controller.signal.aborted) return undefined;
         setItems(answer);
-        return setFailedRead(null);
+        return setFailedAttempt(null);
       },
       () => {
-        if (!controller.signal.aborted) setFailedRead(readId);
+        if (!controller.signal.aborted) setFailedAttempt(attempt);
       },
     );
     return () => controller.abort();
-  }, [wanted, read, readId]);
+  }, [wanted, read, attempt]);
 
-  return {
-    items,
-    failed: failedRead === readId,
-    retry: () => setAttempt((current) => current + 1),
-  };
+  return { items, failed: failedAttempt === attempt };
 }
 
 const NO_MACHINES: Machines = [];
@@ -195,14 +202,21 @@ const NO_PROJECTS: Projects = [];
 /** Machines and projects for the open section, and machines for a summary that names one. */
 function usePickerData(editing: boolean, namesMachine: boolean) {
   const sdk = useSdk();
+  const [attempt, setAttempt] = useState(0);
+  const [wasEditing, setWasEditing] = useState(editing);
+  // Opening the section reads both lists again. Closing it reads nothing.
+  if (editing !== wasEditing) {
+    setWasEditing(editing);
+    if (editing) setAttempt(attempt + 1);
+  }
   const machines = useList(
     editing || namesMachine,
-    editing,
+    attempt,
     useCallback((signal: AbortSignal) => sdk.hosts.list({ signal }), [sdk]),
   );
   const projects = useList(
     editing,
-    editing,
+    attempt,
     useCallback(
       (signal: AbortSignal) => sdk.projects.list({ includePersonal: true, signal }),
       [sdk],
@@ -213,10 +227,7 @@ function usePickerData(editing: boolean, namesMachine: boolean) {
     machines: machines.items ?? (machines.failed ? NO_MACHINES : undefined),
     projects: projects.items ?? (projects.failed ? NO_PROJECTS : undefined),
     failed: projects.failed ? "projects" : machines.failed ? "machines" : null,
-    retry: () => {
-      if (projects.failed) projects.retry();
-      if (machines.failed) machines.retry();
-    },
+    retry: () => setAttempt((current) => current + 1),
   };
 }
 
@@ -347,14 +358,14 @@ function ProjectField({
 function FolderField({
   fieldId,
   disabled,
-  targetLabel,
+  target,
   hosts,
   machines,
   onPickHost,
 }: {
   fieldId: string;
   disabled: boolean;
-  targetLabel: ReactNode;
+  target: string;
   /** Undefined while the lists the choices come from are loading. */
   hosts: readonly string[] | undefined;
   machines: Machines;
@@ -377,7 +388,7 @@ function FolderField({
         </SelectTrigger>
         <SelectContent>
           <SelectGroup>
-            <SelectItem value="saved">{targetLabel}</SelectItem>
+            <SelectItem value="saved">{target}</SelectItem>
             {hosts === undefined ? <LoadingOptions label="Loading folders" /> : null}
             {hosts?.map((hostId) => (
               <SelectItem key={hostId} value={hostId}>
@@ -449,36 +460,11 @@ function AgentPickers({
   );
 }
 
-/** Where a rule's threads run, with the machine's place held until its name loads. */
-function TargetLabel({
-  label,
-  machineId,
-  machines,
-}: {
-  label: string;
-  machineId: string | null;
-  machines: Machines | undefined;
-}) {
-  if (machineId !== null && machines === undefined) {
-    return (
-      <div className="truncate">
-        {label} ·{" "}
-        <Skeleton
-          className="inline-block h-3 w-20 align-middle"
-          aria-label="Loading the machine's name"
-        />
-      </div>
-    );
-  }
-  const name =
-    machineId === null
-      ? label
-      : `${label} · ${machineName(machines ?? NO_MACHINES, machineId, "Selected machine")}`;
-  return (
-    <div className="truncate" title={name}>
-      {name}
-    </div>
-  );
+/** Where a rule's threads run, with the machine once its name has loaded. */
+function targetName(label: string, machineId: string | null, machines: Machines | undefined) {
+  return machineId === null || machines === undefined
+    ? label
+    : `${label} · ${machineName(machines, machineId, "Selected machine")}`;
 }
 
 /** Machines a rule's threads can run on: where the project is, or any for a personal one. */
@@ -494,7 +480,9 @@ function ListFailure({ failed, onRetry }: { failed: string | null; onRetry: () =
       role="alert"
       className="flex items-center justify-between gap-2 text-xs text-destructive-text"
     >
-      Could not load {failed}.
+      <span className="min-w-0 truncate" title={`Could not load ${failed}.`}>
+        Could not load {failed}.
+      </span>
       <Button
         type="button"
         size="sm"
@@ -541,7 +529,7 @@ export function ExecutionSettings({
     value,
     onChange,
   );
-  const targetLabel = <TargetLabel label={label} machineId={machineId} machines={machines} />;
+  const target = targetName(label, machineId, machines);
   const project = projects?.find((item) => item.id === value.projectId);
 
   function pickHost(hostId: string) {
@@ -570,7 +558,8 @@ export function ExecutionSettings({
       </div>
       <AgentSummary
         value={value}
-        targetLabel={targetLabel}
+        target={target}
+        loadingMachine={machineId !== null && machines === undefined}
         loadingDefaults={loadingDefaults}
         missing={missingAgentSettings(value, savedRequest)}
         error={validationError}
@@ -590,7 +579,7 @@ export function ExecutionSettings({
             <FolderField
               fieldId={fieldId}
               disabled={!value.projectId}
-              targetLabel={targetLabel}
+              target={target}
               hosts={projects && machines ? projectHosts(project, machines) : undefined}
               machines={machines ?? NO_MACHINES}
               onPickHost={pickHost}

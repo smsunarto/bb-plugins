@@ -340,8 +340,8 @@ export function createServerContext(
     },
     getGhCheck: () => ghCheck,
     failGhCheck: () => {
-      // An account found earlier still stands through an outage.
-      if (ghCheck !== "done") endGhCheck("unreachable");
+      // An account found earlier still stands through an outage, and one outage is told once.
+      if (ghCheck === "pending") endGhCheck("unreachable");
     },
   };
 }

@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { mountUnanswered } from "@bb-plugins/testing/unanswered";
+import { failedRead, mountUnanswered } from "@bb-plugins/testing/unanswered";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import type { Rule, Run } from "../lib/types";
 
 afterEach(() => {
+  vi.restoreAllMocks();
   // The editor remembers an open section and an unsaved draft across mounts.
   for (const name of ["Close agent settings", "Cancel"]) {
     const button = screen.queryByRole("button", { name });
@@ -321,4 +322,74 @@ it("does not call an excerpt all there is before the full review was asked for",
   expect(await slot.findByText("Loading full review…")).toBeTruthy();
   expect(slot.queryByText("Saved excerpt")).toBeNull();
   expect(slot.queryByText(/Reconnecting to BB/)).toBeNull();
+
+  // Offline nothing is being read, so the excerpt is what there is.
+  await slot.behavior.setRealtimeConnectionState("reconnecting");
+  expect(slot.queryByText("Saved excerpt")).not.toBeNull();
+  expect(slot.queryByText("Loading full review…")).toBeNull();
+  await slot.behavior.setRealtimeConnectionState("connecting");
+  vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+  fireEvent(window, new Event("offline"));
+  expect(slot.queryByText("Saved excerpt")).not.toBeNull();
+});
+
+it("goes back to loading on Retry in the queue, the reader, the rules and the agent settings", async () => {
+  const queue = failedRead();
+  const inbox = await mountInbox(queue.read);
+  await queue.retry(inbox.slot.container);
+  cleanup();
+
+  const reader = failedRead();
+  const open = await mountInbox(() => page, { reviewDetail: reader.read });
+  await reader.retry(open.slot.container);
+  cleanup();
+
+  const rules = failedRead();
+  await rules.retry((await mount("", { listRules: rules.read, listRuns: held })).container);
+  cleanup();
+
+  const projects = failedRead();
+  const settings = await openRule({ projects: { list: projects.read } });
+  fireEvent.click(settings.getByRole("button", { name: "Change agent settings" }));
+  await projects.retry(screen.getByLabelText("Agent settings"));
+});
+
+it("reads the lists again when agent settings open, never when they close", async () => {
+  const machines = vi.fn<() => Promise<unknown>>(async () => {
+    throw new Error("offline");
+  });
+  const settings = await openRule({
+    hosts: { list: machines },
+    projects: { list: async () => [] },
+  });
+  await settings.findByText("Fresh worktree · Selected machine");
+  machines.mockImplementation(held);
+  fireEvent.click(settings.getByRole("button", { name: "Change agent settings" }));
+  expect(machines).toHaveBeenCalledTimes(2);
+  expect(settings.queryByRole("alert")).toBeNull();
+  // Closing used to bring the first failure back under a third read.
+  fireEvent.click(settings.getByRole("button", { name: "Close agent settings" }));
+  expect(machines).toHaveBeenCalledTimes(2);
+  expect(settings.queryByText(/Selected machine/)).toBeNull();
+});
+
+it("keeps the account on screen when a later check fails, and asks once on opening", async () => {
+  let answer: () => unknown = () => ({ ghLogin: null, ghCheck: "pending" });
+  const slot = await mount("", { status: () => answer() });
+  await slot.findByText(/No rules/);
+  expect(slot.rpcCalls.filter((call) => call.method === "status")).toHaveLength(1);
+  answer = () => ({ ghLogin: "octocat", ghCheck: "done" });
+  await slot.behavior.emitRealtime("gh-checked", {});
+  await slot.findByText("gh: octocat");
+  for (const failure of [
+    () => ({ ghLogin: null, ghCheck: "unreachable" }),
+    () => {
+      throw new Error("offline");
+    },
+  ]) {
+    answer = failure;
+    await slot.behavior.emitRealtime("gh-checked", {});
+    await act(async () => {});
+    expect(slot.queryByText("gh: octocat")).not.toBeNull();
+  }
 });
