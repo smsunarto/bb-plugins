@@ -47,6 +47,7 @@ import { usePortalScopeProps } from "@bb-plugins/ui/lib/portal-scope";
 import { useLifecycle, type LifecycleApi } from "../../hooks/use-lifecycle";
 import { useHiddenWorkerActivity } from "../../hooks/use-hidden-worker-activity";
 import { useSettledArchivePaging } from "../../hooks/use-settled-threads";
+import { useSettledLineage } from "../../hooks/use-settled-lineage";
 import { useCommittedEvent } from "../../hooks/use-committed-event";
 import { useSidebarRefresh } from "../../hooks/use-sidebar-refresh";
 import {
@@ -94,6 +95,7 @@ declare global {
 import {
   buildInboxTree,
   createShelfArrivals,
+  drawnFamilyIds,
   nestDropAllowed,
   unnestDropAllowed,
   visibleInboxRows,
@@ -119,7 +121,8 @@ import {
   type ProjectOrderOverride,
 } from "../../lib/project-groups";
 import { ProjectGroup, ShelvedGroup, SortableProjectGroup } from "./project-group";
-import { isShelvedThread } from "../../lib/settled-threads";
+import type { LineageLookup } from "../../lib/lineage";
+import { isOwnWork, isShelvedThread } from "../../lib/settled-threads";
 import { isLongLivedThread, stayOpenReason } from "../../lib/long-lived";
 import { useStableThreads } from "../../hooks/use-stable-threads";
 import { useMinuteClock } from "../../hooks/use-minute-clock";
@@ -159,7 +162,8 @@ import {
 import { handOffRowFocus } from "../../lib/row-focus";
 
 // The Settled shelf is a view of bb's archive, so the host list is asked for
-// archived threads too; `isShelvedThread` cuts it to the shelf's window.
+// archived threads too; `isShelvedThread` cuts it to the shelf's window and
+// `isOwnWork` to the user's own threads.
 const SIDEBAR_LIFECYCLES = ["active", "archived"] as const;
 
 export function ThreadInbox(props: PluginThreadListProps) {
@@ -296,11 +300,13 @@ function InboxList({
   } = useCaptainRoster(threads);
   const captainProjectIds = useCaptainProjectIds(threads);
   const automationIds = useAutomationThreadIds();
+  const lineage = useSettledLineage(threads, drawnThreads);
   const { tree, shelves, foldingThreads, toggleThread, revealFamily } = useInboxTree(
     threads,
     lifecycle,
     captainIds,
     automationIds,
+    lineage,
   );
   useSidebarRefresh(refetchCaptain, workerActivity.refresh);
   const captainsAttention = useMemo(
@@ -922,7 +928,7 @@ function renderShelvedGroup(
 
 /**
  * Any project holding a Captain-origin root thread draws flat on every shelf
- * (Settled included) and is excluded from New Captain repo choices.
+ * and is excluded from New Captain repo choices.
  */
 function useCaptainProjectIds(threads: readonly PluginSidebarThread[]): ReadonlySet<string> {
   return useMemo(() => {
@@ -1538,7 +1544,9 @@ function useGroupedShelves(
         rows,
         orderedProjectIds,
         (projectId) => personalProjectIds.has(projectId),
-        (projectId) => shelf === "captains" || captainProjectIds.has(projectId),
+        // Settled is one list of the user's finished work, whatever the project.
+        (projectId) =>
+          shelf === "captains" || shelf === "settled" || captainProjectIds.has(projectId),
       ),
     ],
     [customGroupsByShelf, orderedProjectIds, personalProjectIds, captainProjectIds],
@@ -1899,37 +1907,42 @@ function useInboxTree(
   lifecycle: LifecycleApi,
   captainIds: ReadonlySet<string>,
   automationIds: ReadonlySet<string>,
+  lineage: LineageLookup,
 ) {
-  // Folded families are the backend's `expandedThreads` preference, kept
-  // across reloads and windows. Folded project groups stay session state below.
-  const familyIds = useMemo(() => {
-    const listed = new Set(threads.map((thread) => thread.id));
-    return [
-      ...new Set(
-        threads.flatMap((thread) =>
-          thread.parentThreadId && listed.has(thread.parentThreadId) ? [thread.parentThreadId] : [],
-        ),
-      ),
-    ];
-  }, [threads]);
-  const { collapsedThreads, foldingThreads, toggleThread } = useCollapsedThreads(familyIds);
   // The arrival memory lives for the mount: a row keeps the place it earned
   // when it entered its shelf until the shelf itself changes.
   const [arrivals] = useState(createShelfArrivals);
   const tree = useMemo(
     () =>
       buildInboxTree(
-        threads,
+        threads.filter(
+          (thread) => !thread.isArchived || isOwnWork(thread, lineage, captainIds, automationIds),
+        ),
         (thread) => (lifecycle.shelfFor(thread) === "snoozed" ? "snoozed" : "active"),
         {
           arrivals,
           snoozedAtFor: lifecycle.snoozedAtFor,
           captainIds,
           automationIds,
+          lineage,
         },
       ),
-    [lifecycle, threads, arrivals, captainIds, automationIds],
+    [lifecycle, threads, arrivals, captainIds, automationIds, lineage],
   );
+  // Folded families are the backend's `expandedThreads` preference, kept
+  // across reloads and windows. Folded project groups stay session state below.
+  // bb's parent links count even while parent and child sit on different
+  // shelves, so a child coming back finds its family's saved fold loaded. The
+  // tree adds the settled families drawn under an ancestor further up.
+  const familyIds = useMemo(() => {
+    const listed = new Set(threads.map((thread) => thread.id));
+    const ids = drawnFamilyIds(tree);
+    for (const { parentThreadId } of threads) {
+      if (parentThreadId && listed.has(parentThreadId)) ids.add(parentThreadId);
+    }
+    return [...ids];
+  }, [threads, tree]);
+  const { collapsedThreads, foldingThreads, toggleThread } = useCollapsedThreads(familyIds);
   const shelves = useMemo(() => {
     const rows = (shelf: (typeof tree)[number]["shelf"]) =>
       visibleInboxRows(

@@ -86,15 +86,15 @@ section orders threads by when they arrived on it, newest first, and a
 thread keeps its spot while it stays put: a turn starting, a read, a rename, or
 child activity never reshuffles it. Only a shelf change moves it, to the top of
 the new shelf. Snoozed sorts by the moment you snoozed and Settled by the
-moment it settled; expand Snoozed to see that order.
+newest settle in each family; expand Snoozed to see that order.
 
 An empty section disappears. A pending interaction stays in **Next Action** even if
 background work is also live, because the user can act now.
 
 ### Project groups
 
-Once threads from two or more projects are in view, every shelf splits into
-project groups: a header naming the project, then that project's threads. Use **Settings → Plugins → GTD Sidebar → Group threads by project**
+Once threads from two or more projects are in view, every shelf but Captains
+and Settled splits into project groups: a header naming the project, then that project's threads. Use **Settings → Plugins → GTD Sidebar → Group threads by project**
 to hide or restore project groups. The choice persists across reloads. The
 header folds the group; a folded header shows `needs-you / total` while
 something inside asks for you, and the total alone otherwise. The header's
@@ -102,7 +102,7 @@ something inside asks for you, and the total alone otherwise. The header's
 focus on desktop and stays visible on mobile and touch screens. Shelf and
 group headers stay pinned while their rows scroll.
 
-Groups follow bb's project order in every shelf, with your personal project
+Groups follow bb's project order on every shelf that has them, with your personal project
 last. Drag a group header onto another group to drop its project in that
 slot — or right-click it, or focus it and press Shift+F10, for **Move up**
 and **Move down**, the keyboard path. Both reorder the project in bb itself,
@@ -147,11 +147,21 @@ The check button, the card menu, and the **GTD Sidebar: settle thread** row in b
 quick palette all archive the thread in bb. bb's Undo toast brings it back. Settling
 the open thread moves you to the next row in its section.
 
-The **Settled** shelf lists every thread archived in the last 24 hours, whether it was
-settled here or archived from bb's own sidebar. The hover button un-settles it, which
-unarchives the thread in bb. A family settled together keeps its nesting, with each
-child under its parent as it sat before. After a day a thread stops being drawn on the shelf and
-stays in bb's archive.
+The **Settled** shelf is one flat list of your own threads archived in the last 24 hours,
+whether settled here or archived from bb's own sidebar. It has no project groups, even
+while **Group threads by project** is on. The hover button un-settles a thread, which
+unarchives it in bb. After a day a thread stops being drawn on the shelf and stays in
+bb's archive.
+
+A subthread sits under its settled parent. When that parent is not on the shelf, it sits
+under the nearest settled thread above it, or on a row of its own when there is none. A
+family sorts by its newest settle.
+
+The shelf leaves out threads that are not your own work: a Captain and everything under
+it, and families whose top thread was started by SlopCop or a bb automation or sits on
+the Automation shelf. Threads another plugin started when you asked, such as Source
+Control's Create PR, stay. So does a thread whose parents bb can't read. Everything left
+out is still in bb's archive.
 
 A thread otherwise leaves the list only once you have abandoned it. **Auto-settle idle
 threads (days)** settles a thread you have read and left for that many days, 7 by
@@ -287,7 +297,7 @@ requests.
 
 | Core sidebar feature | What it does                                                                                                                                     |
 | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Action shelves       | Pinned, Next Action, Waiting, Snoozed, and the last 24 hours of Settled. Running work and pending interactions stay visible.                     |
+| Action shelves       | Pinned, Next Action, Waiting, Snoozed, and your own threads settled in the last 24 hours. Running work and pending interactions stay visible.    |
 | Repository groups    | Group shelves by BB repository, toggle groups from plugin settings, fold groups, create a thread from a group, and reorder groups.               |
 | Thread families      | Fold using BB's shared preference. Desktop drag or keyboard drag nests/un-nests threads using BB's parent relation.                              |
 | Thread actions       | Pin, snooze until tomorrow at 09:00, settle/archive with native Undo, restore, delete, and insert a thread reference into the composer.          |
@@ -298,7 +308,7 @@ requests.
 
 | Optional setting (key)                               | Default | Effect when enabled                                                                                                                                                                         |
 | ---------------------------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Group threads by project (`groupThreadsByProject`)   | On      | Organize each shelf into project groups.                                                                                                                                                    |
+| Group threads by project (`groupThreadsByProject`)   | On      | Organize shelves into project groups. Settled stays one flat list.                                                                                                                          |
 | Auto-settle idle threads (`autoSettleIdleDays`)      | 7 days  | Settle a thread you have read and left this long with nothing open, as [Settling](#settling) lists. `0` turns it off.                                                                       |
 | Enable mobile haptics (`mobileHaptics`)              | Off     | Play a native selection haptic on long-press sheet item taps in bb's mobile app (iOS and Android).                                                                                          |
 | Let agents name threads (`automaticallyNameThreads`) | Off     | Give each root thread's agent instructions to title it on the first request and rename it when the work changes direction, with your project naming rules inlined. Off leaves titles to bb. |

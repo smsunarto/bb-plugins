@@ -50,7 +50,9 @@ export function pickNextActionThreadId(
   return orderedIds[index + 1] ?? orderedIds[index - 1] ?? null;
 }
 
-export function effectiveParentThreadId(thread: PluginSidebarThread): string | null {
+export function effectiveParentThreadId(
+  thread: Pick<PluginSidebarThread, "originKind" | "parentThreadId">,
+): string | null {
   return thread.originKind === "fork" ? null : thread.parentThreadId;
 }
 

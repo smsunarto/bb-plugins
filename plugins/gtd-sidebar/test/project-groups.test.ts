@@ -288,8 +288,7 @@ describe("project groups", () => {
     assert.equal(groupCollapseKey("waiting", "one"), groupCollapseKey("waiting", "one"));
   });
 
-  it("starts only Settled groups and the Captains shelf's Shelved group folded", () => {
-    assert.equal(groupStartsCollapsed(groupCollapseKey("settled", "one")), true);
+  it("starts only the Captains shelf's Shelved group folded", () => {
     assert.equal(groupStartsCollapsed(groupCollapseKey("snoozed", "one")), false);
     assert.equal(groupStartsCollapsed(groupCollapseKey("nextAction", "settled")), false);
     assert.equal(groupStartsCollapsed(groupCollapseKey("captains", SHELVED_GROUP_ID)), true);

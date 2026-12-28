@@ -4,6 +4,11 @@
 
 ### Minor Changes
 
+- Settled is one flat list of your own work, without project groups. It leaves
+  out Captains and everything under them, and families started by SlopCop or a
+  bb automation or shelved on Automation; they stay in bb's archive. A settled
+  subthread whose parent is not on the shelf sits under the nearest settled
+  thread above it, and families sort by their newest settle.
 - Captains hidden with Captain's Hide menu item move to a Shelved group at
   the bottom of the Captains shelf, folded by default; unfold it to see and
   open them. A hidden Captain with a Needs you item stays in the main list

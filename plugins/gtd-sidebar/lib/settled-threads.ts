@@ -1,5 +1,6 @@
 /**
- * The Settled shelf's window over bb's archive.
+ * What the Settled shelf shows: the user's own threads from a window over bb's
+ * archive.
  *
  * Settling is bb's archive. The host's sidebar view reports archived threads
  * when asked for the `"archived"` lifecycle, newest archive first, one page at
@@ -8,6 +9,12 @@
  * without a bb server.
  */
 import type { PluginSidebarThread, PluginSidebarThreadsState } from "@get-bb/plugin-sdk/app";
+import { unattendedShelf } from "./inbox-tree.ts";
+import { lineageOf, type LineageLookup } from "./lineage.ts";
+import { hasLongLivedOrigin } from "./long-lived.ts";
+
+/** The plugin id bb stamps on the threads its own automations start on a schedule. */
+const AUTOMATIONS_PLUGIN_ID = "automations";
 
 /**
  * How far back the Settled shelf reaches.
@@ -40,6 +47,39 @@ export function isShelvedThread(thread: PluginSidebarThread, now: number): boole
 }
 
 /**
+ * Whether a settled thread is the user's own work, which is what the shelf
+ * shows.
+ *
+ * Two kinds are not. A Captain and everything under it, at any depth: the crew
+ * report to the Captain, not to the user. And a family that started by itself,
+ * which its root decides as it does for the active shelves: SlopCop's reviews,
+ * threads the user put on Automation, and runs of bb's automations. A SlopCop
+ * thread nested under the user's work is part of that work.
+ *
+ * Any other origin plugin only passed on a click, like the user's composer or
+ * Source Control's Create PR, so its threads stay. So does a thread whose
+ * root cannot be read, unless what can be read already names a Captain:
+ * showing too much is a smaller mistake than losing a row the user settled.
+ */
+export function isOwnWork(
+  thread: PluginSidebarThread,
+  lineage: LineageLookup,
+  captainIds: ReadonlySet<string>,
+  automationIds: ReadonlySet<string>,
+): boolean {
+  const { ancestors, reachedRoot } = lineageOf(thread, lineage);
+  const family = [thread, ...ancestors];
+  if (family.some((member) => captainIds.has(member.id) || hasLongLivedOrigin(member))) {
+    return false;
+  }
+  if (!reachedRoot) return true;
+  const root = family.at(-1)!;
+  return (
+    unattendedShelf(root, automationIds) === null && root.originPluginId !== AUTOMATIONS_PLUGIN_ID
+  );
+}
+
+/**
  * Whether the shelf should ask the host for the next, older archive page.
  *
  * bb hands the archive out newest first, so once one loaded archive falls
@@ -47,6 +87,9 @@ export function isShelvedThread(thread: PluginSidebarThread, now: number): boole
  * fetched. A page already in flight or one that failed is left alone: the
  * host retries the failure on its own schedule, and a loop on top of it would
  * hammer the server.
+ *
+ * Pass every thread bb listed, the ones the shelf leaves out included: a page
+ * of crew must still count as seen.
  */
 export function needsOlderArchivePage(
   threads: readonly PluginSidebarThread[],
