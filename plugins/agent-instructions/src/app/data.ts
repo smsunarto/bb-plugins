@@ -3,8 +3,9 @@ import { useQueries, useQueryClient, type QueryClient } from "@tanstack/react-qu
 import { useEffect, useMemo } from "react";
 import type { CatalogListing } from "../catalog/contract.ts";
 import type { LocalServer, McpHealth, McpServer } from "../mcp/contract.ts";
+import { modelFamilies } from "../shared/model-families.ts";
 import type { RulesState } from "../shared/rules.ts";
-import { modelFamilies, type Target } from "../shared/targets.ts";
+import type { Target } from "../shared/targets.ts";
 import { queryKey, useAgentInstructionsRpc, useRpcMutation, useRpcQuery } from "./rpc.ts";
 
 const MINUTE = 60_000;

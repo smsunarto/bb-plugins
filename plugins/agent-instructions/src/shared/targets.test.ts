@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { modelFamilies } from "./targets.ts";
+import { modelFamilies } from "./model-families.ts";
 
 const models = (...ids: string[]) => ids.map((id) => ({ id, name: id }));
 
