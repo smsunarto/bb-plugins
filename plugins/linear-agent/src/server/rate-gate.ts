@@ -28,8 +28,13 @@
  *   ahead after others had filled their room.
  * - Reported points are saved by the ten minutes they were spent in, so a
  *   reload neither starts a second allowance nor makes old spending recent.
- * - Data reads and writes (`data`) stop at lower hourly ceilings, background
- *   ones first, so sessions always have the rest.
+ * - Data reads and writes (`data`) stop in order (DATA_LIMITS): background
+ *   reads first, then foreground reads, then a refresh that would end live
+ *   reads, then writes. Each leaves more tokens in the bucket and stops at a
+ *   lower hourly ceiling than the next, and sessions have the rest.
+ * - A refresh may only pass foreground reads for REFRESH_CALLS calls in
+ *   REFRESH_WINDOW_MS, a tenth of the refill, so repeated refreshes cannot
+ *   starve the reads they are meant to spare. Beyond that it is a background read.
  * - Streamed activities (`stream`) only take a token while STREAM_RESERVE stay
  *   behind, so acknowledgements, responses, errors, links and issue updates
  *   always find one.
@@ -57,11 +62,22 @@ export const BURST = 300;
  * tokens to acknowledgements, responses and errors.
  */
 export const SESSION_POINTS = { streamed: 3_000_000, session: 3_600_000 };
-/** What data calls may spend of it, and of the requests, before they stop. */
-export const DATA_CEILINGS = {
-  background: { requests: 4_800, points: 2_100_000 },
-  read: { requests: 6_000, points: 2_600_000 },
+/** Tokens only acknowledgements, responses, errors, links and issue updates may take. */
+export const STREAM_RESERVE = 10;
+/**
+ * Where each kind of data call stops: the tokens it leaves `behind`, and what
+ * data has spent of the rolling hour. A foreground read must be able to wait
+ * out its own `behind` from an empty bucket within data-rpc.ts's 3 seconds.
+ */
+export const DATA_LIMITS = {
+  background: { behind: STREAM_RESERVE, requests: 4_800, points: 2_100_000 },
+  foreground: { behind: 4, requests: 6_000, points: 2_600_000 },
+  refresh: { behind: 2, requests: 6_300, points: 2_650_000 },
+  write: { behind: 0, requests: 6_600, points: 2_700_000 },
 };
+/** How far a refresh may pass foreground reads: a tenth of the refill. */
+export const REFRESH_CALLS = 120;
+export const REFRESH_WINDOW_MS = 600_000;
 const HOUR_MS = 3_600_000;
 const TOKEN_MS = HOUR_MS / RATE_PER_HOUR;
 const SLOT_MS = 600_000;
@@ -74,16 +90,27 @@ const packSlot = (slot: number, points: number) => slot * SLOT_SCALE + Math.ceil
 const BLOCK_KEY = "linear.blockedUntil:";
 const REFILL_KEY = "linear.fullAt:";
 const POINTS_KEY = "linear.points:";
-export const STREAM_RESERVE = 10;
 /** How long a 429 without Retry-After closes the workspace. */
 export const DEFAULT_BLOCK_MS = 60_000;
 
 /** How a call is admitted: `stream` keeps the reserve; `tokens` is what it costs (default 1). */
 export interface Admission {
   stream?: boolean;
-  /** Data-plane reads and writes share a smaller, rolling hourly allowance. */
+  /** Data-plane reads and writes, by endpoint, share a smaller, rolling hourly allowance. */
   data?: string;
+  /** The part of that allowance foreground reads leave alone, for a data call that may use it. */
+  reserve?: Reserve | undefined;
   tokens?: number;
+}
+export type Reserve = "refresh" | "write";
+
+/** How a data RPC's calls are admitted. A write's own checks are part of the write. */
+export function dataAdmission(
+  method: string,
+  input: { background?: boolean | undefined; reserve?: Reserve | undefined },
+): { stream: boolean; reserve?: Reserve | undefined } {
+  if (/Create|Update|Upsert|Delete|Upload/.test(method)) return { stream: false, reserve: "write" };
+  return { stream: input.background === true, reserve: input.reserve };
 }
 
 /** Persistent numbers: when a 429 ends, when the bucket is full, and recent points (`packSlot`). */
@@ -98,6 +125,8 @@ interface Bucket {
   dataUntil: number;
   endpointUntil: Map<string, number>;
   usage: Charge[];
+  /** When `spending` last answered. */
+  reportedAt: number;
 }
 
 /** One call in the rolling hour. */
@@ -107,6 +136,9 @@ interface Charge {
   data: boolean;
   /** Whether `points` is the most it can cost, what Linear reported, or a guess for data calls. */
   cost: "running" | "reported" | "guess";
+  /** What `spending` counts it as; none for the total a reload restores. */
+  endpoint?: string;
+  priority?: keyof typeof DATA_LIMITS | "session" | "streamed";
 }
 
 /** Settles a call's cost from its response headers, or without a response (null). */
@@ -167,6 +199,7 @@ export class RateGate {
         dataUntil: 0,
         endpointUntil: new Map(),
         usage: this.savedPoints(organizationId, now),
+        reportedAt: -Infinity,
         blockedUntil: this.blocks.load(BLOCK_KEY + organizationId) ?? 0,
       };
       this.buckets.set(organizationId, bucket);
@@ -200,11 +233,16 @@ export class RateGate {
   }
 
   /** Spends the call's tokens and returns 0, or returns how many ms to wait before asking again. */
-  take(organizationId: string, now: number, admission: Admission = {}): number {
+  take(
+    organizationId: string,
+    now: number,
+    admission: Admission = {},
+    behind = admission.stream ? STREAM_RESERVE : 0,
+  ): number {
     const bucket = this.bucket(organizationId, now);
     if (now < bucket.blockedUntil) return bucket.blockedUntil - now;
     const cost = admission.tokens ?? 1;
-    const needed = cost + (admission.stream ? STREAM_RESERVE : 0);
+    const needed = cost + behind;
     // Each token spent pushes the full-refill instant one tick into the
     // future. Reading an earlier clock can never move that instant back.
     const fullAt = Math.max(now, bucket.fullAt);
@@ -236,7 +274,7 @@ export class RateGate {
     const bucket = this.bucket(org, now);
     if (Math.max(bucket.blockedUntil, bucket.dataUntil) > now) return 0;
     const { requests, points } = this.spent(bucket, now);
-    const ceiling = DATA_CEILINGS.read;
+    const ceiling = DATA_LIMITS.foreground;
     return Math.max(
       0,
       Math.min(ceiling.requests - requests, Math.floor((ceiling.points - points) / MAX_QUERY_COST)),
@@ -248,32 +286,52 @@ export class RateGate {
   admitSession(org: string, now: number, admission: Admission = {}): number | Settle {
     const bucket = this.bucket(org, now);
     const cost = admission.tokens ?? 1;
-    // The most a call can cost is held for the seconds it runs, not for the hour.
-    const mayEnd = bucket.usage.some((charge) => charge.cost === "running");
     const kind = admission.stream ? "streamed" : "session";
     const points = SESSION_POINTS[kind] - cost * MAX_QUERY_COST;
     return (
-      (cost > 0 &&
-        Math.min(
-          this.untilUnder(bucket, now, Infinity, points, false),
-          mayEnd ? RUNNING_RETRY_MS : Infinity,
-        )) ||
+      (cost > 0 && this.untilUnder(bucket, now, Infinity, points, false)) ||
       this.take(org, now, admission) ||
-      this.charge(org, bucket, now, false, "session")
+      this.charge(org, bucket, {
+        at: now,
+        points: MAX_QUERY_COST,
+        data: false,
+        cost: "running",
+        endpoint: "agent",
+        priority: kind,
+      })
     );
   }
 
-  /** Admits a data call under its hourly ceiling. */
-  admitData(org: string, now: number, background: boolean, endpoint = "default"): number | Settle {
+  /** Admits a data call at its place in DATA_LIMITS. */
+  admitData(
+    org: string,
+    now: number,
+    background: boolean,
+    endpoint = "default",
+    reserve?: Reserve,
+  ): number | Settle {
     const bucket = this.bucket(org, now);
-    const ceiling = background ? DATA_CEILINGS.background : DATA_CEILINGS.read;
+    let priority: keyof typeof DATA_LIMITS = background ? "background" : (reserve ?? "foreground");
+    if (priority === "refresh") {
+      const passed = bucket.usage.filter(
+        (charge) => charge.priority === "refresh" && charge.at + REFRESH_WINDOW_MS > now,
+      );
+      if (passed.length >= REFRESH_CALLS) priority = "background";
+    }
+    const { behind, requests, points } = DATA_LIMITS[priority];
     const until = Math.max(bucket.dataUntil, bucket.endpointUntil.get(endpoint) ?? 0);
     if (until > now) return until - now;
-    const points = ceiling.points - MAX_QUERY_COST;
     return (
-      this.untilUnder(bucket, now, ceiling.requests - 1, points) ||
-      this.take(org, now, { stream: background }) ||
-      this.charge(org, bucket, now, true, endpoint)
+      this.untilUnder(bucket, now, requests - 1, points - MAX_QUERY_COST) ||
+      this.take(org, now, {}, behind) ||
+      this.charge(org, bucket, {
+        at: now,
+        points: MAX_QUERY_COST,
+        data: true,
+        cost: "running",
+        endpoint,
+        priority,
+      })
     );
   }
 
@@ -286,24 +344,43 @@ export class RateGate {
     guesses = true,
   ) {
     const spent = this.spent(bucket, now, guesses);
-    if (spent.requests <= requests && spent.points <= points) return 0;
+    const fits = () => spent.requests <= requests && spent.points <= points;
+    if (fits()) return 0;
+    // A running call holds the most it can cost for the seconds it runs, not for the hour.
+    for (const charge of bucket.usage) if (charge.cost === "running") spent.points -= charge.points;
+    if (fits()) return RUNNING_RETRY_MS;
     for (const charge of bucket.usage) {
       if (charge.data) spent.requests--;
-      if (guesses || charge.cost !== "guess") spent.points -= charge.points;
-      if (spent.requests <= requests && spent.points <= points) return charge.at + HOUR_MS - now;
+      if (charge.cost !== "running" && (guesses || charge.cost !== "guess"))
+        spent.points -= charge.points;
+      if (fits()) return charge.at + HOUR_MS - now;
     }
     return HOUR_MS;
   }
 
+  /** What spent the allowance, for the log: at most once a minute, else null. */
+  spending(org: string, now: number): string | null {
+    const bucket = this.bucket(org, now);
+    if (now - bucket.reportedAt < 60_000) return null;
+    bucket.reportedAt = now;
+    const { points } = this.spent(bucket, now);
+    const count = (since: number) => {
+      const calls = new Map<string, number>();
+      for (const { at, endpoint, priority } of bucket.usage) {
+        if (!endpoint || at <= since) continue;
+        const kind = `${endpoint}/${priority}`;
+        calls.set(kind, (calls.get(kind) ?? 0) + 1);
+      }
+      const rows = [...calls].sort((a, b) => b[1] - a[1]);
+      return rows.map(([kind, n]) => `${kind}=${n}`).join(" ") || "none";
+    };
+    const owed = Math.ceil(Math.max(0, bucket.fullAt - now) / TOKEN_MS);
+    return `Linear allowance organizationId=${org} tokens=${BURST - owed}/${BURST} points=${points} lastMinute: ${count(now - 60_000)} lastHour: ${count(now - HOUR_MS)}`;
+  }
+
   /** Charge the maximum query cost until the call ends. */
-  private charge(
-    org: string,
-    bucket: Bucket,
-    now: number,
-    data: boolean,
-    endpoint: string,
-  ): Settle {
-    const charge: Charge = { at: now, points: MAX_QUERY_COST, data, cost: "running" };
+  private charge(org: string, bucket: Bucket, charge: Charge & { endpoint: string }): Settle {
+    const { endpoint } = charge;
     bucket.usage.push(charge);
     const settle = (points: number, cost: Charge["cost"]) => {
       Object.assign(charge, { points, cost });

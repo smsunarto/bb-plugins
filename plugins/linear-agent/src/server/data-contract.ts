@@ -12,6 +12,9 @@ export const DATA_VERSION = "1.1";
 export const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
 export const status = z.enum(["backlog", "todo", "in_progress", "in_review", "done", "canceled"]);
 const background = z.boolean().optional();
+/** The allowance a foreground read may use when others are refused: `refresh`
+ * for a refresh that ends live reads, `write` for a write's own preconditions. */
+const reserve = z.enum(["refresh", "write"]).optional();
 const text = z.string(),
   key = text.min(1),
   uuid = z.uuid().toLowerCase();
@@ -23,8 +26,13 @@ export const linearId = key.overwrite((value) =>
 const workspace = z.object({ organizationId: linearId });
 const team = workspace.extend({ teamId: uuid });
 const target = team.extend({ issueId: uuid });
-const readWorkspace = workspace.extend({ background });
-const paging = { background, after: key.optional(), first: z.int().min(1).max(100).default(50) };
+const readWorkspace = workspace.extend({ background, reserve });
+const paging = {
+  background,
+  reserve,
+  after: key.optional(),
+  first: z.int().min(1).max(100).default(50),
+};
 const priority = z.int().min(0).max(4);
 const fields = z
   .object({
@@ -133,7 +141,7 @@ export const dataContract = defineRpcContract({
     }),
   ),
   dataStateMap: operation(
-    team.extend({ background }),
+    team.extend({ background, reserve }),
     z.object({
       mapRevision: key,
       states: z.array(state.extend({ status })),
@@ -147,7 +155,7 @@ export const dataContract = defineRpcContract({
     page(ref.extend({ key, name: key, color: text.nullable() })),
   ),
   dataStates: operation(team.extend(paging), statePage),
-  dataIssue: operation(team.extend({ background, id: linearId }), issue),
+  dataIssue: operation(team.extend({ background, reserve, id: linearId }), issue),
   dataIssues: operation(
     team.extend({
       ...paging,

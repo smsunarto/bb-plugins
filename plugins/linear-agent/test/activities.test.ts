@@ -13,10 +13,12 @@ import { threadPrompt } from "../src/server/prompt.ts";
 import {
   type BlockStore,
   BURST,
-  DATA_CEILINGS,
+  DATA_LIMITS,
   LINEAR_POINTS,
   LINEAR_REQUESTS,
   MAX_QUERY_COST,
+  REFRESH_CALLS,
+  REFRESH_WINDOW_MS,
   SESSION_POINTS,
   RateGate,
   RATE_PER_HOUR,
@@ -304,12 +306,20 @@ describe("rate gate", () => {
     expect(SESSION_POINTS.streamed / LINEAR_POINTS).toBeLessThanOrEqual(0.75);
     expect(SESSION_POINTS.session / LINEAR_POINTS).toBeLessThanOrEqual(0.9);
     expect(SESSION_POINTS.streamed).toBeLessThan(SESSION_POINTS.session);
-    // Data stops first, and background data before that; sessions keep the rest.
-    const { background, read } = DATA_CEILINGS;
-    expect(background.requests).toBeLessThan(read.requests);
-    expect(background.points).toBeLessThan(read.points);
-    expect(read.requests).toBeLessThan(RATE_PER_HOUR);
-    expect(read.points).toBeLessThan(SESSION_POINTS.streamed);
+    // Background reads stop first, then foreground reads, refreshes and writes; sessions keep the rest.
+    const { background, foreground, refresh, write } = DATA_LIMITS;
+    const order = [
+      background,
+      foreground,
+      refresh,
+      write,
+      { behind: -1, requests: RATE_PER_HOUR, points: SESSION_POINTS.streamed },
+    ];
+    for (const [n, limit] of order.slice(1).entries()) {
+      expect(order[n]!.behind).toBeGreaterThan(limit.behind);
+      expect(order[n]!.requests).toBeLessThan(limit.requests);
+      expect(order[n]!.points).toBeLessThan(limit.points);
+    }
   });
 
   test.each([
@@ -343,6 +353,8 @@ describe("rate gate", () => {
       for (const admit of [
         () => gate.admitData("org", now, false),
         () => gate.admitData("org", now, true),
+        () => gate.admitData("org", now, false, "issues", "refresh"),
+        () => gate.admitData("org", now, false, "issueUpdate", "write"),
         () => gate.admitSession("org", now),
         () => gate.admitSession("org", now, { stream: true }),
       ])
@@ -375,7 +387,7 @@ describe("rate gate", () => {
     };
     for (let n = 0; n < 1_500; n++) {
       fail(gate.admitData("org", now, false));
-      fail(gate.admitData("org", now, false, "commentCreate"));
+      fail(gate.admitData("org", now, false, "commentCreate", "write"));
       expect(fail(gate.admitSession("org", now, { stream: true }))).toBe(true);
       expect(fail(gate.admitSession("org", now, { tokens: 2 }))).toBe(true);
     }
@@ -433,6 +445,48 @@ describe("rate gate", () => {
     expect(gate.admitSession("org", now, { tokens: 0 })).toBe(5_000);
   });
 
+  test("an empty bucket serves sessions and writes first, then refreshes, then reads", () => {
+    const gate = new RateGate(memory());
+    const left = (admit: () => unknown) => {
+      let calls = 0;
+      while (typeof admit() === "function") calls++;
+      return calls;
+    };
+    const { background, foreground, refresh } = DATA_LIMITS;
+    expect(left(() => gate.admitData("org", 0, true))).toBe(210);
+    gate.take("org", 0, { tokens: BURST - 210 - background.behind });
+    expect(left(() => gate.admitData("org", 0, true))).toBe(0);
+    expect(left(() => gate.admitSession("org", 0, { stream: true }))).toBe(0);
+    expect(left(() => gate.admitData("org", 0, false))).toBe(background.behind - foreground.behind);
+    expect(left(() => gate.admitData("org", 0, false, "issues", "refresh"))).toBe(
+      foreground.behind - refresh.behind,
+    );
+    expect(gate.admitData("org", 0, false, "commentCreate", "write")).toBeTypeOf("function");
+    expect(gate.admitSession("org", 0)).toBeTypeOf("function");
+    expect(gate.admitSession("org", 0)).toBe(tokenMs);
+    // data-rpc.ts waits 3 s for a foreground read, enough to clear its reserve.
+    expect(gate.admitData("org", 0, false)).toBeLessThanOrEqual(3_000);
+  });
+
+  test("endless refreshes take at most a tenth of the refill from steady reads", () => {
+    const gate = new RateGate(memory());
+    while (gate.take("org", 0) === 0);
+    const minutes = 30;
+    let reads = 0;
+    for (let now = 0; now < minutes * 60_000; now += 100) {
+      // The refresh always asks first.
+      const refresh = gate.admitData("org", now, false, "issues", "refresh");
+      const read = gate.admitData("org", now, false, "comments");
+      for (const settle of [refresh, read])
+        if (typeof settle === "function") settle(new Headers({ "x-complexity": "50" }));
+      if (typeof read === "function") reads++;
+    }
+    const refill = (RATE_PER_HOUR / 60) * minutes;
+    expect(reads).toBeGreaterThan(0.89 * refill);
+    const passed = (REFRESH_CALLS * minutes * 60_000) / REFRESH_WINDOW_MS;
+    expect(gate.spending("org", minutes * 60_000)).toMatch(new RegExp(`issues/refresh=${passed}$`));
+  });
+
   test.each([7, 20, 90])(
     "steady sessions are never refused, reloading every %i minutes",
     (every) => {
@@ -445,33 +499,42 @@ describe("rate gate", () => {
         if (typeof settle !== "function") throw new Error(`refused at ${now}`);
         settle(new Headers({ "x-complexity": "200" }));
       }
+      const points = new RateGate(blocks).spending("org", 36_000_000)?.match(/points=(\d+)/)?.[1];
       // One hour's spending, and at most the slot that is partly out of it.
-      const left = new RateGate(blocks).dataHeadroom("org", 36_000_000);
-      const spent = DATA_CEILINGS.read.points - left * MAX_QUERY_COST;
-      expect(spent).toBeGreaterThanOrEqual(350_000);
-      expect(spent).toBeLessThanOrEqual(430_000);
+      expect(Number(points)).toBeGreaterThanOrEqual(359_000);
+      expect(Number(points)).toBeLessThanOrEqual(420_000);
     },
   );
 
-  test("state saved by the 3,600 an hour gate loads without a new burst or a longer block", () => {
-    const now = 1_798_480_000_000;
-    // An empty bucket of 90 refilling at one a second, and a 429 ending in 20 s.
-    const saved = () => {
-      const blocks = memory();
-      blocks.save("linear.fullAt:org", now + 90_000);
-      return blocks;
-    };
-    const blocks = saved();
-    blocks.save("linear.blockedUntil:org", now + 20_000);
-    expect(new RateGate(blocks).take("org", now)).toBe(20_000);
-    expect(new RateGate(blocks).take("org", now + 20_000)).toBe(0);
+  test("a refused background read is told when it will fit, not when the oldest call expires", () => {
+    const gate = new RateGate(memory());
+    const { background } = DATA_LIMITS;
+    for (let n = 0; n < background.requests + 100; n++) {
+      const settle = gate.admitData("org", n * 500, false);
+      if (typeof settle !== "function") throw new Error("denied early");
+      settle(new Headers({ "x-complexity": "1" }));
+    }
+    const now = (background.requests + 100) * 500;
+    const wait = gate.admitData("org", now, true);
+    expect(wait).toBe(100 * 500 + 3_600_000 - now);
+    expect(gate.admitData("org", now + Number(wait), true)).toBeTypeOf("function");
+  });
 
-    const gate = new RateGate(saved());
-    let burst = 0;
-    while (typeof gate.admitSession("org", now) === "function") burst++;
-    // What it still owed is owed in the new, faster tokens; only the added room is free.
-    expect(burst).toBe(BURST - 90_000 / tokenMs);
-    expect(gate.take("org", now + tokenMs)).toBe(0);
+  test("the log line names what spent the allowance, at most once a minute", () => {
+    const gate = new RateGate(memory());
+    gate.admitData("org", 0, false, "comments");
+    for (const background of [true, false, false])
+      gate.admitData("org", 3_000_000, background, "issues");
+    gate.admitData("org", 3_000_000, false, "commentCreate", "write");
+    gate.admitSession("org", 3_000_000);
+    gate.admitSession("org", 3_000_000, { stream: true });
+    expect(gate.spending("org", 3_000_000)).toBe(
+      "Linear allowance organizationId=org tokens=294/300 points=70000" +
+        " lastMinute: issues/foreground=2 issues/background=1 commentCreate/write=1 agent/session=1 agent/streamed=1" +
+        " lastHour: issues/foreground=2 comments/foreground=1 issues/background=1 commentCreate/write=1 agent/session=1 agent/streamed=1",
+    );
+    expect(gate.spending("org", 3_059_999)).toBeNull();
+    expect(gate.spending("org", 3_060_000)).toContain("lastMinute: none");
   });
 
   test("state saved by the 3,600 an hour gate loads without a new burst or a longer block", () => {

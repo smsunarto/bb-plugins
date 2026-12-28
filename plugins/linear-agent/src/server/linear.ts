@@ -387,6 +387,14 @@ export class Linear extends Context.Service<
           load: (key) => Number(store.meta(key)) || null,
           save: (key, until) => store.setMeta(key, String(until)),
         });
+        const admitData = (organizationId: string, endpoint: string, options: RequestOptions) =>
+          gate.admitData(organizationId, now(), !!options.stream, endpoint, options.reserve);
+        /** A refusal says what spent the allowance, so the next shortage can be read from the log. */
+        const logSpending = (organizationId: string) =>
+          Effect.suspend(() => {
+            const line = gate.spending(organizationId, now());
+            return line === null ? Effect.void : Effect.logWarning(line);
+          });
         const request = <S extends Schema.Top & { readonly DecodingServices: never }>(
           organizationId: string,
           operation: { query: string; variables?: Record<string, unknown> },
@@ -394,10 +402,14 @@ export class Linear extends Context.Service<
           admission: RequestOptions = {},
         ): Effect.Effect<S["Type"], LinearCallError> => {
           const reservation = admission.data
-            ? gate.admitData(organizationId, now(), !!admission.stream, admission.data)
+            ? admitData(organizationId, admission.data, admission)
             : gate.admitSession(organizationId, now(), admission);
           if (typeof reservation === "number")
-            return Effect.fail(new LinearRateLimited({ retryAfterMs: reservation, local: true }));
+            return logSpending(organizationId).pipe(
+              Effect.andThen(
+                Effect.fail(new LinearRateLimited({ retryAfterMs: reservation, local: true })),
+              ),
+            );
           return authorized(organizationId, operation, schema, reservation, admission).pipe(
             Effect.ensuring(Effect.sync(() => reservation(null))),
             Effect.tapError((error) =>
@@ -429,7 +441,7 @@ export class Linear extends Context.Service<
                         Effect.flatMap((replacement) => {
                           if (replacement === token) return Effect.fail(unauthorized);
                           const retry = options.data
-                            ? gate.admitData(organizationId, now(), !!options.stream, options.data)
+                            ? admitData(organizationId, options.data, options)
                             : undefined;
                           if (typeof retry === "number")
                             return Effect.fail(

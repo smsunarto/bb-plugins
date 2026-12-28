@@ -147,7 +147,13 @@ export class Data {
     readonly signal: AbortSignal,
     readonly background?: boolean,
     readonly invalidateVersion?: () => void,
+    /** Lets these reads pass others when calls run short (linear-agent's rate gate). */
+    readonly reserve?: "refresh" | "write",
   ) {}
+  /** The reads a write depends on, admitted as part of that write. */
+  forWrite() {
+    return new Data(this.bb, this.signal, false, this.invalidateVersion, "write");
+  }
   async call<K extends keyof typeof values>(
     method: K,
     input: object,
@@ -162,6 +168,7 @@ export class Data {
         input: {
           ...input,
           ...(this.background === undefined ? {} : { background: this.background }),
+          ...(this.reserve && !write ? { reserve: this.reserve } : {}),
         } as never,
         outputSchema: response,
         signal: this.signal,
