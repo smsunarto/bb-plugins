@@ -48,6 +48,39 @@ describe("startThreads batch RPC", () => {
     expect(spawn).toHaveBeenCalledOnce();
   });
 
+  // bb starts a thread in "auto" when the mode has no source and the project remembers another provider.
+  it("starts every thread in the permission mode the composer showed, picked by hand or not", async () => {
+    const spawn = vi.fn().mockResolvedValue({ id: "thr_mode" });
+    const { bb, harness } = createFakePluginHost({
+      pluginId: "t3-composer",
+      sdk: { threads: { spawn } },
+    });
+    onTestFinished(() => harness.lifecycle.dispose());
+    await plugin(bb);
+    const request = baseRequest({
+      permissionMode: "full",
+      executionInputSources: { providerId: "explicit" },
+      environment: { type: "host", hostId: "host_1", workspace: { type: "personal" } },
+    });
+
+    await harness.behavior.callRpc("startThread", request);
+    await harness.behavior.callRpc("startThreads", {
+      request,
+      targets: [
+        { providerId: "anthropic", model: "claude-opus-4-6", reasoningLevel: "high" },
+        { providerId: "openai", model: "gpt-5.4", reasoningLevel: "medium" },
+      ],
+    });
+
+    expect(spawn).toHaveBeenCalledTimes(3);
+    for (const [spawned] of spawn.mock.calls) {
+      expect(spawned).toMatchObject({
+        permissionMode: "full",
+        executionInputSources: { providerId: "explicit", permissionMode: "explicit" },
+      });
+    }
+  });
+
   it("spawns all selected models in parallel and forces isolated worktrees for Git projects", async () => {
     let counter = 0;
     const spawn = vi.fn().mockImplementation(async () => ({ id: `thr_fan_${++counter}` }));
