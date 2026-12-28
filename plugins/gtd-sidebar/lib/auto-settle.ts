@@ -65,6 +65,7 @@ export interface SweepThread {
   queuedWork: string;
   hasPendingInteraction: boolean | null;
   isWorkingActivity: boolean;
+  hasBackgroundCommand: boolean;
   createdAt: number;
   updatedAt: number;
   latestAttentionAt: number;
@@ -115,8 +116,12 @@ export function parseAutoSettleIdleDays(value: unknown): number {
   return 0;
 }
 
-/** True when the thread is currently working or running anything. */
+/** A command keeps its thread out of automatic archival even after the agent finishes. */
 export function isSweepThreadWorking(thread: SweepThread): boolean {
+  return thread.hasBackgroundCommand || isAgentWorking(thread);
+}
+
+function isAgentWorking(thread: SweepThread): boolean {
   if (BUSY_STATUSES.has(thread.status)) return true;
   if (
     thread.runtimeDisplayStatus !== null &&
@@ -234,7 +239,7 @@ export function selectNextActionThread(
     if (thread.pinnedAt !== null) return false;
     if (stayOpenReason(thread) !== null) return false;
     const needsUser = thread.hasPendingInteraction === true;
-    const isWorking = isSweepThreadWorking(thread);
+    const isWorking = isAgentWorking(thread);
     if (
       resolveShelf(
         context.snoozeByThreadId.get(thread.id),
@@ -290,11 +295,11 @@ function sweepThread(t: ThreadRow): SweepThread {
     queuedWork: t.queuedWork,
     hasPendingInteraction:
       typeof t.hasPendingInteraction === "boolean" ? t.hasPendingInteraction : null,
+    hasBackgroundCommand: (t.activity?.activeBackgroundCommandCount ?? 0) > 0,
     isWorkingActivity:
       t.activity !== undefined
         ? t.activity.activeWorkflowCount > 0 ||
           t.activity.activeBackgroundAgentCount > 0 ||
-          t.activity.activeBackgroundCommandCount > 0 ||
           t.activity.activePlanModeCount > 0
         : false,
     createdAt: t.createdAt,

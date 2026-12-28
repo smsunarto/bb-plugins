@@ -101,8 +101,8 @@ export function FilesSection(props: PluginNavPanelProps & { workflows: boolean }
       </div>
       {props.workflows && (
         <p className="shrink-0 border-b border-border px-4 py-3 text-xs text-muted-foreground">
-          Rows marked with an arrow open in Agent Instructions. After saving there, run Refresh
-          agent skills in Tasks to update installed copies, then start a new agent session.
+          After saving, run Refresh agent skills in Tasks to update installed copies, then start a
+          new agent session.
         </p>
       )}
       {overview.data === undefined ? (

@@ -71,7 +71,7 @@ describe("rule format", () => {
         name: "Codex only",
         enabled: true,
         instructions: "Use Codex web tool.",
-        when: { hosts: ["host_1"], providers: ["codex"], models: ["gpt-5*"], projects: ["proj_1"] },
+        when: { hosts: ["host_1"], providers: ["codex"], models: ["sol"], projects: ["proj_1"] },
       },
       {
         id: "rule_blank_name",

@@ -263,7 +263,7 @@ test("two-way sync propagates server edits to mirrors and mirror edits back to s
     makePluginAgentConfigurationContext({
       thread: { id: "thr_1" },
       host: { id: "host_mac" },
-      provider: { id: "codex", model: "gpt-5" },
+      provider: { id: "claude-code", model: "claude-opus-5-5" },
       project: { id: "proj_1" },
     }),
   );

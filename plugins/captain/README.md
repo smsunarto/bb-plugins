@@ -273,7 +273,7 @@ gtd-sidebar reads it through the keyed `icons` RPC, one batched read over the ro
 
 ## Instructions
 
-`configure` gives each thread its text from `instructions/`, which Agent Instructions → Plugin prompts can edit:
+`configure` gives each thread its text from `instructions/`, which Agent Instructions → Plugins can edit:
 
 | Thread                                               | Gets                                                                                                                                              |
 | ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |

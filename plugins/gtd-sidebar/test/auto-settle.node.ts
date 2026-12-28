@@ -16,6 +16,7 @@ import {
   abandonedFamilies,
   AUTO_SETTLE_SWEEP_INTERVAL_MS,
   createAutoSettleService,
+  fetchActiveSweepThreads,
   HELD_RECHECK_MS,
   parseAutoSettleIdleDays,
   rowKeepReason,
@@ -56,6 +57,7 @@ function makeSweepThread(id: string, overrides: Partial<SweepThread> = {}): Swee
     queuedWork: "none",
     hasPendingInteraction: false,
     isWorkingActivity: false,
+    hasBackgroundCommand: false,
     createdAt: 1_000,
     updatedAt: 1_000,
     latestAttentionAt: 1_000,
@@ -876,6 +878,40 @@ describe("auto-settle settings, RPCs and nextActionThread", () => {
       assert.deepEqual(await overrides(), {});
       assert.deepEqual(await sweep(), ["thr_root"]);
     });
+  });
+
+  it("offers an idle thread with a running command without auto-settling it", async () => {
+    const row = {
+      ...makeThreadResponse({ id: "thr_preview", status: "idle" }),
+      activity: {
+        activeBackgroundAgentCount: 0,
+        activeBackgroundCommandCount: 1,
+        activePlanModeCount: 0,
+        activeWorkflowCount: 0,
+      },
+      hasPendingInteraction: false,
+      queuedWork: "none" as const,
+      statusChangedAt: 100,
+    };
+    await withGtdPlugin(
+      { sdk: { threads: { sidebarPage: async () => ({ nextCursor: null, threads: [row] }) } } },
+      async ({ bb, harness }) => {
+        const [thread] = await fetchActiveSweepThreads(bb);
+        assert.ok(thread);
+        assert.equal(
+          rowKeepReason(thread, {
+            now: NOW,
+            idleDays: 7,
+            snoozeByThreadId: new Map(),
+            autoSettleBehaviorByThreadId: new Map(),
+          }),
+          "working",
+        );
+        assert.deepEqual(await harness.behavior.callRpc("nextActionThread", {}), {
+          threadId: row.id,
+        });
+      },
+    );
   });
 
   it("exposes nextActionThread RPC returning the next visible Next Action thread", async () => {
