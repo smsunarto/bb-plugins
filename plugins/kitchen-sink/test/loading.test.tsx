@@ -275,19 +275,22 @@ test("a thread's own machine is never named after its linked checkout while its 
   }
 });
 
-test("bb's machine list is asked for once, not by every card", async () => {
+test("bb's machine list is asked for once, not by every card, even when it fails", async () => {
   host.sidebar = ready({ ...thread, host: { ...machine, name: "host_pc" } }, []);
-  let reads = 0;
-  const list = async () => {
-    reads++;
-    return [];
-  };
-  for (let visit = 0; visit < 2; visit++) {
-    const slot = mount(card, { sdk: { hosts: { list } } });
-    await waitFor(() => expect(rows(slot)[0]).toBe("host_pc"));
-    slot.unmount();
+  for (const answer of [async () => [], () => Promise.reject(new Error("Out of reach."))]) {
+    queryClient.clear();
+    let reads = 0;
+    const list = () => {
+      reads++;
+      return answer();
+    };
+    for (let visit = 0; visit < 2; visit++) {
+      const slot = mount(card, { sdk: { hosts: { list } } });
+      await waitFor(() => expect(rows(slot)[0]).toBe("host_pc"));
+      slot.unmount();
+    }
+    expect(reads).toBe(1);
   }
-  expect(reads).toBe(1);
 });
 
 test("a linked checkout holds its rows until bb's machine list says whether it is usable", async () => {

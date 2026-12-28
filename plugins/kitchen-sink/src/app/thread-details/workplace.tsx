@@ -115,10 +115,13 @@ function useMachinesLoading(unnamed: boolean): boolean {
   const sdk = useSdk();
   const machines = useQuery({
     queryKey: ["machines"],
-    queryFn: () => sdk.hosts.list(),
+    // Only whether it answered matters, so a failure counts and once is enough.
+    queryFn: () =>
+      sdk.hosts.list().then(
+        () => true,
+        () => false,
+      ),
     enabled: unnamed,
-    retry: false,
-    // Only whether it answered matters, so once is enough.
     staleTime: Infinity,
   });
   return unnamed && machines.isPending;
