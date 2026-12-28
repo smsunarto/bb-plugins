@@ -243,6 +243,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
   const { newThreadHeaderAction, settleHeaderAction } = await import("../lib/header-actions.ts");
   const { CompactViewportOverrideProvider } =
     await import("@bb-plugins/ui/hooks/use-compact-viewport");
+  const { IOS_LONG_PRESS_MS } = await import("../hooks/use-ios-long-press.ts");
   const { useCommittedEvent } = await import("../hooks/use-committed-event.ts");
   const {
     canSettleThread,
@@ -549,11 +550,23 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
     });
   }
 
-  /** Holds a press for most of a long press, short of the menu opening. */
-  async function restShortOfMenu() {
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 150));
-    });
+  /**
+   * Runs `hold` on a clock only it moves, so a busy machine cannot let a held
+   * press reach its menu early.
+   */
+  function onHeldClock(hold: (advance: (ms: number) => void) => void) {
+    jest.useFakeTimers();
+    const advance = (ms: number) =>
+      act(() => {
+        jest.advanceTimersByTime(ms);
+      });
+    try {
+      advance(300); // Start beyond the drag click guard's first 200ms.
+      hold(advance);
+    } finally {
+      cleanup();
+      jest.useRealTimers();
+    }
   }
 
   function rowIds(slot: RenderedSlot): string[] {
@@ -1695,46 +1708,68 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       },
     );
 
-    it("paints nothing on a held row or project header before its menu opens", async () => {
-      const host = hostState([thread("card"), thread("snoozed")]);
-      host.lifecycle = lifecycle(["snoozed"]);
-      const view = mount(host, { isCompactViewport: true });
-      fireEvent.click(view.slot.getByRole("button", { name: "Snoozed (1)" }));
-      const fill = (element: Element) =>
-        [ROW_HOVER_FILL, "bg-state-hover", "bg-state-active", "bg-surface-selected"].filter(
-          (name) => element.classList.contains(name),
-        );
-      // One finger, one row: the list runs a single recognizer for its rows.
-      for (const id of ["card", "snoozed"]) {
-        const target = row(view.slot, id).parentElement!;
-        const rest = fill(target);
-        fireEvent.touchStart(target, { touches: [{ clientX: 0, clientY: 0 }] });
-        await restShortOfMenu();
-        assert.deepEqual(fill(target), rest);
-        fireEvent.touchEnd(target);
-        assert.deepEqual(fill(target), rest);
+    for (const id of ["card", "snoozed"]) {
+      for (const input of ["touch", "mouse"] as const) {
+        it(`paints nothing on a held ${id} row before its menu opens, by ${input}`, () => {
+          const host = hostState([thread("card"), thread("snoozed")]);
+          host.lifecycle = lifecycle(["snoozed"]);
+          onHeldClock((advance) => {
+            const view = mount(host, { isCompactViewport: true });
+            fireEvent.click(view.slot.getByRole("button", { name: "Snoozed (1)" }));
+            const target = row(view.slot, id).parentElement!;
+            const fill = () =>
+              [ROW_HOVER_FILL, "bg-state-hover", "bg-state-active", "bg-surface-selected"].filter(
+                (name) => target.classList.contains(name),
+              );
+            const press = () => {
+              if (input === "mouse") fireEvent.mouseDown(target, { button: 0 });
+              else fireEvent.touchStart(target, { touches: [{ clientX: 0, clientY: 0 }] });
+            };
+            const release = () => {
+              if (input === "mouse") fireEvent.mouseUp(target, { button: 0 });
+              else fireEvent.touchEnd(target);
+            };
+            const menus = () => screen.queryAllByRole("menu").length;
+            const rest = fill();
 
-        // A compact window's mouse holds too, and paints nothing either.
-        fireEvent.mouseDown(target, { button: 0 });
-        await restShortOfMenu();
-        assert.deepEqual(fill(target), rest);
-        fireEvent.mouseUp(target, { button: 0 });
-        assert.deepEqual(fill(target), rest);
+            press();
+            assert.deepEqual(fill(), rest);
+            advance(IOS_LONG_PRESS_MS - 1);
+            assert.deepEqual(fill(), rest);
+            assert.equal(menus(), 0);
+            release();
+            assert.deepEqual(fill(), rest);
+
+            // The same hold, one millisecond longer, opens the menu: the
+            // press above was a live one that had not landed yet.
+            press();
+            advance(IOS_LONG_PRESS_MS);
+            assert.equal(menus(), 1);
+            release();
+          });
+        });
       }
-    });
+    }
 
-    it("paints nothing on a held project header before its sheet opens", async () => {
+    it("paints nothing on a held project header before its sheet opens", () => {
       setCoarsePointer(true);
-      const view = mount(hostState([thread("card"), thread("other", { projectId: "two" })]), {
-        isCompactViewport: true,
+      onHeldClock((advance) => {
+        const view = mount(hostState([thread("card"), thread("other", { projectId: "two" })]), {
+          isCompactViewport: true,
+        });
+        const header = view.slot.container.querySelector<HTMLElement>(".gtd-project-group-header");
+        assert.ok(header);
+        const sheets = () =>
+          screen.queryAllByRole("dialog", { name: "One project actions" }).length;
+        const rest = header.className;
+        fireEvent.touchStart(header, { touches: [{ clientX: 0, clientY: 0 }] });
+        advance(IOS_LONG_PRESS_MS - 1);
+        assert.equal(header.className, rest);
+        assert.equal(sheets(), 0);
+        advance(1);
+        assert.equal(sheets(), 1);
+        fireEvent.touchEnd(header);
       });
-      const header = view.slot.container.querySelector<HTMLElement>(".gtd-project-group-header");
-      assert.ok(header);
-      const rest = header.className;
-      fireEvent.touchStart(header, { touches: [{ clientX: 0, clientY: 0 }] });
-      await restShortOfMenu();
-      assert.equal(header.className, rest);
-      fireEvent.touchEnd(header);
     });
 
     it("lifts a copy of the pressed row: its line, padding, chevron and restore glyph", async () => {
