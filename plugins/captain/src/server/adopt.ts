@@ -698,41 +698,51 @@ export async function adoptOptions(deps: CommandDeps, threadId: string): Promise
   const errors: string[] = [];
   let loading = false;
   const tasksRead =
-    <T>(fallback: T) =>
+    <T>(fallback: T, stillLoading: (error: unknown) => boolean = () => false) =>
     (error: unknown): T => {
       if (!(error instanceof TasksError)) throw error;
+      if (stillLoading(error)) {
+        loading = true;
+        return fallback;
+      }
       errors.push(error.message);
       return fallback;
     };
   const projects = await deps.tasks.listProjects().catch(tasksRead<TasksProject[]>([]));
 
+  const live = deps.store.liveCaptains().map((captain) => ({
+    captain,
+    client: tasksFor(deps.tasks, captain.threadId),
+    projectFor: (repo: Captain["repos"][number]) =>
+      projects.find(
+        (p) =>
+          p.native.captainId === captain.threadId && p.native.repo.bbProjectId === repo.bbProjectId,
+      ),
+  }));
+  const lists = await Promise.all(
+    live.map(({ captain, client, projectFor }) =>
+      Promise.all(
+        captain.repos.map(async (repo) => {
+          const project = projectFor(repo);
+          if (project === undefined) return [];
+          return client
+            .listOpenTasks({ projectId: project.id, limit: ADOPT_TASKS_PER_REPO })
+            .then((page) => page.tasks)
+            .catch(tasksRead<TasksTask[]>([], (e) => deps.tasks.stillLoading(project.id, e)));
+        }),
+      ),
+    ),
+  );
+  // The dialog waits while tasks load and reads this again, so the crew's Linear read waits too.
+  const listed = !loading;
+
   const captains = await Promise.all(
-    deps.store.liveCaptains().map(async (captain) => {
-      const projectFor = (repo: Captain["repos"][number]) =>
-        projects.find(
-          (p) =>
-            p.native.captainId === captain.threadId &&
-            p.native.repo.bbProjectId === repo.bbProjectId,
-        );
-      const [lists, crew] = await Promise.all([
-        Promise.all(
-          captain.repos.map((repo) => {
-            const project = projectFor(repo);
-            return project === undefined
-              ? []
-              : tasksFor(deps.tasks, captain.threadId)
-                  .listOpenTasks({ projectId: project.id, limit: ADOPT_TASKS_PER_REPO })
-                  .then((page) => page.tasks)
-                  .catch((error: unknown) => {
-                    if (!deps.tasks.stillLoading(project.id, error))
-                      return tasksRead<TasksTask[]>([])(error);
-                    loading = true;
-                    return [];
-                  });
-          }),
-        ),
-        readCrew(deps, captain.threadId).catch(tasksRead<CrewThread[]>([])),
-      ]);
+    live.map(async ({ captain, client, projectFor }, index) => {
+      const crew = listed
+        ? await readCrew(deps, captain.threadId).catch(
+            tasksRead<CrewThread[]>([], client.crewLoading),
+          )
+        : [];
       const moving = current !== null && current.threadId !== captain.threadId;
       const blockers = [
         ...(menu === null || moving ? [] : [menu]),
@@ -747,7 +757,7 @@ export async function adoptOptions(deps: CommandDeps, threadId: string): Promise
             ? []
             : [{ key, name: projectFor(repo)?.name ?? key, bbProjectId: repo.bbProjectId }];
         }),
-        tasks: lists.flat().map(({ id, key, title, status, url }) => {
+        tasks: lists[index]!.flat().map(({ id, key, title, status, url }) => {
           return {
             key,
             title,
@@ -768,20 +778,6 @@ export async function adoptOptions(deps: CommandDeps, threadId: string): Promise
     ...(loading ? { loading: true as const } : {}),
     current: current === null ? null : { id: current.threadId, name: current.name },
   };
-}
-
-/** Whether no repo's tasks are still loading, so the dialog's options are worth reading again. */
-export async function adoptTasksSettled(deps: Pick<CommandDeps, "tasks">): Promise<boolean> {
-  const projects = await deps.tasks.listProjects().catch(() => []);
-  const waiting = await Promise.all(
-    projects.map((project) =>
-      deps.tasks.listOpenTasks({ projectId: project.id, limit: 1 }).then(
-        () => false,
-        (error: unknown) => deps.tasks.stillLoading(project.id, error),
-      ),
-    ),
-  );
-  return !waiting.includes(true);
 }
 
 function adoptionCrew(crew: readonly CrewThread[], id: string) {

@@ -45,7 +45,7 @@ import {
 } from "@bb-plugins/ui/select";
 import { ErrorAlert, StillSkeleton } from "./banner-dismiss.tsx";
 import { reconcileHeaders, useHeaderHintsKey } from "./header-hints.ts";
-import { LoadingStatus, useLastLoaded } from "./loading.tsx";
+import { LoadingStatus, useLastLoaded, useReadAgain } from "./loading.tsx";
 import { createValueStore, NO_INPUT } from "./collapsed-storage.ts";
 import {
   useCaptainKeyedQuery,
@@ -166,6 +166,7 @@ function AdoptDialog({ threadId, open }: { threadId: string; open: number }) {
   // A form in use stays, even if Tasks starts again behind it.
   const read = useLastLoaded(options.data, `${open}`);
   const data = read?.loading ? undefined : read;
+  useReadAgain(options, read?.loading === true);
   // Already read for the menu that opened this; more than one adds the Captain picker.
   const captains = useCaptainQuery("captains", NO_INPUT).data?.ids.length ?? 1;
   // With one Captain there is no picker, so the description names it.

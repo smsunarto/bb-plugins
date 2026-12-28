@@ -589,13 +589,15 @@ function RoutineRow(props: RoutineRowProps) {
                   )}
                   title={sub.text}
                 >
-                  {sub.text}
                   {sub.id === "state" && state.loading ? (
-                    <StillSkeleton
-                      aria-hidden
-                      className="ms-1.5 inline-block h-3 w-20 rounded align-middle"
-                    />
-                  ) : null}
+                    // In a narrow panel the shimmer gives way first, then the words end in "…".
+                    <span className="flex min-w-0 items-center gap-1.5">
+                      <span className="truncate">{sub.text}</span>
+                      <StillSkeleton aria-hidden className="h-3 w-20 min-w-8 shrink-[99] rounded" />
+                    </span>
+                  ) : (
+                    sub.text
+                  )}
                 </span>
               ))}
             </span>

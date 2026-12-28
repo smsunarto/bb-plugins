@@ -50,8 +50,6 @@ export const notesTag = (captainId: string) => `notes:${captainId}`;
 export const activeTasksTag = (captainId: string) => `active-tasks:${captainId}`;
 export const driveTag = (captainId: string) => `drive:${captainId}`;
 export const CAPTAINS_TAG = "captains";
-/** What the Adopt dialog picks from, while Tasks still loads some of it. */
-export const ADOPT_TASKS_TAG = "adopt-tasks";
 export const iconTag = (captainId: string) => `icon:${captainId}`;
 /** Any Captain's icon changed: the settings list reads every one. */
 export const ICONS_TAG = "icons";
@@ -640,7 +638,7 @@ export const captainContract = defineRpcContract({
   },
   needsYou: {
     experimental_description:
-      "Count the Needs you items for each thread id that is a live Captain, as its banner counts them; 0 for any other thread.",
+      "Count the Needs you items for each thread id that is a live Captain, as its banner counts them; 0 for any other thread. An id whose count is not known yet is left out.",
     input: keysInput,
     output: z.record(z.string(), z.number().int().nonnegative()),
     keyTags: (captainId) => [asksTag(captainId), crewTag(captainId)],
@@ -668,7 +666,7 @@ export const captainContract = defineRpcContract({
   adoptOptions: {
     input: z.object({ threadId, open: z.number().int().nonnegative() }).strict(),
     output: adoptOptionsSchema,
-    tags: () => [CAPTAINS_TAG, ADOPT_TASKS_TAG],
+    tags: () => [CAPTAINS_TAG],
   },
   adopt: {
     experimental_description:

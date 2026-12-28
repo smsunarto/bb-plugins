@@ -3,7 +3,7 @@ import { TasksError } from "./tasks-client.ts";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, vi } from "vitest";
-import { crewSpawns, seedIssueThread } from "../../test/test-host.ts";
+import { crewSpawns, pendingInteraction, seedIssueThread } from "../../test/test-host.ts";
 import {
   otherScope,
   refusal,
@@ -14,7 +14,6 @@ import {
   v2Session,
 } from "../../test/tasks-v2-fake.ts";
 import { buildReviewLink } from "../contract/ship.ts";
-import { ADOPT_TASKS_TAG } from "../contract/rpc.ts";
 import { linearUrl } from "../contract/task-url.ts";
 import { retryReports } from "./reports.ts";
 import { encodeCursor } from "./status.ts";
@@ -109,45 +108,134 @@ test("a team Tasks is still loading is read again in seconds, tells viewers noth
   }
 });
 
-test("Overview tasks answer loading while Tasks loads them, and any other failure still fails", async () => {
-  const { v2, capRpc, own, host, captainId } = await setup();
-  own(v2.tasks[0]!.id, v2.tasks[0]!.key);
+test("a Tasks restart behind open viewers tells them once when rows go stale and once at the end", async () => {
+  const { v2, snapshots, scope } = await setup();
+  const stop = new AbortController();
+  const notify = vi.fn();
+  vi.useFakeTimers();
+  try {
+    snapshots.watch(scope, stop.signal, notify);
+    await vi.advanceTimersByTimeAsync(100);
+    expect((await snapshots.read(scope)).snapshot.freshness).toBe("current");
+    notify.mockClear();
+    v2.overrides.set("v2WatchChanges", () => ({ ...v2.success, kind: "reset" }));
+    v2.fail("v2ListTasks", "warming");
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect((await snapshots.read(scope)).snapshot.freshness).toBe("stale");
+    const teams = v2.callsOf("v2ListTeams").length;
+    const tries = v2.callsOf("v2ListTasks").length;
+    await vi.advanceTimersByTimeAsync(40_000);
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(v2.callsOf("v2ListTeams")).toHaveLength(teams);
+    expect(v2.callsOf("v2ListTasks").length).toBeGreaterThanOrEqual(tries + 19);
+
+    v2.overrides.clear();
+    await vi.advanceTimersByTimeAsync(2_100);
+    expect(notify).toHaveBeenCalledTimes(2);
+    expect((await snapshots.read(scope)).snapshot.freshness).toBe("current");
+  } finally {
+    stop.abort();
+    vi.useRealTimers();
+  }
+});
+
+test("Overview tasks answer loading while Tasks loads them or their crew, and any other failure still fails", async () => {
+  const { v2, capRpc, dispatch, captainId, invalidations } = await setup();
+  await dispatch("BBP-4");
+  const loading = { tasks: [], crewError: null, unavailable: [], loading: true };
   v2.fail("v2ListTasks", "warming");
-  expect(await capRpc()).toMatchObject({ tasks: [], unavailable: [], loading: true });
+  v2.fail("v2CrewSnapshot", "warming");
+  expect(await capRpc()).toMatchObject(loading);
   // The banner has its own rule for this and still gets the refusal.
   await expect(capRpc("activeTasks")).rejects.toThrow(/warming/u);
   v2.fail("v2ListTasks", "offline");
   await expect(capRpc()).rejects.toThrow(/offline/u);
-  v2.overrides.delete("v2ListTasks");
-  const loaded = await capRpc();
-  expect(loaded).toMatchObject({ total: 1 });
-  expect(loaded).not.toHaveProperty("loading");
 
-  // The Adopt dialog reads its options again by itself once the tasks are in.
+  // The tasks are in, the crew on them not yet.
+  v2.overrides.delete("v2ListTasks");
+  expect(await capRpc()).toMatchObject(loading);
+  expect(await capRpc("activeTasks")).toMatchObject({ crewError: expect.any(String) });
+  const before = invalidations().length;
+  v2.overrides.delete("v2CrewSnapshot");
+  await vi.waitFor(() => expect(invalidations().slice(before)).toContain("crew:" + captainId), {
+    timeout: 4_000,
+  });
+  const loaded = await capRpc();
+  expect(loaded).toMatchObject({ total: 1, tasks: [{ key: "BBP-4", crew: {} }], crewError: null });
+  expect(loaded).not.toHaveProperty("loading");
+}, 15_000);
+
+test("a crew still loading after a minute counts as failed, and the page is told", async () => {
+  const { v2, capRpc, dispatch, captainId, invalidations } = await setup();
+  await dispatch("BBP-4");
+  v2.fail("v2CrewSnapshot", "warming");
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  try {
+    expect(await capRpc()).toMatchObject({ loading: true });
+    const before = invalidations().length;
+    await vi.advanceTimersByTimeAsync(50_000);
+    expect(invalidations().slice(before)).not.toContain("crew:" + captainId);
+    await vi.advanceTimersByTimeAsync(14_000);
+    const told = () =>
+      invalidations()
+        .slice(before)
+        .filter((tag) => tag === "crew:" + captainId);
+    expect(told()).toHaveLength(1);
+    const failed = await capRpc();
+    expect(failed).toMatchObject({ total: 1, crewError: expect.any(String) });
+    expect(failed).not.toHaveProperty("loading");
+    const reads = v2.callsOf("v2CrewSnapshot").length;
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(v2.callsOf("v2CrewSnapshot")).toHaveLength(reads);
+    expect(told()).toHaveLength(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("Adopt options answer loading for tasks and then for crew, and read no crew before the tasks are in", async () => {
+  const { v2, host, captainId, dispatch } = await setup();
+  await dispatch("BBP-4");
   host.addThread({ id: "thr_side", status: "idle", title: "Side" });
-  const input = { threadId: "thr_side", open: 1 };
-  const options = () => host.callRpc("adoptOptions", input);
+  const options = () => host.callRpc("adoptOptions", { threadId: "thr_side", open: 1 });
+  v2.calls = [];
   v2.fail("v2ListTasks", "warming");
   expect(await options()).toMatchObject({ loading: true, tasksError: null });
-  const harness = host.currentHarness();
-  const invalidated = () => harness.inspection.experimental_rpcInvalidations.flat();
-  const before = invalidated().filter((tag) => tag === ADOPT_TASKS_TAG).length;
-  const stop = harness.behavior.experimental_watchRpc("adoptOptions", { input });
-  try {
-    await sleep(2_300);
-    expect(invalidated().filter((tag) => tag === ADOPT_TASKS_TAG)).toHaveLength(before);
-    v2.overrides.delete("v2ListTasks");
-    await vi.waitFor(
-      () => expect(invalidated().filter((tag) => tag === ADOPT_TASKS_TAG)).toHaveLength(before + 1),
-      { timeout: 4_000 },
-    );
-  } finally {
-    stop();
-  }
+  expect(v2.callsOf("v2CrewSnapshot")).toHaveLength(0);
+  v2.overrides.delete("v2ListTasks");
+  v2.fail("v2CrewSnapshot", "warming");
+  expect(await options()).toMatchObject({ loading: true, tasksError: null });
+  v2.fail("v2CrewSnapshot", "offline");
+  const failed = await options();
+  expect(failed).toMatchObject({ tasksError: expect.stringContaining("offline") });
+  expect(failed).not.toHaveProperty("loading");
+  v2.overrides.delete("v2CrewSnapshot");
   const settled = await options();
   expect(settled).not.toHaveProperty("loading");
   expect(settled).toMatchObject({ captains: [{ id: captainId, tasks: [{}, {}, {}] }] });
-}, 15_000);
+});
+
+test("the Needs you count is left out while Tasks loads the crew, and keeps its last rows after", async () => {
+  const { v2, host, captainId, dispatch } = await setup();
+  const thread = await dispatch("BBP-4");
+  const count = () => host.callRpc("needsYou", { keys: [captainId] });
+  host.updateThread(thread, { status: "idle", hasPendingInteraction: true });
+  host.interactions.set(thread, [pendingInteraction(thread, "int_1", "Approve")]);
+  v2.fail("v2CrewSnapshot", "warming");
+  expect(await count()).toEqual({});
+  // An outage is not a load: the crew's own questions count, as the banner lists them.
+  v2.fail("v2CrewSnapshot", "offline");
+  expect(await count()).toEqual({ [captainId]: 1 });
+  v2.overrides.delete("v2CrewSnapshot");
+  expect(await count()).toEqual({ [captainId]: 1 });
+  v2.fail("v2CrewSnapshot", "warming");
+  expect(await count()).toEqual({ [captainId]: 1 });
+  // bb still says which questions are open.
+  host.updateThread(thread, { hasPendingInteraction: false });
+  host.interactions.set(thread, []);
+  expect(await count()).toEqual({ [captainId]: 0 });
+});
 
 test("asking whether a repo is still loading never fails, so a repo gone since shows its own error", async () => {
   const { v2, tasks } = await setup();

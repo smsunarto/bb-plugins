@@ -234,6 +234,9 @@ export function createIssues(deps: IssuesDeps) {
     },
     /** Record that Captain attached `threadId` to a task; every Captain attach comes through here. */
     bind: (binding: IssueThread): void => deps.store.bindIssueThread(binding),
+    /** Whether a failed `read` only means that Tasks is still loading the Captain's tasks. */
+    stillLoading: (captainId: string, error: unknown): boolean =>
+      deps.tasks.forCaptain(captainId).crewLoading(error),
     /** The crew rows of `threadIds` on `captainId`'s tasks. Throws `TasksError`. */
     async read(
       threadIds: readonly string[],

@@ -24,7 +24,7 @@ import {
 import { PROSE, SMALL_BOX } from "./banner-tokens.ts";
 import { bannerTitle, isPlanAsk, keepFocusIn, sendingText, useNow } from "./item-controls.tsx";
 import { ItemText, LoadingShimmer } from "./item-text.tsx";
-import { LoadingStatus } from "./loading.tsx";
+import { LoadingStatus, useSettled } from "./loading.tsx";
 import { PlanAnswers, useItemUi } from "./open-item.tsx";
 import { planAskId } from "./plan-tab-id.ts";
 import { useCaptainQuery } from "./rpc-hooks.ts";
@@ -35,7 +35,7 @@ export function PlanTab({
 }: ExperimentalThreadTabProps & { params: JsonValue | null }) {
   const visible = useTabVisible();
   const input = useMemo(() => ({ captainId: threadId }), [threadId]);
-  const asks = useCaptainQuery("asks", input, visible);
+  const asks = useSettled(visible)(useCaptainQuery("asks", input, visible));
   const askId = planAskId(params);
   const live = asks.data?.items.find(
     (item): item is AskItem & { askKind: "plan" } =>

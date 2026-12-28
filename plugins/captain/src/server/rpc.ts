@@ -10,7 +10,6 @@ import {
   type RoutineView,
 } from "../contract/routines.ts";
 import {
-  ADOPT_TASKS_TAG,
   activeTasksTag,
   asksTag,
   notesTag,
@@ -23,7 +22,7 @@ import {
   type RoutineDraft,
   type RoutineRow,
 } from "../contract/rpc.ts";
-import { adoptFromMenu, adoptOptions, adoptTasksSettled, crewOf } from "./adopt.ts";
+import { adoptFromMenu, adoptOptions, crewOf } from "./adopt.ts";
 import { routinePresets } from "./default-routines.ts";
 import { dismissAsk, finishSteps, moveSteps, resolveAsk } from "./asks.ts";
 import { shipReady } from "./ship-ready.ts";
@@ -120,17 +119,28 @@ export function registerRpc(
   // Every watch loop ends with the plugin instance, even one bb never tells to stop.
   const lifetime = new AbortController();
   bb.onDispose(() => lifetime.abort());
-  const crewUnavailable = new Set<string>();
-  const crewReads = createCrewReads(deps, (id, available) => {
+  const crewUnavailable = new Map<string, "loading" | "failed">();
+  const crewRetries = new Set<string>();
+  const crewReads = createCrewReads(deps, (id, state) => {
     if (lifetime.signal.aborted) return;
-    if (!available) crewUnavailable.add(id);
-    else if (crewUnavailable.delete(id)) bb.rpc.experimental_invalidate([crewTag(id)]);
+    const before = crewUnavailable.get(id);
+    if (state === "read") crewUnavailable.delete(id);
+    else crewUnavailable.set(id, state);
+    // Back again, or loading for so long that it counts as failed: either way there is news.
+    if (state === "read" ? before : before === "loading" && state === "failed")
+      bb.rpc.experimental_invalidate([crewTag(id)]);
+    // Tasks refuses from memory while it loads, so ask again soon, whoever watches.
+    if (state === "loading" && !crewRetries.has(id)) void retryCrew(id);
   });
+  async function retryCrew(id: string) {
+    crewRetries.add(id);
+    await sleep(WARM_UP_PROBE_MS, lifetime.signal);
+    crewRetries.delete(id);
+    if (!lifetime.signal.aborted && crewUnavailable.get(id) === "loading") readCrew(id);
+  }
   const readCrew = (captainId: string) => crewReads.read(captainId);
   const needsYouCount = createNeedsYouCounts(deps, readCrew);
   const primaryHost = createPrimaryHost(deps);
-  /** Threads whose last Adopt options left out tasks that Tasks was still loading. */
-  const adoptLoading = new Set<string>();
   const handlers: ExperimentalPluginRpcHandlersWithContext<typeof captainContract> = {
     ...routineHandlers(deps, live),
     ...settingsHandlers(deps, live),
@@ -154,15 +164,17 @@ export function registerRpc(
     needsYou: async ({ keys }) => {
       const ids = [...new Set(keys)];
       const counts = await Promise.all(ids.map((id) => needsYouCount(id)));
-      return Object.fromEntries(ids.map((id, index) => [id, counts[index] ?? 0]));
+      // bb fails a read that leaves out a key, and keeps the counts it last had: better than a 0
+      // that is not known.
+      return Object.fromEntries(
+        ids.flatMap((id, index) => {
+          const count = counts[index];
+          return count === undefined ? [] : [[id, count] as const];
+        }),
+      );
     },
     crewOf: ({ keys }) => crewOf(deps, keys),
-    adoptOptions: async ({ threadId }) => {
-      const options = await adoptOptions(deps, threadId);
-      if (options.loading) adoptLoading.add(threadId);
-      else adoptLoading.delete(threadId);
-      return options;
-    },
+    adoptOptions: ({ threadId }) => adoptOptions(deps, threadId),
     adopt: (input) =>
       refusalAsResult(async () => {
         const result = await adoptFromMenu(deps, input);
@@ -194,22 +206,6 @@ export function registerRpc(
     tasksPollMs,
     crewReads,
     crewUnavailable,
-  });
-  // While an Adopt dialog waits for tasks, ask for them, and read its options again once they are in.
-  // The probe is answered from memory while they load; the options read each crew from Linear.
-  bb.rpc.experimental_whileWatched("adoptOptions", async (read, watched) => {
-    const threadId =
-      "input" in read ? (read.input as { threadId?: string } | null)?.threadId : undefined;
-    if (threadId === undefined) return;
-    const signal = AbortSignal.any([watched, lifetime.signal]);
-    while (!signal.aborted) {
-      await sleep(WARM_UP_PROBE_MS, signal);
-      if (signal.aborted) break;
-      if (!adoptLoading.has(threadId) || !(await adoptTasksSettled(deps).catch(() => true)))
-        continue;
-      adoptLoading.delete(threadId);
-      bb.rpc.experimental_invalidate([ADOPT_TASKS_TAG]);
-    }
   });
   registerEvents(deps, crewReads.changed, lifetime.signal);
 }
@@ -416,7 +412,7 @@ type WatchOptions = {
   driveScanMs: number | undefined;
   tasksPollMs: number;
   crewReads: CrewReads;
-  crewUnavailable: ReadonlySet<string>;
+  crewUnavailable: ReadonlyMap<string, unknown>;
 };
 
 function registerWatches(deps: CommandDeps, lifetime: AbortController, opts: WatchOptions): void {

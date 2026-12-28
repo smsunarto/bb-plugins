@@ -65,13 +65,19 @@ export const READ_DEADLINE_MS = 8_000;
  * interaction read, starts as soon as they are listed rather than waiting for
  * Tasks.
  */
+type RowsError = {
+  message: string;
+  /** Tasks is only still loading them. */
+  loading: boolean;
+};
+
 export type CrewSnapshot = {
   /** Scoped to this read. Settled with rows even when every team failed. */
   deniedProjects?: ReadonlyMap<string, string>;
   threads: Promise<ListedThread[]>;
   rows: Promise<CrewRow[]>;
   /** Why the rows are empty when Tasks failed them, else null; it settles with `rows`. */
-  rowsError: Promise<string | null>;
+  rowsError: Promise<RowsError | null>;
 };
 
 /**
@@ -98,7 +104,8 @@ export function readCrewSnapshot(
     } catch (error) {
       if (!(error instanceof TasksError)) throw error;
       deps.bb.log.warn(`crew read without Tasks: ${error.message}`);
-      return { rows: [] as CrewRow[], error: error.message };
+      const loading = deps.issues.stillLoading(captainId, error);
+      return { rows: [] as CrewRow[], error: { message: error.message, loading } };
     }
   });
   const rows = read.then((result) => result.rows);
@@ -119,7 +126,7 @@ export function readCrewSnapshot(
  */
 export function createCrewReads(
   deps: Pick<QueueDeps, "bb" | "issues">,
-  onSettled?: (id: string, available: boolean) => void,
+  onSettled?: (id: string, state: "read" | "loading" | "failed") => void,
 ) {
   const inFlight = new Map<string, CrewSnapshot>();
   return {
@@ -128,15 +135,15 @@ export function createCrewReads(
       if (running) return running;
       const read = readCrewSnapshot(deps, captainId);
       inFlight.set(captainId, read);
-      const settle = (available: boolean) => {
+      const settle = (state: "read" | "loading" | "failed") => {
         if (inFlight.get(captainId) !== read) return;
         inFlight.delete(captainId);
-        onSettled?.(captainId, available);
+        onSettled?.(captainId, state);
       };
       // Only the current read can schedule or clear a recovery probe.
       void read.rowsError.then(
-        (error) => settle(error === null),
-        () => settle(false),
+        (error) => settle(error === null ? "read" : error.loading ? "loading" : "failed"),
+        () => settle("failed"),
       );
       return read;
     },
@@ -592,12 +599,14 @@ export async function crewRoster(
  * How many items need a Captain's user: its banner's `N waiting`, from the
  * same reads and order, open blocker notes included; answer and result notes
  * only inform and are not counted. 0 for a thread that is not a live Captain.
- * When the crew read fails, the crew of its last good read counts with the
- * asks and blockers of now, so the number does not fall because of the failure.
+ * When Tasks or bb fails the crew read, the rows of its last good read that only they know still count.
+ * Undefined while it is not known: no crew read has worked yet, and bb did not list the crew or
+ * Tasks is still loading.
  */
 export function createNeedsYouCounts(deps: QueueDeps, readCrew: CrewReads["read"]) {
-  const lastCrew = new Map<string, Awaited<ReturnType<typeof crewRead>>>();
-  return async (captainId: string): Promise<number> => {
+  type Crew = Awaited<ReturnType<typeof crewRead>>;
+  const lastCrew = new Map<string, Crew>();
+  return async (captainId: string): Promise<number | undefined> => {
     const captain = deps.registry.get(captainId);
     if (!captain) {
       lastCrew.delete(captainId);
@@ -611,25 +620,33 @@ export function createNeedsYouCounts(deps: QueueDeps, readCrew: CrewReads["read"
       plain.size > 0 &&
       ((rows) =>
         new Set([...asks, ...rows].flatMap((i) => (i.task && plain.has(i.task) ? [i.task] : []))));
-    const crew = await crewRead(deps, captainId, readCrew, { sessions }).then(
-      (read) => {
-        lastCrew.set(captainId, read);
-        return read;
-      },
-      (error: unknown) => {
-        deps.bb.log.warn(`needs-you count for ${captainId} without crew: ${errorMessage(error)}`);
-        const last = lastCrew.get(captainId);
-        return (
-          last && {
-            ...last,
-            items: last.items.filter((item) => !deps.store.noticeDismissed(item.key)),
-          }
-        );
-      },
+    const count = (crew: Crew) =>
+      prepareQueue({ items: asks }, crew, { items: notes }, deps.now()).group().filter(needsUser)
+        .length;
+
+    const snapshot = readCrew(captainId);
+    const [crew, problem] = await Promise.all([
+      crewRead(deps, captainId, () => snapshot, { sessions }),
+      snapshot.rowsError,
+    ]).catch((error: unknown) => {
+      deps.bb.log.warn(`needs-you count for ${captainId} without crew: ${errorMessage(error)}`);
+      return [undefined, null] as const;
+    });
+    if (crew && !problem) {
+      lastCrew.set(captainId, crew);
+      return count(crew);
+    }
+    const last = lastCrew.get(captainId);
+    // Without Tasks the crew's own questions still show, as they do in the banner.
+    if (!last) return crew && !problem?.loading ? count(crew) : undefined;
+    // Of the last good read, keep what this one could not know: with bb's list in hand, all but the
+    // crew's questions.
+    const kept = last.items.filter(
+      (item) =>
+        !deps.store.noticeDismissed(item.key) &&
+        !(crew && (item.kind === "blocked" || crew.items.some(({ key }) => key === item.key))),
     );
-    return prepareQueue({ items: asks }, crew, { items: notes }, deps.now())
-      .group()
-      .filter(needsUser).length;
+    return count({ ...(crew ?? last), items: [...(crew?.items ?? []), ...kept] });
   };
 }
 

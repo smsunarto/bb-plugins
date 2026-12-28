@@ -106,11 +106,29 @@ async function readCaptainTasks(
   const crewRead = readCrew(captainId);
   // The crew is read while Tasks answers; its failure is labelled, not fatal.
   const crew = Promise.all([crewRead.threads, crewRead.rows, crewRead.rowsError]).then(
-    ([threads, rows, error]) => ({ crew: joinCrew(deps, threads, rows), error }),
-    (error: unknown) => ({ crew: [] as CrewThread[], error: errorMessage(error) }),
+    ([threads, rows, error]) => ({
+      crew: joinCrew(deps, threads, rows),
+      error: error?.message ?? null,
+      loading: scope === "open" && error?.loading === true,
+    }),
+    (error: unknown) => ({
+      crew: [] as CrewThread[],
+      error: errorMessage(error),
+      loading: false,
+    }),
   );
   const read = await readScopedTasks(deps, captainId, scope);
   const joined = await crew;
+  // Who works on a task decides where it lists, so none shows before the crew is known.
+  if (joined.loading)
+    return {
+      tasks: [],
+      total: 0,
+      truncated: false,
+      crewError: null,
+      unavailable: read.unavailable,
+      loading: true,
+    };
   // The parallel link read may have revoked access after the project pages
   // resolved. Recheck synchronously before exposing any of those rows.
   const denied = new Map(deps.tasks.deniedProjects(captainId));

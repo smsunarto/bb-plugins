@@ -421,6 +421,11 @@ describe("the sidebar's Needs you count", () => {
   test("a failed crew read keeps the crew last counted, and still counts a new ask", async () => {
     const { host, captainId, openAsk, blockCrew, needsYou } = await bannerHost();
     await blockCrew(T2, "int_1");
+    // Before any read worked the count is not known, which is not 0.
+    host.threadHolds.list = Promise.reject(new Error("bb did not list the crew"));
+    host.threadHolds.list.catch(() => undefined);
+    expect(await needsYou()).toEqual({});
+    host.threadHolds.list = null;
     expect(await needsYou()).toEqual({ [captainId]: 2 });
     host.threadHolds.list = Promise.reject(new Error("bb did not list the crew"));
     host.threadHolds.list.catch(() => undefined);

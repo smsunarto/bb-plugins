@@ -8,7 +8,7 @@ import { getResolvedHeaderBar, resetHeaderBarRegistry } from "@bb-plugins/header
 import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { QueueItem } from "../contract/queue.ts";
-import { crewTag, type CaptainTaskItem, type RoutineRow } from "../contract/rpc.ts";
+import { CAPTAINS_TAG, crewTag, type CaptainTaskItem, type RoutineRow } from "../contract/rpc.ts";
 import { openAdopt, type AdoptData } from "./adopt.tsx";
 import * as A from "../../test/app-fixtures.ts";
 
@@ -64,6 +64,13 @@ const heading = (section: HTMLElement) =>
 const status = (root: ParentNode) =>
   root.querySelector("[data-captain-loading-status]")?.textContent;
 
+const planPage = (rpc: Rpc) =>
+  A.renderCaptainSlot(
+    planTab,
+    { threadId: CAPTAIN, environment: null, params: { askId: "a3" } },
+    { pluginId: "captain", rpc },
+  );
+
 const { useVisible } = slots.overview as unknown as {
   useVisible: (props: { threadId: string; environment: null }) => boolean;
 };
@@ -103,11 +110,29 @@ test("captain-1: a tab shown from memory shows no refusal before the list is rea
     throw new Error("thr_captain is not a live Captain");
   };
   const reads = { asks: refuse, notes: refuse, crew: refuse, tasks: refuse, drive: refuse };
-  const { slot } = overview({ ...reads, routines: refuse, captains: never });
+  const list = A.deferred<{ ids: string[] }>();
+  const { slot, section } = overview({
+    ...reads,
+    routines: refuse,
+    captains: () => list.promise,
+  });
   await waitFor(() => expect(U.inputsOf(slot, "drive")).toHaveLength(1));
   await U.settle(20);
   U.noText(slot.container, WRONG);
   expect(shimmers(slot.container)).toBeGreaterThan(8);
+  list.resolve({ ids: [CAPTAIN] });
+  await within(await section("Drive")).findByText(/Couldn't load · thr_captain is not/u);
+  await within(await section("Tasks")).findByText(/Couldn't load/u);
+  cleanup();
+
+  const plans = A.deferred<{ ids: string[] }>();
+  const plan = planPage({ asks: refuse, captains: () => plans.promise });
+  await waitFor(() => expect(U.inputsOf(plan, "asks")).toHaveLength(1));
+  await U.settle(20);
+  expect(plan.queryByRole("alert")).toBeNull();
+  expect(shimmers(plan.container)).toBe(3);
+  plans.resolve({ ids: [CAPTAIN] });
+  await plan.findByRole("alert");
 });
 
 test("captain-2: a page still making its first connection is loading, not offline", async () => {
@@ -141,18 +166,22 @@ test("a section keeps the height it last loaded at, so nothing under it moves on
   expect(measured).toHaveLength(1);
   // Zero while the tab is hidden: not a height to keep.
   sizes.notify(() => ({ contentRect: { height: 0 } as DOMRect }));
-  sizes.notify((el) => ({ contentRect: { height: needs.contains(el) ? 162 : 0 } as DOMRect }));
+  const drive = await first.section("Drive");
+  sizes.notify((el) => ({
+    contentRect: { height: needs.contains(el) ? 162 : drive.contains(el) ? 2_000 : 0 } as DOMRect,
+  }));
   // Measured once: a row opened later does not count.
   sizes.notify((el) => ({ contentRect: { height: needs.contains(el) ? 400 : 0 } as DOMRect }));
   cleanup();
 
-  const next = overview({ asks: never, notes: never, crew: never, tasks: never });
-  const held = (await next.section("Needs you")).querySelector<HTMLElement>("[aria-busy]")!;
-  expect(held.style.height).toBe("162px");
-  // Rows of two lines are 54px.
-  expect(held.children).toHaveLength(3);
-  const tasks = (await next.section("Tasks")).querySelector<HTMLElement>("[aria-busy]")!;
-  expect(tasks.style.height).toBe("");
+  const next = overview({ asks: never, notes: never, crew: never, tasks: never, drive: never });
+  const held = async (name: string) =>
+    (await next.section(name)).querySelector<HTMLElement>("[aria-busy]")!;
+  expect((await held("Needs you")).style.minHeight).toBe("162px");
+  expect((await held("Needs you")).children).toHaveLength(2);
+  // A long section does not leave a page of blank space.
+  expect((await held("Drive")).style.minHeight).toBe("640px");
+  expect((await held("Tasks")).style.minHeight).toBe("");
 });
 
 test("captain-4: tasks the Tasks plugin is still loading shimmer, and come in by themselves", async () => {
@@ -182,6 +211,7 @@ test("captain-4: tasks the Tasks plugin is still loading shimmer, and come in by
   // Tasks starts again behind the page: the rows stay.
   answer = tasksOf([], { loading: true });
   await slot.behavior.experimental_invalidateRpc([crewTag(CAPTAIN)]);
+  await waitFor(() => expect(U.inputsOf(slot, "tasks")).toHaveLength(4));
   await U.settle(20);
   U.hasText(tasks, "First repo", "Second repo");
   expect(shimmers(tasks)).toBe(0);
@@ -204,6 +234,64 @@ test("captain-4: tasks the Tasks plugin is still loading shimmer, and come in by
   U.hasText(other, "First repo");
   expect(shimmers(other)).toBe(0);
   expect(heading(other).textContent).not.toMatch(/\d/u);
+  cleanup();
+
+  // A problem with the crew is about rows on screen, and a repo that failed says so at once.
+  let listing: object = tasksOf([], { loading: true, crewError: "bb is still loading its tasks" });
+  const mixed = overview({ tasks: () => listing });
+  const third = await mixed.section("Tasks");
+  await mixed.slot.findByText("Nothing needs you.");
+  await waitFor(() => expect(U.inputsOf(mixed.slot, "tasks")).toHaveLength(1));
+  await U.settle(20);
+  U.noText(third, WRONG);
+  U.noText(third, /crew/iu);
+  listing = tasksOf([], { loading: true, unavailable: ["game-studio"] });
+  await mixed.slot.behavior.experimental_invalidateRpc([crewTag(CAPTAIN)]);
+  await within(third).findByText("Couldn't load game-studio");
+  U.noText(third, /no open tasks/iu);
+  expect(shimmers(third)).toBe(3);
+});
+
+test("captain-4: tasks on screen stay when Needs you is read again after a failure", async () => {
+  const again = A.deferred<{ items: QueueItem[] }>();
+  let reads = 0;
+  const mine = A.makeTaskItem({ key: "BBP-1", title: "On screen" });
+  const { slot, section } = overview({
+    tasks: () => tasksOf([mine]),
+    crew: () => {
+      if (++reads === 1) throw new Error("bb did not list the crew");
+      return again.promise;
+    },
+  });
+  const tasks = await section("Tasks");
+  const row = await within(tasks).findByText("On screen");
+  act(() =>
+    U.clickBtn(slot.container.querySelector<HTMLElement>('[data-section="needs"]')!, "Retry"),
+  );
+  await waitFor(() => expect(reads).toBe(2));
+  await U.settle(20);
+  expect(tasks.contains(row)).toBe(true);
+  U.hasText(heading(tasks), "1");
+  expect(shimmers(tasks)).toBe(0);
+  again.resolve({ items: [] });
+  await slot.findByText("Nothing needs you.");
+  expect(tasks.contains(row)).toBe(true);
+});
+
+test("captain-4: Tasks does not say all is in Needs you while a repo still loads", async () => {
+  const mine = A.makeTaskItem({ key: "PLUG-8", title: "Waits for you" });
+  let answer = tasksOf([mine], { loading: true });
+  const { slot, section } = overview({
+    asks: () => ({ items: [A.makeAsk()] }),
+    tasks: () => answer,
+  });
+  const tasks = await section("Tasks");
+  await slot.findByText("Pick the cache backend");
+  await waitFor(() => expect(shimmers(tasks)).toBe(3));
+  U.noText(tasks, /every open task/iu);
+  answer = tasksOf([mine]);
+  await slot.behavior.experimental_invalidateRpc([crewTag(CAPTAIN)]);
+  await within(tasks).findByText("Every open task is in Needs you.");
 });
 
 test("captain-7: a Captain's child not read yet gets one place in the menu, not an Adopt that turns grey", () => {
@@ -243,23 +331,32 @@ function adoptDialog(rpc: Rpc) {
   return slot;
 }
 
-test("captain-8: the Adopt dialog waits for tasks still loading, and a form in use stays", async () => {
+test("captain-8: the Adopt dialog reads again while tasks load, on a page that shows, and a form in use stays", async () => {
   let answer: object = { ...adoptOptions, loading: true };
   const slot = adoptDialog({ adoptOptions: () => answer });
-  await waitFor(() => expect(U.inputsOf(slot, "adoptOptions")).toHaveLength(1));
+  const reads = () => U.inputsOf(slot, "adoptOptions").length;
+  await waitFor(() => expect(reads()).toBe(1));
   await U.settle(20);
   expect(U.queryId(slot, "captain-adopt-loading")).not.toBeNull();
   expect(slot.queryByLabelText("Task")).toBeNull();
   U.noText(document.body, WRONG);
 
+  const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+  await U.settle(2_300);
+  expect(reads()).toBe(1);
+  hidden.mockRestore();
   answer = adoptOptions;
-  await slot.behavior.experimental_invalidateRpc(["adopt-tasks"]);
+  await waitFor(() => expect(reads()).toBe(2), { timeout: 4_000 });
   U.setField(slot, "Title", (await slot.findByLabelText("Title"), "Typed by the user"));
+  await U.settle(2_300);
+  expect(reads()).toBe(2);
+
   answer = { ...adoptOptions, loading: true };
-  await slot.behavior.experimental_invalidateRpc(["adopt-tasks"]);
+  await slot.behavior.experimental_invalidateRpc([CAPTAINS_TAG]);
+  await waitFor(() => expect(reads()).toBe(3));
   await U.settle(20);
   expect(U.field(slot, "Title").value).toBe("Typed by the user");
-});
+}, 15_000);
 
 test("captain-21: the Adopt dialog's placeholder has a place for each field of its form", async () => {
   const slot = adoptDialog({ adoptOptions: never });
@@ -323,11 +420,7 @@ const PLAN = A.makeAsk({
 const reserve = (root: ParentNode) => root.querySelector("[data-plan-reserve]")!;
 
 test("captain-15: text whose Markdown is still loading shimmers line by line in the Plan tab and the Overview", async () => {
-  const slot = A.renderCaptainSlot(
-    planTab,
-    { threadId: CAPTAIN, environment: null, params: { askId: "a3" } },
-    { pluginId: "captain", rpc: A.buildBannerRpc({ asks: [PLAN] }) as never },
-  );
+  const slot = planPage(A.buildBannerRpc({ asks: [PLAN] }) as never);
   await slot.findByRole("heading", { name: PLAN.text });
   expect(shimmers(reserve(slot.container))).toBe(3);
   expect(reserve(slot.container).previousElementSibling?.className).toContain("aria-busy:hidden");
@@ -452,9 +545,7 @@ test("captain-19, captain-27: a routine whose schedule is still read is neither 
   U.noBtns(routines, "Pause", "Resume");
   U.hasText(routines, "Every weekday at 9:00 AM");
   const panel = U.byId(routines, "captain-routine-panel");
-  await within(panel)
-    .findByText(/no runs|has not run/iu)
-    .catch(() => undefined);
+  await within(panel).findByText(/None yet/u);
   // The clock, the next run and the switch in the row; the next run and Pause in the panel.
   expect(shimmers(routines) - shimmers(panel)).toBe(3);
   expect(shimmers(panel)).toBe(2);

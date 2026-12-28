@@ -218,6 +218,8 @@ export type TasksClient = {
   issueUrl: (captainId: string, id: string, stored?: string | null) => string | null;
   /** Whether a failed read of a project's tasks only means that Tasks is still loading them. */
   stillLoading: (projectId: string, error: unknown) => boolean;
+  /** The same for a failed read of this Captain's crew. */
+  crewLoading: (error: unknown) => boolean;
   projectSnapshot: (
     projectId: string,
     statuses: readonly string[],

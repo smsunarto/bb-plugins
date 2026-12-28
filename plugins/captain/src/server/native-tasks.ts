@@ -19,7 +19,7 @@ import {
 import { collectEvidence, type TasksClientV2 } from "./tasks-v2.ts";
 import { contract, type Result } from "./tasks-v2-contract.ts";
 import type { Store } from "./store.ts";
-import { warmUps } from "./warm-up.ts";
+import { warmUps, type WarmUps } from "./warm-up.ts";
 
 type NativeTask = Extract<Result<"getTask">, { ok: true }>["task"];
 type Paged = "listTaskThreads" | "listAttachments" | "listComments" | "crewSnapshot" | "listTasks";
@@ -498,13 +498,27 @@ async function readSnapshotTasks(
   return result;
 }
 
+/** Records whether a crew read found Tasks still loading, as whole-team reads do. */
+async function noteCrew<T>(warm: WarmUps, key: string, read: Promise<T>): Promise<T> {
+  try {
+    const crew = await read;
+    warm.note(key, { ok: true });
+    return crew;
+  } catch (error) {
+    warm.note(key, { ok: false, error: { code: problem(error) ?? "" } });
+    throw error;
+  }
+}
+
 function readMethods(
   shared: Shared,
   { scopes, byId, localScope, target, lookupScope }: ScopeCtx,
+  captainId = "",
 ): Omit<TasksClient, "forCaptain" | WriteKeys> {
   const { client, bindings, store, snapshots, remember, rows } = shared;
   const byProject = (id: string) => one(scopes().filter((s) => projectId(s) === id));
   const captainRepos = (id: string) => store.captain(id)?.repos ?? [];
+  const crewKey = `crew ${captainId}`;
 
   return {
     watchBinding: (id, signal, notify) => watchBinding(bindings, snapshots, id, signal, notify),
@@ -691,7 +705,9 @@ function readMethods(
           attachments: files.filter((a) => a.commentId === c.id),
         }));
     },
-    nativeCrew: (ids, signal, denied) => readNativeCrew(shared, scopes(), ids, signal, denied),
+    nativeCrew: (ids, signal, denied) =>
+      noteCrew(shared.warm, crewKey, readNativeCrew(shared, scopes(), ids, signal, denied)),
+    crewLoading: shared.warm.loading.bind(null, crewKey),
   };
 }
 
@@ -832,7 +848,11 @@ export function nativeTasks(
   const shared = makeShared(client, bindings, store, options);
   const scoped = (captainId?: string, bbProjectId?: string): TasksClient => {
     const ctx = makeScopeCtx(shared, captainId, bbProjectId);
-    return { forCaptain: scoped, ...readMethods(shared, ctx), ...writeMethods(shared, ctx) };
+    return {
+      forCaptain: scoped,
+      ...readMethods(shared, ctx, captainId),
+      ...writeMethods(shared, ctx),
+    };
   };
   return scoped();
 }

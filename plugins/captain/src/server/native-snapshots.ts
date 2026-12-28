@@ -246,8 +246,9 @@ export function nativeSnapshots(
       return refresh();
     };
     async function poll(waitMs: number) {
-      // A cold fill has no revision to probe. Polling from null would force a reset.
-      if (!view && !denial) {
+      // A cold fill has no revision to probe. Polling from null would force a reset. Nor has a team
+      // Tasks loads again: each reset would send every viewer to read its crew, from Linear.
+      if ((!view && !denial) || stillLoading()) {
         await refresh();
         changed();
         return;

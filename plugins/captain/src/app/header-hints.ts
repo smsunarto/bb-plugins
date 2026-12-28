@@ -48,16 +48,18 @@ export function useHeaderHint(
   return owner !== undefined && !lostOwner;
 }
 
-/**
- * Whether this browser last knew the thread as a live Captain, for the moment before the Captain
- * list is read. Read once for each thread.
- */
-export function useRememberedCaptain(threadId: string | null): boolean {
+/** Whether the thread is a live Captain, or was when this browser last knew, until the list is read. */
+export function useIsCaptain(
+  threadId: string | null,
+  captains: readonly string[] | undefined,
+): boolean {
   const key = useHeaderHintsKey();
-  return useMemo(
-    () => threadId !== null && hints(key).some(([, owner]) => owner === threadId),
-    [key, threadId],
+  const missing = captains === undefined;
+  const remembered = useMemo(
+    () => missing && hints(key).some(([, owner]) => owner === threadId),
+    [key, missing, threadId],
   );
+  return threadId !== null && (captains?.includes(threadId) ?? remembered);
 }
 
 function rememberHeader(key: string, threadId: string, captainId: string | null) {
