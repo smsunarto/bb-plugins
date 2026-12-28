@@ -445,6 +445,31 @@ describe("the sidebar's Needs you count", () => {
     expect(lists()).toBe(known);
   }, 15_000);
 
+  test("a crew bb never lists is not read for more than a minute with nobody watching", async () => {
+    const { host, captainId, needsYou, invalidations } = await bannerHost();
+    host.unlisted.add(captainId);
+    const lists = () => host.sdkCalls("threads.list").length;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      const told = invalidations().length;
+      expect(await needsYou()).toEqual({ [captainId]: 1 });
+      const first = lists();
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(lists()).toBeGreaterThanOrEqual(first + 9);
+      await vi.advanceTimersByTimeAsync(45_000);
+      const last = lists();
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(lists()).toBe(last);
+      // A later read is one read, not another minute of them.
+      expect(await needsYou()).toEqual({ [captainId]: 1 });
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(lists()).toBe(last + 1);
+      expect(invalidations()).toHaveLength(told);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   test("a failed crew read keeps the crew last counted, and still counts a new ask", async () => {
     const { host, captainId, openAsk, blockCrew, needsYou } = await bannerHost();
     await blockCrew(T2, "int_1");

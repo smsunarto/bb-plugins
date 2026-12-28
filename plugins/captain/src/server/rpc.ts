@@ -40,7 +40,7 @@ import { Refusal, refuseWith } from "./output.ts";
 import { StaleRoutine } from "./routines.ts";
 import { recordRecovery, maintenanceStatus, type Policy } from "./maintenance.ts";
 import { tasksFor } from "./tasks-client.ts";
-import { WARM_UP_PROBE_MS } from "./warm-up.ts";
+import { WARM_UP_MS, WARM_UP_PROBE_MS } from "./warm-up.ts";
 import { startCaptain } from "./commands/new.ts";
 import { captainIcons, setCaptainIcon } from "./icon.ts";
 import {
@@ -120,21 +120,27 @@ export function registerRpc(
   // Every watch loop ends with the plugin instance, even one bb never tells to stop.
   const lifetime = new AbortController();
   bb.onDispose(() => lifetime.abort());
-  const crewUnavailable = new Map<string, CrewReadState>();
+  const crewUnavailable = new Map<string, { state: CrewReadState; since: number }>();
   const crewRetries = new Set<string>();
+  /**
+   * Whether a crew not read is worth another try soon, which costs no Linear call: Tasks is loading,
+   * which it calls a failure after a minute, or bb did not list the crew, for a minute at most.
+   */
+  const clearsSoon = (id: string) => {
+    const { state, since = 0 } = crewUnavailable.get(id) ?? {};
+    return state === "loading" || (state === "unlisted" && Date.now() - since < WARM_UP_MS);
+  };
   const crewReads = createCrewReads(deps, (id, state) => {
     if (lifetime.signal.aborted) return;
     const before = crewUnavailable.get(id);
+    const since = before && before.state !== "failed" ? before.since : Date.now();
     if (state === "read") crewUnavailable.delete(id);
-    else crewUnavailable.set(id, state);
+    else crewUnavailable.set(id, { state, since });
     // Back again, or failing in another way, such as loading for too long: there is news.
-    if (before !== undefined && before !== state) bb.rpc.experimental_invalidate([crewTag(id)]);
+    if (before && before.state !== state) bb.rpc.experimental_invalidate([crewTag(id)]);
     if (clearsSoon(id) && !crewRetries.has(id)) void retryCrew(id);
   });
-  /** bb lists the crew from its own database, and Tasks refuses from memory while it loads: neither asks Linear. */
-  const clearsSoon = (id: string) =>
-    ["loading", "unlisted"].includes(crewUnavailable.get(id) ?? "read");
-  /** Reads the crew again until it is known, whoever watches. A read that a change drops reports nothing, so the loop goes on. */
+  /** Whoever watches. A read that a change drops reports nothing, so this goes by the last state. */
   async function retryCrew(id: string) {
     crewRetries.add(id);
     while (clearsSoon(id)) {
