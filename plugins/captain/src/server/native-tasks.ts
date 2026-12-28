@@ -785,6 +785,7 @@ function writeMethods(
         const r = await client.updateTask(args);
         if (r.ok && delegating && delegation.delegate !== desired(taskId))
           return reconcileDelegate(t.scope, taskId);
+        if (!r.ok && r.error.code === "conflict") pause(`conflict: ${r.error.message}`, CHANGED);
         if (r.ok || r.error.outcome !== "unknown") return remember(t.scope, unwrap(r).task);
         const current = unwrap(await client.getTask(t.detail)).task;
         if (current.status === status) {

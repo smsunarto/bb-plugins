@@ -71,12 +71,11 @@ export function checkNoOpenStart(
   if (open) throw new StartPendingError(`asked ${Math.round((now - open.startedAt) / 1000)}s ago`);
 }
 
-/** No answer from bb, as opposed to a refusal: the request may still go through. */
-const isUnanswered = (error: unknown) =>
-  httpStatus(error) === null &&
-  error instanceof Error &&
-  (error instanceof TypeError ||
-    ["BbRequestTimeoutError", "TimeoutError", "AbortError"].includes(error.name));
+/**
+ * Whether bb answered the request, so nothing more comes of it. Every other
+ * fault (a timeout, a cut connection, an unreadable reply) leaves that open.
+ */
+const isAnswer = (error: unknown) => httpStatus(error) !== null;
 
 /** The thread a start made, among the Captain's live or archived children. */
 async function findStarted(
@@ -123,11 +122,12 @@ export async function startThread(
     try {
       return await request();
     } catch (error) {
-      if (!isUnanswered(error)) refusal = error;
+      if (isAnswer(error)) refusal = error;
       throw error;
     }
   })();
   let thread: Spawned;
+  let answered = true;
   try {
     thread = await withDeadline(
       () => asked,
@@ -139,9 +139,10 @@ export async function startThread(
     signal?.throwIfAborted();
     if (refusal === undefined || refusal !== error) void settleLate(deps, meta, asked);
     thread = await lookForStarted(deps, meta, error, refusal === error, signal);
+    answered = false;
   }
   signal?.throwIfAborted();
-  recordCrew(deps, thread, meta);
+  recordCrew(deps, thread, meta, answered);
   return thread;
 }
 
@@ -175,9 +176,9 @@ async function settleLate(
 ): Promise<void> {
   try {
     const settle = await asked.then(
-      (thread) => () => void recordCrew(deps, thread, meta),
+      (thread) => () => void recordCrew(deps, thread, meta, true),
       (error: unknown) =>
-        isUnanswered(error) ? null : () => deps.store.failStart(meta.start, errorMessage(error)),
+        isAnswer(error) ? () => deps.store.failStart(meta.start, errorMessage(error)) : null,
     );
     if (settle === null) return;
     await deps.taskGuard(meta.taskId, async () => settle());
@@ -233,11 +234,14 @@ export function isOwnStart(
  * the task's owner and its review round, and settle its start. Makes no call,
  * so it holds whatever Linear answers next. Safe to repeat: what is recorded
  * stays, so a task released since stays released. True on the first.
+ * `answered` is bb's own word that the thread's session is built with its role
+ * contract. Otherwise only a served one counts, or its first tell carries it.
  */
 export function recordCrew(
   deps: Pick<StartDeps, "store" | "issues" | "now">,
   thread: Spawned,
   meta: CrewMetadata,
+  answered = false,
 ): boolean {
   const { store } = deps;
   const { captainId, role } = meta;
@@ -249,7 +253,7 @@ export function recordCrew(
       captainId,
       role,
       reportDueSince: thread.createdAt,
-      contractSent: start !== undefined || servedCrewContract(store, thread.id, captainId, role),
+      contractSent: answered || servedCrewContract(store, thread.id, captainId, role),
       rung: meta.rung,
       baseBranch: meta.baseBranch,
       attachedAt: null,

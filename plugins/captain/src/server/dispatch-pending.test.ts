@@ -20,6 +20,7 @@ const code =
 const REFUSALS: Record<string, Refuses> = {
   rate_limited: code("rate_limited"),
   aborted: code("aborted"),
+  conflict: code("conflict"),
   "a timeout": (v2, method) => v2.hang(method),
 };
 /** Each call Captain makes to Linear after bb created the thread, and what then stays open. */
@@ -29,9 +30,10 @@ const STEPS = {
   v2TaskThreadsAttach: ["link", "status"],
   v2UpdateTask: ["status"],
 } as const;
-const cases = (Object.keys(STEPS) as (keyof typeof STEPS)[]).flatMap((step) =>
-  Object.keys(REFUSALS).map((name) => [step, name] as const),
-);
+const cases = (Object.keys(STEPS) as (keyof typeof STEPS)[])
+  .flatMap((step) => ["rate_limited", "aborted", "a timeout"].map((name) => [step, name] as const))
+  // Somebody changed the task between Captain's read and its write.
+  .concat([["v2UpdateTask", "conflict"]]);
 
 async function setup() {
   const s = await v2Session({ tasksDeadlineMs: DEADLINE_MS });

@@ -34,6 +34,7 @@ import {
   type LinkResult,
 } from "./spawn.ts";
 import { bindCrewIssue } from "./starts.ts";
+import { stopBlocker } from "./stopped.ts";
 import {
   delegateTask,
   tasksFor,
@@ -560,6 +561,8 @@ async function finishOwnCrew(
   const open = isNeverAttachedCrew(deps, captain.threadId, threadId, meta);
   // Detached since: adopting is how it comes back.
   if (!open && !member.rows.some((row) => row.task.id === task.id)) return null;
+  const held = await stopBlocker(deps.bb, member.thread);
+  if (held !== null) throw new Refusal([held]);
   const finish = () =>
     reconcileCrewMember(deps, captain, member, { knownTasks: new Map([[task.id, task]]) });
   const { notes, unfinished } =

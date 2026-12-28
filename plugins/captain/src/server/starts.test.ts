@@ -25,6 +25,9 @@ const STARTING = {
 const timeout = () =>
   Object.assign(new Error("Request timed out after 75000ms"), { name: "BbRequestTimeoutError" });
 
+/** bb's answer to a request it turns down. */
+const refusedSpawn = () => Object.assign(new Error("no such model"), { status: 422 });
+
 async function setup(tasksDeadlineMs = 60) {
   const s = await v2Session({ tasksDeadlineMs, spawnDeadlineMs: 40 });
   const { host, v2, captainId } = s;
@@ -88,10 +91,14 @@ describe("bb creates the thread after Captain stopped waiting", () => {
     expect(s.spawns()).toBe(1);
   });
 
-  test("the answer is lost but the thread is there: started, by name", async () => {
+  test.each([
+    ["bb's own time limit", timeout],
+    ["a cut connection", () => Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" })],
+    ["an unreadable reply", () => new SyntaxError("Unexpected end of JSON input")],
+  ])("the answer is lost to %s but the thread is there: started, by name", async (_, fault) => {
     const s = await setup();
     s.host.spawn.onSpawn = () => {
-      throw timeout();
+      throw fault();
     };
     const first = await s.dispatch();
     expect(first).toMatchObject({ state: "started", thread: lastCrew(s.host), pending: [] });
@@ -149,7 +156,7 @@ describe("bb creates no thread", () => {
     const s = await setup();
     const gate = s.slowSpawn();
     expect(await s.dispatch()).toMatchObject(STARTING);
-    gate.resolve(Promise.reject(new Error("no such model")));
+    gate.resolve(Promise.reject(refusedSpawn()));
     await vi.waitFor(() => expect(s.store.crewStarts()[0]?.failure).toBe("no such model"));
     await s.reloadAndPass(3);
     expect(s.lost()).toEqual([expect.stringMatching(/started for BBP-3: no such model\. Run/u)]);
@@ -161,12 +168,22 @@ describe("bb creates no thread", () => {
     const s = await setup();
     const gate = s.slowSpawn();
     await s.dispatch();
-    gate.resolve(Promise.reject(new Error("no such model")));
+    gate.resolve(Promise.reject(refusedSpawn()));
     await vi.waitFor(() => expect(s.store.crewStarts()[0]?.failure).toBe("no such model"));
     expect(await s.dispatch()).toMatchObject({ state: "started" });
     await s.passes(2);
     expect(s.lost()).toEqual([]);
     s.right(lastCrew(s.host));
+  });
+
+  test("a cut connection is no refusal: starting, and a rerun starts nothing", async () => {
+    const s = await setup();
+    s.host.spawn.beforeCreate = () => {
+      throw Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" });
+    };
+    expect(await s.dispatch()).toMatchObject(STARTING);
+    expect(await s.dispatch()).toMatchObject(STARTING);
+    expect(s.spawns()).toBe(1);
   });
 
   test("no answer at all: after ten minutes the Captain is woken once", async () => {
@@ -218,6 +235,17 @@ describe("the background check", () => {
     expect(s.tries()).toBe(tries);
     expect((await s.fail(DISPATCH)).stdout).toContain("the user stopped it");
     expect([s.tries(), s.spawns()]).toEqual([tries, 1]);
+  });
+
+  test("--thread on it is refused while the user has stopped it", async () => {
+    const s = await unlinked();
+    s.host.stopThread(s.thread);
+    s.v2.overrides.clear();
+    const tries = s.tries();
+    expect((await s.fail(`${DISPATCH} --thread ${s.thread}`)).stderr).toContain(
+      "the user stopped it",
+    );
+    expect(s.tries()).toBe(tries);
   });
 
   test("a rerun while a pass links the thread starts nothing", async () => {

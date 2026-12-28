@@ -1477,10 +1477,14 @@ test.each(["never", "before reconciliation", "before tell"])(
   "late spawn recovers once with configure %s",
   async (timing) => {
     const s = await crewHost();
+    // Neither bb's answer nor the lookup after it comes back.
     s.host.spawn.onSpawn = async () => {
+      s.host.threadFaults.list = new Error("list down");
       throw new Error("lost spawn response");
     };
-    expect((await s.dispatchCmd(T1, IMPL)).exitCode).toBe(1);
+    const first = expectCliOk(await s.dispatchCmd(T1, IMPL, "--json"));
+    expect(firstResult(first)).toMatchObject({ state: "starting", thread: null });
+    s.host.threadFaults.list = null;
     const id = lastCrew(s.host);
     const read = () => s.run(["role", "show", "--contract"], id);
     const configure = async () =>

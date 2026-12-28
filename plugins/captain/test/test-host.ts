@@ -1010,7 +1010,7 @@ function createThreadsLifecycleSdk(s: FakeHostState): FakeSdk["threads"] {
       const isCrew = !(args.pluginMetadata as Rec | undefined)?.["captain"];
       if (isCrew) s.spawn.asked++;
       if (isCrew && s.spawn.mode === "refuse")
-        throw s.spawn.error ?? new Error("spawn refused: model not available");
+        throw s.spawn.error ?? httpError("spawn refused: model not available", 422);
       if (isCrew) await s.spawn.beforeCreate?.();
       const thread = makeSpawnedThread(args, isCrew, s.int.next(), s.now());
       s.threads.set(thread.id, thread);

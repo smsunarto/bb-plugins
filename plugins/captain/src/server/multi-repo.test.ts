@@ -163,9 +163,11 @@ test("lost Review response rebuilds the round in the existing backend checkout",
   await s.start();
   s.write();
   s.host.spawn.onSpawn = () => {
+    s.host.threadFaults.list = new Error("list down");
     throw new Error("lost response");
   };
-  await s.fail("dispatch RAM-1 --role Review");
+  expect((await s.ok("dispatch RAM-1 --role Review")).stdout).toContain("  starting  ");
+  s.host.threadFaults.list = null;
   const reviewer = lastCrew(s.host);
   expect(s.store.reviewRound(s.captainId, s.task.id)).toBeNull();
   s.host.spawn.onSpawn = undefined;
