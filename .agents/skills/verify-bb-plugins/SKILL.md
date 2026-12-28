@@ -61,7 +61,7 @@ Run the doctor before the first drive, after any bb restart, and after any drive
    agent-browser --session "$RUN" set viewport 1920 1080 2
    agent-browser --session "$RUN" set media dark
    agent-browser --session "$RUN" open "$URL"
-   agent-browser --session "$RUN" wait --fn 'document.querySelector(`button[aria-label^="New thread"]`) !== null' --timeout 45000
+   agent-browser --session "$RUN" wait 'button[aria-label^="New thread"]'
    ```
 
    - The New thread control can be icon-only. Check its accessible label before driving the page.
