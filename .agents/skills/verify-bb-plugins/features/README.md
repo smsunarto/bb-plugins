@@ -11,7 +11,7 @@ This directory is the maintained source for verifying bb-plugins features in thi
 
 ## Driving conventions
 
-- Start each recipe from `"$URL"` after `wait --text "New thread"` unless its preconditions say otherwise.
+- Start each recipe from `"$URL"` after `wait 'button[aria-label^="New thread"]'` unless its preconditions say otherwise.
 - Prefer roles and accessible names. Use a CSS selector only where a feature file names it as a stable handle.
 - Treat every command as literal. Substitute only `$RUN`, `$URL`, `$TB`, `$EV`, and ids a recipe tells you to record.
 - Create fixtures through `"$TB"` with names starting `verify-`. Keep fixture repositories under `$BB_THREAD_STORAGE/verify/$RUN-fixtures`, outside `$EV`.
