@@ -20,7 +20,14 @@ import { stubMatchMedia } from "../../test-setup";
 import { useComposerHandle } from "../composer-handle";
 import { applyPick, PopupPicksContext } from "./saved-picks";
 
-const { noProviders } = vi.hoisted(() => ({ noProviders: [] }));
+const { providers, stars } = vi.hoisted(() => ({
+  providers: ["codex", "claude-code"].map((id) => ({
+    id,
+    available: true,
+    reasoningLevels: [{ id: "medium" }, { id: "high" }],
+  })),
+  stars: [{ providerId: "codex", model: "sol" }],
+}));
 let world: World;
 let bb: BbComposer;
 let Renderer: ComponentType;
@@ -44,12 +51,17 @@ vi.mock("../machine-picker/machine-data", async (original) => ({
   useHeldPlaces: () => {},
 }));
 vi.mock("../starred-models/useStarredModels", () => ({
-  useStarredModels: () => ({ models: [], current: true, failed: false, refetch: async () => {} }),
+  useStarredModels: () => ({
+    models: stars,
+    current: true,
+    failed: false,
+    refetch: async () => {},
+  }),
 }));
 vi.mock("../captain-projects/useCaptainProjectGuard", () => ({ useCaptainProjectGuard: () => {} }));
 vi.mock("../model-picker/catalog", async (original) => ({
   ...(await original<typeof import("../model-picker/catalog")>()),
-  useListedProviders: () => noProviders,
+  useListedProviders: () => providers,
 }));
 /** The plugin's pickers and bb's menus, each reduced to the call its row makes. */
 vi.mock("../PromptBoxInternal", () => ({
@@ -82,7 +94,7 @@ vi.mock("@get-bb/plugin-sdk/app", async (original) => ({
   ...(await original<typeof import("@get-bb/plugin-sdk/app")>()),
   useSettings: () => ({ values: { newThreadPresets: JSON.stringify(presets) } }),
   useSdk: () => worldSdk(world),
-  experimental_useProviders: () => ({ status: "ready", providers: noProviders }),
+  experimental_useProviders: () => ({ status: "ready", providers }),
   useComposer: useBbComposer,
   experimental_useComposerRenderer: () => ({
     showError: () => {},
@@ -145,8 +157,17 @@ afterEach(() => {
 
 const press = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
 const preset = (name: string) => fireEvent.click(screen.getByRole("radio", { name }));
-/** Long enough for every queued pick and preset, unless a provider is still loading. */
-const settle = () => act(async () => new Promise((resolve) => setTimeout(resolve, 80)));
+/** Waits until the composer has stopped changing, unless a provider is still loading. */
+const settle = () =>
+  act(async () => {
+    const now = () => JSON.stringify([bb?.calls.length, bb?.selection, bb?.text]);
+    for (let quiet = 0, last = now(); quiet < 8;) {
+      // oxlint-disable-next-line no-await-in-loop -- each look follows the one before.
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      quiet = now() === last ? quiet + 1 : 0;
+      last = now();
+    }
+  });
 
 async function popup(projectId = "proj_code") {
   const app = await loadPluginApp(() => import("../../app"));
@@ -361,12 +382,39 @@ it("keeps a machine word's machine when the preset comes before it is applied", 
   await popup();
   act(() => bb.type("#mac "));
   preset("Chat");
+  await waitFor(() => expect(bb.text).toBe(""));
   await settle();
-  expect(bb.text).toBe("");
   expect(bb.selection).toMatchObject({
     projectId: personal,
     environment: { machine: on("host_mac"), environmentProviderId: "personal-workspace" },
   });
+});
+
+it("keeps the model, effort and permission set with words that are still being applied", async () => {
+  const open = await popup();
+  act(() => bb.type("draft"));
+  press("Close");
+  await waitFor(() => expect(screen.queryByRole("radio", { name: "Chat" })).toBeNull());
+  await open();
+  world.loading.add("codex");
+  for (const word of ["#full ", "#high ", "#sol "]) {
+    act(() => bb.type(`draft ${word}`));
+    await settle();
+  }
+  preset("Chat");
+  await settle();
+  act(() => bb.release("codex"));
+  const picked = {
+    providerId: "codex",
+    model: "sol",
+    reasoningLevel: "high",
+    permissionMode: "full",
+  };
+  await waitFor(() => expect(bb.selection).toMatchObject({ projectId: personal, ...picked }));
+  await settle();
+  preset("Code");
+  await settle();
+  expect(bb.selection).toMatchObject({ projectId: "proj_code", ...picked });
 });
 
 it("keeps a model picked in a resumed draft while it is still being applied", async () => {
