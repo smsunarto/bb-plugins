@@ -74,36 +74,36 @@ function hasLetter(word: string) {
   return /\p{L}/u.test(word);
 }
 
-/** Starred models named by `word`: their full id, or one word of their id or display name. */
+/** Starred models named by `word`: by their full id, else by one word of their id or display name. */
 function starredModelsNamed(word: string, starred: NonNullable<KeywordSources["starredModels"]>) {
-  if (!hasLetter(word)) return [];
-  return starred.filter(
-    (entry) =>
-      entry.model.toLowerCase() === word ||
-      words(entry.model).includes(word) ||
-      (entry.label !== undefined && words(entry.label).includes(word)),
-  );
-}
-
-/** Whether `inner` appears in `outer` as one unbroken run of words. */
-function hasRun(outer: readonly string[], inner: readonly string[]) {
-  for (let start = 0; start + inner.length <= outer.length; start += 1) {
-    if (inner.every((word, offset) => outer[start + offset] === word)) return true;
-  }
-  return false;
+  const exact = starred.filter((entry) => entry.model.toLowerCase() === word);
+  return exact.length > 0
+    ? exact
+    : starred.filter((entry) => words(`${entry.model} ${entry.label ?? ""}`).includes(word));
 }
 
 /**
- * The one model every other match is built on: its id's words run inside each of their ids,
- * as `claude-opus-5-5` does inside `fusion-claude-opus-5-5-medium`. Ids decide, not display
- * names, so the answer is the same before and after BB lists the models.
+ * The one model every other match is a version of or built on, as `fusion-claude-opus-5-5-medium`
+ * is on `claude-opus-5-6`: with every version read as `#`, its id's words run inside each of
+ * their ids. Of several versions the newest wins, and of one model under several providers the
+ * first starred. Ids decide, not display names, so the answer is the same before and after BB
+ * lists the models.
  */
 function baseModel<Model extends { model: string }>(models: readonly Model[]) {
-  const ids = models.map((entry) => words(entry.model));
-  const bases = models.filter((_entry, index) =>
-    ids.every((other, otherIndex) => otherIndex === index || hasRun(other, ids[index])),
-  );
-  return bases.length === 1 ? bases[0] : undefined;
+  const ids = models.map((entry) => {
+    // `-claude-opus-5-6-`, without a release date, which is no version.
+    const id = `-${words(entry.model).join("-").replaceAll(".", "-")}-`;
+    return id.replace(/-\d{4}-?\d\d-?\d\d(?=-)/g, "");
+  });
+  const families = ids.map((id) => id.replace(/\d+(-\d+)*(?=-)/g, "#"));
+  let newest = -1;
+  families.forEach((family, index) => {
+    if (!families.every((other) => other.includes(family))) return;
+    if (newest < 0 || ids[index].localeCompare(ids[newest], "en", { numeric: true }) > 0) {
+      newest = index;
+    }
+  });
+  return models[newest];
 }
 
 /**
@@ -129,7 +129,7 @@ function shortForm(name: string) {
 }
 
 /** At most three names, so an error stays one short line. */
-function someNames(places: readonly KeywordPlace[]) {
+function someNames(places: readonly { name: string }[]) {
   const names = places.slice(0, 3).map((place) => place.name);
   return places.length > 3 ? `${names.join(", ")}, …` : names.join(", ");
 }
@@ -163,11 +163,11 @@ function placeRequest(
 /**
  * What a keyword sets, or null when it names no setting: a permission mode, then a reasoning
  * level, then a starred model, then a project or a machine. Several starred models may match
- * when the others are all built on one of them; that one is set. A word is decided only once
- * every list that comes before its match has loaded, so a list still loading never lets a
- * later kind claim a word an earlier one would have, and a project or machine name never
- * changes what an existing keyword does. A machine's short form counts only for a word that
- * nothing else claims.
+ * when all are versions of one model or built on it; its newest version is set. A word is
+ * decided only once every list that comes before its match has loaded, so a list still loading
+ * never lets a later kind claim a word an earlier one would have, and a project or machine name
+ * never changes what an existing keyword does. A machine's short form counts only for a word
+ * that nothing else claims.
  */
 export function keywordSelection(word: string, sources: KeywordSources): KeywordRequest | null {
   const keyword = word.toLowerCase();
@@ -181,8 +181,12 @@ export function keywordSelection(word: string, sources: KeywordSources): Keyword
   if (!sources.starredModels) return null;
   const models = starredModelsNamed(keyword, sources.starredModels);
   if (models.length > 0) {
-    const model = models.length === 1 ? models[0] : baseModel(models);
-    if (!model) return { error: `#${word} matches more than one starred model.` };
+    const model = baseModel(models);
+    if (!model) {
+      const names = new Map(models.map((entry) => [entry.model, entry.label ?? entry.model]));
+      const named = [...names.values()].map((name) => ({ name }));
+      return { error: `#${word} matches more than one starred model: ${someNames(named)}.` };
+    }
     return { selection: { providerId: model.providerId, model: model.model } };
   }
   if (!sources.projects || !sources.machines) return null;

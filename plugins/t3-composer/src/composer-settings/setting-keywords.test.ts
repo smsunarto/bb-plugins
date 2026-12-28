@@ -43,7 +43,7 @@ describe("keywordSelection", () => {
     expect(keywordSelection("5", sources)).toBeNull();
     expect(keywordSelection("constructor", sources)).toBeNull();
     expect(keywordSelection("gpt", sources)).toEqual({
-      error: "#gpt matches more than one starred model.",
+      error: "#gpt matches more than one starred model: gpt-6.1-sol, GPT-6-Astra.",
     });
   });
 });
@@ -96,13 +96,87 @@ describe("keywordSelection with a starred model inside another's id", () => {
     };
     expect(keywordSelection("gpt", sources)).toHaveProperty("error");
   });
+});
 
-  it("refuses the same model starred under two providers", () => {
-    const sources: KeywordSources = {
-      reasoningLevels: new Set(),
-      starredModels: [opus, { providerId: "devin", model: "claude-opus-5-5" }],
-    };
-    expect(keywordSelection("opus", sources)).toHaveProperty("error");
+describe("keywordSelection with blends, versions and providers of one model", () => {
+  const star = (providerId: string, model: string) => ({ providerId, model });
+  const starred = (...models: ReturnType<typeof star>[]): KeywordSources => ({
+    reasoningLevels: new Set(),
+    starredModels: models,
+  });
+  const opus = star("claude-code", "claude-opus-5-6");
+  const fable = star("claude-code", "claude-fable-5-2");
+  const listed: KeywordSources = starred(
+    star("devin", "fusion-claude-fable-5-2-medium-sidekick-swe-2-flash-max"),
+    star("devin", "fusion-claude-opus-5-5-medium-sidekick-swe-2-flash-max"),
+    star("antigravity", "gemini-4-neon"),
+    star("antigravity", "gemini-4-carbon"),
+    star("acp-antigravity", "gemini-4-neon"),
+    star("codex", "gpt-6.3-astra"),
+    star("nanocode", "gpt-6.3-astra"),
+    fable,
+    opus,
+  );
+  const labelled: KeywordSources = {
+    ...listed,
+    starredModels: listed.starredModels?.map((entry) => ({
+      ...entry,
+      label: entry.model.replaceAll("-", " "),
+    })),
+  };
+
+  describe.each([
+    ["before BB lists the models", listed],
+    ["once BB lists the models", labelled],
+  ])("%s", (_name, sources) => {
+    it.each([
+      ["opus", opus],
+      ["claude-opus-5-6", opus],
+      ["fable", fable],
+      ["astra", star("codex", "gpt-6.3-astra")],
+      ["neon", star("antigravity", "gemini-4-neon")],
+      ["gemini-4-neon", star("antigravity", "gemini-4-neon")],
+      ["carbon", star("antigravity", "gemini-4-carbon")],
+    ])("#%s sets one model", (word, model) => {
+      expect(keywordSelection(word, sources)).toEqual({ selection: model });
+    });
+
+    it.each(["gemini", "claude", "fusion"])("#%s sets none it cannot tell apart", (word) => {
+      expect(keywordSelection(word, sources)).toHaveProperty("error");
+    });
+  });
+
+  it("names each different model once in the error", () => {
+    expect(keywordSelection("gemini", listed)).toEqual({
+      error: "#gemini matches more than one starred model: gemini-4-neon, gemini-4-carbon.",
+    });
+    expect(keywordSelection("gemini", labelled)).toEqual({
+      error: "#gemini matches more than one starred model: gemini 4 neon, gemini 4 carbon.",
+    });
+  });
+
+  it.each([
+    ["opus", "claude-opus-5-5", "claude-opus-5-6"],
+    ["opus", "claude-opus-5-9", "claude-opus-5-10"],
+    ["opus", "claude-opus-5-9", "claude-opus-6"],
+    ["opus", "claude-opus-4-20250514", "claude-opus-4-5-20251101"],
+    ["gpt", "gpt-5-2025-08-07", "gpt-5.2"],
+    ["astra", "gpt-6.3-astra", "gpt-6.10-astra"],
+    ["kimi", "kimi-k2.5", "kimi-k3"],
+  ])("#%s sets the newest, %s being older than %s", (word, older, newer) => {
+    const [old, latest] = [star("p", older), star("p", newer)];
+    expect(keywordSelection(word, starred(old, latest))).toEqual({ selection: latest });
+    expect(keywordSelection(word, starred(latest, old))).toEqual({ selection: latest });
+    // Its full id still names the older one.
+    expect(keywordSelection(older, starred(old, latest))).toEqual({ selection: old });
+  });
+
+  it("sets the model itself, however new the version a blend is built on", () => {
+    const blend = star("devin", "fusion-claude-opus-5-7-medium");
+    expect(keywordSelection("opus", starred(blend, opus))).toEqual({ selection: opus });
+    expect(
+      keywordSelection("opus", starred(star("claude-code", "claude-opus-5-6[1m]"), opus)),
+    ).toEqual({ selection: opus });
   });
 });
 
@@ -228,7 +302,7 @@ describe("keywordSelection with projects and machines", () => {
       selection: { providerId: "claude-code", model: "claude-opus-5-5" },
     });
     expect(keywordSelection("gpt", shadowing)).toEqual({
-      error: "#gpt matches more than one starred model.",
+      error: "#gpt matches more than one starred model: gpt-6.1-sol, GPT-6-Astra.",
     });
   });
 
