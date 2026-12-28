@@ -7,7 +7,7 @@
  * synchronous 200 KB JSON.parse + zod validation on every mount, while staying
  * consistent across cross-tab `storage` events and direct storage mutations.
  */
-import { threadChangeSchema, type ThreadChange } from "../core/change.ts";
+import { isInternalBranch, threadChangeSchema, type ThreadChange } from "../core/change.ts";
 
 const KEY = "source-control:snapshot:v1";
 const MAX_ENTRIES = 40;
@@ -79,6 +79,10 @@ function ensureCache(): Map<string, CachedEntry> {
   return next;
 }
 
+/** A row saved before bb stopped showing leftover GitButler branches. */
+const onInternalBranch = (row: ThreadChange): boolean =>
+  row.state === "checkout" && isInternalBranch(row.local.read?.value.checkedOut);
+
 export function readSnapshot(threadId: string, now = Date.now()): ThreadChange | undefined {
   const map = ensureCache();
   const entry = map.get(threadId);
@@ -89,7 +93,7 @@ export function readSnapshot(threadId: string, now = Date.now()): ThreadChange |
   }
   if (entry.validated) return entry.row.state !== "pending" ? entry.row : undefined;
   const parsed = threadChangeSchema.safeParse(entry.row);
-  if (!parsed.success || parsed.data.state === "pending") {
+  if (!parsed.success || parsed.data.state === "pending" || onInternalBranch(parsed.data)) {
     map.delete(threadId);
     return undefined;
   }

@@ -261,11 +261,6 @@ function ChangesBody({
       {view.stale ? (
         <StaleBanner problem={view.stale} onRetry={onRetry} retrying={retrying} />
       ) : null}
-      {checkout.readOnly ? (
-        <p className="px-3 py-2 text-xs text-muted-foreground">
-          This internal workspace branch is read-only. Use a separate Git worktree to make changes.
-        </p>
-      ) : null}
       <ReadyBody threadId={threadId} row={checkout} view={view} vcs={vcs} readState={readState} />
     </>
   );
@@ -369,22 +364,20 @@ function ReadyBody({
   const commitBranch = findBranch(workspace, workspace.checkedOut);
   const uncommittedOutcome = vcs.outcomes.get(UNCOMMITTED);
   const commitControl = useMemo(
-    () =>
-      row.readOnly ? null : (
-        <CommitControl
-          changes={workspace.uncommitted}
-          commitRevision={workspace.commitRevision}
-          more={workspace.moreUncommitted}
-          branch={commitBranch}
-          targetHead={workspace.target?.head ?? null}
-          outcome={uncommittedOutcome}
-          running={vcs.running}
-          busy={vcs.busy}
-          dispatch={vcs.dispatch}
-        />
-      ),
+    () => (
+      <CommitControl
+        changes={workspace.uncommitted}
+        commitRevision={workspace.commitRevision}
+        more={workspace.moreUncommitted}
+        branch={commitBranch}
+        targetHead={workspace.target?.head ?? null}
+        outcome={uncommittedOutcome}
+        running={vcs.running}
+        busy={vcs.busy}
+        dispatch={vcs.dispatch}
+      />
+    ),
     [
-      row.readOnly,
       workspace.uncommitted,
       workspace.commitRevision,
       workspace.moreUncommitted,
@@ -438,7 +431,6 @@ function ReadyBody({
             running={vcs.running}
             busy={vcs.busy}
             dispatch={vcs.dispatch}
-            readOnly={row.readOnly}
             expanded={stackHolds(stack, expanded) ? expanded : null}
             onToggleCommit={toggleCommit}
           />
@@ -732,7 +724,10 @@ function headerNote(
   return notes.length > 0 ? notes.join(" · ") : null;
 }
 
-/** Under the title: the branch (when the title is the pull request's), counts and size. */
+/**
+ * Under the title, on one line: the branch (when the title is the pull request's), counts and
+ * size. The branch or repository name gives way first, ending in "…"; the counts keep their width.
+ */
 function LocalLine({
   threadId,
   name,
@@ -753,7 +748,7 @@ function LocalLine({
     : folderName(workspace.commonDir.replace(/[\\/]\.git$/, ""));
   return (
     <span
-      className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 whitespace-nowrap text-xs leading-4 text-muted-foreground tabular-nums @2xl:col-span-2"
+      className="flex min-w-0 items-center gap-x-1.5 whitespace-nowrap text-xs leading-4 text-muted-foreground tabular-nums @2xl:col-span-2"
       data-testid="sc-local-line"
     >
       {/* With no pull request the title is the branch: the line does not repeat it. */}
@@ -761,13 +756,11 @@ function LocalLine({
         <>
           <span
             title="This thread has no branch of its own here"
-            className="truncate text-muted-foreground"
+            className="min-w-0 truncate text-muted-foreground"
           >
             This thread has no branch of its own here
           </span>
-          <span className="whitespace-nowrap text-muted-foreground">
-            {headerCounts(pr, branch)}
-          </span>
+          <span className="shrink-0 text-muted-foreground">{headerCounts(pr, branch)}</span>
         </>
       ) : pr ? (
         <span className="flex min-w-0 items-center gap-x-1.5">
@@ -790,21 +783,22 @@ function LocalLine({
         </span>
       ) : (
         <>
-          <span className="flex max-w-1/2 min-w-0 items-center gap-1.5" title={repo}>
+          <span className="flex min-w-0 items-center gap-1.5" title={repo}>
             <Icon name="Folder" className="size-3.5 shrink-0" aria-hidden />
             <span className="min-w-0 truncate">{repo}</span>
           </span>
-          <span aria-hidden>·</span>
-          <span>{headerCounts(pr, branch)}</span>
+          <span className="shrink-0">· {headerCounts(pr, branch)}</span>
         </>
       )}
       {pr ? (
         <>
-          <span className="font-mono text-success-foreground">+{pr.additions}</span>
-          <span className="font-mono text-destructive-text">−{pr.deletions}</span>
+          <span className="shrink-0 font-mono text-success-foreground">+{pr.additions}</span>
+          <span className="shrink-0 font-mono text-destructive-text">−{pr.deletions}</span>
         </>
       ) : null}
-      {!pr && uncommitted > 0 ? <span>· {uncommitted} uncommitted</span> : null}
+      {!pr && uncommitted > 0 ? (
+        <span className="shrink-0">· {uncommitted} uncommitted</span>
+      ) : null}
     </span>
   );
 }
@@ -815,15 +809,7 @@ function headerCounts(pr: ForgeValue | undefined, branch: Branch | null): string
 }
 
 /** Target behind count and Pull action, placed beside the thread's branch. */
-function TargetPull({
-  target,
-  readOnly,
-  vcs,
-}: {
-  target: WorkspaceValue["target"];
-  readOnly: boolean;
-  vcs: Vcs;
-}) {
+function TargetPull({ target, vcs }: { target: WorkspaceValue["target"]; vcs: Vcs }) {
   if (!target) return null;
   return (
     <>
@@ -838,15 +824,13 @@ function TargetPull({
           <span className="@sm:hidden">+{target.behind}</span>
         </span>
       ) : null}
-      {readOnly ? null : (
-        <PullButton
-          behind={target.behind}
-          targetHead={target.head}
-          running={vcs.running.has(WORKSPACE)}
-          busy={vcs.busy}
-          dispatch={vcs.dispatch}
-        />
-      )}
+      <PullButton
+        behind={target.behind}
+        targetHead={target.head}
+        running={vcs.running.has(WORKSPACE)}
+        busy={vcs.busy}
+        dispatch={vcs.dispatch}
+      />
     </>
   );
 }
@@ -872,8 +856,7 @@ function HeaderActions({
   vcs: Vcs;
 }) {
   const reviewKey = pr || (branch?.commits.length ?? 0) > 0 ? row.key : null;
-  const pulls = target !== null && (!row.readOnly || target.behind > 0);
-  if (!pr && !reviewKey && !pulls) return null;
+  if (!pr && !reviewKey && !target) return null;
   return (
     <div className="order-last flex min-w-0 flex-wrap items-center gap-1.5 @2xl:order-none @2xl:max-w-96">
       {reviewKey ? (
@@ -890,7 +873,7 @@ function HeaderActions({
           className={COARSE_ICON_TARGET_CLASS}
         />
       ) : null}
-      <TargetPull target={target} readOnly={row.readOnly} vcs={vcs} />
+      <TargetPull target={target} vcs={vcs} />
     </div>
   );
 }

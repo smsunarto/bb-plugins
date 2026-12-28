@@ -7,6 +7,7 @@
 import { Effect, Semaphore } from "effect";
 import {
   failed,
+  isInternalBranch,
   succeeded,
   type Facet,
   type Placement,
@@ -30,13 +31,14 @@ import type { Store } from "./store.ts";
  * What this server lifetime's last read of a checkout found. A stored read
  * from an earlier lifetime is not a check: the checkout may have gone since.
  */
-export type CheckoutSeen = "read" | "not-git" | "detached";
+export type CheckoutSeen = "read" | "not-git" | "detached" | "gitbutler";
 
-/** Why a checkout whose last read found no repository, or no branch checked out, shows nothing; null otherwise. */
+/** Why a checkout whose last read found no repository, or no branch a thread could work on, shows nothing; null otherwise. */
 export function goneReason(found: CheckoutSeen | null, placement: Placement): string | null {
   const where = `${placement.path} on ${placement.hostName}`;
   if (found === "not-git") return `No git repository bb can read at ${where}.`;
   if (found === "detached") return `${where} has no branch checked out.`;
+  if (found === "gitbutler") return `${where} is still on an old GitButler branch.`;
   return null;
 }
 
@@ -44,7 +46,21 @@ export function goneReason(found: CheckoutSeen | null, placement: Placement): st
 const THREAD_GONE_REASON: Record<Exclude<CheckoutSeen, "read">, string> = {
   "not-git": "This thread's checkout is not a git repository.",
   detached: "This thread's checkout has no branch checked out.",
+  gitbutler: "This thread's checkout is still on an old GitButler branch.",
 };
+
+type HostAnswer = Extract<Awaited<ReturnType<HostCalls["workspace"]>>, { ok: true }>["value"];
+/**
+ * What a host's answer says is at the checkout. A leftover GitButler branch is
+ * nobody's work, so the checkout ends there as one with no branch checked out does.
+ */
+function foundAt(
+  answer: HostAnswer,
+): { found: "read"; workspace: WorkspaceValue } | { found: Exclude<CheckoutSeen, "read"> } {
+  if (answer.state !== "workspace") return { found: answer.state };
+  if (isInternalBranch(answer.value.checkedOut)) return { found: "gitbutler" };
+  return { found: "read", workspace: answer.value };
+}
 
 /** Checkouts whose last finding is kept; the oldest is read again past it. */
 const SEEN_MAX = 1024;
@@ -210,15 +226,16 @@ export function createLocalReads(deps: {
             next = failed(previous, answer.failure.problem);
           } else if (!answer.success.ok) {
             next = failed(previous, failureProblem(placement, answer.success.error));
-          } else if (answer.success.value.state === "workspace") {
-            next = succeeded(answer.success.value.value, deps.now());
-            found = "read";
           } else {
-            const missing = answer.success.value.state === "not-git" ? "not-git" : "detached";
-            const moved = see(id, missing);
-            announce(placements.clear(threads, THREAD_GONE_REASON[missing]));
-            if (moved) deps.checkoutRead?.(hostId, path);
-            return;
+            const at = foundAt(answer.success.value);
+            if (at.found !== "read") {
+              const moved = see(id, at.found);
+              announce(placements.clear(threads, THREAD_GONE_REASON[at.found]));
+              if (moved) deps.checkoutRead?.(hostId, path);
+              return;
+            }
+            next = succeeded(at.workspace, deps.now());
+            found = "read";
           }
           trackSlow(id, next.problem, useRetryKey);
           // A branch checked out again can read exactly as it did before it went.
@@ -241,7 +258,7 @@ export function createLocalReads(deps: {
 
   /**
    * Why a thread on this checkout has no Change, when its last read found no
-   * repository or no branch; null otherwise. That read leaves the workspace read
+   * repository or no branch of anyone's; null otherwise. That read leaves the workspace read
    * before it in the store, which says nothing about the checkout any more.
    */
   const gone = (placement: Placement): string | null => {

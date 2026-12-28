@@ -1698,6 +1698,8 @@ describe("host calls", () => {
     const NOW_ON = {
       detached: (host: Host) => void (host.detachedPaths = [PATH]),
       "not-git": (host: Host) => void (host.checkouts = { [PATH]: null }),
+      gitbutler: (host: Host) =>
+        void (host.checkouts = { [PATH]: onBranch("gitbutler/workspace") }),
       main: (host: Host) => void (host.workspace = onBranch("main")),
     } as const;
     const onBranch = (name: string) =>
@@ -1738,7 +1740,7 @@ describe("host calls", () => {
       return seen;
     }
 
-    for (const now of ["detached", "not-git", "main"] as const)
+    for (const now of ["detached", "not-git", "gitbutler", "main"] as const)
       test(`a thread first opened there never shows or keeps the old branch: ${now}`, async () => {
         vi.useFakeTimers();
         const { bb, world, host, harness, read, invalidations } = await readByAnother();
@@ -1771,7 +1773,7 @@ describe("host calls", () => {
         expect(JSON.stringify(status["thread-a2"])).not.toContain("482");
       });
 
-    for (const now of ["detached", "not-git"] as const)
+    for (const now of ["detached", "not-git", "gitbutler"] as const)
       test(`a watched thread whose checkout is ${now} never leaves none between ticks, until a branch is back`, async () => {
         vi.useFakeTimers();
         const { host, harness, read, hostCalls } = await readByAnother();
@@ -1792,7 +1794,7 @@ describe("host calls", () => {
         stop();
       });
 
-    for (const now of ["detached", "not-git"] as const)
+    for (const now of ["detached", "not-git", "gitbutler"] as const)
       test(`a thread that joins a read already in flight is told when it finds the checkout ${now}`, async () => {
         vi.useFakeTimers();
         const { host, harness, read, invalidations } = await readByAnother();
@@ -1840,7 +1842,7 @@ describe("host calls", () => {
       stop();
     });
 
-    for (const now of ["detached", "not-git"] as const)
+    for (const now of ["detached", "not-git", "gitbutler"] as const)
       test(`a watched checkout that is ${now} asks GitHub nothing, then once for the branch that returns`, async () => {
         vi.useFakeTimers();
         const { world, host, run, harness, checkout, hostCalls } = await readByAnother();
@@ -8080,6 +8082,67 @@ test("Ship to main on the repository's default branch is sent: main publishes as
   });
   expect(world.messages!["thread-a"]![0]).toContain('"branch": "main"');
 });
+
+test("a leftover GitButler branch is no thread's work: every surface leaves it out and keeps the thread's own", async () => {
+  const world = twoHosts();
+  const host = world.hosts["host-a"]!;
+  world.threads["thread-a2"] = world.threads["thread-a"]!;
+  world.pullRequests["scott/route-gh"] = [PR];
+  const { harness, read } = await start(world);
+  await refresh(harness, "thread-a");
+  expect((await hostRowsOf(harness, "host-a")).read?.rows).toHaveLength(1);
+
+  const name = "gitbutler/workspace";
+  host.workspace = workspace("/Users/scott/bb-plugins", {
+    checkedOut: name,
+    uncommitted: [{ path: "q11.sql", kind: "added" }],
+    stacks: [{ key: name, branches: [branch({ name }), branch({ name: "scott/below" })] }],
+  });
+  await refresh(harness, "thread-a", "thread-a2");
+  const reason = "This thread's checkout is still on an old GitButler branch.";
+  // The tab, the header button and the composer strip all draw this row.
+  expect(await read("thread-a")).toEqual({ state: "none", reason });
+  expect(await read("thread-a2")).toEqual({ state: "none", reason });
+  expect((await hostRowsOf(harness, "host-a")).read).toBeNull();
+  // The sidebar: nothing for a thread with no work, and its pull request for the one that has it.
+  expect(await statusOf(harness, "thread-a2")).toEqual({ state: "none" });
+  expect(await statusOf(harness, "thread-a")).toMatchObject({
+    source: "remembered",
+    branch: "scott/route-gh",
+    pullRequest: { number: 482 },
+  });
+});
+
+test.each([
+  ["remembered there", 0],
+  ["inferred there from bb's record", 1],
+])(
+  "a thread %s before BBP-213 shows and reads nothing from a GitButler branch",
+  async (_, inferred) => {
+    const world = twoHosts();
+    world.projects = [
+      { id: "proj-1", gitRemoteUrl: "https://github.com/smsunarto/bb-plugins.git" },
+    ];
+    world.threads["thread-c"] = {
+      hostId: "host-a",
+      path: "/Users/scott/gone",
+      removed: true,
+      branchName: "gitbutler/workspace",
+    };
+    const { bb, harness } = await start(world);
+    const key = "gh:smsunarto/bb-plugins:smsunarto:gitbutler/workspace" as ChangeKey;
+    openStore(bb).setForge(key, { read: { at: Date.now(), value: null }, problem: null });
+    bb.storage
+      .database()
+      .prepare(
+        "INSERT INTO thread_change (thread_id, change_key, host_id, host_name, inferred) VALUES (?, ?, ?, ?, ?)",
+      )
+      .run("thread-c", key, "host-a", "studio-mac", inferred);
+    await refresh(harness, "thread-c");
+    expect(await statusOf(harness, "thread-c")).toEqual({ state: "none" });
+    expect(world.ghCalls).toEqual([]);
+  },
+);
 
 test("a thread remembered on its repository's default branch before BBP-198 shows and reads nothing from it", async () => {
   const world = twoHosts();

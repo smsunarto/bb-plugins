@@ -2213,23 +2213,47 @@ test("with the host offline, every host-bound control is off and says why", asyn
   });
 });
 
-test("a synthetic workspace shows files without offering branch writes", async () => {
-  const row = checkout("gitbutler/workspace", null);
+test("a leftover GitButler branch saved from an earlier visit is not painted while the read is on its way", async () => {
+  const saved = checkout("gitbutler/workspace", null);
+  if (saved.state !== "checkout" || !saved.local.read) throw new Error("fixture");
+  saved.readOnly = true;
+  saved.local.read.value = local("gitbutler/workspace");
+  // As stored: the tab read it back in a new window.
+  localStorage.setItem(
+    "source-control:snapshot:v1",
+    JSON.stringify({ "thread-a": { row: saved, savedAt: Date.now() } }),
+  );
+  const reason = "This thread's checkout is still on an old GitButler branch.";
+  const read = deferred<ThreadChange>();
+  const slot = renderSlot(
+    tab,
+    { threadId: "thread-a", environment: { id: "env" } },
+    {
+      experimental_rpcContract: sourceControlContract,
+      rpc: { changeForThread: async () => ({ "thread-a": await read.promise }) },
+    },
+  );
+  expect(slot.getByTestId("sc-loading")).toBeTruthy();
+  expect(slot.container.textContent).not.toContain("gitbutler");
+  await act(async () => read.resolve({ state: "none", reason }));
+  expect(await slot.findByText(reason)).toBeTruthy();
+  for (const id of ["sc-ready", "sc-branch", "sc-pr-chip", "sc-local-line"])
+    expect(slot.queryByTestId(id)).toBeNull();
+  expect(slot.queryByRole("button")).toBeNull();
+});
+
+test("the line under the branch name never wraps: the repository name is what gets cut", async () => {
+  const row = checkout("scott/route-gh", null);
   if (row.state !== "checkout" || !row.local.read) throw new Error("fixture");
-  row.readOnly = true;
-  row.local.read.value = local("gitbutler/workspace", {
-    stacks: [
-      {
-        key: "gitbutler/workspace",
-        branches: [branchOf("gitbutler/workspace", { commits: [], ahead: 0 })],
-      },
-    ],
-  });
   const { slot } = renderRow(row);
-  expect(await slot.findByText(/internal workspace branch is read-only/)).toBeTruthy();
-  expect(slot.getByText("No commits on this branch.")).toBeTruthy();
-  expect(slot.queryByTestId("sc-commit-open")).toBeNull();
-  expect(slot.container.querySelector("[data-host-bound]")).toBeNull();
+  const line = await slot.findByTestId("sc-local-line");
+  expect(line.classList).not.toContain("flex-wrap");
+  expect(line.classList).toContain("whitespace-nowrap");
+  const [repository, ...counts] = [...line.children];
+  expect(repository!.classList).toContain("min-w-0");
+  expect(repository!.lastElementChild!.classList).toContain("truncate");
+  expect(counts.length).toBeGreaterThan(0);
+  for (const each of counts) expect(each.classList).toContain("shrink-0");
 });
 
 test("the strip links to the PR with or without the host segment", async () => {

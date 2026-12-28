@@ -140,6 +140,9 @@ export const MIGRATIONS = [
   `DELETE FROM finding WHERE json_extract(json, '$.origin.kind') = 'bb'`,
   `DELETE FROM selection WHERE item_id LIKE 'bb:%'`,
   `DELETE FROM dismissed WHERE item_id LIKE 'bb:%'`,
+  // Checkouts on a leftover GitButler branch are no longer stored: drop the reads that were, which
+  // an offline machine would show until it answers. JSON escapes quotes inside strings, so only the key matches.
+  `DELETE FROM local_facet WHERE instr(json, '"checkedOut":"gitbutler/') > 0`,
 ];
 
 export type Store = ReturnType<typeof openStore>;
