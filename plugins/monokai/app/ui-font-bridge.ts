@@ -42,6 +42,10 @@ export function applyUiFontPreference(style: StyleTarget, value: unknown): () =>
   };
 }
 
+/** Gives up the remembered font once the setting takes over, so a reload that ends this
+ *  content script later cannot take the setting's identical font with it. */
+let releaseRemembered: (() => void) | undefined;
+
 /** Draw the last known font from the first frame, before the setting is read. */
 export function mountRememberedUiFont({
   signal,
@@ -54,8 +58,12 @@ export function mountRememberedUiFont({
   }
   if (remembered === null || signal.aborted) return undefined;
   const restore = applyUiFontPreference(document.documentElement.style, remembered);
+  releaseRemembered = () => {
+    signal.removeEventListener("abort", restore);
+    restore();
+  };
   signal.addEventListener("abort", restore, { once: true });
-  return restore;
+  return releaseRemembered;
 }
 
 export function UiFontBridge(): null {
@@ -69,6 +77,7 @@ export function UiFontBridge(): null {
     } catch {
       // The next load then starts from the theme's fallback again.
     }
+    releaseRemembered?.();
     return applyUiFontPreference(document.documentElement.style, uiFont);
   }, [uiFont]);
 
