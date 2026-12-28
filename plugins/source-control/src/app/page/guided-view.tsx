@@ -733,8 +733,10 @@ class KeepReading extends Component<KeepProps> {
     return { path, above: false, top: card ? offsetIn(card, box) : null, focus };
   }
 
-  override componentDidUpdate(_props: unknown, _state: unknown, place: Place | null): void {
+  override componentDidUpdate(previous: KeepProps, _state: unknown, place: Place | null): void {
     if (!place) return;
+    // Still above the cards: no step of the new order is being read yet.
+    if (place.above && previous.order !== this.props.order) this.props.reading.set(null);
     const box = this.props.scroller.current;
     const rest = this.props.rest.current;
     const card = place.path ? this.props.column.cards.get(place.path) : undefined;
@@ -864,7 +866,7 @@ export const ViewedProgress = memo(function ViewedProgress({
 
 const NO_FILES: readonly ChangeFile[] = Object.freeze([]);
 
-/** The reading order at this head, and the lookups the outline, the bar and the cards share. */
+/** The reading order at this head, and the lookups the floating order, the bar and the cards share. */
 function useGuideOrder(guide: Guide | null, files: readonly ChangeFile[] | null, head: string) {
   const [interner] = useState(() => new GuideInterner());
   const resolved = useMemo(
@@ -891,7 +893,7 @@ function useGuideOrder(guide: Guide | null, files: readonly ChangeFile[] | null,
   }, [resolved]);
 }
 
-/** The group intros by id, and an outline pick that scrolls the column to one. */
+/** The group intros by id, and a pick of a step that scrolls the column to one. */
 function useGroupPick(
   resolved: ResolvedGuide,
   reading: Reading,

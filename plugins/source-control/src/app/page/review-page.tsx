@@ -407,10 +407,13 @@ function Header({
       <div className="flex min-w-0 items-center gap-2 text-xs leading-4 text-muted-foreground">
         {phone ? (
           <>
-            {titleIsBranch ? null : <CopyBranch branch={row.branch} className="font-mono" />}
-            <span className="ms-auto flex max-w-3/5 shrink-0 items-center justify-end">
-              {signals}
-            </span>
+            {titleIsBranch ? null : (
+              // Takes what the rest leaves it, and never less than a finger's width.
+              <span className="flex min-w-11 flex-1 basis-0">
+                <CopyBranch branch={row.branch} className="font-mono" />
+              </span>
+            )}
+            <span className="ms-auto flex min-w-0 items-center justify-end">{signals}</span>
             {detail.revision ? (
               <ViewedProgress changeKey={row.key} revision={detail.revision} compact />
             ) : null}
@@ -918,7 +921,10 @@ function ReviewReady({
         {fold?.open ? (
           <aside
             aria-label="Checks and review"
-            className="flex max-h-[60%] min-h-0 shrink-0 flex-col gap-5 overflow-y-auto overscroll-contain border-t border-solid border-border-hairline bg-surface-recessed px-4 py-4 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+            className={cx(
+              "flex max-h-[60%] min-h-0 shrink-0 flex-col gap-5 overflow-y-auto overscroll-contain border-y border-solid border-border-hairline bg-surface-recessed py-4 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
+              PAD,
+            )}
           >
             <ChangeDetails
               detail={detail}

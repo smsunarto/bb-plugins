@@ -19,18 +19,21 @@ export const PrImagesContext = createContext<ChangeKey | null>(null);
  * with its spacing around blocks. bb's Markdown heads a chat message, so its
  * own h1 is 18px and its h3 no larger than the text. It takes only a className
  * and gives each element its own utilities; these descendant rules out-rank
- * them, except its `first:mt-0` and `last:mb-0`, which keep the box even.
+ * them, except its `first:mt-0` and `last:mb-0`, which keep the box even; it
+ * gives lists none, so theirs is here.
  */
 const GITHUB_SCALE = [
-  "text-sm leading-[1.5]",
+  "text-[14px] leading-[1.5]",
+  // Sizes before line heights: bb merges these classes, where a later size drops an earlier line height.
+  "[&_h1]:text-[2em] [&_h2]:text-[1.5em] [&_h3]:text-[1.25em] [&_h4]:text-[1em] [&_h5]:text-[.875em] [&_h6]:text-[.85em]",
   "[&_h1]:mt-6 [&_h2]:mt-6 [&_h3]:mt-6 [&_h1]:mb-4 [&_h2]:mb-4 [&_h3]:mb-4 [&_h1]:leading-[1.25] [&_h2]:leading-[1.25] [&_h3]:leading-[1.25] [&_h1]:font-semibold [&_h2]:font-semibold [&_h3]:font-semibold",
   "[&_h4]:mt-6 [&_h5]:mt-6 [&_h6]:mt-6 [&_h4]:mb-4 [&_h5]:mb-4 [&_h6]:mb-4 [&_h4]:leading-[1.25] [&_h5]:leading-[1.25] [&_h6]:leading-[1.25] [&_h4]:font-semibold [&_h5]:font-semibold [&_h6]:font-semibold",
-  "[&_h5]:normal-case [&_h6]:normal-case",
-  "[&_h1]:text-[2em] [&_h2]:text-[1.5em] [&_h3]:text-[1.25em] [&_h4]:text-[1em] [&_h5]:text-[.875em] [&_h5]:text-foreground [&_h6]:text-[.85em]",
+  "[&_h5]:tracking-normal [&_h5]:text-foreground [&_h5]:normal-case [&_h6]:tracking-normal [&_h6]:normal-case",
   "[&_h1]:border-b [&_h1]:border-solid [&_h1]:border-border-hairline [&_h1]:pb-[.3em] [&_h2]:border-b [&_h2]:border-solid [&_h2]:border-border-hairline [&_h2]:pb-[.3em]",
-  "[&_p]:mb-4 [&_ul]:mb-4 [&_ol]:mb-4 [&_ul]:pl-[2em] [&_li]:mt-[.25em] [&_li]:mb-0 [&_li_ul]:mb-0 [&_li_ol]:mb-0",
-  "[&_blockquote]:my-0 [&_blockquote]:mb-4 [&_blockquote]:border-l-[.25em] [&_blockquote]:px-[1em]",
+  "[&_p]:mb-4 [&_ul]:mb-4 [&_ol]:mb-4 [&_ul]:pl-[2em] [&_ol]:pl-[2em] [&_li]:mt-[.25em] [&_li]:mb-0 [&_li_ul]:mb-0 [&_li_ol]:mb-0 [&_ul:last-child]:mb-0 [&_ol:last-child]:mb-0",
+  "[&_blockquote]:my-0 [&_blockquote]:mb-4 [&_blockquote]:border-l-4 [&_blockquote]:px-[1em]",
   "[&_td]:px-[13px] [&_td]:py-1.5 [&_th]:px-[13px] [&_th]:py-1.5 [&_th]:font-semibold",
+  "[&_:not(pre)>code]:text-[.85em] [&_:not(pre)>code]:px-[.4em] [&_:not(pre)>code]:py-[.2em] [&_hr]:my-6",
   "[&_a]:underline-offset-4",
 ].join(" ");
 

@@ -23,12 +23,13 @@ Local checkout (a disposable git repo with a bare local remote drives these):
 - `sc-base-card` shows the `Common base` card, which folds out to `Before the common base`.
 - `sc-tab-states` covers the tab's loading, `none`, `Couldn't read this checkout`, and stale states (`… This is what bb last read.`, `Try again`).
 - `sc-nav-page` opens the review page at `/plugins/source-control/source-control`, with the `Changes` list in the sidebar, the `Show` filter (`All`, `Mine`, `Asked`), the account picker, and the source footer (`Still reading …`, `Stop`, `Retry`).
-- `sc-review-page` shows a Change at `/plugins/source-control/source-control/c/<key>/<tab>`. It has a header, `Review` tabs (`Overview`, `Files`, `Commits`, `Conversation`), a ship path, and the `Stack, checks and review` rail.
+- `sc-review-page` shows a Change at `/plugins/source-control/source-control/c/<key>/<tab>`. It has a header, `Review` tabs (`Overview`, `Files`, `Commits`, `Conversation`), and one button (`sc-review-signals`) with what holds it back and its open items.
+- `sc-details` is the `Checks and review` tab in bb's right sidebar beside that page: the stack, the checks, every open item, and `Your questions to the agent` once there are some. It follows the open Change. In `sc-review-tab` the same content folds out under the header.
 - `sc-review-tab` shows one Change's review as a thread side-panel tab titled `Review · <branch>`, or `#N · Review` when opened from a pull request link. Opened with no Change (the **Open new tab** picker's `Review`), it shows `Open Source Control`.
 - `sc-files-viewed` marks files `Viewed <path>` and counts them as `N of M viewed`.
 - `sc-line-comment` saves a draft comment from the gutter `Comment on this line` button (`Leave a comment…`, `Add comment`).
-- `sc-guide` shows the Overview reading guide: `Read in this order`, `Summary`, guide status lines, and `Regenerate guide`.
-- `sc-phone` shows the phone list and the compact review header (`Back to changes`) when the page is narrower than 640px.
+- `sc-guide` shows the Overview reading guide: `bb summary` first, the description, a floating reading order in the left margin (from 3 steps), guide status lines, and `Regenerate guide`.
+- `sc-phone` shows the phone list and the compact review header when the page is narrower than 640px.
 - `sc-diff-view` opens `.patch`/`.diff` files in the `Diff view` file opener, with `Open as text`/`Show diff` and `Refresh file`.
 - `sc-settings` covers `Machine for new worktrees`, `Guide provider`, `Guide model` and `Review instructions` at `/settings/plugins/source-control`.
 - `sc-cli-playbook` covers `bb review playbook` (`--name`, `--json`, `--offset`, `--limit`, `--machine`, `--directory`).
@@ -47,8 +48,8 @@ Needs a message with a directive or link. The free local agent under Preconditio
 Needs a paid agent turn:
 
 - `sc-ship-it` covers `Ship it` on a card or the strip (`Asked the agent to ship it.`).
-- `sc-review-run` covers `Review with bb`, `Reviewing…`, `Run again` and `Open` in the rail, and the `Findings` card in the tab (`Select all`, `Fix N selected`, `Show all N`).
-- `sc-ask` covers the `Ask agent` panel (`Ask anything.`, `Send question`, `Open as full thread`, `Close`).
+- `sc-review-run` covers `Review with bb`, `Reviewing…`, `Run again` and `Open` in the details, and the `Findings` card in the tab (`Select all`, `Fix N selected`, `Show all N`).
+- `sc-ask` covers the panel about the open Change, asked from a diff line (`sc-ask-line`) and reopened from `Your questions to the agent` (`Ask anything.`, `Send question`, `Open as full thread`, `Close`).
 - `sc-send-tray` covers `Review goes to` `Agent`/`GitHub`, the `Send tray` and its thread picker, `Send N to agent`, the batch pill, `Stop agent`, and agent replies under comments.
 - `sc-ask-to-fix` covers `Ask agent to fix` when `git` is missing on the checkout host.
 - `sc-tool-share-change` covers the `source_control_share_change` tool (`Sharing the Change`/`Shared the Change`) and the directive snippets in thread instructions.
@@ -62,12 +63,12 @@ Needs GitHub: a GitHub remote plus a signed-in `gh` on the server or the checkou
 - `sc-pr-chip` covers the tab's pull request chip (`Open`, `Draft`, `Merged`, `Closed`, `No PR`) with `Mark ready for review`/`Convert to draft` and `Close pull request`, plus `Open #N on GitHub`.
 - `sc-create-pr` covers `Create PR for <branch>` when GitHub has no pull request for a pushed branch. It starts a child thread, a paid turn.
 - `sc-merge` covers `Merge` in the tab, the page header, the card (`Merge it`) and the group (`Merge all`), with the `Merge pull request` dialog.
-- `sc-checks` covers check chips (`N Failing`, `N Running`, `Passed`), the rail's `Checks`, and the `Fix failing checks` dialog (a paid turn).
+- `sc-checks` covers check chips (`N Failing`, `N Running`, `Passed`), the details' `Checks`, and the `Fix failing checks` dialog (a paid turn).
 - `sc-conversation` covers the `Conversation` timeline and the `Description` (`Show full description`). Without a pull request it reads `This change has no pull request yet.…`.
 - `sc-inbox` covers the nav's GitHub rows, the account picker, `Mine`/`Asked`, and the nav badge `N review(s) requested`.
 - `sc-other-machines` covers the `Other machines` card (`On <host>`, `Open checkout <path>`, `New chat in <path>`). It needs a GitHub remote and a second machine.
 - `sc-pr-watch` covers the `Watched pull requests` banner above the composer, with `Unwatch <owner/repo#N>`, `Open <key> on GitHub` and per-check `Details for <name>`.
-- `sc-slopcop` covers the SlopCop group in the rail's review section (`Run again`). It needs the `slopcop` plugin and a pull request.
+- `sc-slopcop` covers the SlopCop group in the details' review section (`Run again`). It needs the `slopcop` plugin and a pull request.
 
 Other:
 
@@ -178,14 +179,14 @@ Preconditions:
   - bb's nav rail entry is named `Source Control, N reviews requested`.
 - **Review page (`sc-review-page`, `sc-files-viewed`, `sc-line-comment`, `sc-guide`).** <!-- unverified: choosing a row opens the review page, which claims a guide run; not driven -->
   - Choose the fixture row by its name, never `[data-testid="sc-nav-row"]`, whose first match is a real GitHub pull request: `agent-browser --session "$RUN" find role button click --name "Local branch"`.
-  - The URL contains `/plugins/source-control/source-control/c/` and ends `/overview`. The header shows the branch, `→ main`, the file count and `+N −N`. Tabs `Overview`, `Files`, `Commits` and `Conversation` appear. `Conversation` reads `This change has no pull request yet. Its conversation starts once it has one.` The rail shows `Stack`, `Checks run once the branch has a pull request.` and `No review yet` with `Review with bb`.
+  - The URL contains `/plugins/source-control/source-control/c/` and ends `/overview`. The header shows the branch, `→ main`, the file count and `+N −N`. Tabs `Overview`, `Files`, `Commits` and `Conversation` appear. `Conversation` reads `This change has no pull request yet. Its conversation starts once it has one.` bb's right sidebar shows `Stack`, `Checks run once the branch has a pull request.` and `No review yet` with `Review with bb`.
   - `find role tab click --name "Files"` changes the URL's last segment to `files`. `find role checkbox click --name "Viewed feature.txt"` makes the progress read `1 of N viewed`, which survives a reload and shows in `guideForChange`.
   - The gutter `Comment on this line` button appears on a hovered line; fill `Comment` (placeholder `Leave a comment…`) and choose `Add comment` or press Ctrl+Enter. A `Pending` draft appears, and `reviewForChange` lists it.
-  - Overview shows `bb is writing the guide. Files are in path order until then.`, then `Read in this order` and `Summary`. A failed run shows `bb couldn't write the guide.` with `Try again`. Find the run with `"$TB" thread list --project <pid> --include-hidden --json`.
+  - Overview shows `bb is writing the guide. Files are in path order until then.`, then `bb summary` and, from 3 steps, the reading order. A failed run shows `bb couldn't write the guide.` with `Try again`. Find the run with `"$TB" thread list --project <pid> --include-hidden --json`.
 - **Review side tab (`sc-review-tab`).**
   - Empty: choose `Open new tab` in the right panel toolbar, then `Review`. A tab `Review` opens with `Open Source Control`, and no hidden thread appears in `thread list --include-hidden`.
   - From a commit file's `Open in Review`, a tab `Review · verify/…` opens on `Commits` at that file; opening the same Change again focuses it. <!-- unverified: starts a guide run -->
-- **Phone (`sc-phone`).** Run `agent-browser --session "$RUN" set viewport 390 844 3`, then open `$URL/plugins/source-control/source-control` and `wait --text "Changes"`. The page shows a large `Changes` heading, the account picker, the `Show` radios, and the grouped rows, with no review pane. Choosing a row shows the compact header with `Back to changes`. <!-- unverified: row choice starts a guide run --> Restore `set viewport 1920 1080 2`.
+- **Phone (`sc-phone`).** Run `agent-browser --session "$RUN" set viewport 390 844 3`, then open `$URL/plugins/source-control/source-control` and `wait --text "Changes"`. The page shows a large `Changes` heading, the account picker, the `Show` radios, and the grouped rows, with no review pane. Choosing a row shows the compact header; bb's left drawer lists the Changes again. <!-- unverified: row choice starts a guide run --> Restore `set viewport 1920 1080 2`.
 - **Diff view (`sc-diff-view`).** Write `git -C "$R" format-patch -1 --stdout HEAD > "$R/.git/verify.patch"`. With the thread open in the browser, run `"$TB" thread open <tid> "$R/.git/verify.patch"`; it prints `Source: workspace`, `Path: .git/verify.patch`, and `Delivered: N`, the count of connected clients. A `verify.patch` tab opens with `[data-testid="sc-patch-file"]`: `1 file +1 −0`, a region per commit with its subject and `sha · author · date`, and a region per file with button `Added one.txt +1 −0`. `Open as text` becomes `Show diff`, which returns, and `Refresh file` re-reads.
 - **Settings (`sc-settings`).** Run `agent-browser --session "$RUN" open "$URL/settings/plugins/source-control"` and `wait --text "Machine for new worktrees"`. The textboxes are `Machine for new worktrees`, `Guide provider` and `Guide model`, plus the multiline `Review instructions`. Fill `Guide model` with `verify-model` and press `Tab`; the value saves on blur, and `"$TB" plugin config source-control --json | jq .values.guideModel` prints `"verify-model"`. Restore with `"$TB" plugin config source-control unset guideModel`.
 - **CLI (`sc-cli-playbook`).**
@@ -223,7 +224,7 @@ Preconditions:
 - Opening any Change's review claims a hidden guide run once per Change: the review page, the Review side tab with a Change (`Open in Review`, a card's `Open review`), and a phone row. That is an agent turn on `Guide provider`/`Guide model`, or on the project default when both are empty. Point `Guide provider` at the free local agent before any of these, or leave them unverified.
 - `[data-testid="sc-nav-row"]` matches every row, and with `gh` signed in the first is a real GitHub pull request. Choosing it starts a guide run on that PR. Pick the fixture row by name.
 - A `--send-at` fixture thread has no environment, so the tab, header button, strip, and `bb terminal` stay absent. Run one turn on the free local agent first.
-- `Ship it`, `Create PR`, `Review with bb`, `Ask agent`, `Send … to agent`, `Fix … selected`, `Fix failing checks`, `Ask agent to fix` and `Ask agent to restore snapshot` all start or message an agent. None was driven. Several start a new thread on the project's default provider rather than the fixture thread's, so treat every one as a paid turn.
+- `Ship it`, `Create PR`, `Review with bb`, a question from a diff line, `Send … to agent`, `Fix … selected`, `Fix failing checks`, `Ask agent to fix` and `Ask agent to restore snapshot` all start or message an agent. None was driven. Several start a new thread on the project's default provider rather than the fixture thread's, so treat every one as a paid turn.
 - Land and Delete in a plain git checkout leave it detached, and the tab then shows only a reason. Land also deletes the landed branch. Run them last, or recreate a branch afterwards.
 - Force push asks only when it would delete a remote commit whose patch is not already on the branch. Empty commits are patch-equivalent to each other, so test the question with commits that change files.
 - Pull, Land and Commit refuse a dirty or busy checkout in different ways: Pull and Land need a clean worktree, so commit first.

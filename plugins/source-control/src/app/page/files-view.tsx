@@ -113,7 +113,7 @@ export class Reading {
 
   get = (): string | null => this.path;
 
-  set = (path: string): void => {
+  set = (path: string | null): void => {
     if (path === this.path) return;
     this.path = path;
     for (const listener of this.listeners) listener();
@@ -1284,7 +1284,7 @@ export function isOpen(
 
 /**
  * Opens a file's card and scrolls the column to it: on a pick in the tree or
- * outline, and once for the file a link names when the files are known (and
+ * the toolbar, and once for the file a link names when the files are known (and
  * again on back/forward). Returns the pick, which also tells the page.
  */
 export function useRevealFile({
@@ -1738,7 +1738,7 @@ export function FilesView({
   line: number | null;
   /** The reader picked a file in the tree. */
   onPath: (path: string) => void;
-  /** Drawn above the cards, inside the scrolling column (the rail on a narrow page). */
+  /** Drawn above the cards, inside the scrolling column (the commit list on a narrow page). */
   lead?: ReactNode;
   bar?: ReactNode;
   showTree: boolean;

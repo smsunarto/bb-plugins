@@ -1,5 +1,5 @@
 /**
- * The rail's Review section (board A): every finding and comment on the
+ * The Review section of a Change's details (`details.tsx`, board A): every finding and comment on the
  * Change, grouped by author, each with the checkbox the diff's annotation
  * and the thread tab's card share.
  */

@@ -4,7 +4,7 @@
  */
 import type { RowState } from "../../core/review.ts";
 
-const INK_3 = "var(--tertiary-foreground)";
+const INK_3 = "var(--tertiary-foreground, var(--muted-foreground))";
 
 const STATE_STROKE: Record<RowState, string> = {
   local: INK_3,
@@ -223,7 +223,7 @@ export function GitHubMark() {
   );
 }
 
-/** A check's outcome, as the ship path draws its steps. */
+/** A check's outcome. */
 export function CheckIcon({
   outcome,
   size = 12,

@@ -102,7 +102,7 @@ const Step = memo(function Step({
                 aria-hidden
                 className={cx(
                   "size-1.5 rounded-full",
-                  DOT[findings.top as 0 | 1] ?? "bg-(--tertiary-foreground)",
+                  DOT[findings.top as 0 | 1] ?? "bg-muted-foreground",
                 )}
               />
               {findings.count}
@@ -170,11 +170,16 @@ export const ReadingOrder = memo(function ReadingOrder({
     },
     [],
   );
-  const focusStep = () =>
+  /** The list took focus, so closing it gives focus back; a pointer that only rests never does. */
+  const tookFocus = useRef(false);
+  const focusStep = () => {
+    tookFocus.current = true;
+    const steps = list.current;
     (
-      list.current?.querySelector<HTMLElement>("[aria-current=step]") ??
-      list.current?.querySelector<HTMLElement>("button")
+      steps?.querySelector<HTMLElement>("[aria-current=step]") ??
+      steps?.querySelector<HTMLElement>("button")
     )?.focus();
+  };
   const { groups } = resolved;
   if (groups.length < FEWEST_STEPS) return null;
 
@@ -217,7 +222,7 @@ export const ReadingOrder = memo(function ReadingOrder({
             <span key={group.id} aria-hidden className="flex h-3 min-h-0 w-2 items-center">
               <span
                 data-current={group.id === current || undefined}
-                className="block h-px w-full bg-(--tertiary-foreground) transition-colors duration-150 group-hover/order:bg-muted-foreground data-current:h-0.5 data-current:bg-foreground motion-reduce:transition-none"
+                className="block h-px w-full bg-muted-foreground/70 transition-colors duration-150 group-hover/order:bg-muted-foreground data-current:h-0.5 data-current:bg-foreground motion-reduce:transition-none"
               />
             </span>
           ))}
@@ -238,8 +243,8 @@ export const ReadingOrder = memo(function ReadingOrder({
           if (opened === "press") focusStep();
         }}
         onCloseAutoFocus={(event) => {
-          // The pointer opened it: focus never left the page.
-          if (!list.current?.contains(document.activeElement)) event.preventDefault();
+          if (!tookFocus.current) event.preventDefault();
+          tookFocus.current = false;
         }}
         {...hover}
       >
