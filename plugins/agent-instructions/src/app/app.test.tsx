@@ -582,6 +582,25 @@ test("an item missing from a list read earlier is looked for again before it is 
   expect(gone.calls("rules").length).toBe(1);
 });
 
+test("moving from a checkout that is gone to a new one looks for that one too", async () => {
+  failFast();
+  for (const [gone, made] of [
+    ["projects/proj_shop/src_old/AGENTS.md", "projects/proj_shop/src_new/AGENTS.md"],
+    [`projects/at/${HOST}/%2Fold`, `projects/at/${HOST}/%2Fnew`],
+  ] as const) {
+    queryClient.clear();
+    let read: () => unknown = async () => ({ projects: [] });
+    const { slot, show } = await open(gone, world(), { documentSources: () => read() });
+    await slot.findByText(/no longer in bb|No project in bb/);
+    read = forever;
+    show(made);
+    await settled();
+    absent(slot.queryByText(/no longer in bb|No project in bb/));
+    expect(shimmers(slot)).toBeGreaterThan(0);
+    slot.unmount();
+  }
+});
+
 test("a failed refresh keeps the rules, a rule, a prompt and the plugin list", async () => {
   failFast();
   for (const [subPath, shown, method] of [

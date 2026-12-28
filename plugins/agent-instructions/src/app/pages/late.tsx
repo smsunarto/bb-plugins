@@ -37,7 +37,12 @@ export default function LatePage({ route }: { route: LateRoute }) {
       );
     case "project-file":
       return (
-        <ProjectFilePage projectId={route.projectId} sourceId={route.sourceId} path={route.path} />
+        <ProjectFilePage
+          key={route.sourceId}
+          projectId={route.projectId}
+          sourceId={route.sourceId}
+          path={route.path}
+        />
       );
     case "tool":
     case "plugin-file":

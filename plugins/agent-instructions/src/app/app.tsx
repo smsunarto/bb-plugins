@@ -90,7 +90,7 @@ function Content({ route }: { route: Route }) {
     case "skill":
       return <SkillPage key={`${route.name}/${route.path}`} name={route.name} path={route.path} />;
     case "checkout":
-      return <FindCheckout route={route} />;
+      return <FindCheckout key={`${route.hostId}/${route.rootPath}`} route={route} />;
     default:
       return (
         <Suspense fallback={<ItemSkeleton />}>
