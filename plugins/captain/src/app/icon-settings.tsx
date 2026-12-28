@@ -22,7 +22,7 @@ import { ErrorAlert, StillSkeleton } from "./banner-dismiss.tsx";
 import { TOUCH_ROW } from "./banner-tokens.ts";
 import { NO_INPUT } from "./collapsed-storage.ts";
 import { iconImage } from "./icon-image.ts";
-import { firstRead, LoadingStatus } from "./loading.tsx";
+import { LoadingStatus } from "./loading.tsx";
 import { useCaptainMutation, useCaptainQuery } from "./rpc-hooks.ts";
 
 const ACCEPT = "image/png,image/jpeg,image/gif,image/webp,image/svg+xml";
@@ -30,7 +30,7 @@ const ACCEPT = "image/png,image/jpeg,image/gif,image/webp,image/svg+xml";
 const UNKNOWN_ICON = "CircleQuestion";
 
 export function CaptainIconSettings() {
-  const list = firstRead(useCaptainQuery("captainIcons", NO_INPUT));
+  const list = useCaptainQuery("captainIcons", NO_INPUT);
   return (
     <div className="flex flex-col gap-3" data-bb-plugin="captain" data-bb-plugin-scope-captain="">
       <LoadingStatus

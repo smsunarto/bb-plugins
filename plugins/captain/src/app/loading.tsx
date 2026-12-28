@@ -53,11 +53,6 @@ export function useLastLoaded<T extends { loading?: true | undefined }>(
   return data?.loading && kept?.id === id ? kept.data : data;
 }
 
-/** A first read tried again after it failed is loading again: its old error does not show meanwhile. */
-export const firstRead = <T extends { data?: unknown; error: unknown; isFetching: boolean }>(
-  read: T,
-): T => (read.data === undefined && read.isFetching ? { ...read, error: null } : read);
-
 /**
  * Hides a read's error until the Captain list is read. A tab that bb kept open may be of a Captain
  * since archived, which refuses every read: bb takes the tab away once the list says so.
@@ -65,6 +60,5 @@ export const firstRead = <T extends { data?: unknown; error: unknown; isFetching
 export function useSettled(visible: boolean) {
   const captains = useCaptainQuery("captains", NO_INPUT, visible);
   const unsure = captains.data === undefined && captains.error === null;
-  return <T extends { data?: unknown; error: unknown; isFetching: boolean }>(read: T): T =>
-    unsure ? { ...read, error: null } : firstRead(read);
+  return <T extends { error: unknown }>(read: T): T => (unsure ? { ...read, error: null } : read);
 }

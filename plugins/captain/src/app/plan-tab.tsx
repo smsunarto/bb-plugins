@@ -69,8 +69,12 @@ export function PlanTab({
       ) : asks.error !== null ? (
         <div className="flex flex-col items-start gap-2 p-4">
           <ErrorAlert role="alert">Couldn’t load the plan: {asks.error.message}</ErrorAlert>
-          <TapButton variant="outline" onClick={() => void asks.refetch()}>
-            Retry
+          <TapButton
+            variant="outline"
+            disabled={asks.isFetching}
+            onClick={() => void asks.refetch()}
+          >
+            {asks.isFetching ? "Retrying…" : "Retry"}
           </TapButton>
         </div>
       ) : (

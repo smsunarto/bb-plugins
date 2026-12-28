@@ -396,9 +396,13 @@ test("captain-8: the Adopt dialog stops reading again at an error, until Retry",
   const failed = reads();
   await U.settle(2_300);
   expect(reads()).toBe(failed);
-  answer = () => ({ ...adoptOptions, loading: true });
+  const again = A.deferred<object>();
+  answer = () => again.promise;
   fireEvent.click(slot.getByRole("button", { name: "Retry" }));
   await waitFor(() => expect(reads()).toBe(failed + 1));
+  await waitFor(() => expect(slot.queryByText("bb is restarting")).toBeNull());
+  expect(U.queryId(slot, "captain-adopt-loading")).not.toBeNull();
+  again.resolve({ ...adoptOptions, loading: true });
   answer = () => adoptOptions;
   await slot.findByLabelText("Task", undefined, { timeout: 4_000 });
 }, 15_000);
