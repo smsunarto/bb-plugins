@@ -1,6 +1,6 @@
 import { usePointerCoarse } from "@bb-plugins/ui/hooks/use-pointer-coarse";
 import { grid } from "../../lib/inbox-window";
-import { requestNewThread } from "../../lib/new-thread";
+import { requestNewThread, useNewThreadShortcut } from "../../lib/new-thread";
 import { RailSubMenu } from "./rail-menu";
 import { navigationLabel } from "./navigation-label";
 import { useState } from "react";
@@ -48,11 +48,12 @@ export function RailHeader({
   const { items, actions } = useNavigation();
   const item = items.find((i) => i.action.kind === "new-thread");
   const { splitProps } = useSplit("__bb__/new-thread");
+  const shortcut = useNewThreadShortcut(item?.shortcut ?? null);
   const tile = usePointerCoarse() || isCompactViewport ? 44 : 28;
   const logoWidth = tile + controlSize + 3 * grid;
   // bb replaces this header together with the inbox for pages with a sidebar.
   if (isCompactViewport || width < tile) return null;
-  const title = item && navigationLabel(item);
+  const title = item && navigationLabel({ ...item, shortcut });
   return (
     <div className="flex w-full min-w-0 items-center justify-end gap-1">
       {/* get-bb/bb apps/web/public/brand/bb-logo-flat-black.svg, tinted by the theme. */}
@@ -81,7 +82,7 @@ export function RailHeader({
           title={title}
           aria-label={title}
           aria-busy={item.isLoading || undefined}
-          aria-keyshortcuts={item.shortcut?.ariaKeyShortcuts}
+          aria-keyshortcuts={shortcut?.ariaKeyShortcuts}
           disabled={item.isDisabled}
           onClick={(e) =>
             e.metaKey || e.ctrlKey
@@ -93,7 +94,9 @@ export function RailHeader({
                 )
           }
         >
-          <Icon name="Edit" className="size-4" />
+          <span className="gtd-compose-disc">
+            <Icon name="Edit" className="size-4" />
+          </span>
         </button>
       )}
     </div>
