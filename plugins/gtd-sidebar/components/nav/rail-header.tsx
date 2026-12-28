@@ -7,12 +7,12 @@ import { useMemo, useState } from "react";
 import {
   experimental_useSidebarNavigation as useNavigation,
   experimental_useSidebarNavigationSplit as useSplit,
-  useSettings,
   useBbContext,
   useSdk,
   type ExperimentalSidebarHeaderProps,
 } from "@get-bb/plugin-sdk/app";
 import { DropdownMenuRadioGroup, DropdownMenuRadioItem } from "@bb-plugins/ui/dropdown-menu";
+import { useSidebarSettings } from "../../hooks/use-sidebar-settings";
 import { Icon } from "../hugeicon";
 
 export const SOURCE_CONTROL = "source-control/source-control";
@@ -104,7 +104,7 @@ interface PressedPin {
 let writes: Promise<unknown> = Promise.resolve();
 
 export function useRailOptions() {
-  const { values } = useSettings();
+  const { values, state, retry } = useSidebarSettings();
   const sdk = useSdk();
   /** By pin or setting: whether its last save failed. */
   const [failed, setFailed] = useState<Record<string, boolean>>({});
@@ -152,26 +152,30 @@ export function useRailOptions() {
     }
     const failure = Object.values(failed).includes(true)
       ? "Could not save settings. Try again."
-      : null;
+      : state === "failed"
+        ? "Could not load settings."
+        : null;
+    const ready = state === "ready";
     const options = (
       <RailSubMenu label="Display">
         <DropdownMenuRadioGroup
-          value={values?.groupThreadsByProject === false ? "flat" : "group"}
+          // No choice is ticked until the saved one is known.
+          value={!ready ? "" : values?.groupThreadsByProject === false ? "flat" : "group"}
           onValueChange={async (v) => {
             setSaving(true);
             await save("display", async () => ({ groupThreadsByProject: v === "group" }));
             setSaving(false);
           }}
         >
-          <DropdownMenuRadioItem disabled={!values || saving} value="group">
+          <DropdownMenuRadioItem disabled={!ready || saving} value="group">
             Group by project
           </DropdownMenuRadioItem>
-          <DropdownMenuRadioItem disabled={!values || saving} value="flat">
+          <DropdownMenuRadioItem disabled={!ready || saving} value="flat">
             Flat list
           </DropdownMenuRadioItem>
         </DropdownMenuRadioGroup>
       </RailSubMenu>
     );
-    return { failure, options, pinned, togglePin, ready: Boolean(values) };
-  }, [values, saved, pressed, failed, saving, sdk]);
+    return { failure, options, pinned, togglePin, state, retry, blank: !values };
+  }, [values, state, retry, saved, pressed, failed, saving, sdk]);
 }

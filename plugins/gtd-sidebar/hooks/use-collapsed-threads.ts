@@ -1,11 +1,8 @@
 import { useMemo, useRef, useState } from "react";
-import {
-  experimental_useRpcMutation as useRpcMutation,
-  experimental_useRpcQuery as useRpcQuery,
-} from "@get-bb/plugin-sdk/app";
+import { experimental_useRpcMutation as useRpcMutation } from "@get-bb/plugin-sdk/app";
 import { gtdSidebarRpcContract } from "../lib/rpc-contract";
 import { useCommittedEvent } from "./use-committed-event";
-import { useRetained } from "./use-retained";
+import { useListRead, type ListRead } from "./use-list-gate";
 
 const NO_FAMILIES: readonly string[] = [];
 
@@ -18,6 +15,8 @@ interface FoldIntent {
 const NO_INTENTS: ReadonlyMap<string, FoldIntent> = new Map();
 
 export interface CollapsedThreadsApi {
+  /** The read of open families, which the first list waits for. */
+  read: ListRead;
   /** Thread ids whose children are folded away. */
   collapsedThreads: ReadonlySet<string>;
   /**
@@ -32,81 +31,49 @@ export interface CollapsedThreadsApi {
 /**
  * The backend's family folds as the inbox's fold state. Families start
  * folded; the backend keeps the ones the user opened in its `expandedThreads`
- * preference, so a fold survives a reload and follows every window.
+ * preference, so a fold survives a reload and follows every window. The read
+ * lists them all, so it needs no roster and runs beside it.
  *
- * The read is bb's cached `listCollapsedThreads`, keyed by the roster's
- * families. A new family set is a new read, so the last answer stays on
- * screen while it loads, and the new families stay folded until it lands.
- *
- * A toggle folds on the click and holds here, not as a bb prediction: bb
- * predicts only on the read keyed by the families at the click, and the
- * roster can move to another family set's cached read before a read taken
- * after the write lands. While its write is out the fold holds over every
- * read. Once answered, saved or not (backend unreachable), it
- * holds until the read shows it or a read of the same families lands; that
- * read also carries any newer fold another window made.
+ * A toggle folds on the click and holds here. While its write is out the fold
+ * holds over every read. Once answered, saved or not (backend unreachable),
+ * it holds until the read shows it or a newer read lands; that read also
+ * carries any newer fold another window made.
  */
 export function useCollapsedThreads(
   familyIds: readonly string[] = NO_FAMILIES,
 ): CollapsedThreadsApi {
-  // Thread status updates replace the roster without changing its families.
-  // Key the read on the sorted ids so those updates reuse it.
-  const familyKey = [...new Set(familyIds)].sort().join("\u0000");
-  const input = useMemo(
-    () => ({ familyIds: familyKey ? familyKey.split("\u0000") : [...NO_FAMILIES] }),
-    [familyKey],
-  );
-  const { data, error, isFetching } = useRpcQuery({
-    contract: gtdSidebarRpcContract,
-    method: "listCollapsedThreads",
-    input,
-  });
-  const answer = useMemo(
-    () =>
-      data === undefined ? undefined : { familyIds: input.familyIds, threadIds: data.threadIds },
-    [data, input],
-  );
-  const shown = useRetained(answer);
+  const { data, error, isFetching, read } = useListRead("listExpandedThreads", "open threads");
 
   const [intents, setIntents] = useState(NO_INTENTS);
-  // A read of the same families landed when its data changed (nothing
-  // predicts on it), or, since an unchanged answer keeps the old data, when a
-  // fetch finished cleanly or a success cleared a failed refresh. The error is
-  // a new object each render, so only whether there is one is compared.
-  const failed = error !== null;
-  const [checked, setChecked] = useState({ input, data, failed, isFetching });
-  if (
-    input !== checked.input ||
-    data !== checked.data ||
-    failed !== checked.failed ||
-    isFetching !== checked.isFetching
-  ) {
-    setChecked({ input, data, failed, isFetching });
+  // A read landed when its data changed (nothing predicts on it), or, since an
+  // unchanged answer keeps the old data, when a fetch finished cleanly or a
+  // success cleared a failed refresh. The error is a new object each render,
+  // so only whether there is one is compared.
+  const failed = Boolean(error);
+  const [checked, setChecked] = useState({ data, failed, isFetching });
+  if (data !== checked.data || failed !== checked.failed || isFetching !== checked.isFetching) {
+    setChecked({ data, failed, isFetching });
     const landed =
-      input === checked.input &&
       data !== undefined &&
       !failed &&
       (data !== checked.data || (checked.isFetching && !isFetching) || checked.failed);
     const held = new Map(
       [...intents].filter(
         ([id, intent]) =>
-          intent.pending ||
-          (!landed && (data === undefined || data.threadIds.includes(id) !== intent.collapsed)),
+          intent.pending || (!landed && data?.threadIds.includes(id) !== !intent.collapsed),
       ),
     );
     if (held.size !== intents.size) setIntents(held);
   }
 
   const collapsedThreads = useMemo(() => {
-    const folded = new Set(shown?.threadIds);
-    const answered = new Set(shown?.familyIds);
-    for (const id of input.familyIds) if (!answered.has(id)) folded.add(id);
-    for (const [id, intent] of intents) {
-      if (intent.collapsed) folded.add(id);
-      else folded.delete(id);
+    const open = new Set(data?.threadIds);
+    for (const [id, { collapsed }] of intents) {
+      if (collapsed) open.delete(id);
+      else open.add(id);
     }
-    return folded;
-  }, [shown, input, intents]);
+    return new Set(familyIds.filter((id) => !open.has(id)));
+  }, [data, familyIds, intents]);
 
   const { mutate } = useRpcMutation({
     contract: gtdSidebarRpcContract,
@@ -131,5 +98,5 @@ export function useCollapsedThreads(
     mutate({ threadId, collapsed }).then(answered, answered);
   });
   const foldingThreads = useMemo(() => new Set(intents.keys()), [intents]);
-  return { collapsedThreads, foldingThreads, toggleThread };
+  return { read, collapsedThreads, foldingThreads, toggleThread };
 }

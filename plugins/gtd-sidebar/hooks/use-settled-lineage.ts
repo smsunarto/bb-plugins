@@ -15,6 +15,7 @@ const FIRST_RETRY_MS = 1_000;
 const MAX_ATTEMPTS = 5;
 
 const NONE_READ: ReadonlyMap<string, LineageThread | null> = new Map();
+const NONE: ReadonlySet<string> = new Set();
 
 /**
  * Looks threads up by id across `roster`, bb's whole list as the sidebar has
@@ -24,15 +25,16 @@ const NONE_READ: ReadonlyMap<string, LineageThread | null> = new Map();
  *
  * Most families are in the roster and cost no read. A read answers one level
  * for every settled thread at once, and an id bb does not know is remembered
- * as gone, so the reads end with the longest family. Until an answer lands,
- * or when none does, the lookup says "not read" and the thread stays listed.
+ * as gone, so the reads end with the longest family. Until an answer lands the
+ * thread is `undecided`, and the shelf leaves it out. When none does, the
+ * lookup says "not read" and the thread stays listed.
  */
 export function useSettledLineage(
   threads: readonly PluginSidebarThread[],
   roster: readonly PluginSidebarThread[],
   captainIds: ReadonlySet<string>,
   automationIds: ReadonlySet<string>,
-): LineageLookup {
+): { lineage: LineageLookup; undecided: ReadonlySet<string> } {
   const sdk = useSdk();
   const connection = useRealtimeConnectionState();
   const [read, setRead] = useState(NONE_READ);
@@ -40,19 +42,31 @@ export function useSettledLineage(
     const listed = new Map(roster.map((thread) => [thread.id, thread]));
     return (threadId) => listed.get(threadId) ?? read.get(threadId);
   }, [roster, read]);
+  const settled = useMemo(
+    () =>
+      threads.filter(
+        (thread) => thread.isArchived && isOwnWork(thread, lookup, captainIds, automationIds),
+      ),
+    [threads, lookup, captainIds, automationIds],
+  );
   // Joined, so a roster update that leaves the same parents unread keeps the
   // read under way.
   const unread = useMemo(
+    () => unreadAncestorIds(settled, lookup).slice(0, MAX_IDS).join(","),
+    [settled, lookup],
+  );
+  /** The parents whose reads ran out of attempts. */
+  const [gaveUp, setGaveUp] = useState("");
+  const undecided = useMemo(
     () =>
-      unreadAncestorIds(
-        threads.filter(
-          (thread) => thread.isArchived && isOwnWork(thread, lookup, captainIds, automationIds),
-        ),
-        lookup,
-      )
-        .slice(0, MAX_IDS)
-        .join(","),
-    [threads, lookup, captainIds, automationIds],
+      unread === "" || unread === gaveUp
+        ? NONE
+        : new Set(
+            settled
+              .filter((thread) => unreadAncestorIds([thread], lookup).length > 0)
+              .map((thread) => thread.id),
+          ),
+    [unread, gaveUp, settled, lookup],
   );
 
   useEffect(() => {
@@ -82,7 +96,11 @@ export function useSettledLineage(
           return next;
         });
       } catch {
-        if (stopped || count >= MAX_ATTEMPTS) return;
+        if (stopped) return;
+        if (count >= MAX_ATTEMPTS) {
+          setGaveUp(unread);
+          return;
+        }
         retry = setTimeout(() => void attempt(count + 1), FIRST_RETRY_MS * 2 ** (count - 1));
       } finally {
         clearTimeout(deadline);
@@ -96,5 +114,5 @@ export function useSettledLineage(
     };
   }, [sdk, unread, connection]);
 
-  return lookup;
+  return useMemo(() => ({ lineage: lookup, undecided }), [lookup, undecided]);
 }

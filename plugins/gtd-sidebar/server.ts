@@ -403,9 +403,8 @@ export default async function plugin(bb: BbPluginApi) {
   bb.rpc.register(
     gtdSidebarRpcContract,
     {
-      async listCollapsedThreads({ familyIds }) {
-        const expanded = new Set(await expandedThreads.read());
-        return { threadIds: familyIds.filter((id) => !expanded.has(id)) };
+      async listExpandedThreads() {
+        return { threadIds: await expandedThreads.read() };
       },
       async setThreadCollapsed({ threadId, collapsed }) {
         return { expandedThreadIds: await setExpanded(threadId, !collapsed) };

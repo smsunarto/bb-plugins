@@ -20,13 +20,13 @@ import {
   experimental_useSidebarThreads as useSidebarThreads,
   useBbNavigate,
   useSdk,
-  useSettings,
   type PluginSidebarThread,
   type PluginSidebarThreadsState,
   type PluginThreadListProps,
 } from "@get-bb/plugin-sdk/app";
 import { toast } from "sonner";
 import { cn } from "@bb-plugins/ui/utils";
+import { FailedRead, Shimmer } from "../shimmer";
 import { ThreadCard } from "./thread-card";
 import { SlimRow } from "./slim-row";
 import {
@@ -89,7 +89,7 @@ import type { ExtraMenuRow } from "./thread-menu-actions";
 
 declare global {
   interface Window {
-    __bbGtdSidebarNextAction?: (excludeThreadId?: string) => string | null;
+    __bbGtdSidebarNextAction?: (excludeThreadId?: string) => string | null | undefined;
   }
 }
 import {
@@ -130,6 +130,8 @@ import { NewThreadFab } from "./new-thread-fab";
 import { NewCaptainDialog, type NewCaptainRequest } from "./new-captain-dialog";
 import { useCaptainRoster } from "../../hooks/use-captain";
 import { useAutomationThreadIds } from "../../hooks/use-automation-threads";
+import { useListGate, type ListGate, type ListRead } from "../../hooks/use-list-gate";
+import { useSidebarSettings } from "../../hooks/use-sidebar-settings";
 import { repoChoices } from "../../lib/new-captain";
 import { MachineAppearanceProvider, useRemoteMachine } from "./machine-appearance";
 import { RenameProvider } from "./inline-rename";
@@ -141,7 +143,6 @@ import { usePointerCoarse } from "@bb-plugins/ui/hooks/use-pointer-coarse";
 import { OverlayScrollbar } from "./overlay-scrollbar";
 import { CompactButton } from "@bb-plugins/ui/button";
 import { EmptyState } from "@bb-plugins/ui/empty-state";
-import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { TooltipProvider } from "@bb-plugins/ui/tooltip";
 import {
   useInboxWindow,
@@ -265,7 +266,8 @@ function InboxList({
     pendingActions.runAction,
   );
   // Optional enhancements stay off until the SDK confirms an explicit opt-in.
-  const { values: settingValues, isLoading: settingsLoading } = useSettings();
+  const settings = useSidebarSettings();
+  const settingValues = settings.values;
   const repositoryGroupsEnabled = settingValues?.groupThreadsByProject !== false;
   const threadGroupsEnabled = settingValues?.enableThreadGroups !== false;
   const autoSettle = useAutoSettle();
@@ -296,25 +298,51 @@ function InboxList({
     captainIds,
     shelvedIds,
     needsYou,
+    uncounted,
+    placed: captainsPlaced,
+    read: captainRead,
     refetch: refetchCaptain,
   } = useCaptainRoster(threads);
   const captainProjectIds = useCaptainProjectIds(threads);
-  const automationIds = useAutomationThreadIds();
-  const lineage = useSettledLineage(threads, drawnThreads, captainIds, automationIds);
-  const { tree, shelves, foldingThreads, toggleThread, revealFamily } = useInboxTree(
+  const { automationIds, read: automationRead } = useAutomationThreadIds();
+  const { lineage, undecided } = useSettledLineage(
+    threads,
+    drawnThreads,
+    captainIds,
+    automationIds,
+  );
+  const { tree, shelves, foldRead, foldingThreads, toggleThread, revealFamily } = useInboxTree(
     threads,
     lifecycle,
     captainIds,
     automationIds,
     lineage,
+    undecided,
   );
+  const archive = sidebar.experimental_archived;
+  const reads: ListRead[] = [
+    lifecycle.read,
+    workerActivity.read,
+    automationRead,
+    foldRead,
+    threadGroups.read,
+    { name: "settings", ...settings },
+    {
+      name: "settled threads",
+      state: archive?.status === "error" ? "failed" : (archive?.status ?? "ready"),
+      // With no page loaded, bb's next page is the first one again.
+      retry: () => archive?.fetchNextPage(),
+    },
+    captainRead,
+  ];
+  const gate = useListGate(reads);
   useSidebarRefresh(refetchCaptain, workerActivity.refresh);
   const captainsAttention = useMemo(
     () => attentionTotal(shelves.captains, needsYou),
     [shelves.captains, needsYou],
   );
   const shelvedTotal = shelvedCount(shelves);
-  usePublishNextCount(shelves.nextAction.length);
+  usePublishNextCount(status === "ready" && gate.open ? shelves.nextAction.length : 0);
   const grouped = repositoryGroupsEnabled && shouldGroupByProject(shelves, captainProjectIds);
   const { isGroupCollapsed: isProjectGroupCollapsed, toggleGroup: toggleProjectGroup } =
     useCollapsedGroups();
@@ -469,7 +497,7 @@ function InboxList({
         command={command}
         drag={drag}
         dropAllowed={threadDropAllowed(drag, tree, thread.id, captainIds)}
-        needsYou={needsYou[thread.id] ?? 0}
+        needsYou={needsYou[thread.id] ?? (uncounted.has(thread.id) && !gate.late ? undefined : 0)}
       />
     );
   };
@@ -605,7 +633,9 @@ function InboxList({
   });
 
   // Shared Next-Action advance contract (for t3-composer and external callers).
+  // Undefined says the list has not loaded, null that nothing is left to do.
   const getNextActionThreadId = useCommittedEvent((excludeThreadId?: string) => {
+    if (status !== "ready" || !gate.known) return undefined;
     const ids = visibleActiveRows
       .filter(
         (entry) =>
@@ -738,7 +768,7 @@ function InboxList({
   return (
     <MachineAppearanceProvider
       localMachineId={settingValues?.localMachineId}
-      settingsLoading={settingsLoading}
+      settingsKnown={settingValues !== undefined}
       knownMachines={sidebar.experimental_hosts}
     >
       {pendingActions.runners}
@@ -771,7 +801,7 @@ function InboxList({
                 <div data-gtd-thread-content="">
                   <InboxContent
                     status={status}
-                    ready={isListReady(lifecycle, sidebar)}
+                    gate={gate}
                     count={shelvedTotal}
                     isCompactViewport={isCompactViewport}
                     onRetry={onRetry}
@@ -788,7 +818,17 @@ function InboxList({
                           measureRef={inboxWindow.measureRef}
                           measureIndex={windowLayout.headerIndex.get(shelfKey(shelf))}
                         >
-                          {renderGroups(shelf, groupedShelves[shelf])}
+                          {shelf === "captains" && !captainsPlaced && !gate.late ? (
+                            <PlaceholderRows
+                              count={shelves.captains.length}
+                              isCompactViewport={isCompactViewport}
+                            />
+                          ) : (
+                            renderGroups(shelf, groupedShelves[shelf])
+                          )}
+                          {shelf === "settled" && undecided.size > 0 ? (
+                            <PlaceholderRows count={1} isCompactViewport={isCompactViewport} />
+                          ) : null}
                         </Shelf>
                       ) : null,
                     )}
@@ -811,6 +851,7 @@ function InboxList({
               <NewCaptainDialog
                 request={newCaptain}
                 repos={captainRepos}
+                reposStatus={status}
                 onClose={closeNewCaptain}
                 onStarted={onCaptainStarted}
               />
@@ -945,14 +986,6 @@ function attentionTotal(
   needsYou: Readonly<Record<string, number>>,
 ): number {
   return rows.reduce((sum, row) => sum + (needsYou[row.node.thread.id] ?? 0), 0);
-}
-
-/** The plugin's shelf reads and bb's archive page have both landed. */
-function isListReady(
-  lifecycle: LifecycleApi,
-  sidebar: Pick<PluginSidebarThreadsState, "experimental_archived">,
-): boolean {
-  return lifecycle.shelvesReady && sidebar.experimental_archived?.status !== "loading";
 }
 
 function shelvedCount(shelves: Record<InboxShelf, readonly VisibleInboxRow[]>): number {
@@ -1112,7 +1145,8 @@ function menuTargetFor(
     extraRows.push({
       key: "gtd/auto-settle",
       label: "Auto-settle",
-      detail: behavior === "never" ? "Never" : "Default",
+      ...(behavior === undefined ? {} : { detail: behavior === "never" ? "Never" : "Default" }),
+      read: autoSettle.read,
       icon: "Clock",
       choices: {
         heading: "Auto-settle",
@@ -1149,6 +1183,7 @@ function menuTargetFor(
         label: "Group",
         ...(currentGroup === undefined ? {} : { detail: currentGroup.name }),
         icon: "Layers",
+        read: threadGroups.read,
         choices: {
           heading: currentGroup === undefined ? "Add to group" : `Group (${currentGroup.name})`,
           items: groupItems,
@@ -1321,7 +1356,8 @@ function Family({
       <FamilyColumns value={layout.grouped ? "shelved" : "flat-shelved"}>{children}</FamilyColumns>
     );
   }
-  const hasMachine = remote && !captain;
+  // Unknown keeps the machine's column, so its globe pushes nothing.
+  const hasMachine = remote !== false && !captain;
   const needsBothSlots =
     !layout.grouped || (layout.onShelf && hasMachine && root.children.length > 0);
   const columns = needsBothSlots
@@ -1907,6 +1943,7 @@ function useInboxTree(
   captainIds: ReadonlySet<string>,
   automationIds: ReadonlySet<string>,
   lineage: LineageLookup,
+  undecided: ReadonlySet<string>,
 ) {
   // The arrival memory lives for the mount: a row keeps the place it earned
   // when it entered its shelf until the shelf itself changes.
@@ -1915,7 +1952,9 @@ function useInboxTree(
     () =>
       buildInboxTree(
         threads.filter(
-          (thread) => !thread.isArchived || isOwnWork(thread, lineage, captainIds, automationIds),
+          (thread) =>
+            !thread.isArchived ||
+            (!undecided.has(thread.id) && isOwnWork(thread, lineage, captainIds, automationIds)),
         ),
         (thread) => (lifecycle.shelfFor(thread) === "snoozed" ? "snoozed" : "active"),
         {
@@ -1926,7 +1965,7 @@ function useInboxTree(
           lineage,
         },
       ),
-    [lifecycle, threads, arrivals, captainIds, automationIds, lineage],
+    [lifecycle, threads, arrivals, captainIds, automationIds, lineage, undecided],
   );
   // Folded families are the backend's `expandedThreads` preference, kept
   // across reloads and windows. Folded project groups stay session state below.
@@ -1942,7 +1981,12 @@ function useInboxTree(
       ),
     ];
   }, [threads, tree]);
-  const { collapsedThreads, foldingThreads, toggleThread } = useCollapsedThreads(familyIds);
+  const {
+    read: foldRead,
+    collapsedThreads,
+    foldingThreads,
+    toggleThread,
+  } = useCollapsedThreads(familyIds);
   const shelves = useMemo(() => {
     const rows = (shelf: (typeof tree)[number]["shelf"]) =>
       visibleInboxRows(
@@ -1964,7 +2008,7 @@ function useInboxTree(
   const revealFamily = useCommittedEvent((threadId: string) => {
     if (collapsedThreads.has(threadId)) toggleThread(threadId);
   });
-  return { tree, shelves, foldingThreads, toggleThread, revealFamily };
+  return { tree, shelves, foldRead, foldingThreads, toggleThread, revealFamily };
 }
 
 /**
@@ -1991,20 +2035,21 @@ function useCollapsedGroups() {
 }
 
 /**
- * Wait for plugin shelf reads before deciding whether the list is empty.
- * Until then, placeholder rows hold the list's shape so the shelves do not
- * push in from nothing; a failed roster read offers Retry.
+ * Wait for the gate before deciding whether the list is empty. Until then,
+ * placeholder rows hold the list's shape so the shelves do not push in from
+ * nothing; a failed roster read offers Retry, and any other failed read says
+ * so above the list.
  */
 function InboxContent({
   status,
-  ready,
+  gate,
   count,
   isCompactViewport,
   onRetry,
   children,
 }: {
   status: ReturnType<typeof useSidebarThreads>["status"];
-  ready: boolean;
+  gate: ListGate;
   count: number;
   isCompactViewport: boolean;
   onRetry: () => void;
@@ -2024,8 +2069,16 @@ function InboxContent({
       </InboxStatus>
     );
   }
-  if (status === "loading" || !ready) {
+  if (status === "loading" || !gate.open) {
     return <InboxPlaceholder isCompactViewport={isCompactViewport} />;
+  }
+  if (gate.retrying || gate.failed.length > 0) {
+    return (
+      <>
+        <FailedRead name={gate.failed.join(", ")} retrying={gate.retrying} onRetry={gate.retry} />
+        {children}
+      </>
+    );
   }
   if (count === 0) {
     return <InboxStatus message="No threads yet" />;
@@ -2063,25 +2116,40 @@ function InboxPlaceholder({ isCompactViewport }: { isCompactViewport: boolean })
           isCompactViewport ? "h-12 pt-1" : "h-10 pt-2",
         )}
       >
-        <Skeleton className="h-2.5 w-16 motion-reduce:animate-none" />
+        <Shimmer className="h-2.5 w-16" />
       </div>
-      {PLACEHOLDER_TITLE_WIDTHS.map((width, index) => (
-        <div
-          // oxlint-disable-next-line react/no-array-index-key -- a fixed list that never reorders
-          key={index}
-          aria-hidden
-          // Loaded rows' height (app.css --gtd-thread-row-height), so the
-          // rows land where the placeholders stood.
-          className={cn(
-            "mt-(--gtd-row-gap) flex items-center pr-2 pl-(--gtd-title-inset)",
-            isCompactViewport ? "h-11" : "gtd-placeholder-row h-(--gtd-thread-row-height)",
-          )}
-        >
-          <Skeleton className={cn("h-3 motion-reduce:animate-none", width)} />
-        </div>
-      ))}
+      <PlaceholderRows
+        count={PLACEHOLDER_TITLE_WIDTHS.length}
+        isCompactViewport={isCompactViewport}
+      />
     </div>
   );
+}
+
+function PlaceholderRows({
+  count,
+  isCompactViewport,
+}: {
+  count: number;
+  isCompactViewport: boolean;
+}) {
+  return Array.from({ length: count }, (_, index) => (
+    <div
+      // oxlint-disable-next-line react/no-array-index-key -- rows without identity
+      key={index}
+      aria-hidden
+      // Loaded rows' height (app.css --gtd-thread-row-height), so the
+      // rows land where the placeholders stood.
+      className={cn(
+        "mt-(--gtd-row-gap) flex items-center pr-2 pl-(--gtd-title-inset)",
+        isCompactViewport ? "h-11" : "gtd-placeholder-row h-(--gtd-thread-row-height)",
+      )}
+    >
+      <Shimmer
+        className={cn("h-3", PLACEHOLDER_TITLE_WIDTHS[index % PLACEHOLDER_TITLE_WIDTHS.length])}
+      />
+    </div>
+  ));
 }
 
 /**

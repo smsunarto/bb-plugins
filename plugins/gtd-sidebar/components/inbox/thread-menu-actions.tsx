@@ -18,6 +18,8 @@ import { cn } from "@bb-plugins/ui/utils";
 import { haptic } from "@bb-plugins/ui/lib/native-shell";
 import { ARCHIVE_ACTION_KEY, SHEET_HIDDEN_ACTION_KEYS } from "../../lib/thread-action-target";
 import type { ThreadActionPlan } from "./thread-actions";
+import type { ListRead } from "../../hooks/use-list-gate";
+import { MenuShimmer } from "../shimmer";
 import { MenuSeparator, MenuSubSurface } from "./menu-surface";
 
 /** Extra GTD-owned menu rows (auto-settle opt-out, thread groups) rendered in both menus. */
@@ -29,6 +31,8 @@ export interface ExtraMenuRow {
   destructive?: boolean;
   disabled?: boolean;
   choices?: PluginThreadActionChoices;
+  /** What the choices are built from; they are offered once it answers. */
+  read?: ListRead;
   run(value?: string): void;
 }
 
@@ -42,6 +46,7 @@ interface MenuRow {
   destructive?: boolean;
   disabled?: boolean;
   choices?: PluginThreadActionChoices;
+  read?: ListRead;
   run(value?: string): void;
 }
 
@@ -100,6 +105,7 @@ function menuGroups(
         ...(extra.destructive === undefined ? {} : { destructive: extra.destructive }),
         ...(extra.disabled === undefined ? {} : { disabled: extra.disabled }),
         ...(extra.choices === undefined ? {} : { choices: extra.choices }),
+        ...(extra.read === undefined ? {} : { read: extra.read }),
         run: extra.run,
       })),
     );
@@ -149,6 +155,22 @@ function RowLabel({ row }: { row: MenuRow }) {
     </span>
   );
 }
+
+/** Stands in for a choice list until its read answers; `retry` is the menu's own item. */
+function UnreadChoices({ read, retry }: { read: ListRead; retry: ReactNode }) {
+  if (read.state === "loading") return <MenuShimmer />;
+  return (
+    <>
+      <div className="truncate px-2 py-1 text-xs text-muted-foreground">
+        Couldn’t load {read.name}.
+      </div>
+      {retry}
+    </>
+  );
+}
+
+const isUnread = (row: MenuRow): row is MenuRow & { read: ListRead } =>
+  row.read !== undefined && row.read.state !== "ready";
 
 function ChoiceMarks({ choice }: { choice: PluginThreadActionChoices["items"][number] }) {
   return (
@@ -215,19 +237,39 @@ export function ThreadContextMenuItems({
               </ContextMenuSubTrigger>
               <MenuSubSurface aria-label={choices.heading ?? row.label} aria-labelledby={undefined}>
                 <ContextMenuGroup>
-                  {choices.items.map((choice) => (
-                    <ContextMenuItem
-                      key={choice.id}
-                      aria-current={choice.selected ? "true" : undefined}
-                      disabled={choice.disabled}
-                      onSelect={() => row.run(choice.id)}
-                    >
-                      {choice.icon === undefined ? null : (
-                        <RegistryIcon name={choice.icon} aria-hidden className="size-4 shrink-0" />
-                      )}
-                      <ChoiceMarks choice={choice} />
-                    </ContextMenuItem>
-                  ))}
+                  {isUnread(row) ? (
+                    <UnreadChoices
+                      read={row.read}
+                      retry={
+                        <ContextMenuItem
+                          onSelect={(event) => {
+                            event.preventDefault();
+                            row.read.retry();
+                          }}
+                        >
+                          Retry
+                        </ContextMenuItem>
+                      }
+                    />
+                  ) : (
+                    choices.items.map((choice) => (
+                      <ContextMenuItem
+                        key={choice.id}
+                        aria-current={choice.selected ? "true" : undefined}
+                        disabled={choice.disabled}
+                        onSelect={() => row.run(choice.id)}
+                      >
+                        {choice.icon === undefined ? null : (
+                          <RegistryIcon
+                            name={choice.icon}
+                            aria-hidden
+                            className="size-4 shrink-0"
+                          />
+                        )}
+                        <ChoiceMarks choice={choice} />
+                      </ContextMenuItem>
+                    ))
+                  )}
                 </ContextMenuGroup>
                 {choices.hint === undefined ? null : (
                   <>
@@ -307,20 +349,31 @@ export function ThreadSheetMenu({
           <div className="px-4 pb-1 pt-2 text-xs font-medium text-muted-foreground">
             {stepRow.choices.heading ?? stepRow.label}
           </div>
-          {stepRow.choices.items.map((choice) => (
-            <SheetItem
-              key={choice.id}
-              haptics={haptics}
-              current={choice.selected}
-              disabled={choice.disabled}
-              onSelect={runAndClose(stepRow, choice.id)}
-            >
-              {choice.icon === undefined ? null : (
-                <RegistryIcon name={choice.icon} aria-hidden className="size-[20px] shrink-0" />
-              )}
-              <ChoiceMarks choice={choice} />
-            </SheetItem>
-          ))}
+          {isUnread(stepRow) ? (
+            <UnreadChoices
+              read={stepRow.read}
+              retry={
+                <SheetItem haptics={haptics} onSelect={() => stepRow.read.retry()}>
+                  Retry
+                </SheetItem>
+              }
+            />
+          ) : (
+            stepRow.choices.items.map((choice) => (
+              <SheetItem
+                key={choice.id}
+                haptics={haptics}
+                current={choice.selected}
+                disabled={choice.disabled}
+                onSelect={runAndClose(stepRow, choice.id)}
+              >
+                {choice.icon === undefined ? null : (
+                  <RegistryIcon name={choice.icon} aria-hidden className="size-[20px] shrink-0" />
+                )}
+                <ChoiceMarks choice={choice} />
+              </SheetItem>
+            ))
+          )}
           {stepRow.choices.hint === undefined ? null : (
             <>
               <hr className={SHEET_SEPARATOR_CLASS} />

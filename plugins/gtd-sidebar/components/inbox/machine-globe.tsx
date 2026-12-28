@@ -1,7 +1,8 @@
 import { Icon } from "../hugeicon";
 import type { SidebarMachine } from "../../lib/machines";
 import { cn } from "@bb-plugins/ui/utils";
-import { useIsBoatMachine, useMachineColors } from "./machine-appearance";
+import { machineColor } from "../../lib/machine-colors";
+import { useIsBoatMachine } from "./machine-appearance";
 
 export function MachineGlobe({
   machine,
@@ -11,7 +12,6 @@ export function MachineGlobe({
   className?: string;
 }) {
   const isBoat = useIsBoatMachine(machine?.id);
-  const colorOf = useMachineColors();
   return (
     <span
       className={cn("inline-flex shrink-0 items-center", className)}
@@ -19,13 +19,18 @@ export function MachineGlobe({
         isBoat
           ? { color: "var(--muted-foreground)" }
           : machine
-            ? { color: colorOf(machine.id) }
+            ? { color: machineColor(machine.id) }
             : undefined
       }
       aria-hidden="true"
       data-machine-id={machine?.id}
     >
-      <Icon name={isBoat ? "Bot" : "Globe"} className="size-3" aria-hidden="true" />
+      {/* An empty place until the kind of machine is known. */}
+      {isBoat === undefined ? (
+        <span className="size-3" />
+      ) : (
+        <Icon name={isBoat ? "Bot" : "Globe"} className="size-3" aria-hidden="true" />
+      )}
     </span>
   );
 }

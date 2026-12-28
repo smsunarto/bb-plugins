@@ -83,6 +83,7 @@ describe("compact More sheets", () => {
         { component: placement === "rail" ? LinearRail : CapyNavigation },
         { isCompactViewport: true, placement, experimental_Original: () => null },
         {
+          settings: {},
           sdk: {
             subscribe: () => () => {},
             plugins: { list: (async () => ({ plugins: [] })) as never },
@@ -279,7 +280,7 @@ describe("CapyNavigation", () => {
       }
     });
 
-    it("hides the row when a refresh times out and recovers on plugins-changed and real reconnect", async () => {
+    it("keeps the row when a refresh times out, and reads again on plugins-changed and real reconnect", async () => {
       const published = { settle() {}, canSettle: () => false, openNewCaptain() {} };
       publishSidebarActions(published);
       const originalTimeout = AbortSignal.timeout.bind(AbortSignal);
@@ -334,7 +335,7 @@ describe("CapyNavigation", () => {
         });
         assert.equal(calls, 1);
 
-        // Make plugins.list hang on refresh: the 20ms timeout must clear the visible row.
+        // Make plugins.list hang on refresh: the 20ms timeout says nothing about Captain.
         mode = "hang";
         act(() =>
           emit("system:changed", {
@@ -346,9 +347,9 @@ describe("CapyNavigation", () => {
         await act(async () => {
           await new Promise((resolve) => setTimeout(resolve, 60));
         });
-        assert.equal(slot.queryByRole("button", { name: "New Captain" }), null);
+        assert.ok(slot.getByRole("button", { name: "New Captain" }));
 
-        // plugins-changed recovers it.
+        // plugins-changed reads it again.
         mode = "running";
         act(() =>
           emit("system:changed", {
@@ -676,6 +677,7 @@ describe("Linear rail", () => {
       { component: LinearRail },
       { isCompactViewport: true, placement: "rail", experimental_Original: () => null },
       {
+        settings: {},
         sdk: {
           subscribe: () => () => {},
           plugins: {
@@ -847,6 +849,7 @@ describe("Linear rail", () => {
       { component: LinearRail },
       { isCompactViewport: false, placement: "rail", experimental_Original: () => null },
       {
+        settings: {},
         sdk: {
           subscribe: () => () => {},
           plugins: { list: (async () => ({ plugins: [] })) as never },
@@ -894,6 +897,7 @@ describe("Linear rail", () => {
         { component: LinearRail },
         { isCompactViewport: false, placement: "rail", experimental_Original: () => null },
         {
+          settings: {},
           sdk: {
             subscribe: () => () => {},
             plugins: {
@@ -924,6 +928,7 @@ describe("Linear rail", () => {
       { component: LinearRail },
       { isCompactViewport: false, placement: "rail", experimental_Original: () => null },
       {
+        settings: {},
         sdk: {
           subscribe: () => () => {},
           plugins: { list: (async () => ({ plugins: [] })) as never },
@@ -948,6 +953,7 @@ describe("Linear rail", () => {
         { component: LinearRail },
         { isCompactViewport: false, placement: "rail", experimental_Original: () => null },
         {
+          settings: {},
           sdk: {
             subscribe: () => {
               throw new Error("test subscription crash");

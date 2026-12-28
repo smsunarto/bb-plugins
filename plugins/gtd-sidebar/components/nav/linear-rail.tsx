@@ -29,7 +29,6 @@ import {
 import { TooltipProvider, Tooltip, TooltipTrigger, TooltipContent } from "@bb-plugins/ui/tooltip";
 import { useIsCompactViewport } from "@bb-plugins/ui/hooks/use-compact-viewport";
 import { Icon as BbIcon } from "@bb-plugins/ui/icon";
-import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { Icon } from "../hugeicon";
 import { OverlayScrollbar } from "../inbox/overlay-scrollbar";
 import {
@@ -40,6 +39,7 @@ import {
 import { useCaptainAvailability } from "../../hooks/use-captain";
 import { defaults, SOURCE_CONTROL, useRailOptions } from "./rail-header";
 import { activationTarget, NavMenuItem, useDestination } from "./nav-item";
+import { MenuShimmer, Shimmer } from "../shimmer";
 import { moreSummary } from "./navigation-label";
 
 function Tip({
@@ -84,7 +84,9 @@ function ServerMenu() {
   const host = servers?.servers.find((s) => s.active)?.name || window.location.hostname || "bb";
   return (
     <RailSubMenu label="Server">
-      {servers?.servers.length ? (
+      {servers?.status === "loading" ? (
+        <MenuShimmer />
+      ) : servers?.servers.length ? (
         servers.servers.map((s) => (
           <DropdownMenuItem key={s.id} disabled={s.active} onSelect={() => servers.switchTo(s.id)}>
             <span className="max-w-52 truncate" title={s.name}>
@@ -145,14 +147,13 @@ function movePinFocus(event: KeyboardEvent<HTMLElement>, clearHover: () => void)
 function PinRow({
   label,
   on,
-  ready,
   onToggle,
   onClose,
   children,
 }: {
   label: string;
-  on: boolean;
-  ready: boolean;
+  /** Undefined until the saved pins are known. */
+  on: boolean | undefined;
   onToggle: () => void;
   onClose: () => void;
   children: ReactNode;
@@ -170,14 +171,14 @@ function PinRow({
         <button
           type="button"
           role="menuitemcheckbox"
-          aria-checked={on}
+          aria-checked={on ?? "mixed"}
           aria-label={"Pin " + label + " to rail"}
           className="gtd-rail-pin"
-          disabled={!ready}
+          disabled={on === undefined}
           onClick={onToggle}
           {...hoverProps}
         >
-          <BbIcon name="Pin" className="size-3.5" aria-hidden />
+          {on === undefined ? null : <BbIcon name="Pin" className="size-3.5" aria-hidden />}
         </button>
       </Tip>
     </div>
@@ -200,7 +201,7 @@ const More = memo(function More({
 }) {
   const mounted = useHasSidebarActions();
   const navigate = useBbNavigate();
-  const { failure, options, pinned, togglePin, ready } = rail;
+  const { failure, options, pinned, togglePin, state, retry } = rail;
   const title = failure ? "More · " + failure : moreSummary(hidden).title;
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -251,8 +252,7 @@ const More = memo(function More({
           <PinRow
             key={item.id}
             label={item.label}
-            on={pinned(item.id)}
-            ready={ready}
+            on={state === "ready" ? pinned(item.id) : undefined}
             onToggle={() => togglePin(item.id)}
             onClose={() => setOpen(false)}
           >
@@ -286,6 +286,16 @@ const More = memo(function More({
             {failure}
           </div>
         )}
+        {state === "failed" && (
+          <DropdownMenuItem
+            onSelect={(event) => {
+              event.preventDefault();
+              void retry();
+            }}
+          >
+            Retry
+          </DropdownMenuItem>
+        )}
       </RailMenuContent>
     </DropdownMenu>
   );
@@ -317,16 +327,26 @@ function Rail() {
   const { items, actions, activeItemId, isHomeActive } = useNavigation();
   const rail = useRailOptions();
   const { pinned } = rail;
+  const loading = rail.blank && rail.state === "loading";
   const { available: captain, reserveSourceControl } = useCaptainAvailability();
   const { all, shown, hidden } = useMemo(() => {
     const all = items.filter((item) => item.action.kind !== "new-thread");
     const shown: Item[] = [];
     const hidden: Item[] = [];
-    for (const item of all) (pinned(item.id) ? shown : hidden).push(item);
+    // Which items are pinned is unknown until settings load.
+    if (!loading) for (const item of all) (pinned(item.id) ? shown : hidden).push(item);
     const rank = (i: Item) => (defaults.includes(i.id) ? defaults.indexOf(i.id) : 1.5);
     shown.sort((a, b) => rank(a) - rank(b));
     return { all, shown, hidden };
-  }, [items, pinned]);
+  }, [items, pinned, loading]);
+  // Tiles still to come: every pinned one, or just a pinned Source Control.
+  const waiting = loading
+    ? defaults
+    : reserveSourceControl &&
+        pinned(SOURCE_CONTROL) &&
+        !shown.some((item) => item.id === SOURCE_CONTROL)
+      ? [SOURCE_CONTROL]
+      : [];
   const ref = useRef<HTMLDivElement>(null);
   return (
     <TooltipProvider>
@@ -339,13 +359,11 @@ function Rail() {
           <div ref={ref} className="gtd-rail-scroll">
             <div className="flex flex-col items-center gap-1 py-1 max-md:py-0">
               <Home actions={actions} isHomeActive={isHomeActive} />
-              {reserveSourceControl &&
-                pinned(SOURCE_CONTROL) &&
-                !shown.some((item) => item.id === SOURCE_CONTROL) && (
-                  <div aria-hidden="true" className="gtd-tile pointer-events-none">
-                    <Skeleton className="size-3.5 motion-reduce:animate-none" />
-                  </div>
-                )}
+              {waiting.map((id) => (
+                <div key={id} aria-hidden="true" className="gtd-tile pointer-events-none">
+                  <Shimmer className="size-3.5" />
+                </div>
+              ))}
               {shown.map((i) => (
                 <Destination key={i.id} item={i} actions={actions} active={activeItemId === i.id} />
               ))}

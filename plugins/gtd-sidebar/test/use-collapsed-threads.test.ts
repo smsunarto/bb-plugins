@@ -21,9 +21,18 @@ if (process.env.GTD_COLLAPSED_TEST_CHILD !== "1") {
     threadIds: string[];
   }
 
+  const FAMILIES = ["t", "x"];
+  /** The read's answer: every family but the folded ones. */
+  const openBut = (
+    folded: readonly string[],
+    families: readonly string[] = [...FAMILIES, "u"],
+  ) => ({
+    threadIds: families.filter((id) => !folded.includes(id)),
+  });
+
   const flush = () => flushFakeTimers(act, (ms) => jest.advanceTimersByTime(ms));
 
-  function FoldProbe({ familyIds }: { familyIds?: readonly string[] }) {
+  function FoldProbe({ familyIds = FAMILIES }: { familyIds?: readonly string[] }) {
     const { collapsedThreads, toggleThread } = useCollapsedThreads(familyIds);
     return createElement(
       Fragment,
@@ -50,10 +59,10 @@ if (process.env.GTD_COLLAPSED_TEST_CHILD !== "1") {
       {},
       {
         rpc: {
-          listCollapsedThreads: async () => {
+          listExpandedThreads: async () => {
             state.reads += 1;
             await state.held?.promise;
-            return { threadIds: state.stored };
+            return openBut(state.stored);
           },
           setThreadCollapsed: () => {
             const write = deferred<Folds>();
@@ -80,6 +89,7 @@ if (process.env.GTD_COLLAPSED_TEST_CHILD !== "1") {
   }
 
   beforeEach(() => {
+    localStorage.clear();
     jest.useFakeTimers();
     configure({ reactStrictMode: false });
   });
@@ -99,7 +109,7 @@ if (process.env.GTD_COLLAPSED_TEST_CHILD !== "1") {
         { familyIds: ["t"] },
         {
           rpc: {
-            listCollapsedThreads: () => {
+            listExpandedThreads: () => {
               reads += 1;
               return pending.promise;
             },
@@ -107,33 +117,31 @@ if (process.env.GTD_COLLAPSED_TEST_CHILD !== "1") {
         },
       );
       slot.lifecycle.rerender(createElement(FoldProbe, { familyIds: ["t"] }));
-      await act(async () => pending.resolve({ threadIds: [] }));
+      await act(async () => pending.resolve(openBut([])));
       await flush();
       assert.equal(slot.getByRole("status").textContent, "");
       assert.equal(reads, 1);
     });
 
-    it("keeps the last folds while a new family set loads", async () => {
-      const second = deferred<Folds>();
+    it("draws a family that appears later as it was left, without another read", async () => {
+      let reads = 0;
       const slot = renderSlot(
         { component: FoldProbe },
-        { familyIds: ["a"] },
+        { familyIds: ["t"] },
         {
           rpc: {
-            listCollapsedThreads: ({ familyIds }: { familyIds: string[] }) =>
-              familyIds.length === 1 ? { threadIds: [] } : second.promise,
+            listExpandedThreads: () => {
+              reads += 1;
+              return { threadIds: ["t", "u"] };
+            },
           } as never,
         },
       );
       await flush();
-      assert.equal(slot.getByRole("status").textContent, "");
-      slot.lifecycle.rerender(createElement(FoldProbe, { familyIds: ["a", "b"] }));
+      slot.lifecycle.rerender(createElement(FoldProbe, { familyIds: ["t", "u", "x"] }));
       await flush();
-      // `a` keeps its saved expansion; only the new family waits folded.
-      assert.equal(slot.getByRole("status").textContent, "b");
-      await act(async () => second.resolve({ threadIds: ["b"] }));
-      await flush();
-      assert.equal(slot.getByRole("status").textContent, "b");
+      assert.equal(slot.getByRole("status").textContent, "x");
+      assert.equal(reads, 1);
     });
 
     it("keeps new families folded while loading and expands on the first click", async () => {
@@ -145,9 +153,9 @@ if (process.env.GTD_COLLAPSED_TEST_CHILD !== "1") {
         { familyIds: ["t"] },
         {
           rpc: {
-            listCollapsedThreads: async () => {
+            listExpandedThreads: async () => {
               await reads.promise;
-              return { threadIds: stored };
+              return openBut(stored);
             },
             setThreadCollapsed: () => {
               stored = [];
@@ -169,9 +177,7 @@ if (process.env.GTD_COLLAPSED_TEST_CHILD !== "1") {
       assert.equal(slot.getByRole("status").textContent, "");
     });
 
-    // bb predicts on the read keyed by the families at the click; the roster
-    // can move back to another family set's cached read before the write lands.
-    it("holds a pending fold when the roster returns to a cached family set", async () => {
+    it("holds a pending fold while the roster's families change", async () => {
       let stored: string[] = [];
       const write = deferred<Folds>();
       const slot = renderSlot(
@@ -179,7 +185,7 @@ if (process.env.GTD_COLLAPSED_TEST_CHILD !== "1") {
         { familyIds: ["t"] },
         {
           rpc: {
-            listCollapsedThreads: () => ({ threadIds: stored }),
+            listExpandedThreads: () => openBut(stored),
             setThreadCollapsed: () => write.promise,
           } as never,
         },
@@ -200,9 +206,8 @@ if (process.env.GTD_COLLAPSED_TEST_CHILD !== "1") {
       assert.equal(slot.getByRole("status").textContent, "t");
     });
 
-    // The roster moved back to a cached read without the fold; its refresh
-    // after the save fails, so nothing has shown the saved fold there yet.
-    it("keeps a saved fold on another family set's read until one lands", async () => {
+    // The refresh after the save fails, so no read has shown the saved fold yet.
+    it("keeps a saved fold until a read lands", async () => {
       let stored: string[] = [];
       let readsFail = false;
       const write = deferred<Folds>();
@@ -211,9 +216,9 @@ if (process.env.GTD_COLLAPSED_TEST_CHILD !== "1") {
         { familyIds: ["t"] },
         {
           rpc: {
-            listCollapsedThreads: () => {
+            listExpandedThreads: () => {
               if (readsFail) throw new Error("thread-list is off");
-              return { threadIds: stored };
+              return openBut(stored);
             },
             setThreadCollapsed: () => write.promise,
           } as never,
@@ -348,9 +353,9 @@ if (process.env.GTD_COLLAPSED_TEST_CHILD !== "1") {
         {},
         {
           rpc: {
-            listCollapsedThreads: () => {
+            listExpandedThreads: () => {
               reads += 1;
-              if (reads !== 2) return { threadIds: stored };
+              if (reads !== 2) return openBut(stored);
               return new Promise((resolve) => {
                 finishRead = resolve;
               });
@@ -374,7 +379,7 @@ if (process.env.GTD_COLLAPSED_TEST_CHILD !== "1") {
       // The backend's invalidation for the write reads again.
       const refresh = slot.behavior.experimental_invalidateRpc(["collapsed"]);
       // The older read answers last and changes nothing; a newer one replaces it.
-      await act(async () => finishRead({ threadIds: [] }));
+      await act(async () => finishRead(openBut([])));
       await staleRead;
       await refresh;
       await flush();

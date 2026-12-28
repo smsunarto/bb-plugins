@@ -1,28 +1,25 @@
 import { useMemo } from "react";
 import {
   experimental_useRpcMutation as useRpcMutation,
-  experimental_useRpcQuery as useRpcQuery,
   type ExperimentalRpcOptimisticCache,
 } from "@get-bb/plugin-sdk/app";
 import { toast } from "sonner";
 import { gtdSidebarRpcContract, type AutoSettleBehavior } from "../lib/rpc-contract";
 import { useCommittedEvent } from "./use-committed-event";
+import { useListRead, type ListRead } from "./use-list-gate";
 
 const EMPTY_INPUT = {};
-const EMPTY_OVERRIDES: Readonly<Record<string, AutoSettleBehavior>> = {};
 
 export interface AutoSettleApi {
-  behaviorFor(threadId: string): AutoSettleBehavior;
+  read: ListRead;
+  /** Undefined until the read answers. */
+  behaviorFor(threadId: string): AutoSettleBehavior | undefined;
   setBehavior(threadId: string, behavior: AutoSettleBehavior): void;
 }
 
 export function useAutoSettle(): AutoSettleApi {
-  const { data } = useRpcQuery({
-    contract: gtdSidebarRpcContract,
-    method: "listAutoSettle",
-    input: EMPTY_INPUT,
-  });
-  const overrides = data?.overrides ?? EMPTY_OVERRIDES;
+  const { data, read } = useListRead("listAutoSettle", "auto-settle");
+  const overrides = data?.overrides;
 
   const mutation = useRpcMutation({
     contract: gtdSidebarRpcContract,
@@ -50,9 +47,10 @@ export function useAutoSettle(): AutoSettleApi {
 
   return useMemo<AutoSettleApi>(
     () => ({
-      behaviorFor: (threadId) => overrides[threadId] ?? "default",
+      read,
+      behaviorFor: (threadId) => overrides && (overrides[threadId] ?? "default"),
       setBehavior,
     }),
-    [overrides, setBehavior],
+    [read, overrides, setBehavior],
   );
 }

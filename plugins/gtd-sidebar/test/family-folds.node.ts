@@ -8,8 +8,7 @@ type Harness = GtdPluginHost["harness"];
 const withPlugin = (run: (harness: Harness) => Promise<void>) =>
   withGtdPlugin({ sdk: { threads: { list: async () => [] } } }, ({ harness }) => run(harness));
 
-const collapsed = (harness: Harness, familyIds: string[]) =>
-  harness.behavior.callRpc("listCollapsedThreads", { familyIds });
+const opened = (harness: Harness) => harness.behavior.callRpc("listExpandedThreads", {});
 
 const fold = (harness: Harness, threadId: string, isCollapsed: boolean) =>
   harness.behavior.callRpc("setThreadCollapsed", { threadId, collapsed: isCollapsed });
@@ -17,22 +16,22 @@ const fold = (harness: Harness, threadId: string, isCollapsed: boolean) =>
 describe("family folds", () => {
   it("folds every family until it is opened, and refreshes fold reads on each change", async () => {
     await withPlugin(async (harness) => {
-      assert.deepEqual(await collapsed(harness, ["a", "b"]), { threadIds: ["a", "b"] });
+      assert.deepEqual(await opened(harness), { threadIds: [] });
       const before = harness.inspection.experimental_rpcInvalidations.length;
       assert.deepEqual(await fold(harness, "a", false), { expandedThreadIds: ["a"] });
       assert.deepEqual(harness.inspection.experimental_rpcInvalidations.slice(before), [
         ["collapsed"],
       ]);
-      assert.deepEqual(await collapsed(harness, ["a", "b"]), { threadIds: ["b"] });
+      assert.deepEqual(await opened(harness), { threadIds: ["a"] });
       assert.deepEqual(await fold(harness, "a", true), { expandedThreadIds: [] });
-      assert.deepEqual(await collapsed(harness, ["a", "b"]), { threadIds: ["a", "b"] });
+      assert.deepEqual(await opened(harness), { threadIds: [] });
     });
   });
 
   it("keeps both of two overlapping toggles from different windows", async () => {
     await withPlugin(async (harness) => {
       await Promise.all([fold(harness, "a", false), fold(harness, "b", false)]);
-      assert.deepEqual(await collapsed(harness, ["a", "b"]), { threadIds: [] });
+      assert.deepEqual(await opened(harness), { threadIds: ["a", "b"] });
     });
   });
 

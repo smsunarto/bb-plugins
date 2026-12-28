@@ -9,6 +9,7 @@ import type {
 import { createFakePluginHost, type CreateFakePluginHostOptions } from "@get-bb/plugin-sdk/testing";
 import { installDom } from "@bb-plugins/testing";
 import type { LifecycleApi } from "../hooks/use-lifecycle.ts";
+import type { ListGate } from "../hooks/use-list-gate.ts";
 
 /**
  * Shared test factories, DOM shims, and plugin harnesses for `gtd-sidebar`.
@@ -105,7 +106,7 @@ export function makeLifecycleApi<T extends Partial<LifecycleApi> = Record<never,
   wakeAt = Date.now() + 3_600_000,
 ): LifecycleApi & T {
   return {
-    shelvesReady: true,
+    read: { name: "snoozes", state: "ready", retry() {} },
     shelfFor: (row) => (snoozedIds.includes(row.id) ? "snoozed" : "active"),
     canPark: () => true,
     wakeAtFor: () => wakeAt,
@@ -114,6 +115,23 @@ export function makeLifecycleApi<T extends Partial<LifecycleApi> = Record<never,
     unsnooze: () => {},
     ...overrides,
   };
+}
+
+/**
+ * `use-list-gate` for suites about the loaded list, which mount and assert in
+ * one go: the list draws at once. `list-loading.test.ts` runs the real gate.
+ */
+export async function withOpenGate() {
+  const actual = await import("../hooks/use-list-gate.ts");
+  const gate: ListGate = {
+    open: true,
+    known: true,
+    late: false,
+    failed: [],
+    retrying: false,
+    retry() {},
+  };
+  return { ...actual, useListGate: () => gate };
 }
 
 export function makeNavItem(

@@ -28,6 +28,7 @@ import {
   makeSidebarThread,
   runIsolatedBunSuite,
   withElementAnimate,
+  withOpenGate,
 } from "./helpers.ts";
 
 if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
@@ -233,6 +234,8 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       };
     },
   }));
+  const openGate = await withOpenGate();
+  mock.module("../hooks/use-list-gate.ts", () => openGate);
   mock.module("../hooks/use-lifecycle.ts", () => ({ useLifecycle: () => useHost().lifecycle }));
   // Every row body calls this once per render, and nothing else does.
   const rowBodyRender = spyOn(
@@ -593,6 +596,9 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
     setReducedMotion(true);
     configure({ reactStrictMode: false });
     localStorage.clear();
+    // Opened here before, with no Captain hidden. A browser without this copy
+    // holds the Captains shelf (list-loading.test.ts).
+    localStorage.setItem("gtd-sidebar:hidden-captains", JSON.stringify({ ids: [], counts: {} }));
     inboxRender.mockClear();
     rowBodyRender.mockClear();
   });
@@ -959,7 +965,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       }
     });
 
-    it("keeps a thread listed while its parent can't be read, and retries", async () => {
+    it("leaves a thread out while its parent is still being read, and retries", async () => {
       let failures = 1;
       const readThreads = mock(async () => {
         if (failures-- > 0) throw new Error("offline");
@@ -976,8 +982,11 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       open(view.slot);
       await act(async () => {});
       assert.equal(readThreads.mock.calls.length, 1);
-      assert.deepEqual(outline(view.slot), ["helper", "mine"]);
-      await waitFor(() => assert.deepEqual(outline(view.slot), ["mine"]), { timeout: 5_000 });
+      assert.deepEqual(outline(view.slot), ["mine"]);
+      const pending = () => view.slot.container.querySelectorAll(".animate-pulse").length;
+      assert.equal(pending(), 1);
+      await waitFor(() => assert.equal(pending(), 0), { timeout: 5_000 });
+      assert.deepEqual(outline(view.slot), ["mine"]);
       assert.equal(readThreads.mock.calls.length, 2);
     });
   });
@@ -2256,7 +2265,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       },
     );
 
-    it("leads remote rows with the machine globe and local rows with an empty slot", () => {
+    it("leads remote rows with the machine globe and local rows with an empty slot", async () => {
       const localHost = {
         id: "local-host",
         name: "Local computer",
@@ -2276,6 +2285,11 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
         {},
         localHost.id,
       );
+      // Which machines are sandboxes is one read; the slot stays empty until then.
+      const remote = () => row(view.slot, "remote-child").parentElement!;
+      assert.ok(remote().querySelector(".gtd-host-lead"));
+      assert.equal(remote().querySelector(".gtd-host-lead [data-icon]"), null);
+      await act(async () => {});
       const root = row(view.slot, "root").parentElement!;
       const localChild = row(view.slot, "local-child").parentElement!;
       const remoteChild = row(view.slot, "remote-child").parentElement!;

@@ -62,9 +62,9 @@ const touchDrawer = `
 // workaround:gtd-sidebar/compact-chrome begin
 // The SDK supplies the rail and header contents but not their reserves.
 const slot = '[data-sidebar-header-slot]:has(> [data-bb-plugin="gtd-sidebar"])';
+// Once the reserve is gone the floating opener would intercept Home, so it
+// hides while the dark drawer is open. Closing restores the host control.
 const compactChrome = `
-  /* Once the reserve is gone the floating opener would intercept Home.
-     Match the dark drawer while open. Closing restores the host control. */
   ${drawer}:has([data-bb-plugin="gtd-sidebar"] > [data-testid="app-nav-rail"]) ~ ${OPEN_DRAWER} ~ [data-testid="app-sidebar-trigger-overlay"] { visibility: hidden; }
   ${header} { height: auto; }
   ${reserve} > ${slot} { min-height: 0; }

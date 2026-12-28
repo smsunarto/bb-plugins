@@ -5,9 +5,13 @@ import {
   type PluginBrowserBbSdk,
   type PluginSidebarThread,
 } from "@get-bb/plugin-sdk/app";
+import { z } from "zod";
+import { savedAnswer, saveAnswer } from "../lib/saved-answer";
+import type { ListRead } from "./use-list-gate";
 
 type WorkerList = Awaited<ReturnType<PluginBrowserBbSdk["threads"]["list"]>>;
 
+const SAVED = "workers";
 const RUNNING = new Set(["pending", "starting", "active", "stopping"]);
 /** Plugins whose workers run hidden under the thread that launched them. */
 const WORKER_PLUGINS = ["review", "scott-engineering", "scott-advisor"];
@@ -63,8 +67,10 @@ function runningByOwner(lists: readonly WorkerList[]): Map<string, number> {
 
 export interface HiddenWorkerActivityState {
   threads: readonly PluginSidebarThread[];
+  /** The worker lookup; until its first answer a busy thread reads as idle. */
+  read: ListRead;
   /** Triggers an immediate hidden-worker refresh without re-rendering the list. */
-  refresh: () => void;
+  refresh: () => unknown;
 }
 
 /**
@@ -78,9 +84,11 @@ export function useHiddenWorkerActivity(
   const sdk = useSdk();
   const connection = useRealtimeConnectionState();
   const refreshRef = useRef<(() => void) | null>(null);
-  const refreshNowRef = useRef<(() => void) | null>(null);
+  const refreshNowRef = useRef<(() => unknown) | null>(null);
   const previousConnection = useRef(connection);
-  const [counts, setCounts] = useState<ReadonlyMap<string, number>>(() => new Map());
+  const [saved] = useState(() => savedAnswer(SAVED, z.array(z.tuple([z.string(), z.number()]))));
+  const [counts, setCounts] = useState<ReadonlyMap<string, number>>(() => new Map(saved));
+  const [state, setState] = useState<ListRead["state"]>("loading");
 
   // oxlint-disable-next-line react-doctor/effect-needs-cleanup -- Cleanup aborts the lookup, clears the nested retry timer, and unsubscribes; covered by the unmount test.
   useEffect(() => {
@@ -114,6 +122,8 @@ export function useHiddenWorkerActivity(
           }),
         );
         retryDelay = 1000;
+        setState("ready");
+        saveAnswer(SAVED, [...next]);
         setCounts((current) =>
           current.size === next.size && [...next].every(([id, count]) => current.get(id) === count)
             ? current
@@ -121,7 +131,9 @@ export function useHiddenWorkerActivity(
         );
       } catch {
         // Preserve known running work through a failed read; a retry or reconnect reconciles it.
-        if (controller.signal.aborted || dirty) return;
+        if (controller.signal.aborted) return;
+        setState((current) => (current === "ready" ? current : "failed"));
+        if (dirty) return;
         timer = setTimeout(() => void refresh(), retryDelay);
         retryDelay = Math.min(retryDelay * 2, 30000);
       } finally {
@@ -147,7 +159,7 @@ export function useHiddenWorkerActivity(
         dirty = true;
         return;
       }
-      void refresh();
+      return refresh();
     };
     refreshRef.current = schedule;
     refreshNowRef.current = refreshNow;
@@ -173,9 +185,11 @@ export function useHiddenWorkerActivity(
     if (previous !== "connected" && connection === "connected") refreshRef.current?.();
   }, [connection]);
 
-  const refresh = useCallback(() => {
-    refreshNowRef.current?.();
-  }, []);
+  const refresh = useCallback(() => refreshNowRef.current?.(), []);
+  const read = useMemo<ListRead>(
+    () => ({ name: "running reviews", state, saved: saved !== undefined, retry: refresh }),
+    [state, saved, refresh],
+  );
 
   const enrichedThreads = useMemo(() => {
     if (counts.size === 0) return threads;
@@ -192,5 +206,8 @@ export function useHiddenWorkerActivity(
     });
   }, [threads, counts]);
 
-  return useMemo(() => ({ threads: enrichedThreads, refresh }), [enrichedThreads, refresh]);
+  return useMemo(
+    () => ({ threads: enrichedThreads, read, refresh }),
+    [enrichedThreads, read, refresh],
+  );
 }

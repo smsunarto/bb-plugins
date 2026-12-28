@@ -15,6 +15,7 @@ import {
   makeSidebarProjects,
   makeSidebarThread,
   runIsolatedBunSuite,
+  withOpenGate,
 } from "./helpers.ts";
 
 if (process.env.GTD_NATIVE_GESTURES_TEST_CHILD !== "1") {
@@ -124,6 +125,8 @@ if (process.env.GTD_NATIVE_GESTURES_TEST_CHILD !== "1") {
       splitProps: {},
     }),
   }));
+  const openGate = await withOpenGate();
+  mock.module("../hooks/use-list-gate.ts", () => openGate);
   mock.module("../hooks/use-lifecycle.ts", () => ({ useLifecycle: () => useHost().lifecycle }));
   const { isLongLivedThread } = await import("../lib/long-lived.ts");
   const EMPTY_NEEDS_YOU: Readonly<Record<string, number>> = {};
@@ -148,6 +151,9 @@ if (process.env.GTD_NATIVE_GESTURES_TEST_CHILD !== "1") {
           hiddenIds: NO_HIDDEN,
           shelvedIds: NO_HIDDEN,
           needsYou: EMPTY_NEEDS_YOU,
+          uncounted: NO_HIDDEN,
+          placed: true,
+          read: { name: "Captains", state: "ready", retry() {} },
           refetch,
         }),
         [available, captainIds, refetch],
