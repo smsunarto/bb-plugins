@@ -43,7 +43,7 @@ Preconditions:
   - **Browser-free tier** (`sauce-help` through `sauce-skill`): drive it with no precondition. These recipes never reach the browser.
   - **Shared-browser tier** (`sauce-status`, `sauce-sign-in`, `sauce-catalog`): get the user's go-ahead first and confirm no live thread is using Sauce. These commands only read, but `status` may launch a headed Chrome on the server's desktop. `apps` or `devices` can also break a live thread's `start` that is still coming up.
   - **Device tier** (`sauce-upload` and every sub-feature marked "Device session"): needs the user's explicit go-ahead for a live device session. It holds the account's one slot and installs a build on a real device. Do not start one on your own.
-- A fixture project and an idle thread, plus a copy of `$TB` that passes a thread and project id. The wrapper drops every `BB_*` variable, so thread-bound calls go through the copy. Record the printed ids:
+- A fixture project and an idle thread, plus a helper that supplies test ids after the wrapper checks the reservation. Record the printed ids:
 
   ```bash
   FX="$BB_THREAD_STORAGE/verify/$RUN-fixtures"; mkdir -p "$FX"
@@ -51,7 +51,8 @@ Preconditions:
   "$TB" project create --name verify-sauce --root "$FX/verify-sauce" --json | jq -r '.project.id // .id'
   AT=$(date -u -d '+7 days' +%Y-%m-%dT%H:%M:%SZ)   # macOS: date -u -v+7d +%Y-%m-%dT%H:%M:%SZ
   "$TB" thread spawn --project <project-id> --title "verify sauce thread" --prompt hello --send-at "$AT" --json | jq -r '.thread.id // .id'
-  sed 's#^exec #export BB_THREAD_ID="$VT"; [ -z "$VP" ] || export BB_PROJECT_ID="$VP"; exec #' "$TB" > "$FX/tbt" && chmod +x "$FX/tbt"   # <!-- unverified: tbt not exercised -->
+  printf '%s\n' '#!/bin/sh' 'BB_TEST_AS_THREAD="${VT:-}" BB_TEST_AS_PROJECT="${VP:-}" exec "$TB" "$@"' > "$FX/tbt"
+  chmod +x "$FX/tbt"
   ```
 
   Then `VT=<thread-id> VP=<project-id> "$FX/tbt" sauce …` runs as that thread. `VT` and `VP` survive the wrapper because they do not start with `BB_`.
@@ -113,8 +114,8 @@ Device tier (only after the user approves a live device session): <!-- unverifie
 
 - Never run `agent-browser` against the Sauce browser, not even to read. A command with other launch settings restarts the shared Chrome and closes whatever session is open there, including a live thread's.
 - Both the test instance and live drive one browser. A test `start` while a live session is open fails `session_active`, which is the safe outcome, but `apps`/`devices` during a live thread's pending start can derail it. Confirm the device is idle with the user before the shared-browser tier.
-- Neither bb sees the other's lease. A session the test instance starts reads `session_untracked` from live, and live agents are told not to end it. Always `end` before `bun scripts/test-instance.ts down`. A session left open holds the account's one slot until Sauce idles it out.
-- The `"$TB"` wrapper unsets every `BB_*` variable, so `BB_THREAD_ID=… "$TB" sauce …` still runs with no thread. Use the `tbt` copy from the preconditions.
+- Neither bb sees the other's lease. A session the test instance starts reads `session_untracked` from live, and live agents are told not to end it. Always `end` before `bun scripts/test-instance.ts release`. A session left open holds the account's one slot until Sauce idles it out.
+- Keep the real `BB_THREAD_ID` for the reservation. Use the `tbt` helper to supply fixture ids.
 - `status` from no thread is allowed and passes an empty thread id. It never reports `session_mine`.
 - When the browser is not running, the first browser-tier command launches a headed Chrome under a systemd user scope on the server's display. On this machine that opens a window on the user's desktop.
 - A wait that times out exits 0 with `timed_out: true`, and a gesture result with `after_error` means the touch landed. Neither is a product failure, and repeating the touch is wrong.

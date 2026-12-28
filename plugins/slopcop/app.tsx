@@ -1,6 +1,8 @@
-import { memo, useCallback, useEffect, useId, useRef, useState } from "react";
+import { lazy, Suspense, memo, useCallback, useEffect, useId, useRef, useState } from "react";
 import {
+  Markdown,
   definePluginApp,
+  type PluginNavPanelProps,
   useBbNavigate,
   useRealtime,
   useRealtimeConnectionState,
@@ -34,11 +36,11 @@ import {
   SelectValue,
 } from "@bb-plugins/ui/select";
 import { Switch } from "@bb-plugins/ui/switch";
-import { Tabs, TabsList, TabsTrigger } from "@bb-plugins/ui/tabs";
+import { CommentBody, CommentLink } from "./components/review-markdown";
+import { SlopCopViews } from "./components/views";
 import { Textarea } from "@bb-plugins/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@bb-plugins/ui/toggle-group";
 import { TruncateStart } from "@bb-plugins/ui/truncate-start";
-import { ExecutionSettings } from "./execution-settings";
 import {
   DRAFT_ERROR_FIELDS,
   draftFromRule,
@@ -55,6 +57,12 @@ import {
   type RuleView,
 } from "./lib/rule-draft";
 import type { Run, RunStatus } from "./lib/types";
+
+// The rule editor and review reader share validation code. Neither belongs
+// in the registration bundle that every BB window loads.
+const ExecutionSettings = lazy(async () => ({
+  default: (await import("./execution-settings")).ExecutionSettings,
+}));
 
 interface CommentView {
   githubId: string | null;
@@ -1104,16 +1112,18 @@ function RuleEditor({ rule, onDone }: { rule: RuleView | null; onDone: () => voi
             onTrustChange={(value) => updateDraft("trust", value)}
           />
 
-          <ExecutionSettings
-            fieldId={fieldElementId(fieldId, "request")}
-            value={draft.request}
-            savedRequest={rule?.request ?? null}
-            open={sections.agent}
-            onOpenChange={(agent) => setSections((current) => ({ ...current, agent }))}
-            error={errors.request}
-            errorId={errorElementId(fieldId, "request")}
-            onChange={(value) => updateDraft("request", value)}
-          />
+          <Suspense fallback={<Skeleton className="h-20" />}>
+            <ExecutionSettings
+              fieldId={fieldElementId(fieldId, "request")}
+              value={draft.request}
+              savedRequest={rule?.request ?? null}
+              open={sections.agent}
+              onOpenChange={(agent) => setSections((current) => ({ ...current, agent }))}
+              error={errors.request}
+              errorId={errorElementId(fieldId, "request")}
+              onChange={(value) => updateDraft("request", value)}
+            />
+          </Suspense>
           <div className="flex min-w-0 flex-col gap-2">
             <Label htmlFor={`${fieldId}-prompt`} className="text-sm font-semibold">
               Review instructions
@@ -1200,6 +1210,33 @@ function LoadError({
   );
 }
 
+function ActivityActions({ run, expand }: { run: Run; expand: (id: string) => void }) {
+  const navigate = useBbNavigate();
+  if (run.commentCount === 0) return null;
+  return (
+    <>
+      <Button
+        variant="link"
+        size="sm"
+        className="h-auto p-0 text-xs text-timeline-accent max-md:min-h-11 pointer-coarse:min-h-11"
+        onClick={() => expand(run.id)}
+      >
+        {run.commentCount} comment{run.commentCount === 1 ? "" : "s"}
+      </Button>
+      {run.targetKind === "pull_request" ? (
+        <Button
+          variant="outline"
+          size="sm"
+          className="max-md:min-h-11 pointer-coarse:min-h-11"
+          onClick={() => navigate.toPluginPanel("slopcop", { subPath: "reviews/" + run.id })}
+        >
+          Open review
+        </Button>
+      ) : null}
+    </>
+  );
+}
+
 function Activity({ runs, ruleCount }: { runs: Run[]; ruleCount: number }) {
   const navigate = useBbNavigate();
   const rpc = useRpc<typeof rpcContract>();
@@ -1268,53 +1305,47 @@ function Activity({ runs, ruleCount }: { runs: Run[]; ruleCount: number }) {
     <div className="flex flex-col">
       {runs.map((run) => (
         <div key={run.id} className="min-h-10 border-b border-border py-2 last:border-0">
-          <div className="flex gap-3">
+          <div className="flex gap-3 @max-[32rem]/panel:flex-col @max-[32rem]/panel:gap-1">
             <span
-              className={`inline-flex h-5 min-w-[104px] shrink-0 items-center justify-center rounded-md px-1.5 text-xs font-semibold whitespace-nowrap ${
+              className={`inline-flex h-5 min-w-[104px] shrink-0 items-center justify-center self-start rounded-md px-1.5 text-xs font-semibold whitespace-nowrap ${
                 STATUS_TONE[run.status]
               }`}
             >
               {STATUS_LABEL[run.status]}
             </span>
             <div className="min-w-0 flex-1">
-              <p className="text-sm wrap-break-word">
+              <p className="truncate text-sm" title={run.prTitle}>
                 <span className="font-mono text-muted-foreground">
                   {run.targetKind === "issue" ? "issue" : "PR"} #{run.prNumber}
                 </span>{" "}
                 <span className="font-medium">{run.prTitle}</span>
               </p>
               <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                <span className="text-foreground">{run.ruleName}</span>
+                <span className="truncate text-foreground" title={run.ruleName}>
+                  {run.ruleName}
+                </span>
                 {run.mode === "shadow" ? <span>shadow</span> : null}
-                <span>{TRIGGER_LABEL[run.trigger] ?? run.trigger.replace(/_/g, " ")}</span>
-                <span>{relative(run.startedAt)}</span>
+                <span className="truncate">
+                  {TRIGGER_LABEL[run.trigger] ?? run.trigger.replace(/_/g, " ")}
+                </span>
+                <span className="whitespace-nowrap">{relative(run.startedAt)}</span>
                 {run.threadId !== null ? (
                   <Button
                     variant="link"
                     size="sm"
-                    className="h-auto p-0 text-xs text-timeline-accent"
+                    className="h-auto p-0 text-xs text-timeline-accent max-md:min-h-11 max-md:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
                     onClick={() => navigate.toThread(run.threadId as string)}
                   >
                     thread
                   </Button>
                 ) : null}
-                {run.commentCount > 0 ? (
-                  <Button
-                    variant="link"
-                    size="sm"
-                    className="h-auto p-0 text-xs text-timeline-accent"
-                    onClick={() => expand(run.id)}
-                  >
-                    {run.commentCount} comment
-                    {run.commentCount === 1 ? "" : "s"}
-                  </Button>
-                ) : null}
+                <ActivityActions run={run} expand={expand} />
               </div>
               {run.detail !== null ? (
                 <p className="mt-1 text-xs text-warning-text">{run.detail}</p>
               ) : null}
               {expanded === run.id ? (
-                <div className="mt-2 flex flex-col gap-2 border-l-2 border-border pl-3 @container">
+                <div className="mt-2 flex min-w-0 flex-col gap-4 border-l border-border pl-3">
                   {commentsLoading[run.id] && comments[run.id] === undefined ? (
                     <output className="text-xs text-muted-foreground">Loading comments…</output>
                   ) : null}
@@ -1330,30 +1361,20 @@ function Activity({ runs, ruleCount }: { runs: Run[]; ruleCount: number }) {
                       comment.githubId ??
                       `${comment.kind}:${comment.path ?? ""}:${comment.line ?? ""}:${comment.bodyExcerpt}`,
                   ).map(({ key, item: comment }) => (
-                    // Below 480px the path and the excerpt each take a full line; wider,
-                    // the excerpt drops below a long path rather than shrink to a sliver.
-                    <div key={key} className="flex flex-wrap gap-x-2 gap-y-1 text-xs">
-                      <span className="min-w-[56px] shrink-0 rounded border border-border px-1 text-center font-mono text-muted-foreground">
-                        {comment.kind}
-                      </span>
-                      {comment.path !== null ? (
-                        <TruncateStart className="font-mono text-foreground @max-[480px]:order-1 @max-[480px]:basis-full">
-                          {`${comment.path}${comment.line === null ? "" : `:${comment.line}`}`}
-                        </TruncateStart>
-                      ) : null}
-                      <span className="min-w-0 grow basis-48 text-muted-foreground @max-[480px]:order-2 @max-[480px]:basis-full">
-                        {comment.bodyExcerpt}
-                      </span>
-                      {comment.url !== null ? (
-                        <a
-                          href={comment.url}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="ml-auto shrink-0 text-timeline-accent hover:underline"
-                        >
-                          open
-                        </a>
-                      ) : null}
+                    <div key={key} className="flex min-w-0 flex-col gap-1">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <Badge variant="outline" size="sm" className="shrink-0 capitalize">
+                          {comment.kind}
+                        </Badge>
+                        {comment.path !== null ? (
+                          <TruncateStart className="min-w-0 font-mono text-xs">
+                            {`${comment.path}${comment.line === null ? "" : `:${comment.line}`}`}
+                          </TruncateStart>
+                        ) : null}
+                        <span className="flex-1" />
+                        <CommentLink url={comment.url} />
+                      </div>
+                      <CommentBody text={comment.bodyExcerpt} compact excerpt />
                     </div>
                   ))}
                 </div>
@@ -1472,7 +1493,7 @@ function useRunsLoader(
   const queuedRef = useRef(false);
 
   const load = useCallback(
-    (coalesce: boolean) => {
+    (coalesce = false) => {
       async function run(shouldCoalesce: boolean) {
         if (shouldCoalesce && inFlightRef.current) {
           queuedRef.current = true;
@@ -1511,7 +1532,7 @@ function useRunsLoader(
   const retry = useCallback(() => {
     setLoading(true);
     setError(null);
-    void load(false);
+    load();
   }, [load]);
 
   return { runs, loaded, loading, error, load, retry };
@@ -1647,10 +1668,33 @@ function useRefreshOnReconnect(refresh: () => void) {
   }, [connectionState, refresh]);
 }
 
-function SlopCopPanel() {
+const ReviewInbox = lazy(() => import("./components/review-inbox"));
+
+function SlopCopPanel({ subPath, experimental_search }: PluginNavPanelProps) {
+  if (subPath === "reviews" || subPath.startsWith("reviews/")) {
+    return (
+      <Suspense
+        fallback={
+          <>
+            <ListSkeleton label="Loading reviews…" rowClassName="h-14" />
+            {/* bb loads its Markdown renderer on first use and shows nothing until then.
+                Start that here, so a review's text arrives with the review. */}
+            <div hidden>
+              <Markdown content="Loading" />
+            </div>
+          </>
+        }
+      >
+        <ReviewInbox subPath={subPath} search={experimental_search ?? ""} />
+      </Suspense>
+    );
+  }
+  return <Management tab={subPath === "activity" ? "activity" : "rules"} />;
+}
+
+function Management({ tab }: { tab: "rules" | "activity" }) {
   const rpc = useRpc<typeof rpcContract>();
   const mountedRef = useMountedRef();
-  const [tab, setTab] = useState<"rules" | "activity">("rules");
   const [editing, setEditing] = useState<RuleView | null | "new">(() => openRule);
 
   const rulesData = useRulesLoader(rpc, mountedRef);
@@ -1662,7 +1706,7 @@ function SlopCopPanel() {
 
   const refresh = useCallback(() => {
     void loadRules();
-    loadRuns(false);
+    loadRuns();
     void loadStatus();
   }, [loadRules, loadRuns, loadStatus]);
 
@@ -1719,41 +1763,14 @@ function SlopCopPanel() {
   return (
     // Under bb Monokai on a phone the page runs under the home indicator; its list pads its end by it.
     <div className="flex h-[calc(100%+var(--plugin-page-bottom-inset,0px))] mb-[calc(-1*var(--plugin-page-bottom-inset,0px))] flex-col @container/panel">
-      <div className="flex flex-wrap items-center gap-2 border-b border-border px-4 py-2">
-        <Tabs
-          className="min-w-0 max-w-full"
-          value={tab}
-          onValueChange={(value) => setTab(value as "rules" | "activity")}
-        >
-          <TabsList
-            aria-label="SlopCop views"
-            className="max-w-full max-md:h-auto pointer-coarse:h-auto"
-          >
-            {(["rules", "activity"] as const).map((value) => {
-              const data = value === "rules" ? rulesData : runsData;
-              const count = value === "rules" ? rulesData.rules.length : runsData.runs.length;
-              return (
-                <TabsTrigger
-                  key={value}
-                  value={value}
-                  className="min-w-0 flex-auto capitalize max-md:h-11 pointer-coarse:h-11"
-                >
-                  <span className="truncate" title={value}>
-                    {value}
-                  </span>
-                  {/* Reserve the badge before the RPC resolves. A pending count isn't zero. */}
-                  <Badge
-                    variant="count"
-                    aria-hidden={!data.loaded}
-                    className={`min-w-8 ${data.loaded ? "" : "invisible"}`}
-                  >
-                    {data.loaded ? count.toLocaleString() : null}
-                  </Badge>
-                </TabsTrigger>
-              );
-            })}
-          </TabsList>
-        </Tabs>
+      <div className="flex flex-wrap items-center gap-2 border-b border-border py-2 pr-4 pl-2">
+        <SlopCopViews
+          active={tab}
+          counts={{
+            rules: rulesData.loaded ? rulesData.rules.length : null,
+            activity: runsData.loaded ? runsData.runs.length : null,
+          }}
+        />
         {/* The account label sits between the tabs and "New rule", truncating
             if it must; a narrow panel moves it to its own line under them. */}
         <GhStatusLabel

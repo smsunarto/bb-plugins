@@ -4,6 +4,7 @@ import { Cause, Effect } from "effect";
 import { z } from "zod";
 import { createStore, MIGRATIONS, repairIssueSchema, repairKeywordSchema, type Store } from "./db";
 import { createGhClient, type GhClient } from "./gh";
+import { reviewTag } from "./feedback-contract";
 import { evaluateRule, isDangerousCombination } from "./matcher";
 import { expandHome } from "./paths";
 import type { AdvanceCheckout } from "./review-checkout";
@@ -190,7 +191,7 @@ export interface ServerContext {
   readonly store: Store;
   readonly advanceCheckout: AdvanceCheckout;
   readonly readSettings: () => Promise<SlopCopSettings>;
-  readonly announce: () => void;
+  readonly announce: (reviewId?: string) => void;
   readonly getGh: () => GhClient;
   readonly setGh: (client: GhClient) => void;
   readonly getGhLogin: () => string | null;
@@ -301,9 +302,11 @@ export function createServerContext(
     };
   };
 
-  const announce = () => {
+  const announce = (reviewId?: string) => {
     bb.realtime.publish(RUNS_CHANNEL, { at: Date.now() });
-    bb.rpc.experimental_invalidate([REVIEW_RUNS_TAG]);
+    bb.rpc.experimental_invalidate(
+      reviewId ? [REVIEW_RUNS_TAG, reviewTag(reviewId)] : [REVIEW_RUNS_TAG],
+    );
   };
 
   return {

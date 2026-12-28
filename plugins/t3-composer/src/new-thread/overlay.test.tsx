@@ -1,11 +1,26 @@
 // @vitest-environment jsdom
-import { pushDispatchToast } from "../background-fire/toast-store";
+import { clearAllDispatchToasts } from "../background-fire/toast-store";
+import {
+  clearAllFanoutTargets,
+  getFanoutTargets,
+  setFanoutTargets,
+} from "../multi-model-fanout/store";
 import { COMPACT_VIEWPORT_QUERY } from "@bb-plugins/ui/hooks/use-compact-viewport";
-import { createContext, useContext, useEffect, useMemo, useState, type ComponentType } from "react";
-import { act, cleanup, fireEvent, screen, waitFor, render } from "@testing-library/react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+  type ComponentType,
+} from "react";
+import { act, cleanup, fireEvent, screen, waitFor, within, render } from "@testing-library/react";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import type {
+  ComposerDraftReplacement,
+  ComposerDraftSnapshot,
   ComposerSelection,
   NewThreadComposerProps,
   PluginCommandContext,
@@ -15,6 +30,7 @@ import { afterEach, expect, it, vi, onTestFinished } from "vitest";
 import plugin from "../../server";
 import { stubMatchMedia } from "../../test-setup";
 import { savedPicks, savePicks } from "./saved-picks";
+import { NewThreadPopupDispatchContext } from "../background-fire/context";
 import { PopupEditor } from "./overlay";
 import { defaults } from "./presets";
 import { ComposerModelControls } from "../model-picker/ComposerModelControls";
@@ -57,8 +73,17 @@ vi.mock("../machine-picker/machine-data", () => ({
 const TestHandle = createContext<{
   selection: ComposerSelection;
   isEmpty: boolean;
+  draft: ComposerDraftSnapshot;
+  focus: () => void;
+  replace: (next: ComposerDraftReplacement) => void;
   setSelection: (change: ComposerSelection) => Promise<ComposerSelection>;
 } | null>(null);
+const extras: Pick<ComposerDraftSnapshot, "mentions" | "attachments"> = {
+  mentions: [{ from: 0, to: 6, label: "notes", kind: "thread", threadId: "thr_notes" }],
+  attachments: [{ type: "localFile", path: "/up/spec.pdf", name: "spec.pdf" }],
+} as never;
+const storedExtras = new Map<string, typeof extras>();
+const noExtras: typeof extras = { mentions: [], attachments: [] };
 let voiceState = "idle";
 let withPicker = false;
 let loadingCatalog = false;
@@ -143,6 +168,14 @@ function TestComposer(props: NewThreadComposerProps) {
   if (!key) throw new Error("No draft key");
   const [busy, setBusy] = useState(false);
   const [text, setText] = useState(() => localStorage.getItem(key) ?? "");
+  const [added, showAdded] = useState(() => storedExtras.get(key) ?? noExtras);
+  const setAdded = useCallback(
+    (next: typeof extras) => {
+      storedExtras.set(key, next);
+      showAdded(next);
+    },
+    [key],
+  );
   useEffect(() => {
     function sync(event: StorageEvent) {
       if (event.key === key) setText(event.newValue ?? "");
@@ -179,12 +212,26 @@ function TestComposer(props: NewThreadComposerProps) {
               setSelection(next);
               return next;
             }
-          : apply,
+          : async (change: ComposerSelection) => {
+              if (!Object.keys(change).length) return selection;
+              const next = { ...selection, ...(await apply(change)) };
+              setSelection(next);
+              return next;
+            },
         isEmpty: !text,
+        draft: { text, ...added },
+        focus: () => {},
+        replace: (next: ComposerDraftReplacement) => {
+          setText(next.text);
+          setAdded({ mentions: next.mentions, attachments: next.attachments ?? added.attachments });
+          localStorage.setItem(key, next.text);
+        },
       }),
-    [stableHandle, selection, text, key],
+    [stableHandle, selection, text, added, setAdded, key],
   );
-  const handleSubmit = async () => {
+  const popup = useContext(NewThreadPopupDispatchContext);
+  const handleSubmit = async (background: boolean) => {
+    if (background) popup?.armBackgroundFire();
     if (!selection.environment) throw new Error("Missing environment");
     const request: NewThreadRequest = {
       ...selection,
@@ -196,11 +243,13 @@ function TestComposer(props: NewThreadComposerProps) {
     setBusy(true);
     localStorage.removeItem(key);
     setText("");
+    setAdded(noExtras);
     try {
       await props.onSubmit(request);
     } catch {
       localStorage.setItem(key, text);
       setText(text);
+      setAdded(added);
     } finally {
       setBusy(false);
     }
@@ -234,8 +283,17 @@ function TestComposer(props: NewThreadComposerProps) {
           localStorage.setItem(key, e.target.value);
         }}
       />
-      <button disabled={busy} onClick={handleSubmit}>
+      <button onClick={() => setAdded(extras)}>Add file and mention</button>
+      <span data-testid="extras">
+        {[...added.mentions, ...added.attachments]
+          .map((item) => ("label" in item ? item.label : item.name))
+          .join()}
+      </span>
+      <button disabled={busy} onClick={() => handleSubmit(false)}>
         Send
+      </button>
+      <button disabled={busy} onClick={() => handleSubmit(true)}>
+        Send and stay open
       </button>
     </>
   );
@@ -260,6 +318,7 @@ vi.mock("@get-bb/plugin-sdk/app", async (original) => ({
       voice: { state: voiceState },
     },
   }),
+  useSdk: () => ({}),
   useBbNavigate: () => ({ toThread, toPluginPanel }),
   experimental_useRpcMutation: ({ method }: { method: string }) => ({
     mutate: (request: NewThreadRequest) => mutate(method, request),
@@ -275,6 +334,8 @@ afterEach(() => {
   resolvingEnvironment = false;
   restoreFailure.mockReset();
   cleanup();
+  clearAllDispatchToasts();
+  clearAllFanoutTargets();
   localStorage.clear();
   sessionStorage.clear();
   vi.unstubAllGlobals();
@@ -284,10 +345,6 @@ afterEach(() => {
 async function mount(toCompose = vi.fn()) {
   const app = await loadPluginApp(() => import("../../app"));
   Renderer = app.composers[0]!.component;
-  const Pending = app.navPanels.find((p) => p.path === "starting")!.component;
-  toPluginPanel.mockImplementation((_path: string, { subPath }: { subPath: string }) => {
-    render(<Pending subPath={subPath} />);
-  });
   const command = app.commands.find((c) => c.id === "new-thread")!;
   expect(command.defaultShortcut).toMatchObject({ key: "n", mod: true });
   const slot = renderSlot(
@@ -327,10 +384,11 @@ it("restores the typed draft and destination after unmount and forwards the requ
   expect(await screen.findByDisplayValue("Review onboarding")).toBeTruthy();
   expect(screen.getByText("proj_b")).toBeTruthy();
   fireEvent.click(screen.getByText("Send"));
-  await screen.findByRole("alert");
-  expect(toThread).not.toHaveBeenCalled();
+  await screen.findByText("Machine offline");
+  fireEvent.click(screen.getByText("Reopen"));
   fireEvent.click(screen.getByText("Send"));
-  await waitFor(() => expect(toThread).toHaveBeenCalledWith("thr_new"));
+  await screen.findByText("Thread started");
+  expect(toThread).not.toHaveBeenCalled();
   expect(spawn).toHaveBeenLastCalledWith({
     ...options,
     input: [{ type: "text", text: "Review onboarding", mentions: [] }],
@@ -342,6 +400,239 @@ it("restores the typed draft and destination after unmount and forwards the requ
   await open();
   expect(await screen.findByText("proj_a")).toBeTruthy();
   expect((screen.getByLabelText("Prompt") as HTMLTextAreaElement).value).toBe("");
+});
+
+/** A page with a half-written message, holding focus and its caret. */
+function halfWrittenReply() {
+  const reply = document.body.appendChild(document.createElement("textarea"));
+  onTestFinished(() => reply.remove());
+  reply.value = "half written reply";
+  reply.focus();
+  reply.setSelectionRange(4, 4);
+  return reply;
+}
+const models = ["Opus", "GPT"].map((label) => ({
+  providerId: label,
+  model: label + "-1",
+  reasoningLevel: "high",
+  label,
+}));
+function started() {
+  return models.map(({ providerId, model }, index) => ({
+    providerId,
+    model,
+    threadId: "thr_" + index,
+  }));
+}
+function deferred() {
+  let settle!: (result: unknown) => void;
+  let fail!: (message: string) => void;
+  mutate.mockReturnValueOnce(
+    new Promise((resolve, reject) => {
+      settle = resolve;
+      fail = (message) => reject(new Error(message));
+    }),
+  );
+  return {
+    settle: (result: unknown) => act(async () => settle(result)),
+    fail: (message: string) => act(async () => fail(message)),
+  };
+}
+async function write(text: string) {
+  const prompt = await screen.findByLabelText<HTMLTextAreaElement>("Prompt");
+  fireEvent.change(prompt, { target: { value: text } });
+  return prompt;
+}
+
+it.each([
+  { models: "one model", pointer: "fine" },
+  { models: "several models", pointer: "fine" },
+  { models: "one model", pointer: "coarse" },
+])(
+  "closes on send and stays where the user was ($models, $pointer pointer)",
+  async ({ models: count, pointer }) => {
+    if (pointer === "coarse") stubMatchMedia((query) => query.includes("pointer: coarse"));
+    const several = count === "several models";
+    const reply = halfWrittenReply();
+    const page = { href: location.href, state: history.state, length: history.length };
+    const open = await mount();
+    await open();
+    fireEvent.click(await screen.findByText("proj_a"));
+    expect(Boolean(document.querySelector("[data-persistent-drawer-backdrop]"))).toBe(
+      pointer === "coarse",
+    );
+    const prompt = await write("Draft the changelog");
+    if (several) act(() => setFanoutTargets(prompt.dataset.draftKey!, models));
+    const start = deferred();
+    fireEvent.click(screen.getByText("Send"));
+    // The thread is still being created.
+    expect(screen.queryByRole("dialog", { hidden: true })).toBeNull();
+    expect(document.querySelector("[data-t3-scrim],[data-persistent-drawer-backdrop]")).toBeNull();
+    expect(document.querySelector("[inert]")).toBeNull();
+    expect(document.body.style.overflow + document.documentElement.style.overflow).toBe("");
+    expect(document.activeElement).toBe(reply);
+    expect([reply.value, reply.selectionStart]).toEqual(["half written reply", 4]);
+
+    await start.settle(several ? { results: started() } : { threadId: "thr_0" });
+    await screen.findByText(several ? "Started 2 threads" : "Thread started");
+    expect({ href: location.href, state: history.state, length: history.length }).toEqual(page);
+    expect(toPluginPanel).not.toHaveBeenCalled();
+    expect(toThread).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(reply);
+    fireEvent.click(screen.getByRole("button", { name: several ? "Open Opus" : "Open" }));
+    expect(toThread).toHaveBeenCalledWith("thr_0");
+  },
+);
+
+it("returns to the half-written message when a button press opened the popup", async () => {
+  const reply = halfWrittenReply();
+  const button = document.body.appendChild(document.createElement("button"));
+  onTestFinished(() => button.remove());
+  await mount();
+  // The browser focuses a pressed button before its click handler runs, without a focus ring.
+  // jsdom shows one for every focus.
+  const matches = button.matches.bind(button);
+  vi.spyOn(button, "matches").mockImplementation(
+    (selector: string) => selector !== ":focus-visible" && matches(selector),
+  );
+  button.focus();
+  await act(async () => {
+    window.dispatchEvent(
+      new CustomEvent("t3-composer:new-thread", {
+        cancelable: true,
+        detail: { projectId: "proj_a", opener: button },
+      }),
+    );
+  });
+  fireEvent.click(await screen.findByText("proj_a"));
+  await write("From the sidebar");
+  mutate.mockResolvedValueOnce({ threadId: "thr_new" });
+  fireEvent.click(screen.getByText("Send"));
+  expect(document.activeElement).toBe(reply);
+  await screen.findByText("Thread started");
+});
+
+it("does not repeat a held Enter into the half-written message", async () => {
+  const reply = halfWrittenReply();
+  const keydown = vi.fn();
+  reply.addEventListener("keydown", keydown);
+  const open = await mount();
+  await open();
+  fireEvent.click(await screen.findByText("proj_a"));
+  await write("Held");
+  mutate.mockResolvedValueOnce({ threadId: "thr_new" });
+  fireEvent.click(screen.getByText("Send"));
+  expect(fireEvent.keyDown(reply, { key: "Enter", repeat: true })).toBe(false);
+  expect(keydown).not.toHaveBeenCalled();
+  fireEvent.keyUp(reply, { key: "Enter" });
+  fireEvent.keyDown(reply, { key: "Enter" });
+  expect(keydown).toHaveBeenCalledOnce();
+  await screen.findByText("Thread started");
+});
+
+it("reopens each of two failed sends with everything typed, from another page", async () => {
+  const open = await mount();
+  await open();
+  fireEvent.click(await screen.findByText("proj_a"));
+  await write("@notes First");
+  fireEvent.click(screen.getByText("Add file and mention"));
+  const first = deferred();
+  fireEvent.click(screen.getByText("Send"));
+
+  await open("proj_second");
+  const prompt = await write("Second");
+  expect(screen.getByTestId("extras").textContent).toBe("");
+  act(() => setFanoutTargets(prompt.dataset.draftKey!, models));
+  const second = deferred();
+  fireEvent.click(screen.getByText("proj_second"));
+  fireEvent.click(screen.getByText("Send"));
+
+  const page = { href: location.href, state: history.state };
+  onTestFinished(() => history.replaceState(page.state, "", page.href));
+  history.pushState(null, "", "/settings/appearance");
+  await second.settle({
+    results: models.map(({ providerId, model }) => ({ providerId, model, error: "No quota" })),
+  });
+  await first.fail("Machine offline");
+  const [secondToast, firstToast] = await screen.findAllByRole("alert");
+  expect(secondToast!.textContent).toContain("Opus: No quota; GPT: No quota");
+  expect(firstToast!.textContent).toContain("Machine offline");
+  expect(screen.queryByRole("dialog")).toBeNull();
+
+  fireEvent.click(within(firstToast!).getByText("Reopen"));
+  const restored = await screen.findByDisplayValue("@notes First");
+  expect(restored.dataset.model).toBe("codex/chosen");
+  expect(screen.getByText("proj_b")).toBeTruthy();
+  expect(screen.getByTestId("extras").textContent).toBe("notes,spec.pdf");
+  // The reason moves from the toast into the popup.
+  expect(within(screen.getByRole("dialog")).getByRole("alert").textContent).toBe("Machine offline");
+  expect(screen.getAllByText("Reopen")).toHaveLength(1);
+
+  // Reopening the other one keeps the first for the next open.
+  fireEvent.click(screen.getByText("Reopen"));
+  const other = await screen.findByDisplayValue("Second");
+  expect(getFanoutTargets(other.dataset.draftKey!)).toEqual(models);
+  mutate.mockResolvedValueOnce({ results: started() });
+  fireEvent.click(screen.getByText("Send"));
+  await screen.findByText("Started 2 threads");
+  await open();
+  expect(await screen.findByDisplayValue("@notes First")).toBeTruthy();
+  expect(screen.getByTestId("extras").textContent).toBe("notes,spec.pdf");
+  expect(location.pathname).toBe("/settings/appearance");
+});
+
+it("keeps the popup open for a second send and gives a failed one back beside the next prompt", async () => {
+  const open = await mount();
+  await open();
+  fireEvent.click(await screen.findByText("proj_a"));
+  const prompt = await write("Background");
+  const start = deferred();
+  fireEvent.click(screen.getByText("Send and stay open"));
+  expect(screen.getByLabelText("Prompt")).toBe(prompt);
+  expect(prompt.value).toBe("");
+  await write("Next prompt");
+  await start.fail("Machine offline");
+  expect(prompt.value).toBe("Next prompt");
+  fireEvent.click(await screen.findByText("Reopen"));
+  await screen.findByDisplayValue("Background");
+  fireEvent.click(screen.getByLabelText("Close"));
+  await open();
+  expect(await screen.findByDisplayValue("Background")).toBeTruthy();
+});
+
+it("reopens a failed send that another composer drew", async () => {
+  const open = await mount();
+  Renderer = () => null;
+  await open();
+  fireEvent.click(await screen.findByText("proj_a"));
+  await write("Another composer");
+  mutate.mockRejectedValueOnce(new Error("Machine offline"));
+  fireEvent.click(screen.getByText("Send"));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  fireEvent.click(await screen.findByText("Reopen"));
+  const restored = await screen.findByDisplayValue("Another composer");
+  expect(restored.dataset.model).toBe("codex/chosen");
+  fireEvent.click(screen.getByLabelText("Close"));
+  await open();
+  expect(await screen.findByDisplayValue("Another composer")).toBeTruthy();
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it("starts empty beside a failure toast and offers the failure once it is dismissed", async () => {
+  const open = await mount();
+  await open();
+  fireEvent.click(await screen.findByText("proj_a"));
+  await write("Not sent");
+  mutate.mockRejectedValueOnce(new Error("Machine offline"));
+  fireEvent.click(screen.getByText("Send"));
+  await screen.findByText("Reopen");
+  await open();
+  expect((await screen.findByLabelText<HTMLTextAreaElement>("Prompt")).value).toBe("");
+  fireEvent.click(screen.getByLabelText("Close"));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  fireEvent.click(screen.getByLabelText("Dismiss notification"));
+  await open();
+  expect(await screen.findByDisplayValue("Not sent")).toBeTruthy();
 });
 
 it("seeds a fresh popup with the explicit model, but preserves an unfinished draft's model", async () => {
@@ -543,6 +834,44 @@ it.each([
   expect(screen.queryByRole("dialog")).toBeNull();
 });
 
+it.each<{
+  bound: string;
+  shortcuts: Record<string, { label: string; ariaKeyshortcuts: string }>;
+  answer: { label: string; ariaKeyShortcuts: string } | null;
+}>([
+  {
+    bound: "a rebound",
+    shortcuts: { "new-thread": { label: "⌥ ⌘ J", ariaKeyshortcuts: "Alt+Meta+J" } },
+    answer: { label: "⌥ ⌘ J", ariaKeyShortcuts: "Alt+Meta+J" },
+  },
+  { bound: "an unbound", shortcuts: {}, answer: null },
+])("answers other plugins with $bound popup shortcut while mounted", async (row) => {
+  const app = await loadPluginApp(() => import("../../app"));
+  const ask = () => {
+    const detail: { shortcut?: unknown } = {};
+    window.dispatchEvent(new CustomEvent("t3-composer:new-thread-shortcut", { detail }));
+    return detail.shortcut;
+  };
+  const heard: unknown[] = [];
+  const listen = () => heard.push(ask());
+  window.addEventListener("t3-composer:new-thread-shortcut-changed", listen);
+  onTestFinished(() =>
+    window.removeEventListener("t3-composer:new-thread-shortcut-changed", listen),
+  );
+  expect(ask()).toBeUndefined();
+  const slot = renderSlot(
+    app.appOverlays.find((s) => s.id === "new-thread")!,
+    {},
+    { experimental_commandShortcuts: row.shortcuts },
+  );
+  expect(ask()).toEqual(row.answer);
+  expect(ask()).toBe(ask());
+  slot.unmount();
+  expect(ask()).toBeUndefined();
+  expect(heard).toEqual([row.answer, undefined]);
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
 it("routes the New thread command bound to Mod+N to compose at 390px", async () => {
   phone();
   const page = vi.fn();
@@ -590,112 +919,7 @@ it.each(["rotate", "supersede", "escape"])(
   },
 );
 
-it.each([
-  { outcome: "resolve", roundTrip: true },
-  { outcome: "reject", roundTrip: true },
-  { outcome: "resolve", roundTrip: false },
-  { outcome: "reject", roundTrip: false },
-])(
-  "retains the sending editor on rotation ($outcome, round trip $roundTrip)",
-  async ({ outcome, roundTrip }) => {
-    const rotate = rotatingViewport();
-    const open = await mount();
-    await open();
-    fireEvent.click(await screen.findByText("proj_a"));
-    const editor = screen.getByLabelText("Prompt");
-    const dialog = screen.getByRole("dialog");
-    function sameEditor() {
-      expect(screen.getByRole("dialog", { hidden: true })).toBe(dialog);
-      expect(screen.getByLabelText("Prompt")).toBe(editor);
-      expect(screen.getByText("proj_b")).toBeTruthy();
-    }
-    fireEvent.change(editor, { target: { value: "First draft" } });
-    let settle!: () => void;
-    mutate.mockReturnValueOnce(
-      new Promise((resolve, reject) => {
-        settle = () =>
-          outcome === "resolve"
-            ? resolve({ threadId: "thr_done" })
-            : reject(new Error("Machine offline"));
-      }),
-    );
-    fireEvent.click(screen.getByText("Send"));
-    expect(screen.queryByRole("dialog")).toBeNull();
-    expect(toPluginPanel).toHaveBeenCalledWith("starting", {
-      subPath: expect.any(String),
-    });
-    expect(screen.getByText("First draft")).toBeTruthy();
-    expect(screen.getByDisplayValue("")).toBe(editor);
-    rotate(true);
-    sameEditor();
-    expect(screen.getByLabelText("Close").hasAttribute("disabled")).toBe(true);
-    fireEvent.keyDown(editor, { key: "Escape" });
-    sameEditor();
-    if (roundTrip) {
-      rotate(false);
-      sameEditor();
-      await open();
-      sameEditor();
-      fireEvent.click(screen.getByText("Send"));
-    }
-    expect(mutate).toHaveBeenCalledOnce();
-    await act(async () => {
-      settle();
-    });
-    if (outcome === "reject") {
-      expect(screen.queryByText("Starting thread")).toBeNull();
-      expect(screen.getByRole("dialog")).toBe(dialog);
-      sameEditor();
-      expect(screen.getByRole("alert").textContent).toContain("Machine offline");
-      expect(screen.getByDisplayValue("First draft")).toBe(editor);
-      expect(toThread).not.toHaveBeenCalled();
-      rotate(false);
-      sameEditor();
-      fireEvent.change(editor, { target: { value: "Second draft" } });
-      mutate
-        .mockRejectedValueOnce(new Error("New draft rejected"))
-        .mockResolvedValueOnce({ threadId: "thr_done" });
-      fireEvent.click(screen.getByText("Send"));
-      await waitFor(() =>
-        expect(screen.getByRole("alert").textContent).toContain("New draft rejected"),
-      );
-      sameEditor();
-      expect(screen.getByDisplayValue("Second draft")).toBe(editor);
-      fireEvent.click(screen.getByText("Send"));
-    }
-    await waitFor(() => expect(toThread).toHaveBeenCalledWith("thr_done"));
-    expect(screen.queryByRole("dialog")).toBeNull();
-    rotate(false);
-    await open();
-    expect(((await screen.findByLabelText("Prompt")) as HTMLTextAreaElement).value).toBe("");
-  },
-);
-
-it("keeps the same popup across rotation through a failed send and a successful retry", async () => {
-  const rotate = rotatingViewport();
-  const open = await mount();
-  await open();
-  fireEvent.click(await screen.findByText("proj_a"));
-  const prompt = screen.getByLabelText("Prompt");
-  fireEvent.change(prompt, { target: { value: "Keep through rotation" } });
-  rotate(true);
-  expect(screen.getByDisplayValue("Keep through rotation")).toBe(prompt);
-
-  mutate
-    .mockRejectedValueOnce(new Error("Machine offline"))
-    .mockResolvedValueOnce({ threadId: "thr_done" });
-  fireEvent.click(screen.getByText("Send"));
-  expect((await screen.findByRole("alert")).textContent).toContain("Machine offline");
-  expect(screen.getByDisplayValue("Keep through rotation")).toBe(prompt);
-  expect(screen.getByText("proj_b")).toBeTruthy();
-  expect(toThread).not.toHaveBeenCalled();
-
-  fireEvent.click(screen.getByText("Send"));
-  await waitFor(() => expect(toThread).toHaveBeenCalledWith("thr_done"));
-  expect(screen.queryByRole("dialog")).toBeNull();
-});
-
-it("applies only on click, clears on manual edit and reopens on the current project", async () => {
+it("applies only on click, stays chosen through a manual edit and reopens on the current project", async () => {
   ready = false;
   const open = await mount();
   await open();
@@ -715,7 +939,7 @@ it("applies only on click, clears on manual edit and reopens on the current proj
   );
   fireEvent.click(screen.getByText("Manual"));
   expect(screen.getByText("auto/low")).toBeTruthy();
-  expect(button.getAttribute("aria-checked")).toBe("false");
+  expect(button.getAttribute("aria-checked")).toBe("true");
   fireEvent.click(button);
   await screen.findByRole("radio", { name: "Chat", checked: true });
   fireEvent.click(screen.getByRole("button", { name: "Close" }));
@@ -744,7 +968,8 @@ it.each(["high", "low", "machine", "environment"])(
       expect((await screen.findByRole("alert")).textContent).toContain(
         result === "low" ? "effort" : result,
       );
-    await screen.findByRole("radio", { name: "Code", checked: result === "high" });
+    // The project is on either way.
+    await screen.findByRole("radio", { name: "Code", checked: true });
   },
 );
 
@@ -761,7 +986,7 @@ it("submits a real effort pick and restores it after the submitted popup unmount
   fireEvent.keyDown(slider, { key: "Escape" });
   fireEvent.change(screen.getByLabelText("Prompt"), { target: { value: "Check effort" } });
   fireEvent.click(screen.getByText("Send"));
-  await waitFor(() => expect(toThread).toHaveBeenCalledWith("thr_effort"));
+  await screen.findByText("Thread started");
   expect(mutate).toHaveBeenCalledWith(
     "startThread",
     expect.objectContaining({ reasoningLevel: "high" }),
@@ -769,30 +994,6 @@ it("submits a real effort pick and restores it after the submitted popup unmount
   expect(trigger.isConnected).toBe(false);
   await open();
   await screen.findByRole("button", { name: "Effort: High" });
-});
-
-it("restores failed foreground draft after opening prior success", async () => {
-  const open = await mount();
-  await open();
-  fireEvent.click(await screen.findByText("proj_a"));
-  const editor = await screen.findByLabelText("Prompt");
-  fireEvent.change(editor, { target: { value: "First draft" } });
-  let fail!: () => void;
-  mutate.mockReturnValueOnce(
-    new Promise((_, reject) => {
-      fail = () => reject(new Error("Machine offline"));
-    }),
-  );
-  act(() => {
-    pushDispatchToast({ kind: "single-success", threadId: "thr_prior" });
-  });
-  const prior = await screen.findByText("Open");
-  fireEvent.click(screen.getByText("Send"));
-  expect(screen.getByText("Starting thread")).toBeTruthy();
-  fireEvent.click(prior);
-  await act(async () => fail());
-  expect(screen.queryByText(/Machine offline/)).toBeTruthy();
-  expect(screen.getByDisplayValue("First draft")).toBeTruthy();
 });
 
 it("remembers the fallback picker selection after it replaces the popup default", async () => {
@@ -812,248 +1013,7 @@ it("remembers the fallback picker selection after it replaces the popup default"
   );
 });
 
-it("keeps pending content until uncached thread navigation commits", async () => {
-  const open = await mount();
-  await open();
-  fireEvent.click(await screen.findByText("proj_a"));
-  const editor = await screen.findByLabelText("Prompt");
-  fireEvent.change(editor, { target: { value: "Preview until bootstrap" } });
-  let succeed!: () => void;
-  mutate.mockReturnValueOnce(
-    new Promise((resolve) => {
-      succeed = () => resolve({ threadId: "thr_cold" });
-    }),
-  );
-  // toThread returns void; the pending route remains mounted until the host finishes lookup.
-  fireEvent.click(screen.getByText("Send"));
-  expect(screen.getByText("Preview until bootstrap")).toBeTruthy();
-  await act(async () => succeed());
-  expect(toThread).toHaveBeenCalledWith("thr_cold");
-  expect(screen.queryByRole("button", { name: "New thread" })).toBeNull();
-  expect(screen.getByText("Preview until bootstrap")).toBeTruthy();
-});
-
-it("keeps the previous history entry when a cached thread opens synchronously", async () => {
-  const open = await mount();
-  const original = { href: location.href, state: history.state };
-  const state = { idx: 7, key: "prior" };
-  history.replaceState(state, "", "/projects/proj_a/threads/thr_prior?pane=2#msg");
-  const before = location.href;
-  const app = await loadPluginApp(() => import("../../app"));
-  const Panel = app.navPanels.find((p) => p.path === "starting")!.component;
-  let unmount: () => void;
-  toPluginPanel.mockImplementationOnce(
-    (path: string, { subPath, replace }: { subPath: string; replace: boolean }) => {
-      expect(replace).toBeFalsy();
-      history.replaceState(
-        { key: "temporary" },
-        "",
-        "/plugins/t3-composer/" + path + "/" + subPath,
-      );
-      unmount = render(<Panel subPath={subPath} />).unmount;
-    },
-  );
-  const prior = vi.fn();
-  toThread.mockImplementationOnce(() => {
-    prior(location.href, history.state);
-    unmount();
-  });
-  try {
-    await open();
-    fireEvent.click(await screen.findByText("proj_a"));
-    fireEvent.change(screen.getByLabelText("Prompt"), { target: { value: "Cached preview" } });
-    mutate.mockResolvedValueOnce({ threadId: "thr_cached" });
-    fireEvent.click(screen.getByText("Send"));
-    await waitFor(() => expect(prior).toHaveBeenCalledWith(before, state));
-    expect(screen.queryByText("Cached preview")).toBeNull();
-    expect(screen.queryByText("Starting thread")).toBeNull();
-  } finally {
-    history.replaceState(original.state, "", original.href);
-  }
-});
-
-it.each([
-  ["/", "Escape"],
-  ["/", "Close"],
-  ["/projects/proj_a/threads/thr_prior?pane=2#msg", "Escape"],
-  ["/projects/proj_a/threads/thr_prior?pane=2#msg", "Close"],
-] as const)(
-  "restores the rendered route at %s and preserves the draft after rejection and %s",
-  async (path, dismiss) => {
-    const open = await mount();
-    const original = { href: location.href, state: history.state };
-    const state = { idx: 7, key: "origin" };
-    history.replaceState(state, "", path);
-    const before = location.href;
-    const app = await loadPluginApp(() => import("../../app"));
-    const Panel = app.navPanels.find((p) => p.path === "starting")!.component;
-    const restored = vi.fn();
-    const route = () => {
-      restored(location.href, history.state);
-      panel?.unmount();
-    };
-    let panel: ReturnType<typeof render> | undefined;
-    window.addEventListener("popstate", route);
-    toPluginPanel.mockImplementationOnce((path, { subPath }) => {
-      history.pushState(
-        { idx: 8, key: "temporary" },
-        "",
-        "/plugins/t3-composer/" + path + "/" + subPath,
-      );
-      panel = render(<Panel subPath={subPath} />);
-    });
-    try {
-      await open();
-      fireEvent.click(await screen.findByText("proj_a"));
-      fireEvent.change(screen.getByLabelText("Prompt"), { target: { value: "Failed preview" } });
-      mutate.mockRejectedValueOnce(new Error("Machine offline"));
-      fireEvent.click(screen.getByText("Send"));
-      await screen.findByText(/Machine offline/);
-      expect(screen.getByDisplayValue("Failed preview")).toBeTruthy();
-      if (dismiss === "Close") fireEvent.click(screen.getByLabelText("Close"));
-      else fireEvent.keyDown(screen.getByLabelText("Prompt"), { key: "Escape" });
-      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-      await waitFor(() => expect(restored).toHaveBeenCalledWith(before, state));
-      expect(location.href).toBe(before);
-      expect(screen.queryByRole("button", { name: "New thread" })).toBeNull();
-      await open();
-      expect(await screen.findByDisplayValue("Failed preview")).toBeTruthy();
-    } finally {
-      window.removeEventListener("popstate", route);
-      history.replaceState(original.state, "", original.href);
-    }
-  },
-);
-
-// Resolve on the first real destination, after any intermediate preview.
-// This catches an extra skip even when both ends have the same pathname.
-function destination() {
-  return new Promise<number>((resolve) => {
-    function visited() {
-      if (history.state?.t3Preview) return;
-      window.removeEventListener("popstate", visited);
-      resolve(history.state.idx);
-    }
-    window.addEventListener("popstate", visited);
-  });
-}
-async function traverse(delta: number, expected: number) {
-  const landed = destination();
-  history.go(delta);
-  expect(await landed).toBe(expected);
-  expect(location.pathname).not.toContain("/starting/");
-}
-
-async function dismissFailure(
-  rollback: Promise<number> | null,
-  outcome: string,
-  stayed: boolean,
-  expectedPath: string,
-) {
-  if (rollback) expect(await rollback).toBe(1);
-  expect(screen.getByDisplayValue("History draft")).toBeTruthy();
-  if (outcome === "Escape") fireEvent.keyDown(screen.getByLabelText("Prompt"), { key: "Escape" });
-  else fireEvent.click(screen.getByLabelText("Close"));
-  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-  expect(history.state.idx).toBe(stayed ? 1 : 3);
-  expect(location.pathname).toBe(expectedPath);
-}
-
-// Physical slots: 0 before, 1 origin, 2 preview, 3 side trip or new thread,
-// 4 new thread after a side trip. Check both jumps over and jumps onto 2.
-async function checkTraversal(success: boolean, stayed: boolean) {
-  if (success && !stayed) await traverse(-1, 3);
-  if (success || !stayed) await traverse(-1, 1);
-  await traverse(-1, 0);
-  await traverse(1, 1);
-  if (!success && stayed) {
-    await traverse(1, 1);
-    await traverse(-1, 0);
-    await traverse(2, 1);
-    return;
-  }
-  await traverse(1, 3);
-  await traverse(-2, 1);
-  await traverse(1, 3);
-  await traverse(-2, 1);
-  await traverse(2, 3);
-  if (success && !stayed) {
-    await traverse(1, 4);
-    await traverse(-2, 1);
-    await traverse(1, 3);
-  }
-}
-const paths = ["/", "/threads/a"];
-// Alternate growing and capped history on browsers without the Navigation API.
-function simulateHistoryLength(origin: string) {
-  if (origin !== "/threads/a") return;
-  const capped = vi.spyOn(history, "length", "get").mockReturnValue(50);
-  onTestFinished(() => capped.mockRestore());
-}
-const scenarios = paths.flatMap((origin) =>
-  ["stay", "/threads/b", "/"].flatMap((side) =>
-    ["cached", "cold", "Escape", "Close"].map((outcome) => ({ origin, side, outcome })),
-  ),
-);
-it.each(scenarios)(
-  "preview history from $origin via $side on $outcome",
-  async ({ origin, side, outcome }) => {
-    const open = await mount();
-    const original = { href: location.href, state: history.state };
-    history.replaceState({ idx: 0 }, "", "/before");
-    history.pushState({ idx: 1 }, "", origin);
-    const app = await loadPluginApp(() => import("../../app"));
-    const Panel = app.navPanels.find((p) => p.path === "starting")!.component;
-    let panel: ReturnType<typeof render>;
-    toPluginPanel.mockImplementationOnce((path, { subPath }) => {
-      history.pushState({ idx: 2 }, "", "/plugins/t3-composer/" + path + "/" + subPath);
-      panel = render(<Panel subPath={subPath} />);
-    });
-    const stayed = side === "stay";
-    const success = outcome === "cached" || outcome === "cold";
-    simulateHistoryLength(origin);
-    const last = stayed ? 3 : 4;
-    function land() {
-      history.pushState({ idx: last }, "", "/threads/new");
-      if (stayed) panel.unmount();
-    }
-    try {
-      await open();
-      fireEvent.click(await screen.findByText("proj_a"));
-      fireEvent.change(screen.getByLabelText("Prompt"), { target: { value: "History draft" } });
-      let settle!: () => void;
-      mutate.mockReturnValueOnce(
-        new Promise((resolve, reject) => {
-          settle = () =>
-            success ? resolve({ threadId: "thr_new" }) : reject(new Error("offline"));
-        }),
-      );
-      fireEvent.click(screen.getByText("Send"));
-      expect(history.state.t3Preview).toBeTruthy();
-      if (!stayed) {
-        history.pushState({ idx: 3 }, "", side);
-        panel!.unmount();
-      }
-      if (outcome === "cached") toThread.mockImplementationOnce(land);
-      const rollback = stayed && !success ? destination() : null;
-      await act(async () => settle());
-      if (success) {
-        expect(toThread).toHaveBeenCalledWith("thr_new");
-        if (outcome === "cold") {
-          if (stayed) expect(screen.getByText("History draft")).toBeTruthy();
-          land();
-        }
-      } else {
-        await dismissFailure(rollback, outcome, stayed, stayed ? origin : side);
-      }
-      await checkTraversal(success, stayed);
-    } finally {
-      history.replaceState(original.state, "", original.href);
-    }
-  },
-);
-
-it("keeps a phone preset checked across drawer opens and clears it on a manual edit", async () => {
+it("keeps a phone preset checked across drawer opens and a manual edit", async () => {
   phone();
   withPicker = true;
   await mount();
@@ -1068,7 +1028,7 @@ it("keeps a phone preset checked across drawer opens and clears it on a manual e
   await screen.findByRole("radio", { name: "Chat", checked: true });
   expect(screen.getByText("full/high")).toBeTruthy();
   fireEvent.click(screen.getByText("Manual"));
-  expect(screen.queryByRole("radio", { checked: true })).toBeNull();
+  expect(screen.getByRole("radio", { name: "Chat", checked: true })).toBeTruthy();
 });
 it("leaves the desktop page without a preset trigger", async () => {
   await mount();
@@ -1129,15 +1089,20 @@ for (const dismissal of ["backdrop", "swipe", "rotate", "Escape"]) {
       }
       if (dismissal === "rotate") rotate(true);
       expect(screen.getByTestId("editor-mount")).toBe(prompt);
-      expect(screen.getByText("full/high")).toBeTruthy();
+      // A preset that can't be applied leaves what was on.
+      expect(!!screen.queryByText("full/high")).toBe(result === "success");
       if (result === "partial") {
         fireEvent.click(screen.getByRole("button", { name: "Dismiss preset error" }));
         expect(screen.queryByRole("alert")).toBeNull();
       }
       fireEvent.click(
-        screen.getByRole("button", { name: result === "partial" ? "Preset" : "Preset: Chat" }),
+        screen.getByRole("button", {
+          name: result === "partial" ? "Preset: Code" : "Preset: Chat",
+        }),
       );
-      expect(await screen.findByRole("radio", { name: "Code", checked: false })).toBeTruthy();
+      expect(
+        await screen.findByRole("radio", { name: "Code", checked: result === "partial" }),
+      ).toBeTruthy();
       expect(
         screen.getByRole("radio", { name: "Chat", checked: result === "success" }),
       ).toBeTruthy();

@@ -55,14 +55,19 @@ export async function applyMachine(
   if (!providerId) {
     return { applied: null, error: `This project has no environment on ${machine.name}.` };
   }
-  const { applied, error } = await applySelection(
-    composer,
-    placementSelection(machine.id, providerId),
-  );
+  return applyPlacement(composer, machine.id, providerId);
+}
+
+/** Applies an environment on a machine. It landed only if both of them did. Never rejects. */
+export async function applyPlacement(
+  composer: Pick<PluginComposerApi, "setSelection">,
+  hostId: string,
+  providerId: string,
+): Promise<Outcome> {
+  const { applied, error } = await applySelection(composer, placementSelection(hostId, providerId));
   if (error || !applied) return { applied, error };
-  // As the machine sheet does: the pick landed only if both the machine and its environment did.
   const landed = placementOf(applied.environment);
-  if (landed.hostId !== machine.id) return { applied, error: "BB kept the current machine." };
+  if (landed.hostId !== hostId) return { applied, error: "BB kept the current machine." };
   if (landed.providerId !== providerId) {
     return { applied, error: "BB kept the current environment." };
   }
