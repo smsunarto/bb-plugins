@@ -537,7 +537,7 @@ export function useScopePinned(scope: string): boolean {
   });
 }
 
-/** The Changes list's scope: one list draws at a time, in the sidebar or on the phone page. */
+/** The Changes list's scope: the nav draws it, in the sidebar or a phone's drawer. */
 export const CHANGES_LIST_SCOPE = "changes-list";
 /**
  * The review a scope belongs to: the thread whose side panel shows it, or the
