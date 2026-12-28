@@ -187,6 +187,9 @@ function buildTargetSpawnRequest(
       providerId: "explicit",
       model: "explicit",
       reasoningLevel: "explicit",
+      // workaround:t3-composer/popup-permission-mode begin
+      permissionMode: "explicit",
+      // workaround:t3-composer/popup-permission-mode end
     },
     visibility: "visible",
   };

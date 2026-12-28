@@ -2,7 +2,15 @@ import { expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { probe, readRegistry, scanMarkers, stripBlocks, type Workaround } from "./workarounds.ts";
+import {
+  assetText,
+  findBb,
+  probe,
+  readRegistry,
+  scanMarkers,
+  stripBlocks,
+  type Workaround,
+} from "./workarounds.ts";
 
 const root = resolve(import.meta.dir, "..");
 const files = execFileSync("git", ["ls-files", "--cached", "--others", "--exclude-standard"], {
@@ -48,3 +56,29 @@ test("a probe reports fixed only on a positive sign of the fix", () => {
   expect(probe(entry, "oldBug")).toBe("needed");
   expect(probe(entry, "renamed by the minifier")).toBe("unknown");
 });
+
+/** The installed bb's web bundle, or null where no bb is installed, as in CI. */
+function installedAssets(): string | null {
+  try {
+    return assetText(findBb());
+  } catch {
+    return null;
+  }
+}
+const assets = installedAssets();
+const mcpFold = workarounds.find(({ id }) => id === "kitchen-sink/mcp-connections-closed");
+
+// Its content script goes quiet when bb's markup changes, so nothing else would notice.
+// After a bb upgrade fails this, follow the entry's `verify` step.
+test.skipIf(assets === null || mcpFold === undefined)(
+  "the installed bb still draws what the MCP connections fold presses",
+  () => {
+    expect(probe(mcpFold!, assets!)).toBe("needed");
+    for (const part of [
+      '"data-thread-context-card":``,hidden:',
+      '"aria-expanded":!',
+      "(`h3`,{className:",
+    ])
+      expect(probe(mcpFold!, assets!.replaceAll(part, "changed"))).toBe("unknown");
+  },
+);
