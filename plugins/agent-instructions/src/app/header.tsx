@@ -8,6 +8,7 @@ import {
   DropdownMenuTrigger,
 } from "@bb-plugins/ui/dropdown-menu";
 import { useIsCompactViewport } from "@bb-plugins/ui/hooks/use-compact-viewport";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { Switch } from "@bb-plugins/ui/switch";
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
 import { useQueryClient } from "@tanstack/react-query";
@@ -47,17 +48,20 @@ const PLUGINS = queryKey("plugins");
 const SERVERS = queryKey("mcpServers");
 
 /**
- * Data a page already loaded, read from the cache. It adds no query observer, so naming a page
- * never fetches.
+ * Data a page already loaded, read from the cache, or null when that read failed. It adds no
+ * query observer, so naming a page never fetches.
  */
-function useCached<T>(client: QueryClient, key: QueryKey): T | undefined {
+function useCached<T>(client: QueryClient, key: QueryKey): T | null | undefined {
   const onChange = useCallback(
     (notify: () => void) => client.getQueryCache().subscribe(notify),
     [client],
   );
   return useSyncExternalStore(
     onChange,
-    useCallback(() => client.getQueryData<T>(key), [client, key]),
+    useCallback(() => {
+      const state = client.getQueryState<T>(key);
+      return state?.data ?? (state?.status === "error" ? null : undefined);
+    }, [client, key]),
   );
 }
 
@@ -67,17 +71,24 @@ export function useTrail(route: Route): Crumb[] {
   const sources = useCached<DocumentMetadata>(queryClient, SOURCES);
   const plugins = useCached<{ plugins: Plugin[] }>(queryClient, PLUGINS);
   const servers = useCached<{ servers: McpServer[] }>(queryClient, SERVERS);
+  /** A name from its list, by the rule `Names` sets. */
+  const nameIn = (list: readonly { id: string; name: string }[] | null | undefined, id: string) =>
+    list && (list.find((entry) => entry.id === id)?.name ?? null);
   return trailOf(route, {
-    doc: (id) =>
-      catalog === undefined || catalog.docs.length === 1
-        ? undefined
-        : catalog.docs.find((doc) => doc.id === id)?.name,
-    rule: (id) => rules?.rules.find((rule) => rule.id === id)?.name,
-    project: (id) => sources?.projects.find((project) => project.id === id)?.name,
-    plugin: (id) => plugins?.plugins.find((plugin) => plugin.id === id)?.name,
-    mcp: (id) => servers?.servers.find((server) => server.id === id)?.name,
+    doc: (id) => (catalog?.docs.length === 1 ? null : nameIn(catalog && catalog.docs, id)),
+    rule: (id) => nameIn(rules && rules.rules, id),
+    project: (id) => nameIn(sources && sources.projects, id),
+    plugin: (id) => nameIn(plugins && plugins.plugins, id),
+    mcp: (id) => nameIn(servers && servers.servers, id),
   });
 }
+
+/** An item's place in the title bar while its name loads. */
+const LoadingName = () => (
+  <span aria-busy="true" aria-label="Loading">
+    <Skeleton className="h-4 w-24" />
+  </span>
+);
 
 const skillOf = (route: Route): string | undefined =>
   route.page === "skill"
@@ -105,9 +116,13 @@ export function HeaderTitle({ route }: { route: Route }) {
         >
           <Icon name="ChevronLeft" className="size-5" aria-hidden />
         </PageLink>
-        <span className="truncate text-base font-semibold" title={short}>
-          {short}
-        </span>
+        {short === undefined ? (
+          <LoadingName />
+        ) : (
+          <span className="truncate text-base font-semibold" title={short}>
+            {short}
+          </span>
+        )}
       </span>
     );
   return (
@@ -128,7 +143,9 @@ export function HeaderTitle({ route }: { route: Route }) {
               /
             </span>
           )}
-          {crumb === last ? (
+          {crumb.label === undefined ? (
+            <LoadingName />
+          ) : crumb === last ? (
             <span
               className="min-w-0 truncate font-semibold"
               title={crumb.label}

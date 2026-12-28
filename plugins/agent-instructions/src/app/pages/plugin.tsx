@@ -11,9 +11,9 @@ import {
   Column,
   Failed,
   Heading,
-  Nothing,
+  ItemSkeleton,
+  Missing,
   PageLink,
-  TextSkeleton,
   TOUCH,
 } from "../page.tsx";
 import { noteTool, subPathOf, toolFiles, type Route } from "../routes.ts";
@@ -28,31 +28,21 @@ const LOOK_AGAIN_MS = 15_000;
 export function PluginPage({ route }: { route: Extract<Route, { page: "tool" | "plugin-file" }> }) {
   const plugins = usePlugins();
   const plugin = plugins.data?.plugins.find(({ id }) => id === route.pluginId);
-  if (plugins.data === undefined)
-    return (
-      <Column>
-        {plugins.isError ? (
-          <Failed error={plugins.error.message} retry={() => void plugins.refetch()} />
-        ) : (
-          <TextSkeleton />
-        )}
-      </Column>
-    );
-  if (plugin === undefined) return <Nothing>This plugin is not installed.</Nothing>;
+  if (plugin === undefined) return <Missing list={plugins}>This plugin is not installed.</Missing>;
   const tool = route.page === "tool" ? route.tool : noteTool(route.path);
   const path = route.page === "tool" ? toolFiles(route.tool).description : route.path;
   const found = plugin.files.some((file) => file.path === path);
   if (!found && route.page === "plugin-file")
-    return <Nothing>{`${plugin.name} no longer has this file.`}</Nothing>;
+    return <Missing list={plugins}>{`${plugin.name} no longer has this file.`}</Missing>;
+  if (!found && plugin.tools.find(({ name }) => name === tool)?.live == null)
+    return <Missing list={plugins}>{`${plugin.name} has no description for ${tool}.`}</Missing>;
   if (!found) return <ToolInCode plugin={plugin} tool={tool!} />;
   return <PluginFile key={path} plugin={plugin} path={path} tool={tool} />;
 }
 
 /** A tool whose description is written in the plugin's code, so there is no file to edit. */
 function ToolInCode({ plugin, tool }: { plugin: Plugin; tool: string }) {
-  const live = plugin.tools.find(({ name }) => name === tool)?.live;
-  if (live === undefined || live === null)
-    return <Nothing>{`${plugin.name} has no description for ${tool}.`}</Nothing>;
+  const live = plugin.tools.find(({ name }) => name === tool)?.live ?? "";
   return (
     <Column>
       <ToolHead plugin={plugin} tool={tool} note={false} />
@@ -164,14 +154,12 @@ function PluginFile({ plugin, path, tool }: { plugin: Plugin; path: string; tool
     await client.invalidateQueries({ queryKey: queryKey("plugins") });
   };
   if (value === undefined || data === undefined)
-    return (
+    return file.isError ? (
       <Column>
-        {file.isError ? (
-          <Failed error={file.error.message} retry={() => void file.refetch()} />
-        ) : (
-          <TextSkeleton />
-        )}
+        <Failed error={file.error.message} retry={() => void file.refetch()} />
       </Column>
+    ) : (
+      <ItemSkeleton />
     );
   const readOnly = plugin.readOnly;
   const lost = lostFrom(value);

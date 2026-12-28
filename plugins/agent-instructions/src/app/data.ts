@@ -5,7 +5,7 @@ import type { CatalogListing } from "../catalog/contract.ts";
 import type { LocalServer, McpHealth, McpServer } from "../mcp/contract.ts";
 import { modelFamilies } from "../shared/model-families.ts";
 import type { RulesState } from "../shared/rules.ts";
-import type { Target } from "../shared/targets.ts";
+import type { Target, Targets } from "../shared/targets.ts";
 import { queryKey, useAgentInstructionsRpc, useRpcMutation, useRpcQuery } from "./rpc.ts";
 
 const MINUTE = 60_000;
@@ -41,11 +41,23 @@ export function useModels(providers: readonly Target[]) {
   });
 }
 
+/** Names for ids: undefined while they load. If that fails there are none, and an id stands in. */
+export function useTargetNames(): Targets | undefined {
+  const { data, isError } = useTargets();
+  return data ?? (isError ? NO_NAMES : undefined);
+}
+const NO_NAMES: Targets = { hosts: [], providers: [], projects: [] };
+
 export type McpState = {
   loading: boolean;
   unavailable: string | null;
+  /** Reads bb's servers again, when that is what failed. */
+  retry: (() => void) | null;
   servers: McpServer[];
-  health: ReadonlyMap<string, McpHealth>;
+  /** Null when bb could not check that server. */
+  health: ReadonlyMap<string, McpHealth | null>;
+  /** Looking for servers in the agents' own settings. */
+  scan: { pending: boolean; error: string | null; retry: () => void };
   /** Copies in agents' own settings that bb already has, by bb's slug. */
   copies: ReadonlyMap<string, LocalServer[]>;
   /** Servers only in agents' settings, one entry per server. */
@@ -106,14 +118,15 @@ export function useMcp(): McpState {
       })),
     combine: (results) =>
       new Map(
-        results.flatMap(({ data }, index) => {
+        results.flatMap(({ data, isError }, index) => {
           const server = list.filter(({ enabled }) => enabled)[index];
-          return data === undefined || server === undefined ? [] : [[server.id, data] as const];
+          const known = data ?? (isError ? null : undefined);
+          return known === undefined || server === undefined ? [] : [[server.id, known] as const];
         }),
       ),
   });
   const available = servers.data !== undefined && servers.data.unavailable === null;
-  const found = useQueries({
+  const scans = useQueries({
     queries: (machines.data ?? [])
       .filter(({ connected }) => connected && available)
       .map(({ id }) => ({
@@ -122,8 +135,17 @@ export function useMcp(): McpState {
         staleTime: MINUTE,
         retry: false,
       })),
-    combine: (results) => results.flatMap(({ data }) => data?.found ?? []),
+    combine: (results) => ({
+      found: results.flatMap(({ data }) => data?.found ?? []),
+      pending: results.some(({ isPending }) => isPending),
+      error: results.find(({ isLoadingError }) => isLoadingError)?.error?.message ?? null,
+    }),
   });
+  const client = useQueryClient();
+  const pending = servers.isPending || (available && (machines.isPending || scans.pending));
+  const error = (machines.isLoadingError ? machines.error.message : null) ?? scans.error;
+  const { found } = scans;
+  const { refetch } = servers;
   return useMemo(() => {
     const copies = new Map<string, LocalServer[]>();
     for (const server of found)
@@ -131,14 +153,37 @@ export function useMcp(): McpState {
         copies.set(server.connection, [...(copies.get(server.connection) ?? []), server]);
     return {
       loading: servers.isPending,
-      unavailable: servers.data?.unavailable ?? servers.error?.message ?? null,
+      // A refresh that failed leaves the servers already listed.
+      unavailable:
+        servers.data === undefined ? (servers.error?.message ?? null) : servers.data.unavailable,
+      retry: servers.data === undefined && servers.isError ? () => void refetch() : null,
       servers: list,
       health,
+      scan: { pending, error, retry: () => void retryFailed(client, ["mcpMachines", "mcpScan"]) },
       copies,
       movable: groupServers(found),
     };
-  }, [found, health, list, servers.data, servers.error, servers.isPending]);
+  }, [
+    client,
+    error,
+    found,
+    health,
+    list,
+    pending,
+    refetch,
+    servers.data,
+    servers.error,
+    servers.isError,
+    servers.isPending,
+  ]);
 }
+
+/** Reads again only what failed, so the rest stays as it is. */
+export const retryFailed = (client: QueryClient, methods: readonly string[]) =>
+  client.refetchQueries({
+    predicate: ({ queryKey: [method], state }) =>
+      state.status === "error" && methods.includes(String(method)),
+  });
 
 /** Reads the agents' settings again as a page about them opens, behind what it already shows. */
 export function useFreshScan(): void {

@@ -1,5 +1,6 @@
 import { beforeEach, expect, test } from "bun:test";
 import { installDom } from "@bb-plugins/testing";
+import { failedRead, mountUnanswered } from "@bb-plugins/testing/unanswered";
 import { experimental_PluginRpcRefusal } from "@get-bb/plugin-sdk";
 import type { CatalogListing } from "../catalog/contract.ts";
 import type { LocalServer, McpServer } from "../mcp/contract.ts";
@@ -13,6 +14,7 @@ installDom();
 const { loadPluginApp, renderSlot } = await import("@get-bb/plugin-sdk/testing/app");
 const { act, cleanup, fireEvent, waitFor, within } = await import("@testing-library/react");
 const { queryClient } = await import("./query.ts");
+const { issuesOf } = await import("./attention.ts");
 const { resetDraftsForTest } = await import("./drafts.ts");
 const { setSourceMode } = await import("./text.tsx");
 
@@ -185,6 +187,7 @@ const editor = (slot: { findByRole: (role: string, by: object) => Promise<HTMLEl
 beforeEach(() => {
   cleanup();
   queryClient.clear();
+  queryClient.setDefaultOptions({ queries: { retry: 1 } });
   resetDraftsForTest();
   setSourceMode(true);
 });
@@ -426,4 +429,368 @@ test("a plugin prompt can't be saved without the placeholders its code fills", a
   fireEvent.click(slot.getByRole("button", { name: "Put it back" }));
   expect(slot.getByRole("button", { name: "Save" })).toHaveProperty("disabled", false);
   expect(calls("save")).toEqual([]);
+});
+
+const forever = () => new Promise<never>(() => {});
+const refuse = () => Promise.reject(new Error("Out of reach."));
+const shimmers = (slot: { container: Element }) =>
+  slot.container.querySelectorAll(".animate-pulse").length;
+const absent = (found: Element | null) => expect(found === null).toBe(true);
+const settled = () => act(() => new Promise((resolve) => setTimeout(resolve, 30)));
+/** Reads fail at once here, instead of after the app's one retry. */
+const failFast = () => queryClient.setDefaultOptions({ queries: { retry: false } });
+/** A read left in the cache by an earlier visit, long enough ago to be read again. */
+const visited = (key: readonly unknown[], data: unknown) =>
+  queryClient.setQueryData(key, data, { updatedAt: Date.now() - 600_000 });
+
+const SHOP = {
+  id: "src_desk",
+  hostId: HOST,
+  rootPath: "/home/me/git/shop",
+  hostName: "Desk",
+  connected: true,
+  isDefault: true,
+};
+const projects = { projects: [{ id: "proj_shop", name: "shop", sources: [SHOP] }] };
+const files = {
+  files: ["AGENTS.md"],
+  missing: [] as string[],
+  warnings: [] as string[],
+  truncated: false,
+};
+const project = {
+  documentSources: async () => projects,
+  documentFiles: async () => files,
+  mergeState: async () => ({ lines: 0, thread: null }),
+};
+
+const PAGES = [
+  "preview",
+  "docs/shared",
+  "rules",
+  "rules/release",
+  "skills",
+  "skills/changelog/SKILL.md",
+  "projects/proj_shop",
+  "projects/proj_shop/src_desk/AGENTS.md",
+  `projects/at/${HOST}/${encodeURIComponent(SHOP.rootPath)}`,
+  "plugins/mentions/file/instructions/note.md",
+  "plugins/mentions/tool/mention",
+  "duplicates",
+  "deleted",
+  "attention",
+  "mcp/move",
+  "mcp/con_docs",
+];
+
+test("no page claims anything before its data arrives", async () => {
+  const panel = (await loaded).navPanels[0]!;
+  // The pages in the second chunk show its fallback only the first time.
+  await import("./pages/late.tsx");
+  for (const subPath of PAGES) {
+    queryClient.clear();
+    const slot = await mountUnanswered(renderSlot, panel, { subPath });
+    if (shimmers(slot) === 0) throw new Error(`${subPath} draws nothing while it loads.`);
+    slot.unmount();
+  }
+});
+
+test("the sidebar and the title claim nothing before their data arrives", async () => {
+  const panel = (await loaded).navPanels[0]!;
+  const part = (component: unknown, subPath: string) => {
+    queryClient.clear();
+    return mountUnanswered(renderSlot, { ...panel, component } as object, { subPath });
+  };
+  expect(shimmers(await part(panel.experimental_sidebar, "attention"))).toBeGreaterThan(3);
+  for (const [subPath, known] of [
+    ["rules/release", "Rules"],
+    ["projects/proj_shop", "Projects"],
+    ["plugins/mentions/file/instructions/note.md", "Plugins"],
+    ["mcp/con_docs", "MCP"],
+    ["docs/shared", ""],
+  ] as const) {
+    const title = await part(panel.experimental_headerTitle, subPath);
+    expect(shimmers(title)).toBe(1);
+    expect(title.container.textContent).toContain(known);
+    expect(title.container.textContent).not.toMatch(
+      /Untitled|Project(?!s)|mentions|MCP server|Global|proj_shop/,
+    );
+    title.unmount();
+  }
+});
+
+test("the window's title ends at what is known, and a rule without a name says so once read", async () => {
+  const panel = (await loaded).navPanels[0]!;
+  const Named = ({ subPath }: { subPath: string }) => (
+    <p>
+      {
+        (
+          panel as never as { experimental_usePageTitle: (props: object) => { title: string } }
+        ).experimental_usePageTitle({ subPath }).title
+      }
+    </p>
+  );
+  const slot = renderSlot({ ...panel, component: Named } as never, { subPath: "rules/x" }, {});
+  expect(slot.container.textContent).toBe("Rules");
+  act(() => void queryClient.setQueryData(["rules"], { revision: 1, rules: [rule("x", "")] }));
+  await waitFor(() => expect(slot.container.textContent).toBe("Untitled rule"));
+});
+
+test("an item missing from an old list is looked for again before it is called gone", async () => {
+  failFast();
+  const old = world();
+  const seed = () => {
+    visited(["rules"], { revision: 1, rules: [] });
+    visited(["catalog"], { ...old.catalog, docs: [], skills: [] });
+    visited(["documentSources"], { projects: [] });
+    visited(["plugins"], { plugins: [] });
+    visited(["mcpServers"], { unavailable: null, servers: [] });
+  };
+  const lists = ["rules", "catalog", "documentSources", "plugins", "mcpServers"];
+  const every = (read: unknown) => Object.fromEntries(lists.map((method) => [method, read]));
+  const GONE = /deleted|no longer|not installed|No project in bb/;
+  for (const subPath of PAGES.filter((page) => /\/./.test(page) && page !== "mcp/move")) {
+    queryClient.clear();
+    seed();
+    const waiting = await open(subPath, old, { catalogFile: forever, ...every(forever) });
+    await settled();
+    absent(waiting.slot.queryByText(GONE));
+    expect(shimmers(waiting.slot)).toBeGreaterThan(0);
+    waiting.slot.unmount();
+
+    queryClient.clear();
+    seed();
+    const { read, retry } = failedRead();
+    const failed = await open(subPath, old, { catalogFile: forever, ...every(read) });
+    await retry(failed.slot.container, "Try again");
+    absent(failed.slot.queryByText(GONE));
+    expect(shimmers(failed.slot)).toBeGreaterThan(0);
+    failed.slot.unmount();
+  }
+  queryClient.clear();
+  const gone = await open("rules/nobody");
+  await gone.slot.findByText(/This rule was deleted/);
+});
+
+test("a failed refresh keeps the rules, a rule, a prompt and the plugin list", async () => {
+  failFast();
+  for (const [subPath, shown, method] of [
+    ["rules", () => /Release checks/, "rules"],
+    ["rules/release", () => "What it says", "rules"],
+    ["plugins/mentions/file/instructions/note.md", () => "note.md", "file"],
+    ["plugins/mentions/file/instructions/note.md", () => "note.md", "plugins"],
+  ] as const) {
+    queryClient.clear();
+    let fail = false;
+    const state = world();
+    const answer = (handlers(state) as unknown as Record<string, () => unknown>)[method]!;
+    const { slot } = await open(subPath, state, { [method]: () => (fail ? refuse() : answer()) });
+    await slot.findAllByLabelText(shown());
+    fail = true;
+    await act(() => queryClient.refetchQueries({ queryKey: [method] }));
+    await settled();
+    expect(slot.getAllByLabelText(shown()).length).toBeGreaterThan(0);
+    absent(slot.queryByText("Out of reach."));
+    slot.unmount();
+  }
+});
+
+test("a rule's readers shimmer until bb names them, and fall back to ids if it cannot", async () => {
+  failFast();
+  const state = world();
+  state.rules.rules = [
+    rule("release", "Release checks", {
+      when: { hosts: [HOST], providers: ["codex"], models: [], projects: ["proj_shop"] },
+    }),
+  ];
+  for (const subPath of ["rules", "rules/release"]) {
+    queryClient.clear();
+    const waiting = await open(subPath, state, { targets: forever });
+    await waiting.slot.findAllByLabelText(subPath === "rules" ? /Release checks/ : "Name");
+    expect(shimmers(waiting.slot)).toBeGreaterThan(0);
+    expect(waiting.slot.container.innerHTML).not.toMatch(/>host_desk<|>proj_shop<|Unknown/);
+    waiting.slot.unmount();
+    queryClient.clear();
+    const failed = await open(subPath, state, { targets: refuse });
+    await waitFor(() => expect(failed.slot.container.textContent).toContain(HOST));
+    expect(shimmers(failed.slot)).toBe(0);
+    expect(failed.slot.container.innerHTML).not.toContain("Unknown");
+    failed.slot.unmount();
+  }
+});
+
+test("a server's project, places and answer shimmer until they are known", async () => {
+  failFast();
+  const state = world();
+  state.servers = [{ ...server("con_docs", "Docs"), projectId: "proj_shop" }];
+  state.found = [local("docs", { connection: "docs" })];
+  const { slot } = await open("mcp/con_docs", state, {
+    targets: forever,
+    documentSources: forever,
+    mcpHealth: forever,
+  });
+  await slot.findByText("Also set up in");
+  expect(slot.container.textContent).not.toMatch(/proj_shop|host_desk|Checking/);
+  expect(shimmers(slot)).toBe(4);
+  slot.unmount();
+
+  queryClient.clear();
+  const { read, retry } = failedRead();
+  const failed = await open("mcp/con_docs", state, { mcpHealth: read });
+  await failed.slot.findByText("Could not check");
+  await retry(failed.slot.container, "Try again");
+  expect(shimmers(failed.slot)).toBe(1);
+});
+
+test("the sidebar's lists say when they could not be read, and Retry shows them loading", async () => {
+  failFast();
+  const panel = (await loaded).navPanels[0]!;
+  const sidebar = (overrides: object, subPath = "") =>
+    renderSlot(
+      { ...panel, component: panel.experimental_sidebar! },
+      { subPath },
+      { rpc: { ...handlers(world()), ...overrides } as never },
+    );
+  for (const [method, subPath] of [
+    ["documentSources", ""],
+    ["plugins", ""],
+    ["rules", "rules/release"],
+    ["catalog", "skills/changelog/SKILL.md"],
+    ["mcpServers", ""],
+  ] as const) {
+    queryClient.clear();
+    const { read, retry } = failedRead();
+    const slot = sidebar({ [method]: read }, subPath);
+    await settled();
+    expect(shimmers(slot)).toBe(0);
+    await retry(slot.container);
+    expect(shimmers(slot)).toBeGreaterThan(0);
+    slot.unmount();
+  }
+
+  // A list already shown stays under the note.
+  queryClient.clear();
+  let read: () => unknown = async () => projects;
+  const slot = sidebar({ documentSources: () => read() });
+  await slot.findByText("shop");
+  read = refuse;
+  await act(() => queryClient.refetchQueries({ queryKey: ["documentSources"] }));
+  await slot.findByText("Could not list projects");
+  expect(slot.getByText("shop")).toBeTruthy();
+  read = forever;
+  fireEvent.click(slot.getByRole("button", { name: /Retry/ }));
+  await settled();
+  absent(slot.queryByText("Could not list projects"));
+  expect(slot.getByText("shop")).toBeTruthy();
+});
+
+test("a project's files stay after a failed refresh, and a cut-off list never says no file matches", async () => {
+  failFast();
+  let read: () => unknown = async () => ({ ...files, truncated: true });
+  const { slot } = await open("projects/proj_shop", world(), {
+    ...project,
+    documentFiles: () => read(),
+  });
+  await slot.findByRole("link", { name: "AGENTS.md" });
+  read = refuse;
+  await act(() => queryClient.refetchQueries({ queryKey: ["documentFiles"] }));
+  await settled();
+  expect(slot.getByRole("link", { name: "AGENTS.md" })).toBeTruthy();
+  type(slot.getByRole("searchbox", { name: "Search file names" }), "zzz");
+  absent(slot.queryByText("No file matches."));
+  slot.unmount();
+
+  queryClient.clear();
+  read = async () => files;
+  const whole = await open("projects/proj_shop", world(), {
+    ...project,
+    documentFiles: () => read(),
+  });
+  await whole.slot.findByRole("link", { name: "AGENTS.md" });
+  type(whole.slot.getByRole("searchbox", { name: "Search file names" }), "zzz");
+  expect(whole.slot.getByText("No file matches.")).toBeTruthy();
+});
+
+test("rows load under the same headings, in rows of the same size", async () => {
+  const shape = (slot: { container: Element }) => {
+    const row = slot.container.querySelector("li[class*='border-b']")!;
+    return {
+      head: row.closest("ul")!.previousElementSibling?.textContent,
+      sizes: row.className.split(" ").filter((name) => /(?:min-h|px)-/.test(name)),
+    };
+  };
+  for (const [subPath, method, name] of [
+    ["rules", "rules", "Release checks"],
+    ["skills", "catalog", "changelog"],
+  ] as const) {
+    queryClient.clear();
+    const waiting = await open(subPath, world(), { [method]: forever });
+    await settled();
+    const before = shape(waiting.slot);
+    waiting.slot.unmount();
+    queryClient.clear();
+    const { slot } = await open(subPath);
+    await slot.findByText(name);
+    expect(before).toEqual(shape(slot));
+    slot.unmount();
+  }
+});
+
+test("pages that find nothing say so only once everything was read", async () => {
+  failFast();
+  for (const [subPath, method, nothing] of [
+    ["attention", "catalogShadows", "Nothing needs you."],
+    ["attention", "catalog", "Nothing needs you."],
+    ["duplicates", "documentSources", "Nothing is set up twice."],
+    ["duplicates", "mcpScan", "Nothing is set up twice."],
+    ["mcp/move", "mcpScan", "Every server your agents use is in bb."],
+    ["mcp/move", "mcpMachines", "Every server your agents use is in bb."],
+  ] as const) {
+    queryClient.clear();
+    const waiting = await open(subPath, world(), { [method]: forever });
+    await settled();
+    absent(waiting.slot.queryByText(nothing));
+    expect(shimmers(waiting.slot)).toBeGreaterThan(0);
+    waiting.slot.unmount();
+    queryClient.clear();
+    const { read, retry } = failedRead();
+    const failed = await open(subPath, world(), { [method]: read });
+    await retry(failed.slot.container, "Try again");
+    absent(failed.slot.queryByText(nothing));
+    expect(shimmers(failed.slot)).toBeGreaterThan(0);
+    failed.slot.unmount();
+    queryClient.clear();
+    const { slot } = await open(subPath);
+    await slot.findByText(nothing);
+    slot.unmount();
+  }
+});
+
+test("a failed Preview is tried again from the read that failed", async () => {
+  failFast();
+  for (const method of ["targets", "documentSources", "preview"]) {
+    queryClient.clear();
+    let read: () => unknown = refuse;
+    const { slot } = await open("preview", world(), { [method]: () => read() });
+    const again = await slot.findByRole("button", { name: "Try again" });
+    read = forever;
+    fireEvent.click(again);
+    await settled();
+    absent(slot.queryByText("Out of reach."));
+    expect(shimmers(slot)).toBeGreaterThan(0);
+    slot.unmount();
+  }
+});
+
+test("a catalog that was not published yet is no warning", () => {
+  const { catalog, rules } = world();
+  const issues = issuesOf({
+    catalog: { ...catalog, published: null },
+    rules,
+    shadows: [],
+    targets,
+    servers: [],
+    health: new Map(),
+  });
+  expect(issues).toEqual([]);
 });

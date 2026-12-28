@@ -5,6 +5,7 @@ import {
   experimental_useProviders as useProviders,
 } from "@get-bb/plugin-sdk/app";
 import { Popover, PopoverContent, PopoverTrigger } from "@bb-plugins/ui/popover";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { Fragment, type ReactNode } from "react";
 import type { Conditions } from "../shared/rules.ts";
 import type { HostTarget, Targets } from "../shared/targets.ts";
@@ -111,6 +112,9 @@ export const IconChip = ({
   <Chip icon={<Icon name={name} className="size-3" aria-hidden />} {...props} />
 );
 
+/** A chip whose name is loading. */
+export const LoadingChip = () => <Skeleton className="h-6 w-20 max-w-full" />;
+
 export function MachineChip({ host, name }: { host: HostTarget | undefined; name: string }) {
   return (
     <IconChip name={machineIcon(host)} {...(host?.connected === false ? { note: "Offline" } : {})}>
@@ -208,10 +212,13 @@ export function ReadBy({
   max = 2,
 }: {
   when: Conditions;
+  /** Undefined while the names load. */
   targets: Targets | undefined;
   models: readonly ModelEntry[];
   max?: number;
 }) {
+  if (targets === undefined && when.hosts.length + when.providers.length + when.projects.length > 0)
+    return <LoadingChip />;
   const chips = conditionChips(when, targets, models);
   if (chips.length === 0) return <Universal />;
   const rest = chips.length - max;

@@ -3,7 +3,15 @@ import type { McpHealth, McpServer } from "../mcp/contract.ts";
 import { overflowingProviders } from "../shared/rule-text.ts";
 import type { RulesState } from "../shared/rules.ts";
 import type { Targets } from "../shared/targets.ts";
-import { useCatalog, useRules, useShadows, useTargets, type McpState } from "./data.ts";
+import {
+  retryFailed,
+  useCatalog,
+  useRules,
+  useShadows,
+  useTargetNames,
+  type McpState,
+} from "./data.ts";
+import { queryClient } from "./query.ts";
 import type { Route } from "./routes.ts";
 
 /** One thing only a person can settle. */
@@ -33,7 +41,7 @@ export function issuesOf({
   shadows: readonly { name: string; owner: string }[];
   targets: Targets | undefined;
   servers: readonly McpServer[];
-  health: ReadonlyMap<string, McpHealth>;
+  health: ReadonlyMap<string, McpHealth | null>;
 }): Issue[] {
   const issues: Issue[] = [];
   if (catalog?.blocked !== undefined)
@@ -122,17 +130,43 @@ export function issuesOf({
   return issues;
 }
 
-export function useIssues(mcp: McpState): Issue[] {
+export interface Issues {
+  issues: Issue[];
+  /** Something that could add an issue has not answered yet. */
+  loading: boolean;
+  /** Why some could not be looked for. */
+  failed: { error: string; retry: () => void } | null;
+}
+
+export function useIssues(mcp: McpState): Issues {
   const catalog = useCatalog();
   const rules = useRules();
   const shadows = useShadows();
-  const targets = useTargets();
-  return issuesOf({
-    catalog: catalog.data,
-    rules: rules.data,
-    shadows: shadows.data?.checked === true ? shadows.data.shadows : [],
-    targets: targets.data,
-    servers: mcp.servers,
-    health: mcp.health,
-  });
+  const targets = useTargetNames();
+  const failed = [catalog, rules, shadows].find(({ isLoadingError }) => isLoadingError);
+  return {
+    issues: issuesOf({
+      catalog: catalog.data,
+      // An issue about the rules names agents, so it waits for their names.
+      rules: targets === undefined ? undefined : rules.data,
+      shadows: shadows.data?.checked === true ? shadows.data.shadows : [],
+      targets,
+      servers: mcp.servers,
+      health: mcp.health,
+    }),
+    loading:
+      [catalog, rules, shadows].some(({ isPending }) => isPending) ||
+      targets === undefined ||
+      mcp.loading ||
+      mcp.servers.some(({ id, enabled }) => enabled && !mcp.health.has(id)),
+    failed:
+      failed !== undefined
+        ? {
+            error: failed.error!.message,
+            retry: () => void retryFailed(queryClient, ["catalog", "rules", "catalogShadows"]),
+          }
+        : mcp.retry !== null
+          ? { error: mcp.unavailable!, retry: mcp.retry }
+          : null,
+  };
 }

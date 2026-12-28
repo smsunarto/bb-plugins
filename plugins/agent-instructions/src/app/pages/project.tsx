@@ -1,4 +1,5 @@
 import { experimental_Icon as Icon, useBbNavigate } from "@get-bb/plugin-sdk/app";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 import { cn } from "../../../lib/utils.ts";
@@ -14,13 +15,13 @@ import {
   Column,
   Failed,
   Heading,
+  ItemSkeleton,
+  Missing,
   Nothing,
   PageLink,
   Pick,
-  RowSkeletons,
   Search,
   SCROLL,
-  TextSkeleton,
   Toolbar,
   useGo,
 } from "../page.tsx";
@@ -53,16 +54,14 @@ export function ProjectPage({
   const go = useGo();
   const project = sources.data?.projects.find(({ id }) => id === projectId);
   const checkout = checkoutOf(project, sourceId);
-  if (sources.data === undefined)
-    return sources.isError ? (
-      <Column>
-        <Failed error={sources.error.message} retry={() => void sources.refetch()} />
-      </Column>
-    ) : (
-      <RowSkeletons />
+  if (project === undefined || checkout === undefined)
+    return (
+      <Missing list={sources} loading={<ProjectSkeleton />}>
+        {project === undefined
+          ? "This project is no longer in bb."
+          : "This project has no checkout yet."}
+      </Missing>
     );
-  if (project === undefined) return <Nothing>This project is no longer in bb.</Nothing>;
-  if (checkout === undefined) return <Nothing>This project has no checkout yet.</Nothing>;
   return (
     <Checkouts
       key={checkout.id}
@@ -141,20 +140,17 @@ function Checkouts({
       ) : (
         <>
           {claude && <MergeBanner source={source} />}
-          {files.isError ? (
-            <div className="px-5 max-md:px-4">
-              <Failed error={files.error.message} retry={() => void files.refetch()} />
-            </div>
-          ) : files.data === undefined ? (
-            <RowSkeletons />
+          {files.data === undefined ? (
+            files.isError ? (
+              <div className="px-5 max-md:px-4">
+                <Failed error={files.error.message} retry={() => void files.refetch()} />
+              </div>
+            ) : (
+              <FileSkeletons />
+            )
           ) : (
             <div className="@container flex min-h-0 flex-1 flex-col">
-              <div className="flex h-8 shrink-0 items-center gap-3 border-b border-border px-5 text-xs text-muted-foreground @max-2xl:hidden">
-                <span className="w-3.5 shrink-0" />
-                <span className={NAME}>Name</span>
-                <span className="min-w-0 flex-1">File</span>
-                <span className="w-72 shrink-0">Read by</span>
-              </div>
+              <FileHead />
               <div className={cn("min-h-0 flex-1 pb-16", SCROLL)}>
                 {files.data.warnings.map((warning) => (
                   <div key={warning} className="px-5 pt-3 max-md:px-4">
@@ -198,7 +194,9 @@ function Checkouts({
                     />
                   ))}
                 </ul>
-                {always.length + skills.length === 0 && <Nothing>No file matches.</Nothing>}
+                {always.length + skills.length === 0 && !files.data.truncated && (
+                  <Nothing>No file matches.</Nothing>
+                )}
                 {files.data.truncated && (
                   <Nothing>This checkout has more files than fit here. Search for one.</Nothing>
                 )}
@@ -212,6 +210,48 @@ function Checkouts({
 }
 
 const NAME = "@2xl:w-55 @2xl:shrink-0";
+
+const FileHead = () => (
+  <div className="flex h-8 shrink-0 items-center gap-3 border-b border-border px-5 text-xs text-muted-foreground @max-2xl:hidden">
+    <span className="w-3.5 shrink-0" />
+    <span className={NAME}>Name</span>
+    <span className="min-w-0 flex-1">File</span>
+    <span className="w-72 shrink-0">Read by</span>
+  </div>
+);
+const FILE =
+  "flex min-h-10 min-w-0 items-center gap-3 border-b border-border px-5 max-md:min-h-14 max-md:px-4";
+
+/** A checkout's files while they load: the first title, then rows. */
+const FileSkeletons = () => (
+  <div className="@container flex min-h-0 flex-1 flex-col" aria-busy="true" aria-label="Loading">
+    <FileHead />
+    <div className="flex h-10 shrink-0 items-end px-5 pb-1.5 max-md:px-4">
+      <Skeleton className="h-3.5 w-28" />
+    </div>
+    <ul>
+      {["w-20", "w-24", "w-32", "w-40", "w-28", "w-36"].map((width) => (
+        <li key={width} className={FILE}>
+          <Skeleton className="size-3.5 shrink-0" />
+          <span className={NAME}>
+            <Skeleton className={cn("h-3.5", width)} />
+          </span>
+        </li>
+      ))}
+    </ul>
+  </div>
+);
+
+const ProjectSkeleton = () => (
+  <>
+    <Toolbar>
+      <Skeleton className="h-8 w-64 max-md:w-full" />
+      <Skeleton className="h-8 min-w-40 flex-1" />
+      <Skeleton className="h-8 w-18 max-md:h-11" />
+    </Toolbar>
+    <FileSkeletons />
+  </>
+);
 
 export const GroupTitle = ({ children }: { children: string }) => (
   <h2 className="flex h-10 items-end truncate px-5 pb-1.5 font-semibold max-md:px-4">{children}</h2>
@@ -236,7 +276,7 @@ function FileRow({
   absent?: boolean;
 }) {
   return (
-    <li className="relative flex min-h-10 min-w-0 items-center gap-3 border-b border-border px-5 hover:bg-state-hover max-md:min-h-14 max-md:px-4">
+    <li className={cn("relative hover:bg-state-hover", FILE)}>
       <PageLink
         route={route}
         label={absent ? `Create ${name}` : name}
@@ -343,18 +383,8 @@ export function ProjectFilePage({
   const sources = useSources();
   const project = sources.data?.projects.find(({ id }) => id === projectId);
   const checkout = project?.sources.find(({ id }) => id === sourceId);
-  if (sources.data === undefined)
-    return (
-      <Column>
-        {sources.isError ? (
-          <Failed error={sources.error.message} retry={() => void sources.refetch()} />
-        ) : (
-          <TextSkeleton />
-        )}
-      </Column>
-    );
   if (project === undefined || checkout === undefined)
-    return <Nothing>This checkout is no longer in bb.</Nothing>;
+    return <Missing list={sources}>This checkout is no longer in bb.</Missing>;
   return (
     <FileEditor
       key={`${sourceId}/${path}`}
@@ -438,14 +468,12 @@ function FileEditor({
       </Column>
     );
   if (value === undefined)
-    return (
+    return file.isError ? (
       <Column>
-        {file.isError ? (
-          <Failed error={file.error.message} retry={() => void file.refetch()} />
-        ) : (
-          <TextSkeleton />
-        )}
+        <Failed error={file.error.message} retry={() => void file.refetch()} />
       </Column>
+    ) : (
+      <ItemSkeleton />
     );
   const readOnly = data?.readOnly ?? null;
   const inSkill =

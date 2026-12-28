@@ -9,6 +9,7 @@ import {
   SelectValue,
 } from "@bb-plugins/ui/select";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
+import type { UseQueryResult } from "@tanstack/react-query";
 import { createContext, useContext, useMemo, type MouseEvent, type ReactNode } from "react";
 import { cn } from "../../lib/utils.ts";
 import { askToLeave } from "./drafts.ts";
@@ -291,11 +292,69 @@ export function TextSkeleton({ lines = 6 }: { lines?: number }) {
   );
 }
 
-export function RowSkeletons({ rows = 8 }: { rows?: number }) {
+/** One item's place while it loads: its name, a box of `facts` about it, then its text. */
+export function ItemSkeleton({ facts = 0 }: { facts?: number }) {
+  return (
+    <Column>
+      <Skeleton className="h-8 w-64 max-w-full max-md:hidden" />
+      {facts > 0 && (
+        <div className="flex flex-col rounded-lg border border-border px-3.5 max-md:rounded-none max-md:border-0 max-md:px-0">
+          {WIDTHS.slice(0, facts).map((width) => (
+            <div
+              key={width}
+              className="flex min-h-10.5 items-center gap-3 border-b border-border last:border-b-0 max-md:min-h-12"
+            >
+              <Skeleton className="h-3.5 w-16 shrink-0" />
+              <Skeleton className="h-3.5 w-40" />
+            </div>
+          ))}
+        </div>
+      )}
+      <TextSkeleton />
+    </Column>
+  );
+}
+
+/** What a list the open item belongs to knows about itself. */
+type ListRead = Pick<
+  UseQueryResult<unknown, Error>,
+  "data" | "error" | "isError" | "isFetching" | "isFetchedAfterMount" | "refetch"
+>;
+
+/**
+ * Stands for an item its list does not hold. A list kept from an earlier visit can miss one made
+ * since, so this says that it is gone (`children`) only once a read since then agrees.
+ */
+export function Missing({
+  list,
+  loading,
+  children,
+}: {
+  list: ListRead;
+  loading?: ReactNode;
+  children: string;
+}) {
+  const looking =
+    list.data === undefined
+      ? !list.isError
+      : list.isFetching && (list.isError || !list.isFetchedAfterMount);
+  if (looking) return loading ?? <ItemSkeleton />;
+  if (!list.isError) return <Nothing>{children}</Nothing>;
+  return (
+    <Column>
+      <Failed error={list.error?.message ?? ""} retry={() => void list.refetch()} />
+    </Column>
+  );
+}
+
+export function RowSkeletons({ rows = 8, className }: { rows?: number; className?: string }) {
   return (
     <div aria-busy="true" aria-label="Loading" className="flex flex-col">
       {Array.from({ length: rows }, (_, index) => (
-        <div key={index} className="flex h-10 items-center gap-4 border-b border-border px-5">
+        <div
+          key={index}
+          className={cn("flex h-10 items-center gap-4 border-b border-border px-5", className)}
+        >
           <Skeleton className="size-4 shrink-0" />
           <Skeleton className={cn("h-3.5", WIDTHS[index % WIDTHS.length])} />
         </div>

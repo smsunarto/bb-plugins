@@ -11,16 +11,17 @@ import { Confirm } from "../confirm.tsx";
 import {
   messageOf,
   refusalOf,
+  retryFailed,
   useCatalog,
   useCatalogChange,
   useFreshScan,
   useMcp,
   useSources,
-  useTargets,
+  useTargetNames,
 } from "../data.ts";
 import { Hint } from "../hint.tsx";
 import { ICON } from "../icons.tsx";
-import { Act, Failed, Nothing, SCROLL, TextSkeleton, TOUCH } from "../page.tsx";
+import { Act, Failed, Nothing, RowSkeletons, SCROLL, TextSkeleton, TOUCH } from "../page.tsx";
 import { documentSource } from "../routes.ts";
 import { queryKey, useAgentInstructionsRpc, useRpcMutation, useRpcQuery } from "../rpc.ts";
 import { Places, SignInButton, useRemoveCopies } from "./mcp.tsx";
@@ -38,7 +39,7 @@ export function DuplicatesPage() {
   const rpc = useAgentInstructionsRpc();
   const mcp = useMcp();
   useFreshScan();
-  const targets = useTargets().data;
+  const targets = useTargetNames();
   const sources = useSources();
   const lines = useRpcQuery("duplicateLines", null);
   const [error, setError] = useState<string | null>(null);
@@ -65,8 +66,19 @@ export function DuplicatesPage() {
       retry: false,
     })),
   });
-  const searching =
-    mcp.loading || lines.isPending || sources.isPending || found.some(({ isPending }) => isPending);
+  const reads = [lines, sources, ...found];
+  const searching = mcp.scan.pending || reads.some(({ isPending }) => isPending);
+  // What is being read again is not a failure any more.
+  const failures = [
+    ...reads.map((read) => (read.isError && !read.isFetching ? read.error.message : null)),
+    mcp.retry === null ? null : mcp.unavailable,
+    mcp.scan.error,
+  ].filter((entry) => entry !== null);
+  const retry = () => {
+    mcp.retry?.();
+    mcp.scan.retry();
+    void retryFailed(client, ["duplicateLines", "documentSources", "projectDuplicates"]);
+  };
   const names = new Map(checkouts.map(({ source, name }) => [source.sourceId, name]));
 
   const refresh = () =>
@@ -109,9 +121,6 @@ export function DuplicatesPage() {
     ...(lines.data?.lines ?? []),
     ...found.flatMap(({ data }) => data?.lines ?? []),
   ];
-  const failures = [lines.error, ...found.map((query) => query.error)].filter(
-    (entry) => entry !== null,
-  );
   const nothing = servers.length + skills.length + repeated.length === 0;
   const homeChip = (home: LineHome, name: string) => (
     <IconChip
@@ -207,17 +216,17 @@ export function DuplicatesPage() {
             </Group>
           )}
           {failures.length > 0 && (
-            <p className="px-5 py-4 text-muted-foreground @max-5xl:px-4">
-              {failures.length === 1 ? "One place" : `${failures.length} places`} could not be read:{" "}
-              {messageOf(failures[0])}
-            </p>
+            <div className="px-5 py-4 @max-5xl:px-4">
+              <Failed
+                error={`${failures.length === 1 ? "One place" : `${failures.length} places`} could not be read: ${failures[0]}`}
+                retry={retry}
+              />
+            </div>
           )}
           {searching ? (
-            <output className="block px-5 py-6 text-muted-foreground @max-5xl:px-4">
-              Looking through your projects…
-            </output>
+            <RowSkeletons rows={nothing ? 6 : 2} className="h-11 @max-5xl:h-18 @max-5xl:px-4" />
           ) : (
-            nothing && <Nothing>Nothing is set up twice.</Nothing>
+            nothing && failures.length === 0 && <Nothing>Nothing is set up twice.</Nothing>
           )}
         </div>
         {removableCopies > 1 && (

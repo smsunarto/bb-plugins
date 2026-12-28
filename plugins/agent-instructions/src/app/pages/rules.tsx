@@ -11,22 +11,11 @@ import {
   ReadBy,
   type ModelEntry,
 } from "../chips.tsx";
-import { messageOf, useModels, useRuleChange, useRules, useTargets } from "../data.ts";
+import { messageOf, useModels, useRuleChange, useRules, useTargetNames } from "../data.ts";
 import { EditorFrame, useEditing, type SaveOutcome, type Stored } from "../editing.tsx";
 import { ICON } from "../icons.tsx";
-import { firstLine, Lines, sizeOf } from "../list.tsx";
-import {
-  Banner,
-  Column,
-  Failed,
-  Nothing,
-  Pick,
-  RowSkeletons,
-  Search,
-  TextSkeleton,
-  Toolbar,
-  useGo,
-} from "../page.tsx";
+import { firstLine, Lines, LineSkeletons, sizeOf } from "../list.tsx";
+import { Banner, Failed, ItemSkeleton, Missing, Pick, Search, Toolbar, useGo } from "../page.tsx";
 import { NEW_RULE, subPathOf } from "../routes.ts";
 import { AddButton } from "../sidebar.tsx";
 import { TextBody } from "../text.tsx";
@@ -41,7 +30,7 @@ const STATES = [
 
 export function RulesPage() {
   const rules = useRules();
-  const targets = useTargets().data;
+  const targets = useTargetNames();
   const { models } = useModels(targets?.providers ?? []);
   const change = useRuleChange();
   const go = useGo();
@@ -107,7 +96,7 @@ export function RulesPage() {
             <Failed error={rules.error.message} retry={() => void rules.refetch()} />
           </div>
         ) : (
-          <RowSkeletons />
+          <LineSkeletons readBy rows={8} />
         )
       ) : (
         <Lines
@@ -156,7 +145,7 @@ const sameText = (a: RuleText, b: RuleText) =>
 
 export function RulePage({ id }: { id: string }) {
   const rules = useRules();
-  const targets = useTargets().data;
+  const targets = useTargetNames();
   const { models, families } = useModels(targets?.providers ?? []);
   const change = useRuleChange();
   const go = useGo();
@@ -199,18 +188,12 @@ export function RulePage({ id }: { id: string }) {
     },
   });
   const { value } = editing;
-  if (value === undefined)
+  if (value === undefined || (!fresh && rule === undefined && !editing.dirty))
     return (
-      <Column>
-        {rules.isError ? (
-          <Failed error={rules.error.message} retry={() => void rules.refetch()} />
-        ) : (
-          <TextSkeleton />
-        )}
-      </Column>
+      <Missing list={rules} loading={<ItemSkeleton facts={4} />}>
+        This rule was deleted. Recently deleted still has it.
+      </Missing>
     );
-  if (!fresh && rule === undefined && !editing.dirty)
-    return <Nothing>This rule was deleted. Recently deleted still has it.</Nothing>;
   const readOnly = rules.data?.readOnly === true;
   const set = (part: Partial<RuleText>) => editing.set({ ...value, ...part });
   return (
@@ -319,11 +302,14 @@ function ConditionFields({
     ],
     [families, models],
   );
+  /** bb always has a machine, so a list without one was not read and says nothing about an id. */
+  const read = (targets?.hosts.length ?? 0) > 0;
   const gone = (id: string, icon: string): Token => ({
     value: id,
-    label: id,
+    label: targets === undefined ? "Loading" : id,
     icon: plain(icon),
-    note: "Unknown",
+    loading: targets === undefined,
+    ...(read ? { note: "Unknown" } : {}),
   });
   return (
     <div className="flex flex-col rounded-lg border border-border px-3.5 max-md:rounded-none max-md:border-0 max-md:px-0">

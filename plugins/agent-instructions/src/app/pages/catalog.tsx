@@ -7,18 +7,17 @@ import { messageOf, refusalOf, useCatalog, useCatalogChange, useShadows } from "
 import { EditorFrame, useEditing, type SaveOutcome, type Stored } from "../editing.tsx";
 import { readField, splitFrontmatter, writeField } from "../frontmatter.ts";
 import { ICON } from "../icons.tsx";
-import { Lines, sizeOf } from "../list.tsx";
+import { Lines, LineSkeletons, sizeOf } from "../list.tsx";
 import { NewSkillDialog } from "../new-dialogs.tsx";
 import {
   Banner,
   Column,
   Failed,
   Heading,
-  Nothing,
+  ItemSkeleton,
+  Missing,
   Pick,
-  RowSkeletons,
   Search,
-  TextSkeleton,
   Toolbar,
 } from "../page.tsx";
 import { subPathOf } from "../routes.ts";
@@ -82,11 +81,14 @@ function useCatalogText(
   return { file, editing, isText: data === undefined || data.content !== null };
 }
 
-const Loading = ({ error, retry }: { error: Error | null; retry: () => void }) => (
-  <Column>
-    {error === null ? <TextSkeleton /> : <Failed error={messageOf(error)} retry={retry} />}
-  </Column>
-);
+const Loading = ({ error, retry }: { error: Error | null; retry: () => void }) =>
+  error === null ? (
+    <ItemSkeleton />
+  ) : (
+    <Column>
+      <Failed error={messageOf(error)} retry={retry} />
+    </Column>
+  );
 
 const readOnlyNotice = (readOnly: boolean) =>
   readOnly && (
@@ -110,8 +112,9 @@ export function DocPage({ id }: { id: string }) {
     expectedSha256: sha ?? "",
   }));
   if (catalog.data !== undefined && doc === undefined && !editing.dirty)
-    return <Nothing>This file was deleted. Recently deleted still has it.</Nothing>;
-  if (editing.value === undefined)
+    return <Missing list={catalog}>This file was deleted. Recently deleted still has it.</Missing>;
+  // The list names the file and its neighbours, so it comes with the text.
+  if (editing.value === undefined || catalog.isPending)
     return <Loading error={file.error} retry={() => void file.refetch()} />;
   const readOnly = catalog.data?.readOnly === true;
   return (
@@ -213,7 +216,7 @@ export function SkillsPage() {
             <Failed error={catalog.error.message} retry={() => void catalog.refetch()} />
           </div>
         ) : (
-          <RowSkeletons rows={16} />
+          <LineSkeletons rows={16} />
         )
       ) : (
         <Lines
@@ -261,8 +264,9 @@ export function SkillPage({ name, path }: { name: string; path: string }) {
     (content, expectedSha256) => ({ op: "saveFile", skill: name, path, content, expectedSha256 }),
   );
   if (catalog.data !== undefined && skill === undefined && !editing.dirty)
-    return <Nothing>This skill was deleted. Recently deleted still has it.</Nothing>;
-  if (editing.value === undefined)
+    return <Missing list={catalog}>This skill was deleted. Recently deleted still has it.</Missing>;
+  // The list names the file and its neighbours, so it comes with the text.
+  if (editing.value === undefined || catalog.isPending)
     return <Loading error={file.error} retry={() => void file.refetch()} />;
   const readOnly = catalog.data?.readOnly === true;
   return (

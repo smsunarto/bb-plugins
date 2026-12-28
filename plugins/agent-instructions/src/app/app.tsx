@@ -11,7 +11,7 @@ import { HeaderActions, HeaderTitle, useTrail } from "./header.tsx";
 import { ICONS } from "./icons.tsx";
 import { useLeaveGuard } from "./leave-guard.ts";
 import { Notice } from "./notice.tsx";
-import { Column, GoProvider, Nothing, SCROLL, TextSkeleton } from "./page.tsx";
+import { GoProvider, ItemSkeleton, Missing, SCROLL } from "./page.tsx";
 import { DocPage, SkillPage, SkillsPage } from "./pages/catalog.tsx";
 import { PreviewPage } from "./pages/preview.tsx";
 import { RulePage, RulesPage } from "./pages/rules.tsx";
@@ -93,13 +93,7 @@ function Content({ route }: { route: Route }) {
       return <FindCheckout route={route} />;
     default:
       return (
-        <Suspense
-          fallback={
-            <Column>
-              <TextSkeleton />
-            </Column>
-          }
-        >
+        <Suspense fallback={<ItemSkeleton />}>
           <LatePage route={route} />
         </Suspense>
       );
@@ -108,19 +102,17 @@ function Content({ route }: { route: Route }) {
 
 /** Opens a link that names a checkout by its machine and folder. */
 function FindCheckout({ route }: { route: Extract<Route, { page: "checkout" }> }) {
-  const sources = useSources().data;
+  const sources = useSources();
   const navigate = useBbNavigate();
-  const found = useMemo(() => resolveCheckout(route, sources), [route, sources]);
+  const found = useMemo(() => resolveCheckout(route, sources.data), [route, sources.data]);
   useEffect(() => {
     if (found !== null)
       navigate.toPluginPanel(PANEL_PATH, { subPath: subPathOf(found), replace: true });
   }, [found, navigate]);
-  return sources !== undefined && found === null ? (
-    <Nothing>{`No project in bb uses ${route.rootPath}.`}</Nothing>
+  return found === null ? (
+    <Missing list={sources}>{`No project in bb uses ${route.rootPath}.`}</Missing>
   ) : (
-    <div className="p-6">
-      <TextSkeleton />
-    </div>
+    <ItemSkeleton />
   );
 }
 
@@ -156,7 +148,10 @@ function Actions({ subPath }: PluginNavPanelProps) {
 /** The window's title; the title bar draws its own. */
 function usePageTitle({ subPath }: PluginNavPanelProps): ExperimentalPageTitle {
   const trail = useTrail(useRoute(subPath));
-  return { title: trail.at(-1)!.label };
+  // The title takes only text, so it ends at the last name that has loaded.
+  return {
+    title: trail.findLast(({ label }) => label !== undefined)?.label ?? "Agent Instructions",
+  };
 }
 
 export default definePluginApp((app) => {
