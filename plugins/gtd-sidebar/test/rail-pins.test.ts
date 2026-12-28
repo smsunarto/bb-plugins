@@ -54,19 +54,7 @@ function mount({
   /** Runs before the nth write (from 1) lands. Throw to fail it. */
   gate?: (write: number) => Promise<void>;
 } = {}) {
-  let narrow = compact;
-  setWindowMatchMedia((query) => narrow && query === COMPACT_VIEWPORT_QUERY);
-  const resized = new Set<() => void>();
-  const stub = window.matchMedia;
-  window.matchMedia = (query) =>
-    Object.defineProperty(
-      Object.assign(stub(query), {
-        addEventListener: (_: string, listener: () => void) => resized.add(listener),
-        removeEventListener: (_: string, listener: () => void) => resized.delete(listener),
-      }),
-      "matches",
-      { get: () => narrow && query === COMPACT_VIEWPORT_QUERY },
-    ) as unknown as MediaQueryList;
+  setWindowMatchMedia((query) => compact && query === COMPACT_VIEWPORT_QUERY);
   const server = { value: setting, writes: 0, display: undefined as boolean | undefined };
   const slot = renderSlot(
     { component: LinearRail },
@@ -105,11 +93,6 @@ function mount({
     pin: (label: string) =>
       slot.getByRole("menuitemcheckbox", { name: "Pin " + label + " to rail" }),
     row: (label: string | RegExp) => slot.getByRole("menuitem", { name: label }),
-    resize: (compact: boolean) =>
-      act(() => {
-        narrow = compact;
-        for (const listener of resized) listener();
-      }),
   };
 }
 
@@ -282,43 +265,6 @@ describe("rail pins", () => {
     }
     Reflect.deleteProperty(documentElement, "clientWidth");
     Reflect.deleteProperty(documentElement, "clientHeight");
-  });
-
-  it("holds More where it stood when a phone-width window widened under it", async () => {
-    const menuAt = () =>
-      document.querySelector<HTMLElement>("[data-radix-popper-content-wrapper]")!.style.transform;
-    const { documentElement } = document;
-    for (const side of ["clientWidth", "clientHeight"])
-      Object.defineProperty(documentElement, side, { value: 900, configurable: true });
-    const { getBoundingClientRect } = HTMLElement.prototype;
-    try {
-      const t = mount({ compact: true });
-      // Widening mounts another More button, so every one of them measures.
-      HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
-        return this.matches("button.gtd-tile[aria-haspopup]")
-          ? new DOMRect(0, t.rail().length * 32, 28, 28)
-          : getBoundingClientRect.call(this);
-      };
-      t.open();
-      fireEvent.click(t.pin("Skills"));
-      t.resize(false);
-      await settle();
-      assert.equal(menuAt(), "translate(32px, 96px)");
-      fireEvent.click(t.pin("Docs"));
-      await settle();
-      assert.equal(t.rail().length, 4);
-      assert.equal(menuAt(), "translate(32px, 96px)");
-      // Back to the sheet and out again, it stands beside the button once more.
-      t.resize(true);
-      fireEvent.click(t.pin("Inbox"));
-      t.resize(false);
-      await settle();
-      assert.equal(menuAt(), "translate(32px, 160px)");
-    } finally {
-      HTMLElement.prototype.getBoundingClientRect = getBoundingClientRect;
-      Reflect.deleteProperty(documentElement, "clientWidth");
-      Reflect.deleteProperty(documentElement, "clientHeight");
-    }
   });
 
   it("draws the live setting's rail in the same order", () => {

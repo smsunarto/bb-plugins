@@ -207,27 +207,23 @@ const More = memo(function More({
   // The compact sheet has no anchor to follow.
   const anchored = !useIsCompactViewport();
   const tiles = items.length - hidden.length;
-  /** Where the menu stands, and the tiles it stood by; null while it hangs from no button. */
-  const held = useRef<{ top: number; tiles: number } | null>(null);
+  const opened = useRef({ top: 0, tiles });
   const [offset, setOffset] = useState(0);
-  // A pin moves this button by a tile. Hold the menu where it opened, or where
-  // the window widened out of the sheet, so the next pin stays under the pointer.
+  // A pin moves this button by a tile. Hold the menu where it opened, so the
+  // next pin stays under the pointer.
   useLayoutEffect(() => {
-    if (!open || !anchored) {
-      held.current = null;
-      return;
-    }
-    if (held.current?.tiles === tiles) return;
-    const { top } = trigger.current!.getBoundingClientRect();
-    held.current = { top: held.current?.top ?? top, tiles };
-    setOffset(held.current.top - top);
+    if (!open || !anchored || tiles === opened.current.tiles) return;
+    opened.current.tiles = tiles;
+    setOffset(opened.current.top - trigger.current!.getBoundingClientRect().top);
   }, [open, anchored, tiles]);
   return (
     <DropdownMenu
       open={open}
       onOpenChange={(next) => {
-        // Before the menu mounts, so it never draws first where it last stood.
-        if (next) setOffset(0);
+        if (next && anchored) {
+          opened.current = { top: trigger.current!.getBoundingClientRect().top, tiles };
+          setOffset(0);
+        }
         setOpen(next);
       }}
     >
