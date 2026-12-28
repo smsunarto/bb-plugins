@@ -17,6 +17,8 @@ import type {
   PluginComposerApi,
   PluginComposerScope,
 } from "@get-bb/plugin-sdk/app";
+import type { Editor } from "@tiptap/react";
+import { noteTyped } from "./composer-settings/useSettingKeywords";
 import * as composerHandle from "./composer-handle";
 import { SaveDraftAction } from "./SaveDraftAction";
 import {
@@ -1558,7 +1560,32 @@ function held<T>() {
   return { read: vi.fn(() => promise), answer };
 }
 
+/** Typing, as the editor reports it. `setComposerText` alone is text that code put in. */
+async function typeText(slot: { setComposerText(text: string): Promise<void> }, text: string) {
+  noteTyped(text);
+  await slot.setComposerText(text);
+}
+
 describe("setting keywords", () => {
+  it("sets what is typed in the editor, not what code puts in the draft", async () => {
+    const { slot } = await mountComposer({}, undefined, pickerOptions(OPUS_HIGH));
+    try {
+      await listsLoad();
+      await slot.setComposerText("Placed #full #max here. ");
+      await listsLoad();
+      expect(slot.composer.selections).toEqual([]);
+      expect(slot.composer.draft.text).toBe("Placed #full #max here. ");
+      const dom = slot.container.querySelector<HTMLElement & { editor: Editor }>(".ProseMirror")!;
+      act(() => void dom.editor.chain().focus("end").insertContent("#max ").run());
+      await waitFor(() =>
+        expect(slot.composer.selections).toMatchObject([{ reasoningLevel: "max" }]),
+      );
+      expect(slot.composer.draft.text).toContain("Placed #full #max here.");
+    } finally {
+      slot.lifecycle.unmount();
+    }
+  });
+
   it("sets a starred model once its keyword is followed by a space, and removes the keyword", async () => {
     freshDevice();
     const server = starServer([{ providerId: "codex", model: "gpt-6.1-sol" }]);
@@ -1568,7 +1595,7 @@ describe("setting keywords", () => {
     });
     try {
       await listsLoad();
-      await slot.setComposerText("Fix #sol the bug");
+      await typeText(slot, "Fix #sol the bug");
       await waitFor(() =>
         expect(slot.composer.selections.at(-1)).toMatchObject({
           providerId: "codex",
@@ -1590,7 +1617,7 @@ describe("setting keywords", () => {
     );
     try {
       await listsLoad();
-      await slot.setComposerText("#max #full fix it");
+      await typeText(slot, "#max #full fix it");
       await waitFor(() => expect(slot.composer.selections).toHaveLength(2));
       expect(slot.composer.selections).toMatchObject([
         { reasoningLevel: "max" },
@@ -1626,7 +1653,7 @@ describe("setting keywords", () => {
       .mockImplementation((selection) => accept({ ...selection, reasoningLevel: "low" }));
     try {
       await slot.findByRole("button", { name: "Effort: High" });
-      await slot.setComposerText(`#${effort} hello`);
+      await typeText(slot, `#${effort} hello`);
       await slot.findByRole("button", { name: "Effort: Low" });
       expect(setSelection.mock.calls).toEqual([[{ reasoningLevel: effort }]]);
       expect(renderer.showError).toHaveBeenCalledExactlyOnceWith(
@@ -1643,7 +1670,7 @@ describe("setting keywords", () => {
     const { slot } = await mountComposer({}, undefined, pickerOptions(OPUS_HIGH));
     try {
       await listsLoad();
-      await slot.setComposerText("#auto #full #auto hello");
+      await typeText(slot, "#auto #full #auto hello");
       await waitFor(() => expect(slot.composer.selections).toHaveLength(3));
       expect(slot.composer.selections).toMatchObject([
         { permissionMode: "auto" },
@@ -1660,7 +1687,7 @@ describe("setting keywords", () => {
     const { slot } = await mountComposer({}, undefined, pickerOptions(OPUS_HIGH));
     try {
       await listsLoad();
-      await slot.setComposerText("Fix #5 and #foo then #high");
+      await typeText(slot, "Fix #5 and #foo then #high");
       await listsLoad();
       expect(slot.composer.selections).toEqual([]);
       expect(slot.composer.draft.text).toBe("Fix #5 and #foo then #high");
@@ -1676,7 +1703,7 @@ describe("setting keywords", () => {
     });
     try {
       await listsLoad();
-      await slot.setComposerText("#max hello!");
+      await typeText(slot, "#max hello!");
       await listsLoad();
       expect(slot.composer.selections).toEqual([]);
       expect(slot.composer.draft.text).toBe("#max hello!");
@@ -1703,7 +1730,7 @@ describe("setting keywords", () => {
       const { slot } = await mountComposer({}, undefined, pickerOptions(OPUS_HIGH, server.sdk));
       try {
         await listsLoad();
-        await slot.setComposerText("#web #dev-pc ship it");
+        await typeText(slot, "#web #dev-pc ship it");
         await waitFor(() => expect(slot.composer.selections).toHaveLength(2));
         expect(slot.composer.selections).toMatchObject([
           { projectId: "proj_web" },
@@ -1733,14 +1760,14 @@ describe("setting keywords", () => {
       );
       try {
         await listsLoad();
-        await slot.setComposerText("#web hello");
+        await typeText(slot, "#web hello");
         await act(async () => hosts.answer(hostList));
         await listsLoad();
         expect(slot.composer.selections).toEqual([]);
         expect(slot.composer.draft.text).toBe("#web hello");
         expect(renderer.showError).not.toHaveBeenCalled();
         // A word finished once the lists are in is decided.
-        await slot.setComposerText("#web hello #web ");
+        await typeText(slot, "#web hello #web ");
         await waitFor(() =>
           expect(slot.composer.selections).toMatchObject([{ projectId: "proj_web" }]),
         );
@@ -1763,7 +1790,7 @@ describe("setting keywords", () => {
       );
       try {
         await listsLoad();
-        await slot.setComposerText("#web hello");
+        await typeText(slot, "#web hello");
         await listsLoad();
         expect(slot.composer.selections).toEqual([]);
         expect(slot.composer.draft.text).toBe("#web hello");
@@ -1789,7 +1816,7 @@ describe("setting keywords", () => {
       });
       try {
         await listsLoad();
-        await slot.setComposerText("#sol hello");
+        await typeText(slot, "#sol hello");
         await listsLoad();
         expect(slot.composer.selections).toEqual([]);
         expect(slot.composer.draft.text).toBe("#sol hello");
@@ -1809,7 +1836,7 @@ describe("setting keywords", () => {
       });
       try {
         await listsLoad();
-        await slot.setComposerText("#high hello");
+        await typeText(slot, "#high hello");
         await listsLoad();
         expect(slot.composer.selections).toEqual([]);
         expect(slot.composer.draft.text).toBe("#high hello");
@@ -1829,7 +1856,7 @@ describe("setting keywords", () => {
       );
       try {
         await listsLoad();
-        await slot.setComposerText("#web hello");
+        await typeText(slot, "#web hello");
         await waitFor(() =>
           expect(renderer.showError).toHaveBeenCalledWith(
             "#web names both a project and a machine: alpha-web, web.",
@@ -1852,7 +1879,7 @@ describe("setting keywords", () => {
       );
       try {
         await listsLoad();
-        await slot.setComposerText("#studio hello");
+        await typeText(slot, "#studio hello");
         await waitFor(() => expect(renderer.showError).toHaveBeenCalledWith("studio is offline."));
         expect(slot.composer.selections).toEqual([]);
         expect(slot.composer.draft.text).toBe("#studio hello");
@@ -1874,7 +1901,7 @@ describe("setting keywords", () => {
       );
       try {
         await listsLoad();
-        await slot.setComposerText("Keep ticket #5 #bravo in the draft.");
+        await typeText(slot, "Keep ticket #5 #bravo in the draft.");
         await waitFor(() =>
           expect(slot.composer.selections).toMatchObject([{ projectId: "proj_b" }]),
         );
@@ -1886,7 +1913,7 @@ describe("setting keywords", () => {
         });
         await waitFor(() => expect(server.projects).toHaveBeenCalledTimes(2));
         await listsLoad();
-        await slot.setComposerText("Keep ticket #5 in the draft. #alpha ");
+        await typeText(slot, "Keep ticket #5 in the draft. #alpha ");
         await waitFor(() =>
           expect(renderer.showError).toHaveBeenCalledWith(
             "#alpha matches more than one project: Review-alpha, Review-alpha-late.",
@@ -1904,7 +1931,7 @@ describe("setting keywords", () => {
       const { slot } = await mountComposer({}, undefined, pickerOptions(OPUS_HIGH, server.sdk));
       try {
         await listsLoad();
-        await slot.setComposerText("#5 #full review");
+        await typeText(slot, "#5 #full review");
         await waitFor(() =>
           expect(slot.composer.selections).toMatchObject([{ permissionMode: "full" }]),
         );
@@ -1933,13 +1960,13 @@ describe("setting keywords", () => {
       const { slot } = await mountComposer({}, undefined, pickerOptions(OPUS_HIGH, server.sdk));
       try {
         await listsLoad();
-        await slot.setComposerText("#web hello");
+        await typeText(slot, "#web hello");
         await waitFor(() =>
           expect(slot.composer.selections).toMatchObject([{ projectId: "proj_web" }]),
         );
         const before = nameReads;
-        await slot.setComposerText("hello!");
-        await slot.setComposerText("hello! #5");
+        await typeText(slot, "hello!");
+        await typeText(slot, "hello! #5");
         await listsLoad();
         expect(nameReads).toBe(before);
       } finally {
@@ -1956,7 +1983,7 @@ describe("setting keywords", () => {
         pickerOptions({ ...OPUS_HIGH, projectId: "p1" }, server.sdk),
       );
       await listsLoad();
-      await first.slot.setComposerText("#dev-pc hello");
+      await typeText(first.slot, "#dev-pc hello");
       await waitFor(() => expect(providers.read).toHaveBeenCalled());
       first.slot.lifecycle.unmount();
       const second = await mountComposer(
@@ -2003,11 +2030,11 @@ describe("setting keywords", () => {
       );
       try {
         await listsLoad();
-        await slot.setComposerText("#dev-pc hello");
+        await typeText(slot, "#dev-pc hello");
         await waitFor(() => expect(providers.read).toHaveBeenCalled());
         // Sent now, the message says which machine was meant instead of moving unseen.
         expect(slot.composer.draft.text).toBe("#dev-pc hello");
-        await slot.setComposerText("#dev-pc hello there");
+        await typeText(slot, "#dev-pc hello there");
         await act(async () => providers.answer(await listProviders()));
         await waitFor(() =>
           expect(slot.composer.selections.at(-1)).toMatchObject({
@@ -2030,7 +2057,7 @@ describe("setting keywords", () => {
       );
       try {
         await listsLoad();
-        await slot.setComposerText("#web #studio fix it");
+        await typeText(slot, "#web #studio fix it");
         await waitFor(() => expect(renderer.showError).toHaveBeenCalledTimes(2));
         expect(renderer.showError).toHaveBeenNthCalledWith(
           1,
@@ -2068,13 +2095,13 @@ describe("setting keywords", () => {
       try {
         await listsLoad();
         // Typed while the machines are unread: it stays as text, for good.
-        await slot.setComposerText("Discuss #dev-pc in the changelog. ");
+        await typeText(slot, "Discuss #dev-pc in the changelog. ");
         await act(async () => firstHosts.answer(hostList));
         await listsLoad();
-        await slot.setComposerText("Discuss #dev-pc in the changelog. #dev-pc ");
+        await typeText(slot, "Discuss #dev-pc in the changelog. #dev-pc ");
         await waitFor(() => expect(providers.read).toHaveBeenCalled());
         // The occurrence being placed is deleted before its machine lands.
-        await slot.setComposerText("Discuss #dev-pc in the changelog. ");
+        await typeText(slot, "Discuss #dev-pc in the changelog. ");
         await act(async () => providers.answer(await listProviders()));
         await waitFor(() =>
           expect(slot.composer.selections.at(-1)).toMatchObject({
@@ -2106,13 +2133,13 @@ describe("setting keywords", () => {
       );
       try {
         await listsLoad();
-        await slot.setComposerText("Discuss #dev-pc now. ");
+        await typeText(slot, "Discuss #dev-pc now. ");
         await act(async () => firstHosts.answer(hostList));
         await listsLoad();
-        await slot.setComposerText("Discuss #dev-pc now. #dev-pc ");
+        await typeText(slot, "Discuss #dev-pc now. #dev-pc ");
         await waitFor(() => expect(providers.read).toHaveBeenCalled());
         // Enough text that the older copy now sits nearer the decided offset than the placed one.
-        await slot.setComposerText("A longer note goes first. Discuss #dev-pc now. #dev-pc ");
+        await typeText(slot, "A longer note goes first. Discuss #dev-pc now. #dev-pc ");
         await act(async () => providers.answer(await listProviders()));
         await waitFor(() =>
           expect(slot.composer.draft.text).toBe("A longer note goes first. Discuss #dev-pc now. "),
@@ -2141,7 +2168,7 @@ describe("setting keywords", () => {
         await listsLoad();
         await act(async () => window.dispatchEvent(new Event("focus")));
         await waitFor(() => expect(starredModels).toHaveBeenCalledTimes(2));
-        await slot.setComposerText("#sol ");
+        await typeText(slot, "#sol ");
         await listsLoad();
         expect(slot.composer.selections).toEqual([]);
         expect(slot.composer.draft.text).toBe("#sol ");
@@ -2149,7 +2176,7 @@ describe("setting keywords", () => {
           reread.answer({ models: [{ providerId: "codex", model: "gpt-6.1-sol" }] }),
         );
         await listsLoad();
-        await slot.setComposerText("#sol #sol ");
+        await typeText(slot, "#sol #sol ");
         await waitFor(() =>
           expect(slot.composer.selections.at(-1)).toMatchObject({ model: "gpt-6.1-sol" }),
         );
@@ -2185,13 +2212,13 @@ describe("setting keywords", () => {
           type: "changed",
           changes: ["project-created"],
         });
-        await slot.setComposerText("#alpha ");
+        await typeText(slot, "#alpha ");
         await listsLoad();
         expect(slot.composer.selections).toEqual([]);
         expect(slot.composer.draft.text).toBe("#alpha ");
         expect(renderer.showError).not.toHaveBeenCalled();
         await act(async () => reread.answer(projects));
-        await slot.setComposerText("#alpha #alpha ");
+        await typeText(slot, "#alpha #alpha ");
         await waitFor(() =>
           expect(renderer.showError).toHaveBeenCalledWith(
             "#alpha matches more than one project: Review-alpha, Review-alpha-late.",
@@ -2221,11 +2248,11 @@ describe("setting keywords", () => {
         await listsLoad();
         await act(async () => window.dispatchEvent(new Event("focus")));
         expect(server.hosts).toHaveBeenCalledTimes(2);
-        await slot.setComposerText("#web ");
+        await typeText(slot, "#web ");
         await listsLoad();
         expect(slot.composer.selections).toEqual([]);
         await act(async () => reread.answer(hostList));
-        await slot.setComposerText("#web #web ");
+        await typeText(slot, "#web #web ");
         await waitFor(() =>
           expect(slot.composer.selections).toMatchObject([{ projectId: "proj_web" }]),
         );
@@ -2248,7 +2275,7 @@ describe("setting keywords", () => {
       });
       try {
         await listsLoad();
-        await slot.setComposerText("#web ");
+        await typeText(slot, "#web ");
         await listsLoad();
         expect(slot.composer.selections).toEqual([]);
         fail = false;
@@ -2256,7 +2283,7 @@ describe("setting keywords", () => {
         await act(async () => window.dispatchEvent(new Event("focus")));
         await waitFor(() => expect(starredModels.mock.calls.length).toBeGreaterThan(before));
         await listsLoad();
-        await slot.setComposerText("#web #web ");
+        await typeText(slot, "#web #web ");
         await waitFor(() =>
           expect(slot.composer.selections).toMatchObject([{ projectId: "proj_web" }]),
         );

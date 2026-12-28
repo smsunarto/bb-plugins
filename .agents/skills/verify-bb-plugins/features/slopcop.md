@@ -1,10 +1,10 @@
 # SlopCop
 
-SlopCop watches GitHub repositories for new issues and pull requests. When one matches a rule, it dispatches a bb agent and then checks the agent's result against GitHub with `gh`. You manage rules from the **SlopCop** page, with its **Rules** and **Activity** tabs, or with `bb slopcop …`. New rules start in shadow mode: the agent runs the full review and SlopCop stores the body, but nothing is posted. A PR review thread stays open until its PR closes, and a finished thread is settled (archived).
+SlopCop watches GitHub repositories for new issues and pull requests. When one matches a rule, it dispatches a bb agent and then checks the agent's result against GitHub with `gh`. You manage rules from the **SlopCop** page, with its **Reviews**, **Rules** and **Activity** tabs, or with `bb slopcop …`. New rules start in shadow mode: the agent runs the full review and SlopCop stores the body, but nothing is posted. A PR review thread stays open until its PR closes, and a finished thread is settled (archived).
 
 ## Sub-features
 
-- `slopcop-page` is the `SlopCop` nav page with its `Rules` and `Activity` tabs and their counts. Its header shows `gh: <login>` (or `gh not authenticated`) and a `New rule` button.
+- `slopcop-page` is the `SlopCop` nav page with its `Reviews`, `Rules` and `Activity` tabs, and counts on the last two. Its header shows `gh: <login>` (or `gh not authenticated`) and a `New rule` button.
 - `slopcop-empty` covers the empty states: `No rules yet` with a `Create a rule` button, and the Activity text `No runs yet. Rules dispatch for new issues or matching pull requests.`
 - `slopcop-rule-card` is one card per rule: the name link, a repo badge, a `shadow`/`live` chip, the `Enable <name>` switch, and chips for triggers, keywords, conditions, trust, `hidden threads`, and `⚠ untrusted code, full access`. A card for a rule with no agent shows `No agent configured — open and save once before it can dispatch.`
 - `slopcop-rule-toggle` enables and disables a rule from its card switch.
@@ -18,6 +18,8 @@ SlopCop watches GitHub repositories for new issues and pull requests. When one m
 - `slopcop-draft-restore` keeps an unsaved draft while bb remounts the page, until `Save rule` or `Cancel`.
 - `slopcop-test-rule` is the `Test this rule` collapsible. It shows `Save your changes before testing this rule.` while the form has edits. Otherwise it shows `Run now`, with a `PR #`/`issue #` field, `Dry run` (shadow) or `Run` (live), a `Target kind` select on rules that take both kinds, and a `This rule would skip …` block with `Run anyway`.
 - `slopcop-activity` lists runs. Each row has a status badge, `PR #n`/`issue #n` and its title, the rule name, `shadow`, the trigger, the age, a `thread` button, `N comment(s)` (which expands to comment rows), and a detail line.
+- `slopcop-reviews` is the `Reviews` inbox (`/plugins/slopcop/slopcop/reviews`): finished PR reviews in a queue (region `Review queue`) beside the selected review. `/` opens `Search reviews`, `J`/`K` step through reviews, and `Filter and export` holds the status and repository filters plus `Export feedback`. Narrow panes show either the queue or the review.
+- `slopcop-review-feedback` is private feedback on a review: ratings and notes on each finding, and an overall rating in the bottom bar. `Save feedback` and `Save & next` appear once there is something to save.
 - `slopcop-realtime` updates the page when a rule or run changes from the CLI, with no reload.
 - `slopcop-cli-rules` covers `bb slopcop rules [list|add|edit|enable|disable|rm]`.
 - `slopcop-cli-status` is `bb slopcop status [--json]`.

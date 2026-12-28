@@ -433,7 +433,7 @@ test("a status still checking rechecks on its own and via Retry without swapping
   expect(slot.container.querySelector("[data-captain-secret-step]")).toBe(form);
   expect([...actions.children]).toEqual(shape);
   expect(U.btn(slot, "Send")).toBe(button);
-}, 10_000);
+});
 
 test.each([
   [

@@ -1,5 +1,6 @@
 // Persistence. Migrations are append-only by statement index — never reorder
 // or edit a shipped statement, only push new ones.
+import { createFeedbackStore } from "./feedback-store";
 import {
   recordedPrioritySchema,
   runStatusSchema,
@@ -284,6 +285,13 @@ const COUNTS_AS_RUN = `status NOT IN ('skipped', 'failed')`;
 export type ThreadRun = Run & { threadId: string };
 
 export function createStore(db: Database) {
+  // Slots 20–22 have shipped with different meanings. As with the run
+  // indexes, install the optional reader columns by shape on either history.
+  for (const column of ["body", "diff_hunk"]) {
+    if (!hasColumn(db, "run_comments", column)) {
+      db.exec(`ALTER TABLE run_comments ADD COLUMN ${column} TEXT`);
+    }
+  }
   // Some installations already used migration 20 for lens_models. These
   // optional indexes can be installed on either schema without claiming it.
   db.exec(`
@@ -292,6 +300,7 @@ export function createStore(db: Database) {
     CREATE INDEX IF NOT EXISTS idx_runs_started ON runs(started_at DESC);
   `);
   return {
+    reviews: createFeedbackStore(db),
     listRules(): Rule[] {
       return (db.prepare(`SELECT * FROM rules ORDER BY name`).all() as Row[]).map(rowToRule);
     },
@@ -593,7 +602,10 @@ function createWatcherStore(db: Database) {
     },
 
     listComments(runId: string): RunComment[] {
-      const rows = db.prepare(`SELECT * FROM run_comments WHERE run_id = ?`).all(runId) as Row[];
+      const rows = db
+        .prepare(`SELECT run_id, github_id, kind, path, line, url,
+        body_excerpt, attribution, priority FROM run_comments WHERE run_id = ?`)
+        .all(runId) as Row[];
       return rows.map((row) => ({
         runId: text(row, "run_id"),
         githubId: typeof row.github_id === "string" ? row.github_id : null,
@@ -611,7 +623,7 @@ function createWatcherStore(db: Database) {
       db.prepare(`DELETE FROM run_comments WHERE run_id = ?`).run(runId);
       const insert = db.prepare(
         `INSERT INTO run_comments (run_id, github_id, kind, path, line, url,
-           body_excerpt, attribution, priority) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           body_excerpt, attribution, priority, body, diff_hunk) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       );
       for (const comment of comments) {
         insert.run(
@@ -624,6 +636,8 @@ function createWatcherStore(db: Database) {
           comment.bodyExcerpt,
           comment.attribution,
           comment.priority,
+          comment.body ?? null,
+          comment.diffHunk ?? null,
         );
       }
     },

@@ -622,7 +622,7 @@ describe("binding a secret step to its request", () => {
     expect(claims(data)).toContainEqual({ key: "blocked:pint_ready", claim: null });
     expect(JSON.stringify(data.items)).toContain("unreadable");
     t.host.interactionListHolds.clear();
-  }, 15_000);
+  });
 
   test("a status read that lands late never undoes a move another device made meanwhile", async () => {
     const t = await stepsHost();

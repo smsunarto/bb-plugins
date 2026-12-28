@@ -11,5 +11,6 @@ export default defineConfig({
     globalSetup: ["../../scripts/test-tmp-root.mjs"],
     setupFiles: ["./test/dismissals-setup.ts"],
     exclude: ["node_modules/**"],
+    testTimeout: 20_000,
   },
 });

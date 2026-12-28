@@ -42,7 +42,7 @@ Preconditions:
 
 - **Clearing the draft.** The first four lines of the probe clear it. Home autofocuses its composer (`Ask anything.`); a thread's composer is the textbox `Ask for a follow-up. …`. Check with `agent-browser --session "$RUN" eval 'JSON.stringify(document.querySelector("[contenteditable=true]").textContent)'`, which prints `""`.
 - **Search by name (`at-search`).**
-  - Run `agent-browser --session "$RUN" open "$URL"` and `agent-browser --session "$RUN" wait --text "New thread"`.
+  - Run `agent-browser --session "$RUN" open "$URL"` and `agent-browser --session "$RUN" wait 'button[aria-label^="New thread"]'`.
   - Run `agent-browser --session "$RUN" keyboard type "#vimi"` and `agent-browser --session "$RUN" wait --text "Installed plugins" --timeout 5000`.
   - The menu above the composer shows the group heading `Installed plugins` and one button named `Vimium Press f to label every clickable element with a hint, …`.
   - Capture it with `agent-browser --session "$RUN" snapshot -i -c > "$EV/at-search.snapshot.txt"` and `agent-browser --session "$RUN" screenshot "$EV/at-search.png"`.
@@ -50,7 +50,7 @@ Preconditions:
 - **Row cap and browse (`at-browse`).**
   - `#e` prints exactly 6 rows (in this run `Personal workspace`, `Project checkout`, `Source Control`, `Worktree`, `ACP providers`, `Agent Annotations`).
   - `#plugins` and `#plugin` print every plugin in `$EV/at-usable.tsv` (42 here), including `Installed Plugin Mentions` itself, with no cap. Compare the names: `cut -f2 "$EV/at-usable.tsv" | sort` equals the probe's names sorted.
-  - A plugin in `needs-configuration` or `error` status (Account Pooler and Captain on this instance) is absent.
+  - A plugin in `needs-configuration` or `error` status (Account Pooler on this instance) is absent.
 - **Icon (`at-icon`).** In the probe's output, `Vimium` carries `vimium/plugin`, `Generative UI` `genui/plugin`, `Automations` `Repeat`, and `GTD Sidebar` `Plug02`. The icon is a `span[data-icon]` inside the row button.
 - **Insert (`at-insert`).**
   - With the `#vimi` menu open, run `agent-browser --session "$RUN" find role button click --name "Vimium Press f"`. On the fixture thread, `agent-browser --session "$RUN" press Enter` also chooses the highlighted row; on Home prefer the click, because an `Enter` that lands after the menu closes sends a paid turn.

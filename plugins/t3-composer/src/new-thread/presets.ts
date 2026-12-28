@@ -1,5 +1,7 @@
 import type { ComposerSelection } from "@get-bb/plugin-sdk/app";
-import { placementOf } from "../machine-picker/machine-options";
+import { refusedSettingMessage } from "../composer-settings/apply-selection";
+import { placementOf, placementSelection } from "../machine-picker/machine-options";
+import type { Picked } from "./pick-by-hand";
 import { z } from "zod";
 
 export const presetSetting = "newThreadPresets";
@@ -59,46 +61,90 @@ export function readPresets(value: unknown) {
   }
   return defaults;
 }
+/**
+ * What a preset asks for: each value the user picked by hand, else the preset's, else the
+ * current one. `place` is where it runs when the user picked that. Null when its project or
+ * machine is gone.
+ */
 export function presetSelection(
   item: Preset,
   current: ComposerSelection,
   targets: { projects: readonly { id: string }[]; hosts: readonly { id: string }[] },
-): ComposerSelection {
+  picked: Picked = {},
+  place?: ComposerSelection["environment"],
+): ComposerSelection | null {
   const { projectId } = item;
-  const previous = placementOf(current.environment);
-  const hostId = item.hostId ?? previous.hostId;
-  const environmentProviderId = item.environmentProviderId ?? previous.providerId;
-  const selection: ComposerSelection = {};
   if (
     projectId &&
     projectId !== "proj_personal" &&
     targets.projects.every((p) => p.id !== projectId)
   )
-    return selection;
-
-  if (projectId) selection.projectId = projectId;
-  if (item.environmentProviderId || item.hostId) {
-    if (!hostId || !environmentProviderId || targets.hosts.every((h) => h.id !== hostId)) return {};
-    selection.environment = {
-      type: "provider",
-      environmentProviderId,
-      machine: { type: "existing", hostId },
-      inputs: null,
-    };
+    return null;
+  const previous = placementOf(current.environment);
+  const hostId = item.hostId ?? previous.hostId;
+  const environmentProviderId = item.environmentProviderId ?? previous.providerId;
+  let environment = place;
+  if (!place && (item.environmentProviderId || item.hostId)) {
+    if (!hostId || !environmentProviderId || targets.hosts.every((h) => h.id !== hostId))
+      return null;
+    environment = placementSelection(hostId, environmentProviderId).environment;
   }
-  return { ...selection, ...presetExecution(item, current) };
+  const selection = presetExecution(item, current, picked);
+  if (projectId) selection.projectId = projectId;
+  const next = placementOf(environment);
+  // Sent again, the same place would lose its inputs, such as a picked branch.
+  const same =
+    (!projectId || projectId === current.projectId) &&
+    next.hostId === previous.hostId &&
+    next.providerId === previous.providerId;
+  if (environment && !same) selection.environment = environment;
+  return selection;
 }
 
-function presetExecution(item: Preset, current: ComposerSelection) {
-  const changedProvider = item.providerId && item.providerId !== current.providerId;
-  const changedModel = changedProvider || (item.model && item.model !== current.model);
+function presetExecution(
+  item: Preset,
+  current: ComposerSelection,
+  picked: Picked,
+): ComposerSelection {
+  const providerId = picked.providerId ?? item.providerId ?? current.providerId;
+  // A model belongs to its provider, so the preset's does not follow another one.
+  const fits = !item.providerId || item.providerId === providerId;
+  const changedProvider = providerId !== current.providerId;
+  const model =
+    picked.model ??
+    (fits ? item.model : undefined) ??
+    (changedProvider ? undefined : current.model);
+  const changedModel = changedProvider || model !== current.model;
   return {
-    providerId: item.providerId ?? current.providerId,
-    model: item.model ?? (changedProvider ? undefined : current.model),
-    reasoningLevel: item.reasoningLevel ?? (changedModel ? undefined : current.reasoningLevel),
-    permissionMode: item.permissionMode ?? current.permissionMode,
-    serviceTier: current.serviceTier,
+    providerId,
+    model,
+    reasoningLevel:
+      picked.reasoningLevel ??
+      item.reasoningLevel ??
+      (changedModel ? undefined : current.reasoningLevel),
+    permissionMode: picked.permissionMode ?? item.permissionMode ?? current.permissionMode,
+    serviceTier: picked.serviceTier ?? (changedModel ? undefined : current.serviceTier),
   };
+}
+
+/** The preset to show as chosen: the one clicked, else one whose project is on. */
+export function chosenPreset(
+  items: readonly Preset[],
+  clicked: string | null,
+  selection: ComposerSelection | null,
+): Preset | undefined {
+  if (!selection) return undefined;
+  const holds = (item: Preset) =>
+    !refusedSettingMessage(item, selection) && !destinationError(placeOf(item), selection);
+  // A preset without a project is on while all it sets holds.
+  const on = items.filter((item) =>
+    item.projectId ? item.projectId === selection.projectId : item.id === clicked && holds(item),
+  );
+  return on.find((item) => item.id === clicked) ?? on.find(holds) ?? on[0];
+}
+
+function placeOf({ hostId, environmentProviderId }: Preset): ComposerSelection {
+  return hostId && environmentProviderId ? placementSelection(hostId, environmentProviderId) : {};
 }
 
 export function destinationError(requested: ComposerSelection, applied: ComposerSelection) {
