@@ -4,6 +4,7 @@ import { z } from "zod";
 import {
   feedbackContract,
   feedbackSchema,
+  findingKey,
   normalizedFeedback,
   type Feedback,
   type FindingFeedback,
@@ -69,7 +70,7 @@ export function useFeedback({ run, saved, viewer }: ReviewDetail, refresh: () =>
     (item: FindingFeedback) => {
       edit((prev) => ({
         ...prev,
-        findings: [...prev.findings.filter((f) => f.githubId !== item.githubId), item],
+        findings: [...prev.findings.filter((f) => findingKey(f) !== findingKey(item)), item],
       }));
     },
     [edit],

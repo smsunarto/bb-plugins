@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -18,9 +19,11 @@ import {
 import { Badge } from "@bb-plugins/ui/badge";
 import { Button } from "@bb-plugins/ui/button";
 import { Empty, EmptyHeader, EmptyMedia, EmptyTitle, EmptyDescription } from "@bb-plugins/ui/empty";
+import { FieldLabel } from "@bb-plugins/ui/field";
 import { Icon } from "@bb-plugins/ui/icon";
 import { useIsCompactViewport } from "@bb-plugins/ui/hooks/use-compact-viewport";
-import { Input } from "@bb-plugins/ui/input";
+import { InputGroup, InputGroupInput, InputGroupAddon } from "@bb-plugins/ui/input-group";
+import { Kbd } from "@bb-plugins/ui/kbd";
 import { isImeComposing } from "@bb-plugins/ui/lib/ime-keyboard";
 import { observeSharedResize } from "@bb-plugins/ui/lib/shared-resize-observer";
 import {
@@ -109,15 +112,16 @@ function ExportFeedback({ offline }: { offline: boolean }) {
   }
   return (
     <Button
-      variant="outline"
+      variant="ghost"
+      tone="muted"
       size="sm"
       disabled={busy || offline}
       onClick={download}
       aria-label="Export feedback"
-      className="max-md:size-11 max-md:p-0 pointer-coarse:min-h-11"
+      className="max-md:min-h-11 pointer-coarse:min-h-11"
     >
       {busy ? <Spinner /> : <Icon name="Download" data-icon="inline-start" aria-hidden />}
-      <span className="max-md:hidden">Export feedback</span>
+      Export
     </Button>
   );
 }
@@ -131,6 +135,7 @@ function FilterBar({
   repos: string[];
   onChange: (changes: Partial<ReviewSearch>) => void;
 }) {
+  const searchId = useId();
   const input = useRef<HTMLInputElement>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => {
@@ -143,24 +148,45 @@ function FilterBar({
   }
   return (
     <div className="flex shrink-0 flex-col gap-2 border-b border-border p-3">
-      <Input
-        type="search"
-        aria-label="Search reviews"
-        placeholder="Search PRs, @authors, or rules…"
-        maxLength={200}
-        ref={input}
-        defaultValue={params.query}
-        onChange={() => {
-          clearTimeout(timer.current);
-          timer.current = setTimeout(() => change({}), 220);
-        }}
-      />
+      <FieldLabel className="sr-only" htmlFor={searchId}>
+        Search reviews
+      </FieldLabel>
+      <InputGroup>
+        <InputGroupAddon>
+          <Icon name="Search" aria-hidden />
+        </InputGroupAddon>
+        <InputGroupInput
+          type="search"
+          id={searchId}
+          aria-keyshortcuts="/"
+          placeholder="Search PRs, authors, or rules…"
+          onKeyDown={(event) => {
+            if (event.key !== "Escape" || isImeComposing(event)) return;
+            event.preventDefault();
+            event.stopPropagation();
+            if (event.currentTarget.value) {
+              event.currentTarget.value = "";
+              change({ query: "" });
+            } else event.currentTarget.closest("section")?.focus({ preventScroll: true });
+          }}
+          maxLength={200}
+          ref={input}
+          defaultValue={params.query}
+          onChange={() => {
+            clearTimeout(timer.current);
+            timer.current = setTimeout(() => change({}), 220);
+          }}
+        />
+        <InputGroupAddon align="inline-end" className="max-md:hidden pointer-coarse:hidden">
+          <Kbd>/</Kbd>
+        </InputGroupAddon>
+      </InputGroup>
       <div className="grid min-w-0 grid-cols-2 gap-2">
         <Select
           value={params.repo ?? "all"}
           onValueChange={(repo) => change({ repo: repo === "all" ? null : repo })}
         >
-          <SelectTrigger aria-label="Repository" className="min-w-0 max-w-full">
+          <SelectTrigger aria-label="Repository" className="h-8 min-w-0 max-w-full">
             <SelectValue>{params.repo?.split("/").pop() ?? "All repositories"}</SelectValue>
           </SelectTrigger>
           <SelectContent>
@@ -178,7 +204,7 @@ function FilterBar({
           value={params.filter}
           onValueChange={(filter) => change({ filter: filters.parse(filter) })}
         >
-          <SelectTrigger aria-label="Feedback status" className="min-w-0 max-w-full">
+          <SelectTrigger aria-label="Feedback status" className="h-8 min-w-0 max-w-full">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -223,8 +249,8 @@ function ReviewItem({
         onClick={onOpen}
         aria-current={selected ? "true" : undefined}
         className={cn(
-          "flex w-full min-w-0 cursor-pointer flex-col gap-1.5 rounded-lg px-3 py-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring",
-          selected ? "bg-state-active" : "hover:bg-state-hover",
+          "flex w-full min-w-0 cursor-pointer flex-col gap-1 rounded-md px-3 py-2.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring",
+          selected ? "bg-surface-selected" : "hover:bg-state-hover",
         )}
       >
         <span className="flex w-full min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
@@ -239,11 +265,11 @@ function ReviewItem({
           <span className="truncate" title={row.repo}>
             {row.repo.split("/").pop()}
           </span>
-          <span className="shrink-0 font-mono">#{row.prNumber}</span>
+          <span className="shrink-0 tabular-nums">#{row.prNumber}</span>
           <time
             title={date.toLocaleString()}
             dateTime={date.toISOString()}
-            className="ml-auto shrink-0 whitespace-nowrap"
+            className="ml-auto shrink-0 whitespace-nowrap tabular-nums"
           >
             {(date.toDateString() === today ? shortTime : shortDate).format(date)}
           </time>
@@ -255,9 +281,12 @@ function ReviewItem({
           <span className="truncate" title={row.prAuthor || row.ruleName}>
             {row.prAuthor ? `@${row.prAuthor}` : row.ruleName}
           </span>
-          <span className="shrink-0 whitespace-nowrap">
-            {row.findingCount === 1 ? "1 finding" : `${row.findingCount} findings`}
-          </span>
+          {row.findingCount ? (
+            <span className="inline-flex shrink-0 items-center gap-2 whitespace-nowrap">
+              <span aria-hidden>·</span>
+              {row.findingCount === 1 ? "1 finding" : `${row.findingCount} findings`}
+            </span>
+          ) : null}
           {row.mode === "shadow" ? (
             <Badge size="sm" variant="info">
               Shadow
@@ -292,11 +321,11 @@ function ReviewResults({
   clear: () => void;
 }) {
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+    <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
       {pending ? (
         <div className="flex flex-col gap-2" aria-label="Loading reviews" aria-busy>
           {[1, 2, 3, 4].map((i) => (
-            <Skeleton key={i} className="h-24" />
+            <Skeleton key={i} className="h-20" />
           ))}
         </div>
       ) : null}
@@ -320,7 +349,7 @@ function ReviewResults({
           ) : null}
         </Empty>
       ) : (
-        <ul className="flex min-w-0 flex-col gap-1">
+        <ul className="flex min-w-0 flex-col gap-0.5">
           {rows.map((row) => (
             <ReviewItem
               row={row}
@@ -395,12 +424,17 @@ function navigation(
   // Saving removes the current row from Needs feedback. Its successor
   // moves into the same slot even if it was on the following page.
   const afterSave = next && params.filter === "pending" ? () => go(next, {}) : openNext;
-  return { openPrevious, openNext, afterSave };
+  const position =
+    data && index >= 0
+      ? `${params.page * PAGE_SIZE + index + 1} of ${data.total.toLocaleString()}`
+      : null;
+  return { openPrevious, openNext, afterSave, position };
 }
 
 function stepThroughReviews(
   event: KeyboardEvent,
   { openNext, openPrevious }: ReturnType<typeof navigation>,
+  showList: boolean,
 ) {
   if (
     event.defaultPrevented ||
@@ -410,9 +444,22 @@ function stepThroughReviews(
     event.ctrlKey ||
     event.shiftKey ||
     !(event.target instanceof HTMLElement) ||
+    !event.currentTarget.contains(event.target) ||
     event.target.closest("textarea, input, [contenteditable], [role=combobox], [role=listbox]")
   )
     return;
+  if (showList && event.key === "/") {
+    const search = event.currentTarget.querySelector<HTMLInputElement>(
+      'aside input[type="search"]',
+    );
+    if (search) {
+      event.stopPropagation();
+      event.preventDefault();
+      search.focus();
+      search.select();
+    }
+    return;
+  }
   const action = event.key === "j" ? openNext : event.key === "k" ? openPrevious : null;
   if (!action) return;
   event.preventDefault();
@@ -430,6 +477,7 @@ function ReviewQueue({
   params,
   showList,
   split,
+  offline,
   go,
 }: {
   list: ReturnType<typeof useReviews>;
@@ -437,6 +485,7 @@ function ReviewQueue({
   params: ReviewSearch;
   showList: boolean;
   split: boolean;
+  offline: boolean;
   go: (id: string | null, changes?: Partial<ReviewSearch>, replace?: boolean) => void;
 }) {
   const data = list.data;
@@ -448,9 +497,15 @@ function ReviewQueue({
       className={cn(
         "min-h-0 min-w-0 flex-col",
         showList ? "flex" : "hidden",
-        split ? "w-[clamp(19rem,26%,24rem)] shrink-0 border-r border-border" : "flex-1",
+        split
+          ? "w-[clamp(20rem,28%,23rem)] shrink-0 border-r border-border bg-sidebar/40"
+          : "flex-1",
       )}
     >
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border px-3 py-2">
+        <SlopCopViews active="reviews" />
+        <ExportFeedback offline={offline} />
+      </div>
       <FilterBar
         params={params}
         repos={data?.repos ?? []}
@@ -498,29 +553,11 @@ function useSplitLayout(root: React.RefObject<HTMLElement | null>) {
   return split;
 }
 
-function InboxHeader({
-  showList,
-  offline,
-  online,
-}: {
-  showList: boolean;
-  offline: boolean;
-  online: boolean;
-}) {
+function ConnectionNotice({ online }: { online: boolean }) {
   return (
-    <>
-      {showList ? (
-        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border px-4 py-2">
-          <SlopCopViews active="reviews" />
-          <ExportFeedback offline={offline} />
-        </div>
-      ) : null}
-      {offline ? (
-        <output className="bg-surface-attention px-4 py-2 text-sm text-warning-text">
-          {online ? "Reconnecting to BB." : "You’re offline."} Your edits stay in this tab.
-        </output>
-      ) : null}
-    </>
+    <output className="bg-surface-attention px-4 py-2 text-sm text-warning-text">
+      {online ? "Reconnecting to BB." : "You’re offline."} Your edits stay in this tab.
+    </output>
   );
 }
 
@@ -568,10 +605,10 @@ export default function ReviewInbox({ subPath, search }: { subPath: string; sear
       ref={root}
       tabIndex={-1}
       className="flex h-full min-h-0 min-w-0 flex-col outline-none"
-      onKeyDownCapture={(event) => stepThroughReviews(event, steps)}
+      onKeyDownCapture={(event) => stepThroughReviews(event, steps, showList)}
       aria-label="SlopCop review inbox"
     >
-      <InboxHeader showList={showList} offline={offline} online={online} />
+      {offline ? <ConnectionNotice online={online} /> : null}
       <div className="flex min-h-0 flex-1">
         <ReviewQueue
           list={list}
@@ -580,12 +617,14 @@ export default function ReviewInbox({ subPath, search }: { subPath: string; sear
           go={go}
           showList={showList}
           split={split}
+          offline={offline}
         />
         {selected ? (
           <ReviewReader
             key={selected}
             runId={selected}
             offline={offline}
+            position={steps.position}
             previous={steps.openPrevious}
             next={steps.openNext}
             afterSave={steps.afterSave}

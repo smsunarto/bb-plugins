@@ -34,7 +34,7 @@ export function reviewBody(body: string): string {
     .trim();
 }
 
-function excerpt(body: string, limit = 240): string {
+export function excerpt(body: string, limit = 240): string {
   const stripped = body.replace(/\s+/g, " ");
   return stripped.length > limit ? `${stripped.slice(0, limit - 1)}…` : stripped;
 }

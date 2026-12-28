@@ -219,6 +219,144 @@ describe("review inbox", () => {
     expect(execFile).not.toHaveBeenCalled();
   });
 
+  function legacyShadow(id: string, summary: string, threadId: string | null = "thr_same") {
+    seed(id, { mode: "shadow", status: "shadowed", threadId });
+    const message =
+      "🚨 **SLOP COP** 🚨 · `quality`\n\n" +
+      summary +
+      "\n<!-- slopcop:rule=quality run=" +
+      id +
+      " sha=abcdef kind=summary -->";
+    const [{ body: _body, ...excerpt }] = verifyShadow({
+      runId: id,
+      finalMessage: message,
+    }).comments;
+    store.replaceComments(id, [excerpt]);
+    return message;
+  }
+
+  it("restores the original Markdown from this shadow run and keeps its verified record intact", async () => {
+    const summary =
+      "> **Check these**\n\n- First `file.ts`\n- Second\n\n" +
+      "context ".repeat(300) +
+      "beyond the cutoff";
+    const output = legacyShadow("older", summary);
+    host.harness.sdk.stub("threads.output", () => ({ output }));
+    const { behavior: api, sdk } = host.harness;
+    const input = { runId: "older" };
+    const before = store.listComments("older");
+    expect(before[0]!.bodyExcerpt.endsWith("…")).toBe(true);
+    expect(await api.callRpc("completeReview", input)).toEqual({ missing: 0 });
+    expect(await api.callRpc("reviewDetail", input)).toMatchObject({
+      comments: [{ body: summary }],
+    });
+    expect(store.listComments("older")).toEqual(before);
+    await api.callRpc("completeReview", input);
+    expect(sdk.callsTo("threads.output")).toHaveLength(1);
+    expect(sdk.callsTo("threads.output")[0]?.[0]).toMatchObject({ threadId: "thr_same" });
+    expect(execFile).not.toHaveBeenCalled();
+  });
+
+  it("never borrows another turn, replaces edited text, or calls GitHub to recover a shadow", async () => {
+    const body = "## Notes\n\n- One\n- Two";
+    const output = legacyShadow("original", body);
+    legacyShadow("followup", body);
+    legacyShadow("unlinked", body, null);
+    const api = host.harness.behavior;
+    const complete = (runId: string) => api.callRpc("completeReview", { runId });
+    host.harness.sdk.stub("threads.output", () => ({ output }));
+    expect(await complete("unlinked")).toEqual({ missing: 1 });
+    expect(host.harness.sdk.callsTo("threads.output")).toHaveLength(0);
+    expect(await complete("followup")).toEqual({ missing: 1 });
+    for (const other of [
+      body,
+      output.replace("One", "Three"),
+      output.replace("Two", "Two and more"),
+      null,
+    ]) {
+      host.harness.sdk.stub("threads.output", () => ({ output: other }));
+      expect(await complete("original")).toEqual({ missing: 1 });
+    }
+    host.harness.sdk.stub("threads.output", () => {
+      throw new Error("Missing thread");
+    });
+    expect(await complete("original")).toEqual({ missing: 1 });
+    expect(await api.callRpc("reviewDetail", { runId: "original" })).toMatchObject({
+      comments: [{ body: null }],
+    });
+    expect(execFile).not.toHaveBeenCalled();
+  });
+
+  it("gives structured shadow findings independent feedback and exports their actual locations", async () => {
+    const summary = "Keep the queue.\n\n---\n\n### Inline comments\n\n";
+    const sub = "**`src/queue.ts:9`** *(P1 · J)*\n\n";
+    const output = legacyShadow(
+      "group",
+      summary + sub + "First **case**.\n\n" + sub + "Second `case`.",
+    );
+    host.harness.sdk.stub("threads.output", () => ({ output }));
+    const api = host.harness.behavior;
+    const input = { runId: "group" };
+    await api.callRpc("completeReview", input);
+    const { comments } = feedbackContract.reviewDetail.output.parse(
+      await api.callRpc("reviewDetail", input),
+    );
+    expect(comments).toMatchObject([
+      { kind: "summary", body: "Keep the queue." },
+      {
+        kind: "inline",
+        body: "First **case**.",
+        path: "src/queue.ts",
+        line: 9,
+        priority: 1,
+        category: "J",
+        githubId: null,
+      },
+      { kind: "inline", body: "Second `case`.", githubId: null },
+    ]);
+    expect(store.listComments("group")).toHaveLength(1);
+    const ids = comments.slice(1).map((c) => c.shadowId);
+    expect(new Set(ids).size).toBe(2);
+    const item = { shadowId: ids[1], rating: "wrong_priority", note: "P2 is enough" };
+    const feedback = { rating: null, note: "", findings: [item] };
+    const write = { ...input, expectedRevision: 0, feedback };
+    await expect(
+      api.callRpc("saveFeedback", {
+        ...write,
+        feedback: { ...feedback, findings: [{ ...item, shadowId: "shadow:invalid" }] },
+      }),
+    ).rejects.toMatchObject({ code: "invalid" });
+    expect(await api.callRpc("saveFeedback", write)).toMatchObject({ revision: 1, feedback });
+    expect(await api.callRpc("exportFeedback", { after: null })).toMatchObject({
+      entries: [
+        {
+          feedback,
+          targets: [
+            {
+              shadowId: ids[1],
+              githubId: null,
+              path: "src/queue.ts",
+              line: 9,
+              bodyExcerpt: "Second `case`.",
+            },
+          ],
+        },
+      ],
+    });
+    expect(execFile).not.toHaveBeenCalled();
+  });
+
+  it("keeps unrecognized shadow sections intact as Markdown", async () => {
+    const body = "Intro.\n\n---\n\n### Inline comments\n\n- `a.ts:10` is missing tests.";
+    const output = legacyShadow("freeform", body);
+    host.harness.sdk.stub("threads.output", () => ({ output }));
+    const input = { runId: "freeform" };
+    await host.harness.behavior.callRpc("completeReview", input);
+    expect(await host.harness.behavior.callRpc("reviewDetail", input)).toMatchObject({
+      comments: [{ body }],
+    });
+  });
+
   it("fills a legacy excerpt once by GitHub identity, preserving other runs and excluding edited bodies", async () => {
     seed("old", {}, { body: undefined, bodyExcerpt: "Avoid…" });
     seed("edited", {}, { body: undefined, bodyExcerpt: "A different finding…" });

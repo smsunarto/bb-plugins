@@ -1,9 +1,10 @@
 import { experimental_PluginRpcRefusal as Refusal } from "@get-bb/plugin-sdk";
 import { Effect, Semaphore } from "effect";
 import { FEEDBACK_TAG, feedbackContract, reviewTag, type ReviewComment } from "./feedback-contract";
+import { REVIEW_RUNS_TAG } from "./source-control-contract";
 import type { ServerContext } from "./server-context";
 import type { Run } from "./types";
-import { reviewBody } from "./verify";
+import { reviewBody, verifyShadow } from "./verify";
 
 function source(item: ReviewComment) {
   if (item.url?.includes("#issuecomment-")) return "listIssueComments";
@@ -11,18 +12,53 @@ function source(item: ReviewComment) {
   return item.kind === "summary" ? "listReviews" : "listReviewComments";
 }
 
-/** Fill only the excerpts SlopCop already attributed. Never re-run verification
- * from the reader, or associate newer comments on the same PR with this run. */
+/** A thread can serve several rounds of review. Its latest answer is usable
+ * only when both the run marker and the original saved excerpt match. */
+const restoreShadow = Effect.fnUntraced(function* (
+  ctx: ServerContext,
+  run: Run,
+  item: ReviewComment,
+) {
+  const threadId = run.threadId;
+  if (!threadId || item.attribution !== "marker") return { missing: 1 };
+  const output = yield* Effect.tryPromise(
+    async (signal) => (await ctx.bb.sdk.threads.output({ threadId, signal })).output,
+  ).pipe(
+    Effect.timeout(5000),
+    Effect.catch(() => Effect.succeed(null)),
+  );
+  if (!output) return { missing: 1 };
+
+  const result = verifyShadow({ runId: run.id, finalMessage: output });
+  const original = result.comments[0];
+  if (
+    result.status !== "shadowed" ||
+    !original?.body ||
+    original.kind !== item.kind ||
+    original.bodyExcerpt !== item.bodyExcerpt
+  )
+    return { missing: 1 };
+
+  ctx.store.reviews.complete(run.id, item, original.body, null);
+  ctx.bb.rpc.experimental_invalidate([reviewTag(run.id), REVIEW_RUNS_TAG]);
+  return { missing: 0 };
+});
+
+/** Complete only attributed comments. This never changes the verification
+ * record or adds comments posted later on the same PR. */
 const completeReview = Effect.fnUntraced(function* (
   ctx: ServerContext,
   run: Run,
   permits: Semaphore.Semaphore,
 ) {
   const { reviews } = ctx.store;
-  const missing = reviews.comments(run.id).filter((c) => c.body === null && c.githubId);
-  if (run.mode === "shadow" || !missing.length) return { missing: missing.length };
+  const missing = reviews.comments(run.id).filter((c) => c.body === null);
+  if (!missing.length) return { missing: 0 };
+  if (run.mode === "shadow") {
+    return yield* restoreShadow(ctx, run, missing[0]!).pipe(permits.withPermit);
+  }
   const gh = ctx.getGh();
-  const sources = [...new Set(missing.map(source))];
+  const sources = [...new Set(missing.filter((item) => item.githubId).map(source))];
   const counts = yield* Effect.forEach(
     sources,
     (endpoint) =>

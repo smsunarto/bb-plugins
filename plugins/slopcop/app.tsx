@@ -35,6 +35,7 @@ import {
   SelectValue,
 } from "@bb-plugins/ui/select";
 import { Switch } from "@bb-plugins/ui/switch";
+import { CommentBody, CommentLink } from "./components/review-markdown";
 import { SlopCopViews } from "./components/views";
 import { Textarea } from "@bb-plugins/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@bb-plugins/ui/toggle-group";
@@ -1343,7 +1344,7 @@ function Activity({ runs, ruleCount }: { runs: Run[]; ruleCount: number }) {
                 <p className="mt-1 text-xs text-warning-text">{run.detail}</p>
               ) : null}
               {expanded === run.id ? (
-                <div className="mt-2 flex flex-col gap-2 border-l-2 border-border pl-3 @container">
+                <div className="mt-2 flex min-w-0 flex-col gap-4 border-l border-border pl-3">
                   {commentsLoading[run.id] && comments[run.id] === undefined ? (
                     <output className="text-xs text-muted-foreground">Loading comments…</output>
                   ) : null}
@@ -1359,30 +1360,20 @@ function Activity({ runs, ruleCount }: { runs: Run[]; ruleCount: number }) {
                       comment.githubId ??
                       `${comment.kind}:${comment.path ?? ""}:${comment.line ?? ""}:${comment.bodyExcerpt}`,
                   ).map(({ key, item: comment }) => (
-                    // Below 480px the path and the excerpt each take a full line; wider,
-                    // the excerpt drops below a long path rather than shrink to a sliver.
-                    <div key={key} className="flex flex-wrap gap-x-2 gap-y-1 text-xs">
-                      <span className="min-w-[56px] shrink-0 rounded border border-border px-1 text-center font-mono text-muted-foreground">
-                        {comment.kind}
-                      </span>
-                      {comment.path !== null ? (
-                        <TruncateStart className="font-mono text-foreground @max-[480px]:order-1 @max-[480px]:basis-full">
-                          {`${comment.path}${comment.line === null ? "" : `:${comment.line}`}`}
-                        </TruncateStart>
-                      ) : null}
-                      <span className="min-w-0 grow basis-48 text-muted-foreground @max-[480px]:order-2 @max-[480px]:basis-full">
-                        {comment.bodyExcerpt}
-                      </span>
-                      {comment.url !== null ? (
-                        <a
-                          href={comment.url}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="ml-auto inline-flex shrink-0 items-center justify-center text-timeline-accent hover:underline max-md:min-h-11 max-md:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
-                        >
-                          open
-                        </a>
-                      ) : null}
+                    <div key={key} className="flex min-w-0 flex-col gap-1">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <Badge variant="outline" size="sm" className="shrink-0 capitalize">
+                          {comment.kind}
+                        </Badge>
+                        {comment.path !== null ? (
+                          <TruncateStart className="min-w-0 font-mono text-xs">
+                            {`${comment.path}${comment.line === null ? "" : `:${comment.line}`}`}
+                          </TruncateStart>
+                        ) : null}
+                        <span className="flex-1" />
+                        <CommentLink url={comment.url} />
+                      </div>
+                      <CommentBody text={comment.bodyExcerpt} compact excerpt />
                     </div>
                   ))}
                 </div>

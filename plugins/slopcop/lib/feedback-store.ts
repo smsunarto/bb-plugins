@@ -3,6 +3,7 @@ import { z } from "zod";
 import type { Database } from "./db";
 import {
   feedbackSchema,
+  findingKey,
   normalizedFeedback,
   PAGE_SIZE,
   reviewCommentSchema,
@@ -13,6 +14,7 @@ import {
   type ReviewSearch,
   type SavedFeedback,
 } from "./feedback-contract";
+import { expandShadow } from "./shadow-findings";
 
 const RUN_FIELDS = `r.id, r.repo, r.pr_number AS prNumber, r.pr_title AS prTitle,
   r.pr_author AS prAuthor, r.head_sha AS headSha, r.rule_name AS ruleName,
@@ -52,6 +54,23 @@ export function createFeedbackStore(db: Database) {
     return { ...row, feedback: row.feedback === null ? null : parseFeedback(row.feedback) };
   }
 
+  // Only a selected review needs posted bodies and diff hunks. Shadow
+  // findings live inside the original Markdown, not in GitHub comment rows.
+  function comments(runId: string, locationsOnly: boolean) {
+    const content = locationsOnly
+      ? "CASE WHEN github_id IS NULL THEN body END AS body, NULL AS diffHunk"
+      : "body, diff_hunk AS diffHunk";
+    return db
+      .prepare(`SELECT ${LOCATION}, kind, attribution, ${content}
+        FROM run_comments WHERE run_id = ? ORDER BY COALESCE(priority, 4), rowid`)
+      .all(runId)
+      .flatMap((row) => expandShadow(reviewCommentSchema.parse(row)));
+  }
+
+  function targets(runId: string) {
+    return comments(runId, true).filter((item) => item.kind === "inline");
+  }
+
   return {
     read,
     list(user: string, { repo, query, filter, page }: ReviewSearch) {
@@ -78,7 +97,11 @@ export function createFeedbackStore(db: Database) {
         (SELECT count(*) FROM run_comments WHERE run_id = r.id AND kind = 'inline') AS findingCount
         ${from} ORDER BY r.started_at DESC, r.id DESC LIMIT ? OFFSET ?`)
         .all(...params, PAGE_SIZE + start + 1, offset - start)
-        .map((r) => listRow.parse(r));
+        .map((r) => {
+          const row = listRow.parse(r);
+          if (row.mode === "shadow") row.findingCount = targets(row.id).length;
+          return row;
+        });
       const { total } = z
         .object({ total: z.number() })
         .parse(db.prepare(`SELECT count(*) AS total ${from}`).get(...params));
@@ -101,18 +124,12 @@ export function createFeedbackStore(db: Database) {
       );
     },
 
-    comments(runId: string) {
-      return db
-        .prepare(`SELECT ${LOCATION}, kind, attribution, body, diff_hunk AS diffHunk
-        FROM run_comments WHERE run_id = ? ORDER BY COALESCE(priority, 4), rowid`)
-        .all(runId)
-        .map((r) => reviewCommentSchema.parse(r));
-    },
+    comments: (runId: string) => comments(runId, false),
 
     complete(runId: string, item: ReviewComment, body: string, patch: string | null) {
       // A re-verification may have replaced these rows while GitHub was responding.
       db.prepare(`UPDATE run_comments SET body = ?, diff_hunk = ?
-        WHERE run_id = ? AND github_id = ? AND kind = ? AND url IS ? AND body_excerpt = ? AND body IS NULL`).run(
+        WHERE run_id = ? AND github_id IS ? AND kind = ? AND url IS ? AND body_excerpt = ? AND body IS NULL`).run(
         body,
         patch,
         runId,
@@ -139,17 +156,11 @@ export function createFeedbackStore(db: Database) {
       if (previous.revision !== expected) throw conflict();
 
       if (feedback?.findings.length) {
-        const ids = new Set(
-          db
-            .prepare(`SELECT github_id FROM run_comments
-          WHERE run_id = ? AND kind = 'inline' AND github_id IS NOT NULL`)
-            .all(runId)
-            .map((r) => z.object({ github_id: z.string() }).parse(r).github_id),
-        );
+        const ids = new Set(targets(runId).map(findingKey));
         // Let a reader keep or remove feedback for a since-deleted finding.
-        for (const item of previous.feedback?.findings ?? []) ids.add(item.githubId);
+        for (const item of previous.feedback?.findings ?? []) ids.add(findingKey(item));
         for (const item of feedback.findings) {
-          if (!ids.delete(item.githubId)) {
+          if (!ids.delete(findingKey(item))) {
             throw new Refusal({
               code: "invalid",
               message: "This finding is missing or repeated. Refresh the review.",
@@ -176,18 +187,16 @@ export function createFeedbackStore(db: Database) {
         WHERE f.user_id = ? AND f.feedback IS NOT NULL AND f.run_id > ?
         ORDER BY f.run_id LIMIT ?`)
         .all(user, after ?? "", batch + 1);
-      const locations = db.prepare(
-        `SELECT ${LOCATION} FROM run_comments WHERE run_id = ? AND kind = 'inline'`,
-      );
       const entries = rows.slice(0, batch).map((r) => {
         const { updatedAt, feedback: json, ...run } = exportRow.parse(r);
         const feedback = parseFeedback(json);
-        const ids = new Set(feedback.findings.map((item) => item.githubId));
-        const targets = locations
-          .all(run.id)
-          .map((target) => reviewLocationSchema.parse(target))
-          .filter((target) => target.githubId !== null && ids.has(target.githubId));
-        return { run, updatedAt, feedback, targets };
+        const ids = new Set(feedback.findings.map(findingKey));
+        const locations = ids.size
+          ? targets(run.id)
+              .filter((t) => ids.has(findingKey(t)))
+              .map((t) => reviewLocationSchema.parse(t))
+          : [];
+        return { run, updatedAt, feedback, targets: locations };
       });
       return { entries, next: rows.length > batch ? entries[batch - 1]!.run.id : null };
     },

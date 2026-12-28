@@ -485,7 +485,7 @@ it("handles getRunComments and setRuleEnabled RPC failures without unhandled rej
           path: "src/app.ts",
           line: 10,
           url: null,
-          bodyExcerpt: "Looks good",
+          bodyExcerpt: "Looks **good** in `app.ts…",
           attribution: "slopcop",
         },
       ],
@@ -526,7 +526,7 @@ it("handles getRunComments and setRuleEnabled RPC failures without unhandled rej
   fireEvent.click(await slot.findByRole("button", { name: "1 comment" }));
   await slot.findByText("Comments unavailable");
   fireEvent.click(slot.getByRole("button", { name: "Retry" }));
-  await slot.findByText("Looks good");
+  expect((await slot.findByTestId("bb-markdown")).textContent).toBe("Looks **good** in `app.ts…`");
 });
 
 it("saves a provider switch whose new model has no service tier", async () => {

@@ -1,7 +1,13 @@
 import { defineRpcContract } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { REVIEW_RUNS_TAG } from "./source-control-contract";
-import { commentKindSchema, prioritySchema, ruleModeSchema, runStatusSchema } from "./types";
+import {
+  categorySchema,
+  commentKindSchema,
+  prioritySchema,
+  ruleModeSchema,
+  runStatusSchema,
+} from "./types";
 
 export const PAGE_SIZE = 24;
 export const MAX_NOTE = 4000;
@@ -12,11 +18,18 @@ const id = z.string().min(1).max(160);
 const runInput = z.object({ runId: id });
 const note = z.string().max(MAX_NOTE);
 
-const findingFeedback = z.object({
-  githubId: id,
-  rating: z.enum(["valid", "false_positive", "wrong_priority"]).nullable(),
-  note,
-});
+const shadowId = id.startsWith("shadow:");
+const rating = z.enum(["valid", "false_positive", "wrong_priority"]).nullable();
+const findingFeedback = z.union([
+  z.object({ githubId: id, rating, note }),
+  z.object({ shadowId, rating, note }),
+]);
+
+// Shadow findings never have a GitHub comment ID. Keep the two namespaces
+// distinct without migrating existing feedback or in-progress browser drafts.
+export function findingKey(item: { githubId?: string | null; shadowId?: string }) {
+  return item.githubId ? `github:${item.githubId}` : (item.shadowId ?? "");
+}
 
 export const feedbackSchema = z.object({
   rating: z.enum(["helpful", "mixed", "unhelpful"]).nullable(),
@@ -33,7 +46,7 @@ export function normalizedFeedback(value: Feedback | null): Feedback | null {
   const findings = value.findings
     .map((item) => ({ ...item, note: item.note.trim() }))
     .filter((item) => item.rating || item.note)
-    .sort((a, b) => a.githubId.localeCompare(b.githubId));
+    .sort((a, b) => findingKey(a).localeCompare(findingKey(b)));
   const text = value.note.trim();
   return value.rating || text || findings.length
     ? { rating: value.rating, note: text, findings }
@@ -73,6 +86,7 @@ export type ReviewRow = z.infer<typeof row>;
 
 export const reviewLocationSchema = z.object({
   githubId: z.string().nullable(),
+  shadowId: shadowId.optional(),
   path: z.string().nullable(),
   line: z.number().nullable(),
   url: z.string().nullable(),
@@ -81,6 +95,7 @@ export const reviewLocationSchema = z.object({
 });
 export const reviewCommentSchema = reviewLocationSchema.extend({
   kind: commentKindSchema,
+  category: categorySchema.optional(),
   attribution: z.enum(["marker", "header", "account"]),
   body: z.string().nullable(),
   diffHunk: z.string().nullable(),
@@ -117,7 +132,7 @@ export const feedbackContract = defineRpcContract({
     tags: ({ runId }) => [reviewTag(runId)],
   },
   // Older verifications saved excerpts only. This read runs independently
-  // so a slow GitHub request never blocks reading or rating the local copy.
+  // so a slow GitHub or thread read never blocks feedback on the local copy.
   completeReview: {
     input: runInput,
     output: z.object({ missing: z.number() }),

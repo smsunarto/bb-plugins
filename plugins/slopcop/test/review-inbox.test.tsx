@@ -278,3 +278,131 @@ it("keeps the note field open while replacing a saved note and removes feedback 
   await waitFor(() => expect(save).toHaveBeenCalledOnce());
   expect(save.mock.calls[0]![0]).toEqual({ runId: "first", expectedRevision: 1, feedback: null });
 });
+
+const guide =
+  "> 🔁 **Want another pass?** Push your changes, then comment `@again` on this PR. SlopCop only re-reviews when asked, and the follow-up checks the new commits and your replies to these comments.";
+
+function shadowDetail(body: string | null, threadId: string | null = "thr_review") {
+  const current = detail();
+  Object.assign(current.run, { mode: "shadow", status: "shadowed", threadId });
+  current.comments = [
+    {
+      ...current.comments[0]!,
+      githubId: null,
+      kind: "summary",
+      path: null,
+      line: null,
+      priority: null,
+      body,
+      bodyExcerpt:
+        guide +
+        " Split **these changes**. Use `proto`. --- ### Inline comments **`file.ts:1`** *(P2 · C)* Add a guard…",
+    },
+  ];
+  return current;
+}
+
+it("renders a flattened shadow excerpt as Markdown even if there is no thread to recover it from", async () => {
+  const complete = vi.fn().mockResolvedValue({ missing: 1 });
+  const slot = await mount({
+    reviewDetail: () => shadowDetail(null, null),
+    completeReview: complete,
+  });
+  const md = await slot.findByTestId("bb-markdown");
+  expect(md.textContent).toContain(
+    "Split **these changes**. Use `proto`.\n\n---\n\n### Inline comments\n\n",
+  );
+  expect(md.textContent).not.toContain("Want another pass?");
+  expect(slot.getByText("Saved excerpt")).toBeTruthy();
+  expect(complete).not.toHaveBeenCalled();
+  fireEvent.click(slot.getByRole("button", { name: "How to request another pass" }));
+  expect(
+    slot.getAllByTestId("bb-markdown").some((node) => node.textContent?.includes("`@again`")),
+  ).toBe(true);
+});
+
+it("keeps a note while restoring a shadow and sends feedback for the specific inline comment", async () => {
+  const gate = Promise.withResolvers<{ missing: number }>();
+  const complete = vi.fn(() => gate.promise);
+  const save = vi.fn().mockResolvedValue({ feedback: null, revision: 1, updatedAt: 15 });
+  let current = shadowDetail(null);
+  const slot = await mount({
+    reviewDetail: () => current,
+    completeReview: complete,
+    saveFeedback: save,
+  });
+  await slot.findByText(/Loading full review/);
+  fireEvent.click(slot.getByRole("button", { name: "Add note · Overall feedback" }));
+  fireEvent.change(slot.getByLabelText("Note · Overall feedback"), {
+    target: { value: "Add coverage." },
+  });
+  current = shadowDetail(guide + "\n\nSplit **these changes**.\n\n- One\n- Two");
+  current.comments.push({
+    ...detail().comments[0]!,
+    githubId: null,
+    shadowId: "shadow:sample:0",
+    category: "J",
+    body: "Keep the write.",
+  });
+  await act(async () => gate.resolve({ missing: 0 }));
+  await slot.behavior.experimental_invalidateRpc([reviewTag("first")]);
+  await slot.findByText("Keep the write.");
+  expect(slot.getByLabelText("Note · Overall feedback")).toHaveProperty("value", "Add coverage.");
+  fireEvent.click(slot.getByRole("radio", { name: "Valid" }));
+  fireEvent.click(slot.getByRole("button", { name: "Save feedback" }));
+  await waitFor(() => expect(save).toHaveBeenCalledOnce());
+  expect(save.mock.calls[0]![0].feedback).toEqual({
+    rating: null,
+    note: "Add coverage.",
+    findings: [{ shadowId: "shadow:sample:0", rating: "valid", note: "" }],
+  });
+  expect(complete).toHaveBeenCalledOnce();
+});
+
+it("preserves ordinary Markdown quotes, inline code and heading syntax in unposted drafts", async () => {
+  const quote = "> **A quote**\n\n## Notes\n\nKeep `pending`.";
+  const slot = await mount({ reviewDetail: () => shadowDetail(quote) });
+  expect((await slot.findByTestId("bb-markdown")).textContent).toBe(quote);
+  expect(slot.queryByText("How to request another pass")).toBeNull();
+});
+
+it("can discard feedback on a removed finding without changing its identifier or creating a second draft", async () => {
+  const current = detail();
+  current.comments = [];
+  current.saved = {
+    revision: 2,
+    updatedAt: 10,
+    feedback: { rating: null, note: "", findings: [{ githubId: "17", rating: "valid", note: "" }] },
+  };
+  const slot = await mount({ reviewDetail: () => current });
+  fireEvent.click(await slot.findByRole("radio", { name: "Valid" }));
+  expect(slot.getByRole("button", { name: "Remove feedback" })).toBeTruthy();
+  expect(slot.queryByText(/no longer in the review/)).toBeNull();
+});
+
+it("closes only the clipped emphasis and code in an excerpt before handing it to BB", async () => {
+  const current = shadowDetail(null, null);
+  current.comments[0]!.bodyExcerpt = "Check `a ** b` first. **Save `jobs.ts…";
+  const slot = await mount({ reviewDetail: () => current });
+  expect((await slot.findByTestId("bb-markdown")).textContent).toBe(
+    "Check `a ** b` first. **Save `jobs.ts…`**",
+  );
+  expect(current.comments[0]!.bodyExcerpt).toBe("Check `a ** b` first. **Save `jobs.ts…");
+});
+
+it("focuses search with slash and leaves typing and keyboard navigation in their own contexts", async () => {
+  const slot = await mount();
+  await slot.findByText("Helpful");
+  const root = slot.getByRole("region", { name: "SlopCop review inbox" });
+  const search = slot.getByRole("searchbox", { name: "Search reviews" });
+  fireEvent.keyDown(root, { key: "/" });
+  expect(document.activeElement).toBe(search);
+  fireEvent.keyDown(search, { key: "j" });
+  expect(slot.inspection.navigateCalls).toHaveLength(0);
+  fireEvent.keyDown(search, { key: "Escape" });
+  expect(document.activeElement).toBe(root);
+  fireEvent.keyDown(root, { key: "j" });
+  expect(slot.inspection.navigateCalls.at(-1)).toMatchObject({
+    options: { subPath: "reviews/second" },
+  });
+});
