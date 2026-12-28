@@ -190,6 +190,8 @@ describe.each([
     // Ship 3 leaves the line with its list, so the tabs widen under the finger.
     test("the second tap on Updates stays there", async () => {
       const page = await openPage(844);
+      // Narrow enough for them to be short of room in any font.
+      await page.addStyleTag({ content: "body > div { width: 312px !important }" });
       const under: string[] = [];
       for (const across of [0.1, 0.3, 0.5, 0.9])
         for (const gap of [150, 450]) {
