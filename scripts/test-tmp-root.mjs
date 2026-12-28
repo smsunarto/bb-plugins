@@ -6,21 +6,10 @@
 // user-quota /tmp. Pointing TMPDIR at a per-run root collects every such dir,
 // whoever creates it, and one rm at the end removes them all.
 //
-// Wire it in once per runner:
-// - vitest: `test.globalSetup: ["../../scripts/test-tmp-root.mjs"]`
-// - bun test: `[test] preload = ["../../scripts/test-tmp-root-preload.mjs"]` in the
-//   bunfig.toml of each directory bun test starts from, the repo root included
-// - node --test: `--import ../../scripts/test-tmp-root-preload.mjs` in the test script
-//
-// Runners start workers and child processes that inherit the environment. Only
-// a process that finds no live BB_TEST_TMP_ROOT creates a root, and only that
-// process removes it, so a finishing worker never deletes its siblings' files.
-// node --test loads `--import` in each test-file child, not in the runner, so
-// each test file there claims and removes its own root.
+// Configure the preload in each workspace's bunfig.toml. A child process
+// inherits the parent's root. Only the process that claimed it may delete it.
 //
 // Limits:
-// - A direct `node --test` without the `--import` flag is not covered; node has
-//   no per-directory config to load it from.
 // - bun removes the root in `afterAll`, which does not run after `bun test
 //   --bail` stops on a failure or after `process.exit()` in a test. Those runs,
 //   and killed ones, leave one bbt-* root behind. Each new claim removes such
@@ -74,11 +63,6 @@ export function claimTestTmpRoot() {
       restoreEnv(MARKER, inherited);
     }
   };
-}
-
-/** vitest globalSetup; vitest calls the returned function after the last test file. */
-export function setup() {
-  return claimTestTmpRoot();
 }
 
 function sweepStaleRoots(base) {

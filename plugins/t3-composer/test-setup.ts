@@ -1,13 +1,11 @@
-/// <reference types="vitest/jsdom" />
 import { installTestPluginRuntime } from "@get-bb/plugin-sdk/testing/app";
 import { afterAll, vi } from "vitest";
 
 installTestPluginRuntime();
 
-// tiptap destroys an unmounted editor from a 1 ms timer, which needs `document`. Without this,
-// vitest can remove the page first. Node runs timers of one duration in the order they were set,
-// so by the time this one fires, those have. Hooks run last-registered first, so this one runs
-// after a file's own cleanup. The timer is taken here because a test may leave fake ones behind.
+// Tiptap destroys an unmounted editor on a 1 ms timer. Allow that callback
+// to finish while the file still has a document. Capture the real timer in
+// the preload so tests using fake timers cannot block teardown.
 const setRealTimeout = globalThis.setTimeout;
 afterAll(() => new Promise<void>((resolve) => void setRealTimeout(resolve, 1)));
 
@@ -75,23 +73,6 @@ if (typeof Element !== "undefined" && typeof Element.prototype.scrollIntoView !=
     configurable: true,
     value: () => {},
   });
-}
-
-// jsdom has no PointerEvent, so fireEvent would drop pointerType and pointerId. Assigned
-// directly, not with vi.stubGlobal, so a file's vi.unstubAllGlobals() keeps it.
-if (typeof window !== "undefined" && typeof window.PointerEvent !== "function") {
-  class PointerEventPolyfill extends MouseEvent {
-    readonly pointerId: number;
-    readonly pointerType: string;
-    readonly isPrimary: boolean;
-    constructor(type: string, init: PointerEventInit = {}) {
-      super(type, init);
-      this.pointerId = init.pointerId ?? 0;
-      this.pointerType = init.pointerType ?? "";
-      this.isPrimary = init.isPrimary ?? false;
-    }
-  }
-  Reflect.set(window, "PointerEvent", PointerEventPolyfill);
 }
 
 /** A phone: coarse pointer, within the 767px compact breakpoint. */

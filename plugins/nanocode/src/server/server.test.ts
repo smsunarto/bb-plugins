@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
-import { test } from "node:test";
+import { onTestFinished, test } from "bun:test";
 import {
   createFakePluginHost,
   experimental_scanPublicSdkOnly as scan,
@@ -11,19 +11,19 @@ import { parseModels } from "../shared/models.ts";
 
 test("the provider depends only on public bb APIs", () => {
   const report = scan(join(import.meta.dirname, "../.."), {
-    allow: [/^@bb-plugins\/(?:instructions|testing)$/],
+    allow: [/^bun:test$/, /^@bb-plugins\/(?:instructions|testing)$/],
   });
   assert.ok(report.files.includes(join("src", "host", "host.ts")));
   assert.deepEqual(report.violations, []);
   assert.deepEqual(report.privateDependencies, []);
 });
 
-test("the picker advertises only enforced modes and gives each model real controls", async (t) => {
+test("the picker advertises only enforced modes and gives each model real controls", async () => {
   const { bb, harness } = createFakePluginHost({
     pluginId: "nanocode",
     experimental_hostEntry: true,
   });
-  t.after(() => harness.lifecycle.dispose());
+  onTestFinished(() => harness.lifecycle.dispose());
   nanocode(bb);
   const [provider] = harness.inspection.registrations.providerRegistrations;
   assert.ok(provider);

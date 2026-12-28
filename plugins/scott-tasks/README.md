@@ -33,6 +33,9 @@ Covered by the fork's own code:
   which the fork does not depend on.
 - [#7882](https://github.com/get-bb/bb/pull/7882): the fork's tests already run
   in a temporary directory (`scripts/test-tmp-root.mjs`).
+- [#8868](https://github.com/get-bb/bb/pull/8868) and
+  [#8863](https://github.com/get-bb/bb/pull/8863): the workspace uses
+  better-sqlite3 13 and runs tests with Bun.
 - [#8910](https://github.com/get-bb/bb/pull/8910) only deletes upstream tests.
   The fork prunes its own suite separately.
 
@@ -69,8 +72,6 @@ Held for a dependency bump in the repository's root `bun.lock`:
 - [#8861](https://github.com/get-bb/bb/pull/8861) (tiptap 3). It also needs
   `@bb-plugins/markdown-editor` on tiptap 3, since descriptions share its
   editor engine.
-- [#8868](https://github.com/get-bb/bb/pull/8868) (better-sqlite3 13) and
-  [#8863](https://github.com/get-bb/bb/pull/8863) (Vitest 5): major bumps.
 - [#8847](https://github.com/get-bb/bb/pull/8847) (Hugeicons 4.4) and
   [#8820](https://github.com/get-bb/bb/pull/8820) (`@types/react` 19.3.3):
   the fork's ranges allow them, but `bun.lock` resolves 4.3.5 and 19.3.0.

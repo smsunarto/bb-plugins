@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 
-// node verify-prompts.mjs [agentbox-checkout] [--bundle unpacked-asar] [--extract]
+// bun verify-prompts.mjs [agentbox-checkout] [--bundle unpacked-asar] [--extract]
 const {
   positionals,
   values: { bundle, extract },

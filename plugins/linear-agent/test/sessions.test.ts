@@ -808,6 +808,39 @@ describe("session retries, rate limits and status", () => {
 });
 
 describe("owed writes and rate-gate recovery", () => {
+  test("a new session is acknowledged right after an outage of failed responses", async () => {
+    const linear = agentLinear();
+    const { fetch } = linear;
+    let down = true;
+    linear.fetch = async (url, init) =>
+      down && String(url).includes("graphql")
+        ? new Response("bad gateway", { status: 502 })
+        : fetch(url, init);
+    const clock = { now: Date.now() };
+    const { loaded, deliver } = await start({ linear, clock });
+    const caller = { experimental_caller: { kind: "plugin", pluginId: "consumer" } } as const;
+    const team = { organizationId: "org-1", teamId: crypto.randomUUID() };
+    const call = (name: string, input: object) =>
+      loaded.harness.behavior.callRpc(name, { ...team, ...input }, caller);
+    // Reads, then writes, fail until bb holds both back on its own account.
+    const target = { issueId: crypto.randomUUID(), body: "x" };
+    for (const [name, input] of [
+      ["dataIssue", { id: "A-1" }],
+      ["dataCommentCreate", target],
+    ] as const)
+      for (let refused = false; !refused; clock.now += 1_000)
+        refused = JSON.stringify(await call(name, input)).includes("rate_limited");
+    for (let n = 0; n < 30; n++, clock.now += 1_000)
+      await deliver(createdEvent(clock.now, { sessionId: `down-${n}` }));
+    down = false;
+    clock.now += 1_000;
+    await deliver(createdEvent(clock.now, { sessionId: "after" }));
+    await waitFor(
+      () => loaded.store.session("after")?.ackAt ?? null,
+      (at) => at !== null,
+    );
+  });
+
   test("r3 finding 1: with one token left, an accepted acknowledgement is found by its lookup", async () => {
     const x = await lanes({ fail: { AgentActivityCreate: ["lost"] } });
     x.store.patchSession("s", { state: "new", ackAt: null, ackDueAt: x.now() }, x.now());

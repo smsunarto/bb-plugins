@@ -387,6 +387,14 @@ export class Linear extends Context.Service<
           load: (key) => Number(store.meta(key)) || null,
           save: (key, until) => store.setMeta(key, String(until)),
         });
+        const admitData = (organizationId: string, endpoint: string, options: RequestOptions) =>
+          gate.admitData(organizationId, now(), !!options.stream, endpoint, options.reserve);
+        /** A refusal says what spent the allowance, so the next shortage can be read from the log. */
+        const logSpending = (organizationId: string) =>
+          Effect.suspend(() => {
+            const line = gate.spending(organizationId, now());
+            return line === null ? Effect.void : Effect.logWarning(line);
+          });
         const request = <S extends Schema.Top & { readonly DecodingServices: never }>(
           organizationId: string,
           operation: { query: string; variables?: Record<string, unknown> },
@@ -394,23 +402,16 @@ export class Linear extends Context.Service<
           admission: RequestOptions = {},
         ): Effect.Effect<S["Type"], LinearCallError> => {
           const reservation = admission.data
-            ? gate.admitData(organizationId, now(), !!admission.stream, admission.data)
-            : gate.take(organizationId, now(), admission);
-          const wait = typeof reservation === "number" ? reservation : 0;
-          if (wait > 0)
-            return Effect.fail(new LinearRateLimited({ retryAfterMs: wait, local: true }));
-          return authorized(
-            organizationId,
-            operation,
-            schema,
-            typeof reservation === "function" ? reservation : undefined,
-            admission,
-          ).pipe(
-            Effect.ensuring(
-              Effect.sync(() => {
-                if (typeof reservation === "function") reservation(null);
-              }),
-            ),
+            ? admitData(organizationId, admission.data, admission)
+            : gate.admitSession(organizationId, now(), admission);
+          if (typeof reservation === "number")
+            return logSpending(organizationId).pipe(
+              Effect.andThen(
+                Effect.fail(new LinearRateLimited({ retryAfterMs: reservation, local: true })),
+              ),
+            );
+          return authorized(organizationId, operation, schema, reservation, admission).pipe(
+            Effect.ensuring(Effect.sync(() => reservation(null))),
             Effect.tapError((error) =>
               Effect.sync(() => {
                 if (error._tag !== "LinearRateLimited" || error.local) return;
@@ -424,7 +425,7 @@ export class Linear extends Context.Service<
           organizationId: string,
           operation: { query: string; variables?: Record<string, unknown> },
           schema: S,
-          observe: ((headers: Headers | null) => void) | undefined,
+          observe: (headers: Headers | null) => void,
           options: RequestOptions,
         ): Effect.Effect<S["Type"], LinearCallError> =>
           tokenFor(organizationId, null).pipe(
@@ -439,8 +440,8 @@ export class Linear extends Context.Service<
                     : tokenFor(organizationId, token).pipe(
                         Effect.flatMap((replacement) => {
                           if (replacement === token) return Effect.fail(unauthorized);
-                          const retry = observe
-                            ? gate.admitData(organizationId, now(), !!options.stream, options.data)
+                          const retry = options.data
+                            ? admitData(organizationId, options.data, options)
                             : undefined;
                           if (typeof retry === "number")
                             return Effect.fail(

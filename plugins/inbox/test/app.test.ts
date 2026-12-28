@@ -487,6 +487,6 @@ test("cold pane keeps four reads active and publishes out-of-order completions",
     await waitFor(() => expect(pending.size).toBe(Math.min(4, ids.length - i)));
   }
   for (const id of pending.keys()) release(id);
-  await slot.findByRole("button", { name: "Captain 1" });
+  await slot.findByRole("button", { name: /^Captain ?1$/u });
   expect(peak).toBe(4);
 });

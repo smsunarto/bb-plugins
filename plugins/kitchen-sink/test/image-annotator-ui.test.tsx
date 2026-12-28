@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
 import { installDom } from "@bb-plugins/testing";
 import type { PluginComposerScope } from "@get-bb/plugin-sdk/app";
 
@@ -12,7 +12,6 @@ const { COLOR_HEX } = await import("../src/app/image-annotator/model.ts");
 // The editor lazy-loads its canvas; load it up front so no test waits on the first import.
 await import("../src/app/image-annotator/Stage.tsx");
 const { Konva } = await import("konva/lib/Core");
-const { CanvasRenderingContext2D: CanvasContext } = await import("canvas");
 type Group = import("konva/lib/Group").Group;
 type KonvaShape = import("konva/lib/Shape").Shape;
 type KonvaRect = import("konva/lib/shapes/Rect").Rect;
@@ -34,22 +33,14 @@ let wide = false;
 /** Text the PNG burn drew, with its baseline. */
 let burned: { text: string; y: number }[] = [];
 
+// Observe the actual 2D context used by jsdom for both Konva and the exported PNG.
+const context = document.createElement("canvas").getContext("2d");
+if (!context) throw new Error("The annotator tests require a 2D canvas");
+const canvasPrototype: CanvasRenderingContext2D = Object.getPrototypeOf(context);
+const fillText = canvasPrototype.fillText;
+
 beforeAll(() => {
   const target = globalThis as Record<string, unknown>;
-  // jsdom has no PointerEvent; a MouseEvent with a pointer id carries clientX/Y the same way.
-  if (!("PointerEvent" in window)) {
-    class PointerEvent extends (window as Window & typeof globalThis).MouseEvent {
-      readonly pointerId: number;
-      readonly pointerType: string;
-      constructor(type: string, init: PointerEventInit = {}) {
-        super(type, init);
-        this.pointerId = init.pointerId ?? 1;
-        this.pointerType = init.pointerType ?? "";
-      }
-    }
-    (window as unknown as Record<string, unknown>)["PointerEvent"] = PointerEvent;
-    target["PointerEvent"] = PointerEvent;
-  }
   target["createImageBitmap"] = async () => {
     const bitmap = document.createElement("canvas");
     bitmap.width = IMAGE.width;
@@ -87,13 +78,15 @@ beforeAll(() => {
       ? ({ ...stageBox } as DOMRect)
       : rect.call(this);
   };
-  // jsdom draws with the `canvas` package; record each line of text with its baseline on the canvas.
-  const fillText = CanvasContext.prototype.fillText;
-  CanvasContext.prototype.fillText = function (text: string, x: number, y: number) {
+  canvasPrototype.fillText = function (text, x, y, maxWidth) {
     const { f, d } = this.getTransform();
     burned.push({ text, y: f + d * y });
-    fillText.call(this, text, x, y);
+    fillText.call(this, text, x, y, maxWidth);
   };
+});
+
+afterAll(() => {
+  canvasPrototype.fillText = fillText;
 });
 
 afterEach(async () => {

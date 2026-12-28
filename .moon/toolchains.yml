@@ -1,7 +1,7 @@
 $schema: "https://moonrepo.dev/schemas/v2/toolchains.json"
 
 # Infer the dependency graph and package aliases from Bun workspaces.
-# The per-package scripts still select their own tsc and test runner.
+# The root pins tsc. Package scripts set their own Bun test options.
 javascript:
   packageManager: bun
   syncPackageManagerField: false
