@@ -7,9 +7,10 @@
  * `<local ref> <local sha> <remote ref> <remote sha>` line per pushed ref.
  * With no lines, as when the hook runs by hand, everything is checked.
  *
- * It runs the steps of `bun run typecheck && bun run test` from package.json,
- * filtered to those packages. CI still runs those scripts unchanged.
+ * Use the same Moon targets as CI. Keep git's pushed range independent of
+ * working-tree changes, and always include the repository checks.
  */
+import { basename } from "node:path";
 import { affected, readWorkspaces, type Workspace } from "./workspace-dependencies";
 
 const NO_COMMIT = /^0+$/;
@@ -54,50 +55,27 @@ export function pushedFiles(stdin: string): string[] | "all" {
   return [...files];
 }
 
-function run(command: string[]): void {
-  console.log(`$ ${command.join(" ")}`);
-  const started = performance.now();
-  const { exitCode } = Bun.spawnSync(command, { stdio: ["inherit", "inherit", "inherit"] });
-  console.log(`pre-push: ${command.slice(0, 3).join(" ")} took ${elapsed(started)}`);
-  if (exitCode !== 0) process.exit(exitCode ?? 1);
-}
-
-function elapsed(started: number): string {
-  return `${((performance.now() - started) / 1000).toFixed(1)}s`;
-}
-
-function filters(
-  scope: Set<string>,
-  workspaces: Workspace[],
-  prefix: string,
-  script: string,
-): string[] {
-  return workspaces.flatMap((w) =>
-    scope.has(w.name) && w.name.startsWith(prefix) && script in w.scripts
-      ? ["--filter", w.name]
-      : [],
-  );
+export function checkTargets(files: string[] | "all", workspaces: readonly Workspace[]): string[] {
+  const scope = files === "all" ? "all" : affected(files, workspaces);
+  if (scope === "all") return [":typecheck", ":test"];
+  const targets = ["root:typecheck", "root:test"];
+  for (const workspace of workspaces) {
+    if (!scope.has(workspace.name)) continue;
+    for (const script of ["typecheck", "test"]) {
+      if (script in workspace.scripts) targets.push(`${basename(workspace.dir)}:${script}`);
+    }
+  }
+  return targets;
 }
 
 if (import.meta.main) {
-  const workspaces = readWorkspaces(process.cwd());
   // From a terminal, as when run by hand, there is no range to read.
   const files = pushedFiles(process.stdin.isTTY ? "" : await Bun.stdin.text());
-  const found = files === "all" ? "all" : affected(files, workspaces);
-  const scope = found === "all" ? new Set(workspaces.map((w) => w.name)) : found;
-  console.log(
-    found === "all"
-      ? "pre-push: checking every package"
-      : `pre-push: checking ${[...scope].sort().join(", ") || "repository scripts only"}`,
+  const targets = checkTargets(files, readWorkspaces(process.cwd()));
+  const concurrency = process.env.MOON_CONCURRENCY || "3";
+  const { exitCode } = Bun.spawnSync(
+    ["bun", "run", "moon", "run", "--concurrency", concurrency, ...targets],
+    { stdio: ["inherit", "inherit", "inherit"] },
   );
-  run(["bun", "run", "tsc", "-p", "tsconfig.json"]);
-  for (const prefix of ["@smsunarto/bb-plugin-", "@bb-plugins/"]) {
-    const picked = filters(scope, workspaces, prefix, "typecheck");
-    if (picked.length > 0) run(["bun", "run", ...picked, "--parallel", "typecheck"]);
-  }
-  run(["bun", "test", ...new Bun.Glob("scripts/*.test.ts").scanSync()]);
-  const plugins = filters(scope, workspaces, "@smsunarto/bb-plugin-", "test");
-  if (plugins.length > 0) run(["bun", "run", ...plugins, "--sequential", "test"]);
-  const packages = filters(scope, workspaces, "@bb-plugins/", "test");
-  if (packages.length > 0) run(["bun", "run", ...packages, "--parallel", "test"]);
+  process.exitCode = exitCode ?? 1;
 }

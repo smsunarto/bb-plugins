@@ -1,8 +1,8 @@
-// Direct picture clicks use bb’s ImageLightbox, like chat attachments.
-// Explicit expansion and diagrams use GenUI’s full-screen viewer.
-// The viewer shares pan and zoom with the inline
-// diagram: wheel and trackpad pinch, drag, two-finger pinch, double tap.
-// The geometry is zoomMath.ts.
+// Pictures open in bb's ImageLightbox, like chat attachments (useViewer).
+// Diagrams, which are drawings with parts to open, have the full-screen view
+// here (FullScreen, ZoomPane). It shares pan and zoom with the inline diagram:
+// wheel and trackpad pinch, drag, two-finger pinch, double tap. The geometry
+// is zoomMath.ts.
 //
 // Touch goes through touch events, not pointer events: a browser cancels the
 // pointers of a gesture it starts handling itself (a scroll beginning under
@@ -20,7 +20,6 @@ import {
   useState,
   type KeyboardEvent,
   type ReactNode,
-  type RefObject,
   type SyntheticEvent,
 } from "react";
 import { createPortal, flushSync } from "react-dom";
@@ -28,11 +27,11 @@ import { experimental_ImageLightbox as ImageLightbox, experimental_usePluginId }
 import { toast } from "sonner";
 import { Icon } from "@bb-plugins/ui/icon";
 import { cn } from "@/lib/utils";
+import { announceViewer, type AnnotatePicture } from "../annotate";
 import type { Size } from "../../core/compare";
 import { usePaneBounds } from "../paneBounds";
 import { useUiRuntime } from "../runtime";
-import { Button } from "@bb-plugins/ui/button";
-import { IconButton, WithTooltip, type IconButtonProps } from "./iconButton";
+import { IconButton, type IconButtonProps } from "./iconButton";
 import { EASE_OUT_EXPO, reducedMotion, springTo, useMotionScope } from "./motion";
 import {
   addSample,
@@ -46,9 +45,7 @@ import {
   placeImage,
   project,
   releaseVelocity,
-  rubberBand,
   toggleZoom,
-  unRubberBand,
   viewAtPlacement,
   wheelZoomFactor,
   zoomAround,
@@ -66,14 +63,10 @@ export interface Viewable {
   readonly caption: string | null;
   /** For a web thumbnail, the source to read on activation through the runtime. */
   readonly originalUrl?: string;
-  /** Under the caption: a found photo's credit. */
-  readonly credit?: ReactNode;
-  /** A file of the thread, which the viewer offers to open in BB. */
-  readonly path?: string;
   /**
    * The entry's identity in its component, such as a gallery tile's index,
    * stable while other entries load or leave. Lists that show pictures as
-   * they arrive need it: the viewer keeps the shown entry and its zoom by it.
+   * they arrive need it: the viewer keeps the shown entry by it.
    */
   readonly id?: string | number;
 }
@@ -98,18 +91,6 @@ export interface PaneBox {
   readonly content: Size;
 }
 
-/** A one-finger drag on the fitted picture, which the viewer turns into paging or closing. */
-export interface SwipeHandlers {
-  /** A finger landed on the fitted picture: stop a settle where it is drawn. True when the picture was moving, so the finger now holds it. */
-  readonly hold: () => boolean;
-  /** The finger has moved past the tap slop, mostly along `axis`. */
-  readonly start: (axis: "x" | "y") => void;
-  /** Where it is now, from the edge of the slop the drag left from. */
-  readonly move: (dx: number, dy: number) => void;
-  /** Lifted at `velocity` (px/s), or null when the drag was cancelled (a second finger, the browser taking it over). */
-  readonly end: (velocity: Point | null) => void;
-}
-
 interface PanZoomOptions {
   /** Where the pane and its content are now; null while there is nothing to zoom. */
   readonly measure: () => PaneBox | null;
@@ -119,8 +100,6 @@ interface PanZoomOptions {
   readonly plainWheel: boolean;
   /** Double tap or double click zooms in at the point, or back to fit. */
   readonly doubleTap: boolean;
-  /** One-finger drags while fitted, followed as they move (the viewer pages or closes on them). */
-  readonly swipe?: SwipeHandlers;
 }
 
 export interface PanZoom {
@@ -142,17 +121,7 @@ const COAST_RESPONSE = 0.5;
 type Gesture =
   | { readonly kind: "pinch"; readonly ids: readonly [number, number]; readonly from: readonly [Point, Point]; readonly start: View; readonly box: PaneBox }
   | { readonly kind: "pan"; readonly id: number; last: Point; samples: Sample[]; readonly box: PaneBox }
-  | {
-      readonly kind: "press";
-      readonly id: number;
-      readonly start: Point;
-      /** When the finger landed, so a swipe's velocity counts its first stretch. */
-      readonly at: number;
-      /** It landed on a settling picture and holds it. */
-      held: boolean;
-      swipe: { readonly from: Point; samples: Sample[] } | null;
-    };
-type Press = Extract<Gesture, { kind: "press" }>;
+  | { readonly kind: "press"; readonly id: number; readonly start: Point };
 
 /** Safari's trackpad pinch on macOS: no ctrl+wheel, a scale on gesture events instead. */
 interface GestureEvent extends UIEvent {
@@ -180,25 +149,6 @@ function pastEdge(overscroll: number): boolean {
 /** A control in the pane, such as the zoom bar's buttons: a press on it is meant for it, not a catch of the picture. */
 function onControl(target: EventTarget | null): boolean {
   return target instanceof Element && target.closest("button, a[href], input, select, textarea") !== null;
-}
-
-/** A fitted one-finger drag, handed to the viewer's swipe once it has travelled past the slop. */
-function followSwipe(swipe: SwipeHandlers | undefined, current: Press, finger: Point, event: TouchEvent, travel: number): void {
-  if (swipe === undefined) return;
-  if (current.swipe === null) {
-    if (travel < TAP_SLOP_PX) return;
-    // Past the slop the drag commits to an axis. It follows from the slop's edge, so the picture
-    // doesn't jump by the slop at the start, and one long move still carries all of its travel
-    // but the slop; the landing counts as the first velocity sample.
-    const dx = finger.x - current.start.x;
-    const dy = finger.y - current.start.y;
-    const reach = Math.min(1, TAP_SLOP_PX / (Math.hypot(dx, dy) || 1));
-    current.swipe = { from: { x: current.start.x + dx * reach, y: current.start.y + dy * reach }, samples: [{ ...current.start, t: current.at }] };
-    swipe.start(Math.abs(dx) > Math.abs(dy) ? "x" : "y");
-  }
-  if (event.cancelable) event.preventDefault();
-  current.swipe.samples = addSample(current.swipe.samples, { x: finger.x, y: finger.y, t: event.timeStamp });
-  swipe.move(finger.x - current.swipe.from.x, finger.y - current.swipe.from.y);
 }
 
 /**
@@ -343,8 +293,6 @@ export function usePanZoom(surface: HTMLElement | null, options: PanZoomOptions)
         .map((touch) => ({ id: touch.identifier, x: touch.clientX, y: touch.clientY }));
 
     const begin = (list: readonly { id: number; x: number; y: number }[], at: number) => {
-      // A second finger ends a swipe where it is: the viewer puts the picture back.
-      if (gesture?.kind === "press" && (gesture.swipe !== null || gesture.held)) latest.current.swipe?.end(null);
       const box = latest.current.measure();
       if (box === null || list.length === 0) {
         gesture = null;
@@ -358,7 +306,7 @@ export function usePanZoom(surface: HTMLElement | null, options: PanZoomOptions)
         gesture = { kind: "pan", id: finger.id, last: finger, samples: [{ x: finger.x, y: finger.y, t: at }], box };
       } else {
         const finger = list[0]!;
-        gesture = { kind: "press", id: finger.id, start: { x: finger.x, y: finger.y }, at, held: false, swipe: null };
+        gesture = { kind: "press", id: finger.id, start: { x: finger.x, y: finger.y } };
       }
     };
 
@@ -378,12 +326,6 @@ export function usePanZoom(surface: HTMLElement | null, options: PanZoomOptions)
       // Two fingers are ours: no page zoom, no scroll under them.
       if (list.length >= 2 && event.cancelable) event.preventDefault();
       begin(list, event.timeStamp);
-      // A finger on a settling picture stops it under the finger at once, not after the slop.
-      if (gesture?.kind === "press" && !onControl(event.target) && latest.current.swipe?.hold() === true) {
-        gesture.held = true;
-        swallowClick = true;
-        lastTap = null;
-      }
     };
 
     const onTouchMove = (event: TouchEvent) => {
@@ -410,52 +352,20 @@ export function usePanZoom(surface: HTMLElement | null, options: PanZoomOptions)
         return;
       }
       travel = Math.max(travel, Math.hypot(finger.x - current.start.x, finger.y - current.start.y));
-      followSwipe(latest.current.swipe, current, finger, event, travel);
     };
 
-    /**
-     * Lets go of a drag: a swipe hands its velocity to the viewer, a pan or pinch coasts. The
-     * lift's own position counts, so a drag delivered in one move still lands where it ended.
-     * True for a swipe or a held picture, which is done with.
-     */
-    const release = (current: Gesture, event: TouchEvent): boolean => {
-      const lifted = event.type === "touchend";
-      const touch = [...event.changedTouches].find((candidate) => current.kind !== "pinch" && candidate.identifier === current.id);
-      const end = touch === undefined ? null : { x: touch.clientX, y: touch.clientY, t: event.timeStamp };
+    /** Lets go of a drag or pinch, which coasts. The lift's own position counts, so a drag delivered in one move still lands where it ended. */
+    const release = (current: Gesture, event: TouchEvent) => {
       if (current.kind === "pan") {
-        if (lifted && end !== null) current.samples = withLift(current.samples, end);
+        const lifted = event.type === "touchend";
+        const touch = [...event.changedTouches].find((candidate) => candidate.identifier === current.id);
+        if (lifted && touch !== undefined) current.samples = withLift(current.samples, { x: touch.clientX, y: touch.clientY, t: event.timeStamp });
         coast(current.box, lifted ? releaseVelocity(current.samples, event.timeStamp) : { x: 0, y: 0 });
-        return false;
+        return;
       }
-      if (current.kind === "pinch") {
-        coast(current.box, { x: 0, y: 0 });
-        return false;
-      }
-      return releasePress(current, lifted ? end : null, event.timeStamp);
-    };
-
-    /** A press lifted (at `end`) or cancelled (null). */
-    const releasePress = (current: Press, end: Sample | null, at: number): boolean => {
-      const swipe = latest.current.swipe;
-      if (current.swipe !== null) {
-        swallowClick = true;
-        lastTap = null;
-        if (end !== null) {
-          current.swipe.samples = withLift(current.swipe.samples, end);
-          swipe?.move(end.x - current.swipe.from.x, end.y - current.swipe.from.y);
-        }
-        swipe?.end(end === null ? null : releaseVelocity(current.swipe.samples, at));
-        return true;
-      }
-      if (current.held) {
-        // Held still and let go: it settles from where the finger stopped it.
-        swipe?.end(end === null ? null : { x: 0, y: 0 });
-        return true;
-      }
-      // A pinch back to fit ends as a press: anything still pulled past an edge goes back.
-      const box = latest.current.measure();
-      if (box !== null && (pastEdge(over.current.x) || pastEdge(over.current.y))) coast(box, { x: 0, y: 0 });
-      return false;
+      // A pinch, or a pinch back to fit that ends as a press: anything still pulled past an edge goes back.
+      const box = current.kind === "pinch" ? current.box : latest.current.measure();
+      if (box !== null && (current.kind === "pinch" || pastEdge(over.current.x) || pastEdge(over.current.y))) coast(box, { x: 0, y: 0 });
     };
 
     /** A tap: the second of a quick pair zooms in at it, or back to fit. */
@@ -482,7 +392,9 @@ export function usePanZoom(surface: HTMLElement | null, options: PanZoomOptions)
       }
       gesture = null;
       const ended = event.changedTouches[0];
-      if (current === null || release(current, event) || ended === undefined) return;
+      if (current === null) return;
+      release(current, event);
+      if (ended === undefined) return;
       if (travel >= TAP_SLOP_PX || current.kind === "pinch") {
         swallowClick = current.kind !== "press" || swallowClick;
         lastTap = null;
@@ -615,62 +527,27 @@ export function usePanZoom(surface: HTMLElement | null, options: PanZoomOptions)
 
 const ZOOM_STEP = 1.5;
 
-/** The zoom bar's buttons: a size down from the bars', with 16px icons. */
-const ZOOM_BUTTON = "size-9 [&_[data-icon-root]]:size-4 [&_svg]:size-4";
+/** The zoom bar's buttons: a size down from the top bar's, except under a finger. */
+const ZOOM_BUTTON = "size-9 max-md:size-11 pointer-coarse:size-11";
 
-/** The full screen's stacking, above BB's chrome; its tooltips go one above. */
-const VIEWER_LAYER = "z-[2147483000]";
-export const VIEWER_TOOLTIP_LAYER = "z-[2147483001]";
+/** A round icon control in the viewer's bars. */
+const VIEWER_BUTTON = "size-11 rounded-full bg-surface-recessed text-foreground hover:bg-state-hover [&_[data-icon-root]]:size-4 [&_svg]:size-4";
 
-/** A round icon control in the viewer's bars, toned for the viewer's background. */
-export const ViewerButton = forwardRef<HTMLButtonElement, IconButtonProps & { tone: ViewerTone }>(function ViewerButton({ tone, className, ...props }, ref) {
-  return (
-    <IconButton
-      ref={ref}
-      tooltipLayer={VIEWER_TOOLTIP_LAYER}
-      className={cn("size-10 rounded-full pointer-coarse:size-11 [&_[data-icon-root]]:size-5 [&_svg]:size-5", TONES[tone].button, className)}
-      {...props}
-    />
-  );
+export const ViewerButton = forwardRef<HTMLButtonElement, IconButtonProps>(function ViewerButton({ className, ...props }, ref) {
+  return <IconButton ref={ref} className={cn(VIEWER_BUTTON, className)} {...props} />;
 });
 
 /**
- * Fades with the viewer's dismiss drag: `--genui-dismiss` (0…1) is set on
- * the viewer's root while a picture is pulled away, and its bars go first.
- */
-const CHROME_FADE = { opacity: "calc(1 - var(--genui-dismiss, 0) * 2)" } as const;
-const BACKDROP_FADE = { opacity: "calc(1 - var(--genui-dismiss, 0))" } as const;
-
-/**
  * A zoomable pane filling the viewer: `children` drawn at `content`'s size
- * (its natural size; null until known) and fitted, then zoomed and panned.
- * Zoom buttons float at its foot. A tap on the pane around the content is
- * `onBackdropTap`. The content sits in a track (`track`) the viewer moves as
- * a whole while a swipe pages or closes, with `besides` (the neighbouring
- * pictures) in it.
+ * (its natural size) and fitted, then zoomed and panned. Zoom buttons float
+ * at its foot. A tap on the pane around the content is `onBackdropTap`.
  */
-export function ZoomPane({
-  content,
-  swipe,
-  track,
-  besides,
-  onBackdropTap,
-  tone,
-  children,
-}: {
-  content: Size | null;
-  swipe?: SwipeHandlers;
-  track?: RefObject<HTMLDivElement | null>;
-  besides?: ReactNode;
-  onBackdropTap: () => void;
-  tone: ViewerTone;
-  children: ReactNode;
-}) {
+export function ZoomPane({ content, onBackdropTap, children }: { content: Size; onBackdropTap: () => void; children: ReactNode }) {
   const [pane, setPane] = useState<HTMLDivElement | null>(null);
   const media = useRef<HTMLDivElement>(null);
   const zoom = usePanZoom(pane, {
     measure: () => {
-      if (pane === null || content === null) return null;
+      if (pane === null) return null;
       const rect = pane.getBoundingClientRect();
       return { left: rect.left, top: rect.top, pane: { width: pane.clientWidth, height: pane.clientHeight }, content };
     },
@@ -679,13 +556,11 @@ export function ZoomPane({
     },
     plainWheel: true,
     doubleTap: true,
-    swipe,
   });
   const { redraw } = zoom;
 
   useLayoutEffect(() => {
-    // Nothing to place until both are known; a new picture places it afresh.
-    if (pane === null || content === null) return;
+    if (pane === null) return;
     redraw();
     const observer = new ResizeObserver(redraw);
     observer.observe(pane);
@@ -702,30 +577,25 @@ export function ZoomPane({
       }}
       className={cn("relative min-h-0 flex-1 touch-none select-none overflow-hidden", zoom.zoomed && "cursor-grab active:cursor-grabbing")}
     >
-      {/* Taps pass through the track to the pane, so one beside the picture still reaches onBackdropTap. */}
-      <div ref={track} data-genui-viewer-track="" className="pointer-events-none absolute inset-0">
-        {besides}
-        <div
-          ref={media}
-          data-genui-viewer-media=""
-          className="pointer-events-auto absolute left-0 top-0 origin-top-left"
-          style={content === null ? { visibility: "hidden" } : { width: content.width, height: content.height }}
-        >
-          {children}
-        </div>
+      <div
+        ref={media}
+        data-genui-viewer-media=""
+        className="absolute left-0 top-0 origin-top-left"
+        style={{ width: content.width, height: content.height }}
+      >
+        {children}
       </div>
       <fieldset
         aria-label="Zoom"
-        style={CHROME_FADE}
-        className={cn("absolute bottom-3 left-1/2 m-0 flex min-w-0 border-0 -translate-x-1/2 items-center gap-1 rounded-full p-1 backdrop-blur-md", TONES[tone].bar)}
+        className="absolute bottom-3 left-1/2 m-0 flex min-w-0 -translate-x-1/2 items-center gap-1 rounded-full border-0 bg-surface-scrim/90 p-1 shadow-sm backdrop-blur-md"
       >
-        <ViewerButton tone={tone} label="Zoom out" tooltip="Zoom out (−)" disabled={!zoom.zoomed} onClick={() => zoom.zoomBy(1 / ZOOM_STEP)} className={ZOOM_BUTTON}>
+        <ViewerButton label="Zoom out" tooltip="Zoom out (−)" disabled={!zoom.zoomed} onClick={() => zoom.zoomBy(1 / ZOOM_STEP)} className={ZOOM_BUTTON}>
           <Icon name="ZoomOut" aria-hidden />
         </ViewerButton>
-        <ViewerButton tone={tone} label="Zoom in" tooltip="Zoom in (+)" onClick={() => zoom.zoomBy(ZOOM_STEP)} className={ZOOM_BUTTON}>
+        <ViewerButton label="Zoom in" tooltip="Zoom in (+)" onClick={() => zoom.zoomBy(ZOOM_STEP)} className={ZOOM_BUTTON}>
           <Icon name="ZoomIn" aria-hidden />
         </ViewerButton>
-        <ViewerButton tone={tone} label="Reset zoom" tooltip="Fit (0)" disabled={!zoom.zoomed} onClick={zoom.reset} className={ZOOM_BUTTON}>
+        <ViewerButton label="Reset zoom" tooltip="Fit (0)" disabled={!zoom.zoomed} onClick={zoom.reset} className={ZOOM_BUTTON}>
           <Icon name="RotateCcw" aria-hidden />
         </ViewerButton>
       </fieldset>
@@ -733,56 +603,34 @@ export function ZoomPane({
   );
 }
 
-export type ViewerTone = "photo" | "page";
-
-/** Photos on near-black; drawings (diagrams) on the page's own background, whose colours they were drawn in. */
-const TONES: Record<ViewerTone, { readonly shell: string; readonly backdrop: string; readonly button: string; readonly bar: string; readonly muted: string }> = {
-  photo: {
-    shell: "text-white",
-    backdrop: "bg-black/95 backdrop-blur-md",
-    button: "bg-white/10 text-white hover:bg-white/20 focus-visible:ring-white/70",
-    bar: "bg-black/40",
-    muted: "text-white/70",
-  },
-  page: {
-    shell: "text-foreground",
-    backdrop: "bg-background",
-    button: "bg-surface-recessed text-foreground hover:bg-state-hover focus-visible:ring-ring",
-    bar: "bg-surface-scrim/90 shadow-[0_1px_4px_rgb(0_0_0/0.15)]",
-    muted: "text-muted-foreground",
-  },
+const stop = (event: SyntheticEvent) => event.stopPropagation();
+/** Except from a dialog opened over the viewer: bb's lightbox hears its keys on the window. */
+const stopOwnKey = (event: KeyboardEvent) => {
+  if (event.currentTarget.contains(event.target as Node)) event.stopPropagation();
 };
 
-const stop = (event: SyntheticEvent) => event.stopPropagation();
-
 /**
- * The full-screen shell: a top bar (`status`, `actions`, close), the pane and
- * an optional footer. Closed by Escape, the close button or a tap on the
- * shell itself; focus stays inside while open and the page under it doesn't
- * scroll. With threads side by side (or stacked) in BB it covers the pane the
- * block is in, and the rest of the window dims and closes it on a tap.
- * Portaled to the body with the plugin's scope attributes so its styles
- * still apply. `onKeyDown` sees keys first and takes one by preventing its
- * default. `root` is its outermost element, where a dismiss drag sets
- * `--genui-dismiss` to fade the backdrop and bars.
+ * The full-screen shell: a top bar (`actions`, close) over the pane. Closed by
+ * Escape, the close button or a tap on the shell itself; focus stays inside
+ * while open and the page under it doesn't scroll. With threads side by side
+ * (or stacked) in BB it covers the pane the block is in, and the rest of the
+ * window dims and closes it on a tap. Portaled to the body with the plugin's
+ * scope attributes so its styles still apply. `onKeyDown` sees keys first and
+ * takes one by preventing its default. `picture` is what Annotate opens; the
+ * image annotator puts its button beside close (annotate.ts), where bb's
+ * lightbox has it, so the close button sits exactly where the lightbox's does.
  */
 export function FullScreen({
   label,
-  tone,
-  status,
   actions,
-  footer,
-  root,
+  picture,
   onKeyDown,
   onClose,
   children,
 }: {
   label: string;
-  tone: ViewerTone;
-  status?: ReactNode;
   actions?: ReactNode;
-  footer?: ReactNode;
-  root?: RefObject<HTMLDivElement | null>;
+  picture: AnnotatePicture;
   onKeyDown?: (event: KeyboardEvent) => void;
   onClose: () => void;
   children: ReactNode;
@@ -796,22 +644,38 @@ export function FullScreen({
   const bounds = usePaneBounds(anchor, true);
 
   useLayoutEffect(() => {
-    close.current?.focus();
+    // Not the close button: focus would open its tooltip, which takes the first Escape.
+    dialog.current?.focus();
     const root = document.documentElement;
     const overflow = root.style.overflow;
     root.style.overflow = "hidden";
     if (!reducedMotion()) {
       dialog.current?.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 180, easing: EASE_OUT_EXPO });
     }
-    // A dialog the viewer was opened from hands focus back to its trigger as it closes; keep it here.
+    // A dialog the viewer was opened from hands focus back to its trigger as it closes; keep it here,
+    // but not from a dialog opened over the viewer (a detail's picture, the annotator).
     const keep = (event: FocusEvent) => {
-      if (event.target instanceof Node && !dialog.current?.contains(event.target)) close.current?.focus();
+      const { target } = event;
+      if (!(target instanceof Element) || dialog.current === null || dialog.current.contains(target)) return;
+      const over = (dialog.current.compareDocumentPosition(target) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+      if (!over || target.closest('[role="dialog"]') === null) dialog.current.focus();
     };
     document.addEventListener("focusin", keep);
     return () => {
       document.removeEventListener("focusin", keep);
       root.style.overflow = overflow;
     };
+  }, []);
+
+  const latestPicture = useRef(picture);
+  useLayoutEffect(() => {
+    latestPicture.current = picture;
+  });
+  useEffect(() => {
+    if (dialog.current === null || close.current === null) return;
+    const open = new AbortController();
+    announceViewer({ dialog: dialog.current, close: close.current, signal: open.signal, picture: () => latestPicture.current() });
+    return () => open.abort();
   }, []);
 
   // A tap on the shell itself (not its bar, picture or controls) closes it.
@@ -826,6 +690,8 @@ export function FullScreen({
   }, [onClose]);
 
   const keyDown = (event: KeyboardEvent) => {
+    // React also bubbles keys here from a dialog opened over the viewer, which handles its own.
+    if (!event.currentTarget.contains(event.target as Node)) return;
     onKeyDown?.(event);
     if (event.defaultPrevented) return;
     if (event.key === "Escape") {
@@ -835,7 +701,7 @@ export function FullScreen({
       const focusable = [...(dialog.current?.querySelectorAll<HTMLElement>("button:not(:disabled), a[href], [tabindex='0']") ?? [])];
       const first = focusable[0];
       const last = focusable[focusable.length - 1];
-      if (event.shiftKey && document.activeElement === first) {
+      if (event.shiftKey && (document.activeElement === first || document.activeElement === dialog.current)) {
         event.preventDefault();
         last?.focus();
       } else if (!event.shiftKey && document.activeElement === last) {
@@ -850,7 +716,6 @@ export function FullScreen({
     // React bubbles a portal's events through the component that opened it: a
     // click or key in here must not toggle a row, close a panel or pick a pin there.
     <div
-      ref={root}
       {...motion}
       data-bb-plugin={pluginId}
       {...{ [`data-bb-plugin-scope-${pluginId}`]: "" }}
@@ -861,12 +726,12 @@ export function FullScreen({
       style={{ pointerEvents: "auto" }}
       onClick={stop}
       onDoubleClick={stop}
-      onKeyDown={stop}
+      onKeyDown={stopOwnKey}
       onPointerDown={stop}
       onPointerUp={stop}
       onMouseDown={stop}
     >
-      {bounds === null ? null : <div aria-hidden className={cn("fixed inset-0 bg-black/40", VIEWER_LAYER)} style={BACKDROP_FADE} onClick={onClose} />}
+      {bounds === null ? null : <div aria-hidden className="fixed inset-0 z-50 bg-black/40" onClick={onClose} />}
       {/* Shown with `open`, not showModal(): the page's own focus trap and Escape stay in charge. */}
       <dialog
         ref={dialog}
@@ -877,26 +742,18 @@ export function FullScreen({
         // Focusable, so a press on the picture keeps focus (and Escape, arrows) in here.
         tabIndex={-1}
         onKeyDown={keyDown}
-        className={cn(
-          "fixed inset-0 m-0 flex h-auto max-h-none w-auto max-w-none select-none flex-col overflow-hidden overscroll-none border-0 bg-transparent p-0 text-inherit outline-none",
-          VIEWER_LAYER,
-          TONES[tone].shell,
-        )}
+        // BB's own dialog layer, so one opened from in here (a detail's picture, the annotator) covers it.
+        className="fixed inset-0 z-50 m-0 flex h-auto max-h-none w-auto max-w-none select-none flex-col overflow-hidden overscroll-none border-0 bg-background p-0 text-foreground outline-none"
         style={bounds === null ? undefined : { ...bounds, right: "auto", bottom: "auto" }}
       >
-        {/* Its own layer, so a dismiss drag can fade it while the picture stays solid. */}
-        <div aria-hidden data-genui-viewer-backdrop="" className={cn("absolute inset-0 -z-10", TONES[tone].backdrop)} style={BACKDROP_FADE} />
-        <div className="flex shrink-0 items-center justify-between gap-3 px-3 pb-2 pt-[max(0.75rem,env(safe-area-inset-top))]" style={CHROME_FADE}>
-          <span className={cn("min-w-0 truncate text-xs tabular-nums", TONES[tone].muted)} title={typeof status === "string" ? status : undefined}>{status}</span>
-          <span className="flex shrink-0 items-center gap-2">
-            {actions}
-            <ViewerButton ref={close} tone={tone} label="Close" tooltip="Close (Esc)" onClick={onClose}>
-              <Icon name="X" />
-            </ViewerButton>
-          </span>
+        {/* The insets, size and gap of bb's lightbox buttons. */}
+        <div className="flex shrink-0 items-center justify-end gap-2 pb-2 pl-2 pr-[max(0.5rem,env(safe-area-inset-right))] pt-[max(0.5rem,env(safe-area-inset-top))]">
+          {actions}
+          <ViewerButton ref={close} label="Close" tooltip="Close (Esc)" onClick={onClose}>
+            <Icon name="X" />
+          </ViewerButton>
         </div>
         {children}
-        {footer}
       </dialog>
     </div>,
     document.body,
@@ -906,359 +763,6 @@ export function FullScreen({
       <span ref={anchor} hidden />
       {portal}
     </>
-  );
-}
-
-/** The space between neighbouring pictures while a swipe pages. */
-const PAGE_GAP = 16;
-/** How quickly a released picture settles or leaves (Apple's sheet response, s). */
-const SETTLE_RESPONSE = 0.3;
-/** How much a picture pulled down to close shrinks by the time its backdrop is gone, heading back to the page. */
-const DISMISS_SHRINK = 0.2;
-
-interface SwipeState {
-  axis: "x" | "y";
-  /** Where the drag began, in the raw (not rubber-banded) offset. */
-  base: Point;
-  /** The track's offset as drawn now: what a new drag or settle starts from. */
-  offset: Point;
-  /** The pane's size, read once per drag. */
-  size: Size;
-  stop: (() => void) | null;
-}
-
-/**
- * The viewer's swipe while a picture is fitted, following the finger the
- * whole way: sideways the picture and its neighbours move together, down the
- * picture follows the finger while the backdrop and bars fade. Let go, the
- * point the release velocity projects to decides: the next or previous
- * picture, closing, or back to rest, and the picture carries on from the
- * finger's speed. A finger landing on a settling picture catches it.
- */
-function usePictureSwipe({
-  many,
-  track,
-  root,
-  onPage,
-  onDismiss,
-}: {
-  many: boolean;
-  track: RefObject<HTMLDivElement | null>;
-  root: RefObject<HTMLDivElement | null>;
-  onPage: (by: 1 | -1) => void;
-  onDismiss: () => void;
-}): { readonly swipe: SwipeHandlers; readonly rest: () => void } {
-  const latest = useRef({ many, onPage, onDismiss });
-  useLayoutEffect(() => {
-    latest.current = { many, onPage, onDismiss };
-  });
-  const state = useRef<SwipeState>({ axis: "x", base: { x: 0, y: 0 }, offset: { x: 0, y: 0 }, size: { width: 1, height: 1 }, stop: null });
-
-  return useMemo(() => {
-    const at = state.current;
-    const stopSettle = () => {
-      at.stop?.();
-      at.stop = null;
-    };
-    /** Draws the track at `x`, `y`; pulled down, the backdrop and bars fade by how far. */
-    const paint = (x: number, y: number) => {
-      at.offset = { x, y };
-      const element = track.current;
-      if (element === null) return;
-      const progress = at.axis === "y" ? Math.min(1, Math.max(0, y / (at.size.height / 2))) : 0;
-      if (x === 0 && y === 0) element.style.removeProperty("transform");
-      else element.style.setProperty("transform", `translate3d(${x}px, ${y}px, 0) scale(${1 - DISMISS_SHRINK * progress})`);
-      if (progress > 0) root.current?.style.setProperty("--genui-dismiss", String(progress));
-      else root.current?.style.removeProperty("--genui-dismiss");
-    };
-    /** Neighbours stay out of a dismiss, and the picture may leave its pane on the way down. */
-    const dress = (axis: "x" | "y" | null) => {
-      const element = track.current;
-      if (element === null) return;
-      const dismissing = axis === "y";
-      for (const neighbour of element.querySelectorAll<HTMLElement>("[data-genui-viewer-neighbour]")) neighbour.toggleAttribute("hidden", dismissing);
-      if (dismissing) element.parentElement?.style.setProperty("overflow", "visible");
-      else element.parentElement?.style.removeProperty("overflow");
-    };
-    const rest = () => {
-      stopSettle();
-      paint(0, 0);
-      dress(null);
-    };
-    const settle = (to: Point, velocity: Point, done: () => void, leaving = false) => {
-      stopSettle();
-      if (reducedMotion()) {
-        done();
-        return;
-      }
-      at.stop = springTo(
-        [
-          { from: at.offset.x, to: to.x, velocity: velocity.x },
-          { from: at.offset.y, to: to.y, velocity: velocity.y },
-        ],
-        SETTLE_RESPONSE,
-        ([x = to.x, y = to.y]) => {
-          paint(x, y);
-          // A closing picture is gone once it is past the bottom; the spring's soft landing isn't worth waiting for.
-          if (leaving && y >= at.size.height) {
-            stopSettle();
-            done();
-          }
-        },
-        () => {
-          at.stop = null;
-          done();
-        },
-      );
-    };
-    const page = (by: 1 | -1) => {
-      // The next picture mounts in a new track (the pane is keyed by its place), at rest where its
-      // neighbour was drawn. Only the state resets here, so the old track never flashes back.
-      at.stop = null;
-      at.offset = { x: 0, y: 0 };
-      root.current?.style.removeProperty("--genui-dismiss");
-      latest.current.onPage(by);
-    };
-
-    const swipe: SwipeHandlers = {
-      hold: () => {
-        if (at.stop === null) return false;
-        // Stopped where it is drawn: a drag carries on from here, a lift settles from here.
-        stopSettle();
-        return true;
-      },
-      start: (axis) => {
-        const moving = at.stop !== null || at.offset.x !== 0 || at.offset.y !== 0;
-        stopSettle();
-        // Caught mid-settle, the drag carries on along the axis it was moving.
-        if (!moving) at.axis = axis;
-        const element = track.current;
-        at.size = { width: element?.clientWidth || 1, height: element?.clientHeight || 1 };
-        const { x, y } = at.offset;
-        at.base =
-          at.axis === "x"
-            ? { x: latest.current.many ? x : unRubberBand(x, at.size.width), y: 0 }
-            : { x, y: y >= 0 ? y : unRubberBand(y, at.size.height) };
-        dress(at.axis);
-      },
-      move: (dx, dy) => {
-        if (at.axis === "x") {
-          const raw = at.base.x + dx;
-          // One picture has no neighbour to page to: it resists.
-          paint(latest.current.many ? raw : rubberBand(raw, at.size.width), 0);
-        } else {
-          const raw = at.base.y + dy;
-          paint(at.base.x + dx, raw >= 0 ? raw : rubberBand(raw, at.size.height));
-        }
-      },
-      end: (velocity) => {
-        const speed = velocity ?? { x: 0, y: 0 };
-        const { offset, size } = at;
-        if (at.axis === "x") {
-          const width = size.width + PAGE_GAP;
-          const landing = offset.x + project(speed.x);
-          const by = !latest.current.many || velocity === null ? 0 : landing <= -width / 2 ? 1 : landing >= width / 2 ? -1 : 0;
-          settle({ x: -by * width, y: 0 }, { x: speed.x, y: 0 }, by === 0 ? rest : () => page(by));
-          return;
-        }
-        // Projected past a quarter of the pane, it closes; short of it, it comes back.
-        if (velocity !== null && offset.y + project(speed.y) > size.height / 4) {
-          settle({ x: offset.x, y: size.height * 1.2 }, { x: 0, y: Math.max(speed.y, 0) }, () => latest.current.onDismiss(), true);
-        } else {
-          settle({ x: 0, y: 0 }, speed, rest);
-        }
-      },
-    };
-    return { swipe, rest };
-  }, [track, root]);
-}
-
-/** A neighbouring picture beside the shown one, fitted like it, which a swipe brings in. */
-function Neighbour({ item, side, onSize }: { item: Viewable; side: 1 | -1; onSize: (url: string, image: HTMLImageElement) => void }) {
-  return (
-    <img
-      src={item.url}
-      alt=""
-      aria-hidden
-      draggable={false}
-      data-genui-viewer-neighbour=""
-      onLoad={(event) => onSize(item.url, event.currentTarget)}
-      className="absolute inset-0 size-full object-scale-down"
-      style={{ transform: `translateX(calc(${side * 100}% + ${side * PAGE_GAP}px))` }}
-    />
-  );
-}
-
-/**
- * The window events kitchen-sink's image annotator answers. It keeps the same
- * two names in `plugins/kitchen-sink/src/app/image-annotator/bridge.ts`;
- * change both together.
- */
-export const ANNOTATE_EVENT = "bb-plugins:annotate-image";
-export const ANNOTATE_PROBE_EVENT = "bb-plugins:annotate-image:probe";
-
-/** Whether an annotator is listening: it cancels the probe. */
-export function canAnnotate(view: Window = window): boolean {
-  return !view.dispatchEvent(new Event(ANNOTATE_PROBE_EVENT, { cancelable: true }));
-}
-
-/** Ask the annotator to open a picture. */
-export function requestAnnotation(src: string, alt: string, view: Window = window): void {
-  view.dispatchEvent(new CustomEvent(ANNOTATE_EVENT, { cancelable: true, detail: { src, alt } }));
-}
-
-/** The viewer's own actions on the picture shown: annotate it, open its file. */
-function PictureActions({ item, onClose }: { item: Viewable; onClose: () => void }) {
-  const { openFile } = useUiRuntime();
-  const path = item.path;
-  // Asked once per viewer: kitchen-sink's annotator answers while it is enabled.
-  const [annotatable] = useState(canAnnotate);
-  return (
-    <>
-      {annotatable ? (
-        <WithTooltip tip="Annotate and send to the thread" layer={VIEWER_TOOLTIP_LAYER}>
-          <Button
-            type="button"
-            variant="ghost"
-            className={cn("h-10 gap-1.5 rounded-full px-3.5 text-sm font-medium pointer-coarse:h-11 [&_svg]:size-4", TONES.photo.button)}
-            onClick={() => {
-              const { url, alt } = item;
-              onClose();
-              // After the viewer has gone, so its focus trap doesn't pull focus back from the annotator.
-              requestAnimationFrame(() => requestAnnotation(url, alt));
-            }}
-          >
-            <Icon name="Edit" />
-            Annotate
-          </Button>
-        </WithTooltip>
-      ) : null}
-      {path === undefined || openFile === null ? null : (
-        <ViewerButton
-          tone="photo"
-          label={`Open ${path}`}
-          onClick={async () => {
-            if (await openFile(path)) onClose();
-            else toast.error(`Couldn't open ${path}`);
-          }}
-        >
-          <Icon name="FileText" />
-        </ViewerButton>
-      )}
-    </>
-  );
-}
-
-/** The caption (or alt) and credit under a picture; it fades with the bars while the picture is pulled away. */
-function Caption({ text, credit }: { text: string | null; credit: ReactNode }) {
-  if (text === null && credit === undefined) return null;
-  return (
-    <div className="mx-auto flex w-full max-w-2xl shrink-0 flex-col gap-1 px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-2 text-center" style={CHROME_FADE}>
-      {text === null ? null : <p className="m-0 select-text text-sm leading-5 text-white/90">{text}</p>}
-      {credit}
-    </div>
-  );
-}
-
-/**
- * Pictures full screen: the picture fitted, zoomed and panned, its caption
- * (or alt) and credit under it, previous and next by buttons, arrow keys or
- * a swipe while fitted; a swipe down or a tap beside the picture closes it.
- * The neighbours load with it, so a swipe brings them in already drawn.
- */
-export function ImageViewer({
-  items,
-  index,
-  onIndex,
-  onClose,
-}: {
-  items: readonly Viewable[];
-  index: number;
-  onIndex: (index: number) => void;
-  onClose: () => void;
-}) {
-  const item = items[Math.min(index, items.length - 1)]!;
-  const many = items.length > 1;
-  const step = (by: number) => onIndex((index + by + items.length) % items.length);
-  // Natural sizes by URL: a neighbour's, known before it is paged to, places it at once.
-  const [sizes, setSizes] = useState<ReadonlyMap<string, Size>>(() => new Map());
-  const remember = useCallback((url: string, image: HTMLImageElement) => {
-    const { naturalWidth, naturalHeight } = image;
-    // An SVG without width/height has no size of its own: draw it as large as the screen.
-    const natural = naturalWidth > 0 && naturalHeight > 0 ? { width: naturalWidth, height: naturalHeight } : { width: innerWidth, height: innerHeight };
-    setSizes((before) => (before.has(url) ? before : new Map(before).set(url, natural)));
-  }, []);
-  const size = sizes.get(item.url) ?? null;
-  const track = useRef<HTMLDivElement>(null);
-  const root = useRef<HTMLDivElement>(null);
-  const { swipe, rest } = usePictureSwipe({ many, track, root, onPage: step, onDismiss: onClose });
-  // Leaving stops any settle.
-  useEffect(() => rest, [rest]);
-  // A key or a button pages at once: whatever a swipe left moving stops first.
-  const go = (by: number) => {
-    rest();
-    step(by);
-  };
-  const previous = many ? items[(index - 1 + items.length) % items.length]! : null;
-  const next = many ? items[(index + 1) % items.length]! : null;
-  const text = item.caption ?? (item.alt || null);
-  const button = "absolute top-1/2 z-10 -translate-y-1/2 max-sm:hidden";
-
-  return (
-    <FullScreen
-      label={text ?? "Picture"}
-      tone="photo"
-      status={many ? `${index + 1} / ${items.length}` : null}
-      root={root}
-      actions={<PictureActions item={item} onClose={onClose} />}
-      onClose={onClose}
-      onKeyDown={(event) => {
-        if (many && (event.key === "ArrowRight" || event.key === "ArrowLeft")) {
-          event.preventDefault();
-          go(event.key === "ArrowRight" ? 1 : -1);
-        }
-      }}
-      footer={<Caption text={text} credit={item.credit} />}
-    >
-      <div className="relative flex min-h-0 flex-1">
-        <ZoomPane
-          // By entry, not picture: paging between two entries of the same picture still mounts a fresh pane, and
-          // an entry keeps its pane (and zoom) while others load in before it.
-          key={item.id === undefined ? `${index} ${item.url}` : `id ${item.id}`}
-          content={size}
-          tone="photo"
-          onBackdropTap={onClose}
-          swipe={swipe}
-          track={track}
-          besides={
-            previous === null || next === null ? null : (
-              <>
-                <Neighbour key={`previous ${previous.url}`} item={previous} side={-1} onSize={remember} />
-                <Neighbour key={`next ${next.url}`} item={next} side={1} onSize={remember} />
-              </>
-            )
-          }
-        >
-          <img
-            src={item.url}
-            alt={item.alt}
-            draggable={false}
-            onLoad={(event) => remember(item.url, event.currentTarget)}
-            className="block size-full max-w-none rounded-sm"
-          />
-        </ZoomPane>
-        {many ? (
-          <>
-            <ViewerButton tone="photo" label="Previous picture" onClick={() => go(-1)} className={cn(button, "left-3")} style={CHROME_FADE}>
-              <Icon name="ChevronLeft" />
-            </ViewerButton>
-            <ViewerButton tone="photo" label="Next picture" onClick={() => go(1)} className={cn(button, "right-3")} style={CHROME_FADE}>
-              <Icon name="ChevronRight" />
-            </ViewerButton>
-          </>
-        ) : null}
-      </div>
-    </FullScreen>
   );
 }
 
@@ -1296,14 +800,13 @@ function OriginalPhoto({ src, children, dismiss }: {
 }
 
 /**
- * A component's pictures in the viewer. `open(index, opener)` shows one;
+ * A component's pictures in bb's lightbox. `open(index, opener)` shows one;
  * closing gives focus back to the opener, then calls `onClose`. The entry
  * shown is kept by its `id` (else by URL and place), so pictures that finish
- * loading meanwhile don't move it or reset its zoom, and repeats of one
- * picture are still separate pages.
+ * loading meanwhile don't move it, and repeats of one picture are still
+ * separate pages.
  */
 export function useViewer(items: readonly Viewable[], onClose?: () => void) {
-  const [host, setHost] = useState(false);
   const [shown, setShown] = useState<Shown | null>(null);
   const opener = useRef<HTMLElement | null>(null);
   const index = shown === null ? -1 : findShown(items, shown);
@@ -1311,9 +814,8 @@ export function useViewer(items: readonly Viewable[], onClose?: () => void) {
     const item = items[at];
     setShown(item === undefined ? null : { id: item.id, url: item.url, at });
   };
-  const select = (at: number, from: HTMLElement | null, lightbox: boolean) => {
+  const open = (at: number, from: HTMLElement | null) => {
     opener.current = from;
-    setHost(lightbox);
     show(at);
   };
   const close = () => {
@@ -1322,20 +824,16 @@ export function useViewer(items: readonly Viewable[], onClose?: () => void) {
     onClose?.();
   };
   const current = items[index];
-  const render = (url: string | null) => {
-    if (!current) return null;
-    if (!host && url !== null) {
-      const pictures = current.url === url ? items : items.map((item, at) => at === index ? { ...item, url } : item);
-      return <ImageViewer items={pictures} index={index} onIndex={show} onClose={close} />;
-    }
-    return (
+  const many = items.length > 1;
+  const render = (url: string | null) =>
+    current === undefined ? null : (
       <ImageLightbox
         isOpen
         imageSrc={url}
         imageAlt={current.alt || current.caption || `Image ${index + 1}`}
         title={current.caption || current.alt || "Image preview"}
-        hasMultipleImages={items.length > 1}
-        navigationStatus={`${index + 1} / ${items.length}`}
+        hasMultipleImages={many}
+        navigationStatus={many ? `${index + 1} / ${items.length}` : undefined}
         previousDisabled={index === 0}
         nextDisabled={index === items.length - 1}
         onPrevious={() => show(index - 1)}
@@ -1343,11 +841,8 @@ export function useViewer(items: readonly Viewable[], onClose?: () => void) {
         onClose={close}
       />
     );
-  };
   return {
-    // Keep GenUI's swipe, file and attribution controls for explicit expansion.
-    open: (at: number, from: HTMLElement | null) => select(at, from, false),
-    preview: (at: number, from: HTMLElement | null) => select(at, from, true),
+    open,
     viewer: current?.originalUrl ? (
       <OriginalPhoto key={current.originalUrl} src={current.originalUrl} dismiss={close}>{render}</OriginalPhoto>
     ) : render(current?.url ?? null),
@@ -1369,7 +864,7 @@ const GroupContext = createContext<Group | null>(null);
 export function ViewerGroup({ children }: { children: ReactNode }) {
   const [pictures, setPictures] = useState<ReadonlyMap<number, Viewable>>(() => new Map());
   const items = [...pictures].sort(([a], [b]) => a - b).map(([, picture]) => picture);
-  const { preview: open, viewer } = useViewer(items);
+  const { open, viewer } = useViewer(items);
   const latest = useRef({ items, open });
   useLayoutEffect(() => {
     latest.current = { items, open };
@@ -1411,23 +906,4 @@ export function useGroupPicture(order: number, picture: Viewable | null): (opene
   return (opener) => {
     if (url !== undefined) group.open(order, opener);
   };
-}
-
-/** The open affordance on a picture that already does something when pressed (pins, a selection): an expand button at its corner. */
-export function ExpandButton({ label, onOpen, className }: { label: string; onOpen: (opener: HTMLButtonElement) => void; className?: string }) {
-  return (
-    <IconButton
-      label={label}
-      onClick={(event) => {
-        event.stopPropagation();
-        onOpen(event.currentTarget);
-      }}
-      className={cn(
-        "absolute z-10 size-7 cursor-pointer rounded-full bg-background/80 text-foreground shadow-sm backdrop-blur-sm hover:bg-background hover:text-foreground max-md:size-11 pointer-coarse:size-11",
-        className,
-      )}
-    >
-      <Icon name="Maximize2" aria-hidden className="size-3.5" />
-    </IconButton>
-  );
 }

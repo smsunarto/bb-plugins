@@ -384,7 +384,7 @@ export function AskDetail({
   );
 }
 
-// The badge hook cannot render AskFeed. Read only ids on the other sources'
+// The badge hook cannot render AskFeed. Read only ids on the Agents
 // badge cadence. An open pane updates this same cache on tag invalidations.
 export function useCaptainBadge(client: QueryClient, ids: string[]) {
   const rpc = useRpc<typeof inbox>();

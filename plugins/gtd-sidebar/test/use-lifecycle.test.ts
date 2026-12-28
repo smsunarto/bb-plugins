@@ -203,31 +203,31 @@ describe("review activity", () => {
       calls += 1;
       return response;
     });
-    assert.equal(calls, 2);
+    assert.equal(calls, 3);
     await act(async () => {
       for (let i = 0; i < 10; i++) signal();
     });
     await act(async () => {
       jest.advanceTimersByTime(250);
     });
-    assert.equal(calls, 2);
+    assert.equal(calls, 3);
     response = Promise.resolve([]);
     await act(async () => pending.resolve([review()]));
     await act(async () => {
       jest.advanceTimersByTime(250);
     });
-    assert.equal(calls, 4);
+    assert.equal(calls, 6);
     await act(async () => {
       for (let i = 0; i < 10; i++) signal();
     });
     await act(async () => {
       jest.advanceTimersByTime(249);
     });
-    assert.equal(calls, 4);
+    assert.equal(calls, 6);
     await act(async () => {
       jest.advanceTimersByTime(1);
     });
-    assert.equal(calls, 6);
+    assert.equal(calls, 9);
   });
 
   it("reads each worker list a bounded page at a time until a short page", async () => {
@@ -300,6 +300,17 @@ describe("review activity", () => {
     assert.equal(slot.container.textContent, "other:nextAction:true,parent:nextAction:true");
   });
 
+  it("keeps a paused thread waiting while its hidden advisor runs", async () => {
+    let advisor = { ...review("advisor"), originPluginId: "scott-advisor" };
+    const { slot, change } = await mountReviews(async (args) =>
+      args?.originPluginId === "scott-advisor" ? [advisor] : [],
+    );
+    assert.equal(slot.container.textContent, "other:nextAction:true,parent:waiting:false");
+    advisor = { ...advisor, status: "idle" };
+    await change();
+    assert.equal(slot.container.textContent, "other:nextAction:true,parent:nextAction:true");
+  });
+
   it("keeps a command snoozed until a hidden review starts", async () => {
     let reviews: Reviews = [];
     const parent = thread("parent");
@@ -350,14 +361,14 @@ describe("review activity", () => {
       calls += 1;
       return [];
     });
-    assert.equal(calls, 2);
+    assert.equal(calls, 3);
     for (let tick = 0; tick < 5; tick++) {
       await act(async () => signal());
       await act(async () => {
         jest.advanceTimersByTime(200);
       });
     }
-    assert.equal(calls, 4);
+    assert.equal(calls, 6);
   });
 
   it("preserves Waiting across a read failure and retries completion", async () => {
