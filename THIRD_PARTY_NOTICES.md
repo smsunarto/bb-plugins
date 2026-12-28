@@ -118,17 +118,6 @@ Source: <https://github.com/benjitaylor/agentation>
 
 ---
 
-## Fonts
-
-The documentation screenshot renderer loads **Inter** and **IBM Plex Mono** from
-the `@fontsource-variable/inter` and `@fontsource/ibm-plex-mono` development
-dependencies. Both fonts use the SIL Open Font License 1.1. Their binaries are
-not committed to this repository or shipped in a plugin tarball.
-
-Sources: <https://github.com/rsms/inter>, <https://github.com/IBM/plex>
-
----
-
 ## GenUI — `ComicBit/bb-plugin-genui`
 
 `plugins/genui/` forks version 0.3.1 at commit

@@ -174,10 +174,3 @@ Configure provider credentials privately only when the affected flow needs them.
 
 Run `.agents/setup` to repair an incomplete orb. To apply lifecycle changes to
 future orbs, publish them to the Amp project's default branch.
-
-## Documentation screenshots
-
-`bun run screenshots` renders static documentation heroes without a BB server.
-`bun run screenshots:fixtures` requires `BB_APP_URL`, set to the launcher's reported **App** URL, which differs from its API server URL in development.
-Prepare the affected plugin, GTD sidebar, and bb Monokai through BB before capturing live fixtures.
-Capture checks their source, running state, and selected palette without changing them.
