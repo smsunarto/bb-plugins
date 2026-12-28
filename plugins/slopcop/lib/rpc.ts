@@ -77,6 +77,7 @@ export function createRpcHandlers(ctx: ServerContext): PluginRpcHandlers<typeof 
       return {
         ghAvailable: ghLogin !== null,
         ghLogin,
+        ghCheck: ctx.getGhCheck(),
         watchedRepos: listWatchedRepos(ctx.store),
         pollSeconds: values.pollSeconds,
         defaultThreadSection: values.defaultThreadSection,

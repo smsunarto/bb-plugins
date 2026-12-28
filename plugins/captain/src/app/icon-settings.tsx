@@ -1,6 +1,6 @@
 /**
- * Captain icons: the glyph or picture each Captain shows in the sidebar, in
- * Captain's settings. An icon name must be one of bb's built-in icons: bb
+ * Captain icons: the glyph or picture each Captain shows in its crew threads'
+ * "Back to" link, set in Captain's settings. An icon name must be one of bb's built-in icons: bb
  * gives plugins no list of them, so the row draws the typed name and reads
  * back which icon bb drew. A picture, SVG included, is re-encoded here as the
  * small PNG Captain stores; see `icon-image.ts`. Every edit saves at once.
@@ -242,7 +242,7 @@ function CaptainIconRow(props: { threadId: string; name: string; icon: CaptainIc
   );
 }
 
-/** The row's stored icon at settings size; a name bb lacks draws the default glyph, as in the sidebar. */
+/** The row's stored icon at settings size; a name bb lacks draws the default glyph, as in the "Back to" link. */
 function StoredIcon({ icon }: { icon: CaptainIcon }) {
   return icon.kind === "image" ? (
     <img src={icon.src} alt="" aria-hidden className="size-4 shrink-0 rounded-sm object-cover" />

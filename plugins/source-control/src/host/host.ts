@@ -110,7 +110,7 @@ export default experimental_defineHostEntry({
   contract: sourceControlHostContract,
   experimental_signals: sourceControlHostSignals,
   handlers: {
-    async workspace({ path, fresh }, context) {
+    async workspace({ path, fresh, unwatched }, context) {
       const { signal } = context;
       try {
         const result = await share(
@@ -150,7 +150,7 @@ export default experimental_defineHostEntry({
           fresh,
           knownCommonDir(path),
         );
-        if (result.checkout) ensureWatching(path, result.checkout, context);
+        if (result.checkout && !unwatched) ensureWatching(path, result.checkout, context);
         return { ok: true as const, value: result.outcome };
       } catch (error) {
         if (signal.aborted) throw error;

@@ -1,6 +1,6 @@
 /**
- * The Change's status as boards A and B draw it: the ship path, the
- * attention chips, and the draft toggle. Every value comes from
+ * The Change's status as boards A and B draw it: the attention chips and the
+ * draft toggle. Every value comes from
  * `core/status.ts`, so the tab header, the composer strip and other
  * plugins' rows say the same thing.
  */
@@ -28,88 +28,10 @@ import {
   type ForgeResult,
   type PullRequest,
 } from "../core/change.ts";
-import type { AttentionChip, ShipStep } from "../core/status.ts";
+import type { AttentionChip } from "../core/status.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
 import { cx } from "./format.ts";
-import { CheckIcon, Chevron } from "./page/icons.tsx";
-
-// ── Ship path (board A, "Ship path") ───────────────────────────────────
-
-function StepIcon({ state }: { state: ShipStep["state"] }) {
-  if (state === "done") return <CheckIcon outcome="passed" size={14} decorative />;
-  if (state === "running") return <CheckIcon outcome="pending" size={14} decorative />;
-  if (state === "failed") return <CheckIcon outcome="failed" size={14} decorative />;
-  const common = { width: 14, height: 14, viewBox: "0 0 14 14", "aria-hidden": true } as const;
-  if (state === "current")
-    return (
-      <svg {...common} className="shrink-0">
-        <circle cx="7" cy="7" r="5.25" fill="none" stroke="var(--primary)" strokeWidth="1.5" />
-        <circle cx="7" cy="7" r="2.5" fill="var(--primary)" />
-      </svg>
-    );
-  return (
-    <svg {...common} className="shrink-0">
-      <circle
-        cx="7"
-        cy="7"
-        r="5.25"
-        fill="none"
-        stroke="var(--tertiary-foreground)"
-        strokeOpacity={0.5}
-        strokeWidth="1.5"
-      />
-    </svg>
-  );
-}
-
-const LABEL_TONE: Record<ShipStep["state"], string> = {
-  done: "text-muted-foreground",
-  current: "font-semibold text-foreground",
-  running: "text-muted-foreground",
-  failed: "text-muted-foreground",
-  todo: "text-(--tertiary-foreground)",
-};
-export const DETAIL_TONE = {
-  warning: "text-warning",
-  error: "text-destructive-text",
-  muted: "text-(--tertiary-foreground)",
-} as const;
-
-/**
- * Committed → Merged; a connector is green after a finished step. Every
- * width keeps the connectors; narrower than one line holds, the steps wrap
- * and a continued line starts with one.
- */
-export const ShipPath = memo(function ShipPath({ steps }: { steps: readonly ShipStep[] }) {
-  return (
-    <ol
-      data-testid="sc-ship-path"
-      aria-label="Ship path"
-      className="m-0 flex min-w-0 list-none flex-wrap items-center gap-x-3 gap-y-2 p-0 text-xs leading-4 @4xl:gap-x-2"
-    >
-      {steps.map((step, index) => (
-        <li key={step.id} className="flex items-center gap-2" data-state={step.state}>
-          {index > 0 ? (
-            <span
-              aria-hidden
-              className={cx(
-                "block h-px w-4 shrink-0 @4xl:w-7",
-                steps[index - 1]!.state === "done" ? "bg-success" : "bg-border",
-              )}
-            />
-          ) : null}
-          <StepIcon state={step.state} />
-          <span className={cx("whitespace-nowrap", LABEL_TONE[step.state])}>{step.label}</span>
-          {step.detail.map((part) => (
-            <span key={part.text} className={cx("whitespace-nowrap", DETAIL_TONE[part.tone])}>
-              {part.text}
-            </span>
-          ))}
-        </li>
-      ))}
-    </ol>
-  );
-});
+import { Chevron } from "./page/icons.tsx";
 
 // ── Attention chips (board A list rows) ────────────────────────────────
 

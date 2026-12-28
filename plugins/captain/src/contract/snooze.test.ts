@@ -40,10 +40,35 @@ describe("snoozePresets", () => {
     expect(new Set(presets.map((preset) => preset.at)).size).toBe(presets.length);
   });
 
-  test("on a Sunday Monday is tomorrow, a day after Tomorrow's own", () => {
+  test("on a Sunday Monday is tomorrow, so only Tomorrow 9 AM is listed", () => {
     // 2026-11-29 is a Sunday.
-    const presets = snoozePresets(local(29, 12));
-    expect(presets.find((preset) => preset.id === "monday")?.at).toBe(local(30, 9));
+    expect(snoozePresets(local(29, 12)).map(({ label, at }) => ({ label, at }))).toEqual([
+      { label: "In 1 hour", at: local(29, 13) },
+      { label: "Later today", at: local(29, 18) },
+      { label: "Tomorrow 9 AM", at: local(30, 9) },
+    ]);
+  });
+
+  test("lists no time twice, at any hour of any day in any time zone, clock changes included", () => {
+    const zone = process.env["TZ"];
+    const zones = new Set<number>();
+    try {
+      for (const tz of ["UTC", "America/New_York", "Asia/Kolkata", "Pacific/Apia", "Asia/Beirut"]) {
+        process.env["TZ"] = tz;
+        zones.add(new Date(0).getHours() * 60 + new Date(0).getMinutes());
+        // Every hour of 2026, both clock changes of each zone in it.
+        for (let now = Date.UTC(2026, 0, 1); now < Date.UTC(2027, 0, 1); now += 60 * 60_000) {
+          const times = snoozePresets(now).map((preset) => preset.at);
+          if (new Set(times).size !== times.length)
+            expect.fail(`${tz} ${new Date(now).toString()}: ${times.join(" ")}`);
+        }
+      }
+    } finally {
+      if (zone === undefined) delete process.env["TZ"];
+      else process.env["TZ"] = zone;
+    }
+    // Each zone really applied.
+    expect(zones.size).toBe(5);
   });
 });
 

@@ -4,7 +4,8 @@
  */
 import type { RowState } from "../../core/review.ts";
 
-const INK_3 = "var(--tertiary-foreground)";
+// Only bb Monokai defines the tertiary ink; elsewhere the glyph would lose its stroke.
+const INK_3 = "var(--tertiary-foreground, var(--muted-foreground))";
 
 const STATE_STROKE: Record<RowState, string> = {
   local: INK_3,
@@ -25,35 +26,15 @@ const LABEL: Record<RowState, string> = {
 /** A Change's state: a branch, a draft, an open, merged or closed pull request. */
 export function StateIcon({
   state,
-  phone = false,
   size = 14,
+  quiet = false,
 }: {
   state: RowState;
-  /** The phone list draws a local branch as a dashed ring. */
-  phone?: boolean;
   size?: number;
+  /** The shape alone, in a neutral ink, where the state asks for nothing. */
+  quiet?: boolean;
 }) {
-  const stroke = STATE_STROKE[state];
-  if (state === "local" && phone)
-    return (
-      <svg
-        width={size}
-        height={size}
-        viewBox="0 0 14 14"
-        className="shrink-0"
-        aria-label={LABEL[state]}
-      >
-        <circle
-          cx="7"
-          cy="7"
-          r="5"
-          fill="none"
-          stroke={stroke}
-          strokeWidth="1.3"
-          strokeDasharray="2.4 2"
-        />
-      </svg>
-    );
+  const stroke = quiet ? INK_3 : STATE_STROKE[state];
   const top = state === "local" ? [7.5, 2.5] : state === "merged" ? [7.5, 5.6] : [7.5, 8];
   return (
     <svg
@@ -223,22 +204,17 @@ export function GitHubMark() {
   );
 }
 
-/** A check's outcome, as the ship path draws its steps. */
+/** A check's outcome. */
 export function CheckIcon({
   outcome,
   size = 12,
-  decorative = false,
 }: {
   outcome: "passed" | "failed" | "pending" | "skipped";
   size?: number;
-  /** Decorative copies (such as next to a step label) stay hidden from assistive tech. */
-  decorative?: boolean;
 }) {
-  const a11y = (label: string) =>
-    decorative ? ({ "aria-hidden": true } as const) : ({ "aria-label": label } as const);
   if (outcome === "pending")
     return (
-      <svg width={size} height={size} viewBox="0 0 14 14" className="shrink-0" {...a11y("Running")}>
+      <svg width={size} height={size} viewBox="0 0 14 14" className="shrink-0" aria-label="Running">
         <circle
           cx="7"
           cy="7"
@@ -252,7 +228,7 @@ export function CheckIcon({
     );
   if (outcome === "failed")
     return (
-      <svg width={size} height={size} viewBox="0 0 14 14" className="shrink-0" {...a11y("Failed")}>
+      <svg width={size} height={size} viewBox="0 0 14 14" className="shrink-0" aria-label="Failed">
         <circle cx="7" cy="7" r="5.25" fill="none" stroke="var(--destructive)" strokeWidth="1.5" />
         <path
           d="M5 5L9 9M9 5L5 9"
@@ -269,7 +245,7 @@ export function CheckIcon({
       height={size}
       viewBox="0 0 14 14"
       className="shrink-0"
-      {...a11y(outcome === "skipped" ? "Skipped" : "Passed")}
+      aria-label={outcome === "skipped" ? "Skipped" : "Passed"}
     >
       <circle cx="7" cy="7" r="6" fill="var(--success)" />
       <path

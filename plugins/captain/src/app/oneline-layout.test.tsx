@@ -2153,6 +2153,87 @@ test("no window is too low to see what is wrong with a change, and to answer", a
   }
 }, 60_000);
 
+/** What a finger reaches as the open row's task link when its key is `text`, and what else is there. */
+const readTaskLink = (page: Page, text: string) =>
+  page.evaluate((key) => {
+    const link = document.querySelector<HTMLElement>("[data-testid=captain-meta] a")!;
+    link.querySelector("[data-testid=captain-task-key]")!.textContent = key;
+    link.scrollIntoView({ block: "center" });
+    const at = (x: number, y: number) => {
+      const front = document.elementFromPoint(x, y);
+      return front !== null && link.contains(front);
+    };
+    const { left, right, top, bottom } = link.getBoundingClientRect();
+    const [x, y] = [(left + right) / 2, (top + bottom) / 2];
+    /** How far the link goes on from its middle, by quarter pixels. */
+    const reach = (dx: number, dy: number) => {
+      let far = 0;
+      while (at(x + dx * (far + 0.25), y + dy * (far + 0.25))) far += 0.25;
+      return far;
+    };
+    const area = {
+      left: x - reach(-1, 0),
+      right: x + reach(1, 0),
+      top: y - reach(0, -1),
+      bottom: y + reach(0, 1),
+    };
+    const corners = [area.left + 0.5, area.right - 0.5].flatMap((cx) =>
+      [area.top + 0.5, area.bottom - 0.5].map((cy) => at(cx, cy)),
+    );
+    const others = [
+      ...document.querySelectorAll<HTMLElement>(
+        "[data-captain-item][data-open] :is(button, a, textarea, [data-captain-toggle])",
+      ),
+    ].filter((el) => el !== link && el.getBoundingClientRect().width > 0);
+    return {
+      width: area.right - area.left,
+      height: area.bottom - area.top,
+      whole: corners.every(Boolean),
+      covers: others
+        .filter((el) => {
+          const box = el.getBoundingClientRect();
+          // The browser rounds what is under a point to whole pixels.
+          return (
+            box.left < area.right - 1 &&
+            box.right > area.left + 1 &&
+            box.top < area.bottom - 1 &&
+            box.bottom > area.top + 1
+          );
+        })
+        .map((el) => el.getAttribute("aria-label") ?? el.textContent),
+      others: others.length,
+    };
+  }, text);
+
+test.each<[string, Queue, string]>([
+  ["a ship question", { asks: [ship, decision] }, ship.key],
+  ["a ship question in trouble", { asks: [failedShip, decision] }, failedShip.key],
+  ["a question", { asks: [decision, ship] }, decision.key],
+  ["a plan", { asks: [F.plan, ship] }, F.plan.key],
+  ["guided steps", { asks: [F.steps, ship] }, F.steps.key],
+  ["a secret", { crew: [F.secret], asks: [ship] }, F.secret.key],
+])(
+  "%s: a finger has 44px of the task link, and nothing else gives way to it",
+  async (_, queue, key) => {
+    const { body, style } = await openMarkup(queue, key, undefined, reviews);
+    for (const size of [
+      [390, 844],
+      [320, 568],
+      [844, 390],
+    ] as const)
+      await inThread(body, style, size, async (page) => {
+        for (const text of ["A-1", "BB-1", "OPS-2", "BBP-198", LONG_TASK_KEY]) {
+          const link = await readTaskLink(page, text);
+          const at = `${size.join("×")} ${text}`;
+          expect(link, at).toMatchObject({ whole: true, covers: [] });
+          expect(link.others, at).toBeGreaterThan(2);
+          expect(Math.min(link.width, link.height), at).toBeGreaterThanOrEqual(43.5);
+        }
+      });
+  },
+  60_000,
+);
+
 test("a ship question's facts are one line, above its reason", async () => {
   const { body, style } = await openMarkup(
     { asks: [{ ...ship, detail: PAIR }] },
@@ -2690,8 +2771,8 @@ test.each([390, 1280])(
         );
         const seen = await readOpen(page);
         expect(seen).toMatchObject({ scrolls: false, sideways: false, answers: true });
-        // The tabs, the title, the task, one line of text and the link: 44px rows for a finger.
-        expect(seen.height).toBeLessThan(width === 390 ? 220 : 200);
+        // The tabs, the title, the task, one line of text and the link: 44px each for a finger.
+        expect(seen.height).toBeLessThan(width === 390 ? 232 : 200);
       },
     );
   },

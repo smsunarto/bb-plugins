@@ -1,7 +1,8 @@
 /**
- * The review page (board A): the selected Change's header, ship path, Files
- * and Commits tabs, and the rail. With no Change selected, a phone shows the
- * Changes list here (board D) and a desktop shows the review queue.
+ * The review page (board A): the selected Change's header and its tabs. Its
+ * stack, checks and review sit beside it in bb's right sidebar (`details.tsx`),
+ * or fold out under the header in a thread's side panel. With no Change
+ * selected, it shows the review queue at every width.
  *
  * Everything below `ReviewPage` is keyed by ChangeKey, so local state (open
  * files, menus, write outcomes) belongs to one Change, and a late answer for
@@ -12,7 +13,6 @@ import {
   experimental_useRpcMutation as useRpcMutation,
   experimental_useRpcQuery as useRpcQuery,
   UrlLink,
-  useBbNavigate,
   useRealtimeConnectionState,
 } from "@get-bb/plugin-sdk/app";
 import {
@@ -42,14 +42,8 @@ import { ChangeGuideContext, useGuide, useOpenGuide } from "../guide-data.ts";
 import { MergeButton, mergeTarget, useChangeMerge } from "../merge.tsx";
 import { ChangeReviewContext, useChangeReview } from "../review-data.ts";
 import { SendControls, useSendControls } from "../send.tsx";
-import { Icon } from "@bb-plugins/ui/icon";
-import { CopyValue } from "../copy-value.tsx";
-import {
-  PullRequestStateMenu,
-  ShipPath,
-  useForgeActionOutcome,
-  type DraftOutcome,
-} from "../status.tsx";
+import { CopyBranch } from "../copy-value.tsx";
+import { PullRequestStateMenu, useForgeActionOutcome, type DraftOutcome } from "../status.tsx";
 import { Badge } from "@bb-plugins/ui/badge";
 import { Button, CompactButton } from "@bb-plugins/ui/button";
 import { Separator } from "@bb-plugins/ui/separator";
@@ -57,7 +51,6 @@ import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { Tabs, TabsList, TabsTrigger } from "@bb-plugins/ui/tabs";
 import {
   COARSE_TARGET_CLASS,
-  Hint,
   OpenOnGitHub,
   Pending,
   REVIEW_TARGET,
@@ -66,30 +59,17 @@ import {
   TEXT_LINK,
 } from "../ui.tsx";
 import { ReviewQueue, useQueuePlace } from "./review-queue.tsx";
-import { ChangesList } from "./changes-nav.tsx";
-import { usePhoneViewport, usePublishPhoneList } from "./phone-list.ts";
 import { CommitsView } from "./commits-view.tsx";
 import { ConversationView, PullRequestDescription } from "./conversation-view.tsx";
 import { PrImagesContext } from "../pr-markdown.tsx";
 import { FilesView, WrapContext } from "./files-view.tsx";
 import { GuidedView, ViewedProgress } from "./guided-view.tsx";
 import { ReviewBar, ReviewScroller } from "./review-bar.tsx";
-import {
-  DIFF_WRAP,
-  PANEL_PATH,
-  PHONE,
-  THREE_PANE,
-  WIDE,
-  useGo,
-  useIsPage,
-  useWidth,
-  type Go,
-} from "./hooks.ts";
-import { AskHost, BotIcon, useAskAgent } from "./ask-panel.tsx";
-import { ArrowRight, Chevron, StackIcon, StateIcon } from "./icons.tsx";
-import { RailSections } from "./rail.tsx";
-import { FocusContext, ReviewFocus } from "./review-focus.ts";
-import { ReviewSection } from "./review-section.tsx";
+import { DIFF_WRAP, PHONE, TWO_PANE, WIDE, useGo, useIsPage, useWidth, type Go } from "./hooks.ts";
+import { AskHost } from "./ask-panel.tsx";
+import { ArrowRight, StackIcon, StateIcon } from "./icons.tsx";
+import { ChangeDetails, ReviewSignals, type DetailsFold } from "./details.tsx";
+import { FocusContext, pageFocus, ReviewFocus } from "./review-focus.ts";
 import { StackOverview } from "./stack-overview.tsx";
 import { useScopePinned, useStackOverviewScope } from "./bulk-bar.tsx";
 import { StackStepper, StackStepperPlaceholder } from "./stack-stepper.tsx";
@@ -104,7 +84,8 @@ import { EmptyState } from "@bb-plugins/ui/empty-state";
 
 type Ready = Extract<ChangeDetail, { state: "change" }>;
 
-const PAD = "px-4 @3xl:px-6";
+/** One left edge for the header, the tabs and each tab's content, at every width. */
+const PAD = "px-3 @lg:px-4 @3xl:px-6";
 
 // ── Status menu ────────────────────────────────────────────────────────
 
@@ -172,38 +153,6 @@ function useStateActions(detail: Ready) {
 
 // ── Header ─────────────────────────────────────────────────────────────
 
-/** What the Change conflicts with, from the chips its row already derives. */
-function conflictText(row: Ready["row"]): string | null {
-  if (row.chips.some((chip) => chip.id === "conflicted")) return "Conflicted in its checkout";
-  if (row.chips.some((chip) => chip.id === "conflicts"))
-    return row.baseRef ? `Conflicts with ${row.baseRef}` : "Conflicts with its base";
-  return null;
-}
-
-/** "Ask agent" (board A): opens the floating conversation about this Change. */
-function AskButton({ compact }: { compact?: boolean }) {
-  const ask = useAskAgent();
-  if (!ask) return null;
-  return (
-    <Hint label={compact ? "Ask agent" : null}>
-      <CompactButton
-        size={compact ? "sm" : "default"}
-        variant="outline"
-        data-testid="sc-ask-agent"
-        aria-label={compact ? "Ask agent" : undefined}
-        onClick={(event) => ask({ trigger: event.currentTarget })}
-        className={cx(
-          "bg-surface-raised hover:bg-surface-recessed pointer-coarse:min-h-11",
-          compact ? "w-7 px-0 max-md:size-11 pointer-coarse:size-11" : "gap-2",
-        )}
-      >
-        <BotIcon />
-        {compact ? null : "Ask agent"}
-      </CompactButton>
-    </Hint>
-  );
-}
-
 /** Merge for an open pull request, at the head and base the header shows. */
 function PageMerge({ detail, compact }: { detail: Ready; compact?: boolean }) {
   const submit = useChangeMerge();
@@ -233,26 +182,23 @@ function HeaderGitHubLink({ row, compact }: { row: Ready["row"]; compact?: boole
   );
 }
 
-/** On a phone the number doubles as the link, leaving the top row for actions. */
-function PrNumber({ number, href }: { number: number | null; href?: string | null }) {
+/**
+ * The pull request's number, leading the title in the title's own type. On a
+ * phone it doubles as the link to GitHub, leaving the row to the title.
+ */
+function PrNumber({ number, href }: { number: number | null; href: string | null }) {
   if (number === null) return null;
-  if (!href)
-    return (
-      <span className="shrink-0 font-mono text-sm text-(--tertiary-foreground)">#{number}</span>
-    );
+  const look = "shrink-0 font-normal text-muted-foreground tabular-nums";
+  if (!href) return <span className={look}>#{number}</span>;
   const label = `Open #${number} in GitHub`;
   return (
     <UrlLink
       href={href}
       title={label}
       aria-label={label}
-      className={cx(
-        "inline-flex shrink-0 items-center justify-center gap-0.5 font-mono text-muted-foreground hover:text-foreground",
-        REVIEW_TARGET,
-      )}
+      className={cx("inline-flex items-center hover:text-foreground", look, REVIEW_TARGET)}
     >
       #{number}
-      <Icon name="ArrowUpRight" aria-hidden className="size-3" />
     </UrlLink>
   );
 }
@@ -360,16 +306,13 @@ function BranchMetadata({ detail }: { detail: Ready }) {
       {titleIsBranch ? null : (
         <>
           {page ? null : <span aria-hidden>·</span>}
-          <span className="min-w-0 truncate font-mono text-foreground" title={row.branch}>
-            {row.branch}
-          </span>
-          <CopyValue value={row.branch} kind="branch name" />
+          <CopyBranch branch={row.branch} className="font-mono" />
         </>
       )}
       {row.baseRef ? (
         <>
           {titleIsBranch ? <span className="shrink-0">into</span> : <ArrowRight />}
-          <span className="max-w-1/4 min-w-0 truncate font-mono" title={row.baseRef}>
+          <span className="max-w-1/4 shrink-0 truncate font-mono" title={row.baseRef}>
             {row.number === null ? row.baseRef.replace(/^origin\//, "") : row.baseRef}
           </span>
         </>
@@ -384,185 +327,113 @@ function BranchMetadata({ detail }: { detail: Ready }) {
   );
 }
 
-function HeaderActions({
-  detail,
-  phone,
-  draft,
-  controls,
-}: {
-  detail: Ready;
-  phone: boolean;
-  draft: ReturnType<typeof useStateActions>;
-  controls: ReactNode;
-}) {
-  const { row } = detail;
-  return (
-    <div className="flex shrink-0 items-center gap-1.5">
-      {!phone || row.number === null ? <HeaderGitHubLink row={row} compact={phone} /> : null}
-      <AskButton compact={phone} />
-      <PageMerge detail={detail} compact={phone} />
-      {!phone && row.state === "draft" && draft.toggle ? (
-        <Button
-          size="sm"
-          variant="outline"
-          data-testid="sc-mark-ready"
-          className="h-8 font-medium pointer-coarse:min-h-11"
-          disabled={draft.pending}
-          onClick={draft.toggle}
-        >
-          <Pending pending={draft.pending} />
-          Mark ready for review
-        </Button>
-      ) : null}
-      {phone ? null : controls}
-    </div>
-  );
-}
+/** The title's own type, which the pull request's number shares. */
+const TITLE = "font-semibold tracking-[-0.01em]";
 
 /** The same header and controls survive a panel resize, including a pending confirmation. */
 function Header({
   detail,
   phone,
-  controls,
+  fold,
 }: {
   detail: Ready;
   phone: boolean;
-  controls: ReactNode;
+  fold: DetailsFold | null;
 }) {
   const { row } = detail;
-  const navigate = useBbNavigate();
-  const page = useIsPage();
   const draft = useStateActions(detail);
-  const conflict = conflictText(row);
+  const titleIsBranch = row.title === row.branch;
+  const signals = <ReviewSignals detail={detail} fold={fold} phone={phone} />;
+  // It stands before the number and title; with no pull request the title starts the line.
+  const state = (
+    <PullRequestStateMenu
+      label={detail.status.label}
+      icon={<StateIcon state={row.state} size={11} />}
+      isDraft={row.state === "draft"}
+      pending={draft.pending}
+      onToggle={draft.toggle}
+      onClose={draft.close}
+      testId="sc-review-state"
+      triggerClassName={REVIEW_TARGET}
+    />
+  );
   return (
     <header
       data-testid={phone ? "sc-phone-header" : "sc-review-header"}
-      className={cx(
-        "flex min-w-0 shrink-0 flex-col",
-        phone ? "gap-1 px-3 py-1" : cx("gap-1.5 pt-3 pb-2", PAD),
-      )}
+      className={cx("flex min-w-0 shrink-0 flex-col", PAD, phone ? "py-1" : "gap-1.5 pt-3 pb-2")}
     >
       <div className="flex min-w-0 items-center gap-2">
-        {page ? (
-          <Hint label="Back to changes">
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              aria-label="Back to changes"
-              onClick={() => navigate.toPluginPanel(PANEL_PATH, { subPath: "" })}
-              className="size-7 shrink-0 max-md:size-11 pointer-coarse:size-11"
-            >
-              <Chevron className="rotate-90" />
-            </Button>
-          </Hint>
-        ) : null}
-        <div className="flex min-w-0 flex-1 items-center gap-2">
+        {row.number === null ? null : state}
+        <div
+          className={cx(
+            "flex min-w-0 flex-1 items-center gap-1.5",
+            TITLE,
+            phone
+              ? "text-[15px] leading-5"
+              : "text-[18px] leading-6 @5xl:text-[20px] @5xl:leading-7",
+          )}
+        >
+          <PrNumber number={row.number} href={phone ? row.url : null} />
           <h1
             className={cx(
-              "m-0 min-w-0 truncate font-semibold tracking-[-0.01em] text-foreground",
-              phone
-                ? "text-[15px] leading-5"
-                : "text-[18px] leading-6 @5xl:text-[20px] @5xl:leading-7",
+              "m-0 min-w-0 [font:inherit] text-foreground",
+              titleIsBranch ? "flex" : "truncate",
             )}
             data-testid="sc-review-title"
-            title={row.title}
+            title={titleIsBranch ? undefined : row.title}
           >
-            {row.title}
+            {titleIsBranch ? <CopyBranch branch={row.branch} /> : row.title}
           </h1>
-          {!phone && row.title === row.branch ? (
-            <CopyValue value={row.branch} kind="branch name" />
-          ) : null}
-          {phone ? null : <PrNumber number={row.number} />}
         </div>
-        <HeaderActions detail={detail} phone={phone} draft={draft} controls={controls} />
-      </div>
-      <div className="flex min-w-0 items-center gap-2 text-xs leading-4 text-muted-foreground">
-        <PullRequestStateMenu
-          label={detail.status.label}
-          icon={<StateIcon state={row.state} size={11} />}
-          isDraft={row.state === "draft"}
-          pending={draft.pending}
-          onToggle={draft.toggle}
-          onClose={draft.close}
-          testId="sc-review-state"
-          triggerClassName="pointer-coarse:min-h-11"
-        />
-        {phone ? (
-          <>
-            <PrNumber number={row.number} href={row.url} />
-            {controls}
-            <span className="ms-auto shrink-0">
-              {detail.revision ? (
-                <ViewedProgress changeKey={row.key} revision={detail.revision} compact />
-              ) : null}
-            </span>
-          </>
-        ) : (
-          <BranchMetadata detail={detail} />
+        {phone ? null : (
+          <div className="flex shrink-0 items-center gap-1.5">
+            <HeaderGitHubLink row={row} />
+            <PageMerge detail={detail} />
+            {row.state === "draft" && draft.toggle ? (
+              <Button
+                size="sm"
+                variant="outline"
+                data-testid="sc-mark-ready"
+                className="h-8 font-medium pointer-coarse:min-h-11"
+                disabled={draft.pending}
+                onClick={draft.toggle}
+              >
+                <Pending pending={draft.pending} />
+                Mark ready for review
+              </Button>
+            ) : null}
+          </div>
         )}
       </div>
-      {conflict ? (
-        <span
-          data-testid="sc-review-conflicts"
-          title={conflict}
-          className="min-w-0 truncate text-xs font-medium text-destructive-text"
-        >
-          {conflict}
-        </span>
-      ) : null}
+      <div className="flex min-w-0 items-center gap-2 text-xs leading-4 text-muted-foreground">
+        {row.number === null ? state : null}
+        {phone ? (
+          <>
+            {titleIsBranch ? null : (
+              // Takes what the rest leaves it, and never less than a finger's width.
+              <span className="flex min-w-11 flex-1 basis-0">
+                <CopyBranch branch={row.branch} className="font-mono" />
+              </span>
+            )}
+            <span className="ms-auto flex min-w-0 items-center justify-end">{signals}</span>
+            {detail.revision ? (
+              <ViewedProgress changeKey={row.key} revision={detail.revision} compact />
+            ) : null}
+            {row.number === null ? <HeaderGitHubLink row={row} compact /> : null}
+            <PageMerge detail={detail} compact />
+          </>
+        ) : (
+          <>
+            <BranchMetadata detail={detail} />
+            <span className="ms-auto -me-2 flex max-w-3/5 shrink-0 items-center justify-end">
+              {signals}
+            </span>
+          </>
+        )}
+      </div>
       <HeaderNotices detail={detail} draft={draft} />
       <HandedOver listed={detail.listed} />
     </header>
-  );
-}
-
-function DetailsToggle({
-  detail,
-  inline,
-  open,
-  onToggle,
-}: {
-  detail: Ready;
-  inline: boolean;
-  open: boolean;
-  onToggle: () => void;
-}) {
-  const { stable } = useChangeReview(detail.row.key);
-  const items = stable.items.filter((item) => item.state === "open").length;
-  const check = detail.ship.find((step) => step.id === "checks");
-  const summary = check?.detail.map((part) => part.text).join(" ");
-  const label = open ? "Hide checks and review" : "Show checks and review";
-  return (
-    <Hint label={summary ? `${label} · ${summary}` : label}>
-      <Button
-        variant="ghost"
-        tone="muted"
-        size={inline ? "sm" : "icon-sm"}
-        aria-expanded={open}
-        aria-label={label}
-        data-testid="sc-toggle-details"
-        className={cx(REVIEW_TARGET, inline && "min-w-0 shrink gap-1 px-1.5")}
-        onClick={onToggle}
-      >
-        <Icon
-          name={inline ? "ListTodo" : "PanelRight"}
-          aria-hidden
-          className={cx(
-            check?.state === "failed" && "text-destructive-text",
-            check?.state === "running" && "text-warning",
-          )}
-        />
-        {inline ? (
-          <>
-            <span className="hidden min-w-0 truncate text-xs @min-[350px]:inline" title={label}>
-              Review
-            </span>
-            {items > 0 ? <Badge variant="count">{items}</Badge> : null}
-            <Chevron className={open ? "rotate-180" : undefined} />
-          </>
-        ) : null}
-      </Button>
-    </Hint>
   );
 }
 
@@ -664,9 +535,6 @@ function HeaderSkeleton({ stacked = false }: { stacked?: boolean }) {
           <Skeleton className="h-3 w-72 max-w-full" />
         </div>
       </div>
-      <div className={cx("pb-2", PAD)}>
-        <Skeleton className="h-4 w-[36rem] max-w-full" />
-      </div>
       <div
         className={cx(
           "flex h-10 items-center gap-6 border-b border-solid border-border-hairline",
@@ -738,7 +606,7 @@ function MissingRevision({
     <ReviewScroller
       bar={bar}
       className="min-h-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-      contentClassName="flex flex-col gap-4 px-4 pt-4 @3xl:px-6"
+      contentClassName={cx("flex flex-col gap-4 pt-4", PAD)}
     >
       {description}
       {/* EmptyState takes no testid: the wrapper carries it. */}
@@ -774,7 +642,7 @@ function TabBody({
   stackSummary: StackSummary | null;
   lastContentTab: Exclude<ReviewTab, "stack">;
   go: Go;
-  /** Wide enough to show the left tree, outline, or commit list alongside the diff column. */
+  /** Wide enough to show the file tree or commit list alongside the diff column. */
   showNav: boolean;
   phone: boolean;
   /** The phone's bottom-bar send controls, or null. */
@@ -830,7 +698,6 @@ function TabBody({
         line={location.line}
         onPath={onPath}
         description={description}
-        wide={showNav}
         phone={phone}
         bar={bar}
       />
@@ -954,7 +821,7 @@ function useReportStack(detail: Ready, onStack: (keys: string) => void): void {
   useEffect(() => onStack(keys), [keys, onStack]);
 }
 
-function useReviewStack(detail: Ready, tab: ReviewTab, go: Go, onStack: StackHint["onStack"]) {
+function useReviewStack(detail: Ready, tab: ReviewTab, onStack: StackHint["onStack"]) {
   const { key } = detail.row;
   const hasStack = Boolean(detail.stack && detail.stack.length >= 2);
   useReportStack(detail, onStack);
@@ -976,31 +843,26 @@ function useReviewStack(detail: Ready, tab: ReviewTab, go: Go, onStack: StackHin
   if (tab !== "stack" && tab !== lastContentTab) {
     setLastContentTab(tab);
   }
-  const onOpenStackOverview = useCallback(
-    () => go({ key, tab: "stack" }, { inPlace: true }),
-    [go, key],
-  );
-  return { hasStack, stackSummary, stackCount, lastContentTab, onOpenStackOverview };
+  return { hasStack, stackSummary, stackCount, lastContentTab };
 }
 
-function useReviewLayout(width: number) {
-  const inline = width < WIDE;
-  const [detailsOpen, setDetailsOpen] = useState<boolean | null>(null);
-  const showRail = detailsOpen ?? !inline;
-  const closeInline = useCallback(() => setDetailsOpen(false), []);
-  const showNav = width >= THREE_PANE;
-  const phone = width < PHONE;
+function useReviewLayout(width: number, treeShows: boolean) {
+  const showNav = width >= TWO_PANE;
   // Estimate the diff column's width as the fallback before DiffColumn's own ResizeObserver reports.
-  const estimatedDiffWidth = width - (showRail && !inline ? 304 : 0) - (showNav ? 272 : 0);
+  const estimatedDiffWidth = width - (showNav && treeShows ? 272 : 0);
   return {
-    inline,
+    compact: width < WIDE,
     showNav,
-    phone,
-    showRail,
-    setDetailsOpen,
-    closeInline,
+    phone: width < PHONE,
     wrap: estimatedDiffWidth < DIFF_WRAP,
   };
+}
+
+/** On the page bb's sidebar holds the details; a thread's side panel folds them out in place. */
+function useDetailsFold(): DetailsFold | null {
+  const page = useIsPage();
+  const [open, setOpen] = useState(false);
+  return page ? null : { open, toggle: () => setOpen((now) => !now), close: () => setOpen(false) };
 }
 
 function ReviewReady({
@@ -1020,33 +882,23 @@ function ReviewReady({
 }) {
   const { key } = location;
   const go = useGo();
-  const { inline, showNav, phone, showRail, setDetailsOpen, closeInline, wrap } =
-    useReviewLayout(width);
-  const { hasStack, stackSummary, stackCount, lastContentTab, onOpenStackOverview } =
-    useReviewStack(detail, location.tab, go, onStack);
+  const { compact, showNav, phone, wrap } = useReviewLayout(
+    width,
+    location.tab === "files" || location.tab === "commits",
+  );
+  const fold = useDetailsFold();
+  const { hasStack, stackSummary, stackCount, lastContentTab } = useReviewStack(
+    detail,
+    location.tab,
+    onStack,
+  );
+  const onOverview = useCallback(() => go({ key, tab: "stack" }, { inPlace: true }), [go, key]);
   const onPath = useCallback(
     (path: string) =>
       go({ key, tab: location.tab, commit: location.commit, path }, { replace: true }),
     [go, key, location.tab, location.commit],
   );
   const onCommit = useCallback((commit: string) => go({ key, tab: "commits", commit }), [go, key]);
-  const rail = (
-    <>
-      <RailSections
-        detail={detail}
-        summary={stackSummary}
-        go={go}
-        onOverview={hasStack ? onOpenStackOverview : undefined}
-        showStack={!inline}
-      />
-      <ReviewSection
-        changeKey={key}
-        repo={detail.row.repo}
-        number={detail.row.number}
-        onReveal={inline ? closeInline : undefined}
-      />
-    </>
-  );
   const send = (
     <SendControls
       controls={sendControls}
@@ -1067,29 +919,30 @@ function ReviewReady({
             go={go}
           />
         ) : null}
-        <Header
-          detail={detail}
-          phone={phone}
-          controls={
-            <DetailsToggle
+        <Header detail={detail} phone={phone} fold={fold} />
+        {fold?.open ? (
+          <aside
+            aria-label="Checks and review"
+            className={cx(
+              "flex max-h-[60%] min-h-0 shrink-0 flex-col gap-5 overflow-y-auto overscroll-contain border-y border-solid border-border-hairline bg-surface-recessed py-4 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
+              PAD,
+            )}
+          >
+            <ChangeDetails
               detail={detail}
-              inline={inline}
-              open={showRail}
-              onToggle={() => setDetailsOpen(!showRail)}
+              summary={stackSummary}
+              go={go}
+              onOverview={hasStack ? onOverview : undefined}
+              onReveal={fold.close}
             />
-          }
-        />
-        {!phone && detail.ship.length ? (
-          <div className={cx("shrink-0 pt-0.5 pb-2", PAD)}>
-            <ShipPath steps={detail.ship} />
-          </div>
+          </aside>
         ) : null}
         <ReviewTabs location={location} files={detail.files} stackCount={stackCount} go={go}>
           {phone ? null : (
-            <TabControls location={location} detail={detail} send={send} compact={inline} />
+            <TabControls location={location} detail={detail} send={send} compact={compact} />
           )}
         </ReviewTabs>
-        <div className={cx("flex min-h-0 min-w-0 flex-1", inline && "flex-col")}>
+        <div className="flex min-h-0 min-w-0 flex-1">
           <PrImagesContext value={location.key}>
             <TabBody
               location={location}
@@ -1104,17 +957,6 @@ function ReviewReady({
               onCommit={onCommit}
             />
           </PrImagesContext>
-          {showRail ? (
-            <aside
-              aria-label="Stack, checks and review"
-              className={cx(
-                "flex min-h-0 shrink-0 flex-col gap-5 overflow-y-auto overscroll-contain border-solid border-border-hairline px-4 py-4 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
-                inline ? "order-first max-h-[60%] border-b bg-surface-recessed" : "w-76 border-s",
-              )}
-            >
-              {rail}
-            </aside>
-          ) : null}
         </div>
       </WrapContext.Provider>
     </FocusContext.Provider>
@@ -1186,8 +1028,10 @@ function ReviewBody({ location, width, hint }: { location: Here; width: number; 
   });
   const detail = query.data?.[key];
   const go = useGo();
-  // One per Change (this component is keyed by it): the rail's pick, and the diff that shows it.
-  const [focus] = useState(() => new ReviewFocus());
+  // One per Change (this component is keyed by it): a pick in the details, and the diff that shows
+  // it. The page's tab in bb's sidebar reads the same one from outside this tree.
+  const page = useIsPage();
+  const [focus] = useState(() => (page ? pageFocus(key) : new ReviewFocus()));
   const ready = detail?.state === "change" ? detail : null;
   const sendControls = useSendControls(key, ready?.row.number ?? null, ready?.head ?? null);
   // The page's ask for a guide run: once per mount, and again at a new head only for a
@@ -1236,28 +1080,15 @@ function ReviewBody({ location, width, hint }: { location: Here; width: number; 
   );
 }
 
-/** The phone page's Changes list. While it is drawn, the sidebar drawer leaves the list to it. */
-function PhoneList({ subPath }: { subPath: string }) {
-  usePublishPhoneList();
-  return <ChangesList subPath={subPath} variant="phone" />;
-}
-
 export function ReviewPage({ subPath }: { subPath: string }) {
   const location = useMemo(() => parseReviewPath(subPath), [subPath]);
-  return <ReviewView location={location} subPath={subPath} />;
+  return <ReviewView location={location} />;
 }
 
 /** The review of `location`, as the page draws it, laid out for the window's width at first. */
-export function ReviewView({
-  location,
-  subPath,
-}: {
-  location: ReviewLocation;
-  /** The page's subPath, for the phone's Changes list when no Change is picked. */
-  subPath: string;
-}) {
+export function ReviewView({ location }: { location: ReviewLocation }) {
   const root = useRef<HTMLDivElement>(null);
-  return <ReviewFrame root={root} width={useWidth(root)} location={location} subPath={subPath} />;
+  return <ReviewFrame root={root} width={useWidth(root)} location={location} />;
 }
 
 /**
@@ -1267,24 +1098,20 @@ export function ReviewView({
  */
 export function PanelReview({ location }: { location: Here }) {
   const root = useRef<HTMLDivElement>(null);
-  return <ReviewFrame root={root} width={useWidth(root, true)} location={location} subPath="" />;
+  return <ReviewFrame root={root} width={useWidth(root, true)} location={location} />;
 }
 
 function ReviewFrame({
   root,
   width,
   location,
-  subPath,
 }: {
   root: RefObject<HTMLDivElement | null>;
   /** Null until measured: nothing is drawn yet. */
   width: number | null;
   location: ReviewLocation;
-  subPath: string;
 }) {
   const { key } = location;
-  // A narrow viewport means a phone-wide page now, a render before its measured width says so.
-  const phoneList = usePhoneViewport() || (width !== null && width < PHONE);
   const queuePlace = useQueuePlace();
   // Outlives each Change's keyed page, so a step to one still being read keeps the bar's row.
   const [stackKeys, onStack] = useState("");
@@ -1294,17 +1121,17 @@ function ReviewFrame({
       ref={root}
       data-bb-plugin="source-control"
       data-testid="sc-review-page"
-      // Under bb Monokai on a phone the page runs under the home indicator; the phone
-      // list and the guided view's action bar pad by --plugin-page-bottom-inset.
-      className="@container relative flex h-[calc(100%+var(--plugin-page-bottom-inset,0px))] mb-[calc(-1*var(--plugin-page-bottom-inset,0px))] min-h-0 min-w-0 flex-col bg-background text-foreground"
+      // Takes focus back when the Ask panel closes and the line it was opened from is gone.
+      tabIndex={-1}
+      // Under bb Monokai on a phone the page runs under the home indicator; the queue
+      // and the guided view's action bar pad by --plugin-page-bottom-inset.
+      className="@container relative flex outline-none h-[calc(100%+var(--plugin-page-bottom-inset,0px))] mb-[calc(-1*var(--plugin-page-bottom-inset,0px))] min-h-0 min-w-0 flex-col bg-background text-foreground"
     >
       {width === null ? null : (
         <AskHost changeKey={key} phone={width < PHONE}>
           {key ? null : <ReadNotice />}
           {key ? (
             <Review key={key} location={{ ...location, key }} width={width} hint={hint} />
-          ) : phoneList ? (
-            <PhoneList subPath={subPath} />
           ) : (
             <ReviewQueue place={queuePlace} />
           )}

@@ -106,12 +106,14 @@ function moveJournalTables(db: Database, { run, get, all }: ReturnType<typeof sq
             successor,
             source,
           ]);
-        for (const table of ["captain_icons", "served_instructions"])
-          run(`UPDATE ${table} SET thread_id=? WHERE thread_id=?`, [successor, source]);
+        run("UPDATE captain_icons SET thread_id=? WHERE thread_id=?", [successor, source]);
+        // A served record belongs to one session. The successor's first turn records its own, and
+        // the source's stays for an abort, which drops what the successor recorded.
+        if (message === null) run("DELETE FROM served_instructions WHERE thread_id=?", [source]);
         // Running crew get the new Drive path through the normal instruction diff.
         run(
-          "UPDATE served_instructions SET spec=json_set(spec, '$.drive', ?) WHERE captain_id=? AND json_valid(spec)",
-          [drive, successor],
+          "UPDATE served_instructions SET spec=json_set(spec, '$.drive', ?) WHERE captain_id=? AND thread_id NOT IN (?,?) AND json_valid(spec)",
+          [drive, successor, source, successor],
         );
         // Timeline sequence numbers are local to the predecessor. Use the task fallback.
         for (const table of ["asks", "notes"]) {
@@ -160,6 +162,9 @@ function moveJournalTables(db: Database, { run, get, all }: ReturnType<typeof sq
           ).changes !== 1
         )
           throw new Error("Missing model move");
+        // The archived source has no session left to tell of a change.
+        if (outcome === "commit")
+          run("DELETE FROM served_instructions WHERE thread_id=?", [source]);
         run("DELETE FROM model_move_steps WHERE source=?", [source]);
         run("DELETE FROM model_moves WHERE source=?", [source]);
       })();

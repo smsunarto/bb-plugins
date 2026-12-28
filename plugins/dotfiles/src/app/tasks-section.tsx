@@ -10,10 +10,11 @@ import {
   DialogTitle,
 } from "@bb-plugins/ui/dialog";
 import { EmptyState } from "@bb-plugins/ui/empty-state";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { Spinner } from "@bb-plugins/ui/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@bb-plugins/ui/tooltip";
 import { usePanelOverview } from "./host-picker.tsx";
-import { quickTaskInfo, quickTasks, useTasks, type TaskRun } from "./tasks.ts";
+import { errorMessage, quickTaskInfo, quickTasks, useTasks, type TaskRun } from "./tasks.ts";
 
 /** Quick task buttons and the latest task's output. */
 export function TasksSection(): ReactElement {
@@ -51,12 +52,31 @@ export function TasksSection(): ReactElement {
             );
           })}
         </div>
-        {overview.data !== undefined && (
+        {overview.data !== undefined ? (
           <div className="mt-2 truncate text-xs text-muted-foreground">
             {overview.data.state === "offline"
               ? `${overview.data.host.name} is not connected.`
               : `Runs on ${overview.data.host.name}`}
           </div>
+        ) : overview.isError ? (
+          <div
+            role="alert"
+            className="mt-2 flex items-center justify-between gap-2 text-xs text-destructive"
+          >
+            <span className="min-w-0 flex-1 truncate" title={errorMessage(overview.error)}>
+              Could not read the machine: {errorMessage(overview.error)}
+            </span>
+            <Button
+              size="xs"
+              variant="outline"
+              className="max-md:min-h-11 pointer-coarse:min-h-11"
+              onClick={() => void overview.refetch()}
+            >
+              Retry
+            </Button>
+          </div>
+        ) : (
+          <Skeleton className="mt-2 h-4 w-32" aria-label="Loading the machine tasks run on" />
         )}
       </div>
       <div className="min-h-0 flex-1 overflow-auto pb-[max(1rem,var(--plugin-page-bottom-inset,env(safe-area-inset-bottom,0px)))]">

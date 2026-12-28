@@ -57,6 +57,9 @@ const TOOLBAR_HOST = "agentation-toolbar";
 /** Per-route record of which annotation ids the server has already accepted. */
 const SYNCED_KEY_PREFIX = "bb-agentation-synced-";
 
+/** Set while the server last said the toolbar is on, so the next load shows it at once. */
+const TOOLBAR_ON_KEY = "bb-agentation-toolbar-on";
+
 /** Fields this plugin adds on the server and the toolbar has no use for. */
 const SERVER_ONLY_FIELDS = [
   "bb",
@@ -207,6 +210,23 @@ export function hasLocalAnnotations(route: string): boolean {
   }
 }
 
+function toolbarWasOn(): boolean {
+  try {
+    return localStorage.getItem(TOOLBAR_ON_KEY) !== null;
+  } catch {
+    return false;
+  }
+}
+
+function rememberToolbarOn(on: boolean): void {
+  try {
+    if (on) localStorage.setItem(TOOLBAR_ON_KEY, "1");
+    else localStorage.removeItem(TOOLBAR_ON_KEY);
+  } catch {
+    // Without storage the toolbar only waits for the server on each load.
+  }
+}
+
 function report(message: string, error: unknown): void {
   console.warn(`[agentation] ${message}:`, error);
 }
@@ -218,7 +238,8 @@ class ToolbarController {
   private readonly lifetime = new AbortController();
 
   private disposed = false;
-  private enabled = true;
+  /** Null until the server says whether the toolbar is on. */
+  private enabled: boolean | null = toolbarWasOn() ? true : null;
   private meta = pageMeta();
   private routeRevision = 0;
   private sessionId: string | null = null;
@@ -623,11 +644,12 @@ class ToolbarController {
   private applyConfig(nextEnabled: boolean): void {
     if (nextEnabled === this.enabled) return;
     this.enabled = nextEnabled;
+    rememberToolbarOn(nextEnabled);
     this.publishView();
   }
 
   private publishView(): void {
-    if (this.disposed) return;
+    if (this.disposed || this.enabled === null) return;
     if (!this.enabled) {
       this.publish(null);
       return;
