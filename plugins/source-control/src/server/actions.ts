@@ -27,6 +27,7 @@ import {
 } from "./host-calls.ts";
 
 type Read<T> = { ok: true; value: T } | { ok: false; problem: Problem };
+import { workingCheckout } from "./local-read.ts";
 import { checkoutId, type Placements } from "./placement.ts";
 import type { Store } from "./store.ts";
 
@@ -41,6 +42,16 @@ export function createActions(deps: {
 }) {
   const { store, placements } = deps;
 
+  /**
+   * The only way from here to a thread's host: its checkout, with a branch
+   * to show and its machine connected, or why there is nothing to call.
+   */
+  const reach = Effect.fnUntraced(function* (threadId: string) {
+    const at = workingCheckout(store, threadId);
+    if (!at.ok || (yield* placements.connected(at.placement.hostId))) return at;
+    return { ok: false, problem: offline(at.placement) } as const;
+  });
+
   const act = Effect.fn("vcsAction")(function* (
     threadId: string,
     action: VcsAction,
@@ -52,20 +63,16 @@ export function createActions(deps: {
         status: "failed",
         problem: { kind: "unavailable", detail: "Source Control runs this step itself." },
       } satisfies VcsResult;
-    const stored = store.placement(threadId);
+    // The checkout the reader saw, taken before bb is asked where the thread is now.
+    const at = yield* reach(threadId);
+    if (!at.ok) return { status: "failed", problem: at.problem } satisfies VcsResult;
+    const { placement } = at;
     const current = yield* placements.resolve(threadId);
-    if (
-      current.state !== "checkout" ||
-      stored?.state !== "checkout" ||
-      checkoutId(stored.placement) !== checkoutId(current.placement)
-    )
+    if (current.state !== "checkout" || checkoutId(placement) !== checkoutId(current.placement))
       return {
         status: "failed",
         problem: { kind: "moved", detail: "Look at it again before writing to it." },
       } satisfies VcsResult;
-    const { placement } = current;
-    if (!(yield* placements.connected(placement.hostId)))
-      return { status: "failed", problem: offline(placement) } satisfies VcsResult;
     const result: VcsResult = yield* Effect.tryPromise({
       try: (signal) =>
         deps.host.vcsAction(
@@ -114,15 +121,9 @@ export function createActions(deps: {
     ) => Promise<{ ok: true; value: T } | { ok: false; error: HostFailure }>,
   ) =>
     Effect.gen(function* () {
-      const where = store.placement(threadId);
-      if (where?.state !== "checkout")
-        return {
-          ok: false,
-          problem: { kind: "moved", detail: "This thread has no checkout." },
-        } as Read<T>;
-      const { placement } = where;
-      if (!(yield* placements.connected(placement.hostId)))
-        return { ok: false, problem: offline(placement) } as Read<T>;
+      const at = yield* reach(threadId);
+      if (!at.ok) return at as Read<T>;
+      const { placement } = at;
       const answer = yield* callOnHost(
         placement,
         deps.hostDeadlineMs,

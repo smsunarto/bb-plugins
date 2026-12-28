@@ -269,6 +269,8 @@ test("the strip holds its row for any known branch until its own answer arrives"
     // The strip speaks for a checkout on its default branch too.
     expect(stripVisible(unanswered, "main")).toBe(true);
     expect(stripVisible(unanswered, null)).toBe(false);
+    // No answer will speak for a leftover GitButler branch, so nothing is held for one.
+    expect(stripVisible(unanswered, "gitbutler/workspace")).toBe(false);
   }
   expect(stripVisible(rowFor("new"), null)).toBe(true);
   expect(stripVisible({ state: "none", reason: "No checkout" }, "scott/new")).toBe(false);
