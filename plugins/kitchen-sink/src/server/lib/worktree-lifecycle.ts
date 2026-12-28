@@ -1,5 +1,6 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
-import { isAsyncWorktreeCreate, type ProjectScript } from "../../shared/thread-details.ts";
+import { isAsyncWorktreeCreate } from "../../shared/script-fields.ts";
+import type { ProjectScript } from "../../shared/thread-details.ts";
 import type { RecordScriptTerminalInput } from "../../shared/worktree-lifecycle.ts";
 import { readResolvedProjectScripts } from "./project-scripts.ts";
 import { clearT3JsonCache } from "./t3-json.ts";

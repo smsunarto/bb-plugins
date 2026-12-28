@@ -20,11 +20,6 @@ export const projectScriptSchema = z.strictObject({
 });
 export type ProjectScript = z.output<typeof projectScriptSchema>;
 
-/** `runOnWorktreeCreate` scripts default to async execution unless `async: false` is explicit. */
-export function isAsyncWorktreeCreate(script: Pick<ProjectScript, "async">): boolean {
-  return script.async ?? true;
-}
-
 export const projectScriptsInputSchema = z.strictObject({
   projectId: z.string().min(1).max(200),
   environmentId: z.string().min(1).max(200).optional(),

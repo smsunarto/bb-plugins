@@ -1,6 +1,7 @@
 import { useId, useState } from "react";
 
-import { isAsyncWorktreeCreate, type ProjectScript } from "../../shared/thread-details.ts";
+import { isAsyncWorktreeCreate } from "../../shared/script-fields.ts";
+import type { ProjectScript } from "../../shared/thread-details.ts";
 import { Button } from "@bb-plugins/ui/button";
 import {
   Dialog,

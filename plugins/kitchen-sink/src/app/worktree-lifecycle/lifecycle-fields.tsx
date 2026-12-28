@@ -1,7 +1,7 @@
 import { Field, FieldLabel } from "@bb-plugins/ui/field";
 import { Input } from "@bb-plugins/ui/input";
 import { Switch } from "@bb-plugins/ui/switch";
-import { isValidPreviewUrl } from "../../shared/worktree-lifecycle.ts";
+import { isValidPreviewUrl } from "../../shared/script-fields.ts";
 
 export interface ScriptLifecycleDraftState {
   runOnWorktreeCreate: boolean;

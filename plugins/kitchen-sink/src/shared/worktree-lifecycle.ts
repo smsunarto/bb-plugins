@@ -1,18 +1,10 @@
 import { z } from "zod";
+import { isValidPreviewUrl } from "./script-fields.ts";
 
 /**
  * Shared schemas for Worktree Lifecycle Hooks and Live Dev Servers in kitchen-sink.
- * Pure zod + TypeScript so server, host, and app bundles can all import it safely.
+ * The app imports only its types: `script-fields.ts` has the rules it runs, without zod.
  */
-
-export function isValidPreviewUrl(value: string): boolean {
-  try {
-    const parsed = new URL(value);
-    return parsed.protocol === "http:" || parsed.protocol === "https:";
-  } catch {
-    return false;
-  }
-}
 
 export const previewUrlSchema = z
   .string()

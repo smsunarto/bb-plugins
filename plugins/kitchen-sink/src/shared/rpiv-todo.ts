@@ -1,9 +1,7 @@
 import { defineRpcContract } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 
-export const RPIV_TODO_CHANNEL = "rpiv-todos";
-export const RPIV_TODO_EXPAND_SETTING = "rpivTodoExpandOnEnter";
-export const todoSignalSchema = z.object({ threadId: z.string() });
+export { RPIV_TODO_CHANNEL, RPIV_TODO_EXPAND_SETTING } from "./rpiv-todo-types.ts";
 export const todoSnapshotSchema = z.object({
   items: z.array(
     z.object({

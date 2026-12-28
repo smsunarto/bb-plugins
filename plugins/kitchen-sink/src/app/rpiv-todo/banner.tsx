@@ -10,13 +10,7 @@ import {
 } from "@get-bb/plugin-sdk/app";
 import { replaceEqualDeep } from "@tanstack/react-query";
 import { memo, useCallback, useEffect, useId, useRef, useState } from "react";
-import {
-  rpivTodoContract,
-  RPIV_TODO_CHANNEL,
-  RPIV_TODO_EXPAND_SETTING,
-  todoSignalSchema,
-  type TodoSnapshot,
-} from "../../shared/rpiv-todo.ts";
+import type { rpivTodoContract, TodoSnapshot } from "../../shared/rpiv-todo.ts";
 import { surface } from "@bb-plugins/ui/surface";
 import { Button } from "@bb-plugins/ui/button";
 import { usePointerCoarse } from "@bb-plugins/ui/hooks/use-pointer-coarse";
@@ -24,7 +18,11 @@ import { Item } from "@bb-plugins/ui/item";
 import { Spinner } from "@bb-plugins/ui/spinner";
 import { CheckIcon, ChevronDownIcon, ListTodoIcon, SquareIcon } from "./icons.tsx";
 import { createRefreshScheduler, type RefreshScheduler } from "./refresh-scheduler.ts";
-import type { TodoItem } from "../../shared/rpiv-todo-types.ts";
+import {
+  RPIV_TODO_CHANNEL,
+  RPIV_TODO_EXPAND_SETTING,
+  type TodoItem,
+} from "../../shared/rpiv-todo-types.ts";
 
 const STATUS_ORDER = { in_progress: 0, pending: 1, completed: 2 } as const;
 /** Idle threads with no visible tasks stop retrying a failed load after this many tries. */
@@ -338,8 +336,7 @@ const ThreadTodoBanner = memo(function ThreadTodoBanner({
   }, [settingsLoading, expandOnEnter]);
 
   useRealtime(RPIV_TODO_CHANNEL, (payload) => {
-    const signal = todoSignalSchema.safeParse(payload);
-    if (signal.success && signal.data.threadId === threadId) refresh();
+    if ((payload as { threadId?: unknown } | null)?.threadId === threadId) refresh();
   });
 
   useEffect(() => {

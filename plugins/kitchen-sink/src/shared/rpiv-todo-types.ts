@@ -1,3 +1,6 @@
+export const RPIV_TODO_CHANNEL = "rpiv-todos";
+export const RPIV_TODO_EXPAND_SETTING = "rpivTodoExpandOnEnter";
+
 export type TaskStatus = "pending" | "in_progress" | "completed" | "deleted";
 
 export type TaskAction = "create" | "update" | "list" | "get" | "delete" | "clear";

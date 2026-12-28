@@ -1,6 +1,6 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { MAX_PROJECT_SCRIPTS, type ProjectScript } from "../../shared/thread-details.ts";
-import { isValidPreviewUrl } from "../../shared/worktree-lifecycle.ts";
+import { isValidPreviewUrl } from "../../shared/script-fields.ts";
 
 const DEFAULT_READ_TIMEOUT_MS = 2_500;
 const CACHE_TTL_MS = 10_000;
