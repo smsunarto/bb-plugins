@@ -114,7 +114,7 @@ export default async function plugin(bb: BbPluginApi) {
     groupThreadsByProject: {
       type: "boolean",
       label: "Group threads by project",
-      description: "Organize each sidebar shelf into project groups.",
+      description: "Organize sidebar shelves into project groups. Settled stays one flat list.",
       default: true,
     },
     enableThreadGroups: {

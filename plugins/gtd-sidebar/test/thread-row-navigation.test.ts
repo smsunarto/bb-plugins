@@ -70,6 +70,11 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
     }) => Promise<{ ok: true; archivedThreadIds: string[] }>;
     /** bb's threads as its server has them now; unset, the sidebar's first list. */
     bbThreads?: () => readonly PluginSidebarThread[];
+    /** bb's `threads.list` for threads asked for by id; unset, bb knows none of them. */
+    readThreads?: (args: {
+      threadIds?: readonly string[];
+      includeHidden?: boolean;
+    }) => Promise<readonly PluginSidebarThread[]>;
     /** Hidden children bb has and the sidebar's list never shows, by parent. */
     hiddenChildren?: Readonly<Record<string, readonly string[]>>;
     /** A plugin's per-thread notification level, offered as a choice list. */
@@ -168,7 +173,8 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
             ...bbThreadReads(host),
             update: ({ threadId, title }: { threadId: string; title: string }) =>
               actions.rename(threadId, title),
-            list: async () => [],
+            list: async (args: { threadIds?: readonly string[] }) =>
+              args.threadIds === undefined ? [] : (host.readThreads?.({ ...args }) ?? []),
           },
           hosts: {
             list:
@@ -237,6 +243,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
   const { newThreadHeaderAction, settleHeaderAction } = await import("../lib/header-actions.ts");
   const { CompactViewportOverrideProvider } =
     await import("@bb-plugins/ui/hooks/use-compact-viewport");
+  const { IOS_LONG_PRESS_MS } = await import("../hooks/use-ios-long-press.ts");
   const { useCommittedEvent } = await import("../hooks/use-committed-event.ts");
   const {
     canSettleThread,
@@ -543,11 +550,23 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
     });
   }
 
-  /** Holds a press for most of a long press, short of the menu opening. */
-  async function restShortOfMenu() {
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 150));
-    });
+  /**
+   * Runs `hold` on a clock only it moves, so a busy machine cannot let a held
+   * press reach its menu early.
+   */
+  function onHeldClock(hold: (advance: (ms: number) => void) => void) {
+    jest.useFakeTimers();
+    const advance = (ms: number) =>
+      act(() => {
+        jest.advanceTimersByTime(ms);
+      });
+    try {
+      advance(300); // Start beyond the drag click guard's first 200ms.
+      hold(advance);
+    } finally {
+      cleanup();
+      jest.useRealTimers();
+    }
   }
 
   function rowIds(slot: RenderedSlot): string[] {
@@ -707,6 +726,204 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       globalThis.IntersectionObserver = OriginalIntersectionObserver;
       globalThis.ResizeObserver = OriginalResizeObserver;
     }
+  });
+
+  describe("the Settled shelf", () => {
+    /** Settled `minutes` ago. */
+    const settledAgo = (
+      id: string,
+      minutes: number,
+      overrides: Partial<PluginSidebarThread> = {},
+    ) =>
+      makeSettledThread(id, {
+        projectId: "one",
+        archivedAt: Date.now() - minutes * 60_000,
+        ...overrides,
+      });
+    const captain = thread("captain", { projectId: "proj_captains", originPluginId: "captain" });
+    const region = (slot: RenderedSlot) => slot.getByRole("region", { name: "Settled" });
+    /** The shelf's rows top to bottom, each with its depth. */
+    function outline(slot: RenderedSlot): string[] {
+      return [
+        ...region(slot).querySelectorAll<HTMLElement>("[data-gtd-row] a[data-sidebar-thread-id]"),
+      ].map((link) => {
+        const depth = link
+          .closest("[data-gtd-row]")!
+          .querySelector<HTMLElement>('[style*="--gtd-depth:"]')!
+          .style.getPropertyValue("--gtd-depth");
+        return `${"  ".repeat(Number(depth))}${link.dataset.sidebarThreadId}`;
+      });
+    }
+    /** Opens the shelf and every family on it. */
+    function open(slot: RenderedSlot): void {
+      fireEvent.click(slot.getByRole("button", { name: /^Settled/ }));
+      let expand: HTMLElement | undefined;
+      while (
+        (expand = within(region(slot)).queryAllByRole("button", {
+          name: /^Expand children of /,
+        })[0])
+      ) {
+        fireEvent.click(expand);
+      }
+    }
+
+    it("draws one flat list with no project headers while other shelves keep theirs", () => {
+      const view = mount(
+        hostState([
+          thread("a", { projectId: "one" }),
+          thread("b", { projectId: "two" }),
+          settledAgo("mid", 20, { projectId: "one" }),
+          settledAgo("new", 10, { projectId: "two" }),
+          settledAgo("old", 30, { projectId: "two" }),
+        ]),
+      );
+      open(view.slot);
+      for (const grouping of [true, false]) {
+        view.setGrouping(grouping);
+        assert.deepEqual(outline(view.slot), ["new", "mid", "old"]);
+        assert.equal(region(view.slot).querySelector(".gtd-project-group"), null);
+        const next = view.slot.getByRole("region", { name: "Next Action" });
+        assert.equal(next.querySelectorAll(".gtd-project-group").length, grouping ? 2 : 0);
+      }
+    });
+
+    it("leaves out Captains, their crew at any depth, and work that started by itself", () => {
+      const threads = [
+        captain,
+        thread("mine"),
+        settledAgo("old-captain", 1, { originPluginId: "captain" }),
+        settledAgo("crew", 2, { parentThreadId: "captain", originPluginId: "captain" }),
+        settledAgo("crew-helper", 3, { parentThreadId: "crew" }),
+        settledAgo("captain-helper", 4, { parentThreadId: "captain" }),
+        // Between them and the Captain: an open thread, and one settled days ago.
+        thread("open-crew", { parentThreadId: "captain" }),
+        settledAgo("under-open-crew", 5, { parentThreadId: "open-crew" }),
+        settledAgo("aged-crew", 3 * 24 * 60, { parentThreadId: "captain" }),
+        settledAgo("under-aged-crew", 6, { parentThreadId: "aged-crew" }),
+        settledAgo("review", 7, { originPluginId: "slopcop" }),
+        settledAgo("review-helper", 8, { parentThreadId: "review" }),
+        settledAgo("scheduled", 9, { originPluginId: "automations" }),
+        settledAgo("shelved", 10),
+        settledAgo("typed", 11, { originPluginId: "t3-composer" }),
+        settledAgo("typed-helper", 12, { parentThreadId: "typed" }),
+        settledAgo("create-pr", 13, { originPluginId: "source-control" }),
+        settledAgo("orphan", 14, { parentThreadId: "never-listed" }),
+      ];
+      const view = mount(hostState(threads), {}, "", {
+        rpc: { listAutomationThreads: async () => ({ threadIds: ["shelved"] }) } as never,
+      });
+      return waitFor(() => {
+        if (view.slot.queryByRole("button", { name: /^Settled \(/ })) open(view.slot);
+        assert.deepEqual(outline(view.slot), ["typed", "  typed-helper", "create-pr", "orphan"]);
+      });
+    });
+
+    it("nests under the nearest settled ancestor, folds the family, and un-settles its parent alone", async () => {
+      const host = hostState([
+        settledAgo("root", 30),
+        thread("open-middle", { parentThreadId: "root" }),
+        settledAgo("deep", 5, { parentThreadId: "open-middle" }),
+        settledAgo("aged-middle", 3 * 24 * 60, { parentThreadId: "root" }),
+        settledAgo("deep-too", 40, { parentThreadId: "aged-middle" }),
+        settledAgo("lone", 10),
+        settledAgo("under-open", 20, { parentThreadId: "active" }),
+        thread("active"),
+      ]);
+      const unarchive = mock(host.unarchive);
+      const view = mount({ ...host, unarchive });
+      open(view.slot);
+      // The family comes first: `deep` is its newest settle.
+      assert.deepEqual(outline(view.slot), ["root", "  deep", "  deep-too", "lone", "under-open"]);
+      fireEvent.click(
+        within(region(view.slot)).getByRole("button", { name: /^Collapse children of root/ }),
+      );
+      assert.deepEqual(outline(view.slot), ["root", "lone", "under-open"]);
+      fireEvent.click(rowButton(view.slot, "root", "Un-settle"));
+      await waitFor(() => assert.deepEqual(unarchive.mock.calls, [[{ threadId: "root" }]]));
+    });
+
+    it("draws no shelf when only left-out threads were archived", () => {
+      const view = mount(
+        hostState([
+          thread("mine"),
+          settledAgo("review", 1, { originPluginId: "slopcop" }),
+          settledAgo("old-captain", 2, { originPluginId: "captain" }),
+        ]),
+      );
+      assert.equal(view.slot.queryAllByRole("region", { name: "Settled" }).length, 0);
+      view.update({ host: hostState([settledAgo("review", 1, { originPluginId: "slopcop" })]) });
+      assert.ok(view.slot.getByText("No threads yet"));
+    });
+
+    it("reads a parent the list lacks once per level, and stops at one bb does not know", async () => {
+      const unlisted = new Map(
+        [
+          thread("hidden-crew", { parentThreadId: "hidden-lead" }),
+          thread("hidden-lead", { parentThreadId: "captain" }),
+          thread("hidden-mine", { parentThreadId: "mine" }),
+        ].map((entry) => [entry.id, entry]),
+      );
+      const readThreads = mock(async ({ threadIds = [] }: { threadIds?: readonly string[] }) =>
+        threadIds.flatMap((id) => unlisted.get(id) ?? []),
+      );
+      const host = {
+        ...hostState([
+          captain,
+          settledAgo("mine", 20),
+          settledAgo("crew-helper", 1, { parentThreadId: "hidden-crew" }),
+          settledAgo("mine-helper", 2, { parentThreadId: "hidden-mine" }),
+          settledAgo("orphan", 30, { parentThreadId: "deleted" }),
+        ]),
+        readThreads,
+      };
+      const view = mount(host);
+      open(view.slot);
+      await waitFor(() => {
+        assert.deepEqual(
+          outline(view.slot)
+            .map((line) => line.trim())
+            .sort(),
+          ["mine", "orphan"],
+        );
+      });
+      // The family formed by the read starts folded, like any other.
+      fireEvent.click(
+        within(region(view.slot)).getByRole("button", { name: /^Expand children of mine/ }),
+      );
+      assert.deepEqual(outline(view.slot), ["mine", "  mine-helper", "orphan"]);
+      assert.deepEqual(
+        readThreads.mock.calls.map(([args]) => args.threadIds),
+        [["deleted", "hidden-crew", "hidden-mine"], ["hidden-lead"]],
+      );
+      // A roster update asks nothing again.
+      view.update({
+        host: { ...host, sidebar: { ...host.sidebar, threads: [...host.sidebar.threads] } },
+      });
+      await act(async () => {});
+      assert.equal(readThreads.mock.calls.length, 2);
+    });
+
+    it("keeps a thread listed while its parent can't be read, and retries", async () => {
+      let failures = 1;
+      const readThreads = mock(async () => {
+        if (failures-- > 0) throw new Error("offline");
+        return [thread("hidden-crew", { parentThreadId: "captain" })];
+      });
+      const view = mount({
+        ...hostState([
+          captain,
+          settledAgo("helper", 1, { parentThreadId: "hidden-crew" }),
+          settledAgo("mine", 2),
+        ]),
+        readThreads,
+      });
+      open(view.slot);
+      await act(async () => {});
+      assert.equal(readThreads.mock.calls.length, 1);
+      assert.deepEqual(outline(view.slot), ["helper", "mine"]);
+      await waitFor(() => assert.deepEqual(outline(view.slot), ["mine"]), { timeout: 5_000 });
+      assert.equal(readThreads.mock.calls.length, 2);
+    });
   });
 
   describe("unread activity in the status slot", () => {
@@ -1356,7 +1573,6 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       ]);
       const view = mount(host);
       fireEvent.click(view.slot.getByRole("button", { name: "Settled (1)" }));
-      fireEvent.click(view.slot.getByRole("button", { name: "One project, 1 thread" }));
       const card = row(view.slot, "a");
       act(() => card.focus());
       // A bare F10 is not the shortcut.
@@ -1492,46 +1708,68 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       },
     );
 
-    it("paints nothing on a held row or project header before its menu opens", async () => {
-      const host = hostState([thread("card"), thread("snoozed")]);
-      host.lifecycle = lifecycle(["snoozed"]);
-      const view = mount(host, { isCompactViewport: true });
-      fireEvent.click(view.slot.getByRole("button", { name: "Snoozed (1)" }));
-      const fill = (element: Element) =>
-        [ROW_HOVER_FILL, "bg-state-hover", "bg-state-active", "bg-surface-selected"].filter(
-          (name) => element.classList.contains(name),
-        );
-      // One finger, one row: the list runs a single recognizer for its rows.
-      for (const id of ["card", "snoozed"]) {
-        const target = row(view.slot, id).parentElement!;
-        const rest = fill(target);
-        fireEvent.touchStart(target, { touches: [{ clientX: 0, clientY: 0 }] });
-        await restShortOfMenu();
-        assert.deepEqual(fill(target), rest);
-        fireEvent.touchEnd(target);
-        assert.deepEqual(fill(target), rest);
+    for (const id of ["card", "snoozed"]) {
+      for (const input of ["touch", "mouse"] as const) {
+        it(`paints nothing on a held ${id} row before its menu opens, by ${input}`, () => {
+          const host = hostState([thread("card"), thread("snoozed")]);
+          host.lifecycle = lifecycle(["snoozed"]);
+          onHeldClock((advance) => {
+            const view = mount(host, { isCompactViewport: true });
+            fireEvent.click(view.slot.getByRole("button", { name: "Snoozed (1)" }));
+            const target = row(view.slot, id).parentElement!;
+            const fill = () =>
+              [ROW_HOVER_FILL, "bg-state-hover", "bg-state-active", "bg-surface-selected"].filter(
+                (name) => target.classList.contains(name),
+              );
+            const press = () => {
+              if (input === "mouse") fireEvent.mouseDown(target, { button: 0 });
+              else fireEvent.touchStart(target, { touches: [{ clientX: 0, clientY: 0 }] });
+            };
+            const release = () => {
+              if (input === "mouse") fireEvent.mouseUp(target, { button: 0 });
+              else fireEvent.touchEnd(target);
+            };
+            const menus = () => screen.queryAllByRole("menu").length;
+            const rest = fill();
 
-        // A compact window's mouse holds too, and paints nothing either.
-        fireEvent.mouseDown(target, { button: 0 });
-        await restShortOfMenu();
-        assert.deepEqual(fill(target), rest);
-        fireEvent.mouseUp(target, { button: 0 });
-        assert.deepEqual(fill(target), rest);
+            press();
+            assert.deepEqual(fill(), rest);
+            advance(IOS_LONG_PRESS_MS - 1);
+            assert.deepEqual(fill(), rest);
+            assert.equal(menus(), 0);
+            release();
+            assert.deepEqual(fill(), rest);
+
+            // The same hold, one millisecond longer, opens the menu: the
+            // press above was a live one that had not landed yet.
+            press();
+            advance(IOS_LONG_PRESS_MS);
+            assert.equal(menus(), 1);
+            release();
+          });
+        });
       }
-    });
+    }
 
-    it("paints nothing on a held project header before its sheet opens", async () => {
+    it("paints nothing on a held project header before its sheet opens", () => {
       setCoarsePointer(true);
-      const view = mount(hostState([thread("card"), thread("other", { projectId: "two" })]), {
-        isCompactViewport: true,
+      onHeldClock((advance) => {
+        const view = mount(hostState([thread("card"), thread("other", { projectId: "two" })]), {
+          isCompactViewport: true,
+        });
+        const header = view.slot.container.querySelector<HTMLElement>(".gtd-project-group-header");
+        assert.ok(header);
+        const sheets = () =>
+          screen.queryAllByRole("dialog", { name: "One project actions" }).length;
+        const rest = header.className;
+        fireEvent.touchStart(header, { touches: [{ clientX: 0, clientY: 0 }] });
+        advance(IOS_LONG_PRESS_MS - 1);
+        assert.equal(header.className, rest);
+        assert.equal(sheets(), 0);
+        advance(1);
+        assert.equal(sheets(), 1);
+        fireEvent.touchEnd(header);
       });
-      const header = view.slot.container.querySelector<HTMLElement>(".gtd-project-group-header");
-      assert.ok(header);
-      const rest = header.className;
-      fireEvent.touchStart(header, { touches: [{ clientX: 0, clientY: 0 }] });
-      await restShortOfMenu();
-      assert.equal(header.className, rest);
-      fireEvent.touchEnd(header);
     });
 
     it("lifts a copy of the pressed row: its line, padding, chevron and restore glyph", async () => {
@@ -2069,14 +2307,9 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
         lifecycle: lifecycle(["snoozed"]),
       };
       const view = mount(host);
-      // Two projects are in view, so project groups render and Settled groups start folded.
+      // Two projects are in view, so project groups render.
       assert.ok(view.slot.getByRole("button", { name: /^Two project/ }));
       expandParked(view.slot);
-      fireEvent.click(
-        within(view.slot.getByRole("region", { name: "Settled" })).getByRole("button", {
-          name: /^One project/,
-        }),
-      );
       for (const id of [
         "pinned",
         "root",
@@ -4142,7 +4375,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       assert.equal(view.slot.container.querySelector(".gtd-nested-disclosure"), null);
     });
 
-    it("places Captains on a flat shelf with no Captains folder on any shelf including Settled, and shows summed Needs-you cue when folded", async () => {
+    it("places Captains on a flat shelf with no Captains folder on any shelf, and shows summed Needs-you cue when folded", async () => {
       const threads = [
         thread("thr_c1", {
           title: "Plugins Captain",
@@ -4215,23 +4448,19 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
         ["0", "1", "0"],
       );
       // Code projects without Captains stay grouped, while the Captains project draws flat
-      // on every shelf including Settled.
+      // on every shelf. Settled draws every project flat.
       const nextRegion = view.slot.getByRole("region", { name: "Next Action" });
       assert.ok(within(nextRegion).getByRole("button", { name: /^One project/ }));
       assert.ok(within(nextRegion).getByRole("button", { name: /^Two project/ }));
       fireEvent.click(view.slot.getByRole("button", { name: "Settled (2)" }));
       const settledRegion = view.slot.getByRole("region", { name: "Settled" });
-      const ungrouped = settledRegion.querySelector(
-        '[data-sidebar-thread-id="thr_settled_in_captains"]',
-      );
-      assert.ok(ungrouped);
-      assert.equal(ungrouped.closest(".gtd-project-group-rows"), null);
-      fireEvent.click(within(settledRegion).getByRole("button", { name: /^One project/ }));
-      assert.ok(
-        settledRegion.querySelector(
-          '.gtd-project-group-rows [data-sidebar-thread-id="thr_settled_in_one"]',
+      assert.deepEqual(
+        [...settledRegion.querySelectorAll("[data-sidebar-thread-id]")].map((el) =>
+          el.getAttribute("data-sidebar-thread-id"),
         ),
+        ["thr_settled_in_captains", "thr_settled_in_one"],
       );
+      assert.equal(settledRegion.querySelector(".gtd-project-group"), null);
       assert.equal(view.slot.queryByRole("button", { name: /^Captains project/ }), null);
       assert.equal(view.slot.queryByRole("button", { name: /^New Captain directing/ }), null);
       // Non-Captain threads keep their shelves and project groups.
@@ -4316,7 +4545,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       },
     );
 
-    it("keeps parked Captains on Snoozed/Settled with restore actions and lifts raised-hand Captains to Next Action ungrouped", async () => {
+    it("keeps a snoozed Captain on Snoozed with Wake now, leaves an archived one off Settled, and lifts raised-hand Captains to Next Action ungrouped", async () => {
       const threads = [
         thread("thr_c_asking", {
           title: "Asking Captain",
@@ -4357,15 +4586,12 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       // Raised-hand Captain sits ungrouped in Next Action with no Captains folder.
       const nextRegion = view.slot.getByRole("region", { name: "Next Action" });
       assert.ok(nextRegion.querySelector('[data-sidebar-thread-id="thr_c_asking"]'));
-      // Parked Captains sit ungrouped on Snoozed and Settled with Wake now / Un-settle.
+      // A snoozed Captain sits ungrouped on Snoozed with Wake now.
       fireEvent.click(view.slot.getByRole("button", { name: "Snoozed (1)" }));
       const snoozedRegion = view.slot.getByRole("region", { name: "Snoozed" });
       assert.ok(snoozedRegion.querySelector('[data-sidebar-thread-id="thr_c_snoozed"]'));
       assert.ok(within(snoozedRegion).getByRole("button", { name: "Wake now" }));
-      fireEvent.click(view.slot.getByRole("button", { name: "Settled (1)" }));
-      const settledRegion = view.slot.getByRole("region", { name: "Settled" });
-      assert.ok(settledRegion.querySelector('[data-sidebar-thread-id="thr_c_archived"]'));
-      assert.ok(within(settledRegion).getByRole("button", { name: "Un-settle" }));
+      assert.equal(view.slot.queryAllByRole("region", { name: "Settled" }).length, 0);
       assert.equal(view.slot.queryByRole("button", { name: /^Captains project/ }), null);
     });
 
