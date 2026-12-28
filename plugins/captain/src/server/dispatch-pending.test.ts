@@ -86,9 +86,9 @@ describe("a thread that started is never failed", () => {
       pending: STEPS[step],
       pendingReason: expect.any(String),
     });
-    // Asked again while Linear still refuses, it names that thread or refuses the command whole.
-    const again = await s.run(DISPATCH.split(" "), s.captainId);
-    expect(again.stdout).not.toContain('"failed"');
+    // Asked again while Linear still refuses, it names that thread again.
+    const again = firstResult(await s.ok(DISPATCH));
+    expect(again).toMatchObject({ ok: true, state: "exists", thread, pending: STEPS[step] });
     expect(s.spawns()).toBe(1);
   });
 

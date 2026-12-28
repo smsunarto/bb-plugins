@@ -26,7 +26,6 @@ import {
   applyPushLevel,
   checkOwnedProject,
   isNeverAttachedCrew,
-  linearWaitMs,
   reconcileCrewMember,
   SPAWN_SDK_DEADLINE_MS,
   spawnCrew,
@@ -163,7 +162,6 @@ async function advanceOpenFallbacks(
   try {
     for (const fallback of deps.store.openFallbacks(captain.threadId)) {
       signal?.throwIfAborted();
-      if (linearWaitMs(deps, captain, fallback.taskKey) > 0) continue;
       await deps.taskGuard(fallback.taskId, (waited) =>
         advance(pass, fallback, waited ? null : passCrew),
       );
@@ -301,7 +299,8 @@ async function judge(
 ): Promise<Verdict> {
   const due =
     member.crewRole?.reportDueSince ?? (member.meta === null ? null : member.thread.createdAt);
-  if (due === null || reportedSince(member, due)) return verdict("no");
+  if (due === null || (member.rows[0] !== undefined && reportedSince(member, due)))
+    return verdict("no");
   // Never poison an unattached thread with `noFallback`: wait for reconcile when metadata is absent.
   if (member.rows[0] === undefined && member.meta === null) return verdict("wait");
   // No failed request, so nothing for provider-retry to decide: an agy quota turn falls back now.

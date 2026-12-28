@@ -1,5 +1,5 @@
 import { V2Fake, target, uuid } from "../../test/tasks-v2-fake.ts";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { resolveRoleDefaults } from "./roles.ts";
 import {
   buildSeedPrompt,
@@ -10,6 +10,7 @@ import {
 } from "./spawn.ts";
 import { NOTICE } from "./store.ts";
 import {
+  deferred,
   writeDrive,
   addComment,
   captainHost,
@@ -803,6 +804,23 @@ describe("BBP-168 review round 2 repros", () => {
     expect(callsAfterAbort).toBe(0);
     expect(origFallback(failedId)?.newThreadId).toBeNull();
     expect(s.wakes()).toEqual([]);
+  });
+
+  test("a fallback cut off before bb refuses its thread starts another on the next pass", async () => {
+    const s = await abortedFallbackSession();
+    const gate = deferred();
+    s.host.spawn.beforeCreate = () => {
+      s.host.spawn.beforeCreate = undefined;
+      s.controller.abort(new Error("pass deadline"));
+      return gate.promise as Promise<void>;
+    };
+    await expect(s.pass(s.controller.signal)).rejects.toThrow("pass deadline");
+    expect(s.store.crewStarts()).toHaveLength(1);
+    gate.resolve(Promise.reject(Object.assign(new Error("no such model"), { status: 422 })));
+    await vi.waitFor(() => expect(s.store.crewStarts()).toEqual([]));
+    await s.pass();
+    expect(s.store.fallback(s.ids[0]!)?.newThreadId).toBe(lastCrew(s.host));
+    expect(s.wakes()).toHaveLength(1);
   });
 });
 

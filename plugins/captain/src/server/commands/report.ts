@@ -8,11 +8,11 @@ import {
   firstLine as summaryLine,
   isPassing,
   listCrewMetadata,
+  ownedElsewhere,
   resolveTask,
   taskPrefix,
   tasksBlocker,
   tasksOrRefuse,
-  type CrewMetadata,
 } from "../crew.ts";
 import { Refusal, render, type Blocker, type Item, refuseWith } from "../output.ts";
 import type { Captain } from "../registry.ts";
@@ -24,7 +24,7 @@ import {
   wakeLine,
 } from "../reports.ts";
 import type { ReportDelivery } from "../store.ts";
-import { isOwnStart, recordCrew } from "../starts.ts";
+import { crewBindings, settle } from "../starts.ts";
 import { tasksFor, TasksError, type TasksTask } from "../tasks-client.ts";
 
 import { basename } from "node:path";
@@ -157,18 +157,30 @@ function teamOf(captain: Captain, taskKey: string) {
   };
 }
 
-/**
- * A thread can report before dispatch has seen it: bb's answer to the spawn may
- * be late or lost. Its stamp then names a start Captain still waits for, and
- * Captain records it here. No other stamp makes a thread crew.
- */
-async function recordEarlyCrew(deps: CommandDeps, threadId: string, meta: CrewMetadata) {
-  if (deps.store.hasCrewRow(threadId) || !isOwnStart(deps.store, threadId, meta)) return;
-  const thread = await deps.bb.sdk.threads.get({ threadId });
-  await deps.taskGuard(meta.taskId, async () => {
-    if (isOwnStart(deps.store, threadId, meta)) recordCrew(deps, thread, meta);
-  });
-  deps.wakeCheck();
+/** The task a key or ID names: from Linear, or by Captain's own record while Linear does not answer. */
+async function reportedTask(
+  deps: CommandDeps,
+  captain: Captain,
+  threadId: string,
+  key: string,
+  issue?: string,
+): Promise<Pick<BoundCrew, "task" | "outage">> {
+  const { threadId: captainId } = captain;
+  try {
+    const resolved = await resolveTask(deps, captain, key, issue);
+    if ("blocker" in resolved) throw new Refusal([resolved.blocker]);
+    return { task: resolved.task, outage: null };
+  } catch (error) {
+    if (!(error instanceof TasksError) || !isPassing(error)) throw error;
+    const bound = crewBindings(deps.store, captainId, threadId).find((b) =>
+      issue === undefined ? b.taskKey === key : b.taskId === issue,
+    );
+    if (!bound) throw error;
+    const { taskId: id, taskKey } = bound;
+    const elsewhere = ownedElsewhere(deps.store, captainId, id);
+    if (elsewhere) throw new Refusal([elsewhere]);
+    return { task: { id, key: taskKey, ...teamOf(captain, taskKey) }, outage: error };
+  }
 }
 
 /** The calling crew thread, its Captain, its task and the preset it was attached under, or a refusal. */
@@ -193,29 +205,20 @@ async function boundCrew(
   }
   const { captain, crew } = acting;
   if (!crew) throw refuse(`${threadId} is the ${captain.name} Captain; only its crew ${posts}`);
-  const resolved = await tasksOrRefuse(() =>
-    resolveTask(deps, captain, key, issue).catch((error: unknown) => {
-      if (error instanceof TasksError && isPassing(error)) return { outage: error };
-      throw error;
-    }),
-  );
-  if ("blocker" in resolved) throw new Refusal([resolved.blocker]);
   // The thread's own crew stamp is the binding; a bare Tasks attachment grants nothing.
   const meta = (await listCrewMetadata(deps.bb, captain.threadId, [threadId])).get(threadId);
-  if (!meta?.issueId || !meta.issueKey)
-    throw refuse(`${threadId} is not crew of the ${captain.name} Captain`);
-  const stamp = { ...meta, taskId: meta.issueId, taskKey: meta.issueKey };
-  const outage = "outage" in resolved ? resolved.outage : null;
-  // Without Linear only the stamp says which task a key or an ID is.
-  if (outage && (issue === undefined ? key !== stamp.taskKey : issue !== stamp.taskId))
-    throw new Refusal([tasksBlocker(outage)]);
-  const task: BoundTask =
-    "task" in resolved
-      ? resolved.task
-      : { id: stamp.taskId, key: stamp.taskKey, ...teamOf(captain, stamp.taskKey) };
+  if (meta === undefined) throw refuse(`${threadId} is not crew of the ${captain.name} Captain`);
+  // It can report before Captain has seen it, when bb's answer to the spawn is late or lost.
+  const start = meta.start === undefined ? null : deps.store.crewStart(meta.start);
+  if (start) {
+    await deps.taskGuard(start.taskId, () => settle(deps, start.id));
+    deps.wakeCheck();
+  }
+  const { task, outage } = await tasksOrRefuse(() =>
+    reportedTask(deps, captain, threadId, key, issue),
+  );
   if (meta.issueId !== task.id)
     throw refuse(`${threadId} is not crew on ${task.key}; it works on ${meta.taskKey}`);
-  await recordEarlyCrew(deps, threadId, stamp);
   const presetName = verifyCrewBinding(deps, captain, task, threadId, meta.role, refuse);
   return { threadId, captain, task, presetName, outage };
 }
@@ -262,7 +265,7 @@ async function postAndRecord(
     if (wakeText === null || !(error instanceof TasksError) || !isPassing(error))
       return refused(error);
     try {
-      tasks.reserveComment(task, comment);
+      tasks.reserveReport(task, comment);
     } catch (cause) {
       return refused(cause);
     }

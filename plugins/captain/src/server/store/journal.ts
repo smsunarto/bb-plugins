@@ -1,4 +1,4 @@
-import { idList, IN_IDS, type Database } from "./migrations.ts";
+import type { Database } from "./migrations.ts";
 import { sqlOps } from "./references.ts";
 
 export type Intent = {
@@ -94,16 +94,6 @@ export function journal(db: Database) {
         AND status IN ('pending','quarantined') AND json_extract(payload_json,'$.evidence.token')=?`,
         [captainId, threadId, taskId, token],
       )?.body,
-    /** When each thread filed the newest report that Linear has not taken yet. */
-    keptReports: (threadIds: readonly string[]): Map<string, number> =>
-      new Map(
-        all<{ threadId: string; at: number }>(
-          `SELECT sender_thread_id AS threadId, MAX(created_at) AS at FROM write_intents
-           WHERE status='pending' AND kind='comment_report' AND sender_thread_id ${IN_IDS}
-           GROUP BY sender_thread_id`,
-          [idList(threadIds)],
-        ).map((row) => [row.threadId, row.at]),
-      ),
     pendingReportTokens: () =>
       new Set(
         all<{ token: string }>(`SELECT json_extract(payload_json,'$.evidence.token') AS token

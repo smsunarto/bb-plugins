@@ -27,13 +27,12 @@ import { DETACHED } from "./issues.ts";
 import { roleOfPreset, ROLE_SPECS, type Role } from "./roles.ts";
 import {
   applyPushLevel,
-  isNeverAttachedCrew,
   reconcileCrewMember,
   roleContract,
   SPAWN_SDK_DEADLINE_MS,
   type LinkResult,
 } from "./spawn.ts";
-import { bindCrewIssue } from "./starts.ts";
+import { bindCrewIssue, crewBindings, settleTask } from "./starts.ts";
 import { stopBlocker } from "./stopped.ts";
 import {
   delegateTask,
@@ -267,12 +266,9 @@ export async function adoptThread(
   const plan = await validateAdoption(deps, captain, keys, roleNames, flags);
   if ("blockers" in plan) throw new Refusal(plan.blockers);
   if (plan.task === undefined) throw new Error("adoption without a unit");
-  const { crew, task, role } = plan;
-  const own = await finishOwnCrew(deps, captain, crew, task, role, threadId, flags);
-  if (own !== null) return own;
-  const result = await adopt(deps, captain, crew, task, role, threadId, flags);
+  const result = await adopt(deps, captain, plan.crew, plan.task, plan.role, threadId, flags);
   if (result.item.state === "adopted" && !flags.menu)
-    await recordOutcome(deps, captain.threadId, "dispatch", deps.now(), task.id, threadId);
+    await recordOutcome(deps, captain.threadId, "dispatch", deps.now(), plan.task.id, threadId);
   return result;
 }
 
@@ -541,7 +537,8 @@ async function deliverAdoptionContract(
 /**
  * `--thread` on a thread dispatch started for this very task and role: finish
  * its start as a rerun of dispatch does, instead of adopting it, which would
- * drop its rung. Null for any other thread.
+ * drop its rung. Null for any other thread, by Captain's own record, and for a
+ * Review that is under way, which adopting then refuses.
  */
 async function finishOwnCrew(
   deps: CommandDeps,
@@ -550,30 +547,37 @@ async function finishOwnCrew(
   task: TasksTask,
   role: Role,
   threadId: string,
-  flags: AdoptFlags,
+  { dryRun }: AdoptFlags,
 ): Promise<{ item: Item; notes: string[] } | null> {
+  const { store } = deps;
+  const { threadId: captainId } = captain;
   const member = crew.find((entry) => entry.thread.id === threadId);
-  const meta = member?.meta;
-  if (!member || meta?.captainId !== captain.threadId) return null;
-  if (meta.taskId !== task.id || meta.role !== role || meta.rung === null) return null;
-  if (deps.store.pendingAdoption(threadId, captain.threadId) !== null) return null;
-  if (flags.bbProjectId && flags.bbProjectId !== member.thread.projectId) return null;
-  const open = isNeverAttachedCrew(deps, captain.threadId, threadId, meta);
+  if (!member || store.pendingAdoption(threadId, captainId) !== null) return null;
+  if (!dryRun) await settleTask(deps, captainId, task.id, [role]);
+  if (member.meta?.start && store.crewStart(member.meta.start)) {
+    deps.wakeCheck();
+    const reason = new Error(`bb has not confirmed that ${threadId} runs`);
+    const extra = pendingPart(task.key, ["thread", "link", "status"], reason);
+    return { item: crewResultItem(task.key, role, "starting", extra), notes: [] };
+  }
+  const own = crewBindings(store, captainId, threadId).find((bound) => bound.taskId === task.id);
+  if (!own || own.role !== role || own.rung === null) return null;
+  const done = own.attachedAt !== null;
   // Detached since: adopting is how it comes back.
-  if (!open && !member.rows.some((row) => row.task.id === task.id)) return null;
+  if (done && (role === "review" || !member.rows.some((row) => row.task.id === task.id)))
+    return null;
   const held = await stopBlocker(deps.bb, member.thread);
   if (held !== null) throw new Refusal([held]);
-  const finish = () =>
-    reconcileCrewMember(deps, captain, member, { knownTasks: new Map([[task.id, task]]) });
   const { notes, unfinished } =
-    !open || flags.dryRun
+    done || dryRun
       ? { notes: [], unfinished: null }
-      : await (flags.menu ? finish() : deps.taskGuard(task.id, finish));
+      : await reconcileCrewMember(deps, captain, member, {
+          knownTasks: new Map([[task.id, task]]),
+        });
   if (unfinished) deps.wakeCheck();
-  const rung = deps.store.crewRole(threadId)?.rung ?? meta.rung;
   return {
     item: runningItem(task.key, role, "exists", threadId, unfinished, {
-      data: { preset: rungPresetName(role, rung), rung },
+      data: { preset: rungPresetName(role, own.rung), rung: own.rung },
     }),
     notes,
   };
@@ -605,6 +609,10 @@ async function adopt(
   if (blockers.length > 0) throw new Refusal(blockers);
   if (flags.bbProjectId && flags.bbProjectId !== thread.projectId)
     refuseWith("Checkout project mismatch", "use the adopted thread project");
+  const finish = () => finishOwnCrew(deps, captain, crew, task, role, threadId, flags);
+  // The menu holds the task's lock already.
+  const own = await (flags.menu ? finish() : deps.taskGuard(task.id, finish));
+  if (own !== null) return own;
   // Check before a move can detach the source or change parent or metadata.
   if (role === "review" && (await hasReviewHistory(deps, captain, crew, task, threadId)))
     refuseWith(

@@ -390,7 +390,7 @@ const metaKey = (threadId: string, pluginId: string) => `${threadId} ${pluginId}
 const hostBox = <T>(value: T[] | null) => ({ value, byHost: {} as Record<string, T[] | null> });
 
 function createFakeHostState(opt: FakeOptions, root: string) {
-  let [clock, serial] = [1_000, 0];
+  let [clock, serial, tick] = [1_000, 0, 0];
   return {
     int: {
       opt,
@@ -408,8 +408,10 @@ function createFakeHostState(opt: FakeOptions, root: string) {
     root,
     storageRoot: join(root, "thread-storage"),
     captainsDir: join(root, "Captains"),
-    now: () => clock,
+    now: () => (clock += tick),
     setNow: (at: number) => void (clock = at),
+    /** From now on each read of the clock moves it on, as a real one does; it is frozen else. */
+    runClock: () => void (tick = 5),
     tasks: {
       projects: structuredClone(opt.teams ?? DEFAULT_TEAMS),
       calls: [] as { method: string; input: unknown }[],

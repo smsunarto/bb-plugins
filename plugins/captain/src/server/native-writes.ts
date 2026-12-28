@@ -258,7 +258,7 @@ export function nativeWrites(
         2,
         async (i) => {
           // Rotate even an aborted attempt behind other Captains and untried intents.
-          if (!store.isPending(i.operation_id) || client.limitedMs(i.organization_id) > 0) return;
+          if (!store.isPending(i.operation_id)) return;
           store.finishIntent(i, "pending", null, Math.max(now(), i.updated_at + 1));
           signal?.throwIfAborted();
           try {

@@ -5,6 +5,7 @@ import type { CrewThread, ListedThread } from "./crew.ts";
 import { ROLE_SPECS, SHIP_READY_REVIEWS } from "./roles.ts";
 import type { Ask, Store } from "./store.ts";
 import type { CrewRow } from "./issues.ts";
+import type { CrewStart } from "./store/starts.ts";
 
 /**
  * `bb captain status` derives every row on each read from the Captain's
@@ -20,6 +21,7 @@ export const ROW_STATES = [
   "failed",
   "undeliverable",
   "stalled",
+  "starting",
   "ready",
   "stopped",
   "working",
@@ -29,7 +31,7 @@ export const ROW_STATES = [
 ] as const;
 export type RowState = (typeof ROW_STATES)[number];
 
-/** Rows that need the Captain to act; the default read shows only these. */
+/** Rows that need the Captain to act, or not to dispatch again; the default read shows only these. */
 const ACTION: ReadonlySet<RowState> = new Set([
   "health",
   "ask",
@@ -38,6 +40,7 @@ const ACTION: ReadonlySet<RowState> = new Set([
   "failed",
   "undeliverable",
   "stalled",
+  "starting",
   "ready",
 ]);
 /** Rows that time passing or an interaction makes: `--since` always returns them. */
@@ -47,6 +50,7 @@ const ALWAYS: ReadonlySet<RowState> = new Set([
   "blocked",
   "undeliverable",
   "stalled",
+  "starting",
 ]);
 
 export type StatusRow = {
@@ -76,6 +80,8 @@ export type StatusInput = {
   interactions: ReadonlyMap<string, { note: string; createdAt: number }[]>;
   asks: readonly Ask[];
   heldComments?: ReadonlyMap<string, number>;
+  /** Threads bb was asked for and has not confirmed. */
+  starts?: readonly CrewStart[];
   /**
    * Task rows of every thread this Captain ever ran, archived crew included,
    * so a task's ready row outlives the threads that made it ready.
@@ -140,7 +146,22 @@ export function deriveStatus(input: StatusInput): Status {
       .filter((member) => member.role === "review" && crewState(member, input.now) === "working")
       .flatMap((member) => member.rows.map((row) => row.task.id)),
   );
-  for (const member of input.crew) rows.push(threadRow(member, input, reviewing));
+  const starts = input.starts ?? [];
+  for (const start of starts)
+    rows.push({
+      id: start.taskKey,
+      state: "starting",
+      thread: null,
+      role: ROLE_SPECS[start.role].label,
+      task: start.taskKey,
+      head: null,
+      note: "bb has not confirmed the thread; Captain finishes it, do not dispatch again",
+      since: start.startedAt,
+      changedAt: start.startedAt,
+    });
+  for (const member of input.crew)
+    if (!starts.some((start) => start.id === member.meta?.start))
+      rows.push(threadRow(member, input, reviewing));
   for (const member of input.archived) {
     rows.push({ ...threadRow(member, input, reviewing), state: "archived" });
   }
@@ -267,9 +288,8 @@ export function looksStalled(store: Store, member: CrewThread, now: number) {
 export const eligibleStall = (store: Store, member: CrewThread, now: number) =>
   member.thread.stopped === false && looksStalled(store, member, now);
 
-/** Whether the thread reported at or after the report-due mark, be the report posted or kept. */
+/** Whether the thread posted a notifying comment at or after the report-due mark. */
 export function reportedSince(member: CrewThread, due: number): boolean {
-  if (member.keptReportAt !== null && member.keptReportAt >= due) return true;
   return member.rows.some(
     (row) => row.lastNotifyingComment !== null && ms(row.lastNotifyingComment.createdAt) >= due,
   );
@@ -327,8 +347,7 @@ function threadNotes(member: CrewThread, input: StatusInput, state: ReturnType<t
       );
       break;
     default:
-      if (member.keptReportAt !== null) parts.push("report kept until Linear takes it");
-      else if (row?.lastNotifyingComment)
+      if (row?.lastNotifyingComment)
         parts.push(`reported ${age(input.now, ms(row.lastNotifyingComment.createdAt))} ago`);
   }
   if (thread.stopped === undefined && thread.archivedAt === null)

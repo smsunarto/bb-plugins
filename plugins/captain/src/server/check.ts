@@ -77,7 +77,6 @@ export type CheckDeps = Pick<
   | "now"
   | "ship"
   | "drive"
-  | "client"
   | "taskGuard"
   | "wakeCheck"
   | "spawnDeadlineMs"
@@ -516,6 +515,8 @@ async function checkCaptain(
 ): Promise<{ crew: number }> {
   const now = deps.now();
   await surfaceOverdue(deps, captain, signal, now, overdueMs);
+  // Before the crew is listed, so this pass also links a thread it takes in.
+  await settleStarts(deps, captain.threadId, signal);
   const threads = await listCrew(deps.bb, captain.threadId, signal);
   signal.throwIfAborted();
   for (const thread of threads) seenLiveThreadIds.add(thread.id);
@@ -534,8 +535,6 @@ async function checkCaptain(
     (thread) =>
       (thread.status === "idle" && !thread.hasPendingInteraction) || !roles.has(thread.id),
   );
-  await settleStarts(deps, captain, threads, metaByThread, signal);
-  signal.throwIfAborted();
   const neverAttached = threads.filter(
     (thread) =>
       roles.get(thread.id)?.attachedAt == null &&

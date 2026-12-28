@@ -2,30 +2,27 @@ import type { CommandDeps } from "./commands/deps.ts";
 import {
   listChildren,
   listCrewMetadata,
+  memoOnce,
   recordDispatched,
   steer,
   type CrewMetadata,
-  type CrewThread,
   type ListedThread,
 } from "./crew.ts";
 import { errorMessage, httpStatus, withDeadline } from "./deadline.ts";
 import { rungPresetName } from "./ladder.ts";
-import type { Captain } from "./registry.ts";
 import { ROLE_SPECS, type Role } from "./roles.ts";
 import { attachReviewer } from "./rounds.ts";
 import { servedCrewContract } from "./served.ts";
 import { NOTICE } from "./store.ts";
 import type { CrewStart } from "./store/starts.ts";
-import type { Round } from "./store/rounds.ts";
 import type { TasksTask } from "./tasks-client.ts";
 
 /**
  * From asking bb for a crew thread to Captain's record of it. bb takes no
  * request id and does not stop when the caller leaves, so a thread can appear
  * after Captain gave up on the answer. Each request is therefore a `crew_starts`
- * row first, and the thread carries the row's id. The row goes when the thread
- * is recorded, when bb says no, or `START_EXPIRY_MS` after the request. Until
- * then dispatch starts no other thread for that task and role.
+ * row first, and the thread carries the row's id. While the row is there,
+ * dispatch starts no other thread for that task and role. `settle` ends it.
  */
 
 const SPAWN_THREAD_DEADLINE_MS = 30_000;
@@ -35,11 +32,10 @@ const WAKE_DEADLINE_MS = 10_000;
 
 type StartDeps = Pick<
   CommandDeps,
-  "bb" | "store" | "issues" | "now" | "taskGuard" | "wakeCheck" | "spawnDeadlineMs"
+  "bb" | "store" | "issues" | "files" | "now" | "taskGuard" | "wakeCheck" | "spawnDeadlineMs"
 >;
-type Spawned = Pick<CrewThread["thread"], "id" | "projectId" | "createdAt">;
-/** The stamp of a thread Captain asks for itself, naming its start. */
-type OwnMetadata = CrewMetadata & { start: string };
+type Spawned = Pick<ListedThread, "id" | "projectId" | "createdAt">;
+type Listing = () => Promise<ListedThread[]>;
 
 /** bb was asked for a crew thread and has not said whether there is one. */
 export class StartPendingError extends Error {
@@ -49,143 +45,162 @@ export class StartPendingError extends Error {
   }
 }
 
-const isOpen = (start: CrewStart, now: number) =>
-  start.failure === null && now - start.startedAt < START_EXPIRY_MS;
-
-const startsFor = (
-  store: Pick<StartDeps["store"], "crewStarts">,
-  captainId: string,
-  taskId: string,
-  role: Role,
-) => store.crewStarts(captainId).filter((s) => s.taskId === taskId && s.role === role);
-
-/** Throw while bb may still create a thread that was asked for on this task and role. */
-export function checkNoOpenStart(
+/** Why no thread may be started on this task and role now: bb may still create an earlier one. */
+export function openStart(
   deps: Pick<StartDeps, "store" | "now">,
   captainId: string,
   taskId: string,
   role: Role,
-): void {
-  const now = deps.now();
-  const open = startsFor(deps.store, captainId, taskId, role).find((s) => isOpen(s, now));
-  if (open) throw new StartPendingError(`asked ${Math.round((now - open.startedAt) / 1000)}s ago`);
+): StartPendingError | null {
+  const open = deps.store
+    .crewStarts(captainId)
+    .find((start) => start.taskId === taskId && start.role === role);
+  if (!open) return null;
+  return new StartPendingError(`asked ${Math.round((deps.now() - open.startedAt) / 1000)}s ago`);
+}
+
+/** The thread a start made, by the stamp it carries. A fork copies the stamp and is another thread. */
+async function findMade(
+  { bb }: StartDeps,
+  { id, captainId, startedAt }: CrewStart,
+  list: Listing,
+  signal?: AbortSignal,
+): Promise<ListedThread | undefined> {
+  const young = (await list()).filter((t) => t.createdAt >= startedAt && t.originKind === null);
+  const ids = young.map((thread) => thread.id);
+  const metadata = await listCrewMetadata(bb, captainId, ids, signal);
+  return young.find((thread) => metadata.get(thread.id)?.start === id);
 }
 
 /**
- * Whether bb answered the request, so nothing more comes of it. Every other
- * fault (a timeout, a cut connection, an unreadable reply) leaves that open.
+ * The one place that decides what became of a start: its thread runs and is
+ * recorded, bb made none (null), or bb may still make it ("open"). Call it under
+ * the task's lock. A start settled before is null too, and nothing is sent.
+ *
+ * `thread` or `error` is bb's own answer, when it came. Only an HTTP status is
+ * one: a timeout, a cut connection or an unreadable reply leaves all open, and
+ * 500 and up does not say how far the server got. `wake` tells the Captain that
+ * no thread came; if that fails the start stays, for the next pass to settle.
  */
-const isAnswer = (error: unknown) => httpStatus(error) !== null;
-
-/** The thread a start made, among the Captain's live or archived children. */
-async function findStarted(
-  bb: StartDeps["bb"],
-  captainId: string,
-  startId: string,
-  archived: boolean,
-  signal?: AbortSignal,
-): Promise<{ thread: Spawned; meta: CrewMetadata } | null> {
-  const threads = await listChildren(bb, captainId, archived, signal);
-  const ids = threads.map((thread) => thread.id);
-  const metadata = await listCrewMetadata(bb, captainId, ids, signal);
-  for (const thread of threads) {
-    const meta = metadata.get(thread.id);
-    if (meta?.start === startId) return { thread, meta };
+export async function settle(
+  deps: StartDeps,
+  id: string,
+  options: {
+    thread?: Spawned;
+    error?: unknown;
+    wake?: boolean;
+    archived?: Listing;
+    signal?: AbortSignal;
+  } = {},
+): Promise<Spawned | "open" | null> {
+  const { store, bb } = deps;
+  const { thread, error, signal } = options;
+  const status = httpStatus(error);
+  if (status !== null) store.failStart(id, errorMessage(error));
+  const start = store.crewStart(id);
+  if (start === null) return null;
+  const { captainId } = start;
+  const list = (archived: boolean) => () => listChildren(bb, captainId, archived, signal);
+  if (thread) return recordStart(deps, start, thread, true);
+  if (status === null || status >= 500) {
+    const made = await findMade(deps, start, list(false), signal);
+    signal?.throwIfAborted();
+    const expired = deps.now() - start.startedAt >= START_EXPIRY_MS;
+    // bb lists a thread as pending before it knows it can start it, and deletes it when it cannot.
+    if (made && (made.status !== "pending" || expired)) return recordStart(deps, start, made);
+    if (!expired && (made || start.failure === null)) return "open";
   }
+  // A fallback starts its thread again by itself, and the user knows a thread they archived.
+  if (options.wake && start.restarts === null) {
+    const archived = await findMade(deps, start, options.archived ?? list(true), signal);
+    signal?.throwIfAborted();
+    if (!archived && store.crewStart(id) !== null) await wakeForLostStart(deps, start, signal);
+  }
+  store.endStart(id);
   return null;
+}
+
+/** Settle what earlier dispatches left open on a task's roles. True when that ended one. */
+export async function settleTask(
+  deps: StartDeps,
+  captainId: string,
+  taskId: string,
+  roles: readonly Role[],
+): Promise<boolean> {
+  const starts = deps.store
+    .crewStarts(captainId)
+    .filter((start) => start.taskId === taskId && roles.includes(start.role));
+  // Unread, it stays open: `starting`, and nothing is started.
+  const ends = starts.map(({ id }) => settle(deps, id).catch(() => "open"));
+  return (await Promise.all(ends)).some((end) => end !== "open");
+}
+
+/** The background check's part. Reads bb only, so a Linear outage does not hold it back. */
+export async function settleStarts(
+  deps: StartDeps,
+  captainId: string,
+  signal: AbortSignal,
+): Promise<void> {
+  const archived = memoOnce(() => listChildren(deps.bb, captainId, true, signal));
+  for (const { id, taskId, taskKey } of deps.store.crewStarts(captainId)) {
+    if (deps.taskGuard.busy(taskId)) continue;
+    try {
+      await deps.taskGuard(taskId, () => settle(deps, id, { wake: true, archived, signal }));
+    } catch (error) {
+      signal.throwIfAborted();
+      deps.bb.log.warn(
+        `start ${id} (${taskKey}) not settled, next pass retries: ${errorMessage(error)}`,
+      );
+    }
+  }
 }
 
 /**
  * Ask bb for a crew thread and record it. Throws bb's refusal, or
  * `StartPendingError` when bb gave no answer and no thread is there yet: the
- * answer, should it still come, and the background check then finish the start.
+ * answer, should it still come, or the background check then settles the start.
  */
 export async function startThread(
   deps: StartDeps,
-  meta: OwnMetadata,
-  { ruleId, round }: { ruleId: number; round: Round | null },
+  start: Omit<CrewStart, "startedAt" | "failure">,
   signal: AbortSignal | undefined,
   request: () => Promise<Spawned>,
 ): Promise<Spawned> {
-  const { store } = deps;
-  const { start: id, captainId, taskId, taskKey, role, restarts = null } = meta;
-  const startedAt = deps.now();
+  const { id, taskId } = start;
   signal?.throwIfAborted();
-  store.transaction(() => {
-    for (const old of startsFor(store, captainId, taskId, role))
-      if (!isOpen(old, startedAt)) store.settleStart(old.id);
-    store.openStart({ id, captainId, taskId, taskKey, role, startedAt, ruleId, round, restarts });
+  deps.store.openStart({ ...start, startedAt: deps.now() });
+  type Answer = { thread?: Spawned; error?: unknown };
+  const answer: Promise<Answer> = request().then(
+    (thread) => ({ thread }),
+    (error: unknown) => ({ error }),
+  );
+  const got = await withDeadline(
+    () => answer,
+    deps.spawnDeadlineMs ?? SPAWN_THREAD_DEADLINE_MS,
+    signal,
+  ).catch((error: unknown): Answer => {
+    // Captain gives up here, and bb does not. The late answer finds the database
+    // closed when the plugin reloaded meanwhile: the next pass then settles it.
+    // So it does for the thread of an aborted caller, who must record no more crew.
+    const settleLate = async () => {
+      const late = await answer;
+      if (signal?.aborted && late.thread) return;
+      await deps.taskGuard(taskId, () => settle(deps, id, { ...late, wake: true }));
+      deps.wakeCheck();
+    };
+    settleLate().catch(() => undefined);
+    return { error };
   });
-  // bb's own answer, told apart from Captain giving up on it.
-  let refusal: unknown;
-  const asked = (async () => {
-    try {
-      return await request();
-    } catch (error) {
-      if (isAnswer(error)) refusal = error;
-      throw error;
-    }
-  })();
-  let thread: Spawned;
-  let answered = true;
-  try {
-    thread = await withDeadline(
-      () => asked,
-      deps.spawnDeadlineMs ?? SPAWN_THREAD_DEADLINE_MS,
-      signal,
-    );
-  } catch (error) {
-    // An aborted caller writes nothing more: the next pass finds the thread by its open start.
-    signal?.throwIfAborted();
-    if (refusal === undefined || refusal !== error) void settleLate(deps, meta, asked);
-    thread = await lookForStarted(deps, meta, error, refusal === error, signal);
-    answered = false;
-  }
   signal?.throwIfAborted();
-  recordCrew(deps, thread, meta, answered);
-  return thread;
-}
-
-/** After a spawn that threw: the thread, when bb made it all the same, else why there is none. */
-async function lookForStarted(
-  deps: StartDeps,
-  meta: OwnMetadata,
-  error: unknown,
-  refused: boolean,
-  signal?: AbortSignal,
-): Promise<Spawned> {
-  // An answer of 500 and up does not say how far the server got.
-  const settled = refused && (httpStatus(error) ?? 0) < 500;
-  const made = settled
-    ? null
-    : await findStarted(deps.bb, meta.captainId, meta.start, false, signal).catch(() => undefined);
-  if (made) return made.thread;
-  if (refused && made === null) {
-    deps.store.settleStart(meta.start);
-    throw error;
-  }
+  const end = await settle(deps, id, { ...got, signal }).catch((error: unknown) => {
+    got.error ??= error;
+    return "open" as const;
+  });
+  signal?.throwIfAborted();
+  if (end === null) throw got.error ?? new Error("the Captain was archived meanwhile");
+  if (end !== "open") return end;
   deps.wakeCheck();
-  throw new StartPendingError(errorMessage(error));
-}
-
-/** Take in bb's answer to a start Captain no longer waits for, once no dispatch is on the task. */
-async function settleLate(
-  deps: StartDeps,
-  meta: OwnMetadata,
-  asked: Promise<Spawned>,
-): Promise<void> {
-  try {
-    const settle = await asked.then(
-      (thread) => () => void recordCrew(deps, thread, meta, true),
-      (error: unknown) =>
-        isAnswer(error) ? () => deps.store.failStart(meta.start, errorMessage(error)) : null,
-    );
-    if (settle === null) return;
-    await deps.taskGuard(meta.taskId, async () => settle());
-    deps.wakeCheck();
-  } catch {
-    // The plugin reloaded meanwhile and its database is closed: the next background check settles it.
-  }
+  throw new StartPendingError(errorMessage(got.error));
 }
 
 const presetOf = (role: Role, rung: number | null) =>
@@ -218,123 +233,88 @@ export function bindCrewIssue(
   return now;
 }
 
-/** Whether Captain itself asked bb for this thread: by its role row, else by an open start. */
-export function isOwnStart(
-  store: Pick<StartDeps["store"], "crewRole" | "crewStarts">,
+/** The tasks Captain itself recorded for a thread of its crew, whatever the thread's metadata says. */
+export function crewBindings(
+  store: Pick<StartDeps["store"], "crewRole" | "issueThreadsOf">,
+  captainId: string,
   threadId: string,
-  meta: CrewMetadata,
-): boolean {
-  const recorded = store.crewRole(threadId);
-  if (recorded !== null) return recorded.captainId === meta.captainId;
-  return startsFor(store, meta.captainId, meta.taskId, meta.role).some((s) => s.id === meta.start);
+) {
+  const crew = store.crewRole(threadId);
+  if (crew?.captainId !== captainId) return [];
+  const { role, rung, attachedAt } = crew;
+  return store
+    .issueThreadsOf([threadId])
+    .filter((bound) => bound.captainId === captainId && bound.role === role)
+    .map(({ taskId, taskKey }) => ({ role, rung, attachedAt, taskId, taskKey }));
 }
 
 /**
- * Record a crew thread that runs: its role and rung, its binding to the task,
- * the task's owner and its review round, and settle its start. Makes no call,
- * so it holds whatever Linear answers next. Safe to repeat: what is recorded
- * stays, so a task released since stays released. True on the first.
- * `answered` is bb's own word that the thread's session is built with its role
- * contract. Otherwise only a served one counts, or its first tell carries it.
+ * Record a crew thread that runs: its role and rung, its binding to the task and
+ * the task's owner. Makes no call, so it holds whatever Linear answers next.
+ * `contractSent` is false unless its session is known to be built with its role
+ * contract; its first tell then carries it.
  */
 export function recordCrew(
   deps: Pick<StartDeps, "store" | "issues" | "now">,
   thread: Spawned,
-  meta: CrewMetadata,
-  answered = false,
-): boolean {
+  crew: Pick<CrewMetadata, "captainId" | "taskId" | "taskKey" | "role" | "rung" | "baseBranch">,
+  { contractSent = false, ruleId = deps.store.latestRuleId(crew.captainId) } = {},
+): void {
   const { store } = deps;
-  const { captainId, role } = meta;
+  const { captainId, role, rung, baseBranch } = crew;
+  const { id: threadId, projectId: bbProjectId } = thread;
+  const isNew = store.backfillCrewRole({
+    threadId,
+    captainId,
+    role,
+    reportDueSince: thread.createdAt,
+    contractSent: contractSent || servedCrewContract(store, threadId, captainId, role),
+    rung,
+    baseBranch,
+    attachedAt: null,
+  });
+  if (isNew) store.markRulesSeen(threadId, ruleId);
+  const task = { id: crew.taskId, key: crew.taskKey };
+  bindCrewIssue(deps, { bbProjectId, captainId, role, rung, threadId, task });
+  recordDispatched(deps, { threadId: captainId }, task);
+}
+
+function recordStart(
+  deps: StartDeps,
+  start: CrewStart,
+  thread: Spawned,
+  contractSent = false,
+): Spawned | null {
+  const { store } = deps;
+  const { captainId, taskId, round, ruleId } = start;
   return store.transaction(() => {
-    const start = store.crewStarts(captainId).find((s) => s.id === meta.start);
-    const ruleId = start?.ruleId ?? store.latestRuleId(captainId);
-    const isNew = store.backfillCrewRole({
-      threadId: thread.id,
-      captainId,
-      role,
-      reportDueSince: thread.createdAt,
-      contractSent: answered || servedCrewContract(store, thread.id, captainId, role),
-      rung: meta.rung,
-      baseBranch: meta.baseBranch,
-      attachedAt: null,
-    });
-    if (isNew) store.markRulesSeen(thread.id, ruleId);
-    const task = { id: meta.taskId, key: meta.taskKey };
-    if (!store.issueThreadsOf([thread.id]).some((bound) => bound.taskId === task.id)) {
-      const rung = store.crewRole(thread.id)?.rung ?? meta.rung;
-      const { projectId: bbProjectId, id: threadId } = thread;
-      bindCrewIssue(deps, { bbProjectId, captainId, role, rung, threadId, task });
-      recordDispatched(deps, { threadId: captainId }, task);
-    }
-    if (start) {
-      // A round that moved on while bb was slow has another reviewer.
-      const version = store.reviewRound(captainId, task.id)?.version ?? 0;
-      if (start.round?.version === version) attachReviewer(deps, start.round, thread.id);
-      store.settleStart(start.id);
-    }
-    return isNew;
+    if (!store.endStart(start.id)) return null;
+    recordCrew(deps, thread, start, { contractSent, ruleId });
+    // A round that moved on while bb was slow has another reviewer.
+    if (round && round.version === (store.reviewRound(captainId, taskId)?.version ?? 0))
+      attachReviewer(deps, round, thread.id);
+    return thread;
   });
 }
 
-/**
- * The background check's part. Records each thread an open start made, and
- * wakes the Captain once for a start that made none. Reads bb only, so a
- * Linear outage does not hold it back.
- */
-export async function settleStarts(
-  deps: StartDeps & Pick<CommandDeps, "files">,
-  captain: Captain,
-  threads: readonly ListedThread[],
-  metaByThread: ReadonlyMap<string, CrewMetadata>,
-  signal: AbortSignal,
-): Promise<void> {
-  const { store, bb } = deps;
-  const { threadId: captainId } = captain;
-  for (const start of store.crewStarts(captainId)) {
-    signal.throwIfAborted();
-    if (deps.taskGuard.busy(start.taskId)) continue;
-    const thread = threads.find(({ id }) => metaByThread.get(id)?.start === start.id);
-    const meta = thread && metaByThread.get(thread.id);
-    if (!meta && isOpen(start, deps.now())) continue;
-    await deps
-      .taskGuard(start.taskId, async () => {
-        // This pass's list may be older than the thread, or its metadata unread.
-        const live =
-          thread && meta
-            ? { thread, meta }
-            : await findStarted(bb, captainId, start.id, false, signal);
-        if (live) return void recordCrew(deps, live.thread, live.meta);
-        const archived = await findStarted(bb, captainId, start.id, true, signal);
-        // A fallback starts its thread again itself.
-        if (!archived && start.restarts === null) await wakeForLostStart(deps, start, signal);
-        store.settleStart(start.id);
-      })
-      .catch((error: unknown) => {
-        signal.throwIfAborted();
-        bb.log.warn(
-          `start ${start.id} (${start.taskKey}) not settled, next pass retries: ${errorMessage(error)}`,
-        );
-      });
-  }
-}
-
 async function wakeForLostStart(
-  deps: StartDeps & Pick<CommandDeps, "files">,
+  { bb, store, files, now }: StartDeps,
   start: CrewStart,
-  signal: AbortSignal,
+  signal?: AbortSignal,
 ): Promise<void> {
   const key = NOTICE.startLost(start.id);
+  const at = now();
   // Claimed first, as every wake is: a pass cut off after the send must not send it twice.
-  if (!deps.store.claimNotice(key, deps.now())) return;
-  const text = deps.files.read("start-lost", {
+  if (!store.claimNotice(key, at)) return;
+  const text = files.read("start-lost", {
     role: ROLE_SPECS[start.role].label,
     task: start.taskKey,
     reason: start.failure ?? `bb had not created it ${START_EXPIRY_MS / 60_000} minutes later`,
   });
   try {
-    await withDeadline(() => steer(deps.bb, start.captainId, text, null), WAKE_DEADLINE_MS, signal);
+    await withDeadline(() => steer(bb, start.captainId, text, null), WAKE_DEADLINE_MS, signal);
   } catch (error) {
-    deps.store.releaseNotice(key, deps.now());
+    store.releaseNotice(key, at);
     throw error;
   }
 }

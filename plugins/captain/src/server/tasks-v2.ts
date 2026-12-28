@@ -22,8 +22,6 @@ export type TasksClientV2 = Methods & {
     signal?: AbortSignal,
   ) => Promise<boolean>;
   invalidate: () => void;
-  /** How long Linear asked bb to wait before the next call for this organization, in ms. */
-  limitedMs: (organizationId: string) => number;
   onFailure?: (listen: (error: Failure["error"], input: unknown) => void) => () => void;
   onReset?: (listen: () => void) => () => void;
 };
@@ -246,7 +244,6 @@ export function selectTasksClient(
   let advertised = new Set<string>();
   let blockedGeneration: string | undefined;
   let blocked: Method | undefined;
-  const limitedUntil = new Map<string, number>();
   let pending: Promise<Result<"version">> | undefined;
   const failureListeners = new Set<(error: Failure["error"], input: unknown) => void>();
   const resetListeners = new Set<() => void>();
@@ -333,10 +330,6 @@ export function selectTasksClient(
     }
     return dispatch(method, parsed.data, signal);
   }
-  function noteLimit(input: Input<Method>, { code, retryAfterMs }: Failure["error"]) {
-    if (code === "rate_limited" && retryAfterMs !== null && "organizationId" in input)
-      limitedUntil.set(input.organizationId, Date.now() + retryAfterMs);
-  }
   function handleFailure(method: Method, result: Failure) {
     const local = Object.hasOwn(result, "cause");
     const { code } = result.error;
@@ -359,7 +352,6 @@ export function selectTasksClient(
         ? result
         : failed("aborted", "Superseded", contract[method].write);
     if (!result.ok) {
-      noteLimit(input, result.error);
       for (const listen of failureListeners) listen(result.error, input);
       handleFailure(method, result);
       return result;
@@ -400,8 +392,6 @@ export function selectTasksClient(
       return advertised.has(capability);
     },
     invalidate: () => reset(),
-    limitedMs: (organizationId) =>
-      Math.max(0, (limitedUntil.get(organizationId) ?? 0) - Date.now()),
     onFailure: (listen) => {
       failureListeners.add(listen);
       return () => {

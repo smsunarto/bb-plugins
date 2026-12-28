@@ -173,6 +173,8 @@ export type TasksClient = {
   updateTaskStatus: (input: {
     taskId: string;
     status: string;
+    /** Leave the task alone when a fresh read shows it in no such status. */
+    from?: readonly string[];
     authorName: string;
     delegate?: "app" | null;
   }) => Promise<TasksTask>;
@@ -193,10 +195,17 @@ export type TasksClient = {
     author: string;
     threadId: string;
   }) => Promise<{ id: string }>;
-  /** Keep a comment durably, without a call to Linear, for `recoverWrites` to post once. */
-  reserveComment: (
+  reserveAskComment: (
+    kind: "asked" | "answered",
     task: Pick<TasksTask, "id" | "key" | "organizationId" | "teamId">,
-    comment: { body: string; evidence: Evidence; author: string; threadId?: string },
+    askId: string,
+    body: string,
+    author: string,
+  ) => void;
+  /** Keep a report durably, without a call to Linear, for `recoverWrites` to post once. */
+  reserveReport: (
+    task: Pick<TasksTask, "id" | "key" | "organizationId" | "teamId">,
+    comment: { body: string; evidence: Evidence; author: string; threadId: string },
   ) => void;
   recoverWrites: (signal?: AbortSignal) => Promise<void>;
   /** Each thread's task rows; `complete` is false when a team could not be read in full. */

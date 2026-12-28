@@ -43,11 +43,11 @@ bb captain status [--since <cursor>] [--all]
 **When Linear or bb stumbles during a dispatch**, the thread is named and nothing has to be done by hand:
 
 - `started` or `exists` with `pending` text: the thread runs, and Linear has not confirmed its link or the task's status. Captain finishes both, also after a reload.
-- `starting`: bb has not said whether it created the thread. Captain takes it in when it appears. If bb refuses it, or 10 minutes pass, the Captain is woken once.
+- `starting`: bb has not said whether it started the thread. `bb captain status` lists it, and Captain takes it in when it runs. If bb refuses it, or 10 minutes pass, the Captain is woken once. Until then `switch-model` waits.
 - `failed`: no thread was started. Only then is a rerun needed, though a rerun is safe in every case.
 - `--json` has the same in `state`, `thread`, `pending` (`thread`, `link`, `status`) and `pendingReason`; the exit code is 0 while something is only pending.
-- `bb captain report` prints `kept` when Linear does not take the comment. Captain posts it later and wakes the Captain then, once. A report with attachments is refused instead, because the files go to Linear first.
-- The background check waits as long as Linear asks before it tries again, and leaves crew the user stopped alone.
+- `bb captain report` prints `kept` when Linear does not take the comment. Captain posts it later and wakes the Captain then, once; in a long outage the thread can read as stalled before that. A report with attachments is refused instead, because the files go to Linear first.
+- The background check leaves crew the user stopped alone, and a task the user has moved on keeps its status.
 
 The Overview's Tasks list shows only the Captain's own open tasks: ones it created with `create` (in one of its repos), dispatched crew on once the thread started, or claimed with `claim`; `release` drops a mistaken claim. Crew the background check adopts as children count as dispatched. Linear does not say which Captain made an issue, so Captain keeps that record in its `task_owners` table. A task with no owner belongs to nobody until a Captain claims or dispatches it.
 

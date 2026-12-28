@@ -3,9 +3,11 @@ import {
   deferred,
   firstResult,
   lastCrew,
+  newCaptain,
   runPasses,
   sentTexts,
-  sleep,
+  seedTaskOwner,
+  writeDrive,
 } from "../../test/test-host.ts";
 import { refusal, uuid, v2Session } from "../../test/tasks-v2-fake.ts";
 import { START_EXPIRY_MS } from "./starts.ts";
@@ -20,6 +22,12 @@ const STARTING = {
   thread: null,
   pending: ["thread", "link", "status"],
   pendingReason: expect.stringContaining("bb has not confirmed the thread"),
+};
+
+/** The same for `--thread` on the thread itself. */
+const STARTING_THAT = {
+  ...STARTING,
+  pendingReason: expect.stringContaining("bb has not confirmed"),
 };
 
 const timeout = () =>
@@ -152,28 +160,86 @@ describe("bb creates no thread", () => {
     expect(await s.dispatch()).toMatchObject({ state: "started" });
   });
 
-  test("a refusal after Captain stopped waiting wakes it once, also after a reload", async () => {
+  /** A start bb refuses after Captain stopped waiting, while the clock runs. */
+  async function refusedLate(fail = false) {
     const s = await setup();
+    s.host.runClock();
     const gate = s.slowSpawn();
     expect(await s.dispatch()).toMatchObject(STARTING);
+    if (fail) s.host.sendFails.add(s.captainId);
     gate.resolve(Promise.reject(refusedSpawn()));
-    await vi.waitFor(() => expect(s.store.crewStarts()[0]?.failure).toBe("no such model"));
+    await vi.waitFor(() =>
+      expect(s.store.crewStarts().map((start) => start.failure)).toEqual(
+        fail ? ["no such model"] : [],
+      ),
+    );
+    return s;
+  }
+  const WAKE = expect.stringMatching(
+    /No Implement thread started for BBP-3: no such model\. Run `bb captain dispatch BBP-3 --role Implement`/u,
+  );
+
+  test("a refusal after Captain stopped waiting wakes it once", async () => {
+    const s = await refusedLate();
     await s.reloadAndPass(3);
-    expect(s.lost()).toEqual([expect.stringMatching(/started for BBP-3: no such model\. Run/u)]);
+    expect(s.lost()).toEqual([WAKE]);
     expect(await s.dispatch()).toMatchObject({ state: "started" });
     expect(s.spawns()).toBe(2);
   });
 
-  test("a rerun after the late refusal starts a thread, and nobody is woken", async () => {
-    const s = await setup();
-    const gate = s.slowSpawn();
-    await s.dispatch();
-    gate.resolve(Promise.reject(refusedSpawn()));
-    await vi.waitFor(() => expect(s.store.crewStarts()[0]?.failure).toBe("no such model"));
-    expect(await s.dispatch()).toMatchObject({ state: "started" });
+  test("the wake for it fails, and the plugin reloads: sent once it can be", async () => {
+    const s = await refusedLate(true);
     await s.passes(2);
+    await s.reloadAndPass(2);
+    expect(s.lost()).toEqual([]);
+    s.host.sendFails.clear();
+    await s.reloadAndPass(3);
+    expect(s.lost()).toEqual([WAKE]);
+    expect(s.now().crewStarts()).toEqual([]);
+  });
+
+  test("a rerun after the refusal starts a thread, and then nobody is woken", async () => {
+    const s = await refusedLate(true);
+    s.host.sendFails.clear();
+    expect(await s.dispatch()).toMatchObject({ state: "started" });
+    await s.passes(3);
     expect(s.lost()).toEqual([]);
     s.right(lastCrew(s.host));
+  });
+
+  test("bb lists the thread and then deletes it: starting until then, and one wake", async () => {
+    const s = await setup();
+    const gate = deferred();
+    s.host.spawn.onSpawn = (id) => {
+      s.host.updateThread(id, { status: "pending" });
+      return gate.promise as Promise<void>;
+    };
+    expect(await s.dispatch()).toMatchObject(STARTING);
+    const thread = lastCrew(s.host);
+    await s.passes(2);
+    expect(await s.dispatch()).toMatchObject(STARTING);
+    expect(await s.dispatch(` --thread ${thread}`)).toMatchObject(STARTING_THAT);
+    expect((await s.ok("status")).stdout).toMatch(/BBP-3 {2}starting {2}- {2}Implement {2}bb has/u);
+    expect(s.store.crewRole(thread)).toBeNull();
+    s.host.threads.delete(thread);
+    gate.resolve(Promise.reject(refusedSpawn()));
+    await vi.waitFor(() => expect(s.store.crewStarts()).toEqual([]));
+    await s.passes(2);
+    expect(s.lost()).toEqual([WAKE]);
+    expect(s.spawns()).toBe(1);
+  });
+
+  test("a server fault with no thread to be seen yet is settled by the next pass", async () => {
+    const s = await setup();
+    s.host.spawn.beforeCreate = () => {
+      s.host.threadFaults.list = new Error("list down");
+      throw Object.assign(new Error("HTTP 502: bad gateway"), { status: 502 });
+    };
+    expect(await s.dispatch()).toMatchObject(STARTING);
+    s.host.threadFaults.list = null;
+    await s.passes(2);
+    expect(s.lost()).toEqual([expect.stringContaining("HTTP 502: bad gateway")]);
+    expect(s.store.crewStarts()).toEqual([]);
   });
 
   test("a cut connection is no refusal: starting, and a rerun starts nothing", async () => {
@@ -204,9 +270,9 @@ describe("bb creates no thread", () => {
 
 describe("the background check", () => {
   /** A dispatched thread whose link Linear refuses. */
-  async function unlinked(retryAfterMs: number | null = null, tasksDeadlineMs?: number) {
+  async function unlinked(tasksDeadlineMs?: number) {
     const s = await setup(tasksDeadlineMs);
-    s.v2.fail("v2TaskThreadsAttach", "rate_limited", retryAfterMs);
+    s.v2.fail("v2TaskThreadsAttach", "rate_limited");
     expect(await s.dispatch()).toMatchObject({ state: "started", pending: ["link", "status"] });
     return {
       ...s,
@@ -214,17 +280,6 @@ describe("the background check", () => {
       tries: () => s.v2.callsOf("v2TaskThreadsAttach").length,
     };
   }
-
-  test("does not ask Linear again for the link while the wait it asked for lasts", async () => {
-    const s = await unlinked(400);
-    s.v2.calls = [];
-    await s.passes(3);
-    expect([s.tries(), s.v2.callsOf("v2ListTaskThreads").length]).toEqual([0, 0]);
-    s.v2.overrides.clear();
-    await sleep(420);
-    await s.passes();
-    s.right(s.thread);
-  });
 
   test("leaves crew the user stopped alone; a rerun does too", async () => {
     const s = await unlinked();
@@ -249,7 +304,7 @@ describe("the background check", () => {
   });
 
   test("a rerun while a pass links the thread starts nothing", async () => {
-    const s = await unlinked(null, 5_000);
+    const s = await unlinked(5_000);
     const gate = s.v2.defer("v2TaskThreadsAttach");
     const pass = runPasses(s.host);
     const tries = s.tries();
@@ -361,17 +416,89 @@ describe("a crew thread reports before its link exists", () => {
     expect(s.store.pendingIntents()).toEqual([]);
   });
 
-  test("a kept report counts as one: the idle thread is not stalled", async () => {
+  test("the task is another Captain's by now: refused during an outage as without one", async () => {
     const s = await setup();
     await s.dispatch();
-    const thread = lastCrew(s.host);
-    s.v2.fail("v2CreateComment", "rate_limited");
-    await s.ok(FINAL, thread);
-    s.host.updateThread(thread, { status: "idle" });
+    const other = await newCaptain(s.host, ["--name", "Other", "--repo", "rampage"]);
+    s.store.releaseTaskOwner(s.captainId, TASK);
+    seedTaskOwner(s.store, other, TASK, "BBP-3");
+    const online = await s.fail(FINAL, lastCrew(s.host));
+    s.v2.fail("v2GetTaskByKey", "rate_limited");
+    expect((await s.fail(FINAL, lastCrew(s.host))).stderr).toBe(online.stderr);
+    expect(online.stderr).toContain("Other");
+    expect(s.store.pendingIntents()).toEqual([]);
+  });
+});
+
+describe("around an open start", () => {
+  test("a task the user closes meanwhile stays closed", async () => {
+    const s = await setup();
+    s.host.spawn.onSpawn = () => void (s.v2.tasks[0]!.status = "done");
+    expect(await s.dispatch()).toMatchObject({ state: "started", pending: [] });
+    expect(s.v2.tasks[0]!.status).toBe("done");
+  });
+
+  test("switch-model waits for it, and archiving the Captain ends it", async () => {
+    const s = await setup();
+    const gate = s.slowSpawn();
+    expect(await s.dispatch()).toMatchObject(STARTING);
+    const model = ["--provider", "codex", "--model", "gpt-5.6-sol", "--reasoning", "high"];
+    const plan = ["switch-model", "--captain", s.captainId, ...model, "--dry-run"];
+    const { stdout, stderr } = await s.run(plan);
+    expect(stdout + stderr).toContain(
+      "bb has not said yet whether it started the implement thread for BBP-3",
+    );
+    await s.ok("archive");
+    expect(s.store.crewStarts()).toEqual([]);
+    gate.resolve(Promise.reject(refusedSpawn()));
+    await s.passes(2);
+    expect(s.lost()).toEqual([]);
+  });
+
+  test("a pass reads the metadata of newer threads alone, and the archived crew once", async () => {
+    const s = await setup();
+    s.v2.tasks.push({ ...s.v2.tasks[0]!, id: uuid(4), key: "BBP-4" });
+    s.host.addThread({ id: "thr_old", parentThreadId: s.captainId, archivedAt: 1, createdAt: 1 });
+    s.host.spawn.beforeCreate = () => {
+      throw timeout();
+    };
+    await s.ok("dispatch BBP-3 BBP-4 --role Implement");
+    s.host.setNow(s.host.now() + START_EXPIRY_MS);
+    const { sdk } = s.host.harness.inspection;
+    const from = sdk.calls.length;
     await s.passes();
-    s.host.setNow(s.host.now() + 20 * 60_000);
-    await s.passes();
-    expect(sentTexts(s.host, s.captainId).filter((text) => text.includes("stalled"))).toEqual([]);
-    expect((await s.ok("status --all")).stdout).toContain("report kept until Linear takes it");
+    const calls = sdk.calls.slice(from).map(({ path, args }) => [path, JSON.stringify(args)]);
+    const of = (path: string, text: string) =>
+      calls.filter(([p, args]) => p === path && args!.includes(text)).length;
+    expect(of("threads.list", '"archived":true')).toBe(1);
+    expect(of("threads.experimental_listPluginMetadata", "thr_old")).toBe(0);
+    expect(s.lost()).toHaveLength(2);
+  });
+
+  test("--thread refuses a fork with the same stamp, and a Review under way", async () => {
+    const s = await setup();
+    await s.dispatch();
+    const stamp = s.host.metadata.get(`${lastCrew(s.host)} captain`)!;
+    s.host.addThread({ id: "thr_fork", parentThreadId: s.captainId, originKind: "fork" });
+    s.host.metadata.set("thr_fork captain", stamp);
+    expect((await s.fail(`${DISPATCH} --thread thr_fork`)).stderr).toContain("is a fork");
+    writeDrive(s.host, s.captainId, "repos/BBP.md", "Repo: org/a");
+    const review = "dispatch BBP-3 --role Review";
+    await s.ok(`${review} --base-branch crew/x`);
+    const again = await s.fail(`${review} --thread ${lastCrew(s.host)}`);
+    expect(again.stderr).toContain("Review must start fresh");
+  });
+
+  test("a refusal before bb is asked reads as it does elsewhere", async () => {
+    const s = await setup();
+    s.v2.fail("v2ListComments", "rate_limited", 900);
+    const [failed] = [firstResult(await s.fail(DISPATCH))];
+    expect(failed).toMatchObject({
+      state: "failed",
+      blockers: [
+        { fix: "retry after 900 ms", reason: expect.stringContaining("cannot reach Linear") },
+      ],
+    });
+    expect(s.spawns()).toBe(0);
   });
 });

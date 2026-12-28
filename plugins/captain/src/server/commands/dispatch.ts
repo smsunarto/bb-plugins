@@ -48,7 +48,7 @@ import {
   spawnCrew,
   type LinkResult,
 } from "../spawn.ts";
-import { checkNoOpenStart, StartPendingError } from "../starts.ts";
+import { openStart, settleTask, StartPendingError } from "../starts.ts";
 import { stopBlocker } from "../stopped.ts";
 import {
   delegateTask,
@@ -240,7 +240,10 @@ async function runDispatchPlan(deps: CommandDeps, plan: Plan, flags: Flags, json
     [...byTask].map(([key, units]) =>
       deps.taskGuard(key, async (waited) => {
         let current = plan;
-        if (waited || deps.taskGuard.revision() !== plan.guardRevision) {
+        const roles = units.map((unit) => unit.role);
+        const settled =
+          !flags.dryRun && (await settleTask(deps, plan.captain.threadId, key, roles));
+        if (settled || waited || deps.taskGuard.revision() !== plan.guardRevision) {
           try {
             current = await refreshTask(plan, units, flags);
             units = current.units;
@@ -478,15 +481,10 @@ function unreadUnit({ deps, captain }: Plan, unit: Unit, flags: Flags, error: un
         open ? { steps: ["link", "status"], error: cause } : null,
       );
     }
-    const starting = startingItem(deps, captain, unit);
-    if (starting) return starting;
+    const open = openStart(deps, captain.threadId, task.id, role);
+    if (open) return startingItem(deps, unit, open);
   }
-  const detail = errorMessage(error);
-  const blocker = error instanceof TasksError ? tasksBlocker(error) : { reason: detail };
-  return unitItem(unit, "failed", {
-    detail,
-    blockers: [{ ...blocker, fix: retryDispatch(unit) }],
-  });
+  return failedItem(unit, error);
 }
 
 function existingItem(
@@ -504,34 +502,24 @@ function existingItem(
   });
 }
 
-/** The result while bb may still create a thread asked for earlier, or null when it owes none. */
-function startingItem(deps: CommandDeps, captain: Captain, unit: Unit): Item | null {
-  try {
-    checkNoOpenStart(deps, captain.threadId, unit.task.id, unit.role);
-    return null;
-  } catch (error) {
-    if (error instanceof StartPendingError) return pendingStartItem(deps, unit, error);
-    throw error;
-  }
-}
-
-function pendingStartItem(deps: CommandDeps, unit: Unit, error: StartPendingError): Item {
+/** The result while bb may still create the unit's thread. */
+function startingItem(deps: CommandDeps, unit: Unit, error: StartPendingError): Item {
   deps.wakeCheck();
-  const { detail, data } = pendingPart(unit.task.key, ["thread", "link", "status"], error);
-  return unitItem(unit, "starting", { detail, data });
+  return unitItem(
+    unit,
+    "starting",
+    pendingPart(unit.task.key, ["thread", "link", "status"], error),
+  );
 }
 
 /** Nothing was started: every caller knows that no thread runs for the unit. */
-function failedUnit(unit: Unit, error: unknown, retry: string, notes: string[]) {
-  const message = errorMessage(error);
-  const fix =
-    error instanceof TasksError && !error.timedOut
-      ? "bb plugin list; check scott-tasks, then " + retry
-      : retry;
-  return {
-    item: unitItem(unit, "failed", { detail: message, blockers: [{ reason: message, fix }] }),
-    notes,
-  };
+function failedItem(unit: Unit, error: unknown): Item {
+  const detail = errorMessage(error);
+  const blocker =
+    error instanceof TasksError
+      ? tasksBlocker(error)
+      : { reason: detail, fix: retryDispatch(unit) };
+  return unitItem(unit, "failed", { detail, blockers: [blocker] });
 }
 
 async function reconcileExistingUnit(
@@ -610,15 +598,14 @@ async function dispatchUnit(
   const existing = checkCheckout(deps, captain, crew, unit, flags);
   if (unit.blockers.length)
     return { item: unitItem(unit, "refused", { blockers: unit.blockers }), notes };
-  const retry = retryDispatch(unit);
   if (existing !== undefined) {
     return existingUnit(deps, plan, unit, existing, flags);
   }
-  const starting = flags.again ? null : startingItem(deps, captain, unit);
-  if (starting) return { item: starting, notes };
+  const open = flags.again ? null : openStart(deps, captain.threadId, unit.task.id, unit.role);
+  if (open) return { item: startingItem(deps, unit, open), notes };
   const { choice, role } = unit;
   if (choice === null)
-    return failedUnit(unit, new Error("previous crew thread is no longer live"), retry, notes);
+    return { item: failedItem(unit, new Error("previous crew thread is no longer live")), notes };
   const presetName = rungPresetName(role, choice.rung);
   const defaults = resolveRoleDefaults(role, plan.settings);
   if (flags.dryRun) {
@@ -664,9 +651,8 @@ async function dispatchUnit(
       notes,
     };
   } catch (error) {
-    if (error instanceof StartPendingError)
-      return { item: pendingStartItem(deps, unit, error), notes };
-    return failedUnit(unit, error, retry, notes);
+    if (error instanceof StartPendingError) return { item: startingItem(deps, unit, error), notes };
+    return { item: failedItem(unit, error), notes };
   }
 }
 

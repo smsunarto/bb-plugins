@@ -405,7 +405,8 @@ async function readNativeCrew(
 
 type WriteKeys =
   | "recoverWrites"
-  | "reserveComment"
+  | "reserveAskComment"
+  | "reserveReport"
   | "createTask"
   | "setTaskDelegate"
   | "updateTaskStatus"
@@ -731,15 +732,28 @@ function writeMethods(
     (await rows("listTaskThreads", detail, signal)).some((l) => l.threadId === threadId);
   return {
     recoverWrites: writes.recover,
-    reserveComment(task, { body, evidence, author, threadId }) {
+    reserveAskComment(kind, task, askId, body, author) {
+      const scope = one(scopes().filter((s) => sameTeam(s, task)));
+      writes.reserve(
+        scope,
+        { body, taskId: task.id, taskKey: task.key, evidence: { kind, askId } },
+        scope.captainId,
+        author,
+      );
+    },
+    reserveReport(task, { body, evidence, author, threadId }) {
       // Any repo on the team will do: the comment names the team, not the repo.
       const scope = one(
         scopes()
           .filter((s) => sameTeam(s, task))
           .slice(0, 1),
       );
-      const payload = { body, taskId: task.id, taskKey: task.key, evidence };
-      writes.reserve(scope, payload, threadId ?? scope.captainId, author);
+      writes.reserve(
+        scope,
+        { body, taskId: task.id, taskKey: task.key, evidence },
+        threadId,
+        author,
+      );
     },
     async createTask(input) {
       const scope = one(scopes().filter((s) => projectId(s) === input.projectId));
@@ -770,9 +784,11 @@ function writeMethods(
       }
       remember(scope, unwrap(r).task);
     },
-    async updateTaskStatus({ taskId, status, delegate }) {
+    async updateTaskStatus({ taskId, status, delegate, from }) {
       const t = await target(taskId);
       const delegating = delegate !== undefined && (await client.supports("delegate-app"));
+      if (from && !from.includes(t.task.status))
+        return delegating ? reconcileDelegate(t.scope, taskId) : remember(t.scope, t.task);
       for (let attempt = 0; ; attempt++) {
         const delegation = delegating ? { delegate: desired(taskId) } : {};
         const args = contract.updateTask.input.parse({

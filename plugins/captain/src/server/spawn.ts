@@ -19,13 +19,7 @@ import type { Captain } from "./registry.ts";
 import { ROLE_SPECS, type Role, type RoleExecutionDefaults } from "./roles.ts";
 import { findConnectedSource } from "./rung-checks.ts";
 import { NOTICE, type Repo } from "./store.ts";
-import {
-  checkNoOpenStart,
-  isOwnStart,
-  recordCrew,
-  StartPendingError,
-  startThread,
-} from "./starts.ts";
+import { openStart, crewBindings, recordCrew, StartPendingError, startThread } from "./starts.ts";
 import { delegateTask, tasksFor, TasksError } from "./tasks-client.ts";
 import type { TasksAttachment, TasksComment, TasksProject, TasksTask } from "./tasks-client.ts";
 import { truncateToWidth } from "./width.ts";
@@ -38,8 +32,8 @@ import { truncateToWidth } from "./width.ts";
  *
  * A start has three steps, and each one that is cut off is finished later by a
  * rerun of dispatch or by the background check:
- * 1. bb creates the thread. `crew_starts` holds the request until the thread is
- *    seen or known not to come (`starts.ts`).
+ * 1. bb creates the thread. `crew_starts` holds the request until `settle`
+ *    (`starts.ts`) sees the thread or knows that it will not come.
  * 2. `recordCrew` writes all Captain knows about it, before any call to Linear.
  * 3. `linkCrew` tells Linear: the link, then the status. `attachedAt` stays null
  *    until both are confirmed.
@@ -356,32 +350,24 @@ async function mapSpawnTargetError(
 
 /** Per-task guard: runs on one task wait for each other; different tasks run in parallel. */
 export function createTaskGuard() {
-  const lock = createKeyedLock();
+  const running = new Map<string, Promise<unknown>>();
+  const lock = createKeyedLock(running);
   // A free lock can still have run work since dispatch read crew. Track completions
   // even on failure (a lost spawn reply can leave a thread). One counter avoids
   // retaining task IDs. Unrelated completions only cause an extra validation.
   let revision = 0;
-  const held = new Map<string, number>();
-  const count = (key: string, by: number) => {
-    const left = (held.get(key) ?? 0) + by;
-    if (left === 0) held.delete(key);
-    else held.set(key, left);
-  };
-  const guard: typeof lock = (key, work) => {
-    count(key, 1);
-    return lock(key, async (waited) => {
+  const guard: typeof lock = (key, work) =>
+    lock(key, async (waited) => {
       try {
         return await work(waited);
       } finally {
         revision++;
-        count(key, -1);
       }
     });
-  };
   return Object.assign(guard, {
     revision: () => revision,
-    /** Whether work on this key runs or waits, for a caller that would sooner come back later. */
-    busy: (key: string) => held.has(key),
+    /** Whether work on this key runs, for a caller that would sooner come back later. */
+    busy: (key: string) => running.has(key),
   });
 }
 
@@ -469,7 +455,12 @@ async function readSpawnContext(
   };
 }
 
-/** Move a `backlog` or `todo` task to `in_progress`, leaving `in_review` and other statuses alone. */
+const NOT_STARTED: readonly string[] = ["backlog", "todo"];
+
+/**
+ * Move a task to `in_progress` when Linear says now that it is `backlog` or
+ * `todo`: `task` can be older than a change by the user, whose word stands.
+ */
 async function advanceTaskToInProgress(
   deps: Pick<SpawnDeps, "tasks">,
   captain: Pick<Captain, "name">,
@@ -477,13 +468,14 @@ async function advanceTaskToInProgress(
   signal?: AbortSignal,
 ): Promise<{ note: string | null; owed: TasksError | null }> {
   signal?.throwIfAborted();
-  if (task.status !== "backlog" && task.status !== "todo")
+  if (!NOT_STARTED.includes(task.status))
     return { note: await delegateTask(deps.tasks, task, "app", signal), owed: null };
   try {
     await deps.tasks.updateTaskStatus({
       delegate: "app",
       taskId: task.id,
       status: "in_progress",
+      from: NOT_STARTED,
       authorName: `${captain.name} Captain`,
     });
     return { note: null, owed: null };
@@ -519,7 +511,8 @@ export async function applyPushLevel(
 /**
  * True when a child carries this Captain's crew metadata and its link or its
  * task's status is not confirmed yet (and it is not mid-adoption). Once `attachedAt` is recorded,
- * Tasks detaches and manual status changes are respected.
+ * Tasks detaches and manual status changes are respected. A thread whose start
+ * is not settled is not crew yet: bb may still delete it.
  */
 export function isNeverAttachedCrew(
   deps: Pick<SpawnDeps, "store">,
@@ -529,6 +522,7 @@ export function isNeverAttachedCrew(
 ): boolean {
   if (meta === null || meta.captainId !== captainId || !meta.issueId) return false;
   if (deps.store.pendingAdoption(threadId, captainId) !== null) return false;
+  if (meta.start && deps.store.crewStart(meta.start) !== null) return false;
   const existing = deps.store.crewRole(threadId);
   if (existing !== null) return existing.captainId === captainId && existing.attachedAt === null;
   return !deps.store.hasCrewRow(threadId);
@@ -649,67 +643,54 @@ export type ReconcileOptions = {
 };
 
 /**
- * Finish what is left of one crew thread's start: record it, link it, move its
- * task to `in_progress` (keeping `in_review`) and set its push level. A thread
- * Captain did not start itself is recorded only once Linear confirms that its
- * task is in this Captain's repos.
+ * Finish what is left of one crew thread's start: link it, move its task to
+ * `in_progress` (keeping `in_review`) and set its push level. Its task is the
+ * one Captain recorded. A thread with no record, from before `crew_starts`, is
+ * recorded from its metadata once Linear confirms the task is in this Captain's repos.
  */
 export async function reconcileCrewMember(
   deps: SpawnDeps,
   captain: Captain,
-  member: CrewThread,
+  { meta, thread }: Pick<CrewThread, "meta" | "thread">,
   options: ReconcileOptions = {},
 ): Promise<LinkResult> {
-  const { meta, thread } = member;
-  if (!isNeverAttachedCrew(deps, captain.threadId, thread.id, meta) || meta === null) return LINKED;
+  const { threadId: captainId } = captain;
+  if (!isNeverAttachedCrew(deps, captainId, thread.id, meta) || meta === null) return LINKED;
   const { signal } = options;
   signal?.throwIfAborted();
-  const own = isOwnStart(deps.store, thread.id, meta);
-  let isNew = own && recordCrew(deps, thread, meta);
+  const bindings = crewBindings(deps.store, captainId, thread.id);
+  const recorded = bindings.find((bound) => bound.taskId === meta.taskId) ?? bindings[0];
+  const { taskId, taskKey } = recorded ?? meta;
   const link = async (): Promise<LinkResult> => {
-    const issue = await deps.tasks.forCaptain(captain.threadId).getTask(meta.taskId);
-    if (!issue) throw new SpawnError("task_not_found", `Task not found: ${meta.taskId}`);
-    const teamRepo = requireCaptainRepo(captain, meta.taskKey, issue.projectId);
-    const tasks = tasksFor(deps.tasks, captain.threadId, teamRepo.bbProjectId);
-    const task = options.knownTasks?.get(meta.taskId) ?? issue;
+    const issue = await deps.tasks.forCaptain(captainId).getTask(taskId);
+    if (!issue) throw new SpawnError("task_not_found", `Task not found: ${taskId}`);
+    const teamRepo = requireCaptainRepo(captain, taskKey, issue.projectId);
+    const tasks = tasksFor(deps.tasks, captainId, teamRepo.bbProjectId);
+    const task = options.knownTasks?.get(taskId) ?? issue;
     const projects = await (options.listProjects?.() ?? tasks.listProjects());
     signal?.throwIfAborted();
     verifyOwnedProject(teamRepo, task, projects);
     executionRepo(captain, thread.projectId);
-    if (!own) isNew = recordCrew(deps, thread, meta);
+    if (!recorded) deps.store.transaction(() => recordCrew(deps, thread, meta));
     return linkCrew({ ...deps, tasks }, captain, task, thread.id, signal);
   };
   const result = await link().catch((error: unknown) => {
     if (signal?.aborted || !(error instanceof TasksError)) throw error;
     return notLinked(error);
   });
-  // Set when the thread is first recorded and once more when it is finished, in
-  // case a stop came between; not on each try, which would undo the user's choice.
-  const push =
-    isNew || result.unfinished === null ? await applyPushLevel(deps.bb, thread.id, signal) : null;
+  // Once, when it is finished: on each try it would undo the user's choice.
+  const push = result.unfinished === null ? await applyPushLevel(deps.bb, thread.id, signal) : null;
   signal?.throwIfAborted();
   return { ...result, notes: [...result.notes, ...(push === null ? [] : [push])] };
 }
 
-/** How long Linear asked bb to wait before the next call about this task's team, in ms. */
-export const linearWaitMs = (
-  deps: Pick<CommandDeps, "client">,
-  captain: Captain,
-  taskKey: string,
-): number => {
-  const prefix = taskPrefix(taskKey);
-  const org = captain.repos.find((r) => r.linearTeamKey === prefix)?.linearOrganizationId;
-  return org ? deps.client.limitedMs(org) : 0;
-};
-
 /**
  * The background check's part: finish every start of this Captain that is not
  * finished, within a bounded time and concurrency. Left for a later pass: a
- * task another command works on, a wait Linear asked for, and crew the user
- * stopped. Errors are logged per thread; an outer abort rethrows immediately.
+ * task another command works on, and crew the user stopped. Errors are logged per thread; an outer abort rethrows immediately.
  */
 export async function reconcileCrew(
-  deps: SpawnDeps & Pick<CommandDeps, "client">,
+  deps: SpawnDeps,
   captain: Captain,
   crew: readonly CrewThread[],
   options: {
@@ -724,8 +705,7 @@ export async function reconcileCrew(
       meta !== null &&
       isNeverAttachedCrew(deps, captain.threadId, thread.id, meta) &&
       thread.stopped === false &&
-      !deps.taskGuard.busy(meta.taskId) &&
-      linearWaitMs(deps, captain, meta.taskKey) === 0,
+      !deps.taskGuard.busy(meta.taskId),
   );
   if (todo.length === 0) return;
   const listProjects = options.listProjects ?? memoOnce(() => deps.tasks.listProjects());
@@ -808,7 +788,8 @@ export async function spawnCrew(
   const teamRepo = requireCaptainRepo(captain, start.taskKey, start.task?.projectId);
   const { bbProjectId } = executionRepo(captain, start.bbProjectId ?? teamRepo.bbProjectId);
   deps = { ...deps, tasks: tasksFor(deps.tasks, captain.threadId, teamRepo.bbProjectId) };
-  if (!start.again) checkNoOpenStart(deps, captain.threadId, start.taskId, start.role);
+  const open = start.again ? null : openStart(deps, captain.threadId, start.taskId, start.role);
+  if (open) throw open;
   // Read before the spawn: the new session's CREW.md holds at least these rules.
   const rulesInCrewMd = deps.store.latestRuleId(captain.threadId);
   deps.registry.setPending(captain.threadId, start.taskKey, start.role, start.known);
@@ -850,19 +831,18 @@ export async function spawnCrew(
           )
         : null;
     signal?.throwIfAborted();
-    const meta = {
+    const crew = {
       captainId: captain.threadId,
       taskId: context.task.id,
       taskKey: context.task.key,
-      issueId: context.task.id,
-      issueKey: context.task.key,
       role: start.role,
       rung: start.rung,
       baseBranch: start.baseBranch ?? null,
-      ...(start.restarts === undefined ? {} : { restarts: start.restarts }),
-      start: randomUUID(),
     };
-    const thread = await startThread(deps, meta, { ruleId: rulesInCrewMd, round }, signal, () =>
+    const { restarts } = start;
+    const id = randomUUID();
+    const row = { ...crew, id, ruleId: rulesInCrewMd, round, restarts: restarts ?? null };
+    const thread = await startThread(deps, row, signal, () =>
       deps.bb.sdk.threads.spawn({
         projectId: bbProjectId,
         environment,
@@ -886,7 +866,13 @@ export async function spawnCrew(
             deps.files.read("crew-recovery", { role: ROLE_SPECS[start.role].label }) +
             (round ? "\n\n" + roundSeed(deps, round) : ""),
         }),
-        pluginMetadata: crewMetadataPayload(meta),
+        pluginMetadata: crewMetadataPayload({
+          ...crew,
+          issueId: crew.taskId,
+          issueKey: crew.taskKey,
+          restarts,
+          start: id,
+        }),
       }),
     ).catch((error: unknown) => {
       if (error instanceof StartPendingError) throw error;

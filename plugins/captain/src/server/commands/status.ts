@@ -68,6 +68,7 @@ export function statusCommand(deps: CommandDeps) {
           interactions,
           heldComments: new Map(deps.store.heldComments().map((c) => [c.id, c.attempts])),
           asks: deps.store.asksOf(captain.threadId),
+          starts: deps.store.crewStarts(captain.threadId),
           taskRows: rows,
           since,
           all,

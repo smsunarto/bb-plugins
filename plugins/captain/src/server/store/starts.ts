@@ -5,9 +5,8 @@ import { parseColumn, sqlOps } from "./references.ts";
 import type { Round } from "./rounds.ts";
 
 /**
- * A crew thread Captain asked bb for and has not seen yet. The row is written
- * before the request and goes once the thread is recorded or known not to come,
- * so a lost or late answer never leads to a second thread for one dispatch.
+ * A crew thread Captain asked bb for and has not taken in yet. The row is
+ * written before the request, and `settle` in `starts.ts` ends it.
  */
 export type CrewStart = {
   /** Also in the thread's `pluginMetadata.crew.start`, which is how a late thread is known. */
@@ -16,6 +15,8 @@ export type CrewStart = {
   taskId: string;
   taskKey: string;
   role: Role;
+  rung: number | null;
+  baseBranch: string | null;
   startedAt: number;
   /** The newest rule in CREW.md at the request. */
   ruleId: number;
@@ -23,7 +24,7 @@ export type CrewStart = {
   round: Round | null;
   /** The failed thread a rate-limit fallback replaces with it. */
   restarts: string | null;
-  /** Why bb started nothing, when it said so only after Captain stopped waiting. */
+  /** bb's answer when it did not give a thread. */
   failure: string | null;
 };
 
@@ -32,8 +33,9 @@ type Raw = Omit<CrewStart, "role" | "round"> & { role: string; round: string | n
 // Written by this module alone from a `Round`, so its shape is checked no further.
 const roundSchema = z.custom<Round>((value) => typeof value === "object" && value !== null);
 
-const COLS = `id, captain_id AS captainId, linear_issue_id AS taskId, linear_issue_key AS taskKey, role,
-  started_at AS startedAt, rule_id AS ruleId, round_json AS round, restarts, failure`;
+const SELECT = `SELECT id, captain_id AS captainId, linear_issue_id AS taskId, linear_issue_key AS taskKey, role,
+  rung, base_branch AS baseBranch, started_at AS startedAt, rule_id AS ruleId, round_json AS round, restarts, failure
+  FROM crew_starts`;
 
 export function startTables(db: Database) {
   db.exec(`CREATE TABLE IF NOT EXISTS crew_starts (
@@ -42,6 +44,8 @@ export function startTables(db: Database) {
     linear_issue_id TEXT NOT NULL,
     linear_issue_key TEXT NOT NULL,
     role TEXT NOT NULL,
+    rung INTEGER,
+    base_branch TEXT,
     started_at INTEGER NOT NULL,
     rule_id INTEGER NOT NULL,
     round_json TEXT,
@@ -49,41 +53,35 @@ export function startTables(db: Database) {
     failure TEXT
   )`);
   const { run, all } = sqlOps(db);
-  const toStart = (row: Raw): CrewStart[] => {
-    const role = parseRole(row.role);
-    return role === null ? [] : [{ ...row, role, round: parseColumn(row.round, roundSchema) }];
-  };
+  const read = (where: string, params: string[]): CrewStart[] =>
+    all<Raw>(`${SELECT} ${where} ORDER BY started_at, rowid`, params).flatMap((row) => {
+      const role = parseRole(row.role);
+      return role === null ? [] : [{ ...row, role, round: parseColumn(row.round, roundSchema) }];
+    });
   return {
     openStart: (s: Omit<CrewStart, "failure">): void => {
-      run(
-        `INSERT INTO crew_starts (id, captain_id, linear_issue_id, linear_issue_key, role, started_at, rule_id, round_json, restarts)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [
-          s.id,
-          s.captainId,
-          s.taskId,
-          s.taskKey,
-          s.role,
-          s.startedAt,
-          s.ruleId,
-          s.round === null ? null : JSON.stringify(s.round),
-          s.restarts,
-        ],
-      );
+      run(`INSERT INTO crew_starts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`, [
+        s.id,
+        s.captainId,
+        s.taskId,
+        s.taskKey,
+        s.role,
+        s.rung,
+        s.baseBranch,
+        s.startedAt,
+        s.ruleId,
+        s.round === null ? null : JSON.stringify(s.round),
+        s.restarts,
+      ]);
     },
+    crewStart: (id: string): CrewStart | null => read("WHERE id = ?", [id])[0] ?? null,
     /** Every start not settled yet, oldest first, of one Captain or of all. */
     crewStarts: (captainId?: string): CrewStart[] =>
-      (captainId === undefined
-        ? all<Raw>(`SELECT ${COLS} FROM crew_starts ORDER BY started_at, rowid`)
-        : all<Raw>(
-            `SELECT ${COLS} FROM crew_starts WHERE captain_id = ? ORDER BY started_at, rowid`,
-            [captainId],
-          )
-      ).flatMap(toStart),
+      captainId === undefined ? read("", []) : read("WHERE captain_id = ?", [captainId]),
     failStart: (id: string, failure: string): void => {
       run("UPDATE crew_starts SET failure = ? WHERE id = ?", [failure, id]);
     },
-    settleStart: (id: string): boolean =>
+    endStart: (id: string): boolean =>
       run("DELETE FROM crew_starts WHERE id = ?", [id]).changes > 0,
   };
 }

@@ -141,8 +141,6 @@ export type CrewThread = {
    * and has not run since. It reads as failed, like an errored thread.
    */
   held: boolean;
-  /** When the thread filed a report that Captain keeps until Linear takes it, else null. */
-  keptReportAt: number | null;
 };
 
 const PAGE = 200;
@@ -267,7 +265,6 @@ export function joinCrew(
     r?.reportDueSince != null ? [NOTICE.command(id, r.reportDueSince)] : [],
   );
   const seen = deps.store.noticeTimes(commands);
-  const kept = deps.store.keptReports(ids);
   const byThread = new Map<string, CrewRow[]>();
   for (const row of rows) {
     const list = byThread.get(row.threadId);
@@ -295,7 +292,6 @@ export function joinCrew(
       rows: own,
       commandSeenAt: due === null ? null : (seen.get(NOTICE.command(thread.id, due)) ?? null),
       held: held.has(thread.id),
-      keptReportAt: kept.get(thread.id) ?? null,
     };
   });
 }
@@ -535,11 +531,19 @@ export async function resolveTask(
     return fail("key and --issue do not match", "use the current identifier");
   if (task === null)
     return fail(`no task ${key}`, "bb captain repo list, then bb tasks list --project <team>");
-  if (!allowTransfer && !deps.store.ownsTask(captain.threadId, task.id)) {
-    const owner = deps.store.liveCaptains().find((c) => deps.store.ownsTask(c.threadId, task.id));
-    if (owner) return { blocker: ownerRoute(owner) };
-  }
-  return { task };
+  const elsewhere = allowTransfer ? null : ownedElsewhere(deps.store, captain.threadId, task.id);
+  return elsewhere ? { blocker: elsewhere } : { task };
+}
+
+/** The refusal to work on a task that another live Captain owns, else null. */
+export function ownedElsewhere(
+  store: Pick<CommandDeps["store"], "ownsTask" | "liveCaptains">,
+  captainId: string,
+  taskId: string,
+): Blocker | null {
+  if (store.ownsTask(captainId, taskId)) return null;
+  const owner = store.liveCaptains().find((c) => store.ownsTask(c.threadId, taskId));
+  return owner ? ownerRoute(owner) : null;
 }
 
 /** Validate `--rung`, `--role`, ladder bounds, and optional `--thread` adoption constraints. */

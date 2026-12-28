@@ -325,20 +325,18 @@ export function nativeSnapshots(client: TasksClientV2, bindings: Bindings) {
   }
 
   /**
-   * Run `read` against the scope's watched data, or none. A read thrown away
-   * because that data changed, or because its watch ended, starts over.
+   * Run `read` against the scope's watched data, or none, and again when that
+   * data changed under it.
    */
   async function reread<T>(
     scope: Scope,
     read: (entry: ReturnType<typeof create> | undefined) => Promise<T>,
   ): Promise<T> {
     for (let left = READ_TRIES - 1; ; left--) {
-      const entry = entries.get(key(scope));
       try {
-        return await read(entry);
+        return await read(entries.get(key(scope)));
       } catch (error) {
-        const discarded = problem(error) === CHANGED.code || entry?.stop.signal.aborted === true;
-        if (!discarded || left === 0) throw error;
+        if (problem(error) !== CHANGED.code || left === 0) throw error;
       }
     }
   }

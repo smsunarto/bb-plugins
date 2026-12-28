@@ -180,7 +180,7 @@ export function switchTables(db: Database) {
    CREATE TABLE IF NOT EXISTS model_deliveries (
     source TEXT PRIMARY KEY, successor TEXT UNIQUE NOT NULL, settings TEXT NOT NULL, message TEXT NOT NULL);`);
   const ops = sqlOps(db);
-  const { run, get } = ops;
+  const { run, get, all } = ops;
   const moveRow = <T>(table: string, id: string) =>
     get<T>(`SELECT * FROM ${table} WHERE source=? OR successor=?`, [id, id]) ?? null;
   const modelMove = (id: string) => moveRow<Move>("model_moves", id);
@@ -195,12 +195,22 @@ export function switchTables(db: Database) {
       (SELECT COUNT(*) FROM crew_reports WHERE captain_id=? AND delivery_state='pending') AS crew_reports`,
       [id, id],
     )!;
-    return Object.entries({ activity: activity.get(id) ?? 0, ...counts })
-      .filter(([, count]) => count > 0)
-      .map(([key, count]) => ({
-        reason: `Captain ${id} in flight: ${key}=${count}`,
-        fix: "Wait for delivery and retry",
-      }));
+    const starts = all<{ role: string; key: string }>(
+      "SELECT role, linear_issue_key AS key FROM crew_starts WHERE captain_id=?",
+      [id],
+    );
+    return [
+      ...Object.entries({ activity: activity.get(id) ?? 0, ...counts })
+        .filter(([, count]) => count > 0)
+        .map(([key, count]) => ({
+          reason: `Captain ${id} in flight: ${key}=${count}`,
+          fix: "Wait for delivery and retry",
+        })),
+      ...starts.map(({ role, key }) => ({
+        reason: `bb has not said yet whether it started the ${role} thread for ${key}`,
+        fix: "Retry once bb captain status no longer shows it as starting, in 10 minutes at most",
+      })),
+    ];
   };
   const isMoving = (id: string) => moving.has(id) || modelMove(id) !== null;
   const requireAvailable = (id: string) => {

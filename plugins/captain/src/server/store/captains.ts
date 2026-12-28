@@ -96,7 +96,7 @@ export function captainsTables(db: Database) {
           [at, threadId],
         );
     },
-    /** Archive a Captain; its icon goes with it, since only live Captains draw one. */
+    /** Archive a Captain. Its icon goes, since only live Captains draw one, and so do its open starts. */
     archiveCaptain(threadId: string, at: number): void {
       db.transaction(() => {
         run("UPDATE captains SET archived_at = ? WHERE thread_id = ? AND archived_at IS NULL", [
@@ -104,6 +104,7 @@ export function captainsTables(db: Database) {
           threadId,
         ]);
         run("DELETE FROM captain_icons WHERE thread_id = ?", [threadId]);
+        run("DELETE FROM crew_starts WHERE captain_id = ?", [threadId]);
       })();
     },
     putRepo,
