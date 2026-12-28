@@ -654,9 +654,9 @@ function modelRowClass({ large, selected, highlighted, item: { disabled } }: Mod
   return cn(
     "group relative flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-sm px-2 text-sm",
     large
-      ? "min-h-11 py-1 outline-none focus-visible:ring-1 focus-visible:ring-ring"
+      ? "min-h-11 outline-none focus-visible:ring-1 focus-visible:ring-ring"
       : // A touch screen's popover rows fit the star's 44px target.
-        "min-h-7 py-1 pointer-coarse:min-h-11",
+        "min-h-7 pointer-fine:py-1 pointer-coarse:min-h-11",
     selected && "bg-foreground/[0.06] text-foreground",
     highlighted && "bg-foreground/[0.09] text-accent-foreground",
     disabled && "cursor-not-allowed opacity-50",
@@ -754,8 +754,7 @@ const ModelRow = memo(function ModelRow(props: ModelRowProps) {
               event.stopPropagation();
               toggleFavorite();
             }}
-            // 44px to a finger, reaching into the row's own padding, not its neighbours'.
-            className="-mr-1 pointer-coarse:-my-1 pointer-coarse:size-11"
+            className="max-md:size-11 pointer-coarse:size-11"
           >
             <Icon
               name="Star"
