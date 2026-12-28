@@ -1,18 +1,15 @@
 // @vitest-environment jsdom
-import { readFileSync } from "node:fs";
-import { createRequire } from "node:module";
-import { dirname } from "node:path";
 import { cleanup, waitFor } from "@testing-library/react";
 import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
-import { chromium } from "playwright";
-import { compile } from "tailwindcss";
-import { afterEach, expect, test } from "vitest";
+import { chromium, type Browser } from "playwright";
+import { afterAll, afterEach, beforeAll, expect, test } from "vitest";
 import {
   deferred,
   makeCheckoutChange,
   makePullRequest,
   makeWorkspace,
 } from "../../test/builders.ts";
+import { compileCss } from "../../test/compile-css.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
 import { ChangesTab } from "./changes-tab.tsx";
 import { writeSnapshot } from "./snapshot.ts";
@@ -22,20 +19,14 @@ afterEach(() => {
   localStorage.clear();
 });
 
-/** jsdom renders the SDK slot but has no layout engine: the markup's actual utilities, to measure it in a browser. */
-async function cssOf(markup: string): Promise<string> {
-  const path = createRequire(import.meta.url).resolve("tailwindcss/index.css");
-  const compiler = await compile('@import "tailwindcss";', {
-    loadStylesheet: async () => ({
-      path,
-      base: dirname(path),
-      content: readFileSync(path, "utf8"),
-    }),
-  });
-  return compiler.build(
-    Array.from(markup.matchAll(/class="([^"]+)"/gu), (m) => m[1]!.split(/\s+/u)).flat(),
-  );
-}
+/** jsdom renders the SDK slot but has no layout engine, so the markup is measured in a real browser. */
+let browser: Browser;
+beforeAll(async () => {
+  browser = await chromium.launch();
+}, 30_000);
+afterAll(async () => {
+  await browser?.close();
+});
 
 test("resolving the snapshot read keeps the actions and cards at the same height", async () => {
   const row = makeCheckoutChange({
@@ -66,10 +57,9 @@ test("resolving the snapshot read keeps the actions and cards at the same height
   await waitFor(() => expect(slot.queryByTestId("sc-read-state")).toBeNull());
   const healthy = slot.container.innerHTML;
 
-  const css = await cssOf(snapshot + healthy);
-  const browser = await chromium.launch();
+  const css = await compileCss(snapshot + healthy);
+  const page = await browser.newPage();
   try {
-    const page = await browser.newPage();
     const selectors = [
       '[data-testid="sc-open-review"]',
       'a[aria-label$="on GitHub"]',
@@ -91,7 +81,7 @@ test("resolving the snapshot read keeps the actions and cards at the same height
     expect(before[4]).toBeGreaterThan(before[3]!);
     expect(await positions(healthy)).toEqual(before);
   } finally {
-    await browser.close();
+    await page.close();
   }
 }, 30000);
 
@@ -136,10 +126,9 @@ test("the line under the branch name is one row at 390px, and only the name in i
     cleanup();
     localStorage.clear();
   }
-  const css = await cssOf(Object.values(markup).join(""));
-  const browser = await chromium.launch();
+  const css = await compileCss(Object.values(markup).join(""));
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
   try {
-    const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
     for (const [name, { cut }] of Object.entries(cases)) {
       await page.setContent(`<!doctype html><style>${css}</style>${markup[name]}`);
       const measured = await page.evaluate(() => {
@@ -171,6 +160,6 @@ test("the line under the branch name is one row at 390px, and only the name in i
       expect(measured.parts, name).toBeGreaterThan(1);
     }
   } finally {
-    await browser.close();
+    await page.close();
   }
 }, 30000);

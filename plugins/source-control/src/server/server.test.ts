@@ -8117,7 +8117,7 @@ describe("a thread whose checkout is on a leftover GitButler branch", () => {
   const PATH = "/Users/scott/bb-plugins";
   const REASON = "This checkout is on an old GitButler branch.";
   const NONE = { state: "none", reason: REASON };
-  const leave = (host: Host) => {
+  const leave = (host: Host): void => {
     const name = "gitbutler/workspace";
     host.workspace = workspace(PATH, {
       checkedOut: name,
@@ -8249,6 +8249,37 @@ describe("a thread whose checkout is on a leftover GitButler branch", () => {
     },
   );
 
+  test.each([
+    ["at once", true],
+    ["offline at first", false],
+  ])(
+    "after a restart, a review open on a checkout that is back on its branch shows it: its machine answers %s",
+    async (_, online) => {
+      const world = elsewhere();
+      const host = world.hosts["host-a"]!;
+      const zsh = host.checkouts![DOTFILES]!;
+      const { harness, stop, restart } = await shown(world, at(DOTFILES));
+      host.checkouts![DOTFILES] = { ...zsh, checkedOut: "gitbutler/workspace" };
+      await wait(61_000);
+      const before = JSON.stringify(await detailOf(harness, PATH_KEY));
+      expect(before).toContain("is on an old GitButler branch");
+      stop();
+
+      host.checkouts![DOTFILES] = zsh;
+      host.online = online;
+      const next = await restart();
+      const review = next.behavior.experimental_watchRpc("changeDetail", { key: PATH_KEY });
+      await wait(1_000);
+      if (!online) {
+        expect(await detailOf(next, PATH_KEY)).toMatchObject({ problem: { kind: "host-offline" } });
+        host.online = true;
+        await wait(61_000);
+      }
+      expect(await detailOf(next, PATH_KEY)).toMatchObject({ state: "change" });
+      review();
+    },
+  );
+
   test("a card for other work on its machine still shows, opens and ships; only its own says why it can't", async () => {
     const world = elsewhere();
     const zsh = world.hosts["host-a"]!.checkouts![DOTFILES]!;
@@ -8301,8 +8332,59 @@ describe("a thread whose checkout is on a leftover GitButler branch", () => {
     expect(hostCalls("workspace")).toHaveLength(reads + 1);
   });
 
-  test("every write on it is refused, and nothing is written", async () => {
-    const { world, harness, hostCalls } = await left();
+  test.each([
+    ["on a leftover GitButler branch", leave, REASON],
+    [
+      "on no branch",
+      (host: Host): void => void (host.detachedPaths = [PATH]),
+      "This thread's checkout has no branch checked out.",
+    ],
+    [
+      "not a repository",
+      (host: Host): void => void (host.checkouts = { [PATH]: null }),
+      "This thread's checkout is not a git repository.",
+    ],
+  ] as const)(
+    "a checkout %s is neither written nor read for its files or history: its machine is not asked",
+    async (_, turn, detail) => {
+      const world = twoHosts();
+      const { harness, read, hostCalls } = await start(world);
+      const threadId = "thread-a";
+      const call = (method: "vcsAction" | "patches" | "baseHistory") =>
+        harness.behavior.callRpc(
+          method,
+          {
+            vcsAction: {
+              threadId,
+              action: { kind: "pull", accepted: null },
+              expected: { head: null, target: "aaa111" },
+            },
+            patches: { threadId, source: { kind: "uncommitted" } },
+            baseHistory: { threadId, from: "aaa1111", limit: 5 },
+          }[method],
+        );
+      const asked = () =>
+        (["vcsAction", "patches", "baseHistory"] as const).map((each) => hostCalls(each).length);
+      await refresh(harness, threadId);
+      // On its branch the machine is asked, so the counts below mean something.
+      await call("vcsAction");
+      await call("patches");
+      await call("baseHistory");
+      expect(asked()).toEqual([1, 1, 1]);
+
+      turn(world.hosts["host-a"]!);
+      await refresh(harness, threadId);
+      expect(await read(threadId)).toEqual({ state: "none", reason: detail });
+      const problem = { kind: "unavailable", detail };
+      expect(await call("vcsAction")).toEqual({ status: "failed", problem });
+      expect(await call("patches")).toEqual({ ok: false, problem });
+      expect(await call("baseHistory")).toEqual({ ok: false, problem });
+      expect(asked()).toEqual([1, 1, 1]);
+    },
+  );
+
+  test("shipping, opening a pull request, installing a tool and closing its pull request are refused on it", async () => {
+    const { world, harness } = await left();
     const threadId = "thread-a";
     const expected = { number: 482, head: "c0ffee" };
     const refused = await answer(
@@ -8324,11 +8406,10 @@ describe("a thread whose checkout is on a leftover GitButler branch", () => {
     expect(refused).toMatchObject([
       { ok: false, message: REASON },
       { ok: false, message: "gitbutler/workspace is not in this checkout any more." },
-      { ok: false, message: "No tool is missing from this checkout." },
+      { ok: false, message: REASON },
       { status: "failed", problem: { kind: "moved" } },
     ]);
     expect(world.writes ?? []).toEqual([]);
-    expect(hostCalls("vcsAction")).toEqual([]);
   });
 });
 

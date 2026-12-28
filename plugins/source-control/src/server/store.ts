@@ -758,8 +758,11 @@ function placementTables(db: Database, onHostForgotten: (hostId: string) => void
   );
   const dropLocalOn = db.prepare(`DELETE FROM local_facet WHERE host_id = ?`);
   const dropReadAsOn = db.prepare(`DELETE FROM checkout_read_as WHERE host_id = ?`);
-  const getLocal = db.prepare<[string, string], { json: string; gone: string | null }>(
-    `SELECT json, gone FROM local_facet WHERE host_id = ? AND path = ?`,
+  const getLocal = db.prepare<[string, string], { json: string }>(
+    `SELECT json FROM local_facet WHERE host_id = ? AND path = ?`,
+  );
+  const goneRows = db.prepare<[], { host_id: string; path: string; gone: string }>(
+    `SELECT host_id, path, gone FROM local_facet WHERE gone IS NOT NULL`,
   );
   const putLocal = db.prepare(
     `INSERT INTO local_facet (host_id, path, json, gone) VALUES (?, ?, ?, ?)
@@ -784,8 +787,7 @@ function placementTables(db: Database, onHostForgotten: (hostId: string) => void
   // Hot reads are parsed once and kept: every write below goes through this
   // store and drops what it changed, so a cached value is always the row's.
   // Cached values are shared between readers and must not be mutated.
-  type StoredLocal = { facet: Facet<WorkspaceValue>; gone: CheckoutGone | null };
-  const localCache = boundedCache<string, StoredLocal>(LOCAL_CACHE_MAX);
+  const localCache = boundedCache<string, Facet<WorkspaceValue>>(LOCAL_CACHE_MAX);
   const localPersistedAt = boundedCache<string, number>(LOCAL_CACHE_MAX);
   const placementCache = boundedCache<string, ThreadPlacement | null>(FACET_CACHE_MAX);
   const defaultBranchCache = boundedCache<string, boolean>(FACET_CACHE_MAX);
@@ -799,22 +801,26 @@ function placementTables(db: Database, onHostForgotten: (hostId: string) => void
     defaultBranchCache.clear();
   };
 
-  const storedLocal = (hostId: string, path: string): StoredLocal => {
+  const local = (hostId: string, path: string): Facet<WorkspaceValue> => {
     const cacheKey = localKey(hostId, path);
     const cached = localCache.get(cacheKey);
     if (cached) return cached;
     const row = getLocal.get(hostId, path);
-    const stored = {
-      facet: (row && parsed(localFacetSchema, row.json)) ?? EMPTY_FACET,
-      gone: checkoutGoneSchema
-        .nullable()
-        .catch(null)
-        .parse(row?.gone ?? null),
-    };
-    localCache.set(cacheKey, stored);
-    return stored;
+    const facet = (row && parsed(localFacetSchema, row.json)) ?? EMPTY_FACET;
+    localCache.set(cacheKey, facet);
+    return facet;
   };
-  const local = (hostId: string, path: string) => storedLocal(hostId, path).facet;
+  /** The checkouts with no branch to show, read once: asked of every checkout at a time, so apart from their reads. */
+  let goneCache: Map<string, CheckoutGone> | null = null;
+  const goneCheckouts = (): Map<string, CheckoutGone> => {
+    goneCache ??= new Map(
+      goneRows.all().flatMap((row) => {
+        const gone = checkoutGoneSchema.safeParse(row.gone);
+        return gone.success ? [[localKey(row.host_id, row.path), gone.data] as const] : [];
+      }),
+    );
+    return goneCache;
+  };
   const checkouts = (): readonly Placement[] => {
     checkoutsCache ??= placementRows.all().flatMap((row) => {
       const value = parsed(threadPlacementSchema, row.json);
@@ -913,6 +919,7 @@ function placementTables(db: Database, onHostForgotten: (hostId: string) => void
         placementCache.set(threadId, nonePlacement);
       }
       const reads = dropLocalOn.run(hostId).changes;
+      goneCache = null;
       const settings = dropReadAsOn.run(hostId).changes;
       for (const cacheKey of localCache.keys()) {
         if ((JSON.parse(cacheKey) as [string, string])[0] === hostId) {
@@ -930,7 +937,8 @@ function placementTables(db: Database, onHostForgotten: (hostId: string) => void
     },
     local,
     /** Why the checkout has no branch to show, as its last answer said; null when it has one or never answered. */
-    gone: (hostId: string, path: string): CheckoutGone | null => storedLocal(hostId, path).gone,
+    gone: (hostId: string, path: string): CheckoutGone | null =>
+      goneCheckouts().get(localKey(hostId, path)) ?? null,
     /** Stores the checkout's last read; with `gone`, that it has none, which a failed read since leaves standing. */
     setLocal(
       hostId: string,
@@ -939,8 +947,9 @@ function placementTables(db: Database, onHostForgotten: (hostId: string) => void
       gone: CheckoutGone | null = null,
     ): boolean {
       const cacheKey = localKey(hostId, path);
-      const before = storedLocal(hostId, path);
-      const changed = !sameFacet(before.facet, facet) || before.gone !== gone;
+      const known = goneCheckouts();
+      const goneMoved = (known.get(cacheKey) ?? null) !== gone;
+      const changed = !sameFacet(local(hostId, path), facet) || goneMoved;
       const persisted = localPersistedAt.get(cacheKey);
       const nextAt = facet.read?.at ?? 0;
       const skipWrite =
@@ -950,7 +959,9 @@ function placementTables(db: Database, onHostForgotten: (hostId: string) => void
         localPersistedAt.set(cacheKey, nextAt);
       }
       // Write-through: callers immediately read the stored value without SQLite + Zod re-parse.
-      localCache.set(cacheKey, { facet, gone });
+      localCache.set(cacheKey, facet);
+      if (gone) known.set(cacheKey, gone);
+      else known.delete(cacheKey);
       // The same branches keep the same keys, so an unchanged read leaves the index.
       if (changed) {
         changeIndex = null;

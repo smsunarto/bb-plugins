@@ -39,7 +39,7 @@ import { createCheckoutWork } from "./checkout-work.ts";
 import { createForgePublisher, createForgeReads, type ForgeReads } from "./forge-read.ts";
 import type { ForgeSites } from "./forge-sites.ts";
 import { HOST_DEADLINE_MS, WORKSPACE_DEADLINE_MS, type HostCalls } from "./host-calls.ts";
-import { createLocalReads, type LocalReads, type Relisted } from "./local-read.ts";
+import { createLocalReads, workingCheckout, type LocalReads, type Relisted } from "./local-read.ts";
 import { checkoutId, createPlacements, type ThreadMove } from "./placement.ts";
 import { createRemembered } from "./remembered.ts";
 import { rowsOf } from "./review-sources.ts";
@@ -425,12 +425,8 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
     },
     hostProblemChanged: (key, hostId, requester) => {
       const threads = showing(key).filter((threadId) => {
-        const placement = store.placement(threadId);
-        return (
-          (placement?.state === "checkout"
-            ? placement.placement.hostId
-            : store.lastChange(threadId)?.host.hostId) === hostId
-        );
+        const at = workingCheckout(store, threadId);
+        return (at.ok ? at.placement : store.lastChange(threadId)?.host)?.hostId === hostId;
       });
       announce(requester ? [requester, ...threads] : threads);
     },

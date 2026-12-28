@@ -36,7 +36,7 @@ import type { CheckoutGone, Store } from "./store.ts";
 export type CheckoutSeen = "read" | CheckoutGone;
 
 /** Why a checkout whose last read found no repository, or no branch a thread could work on, shows nothing; null otherwise. */
-export function goneReason(found: CheckoutGone | null, placement: Placement): string | null {
+export function goneReason(found: CheckoutSeen | null, placement: Placement): string | null {
   const where = `${placement.path} on ${placement.hostName}`;
   if (found === "not-git") return `No git repository bb can read at ${where}.`;
   if (found === "detached") return `${where} has no branch checked out.`;
@@ -50,6 +50,23 @@ const THREAD_GONE_REASON: Record<CheckoutGone, string> = {
   detached: "This thread's checkout has no branch checked out.",
   gitbutler: "This checkout is on an old GitButler branch.",
 };
+
+/**
+ * The checkout a thread's own work is on, or why it has none to read or
+ * write: bb gave it no checkout, or that checkout has no branch to show.
+ */
+export function workingCheckout(
+  store: Pick<Store, "placement" | "gone">,
+  threadId: string,
+): { ok: true; placement: Placement } | { ok: false; problem: Problem & { detail: string } } {
+  const where = store.placement(threadId);
+  if (where?.state !== "checkout")
+    return { ok: false, problem: { kind: "moved", detail: "This thread has no checkout." } };
+  const gone = store.gone(where.placement.hostId, where.placement.path);
+  if (gone)
+    return { ok: false, problem: { kind: "unavailable", detail: THREAD_GONE_REASON[gone] } };
+  return { ok: true, placement: where.placement };
+}
 
 /** Why a host's answer has no branch to show, or null: a leftover GitButler branch is nobody's work. */
 function goneIn(answer: HostWorkspace): CheckoutGone | null {
