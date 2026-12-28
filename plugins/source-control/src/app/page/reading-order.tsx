@@ -25,7 +25,7 @@ import type { ReviewItem } from "../../core/items.ts";
 import { cx, plural } from "../format.ts";
 import type { Reading } from "./files-view.tsx";
 
-/** With fewer steps the column's own headings say it all. */
+/** With fewer steps the column's own headings say it all, and the order is not mounted. */
 export const FEWEST_STEPS = 3;
 
 /** How long the pointer rests on the lines before the list opens, and may leave it before it closes. */
@@ -189,7 +189,6 @@ export const ReadingOrder = memo(function ReadingOrder({
     )?.focus();
   };
   const { groups } = resolved;
-  if (groups.length < FEWEST_STEPS) return null;
 
   const at = groups.findIndex((group) => group.id === current);
   const hover = {

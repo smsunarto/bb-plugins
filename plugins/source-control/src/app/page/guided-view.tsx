@@ -1227,6 +1227,7 @@ export function GuidedView({
   );
 
   const hasFiles = Boolean(files?.length);
+  const hasOrder = hasFiles && resolved.groups.length >= FEWEST_STEPS;
   const showStatus = files?.length !== 0;
   // Until the guide's first read says whether there is a summary, nothing it would push down
   // is drawn: a description that arrives first would jump.
@@ -1240,7 +1241,7 @@ export function GuidedView({
     <ColumnContext.Provider value={column}>
       <div className="flex min-h-0 min-w-0 flex-1 flex-col" data-testid="sc-guided">
         <div className="@container/guide relative flex min-h-0 min-w-0 flex-1">
-          {hasFiles ? (
+          {hasOrder ? (
             <ReadingOrder
               resolved={resolved}
               viewed={viewed.set}
@@ -1279,10 +1280,7 @@ export function GuidedView({
             <div
               className={cx(
                 "flex min-w-0 flex-col gap-3 p-3 @lg/diff:p-4 @3xl/diff:px-6",
-                hasFiles &&
-                  !phone &&
-                  resolved.groups.length >= FEWEST_STEPS &&
-                  "pointer-coarse:ps-11",
+                hasOrder && !phone && "pointer-coarse:ps-11",
               )}
             >
               {resolved.summary ? <SummaryCard summary={resolved.summary} /> : null}

@@ -797,6 +797,21 @@ test("the reading order opens under a resting pointer without taking focus, and 
   expect(slot.getByTestId("sc-reading-order-list")).toBeTruthy();
 });
 
+test("a list left open does not come back by itself when a shorter guide grows again", async () => {
+  const state = threeSteps();
+  const long = state.guide;
+  const slot = render(state);
+  fireEvent.click(await slot.findByTestId("sc-reading-order"));
+  await slot.findByTestId("sc-reading-order-list");
+  state.guide = doneGuide(HEAD);
+  await slot.experimental_invalidateRpc([guideTag(KEY)]);
+  await waitFor(() => expect(slot.queryByTestId("sc-reading-order")).toBeNull());
+  state.guide = long;
+  await slot.experimental_invalidateRpc([guideTag(KEY)]);
+  await slot.findByTestId("sc-reading-order");
+  expect(slot.queryByTestId("sc-reading-order-list")).toBeNull();
+});
+
 test("with fewer than three steps there is no reading order to float; every file is in Jump to", async () => {
   const slot = render(server());
   expect(await slot.findByTestId("sc-guided-cards")).toBeTruthy();

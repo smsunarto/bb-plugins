@@ -41,6 +41,8 @@ type World = {
   unseen?: number[];
   /** Holds a pull request read open until it resolves. */
   hold?: Promise<void>;
+  /** Holds an inbox read open until it resolves. */
+  holdInbox?: Promise<void>;
   /** How GitHub answers an inbox read in place of the rows. */
   inboxFails?: Partial<RunResult>;
   rateLimit?: { remaining: number; resetAt: string };
@@ -118,6 +120,7 @@ function github(world: World): Exec {
     };
     if (query.includes("mine: search")) {
       count("inbox");
+      await world.holdInbox;
       if (world.inboxFails) return { code: 1, stdout: "", stderr: "", ...world.inboxFails };
       const open = (list: Pr[]) => ({
         nodes: list.filter((each) => each.state !== "MERGED").map(nodeOf),
@@ -220,7 +223,7 @@ async function start(world: World) {
       }
       if (method === "forgeAccounts")
         return { ok: true, value: { accounts: world.hosts[hostId]!.accounts ?? [] } };
-      if (method === "forgeCall" && (input as { op?: string }).op !== "pr.read")
+      if (method === "forgeReview")
         return { ok: true, value: { kind: "inbox", entries: [], pausedUntil: null } };
       if (method !== "workspace") throw new Error(`unexpected ${method}`);
       const { path, unwatched } = input as { path: string; unwatched?: true };
@@ -494,34 +497,122 @@ test("a paused account answers no other read until its reset", async () => {
   expect(times(world, "pr")).toEqual([]);
 });
 
-test("Retry reads the account from GitHub at once and keeps its back-off; a rate limit still holds", async () => {
-  const world = makeWorld({ inboxFails: { stderr: "error connecting to api.github.com" } });
-  const { startServices, behavior, inbox } = await start(world);
-  startServices();
+const NO_NETWORK = { stderr: "error connecting to api.github.com" };
+const REFUSED = { stderr: "gh: API rate limit exceeded for user ID 1. (HTTP 403)" };
+
+/** Presses Retry on the account and waits it out; how often GitHub was asked for its inbox. */
+const retryIn = async (world: World, { behavior }: Awaited<ReturnType<typeof start>>) => {
+  world.calls = [];
+  const done = behavior().callRpc("retryAccount", { login: "mira" });
+  await advance(SECOND);
+  await done;
+  return times(world, "inbox").length;
+};
+
+test("Retry reads the account from GitHub at once, every few seconds at most, and keeps its back-off", async () => {
+  const world = makeWorld({ inboxFails: NO_NETWORK });
+  const plugin = await start(world);
+  plugin.startServices();
   await advance(16 * MINUTE);
-  const retry = async () => {
-    world.calls = [];
-    const done = behavior().callRpc("retryAccount", { login: "mira" });
-    await advance(SECOND);
-    await done;
-    return times(world, "inbox").length;
-  };
-  expect(await retry()).toBe(1);
-  expect(await retry()).toBe(1);
+  expect(await retryIn(world, plugin)).toBe(1);
+  expect(await retryIn(world, plugin)).toBe(0);
+  await advance(5 * SECOND);
+  expect(await retryIn(world, plugin)).toBe(1);
   // Four failures in a row wait 16 minutes, however often Retry was pressed.
   world.calls = [];
   await advance(15 * MINUTE);
   expect(times(world, "inbox")).toEqual([]);
   await advance(2 * MINUTE);
   expect(times(world, "inbox")).toHaveLength(1);
-  world.inboxFails = { stderr: "gh: API rate limit exceeded for user ID 1. (HTTP 403)" };
-  expect(await retry()).toBe(1);
-  // Refused a moment ago: GitHub is left alone.
-  expect(await retry()).toBe(0);
   delete world.inboxFails;
+  expect(await retryIn(world, plugin)).toBe(1);
+  expect((await plugin.inbox()).problem).toBeNull();
+});
+
+test("a Retry given up on mid-read leaves the growing wait as it was", async () => {
+  const world = makeWorld({ inboxFails: NO_NETWORK });
+  const { startServices, behavior } = await start(world);
+  startServices();
+  await advance(16 * MINUTE);
+  let release = () => {};
+  world.holdInbox = new Promise((resolve) => (release = resolve));
+  world.calls = [];
+  const leaving = new AbortController();
+  const done = behavior().callRpc("retryAccount", { login: "mira" }, { signal: leaving.signal });
+  await advance(SECOND);
+  leaving.abort();
+  await done;
+  await advance(SECOND);
+  release();
+  await advance(15 * MINUTE);
+  expect(times(world, "inbox")).toHaveLength(1);
+});
+
+test("a Retry pressed during the background read joins it, and its failure still lengthens the wait", async () => {
+  const world = makeWorld({ inboxFails: NO_NETWORK });
+  const { startServices, behavior } = await start(world);
+  startServices();
+  // Read at 0, 2, 6 and 14 minutes; the next is due at 30.
+  await advance(16 * MINUTE);
+  let release = () => {};
+  world.holdInbox = new Promise((resolve) => (release = resolve));
+  world.calls = [];
+  while (times(world, "inbox").length === 0) await advance(SECOND);
+  const done = behavior().callRpc("retryAccount", { login: "mira" });
+  await advance(SECOND);
+  release();
+  await advance(SECOND);
+  await done;
+  await advance(29 * MINUTE);
+  expect(times(world, "inbox")).toHaveLength(1);
+  await advance(2 * MINUTE);
+  expect(times(world, "inbox")).toHaveLength(2);
+});
+
+test("Retry asks GitHub nothing while a rate limit holds, also right after a reload", async () => {
+  const world = makeWorld({ inboxFails: REFUSED });
+  const plugin = await start(world);
+  plugin.startServices();
+  await advance(2 * MINUTE);
+  expect(await retryIn(world, plugin)).toBe(0);
+  await plugin.reload();
+  expect(await retryIn(world, plugin)).toBe(0);
+  delete world.inboxFails;
+  await advance(4 * MINUTE);
+  expect(await retryIn(world, plugin)).toBe(0);
   await advance(MINUTE);
-  expect(await retry()).toBe(1);
-  expect((await inbox()).problem).toBeNull();
+  expect((await plugin.inbox()).problem).toBeNull();
+});
+
+test("Retry leaves an account with little of its hourly limit left alone until the reset", async () => {
+  const world = makeWorld({ rateLimit: { remaining: 200, resetAt: "2026-12-27T12:40:00Z" } });
+  const plugin = await start(world);
+  plugin.startServices();
+  await advance(MINUTE);
+  expect(await retryIn(world, plugin)).toBe(0);
+  // Not a problem of the account's either: its rows are as good as they were.
+  expect((await plugin.inbox()).problem).toBeNull();
+  await advance(37 * MINUTE);
+  expect(times(world, "inbox")).toEqual([]);
+  await advance(2 * MINUTE);
+  expect(times(world, "inbox")).toHaveLength(1);
+});
+
+test("Retry finds a machine that came back a moment ago", async () => {
+  const world = makeWorld({
+    accounts: [],
+    hosts: { mac: { online: true, checkouts: ["/srv/work-1"], accounts: ["mira"] } },
+  });
+  const plugin = await start(world);
+  plugin.startServices();
+  await advance(3 * MINUTE);
+  world.hosts.mac!.online = false;
+  while ((await plugin.inbox()).problem === null) await advance(SECOND);
+  const before = (await plugin.inbox()).problem;
+  world.hosts.mac!.online = true;
+  await retryIn(world, plugin);
+  const after = await plugin.inbox();
+  expect([before, after.problem]).toEqual([{ kind: "host-offline", host: "mac" }, null]);
 });
 
 // ── One bad read holds up nothing else ─────────────────────────────────

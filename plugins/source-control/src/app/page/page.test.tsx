@@ -881,10 +881,14 @@ test("the queue groups by what needs the reader and folds the rest away", async 
 });
 
 test("the queue names repositories only when it holds more than one", async () => {
-  const red = { chips: [chip("failed")] };
-  const one = row("a", { title: "One", ...red });
-  const two = row("b", { title: "Two", ...red });
-  const other = { ...row("c", { title: "Three", ...red }), repo: "acme/api" };
+  // Newest first, whatever the clock does between two rows.
+  const red = (minute: number) => ({
+    chips: [chip("failed")],
+    updatedAt: `2026-12-01T00:0${minute}:00Z`,
+  });
+  const one = row("a", { title: "One", ...red(3) });
+  const two = row("b", { title: "Two", ...red(2) });
+  const other = { ...row("c", { title: "Three", ...red(1) }), repo: "acme/api" };
   const single = render({ inbox: () => ({ smsunarto: read([one, two]) }) });
   await waitFor(() => expect(queueKeys(single)).toHaveLength(2));
   expect(single.getAllByTestId("sc-queue-row").map((each) => each.textContent)).toEqual([

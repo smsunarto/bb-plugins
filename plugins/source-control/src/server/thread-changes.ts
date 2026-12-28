@@ -621,6 +621,7 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
     },
     branchChange: branchChange.bind(null, store),
     review,
+    connected: placements.connected,
     /** Probe forge sites again before the next read. */
     reprobe: deps.sites.reprobe,
     /** Explicit retry: probe forge sites again and check host connectivity fresh, then read. */

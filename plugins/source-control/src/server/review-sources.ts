@@ -115,35 +115,32 @@ export function createReviewSources(deps: {
   const logins = new Set<string>();
 
   /**
-   * Read one account's inbox now, keeping its last rows on failure. `offline`
+   * Read one account's inbox now, keeping its last rows on failure. One at a time per account. `offline`
    * names the account's host while bb has it disconnected: that is recorded
    * and nothing is asked. `entries` is null when there was no answer; `gone`
    * are the Changes listed before and no longer.
    */
   const readInbox = (login: string, offline: string | null) =>
-    deps.share(
-      `inbox:${login}`,
-      Effect.gen(function* () {
-        logins.add(login);
-        const before = store.inbox(login).read;
-        const put = (next: SourceRows) => {
-          if (store.setInbox(login, next)) deps.invalidate([accountTag(login)]);
-        };
-        const refused = (problem: Problem) => {
-          put({ read: before, problem });
-          return { entries: null, gone: [], problem, pausedUntil: null };
-        };
-        if (offline !== null) return refused({ kind: "host-offline", host: offline });
-        const answer = yield* deps.sites.inbox(login, store.checkouts()).pipe(Effect.result);
-        if (answer._tag === "Failure") return refused(answer.failure.problem);
-        const { entries, pausedUntil } = answer.success;
-        const rows = entries.map(inboxRow);
-        put({ read: { rows, at: deps.now() }, problem: null });
-        const listed = new Set(rows.map((row) => row.key));
-        const gone = (before?.rows ?? []).flatMap((row) => (listed.has(row.key) ? [] : [row.key]));
-        return { entries, gone, problem: null, pausedUntil };
-      }),
-    );
+    Effect.gen(function* () {
+      logins.add(login);
+      const before = store.inbox(login).read;
+      const put = (next: SourceRows) => {
+        if (store.setInbox(login, next)) deps.invalidate([accountTag(login)]);
+      };
+      const refused = (problem: Problem) => {
+        put({ read: before, problem });
+        return { entries: null, gone: [], problem, pausedUntil: null };
+      };
+      if (offline !== null) return refused({ kind: "host-offline", host: offline });
+      const answer = yield* deps.sites.inbox(login, store.checkouts()).pipe(Effect.result);
+      if (answer._tag === "Failure") return refused(answer.failure.problem);
+      const { entries, pausedUntil } = answer.success;
+      const rows = entries.map(inboxRow);
+      put({ read: { rows, at: deps.now() }, problem: null });
+      const listed = new Set(rows.map((row) => row.key));
+      const gone = (before?.rows ?? []).flatMap((row) => (listed.has(row.key) ? [] : [row.key]));
+      return { entries, gone, problem: null, pausedUntil };
+    });
 
   /** Ask which accounts are signed in where it was not asked lately, and tell the page when that moved. */
   const probe = Effect.suspend(() =>

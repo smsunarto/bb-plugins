@@ -34,8 +34,27 @@ import { createStackSummary } from "./stack-summary.ts";
 import type { Store } from "./store.ts";
 import type { WorktreeHost } from "./worktree-host.ts";
 
-/** Try again reads a Change at most this often. */
+/** Try again reads a Change or an account at most this often. */
 export const RETRY_MS = 5_000;
+
+/**
+ * Runs `work` for a Retry, at most once per `key` every RETRY_MS however often
+ * it is pressed. bb is asked anew which machines are connected, so one that
+ * just came back is not passed over.
+ */
+function createAgain(deps: { store: Store; local: LocalReads; now: () => number }) {
+  /** When each Change or account was last tried again from the page. */
+  const retried = new Map<string, number>();
+  return (key: string, work: Effect.Effect<void>) =>
+    Effect.suspend(() => {
+      const now = deps.now();
+      for (const [each, at] of retried) if (now - at >= RETRY_MS) retried.delete(each);
+      if (retried.has(key)) return Effect.void;
+      retried.set(key, now);
+      for (const hostId of deps.store.hostIds()) deps.local.invalidateHost?.(hostId);
+      return work;
+    });
+}
 
 export function createReview(deps: {
   bb: BbPluginApi;
@@ -83,8 +102,11 @@ export function createReview(deps: {
     readForge: change.readForge,
     share: deps.share,
   });
+  const again = createAgain(deps);
   const fresh = createKeepFresh({
     store: deps.store,
+    share: deps.share,
+    again,
     now: deps.now,
     accounts: sources.accounts,
     connected: deps.local.connected,
@@ -204,8 +226,6 @@ export function createReview(deps: {
     ];
     if (tags.length > 0) deps.invalidate(tags);
   };
-  /** When each Change was last tried again from the page. */
-  const retried = new Map<ChangeKey, number>();
   return {
     items,
     /** The pull request text's GitHub images, for the `/pr-image` route. */
@@ -237,18 +257,9 @@ export function createReview(deps: {
      * request. Failures keep the stored read.
      */
     refresh,
-    /**
-     * Try again from the page: `refresh`, at most once per Change every
-     * RETRY_MS however often it is pressed.
-     */
+    /** Try again from the page. */
     retry: (key: ChangeKey) =>
-      Effect.suspend(() => {
-        const now = deps.now();
-        for (const [each, at] of retried) if (now - at >= RETRY_MS) retried.delete(each);
-        if (retried.has(key)) return Effect.void;
-        retried.set(key, now);
-        return refresh(key).pipe(Effect.andThen(Effect.sync(() => items.settleAgain(key))));
-      }),
+      again(key, refresh(key).pipe(Effect.andThen(Effect.sync(() => items.settleAgain(key))))),
     /**
      * While the Change is open. A path Change reads its checkout, as no
      * listed checkout's watch covers it, and is told when another reader

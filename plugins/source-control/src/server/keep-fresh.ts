@@ -12,8 +12,10 @@
  */
 import { Effect, FiberMap } from "effect";
 import type { Placement, Problem } from "../core/change.ts";
+import { accountTag } from "../core/ids.ts";
 import { pauseEnd } from "../core/watch.ts";
 import { checkoutId } from "./placement.ts";
+import type { Share } from "./shared.ts";
 import type { Store } from "./store.ts";
 
 /** How often an account's inbox is read with no page open… */
@@ -59,19 +61,29 @@ function backoff(problem: Problem, failures: number): number {
   return Math.min(first * 2 ** (failures - 1), INBOX_BACKOFF_MAX_MS);
 }
 
-/** The attempt as its outcome leaves it. */
-function settled(at: number, before: number, { problem, pausedUntil }: InboxOutcome): Attempt {
-  const notBefore = pauseEnd(pausedUntil, at) ?? 0;
+/** The attempt as its outcome leaves it. A `retry` that fails leaves the wait as long as it was. */
+function settled(
+  at: number,
+  before: number,
+  { problem, pausedUntil }: InboxOutcome,
+  retry = false,
+): Attempt {
+  // A refusal holds off a Retry too, for as long as an open page waits after it.
+  const refused = problem?.kind === "rate-limited" ? at + INBOX_BACKOFF_MS : 0;
+  const notBefore = Math.max(pauseEnd(pausedUntil, at) ?? 0, refused);
   if (!problem) return { at, idle: INBOX_IDLE_MS, open: INBOX_OPEN_MS, failures: 0, notBefore };
   if (problem.kind === "host-offline")
     return { at, idle: OFFLINE_MS, open: OFFLINE_MS, failures: before, notBefore };
-  const failures = before + 1;
+  const failures = Math.max(1, before + Number(!retry));
   const idle = backoff(problem, failures);
   return { at, idle, open: Math.min(idle, INBOX_BACKOFF_MS), failures, notBefore };
 }
 
 export function createKeepFresh(deps: {
   store: Store;
+  share: Share;
+  /** Runs a Retry's work, unless `key` was tried again a moment ago. */
+  again: (key: string, work: Effect.Effect<void>) => Effect.Effect<void>;
   now: () => number;
   /** The accounts known to be signed in, one entry per login. */
   accounts: () => readonly Account[];
@@ -92,7 +104,7 @@ export function createKeepFresh(deps: {
   let pages = 0;
   /** When the page now open was opened; null with none open. */
   let openedAt: number | null = null;
-  let startedAt = 0;
+  let startedAt = now();
 
   /** When a source is due: its idle wait after its last read, or sooner while a page is open. */
   const dueAt = ({ at, idle, open, notBefore }: Omit<Attempt, "failures">): number => {
@@ -154,25 +166,29 @@ export function createKeepFresh(deps: {
     yield* logged("Asking which GitHub accounts are signed in", deps.probe);
   });
 
-  /** Reads the account now. A `retry` that fails leaves the wait as long as it was. */
+  /** Reads the account now, the loop and a Retry sharing one read; a Retry waits out a rate limit. */
   const readAccount = ({ login, hostId, site }: Account, retry = false) =>
-    Effect.gen(function* () {
-      const at = now();
-      const before = Math.max(0, inboxAttempt(login).failures - Number(retry));
-      // Counted before the read, so one that dies is not tried again at once.
-      inboxes.set(login, settled(at, before, { problem: null, pausedUntil: null }));
-      const offline = hostId !== null && !(yield* deps.connected(hostId)) ? site : null;
-      yield* logged(
-        `Reading ${login}'s pull requests`,
-        deps
-          .readInbox(login, offline)
-          .pipe(
-            Effect.tap((outcome) =>
-              Effect.sync(() => inboxes.set(login, settled(at, before, outcome))),
+    deps.share(
+      `inbox:${login}`,
+      Effect.gen(function* () {
+        const at = now();
+        const known = inboxAttempt(login);
+        if (retry && known.notBefore > at) return;
+        // Counted before the read, so one that dies is not tried again at once.
+        inboxes.set(login, { ...known, at });
+        const offline = hostId !== null && !(yield* deps.connected(hostId)) ? site : null;
+        yield* logged(
+          `Reading ${login}'s pull requests`,
+          deps
+            .readInbox(login, offline)
+            .pipe(
+              Effect.tap((outcome) =>
+                Effect.sync(() => inboxes.set(login, settled(at, known.failures, outcome, retry))),
+              ),
             ),
-          ),
-      );
-    });
+        );
+      }),
+    );
 
   const accountLoop = loop<Account>({
     before: probeWhenDue,
@@ -257,10 +273,13 @@ export function createKeepFresh(deps: {
     pageOpen: () => openedAt !== null,
     /** The list's Retry on an account: its next read now, whatever its back-off; a rate limit still holds. */
     retryAccount: (login: string) =>
-      Effect.suspend(() => {
-        const account = deps.accounts().find((each) => each.login === login);
-        return account ? readAccount(account, true) : Effect.void;
-      }),
+      deps.again(
+        accountTag(login),
+        Effect.suspend(() => {
+          const account = deps.accounts().find((each) => each.login === login);
+          return account ? readAccount(account, true) : Effect.void;
+        }),
+      ),
     /**
      * A thread's turn ended, which is when most checkouts change: read the
      * one it works in, placing the thread first when bb has not yet.

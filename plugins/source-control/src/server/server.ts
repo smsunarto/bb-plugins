@@ -788,7 +788,8 @@ export function createSourceControl(deps: SourceControlDeps) {
       serverExec: deps.serverExec,
       now: deps.now,
       host: forgeCalls(host),
-      connected: placements.connected,
+      // The checkouts' own lookup, so a Retry that asks again asks for both.
+      connected: (hostId, options) => changes.connected(hostId, options),
     });
     const changes: Changes = createThreadChanges({
       bb,
