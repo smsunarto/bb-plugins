@@ -8,19 +8,20 @@
 
 import type { PluginSidebarThread } from "@get-bb/plugin-sdk";
 
+const RUNNING_RUNTIME_STATUSES = new Set<PluginSidebarThread["runtimeStatus"]>([
+  "active",
+  "provisioning",
+  "starting",
+  "stopping",
+]);
+
 /** A command can outlive its turn indefinitely, for example a preview server. */
 export function isThreadWorking(thread: PluginSidebarThread): boolean {
-  const { activity, indicator, status, runtimeStatus, queuedWork } = thread;
+  const { activity, indicator, runtimeStatus } = thread;
   if (activity.workflows > 0 || activity.backgroundAgents > 0 || activity.planMode > 0) return true;
-  if (indicator === "runtime") return true;
-  if (activity.backgroundCommands === 0) return indicator === "working-draft";
-
-  // BB can report working-draft for a draft plus just a command. Check the turn itself.
-  return (
-    (status !== "idle" && status !== "error") ||
-    (runtimeStatus !== "idle" && runtimeStatus !== "error") ||
-    queuedWork === "waiting"
-  );
+  if (indicator === "runtime" || RUNNING_RUNTIME_STATUSES.has(runtimeStatus)) return true;
+  // BB also reports working-draft for a draft plus just a background command.
+  return activity.backgroundCommands === 0 && indicator === "working-draft";
 }
 
 /** A snoozed thread. A thread with no row is not snoozed. */

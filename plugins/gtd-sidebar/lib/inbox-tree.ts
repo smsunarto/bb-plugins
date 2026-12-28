@@ -1,6 +1,7 @@
 import type { PluginSidebarThread } from "@get-bb/plugin-sdk";
 import { activeSectionFor, effectiveParentThreadId } from "./inbox.ts";
 import { isLongLivedThread } from "./long-lived.ts";
+import { isThreadWorking } from "./lifecycle.ts";
 
 export type InboxLifecycle = "active" | "snoozed" | "settled";
 export type InboxShelf =
@@ -52,8 +53,10 @@ function statusPriority(thread: PluginSidebarThread): number {
   if (thread.indicator === "unread-error") return 4;
   // A command left running should never mask a working family member.
   if (
-    (thread.indicator === "background-command" || thread.indicator === "working-draft") &&
-    activeSectionFor(thread) === "next-action"
+    (thread.indicator === "background-command" ||
+      thread.indicator === "working-draft" ||
+      thread.indicator === "draft") &&
+    !isThreadWorking(thread)
   )
     return 1;
   if (

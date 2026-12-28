@@ -29,11 +29,20 @@ describe("active sections", () => {
       "next-action",
     );
     assert.equal(activeSectionFor({ ...idle, indicator: "working-draft" }), "next-action");
-    assert.equal(
-      activeSectionFor({ ...idle, runtimeStatus: "active", indicator: "working-draft" }),
-      "waiting",
-    );
-    assert.equal(activeSectionFor({ ...idle, queuedWork: "waiting" }), "waiting");
+    for (const runtimeStatus of ["active", "starting", "provisioning", "stopping"] as const) {
+      assert.equal(
+        activeSectionFor({ ...idle, runtimeStatus, indicator: "working-draft" }),
+        "waiting",
+      );
+    }
+    for (const state of [
+      { queuedWork: "waiting" },
+      { status: "pending", runtimeStatus: "pending" },
+      { status: "active", runtimeStatus: "waiting-for-host" },
+    ] as const) {
+      assert.equal(activeSectionFor(thread(state)), "next-action");
+      assert.equal(activeSectionFor({ ...idle, ...state }), "next-action");
+    }
     for (const other of [{ backgroundAgents: 1 }, { workflows: 1 }, { planMode: 1 }]) {
       assert.equal(activeSectionFor({ ...idle, activity: { ...activity, ...other } }), "waiting");
     }
@@ -345,10 +354,9 @@ describe("inbox families", () => {
     const [family] = buildInboxTree([root, child], active);
     assert.equal(family?.shelf, "waiting");
     assert.equal(family?.statusThread, child);
-    assert.equal(
-      buildInboxTree([root, { ...child, indicator: "none" }], active)[0]?.shelf,
-      "nextAction",
-    );
+    const [finished] = buildInboxTree([root, { ...child, indicator: "draft" }], active);
+    assert.equal(finished?.shelf, "nextAction");
+    assert.equal(finished?.statusThread, root);
   });
 
   it("moves a quiet family into waiting while any subthread is working", () => {
