@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { installDom } from "@bb-plugins/testing";
-import { mountUnanswered } from "@bb-plugins/testing/unanswered";
+import { failedRead, mountUnanswered } from "@bb-plugins/testing/unanswered";
 import { makeThreadResponse } from "@get-bb/plugin-sdk/testing";
 import type { PluginBrowserBbSdk } from "@get-bb/plugin-sdk/app";
 import type { CloudSessionView } from "../shared/devin.ts";
@@ -501,4 +501,17 @@ test("coming back after a press waits for the new answer instead of showing the 
   await act(async () => answer({ armed: true, expiresInMs: 60_000 }));
   const button = await back.findByRole("button", { name: "Cloud" });
   expect(button.getAttribute("aria-pressed")).toBe("true");
+});
+
+test("Retry on the unknown switch takes its error down while it asks again", async () => {
+  const { read, retry } = failedRead();
+  const slot = renderSlot(
+    await cloudToggleBanner(),
+    {},
+    { pluginId: "devin", composer: NEW_DEVIN_THREAD, rpc: { ...TOGGLE_RPC, cloudIntent: read } },
+  );
+  await retry(slot.container);
+  expect(
+    slot.container.querySelector('[data-devin-cloud-unknown][aria-busy="true"]'),
+  ).not.toBeNull();
 });

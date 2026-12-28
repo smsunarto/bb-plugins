@@ -128,6 +128,11 @@ const CLOUD_ROW = "mb-2 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1";
 const CLOUD_PILL =
   "h-6 gap-1 rounded-full px-2 text-xs max-md:h-11 pointer-coarse:h-11 max-md:px-3 pointer-coarse:px-3";
 
+const PRESS_FAILURE = {
+  arm: "Couldn't turn on Devin Cloud. The next thread will run locally.",
+  disarm: "Couldn't turn off Devin Cloud. The next new Devin thread may still run in Cloud.",
+};
+
 /** The switch's place while nobody knows whether it is on: its outline, with no state and no
  *  press. No shimmer, as the row sits in the prompt stack. */
 function UnknownCloudToggle({ failed, onRetry }: { failed: boolean; onRetry: () => void }) {
@@ -152,7 +157,7 @@ function UnknownCloudToggle({ failed, onRetry }: { failed: boolean; onRetry: () 
             Couldn't check whether Devin Cloud is on.
           </span>
           <Button
-            className="shrink-0 max-md:min-h-11 pointer-coarse:min-h-11"
+            className="shrink-0 max-md:min-h-11 max-md:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
             onClick={onRetry}
             size="xs"
             variant="link"
@@ -276,10 +281,12 @@ function CloudSwitch() {
         </Tooltip>
       </TooltipProvider>
       {failed !== null ? (
-        <span className="min-w-0 text-xs text-destructive" role="alert">
-          {failed === "arm"
-            ? "Couldn't turn on Devin Cloud. The next thread will run locally."
-            : "Couldn't turn off Devin Cloud. The next new Devin thread may still run in Cloud."}
+        <span
+          className="min-w-0 truncate text-xs text-destructive"
+          role="alert"
+          title={PRESS_FAILURE[failed]}
+        >
+          {PRESS_FAILURE[failed]}
         </span>
       ) : pressed ? (
         <span
