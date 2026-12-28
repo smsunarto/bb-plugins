@@ -20,6 +20,7 @@ import {
   expectCliRefused,
   firstResult,
   gateAutomations,
+  giveOwnProject,
   newCaptain,
   pendingInteraction,
   seedCrewRole,
@@ -27,7 +28,6 @@ import {
   sleep,
   wireRoutineRun,
   type CaptainHost,
-  giveOwnProject,
 } from "../../test/test-host.ts";
 
 type Items = { items: Record<string, unknown>[] };
