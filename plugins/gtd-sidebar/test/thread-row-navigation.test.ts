@@ -4611,6 +4611,7 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
           captain("read"),
           captain("unread", true),
           captain("open"),
+          captain("grouped"),
           thread("task", { projectId: "one" }),
           thread("other", { projectId: "two" }),
         ];
@@ -4621,9 +4622,23 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
           "",
           {
             rpc: {
-              captains: async () => ({ ids: ["shown", ...hidden] }),
+              captains: async () => ({ ids: ["shown", "grouped", ...hidden] }),
               hiddenCaptains: async () => ({ ids: hidden }),
-              needsYou: async () => ({ shown: 0, read: 0, unread: 0, open: 0 }),
+              needsYou: async () => ({ shown: 0, grouped: 0, read: 0, unread: 0, open: 0 }),
+              // A custom group's Captain draws under a header too, but nobody hid it.
+              listGroups: async () => ({
+                groups: [
+                  {
+                    id: "g",
+                    name: "Mine",
+                    icon: "Folder",
+                    threadIds: ["grouped"],
+                    collapsed: false,
+                    createdAt: 0,
+                    updatedAt: 0,
+                  },
+                ],
+              }),
             } as never,
           },
         );
@@ -4639,7 +4654,8 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
             .parentElement!.querySelector(".gtd-thread-title")!
             .classList.contains("text-subtle-foreground");
         assert.equal(dimmed("read"), true);
-        for (const id of ["shown", "unread", "open"]) assert.equal(dimmed(id), false, id);
+        for (const id of ["shown", "unread", "open", "grouped"])
+          assert.equal(dimmed(id), false, id);
         view.setGrouping(false);
         assert.equal(dimmed("read"), true);
         assert.equal(dimmed("shown"), false);

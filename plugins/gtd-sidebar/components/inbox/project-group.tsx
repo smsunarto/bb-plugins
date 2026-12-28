@@ -28,6 +28,7 @@ import { cn } from "@bb-plugins/ui/utils";
 import { haptic } from "@bb-plugins/ui/lib/native-shell";
 import { useIosLongPress } from "../../hooks/use-ios-long-press";
 import { FadingText } from "./thread-details";
+import { ShelvedRows } from "./thread-row-frame";
 import { MenuSurface, openMenuFromKeyboard } from "./menu-surface";
 import { useNestProjectHeader } from "../../hooks/use-nest-drag";
 import { DRAG_KIND } from "../../lib/sidebar-drag";
@@ -191,7 +192,9 @@ export function ShelvedGroup({
         </button>
       </div>
       <SlidingDisclosure id={panelId} open={expanded}>
-        <ul className="gtd-project-group-rows flex flex-col">{children}</ul>
+        <ul className="gtd-project-group-rows flex flex-col">
+          <ShelvedRows value={true}>{children}</ShelvedRows>
+        </ul>
       </SlidingDisclosure>
     </div>
   );

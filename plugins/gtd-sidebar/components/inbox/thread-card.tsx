@@ -33,7 +33,7 @@ import { useNestRow, type SidebarDragApi } from "../../hooks/use-nest-drag";
 import type { DragBatchActionKind } from "../../lib/drag-batch-action";
 import { isLongLivedThread } from "../../lib/long-lived";
 import {
-  FamilyColumns,
+  ShelvedRows,
   ThreadRowFrame,
   threadRowBaseClass,
   useThreadRowState,
@@ -341,7 +341,7 @@ function ThreadTitle({
   // parent. An unread title is a step brighter as well as heavier, so unread
   // and read differ by more than a weight.
   // The user hid a shelved Captain, so its family's read titles step back again.
-  const isShelved = useContext(FamilyColumns).endsWith("shelved");
+  const isShelved = useContext(ShelvedRows);
   // The editor takes the title's own classes, so a rename keeps its size,
   // weight and tone in every row state.
   const typography = cn(
