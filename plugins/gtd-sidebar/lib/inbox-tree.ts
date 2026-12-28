@@ -1,5 +1,6 @@
 import type { PluginSidebarThread } from "@get-bb/plugin-sdk";
 import { activeSectionFor, effectiveParentThreadId } from "./inbox.ts";
+import { lineageOf, type LineageLookup } from "./lineage.ts";
 import { isLongLivedThread } from "./long-lived.ts";
 import { isThreadWorking } from "./lifecycle.ts";
 
@@ -127,6 +128,12 @@ export interface InboxSort {
   captainIds?: ReadonlySet<string>;
   /** Thread ids the user shelved on Automation (`bb gtd-sidebar shelve`). */
   automationIds?: ReadonlySet<string>;
+  /**
+   * Threads the list does not draw, so a settled thread can nest under an
+   * ancestor beyond a parent that is off the shelf. Omitted, only the listed
+   * threads are known.
+   */
+  lineage?: LineageLookup;
 }
 
 interface ResolvedSort {
@@ -198,18 +205,25 @@ function cycleRoot(parents: ReadonlyMap<string, string>, start: string): string 
 
 /**
  * Each node's displayed parent. A child shows under its parent only when both
- * share a lifecycle; the threads themselves stay linked in bb. A Captain
- * thread is always a root on the Captains shelf, never buried under another
- * thread.
+ * share a lifecycle; the threads themselves stay linked in bb. A settled child
+ * whose parent is off the Settled shelf shows under its nearest ancestor on
+ * it. A Captain thread is always a root on the Captains shelf, never buried
+ * under another thread.
  */
 function linkedParentIds(
   nodes: ReadonlyMap<string, InboxThreadNode>,
   captainIds: ReadonlySet<string>,
+  lineage: LineageLookup,
 ): Map<string, string> {
   const parents = new Map<string, string>();
   for (const node of nodes.values()) {
     if (node.lifecycle === "active" && captainIds.has(node.thread.id)) continue;
-    const parentId = effectiveParentThreadId(node.thread);
+    const parentId =
+      node.lifecycle === "settled"
+        ? lineageOf(node.thread, lineage).ancestors.find(
+            ({ id }) => nodes.get(id)?.lifecycle === "settled",
+          )?.id
+        : effectiveParentThreadId(node.thread);
     if (
       parentId &&
       parentId !== node.thread.id &&
@@ -257,6 +271,9 @@ function aggregateFamilies(roots: readonly InboxThreadNode[]): void {
       if (!isLongLivedThread(node.thread)) node.hasUnread ||= child.hasUnread;
       if (statusPriority(child.statusThread) > statusPriority(node.statusThread))
         node.statusThread = child.statusThread;
+      // A settled family sorts by the newest settle in it.
+      if (node.shelf === "settled")
+        node.shelfEnteredAt = Math.max(node.shelfEnteredAt, child.shelfEnteredAt);
     }
     // A pinned node's own key already decides the family — bb never lists a
     // thread under a pinned ancestor — so descendants only contribute when
@@ -270,6 +287,19 @@ function aggregateFamilies(roots: readonly InboxThreadNode[]): void {
 }
 
 /**
+ * The shelf a family started by SlopCop, or put on Automation by the user,
+ * keeps to while nobody has to act on it; null for the user's own work. Pass
+ * the family's root.
+ */
+export function unattendedShelf(
+  root: Pick<PluginSidebarThread, "id" | "originPluginId">,
+  automationIds: ReadonlySet<string>,
+): "automation" | "slopcop" | null {
+  if (automationIds.has(root.id)) return "automation";
+  return root.originPluginId === SLOPCOP_PLUGIN_ID ? "slopcop" : null;
+}
+
+/**
  * SlopCop's automated reviews and triages share one shelf, and the threads the
  * user shelved on Automation share another, apart from the user's own work,
  * whether they run or rest. Only the family's root decides: a SlopCop thread
@@ -278,11 +308,7 @@ function aggregateFamilies(roots: readonly InboxThreadNode[]): void {
  * it.
  */
 function rootShelf(node: InboxThreadNode, automationIds: ReadonlySet<string>): InboxShelf {
-  const shelf: InboxShelf | null = automationIds.has(node.thread.id)
-    ? "automation"
-    : node.thread.originPluginId === SLOPCOP_PLUGIN_ID
-      ? "slopcop"
-      : null;
+  const shelf = unattendedShelf(node.thread, automationIds);
   if (shelf === null) return node.shelf;
   if (node.shelf === "waiting") return shelf;
   return node.shelf === "nextAction" && statusPriority(node.statusThread) < 5 ? shelf : node.shelf;
@@ -372,7 +398,11 @@ export function buildInboxTree(
   const nodes = new Map(
     threads.map((thread) => [thread.id, createInboxNode(thread, lifecycleFor, resolved)]),
   );
-  const parents = linkedParentIds(nodes, resolved.captainIds);
+  const parents = linkedParentIds(
+    nodes,
+    resolved.captainIds,
+    sort.lineage ?? ((id) => nodes.get(id)?.thread),
+  );
   const roots: InboxThreadNode[] = [];
   for (const node of nodes.values()) {
     const parentId = parents.get(node.thread.id);
@@ -461,6 +491,11 @@ function indexTree(
       stack.push({ node: child, parentId: entry.node.thread.id });
   }
   return index;
+}
+
+/** The ids of every row drawn with children under it. */
+export function drawnFamilyIds(roots: readonly InboxThreadNode[]): string[] {
+  return [...indexTree(roots).values()].flatMap(({ parentId }) => parentId ?? []);
 }
 
 /**

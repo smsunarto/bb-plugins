@@ -1,12 +1,20 @@
 import { RailMenuContent, RailSubMenu } from "./rail-menu";
-import { Component, memo, useMemo, useId, useRef, type ReactNode } from "react";
+import {
+  Component,
+  memo,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
+} from "react";
 import {
   experimental_useSidebarNavigation as useNavigation,
-  experimental_useSidebarNavigationSplit as useSplit,
   experimental_SidebarNavigationIcon as NavigationIcon,
   experimental_useServers as useServers,
   useBbNavigate,
-  useSettings,
   type ExperimentalSidebarNavigationItem as Item,
   type ExperimentalSidebarNavigationActions as Actions,
   type ExperimentalSidebarNavigationProps,
@@ -18,6 +26,8 @@ import {
   DropdownMenuSeparator,
 } from "@bb-plugins/ui/dropdown-menu";
 import { TooltipProvider, Tooltip, TooltipTrigger, TooltipContent } from "@bb-plugins/ui/tooltip";
+import { useIsCompactViewport } from "@bb-plugins/ui/hooks/use-compact-viewport";
+import { Icon as BbIcon } from "@bb-plugins/ui/icon";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { Icon } from "../hugeicon";
 import { OverlayScrollbar } from "../inbox/overlay-scrollbar";
@@ -27,9 +37,28 @@ import {
   useHasSidebarActions,
 } from "../../lib/sidebar-actions-bridge";
 import { useCaptainAvailability } from "../../hooks/use-captain";
-import { defaults, onRail, SOURCE_CONTROL, useRailOptions, visibility } from "./rail-header";
-import { moreSummary, navigationLabel } from "./navigation-label";
+import { defaults, SOURCE_CONTROL, useRailOptions } from "./rail-header";
+import { activationTarget, NavMenuItem, useDestination } from "./nav-item";
+import { moreSummary } from "./navigation-label";
 
+function Tip({
+  label,
+  children,
+  onEscapeKeyDown,
+}: {
+  label: string;
+  children: ReactNode;
+  onEscapeKeyDown?: () => void;
+}) {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>{children}</TooltipTrigger>
+      <TooltipContent side="right" onEscapeKeyDown={onEscapeKeyDown}>
+        <span className="truncate">{label}</span>
+      </TooltipContent>
+    </Tooltip>
+  );
+}
 const Destination = memo(function Destination({
   item,
   actions,
@@ -39,35 +68,13 @@ const Destination = memo(function Destination({
   actions: Actions;
   active: boolean;
 }) {
-  const { splitProps } = useSplit(item.id);
-  const name = navigationLabel(item);
+  const props = useDestination(item, actions, active);
   return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <button
-          type="button"
-          {...splitProps}
-          className="gtd-tile"
-          data-sidebar-navigation-item={item.id}
-          aria-current={active ? "page" : undefined}
-          aria-label={name}
-          aria-keyshortcuts={item.shortcut?.ariaKeyShortcuts}
-          disabled={item.isDisabled}
-          aria-busy={item.isLoading || undefined}
-          onClick={(e) =>
-            actions.activate(item.id, { target: e.ctrlKey || e.metaKey ? "tab" : "current" })
-          }
-          onAuxClick={(e) => {
-            if (e.button === 1) actions.activate(item.id, { target: "tab" });
-          }}
-        >
-          <NavigationIcon icon={item.icon} className="size-3.5" />
-        </button>
-      </TooltipTrigger>
-      <TooltipContent side="right">
-        <span className="truncate">{name}</span>
-      </TooltipContent>
-    </Tooltip>
+    <Tip label={props["aria-label"]}>
+      <button {...props} className="gtd-tile">
+        <NavigationIcon icon={item.icon} className="size-3.5" />
+      </button>
+    </Tip>
   );
 });
 function ServerMenu() {
@@ -104,28 +111,83 @@ function ServerMenu() {
     </RailSubMenu>
   );
 }
+/**
+ * Right and Left move between a row and its pin; Up and Down go on from the
+ * pin's own row. Radix moves between the rows.
+ */
+function movePinFocus(event: KeyboardEvent<HTMLElement>) {
+  const { key, currentTarget, target } = event;
+  const [row, pin] = currentTarget.children as unknown as HTMLElement[];
+  if (target !== pin) {
+    if (key === "ArrowRight") pin!.focus();
+  } else if (key === " ") {
+    event.stopPropagation(); // Radix would add it to a typeahead.
+  } else if (key.startsWith("Arrow")) {
+    event.preventDefault();
+    const menu = currentTarget.closest(".gtd-rail-menu")!;
+    const rows = [...menu.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+    const at = rows.indexOf(row!);
+    const ahead =
+      key === "ArrowLeft"
+        ? [row!]
+        : key === "ArrowUp"
+          ? rows.slice(0, at).reverse()
+          : key === "ArrowDown"
+            ? rows.slice(at + 1)
+            : [];
+    ahead.find((next) => !next.hasAttribute("data-disabled"))?.focus();
+  }
+}
 const More = memo(function More({
   items,
+  hidden,
+  rail,
   actions,
   activeItemId,
   captain,
 }: {
   items: Item[];
+  hidden: Item[];
+  rail: ReturnType<typeof useRailOptions>;
   actions: Actions;
   activeItemId: string | null;
   captain: boolean;
 }) {
   const mounted = useHasSidebarActions();
   const navigate = useBbNavigate();
-  const { failure, options } = useRailOptions();
-  const title = failure ? "More · " + failure : moreSummary(items).title;
+  const { failure, options, pinned, togglePin, ready } = rail;
+  const title = failure ? "More · " + failure : moreSummary(hidden).title;
+  const [open, setOpen] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  // The compact sheet has no anchor to follow.
+  const anchored = !useIsCompactViewport();
+  const tiles = items.length - hidden.length;
+  const opened = useRef({ top: 0, tiles });
+  const [offset, setOffset] = useState(0);
+  // A pin moves this button by a tile. Hold the menu where it opened, so the
+  // next pin stays under the pointer.
+  useLayoutEffect(() => {
+    if (!open || !anchored || tiles === opened.current.tiles) return;
+    opened.current.tiles = tiles;
+    setOffset(opened.current.top - trigger.current!.getBoundingClientRect().top);
+  }, [open, anchored, tiles]);
   return (
-    <DropdownMenu>
+    <DropdownMenu
+      open={open}
+      onOpenChange={(next) => {
+        if (next && anchored) {
+          opened.current = { top: trigger.current!.getBoundingClientRect().top, tiles };
+          setOffset(0);
+        }
+        setOpen(next);
+      }}
+    >
       <DropdownMenuTrigger asChild>
         <button
+          ref={trigger}
           type="button"
           className="gtd-tile"
-          aria-current={items.some((i) => i.id === activeItemId) ? "page" : undefined}
+          aria-current={hidden.some((i) => i.id === activeItemId) ? "page" : undefined}
           title={title}
           aria-label={title}
         >
@@ -135,38 +197,42 @@ const More = memo(function More({
       <RailMenuContent
         side="right"
         align="start"
+        alignOffset={offset}
+        sticky="always"
         mobileTitle="More"
-        className="gtd-rail-menu min-w-52"
+        className="gtd-rail-menu"
       >
-        {items.map((item) => (
-          <DropdownMenuItem
-            key={item.id}
-            aria-label={navigationLabel(item)}
-            aria-current={item.id === activeItemId ? "page" : undefined}
-            aria-keyshortcuts={item.shortcut?.ariaKeyShortcuts}
-            textValue={item.label}
-            disabled={item.isDisabled}
-            aria-busy={item.isLoading || undefined}
-            onSelect={() => actions.activate(item.id, { target: "current" })}
-          >
-            <NavigationIcon icon={item.icon} className="size-3.5 shrink-0" />
-            <span className="max-w-52 truncate" title={navigationLabel(item)}>
-              {item.label}
-            </span>
-            {item.badge && (
-              <span
-                className="gtd-menu-dot size-1.5 shrink-0 rounded-full bg-primary"
-                data-tone={item.badge.tone}
-                aria-hidden
-              />
-            )}
-            {item.shortcut && (
-              <span className="ml-auto shrink-0 text-xs whitespace-nowrap">
-                {item.shortcut.label}
-              </span>
-            )}
-          </DropdownMenuItem>
-        ))}
+        {items.map((item) => {
+          const on = pinned(item.id);
+          return (
+            <div key={item.id} role="none" className="gtd-rail-row" onKeyDown={movePinFocus}>
+              <NavMenuItem
+                item={item}
+                aria-current={item.id === activeItemId ? "page" : undefined}
+                onSelect={() => actions.activate(item.id, { target: "current" })}
+              >
+                {item.shortcut && <span className="gtd-menu-shortcut">{item.shortcut.label}</span>}
+              </NavMenuItem>
+              <Tip
+                label={on ? "Unpin from rail" : "Pin to rail"}
+                // The tooltip takes Escape first, so it closes the menu too.
+                onEscapeKeyDown={() => setOpen(false)}
+              >
+                <button
+                  type="button"
+                  role="menuitemcheckbox"
+                  aria-checked={on}
+                  aria-label={"Pin " + item.label + " to rail"}
+                  className="gtd-rail-pin"
+                  disabled={!ready}
+                  onClick={() => togglePin(item.id)}
+                >
+                  <BbIcon name="Pin" className="size-3.5" aria-hidden />
+                </button>
+              </Tip>
+            </div>
+          );
+        })}
         {captain && mounted && (
           <DropdownMenuItem onSelect={() => openNewCaptain()}>
             <Icon name="Anchor" className="size-3.5 shrink-0" aria-hidden />
@@ -183,6 +249,11 @@ const More = memo(function More({
         <DropdownMenuSeparator />
         {options}
         <ServerMenu />
+        {failure && (
+          <div role="alert" className="gtd-rail-failure">
+            {failure}
+          </div>
+        )}
       </RailMenuContent>
     </DropdownMenu>
   );
@@ -192,43 +263,38 @@ function Home({ actions, isHomeActive }: { actions: Actions; isHomeActive: boole
   const homeLabel = useId();
   const home = count ? "Threads · " + count + " Next Action" : "Threads";
   return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <button
-          type="button"
-          // Vimium locates Home by the same rail and label as bundled Navigation.
-          className="gtd-tile"
-          aria-label="Home"
-          aria-labelledby={homeLabel}
-          aria-current={isHomeActive ? "page" : undefined}
-          onClick={(e) => actions.goHome({ target: e.ctrlKey || e.metaKey ? "tab" : "current" })}
-        >
-          <span id={homeLabel} className="sr-only">
-            {home}
-          </span>
-          <Icon name="Home" className="size-3.5" />
-        </button>
-      </TooltipTrigger>
-      <TooltipContent side="right">{home}</TooltipContent>
-    </Tooltip>
+    <Tip label={home}>
+      <button
+        type="button"
+        // Vimium locates Home by the same rail and label as bundled Navigation.
+        className="gtd-tile"
+        aria-label="Home"
+        aria-labelledby={homeLabel}
+        aria-current={isHomeActive ? "page" : undefined}
+        onClick={(e) => actions.goHome({ target: activationTarget(e) })}
+      >
+        <span id={homeLabel} className="sr-only">
+          {home}
+        </span>
+        <Icon name="Home" className="size-3.5" />
+      </button>
+    </Tip>
   );
 }
 function Rail() {
   const { items, actions, activeItemId, isHomeActive } = useNavigation();
-  const { values } = useSettings();
+  const rail = useRailOptions();
+  const { pinned } = rail;
   const { available: captain, reserveSourceControl } = useCaptainAvailability();
-  const { shown, hidden } = useMemo(() => {
+  const { all, shown, hidden } = useMemo(() => {
+    const all = items.filter((item) => item.action.kind !== "new-thread");
     const shown: Item[] = [];
     const hidden: Item[] = [];
-    for (const item of items) {
-      if (item.action.kind === "new-thread") continue;
-      if (onRail(item, values?.railVisibility)) shown.push(item);
-      else hidden.push(item);
-    }
+    for (const item of all) (pinned(item.id) ? shown : hidden).push(item);
     const rank = (i: Item) => (defaults.includes(i.id) ? defaults.indexOf(i.id) : 1.5);
     shown.sort((a, b) => rank(a) - rank(b));
-    return { shown, hidden };
-  }, [items, values?.railVisibility]);
+    return { all, shown, hidden };
+  }, [items, pinned]);
   const ref = useRef<HTMLDivElement>(null);
   return (
     <TooltipProvider>
@@ -242,7 +308,7 @@ function Rail() {
             <div className="flex flex-col items-center gap-1 py-1 max-md:py-0">
               <Home actions={actions} isHomeActive={isHomeActive} />
               {reserveSourceControl &&
-                visibility(values?.railVisibility, SOURCE_CONTROL) === "Always show" &&
+                pinned(SOURCE_CONTROL) &&
                 !shown.some((item) => item.id === SOURCE_CONTROL) && (
                   <div aria-hidden="true" className="gtd-tile pointer-events-none">
                     <Skeleton className="size-3.5 motion-reduce:animate-none" />
@@ -252,7 +318,9 @@ function Rail() {
                 <Destination key={i.id} item={i} actions={actions} active={activeItemId === i.id} />
               ))}
               <More
-                items={hidden}
+                items={all}
+                hidden={hidden}
+                rail={rail}
                 actions={actions}
                 activeItemId={activeItemId}
                 captain={captain}

@@ -44,6 +44,8 @@ export type CrewMetadata = {
   baseBranch: string | null;
   /** Set on rate-limit fallback restarts so reconcile/fallback matches the restart thread. */
   restarts?: string;
+  /** The `crew_starts` row of the spawn that made this thread; absent on an adopted one. */
+  start?: string;
 };
 
 export type { ListedThread };
@@ -69,22 +71,33 @@ const crewMetadataSchema = z.object({
     .transform((v) => (typeof v === "number" && Number.isInteger(v) && v >= 1 ? v : null)),
   baseBranch: trimmedStr(null),
   restarts: trimmedStr(undefined),
+  start: trimmedStr(undefined),
 });
 
 /** Parse Captain's `pluginMetadata.crew` object, or null when absent or invalid. */
 export function parseCrewMetadata(meta: Record<string, unknown> | undefined): CrewMetadata | null {
   const parsed = crewMetadataSchema.safeParse(meta?.["crew"]);
   if (!parsed.success || parsed.data.role === null) return null;
-  const { restarts, role, ...rest } = parsed.data;
-  return { ...rest, role, ...(restarts === undefined ? {} : { restarts }) };
+  const { restarts, start, role, ...rest } = parsed.data;
+  return {
+    ...rest,
+    role,
+    ...(restarts === undefined ? {} : { restarts }),
+    ...(start === undefined ? {} : { start }),
+  };
 }
 
 /** Build the `pluginMetadata` payload written on crew spawn or adoption. */
 export const crewMetadataPayload = ({
   restarts,
+  start,
   ...rest
 }: CrewMetadata): { crew: CrewMetadata } => ({
-  crew: { ...rest, ...(restarts === undefined ? {} : { restarts }) },
+  crew: {
+    ...rest,
+    ...(restarts === undefined ? {} : { restarts }),
+    ...(start === undefined ? {} : { start }),
+  },
 });
 
 /** Run `read` at most once and share its promise with every caller. */
@@ -379,7 +392,13 @@ const OUTAGES: Partial<Record<string, string>> = {
   timeout: "it did not answer in time",
   unavailable: "the Tasks plugin did not answer",
   incompatible: "the Tasks plugin just restarted",
+  aborted: "the Tasks plugin cut the call off",
+  changed: "its data moved while bb read it",
 };
+
+/** Whether a Tasks failure passes on its own, so the same call later works. */
+export const isPassing = (error: TasksError): boolean =>
+  error.timedOut || (setupBlocker(error) === null && Object.hasOwn(OUTAGES, problem(error) ?? ""));
 
 const CHECK_PLUGINS =
   "if it goes on, check with bb plugin list that scott-tasks and linear-agent run, and that scott-tasks has backend linear";
@@ -393,6 +412,8 @@ function tasksFix(error: TasksError): string {
     case "invalid_state_map":
       return "fix the Linear team workflow states and retry";
     case undefined:
+      return "correct what it names, then retry";
+    case "unbound":
       return "check the repo's Linear team with bb captain repo list, and bind one with bb captain repo bind <project> --team <team>";
     default:
       return "retry shortly; bb linear status shows whether Linear answers";
@@ -510,11 +531,19 @@ export async function resolveTask(
     return fail("key and --issue do not match", "use the current identifier");
   if (task === null)
     return fail(`no task ${key}`, "bb captain repo list, then bb tasks list --project <team>");
-  if (!allowTransfer && !deps.store.ownsTask(captain.threadId, task.id)) {
-    const owner = deps.store.liveCaptains().find((c) => deps.store.ownsTask(c.threadId, task.id));
-    if (owner) return { blocker: ownerRoute(owner) };
-  }
-  return { task };
+  const elsewhere = allowTransfer ? null : ownedElsewhere(deps.store, captain.threadId, task.id);
+  return elsewhere ? { blocker: elsewhere } : { task };
+}
+
+/** The refusal to work on a task that another live Captain owns, else null. */
+export function ownedElsewhere(
+  store: Pick<CommandDeps["store"], "ownsTask" | "liveCaptains">,
+  captainId: string,
+  taskId: string,
+): Blocker | null {
+  if (store.ownsTask(captainId, taskId)) return null;
+  const owner = store.liveCaptains().find((c) => store.ownsTask(c.threadId, taskId));
+  return owner ? ownerRoute(owner) : null;
 }
 
 /** Validate `--rung`, `--role`, ladder bounds, and optional `--thread` adoption constraints. */

@@ -269,11 +269,11 @@ async function move(
   if (delivery.settings !== settings)
     throw new Error(`Finish the pending switch to ${delivery.settings} first`);
   if (!dry)
-    await deps.store.withMaintenance(source, () =>
+    await deps.store.withMaintenance(source, deps.now(), () =>
       release(deps, source, delivery.successor, delivery.message, name, target),
     );
   return {
-    blockers: deps.store.maintenanceBlockers(source),
+    blockers: deps.store.maintenanceBlockers(source, deps.now()),
     warnings: [],
     plan: [`Deliver continuation to ${delivery.successor}`],
     successor: delivery.successor,
@@ -316,7 +316,7 @@ async function transfer(
         : idleBlockers(thread, "source", queued)),
       ...unmovableQueueBlockers(source, rows),
       ...crewBlockers(crew),
-      ...store.maintenanceBlockers(source),
+      ...store.maintenanceBlockers(source, deps.now()),
       ...found,
     ];
     const warnings = routineWarnings(deps, source, from, schedules, blockers);
@@ -330,7 +330,7 @@ async function transfer(
       ...preview(deps, old, name, environmentId, target, pending?.successor, from, crew, schedules),
       ...report,
     };
-  return store.withMaintenance(source, async () => {
+  return store.withMaintenance(source, deps.now(), async () => {
     const threadId =
       pending?.successor ?? (await spawnSuccessor(deps, old, environmentId, name, target));
     const to = registry.driveDir(threadId);

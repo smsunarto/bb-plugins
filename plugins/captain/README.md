@@ -41,6 +41,15 @@ bb captain ask show a7
 bb captain status [--since <cursor>] [--all]
 ```
 
+**When Linear or bb stumbles during a dispatch**, the thread is named and nothing has to be done by hand:
+
+- `started` or `exists` with `pending` text: the thread runs, and Linear has not confirmed its link or the task's status. Captain finishes both, also after a reload.
+- `starting`: bb has not said whether it started the thread. `bb captain status` lists it, and Captain takes it in when it runs. If bb refuses it, or 10 minutes pass, the Captain is woken once. Until then `switch-model` waits.
+- `failed`: no thread was started. Only then is a rerun needed, though a rerun is safe in every case.
+- `--json` has the same in `state`, `thread`, `pending` (`thread`, `link`, `status`) and `pendingReason`; the exit code is 0 while something is only pending.
+- `bb captain report` prints `kept` when Linear does not take the comment. Captain posts it later and wakes the Captain then, once; in a long outage the thread can read as stalled before that. A report with attachments is refused instead, because the files go to Linear first.
+- The background check leaves crew the user stopped alone, and a task the user has moved on keeps its status.
+
 The Overview's Tasks list shows only the Captain's own open tasks: ones it created with `create` (in one of its repos), dispatched crew on once the thread started, or claimed with `claim`; `release` drops a mistaken claim. Crew the background check adopts as children count as dispatched. Linear does not say which Captain made an issue, so Captain keeps that record in its `task_owners` table. A task with no owner belongs to nobody until a Captain claims or dispatches it.
 
 The list is grouped by who acts next: Working, With the Captain, Ready to ship, Stopped, Not started, and Parked follow-ups (low priority and not started, folded until opened). A task that Needs you names is listed only there. Each group folds, and stays that way per Captain in that browser. Hover a row for the first line of its task's latest report. A row's clock or arrow opens its crew thread beside the Captain, as the Running tab and the header's crew menu do.
@@ -62,6 +71,13 @@ The banner on a Captain's thread is up to three lists, each a tab that exists on
 - **Needs you:** questions, blockers, paused crew and Captain problems. A row opens in place, one at a time, with its text and every way to answer. A lone item opens by itself.
 - **Running:** the Captain's active tasks, with how far along each is (Plan, Build, Review, Merge). A task whose ship question is open shows there instead. Tasks whose thread the user stopped come last, marked Stopped and left out of the count.
 - **Updates:** answers and results that ask for nothing. Opening one marks it seen.
+
+**On a phone** (a window narrower than 48rem) the banner is one line: each list's name and count, then what needs you first by its title, where there is room.
+
+- **Opening:** a tap on a name opens that list, a tap on another switches, and a tap on the open one closes it. Nothing else opens a list: a question that arrives changes the line, not its height.
+- **What stays open:** a Captain keeps its open list while you visit other threads and while rows come and go. The list closes with its last item, and bb opened again starts closed.
+- **From a push:** bb's push names a thread, not a question, so a tap on it lands on the closed line with the question's title.
+- **Loading:** nothing shows until there is something to say, and then it is the closed line, never rows first. A read that failed adds its own line, with Retry.
 
 Every row reads in one order: its icon and title, its task, how it stands, its button, and in Needs you, last at the edge, an X that dismisses it. From 42rem of banner it is one line; narrower, the task and how it stands go under the title.
 
