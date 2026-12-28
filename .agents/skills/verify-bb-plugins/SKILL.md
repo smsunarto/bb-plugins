@@ -60,7 +60,7 @@ Run the doctor before the first drive, after any bb restart, and after any drive
    agent-browser --session "$RUN" set viewport 1920 1080 2
    agent-browser --session "$RUN" set media dark
    agent-browser --session "$RUN" open "$URL"
-   agent-browser --session "$RUN" wait --text "New thread"
+   agent-browser --session "$RUN" wait 'button[aria-label^="New thread"]'
    ```
 
    - The instance mirrors live's theme, plugin settings, and keybindings, and skips onboarding. Confirm Dark and Monokai with the [bb Monokai](features/bb-monokai.md) baseline probe before judging any visual result.
