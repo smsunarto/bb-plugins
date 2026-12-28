@@ -686,7 +686,11 @@ export function createSlopCopCli(ctx: ServerContext) {
             type: "string",
             description: "Trust policy for comment requesters.",
           },
-          prompt: { type: "string", description: "Instructions for the dispatched agent." },
+          prompt: {
+            type: "string",
+            description:
+              "Instructions for the dispatched agent. {{fullReview}} expands to SlopCop's full lens review on pull requests.",
+          },
           dedupe: { type: "string", description: "Dispatch deduplication policy." },
           strategy: {
             type: "string",
@@ -775,7 +779,7 @@ export function createSlopCopCli(ctx: ServerContext) {
       review: cliCommand({
         summary: "Submit a pull request review with inline comments",
         description:
-          "Usage: bb slopcop review [number] --repo <owner/repo> --event approve|request-changes|comment --body <markdown> [--comments <json>] [--commit <sha>] [--json]. Posts the summary, verdict, and inline comments as one GitHub review under SlopCop's gh identity (botGhPath when set). Inside a SlopCop review thread, number, --repo, and --commit default to the run's PR and reviewed head, and shadow runs refuse to post. Each inline line must fall inside the PR diff; side defaults to RIGHT (new code), LEFT targets removed lines, and startLine makes a multi-line range. Pass multi-line text with a quoted heredoc. Not idempotent: if the outcome is unknown, check the PR's reviews before retrying.",
+          "Usage: bb slopcop review [number] --repo <owner/repo> --event approve|request-changes|comment --body <markdown> [--comments <json>] [--commit <sha>] [--json]. Posts the summary, verdict, and inline comments as one GitHub review under SlopCop's gh identity (botGhPath when set). Inside a SlopCop review thread, number, --repo, and --commit default to the run's PR and reviewed head, and shadow runs refuse to post. Each inline line must fall inside the PR diff; side defaults to RIGHT (new code), LEFT targets removed lines, and startLine makes a multi-line range. Pass multi-line text with a quoted heredoc. Not idempotent. If the outcome is unknown inside a SlopCop review thread, report it without retrying: SlopCop checks GitHub itself. Elsewhere, check the PR's reviews before retrying.",
         options: {
           repo: SHARED_OPTIONS.repo,
           event: {

@@ -4,11 +4,14 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+
+from test_review_range import PullRequestRepo
 
 SCRIPT = Path(__file__).with_name('start_review.py')
 BASE = 'a' * 40
@@ -85,15 +88,48 @@ class StartReviewTest(unittest.TestCase):
         self.assertEqual([entry['lens'] for entry in entries], ['B', 'A'])
         self.assertEqual(len({entry['prompt_file'] for entry in entries}), 2)
 
-    def test_follow_up_reviews_only_new_commits(self):
-        completed, _ = self.run_script(['--since', SINCE, '--lens', 'B', '--lens', 'J'])
-        self.assertEqual(completed.returncode, 0, completed.stderr)
+    def test_follow_up_reviews_only_the_authors_changes(self):
+        repo = PullRequestRepo(self.root / 'repo')
+        reviewed = repo.commit('feature.txt', 'one')
+        repo.advance_main()
+        head = repo.merge_main_then_commit('feature.txt', 'two')
+        args = self.args.copy()
+        for flag, value in (('--base-sha', repo.git('rev-parse', 'main')), ('--head-sha', head),
+                            ('--checkout', str(repo.path))):
+            args[args.index(flag) + 1] = value
+        self.args = args
+        completed, _ = self.run_script(['--since', reviewed, '--lens', 'B', '--lens', 'J'],
+                                       env=dict(self.env, FAKE_HEAD=head))
+        self.assertEqual(completed.returncode, 0, completed.stderr + completed.stdout)
         manifest = json.loads(completed.stdout)
-        self.assertEqual(manifest['target']['reviewed_through'], SINCE)
+        self.assertEqual(manifest['target']['reviewed_through'], reviewed)
         self.assertEqual([entry['lens'] for entry in manifest['lenses']], ['B', 'J'])
         prompt = Path(manifest['lenses'][0]['prompt_file']).read_text()
-        self.assertIn(f'`git diff {SINCE} {HEAD}`: only the commits pushed since the last review', prompt)
-        self.assertIn(f'The base revision {BASE} still holds prior art', prompt)
+        old = re.search(rf'`git diff ([0-9a-f]{{40}}) {head}`: only the author', prompt).group(1)
+        self.assertEqual(repo.git('diff', '--name-only', old, head), 'feature.txt')
+
+    def test_unavailable_reviewed_head_fails_without_prompts(self):
+        repo = PullRequestRepo(self.root / 'repo')
+        head = repo.commit('feature.txt', 'one')
+        self.args[self.args.index('--checkout') + 1] = str(repo.path)
+        self.args[self.args.index('--head-sha') + 1] = head
+        completed, _ = self.run_script(['--since', SINCE], env=dict(self.env, FAKE_HEAD=head))
+        self.assertEqual(completed.returncode, 1)
+        self.assertIn('review the whole PR instead', json.loads(completed.stdout)['errors'][0])
+        self.assertFalse(self.out.exists())
+
+    def test_inherited_models_stay_out_of_the_manifest(self):
+        completed, _ = self.run_script(['--inherit-model', '--lens', 'A'])
+        self.assertEqual(set(json.loads(completed.stdout)['lenses'][0]), {'lens', 'prompt_file'})
+
+    def test_lenses_run_code_only_when_allowed(self):
+        for extra, expected, absent in (([], 'Do not run the PR\'s code', 'you may run the PR\'s code'),
+                                        (['--allow-running-code'], 'you may run the PR\'s code', 'Do not run the PR\'s code')):
+            with self.subTest(extra=extra):
+                completed, _ = self.run_script([*extra, '--lens', 'D'])
+                prompt = Path(json.loads(completed.stdout)['lenses'][0]['prompt_file']).read_text()
+                self.assertIn(expected, prompt)
+                self.assertNotIn(absent, prompt)
 
     def test_moved_head_writes_nothing(self):
         completed, calls = self.run_script(env=dict(self.env, FAKE_HEAD='d' * 40))

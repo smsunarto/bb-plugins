@@ -13,7 +13,9 @@ import {
   matchGlob,
   matchesPrDescription,
 } from "./matcher";
-import { buildPrompt } from "./dispatch";
+import { buildFollowUpPrompt, buildPrompt } from "./dispatch";
+import { expandShadow } from "./shadow-findings";
+import type { ReviewComment } from "./feedback-contract";
 import { verifyLive, verifyShadow } from "./verify";
 import { toIssue, toIssueNumbers, toPullRequest, type GhClient, type GhComment } from "./gh";
 import { conditionSchema, type GitHubIssue, type PullRequest, type Rule } from "./types";
@@ -291,6 +293,103 @@ describe("bot posting command", () => {
     expect(prompt).toContain("DO NOT POST ANYTHING");
     expect(prompt).not.toContain("slopcop-gh");
   });
+});
+
+describe("full review", () => {
+  const request = (providerId: string) => ({ projectId: "proj_1", providerId, model: "m" });
+  const context = (rule: Partial<Rule> = {}, target: Partial<PullRequest> = {}) => ({
+    rule: makeRule({ mode: "live", prompt: "{{fullReview}}\n\nRepo context.", ...rule }),
+    target: makePr(target),
+    runId: "run_1",
+  });
+
+  it("expands in place and leaves an ordinary prompt alone", () => {
+    const prompt = buildPrompt(context());
+    expect(prompt).toContain("# Role: SlopCop orchestrator");
+    expect(prompt).toContain("Write as SlopCop");
+    expect(prompt.indexOf("Repo context.")).toBeGreaterThan(prompt.indexOf("Write as SlopCop"));
+    expect(prompt).not.toContain("{{");
+    expect(buildPrompt(context({ prompt: "Review it." }))).not.toContain("orchestrator");
+  });
+
+  it("launches lenses the way the running provider does", () => {
+    const claude = buildPrompt(context({ request: request("claude-code") }));
+    expect(claude).toContain("subagent_type: general-purpose");
+    expect(claude).not.toContain("--inherit-model");
+    const antigravity = buildPrompt(context({ request: request("acp-antigravity") }));
+    expect(antigravity).toContain("invoke_subagent");
+    expect(antigravity).toContain("--inherit-model");
+  });
+
+  it("follows up with the thread's own provider and the author's changes only", () => {
+    const base = context({ request: request("acp-antigravity") });
+    const followUp = buildFollowUpPrompt({ ...base, providerId: "claude-code" }, "0ld5ha");
+    expect(followUp).toContain("subagent_type: general-purpose");
+    expect(followUp).toContain("--since 0ld5ha");
+    expect(followUp).toContain("--base origin/main");
+    expect(followUp).toContain("Write as SlopCop");
+    expect(followUp).not.toContain("{{");
+    const plain = buildFollowUpPrompt({ ...base, rule: makeRule({ mode: "live" }) }, "0ld5ha");
+    expect(plain).toContain("review_range.py");
+    expect(plain).not.toContain("start_review.py");
+  });
+
+  it("offers thread replies only when it may post, marked as this run's", () => {
+    const live = buildFollowUpPrompt(context(), "0ld5ha");
+    expect(live).toContain("/replies");
+    expect(live).toMatch(/slopcop:rule=security-sweep run=run_1 sha=a1b2c3d kind=reply/);
+    expect(buildFollowUpPrompt(context({ mode: "shadow" }), "0ld5ha")).not.toContain("/replies");
+  });
+});
+
+describe("running a PR's code", () => {
+  const prompt = (authorAssociation: PullRequest["authorAssociation"]) =>
+    buildPrompt({
+      rule: makeRule({ authorTrust: "anyone", prompt: "{{fullReview}}" }),
+      target: makePr({ authorAssociation }),
+      runId: "run_1",
+    });
+
+  it.each(["OWNER", "MEMBER", "COLLABORATOR"] as const)("allows it for %s", (association) => {
+    expect(prompt(association)).toContain("--allow-running-code");
+    expect(prompt(association)).toContain("scratch_checkout.py");
+  });
+
+  it.each(["CONTRIBUTOR", "FIRST_TIMER", "NONE"] as const)("forbids it for %s", (association) => {
+    expect(prompt(association)).toContain("DO NOT RUN THIS PR'S CODE");
+    expect(prompt(association)).not.toContain("--allow-running-code");
+  });
+});
+
+it("asks shadow runs for the layout the inbox can split", () => {
+  const prompt = buildPrompt({ rule: makeRule(), target: makePr(), runId: "run_1" });
+  const layout = /\n {4}---\n[\s\S]*?<finding>\n/.exec(prompt)?.[0].replaceAll("\n    ", "\n");
+  const comments = expandShadow({
+    kind: "summary",
+    githubId: null,
+    url: null,
+    body: `Summary.\n${layout}`,
+  } as ReviewComment);
+  expect(comments).toMatchObject([
+    { kind: "summary" },
+    {
+      kind: "inline",
+      path: "src/file.ts",
+      line: 42,
+      priority: 1,
+      category: "J",
+      body: "<finding>",
+    },
+  ]);
+});
+
+it("omits the file list when it was never loaded", () => {
+  const prompt = buildPrompt({
+    rule: makeRule(),
+    target: makePr({ files: [] }),
+    runId: "run_1",
+  });
+  expect(prompt).not.toContain("Changed files");
 });
 
 describe("issue dispatch prompt", () => {

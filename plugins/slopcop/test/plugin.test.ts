@@ -1503,7 +1503,7 @@ describe("follow-up reviews in the PR's review thread", () => {
       const followUp = sent()[0]!;
       expect(followUp.threadId).toBe("thr_review");
       expect(followUp.input[0]!.text).toContain(`You last reviewed head \`${SHA_A}\``);
-      expect(followUp.input[0]!.text).toContain(`git diff ${SHA_A} ${SHA_B}`);
+      expect(followUp.input[0]!.text).toContain(`--since ${SHA_A} --head ${SHA_B}`);
       const second = store.listRuns()[0]!;
       expect(second).toMatchObject({
         trigger: "comment_matches",

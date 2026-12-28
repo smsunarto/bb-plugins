@@ -9,6 +9,8 @@ import re
 import subprocess
 import tempfile
 
+from review_range import RangeError, review_range
+
 COMMAND_TIMEOUT_SECONDS = 60
 ASSETS = Path(__file__).resolve().parent.parent / "references"
 LENS_IDS = tuple("ABCDEFGHJKI")
@@ -28,6 +30,12 @@ LENS_MODELS = {
     "I": "sonnet",
 }
 LENS_EFFORT = "high"
+RUN_CODE = {
+    True: 'The author has write access, so you may run the PR\'s code and tests when that settles a finding. '
+          'Send build output, caches, and mutated copies outside the worktree, such as to `$TMPDIR` or '
+          '`go test -overlay`. Leave checks that must write into a checkout to the orchestrator.',
+    False: 'Do not run the PR\'s code: no builds, tests, scripts, generators, or package installs.',
+}
 SHA = re.compile(r"[0-9a-fA-F]{40}")
 
 
@@ -36,14 +44,17 @@ def parse_args(argv=None):
         description=__doc__,
         epilog="Runs in the orchestrator worktree. Fetches the PR title and description with gh, "
         "verifies the pinned head, writes the prompts, and prints a JSON manifest of "
-        "{lens, model, effort, prompt_file}. Launches nothing. Returns 1 on asset or "
+        "{lens, model, effort, prompt_file}, without model and effort under --inherit-model. "
+        "Launches nothing. Returns 1 on asset or "
         "metadata failure and 2 on invalid input.",
     )
     parser.add_argument('--repository', required=True, help='GitHub owner/repo')
     parser.add_argument('--pr-number', required=True, type=int, help='Positive pull request number')
     parser.add_argument('--base-sha', required=True, help='Full 40-character base commit SHA')
     parser.add_argument('--head-sha', required=True, help='Full 40-character head commit SHA')
-    parser.add_argument('--since', help='Full SHA of the previously reviewed head; lenses review only the commits after it')
+    parser.add_argument('--since', help='Full SHA of the previously reviewed head; lenses review only the author\'s changes after it')
+    parser.add_argument('--inherit-model', action='store_true', help='Leave model and effort out of the manifest, for providers whose lenses run on the review\'s own model')
+    parser.add_argument('--allow-running-code', action='store_true', help='Let lenses run the PR\'s code; only for authors with write access')
     parser.add_argument('--lens', choices=LENS_IDS, action='append', help='Write only these lenses (repeatable)')
     parser.add_argument('--checkout', type=Path, default=Path.cwd(), help='Orchestrator worktree root; defaults to the current directory')
     parser.add_argument('--gh', default=os.environ.get('SLOPCOP_GH', 'gh'), help='GitHub CLI used for title/body metadata only')
@@ -98,11 +109,14 @@ def main(argv=None):
         lenses = {lens: definition for definition, lens in definitions}
         if len(definitions) != len(LENS_IDS) or tuple(lenses) != LENS_IDS:
             raise ValueError('profile must define exactly lenses A,B,C,D,E,F,G,H,J,K,I in order')
-        review_range = (f'`git diff {args.since} {args.head_sha}`: only the commits pushed since the last review. '
-                        f'The base revision {args.base_sha} still holds prior art'
-                        if args.since else f'`git diff {args.base_sha} {args.head_sha}`')
+        change = f'`git diff {args.base_sha} {args.head_sha}`'
+        if args.since:
+            old, new = review_range(args.checkout, args.since, args.head_sha, args.base_sha)
+            change = (f'`git diff {old} {new}`: only the author\'s changes since the last review. '
+                      'Conflict markers on the old side show where they resolved a merge conflict. '
+                      f'The base revision {args.base_sha} still holds prior art')
         checkout_role = (ASSETS / 'checkout-role.md').read_text(encoding='utf-8').format(
-            target=json.dumps(target), review_range=review_range)
+            target=json.dumps(target), review_range=change, run_code=RUN_CODE[args.allow_running_code])
         role = (ASSETS / 'lens-role.md').read_text(encoding='utf-8')
         appendix = (ASSETS / 'appendix.md').read_bytes().decode('utf-8')
         output_dir.mkdir(parents=True, exist_ok=True)
@@ -113,9 +127,9 @@ def main(argv=None):
                 lens_id=lens, lens_definition=lenses[lens], context=context,
                 checkout_instructions=checkout_role, review_profile=profile,
                 appendix=appendix).encode('utf-8'))
-            written.append(dict(lens=lens, model=LENS_MODELS[lens], effort=LENS_EFFORT,
-                                         prompt_file=str(prompt)))
-    except (OSError, subprocess.SubprocessError, ValueError, KeyError) as exc:
+            launch = {} if args.inherit_model else dict(model=LENS_MODELS[lens], effort=LENS_EFFORT)
+            written.append(dict(lens=lens, **launch, prompt_file=str(prompt)))
+    except (RangeError, OSError, subprocess.SubprocessError, ValueError, KeyError) as exc:
         errors.append(error_text(exc))
     ok = not errors and bool(written)
     print(json.dumps(dict(target=target, prompts_dir=str(output_dir), lenses=written,

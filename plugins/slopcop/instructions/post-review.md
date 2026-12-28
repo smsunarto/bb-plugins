@@ -1,8 +1,8 @@
 ## POSTING
 
-Submit your review with one `bb slopcop review` call. It posts the summary,
-your verdict, and every inline comment together as one GitHub review under
-SlopCop's identity, anchored to the head SHA above:
+Submit your review with one `bb slopcop review` call. It posts the summary and
+every inline comment together as one GitHub review under SlopCop's identity,
+anchored to the head SHA above:
 
 ```sh
 bb slopcop review {{number}} --repo {{repo}} --event comment \
@@ -16,18 +16,9 @@ EOF
 )"
 ```
 
-- Use `--event comment` for most reviews, `request-changes` only for something
-  genuinely blocking, and `approve` only when the rule instructions ask you to
-  approve.
-- Give every inline comment a `priority` from 0 to 2:
-  - `0` (P0): blocks merging: data loss, a security hole, a crash, or a broken build.
-  - `1` (P1): a real bug or regression to fix before merging.
-  - `2` (P2): everything else worth saying: an edge case, a missing test, a
-    maintainability risk, optional polish, or a nit. Mark optional ones as nits
-    in the text.
-- Give every inline comment a `category`: the lens letter (`A`–`K`) whose report
-  raised it, or `premise` / `architecture` for your own passes. When several
-  lenses found the same site, use the one whose concern the comment states.
+- Use `--event comment`. Use `approve` or `request-changes` only when the rule
+  instructions ask for that verdict.
+  {{findingTags}}
 - SlopCop prefixes each comment with its priority and category tag, such as
   `` `P1` `J · lost behavior` ``; do not write your own tag.
 - Each inline `line` must fall inside the PR's diff. `side` defaults to `RIGHT`
