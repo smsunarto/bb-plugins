@@ -521,13 +521,15 @@ test("failed reads stop after the listed waits, pause out of sight or offline, a
     document.dispatchEvent(new Event("visibilitychange"));
   };
   let reads = 0;
+  let reachable = false;
   const settle = () => act(() => new Promise((resolve) => realSetTimeout(resolve, 20)));
   try {
     const slot = renderAction({
       rpc: {
         listStagedAnnotations: () => {
           reads += 1;
-          throw new Error("offline");
+          if (!reachable) throw new Error("offline");
+          return { annotations: [], threadTitles: {} };
         },
       },
     });
@@ -557,9 +559,21 @@ test("failed reads stop after the listed waits, pause out of sight or offline, a
     await slot.behavior.setRealtimeConnectionState("connecting");
     await endWait();
     expect(reads).toBe(7);
+    await act(async () => show(false));
     await slot.behavior.setRealtimeConnectionState("connected");
     await settle();
     expect(reads).toBe(8);
+    // Out of sight, a failure starts no wait at all.
+    expect(waits).toHaveLength(0);
+
+    reachable = true;
+    await act(async () => show(true));
+    await settle();
+    expect(reads).toBe(9);
+    // Nothing is owed after a good read.
+    await act(async () => show(true));
+    await settle();
+    expect(reads).toBe(9);
   } finally {
     globalThis.setTimeout = realSetTimeout;
     Reflect.deleteProperty(document, "hidden");

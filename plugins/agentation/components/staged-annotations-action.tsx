@@ -84,6 +84,8 @@ function StagedAnnotations({ threadId }: { threadId: string | null }) {
 
   const connected = useRealtimeConnectionState() === "connected";
   const online = useRef(connected);
+  /** The last read failed, so coming back to the tab must read again. */
+  const owed = useRef(false);
 
   const refresh = useCallback(
     function read(failures = 0): Promise<void> {
@@ -93,17 +95,20 @@ function StagedAnnotations({ threadId }: { threadId: string | null }) {
       // one request per change.
       return sharedRequest("listStagedAnnotations", () => rpc.call("listStagedAnnotations")).then(
         (result) => {
-          if (sequence === refreshSequence.current) setBatch(result);
-          return undefined;
+          if (sequence !== refreshSequence.current) return undefined;
+          owed.current = false;
+          return setBatch(result);
         },
         () => {
           // Keep the last batch: a failed read says nothing about what is waiting.
           if (sequence !== refreshSequence.current) return;
+          owed.current = true;
           const delay = RETRY_DELAYS_MS[failures];
-          if (delay === undefined) return;
+          // Coming back into view or online reads again below.
+          const away = () => document.hidden || !online.current;
+          if (delay === undefined || away()) return;
           retryTimer.current = setTimeout(() => {
-            // Coming back into view or online reads again below.
-            if (online.current && !document.hidden) void read(failures + 1);
+            if (!away()) void read(failures + 1);
           }, delay);
         },
       );
@@ -166,7 +171,7 @@ function StagedAnnotations({ threadId }: { threadId: string | null }) {
   }, [connected, refresh]);
   useEffect(() => {
     const seen = () => {
-      if (online.current && !document.hidden) void refresh();
+      if (owed.current && online.current && !document.hidden) void refresh();
     };
     document.addEventListener("visibilitychange", seen);
     return () => document.removeEventListener("visibilitychange", seen);
