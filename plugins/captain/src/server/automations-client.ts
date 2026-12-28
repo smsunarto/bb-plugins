@@ -39,6 +39,8 @@ const runSchema = z.looseObject({
 
 const detailSchema = z.looseObject({
   id: z.string(),
+  name: z.string().default(""),
+  enabled: z.boolean(),
   execution: z
     .looseObject({
       mode: z.string(),
@@ -131,15 +133,15 @@ export function createAutomationsClient(bb: Pick<BbPluginApi, "sdk">) {
      * automation running exactly `ROUTINE_SCRIPT` with only the routine's id
      * in its env. Cleanup deletes nothing else.
      */
-    async ownedBy(target: AutomationTarget, routineId: string): Promise<boolean> {
+    async ownership(target: AutomationTarget, routineId: string) {
       const detail = await call("automations_get", target, detailSchema);
       const env = detail.execution?.env ?? {};
-      return (
+      const owned =
         detail.execution?.mode === "script" &&
         detail.execution.script?.trim() === ROUTINE_SCRIPT.trim() &&
         Object.keys(env).length === 1 &&
-        env[ROUTINE_ENV] === routineId
-      );
+        env[ROUTINE_ENV] === routineId;
+      return { owned, name: detail.name, enabled: detail.enabled };
     },
     get: (target: AutomationTarget) => call("automations_get", target, statusSchema),
     pause: (target: AutomationTarget) => call("automations_pause", target, statusSchema),

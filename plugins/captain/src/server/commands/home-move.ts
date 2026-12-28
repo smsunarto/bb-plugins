@@ -6,6 +6,7 @@ import {
 import { errorMessage } from "../deadline.ts";
 import { refuseWith, type Refusal } from "../output.ts";
 import type { CommandDeps } from "./deps.ts";
+import { isNotFound } from "../audience.ts";
 
 /**
  * What `switch-model --shared-project` adds to a switch of model: it takes a
@@ -14,8 +15,10 @@ import type { CommandDeps } from "./deps.ts";
 
 export type Target = { providerId: string; model: string; reasoningLevel: string };
 
-/** What a pending move has to remember of the project it leaves. The threads name both projects. */
+/** What a pending move has to remember of the project it leaves. */
 export type HomeMove = {
+  /** Older journals rely on the source thread to identify the old project. */
+  projectId?: string;
   /** The old project's folder: the Captain's files stay there. */
   folder: string;
   ownProject: boolean;
@@ -26,6 +29,15 @@ export type MoveTarget = Target & { home?: HomeMove };
 
 /** The settings a move was started with, from its journal. */
 export const moveTarget = (settings: string): MoveTarget => JSON.parse(settings);
+
+/** An unavailable server must never be mistaken for a deleted thread. */
+export async function moveThread({ bb }: CommandDeps, threadId: string) {
+  const thread = await bb.sdk.threads.get({ threadId }).catch((error: unknown) => {
+    if (isNotFound(error)) return null;
+    throw error;
+  });
+  return thread?.deletedAt == null ? thread : null;
+}
 
 /** The command that finishes a pending move, or delivers its first message. */
 export function finishCommand(source: string, settings: string): string {
@@ -55,7 +67,7 @@ export async function planHome(
   if (!folder) refuseWith(`Project ${projectId} has no folder on the bb server`, "bb project list");
   const { due, blockers } = await deps.routines.dueForMove(source);
   const ownProject = deps.registry.get(source)?.ownProject === true;
-  return { home: { folder, ownProject, due }, blockers };
+  return { home: { projectId, folder, ownProject, due }, blockers };
 }
 
 /** Where a successor in the shared project starts. Makes the project when it is missing. */
