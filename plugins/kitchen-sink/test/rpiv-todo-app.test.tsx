@@ -193,33 +193,6 @@ test("renders nothing while paging an empty truncated snapshot and shows no load
   slot.unmount();
 });
 
-test("keeps Loading task history notice when visible tasks are truncated", async () => {
-  const slot = renderSlot(
-    { component: TodoBanner },
-    {},
-    {
-      composer: {
-        scope: {
-          kind: "thread",
-          threadId: "truncated-visible",
-          projectId: "proj_1",
-          environmentId: null,
-        },
-      },
-      sdk: { subscribe: () => () => {} },
-      rpc: {
-        getRpivTodos: () => ({
-          items: [{ id: "1", text: "Visible task", status: "in_progress" }],
-          truncated: true,
-        }),
-      },
-    },
-  );
-  await slot.findByText("#1 Visible task");
-  expect(slot.getByText(/Loading task history/)).toBeDefined();
-  slot.unmount();
-});
-
 test("retries automatically on an idle thread when initial RPC fails while empty", async () => {
   let attempts = 0;
   const slot = renderSlot(

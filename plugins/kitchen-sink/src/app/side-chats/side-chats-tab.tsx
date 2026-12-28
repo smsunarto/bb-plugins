@@ -27,6 +27,7 @@ import {
   liveView,
   shownView,
   wantedView,
+  type SideChatsState,
   type ViewId,
 } from "./side-chats-state.ts";
 import {
@@ -175,19 +176,25 @@ function NewSideChatIntro({ creating, showIntro }: { creating: boolean; showIntr
 
 function SideChatListRail({
   sideChats,
-  loading,
+  list,
   selectedId,
   onSelect,
+  onRetry,
 }: {
   sideChats: readonly SideChatSummary[];
-  loading: boolean;
+  list: SideChatsState["list"];
   /** Null while a new side chat is being written. */
   selectedId: string | null;
   onSelect: (chatId: string) => void;
+  onRetry: () => void;
 }) {
-  // A narrow tab lists chats only when there is another to go to. A wide one keeps the column
-  // throughout, so the composer beside it never moves.
-  const useful = sideChats.length > 1 || (sideChats.length === 1 && selectedId === null);
+  // A narrow tab lists chats only when there is another to go to, or none could be read. A wide
+  // one keeps the column throughout, so the composer beside it never moves.
+  const useful =
+    list === "failed" ||
+    list === "retrying" ||
+    sideChats.length > 1 ||
+    (sideChats.length === 1 && selectedId === null);
   return (
     <nav
       aria-label="Side chats list"
@@ -196,8 +203,26 @@ function SideChatListRail({
         useful ? "flex" : "hidden",
       )}
     >
-      {loading ? <Skeleton className="h-8 w-full" /> : null}
-      {!loading && sideChats.length === 0 ? (
+      {list === "loading" || list === "retrying" ? (
+        <Skeleton className="h-8 w-full max-md:h-11 pointer-coarse:h-11" />
+      ) : null}
+      {list === "failed" ? (
+        <div className="flex w-full min-w-0 items-center justify-between gap-2 pl-2.5 text-xs text-muted-foreground">
+          <span className="min-w-0 truncate" title="Side chats unavailable">
+            Side chats unavailable
+          </span>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="shrink-0 max-md:min-h-11 max-md:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+            onClick={onRetry}
+          >
+            Try again
+          </Button>
+        </div>
+      ) : null}
+      {list === "read" && sideChats.length === 0 ? (
         <span className="truncate px-2.5 py-1.5 text-xs text-muted-foreground">
           No side chats yet
         </span>
@@ -413,7 +438,9 @@ function SideChatView({
       {shown === null ? (
         <>
           <div className="min-h-0 flex-1" />
-          <ComposerPlaceholder />
+          <ComposerPlaceholder
+            still={controller.defaultsError !== null && wantedView(state.view) === NEW_CHAT}
+          />
         </>
       ) : null}
       {views.map((view) => {
@@ -472,7 +499,7 @@ function NewSideChatView({
     <>
       <NewSideChatIntro
         creating={isStarting(state.view)}
-        showIntro={state.sideChats.length === 0 && !state.quotedText}
+        showIntro={state.list === "read" && state.sideChats.length === 0 && !state.quotedText}
       />
       {state.quotedText ? (
         <QuotePreview text={state.quotedText} onRemove={controller.clearQuote} />
@@ -553,9 +580,10 @@ function SideChatsTabInner({ threadId }: ExperimentalThreadTabProps) {
       <div className="flex min-h-0 min-w-0 flex-1 flex-col @2xl/side-chats:flex-row">
         <SideChatListRail
           sideChats={state.sideChats}
-          loading={state.loading}
+          list={state.list}
           selectedId={openChatId}
           onSelect={controller.selectChat}
+          onRetry={() => void controller.loadSideChats()}
         />
         <SideChatView threadId={threadId} controller={controller} />
       </div>

@@ -226,6 +226,7 @@ function TodoList({ items, expanded }: { items: readonly TodoItem[]; expanded: b
   );
 }
 
+/** Each thread's last whole task list. One replayed from part of a long history is never kept. */
 const snapshots = new Map<string, TodoSnapshot>();
 
 const cancelPress = (event: { preventDefault(): void }) => event.preventDefault();
@@ -251,36 +252,21 @@ function todoSummary(sorted: readonly TodoItem[]) {
   };
 }
 
-/** A failed refresh with Retry, or a note while older task history pages in. */
-function TodoNotice({
-  error,
-  truncated,
-  onRetry,
-}: {
-  error: boolean;
-  truncated: boolean;
-  onRetry: () => void;
-}) {
-  if (!error && !truncated) return null;
+/** A failed refresh, with Retry. */
+function TodoNotice({ onRetry }: { onRetry: () => void }) {
   return (
     <output className="rpiv-todo-notice">
-      {error ? (
-        <>
-          Could not refresh tasks
-          <Button
-            type="button"
-            variant="link"
-            size="sm"
-            className="h-auto p-0 text-xs max-md:pointer-coarse:min-h-11 max-md:pointer-coarse:px-2"
-            {...KEEP_COMPOSER_FOCUS}
-            onClick={() => onRetry()}
-          >
-            Retry
-          </Button>
-        </>
-      ) : (
-        "Loading task history…"
-      )}
+      Could not refresh tasks
+      <Button
+        type="button"
+        variant="link"
+        size="sm"
+        className="h-auto p-0 text-xs max-md:pointer-coarse:min-h-11 max-md:pointer-coarse:px-2"
+        {...KEEP_COMPOSER_FOCUS}
+        onClick={onRetry}
+      >
+        Retry
+      </Button>
     </output>
   );
 }
@@ -305,20 +291,20 @@ const ThreadTodoBanner = memo(function ThreadTodoBanner({
   const sdk = useSdk();
   const connection = useRealtimeConnectionState();
   const { values, isLoading: settingsLoading } = useSettings();
-  const expandOnEnter = values?.[RPIV_TODO_EXPAND_SETTING] !== false;
   const [snapshot, setSnapshot] = useState<TodoSnapshot | null>(
     () => snapshots.get(threadId) ?? null,
   );
   const [error, setError] = useState(false);
-  const [expanded, setExpanded] = useState(expandOnEnter);
-  const manuallyToggled = useRef(false);
+  /** Null until the user opens or closes the list; the setting decides before that. */
+  const [toggled, setToggled] = useState<boolean | null>(null);
+  const expanded = toggled ?? values?.[RPIV_TODO_EXPAND_SETTING] !== false;
   const rpcRef = useRef(rpc);
   useEffect(() => {
     rpcRef.current = rpc;
   }, [rpc]);
   const runningRef = useRef(running);
   const schedulerRef = useRef<RefreshScheduler | null>(null);
-  const refresh = (throttle = false) => schedulerRef.current?.request({ throttle });
+  const refresh = () => schedulerRef.current?.request();
   const [pageVisible, setVisible] = useState(() => document.visibilityState !== "hidden");
   const id = useId();
   const toggleId = `${id}-toggle`;
@@ -330,10 +316,6 @@ const ThreadTodoBanner = memo(function ThreadTodoBanner({
     document.addEventListener("visibilitychange", changed);
     return () => document.removeEventListener("visibilitychange", changed);
   }, []);
-
-  useEffect(() => {
-    if (!settingsLoading && !manuallyToggled.current) setExpanded(expandOnEnter);
-  }, [settingsLoading, expandOnEnter]);
 
   useRealtime(RPIV_TODO_CHANNEL, (payload) => {
     if ((payload as { threadId?: unknown } | null)?.threadId === threadId) refresh();
@@ -375,9 +357,14 @@ const ThreadTodoBanner = memo(function ThreadTodoBanner({
     let disposed = false;
     const scheduler = createRefreshScheduler({
       load: async ({ failures }) => {
+        // A reconnect starts over, so an earlier failure is not news any more.
+        if (failures === 0) setError(false);
         try {
           const result = await rpcRef.current.call("getRpivTodos", { threadId });
           if (disposed) return { ok: true, keepPolling: false };
+          setError(false);
+          // Older tasks of a long history: read on, and show the list once it is whole.
+          if (result.truncated) return { ok: true, keepPolling: true };
           // Preserve unchanged row identities across polling and realtime refreshes.
           const next = replaceEqualDeep(snapshots.get(threadId), result);
           snapshots.delete(threadId);
@@ -387,11 +374,7 @@ const ThreadTodoBanner = memo(function ThreadTodoBanner({
             if (oldest) snapshots.delete(oldest);
           }
           setSnapshot(next);
-          setError(false);
-          return {
-            ok: true,
-            keepPolling: result.truncated || (runningRef.current && result.items.length > 0),
-          };
+          return { ok: true, keepPolling: runningRef.current && result.items.length > 0 };
         } catch {
           if (disposed) return { ok: false, keepRetrying: false };
           setError(true);
@@ -424,8 +407,8 @@ const ThreadTodoBanner = memo(function ThreadTodoBanner({
 
   // Never pop up a banner while loading, paging task history, or after an error
   // with no real tasks to show. Background loading continues in useEffect until
-  // real tasks arrive.
-  if (sorted.length === 0) return null;
+  // real tasks arrive. Nor before the setting says whether it opens expanded.
+  if (sorted.length === 0 || settingsLoading) return null;
 
   const { counts, currentLabel, aria } = todoSummary(sorted);
 
@@ -439,10 +422,7 @@ const ThreadTodoBanner = memo(function ThreadTodoBanner({
           aria-controls={bodyId}
           aria-label={`To-do list: ${aria}`}
           {...KEEP_COMPOSER_FOCUS}
-          onClick={() => {
-            manuallyToggled.current = true;
-            setExpanded((open) => !open);
-          }}
+          onClick={() => setToggled(!expanded)}
           className={`${surface.bannerHover} flex min-h-8 w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-none px-3 py-1.5 text-xs text-foreground transition-colors pointer-coarse:min-h-11`}
         >
           <ListTodoIcon className="rpiv-todo-icon" />
@@ -459,8 +439,13 @@ const ThreadTodoBanner = memo(function ThreadTodoBanner({
           />
         </button>
       </div>
-      {connection === "connected" ? (
-        <TodoNotice error={error} truncated={snapshot?.truncated === true} onRetry={refresh} />
+      {connection === "connected" && error ? (
+        <TodoNotice
+          onRetry={() => {
+            setError(false);
+            refresh();
+          }}
+        />
       ) : null}
       <section
         id={bodyId}

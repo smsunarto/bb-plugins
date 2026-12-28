@@ -12,7 +12,7 @@ interface CacheEntry {
 }
 
 const cache = new Map<string, CacheEntry>();
-const inflight = new Map<string, Promise<ProjectScript[]>>();
+const inflight = new Map<string, Promise<ProjectScript[] | null>>();
 
 export function clearT3JsonCache(): void {
   cache.clear();
@@ -159,14 +159,15 @@ function decodeFileContent(content: string, encoding: "utf8" | "base64"): string
 }
 
 /**
- * Read `<rootPath>/t3.json` on `hostId` with bounded timeout, short TTL cache,
- * and graceful degradation when missing or when the checkout host is offline.
+ * Read `<rootPath>/t3.json` on `hostId` with bounded timeout and short TTL cache.
+ * A missing file has no scripts; null means that the file could not be read, as
+ * when the checkout host is offline.
  */
 export async function readT3JsonAtCheckout(
   bb: BbPluginApi,
   target: { hostId: string; rootPath: string },
   options?: { timeoutMs?: number; bypassCache?: boolean },
-): Promise<ProjectScript[]> {
+): Promise<ProjectScript[] | null> {
   const sdk = safeSdk(bb);
   if (!sdk?.files?.read) return [];
 
@@ -180,7 +181,7 @@ export async function readT3JsonAtCheckout(
   }
 
   const timeoutMs = options?.timeoutMs ?? DEFAULT_READ_TIMEOUT_MS;
-  const load = (async (): Promise<ProjectScript[]> => {
+  const load = (async (): Promise<ProjectScript[] | null> => {
     try {
       const response = await sdk.files.read({
         hostId: target.hostId,
@@ -208,7 +209,7 @@ export async function readT3JsonAtCheckout(
       bb.log?.debug?.(
         `t3.json read skipped for ${target.hostId}:${target.rootPath}: ${error instanceof Error ? error.message : String(error)}`,
       );
-      return [];
+      return null;
     }
   })();
 
@@ -223,13 +224,14 @@ export async function readT3JsonAtCheckout(
 
 /**
  * Resolve `t3.json` defaults for a project (preferring `environmentId`'s checkout
- * when supplied, otherwise the project's default local source).
+ * when supplied, otherwise the project's default local source), or null when
+ * they could not be read.
  */
 export async function readT3JsonForProject(
   bb: BbPluginApi,
   projectId: string,
   options?: { environmentId?: string; timeoutMs?: number; bypassCache?: boolean },
-): Promise<ProjectScript[]> {
+): Promise<ProjectScript[] | null> {
   const sdk = safeSdk(bb);
   if (!sdk) return [];
 
@@ -272,6 +274,6 @@ export async function readT3JsonForProject(
     bb.log?.debug?.(
       `t3.json project lookup skipped for ${projectId}: ${error instanceof Error ? error.message : String(error)}`,
     );
-    return [];
+    return null;
   }
 }

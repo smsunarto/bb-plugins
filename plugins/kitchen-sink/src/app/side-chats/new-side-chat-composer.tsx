@@ -175,11 +175,13 @@ export function NewSideChatComposer({
   );
 }
 
-/** Holds the composer's place while the chat it belongs to loads. */
-export function ComposerPlaceholder() {
+/** Holds the composer's place while the chat it belongs to loads, or `still` once that failed. */
+export function ComposerPlaceholder({ still = false }: { still?: boolean }) {
   return (
     <div data-testid="side-chats-loading" className={cn(COMPOSER_FRAME, "pb-6")}>
-      <Skeleton className="mt-9 h-24 w-full rounded-2xl max-md:h-30" />
+      <Skeleton
+        className={cn("mt-9 h-24 w-full rounded-2xl max-md:h-30", still && "animate-none")}
+      />
     </div>
   );
 }

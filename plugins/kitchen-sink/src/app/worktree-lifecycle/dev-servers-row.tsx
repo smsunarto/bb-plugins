@@ -1,26 +1,34 @@
 import {
   experimental_DetailRow as DetailRow,
   experimental_ThreadContextCardRow as CardRow,
-  experimental_useEnvironment as useEnvironment,
-  experimental_useSidebarThreads as useSidebarThreads,
   useBbNavigate,
   type ExperimentalThreadInfoProps,
 } from "@get-bb/plugin-sdk/app";
-import { QueryClientProvider, useMutationState } from "@tanstack/react-query";
+import { QueryClientProvider, replaceEqualDeep, useMutationState } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@bb-plugins/ui/button";
 import { Spinner } from "@bb-plugins/ui/spinner";
 import { StatusDot } from "@bb-plugins/ui/status-dot";
-import type { DevServer } from "../../shared/worktree-lifecycle.ts";
+import type { DevServer, ThreadDevServersOutput } from "../../shared/worktree-lifecycle.ts";
+import { recallCount, rememberCount } from "../lib/thread-memory.ts";
 import { queryClient } from "../query.ts";
 import { queryKey, useRpcMutation, useRpcQuery } from "../rpc.ts";
-import { RowActionButton } from "../thread-details/rows.tsx";
+import { LoadingLabel, LoadingValue, RowActionButton } from "../thread-details/rows.tsx";
+import { useWorkplace } from "../thread-details/workplace.tsx";
 
 const POLL_INTERVAL_MS = 5_000;
 
 function visiblePollInterval(): number | false {
   if (typeof document !== "undefined" && document.visibilityState === "hidden") return false;
   return POLL_INTERVAL_MS;
+}
+
+/** An unreachable machine says nothing about its servers, so the last ones known stay. */
+function keepKnownServers(known: unknown, next: unknown): unknown {
+  return known && (next as ThreadDevServersOutput).hostOffline
+    ? known
+    : replaceEqualDeep(known, next);
 }
 
 function useThreadDevServers(threadId: string, environmentId: string | null) {
@@ -31,7 +39,14 @@ function useThreadDevServers(threadId: string, environmentId: string | null) {
     retry: false,
     refetchInterval: visiblePollInterval,
     refetchIntervalInBackground: false,
+    structuralSharing: keepKnownServers,
   });
+
+  const [remembered] = useState(() => recallCount("dev-servers", threadId));
+  const answered = query.data && !query.data.hostOffline ? query.data.servers.length : null;
+  useEffect(() => {
+    if (answered !== null) rememberCount("dev-servers", threadId, answered);
+  }, [threadId, answered]);
 
   // Read from the shared client, so the card and the Info tab agree and a reopened card remembers.
   const mutationKey = ["stopDevServer", threadId];
@@ -69,6 +84,8 @@ function useThreadDevServers(threadId: string, environmentId: string | null) {
 
   return {
     servers: query.data?.servers ?? [],
+    /** Places to hold until the first check answers: as many servers as the thread last had. */
+    held: query.isPending ? Array.from({ length: remembered }, (_, index) => index) : [],
     stoppingPorts,
     stop,
   };
@@ -123,14 +140,21 @@ export function DevServersCardRows({
   environmentId,
 }: {
   threadId: string;
-  environmentId: string;
+  /** Null while the checkout is not known yet. */
+  environmentId: string | null;
 }) {
   const navigate = useBbNavigate();
-  const { servers, stoppingPorts, stop } = useThreadDevServers(threadId, environmentId);
-  if (servers.length === 0) return null;
+  const { servers, held, stoppingPorts, stop } = useThreadDevServers(threadId, environmentId);
 
   return (
     <>
+      {held.map((index) => (
+        <CardRow
+          key={`held-${index}`}
+          leading={<StatusDot tone="muted" size="sm" />}
+          label={<LoadingLabel>Checking for dev servers…</LoadingLabel>}
+        />
+      ))}
       {servers.map((server) => {
         const stopping = stoppingPorts.includes(server.port);
         return (
@@ -180,28 +204,18 @@ export function DevServersInfoRow(props: ExperimentalThreadInfoProps) {
 }
 
 function DevServersInfoRowContent({ threadId }: ExperimentalThreadInfoProps) {
-  const sidebar = useSidebarThreads();
-  const thread = sidebar.threads.find((candidate) => candidate.id === threadId) ?? null;
-  if (!thread) return null;
-  const ownEnvId = thread.environment?.id ?? null;
-  if (ownEnvId) {
-    return <DevServersInfoRowBody threadId={threadId} environmentId={ownEnvId} />;
-  }
-  const firstLinkedId = thread.experimental_workEnvironmentIds[0] ?? null;
-  if (!firstLinkedId) return null;
-  return <LinkedDevServersInfoRow threadId={threadId} environmentId={firstLinkedId} />;
-}
-
-function LinkedDevServersInfoRow({
-  threadId,
-  environmentId,
-}: {
-  threadId: string;
-  environmentId: string;
-}) {
-  const linked = useEnvironment(environmentId);
-  if (linked.environment?.unavailableLabel !== null) return null;
-  return <DevServersInfoRowBody threadId={threadId} environmentId={environmentId} />;
+  const { probes, checkout, loading } = useWorkplace(threadId);
+  return (
+    <>
+      {probes}
+      {checkout || loading ? (
+        <DevServersInfoRowBody
+          threadId={threadId}
+          environmentId={checkout?.environmentId ?? null}
+        />
+      ) : null}
+    </>
+  );
 }
 
 function DevServersInfoRowBody({
@@ -209,15 +223,21 @@ function DevServersInfoRowBody({
   environmentId,
 }: {
   threadId: string;
-  environmentId: string;
+  /** Null while the checkout is not known yet. */
+  environmentId: string | null;
 }) {
   const navigate = useBbNavigate();
-  const { servers, stoppingPorts, stop } = useThreadDevServers(threadId, environmentId);
-  if (servers.length === 0) return null;
+  const { servers, held, stoppingPorts, stop } = useThreadDevServers(threadId, environmentId);
+  if (servers.length === 0 && held.length === 0) return null;
 
   return (
     <DetailRow icon="Globe" label="Servers" align="start">
       <div className="flex min-w-0 flex-col gap-1">
+        {held.map((index) => (
+          <LoadingValue key={`held-${index}`} className="h-4 w-32">
+            Checking for dev servers…
+          </LoadingValue>
+        ))}
         {servers.map((server) => (
           <div key={server.port} className="flex min-w-0 items-center justify-between gap-2">
             <Button

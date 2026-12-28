@@ -10,7 +10,16 @@ import {
   useBbNavigate,
   type ExperimentalThreadHeaderRowProps,
 } from "@get-bb/plugin-sdk/app";
-import { Fragment, memo, useCallback, useMemo, useSyncExternalStore, type MouseEvent } from "react";
+import {
+  Fragment,
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+  type MouseEvent,
+} from "react";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -23,7 +32,9 @@ import { getMediaQuerySnapshot, subscribeMediaQuery } from "@bb-plugins/ui/hooks
 import { POINTER_COARSE_QUERY } from "@bb-plugins/ui/hooks/use-pointer-coarse";
 import { Icon } from "@bb-plugins/ui/icon";
 import { Separator } from "@bb-plugins/ui/separator";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { cn } from "@bb-plugins/ui/utils";
+import { recallCount, rememberCount } from "../lib/thread-memory.ts";
 import { StatusBarGlyph, toneTextClass } from "./glyphs.tsx";
 import { buildKitchenSinkLineageSegments, resolveKitchenSinkLineage } from "./lineage.ts";
 
@@ -71,7 +82,8 @@ function clickOptions(event: MouseEvent): HeaderBarClickOptions | undefined {
  * publishes Kitchen Sink's own fallback lineage/subthread segments and renders
  * the winning segments across all participating plugins in one 32px row with
  * fixed left (`lineage`, `task`) and right (`meta`, `threads`, `action`) zones.
- * Returns `null` when every slot is empty so normal threads stay at 0px.
+ * Returns `null` when every slot is empty so normal threads stay at 0px. While
+ * the thread list loads, a thread that last had a parent link keeps the row's place.
  */
 export function HeaderStatusBar(props: ExperimentalThreadHeaderRowProps) {
   if (useIsPhoneViewport()) return null;
@@ -79,7 +91,7 @@ export function HeaderStatusBar(props: ExperimentalThreadHeaderRowProps) {
 }
 
 function HeaderStatusBarContent({ threadId }: ExperimentalThreadHeaderRowProps) {
-  const { threads } = useSidebarThreads();
+  const { threads, status } = useSidebarThreads();
   const navigate = useBbNavigate();
 
   const onOpenThread = useCallback(
@@ -108,13 +120,31 @@ function HeaderStatusBarContent({ threadId }: ExperimentalThreadHeaderRowProps) 
 
   usePublishHeaderBarSegments(threadId, "kitchen-sink", ownSegments);
 
-  return <HeaderSegments threadId={threadId} />;
+  const [hadLineage] = useState(() => recallCount("header-bar", threadId) > 0);
+  const hasLineage = lineage !== null;
+  useEffect(() => {
+    if (status === "ready") rememberCount("header-bar", threadId, hasLineage ? 1 : 0);
+  }, [status, threadId, hasLineage]);
+
+  return (
+    <HeaderSegments
+      threadId={threadId}
+      // A link just found is published after this render.
+      expected={hasLineage || (hadLineage && status === "loading")}
+    />
+  );
 }
 
 // Segment updates need no sidebar scan, and unrelated sidebar changes need no menu render.
-const HeaderSegments = memo(function HeaderSegments({ threadId }: { threadId: string }) {
+const HeaderSegments = memo(function HeaderSegments({
+  threadId,
+  expected,
+}: {
+  threadId: string;
+  expected: boolean;
+}) {
   const bar = useHeaderBarSnapshot(threadId);
-  if (bar.isEmpty) return null;
+  if (bar.isEmpty && !expected) return null;
 
   const segments = [...bar.left, ...bar.right];
 
@@ -126,6 +156,7 @@ const HeaderSegments = memo(function HeaderSegments({ threadId }: { threadId: st
       data-testid="thread-header-status-bar"
       className="flex h-8 w-full min-w-0 items-center justify-start gap-1.5 overflow-hidden border-b border-border bg-background/80 px-2.5 text-xs text-foreground whitespace-nowrap select-none"
     >
+      {bar.isEmpty ? <Skeleton className="h-3 w-40" /> : null}
       {segments.map((segment, index) => (
         <Fragment key={`${segment.slot}:${segment.owner}`}>
           {index > 0 ? <Separator orientation="vertical" className="shrink-0" /> : null}

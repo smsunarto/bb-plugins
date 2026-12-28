@@ -76,11 +76,11 @@ function useSideChatDefaults(threadId: string, rpcRef: { current: SideChatRpc })
 
   const refresh = useCallback(async () => {
     const request = ++requestRef.current;
+    setError(null);
     try {
       const next = await rpcRef.current.call("sideChatDefaults", { parentThreadId: threadId });
       if (requestRef.current !== request) return;
       writeCache(defaultsCache, threadId, next);
-      setError(null);
       setDefaults((current) => (JSON.stringify(current) === JSON.stringify(next) ? current : next));
     } catch (reason) {
       if (requestRef.current !== request) return;
@@ -230,6 +230,7 @@ export function useSideChatsController(threadId: string) {
 
   const loadSideChats = useCallback(async () => {
     const seq = ++loadSeqRef.current;
+    dispatch({ type: "list_requested" });
     try {
       const result = await rpcRef.current.call("sideChatList", { parentThreadId: threadId });
       if (!mountedRef.current || loadSeqRef.current !== seq) return;
@@ -375,6 +376,7 @@ export function useSideChatsController(threadId: string) {
     defaults,
     defaultsError,
     refreshDefaults,
+    loadSideChats,
     openNewComposer,
     selectChat,
     viewReady,

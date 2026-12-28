@@ -251,3 +251,23 @@ test("listThreadDevServers enriches matching previewUrl and degrades gracefully 
     hostOffline: true,
   });
 });
+
+test("a checkout that could not be read is not a checkout without servers", async () => {
+  const bb = {
+    sdk: {
+      environments: { get: () => Promise.reject(new Error("timed out")) },
+      terminals: {
+        list: async () => ({
+          sessions: [{ hostId: "host_1", initialCwd: "/elsewhere", status: "running" }],
+        }),
+      },
+    },
+  } as unknown as BbPluginApi;
+  const hostClient = { call: async () => ({ servers: [] }) } as unknown as DevServersHostClient;
+  const listed = await listThreadDevServers(
+    bb,
+    { threadId: "thr_1", environmentId: "env_1" },
+    hostClient,
+  );
+  expect(listed).toEqual({ servers: [], hostOffline: true });
+});

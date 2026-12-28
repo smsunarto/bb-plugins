@@ -46,8 +46,11 @@ export function liveView(view: View): ViewId | null {
 
 export interface SideChatsState {
   sideChats: SideChatSummary[];
-  /** No list of side chats has been read yet, nor kept from before. */
-  loading: boolean;
+  /**
+   * Whether `sideChats` is the whole list: `read`, now or before. Until it is, the first read is
+   * on its way, or `failed`, or being tried again. A failed refresh leaves it `read`.
+   */
+  list: "loading" | "failed" | "retrying" | "read";
   error: string | null;
   view: View;
   /** Questions on their way, from the composer or `/side`, whichever view is open meanwhile. */
@@ -74,6 +77,7 @@ export interface SideChatsState {
 
 export type SideChatsAction =
   | { type: "list_loaded"; sideChats: SideChatSummary[] }
+  | { type: "list_requested" }
   | { type: "list_failed"; message: string }
   | { type: "error_cleared" }
   /** `canCompose`: the composer has what it starts from. Without that a placeholder is shown. */
@@ -110,7 +114,7 @@ export type SideChatsAction =
 export function initialSideChatsState(cached: SideChatSummary[] | undefined): SideChatsState {
   return {
     sideChats: cached ?? [],
-    loading: cached === undefined,
+    list: cached ? "read" : "loading",
     error: null,
     view: cached ? firstView(cached) : { phase: "loading" },
     creates: 0,
@@ -210,14 +214,15 @@ type ActionHandler<T extends SideChatsAction["type"]> = (
 ) => SideChatsState;
 
 const ACTION_HANDLERS: { [T in SideChatsAction["type"]]: ActionHandler<T> } = {
+  list_requested: (state) => (state.list === "failed" ? { ...state, list: "retrying" } : state),
   list_loaded: (state, { sideChats }) => {
-    const next = { ...withSideChats(state, sideChats), loading: false, error: null };
+    const next = { ...withSideChats(state, sideChats), list: "read" as const, error: null };
     return next.view.phase === "loading" ? { ...next, view: firstView(sideChats) } : next;
   },
   list_failed: (state, { message }) => ({
     ...state,
-    loading: false,
-    error: message,
+    // The list says itself that it was never read, with a way to try again.
+    ...(state.list === "read" ? { error: message } : { list: "failed" }),
     view: state.view.phase === "loading" ? firstView([]) : state.view,
   }),
   error_cleared: (state) => ({ ...state, error: null }),

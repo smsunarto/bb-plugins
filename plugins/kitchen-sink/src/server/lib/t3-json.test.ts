@@ -7,7 +7,10 @@ import {
   readT3JsonAtCheckout,
   readT3JsonForProject,
 } from "./t3-json.ts";
+import type { KitchenSinkContext } from "./context.ts";
 import { readResolvedProjectScripts } from "./project-scripts.ts";
+import { projectScripts } from "../rpc/project-scripts.ts";
+import { saveProjectScript } from "../rpc/save-project-script.ts";
 
 beforeEach(() => {
   clearT3JsonCache();
@@ -145,7 +148,7 @@ test("readT3JsonAtCheckout decodes base64, coalesces concurrent reads, and degra
   ]);
   expect(reads).toBe(1);
   expect(a).toEqual(b);
-  expect(a[0]?.command).toBe("bun dev");
+  expect(a?.[0]?.command).toBe("bun dev");
 
   const offlineBb = {
     log: { debug: () => undefined },
@@ -158,7 +161,41 @@ test("readT3JsonAtCheckout decodes base64, coalesces concurrent reads, and degra
     },
   } as unknown as BbPluginApi;
 
-  expect(await readT3JsonAtCheckout(offlineBb, { hostId: "h2", rootPath: "/offline" })).toEqual([]);
+  expect(await readT3JsonAtCheckout(offlineBb, { hostId: "h2", rootPath: "/offline" })).toBeNull();
+});
+
+test("scripts say when t3.json could not be read, unless some are saved or the file is missing", async () => {
+  const scriptsWith = (saved: object[], failure: object) => {
+    const bb = {
+      log: { debug: () => undefined },
+      storage: { kv: { get: async () => saved } },
+      sdk: {
+        projects: {
+          get: async () => ({
+            sources: [{ hostId: crypto.randomUUID(), path: "/work/repo", isDefault: true }],
+          }),
+        },
+        files: { read: () => Promise.reject(failure) },
+      },
+    } as unknown as BbPluginApi;
+    return projectScripts({ bb } as KitchenSinkContext, { projectId: "proj_1" });
+  };
+  const asleep = new Error("host offline");
+  const saved = { id: "dev", name: "Dev", command: "bun dev" };
+  expect(scriptsWith([], asleep)).rejects.toThrow("Could not read t3.json");
+  expect(await scriptsWith([saved], asleep)).toEqual({ scripts: [saved] });
+  expect(await scriptsWith([], { status: 404 })).toEqual({ scripts: [] });
+
+  const lastOneDeleted = await saveProjectScript(
+    {
+      bb: {
+        storage: { kv: { get: async () => [saved], delete: async () => {} } },
+        sdk: { projects: { get: () => Promise.reject(asleep) } },
+      },
+    } as unknown as KitchenSinkContext,
+    { projectId: "proj_1", edit: { kind: "delete", scriptId: "dev" } },
+  );
+  expect(lastOneDeleted).toEqual({ scripts: [], unread: true });
 });
 
 test("readResolvedProjectScripts merges KV overrides over project source t3.json", async () => {
