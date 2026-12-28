@@ -187,7 +187,7 @@ export function PickTimeDialog(props: {
   const [opened] = useState(Date.now);
   // The clock as of the last edit: the problem line and Snooze judge the time typed against it.
   const [edited, setEdited] = useState(() => ({
-    value: localDateTimeValue(snoozePresets(opened)[2]!.at),
+    value: localDateTimeValue(snoozePresets(opened).find((preset) => preset.id === "tomorrow")!.at),
     at: opened,
   }));
   const until = parseLocalDateTime(edited.value);
