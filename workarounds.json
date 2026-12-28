@@ -98,6 +98,18 @@
       "verify": "Open Captain's model picker at 390px and on a wide touchscreen with ten providers. Verify 44px targets and scroll to the last provider. Check the model error disclosure too."
     },
     {
+      "id": "monokai/panel-chat",
+      "defect": "bb draws a chat in the compact right panel unlike the main chat. The panel and its tab row stay on --sidebar whatever the open tab. aside[data-surface-tone=\"sidebar\"] mixes the composer cards' solid fills from --sidebar, and a chat on --background inherits them. ThreadScreenPanelShell pads its footer 1rem, with no class a theme can match to the main chat's footer, which Monokai's own .chat-prompt-box rule sets to 0.5rem.",
+      "verifiedOn": "0.52.0",
+      "manual": "Delete the fenced blocks in plugins/monokai/themes/bb-monokai.css and plugins/monokai/test/panel-chat.test.ts. In the same change, give Kitchen Sink's COMPOSER_FRAME and the placeholder built on it (plugins/kitchen-sink/src/app/side-chats/new-side-chat-composer.tsx) the padding bb's panel footer has by then: the fenced theme rules override both.",
+      "probe": {
+        "needed": null,
+        "fixed": null
+      },
+      "afterRemoval": ["cd plugins/monokai && bun run check && bun run test"],
+      "verify": "At 440x956 with iOS safe areas (scripts/phone-shot.ts), in Dark and Light, open bb's Side chat, a new and an opened Kitchen Sink side chat, and the Advisor tab. Check that the panel is one color from the status bar to the bottom edge, that the cards above its composer match the main chat's, and that both composers end at the same height with the keyboard closed and open."
+    },
+    {
       "id": "gtd-sidebar/compact-chrome",
       "defect": "Compact drawers reserve desktop chrome above the rail and an empty navigation header. Monokai also gives the header slot a minimum height.",
       "verifiedOn": "0.52.0",

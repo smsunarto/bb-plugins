@@ -11,7 +11,10 @@ import { cn } from "@bb-plugins/ui/utils";
 import type { SideChatDefaults } from "../../shared/side-chats.ts";
 import { SideChatTray } from "./side-chat-tray.tsx";
 
-/** The padding bb gives the composer at the foot of a chat, so one can replace the other in place. */
+/**
+ * The padding bb gives the composer at the foot of a chat, so one can replace the other in place.
+ * On a phone bb Monokai changes both: workaround:monokai/panel-chat
+ */
 const COMPOSER_FRAME = "mx-auto w-full max-w-[760px] shrink-0 px-4 pb-4 pt-2";
 
 /**

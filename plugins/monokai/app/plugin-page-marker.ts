@@ -1,8 +1,16 @@
 import type { PluginContentScriptContext } from "@get-bb/plugin-sdk/app";
+import { COMPACT_VIEWPORT_QUERY } from "@bb-plugins/ui/hooks/use-compact-viewport";
+
+/** An attribute the theme selects, kept on a bb container while it holds some content. */
+interface CompactMark {
+  attribute: string;
+  /** Marked while content sits in it, other than in a `<dialog>` floating over it. */
+  container: string;
+  content: string;
+}
 
 /**
- * Marks bb's content shell with `data-monokai-plugin-page` while it shows a
- * plugin's nav panel page.
+ * bb's content shell while it shows a plugin's nav panel page.
  *
  * bb pads the content shell by the home indicator's safe area
  * (`--bb-content-bottom-inset`). Its own pages pull their root into that
@@ -13,88 +21,103 @@ import type { PluginContentScriptContext } from "@get-bb/plugin-sdk/app";
  * `--plugin-page-bottom-inset`, so a page that opts in runs to the screen's
  * edge and one that does not keeps clearing the indicator.
  *
- * The theme's rules apply only at the compact width, so the script observes
- * only there; crossing the breakpoint starts or stops it with a page open.
- *
  * Private contracts: `[data-app-content-shell]`, `[data-testid="plugin-panel-body"]`.
  */
-const BODY = '[data-testid="plugin-panel-body"]';
-const SHELL = "[data-app-content-shell]";
-const ATTRIBUTE = "data-monokai-plugin-page";
-/** The theme's phone media query. */
-const COMPACT = "(max-width: 767px)";
+const PLUGIN_PAGE: CompactMark = {
+  attribute: "data-monokai-plugin-page",
+  container: "[data-app-content-shell]",
+  content: '[data-testid="plugin-panel-body"]',
+};
 
-function observePluginPages(doc: Document): () => void {
-  const bodies = new Set<Element>();
-  const marked = new Set<Element>();
+/**
+ * bb's phone right panel while its open tab is a chat, so the theme can draw it
+ * as it draws the main chat. bb puts neither the open tab nor its kind on the
+ * panel.
+ *
+ * `[data-thread-window]` is any conversation bb draws. It is missing while one
+ * loads and from a side chat with no question yet, so the tabs that hold only a
+ * chat are named too: bb's Side chat, Kitchen Sink's Side chats, the Advisor's.
+ *
+ * A conversation in a dialog over a tab, such as Source Control's Ask box in its
+ * Review tab, does not make the tab a chat. That dialog stays mounted once closed.
+ *
+ * Private contracts: `[data-testid="secondary-panel-shelf"]`,
+ * `[data-thread-window]`, and that bb mounts only the open tab's content.
+ */
+const PANEL_CHAT: CompactMark = {
+  attribute: "data-monokai-panel-chat",
+  container: '[data-testid="secondary-panel-shelf"]',
+  content:
+    '[data-thread-window], [data-bb-plugin="side-chat"], [data-testid="side-chats-tab"], [data-bb-plugin="scott-advisor"]',
+};
 
-  const reconcile = () => {
-    const shells = new Set<Element>();
-    for (const body of bodies) {
-      if (!body.isConnected) {
-        bodies.delete(body);
-        continue;
+const MARKS = [PLUGIN_PAGE, PANEL_CHAT];
+
+function observeContent(doc: Document): () => void {
+  /** The content on the page, and the mark each puts on its container. */
+  const held = new Map<Element, { holder: Element; attribute: string }>();
+
+  const collect = (root: Element) => {
+    for (const { attribute, container, content } of MARKS) {
+      const found = root.matches(content) ? [root] : root.querySelectorAll(content);
+      for (const element of found) {
+        const holder = element.closest(`dialog, ${container}`);
+        if (!holder?.matches(container)) continue;
+        held.set(element, { holder, attribute });
+        holder.toggleAttribute(attribute, true);
       }
-      const shell = body.closest(SHELL);
-      if (shell) shells.add(shell);
-    }
-    for (const shell of marked) {
-      if (shells.has(shell)) continue;
-      shell.removeAttribute(ATTRIBUTE);
-      marked.delete(shell);
-    }
-    for (const shell of shells) {
-      if (marked.has(shell)) continue;
-      shell.setAttribute(ATTRIBUTE, "");
-      marked.add(shell);
     }
   };
 
-  /** Records any page body in an added subtree; true when one was new. */
-  const collect = (node: Node): boolean => {
-    if (!(node instanceof Element)) return false;
-    const before = bodies.size;
-    if (node.matches(BODY)) bodies.add(node);
-    else if (node.firstElementChild !== null) {
-      for (const body of node.querySelectorAll(BODY)) bodies.add(body);
+  const release = () => {
+    for (const [element, { holder, attribute }] of held) {
+      if (element.isConnected) continue;
+      held.delete(element);
+      const kept = [...held.values()].some(
+        (other) => other.holder === holder && other.attribute === attribute,
+      );
+      holder.toggleAttribute(attribute, kept);
     }
-    return bodies.size !== before;
   };
 
-  // Reads only each record's added nodes; a removal matters only while a page shows.
+  // A conversation streams rows without pause and holds no other content, so changes inside
+  // one are skipped. The rest are tabs and pages coming and going.
   const observer = new MutationObserver((records) => {
-    let changed = false;
-    for (const record of records) {
-      if (record.removedNodes.length > 0 && bodies.size > 0) changed = true;
-      for (const node of record.addedNodes) if (collect(node)) changed = true;
-    }
-    if (changed) reconcile();
+    const outside = records.filter(
+      ({ target }) => !(target as Element).closest("[data-thread-window]"),
+    );
+    for (const { addedNodes } of outside)
+      for (const node of addedNodes) if (node instanceof Element) collect(node);
+    if (outside.some(({ removedNodes }) => removedNodes.length > 0)) release();
   });
 
-  // One query when observing starts; later work reads only mutation records.
-  for (const body of doc.querySelectorAll(BODY)) bodies.add(body);
-  reconcile();
+  // One query per mark when observing starts; later work reads only mutation records.
+  collect(doc.body);
   observer.observe(doc.body, { subtree: true, childList: true });
 
   return () => {
     observer.disconnect();
-    for (const shell of marked) shell.removeAttribute(ATTRIBUTE);
-    marked.clear();
-    bodies.clear();
+    for (const { holder, attribute } of held.values()) holder.removeAttribute(attribute);
+    held.clear();
   };
 }
 
+/**
+ * Keeps `MARKS` in step with the page. The theme's rules for them apply only at
+ * the compact width, so the script observes only there; crossing the breakpoint
+ * starts or stops it with the content open.
+ */
 export function mountPluginPageMarker({
   signal,
   document: doc = document,
 }: Pick<PluginContentScriptContext, "signal"> & { document?: Document }) {
   const view = doc.defaultView;
   if (signal.aborted || view === null) return () => {};
-  const media = view.matchMedia(COMPACT);
+  const media = view.matchMedia(COMPACT_VIEWPORT_QUERY);
   let stop: (() => void) | undefined;
   const syncViewport = () => {
     if (media.matches) {
-      stop ??= observePluginPages(doc);
+      stop ??= observeContent(doc);
       return;
     }
     stop?.();
