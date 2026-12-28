@@ -71,13 +71,15 @@ function holdSdk(provided: object | undefined, read: Read): object {
   });
 }
 
-async function appears(container: Element, selector: string): Promise<void> {
+async function until(met: () => boolean, failure: string): Promise<void> {
   const deadline = Date.now() + 10_000;
-  while (container.querySelector(selector) === null) {
-    if (Date.now() > deadline) throw new Error(`${selector} never appeared, so nothing was read.`);
+  while (!met()) {
+    if (Date.now() > deadline) throw new Error(failure);
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
 }
+
+const settle = () => new Promise((resolve) => setTimeout(resolve, 50));
 
 /** Each run of text and each label a person can see or have read out. */
 function statedText(container: Element): string[] {
@@ -99,6 +101,18 @@ function statedText(container: Element): string[] {
   };
   visit(container);
   return texts.map((text) => text.replace(/\s+/g, " ").trim()).filter(Boolean);
+}
+
+function claimsOf(container: Element): string[] {
+  return statedText(container).filter((text) => CLAIMS.some((claim) => claim.test(text)));
+}
+
+function expectNoClaims(container: Element, reason: string): void {
+  const claims = claimsOf(container);
+  if (claims.length === 0) return;
+  throw new Error(
+    `${reason}, but the screen says: ${claims.map((text) => JSON.stringify(text)).join(", ")}. Draw a Skeleton from @bb-plugins/ui/skeleton until the read answers.`,
+  );
 }
 
 /**
@@ -132,7 +146,7 @@ export async function mountUnanswered<Slot extends MountedSlot>(
   renderSlot: (registration: never, props: never, options?: never) => Slot,
   registration: object,
   props: object,
-  { until, ...options }: SlotOptions = {},
+  { until: root, ...options }: SlotOptions = {},
 ): Promise<Slot> {
   const realFetch = globalThis.fetch;
   const { read, releaseAfter } = holdReads();
@@ -152,21 +166,51 @@ export async function mountUnanswered<Slot extends MountedSlot>(
       } as never,
     );
     releaseAfter(slot.container);
-    if (until !== undefined) await appears(slot.container, until);
-    // Long enough for effects, resolved handlers and the renders they cause.
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    await slot.behavior.setRealtimeConnectionState("connecting");
-
-    const claims = statedText(slot.container).filter((text) =>
-      CLAIMS.some((claim) => claim.test(text)),
-    );
-    if (claims.length > 0) {
-      throw new Error(
-        `Nothing has answered yet, but the screen says: ${claims.map((text) => JSON.stringify(text)).join(", ")}. Draw a Skeleton from @bb-plugins/ui/skeleton until the read answers.`,
+    if (root !== undefined) {
+      await until(
+        () => slot.container.querySelector(root) !== null,
+        `${root} never appeared, so nothing was read.`,
       );
     }
+    // Long enough for effects, resolved handlers and the renders they cause.
+    await settle();
+    await slot.behavior.setRealtimeConnectionState("connecting");
+
+    expectNoClaims(slot.container, "Nothing has answered yet");
     return slot;
   } finally {
     globalThis.fetch = realFetch;
   }
+}
+
+/**
+ * A read that fails until its Retry is pressed and is held open after that, to
+ * check that the screen goes back to loading instead of keeping the error:
+ *
+ *   const { read, retry } = failedRead();
+ *   const slot = renderSlot(page, { subPath: "" }, { rpc: { listRules: read } });
+ *   await retry(slot.container);
+ *
+ * `retry` waits for the button, and throws when nothing said the read failed or
+ * when anything still does once it runs again. `name` picks the button by a part
+ * of its text or label.
+ */
+export function failedRead() {
+  const { read: hold, releaseAfter } = holdReads();
+  let held = false;
+  const read: Read = () => (held ? hold() : Promise.reject(new Error("The read failed.")));
+  const retry = async (container: Element, name = "Retry"): Promise<void> => {
+    const find = () =>
+      [...container.querySelectorAll("button")].find((button) =>
+        `${button.textContent} ${button.getAttribute("aria-label")}`.includes(name),
+      );
+    await until(() => find() !== undefined, `No ${name} button appeared.`);
+    if (claimsOf(container).length === 0) throw new Error("Nothing says that the read failed.");
+    held = true;
+    releaseAfter(container);
+    find()?.click();
+    await settle();
+    expectNoClaims(container, "The read is running again");
+  };
+  return { read, retry };
 }

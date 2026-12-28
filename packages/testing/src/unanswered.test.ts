@@ -1,8 +1,9 @@
-import { expect, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
 import { installDom } from "./install-dom.ts";
-import { mountUnanswered } from "./unanswered.ts";
+import { failedRead, mountUnanswered } from "./unanswered.ts";
 
 installDom();
+afterEach(() => document.body.replaceChildren());
 
 type Options = {
   rpc: Record<string, () => Promise<unknown>>;
@@ -86,4 +87,25 @@ test("holds every read, answers the given ones, and starts at connecting", async
   const read = seen.rpc["listRules"]!();
   container.remove();
   await expect(read).rejects.toThrow("is gone");
+});
+
+/** A screen with one read: "Loading", then "Failed" and a Retry that may forget the error. */
+function draw(read: () => Promise<unknown>, forgets: boolean) {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const load = () =>
+    void read().catch(() => (container.innerHTML = "<p>Load failed</p><button>Retry</button>"));
+  container.addEventListener("click", () => {
+    if (forgets) container.textContent = "Loading";
+    load();
+  });
+  load();
+  return container;
+}
+
+test("a retry must go back to loading while its read runs", async () => {
+  const good = failedRead();
+  await good.retry(draw(good.read, true));
+  const bad = failedRead();
+  await expect(bad.retry(draw(bad.read, false))).rejects.toThrow('"Load failed"');
 });
