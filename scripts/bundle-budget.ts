@@ -18,6 +18,7 @@ const limits: Record<string, number | { initial: number; total: number }> = {
   "linear-agent": 230,
   monokai: 70,
   nanocode: 6,
+  "scott-advisor": 230,
   "scott-secrets": 250,
   // The reader and rule execution settings share a deferred validation chunk. The review
   // inbox's menus and tooltips load with the page, not at startup.
