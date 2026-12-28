@@ -13,7 +13,8 @@ import sys
 import tempfile
 import time
 
-POLL_SECONDS = 3
+POLL_SECONDS = float(os.environ.get('SLOPCOP_SCRATCH_POLL', 3))
+PREPARING = ('creating', 'provisioning')  # The rest are ready or terminal.
 NAME_PREFIX = 'slopcop-scratch-'
 BUSY = 75  # EX_TEMPFAIL: nothing ran; the machine had no room.
 
@@ -90,7 +91,7 @@ def wait_until_ready(environment, deadline):
         state = bb('environment', 'show', environment)
         if state['status'] == 'ready':
             return state
-        if state['status'] != 'creating' or time.monotonic() >= deadline:
+        if state['status'] not in PREPARING or time.monotonic() >= deadline:
             raise ScratchError(f'checkout is {state["status"]}: {state.get("statusMessage")}')
         time.sleep(POLL_SECONDS)
 

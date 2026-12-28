@@ -27,7 +27,9 @@ elif args[:2] == ['environment', 'delete']:
 elif args[2] == 'env_thread':
     print(json.dumps({'hostId': 'host_here'}))
 else:
-    print(json.dumps({'status': os.environ.get('FAKE_STATUS', 'ready'), 'statusMessage': 'why', 'path': '/main',
+    shown = sum('show' in line for line in open(os.environ['CALL_LOG'])) - 2
+    statuses = os.environ.get('FAKE_STATUS', 'creating,provisioning,ready').split(',')
+    print(json.dumps({'status': statuses[min(shown, len(statuses) - 1)], 'statusMessage': 'why', 'path': '/main',
                       'additionalPaths': [{'replaces': os.environ['FOLDER'], 'path': os.environ['WORKTREE']}]}))
 '''
 
@@ -47,6 +49,7 @@ class ScratchCheckoutTest(unittest.TestCase):
         fake.chmod(0o755)
         self.log = self.root / 'calls.jsonl'
         self.env = dict(os.environ, PATH=f'{fake.parent}:{os.environ["PATH"]}', CALL_LOG=str(self.log),
+                        SLOPCOP_SCRATCH_POLL='0.05',
                         TMPDIR=str(self.root), BB_ENVIRONMENT_ID='env_thread', FOLDER=str(self.repo.path),
                         WORKTREE=str(self.worktree))
 
