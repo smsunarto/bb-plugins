@@ -6,10 +6,19 @@ HTMLElement.prototype.scrollIntoView ??= () => {};
 const { fireEvent, cleanup, waitFor } = await import("@testing-library/react");
 const { loadPluginApp, renderSlot } = await import("@get-bb/plugin-sdk/testing/app");
 const app = await loadPluginApp(() => import("../src/app"));
+const firstEdit = "inbox:edit:Agents:First:100";
 afterEach(() => {
   cleanup();
-  localStorage.removeItem("inbox:edit:GitHub:First");
-  localStorage.removeItem("inbox:edit:GitHub:gone");
+  localStorage.removeItem(firstEdit);
+  localStorage.removeItem("inbox:edit:Agents:gone");
+});
+const titles = ["First", "Second", "Third"];
+const waiting = (id: string) => ({
+  id,
+  displayTitle: id,
+  providerId: "agent",
+  latestAttentionAt: 1,
+  hasPendingInteraction: true,
 });
 function renderInbox(panel = app.navPanels[0]!, ready = Promise.resolve()) {
   return renderSlot(
@@ -17,21 +26,14 @@ function renderInbox(panel = app.navPanels[0]!, ready = Promise.resolve()) {
     { subPath: "" },
     {
       sdk: { plugins: { list: async () => ({ plugins: [] }) }, subscribe: () => () => {} } as never,
+      sidebarThreads: { threads: titles.map(waiting) as never },
       rpc: {
-        list: async () => {
+        pending: async ({ threadId }: { threadId: string }) => {
           await ready;
-          return ["First", "Second", "Third"].map((title, i) => ({
-            title,
-            id: title,
-            target: title,
-            time: 100 - i,
-            body: "preview",
-            sender: "Sender",
-            place: "Repo",
-          }));
+          return { time: 100 - titles.indexOf(threadId), body: "preview" };
         },
-        previews: () => [],
-      },
+        history: () => [],
+      } as never,
     },
   );
 }
@@ -42,10 +44,10 @@ for (const scenario of ["missing", "present", "none", "expired"]) {
       ? "g l is a no-op on populated Needs you when Later is hidden"
       : `Later visibility and g l follow confirmed rows (${scenario})`;
   test(title, async () => {
-    const id = scenario === "missing" ? "gone" : "First";
+    const key = scenario === "missing" ? "inbox:edit:Agents:gone" : firstEdit;
     if (scenario !== "none") {
       const moved = Date.now() - (scenario === "expired" ? 90000000 : 0);
-      localStorage.setItem("inbox:edit:GitHub:" + id, JSON.stringify({ tab: "Later", moved }));
+      localStorage.setItem(key, JSON.stringify({ tab: "Later", moved }));
     }
     let release!: () => void;
     const pending = new Promise<void>((resolve) => {
@@ -62,10 +64,10 @@ for (const scenario of ["missing", "present", "none", "expired"]) {
       release();
       await slot.findByText("Second");
       expect(Boolean(slot.queryByTitle("Later"))).toBe(scenario === "present");
-      const before = localStorage.getItem("inbox:edit:GitHub:First");
+      const before = localStorage.getItem(firstEdit);
       fireEvent.keyDown(root, { key: "g" });
       fireEvent.keyDown(root, { key: "l" });
-      expect(localStorage.getItem("inbox:edit:GitHub:First")).toBe(before);
+      expect(localStorage.getItem(firstEdit)).toBe(before);
       const destination = scenario === "present" ? "Later" : "Needs you";
       expect(slot.getByTitle(destination).getAttribute("aria-pressed")).toBe("true");
       expect(slot.getByText("First")).toBeTruthy();
@@ -209,6 +211,7 @@ async function decisions(
         threads: [
           { id: "thr_a", displayTitle: "Atlas" },
           { id: "thr_b", displayTitle: "Beacon" },
+          waiting("Agent row"),
         ] as never,
       },
       sdk: {
@@ -223,18 +226,7 @@ async function decisions(
         subscribe: () => () => {},
       } as never,
       rpc: {
-        list: () => [
-          {
-            id: "g",
-            title: "GitHub row",
-            time: 1,
-            target: "g",
-            body: "",
-            sender: "gh",
-            place: "repo",
-          },
-        ],
-        previews: () => [],
+        pending: () => ({ time: 1, body: "" }),
         captains: () => ({ ids: reads?.ids ?? ["thr_a", "thr_b"] }),
         asks: ({ captainId }: { captainId: string }) =>
           reads?.asks?.(captainId) ?? {
@@ -257,7 +249,7 @@ async function decisions(
     },
   );
   const root = await slot.findByRole("application");
-  await slot.findByText(enabled && !reads ? "Choose storage" : "GitHub row");
+  await slot.findByText(enabled && !reads ? "Choose storage" : "Agent row");
   return {
     root,
     slot,
@@ -336,7 +328,7 @@ test("stopped Captain leaves other Inbox sources available", async () => {
   const { slot } = await decisions("decision", {}, false);
   expect(slot.queryByText("Choose storage")).toBeNull();
   expect(slot.queryByText(/Captain unavailable/)).toBeNull();
-  expect(slot.getByText("GitHub row")).toBeTruthy();
+  expect(slot.getByText("Agent row")).toBeTruthy();
 });
 test("ship preview stays on a failed write and Hold can be retried", async () => {
   const { slot, key, answers } = await decisions(
@@ -345,7 +337,7 @@ test("ship preview stays on a failed write and Hold can be retried", async () =>
       options: ["Ship", "Hold"],
       optionDetails: [],
       ship: {
-        pr: { number: 42, title: "Change", url: "https://github.com/example/atlas/pull/42" },
+        pr: { number: 42, title: "Change", url: "https://example.com/atlas/pull/42" },
         head: "1234567",
         targetBranch: "main",
         checks: { status: "passed", passed: 1, pending: 0, failed: 0 },
@@ -427,7 +419,7 @@ test("P on Captain rows cannot leave an invisible priority menu blocking navigat
   key("1");
   await waitFor(() => expect(answers).toEqual([{ askId: "a1", answer: "Disk" }]));
 });
-test("failed plugin discovery offers a retry while GitHub stays usable", async () => {
+test("failed plugin discovery offers a retry while Agents stay usable", async () => {
   let attempts = 0;
   const { slot } = await decisions("decision", {}, true, false, {
     discover: () => {
@@ -435,7 +427,7 @@ test("failed plugin discovery offers a retry while GitHub stays usable", async (
     },
   });
   const retry = await slot.findByText(/Captain unavailable/);
-  expect(slot.getByText("GitHub row")).toBeTruthy();
+  expect(slot.getByText("Agent row")).toBeTruthy();
   fireEvent.click(retry);
   await slot.findByText("Choose storage");
   expect(slot.queryByText(/Captain unavailable/)).toBeNull();

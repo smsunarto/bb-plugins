@@ -12,7 +12,6 @@ import { z } from "zod";
 import type { CatalogListing } from "../plugins/agent-instructions/src/catalog/contract";
 import type { StoredAnnotation } from "../plugins/agentation/lib/afs";
 import type { ReadyOverview } from "../plugins/dotfiles/src/app/host-picker";
-import type { Item } from "../plugins/inbox/src/server";
 import type { Rule, Run } from "../plugins/slopcop/lib/types";
 import { makeChangeRow, makeHostRows, makeKey } from "../plugins/source-control/test/builders";
 import { browser } from "./cdp";
@@ -50,7 +49,6 @@ const path =
   "packages/enterprise-notifications/preferences/Benachrichtigungseinstellungen.integration.test.ts";
 const day = 86_400_000;
 
-/** Use the same data for a list, its previews and the selected item. */
 export function stressData(dataset: Dataset, now: number) {
   const worst = dataset === "worst" || dataset === "huge";
   const items = Array.from({ length: sizes[dataset] }, (_, index) => {
@@ -63,15 +61,6 @@ export function stressData(dataset: Dataset, now: number) {
     return { index, number, subject, repo, time, text };
   });
 
-  const mail: Item[] = items.map(({ number, subject, repo, text, time }) => ({
-    id: `${number}:${new Date(time).toISOString()}`,
-    sender: repo.split("/")[0]!,
-    place: `${repo} #${number}`,
-    title: subject,
-    target: `https://github.com/${repo}/pull/${number}`,
-    body: text,
-    time,
-  }));
   const annotations: StoredAnnotation[] = items.map(({ number, subject, index, text, time }) => ({
     id: `annotation-${number}`,
     sessionId: "verify-annotations",
@@ -215,32 +204,13 @@ export function stressData(dataset: Dataset, now: number) {
       .map((file) => ({ path: file.path, status: "M" })),
     groups: [{ id: "skills", title: "Skills", files }],
   };
-  return { mail, annotations, rules, runs, catalog, hosts, byHost, overview };
+  return { annotations, rules, runs, catalog, hosts, byHost, overview };
 }
 
 const filter = z.object({ statuses: z.array(z.string()).nullable() });
-const history = z.object({ target: z.string() });
-const previews = z.object({ targets: z.array(z.string()) });
 
 function response(data: ReturnType<typeof stressData>, method: string, input: unknown) {
   switch (method) {
-    case "inbox/rpc/list":
-      return data.mail;
-    case "inbox/rpc/previews": {
-      const requested = new Set(previews.parse(input).targets);
-      return data.mail
-        .filter((row) => requested.has(row.target))
-        .map(({ target, sender, body }) => ({ target, sender, body }));
-    }
-    case "inbox/rpc/history": {
-      const { target } = history.parse(input);
-      return {
-        messages: data.mail
-          .filter((row) => row.target === target)
-          .map(({ body, sender, time }) => ({ body, sender, time })),
-        partial: false,
-      };
-    }
     case "agentation/rpc/listAnnotations": {
       const { statuses } = filter.parse(input);
       return {
@@ -273,9 +243,9 @@ function response(data: ReturnType<typeof stressData>, method: string, input: un
 }
 
 const reads =
-  /^\/api\/v1\/plugins\/(inbox\/rpc\/(list|history|previews)|slopcop\/rpc\/list(Rules|Runs)|agent-instructions\/rpc\/catalog|agentation\/rpc\/listAnnotations|source-control\/rpc\/(pageSources|hostChanges)|dotfiles\/rpc\/(hosts|overview))$/;
+  /^\/api\/v1\/plugins\/(slopcop\/rpc\/list(Rules|Runs)|agent-instructions\/rpc\/catalog|agentation\/rpc\/listAnnotations|source-control\/rpc\/(pageSources|hostChanges)|dotfiles\/rpc\/(hosts|overview))$/;
 const surface =
-  /^\/plugins\/(inbox\/inbox|agentation\/annotations|agent-instructions\/instructions|slopcop\/slopcop|source-control\/source-control|dotfiles\/dotfiles)\/?$/;
+  /^\/plugins\/(agentation\/annotations|agent-instructions\/instructions|slopcop\/slopcop|source-control\/source-control|dotfiles\/dotfiles)\/?$/;
 
 export async function installStressData(page: Page, origin: string, showToggle = true) {
   const seed = Date.now();
@@ -361,9 +331,9 @@ if (import.meta.main) {
   if (!page || new URL(page.url()).origin !== origin)
     throw new Error("Open the isolated BB test instance first");
   await installStressData(page, origin);
-  await page.goto(origin + "/plugins/inbox/inbox?data=demo");
+  await page.goto(origin + "/plugins/agentation/annotations?data=demo");
   console.log(
-    "Previewing Inbox, Agentation, Agent Instructions, Dotfiles, Source Control and SlopCop. Ctrl+C to disconnect.",
+    "Previewing Agentation, Agent Instructions, Dotfiles, Source Control and SlopCop. Ctrl+C to disconnect.",
   );
   await page.waitForEvent("close", { timeout: 0 });
   await cdp.close();

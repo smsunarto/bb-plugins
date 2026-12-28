@@ -62,8 +62,7 @@ function useMoves() {
   );
   return data;
 }
-// The badge owns background refresh. Both surfaces observe the same revisioned
-// rows, while only a mounted Inbox requests the richer GitHub previews.
+// The badge owns background refresh. Both surfaces observe the same revisioned rows.
 function useInbox(pane = true) {
   const rpc = useRpc<typeof contract>();
   const { threads } = experimental_useSidebarThreads({ experimental_lifecycles: ["active"] });
@@ -84,41 +83,16 @@ function useInbox(pane = true) {
     },
     client,
   );
-  const github = useQuery(
-    {
-      queryKey: ["GitHub"],
-      queryFn: () => rpc.call("list", { source: "GitHub" }),
-      refetchInterval: pane ? false : 60000,
-    },
-    client,
-  );
   const { subscriptions, asks, status, ids } = useCaptainSource(client, threads, pane);
-  const queries = [agents, github, status];
+  const queries = [agents, status];
   const state = useMoves();
   const now = useSyncExternalStore(subscribeClock, clockSnapshot);
-  const a = agents.data,
-    g = github.data;
-  const top = useMemo(() => g?.slice(0, 50) ?? [], [g]);
-  const { data: extra } = useQuery(
-    {
-      queryKey: ["previews", top.map((row) => row.id)],
-      enabled: pane && top.length > 0,
-      queryFn: () => rpc.call("previews", { targets: top.map((r) => r.target) }),
-    },
-    client,
+  const a = agents.data;
+  const all = useMemo(
+    () => [...rows("Agents", a, state, now), ...rows("Captain", asks, state, now)],
+    [asks, a, state, now],
   );
-  const all = useMemo(() => {
-    const items = rows("GitHub", g ?? [], state, now);
-    if (pane)
-      extra?.forEach((preview, i) => {
-        const row = items[i];
-        if (!row || row.target !== preview.target) return;
-        if (preview.sender) row.sender = preview.sender;
-        if (preview.body) row.body = preview.body;
-      });
-    return [...rows("Agents", a ?? [], state, now), ...items, ...rows("Captain", asks, state, now)];
-  }, [asks, a, g, state, now, extra, pane]);
-  return { subscriptions, queries, all, now, rpc, ids, state };
+  return { subscriptions, queries, all, now, ids, state };
 }
 function useBadge() {
   useEffect(() => {
@@ -169,15 +143,7 @@ function History({ row }: { row: Row }) {
           );
         });
         signal.throwIfAborted();
-        return loadHistory(
-          () =>
-            rpc.call("history", {
-              source: row.source === "GitHub" ? "GitHub" : "Agents",
-              target: row.target,
-              ...(row.trigger ? { trigger: row.trigger } : {}),
-            }),
-          signal,
-        );
+        return loadHistory(() => rpc.call("history", { threadId: row.target }), signal);
       },
     },
     client,
@@ -185,14 +151,11 @@ function History({ row }: { row: Row }) {
   return (
     <>
       {isError && <p>Couldn’t load the conversation. Open the original to read it.</p>}
-      {data?.partial && (
-        <output>Some messages couldn’t load. Open the original for the full conversation.</output>
-      )}
-      {(data?.messages.length ? data.messages : [row]).map((m) => (
+      {(data?.length ? data : [row]).map((m) => (
         <article key={m.sender + m.time + m.body.slice(0, 30)}>
           <Card size="sm" className="px-4">
             <header className="flex items-center gap-2 whitespace-nowrap text-xs text-muted-foreground">
-              <Glyph name={row.source === "Agents" ? "Bot" : "Github"} />
+              <Glyph name="Bot" />
               <span
                 className="mr-auto truncate font-medium text-sm text-foreground"
                 title={m.sender}
@@ -229,7 +192,7 @@ function SourceGlyph({ source }: { source: string }) {
       data-agent={source === "Agents"}
       className="inline-flex shrink-0 items-center text-foreground data-[agent=true]:text-primary"
     >
-      <Glyph name={source === "Captain" ? "Zap" : source === "Agents" ? "Bot" : "Github"} />
+      <Glyph name={source === "Captain" ? "Zap" : "Bot"} />
     </span>
   );
 }
@@ -343,7 +306,7 @@ function focusedActions() {
 }
 
 function useView() {
-  const { subscriptions, queries, all, now, rpc } = useInbox();
+  const { subscriptions, queries, all, now } = useInbox();
   const navigate = useBbNavigate();
   const [tab, setTab] = useState<Tab>("Needs you");
   const [source, setSource] = useState("All");
@@ -406,7 +369,6 @@ function useView() {
     queries,
     all,
     navigate,
-    rpc,
     tab,
     setTab,
     source,
@@ -545,24 +507,8 @@ function actionsFor(view: View) {
     focusList(view);
     setFocus(list[Math.max(0, Math.min(list.length - 1, index + delta))]?.key ?? "");
   }
-  async function original() {
-    if (!current) return;
-    if (current.source !== "GitHub") return navigate.toThread(current.target);
-    if (!/\/releases\/\d+$/.test(current.target)) {
-      window.open(current.target, "_blank", "noopener,noreferrer");
-      return;
-    }
-    // Reserve the tab while the click still carries user activation.
-    const tab = window.open("about:blank", "_blank");
-    if (tab) tab.opener = null;
-    try {
-      const url = await view.rpc.call("release", { target: current.target });
-      if (tab) tab.location.replace(url);
-      else window.location.assign(url);
-    } catch {
-      tab?.close();
-      setError("Couldn’t open this release. Try again.");
-    }
+  function original() {
+    if (current) navigate.toThread(current.target);
   }
   function done() {
     move(view.tab === "Later" ? "Needs you" : "Closed");
@@ -972,7 +918,7 @@ function ThreadDetail({
         <footer className="mx-auto flex w-full max-w-4xl items-center gap-2 py-3">
           <Input className="min-w-0 flex-1" disabled placeholder="Reply…" aria-label="Reply" />
           <Button shape="round" onClick={original}>
-            Open in {current.source === "Agents" ? "bb" : current.source}
+            Open in bb
           </Button>
         </footer>
       )}
