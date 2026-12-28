@@ -30,7 +30,6 @@ import {
 import { Refusal, refuseWith } from "./output.ts";
 import { sweepFor, type SweepDeps } from "./sweeps.ts";
 import type { Cleanup, RoutineDefaultSeed, Store } from "./store.ts";
-import type { OwedReason } from "./store/recovery.ts";
 
 /**
  * Routines: each is one script automation in bb Automations that calls the
@@ -65,9 +64,6 @@ const MAINTENANCE_CONCURRENCY = 4;
 const TEST_RUN_TTL_MS = 24 * 60 * 60_000;
 /** Why a crew sweep that found nothing for the Captain to judge was skipped. */
 export const NO_CREW_WORK = "no crew work needs it";
-
-/** Why a run due while the Captain changed projects was skipped; it fires once afterwards. */
-const CAPTAIN_MOVING: OwedReason = "Captain was moving";
 
 /** Queue rows still waiting to reach the Captain; `failed_exhausted` never will. */
 export const PENDING_QUEUE_STATES: ReadonlySet<string> = new Set([
@@ -261,22 +257,6 @@ async function settleDelete(c: Ctx, key: string, found: AutomationTarget): Promi
   } catch (error) {
     c.store.setCleanupError(key, errorMessage(error));
   }
-}
-
-/**
- * Delete an automation no routine uses. Never one Captain did not make: the
- * script and env must be exactly its own. An exact copy is deleted on purpose:
- * it would fire its routine a second time.
- */
-async function deleteStray(c: Ctx, row: AutomationTarget & { routineId: string }): Promise<void> {
-  const found = { projectId: row.projectId, automationId: row.automationId };
-  if (!(await c.automations.ownedBy(found, row.routineId))) return;
-  const key = c.store.addCleanup(
-    { kind: "delete", ...found, routineId: row.routineId },
-    "pending",
-    c.now(),
-  );
-  await settleDelete(c, key, found);
 }
 
 async function retireRoutine(c: Ctx, routine: Routine): Promise<void> {
@@ -686,30 +666,6 @@ async function sendRoutineWake(
   return { state: settled.status, run: settled.run };
 }
 
-/**
- * Refuse a fire from an automation that no longer schedules the routine, or
- * during a switch of model. Otherwise why the run has to wait, or null to run
- * now: maintenance and a move between projects fire what they skipped later.
- * During such a move the automation it replaces counts too.
- */
-function checkFire(c: Ctx, routine: Routine, automationId: string): OwedReason | null {
-  const changingHome = c.store.isChangingHome(routine.captainId);
-  if (!changingHome) c.store.requireAvailable(routine.captainId);
-  const move = changingHome ? c.store.modelMove(routine.captainId) : null;
-  const replaced =
-    move !== null &&
-    c.store
-      .movedAutomations(move.source)
-      .some((r) => r.routineId === routine.id && r.automationId === automationId);
-  if (automationId !== routine.automationId && !replaced)
-    refuseWith(
-      `automation ${automationId || "(none)"} no longer schedules ${routine.id}`,
-      "nothing to run; Captain deletes the stale automation on its next start",
-    );
-  if (changingHome) return CAPTAIN_MOVING;
-  return c.store.maintenance().enabled ? "Captain maintenance" : null;
-}
-
 async function fire(
   c: Ctx,
   routineId: string,
@@ -723,7 +679,13 @@ async function fire(
         `no routine ${routineId}`,
         "nothing to run; Captain deletes the automation on its next start",
       );
-    const owed = checkFire(c, routine, call.automationId);
+    c.store.requireAvailable(routine.captainId);
+    if (call.automationId !== routine.automationId) {
+      refuseWith(
+        `automation ${call.automationId || "(none)"} no longer schedules ${routine.id}`,
+        "nothing to run; Captain deletes the stale automation on its next start",
+      );
+    }
     const trigger: RoutineRunTrigger =
       call.runId !== null && c.store.takeTestRun(call.runId, c.now() - TEST_RUN_TTL_MS)
         ? "test"
@@ -741,7 +703,7 @@ async function fire(
       state: "skipped",
       run: recordRun(c, delivery, "skipped", reason),
     });
-    if (owed !== null) return skip(owed);
+    if (c.store.maintenance().enabled) return skip("Captain maintenance");
     await ensureLiveCaptainForFire(c, routine, delivery);
     const isTest = trigger === "test";
     if (!isTest && !(await hasWork(c, routine))) return skip(NO_CREW_WORK);
@@ -932,8 +894,18 @@ async function reconcile(c: Ctx, signal?: AbortSignal): Promise<boolean> {
         const routine = c.store.routine(row.routineId);
         if (routine?.automationId === row.automationId) return true;
         // A move between projects keeps two automations until it ends: look again then.
-        if (routine && c.store.isChangingHome(routine.captainId)) return false;
-        await deleteStray(c, row);
+        if (routine && c.store.isMoving(routine.captainId)) return false;
+        const found = { projectId: row.projectId, automationId: row.automationId };
+        // Never delete what Captain did not make: the script and env must be exactly its own.
+        // An exact copy is deleted on purpose: it would fire this same routine a second time.
+        if (await c.automations.ownedBy(found, row.routineId)) {
+          const key = c.store.addCleanup(
+            { kind: "delete", ...found, routineId: row.routineId },
+            "pending",
+            c.now(),
+          );
+          await settleDelete(c, key, found);
+        }
         return true;
       }).catch((error: unknown) => {
         c.bb.log.warn(`automation ${row.automationId} not checked: ${errorMessage(error)}`);
@@ -1218,79 +1190,11 @@ async function preflightSchedules(c: Ctx, owner: string): Promise<string[]> {
 async function scheduleForMove(c: Ctx, routine: Routine) {
   const target = targetOf(c, routine);
   const existing = target && (await nullIfMissing(c.automations.get(target)));
-  if (target && existing)
-    return { target, enabled: existing.enabled, nextRunAt: existing.nextRunAt };
+  if (target && existing) return { target, enabled: existing.enabled };
   const owner = ownerOf(c, routine);
   const automationId = await makeAutomation(c, owner, routine, false);
   c.store.updateRoutine(routine.id, { automationId }, c.now());
-  return {
-    target: { projectId: owner.homeProjectId, automationId },
-    enabled: false,
-    nextRunAt: null,
-  };
-}
-
-/** Write down a run that came due while its routine was paused, so it fires once after the move. */
-function oweMissedRun(c: Ctx, source: string, routine: Routine, nextRunAt: number | null) {
-  const due = c.store.dueStep(source, routine.id);
-  if (due === null || due > c.now() || (nextRunAt !== null && nextRunAt <= due)) return;
-  recordRun(
-    c,
-    { routine, run: { routineId: routine.id, trigger: "schedule", at: c.now() } },
-    "skipped",
-    CAPTAIN_MOVING,
-  );
-  c.store.clearDueStep(source, routine.id);
-}
-
-/** Delete the copies a move made of `captainId`'s routines in `projectId`. */
-async function dropCopies(c: Ctx, captainId: string, projectId: string): Promise<void> {
-  // The next maintenance pass finds what a failure here leaves.
-  c.reconciled = false;
-  const current = new Map(c.store.routinesOf(captainId).map((r) => [r.id, r.automationId]));
-  for (const row of await c.automations.listRoutineAutomations(projectId)) {
-    if (!current.has(row.routineId) || current.get(row.routineId) === row.automationId) continue;
-    await deleteStray(c, { projectId, ...row });
-  }
-}
-
-/**
- * A paused copy of each routine's automation in another project, by routine.
- * bb cannot move an automation. A one-shot already spent needs none.
- */
-async function copySchedules(
-  c: Ctx,
-  captain: RoutineOwner,
-  projectId: string,
-): Promise<Map<string, string | null>> {
-  await dropCopies(c, captain.threadId, projectId);
-  const copies = new Map<string, string | null>();
-  // Settle every create before failing, so an undo finds each copy to delete.
-  const failures = await mapLimit(
-    c.store.routinesOf(captain.threadId),
-    MAINTENANCE_CONCURRENCY,
-    async (routine) => {
-      if (isSpent(c, routine.schedule) && c.store.dueStep(captain.threadId, routine.id) === null) {
-        copies.set(routine.id, null);
-        return null;
-      }
-      const owner = { ...captain, homeProjectId: projectId };
-      return makeAutomation(c, owner, routine, false).then(
-        (id) => (copies.set(routine.id, id), null),
-        (error: unknown) => `Copy routine ${routine.id}: ${errorMessage(error)}`,
-      );
-    },
-  );
-  const failure = failures.find((each) => each !== null);
-  if (failure) throw new Error(failure);
-  return copies;
-}
-
-/** Delete automations a finished move left in the old project; what fails stays queued for maintenance. */
-async function settleCleanups(c: Ctx): Promise<void> {
-  // The next maintenance pass looks for strays again.
-  c.reconciled = false;
-  await drainCleanup(c);
+  return { target: { projectId: owner.homeProjectId, automationId }, enabled: false };
 }
 
 async function switchSchedules(
@@ -1306,26 +1210,14 @@ async function switchSchedules(
     lockRoutine(c, row.id, async () => {
       if (c.delivering.has(row.id)) throw new Error(`Routine ${row.id} delivery in flight; retry`);
       const routine = c.store.routine(row.id);
-      if (!routine) return;
-      if (isSpent(c, routine.schedule)) {
-        if (resume) oweMissedRun(c, source, routine, null);
-        return;
-      }
-      const { target, enabled, nextRunAt } = await scheduleForMove(c, routine);
+      if (!routine || isSpent(c, routine.schedule)) return;
+      const { target, enabled } = await scheduleForMove(c, routine);
       const key = "resume:" + row.id;
       if (resume) {
-        if (!c.store.moveStep(source, key)) return;
-        const live = enabled ? { nextRunAt } : await c.automations.resume(target);
-        oweMissedRun(c, source, routine, live.nextRunAt);
+        if (c.store.moveStep(source, key) && !enabled) await c.automations.resume(target);
       } else if (enabled) {
         c.store.markMoveStep(source, key);
-        const changesHome = c.store.isChangingHome(source);
-        if (changesHome && nextRunAt !== null)
-          c.store.markMoveStep(source, `due:${row.id}:${nextRunAt}`);
-        const paused = await c.automations.pause(target);
-        // Its fire names this automation, which the move replaces.
-        if (changesHome && paused.lastRunStatus === "running")
-          throw new Error(`Routine ${row.id} is running now; retry in a minute`);
+        await c.automations.pause(target);
       }
     }).catch(
       (error: unknown) =>
@@ -1338,6 +1230,86 @@ async function switchSchedules(
     warnings.push(failure);
   }
   changed(c, owner);
+}
+
+// --- Move to another project: bb cannot move an automation, so each routine gets a new one ---
+
+/** How long before a routine is due a move no longer starts. */
+const MOVE_MARGIN_MS = 2 * 60_000;
+
+/** When each enabled routine runs next, and which of them a move would get in the way of now. */
+async function dueForMove(c: Ctx, captainId: string) {
+  const due: Record<string, number> = {};
+  const blockers: Refusal["blockers"] = [];
+  await mapLimit(c.store.routinesOf(captainId), MAINTENANCE_CONCURRENCY, async (routine) => {
+    const target = targetOf(c, routine);
+    const status = target && (await nullIfMissing(c.automations.get(target)));
+    if (!status) return;
+    const { enabled, nextRunAt } = status;
+    const running = status.lastRunStatus === "running" || c.delivering.has(routine.id);
+    if (enabled && nextRunAt !== null) due[routine.id] = nextRunAt;
+    if (!running && !(enabled && nextRunAt !== null && nextRunAt <= c.now() + MOVE_MARGIN_MS))
+      return;
+    blockers.push({
+      reason: `Routine ${routine.id} ${JSON.stringify(routine.name)} ${running ? "is running" : `is due at ${new Date(nextRunAt!).toISOString()}`}`,
+      fix: running ? "Rerun when it has ended" : "Rerun after that time, or pause it first",
+    });
+  });
+  return { due, blockers };
+}
+
+/** Automations in a project that name `captainId`'s routines but are not the ones they use. */
+async function otherAutomations(c: Ctx, captainId: string, projectId: string) {
+  const current = new Map(c.store.routinesOf(captainId).map((r) => [r.id, r.automationId]));
+  return (await c.automations.listRoutineAutomations(projectId)).filter(
+    (row) => current.has(row.routineId) && current.get(row.routineId) !== row.automationId,
+  );
+}
+
+/** Delete a move's copies in `projectId`, or throw: what is left could fire a second time. */
+async function dropCopies(c: Ctx, captainId: string, projectId: string): Promise<void> {
+  for (const { automationId, routineId } of await otherAutomations(c, captainId, projectId)) {
+    const found = { projectId, automationId };
+    if (await nullIfMissing(c.automations.ownedBy(found, routineId)))
+      await nullIfMissing(c.automations.delete(found));
+  }
+}
+
+/** A paused copy of each routine's automation in `projectId`, by routine. A one-shot already spent gets none. */
+async function copySchedules(
+  c: Ctx,
+  captainId: string,
+  projectId: string,
+): Promise<Map<string, string | null>> {
+  await dropCopies(c, captainId, projectId);
+  const copies = new Map<string, string | null>();
+  for (const routine of c.store.routinesOf(captainId)) {
+    const owner = { ...ownerOf(c, routine), homeProjectId: projectId };
+    copies.set(
+      routine.id,
+      isSpent(c, routine.schedule) ? null : await makeAutomation(c, owner, routine, false),
+    );
+  }
+  return copies;
+}
+
+/** The automations `captainId`'s routines had in `projectId` before a move, by routine. */
+async function schedulesBefore(
+  c: Ctx,
+  captainId: string,
+  projectId: string,
+): Promise<Map<string, string | null>> {
+  const before = await otherAutomations(c, captainId, projectId);
+  return new Map([
+    ...c.store.routinesOf(captainId).map((routine) => [routine.id, null] as const),
+    ...before.map((row) => [row.routineId, row.automationId] as const),
+  ]);
+}
+
+/** Queue the automations a move leaves in its old project for deletion; maintenance retries what fails. */
+async function retireSchedules(c: Ctx, captainId: string, projectId: string): Promise<void> {
+  for (const row of await otherAutomations(c, captainId, projectId))
+    c.store.addCleanup({ kind: "delete", projectId, ...row }, "pending", c.now());
 }
 
 export function createRoutines(deps: RoutinesDeps) {
@@ -1372,9 +1344,12 @@ export function createRoutines(deps: RoutinesDeps) {
     fire: bind(fire),
     preflightSchedules: bind(preflightSchedules),
     switchSchedules: bind(switchSchedules),
-    copySchedules: bind(copySchedules),
+    dueForMove: bind(dueForMove),
     dropCopies: bind(dropCopies),
-    settleCleanups: bind(settleCleanups),
+    copySchedules: bind(copySchedules),
+    schedulesBefore: bind(schedulesBefore),
+    retireSchedules: bind(retireSchedules),
+    drainCleanup: () => drainCleanup(c),
     /** The automations in a project that Captain is not already deleting. */
     automationsIn: async (projectId: string) => {
       const leaving = new Set(

@@ -1,14 +1,10 @@
 import { ensureColumns, type Database } from "./migrations.ts";
 import { sqlOps } from "./references.ts";
 
-/** Why a due run was skipped and is owed once the Captain is back. */
-export type OwedReason = "Captain maintenance" | "Captain was moving";
-
 /**
  * What `bb captain maintenance recover` has sent, and the scheduled routines
- * that maintenance or a move between projects made a Captain miss. The
- * `cutover_*` names are from the one-time move to Linear, which made these
- * tables; an install that moved keeps its rows.
+ * maintenance made it miss. The `cutover_*` names are from the one-time move
+ * to Linear, which made these tables; an install that moved keeps its rows.
  */
 export function recoveryTables(db: Database) {
   db.exec(`CREATE TABLE IF NOT EXISTS cutover_state(
@@ -56,12 +52,11 @@ export function recoveryTables(db: Database) {
     // The latest skipped schedule represents one catch-up, however many ticks were missed.
     // A successful later run (including a normal scheduled fire) consumes it.
     // `freeze_at` is set only on an install that moved: skips from before the move are not owed.
-    missedSchedules: (reason: OwedReason = "Captain maintenance") =>
-      all<{ id: string; automationId: string; captainId: string; missedRunId: number }>(
-        `
+    missedSchedules: () =>
+      all<{ id: string; automationId: string; captainId: string; missedRunId: number }>(`
         WITH missed AS (
           SELECT routine_id,MAX(id) AS missedRunId FROM routine_runs
-          WHERE trigger='schedule' AND reason=?
+          WHERE trigger='schedule' AND reason='Captain maintenance'
             AND at >= COALESCE((SELECT freeze_at FROM cutover_state),0) GROUP BY routine_id
         )
         SELECT r.id,r.automation_id automationId,r.captain_id captainId,missedRunId
@@ -71,9 +66,7 @@ export function recoveryTables(db: Database) {
         AND NOT EXISTS (SELECT 1 FROM routine_runs later WHERE later.routine_id=r.id
             AND later.id>missedRunId AND later.status IN ('sent','queued'))
         AND NOT EXISTS (SELECT 1 FROM cutover_recoveries
-            WHERE thread_id=r.captain_id AND kind='routine:'||r.id||':'||missedRunId AND ack_at IS NOT NULL)`,
-        [reason],
-      ),
+            WHERE thread_id=r.captain_id AND kind='routine:'||r.id||':'||missedRunId AND ack_at IS NOT NULL)`),
     // A sent or queued run consumes a missed tick even if the process died before ack.
     ackConsumedSchedules: () =>
       run(

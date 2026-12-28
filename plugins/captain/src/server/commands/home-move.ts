@@ -1,53 +1,81 @@
-import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import {
   ensureSharedProject,
   findSharedProject,
   type ProjectWithSources,
 } from "../captain-project.ts";
-import { rawCrewMetadata } from "../crew.ts";
-import { errorMessage, withCaptainLock } from "../deadline.ts";
-import { refuseWith } from "../output.ts";
-import { resumeSchedules } from "../recovery.ts";
-import type { HomeMove, MoveSettings } from "../store/switch.ts";
+import { errorMessage } from "../deadline.ts";
+import { refuseWith, type Refusal } from "../output.ts";
 import type { CommandDeps } from "./deps.ts";
 
 /**
- * What `switch-model --shared-project` does beyond a switch of model: it takes
- * a Captain out of the project of its own that BBP-292 gave it. The switch
- * itself, its undo and its retry are in `switch-model.ts`.
+ * What `switch-model --shared-project` adds to a switch of model: it takes a
+ * Captain out of the project of its own that BBP-292 gave it.
  */
 
-/** More live threads than a project of Captains holds. */
-const PAGE = 200;
+export type Target = { providerId: string; model: string; reasoningLevel: string };
 
-/** Where a move into the shared project goes from and to; null for a Captain already there. */
+/** What a pending move has to remember of the project it leaves. The threads name both projects. */
+export type HomeMove = {
+  /** The old project's folder: the Captain's files stay there. */
+  folder: string;
+  ownProject: boolean;
+  /** When each enabled routine was due next as the move began, by routine. */
+  due: Record<string, number>;
+};
+export type MoveTarget = Target & { home?: HomeMove };
+
+/** The settings a move was started with, from its journal. */
+export const moveTarget = (settings: string): MoveTarget => JSON.parse(settings);
+
+/** The command that finishes a pending move, or delivers its first message. */
+export function finishCommand(source: string, settings: string): string {
+  const { home, providerId, model, reasoningLevel } = moveTarget(settings);
+  const rest = home
+    ? "--shared-project"
+    : `--provider ${providerId} --model ${model} --reasoning ${reasoningLevel}`;
+  return `bb captain switch-model --captain ${source} ${rest}`;
+}
+
+/** The bb server's machine, where every Captain, its Drive and the shared project are. */
+async function serverHost({ bb }: CommandDeps): Promise<string> {
+  const { primaryHostId } = await bb.sdk.system.config();
+  return primaryHostId ?? refuseWith("the bb server has no local machine", "bb host list");
+}
+
+/** What a move into the shared project takes and what stops it now; null for a Captain already there. Makes nothing. */
 export async function planHome(
   deps: CommandDeps,
   source: string,
-  name: string,
-  dry: boolean,
-): Promise<HomeMove | null> {
-  const { bb, registry } = deps;
-  const captain = registry.get(source);
-  if (!captain) refuseWith(`${name} changed; retry`, "bb captain status --all");
-  const { primaryHostId: hostId } = await bb.sdk.system.config();
-  if (hostId === null) refuseWith("the bb server has no local machine", "bb host list");
-  const from = captain.homeProjectId;
-  const shared = await findSharedProject(deps, hostId);
-  if (from === shared) return null;
-  const { sources = [] }: ProjectWithSources = await bb.sdk.projects.get({ projectId: from });
-  const folder = (sources.find((each) => each.hostId === hostId) ?? sources[0])?.path;
-  if (!folder) throw new Error(`Project ${from} has no folder`);
-  // A dry run makes nothing, so it can only name the project a move would make.
-  const to = shared ?? (dry ? "(to be made)" : await ensureSharedProject(deps, hostId));
-  return { from, ownProject: captain.ownProject === true, to, folder, hostId };
+  projectId: string,
+): Promise<{ home: HomeMove; blockers: Refusal["blockers"] } | null> {
+  const hostId = await serverHost(deps);
+  if (projectId === (await findSharedProject(deps, hostId))) return null;
+  const { sources = [] }: ProjectWithSources = await deps.bb.sdk.projects.get({ projectId });
+  const folder = sources.find((each) => each.hostId === hostId)?.path;
+  if (!folder) refuseWith(`Project ${projectId} has no folder on the bb server`, "bb project list");
+  const { due, blockers } = await deps.routines.dueForMove(source);
+  const ownProject = deps.registry.get(source)?.ownProject === true;
+  return { home: { folder, ownProject, due }, blockers };
+}
+
+/** Where a successor in the shared project starts. Makes the project when it is missing. */
+export async function sharedPlace(deps: CommandDeps, oldProjectId: string) {
+  const hostId = await serverHost(deps);
+  const projectId = await ensureSharedProject(deps, hostId);
+  if (projectId === oldProjectId)
+    refuseWith("this Captain is already in the shared Captains project", "nothing to move");
+  return {
+    projectId,
+    // An environment belongs to its project, so the shared one uses its own.
+    environment: { type: "host", hostId, workspace: { type: "unmanaged", path: null } },
+  } as const;
 }
 
 /** The model a Captain runs on now, for a move that keeps it. */
 export async function currentTarget(
   { bb }: CommandDeps,
   old: { id: string; providerId: string },
-): Promise<MoveSettings> {
+): Promise<Target> {
   const current = await bb.sdk.threads.defaultExecutionOptions({ threadId: old.id });
   if (!current?.model || !current.reasoningLevel)
     refuseWith(
@@ -74,90 +102,30 @@ export function continuation(
   return `${text}\n\n${files.read("continuation-shared", { source, folder, shared: captainsDir })}`;
 }
 
-/** Marks a successor until its move is recorded, so one whose spawn answer was lost can be found. */
-export const MOVED_FROM = "movedFrom";
-
-/** Successors in a project that no move recorded, by the Captain they were for. */
-async function lostSuccessors(bb: Pick<BbPluginApi, "sdk">, projectId: string) {
-  const threads = await bb.sdk.threads.list({
-    projectId,
-    archived: false,
-    includeHidden: true,
-    limit: PAGE,
-  });
-  const ids = threads.map((thread) => thread.id);
-  return (await rawCrewMetadata(bb, ids)).flatMap(({ threadId, metadata }) => {
-    const source = metadata[MOVED_FROM];
-    return typeof source === "string" ? [{ threadId, source }] : [];
-  });
-}
-
-/** Before a new spawn, archive what an earlier one for this Captain left; the caller holds its lock. */
-export async function archiveLostSuccessors(
-  { bb }: CommandDeps,
-  projectId: string,
-  source: string,
-): Promise<void> {
-  for (const lost of await lostSuccessors(bb, projectId))
-    if (lost.source === source) await bb.sdk.threads.archive({ threadId: lost.threadId });
-}
-
-/** Archive every lost successor in a project: each holds a first message and serves no one. */
-export async function archiveAllLostSuccessors(
-  { bb, store }: CommandDeps,
-  projectId: string,
-): Promise<void> {
-  for (const { threadId, source } of await lostSuccessors(bb, projectId))
-    await withCaptainLock(source, async () => {
-      if (store.modelMove(threadId) === null) await bb.sdk.threads.archive({ threadId });
-    });
-}
-
-/** Drop what tied a Captain to its old project: queue its old automations for deletion, forget its folders. */
-export function leaveProject(
-  { store, now }: CommandDeps,
-  source: string,
-  successor: string,
-  home: HomeMove,
-) {
-  for (const { routineId, automationId } of store.movedAutomations(source))
-    if (automationId !== null)
-      store.addCleanup(
-        { kind: "delete", projectId: home.from, automationId, routineId },
-        "pending",
-        now(),
-      );
-  store.clearRepoFolders(successor);
-}
+/** The routines that came due while the move had them paused. They are not run for it. */
+export const missedRuns = ({ store, now }: CommandDeps, home: HomeMove) =>
+  Object.entries(home.due)
+    .filter(([, at]) => at <= now())
+    .map(
+      ([id, at]) =>
+        `Warning: routine ${id} ${JSON.stringify(store.routine(id)?.name ?? "")} was due at ${new Date(at).toISOString()} during the move and did not run. Run it with bb captain routine run ${id} if it is needed`,
+    );
 
 /** What the old project still holds, and so whether the user can delete it. Captain never does. */
-export async function oldProjectNote({ bb, routines }: CommandDeps, { from, folder }: HomeMove) {
-  const files = `Its files stay in ${folder}.`;
+export async function oldProjectNote({ bb, routines }: CommandDeps, from: string) {
   try {
-    const threads = await bb.sdk.threads.list({
-      projectId: from,
-      archived: false,
-      includeHidden: true,
-      limit: PAGE,
-    });
-    const automations = await routines.automationsIn(from);
+    const [threads, automations] = await Promise.all([
+      bb.sdk.threads.list({ projectId: from, archived: false, includeHidden: true, limit: 200 }),
+      routines.automationsIn(from),
+    ]);
     const left = [
       ...threads.map((thread) => `thread ${thread.id} ${JSON.stringify(thread.title ?? "")}`),
       ...automations.map((each) => `automation ${each.id} ${JSON.stringify(each.name)}`),
     ];
-    if (left.length)
-      return `Keep the old project ${from}: it still holds ${left.join(", ")}. ${files}`;
-    return `The old project ${from} is empty except for its archived chats. You can delete it in bb, which deletes those chats too. ${files}`;
+    return left.length
+      ? `Keep the old project ${from}: it still holds ${left.join(", ")}`
+      : `The old project ${from} is empty except for its archived chats. You can delete it in bb, which deletes those chats too`;
   } catch (error) {
-    return `Could not read what the old project ${from} still holds: ${errorMessage(error)}. Check it before you delete it. ${files}`;
+    return `Could not read what the old project ${from} still holds: ${errorMessage(error)}. Check it before you delete it`;
   }
-}
-
-/** Fire the runs a move made its routines miss; one that fails stays owed for the next pass. */
-export async function fireOwedRuns(deps: CommandDeps) {
-  await deps.store.recovery
-    .exclusive(() => resumeSchedules(deps, "Captain was moving"))
-    .catch((error: unknown) =>
-      deps.bb.log.warn(`routine missed in a move not fired yet: ${errorMessage(error)}`),
-    );
 }

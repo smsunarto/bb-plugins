@@ -66,11 +66,6 @@ export function captainsTables(db: Database) {
       ]);
       return row === undefined ? null : toCaptain(row);
     },
-    /** Every Captain ever registered, archived ones included, oldest first. */
-    allCaptains: (): CaptainRow[] =>
-      all<RawCaptain>(`SELECT ${CAPTAIN_COLS} FROM captains ORDER BY created_at, thread_id`).map(
-        toCaptain,
-      ),
     /** Insert a Captain and its repos, or converge an existing row to them. */
     putCaptain(c: CaptainInput): void {
       db.transaction(() => {
@@ -81,6 +76,21 @@ export function captainsTables(db: Database) {
         );
         for (const repo of c.repos) putRepo(c.threadId, repo);
       })();
+    },
+    /** Change a Captain's home project, and with it each routine's automation. */
+    rehome(
+      threadId: string,
+      projectId: string,
+      ownProject: boolean,
+      automations: ReadonlyMap<string, string | null>,
+    ): void {
+      run("UPDATE captains SET home_project_id = ?, own_project = ? WHERE thread_id = ?", [
+        projectId,
+        ownProject ? 1 : 0,
+        threadId,
+      ]);
+      for (const [routineId, automationId] of automations)
+        run("UPDATE routines SET automation_id = ? WHERE id = ?", [automationId, routineId]);
     },
     /** Live Captains the user hid into the sidebar's Shelved group, oldest first. */
     hiddenCaptainIds: (): string[] =>
@@ -122,12 +132,6 @@ export function captainsTables(db: Database) {
         "UPDATE captain_repos SET folder_path = ?, folder_source_id = ? WHERE captain_id = ? AND bb_project_id = ?",
         [folder?.path ?? null, folder?.sourceId ?? null, captainId, bbProjectId],
       );
-    },
-    /** Forget a Captain's folder records, once it left the project they were on. */
-    clearRepoFolders(captainId: string): void {
-      run("UPDATE captain_repos SET folder_path=NULL, folder_source_id=NULL WHERE captain_id=?", [
-        captainId,
-      ]);
     },
     removeRepo(captainId: string, bbProjectId: string): void {
       run("DELETE FROM captain_repos WHERE captain_id = ? AND bb_project_id = ?", [

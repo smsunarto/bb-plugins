@@ -1,31 +1,31 @@
 import { drainQueue, idleBlockers, requireIdle, unmovableQueueBlockers } from "./switch-queue.ts";
-import { cliCommand, type BbPluginApi } from "@get-bb/plugin-sdk";
+import { cliCommand } from "@get-bb/plugin-sdk";
 import { cp, lstat, rm } from "node:fs/promises";
 import { CAPTAINS_TAG, HIDDEN_CAPTAINS_TAG, ICONS_TAG, crewTag } from "../../contract/rpc.ts";
 import { isNotFound, markPersonFacing } from "../audience.ts";
 import { actingFor } from "../caller.ts";
-import { findSharedProject, foldersArea } from "../captain-project.ts";
+import { foldersArea } from "../captain-project.ts";
 import { listChildren, rawCrewMetadata } from "../crew.ts";
-import { errorMessage, sleep, withCaptainLock, withDeadline } from "../deadline.ts";
+import { errorMessage, withCaptainLock, withDeadline } from "../deadline.ts";
 import { refreshIcon } from "../icon.ts";
 import { drivePreview } from "../routines.ts";
 import { Refusal, refuse, refuseWith, render } from "../output.ts";
 import { setPushLevel } from "../push.ts";
-import { moveSettings, OWNER_TABLES, type HomeMove, type MoveSettings } from "../store/switch.ts";
+import { OWNER_TABLES } from "../store/switch.ts";
+import { CAPTAIN_JSON_OPTIONS, ensureStorageRoot, type CommandDeps } from "./deps.ts";
 import {
-  archiveAllLostSuccessors,
-  archiveLostSuccessors,
   continuation,
   currentTarget,
-  fireOwedRuns,
-  leaveProject,
-  MOVED_FROM,
+  finishCommand,
+  missedRuns,
+  moveTarget,
   oldProjectNote,
   planHome,
+  sharedPlace,
+  type MoveTarget,
+  type Target,
 } from "./home-move.ts";
-import { CAPTAIN_JSON_OPTIONS, ensureStorageRoot, type CommandDeps } from "./deps.ts";
 
-type Target = Omit<MoveSettings, "home">;
 type SourceThread = Awaited<ReturnType<CommandDeps["bb"]["sdk"]["threads"]["get"]>>;
 type QueueRow = Awaited<
   ReturnType<CommandDeps["bb"]["sdk"]["threads"]["queuedMessages"]["list"]>
@@ -53,7 +53,7 @@ function invalidateSwitchUi(deps: CommandDeps, a: string, b: string) {
 export function switchModelCommand(deps: CommandDeps) {
   return cliCommand({
     summary:
-      "Move an idle Captain and its Drive to another provider and model, or into the shared Captains project",
+      "Move an idle Captain and its Drive to another provider and model, or into the shared project",
     options: {
       ...CAPTAIN_JSON_OPTIONS,
       provider: { type: "string", description: "Provider ID" },
@@ -62,7 +62,7 @@ export function switchModelCommand(deps: CommandDeps) {
       "shared-project": {
         type: "boolean",
         description:
-          "Move a Captain that has its own project into the shared Captains project; it keeps its model unless you name another",
+          "Move a Captain that has a project of its own into the shared Captains project, on the same model unless you name another",
       },
       abort: {
         type: "boolean",
@@ -94,8 +94,6 @@ export function switchModelCommand(deps: CommandDeps) {
             );
           }
           const dry = options["dry-run"];
-          if (!dry && isUnfinishedHomeMove(deps, source))
-            await abortMove(deps, source, captain.name);
           const data =
             target === null || options["shared-project"]
               ? await moveToShared(deps, source, captain.name, target, dry)
@@ -117,38 +115,41 @@ export function switchModelCommand(deps: CommandDeps) {
             options.json,
           );
         } catch (error) {
-          if (error instanceof MoveRefusal) {
+          if (error instanceof Refusal) {
             appendAbortHint(deps.store, source, error.blockers);
-            return error.render(options.json);
+            if (error instanceof MoveRefusal) return error.render(options.json);
+            throw error;
           }
-          return refuseMove(deps, source, error, options);
+          if (!options["dry-run"] && deps.store.modelMove(source)) recheckDispatch(deps.bb);
+          return refuseWith(...failure(deps.store, source, errorMessage(error), options.abort));
         }
       });
     },
   });
 }
 
-/** Refuse with what went wrong and how to finish or undo what is pending. */
-function refuseMove(
-  { store, bb }: CommandDeps,
+/** What went wrong, and how to finish or undo what is pending. */
+function failure(
+  store: CommandDeps["store"],
   source: string,
-  error: unknown,
-  { abort, "dry-run": dry }: { abort: boolean; "dry-run": boolean },
-): never {
-  if (error instanceof Refusal) {
-    appendAbortHint(store, source, error.blockers);
-    throw error;
-  }
-  if (!dry && store.modelMove(source)) recheckDispatch(bb);
-  const committed = Boolean(store.pendingDelivery(source));
-  if (abort && committed) return refuseWith("Switch already committed", DELIVER_FIX);
-  if (abort) return refuseWith(errorMessage(error), "resolve the error and repeat --abort");
-  return refuseWith(
-    errorMessage(error),
-    committed
-      ? DELIVER_FIX
-      : `resolve the error and rerun switch-model with the same arguments, or undo a pending move with bb captain switch-model --captain ${source} --abort`,
-  );
+  message: string,
+  abort: boolean,
+): [reason: string, fix: string] {
+  const pending = store.modelMove(source);
+  if (store.pendingDelivery(source))
+    return [abort ? "Switch already committed" : message, DELIVER_FIX];
+  if (abort || store.moveStep(source, "aborting"))
+    return [
+      message,
+      `${pending ? "the move is still pending: " : ""}resolve the error and repeat --abort`,
+    ];
+  const undo = `undo a pending move with bb captain switch-model --captain ${source} --abort`;
+  return pending && moveTarget(pending.settings).home
+    ? [
+        `The move is not finished: ${message}`,
+        `resolve the error and finish it with ${finishCommand(source, pending.settings)}, or ${undo}`,
+      ]
+    : [message, `resolve the error and rerun switch-model with the same arguments, or ${undo}`];
 }
 
 function appendAbortHint(
@@ -157,24 +158,11 @@ function appendAbortHint(
   blockers: Refusal["blockers"],
 ) {
   const first = blockers[0];
-  if (first && store.modelMove(source))
-    first.fix += `. To undo the pending move before editing, run bb captain switch-model --captain ${source} --abort`;
-}
-
-class MoveRefusal extends Refusal {
-  readonly warnings: string[];
-  constructor(blockers: Refusal["blockers"], warnings: string[]) {
-    super(blockers);
-    this.warnings = warnings;
-  }
-  render(json: boolean) {
-    const result = refuse("captain switch-model", this.blockers, json);
-    if (json && result.stdout) {
-      const refusal: Record<string, unknown> = JSON.parse(result.stdout);
-      result.stdout = JSON.stringify({ ...refusal, warnings: this.warnings }) + "\n";
-    }
-    return { ...result, stderr: [result.stderr, ...this.warnings].join("\n") };
-  }
+  const pending = store.modelMove(source);
+  if (!first || !pending) return;
+  if (moveTarget(pending.settings).home)
+    first.fix += `. Then finish the pending move with ${finishCommand(source, pending.settings)}`;
+  first.fix += `. To undo the pending move before editing, run bb captain switch-model --captain ${source} --abort`;
 }
 
 /** The model the options name, or null when they name none, as only `--abort` and `--shared-project` may. */
@@ -205,76 +193,22 @@ function requestedTarget(
   return refuseWith("Missing model settings", "provide --provider, --model and --reasoning");
 }
 
-const isUnfinishedHomeMove = ({ store }: CommandDeps, source: string) => {
-  const pending = store.modelMove(source);
-  return pending !== null && moveSettings(pending.settings).home !== undefined;
-};
-
-/**
- * Move a Captain from its own project into the shared one. Until the commit
- * every failure is undone, here or by `settleHomeMoves`, so the Captain keeps
- * working in its old place; after it, only the first message can be late.
- */
-async function moveToShared(
-  deps: CommandDeps,
-  source: string,
-  name: string,
-  given: Target | null,
-  dry: boolean,
-) {
-  const { bb, store } = deps;
-  const delivery = store.pendingDelivery(source);
-  if (delivery) {
-    if (!dry) await deliver(deps, source, name);
-    return {
-      blockers: [],
-      warnings: [],
-      plan: [`Deliver continuation to ${delivery.successor}`],
-      successor: delivery.successor,
-    };
+class MoveRefusal extends Refusal {
+  readonly warnings: string[];
+  constructor(blockers: Refusal["blockers"], warnings: string[]) {
+    super(blockers);
+    this.warnings = warnings;
   }
-  const old = await sourceThread(deps, source, name);
-  const home = await planHome(deps, source, name, dry);
-  if (home === null) {
-    if (given)
-      refuseWith(
-        `${name} is already in the shared Captains project`,
-        "drop --shared-project to switch only its model",
-      );
-    return {
-      blockers: [],
-      warnings: [],
-      plan: [`${name} is already in the shared Captains project`],
-      successor: source,
-    };
+  render(json: boolean) {
+    const result = refuse("captain switch-model", this.blockers, json);
+    if (json && result.stdout) {
+      const refusal: Record<string, unknown> = JSON.parse(result.stdout);
+      result.stdout = JSON.stringify({ ...refusal, warnings: this.warnings }) + "\n";
+    }
+    return { ...result, stderr: [result.stderr, ...this.warnings].join("\n") };
   }
-  const settings: MoveSettings = { ...(given ?? (await currentTarget(deps, old))), home };
-  let result;
-  try {
-    result = await transfer(deps, source, name, settings, dry, JSON.stringify(settings));
-  } catch (error) {
-    // A switch of model that was pending before is not this move's to undo.
-    if (dry || !isUnfinishedHomeMove(deps, source)) throw error;
-    const undone = await abortMove(deps, source, name).then(
-      (warnings) => [`${name} works in its own project as before`, ...warnings].join(". "),
-      (failure: unknown) =>
-        `The undo stopped at: ${errorMessage(failure)}. Captain repeats it every minute until ${name} works in its own project again`,
-    );
-    if (!(error instanceof Refusal))
-      refuseWith(errorMessage(error), `${undone}. Resolve the error, then rerun`);
-    for (const blocker of error.blockers) blocker.fix += `. ${undone}`;
-    throw error;
-  } finally {
-    if (!dry) await fireOwedRuns(deps);
-  }
-  if (dry) return result;
-  await deps.routines
-    .settleCleanups()
-    .catch((error: unknown) => bb.log.warn(`old routines of ${name}: ${errorMessage(error)}`));
-  return { ...result, plan: [...result.plan, await oldProjectNote(deps, home)] };
 }
 
-/** The Captain's thread, or a refusal when bb no longer has it: then there is nothing to move. */
 async function sourceThread({ bb }: CommandDeps, source: string, name: string) {
   return bb.sdk.threads.get({ threadId: source }).catch((error: unknown) => {
     if (!isNotFound(error)) throw error;
@@ -285,53 +219,58 @@ async function sourceThread({ bb }: CommandDeps, source: string, name: string) {
   });
 }
 
-/** Send the first message of a committed move that has not arrived yet. */
-async function deliver(deps: CommandDeps, source: string, name: string) {
-  const delivery = deps.store.pendingDelivery(source);
-  if (!delivery) return;
-  await deps.store.withMaintenance(source, () =>
-    release(deps, source, delivery.successor, delivery.message, name, delivery.settings),
-  );
-}
+const modelLabel = ({ providerId, model, reasoningLevel }: Target) =>
+  `${providerId} ${model} ${reasoningLevel}`;
 
-/**
- * Bring every move between projects that a failure or a reload cut short to
- * an end: undo it before the commit, deliver its first message after it. Then
- * fire the runs it made routines miss.
- */
-async function settleHomeMoves(deps: CommandDeps): Promise<void> {
-  const { store, bb } = deps;
-  for (const source of store.unfinishedHomeMoves()) {
-    await withCaptainLock(source, async () => {
-      const row = store.modelMove(source) ?? store.pendingDelivery(source);
-      const captain = row && (store.captain(source) ?? store.captain(row.successor));
-      if (!captain) return;
-      const { name } = captain;
-      if (isUnfinishedHomeMove(deps, source)) await abortMove(deps, source, name);
-      else await deliver(deps, source, name);
-    }).catch((error: unknown) =>
-      bb.log.warn(`move of ${source} not settled yet: ${errorMessage(error)}`),
-    );
+/** `move` with another home project: a Captain leaves the one of its own for the shared one. */
+async function moveToShared(
+  deps: CommandDeps,
+  source: string,
+  name: string,
+  given: Target | null,
+  dry: boolean,
+) {
+  const { store } = deps;
+  const old = await sourceThread(deps, source, name);
+  const pending = store.modelMove(source) ?? store.pendingDelivery(source);
+  let target: MoveTarget;
+  let blockers: Refusal["blockers"] = [];
+  if (pending) {
+    target = moveTarget(pending.settings);
+    if (!target.home || (given && modelLabel(given) !== modelLabel(target)))
+      refuseWith("Finish the pending switch first", finishCommand(source, pending.settings));
+  } else {
+    const planned = await planHome(deps, source, old.projectId);
+    if (!planned) {
+      const there = `${name} is already in the shared Captains project`;
+      if (given) refuseWith(there, "drop --shared-project to switch only its model");
+      return { blockers, warnings: [], plan: [there], successor: source };
+    }
+    target = { ...(given ?? (await currentTarget(deps, old))), home: planned.home };
+    blockers = planned.blockers;
   }
-  await fireOwedRuns(deps);
+  const data = await move(deps, source, name, target, dry, blockers);
+  if (dry) return data;
+  const note = `${await oldProjectNote(deps, old.projectId)}. Its files stay in ${target.home?.folder}.`;
+  return { ...data, plan: [...data.plan, note] };
 }
 
-/** Once per start: archive what a move cut short during its spawn left in the shared project. */
-async function sweepLostSuccessors(deps: CommandDeps): Promise<void> {
-  const { primaryHostId } = await deps.bb.sdk.system.config();
-  const shared = primaryHostId === null ? null : await findSharedProject(deps, primaryHostId);
-  if (shared !== null) await archiveAllLostSuccessors(deps, shared);
-}
-
-async function move(deps: CommandDeps, source: string, name: string, target: Target, dry: boolean) {
+async function move(
+  deps: CommandDeps,
+  source: string,
+  name: string,
+  target: MoveTarget,
+  dry: boolean,
+  blockers: Refusal["blockers"] = [],
+) {
   const settings = JSON.stringify(target);
   const delivery = deps.store.pendingDelivery(source);
-  if (!delivery) return transfer(deps, source, name, target, dry, settings);
+  if (!delivery) return transfer(deps, source, name, target, dry, settings, blockers);
   if (delivery.settings !== settings)
     throw new Error(`Finish the pending switch to ${delivery.settings} first`);
   if (!dry)
     await deps.store.withMaintenance(source, () =>
-      release(deps, source, delivery.successor, delivery.message, name, settings),
+      release(deps, source, delivery.successor, delivery.message, name, target),
     );
   return {
     blockers: deps.store.maintenanceBlockers(source),
@@ -345,9 +284,10 @@ async function transfer(
   deps: CommandDeps,
   source: string,
   name: string,
-  target: MoveSettings,
+  target: MoveTarget,
   dry: boolean,
   settings: string,
+  found: Refusal["blockers"],
 ) {
   const { bb, store, registry } = deps;
   const { threads } = bb.sdk;
@@ -377,6 +317,7 @@ async function transfer(
       ...unmovableQueueBlockers(source, rows),
       ...crewBlockers(crew),
       ...store.maintenanceBlockers(source),
+      ...found,
     ];
     const warnings = routineWarnings(deps, source, from, schedules, blockers);
     if (!dry && blockers.length) throw new MoveRefusal(blockers, warnings);
@@ -386,21 +327,10 @@ async function transfer(
   let { crew, schedules, report } = await inspect(old);
   if (dry)
     return {
-      ...preview(
-        deps,
-        old,
-        name,
-        environmentId,
-        settings,
-        pending?.successor,
-        from,
-        crew,
-        schedules,
-        home,
-      ),
+      ...preview(deps, old, name, environmentId, target, pending?.successor, from, crew, schedules),
       ...report,
     };
-  const work = async () => {
+  return store.withMaintenance(source, async () => {
     const threadId =
       pending?.successor ?? (await spawnSuccessor(deps, old, environmentId, name, target));
     const to = registry.driveDir(threadId);
@@ -410,23 +340,12 @@ async function transfer(
       await requireIdle(deps, source);
       message = await prepareSuccessor(deps, source, threadId, name, target);
       await deps.routines.switchSchedules(source, source, false);
-      const automations = home
-        ? await deps.routines.copySchedules(
-            { threadId: source, name, homeProjectId: home.from },
-            home.to,
-          )
-        : null;
       await copyDrive(from, to);
-      // The old project keeps its folders; the shared one holds no Captain's.
+      // The old project keeps its folders, and the shared one gets none.
       if (!home) await moveFolder(bb, old.projectId, from, to);
+      const rehome = home && (await copyRoutines(deps, source, threadId));
       ({ crew, report } = await inspect(await threads.get({ threadId: source })));
-      store.bindMove(
-        source,
-        threadId,
-        message,
-        to,
-        home && automations ? { home, automations } : undefined,
-      );
+      store.bindMove(source, threadId, message, to, rehome);
       registry.switched(source, threadId);
     }
     // Re-read remaining children on retry. Metadata is written before the parent,
@@ -447,30 +366,27 @@ async function transfer(
     // admitted between them, including on a retry after an archive timeout.
     await drainQueue(deps, source, source, threadId, { archived: true });
     await deps.routines.switchSchedules(source, threadId, true);
-    store.finishMove(source, "commit", () => {
-      if (home) leaveProject(deps, source, threadId, home);
-    });
-    const warnings = [...report.warnings];
-    if (store.pendingDelivery(source))
-      await release(deps, source, threadId, message, name, settings).catch((error: unknown) => {
-        if (!home) throw error;
-        warnings.push(
-          `Warning: moved, but its first message is still held: ${errorMessage(error)}. Captain retries every minute`,
-        );
-      });
-    const model = `${target.providerId} ${target.model} ${target.reasoningLevel}`;
-    return {
-      ...report,
-      warnings,
-      plan: [
-        home
-          ? `${source} → ${threadId} in the shared Captains project ${home.to}, on ${model}`
-          : `${source} → ${threadId} ${settings}`,
-      ],
-      successor: threadId,
-    };
-  };
-  return store.withMaintenance(source, work, home !== undefined);
+    if (home) await deps.routines.retireSchedules(threadId, old.projectId);
+    store.finishMove(source, "commit");
+    if (home) {
+      report.warnings.push(...missedRuns(deps, home));
+      await deps.routines.drainCleanup();
+    }
+    if (store.pendingDelivery(source)) await release(deps, source, threadId, message, name, target);
+    const how = home ? `in the shared Captains project, on ${modelLabel(target)}` : settings;
+    return { ...report, plan: [`${source} → ${threadId} ${how}`], successor: threadId };
+  });
+}
+
+/** Copy the routines' automations to the successor's project; returns what makes that the Captain's home. */
+async function copyRoutines(
+  { bb, store, routines }: CommandDeps,
+  source: string,
+  threadId: string,
+) {
+  const { projectId } = await bb.sdk.threads.get({ threadId });
+  const copies = await routines.copySchedules(source, projectId);
+  return () => store.rehome(threadId, projectId, false, copies);
 }
 
 async function copyDrive(from: string, to: string) {
@@ -578,33 +494,31 @@ function preview(
   old: SourceThread,
   name: string,
   environmentId: string,
-  settings: string,
+  target: MoveTarget,
   successor: string | undefined,
   from: string,
   crew: Awaited<ReturnType<typeof listChildren>>,
   schedules: Awaited<ReturnType<CommandDeps["routines"]["list"]>>,
-  home?: HomeMove,
 ) {
   const { store } = deps;
   const source = old.id;
   const pending = store.modelMove(source);
+  const place = target.home
+    ? `the shared Captains project with ${modelLabel(target)}`
+    : `${old.projectId} / ${environmentId} with ${JSON.stringify(target)}`;
 
   const plan: string[] = [];
   if (!successor)
     plan.push(
-      `Spawn in ${home ? `the shared Captains project ${home.to}` : `${old.projectId} / ${environmentId}`} with ${settings}, title ${old.title ?? name}, section ${old.sectionId ?? "none"}, pin and visibility`,
+      `Spawn in ${place}, title ${old.title ?? name}, section ${old.sectionId ?? "none"}, pin and visibility`,
     );
   if (!pending?.message) {
     plan.push(
       ...schedules.filter((r) => r.automation?.enabled).map((r) => `Pause routine ${r.id}`),
       "Set GenUI audience and input-only notifications",
-      ...(home
-        ? [
-            `Copy ${from} to a clean successor Drive`,
-            `Make the routines' Automations again in ${home.to} and delete them in ${home.from}`,
-            `Leave ${home.from} and the files in ${home.folder} as they are`,
-          ]
-        : [`Copy ${from} to a clean successor Drive and replace its project folder`]),
+      target.home
+        ? `Copy ${from} to a clean successor Drive, and each routine's automation to the shared project`
+        : `Copy ${from} to a clean successor Drive and replace its project folder`,
       `Rebind captains (including hidden state), captain_icons, notices and ${OWNER_TABLES.join(", ")}. Reset timeline links to task fallback and refresh registry.`,
     );
   }
@@ -614,6 +528,7 @@ function preview(
   if (old.archivedAt === null) plan.push(`Archive ${source}`);
   plan.push(
     ...scheduleRestores(store, source, Boolean(pending?.message), schedules, deps.now()),
+    ...(target.home ? [`Delete the routines' automations in ${old.projectId}`] : []),
     "Clear move journal",
   );
   if (!store.moveStep(source, "sent"))
@@ -648,37 +563,38 @@ async function spawnSuccessor(
   old: SourceThread,
   environmentId: string,
   name: string,
-  { home, ...target }: MoveSettings,
+  { home, ...target }: MoveTarget,
 ) {
   const source = old.id;
   await requireIdle(deps, source, "source", true);
   const enabled = await deps.routines.preflightSchedules(source);
-  if (home) await archiveLostSuccessors(deps, home.to, source);
+  const place = home
+    ? await sharedPlace(deps, old.projectId)
+    : { projectId: old.projectId, environment: { type: "reuse", environmentId } as const };
+  const title = old.title ?? name;
   // Hold the first turn through a process restart or a long retry. Only release the recorded row.
-  const created = await deps.bb.sdk.threads.spawn({
-    ...target,
-    projectId: home?.to ?? old.projectId,
-    // An environment belongs to its project, so the shared one uses its own.
-    environment: home
-      ? {
-          type: "host",
-          hostId: home.hostId,
-          workspace: { type: "unmanaged", path: null },
-        }
-      : { type: "reuse", environmentId },
-    permissionMode: "full",
-    title: old.title ?? name,
-    pinned: old.pinnedAt !== null,
-    sectionId: old.sectionId,
-    visibility: old.visibility,
-    pluginMetadata: { captain: { name }, ...(home ? { [MOVED_FROM]: source } : {}) },
-    prompt: continuation(deps, name, source, home),
-    sendAt: deps.now() + ONE_YEAR_MS,
-  });
-  const settings: MoveSettings = home ? { ...target, home } : target;
+  const created = await deps.bb.sdk.threads
+    .spawn({
+      ...target,
+      ...place,
+      permissionMode: "full",
+      title,
+      pinned: old.pinnedAt !== null,
+      sectionId: old.sectionId,
+      visibility: old.visibility,
+      pluginMetadata: { captain: { name } },
+      prompt: continuation(deps, name, source, home),
+      sendAt: deps.now() + ONE_YEAR_MS,
+    })
+    .catch((error: unknown) => {
+      if (!home) throw error;
+      throw new Error(
+        `${errorMessage(error)}. A thread named ${JSON.stringify(title)} may be left in the Captains project: archive it there before you rerun`,
+        { cause: error },
+      );
+    });
+  const settings: MoveTarget = home ? { ...target, home } : target;
   deps.store.startMove(source, created.id, JSON.stringify(settings), enabled);
-  if (home)
-    await deps.bb.sdk.threads.updatePluginMetadata({ threadId: created.id, remove: [MOVED_FROM] });
   return created.id;
 }
 
@@ -745,10 +661,10 @@ async function prepareSuccessor(
   source: string,
   threadId: string,
   name: string,
-  { home, ...target }: MoveSettings,
+  target: MoveTarget,
 ) {
   const { bb, store } = deps;
-  const text = continuation(deps, name, source, home);
+  const text = continuation(deps, name, source, target.home);
   const rows = await bb.sdk.threads.queuedMessages.list({ threadId });
   const expected = store.heldMessage(source);
   let held = findHeld(rows, text, expected);
@@ -794,12 +710,11 @@ async function release(
   threadId: string,
   message: string,
   name: string,
-  settings: string,
+  target: MoveTarget,
 ) {
   const { bb, store } = deps;
   const { threads } = bb.sdk;
-  const { home, ...target } = moveSettings(settings);
-  const text = continuation(deps, name, source, home);
+  const text = continuation(deps, name, source, target.home);
   let held = findHeld(await threads.queuedMessages.list({ threadId }), text, message);
   if (!held) {
     // A missing row can mean a lost acknowledgement or a deletion. Only
@@ -840,7 +755,7 @@ async function abortMove(deps: CommandDeps, source: string, name: string) {
   const pending = store.modelMove(source);
   if (!pending) throw new Error("No pending move for this Captain");
   const { successor } = pending;
-  const { home } = moveSettings(pending.settings);
+  const { home } = moveTarget(pending.settings);
   const { threads } = bb.sdk;
   const old = await threads.get({ threadId: source });
   await ensureStorageRoot(deps);
@@ -857,14 +772,14 @@ async function abortMove(deps: CommandDeps, source: string, name: string) {
       await Promise.all([listAllChildren(bb, source), listAllChildren(bb, successor)])
     ).flat();
     await moveCrew(deps, crew, successor, source);
-    const automations = new Map(
-      store.movedAutomations(source).map((r) => [r.routineId, r.automationId]),
-    );
-    store.bindMove(successor, source, null, from, home && { home, automations });
+    const before = home && (await deps.routines.schedulesBefore(successor, old.projectId));
+    store.bindMove(successor, source, null, from, () => {
+      if (before) store.rehome(source, old.projectId, home.ownProject, before);
+    });
     registry.switched(successor, source);
   }
   await threads.updatePluginMetadata({ threadId: source, set: { captain: { name } } });
-  if (!home) await moveFolder(bb, old.projectId, to, from);
+  await moveFolder(bb, old.projectId, to, from);
   if (next.archivedAt === null) {
     if ((await listChildren(bb, successor, false)).length)
       throw new Error("Successor still has children");
@@ -886,46 +801,12 @@ async function abortMove(deps: CommandDeps, source: string, name: string) {
   });
   // A broken external schedule must not lock the restored Captain out of
   // the very routine commands needed to repair it. Report each failure.
-  const warnings: string[] = [];
-  await deps.routines.switchSchedules(source, source, true, warnings);
-  if (home)
-    await deps.routines
-      .dropCopies(source, home.to)
-      .catch((error: unknown) => warnings.push(`Routine copies remain: ${errorMessage(error)}`));
+  // A move between projects stays pending instead: its copies could fire too.
+  const warnings: string[] = home ? missedRuns(deps, home) : [];
+  if (home) await deps.routines.dropCopies(source, next.projectId);
+  await deps.routines.switchSchedules(source, source, true, home ? undefined : warnings);
   store.finishMove(source, "abort");
   recheckDispatch(bb);
   invalidateSwitchUi(deps, source, successor);
   return warnings;
-}
-
-const SETTLE_INTERVAL_MS = 60_000;
-
-/** The service that ends moves between projects a failure or a reload cut short: at start, then each minute. */
-export function createMoveSettler(deps: CommandDeps) {
-  let swept = false;
-  /** One pass; it does nothing during maintenance. */
-  const settle = async () => {
-    if (deps.store.maintenance().enabled) return;
-    await deps.store.guarded("freeze", async () => {
-      await settleHomeMoves(deps);
-      if (swept) return;
-      await sweepLostSuccessors(deps);
-      swept = true;
-    });
-  };
-  return {
-    settle,
-    register(bb: Pick<BbPluginApi, "background" | "log">): void {
-      bb.background.service("moves", {
-        async start(signal) {
-          while (!signal.aborted) {
-            await settle().catch((error: unknown) => {
-              if (!signal.aborted) bb.log.warn(`moves not settled: ${errorMessage(error)}`);
-            });
-            await sleep(SETTLE_INTERVAL_MS, signal);
-          }
-        },
-      });
-    },
-  };
 }

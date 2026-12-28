@@ -1,6 +1,6 @@
 # Captain
 
-Run `switch-model` from your terminal when the Captain is idle and its queue is empty. All crew must be idle or archived with no queued work or pending reports. Enabled routines pause during the switch. Runs it misses are not replayed. Preview with `--dry-run`. The successor starts from the copied Drive and `bb captain status --all`. The previous conversation stays in the archived thread. If interrupted, repeat the same command to finish, or run `bb captain switch-model --captain <source-id> --abort` to restore the original Captain and archive the unfinished successor. Aborting preserves the original Drive. Any later edits in the successor stay with its archived thread. If abort itself is interrupted, repeat `--abort`.
+Run `switch-model` from your terminal when the Captain is idle and its queue is empty. All crew must be idle or archived with no queued work or pending reports. Enabled routines pause during the move. Missed runs are not replayed. Preview with `--dry-run`. The successor starts from the copied Drive and `bb captain status --all`. The previous conversation stays in the archived thread. If interrupted, repeat the same command to finish, or run `bb captain switch-model --captain <source-id> --abort` to restore the original Captain and archive the unfinished successor. Aborting preserves the original Drive. Any later edits in the successor stay with its archived thread. If abort itself is interrupted, repeat `--abort`.
 
 A Captain is a long-lived bb thread that runs other threads for you. You hand it work in plain words; it briefs crew threads, checks what they report, and tells you only what needs you.
 
@@ -257,8 +257,9 @@ Crew still start in each repo's own bb project, with its worktrees, scripts and 
 
 - **Comes along:** the Drive, crew, asks, notes, review rounds, icon, pin, section, hidden state, repos and routines with their schedule and paused state.
 - **Stays behind:** the chat, in the archived thread; the bb Automations run history of its routines; and the files in its old working folder, which the new thread is told about. Scripts and automations of its own that name the old thread need the new id.
-- **Routines** get new automations in the shared project. A run that comes due during the move fires once afterwards.
-- **If anything fails, or Captain reloads, before the move is complete:** it is undone, at once or by the `moves` service within a minute, and the Captain works in its own project as before. Afterwards only the first message can be late; the service delivers it.
+- **Routines** get new automations in the shared project, and the old ones are deleted. The move does not start while a routine runs, or while an enabled one is due within two minutes. A run that still comes due during the move is not fired; the result names it.
+- **If it fails or Captain reloads midway,** the move stays pending and the Captain's commands wait: run the same command to finish it, or `--abort` to go back. Nothing finishes it by itself. An abort that cannot restore the routines stays pending too; repeat it.
+- **If bb's answer to starting the new thread is lost,** a thread named after the Captain may be left in the Captains project. Archive it there.
 - **The old project** is left alone. The command says whether you can delete it: not while it holds a live thread or an automation that is not Captain's. Deleting it deletes its archived chats too.
 
 ## Sidebar icon

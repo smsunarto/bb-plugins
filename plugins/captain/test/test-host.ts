@@ -236,7 +236,7 @@ export type FakeAutomation = {
   trigger: { triggerType: string; cron?: string; timezone?: string; runAt?: number };
   execution: { mode: string; script?: string; env?: Record<string, string> };
   runs: { id: string; trigger: "schedule" | "manual" }[];
-  /** A cron's next run, when a test cares; resuming moves a passed one on. */
+  /** A cron's next run, when a test cares. */
   nextRunAt?: number;
   running?: boolean;
 };
@@ -273,7 +273,6 @@ function fakeAutomations(now: () => number = Date.now) {
   };
   const setEnabled = (i: AnyRec, enabled: boolean) => {
     const r = find(i);
-    if (enabled && r.nextRunAt !== undefined && r.nextRunAt <= now()) r.nextRunAt = undefined;
     return ((r.enabled = enabled), autoStatus(r));
   };
   const handlers: Record<string, (i: AnyRec) => unknown> = {
@@ -1305,9 +1304,12 @@ function gated<T extends object>(sdk: T, gate: FakeHostState["sdkGate"], path = 
         return [
           key,
           async (...args: unknown[]) => {
-            gate.before?.(name);
+            // An RPC to another plugin goes by its method, such as `automations_create`.
+            const { method } = (args[0] ?? {}) as { method?: string };
+            const call = name === "plugins.callRpc" ? String(method) : name;
+            gate.before?.(call);
             const result = await value(...args);
-            gate.after?.(name);
+            gate.after?.(call);
             return result;
           },
         ];

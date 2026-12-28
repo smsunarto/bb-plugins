@@ -485,10 +485,16 @@ async function surfaceOverdue(
 ) {
   const overdue = deps.store.unsurfacedObligations(captain.threadId, now - overdueMs);
   if (overdue.length) {
-    const own = await deps.bb.sdk.threads.get({ threadId: captain.threadId, signal });
+    const own = await deps.bb.sdk.threads
+      .get({ threadId: captain.threadId, signal })
+      .catch((error: unknown) => {
+        // A Captain whose thread is gone has no banner to surface them on.
+        if (isNotFound(error)) return null;
+        throw error;
+      });
     signal.throwIfAborted();
     if (
-      own.status === "idle" &&
+      own?.status === "idle" &&
       !(await readInteractions(deps, [captain.threadId], signal)).get(captain.threadId)?.length
     ) {
       signal.throwIfAborted();

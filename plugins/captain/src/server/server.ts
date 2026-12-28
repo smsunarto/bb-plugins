@@ -5,7 +5,6 @@ import { instructionFiles } from "@bb-plugins/instructions";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { createAutomationsClient } from "./automations-client.ts";
-import { createMoveSettler } from "./commands/switch-model.ts";
 import { createCheck, type CheckOptions } from "./check.ts";
 import { captainCli } from "./cli.ts";
 import { ensureStorageRoot, type CommandDeps } from "./commands/deps.ts";
@@ -151,8 +150,6 @@ export async function start(bb: BbPluginApi, options: StartOptions = {}) {
   });
   bb.cli.register(captainCli(deps));
   registerRpc(deps, options.crewPollMs, options.driveScanMs, options.tasksPollMs);
-  const moves = createMoveSettler(deps);
-  moves.register(bb);
   issues.register(bb);
   check.register(bb);
   routines.register(bb);
@@ -174,7 +171,6 @@ export async function start(bb: BbPluginApi, options: StartOptions = {}) {
     drive,
     files,
     check,
-    moves,
     routines,
     issues,
     ship: deps.ship,

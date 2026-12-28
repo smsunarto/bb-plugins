@@ -1,5 +1,6 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
-import { mkdir } from "node:fs/promises";
+import { mkdir, realpath } from "node:fs/promises";
+import { resolve } from "node:path";
 import { createKeyedLock, errorMessage, httpStatus } from "./deadline.ts";
 import type { Captain, Registry } from "./registry.ts";
 import type { RepoFolder, Store } from "./store.ts";
@@ -59,11 +60,15 @@ export async function findSharedProject(
   hostId: string,
 ): Promise<string | null> {
   const projects = (await bb.sdk.projects.list()) as ProjectWithSources[];
-  const found = projects.find((project) =>
-    project.sources?.some((source) => source.hostId === hostId && source.path === captainsDir),
-  );
-  return found?.id ?? null;
+  const shared = await canonical(captainsDir);
+  for (const { id, sources = [] } of projects)
+    for (const source of sources)
+      if (source.hostId === hostId && (await canonical(source.path)) === shared) return id;
+  return null;
 }
+
+/** One spelling for a folder however it is written: a trailing slash, or a link such as macOS `/tmp`. */
+const canonical = (path: string) => realpath(path).catch(() => resolve(path));
 
 const withSharedProjectLock = createKeyedLock();
 
