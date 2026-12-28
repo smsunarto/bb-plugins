@@ -726,55 +726,6 @@ describe("Linear rail", () => {
     }
   });
 
-  it("keeps rail choices in More through a failed save and retry", async () => {
-    const { LinearRail } = await import("../components/nav/linear-rail.tsx");
-    const { COMPACT_VIEWPORT_QUERY } = await import("@bb-plugins/ui/hooks/use-compact-viewport");
-    setMedia((query) => query === COMPACT_VIEWPORT_QUERY);
-    const writes: unknown[] = [];
-    const slot = renderSlot(
-      { component: LinearRail },
-      { isCompactViewport: true, placement: "rail", experimental_Original: () => null },
-      {
-        settings: { railVisibility: "other=More" },
-        sidebarNavigation: { items: items(), activeItemId: null },
-        sdk: {
-          subscribe: () => () => {},
-          plugins: {
-            list: (async () => ({ plugins: [] })) as never,
-            updateSettings: (async (patch: unknown) => {
-              writes.push(patch);
-              if (writes.length === 1) throw new Error("offline");
-            }) as never,
-          },
-        },
-      },
-    );
-    assert.equal(slot.queryByRole("button", { name: /^Server/ }), null);
-    for (let attempt = 0; attempt < 2; attempt++) {
-      fireEvent.click(slot.getByRole("button", { name: /^More/ }));
-      const customize = await slot.findByRole("menuitem", { name: "Customize rail" });
-      if (attempt) assert.ok(slot.getByText(/Could not save/));
-      assert.ok(slot.getByRole("menuitem", { name: "Server" }));
-      assert.ok(slot.getByRole("menuitem", { name: "Display" }));
-      if (customize.ariaExpanded === "false") fireEvent.click(customize);
-      const search = slot.getByRole("menuitem", { name: "Search threads" });
-      if (search.ariaExpanded === "false") fireEvent.click(search);
-      fireEvent.click(slot.getByRole("menuitemradio", { name: "When badged" }));
-      await waitFor(() => assert.equal(writes.length, attempt + 1));
-      await waitFor(() =>
-        assert.equal(slot.queryByRole("menuitem", { name: "Customize rail" }), null),
-      );
-      const trigger = slot.getByRole("button", { name: /^More/ });
-      assert.equal(trigger.textContent, attempt ? "" : "!");
-      assert.equal(trigger.ariaLabel?.includes("Could not save"), !attempt);
-    }
-    const patch = {
-      pluginId: "gtd-sidebar",
-      values: { railVisibility: "other=More," + SEARCH + "=When badged" },
-    };
-    assert.deepEqual(writes, [patch, patch]);
-  });
-
   it("keeps compose without the options button even when New thread is hidden in lists", async () => {
     const { RailHeader } = await import("../components/nav/rail-header.tsx");
     const slot = renderSlot(
@@ -847,20 +798,6 @@ describe("Linear rail", () => {
       slot.getByRole("menuitem", { name: "Plugins · Update" }).getAttribute("aria-disabled"),
       "true",
     );
-  });
-  it("moves conditional destinations between More and the rail as badges change", async () => {
-    const { onRail } = await import("../components/nav/rail-header.tsx");
-    const panel = item(
-      "source-control/source-control",
-      "Source Control",
-      { kind: "open-plugin-panel", pluginId: "source-control", panelId: "source-control" },
-      "extensions",
-    );
-    const setting = panel.id + "=When badged";
-    assert.equal(onRail(panel, ""), true);
-    assert.equal(onRail(panel, setting), false);
-    assert.equal(onRail({ ...panel, badge: { count: 1, label: "1 change" } }, setting), true);
-    assert.equal(onRail(panel, panel.id + "=More"), false);
   });
   it("offers New Captain in More only after discovery confirms the cached availability", async () => {
     const { LinearRail } = await import("../components/nav/linear-rail.tsx");

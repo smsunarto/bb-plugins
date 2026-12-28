@@ -39,6 +39,7 @@ GTD Sidebar replaces bb's thread list with an inbox: threads sit on shelves by w
 - `gtd-rename-cli` renames a thread with `bb gtd-sidebar rename [<threadId>] --title <title>`.
 - `gtd-keyboard` drives rows by keyboard: `Tab` to park buttons, `Shift+F10` menus, arrow keys through families, and bb's thread jump keys.
 - `gtd-capy-navigation` registers `GTD Sidebar (Capy List)` as an alternative sidebar navigation.
+- `gtd-rail-pins` puts a navigation item on the rail, or takes it off, from the pin at the end of its row in the rail's `More` menu.
 - `gtd-search` opens every shelf and group while bb's sidebar search has a query.
 - `gtd-captain-rows` keeps Captain threads open: Settle and Snooze stay disabled, the row leads with the Captain icon, and a `Needs you` count shows.
 - `gtd-row-badges` draws other plugins' row badges as chips after the title.
@@ -67,6 +68,7 @@ GTD Sidebar replaces bb's thread list with an inbox: threads sit on shelves by w
 - In a window under 768px wide, hold a row for its action sheet, use the floating **New** pill for a new thread, and use the thread header's **New thread** and **Settle** buttons.
 - In a terminal: `bb gtd-sidebar rename …`.
 - **Settings → Appearance → Sidebar navigation** lists `Automatic` (which chooses `GTD Sidebar (Capy List) (gtd-sidebar)`) and `GTD Sidebar (Capy List)`. With the plugin installed, the rows above the inbox (`New thread`, `Source Control`, …, `More`) are already the Capy list.
+- Open `More` at the end of the navigation rail and press a row's pin. On a phone, open the sidebar first; the menu is a sheet.
 - The agent-text files and the `configure-gtd-naming` skill appear under **Agent Instructions → Plugin prompts → GTD Sidebar** when the Agent Instructions plugin is enabled. The Capy list's `Agent Instructions` row opens it at `/plugins/agent-instructions/instructions`.
 
 ## Driving it with agent-browser
@@ -175,6 +177,13 @@ Preconditions:
   - `"$TB" gtd-sidebar rename <beta-one-id>` with no `--title` exits 2 with `Pass the new title with --title.`
   - Rename the thread back to `Beta fixture one`.
 - **Capy navigation (`gtd-capy-navigation`).** No setting change is needed: `"$TB" settings ui get sidebar.navigationProvider --json` prints `"__automatic__"`, and on `$URL/settings/appearance` the `Sidebar navigation` button opens a menu with `Automatic Chooses GTD Sidebar (Capy List) (gtd-sidebar).` and `GTD Sidebar (Capy List) …Search included.` Press `Escape` without choosing. Home shows `navigation "Sidebar navigation"` holding `navigation "Navigation"`, whose rows carry `data-sidebar-navigation-item` (`__bb__/new-thread`, `source-control/source-control`, `agent-instructions/agent-instructions`, `__bb__/extensions` on the mirrored settings). Items not in `sidebar.visiblePluginPanels` collect under the `More` button's menu (for example, `Automations`), which ends in `Customize navigation…`. A right-click on a row (`mouse down right` / `mouse up right` at its centre) opens a menu with only `Customize navigation…`.
+- **Rail pins (`gtd-rail-pins`).** Record `"$TB" plugin config gtd-sidebar --json | jq -r .values.railVisibility`. Run `agent-browser --session "$RUN" find role button click --name "More" --exact`. The menu lists every navigation item, pinned ones too, then `New Captain`, `Display` and `Server`, with no `Customize rail`.
+  - Pins are `menuitemcheckbox` controls named `Pin <item> to rail`: solid when pinned, outlined when not. Press one with `find role menuitemcheckbox click --name "Pin Docs to rail"`. The tile appears on the rail at once, the menu stays open with its rows in place, and the setting gains `=Always show` (`=More` when unpinned).
+  - Press three pins in a row: the setting holds all three.
+  - **Keyboard.** `ArrowRight` moves from a row to its pin and `ArrowLeft` back; `Space` or `Enter` toggles it; `ArrowUp` and `ArrowDown` go to the next row; one `Escape` closes the menu.
+  - **Failed save.** Run `network route "**/plugins/gtd-sidebar/settings*" --abort`, then press a pin. It goes back, the menu shows `Could not save settings. Try again.`, and `More` draws `!`. Run `network unroute` and press it again to clear the message.
+  - **Tooltip and hover.** Headless Chrome shows `Pin to rail` / `Unpin from rail` on a hovered pin, but the row's hover fill needs `(hover: hover)`.
+  - Restore the recorded value with `"$TB" plugin config gtd-sidebar set railVisibility "<value>"`.
 - **Proof.** Capture the sidebar before and after each mutation with `agent-browser --session "$RUN" screenshot "$EV/gtd-<state>.png"` and `agent-browser --session "$RUN" snapshot -i -c -s '[data-gtd-sidebar-thread-list]' > "$EV/gtd-<state>.snapshot.txt"`.
 - **Cleanup.** Run `"$TB" project delete <alpha-id> --yes` and `"$TB" project delete <beta-id> --yes`, then remove `$FX`.
 - **Restore.** Return every key in `$EV/gtd-settings-before.json` you changed (the mirrored `automaticallyNameThreads` and `mobileHaptics` are `true`, not the plugin defaults) and the project order. Record `"$TB" settings ui list --json` before the run and diff it after. Run `bun scripts/phone-shot.ts stop --session "$RUN-phone"` if you started it, close `$RUN-phone`, and remove your `customAgents` entry.

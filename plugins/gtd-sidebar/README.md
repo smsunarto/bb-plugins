@@ -303,9 +303,10 @@ requests.
 | Enable mobile haptics (`mobileHaptics`)              | Off     | Play a native selection haptic on long-press sheet item taps in bb's mobile app (iOS and Android).                                                                                          |
 | Let agents name threads (`automaticallyNameThreads`) | Off     | Give each root thread's agent instructions to title it on the first request and rename it when the work changes direction, with your project naming rules inlined. Off leaves titles to bb. |
 
-| Supporting preference            | Default           | Purpose                                                                                                   |
-| -------------------------------- | ----------------- | --------------------------------------------------------------------------------------------------------- |
-| Local machine (`localMachineId`) | bb's primary host | Choose which machine's threads omit the globe. This does not move threads or change their execution host. |
+| Supporting preference              | Default                   | Purpose                                                                                                   |
+| ---------------------------------- | ------------------------- | --------------------------------------------------------------------------------------------------------- |
+| Local machine (`localMachineId`)   | bb's primary host         | Choose which machine's threads omit the globe. This does not move threads or change their execution host. |
+| Rail visibility (`railVisibility`) | Source Control and Search | Which navigation items the rail shows. Set it with the pins in the rail's **More** menu, not by hand.     |
 
 ### Opt-in and migration behavior
 

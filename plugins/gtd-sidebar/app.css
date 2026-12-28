@@ -1055,6 +1055,53 @@ button.gtd-nested-disclosure svg {
     min-height: 44px;
   }
 }
+.gtd-rail-row {
+  --gtd-pin-size: 28px;
+  position: relative;
+}
+@media (pointer: coarse), (max-width: 767px) {
+  .gtd-rail-row {
+    --gtd-pin-size: 44px;
+  }
+}
+.gtd-rail-row > [role="menuitem"] {
+  padding-right: calc(var(--gtd-pin-size) + 4px);
+}
+.gtd-rail-pin {
+  position: absolute;
+  inset: 0 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--gtd-pin-size);
+  border-radius: var(--radius-sm);
+  outline: none;
+  color: var(--muted-foreground);
+  transition: color 150ms;
+  -webkit-tap-highlight-color: transparent;
+}
+.gtd-rail-pin[aria-checked="true"] {
+  color: var(--foreground);
+}
+.gtd-rail-pin[aria-checked="true"] path {
+  fill: currentColor;
+}
+.gtd-rail-pin:focus-visible {
+  background: var(--state-hover);
+  color: var(--foreground);
+}
+/* The pin sits beside its row's menu item, so light the whole row from here. */
+@media (hover: hover) {
+  .gtd-rail-pin:hover {
+    color: var(--foreground);
+  }
+  .gtd-rail-row:hover > [role="menuitem"] {
+    background: var(--state-hover);
+  }
+  .gtd-rail-menu:has(.gtd-rail-pin:hover) .gtd-rail-row:not(:hover) > [data-last-hovered] {
+    background: none;
+  }
+}
 /* Subtract the menu surface's p-1 on each side. */
 .gtd-menu-scroll {
   max-height: calc(var(--radix-dropdown-menu-content-available-height, 100dvh) - 0.5rem);
@@ -1064,6 +1111,11 @@ button.gtd-nested-disclosure svg {
 }
 .gtd-menu-scroll::-webkit-scrollbar {
   display: none;
+}
+/* Keep the thumb in the menu's own padding, clear of the pins. */
+.gtd-menu-scroll + .gtd-scrollbar {
+  right: -3px;
+  width: 3px;
 }
 .gtd-menu-scroll:hover + .gtd-scrollbar[data-overflow="true"] > .gtd-scrollbar-thumb {
   opacity: 1;

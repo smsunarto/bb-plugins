@@ -102,7 +102,7 @@ export default async function plugin(bb: BbPluginApi) {
     railVisibility: {
       type: "string",
       label: "Rail visibility",
-      description: "Per-item visibility overrides. Use Threads → Customize rail to edit.",
+      description: "What the rail shows. Use the pins in the rail's More menu to edit.",
       default: "",
     },
     localMachineId: {

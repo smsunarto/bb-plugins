@@ -4,6 +4,11 @@
 
 ### Minor Changes
 
+- The rail's **More** menu lists every navigation item with a pin at the end of
+  its row. Press the pin to put the item on the rail or take it off; the menu
+  stays open and doesn't move. The pins replace **Customize rail** and its
+  submenus. **When badged** is gone: an item saved that way stays in More, with
+  its badge dot. Other saved choices keep working.
 - Captains hidden with Captain's Hide menu item move to a Shelved group at
   the bottom of the Captains shelf, folded by default; unfold it to see and
   open them. A hidden Captain with a Needs you item stays in the main list
