@@ -270,6 +270,20 @@ describe("every closed row ends in a labelled button, then Dismiss", () => {
     expect(button.hasAttribute("data-captain-opens")).toBe(false);
   });
 
+  test("a problem in a thread, whose Open goes to that thread", async () => {
+    const problem: QueueItem = {
+      ...KINDS.health,
+      action: { kind: "open-thread", threadId: "thr_stuck" },
+    };
+    const { view, button } = await closedRow(problem, "Open");
+    expect(button.getAttribute("aria-label")).toBe(`Open thread: ${problem.title}`);
+    fireEvent.click(button);
+    U.toThread(view.slot, "thr_stuck", { split: true });
+    expect(U.openKey()).toBeNull();
+    onlyDismissed(view);
+    expect(view.inputsOf("dismiss")).toEqual([]);
+  });
+
   test("a change, while its review loads and once it has passed: Ship, the one filled button", async () => {
     const reply = A.deferred<unknown>();
     const view = await render([KINDS.ship, TWIN], { rpc: { shipReview: () => reply.promise } });

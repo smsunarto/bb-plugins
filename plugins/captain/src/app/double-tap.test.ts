@@ -44,6 +44,13 @@ const words = ["plugins/captain/src/app", "packages/ui/src"].flatMap((dir) =>
     .flatMap((name) => readFileSync(resolve(ROOT, dir, name), "utf8").split(/[\s"'`]+/u)),
 );
 
+declare global {
+  interface Window {
+    /** How many clicks the page has seen. */
+    clicks: number;
+  }
+}
+
 let browser: Browser;
 let script: string;
 let css: string;
@@ -64,6 +71,7 @@ const ROWS = ["ask:a1", "ask:a2", "ask:a3", "ask:a4"];
  */
 describe.each([
   { width: 360, low: 480, end: 0.75 },
+  { width: 512, low: 360, end: 0.898 },
   { width: 728, low: 400, end: 0.929 },
 ])("in a banner $width px wide", ({ width, low, end }) => {
   /** The banner over a composer, as bb places it: a taller one grows upward until it has to scroll. */
@@ -83,6 +91,10 @@ describe.each([
     await page.route("**/*", (route) => route.fulfill({ contentType: "text/html", body }));
     await page.goto("http://captain.test/");
     await page.addScriptTag({ content: script });
+    await page.evaluate(() => {
+      window.clicks = 0;
+      window.addEventListener("click", () => window.clicks++, true);
+    });
     return page;
   }
 
@@ -110,6 +122,9 @@ describe.each([
       await touch("touchStart", [point]);
       await touch("touchEnd", []);
     };
+    // The taps are dated from a second ago, and a page can have no event from before it was there.
+    await page.waitForFunction(() => performance.now() > 1_050);
+    const before = await page.evaluate(() => window.clicks);
     const start = Date.now() / 1000 - 1;
     await tap(start);
     await page.waitForFunction((was) => window.captain.state().open !== was, open ?? null);
@@ -118,6 +133,8 @@ describe.each([
       return button?.ariaLabel || button?.textContent || "";
     }, point);
     await tap(start + gap / 1000);
+    // A tap the page has not seen yet proves nothing, and detaching would call it off.
+    await page.waitForFunction((clicks) => window.clicks === clicks, before + 2);
     await page.waitForTimeout(50);
     await cdp.detach();
     return { under, ...(await page.evaluate(() => window.captain.state())) };
@@ -132,6 +149,14 @@ describe.each([
         const target = `[data-captain-item="${key}"] [data-icon="ChevronUp"]`;
         const came = await doubleTap(page, { target, gap: 450, open: key });
         expect(came, `the chevron of ${key}`).toMatchObject({ sent: [], open: null });
+        // Past the guard the press counts. Where a row has its X, it falls on neither that nor Ship.
+        if (width >= 512) {
+          const late = await doubleTap(page, { target, gap: 700, open: key });
+          expect(late.sent, `the chevron of ${key}, late`).toEqual([]);
+          // In a tall window the closed row is no longer under the finger.
+          if (height === low)
+            await page.waitForFunction((open) => window.captain.state().open === open, key);
+        }
         under.push(came.under);
       }
       for (const key of ROWS)
@@ -151,7 +176,11 @@ describe.each([
         }
       // Each was there to be pressed.
       if (height === low)
-        for (const name of [/^Ship BBP-1$/u, /^Dismiss/u, /^(?:Don’t ship|Redis)/u])
+        for (const name of [
+          ...(width < 512 ? [/^Ship BBP-1$/u] : []),
+          /^Dismiss/u,
+          /^(?:Don’t ship|Redis)/u,
+        ])
           expect(under).toContainEqual(expect.stringMatching(name));
       await page.context().close();
     },

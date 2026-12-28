@@ -1313,16 +1313,27 @@ const readParts = (page: Page) =>
         width: row.width,
         icon: li.querySelector("[data-icon]")!.getBoundingClientRect().right,
         parts: parts.map((el) => {
-          text.selectNodeContents(el);
           const { x, y, width, height } = el.getBoundingClientRect();
-          const lines = new Set([...text.getClientRects()].map((box) => Math.round(box.bottom)));
+          // Its words, line by line: those that share any height are on one.
+          const words = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+          const boxes: DOMRect[] = [];
+          while (words.nextNode()) {
+            text.selectNodeContents(words.currentNode);
+            boxes.push(...text.getClientRects());
+          }
+          let end = Number.NEGATIVE_INFINITY;
+          let lines = 0;
+          for (const box of boxes.toSorted((a, b) => a.top - b.top)) {
+            if (box.top >= end - 1) lines++;
+            end = Math.max(end, box.bottom);
+          }
           const name = el.matches("button")
             ? of(el)
             : ["title", "row-task", "fact"].find((each) => el.matches(`[data-captain-${each}]`))!;
           const cut = [el, ...el.querySelectorAll(".truncate")].some(
             (each) => each.scrollWidth > each.clientWidth,
           );
-          return { name, x, y, width, height, cut, lines: name === "fact" ? 1 : lines.size };
+          return { name, x, y, width, height, cut, lines };
         }),
         under,
       };
@@ -1333,7 +1344,8 @@ const readParts = (page: Page) =>
 const readsInOrder = (key: string, parts: Awaited<ReturnType<typeof readParts>>[number]["parts"]) =>
   parts.forEach((part, n) => {
     const at = `${key}: ${part.name}`;
-    expect(part.lines, at).toBe(1);
+    // The X is no text.
+    if (part.name !== "dismiss") expect(part.lines, at).toBe(1);
     if (part.name === "fact") expect(part.cut, `${at} is cut`).toBe(false);
     if (n === 0) return;
     const before = parts[n - 1]!;
@@ -1345,7 +1357,13 @@ const readsInOrder = (key: string, parts: Awaited<ReturnType<typeof readParts>>[
 describe.each(["every kind, closed", "a long title and key beside its fact, closed"])(
   "%s: what it is, how it stands, what to do",
   (name) => {
-    test.each([
+    test.each<[width: number, pointer: "mouse" | "touch", window?: number]>([
+      // A small window with a wide banner, as on a phone held sideways.
+      [512, "touch", 700],
+      [672, "touch", 704],
+      [672, "mouse", 704],
+      [680, "touch", 712],
+      [728, "touch", 760],
       [360, "touch"],
       [390, "touch"],
       [511, "mouse"],
@@ -1356,19 +1374,20 @@ describe.each(["every kind, closed", "a long title and key beside its fact, clos
       [728, "mouse"],
       [728, "touch"],
       [1200, "mouse"],
-    ] as const)(
-      "at %ipx with a %s",
-      async (width, pointer) => {
+    ])(
+      "at %ipx with a %s, window %s",
+      async (width, pointer, small) => {
         const touch = pointer === "touch";
         const rows = await withRenderedPage(
           {
-            // Wide with a finger is a tablet.
-            viewport: { width: touch && width < 500 ? width + 32 : 1280, height: 1600 },
+            // Wide with a finger is a tablet, unless told.
+            viewport: { width: small ?? (touch && width < 500 ? width + 32 : 1280), height: 1600 },
             touch,
             html: pageHtml(css + TOUCH_TYPE, drawn(`banner: ${name}`), width),
           },
           async (page) => {
             await page.addStyleTag({ content: UNFOLDED });
+            if (touch) expect(await layoutIssues(page)).toEqual([]);
             return readParts(page);
           },
         );
@@ -1659,6 +1678,113 @@ const meet = (a: Box, b: Box) =>
   a.y < b.y + b.height - 0.5 &&
   b.y < a.y + a.height - 0.5;
 type Box = { x: number; y: number; width: number; height: number };
+
+test.each<[width: number, pointer: "mouse" | "touch", window: number]>([
+  [512, "mouse", 1280],
+  [512, "touch", 1280],
+  [512, "touch", 700],
+  [672, "touch", 704],
+  [728, "mouse", 1280],
+  [728, "touch", 1280],
+  [728, "touch", 760],
+  [1024, "touch", 1280],
+])(
+  "at %ipx with a %s, window %i, an open row's chevron is clear of Dismiss, and of its closed row's buttons",
+  async (width, pointer, window) => {
+    const { body, style } = await openMarkup(EVERY_KIND, ship.key, undefined, reviews);
+    const read = <T,>(html: string, sheet: string, use: (page: Page) => Promise<T>) =>
+      withRenderedPage(
+        {
+          viewport: { width: window, height: 1600 },
+          touch: pointer === "touch",
+          html: pageHtml(sheet, html, width),
+        },
+        async (page) => {
+          await page.addStyleTag({ content: UNFOLDED });
+          return use(page);
+        },
+      );
+    /** What is pressed at each of `xs`, from the row's right edge, `y` down from its top. */
+    const pressed = (page: Page, at: { xs: number[]; y: number }) =>
+      page.evaluate(
+        ({ xs, y, key }) => {
+          const row = document
+            .querySelector(`[data-captain-item="${key}"]`)!
+            .getBoundingClientRect();
+          return xs.map((x) => {
+            const button = document.elementFromPoint(row.right - x, row.y + y)!.closest("button");
+            return button?.hasAttribute("data-captain-toggle") ? "toggles" : button?.ariaLabel;
+          });
+        },
+        { ...at, key: ship.key },
+      );
+    const mark = await read(body, style, async (page) => {
+      const seen = await page.evaluate((key) => {
+        const li = document.querySelector(`[data-captain-item="${key}"]`)!;
+        const row = li.getBoundingClientRect();
+        const chevron = li.querySelector('[data-icon="ChevronUp"]')!.getBoundingClientRect();
+        const dismiss = li.querySelector("[data-captain-dismiss]")!.getBoundingClientRect();
+        return {
+          gap: dismiss.x - chevron.right,
+          left: row.right - chevron.left,
+          right: row.right - chevron.right,
+          y: (chevron.top + chevron.bottom) / 2 - row.y,
+        };
+      }, ship.key);
+      expect(seen.gap).toBeGreaterThanOrEqual(16);
+      // A finger that aims for it lands up to half its width to either side.
+      const middle = (seen.left + seen.right) / 2;
+      const around = await pressed(page, {
+        xs: [22, 14, 0, -14, -22].map((n) => middle + n),
+        y: seen.y,
+      });
+      expect(new Set(around)).toEqual(new Set(["toggles"]));
+      return seen;
+    });
+    const closed = await read(drawn("banner: every kind, closed"), css + TOUCH_TYPE, (page) =>
+      pressed(page, { xs: [mark.left, (mark.left + mark.right) / 2, mark.right], y: mark.y }),
+    );
+    expect(closed).toEqual(["toggles", "toggles", "toggles"]);
+    // In a tall window the list's head slides there instead, with its Ship N ready.
+    const lists = "banner: three lists, changes to ship at once and a snoozed one";
+    const shipAll = await read(drawn(lists), css + TOUCH_TYPE, (page) =>
+      page.getByRole("button", { name: /^Ship 3/u }).evaluate((button) => {
+        const edge = button.closest("[data-testid=captain-needs-you]")!.getBoundingClientRect();
+        return edge.right - button.getBoundingClientRect().left;
+      }),
+    );
+    expect(mark.right - shipAll).toBeGreaterThanOrEqual(8);
+  },
+  60_000,
+);
+
+test.each([
+  [1280, 728],
+  [704, 672],
+  [390, BANNER],
+])("in a touch window %ipx wide a row keeps a finger's height as it is sent", (window, width) =>
+  withRenderedPage(
+    {
+      viewport: { width: window, height: 1600 },
+      touch: true,
+      html: pageHtml(css + TOUCH_TYPE, drawn("banner: every kind, closed"), width),
+    },
+    async (page) => {
+      const heights = await page.locator("[data-captain-item]").evaluateAll((all) =>
+        all.map((li) => ({
+          sent: li.querySelector("[data-captain-sent]") !== null,
+          height: li.getBoundingClientRect().height,
+        })),
+      );
+      expect(heights.filter(({ sent }) => sent).length).toBeGreaterThan(0);
+      for (const { sent, height } of heights)
+        expect(height, sent ? "sent" : "closed").toBeGreaterThanOrEqual(44);
+      // On one line the two are as tall as each other, a divider aside.
+      if (width >= 672)
+        expect(Math.max(...heights.map((each) => each.height))).toBeLessThanOrEqual(45);
+    },
+  ),
+);
 
 test.each([1200, 512, BANNER, 328])(
   "opening a row %ipx wide moves neither its icon, its title nor its task sideways",

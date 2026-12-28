@@ -7,14 +7,17 @@
 import { cn } from "@bb-plugins/ui/utils";
 import type { ReactNode } from "react";
 
-/** The box around a `RowLine`: a button or a link. */
+/**
+ * The box around a `RowLine`: a button or a link. In a small window, where a finger's targets and
+ * type are larger, the task's lane gives up the room that leaves the title its 40%.
+ */
 export const ROW_GRID =
-  "grid min-w-0 flex-1 grid-cols-[0.875rem_minmax(0,1fr)] items-center gap-x-2.5 gap-y-px py-2 ps-3.5 max-md:gap-y-0.5 max-md:py-2.5 text-start @2xl:h-10 @2xl:grid-cols-[0.875rem_minmax(0,1fr)_5.375rem_8rem] @2xl:py-0";
+  "grid min-w-0 flex-1 [--task:5.375rem] max-md:[--task:4.875rem] grid-cols-[0.875rem_minmax(0,1fr)] items-center gap-x-2.5 gap-y-px py-2 ps-3.5 max-md:gap-y-0.5 max-md:py-2.5 text-start @2xl:h-10 @2xl:grid-cols-[0.875rem_minmax(0,1fr)_var(--task)_8rem] @2xl:py-0";
 /** The button's lane, as wide on every row as its longest label needs. */
 export const ROW_END = "ms-2.5 flex min-w-16 shrink-0 items-center justify-end max-md:min-w-18";
 /** The X's lane, from the width that has room for one: clear of the button by more than a finger's reach. */
 export const ROW_EDGE =
-  "ms-2.5 flex w-6.5 shrink-0 items-center justify-center @max-lg:hidden pointer-coarse:ms-3.5 pointer-coarse:w-8.5";
+  "ms-2.5 flex w-6.5 shrink-0 items-center justify-center @max-lg:hidden max-md:ms-3.5 max-md:w-8.5 pointer-coarse:ms-3.5 pointer-coarse:w-8.5";
 
 /** A fact in the words a row has room for. */
 export type FactTone = "warn" | "bad" | "quiet";

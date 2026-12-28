@@ -55,7 +55,7 @@ import {
 import { useSeeNote } from "./banner-notes.tsx";
 import { Fact, ROW_EDGE, ROW_END, ROW_GRID, RowLine } from "./banner-row.tsx";
 import { isStepsAsk } from "./banner-steps.tsx";
-import { BANNER_PRIMARY, FOCUS_OUTLINE, SMALL_BOX } from "./banner-tokens.ts";
+import { BANNER_PRIMARY, FOCUS_OUTLINE, SMALL_BOX, TOUCH_ROW } from "./banner-tokens.ts";
 import {
   bannerIcon,
   bannerKind,
@@ -799,8 +799,9 @@ const nameOf = (item: QueueItem) => item.task ?? bannerTitle(item);
 /**
  * An opened item's title, and Dismiss beside it: in the same place for every kind, in view before
  * any of the text, and at the far end from the answers. Where a closed row has its X at the edge,
- * so has this one its Dismiss, and the chevron stands by the closed row's button: a press that
- * closes the row leaves the pointer over the button that opens it, not over the X.
+ * so has this one its Dismiss. The chevron then follows the title, never within 13.5rem of the edge:
+ * closing slides the closed row's button, which can be Ship, or the list's Ship N ready to there,
+ * and whoever presses once more where the chevron was must not ship.
  */
 function OpenHead({ captainId, item, closable, onToggle, onDismiss, body }: ShownRow) {
   const title = bannerTitle(item);
@@ -824,7 +825,9 @@ function OpenHead({ captainId, item, closable, onToggle, onDismiss, body }: Show
     <div
       className={cn(
         "grid min-w-0 gap-x-1.5",
-        closable ? "grid-cols-[minmax(0,1fr)_auto_auto]" : "grid-cols-[minmax(0,1fr)_auto] pe-1",
+        closable
+          ? "grid-cols-[minmax(0,1fr)_auto_auto] @lg:grid-cols-[fit-content(calc(100%-15rem))_auto_minmax(0,1fr)_auto] @lg:pe-2"
+          : "grid-cols-[minmax(0,1fr)_auto] pe-1",
       )}
     >
       {closable ? (
@@ -833,7 +836,7 @@ function OpenHead({ captainId, item, closable, onToggle, onDismiss, body }: Show
           data-captain-toggle=""
           aria-expanded
           aria-controls={body}
-          className={className}
+          className={cn(className, "@lg:-me-2")}
           onClick={onToggle}
         >
           {inside}
@@ -855,7 +858,7 @@ function OpenHead({ captainId, item, closable, onToggle, onDismiss, body }: Show
           ROW_BUTTON,
           "col-start-2 row-start-1 mt-2.5 self-start",
           // A finger that aims for the chevron has 44px of its own.
-          closable && "max-md:me-2.5 pointer-coarse:me-2.5 @lg:col-start-3 @lg:me-2",
+          closable && "@max-lg:max-md:me-2.5 @max-lg:pointer-coarse:me-2.5 @lg:col-start-4",
         )}
         onDismiss={(press) => onDismiss(item, press)}
       />
@@ -920,7 +923,10 @@ function OpeningRow(
       // A mouse presses only what it sees, so the kit's wider target is for a finger alone.
       className={
         asks
-          ? cn(SMALL_BOX, "size-6.5 px-0 pointer-fine:after:hidden pointer-coarse:size-8.5")
+          ? cn(
+              SMALL_BOX,
+              "size-6.5 px-0 max-md:size-8.5 pointer-fine:after:hidden pointer-coarse:size-8.5",
+            )
           : END_BUTTON
       }
       onKeyDown={noEnter}
@@ -1116,7 +1122,7 @@ function PlainRow(props: ShownRow) {
 /** An answered item, still in its place so nothing moves under the pointer. */
 function SentRow({ item, sent }: { item: QueueItem; sent: "sending" | "sent" }) {
   return (
-    <div className="flex min-w-0 pe-2" data-captain-sent={sent}>
+    <div className={cn(TOUCH_ROW, "flex min-w-0 items-center pe-2")} data-captain-sent={sent}>
       <span className={ROW_GRID}>
         <RowLine
           icon={glyph(item, "text-muted-foreground")}
