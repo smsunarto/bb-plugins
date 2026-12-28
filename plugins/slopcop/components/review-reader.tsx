@@ -441,7 +441,7 @@ function FeedbackBar({ feedback, next, offline }: SaveProps) {
         <div className="flex min-w-0 flex-wrap items-center gap-1 p-1.5">
           <span
             aria-hidden
-            className="mr-1 border-r border-border py-1 pr-2.5 pl-2 text-xs text-muted-foreground @max-[30rem]/rating:hidden"
+            className="mr-1 border-r border-border py-1 pr-2.5 pl-2 text-xs text-muted-foreground @max-[32rem]/rating:hidden"
           >
             Overall
           </span>

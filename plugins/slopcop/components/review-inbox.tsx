@@ -112,7 +112,8 @@ function Prefetch({ runId }: { runId: string }) {
 }
 
 const SPLIT_WIDTH = 860;
-const RAIL_WIDTH = 820;
+// The rail's 14rem beside a column that keeps the feedback bar on one row.
+const RAIL_WIDTH = 770;
 
 /** Which columns fit: the queue beside the reader, then the properties rail beside that. */
 function useColumns(root: React.RefObject<HTMLElement | null>) {

@@ -70,7 +70,7 @@ export function ReviewRail({
   return (
     <aside
       aria-label="Review details"
-      className="flex w-60 shrink-0 flex-col gap-6 overflow-y-auto overscroll-contain py-6 pr-4 text-xs [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+      className="flex w-56 shrink-0 flex-col gap-6 overflow-y-auto overscroll-contain py-6 pr-4 text-xs [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
     >
       <section aria-label="Properties">
         <div className="flex h-7 min-w-0 items-center gap-2 px-2">
