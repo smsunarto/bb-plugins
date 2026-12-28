@@ -64,3 +64,9 @@ runs:
     - name: Install dependencies
       shell: bash
       run: bun install --frozen-lockfile
+
+    # Moon 2.6's automatic cleanup skips the persisted blobs and manifests.
+    # Keep infrequently used branches warm until the size or age limit is hit.
+    - name: Apply Moon cache limits
+      shell: bash
+      run: bun run moon clean --lifetime "$MOON_PIPELINE_CACHE_LIFETIME"
