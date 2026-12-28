@@ -128,14 +128,14 @@ test("lost adoption and attachment replies restore the pending adoption by UUID 
 });
 
 test("lost report reply survives reload, commits original evidence and delivers once", async () => {
-  const { host, v2, dispatch, ok, fail, store, captainId, evidenceOf, reloadAndPass } =
-    await setup();
+  const { host, v2, dispatch, ok, store, captainId, evidenceOf, reloadAndPass } = await setup();
   writeDrive(host, captainId, "repos/BBP.md", "Repo: org/a");
   const thread = await dispatch("BBP-3", "Review", ["--base-branch", "feature"]);
   v2.links = [];
   v2.loseReply = true;
   v2.fail("v2GetComment", "warming");
-  await fail(["report", "BBP-3", "--body", "Final: original"], thread);
+  const kept = await ok(["report", "BBP-3", "--body", "Final: original"], thread);
+  expect(kept.stdout).toContain("  kept  ");
   const id = store.pendingIntents()[0]!.operation_id;
   v2.comments.at(-1)!.body = "edited";
   v2.overrides.clear();
@@ -756,7 +756,7 @@ test.each([false, true])("lost native reply eviction %s", async (evict) => {
     ok: true,
     value: method === "dataUpload" ? "https://uploads.linear.app/test" : { id: uuid(++n) },
   }));
-  const { host, dispatch, fail, ok, store, v2 } = await setup({ linear: calls });
+  const { host, dispatch, ok, store, v2 } = await setup({ linear: calls });
   const thread = await dispatch("BBP-3");
   const { bb } = host;
   host.harness.inspection.sdk.stub("files.read", async () => ({
@@ -767,7 +767,7 @@ test.each([false, true])("lost native reply eviction %s", async (evict) => {
   const before = v2.comments.length;
   v2.loseReply = true;
   v2.fail("v2GetComment", "warming");
-  await fail(cmd, thread);
+  expect((await ok(cmd, thread)).stdout).toContain("  kept  ");
   expect(store.pendingIntents()).toHaveLength(1);
   v2.loseReply = false;
   v2.overrides.clear();

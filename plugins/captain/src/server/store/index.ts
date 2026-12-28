@@ -8,6 +8,7 @@ import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { asksTables, noticesTables } from "./asks.ts";
 import { captainsTables, taskOwnersTables } from "./captains.ts";
 import { crewTables } from "./crew.ts";
+import { startTables } from "./starts.ts";
 import { outcomes } from "./outcomes.ts";
 import { issuesTables } from "./issues.ts";
 import { itemImageTables } from "./item-images.ts";
@@ -69,6 +70,7 @@ export function openStore(bb: Pick<BbPluginApi, "storage">) {
     ...switchTables(db),
     ...taskOwnersTables(db),
     ...crewTables(db),
+    ...startTables(db),
     ...asksTables(db),
     ...noticesTables(db),
     ...issuesTables(db),

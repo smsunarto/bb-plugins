@@ -211,12 +211,14 @@ test.each([
   }
   const impl = await first;
   const result = await second;
-  if (role.includes("--repo")) {
+  if (role.endsWith(id)) {
+    // Its crew was not read again, but Captain started that thread and knows it.
+    expect(result.exitCode, JSON.stringify(result)).toBe(0);
+    expect(result.stdout).toContain(`${impl}  Implement  exists`);
+    expect(lastCrew(s.host)).toBe(impl);
+  } else if (role.includes("--repo")) {
     expect(result.exitCode, JSON.stringify(result)).not.toBe(0);
-    if (role.endsWith(id)) {
-      expect(result.stdout).toContain("crew refresh failed");
-      expect(result.stdout).toContain("--repo " + id);
-    } else expect(result.stdout).toMatch(/match Implement|different project/u);
+    expect(result.stdout).toMatch(/match Implement|different project/u);
     expect(lastCrew(s.host)).toBe(impl);
     expect(s.store.reviewRound(s.captainId, s.task.id)).toBeNull();
   } else {

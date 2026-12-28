@@ -26,10 +26,12 @@ import {
   applyPushLevel,
   checkOwnedProject,
   isNeverAttachedCrew,
+  linearWaitMs,
   reconcileCrewMember,
   SPAWN_SDK_DEADLINE_MS,
   spawnCrew,
   SpawnError,
+  type LinkResult,
 } from "./spawn.ts";
 import { reportedSince } from "./status.ts";
 import { isStopped } from "./stopped.ts";
@@ -161,6 +163,7 @@ async function advanceOpenFallbacks(
   try {
     for (const fallback of deps.store.openFallbacks(captain.threadId)) {
       signal?.throwIfAborted();
+      if (linearWaitMs(deps, captain, fallback.taskKey) > 0) continue;
       await deps.taskGuard(fallback.taskId, (waited) =>
         advance(pass, fallback, waited ? null : passCrew),
       );
@@ -298,8 +301,7 @@ async function judge(
 ): Promise<Verdict> {
   const due =
     member.crewRole?.reportDueSince ?? (member.meta === null ? null : member.thread.createdAt);
-  if (due === null || (member.rows[0] !== undefined && reportedSince(member, due)))
-    return verdict("no");
+  if (due === null || reportedSince(member, due)) return verdict("no");
   // Never poison an unattached thread with `noFallback`: wait for reconcile when metadata is absent.
   if (member.rows[0] === undefined && member.meta === null) return verdict("wait");
   // No failed request, so nothing for provider-retry to decide: an agy quota turn falls back now.
@@ -664,18 +666,17 @@ async function restartOrRetryFallback(
   )
     throw new Error("Replacement checkout does not match failed thread");
   if (existing !== undefined) {
-    const notes =
-      existing.meta === null
-        ? [await applyPushLevel(deps.bb, existing.thread.id, signal)].filter(
-            (n): n is string => n !== null,
-          )
-        : isNeverAttachedCrew(deps, captain.threadId, existing.thread.id, existing.meta)
-          ? await reconcileCrewMember(deps, captain, existing, {
-              listProjects: reads.projects,
-              signal,
-            })
-          : [];
-    for (const note of notes) deps.bb.log.info(note);
+    if (existing.meta === null) {
+      const note = await applyPushLevel(deps.bb, existing.thread.id, signal);
+      if (note !== null) deps.bb.log.info(note);
+    } else
+      linked(
+        pass,
+        await reconcileCrewMember(deps, captain, existing, {
+          listProjects: reads.projects,
+          signal,
+        }),
+      );
     if (role === "review")
       recoverReviewer(
         deps,
@@ -704,8 +705,14 @@ async function restartOrRetryFallback(
     listProjects: reads.projects,
     signal,
   });
-  for (const note of started.notes) deps.bb.log.info(note);
+  linked(pass, started);
   return started.threadId;
+}
+
+/** Until Linear has the new thread, the fallback stays open and the failed one unarchived. */
+function linked({ deps }: FallbackPass, { notes, unfinished }: LinkResult): void {
+  for (const note of notes) deps.bb.log.info(note);
+  if (unfinished) throw unfinished.error;
 }
 
 /**

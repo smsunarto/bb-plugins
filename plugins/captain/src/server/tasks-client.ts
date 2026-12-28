@@ -193,12 +193,10 @@ export type TasksClient = {
     author: string;
     threadId: string;
   }) => Promise<{ id: string }>;
-  reserveAskComment: (
-    kind: "asked" | "answered",
+  /** Keep a comment durably, without a call to Linear, for `recoverWrites` to post once. */
+  reserveComment: (
     task: Pick<TasksTask, "id" | "key" | "organizationId" | "teamId">,
-    askId: string,
-    body: string,
-    author: string,
+    comment: { body: string; evidence: Evidence; author: string; threadId?: string },
   ) => void;
   recoverWrites: (signal?: AbortSignal) => Promise<void>;
   /** Each thread's task rows; `complete` is false when a team could not be read in full. */

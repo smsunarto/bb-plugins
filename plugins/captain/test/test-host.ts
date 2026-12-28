@@ -429,6 +429,10 @@ function createFakeHostState(opt: FakeOptions, root: string) {
     spawn: {
       mode: "ok" as "ok" | "refuse",
       error: null as Error | null,
+      /** Crew threads asked for, counted across plugin reloads. */
+      asked: 0,
+      /** Runs before bb creates a crew thread, as its server's own checks do. */
+      beforeCreate: undefined as (() => Promise<void> | void) | undefined,
       onSpawn: undefined as ((threadId: string) => Promise<void> | void) | undefined,
     },
     pushes: [] as { method: string; input: unknown }[],
@@ -1004,8 +1008,10 @@ function createThreadsLifecycleSdk(s: FakeHostState): FakeSdk["threads"] {
     spawn: async (rawArgs) => {
       const args = rawArgs as SpawnArgs;
       const isCrew = !(args.pluginMetadata as Rec | undefined)?.["captain"];
+      if (isCrew) s.spawn.asked++;
       if (isCrew && s.spawn.mode === "refuse")
         throw s.spawn.error ?? new Error("spawn refused: model not available");
+      if (isCrew) await s.spawn.beforeCreate?.();
       const thread = makeSpawnedThread(args, isCrew, s.int.next(), s.now());
       s.threads.set(thread.id, thread);
       if (args.pluginMetadata !== undefined)

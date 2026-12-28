@@ -267,8 +267,9 @@ export function looksStalled(store: Store, member: CrewThread, now: number) {
 export const eligibleStall = (store: Store, member: CrewThread, now: number) =>
   member.thread.stopped === false && looksStalled(store, member, now);
 
-/** Whether the thread posted a notifying comment at or after the report-due mark. */
+/** Whether the thread reported at or after the report-due mark, be the report posted or kept. */
 export function reportedSince(member: CrewThread, due: number): boolean {
+  if (member.keptReportAt !== null && member.keptReportAt >= due) return true;
   return member.rows.some(
     (row) => row.lastNotifyingComment !== null && ms(row.lastNotifyingComment.createdAt) >= due,
   );
@@ -326,7 +327,8 @@ function threadNotes(member: CrewThread, input: StatusInput, state: ReturnType<t
       );
       break;
     default:
-      if (row?.lastNotifyingComment)
+      if (member.keptReportAt !== null) parts.push("report kept until Linear takes it");
+      else if (row?.lastNotifyingComment)
         parts.push(`reported ${age(input.now, ms(row.lastNotifyingComment.createdAt))} ago`);
   }
   if (thread.stopped === undefined && thread.archivedAt === null)

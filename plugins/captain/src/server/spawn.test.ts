@@ -1,7 +1,13 @@
 import { V2Fake, target, uuid } from "../../test/tasks-v2-fake.ts";
 import { describe, expect, test } from "vitest";
 import { resolveRoleDefaults } from "./roles.ts";
-import { buildSeedPrompt, crewThreadTitle, presetSpawnEnvironment, spawnCrew } from "./spawn.ts";
+import {
+  buildSeedPrompt,
+  createTaskGuard,
+  crewThreadTitle,
+  presetSpawnEnvironment,
+  spawnCrew,
+} from "./spawn.ts";
 import { NOTICE } from "./store.ts";
 import {
   writeDrive,
@@ -311,7 +317,7 @@ async function spawnSession(options?: Parameters<typeof captainSession>[0]) {
     });
   const hangLateAttach = async (taskId: string, presetName: string, run = () => dispatchRole()) => {
     host.tasks.attachMode = "hang-unattached";
-    expect((await run()).result.exitCode).toBe(1);
+    expect((await run()).json.results[0]).toMatchObject({ ok: true, pending: ["link", "status"] });
     const late = lastCrew(host);
     host.tasks.attachMode = "ok";
     host.attach(taskId, late, presetName);
@@ -492,8 +498,13 @@ describe("spawn durability, error handling, role defaults, and repo boundaries",
   test("H1: attach failure records durable crew row and retry attaches without spawning a duplicate", async () => {
     const s = await spawnSession();
     const spawned = await withAttachFailing(s.host, async () => {
-      expect((await s.dispatchRole()).result.exitCode).toBe(1);
+      const first = await s.dispatchOk();
       const id = lastCrew(s.host);
+      expect(first.json.results[0]).toMatchObject({
+        state: "started",
+        thread: id,
+        pending: ["link", "status"],
+      });
       expect(id).not.toBe("");
       expect(s.store.crewRole(id)).toMatchObject({
         captainId: s.captainId,
@@ -501,7 +512,7 @@ describe("spawn durability, error handling, role defaults, and repo boundaries",
         rung: 1,
         baseBranch: null,
       });
-      expect(s.meta(id)).toEqual(crewMeta(s.captainId, s.task.id));
+      expect(s.meta(id)).toEqual(crewMeta(s.captainId, s.task.id, { start: expect.any(String) }));
       // --dry-run must report exists and write nothing while attach is still missing.
       const dryRun = await s.dispatchOk(T1, "Implement", "--dry-run");
       expect(dryRun.json.results[0]).toMatchObject({ state: "exists", thread: id });
@@ -529,7 +540,13 @@ describe("spawn durability, error handling, role defaults, and repo boundaries",
       expect(s.spawns()).toHaveLength(2);
       const id = lastCrew(s.host);
       expect(id).not.toBe(failedId);
-      expect(s.meta(id)).toEqual(crewMeta(s.captainId, s.task.id, { rung: 2, restarts: failedId }));
+      expect(s.meta(id)).toEqual(
+        crewMeta(s.captainId, s.task.id, {
+          rung: 2,
+          restarts: failedId,
+          start: expect.any(String),
+        }),
+      );
       expect(s.store.fallback(failedId)?.newThreadId).toBeNull();
       return id;
     });
@@ -564,7 +581,12 @@ describe("spawn durability, error handling, role defaults, and repo boundaries",
       s.host.addThread({ id: "thr_stranger", parentThreadId: s.captainId, status: "idle" });
       s.host.attach(s.task.id, "thr_stranger", "Implement");
     };
-    expect((await s.dispatchRole()).result.exitCode).toBe(1);
+    const { json } = await s.dispatchOk();
+    expect(json.results[0]).toMatchObject({
+      thread: lastCrew(s.host),
+      pending: ["link", "status"],
+    });
+    expect(lastCrew(s.host)).not.toBe("thr_stranger");
     expect(s.store.crewRole("thr_stranger")).toBeNull();
   });
 
@@ -613,6 +635,8 @@ describe("spawn durability, error handling, role defaults, and repo boundaries",
       issues,
       files,
       now: host.now,
+      wakeCheck: () => {},
+      taskGuard: createTaskGuard(),
     };
     await expect(
       spawnCrew(deps, registry.get(captainId)!, {

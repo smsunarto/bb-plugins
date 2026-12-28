@@ -375,15 +375,11 @@ function recordAskAndComment(deps: CommandDeps, captain: Captain, draft: AskDraf
   return deps.store.transaction(() => {
     const result = recordAsk(deps, captain, draft);
     if (!result.existing && result.task)
-      deps.tasks
-        .forCaptain(captain.threadId)
-        .reserveAskComment(
-          "asked",
-          result.task,
-          result.ask.id,
-          askedComment(result.ask, result.options),
-          `${captain.name} Captain`,
-        );
+      deps.tasks.forCaptain(captain.threadId).reserveComment(result.task, {
+        body: askedComment(result.ask, result.options),
+        evidence: { kind: "asked", askId: result.ask.id },
+        author: `${captain.name} Captain`,
+      });
     return result;
   });
 }
@@ -945,7 +941,11 @@ export async function postAnsweredComment(
     // A drop may have completed while discovery was awaiting Tasks. No await
     // between the ownership check and atomic transfer to the journal.
     if (!deps.store.holdsComment(ask.id)) return null;
-    tasks.reserveAskComment("answered", task, ask.id, body, captain.name + " Captain");
+    tasks.reserveComment(task, {
+      body,
+      evidence: { kind: "answered", askId: ask.id },
+      author: captain.name + " Captain",
+    });
   }
   return captainComment(deps, captain, task.id, body, { kind: "answered", askId: ask.id });
 }
@@ -1139,15 +1139,14 @@ function recordAnswer(
     if (!save()) return false;
     const scope = answerScope(deps, captain, issueId, ask.id);
     if (scope)
-      deps.tasks
-        .forCaptain(captain.threadId)
-        .reserveAskComment(
-          "answered",
-          { id: issueId, key: taskKey, ...scope },
-          ask.id,
-          answerBody(ask, answer, feedback),
-          captain.name + " Captain",
-        );
+      deps.tasks.forCaptain(captain.threadId).reserveComment(
+        { id: issueId, key: taskKey, ...scope },
+        {
+          body: answerBody(ask, answer, feedback),
+          evidence: { kind: "answered", askId: ask.id },
+          author: captain.name + " Captain",
+        },
+      );
     else deps.store.holdComment(ask.id);
     return true;
   });

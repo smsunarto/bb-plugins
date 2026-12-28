@@ -12,6 +12,7 @@ export const OWNER_TABLES = [
   "notes",
   "last_seen",
   "crew_rules",
+  "crew_starts",
   "fallbacks",
   "served_instructions",
   "routines",

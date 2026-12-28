@@ -20,6 +20,7 @@ import { pendingChanges, type InstructionChange } from "./served.ts";
 import type { Captain } from "./registry.ts";
 import { ROLE_SPECS } from "./roles.ts";
 import { isNeverAttachedCrew, RECONCILE_BUDGET_MS, reconcileCrew } from "./spawn.ts";
+import { settleStarts } from "./starts.ts";
 import { crewTag } from "../contract/rpc.ts";
 import { age, eligibleStall } from "./status.ts";
 import { NOTICE } from "./store.ts";
@@ -76,7 +77,10 @@ export type CheckDeps = Pick<
   | "now"
   | "ship"
   | "drive"
+  | "client"
   | "taskGuard"
+  | "wakeCheck"
+  | "spawnDeadlineMs"
 >;
 
 export type PassResult = {
@@ -223,6 +227,7 @@ export function createCheck(deps: CheckDeps, options: CheckOptions = {}) {
     }
     const busy =
       deps.store.pendingIntents().length > 0 ||
+      deps.store.crewStarts().length > 0 ||
       deps.store.heldComments().some((c) => c.attempts < ANSWER_MAX_ATTEMPTS) ||
       skipped.length > 0 ||
       outcomes.some((outcome) => outcome.crew > 0) ||
@@ -529,16 +534,16 @@ async function checkCaptain(
     (thread) =>
       (thread.status === "idle" && !thread.hasPendingInteraction) || !roles.has(thread.id),
   );
+  await settleStarts(deps, captain, threads, metaByThread, signal);
+  signal.throwIfAborted();
   const neverAttached = threads.filter(
     (thread) =>
       roles.get(thread.id)?.attachedAt == null &&
       isNeverAttachedCrew(deps, captain.threadId, thread.id, metaByThread.get(thread.id) ?? null),
   );
   const needsFallback = hasFallbackCandidates(deps, captain, threads, metaByThread);
-  const snapshotIds = needsFallback
-    ? threadIds
-    : [...new Set([...needRows, ...neverAttached].map((thread) => thread.id))];
-  // At most one crew read per pass, shared across fallbacks, stalls, backfill, and reconcile.
+  const snapshotIds = needsFallback ? threadIds : needRows.map((thread) => thread.id);
+  // At most one crew read per pass, shared across fallbacks, stalls and backfill.
   syncWatch(captain.threadId, snapshotIds.length > 0);
   const sharedRows = await readPassSnapshot(
     deps,
@@ -575,8 +580,8 @@ async function checkCaptain(
   signal.throwIfAborted();
   await pushUndeliverable(deps, captain, rows, now, signal);
   signal.throwIfAborted();
-  if (neverAttached.length > 0 && sharedRows !== null)
-    await reconcileCrew(deps, captain, joinCrew(deps, neverAttached, sharedRows, metaByThread), {
+  if (neverAttached.length > 0)
+    await reconcileCrew(deps, captain, joinCrew(deps, neverAttached, [], metaByThread), {
       signal,
       budgetMs: reconcileBudgetMs,
     });

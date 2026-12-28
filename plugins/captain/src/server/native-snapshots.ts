@@ -1,5 +1,5 @@
 import { sleep } from "./deadline.ts";
-import { pause, unwrap, type Bindings, type Scope } from "./native-bindings.ts";
+import { CHANGED, pause, unwrap, type Bindings, type Scope } from "./native-bindings.ts";
 import { contract, type Result } from "./tasks-v2-contract.ts";
 import type { TasksClientV2 } from "./tasks-v2.ts";
 import { ALL_STATUSES } from "./tasks-client.ts";
@@ -9,6 +9,8 @@ type View = Pick<Page, "items" | "snapshot" | "truncated">;
 type Change = Extract<Result<"watchChanges">, { ok: true }>;
 const statuses = [...ALL_STATUSES];
 export const TASKS_READ_MAX = 2_000;
+/** Tries of one read whose data keeps changing before it is given up. */
+const READ_TRIES = 3;
 type CrewPage = Extract<Result<"crewSnapshot">, { ok: true }>;
 export type LinkBatch = { items: CrewPage["items"]; complete: boolean };
 
@@ -61,7 +63,7 @@ async function loadPages(page: (cursor?: string) => Promise<Page>): Promise<View
       snapshot.revision !== result.snapshot.revision ||
       snapshot.generation !== result.snapshot.generation
     )
-      pause("mixed projection revisions");
+      pause("mixed projection revisions", CHANGED);
     snapshot.complete &&= result.snapshot.complete;
     if (result.snapshot.freshness === "stale") snapshot.freshness = "stale";
     items.push(...result.items);
@@ -130,8 +132,9 @@ export function nativeSnapshots(client: TasksClientV2, bindings: Bindings) {
       details.clear();
     };
     const throwFailure = () => {
-      if (!denial && lastError !== undefined) throw lastError;
-      pause("binding unavailable", denial);
+      if (denial) pause("binding unavailable", denial);
+      if (lastError !== undefined) throw lastError;
+      pause("Linear changed during the read", CHANGED);
     };
     const checkEpoch = (before: number) => {
       signal.throwIfAborted();
@@ -174,7 +177,7 @@ export function nativeSnapshots(client: TasksClientV2, bindings: Bindings) {
       const read = load(signal)
         .then((value) => {
           checkEpoch(before);
-          if (cache.get(id) !== read) pause("snapshot revision changed");
+          if (cache.get(id) !== read) pause("snapshot revision changed", CHANGED);
           return value;
         })
         .catch((error) => {
@@ -321,7 +324,27 @@ export function nativeSnapshots(client: TasksClientV2, bindings: Bindings) {
     };
   }
 
+  /**
+   * Run `read` against the scope's watched data, or none. A read thrown away
+   * because that data changed, or because its watch ended, starts over.
+   */
+  async function reread<T>(
+    scope: Scope,
+    read: (entry: ReturnType<typeof create> | undefined) => Promise<T>,
+  ): Promise<T> {
+    for (let left = READ_TRIES - 1; ; left--) {
+      const entry = entries.get(key(scope));
+      try {
+        return await read(entry);
+      } catch (error) {
+        const discarded = problem(error) === CHANGED.code || entry?.stop.signal.aborted === true;
+        if (!discarded || left === 0) throw error;
+      }
+    }
+  }
+
   return {
+    reread,
     watch(scope: Scope, signal: AbortSignal, notify: () => void) {
       if (signal.aborted) return;
       const id = key(scope);
@@ -349,16 +372,16 @@ export function nativeSnapshots(client: TasksClientV2, bindings: Bindings) {
       }
     },
     active: (scope: Scope) => entries.get(key(scope)),
-    async read(scope: Scope) {
-      const existing = entries.get(key(scope));
-      if (existing) return existing.read();
-      try {
-        await bindings.validate(scope);
-        return await readPages(scope);
-      } catch (error) {
-        if (shouldInvalidateBinding(error)) bindings.invalidateSnapshot(scope);
-        throw error;
-      }
-    },
+    read: (scope: Scope) =>
+      reread(scope, async (existing) => {
+        if (existing) return existing.read();
+        try {
+          await bindings.validate(scope);
+          return await readPages(scope);
+        } catch (error) {
+          if (shouldInvalidateBinding(error)) bindings.invalidateSnapshot(scope);
+          throw error;
+        }
+      }),
   };
 }
