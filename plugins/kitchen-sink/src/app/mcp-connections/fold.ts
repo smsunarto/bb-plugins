@@ -15,20 +15,21 @@
 import type { PluginContentScriptContext } from "@get-bb/plugin-sdk/app";
 
 const CARD = "[data-thread-context-card]";
-const TOGGLE = '[data-bb-plugin="bb--mcp-gateway"] div > h3 > button[aria-expanded]';
+const TOGGLE = '[data-bb-plugin="bb--mcp-gateway"] div > div > h3 > button[aria-expanded]';
 const PART = "data-ks-mcp-fold";
+/** The button, the heading and group it fills, and the line that holds them. */
+const NAMES = ["toggle", "fill", "fill", "line"];
 
 // bb's own disclosure chevron, as a mask so it takes the text color.
 const CHEVRON = `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 4l4 4-4 4'/%3E%3C/svg%3E")`;
 
 /*
  * The heading fills its line, so all of it opens and closes the section. bb's
- * margin under the line is for the open list. On touch, a 44px target surrounds
- * bb's shorter heading.
+ * margin under the line is for the open list. On touch, the line is 44px high.
  */
 const CSS = `
 [${PART}="fill"], [${PART}="toggle"] { flex: 1 1 0%; }
-[${PART}="toggle"] { position: relative; text-align: start; }
+[${PART}="toggle"] { text-align: start; }
 [${PART}="toggle"]::after {
   content: "";
   flex: none;
@@ -45,57 +46,45 @@ const CSS = `
   [${PART}="toggle"]:hover::after { background: var(--foreground); }
 }
 @media (pointer: coarse) {
-  [${PART}="toggle"]::before {
-    content: "";
-    position: absolute;
-    inset-inline: 0;
-    inset-block: calc((100% - 44px) / 2);
-  }
+  [${PART}="line"] { min-height: 44px; }
+  [${PART}="fill"], [${PART}="toggle"] { align-self: stretch; margin-block: 0; }
 }
 @media (prefers-reduced-motion: reduce) {
   [${PART}="toggle"]::after { transition: none; }
 }
 `;
 
-interface FollowedCard {
-  close(): void;
-  stop(): void;
-}
-
 /** Follows one card until it leaves the page. */
-function followCard(card: HTMLElement): FollowedCard {
+function followCard(card: HTMLElement) {
   let toggle: HTMLElement | null = null;
-  let { hidden } = card;
+  let marked: Element[] = [];
+  let due = true;
 
+  /** bb shares the open state between cards, so a hidden one must leave it to the others. */
   function close() {
-    if (toggle?.getAttribute("aria-expanded") === "true") toggle.click();
+    if (!card.hidden && toggle?.getAttribute("aria-expanded") === "true") toggle.click();
   }
 
-  /** The button, the heading and group it fills, and the line that holds them. */
-  function mark(on: boolean) {
-    let part = toggle;
-    for (const name of ["toggle", "fill", "fill", "line"]) {
-      if (on) part?.setAttribute(PART, name);
-      else part?.removeAttribute(PART);
-      part = part?.parentElement ?? null;
+  function mark(button: Element | null) {
+    for (const part of marked) part.removeAttribute(PART);
+    marked = [];
+    for (let part = button; part && marked.length < NAMES.length; part = part.parentElement) {
+      part.setAttribute(PART, NAMES[marked.length]!);
+      marked.push(part);
     }
   }
 
   function pass() {
     const found = card.querySelector<HTMLElement>(TOGGLE);
     if (found !== toggle) {
-      mark(false);
+      mark(found);
       toggle = found;
-      mark(true);
-      // Observers run before the browser paints, and React applies a click at once.
-      close();
+      due = true;
     }
-    // Unpinning hides the card without unmounting it; it must come back closed. bb
-    // shares the open state, so a card that stays hidden must leave it to the others.
-    if (card.hidden !== hidden) {
-      hidden = card.hidden;
-      close();
-    }
+    // Close once per arrival, and once each time a hidden card is shown again.
+    // Observers run before the browser paints, and React applies a click at once.
+    if (due) close();
+    due = Boolean(card.hidden);
   }
 
   const changes = new MutationObserver(pass);
@@ -105,7 +94,7 @@ function followCard(card: HTMLElement): FollowedCard {
     close,
     stop() {
       changes.disconnect();
-      mark(false);
+      mark(null);
     },
   };
 }
@@ -119,7 +108,7 @@ export function mountMcpConnectionsFold({
   style.textContent = CSS;
   document.head.append(style);
 
-  const cards = new Map<HTMLElement, FollowedCard>();
+  const cards = new Map<HTMLElement, ReturnType<typeof followCard>>();
   const follow = (card: HTMLElement) => {
     if (!cards.has(card)) cards.set(card, followCard(card));
   };
@@ -141,7 +130,8 @@ export function mountMcpConnectionsFold({
   });
   arrivals.observe(document.body, { childList: true, subtree: true });
 
-  // Best effort (a reload can drop the save): the next load may draw what bb saved before this runs.
+  // Save it closed for the next load, which may draw it before this runs. Only a page kept for
+  // Back/Forward gets here: on any other `pagehide`, a reload's included, bb aborts `signal` first.
   const onLeave = () => {
     for (const followed of cards.values()) followed.close();
   };

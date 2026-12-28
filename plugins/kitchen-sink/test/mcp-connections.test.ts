@@ -127,6 +127,32 @@ test("a section opened in one pane stays open beside another pane's hidden card"
   expect(wide.isOpen()).toBe(false);
 });
 
+test("a hidden card, or its section, arriving leaves another pane's popover open", async () => {
+  mount();
+  const popover = bbCard();
+  const empty = bbCard();
+  const root = empty.section.parentElement!;
+  empty.section.remove();
+  empty.card.hidden = true;
+  document.body.append(popover.holder, empty.holder);
+  await observed();
+  popover.toggle.click();
+  await observed();
+
+  const hidden = bbCard();
+  hidden.card.hidden = true;
+  document.body.append(hidden.holder);
+  await observed();
+  expect(popover.isOpen()).toBe(true);
+  root.append(empty.section);
+  await observed();
+  expect(popover.isOpen()).toBe(true);
+
+  empty.card.hidden = false;
+  await observed();
+  expect(empty.isOpen()).toBe(false);
+});
+
 test("the next thread's card, a card shown again, and leaving the page start closed", async () => {
   mount();
   const first = bbCard();
@@ -144,7 +170,7 @@ test("the next thread's card, a card shown again, and leaving the page start clo
   await observed();
   next.card.hidden = true;
   await observed();
-  expect(next.isOpen()).toBe(false);
+  expect(next.isOpen()).toBe(true);
   next.card.hidden = false;
   await observed();
   expect(next.isOpen()).toBe(false);
@@ -170,15 +196,42 @@ test("other sections, and the Info tab's copy, are left alone", async () => {
 
 test("markup the script does not know is left as bb drew it", async () => {
   mount();
-  const bb = bbCard();
-  const heading = bb.toggle.parentElement!;
+  const noHeading = bbCard();
   const div = document.createElement("div");
-  heading.replaceWith(div);
-  div.append(bb.toggle);
-  const before = bb.holder.innerHTML;
+  noHeading.toggle.parentElement!.replaceWith(div);
+  div.append(noHeading.toggle);
+  const oneDiv = bbCard();
+  const group = oneDiv.toggle.parentElement!.parentElement!;
+  group.replaceWith(...group.childNodes);
+  for (const { holder } of [noHeading, oneDiv]) {
+    const before = holder.innerHTML;
+    document.body.append(holder);
+    await observed();
+    expect(holder.innerHTML).toBe(before);
+  }
+});
+
+const marks = () =>
+  [...document.querySelectorAll("[data-ks-mcp-fold]")].map((part) =>
+    part.getAttribute("data-ks-mcp-fold"),
+  );
+
+test("a button that is replaced or removed leaves no marks behind", async () => {
+  const dispose = mount();
+  const bb = bbCard();
   document.body.append(bb.holder);
   await observed();
-  expect(bb.holder.innerHTML).toBe(before);
+  const next = bb.toggle.cloneNode(true) as HTMLElement;
+  next.removeAttribute("data-ks-mcp-fold");
+  bb.toggle.replaceWith(next);
+  await observed();
+  expect(marks()).toEqual(["line", "fill", "fill", "toggle"]);
+  expect(bb.toggle.hasAttribute("data-ks-mcp-fold")).toBe(false);
+
+  next.remove();
+  dispose();
+  expect(marks()).toEqual([]);
+  expect(next.hasAttribute("data-ks-mcp-fold")).toBe(false);
 });
 
 test("disposal removes every trace and stops closing", async () => {
