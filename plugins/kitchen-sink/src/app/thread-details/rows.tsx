@@ -1,5 +1,11 @@
 import { experimental_Icon as Icon } from "@get-bb/plugin-sdk/app";
-import type { ComponentPropsWithRef, ComponentPropsWithoutRef, ReactNode, Ref } from "react";
+import type {
+  ComponentPropsWithRef,
+  ComponentPropsWithoutRef,
+  ReactElement,
+  ReactNode,
+  Ref,
+} from "react";
 import { CompactButton } from "@bb-plugins/ui/button";
 import {
   DropdownMenu,
@@ -12,6 +18,7 @@ import {
 } from "@bb-plugins/ui/dropdown-menu";
 import { usePointerCoarse } from "@bb-plugins/ui/hooks/use-pointer-coarse";
 import { useResponsiveOverlayBehavior } from "@bb-plugins/ui/responsive-overlay";
+import { Spinner } from "@bb-plugins/ui/spinner";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@bb-plugins/ui/tooltip";
 import { TruncateStart } from "@bb-plugins/ui/truncate-start";
 
@@ -31,10 +38,15 @@ import { TruncateStart } from "@bb-plugins/ui/truncate-start";
 export function RowActionButton({
   icon,
   label,
+  busy = false,
+  disabled,
   ...props
 }: Omit<ComponentPropsWithRef<"button">, "children" | "className"> & {
-  icon: string;
+  /** One of bb's icon names, or a 16px glyph drawn here when bb has none. */
+  icon: string | ReactElement;
   label: string;
+  /** The action is running: a spinner replaces the icon and the button takes no clicks. */
+  busy?: boolean;
 }) {
   const isCoarse = usePointerCoarse();
 
@@ -47,11 +59,19 @@ export function RowActionButton({
             size="icon-2xs"
             tone="muted"
             aria-label={label}
+            aria-busy={busy || undefined}
+            disabled={disabled || busy}
             {...props}
             // Tablets keep bb's row height, so the 20px chevron gets a 44px hit area instead.
             className="shrink-0 max-md:pointer-coarse:size-11 md:pointer-coarse:relative md:pointer-coarse:before:absolute md:pointer-coarse:before:-inset-3 md:pointer-coarse:before:content-['']"
           >
-            <Icon name={icon} aria-hidden className="size-3.5 max-md:pointer-coarse:size-4" />
+            {busy ? (
+              <Spinner className="max-md:pointer-coarse:size-4" />
+            ) : typeof icon === "string" ? (
+              <Icon name={icon} aria-hidden className="size-3.5 max-md:pointer-coarse:size-4" />
+            ) : (
+              icon
+            )}
           </CompactButton>
         </TooltipTrigger>
         {!isCoarse ? <TooltipContent>{label}</TooltipContent> : null}

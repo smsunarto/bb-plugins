@@ -202,6 +202,77 @@ test("DevServers rows show live ports in context card and mobile info row, open 
   slot.unmount();
 });
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<T>((onResolve, onReject) => {
+    resolve = onResolve;
+    reject = onReject;
+  });
+  return { promise, resolve, reject };
+}
+
+for (const outcome of ["stopped", "failed"] as const) {
+  test(`a Stop button shows a spinner until its server is gone (${outcome})`, async () => {
+    queryClient.clear();
+    const app = await loadPluginApp(() => import("../app.tsx"));
+    const serversInfoRow = app.threadInfoRows.find((row) => row.id === "dev-servers");
+    if (!serversInfoRow) throw new Error("Missing dev-servers row");
+
+    const server = { port: 3000, url: "http://localhost:3000", pid: 4321, command: "vite" };
+    const stop = deferred<{ stopped: boolean; port: number }>();
+    const refresh = deferred<{ servers: (typeof server)[] }>();
+    let probeCalls = 0;
+    const stopDevServer = mock((_input: unknown) => stop.promise);
+
+    const slot = renderSlot(
+      serversInfoRow,
+      { threadId: worktreeThread.id, projectId: worktreeThread.projectId } as never,
+      {
+        pluginId: "kitchen-sink",
+        sidebarThreads: {
+          status: "ready",
+          threads: [worktreeThread] as never,
+          projects: [{ id: "proj_1", name: "bb-plugins" }] as never,
+        },
+        rpc: {
+          threadDevServers: () => (++probeCalls === 1 ? { servers: [server] } : refresh.promise),
+          stopDevServer,
+        } as never,
+      },
+    );
+
+    const button = () =>
+      slot.getByRole("button", { name: "Stop server on port 3000" }) as HTMLButtonElement;
+    await slot.findByText("localhost:3000");
+    expect(button().querySelector("rect")).toBeTruthy();
+    expect(button().hasAttribute("aria-busy")).toBe(false);
+
+    fireEvent.click(button());
+    await waitFor(() => expect(button().getAttribute("aria-busy")).toBe("true"));
+    expect(button().disabled).toBe(true);
+    expect(button().querySelector("rect")).toBeNull();
+    fireEvent.click(button());
+    expect(stopDevServer).toHaveBeenCalledTimes(1);
+
+    if (outcome === "stopped") {
+      await act(async () => stop.resolve({ stopped: true, port: 3000 }));
+      // Stopped, but still listed: the button must not offer Stop again.
+      await waitFor(() => expect(probeCalls).toBe(2));
+      expect(button().getAttribute("aria-busy")).toBe("true");
+      await act(async () => refresh.resolve({ servers: [] }));
+      await waitFor(() => expect(slot.queryByText("localhost:3000")).toBeNull());
+    } else {
+      await act(async () => stop.reject(new Error("offline")));
+      await waitFor(() => expect(button().disabled).toBe(false));
+      expect(button().hasAttribute("aria-busy")).toBe(false);
+      expect(button().querySelector("rect")).toBeTruthy();
+    }
+
+    slot.unmount();
+  });
+}
+
 for (const outcome of ["active", "settled", "failed"] as const) {
   test(`a stopOnSettle launch opens its preview only after successful tracking (${outcome})`, async () => {
     queryClient.clear();

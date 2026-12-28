@@ -1,6 +1,5 @@
 import {
   experimental_DetailRow as DetailRow,
-  experimental_Icon as Icon,
   experimental_ThreadContextCardRow as CardRow,
   experimental_useEnvironment as useEnvironment,
   experimental_useSidebarThreads as useSidebarThreads,
@@ -10,7 +9,7 @@ import {
 import { QueryClientProvider } from "@tanstack/react-query";
 import { useState } from "react";
 import { toast } from "sonner";
-import { Button, CompactButton } from "@bb-plugins/ui/button";
+import { Button } from "@bb-plugins/ui/button";
 import { StatusDot } from "@bb-plugins/ui/status-dot";
 import type { DevServer } from "../../shared/worktree-lifecycle.ts";
 import { queryClient } from "../query.ts";
@@ -42,7 +41,8 @@ function useThreadDevServers(threadId: string, environmentId: string | null) {
       } else {
         toast.info(`No server running on port ${result.port}`);
       }
-      void queryClient.invalidateQueries({ queryKey: queryKey("threadDevServers", input) });
+      // Returned so the button stays busy until the refreshed list drops the stopped server.
+      return queryClient.invalidateQueries({ queryKey: queryKey("threadDevServers", input) });
     },
     onError: (error, variables) => {
       toast.error(`Could not stop server on port ${variables.port}`, {
@@ -78,6 +78,39 @@ function openServerUrl(navigate: ReturnType<typeof useBbNavigate>, url: string):
 }
 
 /**
+ * A stop square in a ring. bb's icon set has only `Square`, which reads as an empty checkbox
+ * outlined and as a color swatch filled, since this button has no edge of its own at rest.
+ */
+function StopGlyph() {
+  return (
+    <svg viewBox="0 0 16 16" aria-hidden className="size-4">
+      <circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" />
+      <rect x="5" y="5" width="6" height="6" rx="1" fill="currentColor" />
+    </svg>
+  );
+}
+
+/** Stops one server, in the context card and the Info tab alike. */
+function StopServerButton({
+  port,
+  stopping,
+  onStop,
+}: {
+  port: number;
+  stopping: boolean;
+  onStop: () => void;
+}) {
+  return (
+    <RowActionButton
+      icon={<StopGlyph />}
+      label={`Stop server on port ${port}`}
+      busy={stopping}
+      onClick={onStop}
+    />
+  );
+}
+
+/**
  * Compact live dev server rows inside the thread context card (`experimental_threadContextCardRow`).
  * Mounted only while the card is visible, so probing does zero work when closed.
  */
@@ -107,11 +140,10 @@ export function DevServersCardRows({
           title={`${server.url} (${server.command}, PID ${server.pid})`}
           onClick={() => openServerUrl(navigate, server.url)}
           action={
-            <RowActionButton
-              icon="Square"
-              label={`Stop server on port ${server.port}`}
-              disabled={stoppingPort === server.port}
-              onClick={() => stop(server)}
+            <StopServerButton
+              port={server.port}
+              stopping={stoppingPort === server.port}
+              onStop={() => stop(server)}
             />
           }
         />
@@ -188,18 +220,11 @@ function DevServersInfoRowBody({
               >{`localhost:${server.port}`}</span>
               <span className="truncate text-xs text-muted-foreground">{server.command}</span>
             </Button>
-            <CompactButton
-              type="button"
-              variant="ghost"
-              size="icon-2xs"
-              tone="muted"
-              aria-label={`Stop server on port ${server.port}`}
-              disabled={stoppingPort === server.port}
-              onClick={() => stop(server)}
-              className="shrink-0 max-md:pointer-coarse:size-11 md:pointer-coarse:relative md:pointer-coarse:before:absolute md:pointer-coarse:before:-inset-3 md:pointer-coarse:before:content-['']"
-            >
-              <Icon name="Square" aria-hidden className="size-3.5 max-md:pointer-coarse:size-4" />
-            </CompactButton>
+            <StopServerButton
+              port={server.port}
+              stopping={stoppingPort === server.port}
+              onStop={() => stop(server)}
+            />
           </div>
         ))}
       </div>
