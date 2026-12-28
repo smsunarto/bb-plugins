@@ -375,6 +375,12 @@
     color: var(--sidebar-accent-foreground);
   }
 }
+/* What could not be read. In the list its text lines up with the shelf labels;
+   a menu or dialog has no label inset. */
+.gtd-failed {
+  gap: 0.5rem;
+  padding: 0 0.5rem 0 var(--gtd-label-inset, 0.5rem);
+}
 /* The shelf header pins to the top of the list while its rows scroll, and
    paints the sidebar ground so they slide under it. */
 .gtd-shelf-header {

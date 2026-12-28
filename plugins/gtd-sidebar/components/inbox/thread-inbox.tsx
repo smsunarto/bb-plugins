@@ -338,6 +338,11 @@ function InboxList({
     localMachine.read,
   ];
   const gate = useListGate(reads);
+  /** Whether the list was on screen before this render. */
+  const drawn = useRef(false);
+  useEffect(() => {
+    drawn.current = status === "ready" && gate.open;
+  });
   useSidebarRefresh(refetchCaptain, workerActivity.refresh);
   const captainsAttention = useMemo(
     () => attentionTotal(shelves.captains, needsYou),
@@ -816,6 +821,7 @@ function InboxList({
                           attention={shelf === "captains" ? captainsAttention : 0}
                           isCompactViewport={isCompactViewport}
                           fold={fold}
+                          drawn={drawn}
                           measureRef={inboxWindow.measureRef}
                           measureIndex={windowLayout.headerIndex.get(shelfKey(shelf))}
                         >
@@ -2073,18 +2079,19 @@ function InboxContent({
   if (status === "loading" || !gate.open) {
     return <InboxPlaceholder isCompactViewport={isCompactViewport} />;
   }
-  if (gate.retrying || gate.failed.length > 0) {
-    return (
-      <>
-        <FailedRead name={gate.failed.join(", ")} retrying={gate.retrying} onRetry={gate.retry} />
-        {children}
-      </>
-    );
-  }
-  if (count === 0) {
+  const failed = gate.retrying || gate.failed.length > 0;
+  if (count === 0 && !failed) {
     return <InboxStatus message="No threads yet" />;
   }
-  return children;
+  // One shape with and without the line, so the list never remounts for it.
+  return (
+    <>
+      {failed ? (
+        <FailedRead name={gate.failed.join(", ")} retrying={gate.retrying} onRetry={gate.retry} />
+      ) : null}
+      {children}
+    </>
+  );
 }
 
 function InboxStatus({ message, children }: { message: string; children?: React.ReactNode }) {
@@ -2162,6 +2169,7 @@ function Shelf({
   count,
   attention = 0,
   fold,
+  drawn,
   children,
   isCompactViewport,
   measureRef,
@@ -2171,6 +2179,8 @@ function Shelf({
   count: number;
   attention?: number;
   fold?: ShelfFold;
+  /** A shelf that joins a drawn list slides open; the first draw is in place at once. */
+  drawn: React.RefObject<boolean>;
   children: React.ReactNode;
   isCompactViewport: boolean;
 } & HeaderMeasureProps) {
@@ -2190,7 +2200,7 @@ function Shelf({
       {fold === undefined ? (
         children
       ) : (
-        <SlidingDisclosure id={panelId} open={fold.expanded}>
+        <SlidingDisclosure id={panelId} open={fold.expanded} appear={drawn}>
           {children}
         </SlidingDisclosure>
       )}

@@ -1,4 +1,4 @@
-import { Component, createRef, type ReactNode } from "react";
+import { Component, createRef, type ReactNode, type RefObject } from "react";
 import {
   DEFAULT_DISCLOSURE_TIMING,
   DISCLOSURE_START_EVENT,
@@ -39,6 +39,12 @@ function viewPanel(panel: HTMLElement): PanelView {
   };
 }
 
+/** Shows a panel's rows past its edge again, once its slide is over. */
+function unclip({ style }: HTMLElement) {
+  style.overflow = "visible";
+  style.maskImage = "none";
+}
+
 interface SlidingDisclosureProps {
   /**
    * The panel's id. The toggle that folds it names it in `aria-controls`,
@@ -48,9 +54,9 @@ interface SlidingDisclosureProps {
   open: boolean;
   /**
    * Slide open on mount (default). A windowed panel mounts as it scrolls
-   * into view, which is no fold, so it opts out.
+   * into view, which is no fold, so it opts out. A ref is read at mount.
    */
-  appear?: boolean;
+  appear?: boolean | RefObject<boolean>;
   /**
    * Animate this change of `open` (default). False flips it at once, for a
    * fold no click asked for, such as saved folds loading.
@@ -90,7 +96,9 @@ export class SlidingDisclosure extends Component<
     // inner height animations here would make its measured destination too short.
     const insideDisclosure = this.panel.current?.parentElement?.closest("[data-gtd-disclosure]");
     const panel = this.panel.current;
-    if (panel && this.props.open && this.props.appear !== false && !insideDisclosure) {
+    const { appear = true } = this.props;
+    const slides = typeof appear === "object" ? appear.current : appear;
+    if (panel && this.props.open && slides && !insideDisclosure) {
       this.play({ height: 0, opacity: "0", content: null, view: viewPanel(panel) });
     }
   }
@@ -105,8 +113,7 @@ export class SlidingDisclosure extends Component<
       // An exit copy is ours to drop; React's own rows are left for its commit.
       if (!previous.open) panel.replaceChildren();
       else this.returnFocus(panel);
-      panel.style.overflow = "visible";
-      panel.style.maskImage = "none";
+      unclip(panel);
       return null;
     }
     const height = panel.getBoundingClientRect().height;
@@ -118,8 +125,7 @@ export class SlidingDisclosure extends Component<
     if (!previous.open) panel.replaceChildren();
     if (!(content instanceof HTMLDivElement)) return { height, opacity, content: null, view };
     content.style.height = "auto";
-    content.style.overflow = "visible";
-    content.style.maskImage = "none";
+    unclip(content);
     content.inert = true;
     content.removeAttribute("id");
     for (const element of content.querySelectorAll("*")) {
@@ -155,7 +161,7 @@ export class SlidingDisclosure extends Component<
 
   override componentWillUnmount() {
     this.stop();
-    if (this.reducedMotion) this.reducedMotion.removeEventListener("change", this.finish);
+    this.reducedMotion?.removeEventListener("change", this.finish);
   }
 
   private stop() {
@@ -169,8 +175,7 @@ export class SlidingDisclosure extends Component<
     this.stop();
     const panel = this.panel.current;
     if (!panel) return;
-    panel.style.overflow = "visible";
-    panel.style.maskImage = "none";
+    unclip(panel);
     if (!this.props.open) panel.replaceChildren();
   };
 
@@ -182,8 +187,7 @@ export class SlidingDisclosure extends Component<
     if (this.animations[1] !== slide || !panel) return;
     slide.cancel();
     this.animations = this.animations.slice(0, 1);
-    panel.style.overflow = "visible";
-    panel.style.maskImage = "none";
+    unclip(panel);
   }
 
   private revealForFocus = () => {

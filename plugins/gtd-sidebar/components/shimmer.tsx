@@ -34,7 +34,7 @@ export function FailedRead({
     <div
       // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- polite live region
       role="status"
-      className={cn(LINE, "gap-2 px-2 text-xs text-muted-foreground")}
+      className={cn(LINE, "gtd-failed text-xs text-muted-foreground")}
     >
       {retrying ? (
         <Shimmer className="h-3 w-3/4" />

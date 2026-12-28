@@ -376,7 +376,8 @@ export function useCaptainRoster(threads: readonly PluginSidebarThread[]): Capta
     [state, joinedUncounted],
   );
   const [placed, setPlaced] = useState(cached !== undefined);
-  if (!placed && state !== "loading") setPlaced(true);
+  // With none hidden, a count places nothing.
+  if (!placed && (state !== "loading" || answeredHidden === "")) setPlaced(true);
 
   const refetchCaptains = captains.refetch;
   const refetchHidden = hidden.refetch;

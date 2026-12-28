@@ -13,6 +13,8 @@ import {
   makeSettledThread,
   makeSidebarProjects,
   makeSidebarThread as thread,
+  setWindowMatchMedia,
+  withElementAnimate,
 } from "./helpers.ts";
 
 const { document } = installInboxDomShims();
@@ -315,11 +317,48 @@ describe("a read that failed", () => {
       },
     });
     const retry = await slot.findByRole("button", { name: "Retry" });
+    const drawn = slot.container.querySelector('[data-gtd-row="a"]');
     broken = false;
     fireEvent.click(retry);
     await waitFor(() => assert.ok(slot.queryByText(/Couldn’t load/) === null));
+    // The same rows, not new ones, so scroll and focus stay.
+    assert.ok(slot.container.querySelector('[data-gtd-row="a"]') === drawn);
     assert.equal(shimmers(slot.container), 0);
   });
+});
+
+it("puts shelves in place on the first draw, and slides in one that joins later", async () => {
+  let broken = true;
+  const slides: Element[] = [];
+  const animate = function (this: Element, frames: object[]) {
+    if (JSON.stringify(frames).includes("height")) slides.push(this);
+    return { finished: Promise.resolve(), cancel() {} };
+  };
+  const worker = { id: "w", parentThreadId: "a", visibility: "hidden", status: "active" };
+  const restoreMedia = setWindowMatchMedia(() => false);
+  await withElementAnimate(animate, async () => {
+    const slot = mount({
+      threads: [thread("a"), thread("b"), captainOf("one")],
+      sdk: {
+        threads: {
+          list: async ({ originPluginId }: { originPluginId?: string }) => {
+            if (broken) throw new Error("The read failed.");
+            return originPluginId === "review" ? [worker] : [];
+          },
+        },
+      },
+    });
+    const retry = await slot.findByRole("button", { name: "Retry" });
+    assert.ok(slot.getByRole("region", { name: "Captains" }));
+    assert.equal(slides.length, 0);
+    broken = false;
+    fireEvent.click(retry);
+    const waiting = await slot.findByRole("region", { name: "Waiting" });
+    assert.deepEqual(
+      slides.map((panel) => waiting.contains(panel)),
+      [true],
+    );
+  }).finally(restoreMedia);
 });
 
 describe("a read that never answers", () => {
@@ -448,14 +487,14 @@ describe("Captains", () => {
   });
 
   it("shimmers where a count is still being read, and nowhere once it is 0", async () => {
-    localStorage.setItem("gtd-sidebar:hidden-captains", JSON.stringify({ ids: [], counts: {} }));
     const counts = deferred<Record<string, number>>();
     const slot = mount({
       threads: [thread("a"), ...ids.map(captain)],
       sdk: serving,
       rpc: { captains: () => ({ ids }), needsYou: () => counts.promise },
     });
-    await loaded(slot);
+    // Nobody is hidden, so the counts hold no row back.
+    await waitFor(() => assert.equal(rows(slot).length, 3));
     assert.equal(shimmers(slot.getByRole("region", { name: "Captains" })), 2);
     assert.equal(shimmers(slot.getByRole("region", { name: "Next Action" })), 0);
     await act(async () => counts.resolve({ thr_one: 0, thr_two: 3 }));
