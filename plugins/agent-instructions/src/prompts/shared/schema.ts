@@ -73,7 +73,7 @@ export type SaveInput = z.infer<typeof saveSchema>;
 export const saveResultSchema = z.object({
   /** The file as written, the base for the next save. */
   content: z.string(),
-  /** Null when the plugin reloaded; otherwise why it did not. */
+  /** Why the plugin did not reload; null when it did, or needs no reload to use the new text. */
   reloadError: z.string().nullable(),
 });
 export type SaveResult = z.infer<typeof saveResultSchema>;

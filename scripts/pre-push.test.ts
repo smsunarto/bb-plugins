@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { changedFiles, pushedFiles } from "./pre-push";
+import { changedFiles, checkTargets, pushedFiles } from "./pre-push";
 import { affected, readWorkspaces, type Workspace } from "./workspace-dependencies";
 
 const workspace = (name: string, dir: string, deps: string[] = []): Workspace => ({
@@ -51,6 +51,31 @@ test("the real workspace graph links plugins to the shared packages they import"
 test("a hook run without git's ref lines checks everything", () => {
   expect(pushedFiles("")).toBe("all");
   expect(pushedFiles("\n")).toBe("all");
+});
+
+test("a push includes both checks for transitive consumers, even through a source-only package", () => {
+  const source = { ...ui, scripts: {} };
+  expect(checkTargets(["packages/ui/src/button.tsx"], [source, editor, tasks])).toEqual([
+    "root:typecheck",
+    "root:test",
+    "markdown-editor:typecheck",
+    "markdown-editor:test",
+    "scott-tasks:typecheck",
+    "scott-tasks:test",
+  ]);
+});
+
+test("a push checks integration consumers and widens if the graph itself could have changed", () => {
+  const workspaces = readWorkspaces(process.cwd());
+  const targets = checkTargets(["packages/video-player/src/player.ts"], workspaces);
+  expect(targets).toContain("genui:typecheck");
+  expect(targets).toContain("gtd-sidebar:test");
+  expect(targets).not.toContain("video-player:test");
+  expect(targets).not.toContain("captain:test");
+  for (const path of ["plugins/captain/moon.yml", "bun.lock", "packages/missing/src/index.ts"]) {
+    expect(checkTargets([path], workspaces)).toEqual([":typecheck", ":test"]);
+  }
+  expect(checkTargets("all", workspaces)).toEqual([":typecheck", ":test"]);
 });
 
 test("a removed input widens checks even when another file changed", () => {

@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
+import { z } from "zod";
 
 export interface Workspace {
   name: string;
@@ -11,18 +12,19 @@ export interface Workspace {
   scripts: Record<string, string>;
 }
 
-// Integration imports that are intentionally not runtime package dependencies.
-const TEST_EDGES: Record<string, string[]> = {
-  "@smsunarto/bb-plugin-captain": ["@smsunarto/bb-plugin-kitchen-sink"],
-  "@smsunarto/bb-plugin-gtd-sidebar": [
-    "@smsunarto/bb-plugin-genui",
-    "@smsunarto/bb-plugin-source-control",
-  ],
-  "@smsunarto/bb-plugin-scott-tasks": [
-    "@smsunarto/bb-plugin-captain",
-    "@smsunarto/bb-plugin-linear-agent",
-  ],
-};
+// Only cross-plugin integration imports need explicit development edges.
+// Moon already discovers workspace: dependencies from the manifests.
+const moonProject = z.object({
+  dependsOn: z.array(z.object({ id: z.string(), scope: z.literal("development") })).default([]),
+});
+
+function integrationDeps(dir: string): string[] {
+  const file = join(dir, "moon.yml");
+  if (!existsSync(file)) return [];
+  const config = moonProject.parse(Bun.YAML.parse(readFileSync(file, "utf8")));
+  return config.dependsOn.map(({ id }) => `@smsunarto/bb-plugin-${id}`);
+}
+
 const TEST_PACKAGES = new Set(["@bb-plugins/testing"]);
 
 const GROUPS = ["plugins", "packages"] as const;
@@ -50,7 +52,7 @@ export function readWorkspaces(root: string): Workspace[] {
         deps: declared.filter((name) => !TEST_PACKAGES.has(name)),
         testDeps: [
           ...declared.filter((name) => TEST_PACKAGES.has(name)),
-          ...(TEST_EDGES[manifest.name] ?? []),
+          ...integrationDeps(join(root, group, entry.name)),
         ],
         scripts: manifest.scripts ?? {},
       });
@@ -77,7 +79,7 @@ export function affected(
   const byDir = new Map(workspaces.map((workspace) => [workspace.dir, workspace.name]));
   const hit = new Set<string>();
   for (const file of files) {
-    if (file.endsWith("/package.json") || file.endsWith("/tsconfig.json")) return "all";
+    if (/\/(package\.json|tsconfig\.json|moon\.yml)$/.test(file)) return "all";
     const owner = byDir.get(file.split("/").slice(0, 2).join("/"));
     if (owner === undefined) return "all";
     hit.add(owner);

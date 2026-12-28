@@ -163,8 +163,17 @@
 
 [data-gtd-sidebar-thread-list] {
   background: var(--sidebar);
-  --gtd-label-inset: calc(var(--gtd-icon-center) - 8px);
   --gtd-icon-center: calc(var(--gtd-shelf-inset) / 2);
+  /* bb's scrollport clips whatever starts left of the list. The framed macOS
+     window's 1px card border leaves the labels 7px of their 8px inset, so
+     rows start at the list's edge and their columns step back by the rest.
+     Every column measured from a row's left edge subtracts this. */
+  --gtd-edge-trim: max(
+    0px,
+    var(--gtd-icon-center) - 8px - var(--gtd-content-start, var(--gtd-icon-center))
+  );
+  --gtd-label-inset: calc(var(--gtd-icon-center) - 8px - var(--gtd-edge-trim));
+  --gtd-title-inset: calc(var(--gtd-shelf-inset) - var(--gtd-edge-trim));
   --gtd-row-padding: calc(2 * var(--gtd-row-gap));
 }
 [data-gtd-sidebar-thread-list] [data-gtd-thread-scroll] {
@@ -265,7 +274,7 @@
   min-height: var(--gtd-thread-row-height);
   padding: 0 var(--gtd-row-padding) 0
     calc(
-      var(--gtd-family-inset, 0px) + var(--gtd-shelf-inset) + var(--gtd-depth, 0) *
+      var(--gtd-family-inset, 0px) + var(--gtd-title-inset) + var(--gtd-depth, 0) *
         var(--gtd-depth-step)
     );
 }
@@ -494,7 +503,7 @@
   align-items: center;
   gap: 4px;
   height: 32px;
-  padding: 0 var(--gtd-row-padding) 0 var(--gtd-shelf-inset);
+  padding: 0 var(--gtd-row-padding) 0 var(--gtd-title-inset);
   border: 0;
   background: transparent;
   color: var(--muted-foreground);
@@ -617,7 +626,8 @@
   position: absolute;
   z-index: 2;
   left: calc(
-    var(--gtd-icon-center, 20px) - 12px + var(--gtd-depth, 0) * var(--gtd-depth-step, 16px)
+    var(--gtd-icon-center, 20px) - 12px - var(--gtd-edge-trim, 0px) + var(--gtd-depth, 0) *
+      var(--gtd-depth-step, 16px)
   );
   top: 50%;
   transform: translateY(-50%);
@@ -651,8 +661,8 @@
 }
 button.gtd-disclosure {
   left: calc(
-    var(--gtd-guide-offset, var(--gtd-family-inset, 0px)) + var(--gtd-depth, 0) *
-      var(--gtd-depth-step, 16px)
+    var(--gtd-guide-offset, var(--gtd-family-inset, 0px)) - var(--gtd-edge-trim, 0px) +
+      var(--gtd-depth, 0) * var(--gtd-depth-step, 16px)
   );
   justify-content: flex-start;
 }
@@ -668,7 +678,12 @@ button.gtd-disclosure {
   --gtd-column-shift: 10px;
 }
 button.gtd-root-disclosure svg {
-  margin-left: var(--gtd-column-shift);
+  margin-left: calc(var(--gtd-column-shift) - var(--gtd-edge-trim, 0px));
+}
+/* This button can start at the row's edge, so it takes no trim, which would
+   clip its focus ring. Its glyph takes it instead. */
+button.gtd-root-disclosure {
+  left: var(--gtd-guide-offset, var(--gtd-family-inset, 0px));
 }
 /* Keep the full touch target inside the row. */
 button.gtd-nested-disclosure svg {
@@ -714,8 +729,7 @@ button.gtd-nested-disclosure svg {
   outline: none;
 }
 .gtd-disclosure:focus-visible,
-.gtd-thread-row > a[data-sidebar-thread-id]:focus-visible,
-.gtd-parked-row > a[data-sidebar-thread-id]:focus-visible {
+[data-sidebar-rename-row] > a[data-sidebar-thread-id]:focus-visible {
   /* Linear's focus mark: one thin ring inside the row's edge. */
   outline: 1px solid var(--ring);
   outline-offset: -1px;
@@ -771,7 +785,8 @@ button.gtd-nested-disclosure svg {
 }
 .gtd-tree-guides {
   position: absolute;
-  inset: 0 0 0 var(--gtd-guide-offset, var(--gtd-family-inset, 0px));
+  inset: 0 0 0
+    calc(var(--gtd-guide-offset, var(--gtd-family-inset, 0px)) - var(--gtd-edge-trim, 0px));
 
   pointer-events: none;
 }

@@ -1,0 +1,6 @@
+# Conformance tests import these providers directly.
+dependsOn:
+  - id: captain
+    scope: development
+  - id: linear-agent
+    scope: development

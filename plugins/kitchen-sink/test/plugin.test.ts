@@ -72,3 +72,33 @@ test("subthread completion carries its parent ID so the browser can keep it sile
     },
   ]);
 });
+
+test("a thread that waits for its hidden advisor is not announced as done", async () => {
+  let status: "active" | "idle" = "active";
+  const { bb, harness } = createFakePluginHost({
+    pluginId: "kitchen-sink",
+    sdk: {
+      threads: {
+        list: (async () => [makeThreadResponse({ id: "advisor", status })]) as never,
+      },
+    },
+  });
+  // Disposing removes the fake host's storage dir.
+  onTestFinished(() => harness.lifecycle.dispose());
+  await plugin(bb);
+  const thread = makeThreadResponse({ id: "thread-9" });
+  const signals = () =>
+    harness.realtimeSignals.filter((entry) => entry.channel === WORKSPACE_CHANGED_CHANNEL);
+
+  await harness.emitThreadEvent("thread.idle", { thread, lastAssistantText: null });
+  expect(signals()).toHaveLength(0);
+  expect(harness.sdk.callsTo("threads.list").at(-1)?.[0]).toMatchObject({
+    parentThreadId: "thread-9",
+    originPluginId: "scott-advisor",
+    includeHidden: true,
+  });
+
+  status = "idle";
+  await harness.emitThreadEvent("thread.idle", { thread, lastAssistantText: null });
+  expect(signals()).toHaveLength(1);
+});

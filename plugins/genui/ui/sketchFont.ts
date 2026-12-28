@@ -13,12 +13,23 @@ const WAIT_MS = 1500;
 
 let loading: Promise<void> | null = null;
 let settled = false;
+let loaded: string | null = null;
+
+/**
+ * Excalifont as an `@font-face` rule that carries its own data; empty when it
+ * didn't load. An SVG drawn as an image can't use the page's fonts, so a
+ * picture of a diagram brings it along (diagramPicture.ts).
+ */
+export function sketchFontCss(): string {
+  return loaded === null ? "" : `@font-face{font-family:Excalifont;src:url(${loaded});unicode-range:${LATIN}}`;
+}
 
 function load(fetchFont: () => Promise<{ dataUrl: string }>): Promise<void> {
   loading ??= fetchFont()
     .then(async ({ dataUrl }) => {
       const face = new FontFace("Excalifont", `url(${dataUrl})`, { unicodeRange: LATIN, display: "block" });
       document.fonts.add(await face.load());
+      loaded = dataUrl;
     })
     .catch(() => undefined)
     .finally(() => {

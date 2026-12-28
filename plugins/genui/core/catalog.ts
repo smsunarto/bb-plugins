@@ -82,6 +82,8 @@ export interface CatalogComponentSpec extends ComponentSpec {
   readonly keyed?: true;
   /** Shows a `source:` caption and carries `loadedFrom` when its data came from `Load`. */
   readonly sourced?: true;
+  /** What a reply shows as proof (pictures, checks, changed files, the handoff): a Details around only these stays open under a plain heading. */
+  readonly evidence?: true;
 }
 
 const TONES = ["neutral", "good", "warn", "bad", "info"] as const;
@@ -125,7 +127,7 @@ export const COMPONENTS = {
     group: "Layout",
     proseStreaming: true,
     params: [{ name: "title", kind: "string" }, children, { name: "open", kind: "boolean", optional: true }],
-    summary: "collapsible",
+    summary: "collapsible; never around Gallery, Image, Video, Compare, Acceptance, Changes or Handoff",
   },
   Divider: {
     group: "Layout",
@@ -174,6 +176,7 @@ export const COMPONENTS = {
   },
   Image: {
     group: "Content",
+    evidence: true,
     params: [{ name: "src", kind: "string" }, { name: "alt", kind: "string", optional: true }],
     summary: "path or https URL; the only way the user sees an image (they never see images your tools open)",
   },
@@ -430,6 +433,7 @@ export const COMPONENTS = {
   },
   Video: {
     group: "Media",
+    evidence: true,
     params: [
       { name: "src", kind: "string" },
       { name: "poster", kind: "string", optional: true },
@@ -447,6 +451,7 @@ export const COMPONENTS = {
   },
   Gallery: {
     group: "Media",
+    evidence: true,
     params: [
       { name: "images", kind: "list" },
       { name: "columns", kind: "number", optional: true },
@@ -571,6 +576,7 @@ export const COMPONENTS = {
   // model writes no data at all; Tests and Json take Load() of a report.
   Changes: {
     group: "Project",
+    evidence: true,
     params: [
       { name: "target", kind: "string", optional: true },
       { name: "paths", kind: "list", optional: true },
@@ -669,12 +675,14 @@ export const COMPONENTS = {
   // without proof, visual parity disputes, wrong installed builds, speech).
   Acceptance: {
     group: "Evidence",
+    evidence: true,
     params: [{ name: "criteria", kind: "any" }, { name: "columns", kind: "list", optional: true }],
     summary:
       "is it really done (criteria, a review verdict, claimed vs checked): [{name, status | cells: {column: status | {status, note?, evidence?}}}]; passed|failed|blocked|untested|claimed",
   },
   Compare: {
     group: "Evidence",
+    evidence: true,
     params: [{ name: "images", kind: "list" }],
     summary: "a visual difference vs a reference or before/after: [src | {src, label?}], reference first; wipe, blink, pixel diff",
   },
@@ -689,6 +697,7 @@ export const COMPONENTS = {
   // in the code-work section beside Evidence.
   Handoff: {
     group: "Agent",
+    evidence: true,
     proseStreaming: true,
     params: [
       { name: "asked", kind: "text" },

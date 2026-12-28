@@ -1,0 +1,16 @@
+$schema: "https://moonrepo.dev/schemas/v2/tasks.json"
+
+# Private plugins import runtime libraries from devDependencies too. Follow
+# the package graph through src/ but never bundle @bb-plugins/testing.
+tasks:
+  library:
+    command: noop
+    inputs:
+      - "package.json"
+      - "src/**/*"
+      - "!/packages/testing/**/*"
+    deps:
+      - target: "^:library"
+        cacheStrategy: hash
+    options:
+      internal: true

@@ -1,0 +1,71 @@
+{
+  "name": "@smsunarto/bb-plugin-scott-advisor",
+  "version": "0.1.0",
+  "private": true,
+  "description": "An advisor tool for every agent in bb: a second model reads the agent's whole thread and advises it, from a hidden thread of its own.",
+  "license": "MIT",
+  "author": "Scott Sunarto",
+  "homepage": "https://github.com/smsunarto/bb-plugins/tree/main/plugins/scott-advisor",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/smsunarto/bb-plugins.git",
+    "directory": "plugins/scott-advisor"
+  },
+  "type": "module",
+  "engines": {
+    "bb": ">=0.52.0 <1.0.0",
+    "bbPluginSdk": ">=0.6.255"
+  },
+  "bb": {
+    "name": "Advisor",
+    "description": "Gives agents an advisor tool: a second model of your choice reads the agent's whole thread and advises it before it goes on.",
+    "branding": {
+      "icon": "./assets/icon.svg",
+      "logo": {
+        "light": "./assets/logo.svg",
+        "dark": "./assets/logo-dark.svg"
+      },
+      "experimental_icons": {
+        "advisor": "./assets/icon.svg"
+      }
+    },
+    "server": "./src/server/server.ts",
+    "app": "./src/app/app.tsx"
+  },
+  "files": [
+    "dist/server.js",
+    "dist/server.meta.json",
+    "dist/app.js",
+    "dist/app.meta.json",
+    "dist/app.css",
+    "assets/",
+    "instructions/",
+    "src/",
+    "README.md",
+    "LICENSE"
+  ],
+  "dependencies": {
+    "@bb-plugins/instructions": "workspace:*",
+    "@get-bb/plugin-sdk": "0.6.255",
+    "zod": "^4.4.3"
+  },
+  "devDependencies": {
+    "@bb-plugins/ui": "workspace:*",
+    "@testing-library/react": "16.3.2",
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.0.0",
+    "jsdom": "25.0.1",
+    "react": "19.2.8",
+    "react-dom": "19.2.8",
+    "typescript": "^6.0.0",
+    "vitest": "^4.1.1"
+  },
+  "scripts": {
+    "dev": "bb plugin dev .",
+    "build": "bb plugin build .",
+    "lint": "oxlint",
+    "typecheck": "tsc --noEmit --incremental --tsBuildInfoFile ../../node_modules/.cache/tsc/plugins-scott-advisor.tsbuildinfo",
+    "test": "vitest run --config vitest.config.ts",
+    "clean": "rm -rf dist"
+  }
+}

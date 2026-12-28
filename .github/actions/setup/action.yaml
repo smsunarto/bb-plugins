@@ -1,16 +1,12 @@
-# Every CI job needs the same toolchain, and the order-sensitive parts are easy
-# to get subtly wrong (the cache mount must follow checkout; every job must
-# install the same bb CLI). Keeping them here means a job cannot drift from the
-# others by forgetting a step.
+# Mount caches after checkout and use the same Bun and Node versions in every job.
 name: Setup
 description: Node, Bun, the Namespace cache volume, and optionally the latest bb CLI.
 
 inputs:
   bb-cli:
     description: >-
-      Install the latest bb CLI. Only jobs that build a plugin or check the
-      vendored SDK types need it; it costs a native compile, so a job that just
-      runs tests should pass "false".
+      Install the latest bb CLI for plugin builds and tests that exercise
+      the builder. Lint and typechecking can skip its native compile.
     required: false
     default: "true"
 
@@ -36,6 +32,14 @@ runs:
         cache: |
           bun
           apt
+        # Keep run state out of the cache. Moon's toolchains live under
+        # ~/.moon or the XDG data directory, depending on the runner image.
+        path: |
+          .moon/cache/blobs
+          .moon/cache/manifests
+          ~/.moon/plugins
+          ~/.local/share/moon/plugins
+          ~/.cache/ms-playwright
 
     # bb-app depends on node-pty, which ships prebuilds for darwin and win32
     # only — no linux — so its install script always falls through to
@@ -60,3 +64,9 @@ runs:
     - name: Install dependencies
       shell: bash
       run: bun install --frozen-lockfile
+
+    # Moon 2.6's automatic cleanup skips the persisted blobs and manifests.
+    # Keep infrequently used branches warm until the size or age limit is hit.
+    - name: Apply Moon cache limits
+      shell: bash
+      run: bun run moon clean --lifetime "$MOON_PIPELINE_CACHE_LIFETIME"

@@ -48,7 +48,7 @@ export function ShareActionButton({
   tooltip = "Share",
   payload,
   ...props
-}: Omit<IconButtonProps, "children" | "onClick" | "tooltipLayer"> & {
+}: Omit<IconButtonProps, "children" | "onClick"> & {
   payload: SharePayload | null | undefined;
 }) {
   const suppressed = useContext(CardShareContext);
