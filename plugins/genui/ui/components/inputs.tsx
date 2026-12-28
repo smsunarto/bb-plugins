@@ -570,7 +570,8 @@ export interface GroupedButton {
 }
 
 /** A button's answer when picked: its Send actions' texts, or its own label when it has no action. */
-function answerTexts(props: Props): string[] {
+/** The answers a Button would stage; none for one that only does something (a link, a copy). */
+export function answerTexts(props: Props): string[] {
   if (props.action === undefined) return [text(props.label)];
   return list(props.action).flatMap((action) => (isAction(action) && action.type === "send" ? [action.text] : []));
 }

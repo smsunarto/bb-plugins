@@ -107,7 +107,7 @@ describe("readAcceptance: one status per criterion", () => {
   it("leaves n/a out of the count and says so nowhere as a gap", () => {
     const read = report([{ name: "A", status: "passed" }, { name: "B", status: "N/A" }]);
     expect(read.criteria.filter(isGap).map((criterion) => criterion.name)).toEqual([]);
-    expect(acceptanceVerdict(read)).toMatchObject({ headline: "Done", notApplicable: 1, proven: "all 1 criterion proven" });
+    expect(acceptanceVerdict(read)).toMatchObject({ headline: "Done", notApplicable: 1, proven: "1 criterion proven" });
   });
 
   it("collects what needs the user, grouped by the thing to do", () => {
@@ -207,7 +207,7 @@ describe("readAcceptance: a matrix of conditions", () => {
   it("reads all-n/a rows as not applicable", () => {
     const read = report([{ name: "Mac only", cells: { iPhone: "n/a", Mac: "n/a" } }, { name: "A", cells: { iPhone: "pass", Mac: "pass" } }]);
     expect(read.criteria[0]!.own.notApplicable).toBe(true);
-    expect(verdictLine(acceptanceVerdict(read))).toBe("Done: all 1 criterion proven");
+    expect(verdictLine(acceptanceVerdict(read))).toBe("Done: 1 criterion proven");
   });
 
   it("keeps a 1,000 × 10 matrix fast", () => {

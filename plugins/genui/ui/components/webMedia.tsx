@@ -3,13 +3,13 @@
 // full size in the shared viewer (viewer.tsx). Searches go to Wikimedia
 // Commons through the backend (web/lookups.ts); every found photo is credited
 // with its author, licence and Commons page beside it.
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import { UrlLink } from "@get-bb/plugin-sdk/app";
 import { cn } from "@/lib/utils";
 import { finiteNumber, isObject, list, optionalText, text, type Props } from "../values";
 import { useImageSearch, type FoundImage, type SearchResult } from "../webLookups";
 import { ErrorLine } from "./display";
-import { useUiRuntime, type ImageSize } from "../runtime";
+import { HalfWrittenContext, useUiRuntime, type ImageSize } from "../runtime";
 import { croppable, singleBox, tileLayout, type TileLayout } from "./gallery-logic";
 import { decodedSize, imageSource, imageTarget, useImageUrl, WebOffLine, type ImageState } from "./media";
 import { RISE, useEntrance } from "./motion";
@@ -287,6 +287,11 @@ function Tile({
 }
 
 export function Gallery({ props }: { props: Props }) {
+  // The number of pictures sets their size, so one shown early would shrink as the next arrives.
+  return useContext(HalfWrittenContext) ? null : <Pictures props={props} />;
+}
+
+function Pictures({ props }: { props: Props }) {
   const items = list(props.images);
   const entries = items.map(entry);
   const requested = finiteNumber(props.columns);

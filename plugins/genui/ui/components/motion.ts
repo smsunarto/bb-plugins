@@ -200,6 +200,11 @@ export function useEntrance<T extends Element>(entrance: Entrance): RefObject<T 
 /** A height change this soon after input inside its interaction scope may animate. */
 const INPUT_WINDOW_MS = 1000;
 
+/* workaround:genui/show-all-at-end begin */
+/** Bubbled from inside a `useSmoothHeight` box: the change that follows snaps, whatever the user just pressed. */
+export const SNAP_HEIGHT = "genui:snap-height";
+/* workaround:genui/show-all-at-end end */
+
 /** Height keyframes may end at `auto` only where keywords interpolate. */
 const SMOOTH_HEIGHT = CSS.supports("interpolate-size", "allow-keywords");
 
@@ -229,6 +234,10 @@ export function useSmoothHeight<O extends HTMLElement, I extends HTMLElement>(in
     const onInput = () => { lastInput = performance.now(); };
     scope.addEventListener("pointerdown", onInput, true);
     scope.addEventListener("keydown", onInput, true);
+    /* workaround:genui/show-all-at-end begin */
+    const onSnap = () => { lastInput = Number.NEGATIVE_INFINITY; };
+    box.addEventListener(SNAP_HEIGHT, onSnap);
+    /* workaround:genui/show-all-at-end end */
     let last: number | null = null;
     let animation: Animation | null = null;
     const observer = new ResizeObserver(([entry]) => {
@@ -261,6 +270,9 @@ export function useSmoothHeight<O extends HTMLElement, I extends HTMLElement>(in
     return () => {
       scope.removeEventListener("pointerdown", onInput, true);
       scope.removeEventListener("keydown", onInput, true);
+      /* workaround:genui/show-all-at-end begin */
+      box.removeEventListener(SNAP_HEIGHT, onSnap);
+      /* workaround:genui/show-all-at-end end */
       observer.disconnect();
       animation?.cancel();
     };

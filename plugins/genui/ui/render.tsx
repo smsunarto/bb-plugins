@@ -42,7 +42,7 @@ import { Board, Roadmap, Status } from "./components/tracking";
 import { Waterfall } from "./components/Waterfall";
 import { Gallery, ImageSearch } from "./components/webMedia";
 import { Flashcards, Quiz, Timer } from "./components/widgets";
-import { InTableContext, NodeKeyContext } from "./runtime";
+import { HalfWrittenContext, InTableContext, isHalfWritten, NodeKeyContext, OpenCallsContext } from "./runtime";
 
 const VideoReview = lazy(async () => ({ default: (await import("./components/VideoReview")).VideoReview }));
 
@@ -146,9 +146,14 @@ const RENDERERS: { readonly [N in ComponentName]: ComponentType<{ props: PropsOf
  */
 export function RenderNode({ node, captioned = true }: { node: UiNode; captioned?: boolean }): ReactNode {
   const inTable = useContext(InTableContext);
+  const halfWritten = isHalfWritten(useContext(OpenCallsContext), node);
+  return <HalfWrittenContext value={halfWritten}>{content(node, captioned && !inTable)}</HalfWrittenContext>;
+}
+
+function content(node: UiNode, captioned: boolean): ReactNode {
   if (node.type === "Error") return <ErrorLine message={node.props.message} />;
   if (node.type === "Loading") return <LoadingPlaceholder path={node.props.path} component={node.props.component} />;
-  return renderComponent(node, captioned && !inTable);
+  return renderComponent(node, captioned);
 }
 
 /**
