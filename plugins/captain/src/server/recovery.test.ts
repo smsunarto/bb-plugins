@@ -189,6 +189,48 @@ test("a second maintenance on keeps the schedules the first one missed", async (
   expect(s.store().missedSchedules()).toEqual(missed);
 });
 
+test("a second maintenance off sends no second reminder", async () => {
+  const s = await session();
+  await s.maintenance(false);
+  expect(s.host.server.store.maintenance()).toMatchObject({ enabled: false, at: null });
+  expect(await s.ok()).toEqual({ sent: [], stopped: [], resumed: [] });
+  await s.maintenance(true);
+  await s.maintenance(false);
+  const ended = s.host.server.store.maintenance();
+  expect((await s.ok()).sent).toEqual([s.crew]);
+  s.host.setNow(s.host.now() + 5_000);
+  await s.maintenance(false);
+  expect(s.host.server.store.maintenance()).toEqual(ended);
+  expect((await s.ok()).sent).toEqual([]);
+  expect(s.notices()).toHaveLength(1);
+  // A new freeze is a new period, with a reminder of its own.
+  await s.maintenance(true);
+  s.host.setNow(s.host.now() + 5_000);
+  await s.maintenance(false);
+  expect((await s.ok()).sent).toEqual([s.crew]);
+});
+
+test("a missed sweep with nothing to do is settled, and the routines after it resume", async () => {
+  const s = await captainSession({ tasks: [KEY] });
+  const { host, captainId } = s;
+  const routines = host.server.store.routinesOf(captainId);
+  const fire = (r: (typeof routines)[number]) => fireCaptainRoutine(host, r.id, r.automationId!);
+  const sweeps = routines.filter((r) => /^(Stuck crew|Rebase crew)/u.test(r.name));
+  const rest = routines.filter((r) => !sweeps.includes(r));
+  expect([sweeps.length, rest.length > 0]).toEqual([2, true]);
+  const maintenance = async (word: string) =>
+    (await s.asJson<{ resumed: string[] }>(["maintenance", word])).json;
+  await maintenance("on");
+  for (const r of [...sweeps, ...rest]) expect((await fire(r)).state).toBe("skipped");
+  await maintenance("off");
+  expect((await maintenance("recover")).resumed.sort()).toEqual(rest.map((r) => r.id).sort());
+  expect(host.server.store.recovery.missedSchedules()).toEqual([]);
+  const runs = () => sweeps.map((r) => host.server.store.routineRuns(r.id).length);
+  const before = runs();
+  expect((await maintenance("recover")).resumed).toEqual([]);
+  expect(runs()).toEqual(before);
+});
+
 test("a routine skipped twice fires once", async () => {
   const s = await session();
   await s.maintenance(true);

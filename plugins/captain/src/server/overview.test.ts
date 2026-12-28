@@ -514,6 +514,27 @@ describe("the Tasks recheck & crew poll", () => {
     });
   });
 
+  test("the Overview refreshes by itself when Linear comes back, with nothing else changed", async () => {
+    // Neither poll comes round in this test, so only the watch on Linear can notice.
+    const s = await overviewHost({ crewPollMs: 3_600_000, tasksPollMs: 3_600_000 });
+    s.own("BBP-1", { status: "todo" });
+    vi.useFakeTimers();
+    onTestFinished(() => void vi.useRealTimers());
+    s.host.tasks.down = true;
+    const stop = s.watch("tasks");
+    onTestFinished(stop);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await expect(s.tasks()).rejects.toThrow("unavailable");
+
+    s.host.tasks.down = false;
+    const tags = s.trackTags();
+    await vi.advanceTimersByTimeAsync(28_000);
+    expect(tags()).toEqual([]);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(tags()).toContain(crewTag(s.captainId));
+    expect(await s.tasks()).toMatchObject({ tasks: [expect.objectContaining({ key: "BBP-1" })] });
+  });
+
   test("the banner's and the Overview's watched reads share one poll per Captain", async () => {
     // A poll interval far longer than the test: each running loop polls exactly once.
     const { host, captainId, watch } = await overviewHost({ crewPollMs: 60_000 });

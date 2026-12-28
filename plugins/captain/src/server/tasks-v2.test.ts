@@ -464,21 +464,21 @@ test("delegate-only update ignores an explicitly undefined status", async () => 
 const lookupByKey = parse("getTaskByKey", { ...bound, consistency: "fresh", taskKey: "BBP-3" });
 const byKey = () => client.getTaskByKey(lookupByKey);
 
-test.each(["unavailable", "invalid_response"] as const)(
-  "wire %s leaves concurrent reads and writes alone",
-  async (code) => {
-    await eq(client.version({}), version);
-    const read = fake.defer("v2GetTask");
-    const pending = client.getTask(get);
-    fake.fail("v2GetTaskByKey", code);
-    await err(byKey(), code);
-    read.resolve({ ok: true, task: fake.tasks[0], snapshot: stamp });
-    await match(pending, { ok: true });
-    await match(client.createComment(post), { ok: true });
-    await match(client.createTask(create), { ok: true });
-    expect(fake.calls.filter((m) => m === "version")).toHaveLength(1);
-  },
-);
+test.each([
+  ["unavailable", 2], // The second one asks whether Tasks is still set to Linear.
+  ["invalid_response", 1],
+] as const)("wire %s leaves concurrent reads and writes alone", async (code, versions) => {
+  await eq(client.version({}), version);
+  const read = fake.defer("v2GetTask");
+  const pending = client.getTask(get);
+  fake.fail("v2GetTaskByKey", code);
+  await err(byKey(), code);
+  read.resolve({ ok: true, task: fake.tasks[0], snapshot: stamp });
+  await match(pending, { ok: true });
+  await match(client.createComment(post), { ok: true });
+  await match(client.createTask(create), { ok: true });
+  expect(fake.calls.filter((m) => m === "version")).toHaveLength(versions);
+});
 
 test.each(["HTTP 503: plugin_not_running", "fetch failed"])(
   "%s requires negotiation but allows writes",

@@ -77,20 +77,18 @@ async function resolveCrew(
     const owner = role && deps.registry.get(role.captainId);
     if (owner && owner.threadId !== captain.threadId) throw new Refusal([ownerRoute(owner)]);
   }
-  if (deps.native || deps.store.liveCaptains().length > 1) {
-    targets = [
-      ...new Set(
-        targets.map((raw) => (THREAD_ID.test(raw.trim()) ? raw.trim() : raw.trim().toUpperCase())),
-      ),
-    ];
-    await mapLimit(
-      targets.filter((k) => !THREAD_ID.test(k)),
-      4,
-      async (key) => {
-        refs.set(key, await requireTask(deps, captain, key, options.issue));
-      },
-    );
-  }
+  targets = [
+    ...new Set(
+      targets.map((raw) => (THREAD_ID.test(raw.trim()) ? raw.trim() : raw.trim().toUpperCase())),
+    ),
+  ];
+  await mapLimit(
+    targets.filter((k) => !THREAD_ID.test(k)),
+    4,
+    async (key) => {
+      refs.set(key, await requireTask(deps, captain, key, options.issue));
+    },
+  );
   const crew = await tasksOrRefuse(() => readCrew(deps, captain.threadId));
   return options.stalled
     ? crew.filter(
@@ -314,12 +312,7 @@ async function reviewMessage(
     ]);
   if (round.reviewerThreadId !== member.thread.id)
     throw new Refusal([{ reason: "superseded reviewer", fix: "use " + round.reviewerThreadId }]);
-  const task = await requireTask(
-    deps,
-    captain,
-    row.task.key,
-    deps.native ? round.taskId : undefined,
-  );
+  const task = await requireTask(deps, captain, row.task.key, round.taskId);
   const next = await advanceRound(deps, captain, task, round, undefined, final, reads);
   return { text: roundSeed(deps, next), next: next === round ? null : next };
 }
@@ -528,7 +521,10 @@ const noCrewBlocker = (display: string, role: Role | null): Blocker => ({
   fix: `bb captain dispatch ${display} --role ${role === null ? "<role>" : ROLE_SPECS[role].label}`,
 });
 
-/** The crew threads a tell reaches, deduplicated; unresolved targets become blockers. */
+/**
+ * The crew threads a tell reaches, deduplicated. A target with no task in
+ * `refs` is a thread id; one that reaches no crew becomes a blocker.
+ */
 function pick(
   crew: readonly CrewThread[],
   targets: readonly string[],
@@ -540,9 +536,9 @@ function pick(
   const chosen = new Map<string, CrewThread>();
   const matches = all ? crew.filter((m) => role === null || m.role === role) : [];
   for (const m of matches) chosen.set(m.thread.id, m);
-  for (const raw of targets) {
-    const target = raw.trim();
-    if (THREAD_ID.test(target)) {
+  for (const target of targets) {
+    const task = refs.get(target);
+    if (task === undefined) {
       const member = crew.find((entry) => entry.thread.id === target);
       if (member) chosen.set(member.thread.id, member);
       else
@@ -552,11 +548,8 @@ function pick(
         });
       continue;
     }
-    const key = target.toUpperCase();
-    const members = crewOnTask(crew, refs.get(key) ?? key, role ?? undefined, {
-      includeErrored: true,
-    });
-    if (members.length === 0) blockers.push(noCrewBlocker(refs.get(key)?.key ?? key, role));
+    const members = crewOnTask(crew, task, role ?? undefined, { includeErrored: true });
+    if (members.length === 0) blockers.push(noCrewBlocker(task.key, role));
     for (const member of members) chosen.set(member.thread.id, member);
   }
   return [...chosen.values()];

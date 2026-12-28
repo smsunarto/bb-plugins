@@ -40,14 +40,29 @@ function failed(code: Code, message: string, unknown = false, cause?: unknown): 
   return result;
 }
 
-const NOT_RUNNING = "the Tasks plugin (scott-tasks) is not running";
+/**
+ * What this client knows about a failure beyond its wire code: the Tasks plugin
+ * is not installed, not running, not set to Linear or another version than
+ * Captain needs, or it restarted since the last call.
+ */
+type Fault = "missing" | "stopped" | "not_linear" | "version" | "restarted";
+const faults = new WeakMap<object, Fault>();
+/** The fault behind a failure's error, which `unwrap` keeps as a `TasksError`'s cause. */
+export const faultOf = (error: unknown): Fault | undefined =>
+  typeof error === "object" && error !== null ? faults.get(error) : undefined;
+
+function faulted(fault: Fault, failure: Failure): Failure {
+  faults.set(failure.error, fault);
+  return failure;
+}
 
 /** bb refused the call itself: the plugin is not installed, or it is disabled or failed to start. */
-const pluginGone = (cause: unknown) =>
-  typeof cause === "object" &&
-  cause !== null &&
-  "code" in cause &&
-  (cause.code === "plugin_not_found" || cause.code === "plugin_not_running");
+function pluginGone(cause: unknown): Fault | undefined {
+  const code =
+    typeof cause === "object" && cause !== null && "code" in cause ? cause.code : undefined;
+  if (code === "plugin_not_found") return "missing";
+  return code === "plugin_not_running" ? "stopped" : undefined;
+}
 
 function isMissingRpc(result: Failure): boolean {
   const raw =
@@ -201,8 +216,11 @@ async function send(
     return await attempt();
   } catch (cause) {
     const code = transportCode(deadline.signal.aborted, signal.aborted, write);
-    const message = pluginGone(cause) ? NOT_RUNNING : method + " failed: " + code;
-    return failed(code, message, write && submitted, cause);
+    const gone = pluginGone(cause);
+    if (gone === undefined)
+      return failed(code, method + " failed: " + code, write && submitted, cause);
+    const message = `the Tasks plugin (scott-tasks) is ${gone === "missing" ? "not installed" : "not running"}`;
+    return faulted(gone, failed(code, message, write && submitted, cause));
   } finally {
     clearTimeout(timer);
     signal.removeEventListener("abort", onAbort);
@@ -242,7 +260,8 @@ export function selectTasksClient(
     if (signal.aborted) return failed("aborted", "Negotiation canceled");
     if (!version.ok) {
       reset(blocked);
-      return isMissingRpc(version) ? failed("unavailable", NOT_RUNNING, false, version) : version;
+      const old = version.error.code === "incompatible" || isMissingRpc(version);
+      return old && faultOf(version.error) === undefined ? faulted("version", version) : version;
     }
     advertised = new Set("capabilities" in version ? version.capabilities : []);
     if (
@@ -252,10 +271,16 @@ export function selectTasksClient(
     ) {
       reset(blocked);
       if ("major" in version && version.major === 1)
-        return failed("incompatible", "the Tasks plugin (scott-tasks) is not set to Linear");
-      return failed(
-        "incompatible",
-        "Require Tasks 2 with " + capabilities.join(", ") + "; observed " + JSON.stringify(version),
+        return faulted("not_linear", failed("incompatible", "Tasks is not set to Linear"));
+      return faulted(
+        "version",
+        failed(
+          "incompatible",
+          "Require Tasks 2 with " +
+            capabilities.join(", ") +
+            "; observed " +
+            JSON.stringify(version),
+        ),
       );
     }
     ready = true;
@@ -305,6 +330,7 @@ export function selectTasksClient(
     const local = Object.hasOwn(result, "cause");
     const { code } = result.error;
     if (local && code === "unavailable" && isMissingRpc(result)) {
+      if (faultOf(result.error) === undefined) faulted("version", result);
       blockedGeneration ??= generation;
       reset(blocked ?? method);
     } else if (
@@ -313,6 +339,12 @@ export function selectTasksClient(
     ) {
       reset(blocked);
     }
+  }
+  /** Tasks set back to local while Captain runs answers every method "unavailable", for good. */
+  async function leftLinear(result: Failure, signal: AbortSignal) {
+    if (result.error.code !== "unavailable" || Object.hasOwn(result, "cause")) return false;
+    const version = await send(wire, "version", {}, signal);
+    return version.ok && "major" in version && version.major === 1;
   }
   async function dispatch(method: Method, input: Input<Method>, signal: AbortSignal) {
     const result = await send(wire, method, input, signal);
@@ -323,13 +355,19 @@ export function selectTasksClient(
     if (!result.ok) {
       for (const listen of failureListeners) listen(result.error, input);
       handleFailure(method, result);
-      return result;
+      if (!(await leftLinear(result, signal))) return result;
+      // The next call negotiates, so it finds Tasks back on Linear too.
+      ready = false;
+      return faulted("not_linear", result);
     }
     if ("snapshot" in result) {
       const next = result.snapshot.generation;
       if (generation !== undefined && next !== generation) {
         reset();
-        return failed("incompatible", "Tasks generation changed; renegotiate");
+        return faulted(
+          "restarted",
+          failed("incompatible", "Tasks generation changed; renegotiate"),
+        );
       }
       if (blocked !== undefined && blockedGeneration !== undefined && next !== blockedGeneration) {
         blocked = undefined;

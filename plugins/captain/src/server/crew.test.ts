@@ -3,7 +3,7 @@ vi.mock(import("./rounds.ts"), async (original) => ({
   ...(await original()),
   verifyRound: async () => ({ classified: undefined, commit: async () => {} }),
 }));
-import { listChildren, tasksBlocker, LINEAR_FIX } from "./crew.ts";
+import { listChildren, tasksBlocker } from "./crew.ts";
 import { TasksError } from "./tasks-client.ts";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -33,29 +33,23 @@ import {
 } from "../../test/test-host.ts";
 
 test.each([
-  ["warming", 2000, "retry after 2000 ms"],
-  ["warming", null, "retry shortly"],
-  ["rate_limited", 3000, "retry after 3000 ms"],
-  ["offline", null, "retry shortly"],
-  ["timeout", null, "retry shortly"],
-  ["unauthorized", null, "Linear team grant and rebind with bb captain repo bind"],
-  ["scope_mismatch", null, "Linear team grant and rebind with bb captain repo bind"],
-  ["wrong_team", null, "bb captain repo bind"],
-  ["invalid_state_map", null, "Linear team workflow states"],
-  ["unknown_outcome", null, "retry shortly; bb linear status"],
-] as const)("Tasks blocker for %s with delay %s", (code, retryAfterMs, hint) => {
-  const error = new TasksError("refused", { cause: { code, retryAfterMs }, timedOut: false });
-  expect(tasksBlocker(error)).toEqual({
-    reason: error.message,
-    fix: expect.stringContaining(hint),
-  });
+  ["scope_mismatch", "Linear team grant and rebind with bb captain repo bind"],
+  ["wrong_team", "bb captain repo bind"],
+  ["invalid_state_map", "Linear team workflow states"],
+  ["unknown_outcome", "retry shortly; bb linear status"],
+] as const)("Tasks blocker for %s", (code, hint) => {
+  const error = new TasksError("refused", { cause: { code }, timedOut: false });
+  expect(tasksBlocker(error)).toEqual({ reason: "refused", fix: expect.stringContaining(hint) });
 });
-test.each(["incompatible", "unavailable"])("%s says how to connect Linear", (code) => {
-  const cause = { code, message: "the Tasks plugin (scott-tasks) is not running" };
-  expect(tasksBlocker(new TasksError("refused", { cause, timedOut: false }))).toEqual({
-    reason: `Captain keeps tasks in Linear and cannot reach them: ${cause.message}`,
-    fix: LINEAR_FIX,
-  });
+test.each([
+  [2000, "retry after 2000 ms"],
+  [null, "retry shortly"],
+])("a passing outage with delay %s says when to retry", (retryAfterMs, fix) => {
+  for (const code of ["warming", "rate_limited", "offline", "timeout", "unavailable"]) {
+    const error = new TasksError("refused", { cause: { code, retryAfterMs }, timedOut: false });
+    const reason = expect.stringContaining("cannot reach Linear right now");
+    expect(tasksBlocker(error)).toEqual({ reason, fix: expect.stringContaining(fix) });
+  }
 });
 test("a repo with no Linear team is told to bind one", () => {
   const error = new TasksError("Paused: unbound", { cause: undefined, timedOut: false });
@@ -436,7 +430,7 @@ describe("bb captain dispatch", () => {
 });
 
 describe("with Tasks unavailable", () => {
-  test("dispatch, verdict and status refuse with the fix, and nothing spawns", async () => {
+  test("dispatch, verdict and status refuse and say to retry, and nothing spawns", async () => {
     const s = await crewHost();
     await s.dispatch(T2, IMPL);
     s.host.tasks.down = true;
@@ -445,7 +439,7 @@ describe("with Tasks unavailable", () => {
       () => s.review(T1, "passed"),
       () => s.as(["status"]),
     ])
-      expectCliRefused(await run(), "bb plugin enable scott-tasks");
+      expectCliRefused(await run(), "retry shortly");
     expect(s.spawns()).toHaveLength(1);
   });
 

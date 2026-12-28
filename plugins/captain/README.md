@@ -263,7 +263,7 @@ In a project with several repos, crew list them with `bb environment repos "$BB_
 
 ## Requirements
 
-- **Linear, where Captain keeps its tasks:** connect it with `bb linear install` and allow at least one team, then run `bb plugin enable scott-tasks` and `bb plugin config scott-tasks set backend linear`. Without it Captain still starts; `new` and every task command refuse, and Captain settings says what is missing. `repo add` refuses while Linear cannot be read, and adds a repo with no team as unbound. A bb whose Captains still keep their tasks in local Tasks is left untouched: every command says how to go on.
+- **Linear, where Captain keeps its tasks:** connect it with `bb linear install` and allow at least one team, then run `bb plugin enable scott-tasks` and `bb plugin config scott-tasks set backend linear`. Without it Captain still starts; `new` and every task command refuse, and Captain settings says what is missing. While Linear or the Tasks plugin is only out of reach for a moment, both say so and when to retry. `repo add` refuses while Linear cannot be read, and adds a repo with no team as unbound. A bb whose Captains still keep their tasks in local Tasks is left untouched: every command says how to go on.
 - Push notifications, optional: without it `new` warns and continues.
 - bb's built-in Automations plugin, for routines. `routine add` refuses while it does not answer.
 

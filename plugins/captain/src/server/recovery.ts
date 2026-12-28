@@ -4,7 +4,7 @@ import { JSON_OPTION, type CommandDeps } from "./commands/deps.ts";
 import { isActive, listChildren, steer } from "./crew.ts";
 import { mapLimit } from "./deadline.ts";
 import { Refusal, refuseWith } from "./output.ts";
-import { PENDING_QUEUE_STATES, wakeToken } from "./routines.ts";
+import { NO_CREW_WORK, PENDING_QUEUE_STATES, wakeToken } from "./routines.ts";
 import { readStopped } from "./stopped.ts";
 
 const REPORT_NOTICE =
@@ -164,6 +164,8 @@ async function resumeSchedules(d: CommandDeps) {
     await deliver(d, r.captainId, kind, wakeToken(r.id), async () => {
       const result = await d.routines.fire(r.id, { automationId: r.automationId, runId: null });
       if (result.state === "skipped") {
+        // The sweep ran and found nothing to wake its Captain for, which settles the missed run.
+        if (result.run.reason === NO_CREW_WORK) return;
         // No send took place. An earlier queued wake may enter history before the next try.
         d.store.recovery.forget(r.captainId, kind);
         throw new Error(`retry skipped routine ${r.id}`);

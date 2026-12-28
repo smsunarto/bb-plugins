@@ -11,7 +11,6 @@ import {
   runPasses,
   type FakeOptions,
 } from "../../test/test-host.ts";
-import { LINEAR_FIX } from "./crew.ts";
 import plugin from "./server.ts";
 import type { Database } from "./store/migrations.ts";
 
@@ -223,14 +222,14 @@ test.each<[string, FakeOptions, string, string]>([
   [
     "with no Tasks plugin",
     tasksGone("plugin_not_found"),
-    "the Tasks plugin (scott-tasks) is not running",
-    LINEAR_FIX,
+    "the Tasks plugin (scott-tasks) is not installed",
+    "connect Linear with bb linear install",
   ],
   [
     "with the Tasks plugin disabled",
     tasksGone("plugin_not_running"),
     "the Tasks plugin (scott-tasks) is not running",
-    LINEAR_FIX,
+    "bb plugin enable scott-tasks",
   ],
   ["with no Linear team granted", { teams: [] }, "Linear grants bb no team", "bb linear install"],
 ])(

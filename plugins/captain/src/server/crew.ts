@@ -1,6 +1,6 @@
 import { problem } from "./native-snapshots.ts";
 import { projectId as nativeProjectId, unwrap } from "./native-bindings.ts";
-import type { TasksClientV2 } from "./tasks-v2.ts";
+import { faultOf, type TasksClientV2 } from "./tasks-v2.ts";
 import { contract } from "./tasks-v2-contract.ts";
 import { z } from "zod";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
@@ -308,15 +308,13 @@ export const LIVE_STATUSES: ReadonlySet<string> = new Set(["starting", "working"
  */
 export function crewOnTask(
   crew: readonly CrewThread[],
-  target: string | { id: string },
+  target: { id: string },
   role?: Role,
   { includeErrored = false }: { includeErrored?: boolean } = {},
 ): (CrewThread & { row: CrewRow })[] {
   return crew
     .flatMap((member) => {
-      const row = member.rows.find((entry) =>
-        typeof target === "string" ? entry.task.key === target : entry.task.id === target.id,
-      );
+      const row = member.rows.find((entry) => entry.task.id === target.id);
       if (row === undefined) return [];
       const resumable =
         includeErrored &&
@@ -331,32 +329,69 @@ export function crewOnTask(
     .sort((a, b) => b.row.attachedAt.localeCompare(a.row.attachedAt));
 }
 
-/** How to connect Captain to Linear, whichever part is missing. */
-export const LINEAR_FIX =
+/** How to point the Tasks plugin at Linear, for a bb where that was never done. */
+const LINEAR_FIX =
   "connect Linear with bb linear install (bb linear status shows what is missing), then run bb plugin enable scott-tasks and bb plugin config scott-tasks set backend linear";
 
+const NEEDS = "Captain keeps tasks in Linear";
+
+/** What somebody has to do before Captain can reach Linear, or null when that is not the cause. */
+function setupBlocker(error: TasksError): Blocker | null {
+  const fault = faultOf(error.cause);
+  if (fault === "missing")
+    return {
+      reason: `${NEEDS}, and the Tasks plugin (scott-tasks) is not installed`,
+      fix: `install scott-tasks from the marketplace Captain came from, ${LINEAR_FIX}`,
+    };
+  if (fault === "stopped")
+    return {
+      reason: `${NEEDS}, and the Tasks plugin (scott-tasks) is not running`,
+      fix: "run bb plugin enable scott-tasks, or bb plugin reload scott-tasks if bb plugin list shows it enabled, then retry",
+    };
+  if (fault === "not_linear")
+    return {
+      reason: `${NEEDS}, and the Tasks plugin (scott-tasks) is not set to Linear`,
+      fix: LINEAR_FIX,
+    };
+  if (problem(error) === "unauthorized")
+    return {
+      reason: `${NEEDS}, and Linear refuses bb access (${causeMessage(error)})`,
+      fix: "run bb linear install and allow the repo's team; if that changes nothing, rebind the repo with bb captain repo bind",
+    };
+  if (fault === "restarted" || (problem(error) !== "incompatible" && fault !== "version"))
+    return null;
+  return {
+    reason: `${NEEDS}, and the Tasks plugin (scott-tasks) does not match this Captain: ${causeMessage(error)}`,
+    fix: "run bb plugin reload scott-tasks and bb plugin reload captain",
+  };
+}
+
+const causeMessage = ({ cause, message }: TasksError) =>
+  typeof cause === "object" && cause !== null && "message" in cause
+    ? String(cause.message)
+    : message;
+
+/** Failures that pass on their own, in words. */
+const OUTAGES: Partial<Record<string, string>> = {
+  warming: "bb is still loading its tasks",
+  rate_limited: "Linear is limiting how often bb may ask",
+  offline: "bb cannot connect to it",
+  timeout: "it did not answer in time",
+  unavailable: "the Tasks plugin did not answer",
+  incompatible: "the Tasks plugin just restarted",
+};
+
+const CHECK_PLUGINS =
+  "if it goes on, check with bb plugin list that scott-tasks and linear-agent run";
+
 function tasksFix(error: TasksError): string {
-  if (error.timedOut) return "check whether the operation completed before retrying shortly";
   switch (problem(error)) {
-    case "warming":
-    case "rate_limited": {
-      const delay = (error.cause as { retryAfterMs?: unknown }).retryAfterMs;
-      return typeof delay === "number" ? `retry after ${delay} ms` : "retry shortly";
-    }
-    case "offline":
-      return "check the Linear connection and retry shortly";
-    case "timeout":
-      return "retry shortly";
-    case "unauthorized":
     case "scope_mismatch":
       return "check the Linear team grant and rebind with bb captain repo bind";
     case "wrong_team":
       return "bind the correct Linear team with bb captain repo bind";
     case "invalid_state_map":
       return "fix the Linear team workflow states and retry";
-    case "unavailable":
-    case "incompatible":
-      return LINEAR_FIX;
     case undefined:
       return "check the repo's Linear team with bb captain repo list, and bind one with bb captain repo bind <project> --team <team>";
     default:
@@ -365,13 +400,25 @@ function tasksFix(error: TasksError): string {
 }
 
 /** A Tasks failure as a blocker, for commands that refuse rather than half-act. */
-export const tasksBlocker = (error: TasksError): Blocker => ({
-  reason:
-    problem(error) === "unavailable" || problem(error) === "incompatible"
-      ? `Captain keeps tasks in Linear and cannot reach them: ${(error.cause as Error).message}`
-      : error.message,
-  fix: tasksFix(error),
-});
+export function tasksBlocker(error: TasksError): Blocker {
+  if (error.timedOut)
+    return {
+      reason: error.message,
+      fix: "check whether the operation completed before retrying shortly",
+    };
+  const setup = setupBlocker(error);
+  if (setup !== null) return setup;
+  const code = problem(error);
+  const outage = code === undefined ? undefined : OUTAGES[code];
+  if (outage === undefined) return { reason: error.message, fix: tasksFix(error) };
+  const delay = (error.cause as { retryAfterMs?: unknown }).retryAfterMs;
+  const retry = typeof delay === "number" ? `retry after ${delay} ms` : "retry shortly";
+  return {
+    reason: `Captain cannot reach Linear right now: ${outage} (${causeMessage(error)})`,
+    // Tasks answers the same for good when the plugin it reads Linear through is off.
+    fix: code === "unavailable" ? `${retry}; ${CHECK_PLUGINS}` : retry,
+  };
+}
 
 /** What keeps Captain from its tasks in Linear and how to fix it, or null when nothing does. */
 export async function linearProblem(client: TasksClientV2): Promise<Blocker | null> {
@@ -382,7 +429,7 @@ export async function linearProblem(client: TasksClientV2): Promise<Blocker | nu
     return items.length > 0
       ? null
       : {
-          reason: "Captain keeps tasks in Linear, and Linear grants bb no team",
+          reason: `${NEEDS}, and Linear grants bb no team`,
           fix: "run bb linear install and allow at least one team",
         };
   } catch (error) {

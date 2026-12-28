@@ -143,7 +143,8 @@ export function maintenanceTables(db: Database) {
     holdComment: (id: string) => run("INSERT OR IGNORE INTO held_answer_comments VALUES(?)", [id]),
     finishComment: (id: string) => run("DELETE FROM held_answer_comments WHERE id=?", [id]),
     setMaintenance(enabled: boolean, actor: string, at: number, reason: string | null) {
-      if (enabled && maintenance().enabled) return;
+      // `at` names the period that ends: recovery sends one reminder for each.
+      if (enabled === maintenance().enabled) return;
       if (enabled && active)
         refuseWith("Captain work is in flight", "retry maintenance on after it settles");
       run("UPDATE captain_maintenance SET enabled=?, actor=?, at=?, reason=?", [

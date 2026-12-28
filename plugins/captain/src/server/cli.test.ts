@@ -155,7 +155,7 @@ describe("bb captain new", () => {
     expect(body.ok).toBe(false);
     expect(body.blockers.map((b) => b.fix)).toEqual([
       "bb project list",
-      expect.stringContaining("connect Linear with bb linear install"),
+      expect.stringContaining("retry shortly"),
     ]);
     expect(h1.sdkCalls("threads.spawn")).toHaveLength(0);
     expect(h1.sdkCalls("projects.create")).toHaveLength(0);
