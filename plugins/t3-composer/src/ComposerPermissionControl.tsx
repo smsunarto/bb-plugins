@@ -21,6 +21,7 @@ import { Icon } from "@bb-plugins/ui/icon";
 import { isAnchorInteractive } from "@bb-plugins/ui/overlay-anchor";
 import { cn } from "@/lib/utils";
 import { applySelection } from "./composer-settings/apply-selection";
+import { pickByHand } from "./new-thread/pick-by-hand";
 import {
   notePermissionRefused,
   usePermissionInfo,
@@ -150,7 +151,7 @@ function usePermissionMode(
 
   // Stable, so the effect below does not re-run for a new callback.
   const apply = useCallback(
-    (permissionMode: PermissionMode) => {
+    (permissionMode: PermissionMode, byHand?: boolean) => {
       const target = composerRef.current;
       const pickKey = target.key;
       const current = target.selection?.permissionMode ?? null;
@@ -161,17 +162,20 @@ function usePermissionMode(
         setError({ key: pickKey, mode: current, text: "Answer the agent's question first." });
         return;
       }
-      void applySelection(target, { permissionMode }).then(({ applied, error }) => {
-        const appliedMode = applied?.permissionMode ?? null;
-        if (applied && appliedMode !== permissionMode) {
-          refused.current = { key: pickKey, mode: permissionMode, seen: appliedMode };
-        }
-        if (appliedMode !== permissionMode) refusedOn(permissionMode, appliedMode);
-        if (error && pick === latestPick.current) {
-          setError({ key: pickKey, mode: applied ? appliedMode : current, text: error });
-        }
-        return applied;
-      });
+      const run = () => applySelection(target, { permissionMode });
+      void (byHand ? pickByHand(target, { permissionMode }, run) : run()).then(
+        ({ applied, error }) => {
+          const appliedMode = applied?.permissionMode ?? null;
+          if (applied && appliedMode !== permissionMode) {
+            refused.current = { key: pickKey, mode: permissionMode, seen: appliedMode };
+          }
+          if (appliedMode !== permissionMode) refusedOn(permissionMode, appliedMode);
+          if (error && pick === latestPick.current) {
+            setError({ key: pickKey, mode: applied ? appliedMode : current, text: error });
+          }
+          return applied;
+        },
+      );
     },
     [controlRef],
   );
@@ -188,7 +192,7 @@ function usePermissionMode(
     apply(settled);
   }, [apply, key, settled, value]);
 
-  return { error, pick: apply };
+  return { error, pick: (mode) => apply(mode, true) };
 }
 
 const WARNING_TEXT = "text-warning-text";

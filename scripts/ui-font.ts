@@ -21,8 +21,8 @@
  * concurrent installs wait for each other. On macOS SF Pro is the system
  * font, so it only confirms that.
  *
- * `apply` targets an instance scripts/test-instance.ts runs (default
- * BB_THREAD_ID). Before it installs fonts or writes anything, it checks that
+ * `apply` targets the shared instance reserved through scripts/test-instance.ts.
+ * Before it installs fonts or writes anything, it checks that
  * the instance has the launcher's current layout and its systemd unit is
  * running, that its `bb` wrapper reaches the instance's own loopback port and
  * data dir, that its plugin list is readable, and that the instance's source
@@ -66,7 +66,7 @@ import { join, resolve, sep } from "node:path";
 
 import { UI_FONT_STACKS, type UiFont } from "../plugins/monokai/shared/ui-font.ts";
 import { connect, pageTarget, run, type Cdp } from "./cdp.ts";
-import { LAYOUT, dirs, unitName, unitActive } from "./test-instance.ts";
+import { LAYOUT, SHARED, assertReservation, dirs, unitName, unitActive } from "./test-instance.ts";
 
 /** The UI font tests draw: live's bb Monokai `uiFont`. */
 export const TEST_UI_FONT: UiFont = "SF Pro";
@@ -560,7 +560,13 @@ function verifiedInstance(name: string) {
       `no test instance ${name} under ${root}; run bun scripts/test-instance.ts up first`,
     );
   }
-  const state = JSON.parse(readFileSync(statePath, "utf8")) as InstanceState;
+  const state = JSON.parse(readFileSync(statePath, "utf8")) as InstanceState & {
+    owner: string | null;
+    checkout: string;
+    expiresAt: string | null;
+  };
+  if (name === SHARED)
+    assertReservation(state, process.env.BB_THREAD_ID ?? "", process.cwd(), "sync");
   const unit = unitName(name, root);
   const launcher = launcherProblems(state, unit, unitActive(unit));
   if (launcher.length) {
@@ -701,8 +707,8 @@ async function main(): Promise<number> {
     return 0;
   }
   if (args.command === "apply") {
-    const name = args.name ?? process.env.BB_THREAD_ID;
-    if (!name) throw new Error("pass --name <instance> when BB_THREAD_ID is not set");
+    const name = args.name ?? SHARED;
+    if (name !== SHARED) throw new Error("use the shared BB test instance");
     const done = applyToInstance(name);
     if (done.length === 1) done.push(`test instance ${name} already uses ${TEST_UI_FONT}`);
     console.log(done.join("\n"));

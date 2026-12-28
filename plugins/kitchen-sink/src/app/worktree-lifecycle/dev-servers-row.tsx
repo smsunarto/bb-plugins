@@ -1,16 +1,15 @@
 import {
   experimental_DetailRow as DetailRow,
-  experimental_Icon as Icon,
   experimental_ThreadContextCardRow as CardRow,
   experimental_useEnvironment as useEnvironment,
   experimental_useSidebarThreads as useSidebarThreads,
   useBbNavigate,
   type ExperimentalThreadInfoProps,
 } from "@get-bb/plugin-sdk/app";
-import { QueryClientProvider } from "@tanstack/react-query";
-import { useState } from "react";
+import { QueryClientProvider, useMutationState } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { Button, CompactButton } from "@bb-plugins/ui/button";
+import { Button } from "@bb-plugins/ui/button";
+import { Spinner } from "@bb-plugins/ui/spinner";
 import { StatusDot } from "@bb-plugins/ui/status-dot";
 import type { DevServer } from "../../shared/worktree-lifecycle.ts";
 import { queryClient } from "../query.ts";
@@ -34,27 +33,32 @@ function useThreadDevServers(threadId: string, environmentId: string | null) {
     refetchIntervalInBackground: false,
   });
 
-  const [stoppingPort, setStoppingPort] = useState<number | null>(null);
+  // Read from the shared client, so the card and the Info tab agree and a reopened card remembers.
+  const mutationKey = ["stopDevServer", threadId];
+  const stoppingPorts = useMutationState({
+    filters: { mutationKey, status: "pending" },
+    select: ({ state }) => (state.variables as { port: number }).port,
+  });
   const stopMutation = useRpcMutation("stopDevServer", {
+    mutationKey,
     onSuccess: (result) => {
       if (result.stopped) {
         toast.success(`Stopped server on port ${result.port}`);
       } else {
         toast.info(`No server running on port ${result.port}`);
       }
-      void queryClient.invalidateQueries({ queryKey: queryKey("threadDevServers", input) });
+      // Returned so the button stays busy until the refreshed list drops the stopped server.
+      return queryClient.invalidateQueries({ queryKey: queryKey("threadDevServers", input) });
     },
     onError: (error, variables) => {
       toast.error(`Could not stop server on port ${variables.port}`, {
         description: error.message,
       });
     },
-    onSettled: () => setStoppingPort(null),
   });
 
   const stop = (server: DevServer) => {
-    if (stoppingPort !== null) return;
-    setStoppingPort(server.port);
+    if (stoppingPorts.includes(server.port)) return;
     stopMutation.mutate({
       threadId,
       port: server.port,
@@ -65,7 +69,7 @@ function useThreadDevServers(threadId: string, environmentId: string | null) {
 
   return {
     servers: query.data?.servers ?? [],
-    stoppingPort,
+    stoppingPorts,
     stop,
   };
 }
@@ -75,6 +79,39 @@ function openServerUrl(navigate: ReturnType<typeof useBbNavigate>, url: string):
   if (!opened) {
     toast.error("Could not open server URL", { description: url });
   }
+}
+
+/**
+ * A stop square in a ring. bb's icon set has only `Square`, which reads as an empty checkbox
+ * outlined and as a color swatch filled, since this button has no edge of its own at rest.
+ */
+function StopGlyph() {
+  return (
+    <svg viewBox="0 0 16 16" aria-hidden className="size-4">
+      <circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" />
+      <rect x="5" y="5" width="6" height="6" rx="1" fill="currentColor" />
+    </svg>
+  );
+}
+
+/** Stops one server, in the context card and the Info tab alike. Only the Info tab passes `stopping`. */
+function StopServerButton({
+  port,
+  stopping = false,
+  onStop,
+}: {
+  port: number;
+  stopping?: boolean;
+  onStop: () => void;
+}) {
+  return (
+    <RowActionButton
+      icon={<StopGlyph />}
+      label={`Stop server on port ${port}`}
+      busy={stopping}
+      onClick={onStop}
+    />
+  );
 }
 
 /**
@@ -89,33 +126,43 @@ export function DevServersCardRows({
   environmentId: string;
 }) {
   const navigate = useBbNavigate();
-  const { servers, stoppingPort, stop } = useThreadDevServers(threadId, environmentId);
+  const { servers, stoppingPorts, stop } = useThreadDevServers(threadId, environmentId);
   if (servers.length === 0) return null;
 
   return (
     <>
-      {servers.map((server) => (
-        <CardRow
-          key={server.port}
-          leading={<StatusDot tone="success" size="sm" />}
-          label={<span className="truncate font-mono">{`localhost:${server.port}`}</span>}
-          trailing={
-            <span className="truncate font-mono text-[11px] text-muted-foreground">
-              {server.command}
-            </span>
-          }
-          title={`${server.url} (${server.command}, PID ${server.pid})`}
-          onClick={() => openServerUrl(navigate, server.url)}
-          action={
-            <RowActionButton
-              icon="Square"
-              label={`Stop server on port ${server.port}`}
-              disabled={stoppingPort === server.port}
-              onClick={() => stop(server)}
-            />
-          }
-        />
-      ))}
+      {servers.map((server) => {
+        const stopping = stoppingPorts.includes(server.port);
+        return (
+          <CardRow
+            key={server.port}
+            leading={<StatusDot tone="success" size="sm" />}
+            label={<span className="truncate font-mono">{`localhost:${server.port}`}</span>}
+            trailing={
+              stopping ? (
+                <>
+                  <span className="sr-only">Stopping</span>
+                  <Spinner className="-mr-0.5 size-4" />
+                </>
+              ) : (
+                <span className="truncate font-mono text-[11px] text-muted-foreground">
+                  {server.command}
+                </span>
+              )
+            }
+            title={`${server.url} (${server.command}, PID ${server.pid})`}
+            // bb hides `action` until the row is hovered or focused, so a stopping row shows its
+            // spinner in `trailing` instead. It opens nothing: the second click of a double-click
+            // on Stop would land on the row.
+            onClick={stopping ? undefined : () => openServerUrl(navigate, server.url)}
+            action={
+              stopping ? undefined : (
+                <StopServerButton port={server.port} onStop={() => stop(server)} />
+              )
+            }
+          />
+        );
+      })}
     </>
   );
 }
@@ -165,7 +212,7 @@ function DevServersInfoRowBody({
   environmentId: string;
 }) {
   const navigate = useBbNavigate();
-  const { servers, stoppingPort, stop } = useThreadDevServers(threadId, environmentId);
+  const { servers, stoppingPorts, stop } = useThreadDevServers(threadId, environmentId);
   if (servers.length === 0) return null;
 
   return (
@@ -188,18 +235,11 @@ function DevServersInfoRowBody({
               >{`localhost:${server.port}`}</span>
               <span className="truncate text-xs text-muted-foreground">{server.command}</span>
             </Button>
-            <CompactButton
-              type="button"
-              variant="ghost"
-              size="icon-2xs"
-              tone="muted"
-              aria-label={`Stop server on port ${server.port}`}
-              disabled={stoppingPort === server.port}
-              onClick={() => stop(server)}
-              className="shrink-0 max-md:pointer-coarse:size-11 md:pointer-coarse:relative md:pointer-coarse:before:absolute md:pointer-coarse:before:-inset-3 md:pointer-coarse:before:content-['']"
-            >
-              <Icon name="Square" aria-hidden className="size-3.5 max-md:pointer-coarse:size-4" />
-            </CompactButton>
+            <StopServerButton
+              port={server.port}
+              stopping={stoppingPorts.includes(server.port)}
+              onStop={() => stop(server)}
+            />
           </div>
         ))}
       </div>

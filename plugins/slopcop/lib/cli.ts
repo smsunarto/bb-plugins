@@ -503,13 +503,13 @@ function handleVerify(
       detail: result.detail,
       commentCount: result.comments.length,
     });
-    ctx.announce();
+    ctx.announce(run.id);
     if (run.threadId !== null) {
       await ctx.runtime.run(settleThread(ctx, run.threadId, result.status), signal);
     }
     return ok(
       json
-        ? JSON.stringify(result, null, 2)
+        ? JSON.stringify({ ...result, comments: ctx.store.listComments(run.id) }, null, 2)
         : `${run.id}: ${result.status} (${result.comments.length} comment(s))${
             result.detail === null ? "" : `\n${result.detail}`
           }`,

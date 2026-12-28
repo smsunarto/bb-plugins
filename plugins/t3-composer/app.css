@@ -1610,3 +1610,36 @@
     transition-duration: 100ms;
   }
 }
+
+/* Where bb shows its own toasts, over the top of the conversation and never over a composer,
+   and under one that is showing. The Monokai theme names the conversation; without it the
+   stack centers on the window. A theme that keeps bb's toasts at the bottom only gets the
+   capped shift. Browsers without anchors keep the first `top` and `left`. */
+[data-sonner-toast][data-front="true"] > [data-content] {
+  anchor-name: --t3-bb-toast;
+}
+
+[data-t3-dispatch-toast-stack] {
+  --t3-toast-top: calc(
+    env(safe-area-inset-top, 0px) + var(--bb-app-chrome-row-height, 48px) + 16px
+  );
+  position-anchor: --bb-monokai-conversation;
+  top: var(--t3-toast-top);
+  top: clamp(
+    max(var(--t3-toast-top), calc(anchor(top, -16px) + 16px)),
+    calc(anchor(--t3-bb-toast bottom, 0px) + 8px),
+    calc(var(--t3-toast-top) + 160px)
+  );
+  left: 50%;
+  left: anchor(center, 50%);
+  width: min(384px, calc(100vw - 24px));
+  transform: translateX(-50%);
+}
+
+@media (max-width: 767px) {
+  [data-t3-dispatch-toast-stack] {
+    --t3-toast-top: calc(env(safe-area-inset-top, 0px) + 8px);
+    position-anchor: none;
+    left: 50%;
+  }
+}

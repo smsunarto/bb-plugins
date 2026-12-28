@@ -1,3 +1,4 @@
+import { pickByHand } from "../new-thread/pick-by-hand";
 import { applyPick, PopupPicksContext, type PopupPicks } from "../new-thread/saved-picks";
 import { useIsCompactViewport } from "@bb-plugins/ui/hooks/use-compact-viewport";
 import { useContext, useEffect, useEffectEvent, useRef, useState } from "react";
@@ -52,6 +53,10 @@ function intactKeywords(
 
 type Providers = readonly CatalogProvider[];
 
+/** The drafts the user's own edits left, until a scan reaches them. */
+const typed: string[] = [];
+export const noteTyped = (text: string) => void typed.push(text);
+
 /** How long after a failed read of the stars the first retry waits; each later one waits twice as long. */
 const STAR_RETRY_MS = 5_000;
 const STAR_RETRIES = 5;
@@ -62,7 +67,8 @@ const STAR_RETRIES = 5;
  * which are read when the composer mounts and kept current. A model, reasoning or permission
  * keyword is removed at once; a project or machine keyword stays in the draft until BB has
  * applied it, so a message sent before then names it rather than switching unseen. A word no
- * loaded list claims stays as typed. Only a newly opened popup, or a phone's New thread page,
+ * loaded list claims stays as typed, and so does a word in text that code put in the draft, such
+ * as a prompt link or a reopened prompt: only what `noteTyped` hears is typed. Only a newly opened popup, or a phone's New thread page,
  * waits briefly for missing lists.
  */
 export function useSettingKeywords() {
@@ -106,7 +112,7 @@ export function useSettingKeywords() {
     ...placeSources(currentPlaces(), picksPlace),
   }));
 
-  function trackEdits(previous: string) {
+  function trackEdits(previous: string, byHand: boolean) {
     const cuts = removal.current;
     removal.current = null;
     // Our own deletion may span several separate ranges. A single diff
@@ -122,6 +128,10 @@ export function useSettingKeywords() {
     for (const entry of waiting.current) {
       entry.at = entry.at && followEdit(entry.at, previous, text);
     }
+    if (!byHand && previous !== text) {
+      unresolved.current = [];
+      return [];
+    }
     // A cold popup can be the first composer mounted. Follow only new tokens
     // through edits, never reinterpret old drafts or act on a late reconnect.
     unresolved.current = intactKeywords(unresolved.current, previous, composer.draft);
@@ -131,9 +141,11 @@ export function useSettingKeywords() {
   const scan = useEffectEvent(() => {
     const previous = seen.current;
     seen.current = text;
+    const at = typed.lastIndexOf(text);
+    typed.splice(0, at + 1);
     // A draft the composer opens with was typed before it; its words are not decided again.
     if (previous === null || (previous === text && !unresolved.current.length)) return;
-    const finished = trackEdits(previous);
+    const finished = trackEdits(previous, at >= 0);
     const pending = unresolved.current;
     // A composer with no pickers (bb 0.52's Bulk reply, the "threads" scope) has nothing a
     // word could set, so every word stays as typed.
@@ -282,7 +294,13 @@ function applyRequest(
   request: KeywordRequest,
 ): Promise<{ applied: ComposerSelection | null; error: string | null }> {
   if ("error" in request) return Promise.resolve({ applied: null, error: request.error });
-  if ("machine" in request) return applyMachine(sdk, composer, current, request.machine, live);
+  if ("machine" in request) {
+    const { machine } = request;
+    // A preset applied meanwhile moved the project, so its environments are read then.
+    return pickByHand(composer, { machine: machine.id }, () =>
+      applyMachine(sdk, composer, composer.selection ?? current, machine, live),
+    );
+  }
   return applyPick(composer, popup, current, request.selection);
 }
 

@@ -6,7 +6,7 @@
  *
  *   .agents/skills/verify-bb-plugins/scripts/doctor.ts [--name <instance>] [--plugin <id>]...
  *
- * The instance defaults to BB_THREAD_ID, as test-instance.ts does. Each
+ * The shared instance must be reserved by this thread and checkout. Each
  * --plugin is a plugin under test: it must be enabled, running, loaded from the
  * instance's source copy, that copy must match the checkout, and its app build
  * must be newer than the copy (a failed sync copies source without reloading).
@@ -23,13 +23,14 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, relative, resolve, sep } from "node:path";
-import { unitName } from "../../../../scripts/test-instance";
+import { SHARED, assertReservation, unitName } from "../../../../scripts/test-instance";
 
 import { MONOKAI_THEME, TEST_UI_FONT, hostFontProblem } from "../../../../scripts/ui-font.ts";
 
 type State = {
   name: string;
   serverPort: number;
+  owner: string | null;
   expiresAt: string | null;
   version: string;
   checkout: string;
@@ -37,7 +38,7 @@ type State = {
 type Plugin = { id: string; enabled: boolean; status: string; rootDir: string; source: string };
 
 const argv = process.argv.slice(2);
-let name = process.env.BB_THREAD_ID ?? "";
+let name = SHARED;
 const targets: string[] = [];
 for (let i = 0; i < argv.length; i++) {
   if (argv[i] === "--name") name = argv[++i] ?? "";
@@ -48,8 +49,8 @@ for (let i = 0; i < argv.length; i++) {
     process.exit(2);
   }
 }
-if (!/^[\w-]+$/.test(name)) {
-  console.error("pass --name <instance> when BB_THREAD_ID is not set");
+if (name !== SHARED) {
+  console.error("use the shared BB test instance");
   process.exit(2);
 }
 
@@ -106,6 +107,12 @@ if (!existsSync(statePath) || !existsSync(wrapper)) {
 }
 const state = JSON.parse(readFileSync(statePath, "utf8")) as State;
 
+try {
+  assertReservation(state, process.env.BB_THREAD_ID ?? "", process.cwd(), "sync");
+} catch (error) {
+  fail(String(error), "check bun scripts/test-instance.ts status, then reserve with up");
+  process.exit(1);
+}
 const unit = unitName(name, root);
 const serves = run("systemctl", ["--user", "show", "-p", "ExecStart", "--value", unit]).stdout;
 if (run("systemctl", ["--user", "is-active", "--quiet", unit]).ok && serves.includes(data)) {
@@ -117,7 +124,7 @@ const answered = await fetch(url, { signal: AbortSignal.timeout(3000) }).then(
   (response) => response.ok,
   () => false,
 );
-if (answered) ok(`server answers at ${url} (stops ${state.expiresAt})`);
+if (answered) ok(`server answers at ${url} (reserved until ${state.expiresAt})`);
 else fail(`server at ${url} does not answer`, "bun scripts/test-instance.ts up");
 if (failed) process.exit(1);
 

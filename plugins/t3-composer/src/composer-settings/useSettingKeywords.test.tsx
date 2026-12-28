@@ -8,8 +8,9 @@
  * shape, so it stands in for that scope here; SDK 0.6.216 has no "threads" scope yet.
  */
 import { PopupPicksContext, savedPicks } from "../new-thread/saved-picks";
+import { waitFor } from "@testing-library/react";
 import { act } from "react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import type {
   ExperimentalComposerInput,
@@ -18,6 +19,7 @@ import type {
 } from "@get-bb/plugin-sdk/app";
 import { resetMachineDataForTest } from "../machine-picker/machine-data";
 import * as catalogStore from "../model-picker/catalog";
+import { noteTyped } from "./useSettingKeywords";
 import { resetStarredModelsForTest } from "../starred-models/useStarredModels";
 
 const picks = { following: false, applying: 0 };
@@ -40,7 +42,7 @@ const settle = () => act(async () => new Promise((resolve) => setTimeout(resolve
 async function mount(
   scope: PluginComposerScope,
   stars: () => unknown = () => ({ models: [] }),
-  { providers = PROVIDERS as object[], popup = scope.kind === "new-thread" } = {},
+  { providers = PROVIDERS as object[], popup = scope.kind === "new-thread", sdk = {} } = {},
 ) {
   const showError = vi.fn();
   const input: ExperimentalComposerInput = {
@@ -94,7 +96,7 @@ async function mount(
     {
       composer: { scope, text: "A draft" },
       composerRenderer: renderer,
-      sdk: { subscribe: () => () => {} },
+      sdk: { subscribe: () => () => {}, ...sdk },
       providers: { status: "ready", providers: providers as never },
       rpc: {
         starredModels: stars,
@@ -103,6 +105,12 @@ async function mount(
     },
   );
   return { slot, showError };
+}
+
+/** Typing, which the editor reports. Text set without that was put in by code. */
+function typeText(slot: Awaited<ReturnType<typeof mount>>["slot"], text: string) {
+  noteTyped(text);
+  return slot.setComposerText(text);
 }
 
 describe("setting keywords by composer", () => {
@@ -124,7 +132,7 @@ describe("setting keywords by composer", () => {
     try {
       expect(slot.composer.selection).toBeNull();
       await settle();
-      await slot.setComposerText("#high fix it");
+      await typeText(slot, "#high fix it");
       await settle();
       expect(slot.composer.draft.text).toBe("#high fix it");
       expect(slot.composer.selections).toEqual([]);
@@ -143,7 +151,7 @@ describe("setting keywords by composer", () => {
     });
     try {
       await settle();
-      await slot.setComposerText("#high fix it");
+      await typeText(slot, "#high fix it");
       await settle();
       expect(slot.composer.selections).toMatchObject([{ reasoningLevel: "high" }]);
       expect(slot.composer.draft.text).toBe("fix it");
@@ -167,10 +175,10 @@ it.each([false, true])(
     });
     const { slot } = await mount({ kind: "new-thread", projectId: "p1" }, () => delayed);
     try {
-      await slot.setComposerText("#opus ");
+      await typeText(slot, "#opus ");
       await settle();
       expect(slot.composer.selections).toEqual([]);
-      await slot.setComposerText(edited ? "#other draft" : "#opus draft");
+      await typeText(slot, edited ? "#other draft" : "#opus draft");
       await act(async () => finish());
       await settle();
       expect(slot.composer.draft.text).toBe(edited ? "#other draft" : "draft");
@@ -194,7 +202,7 @@ it.each(["#full #opus #high draft", "#full #opus draft", "#opus #high draft", "#
     });
     const { slot } = await mount({ kind: "new-thread", projectId: "p1" }, () => delayed);
     try {
-      await slot.setComposerText(text);
+      await typeText(slot, text);
       await settle();
       await act(async () => finish());
       await settle();
@@ -209,6 +217,148 @@ it.each(["#full #opus #high draft", "#full #opus draft", "#opus #high draft", "#
     }
   },
 );
+
+describe("a machine's short form", () => {
+  const host = (id: string, name: string, status = "connected") => ({
+    id,
+    name,
+    type: "persistent",
+    status,
+  });
+  const HOSTS = [
+    host("host_pmac", "Personal Mac"),
+    host("host_dmac", "Dev Mac"),
+    host("host_dpc", "Dev PC"),
+    host("host_omac", "Old Mac", "disconnected"),
+  ];
+  const requires = {
+    gitCheckout: false,
+    gitRemote: false,
+    projectCheckout: false,
+    projectless: false,
+  };
+  const worktree = {
+    id: "worktree",
+    displayName: "Worktree",
+    machineProviderId: null,
+    machineAvailability: {},
+    requires,
+  };
+  const sdkWith = (hosts: () => Promise<unknown>) => ({
+    projects: {
+      list: async () => [{ id: "proj_web", name: "alpha-web", kind: "standard" }],
+      get: async () => ({ kind: "standard", sources: [], gitRemoteUrl: null }),
+    },
+    hosts: { list: hosts },
+    environments: { listProviders: async () => [worktree] },
+  });
+  const NEW_THREAD: PluginComposerScope = { kind: "new-thread", projectId: "p1" };
+  const onMachine = (hostId: string) => ({
+    environment: { machine: { type: "existing", hostId } },
+  });
+  let listed: { mockRestore: () => void };
+
+  beforeEach(() => {
+    localStorage.clear();
+    sessionStorage.clear();
+    resetStarredModelsForTest();
+    catalogStore.forgetCatalogs();
+    resetMachineDataForTest();
+    listed = vi.spyOn(catalogStore, "useListedProviders").mockReturnValue(PROVIDERS as never);
+  });
+  afterEach(() => listed.mockRestore());
+
+  describe.each([
+    { name: "New thread page", popup: false },
+    { name: "New thread popup", popup: true },
+  ])("in the $name", ({ popup }) => {
+    it.each([
+      ["#pmac", "host_pmac"],
+      ["#dmac", "host_dmac"],
+      ["#DPC", "host_dpc"],
+    ])("%s picks its machine after the project typed before it", async (word, hostId) => {
+      const { slot, showError } = await mount(NEW_THREAD, undefined, {
+        popup,
+        sdk: sdkWith(async () => HOSTS),
+      });
+      try {
+        await settle();
+        await typeText(slot, `#web ${word} fix it`);
+        await waitFor(() => expect(slot.composer.draft.text).toBe("fix it"));
+        expect(slot.composer.selections).toMatchObject([
+          { projectId: "proj_web" },
+          onMachine(hostId),
+        ]);
+        expect(showError).not.toHaveBeenCalled();
+      } finally {
+        slot.lifecycle.unmount();
+      }
+    });
+
+    it("says an offline machine is offline, and keeps the word", async () => {
+      const { slot, showError } = await mount(NEW_THREAD, undefined, {
+        popup,
+        sdk: sdkWith(async () => HOSTS),
+      });
+      try {
+        await settle();
+        await typeText(slot, "#omac fix it");
+        await waitFor(() =>
+          expect(showError).toHaveBeenCalledExactlyOnceWith("Old Mac is offline."),
+        );
+        expect(slot.composer.selections).toEqual([]);
+        expect(slot.composer.draft.text).toBe("#omac fix it");
+      } finally {
+        slot.lifecycle.unmount();
+      }
+    });
+
+    it("typed before the machines load, waits in the popup and stays as text on the page", async () => {
+      let load!: () => void;
+      const hosts = new Promise((resolve) => {
+        load = () => resolve(HOSTS);
+      });
+      const { slot } = await mount(NEW_THREAD, undefined, { popup, sdk: sdkWith(() => hosts) });
+      try {
+        await settle();
+        await typeText(slot, "#web #dmac fix it");
+        await settle();
+        expect(slot.composer.selections).toEqual([]);
+        await act(async () => load());
+        await settle();
+        await waitFor(() =>
+          expect(slot.composer.draft.text).toBe(popup ? "fix it" : "#web #dmac fix it"),
+        );
+        expect(slot.composer.selections).toMatchObject(
+          popup ? [{ projectId: "proj_web" }, onMachine("host_dmac")] : [],
+        );
+      } finally {
+        slot.lifecycle.unmount();
+      }
+    });
+  });
+
+  it("cannot move an existing thread", async () => {
+    const { slot, showError } = await mount(
+      { kind: "thread", threadId: "t1", projectId: "p1", environmentId: null },
+      undefined,
+      { sdk: sdkWith(async () => HOSTS) },
+    );
+    try {
+      await settle();
+      await typeText(slot, "#dmac fix it");
+      await waitFor(() =>
+        expect(showError).toHaveBeenCalledExactlyOnceWith(
+          "Only a new thread can change its machine.",
+        ),
+      );
+      expect(slot.composer.selections).toEqual([]);
+      expect(slot.composer.draft.text).toBe("#dmac fix it");
+    } finally {
+      slot.lifecycle.unmount();
+    }
+  });
+});
 
 // workaround:t3-composer/codex-persistent-effort begin
 describe("#persistent, which bb's Codex provider does not declare", () => {
@@ -243,7 +393,7 @@ describe("#persistent, which bb's Codex provider does not declare", () => {
     });
     try {
       await settle();
-      await slot.setComposerText("#astra #Persistent fix it");
+      await typeText(slot, "#astra #Persistent fix it");
       await settle();
       expect(slot.composer.selections).toMatchObject([ASTRA, { reasoningLevel: "persistent" }]);
       expect(slot.composer.draft.text).toBe("fix it");
@@ -259,7 +409,7 @@ describe("#persistent, which bb's Codex provider does not declare", () => {
     const { slot } = await mount(THREAD, undefined, { providers });
     try {
       await settle();
-      await slot.setComposerText("#persistent fix it");
+      await typeText(slot, "#persistent fix it");
       await settle();
       expect(slot.composer.selections).toEqual([]);
       expect(slot.composer.draft.text).toBe("#persistent fix it");
