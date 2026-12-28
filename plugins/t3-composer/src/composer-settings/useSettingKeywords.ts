@@ -36,7 +36,11 @@ import {
 } from "./setting-keywords";
 
 type Removal = ReturnType<typeof cutKeywords>;
-type PendingKeyword = { match: KeywordMatch; until: number };
+/**
+ * A word waiting in the draft: undecided until a list that could claim it loads, or an effort
+ * (`held`) waiting for an undecided word before it, which may name the model it is meant for.
+ */
+type PendingKeyword = { match: KeywordMatch; until: number; held?: true };
 
 function intactKeywords(
   unresolved: PendingKeyword[],
@@ -44,13 +48,27 @@ function intactKeywords(
   draft: ComposerDraftSnapshot,
 ) {
   const now = Date.now();
-  return unresolved.flatMap(({ match, until }) => {
-    const at = until > now && followEdit(match, previous, draft.text);
-    return at && at.to < draft.text.length && standsAt(draft, at) ? [{ match: at, until }] : [];
+  return unresolved.flatMap((pending) => {
+    // A held effort outlasts the word it waits for, then applies without it.
+    const at =
+      (pending.held || pending.until > now) && followEdit(pending.match, previous, draft.text);
+    return at && at.to < draft.text.length && standsAt(draft, at)
+      ? [{ ...pending, match: at }]
+      : [];
   });
 }
 
 type Providers = readonly CatalogProvider[];
+
+/**
+ * Efforts a provider's models offer that its own `reasoningLevels` leave out. A model's levels
+ * are known only once its catalog is read, too late for a word typed in a new composer or right
+ * after the model's, so they are named here; BB still decides whether the model has the effort.
+ */
+const UNDECLARED_LEVELS: Partial<Record<string, readonly string[]>> = {
+  codex: ["persistent"],
+  nanocode: ["persistent"],
+};
 
 /** How long after a failed read of the stars the first retry waits; each later one waits twice as long. */
 const STAR_RETRY_MS = 5_000;
@@ -63,7 +81,8 @@ const STAR_RETRIES = 5;
  * keyword is removed at once; a project or machine keyword stays in the draft until BB has
  * applied it, so a message sent before then names it rather than switching unseen. A word no
  * loaded list claims stays as typed. Only a newly opened popup, or a phone's New thread page,
- * waits briefly for missing lists.
+ * waits briefly for missing lists; an effort typed after a waiting word waits with it, so
+ * `#astra #persistent ` sets the model first.
  */
 export function useSettingKeywords() {
   const composer = useComposerHandle();
@@ -94,6 +113,7 @@ export function useSettingKeywords() {
   const waitsForLists = popup !== null || compactPage;
   const { projects, hosts } = useCurrentPlaces(waitsForLists);
   const unresolved = useRef<PendingKeyword[]>([]);
+  const [heldUntil, setHeldUntil] = useState<number | null>(null);
 
   // Read when a batch starts applying, so it starts from what the batch before it applied.
   const currentSelection = useEffectEvent(() => composer.selection ?? null);
@@ -113,9 +133,9 @@ export function useSettingKeywords() {
     // would wrongly discard every unresolved word between the outer cuts.
     if (cuts && cuts.next.text === text) {
       for (const entry of waiting.current) if (entry.at) entry.at = cuts.move(entry.at);
-      unresolved.current = unresolved.current.map(({ match, until }) => ({
-        match: cuts.move(match),
-        until,
+      unresolved.current = unresolved.current.map((pending) => ({
+        ...pending,
+        match: cuts.move(pending.match),
       }));
       return [];
     }
@@ -143,15 +163,25 @@ export function useSettingKeywords() {
     const known = sources();
     const loading = waitsForLists && (!known.starredModels || !known.projects || !known.machines);
     unresolved.current = [];
-    const candidates = [
+    const candidates: PendingKeyword[] = [
       ...pending,
       ...finished.map((match) => ({ match, until: Date.now() + 5000 })),
     ];
     const decided = candidates.flatMap(({ match, until }) => {
       const request = keywordSelection(match.word, known);
-      if (!request && loading) unresolved.current.push({ match, until });
-      return request ? [{ match, request }] : [];
+      if (!request) {
+        if (loading) unresolved.current.push({ match, until });
+        return [];
+      }
+      const setsEffort = "selection" in request && request.selection.reasoningLevel !== undefined;
+      if (setsEffort && !known.starredModels && unresolved.current.length > 0) {
+        unresolved.current.push({ match, until, held: true });
+        return [];
+      }
+      return [{ match, request }];
     });
+    const held = unresolved.current.find((entry) => entry.held);
+    setHeldUntil(held?.until ?? null);
     if (decided.length === 0) return;
     // A project or machine word waits in the draft for its setting to land.
     removeKeywords(
@@ -184,6 +214,14 @@ export function useSettingKeywords() {
     // oxlint-disable-next-line react/exhaustive-effect-dependencies, react-hooks/exhaustive-deps -- scan reads the latest text and lists via useEffectEvent.
     [text, directoryStatus, directory, offered, stars.current, stars.models, projects, hosts],
   );
+
+  // No list arrived for the word a held effort waits on: scan again, which applies the effort.
+  useEffect(() => {
+    if (heldUntil === null) return;
+    // Past the wait, not on it: a timer may fire a moment early.
+    const timer = setTimeout(() => scan(), Math.max(0, heldUntil - Date.now()) + 50);
+    return () => clearTimeout(timer);
+  }, [heldUntil]);
 
   // Until the server's stars are read, no project or machine word can be decided, so a failed
   // first read is retried a few times, besides on focus and a reconnect.
@@ -314,7 +352,9 @@ function keywordSources(
   if (!directory) return {};
   const reasoningLevels = new Set(
     available(directory).flatMap((provider) =>
-      (provider.reasoningLevels ?? []).map((level) => level.id),
+      (provider.reasoningLevels ?? [])
+        .map((level) => level.id)
+        .concat(UNDECLARED_LEVELS[provider.id] ?? []),
     ),
   );
   if (!offered || !starred) return { reasoningLevels };
