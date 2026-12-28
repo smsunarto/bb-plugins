@@ -31,6 +31,8 @@ test("the picker advertises only enforced modes and gives each model real contro
   assert.equal(provider.models.scope, "host");
   assert.deepEqual(provider.capabilities.permissionModes, ["full"]);
   assert.equal(provider.capabilities.fork, "none");
+  const levels = provider.reasoningLevels?.map((level) => level.id);
+  assert.deepEqual(levels, [...provider.capabilities.reasoningLevels, "persistent"]);
   assert.equal(provider.maintenance.installation, true);
   const ctx = (id: string) => makePluginAgentConfigurationContext({ provider: { id } });
   const included = await harness.behavior.resolveAgentConfiguration(ctx("nanocode"));

@@ -1,6 +1,6 @@
 import { instructionFiles } from "@bb-plugins/instructions";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
-import { fallbackModels, installUrl, signIn, tiers } from "../shared/models.ts";
+import { effortLabels, fallbackModels, installUrl, signIn, tiers } from "../shared/models.ts";
 import { registerPool } from "./pool.ts";
 
 export default function nanocode(bb: BbPluginApi) {
@@ -29,6 +29,8 @@ export default function nanocode(bb: BbPluginApi) {
       fork: "none",
     },
     composerActions: [],
+    // The list above takes only bb's standard levels, which leave out Persistent.
+    reasoningLevels: Array.from(effortLabels, ([id, label]) => ({ id, label })),
     serviceTiers: tiers,
     models: { scope: "host", fallback: fallbackModels },
     deriveProviderOptions: ({ settings }) => ({ accountPool: settings.accountPool === true }),

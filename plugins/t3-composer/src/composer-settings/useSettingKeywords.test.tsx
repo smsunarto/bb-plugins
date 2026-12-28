@@ -37,7 +37,11 @@ const PROVIDERS = [
 
 const settle = () => act(async () => new Promise((resolve) => setTimeout(resolve, 50)));
 
-async function mount(scope: PluginComposerScope, stars: () => unknown = () => ({ models: [] })) {
+async function mount(
+  scope: PluginComposerScope,
+  stars: () => unknown = () => ({ models: [] }),
+  { providers = PROVIDERS as object[], popup = scope.kind === "new-thread" } = {},
+) {
   const showError = vi.fn();
   const input: ExperimentalComposerInput = {
     surface: "thread",
@@ -76,7 +80,7 @@ async function mount(scope: PluginComposerScope, stars: () => unknown = () => ({
   if (!composer) throw new Error("Composer replacement was not registered");
   const Renderer = composer.component;
   const slot = renderSlot(
-    scope.kind === "new-thread"
+    popup
       ? {
           ...composer,
           component: () => (
@@ -91,7 +95,7 @@ async function mount(scope: PluginComposerScope, stars: () => unknown = () => ({
       composer: { scope, text: "A draft" },
       composerRenderer: renderer,
       sdk: { subscribe: () => () => {} },
-      providers: { status: "ready", providers: PROVIDERS as never },
+      providers: { status: "ready", providers: providers as never },
       rpc: {
         starredModels: stars,
         changeStarredModels: () => ({ models: [] }),
@@ -205,3 +209,63 @@ it.each(["#full #opus #high draft", "#full #opus draft", "#opus #high draft", "#
     }
   },
 );
+
+// workaround:t3-composer/codex-persistent-effort begin
+describe("#persistent, which bb's Codex provider does not declare", () => {
+  const CODEX = { ...PROVIDERS[0], id: "codex", displayName: "Codex" };
+  const ASTRA = { providerId: "codex", model: "gpt-6.3-astra" };
+  const NEW_THREAD: PluginComposerScope = { kind: "new-thread", projectId: "p1" };
+  const THREAD: PluginComposerScope = {
+    kind: "thread",
+    threadId: "t1",
+    projectId: "p1",
+    environmentId: null,
+  };
+
+  beforeEach(() => {
+    localStorage.clear();
+    sessionStorage.clear();
+    resetStarredModelsForTest();
+    catalogStore.forgetCatalogs();
+    resetMachineDataForTest();
+  });
+
+  it.each([
+    { name: "a new thread", scope: NEW_THREAD, popup: false },
+    { name: "a thread", scope: THREAD, popup: false },
+    { name: "the New thread popup", scope: NEW_THREAD, popup: true },
+  ])("sets the effort after the model typed before it in $name", async ({ scope, popup }) => {
+    const providers = [...PROVIDERS, CODEX];
+    const listed = vi.spyOn(catalogStore, "useListedProviders").mockReturnValue(providers as never);
+    const { slot, showError } = await mount(scope, () => ({ models: [ASTRA] }), {
+      providers,
+      popup,
+    });
+    try {
+      await settle();
+      await slot.setComposerText("#astra #Persistent fix it");
+      await settle();
+      expect(slot.composer.selections).toMatchObject([ASTRA, { reasoningLevel: "persistent" }]);
+      expect(slot.composer.draft.text).toBe("fix it");
+      expect(showError).not.toHaveBeenCalled();
+    } finally {
+      slot.lifecycle.unmount();
+      listed.mockRestore();
+    }
+  });
+
+  it("stays as typed while Codex is unavailable", async () => {
+    const providers = [...PROVIDERS, { ...CODEX, available: false }];
+    const { slot } = await mount(THREAD, undefined, { providers });
+    try {
+      await settle();
+      await slot.setComposerText("#persistent fix it");
+      await settle();
+      expect(slot.composer.selections).toEqual([]);
+      expect(slot.composer.draft.text).toBe("#persistent fix it");
+    } finally {
+      slot.lifecycle.unmount();
+    }
+  });
+});
+// workaround:t3-composer/codex-persistent-effort end
