@@ -1,7 +1,7 @@
 import { CompactButton as Button } from "@bb-plugins/ui/button";
 import { Kbd } from "@bb-plugins/ui/kbd";
 import { Textarea } from "@bb-plugins/ui/textarea";
-import { defineRpcContract, type StandardSchemaV1 } from "@get-bb/plugin-sdk";
+import type { StandardSchemaV1 } from "@get-bb/plugin-sdk";
 import {
   experimental_useRpcQuery as useRead,
   experimental_useRpcMutation as useWrite,
@@ -30,7 +30,7 @@ function wire<T>(): StandardSchemaV1<T, T> {
 }
 const input = wire<{ captainId: string }>();
 const tags = ({ captainId }: { captainId: string }) => ["asks:" + captainId];
-const contract = defineRpcContract({
+const contract = {
   captains: {
     input: wire<Record<string, never>>(),
     output: wire<{ ids: string[] }>(),
@@ -40,7 +40,7 @@ const contract = defineRpcContract({
   crew: {
     input,
     output: wire<{ sessions?: TaskSession[] }>(),
-    tags: ({ captainId }) => ["crew:" + captainId],
+    tags: ({ captainId }: { captainId: string }) => ["crew:" + captainId],
   },
   shipReview: {
     input: wire<{ captainId: string; askId: string }>(),
@@ -55,7 +55,7 @@ const contract = defineRpcContract({
     input: wire<{ captainId: string; key: string }>(),
     output: wire<{ dismissedAt: number }>(),
   },
-});
+};
 const captain = { contract, pluginId: "captain" };
 const availability = ["Captain availability"];
 function useCaptains(client: QueryClient) {
