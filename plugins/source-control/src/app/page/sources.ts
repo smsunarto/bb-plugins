@@ -10,7 +10,7 @@ import {
   experimental_useRpcMutation as useRpcMutation,
   experimental_useRpcQuery as useRpcQuery,
 } from "@get-bb/plugin-sdk/app";
-import { useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { Problem } from "../../core/change.ts";
 import type { ChangeKey } from "../../core/ids.ts";
 import {
@@ -107,6 +107,7 @@ export function resetNavStores(): void {
   stoppedHosts.set(NO_HOSTS);
   filterChoice.set("all");
   searchChanges("");
+  listShown.set(false);
 }
 
 // ── Sources ────────────────────────────────────────────────────────────
@@ -174,7 +175,45 @@ export type ChangeSources = {
   refetchAccount(login: string): void;
 };
 
+/** Whether this window has shown the list yet: the navigation badge waits for it. */
+const listShown = store(false);
+
+const NOTHING = () => null;
+/**
+ * Keeps the list's rows current in this window while the page is closed, so
+ * opening it draws them at once and none move a moment later. Stored rows
+ * only: the server reads GitHub and the checkouts on its own schedule. For a
+ * component that is always on screen; returns what the badge counts from.
+ */
+export function useWarmList(): readonly ChangeRow[] {
+  const page = useRpcQuery({ contract: sourceControlContract, method: "pageSources", input: {} });
+  const shown = useSyncExternalStore(listShown.subscribe, listShown.get, listShown.get);
+  const logins = useMemo(() => page.data?.accounts.map(({ login }) => login) ?? [], [page.data]);
+  const hostIds = useMemo(() => page.data?.hosts.map(({ hostId }) => hostId) ?? [], [page.data]);
+  const inbox = useRpcKeyedQuery({
+    contract: sourceControlContract,
+    method: "inbox",
+    keys: logins,
+    enabled: logins.length > 0,
+  });
+  // Held, not drawn: a checkout that moves redraws nothing here.
+  useRpcKeyedQuery({
+    contract: sourceControlContract,
+    method: "hostChanges",
+    keys: hostIds,
+    enabled: hostIds.length > 0,
+    select: NOTHING,
+  });
+  return useMemo(
+    () => (shown ? Object.values(inbox.data ?? {}).flatMap((each) => each.read?.rows ?? []) : []),
+    [shown, inbox.data],
+  );
+}
+
 export function useChangeSources(): ChangeSources {
+  // Held open for the server, which reads more often while a list is on screen.
+  useRpcQuery({ contract: sourceControlContract, method: "reviewPageOpen", input: {} });
+  useEffect(() => listShown.set(true), []);
   const page = useRpcQuery({ contract: sourceControlContract, method: "pageSources", input: {} });
   const choice = useAccountChoice();
   const stopped = useStoppedHosts();

@@ -477,7 +477,8 @@ function createAccountProbes(deps: { serverExec: Exec; host: HostForge; now: () 
         const all = [...serverList];
         for (const placement of uniqueHosts(placements)) {
           const known = hosts.get(placement.hostId);
-          if (!fresh(known)) continue;
+          // Past its time too: a login since gone is refused by the read itself.
+          if (!known) continue;
           all.push(...toAccesses(placement.hostId, placement.hostName, known.accounts));
         }
         return mergeUnique(all);
@@ -894,7 +895,7 @@ export function createForgeSites(deps: { serverExec: Exec; host: HostForge; now:
       }),
     );
 
-  /** One account's inbox, on the site it is signed in on. */
+  /** One account's inbox, on the site it is signed in on, and until when its rate limit asks for a pause. */
   const inbox = (login: string, placements: readonly Placement[]) =>
     withinDeadline(
       Effect.gen(function* () {
@@ -910,7 +911,9 @@ export function createForgeSites(deps: { serverExec: Exec; host: HostForge; now:
         const answer = yield* reviewAt(access, { kind: "inbox" }).pipe(
           Effect.mapError((refused) => unavailable(refusedProblem(refused))),
         );
-        return answer.kind === "inbox" ? answer.entries : [];
+        return answer.kind === "inbox"
+          ? { entries: answer.entries, pausedUntil: answer.pausedUntil ?? null }
+          : { entries: [], pausedUntil: null };
       }),
     );
 

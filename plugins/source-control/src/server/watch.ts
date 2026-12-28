@@ -5,7 +5,6 @@
  * nobody watches.
  */
 import { Effect, Schedule } from "effect";
-import { WATCH_LEASE_MS } from "../contract/host.ts";
 import type { Placement } from "../core/change.ts";
 import type { ChangeKey } from "../core/ids.ts";
 import { boundedCache } from "./bounded-cache.ts";
@@ -29,57 +28,30 @@ export function createWatch(deps: {
   forge: ForgeReads;
   refresh: (threadId: string) => Effect.Effect<void>;
   keyOf: (threadId: string) => ChangeKey | null;
-  /** Whether the Review page is currently watching `hostId`'s list. */
+  /** Whether a Review page lists `hostId`'s checkouts now. */
   isHostWatched?: (hostId: string) => boolean;
   now: () => number;
   deadlineMs: number;
 }) {
   const { store, placements, local, forge } = deps;
   const watchers = new Map<string, number>();
-  const renewed = boundedCache<string, { attempted: number; confirmed: number; refused: number }>(
-    RENEWED_MAX,
-  );
+  /** When each checkout's lease renewal was last tried, by `checkoutId`. */
+  const renewed = boundedCache<string, number>(RENEWED_MAX);
   const watched = (threadId: string) => watchers.has(threadId);
-  /** Whether a watched thread currently holds a fresh host watch lease on `placement`. */
-  const hasActiveLease = (placement: Placement): boolean => {
-    const threads = store.threadsAt(placement.hostId, placement.path);
-    if (!threads.some(watched)) return false;
-    const id = checkoutId(placement);
-    const readAt = store.local(placement.hostId, placement.path).read?.at ?? 0;
-    const lease = renewed.get(id);
-    const latest = Math.max(readAt, lease?.confirmed ?? 0);
-    const age = deps.now() - latest;
-    return latest > (lease?.refused ?? 0) && age >= 0 && age < WATCH_LEASE_MS;
-  };
 
   /** Keep the host's watch on the checkout: a read renews it too. */
   const renewLease = (placement: Placement) =>
     Effect.suspend(() => {
       const id = checkoutId(placement);
       const readAt = store.local(placement.hostId, placement.path).read?.at ?? 0;
-      const previous = renewed.get(id);
       const attempted = deps.now();
-      const age = attempted - Math.max(readAt, previous?.attempted ?? 0);
+      const age = attempted - Math.max(readAt, renewed.get(id) ?? 0);
       if (age >= 0 && age < LEASE_RENEW_MS) return Effect.void;
-      // Throttle attempts across watchers. A rejected or timed-out call
-      // never extends the host's last confirmed lease.
-      const lease = {
-        attempted,
-        confirmed: previous?.confirmed ?? 0,
-        refused: previous?.refused ?? 0,
-      };
-      renewed.set(id, lease);
+      // Counted from the attempt, so watchers share one however it ends.
+      renewed.set(id, attempted);
       return hostCall(deps.deadlineMs, (options) =>
         deps.host.renewWatch(placement.hostId, placement.path, options),
-      ).pipe(
-        Effect.tap(({ watching }) =>
-          Effect.sync(() => {
-            if (watching) lease.confirmed = attempted;
-            else lease.refused = attempted;
-          }),
-        ),
-        Effect.ignore,
-      );
+      ).pipe(Effect.ignore);
     });
 
   /** Renew the lease and read GitHub when due, at once: a renewal that hangs holds up no pull request read. */
@@ -130,7 +102,6 @@ export function createWatch(deps: {
 
   return {
     watched,
-    hasActiveLease,
     /** While a surface watches a thread: read it now, then look at it every tick until interrupted. */
     watch: (threadId: string) =>
       Effect.acquireUseRelease(

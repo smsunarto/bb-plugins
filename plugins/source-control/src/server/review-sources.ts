@@ -1,7 +1,8 @@
 /**
- * The Changes nav's sources, each read on its own while watched: one inbox
- * per forge account, and one list per host from the placement table, never
- * a host listing. Checkouts are read three at a time across every host.
+ * The Changes nav's sources: one inbox per forge account, and one list per
+ * host from the placement table, never a host listing. What each read does
+ * and stores; `keep-fresh.ts` says when. Checkouts are read three at a time
+ * across every host.
  */
 import { Effect } from "effect";
 import type { Placement, Problem, WorkspaceValue } from "../core/change.ts";
@@ -26,12 +27,6 @@ import { checkoutId } from "./placement.ts";
 import type { Share } from "./shared.ts";
 import type { Store } from "./store.ts";
 
-/** An inbox is read once a minute while watched: the list's budget is 2.5 calls a minute. */
-export const INBOX_MS = 60_000;
-/** After GitHub refused an inbox read. */
-export const INBOX_BACKOFF_MS = 5 * 60_000;
-/** A watched host's checkouts are read again this often; its signals cover the time between. */
-export const HOST_LIST_MS = 60_000;
 /** How often the hosts with stored checkouts are checked against bb's machines. */
 export const HOST_PRUNE_MS = 5 * 60_000;
 
@@ -103,12 +98,6 @@ const MACHINE_ICON_MS = 10_000;
 /** How long bb's machine icons are kept before the list reads them again; a machine's kind and OS rarely change. */
 const MACHINE_ICON_TTL_MS = 5 * 60_000;
 
-/** How long to wait before an inbox is due again. */
-function inboxWait(rows: SourceRows, now: number): number {
-  const interval = rows.problem ? INBOX_BACKOFF_MS : INBOX_MS;
-  return rows.read ? Math.max(0, interval - (now - rows.read.at)) : 0;
-}
-
 export function createReviewSources(deps: {
   store: Store;
   sites: ForgeSites;
@@ -116,42 +105,59 @@ export function createReviewSources(deps: {
   share: Share;
   invalidate: (tags: readonly string[]) => void;
   now: () => number;
-  /** Whether a checkout currently has an active watch lease so signals keep it fresh. */
-  hasActiveLease?: (placement: Placement) => boolean;
   /** The ids of every machine bb has, connected or not. */
   knownHosts: Effect.Effect<readonly string[], unknown>;
   /** bb's icon for each machine it has (its kind and operating system), by id. */
   machineIcons: Effect.Effect<ReadonlyMap<string, string>, unknown>;
 }) {
   const { store } = deps;
-  /** Hosts currently watched by an open Review page, ref-counted. */
-  const watchedHosts = new Map<string, number>();
   /** Accounts whose inbox was asked for, so a header can find a pull request in one. */
   const logins = new Set<string>();
 
-  /** Read one account's inbox now, keeping its last rows on failure. */
-  const readInboxNow = (login: string) =>
+  /**
+   * Read one account's inbox now, keeping its last rows on failure. `offline`
+   * names the account's host while bb has it disconnected: that is recorded
+   * and nothing is asked. `entries` is null when there was no answer; `gone`
+   * are the Changes listed before and no longer.
+   */
+  const readInbox = (login: string, offline: string | null) =>
     deps.share(
       `inbox:${login}`,
       Effect.gen(function* () {
+        logins.add(login);
+        const before = store.inbox(login).read;
+        const put = (next: SourceRows) => {
+          if (store.setInbox(login, next)) deps.invalidate([accountTag(login)]);
+        };
+        const refused = (problem: Problem) => {
+          put({ read: before, problem });
+          return { entries: null, gone: [], problem, pausedUntil: null };
+        };
+        if (offline !== null) return refused({ kind: "host-offline", host: offline });
         const answer = yield* deps.sites.inbox(login, store.checkouts()).pipe(Effect.result);
-        const next: SourceRows =
-          answer._tag === "Success"
-            ? { read: { rows: answer.success.map(inboxRow), at: deps.now() }, problem: null }
-            : { read: store.inbox(login).read, problem: answer.failure.problem };
-        if (store.setInbox(login, next)) deps.invalidate([accountTag(login)]);
+        if (answer._tag === "Failure") return refused(answer.failure.problem);
+        const { entries, pausedUntil } = answer.success;
+        const rows = entries.map(inboxRow);
+        put({ read: { rows, at: deps.now() }, problem: null });
+        const listed = new Set(rows.map((row) => row.key));
+        const gone = (before?.rows ?? []).flatMap((row) => (listed.has(row.key) ? [] : [row.key]));
+        return { entries, gone, problem: null, pausedUntil };
       }),
     );
 
-  /** While someone watches the inbox: read it when due, once a minute, or every five after a refusal. */
-  const watchInbox = (login: string) =>
-    Effect.gen(function* () {
-      logins.add(login);
-      while (true) {
-        if (inboxWait(store.inbox(login), deps.now()) === 0) yield* readInboxNow(login);
-        yield* Effect.sleep(Math.max(1_000, inboxWait(store.inbox(login), deps.now())));
-      }
-    });
+  /** Ask which accounts are signed in where it was not asked lately, and tell the page when that moved. */
+  const probe = (checkouts: readonly Placement[]) =>
+    deps.share(
+      "probe-hosts",
+      deps.sites.probeSites(checkouts).pipe(
+        Effect.tap((changed) =>
+          Effect.sync(() => {
+            if (changed) deps.invalidate([PAGE_SOURCES_TAG]);
+          }),
+        ),
+        Effect.asVoid,
+      ),
+    );
 
   /** Forgets a machine bb removed, so it is no longer listed or asked. */
   const forgetHost = (hostId: string) => {
@@ -242,42 +248,6 @@ export function createReviewSources(deps: {
     }),
   );
 
-  const shouldSkipWatchPoll = (placement: Placement): boolean => {
-    if (!deps.hasActiveLease?.(placement)) return false;
-    const facet = store.local(placement.hostId, placement.path);
-    if (!facet.read || facet.problem !== null) return false;
-    return deps.now() - facet.read.at < HOST_LIST_MS;
-  };
-
-  /** While someone watches a host's list: read its checkouts now, then once a minute, each holding one of the shared permits. */
-  const watchHost = (hostId: string) =>
-    Effect.acquireUseRelease(
-      Effect.sync(() => watchedHosts.set(hostId, (watchedHosts.get(hostId) ?? 0) + 1)),
-      () =>
-        Effect.gen(function* () {
-          while (true) {
-            // A permit per checkout, not per host: a slow checkout holds one for at most its
-            // deadline, and the other hosts' reads go between this host's. A checkout that
-            // stays slow is read on its back-off; one with an active lease and fresh read is skipped.
-            yield* Effect.forEach(
-              checkoutsOn(store, hostId),
-              (each) =>
-                shouldSkipWatchPoll(each)
-                  ? Effect.void
-                  : deps.local.withCheckoutPermit(deps.local.readWhenDue(each)),
-              { discard: true },
-            );
-            yield* Effect.sleep(HOST_LIST_MS);
-          }
-        }),
-      () =>
-        Effect.sync(() => {
-          const left = (watchedHosts.get(hostId) ?? 1) - 1;
-          if (left > 0) watchedHosts.set(hostId, left);
-          else watchedHosts.delete(hostId);
-        }),
-    );
-
   return {
     /**
      * The hosts the placement table has checkouts on, and the currently cached
@@ -288,19 +258,7 @@ export function createReviewSources(deps: {
       Effect.gen(function* () {
         const checkouts = store.checkouts();
         const accounts = deps.sites.cachedAccounts(checkouts);
-        yield* Effect.forkDetach(
-          deps.share(
-            "probe-hosts",
-            deps.sites.probeSites(checkouts).pipe(
-              Effect.tap((changed) =>
-                Effect.sync(() => {
-                  if (changed) deps.invalidate([PAGE_SOURCES_TAG]);
-                }),
-              ),
-              Effect.asVoid,
-            ),
-          ),
-        );
+        yield* Effect.forkDetach(probe(checkouts));
         if (deps.now() - pruneAttemptAt >= HOST_PRUNE_MS)
           yield* Effect.forkDetach(pruneRemovedHosts);
         const names = new Map<string, string>();
@@ -314,7 +272,10 @@ export function createReviewSources(deps: {
       for (const login of keys) logins.add(login);
       return Object.fromEntries(keys.map((login) => [login, store.inbox(login)]));
     },
-    watchInbox,
+    readInbox,
+    probe,
+    /** The accounts known to be signed in, and where. */
+    accounts: () => deps.sites.cachedAccounts(store.checkouts()),
     /**
      * The hosts the placement table has checkouts on, without asking any of
      * them, at once. Each carries bb's icon for it once bb has said: the icons
@@ -337,8 +298,6 @@ export function createReviewSources(deps: {
           ),
         { concurrency: "unbounded" },
       ).pipe(Effect.map((entries): Record<string, HostRows> => Object.fromEntries(entries))),
-    watchHost,
-    isHostWatched: (hostId: string) => watchedHosts.has(hostId),
     /**
      * The list's Retry: read the host's checkouts that have a problem now, back-off
      * or not, as many at once as there are shared permits, so one slow checkout

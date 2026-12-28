@@ -280,6 +280,16 @@ function activation(bb: BbPluginApi) {
     );
 }
 
+/** An open list only shortens the background reader's waits: its rows are kept fresh either way. */
+function watchPageOpen(bb: BbPluginApi, runtime: Runtime, review: Changes["review"]) {
+  bb.rpc.experimental_whileWatched("reviewPageOpen", (_read, signal) =>
+    runtime.run(review.watchPage, signal).then(
+      () => undefined,
+      () => undefined,
+    ),
+  );
+}
+
 function registerRpc(
   bb: BbPluginApi,
   runtime: Runtime,
@@ -324,6 +334,7 @@ function registerRpc(
       vcsAction: ({ threadId, action, expected }) =>
         runtime.run(changes.act(threadId, action, expected)),
       checksForChange: ({ keys }) => changes.checks(keys),
+      reviewPageOpen: () => ({ ok: true as const }),
       pageSources: (_input, context) =>
         runtime.run(changes.review.pageSources(), context.experimental_signal),
       inbox: ({ keys }) => changes.review.inbox(keys),
@@ -357,7 +368,7 @@ function registerRpc(
       () => undefined,
     );
   });
-  // The review page: each source and the open Change are read only while a page watches them.
+  // The review page: the open Change is read only while a page watches it.
   const watchWith =
     <K extends string>(watch: (key: K) => Effect.Effect<unknown, unknown>) =>
     (read: { key?: string } | object, signal: AbortSignal) => {
@@ -367,8 +378,7 @@ function registerRpc(
         () => undefined,
       );
     };
-  bb.rpc.experimental_whileWatched("inbox", watchWith(changes.review.watchInbox));
-  bb.rpc.experimental_whileWatched("hostChanges", watchWith(changes.review.watchHost));
+  watchPageOpen(bb, runtime, changes.review);
   bb.rpc.experimental_whileWatched("changeDetail", watchWith(changes.review.watchChange));
   bb.rpc.experimental_whileWatched("workAtCheckout", watchWith(changes.checkoutWork.watch));
   // Items read from the store only; a watcher brings any behind the Change's head up to it.
@@ -516,14 +526,21 @@ function listen(
     // A thread that stops working hears what its watched pull requests did meanwhile.
     moved.threadSettled(threadId, reply);
   };
+  // The Changes list hears of a turn's work at its end. A hidden run is not the reader's work,
+  // and placing it would list its checkout.
+  const checkoutMayHaveMoved = (thread: { id: string; visibility: string }) => {
+    if (thread.visibility !== "hidden") runtime.fork(changes.review.turnEnded(thread.id));
+  };
   // The idle event carries the closing reply, so no thread's events are listed to find it.
-  bb.events.on("thread.idle", ({ thread, lastAssistantText }) =>
-    turnEnded(thread.id, false, lastAssistantText ?? null),
-  );
+  bb.events.on("thread.idle", ({ thread, lastAssistantText }) => {
+    turnEnded(thread.id, false, lastAssistantText ?? null);
+    checkoutMayHaveMoved(thread);
+  });
   // A failed turn wrote no closing reply: there is no landed directive to look for.
-  bb.events.on("thread.failed", ({ thread, error }) =>
-    turnEnded(thread.id, true, null, error ?? null),
-  );
+  bb.events.on("thread.failed", ({ thread, error }) => {
+    turnEnded(thread.id, true, null, error ?? null);
+    checkoutMayHaveMoved(thread);
+  });
   // An agent a batch went to: "fixing" while it runs, gone once archived.
   bb.events.on("thread.active", ({ thread }) =>
     changes.review.batches.threadStatus(thread.id, "running"),
@@ -678,6 +695,11 @@ function guideSettings(bb: BbPluginApi) {
   };
 }
 
+/** The Changes list's one background reader: starts once the plugin is active, stops with it. */
+function registerKeepFresh(bb: BbPluginApi, runtime: Runtime, changes: Changes) {
+  bb.background.service("keep-fresh", { start: runtime.service(changes.review.keepFresh) });
+}
+
 function registerReconcileService(bb: BbPluginApi, guides: Guides, changes: Changes) {
   // Once active: waiting guide runs start, and running guides/batches a restart left are reconciled.
   bb.background.service("guides", {
@@ -799,6 +821,7 @@ export function createSourceControl(deps: SourceControlDeps) {
       checkoutOf: (key) => localMatch(store, key)?.placement ?? null,
     });
     registerReconcileService(bb, guides, changes);
+    registerKeepFresh(bb, runtime, changes);
     const ask = createAsk({
       bb,
       store,

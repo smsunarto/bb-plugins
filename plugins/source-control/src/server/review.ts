@@ -3,8 +3,9 @@
  * sources (review-sources), the selected Change's header and rail
  * (review-change), and its files, patches and commits at one revision
  * (review-revision). Everything is keyed by ChangeKey, so a pull request
- * with no checkout anywhere opens the same way as one with three; nothing is
- * read once the page is hidden.
+ * with no checkout anywhere opens the same way as one with three. The
+ * sources are kept fresh whether or not the page is open (keep-fresh); an
+ * open Change is read only while it is.
  */
 import { changeTag, guideTag, hostTag, type ChangeKey } from "../core/ids.ts";
 import {
@@ -19,10 +20,12 @@ import { createBatches } from "./batches.ts";
 import type { BeginForgeRead } from "./forge-read.ts";
 import type { ForgeHost, ForgeSites } from "./forge-sites.ts";
 import type { HostCalls } from "./host-calls.ts";
+import { createKeepFresh } from "./keep-fresh.ts";
 import type { LocalReads } from "./local-read.ts";
 import { createReviewChange, localMatch } from "./review-change.ts";
 import type { PathChanges } from "./path-changes.ts";
 import { createPrImages } from "./pr-images.ts";
+import { createReadAhead } from "./read-ahead.ts";
 import { createReviewItems } from "./review-items.ts";
 import { createRevisionReads } from "./review-revision.ts";
 import { checkoutsOn, createReviewSources, rowsOf } from "./review-sources.ts";
@@ -53,8 +56,10 @@ export function createReview(deps: {
   threadForgeHost: (threadId: string) => Effect.Effect<ForgeHost | null>;
   /** Branches named by their checkout's path, from a card's Open review. */
   paths: PathChanges;
-  /** Whether a checkout currently has an active watch lease so signals keep it fresh. */
-  hasActiveLease?: (placement: Placement) => boolean;
+  /** Whether a surface watches a thread on the checkout, so its reads must keep the host watching. */
+  checkoutWatched: (placement: Placement) => boolean;
+  /** Place a thread bb has not placed yet. */
+  placeThread: (threadId: string) => Effect.Effect<unknown, unknown>;
 }) {
   // A machine still being created is listed too, so only removed machines are missing.
   const hosts = Effect.tryPromise((signal) =>
@@ -70,6 +75,38 @@ export function createReview(deps: {
   const change = createReviewChange({
     ...deps,
     inboxRow: sources.inboxRow,
+  });
+  const readAhead = createReadAhead({
+    store: deps.store,
+    now: deps.now,
+    due: change.forgeDue,
+    readForge: change.readForge,
+  });
+  const fresh = createKeepFresh({
+    store: deps.store,
+    now: deps.now,
+    accounts: sources.accounts,
+    connected: deps.local.connected,
+    probe: sources.probe,
+    prune: sources.pruneRemovedHosts,
+    readInbox: (login, offline) =>
+      sources
+        .readInbox(login, offline)
+        .pipe(
+          Effect.tap(({ entries, gone, pausedUntil }) =>
+            entries && pausedUntil === null ? readAhead(login, entries, gone) : Effect.void,
+          ),
+        ),
+    readCheckout: (placement) =>
+      deps.local.withCheckoutPermit(
+        Effect.suspend(() =>
+          deps.local.readWhenDue(placement, {
+            // With nobody looking, a watch would be armed only to lapse before the next read.
+            unwatched: !fresh.pageOpen() && !deps.checkoutWatched(placement),
+          }),
+        ),
+      ),
+    place: deps.placeThread,
   });
   let stackSummaryApi: ReturnType<typeof createStackSummary> | null = null;
   const revision = createRevisionReads({
@@ -173,12 +210,15 @@ export function createReview(deps: {
     batches,
     pageSources: sources.pageSources,
     inbox: sources.inbox,
-    watchInbox: sources.watchInbox,
+    /** Keeps every source fresh, page or no page: the plugin's one background reader. */
+    keepFresh: fresh.run,
+    watchPage: fresh.watchPage,
+    turnEnded: fresh.turnEnded,
     hostChanges: sources.hostChanges,
     retryHost: sources.retryHost,
     checkoutHosts: sources.checkoutHosts,
-    watchHost: sources.watchHost,
-    isHostWatched: sources.isHostWatched,
+    /** Whether a Review page is open, so any host's change signals bring a read. */
+    isHostWatched: fresh.pageOpen,
     forgetHost: sources.forgetHost,
     detail: change.detail,
     stackSummary: stackSummaryApi.summary,

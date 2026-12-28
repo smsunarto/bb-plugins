@@ -832,6 +832,13 @@ async function start(
   return { bb, harness, read, checkout, hostCalls, invalidations, restart };
 }
 
+/** Opens the Changes list, with the plugin's background reader running; returns what closes it. */
+const openList = (harness: Harness) => {
+  const service = harness.behavior.runService("keep-fresh");
+  const close = harness.behavior.experimental_watchRpc("reviewPageOpen", { input: {} });
+  return { close, stop: () => (close(), service.controller.abort()) };
+};
+
 const routeTarget = {
   hostId: "host-a",
   path: "/Users/scott/bb-plugins",
@@ -1229,7 +1236,7 @@ describe("a slow host", () => {
     const placed = harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
     await vi.advanceTimersByTimeAsync(100);
     await placed;
-    const list = harness.behavior.experimental_watchRpc("hostChanges", { key: "host-a" });
+    const list = openList(harness);
     await vi.advanceTimersByTimeAsync(1_000);
     expect((await checkout("thread-a")).local.read).not.toBeNull();
     world.hosts["host-a"]!.hungPaths = [HOME];
@@ -1252,7 +1259,7 @@ describe("a slow host", () => {
     const recovered = hostCalls("workspace").length;
     await vi.advanceTimersByTimeAsync(3 * 60_000);
     expect(hostCalls("workspace").length - recovered).toBeGreaterThanOrEqual(2);
-    list();
+    list.stop();
   });
 
   test("one checkout timing out leaves the host's other checkout current; only a disconnect is offline", async () => {
@@ -1393,7 +1400,7 @@ describe("a slow host", () => {
     const placed = harness.behavior.callRpc("refreshThread", { threadId: "thread-a" });
     await vi.advanceTimersByTimeAsync(100);
     await placed;
-    const list = harness.behavior.experimental_watchRpc("hostChanges", { key: "host-a" });
+    const list = openList(harness);
     await vi.advanceTimersByTimeAsync(1_000);
     world.hosts["host-a"]!.hungPaths = [HOME];
     await vi.advanceTimersByTimeAsync(60_000);
@@ -1407,7 +1414,7 @@ describe("a slow host", () => {
     // Still the first back-off: the list reads it again within two minutes, not eight.
     await vi.advanceTimersByTimeAsync(2 * 60_000);
     expect(hostCalls("workspace").length).toBeGreaterThan(afterRetries);
-    list();
+    list.stop();
   });
 });
 
@@ -2825,7 +2832,7 @@ describe("review page", () => {
     return world;
   }
 
-  test("opening the page calls only the placement table's hosts, three at a time, and nothing once hidden", async () => {
+  test("opening the page calls only the placement table's hosts, three at a time, and less often once hidden", async () => {
     vi.useFakeTimers();
     const world = sixHosts();
     const { harness, hostCalls } = await start(world);
@@ -2842,35 +2849,35 @@ describe("review page", () => {
 
     world.maxInFlight = 0;
     const before = hostCalls("workspace").length;
-    const stops = sources.hosts.map((host) =>
-      harness.behavior.experimental_watchRpc("hostChanges", { key: host.hostId }),
-    );
-    await vi.advanceTimersByTimeAsync(10_000);
+    const list = openList(harness);
+    // A minute from opening: opening alone moves no row.
+    await vi.advanceTimersByTimeAsync(59_000);
+    expect(hostCalls("workspace").length).toBe(before);
+    await vi.advanceTimersByTimeAsync(15_000);
     const opened = hostCalls("workspace").slice(before);
     expect(new Set(opened.map((call) => call.hostId))).toEqual(
       new Set(["h1", "h2", "h3", "h4", "h5"]),
     );
     expect(world.maxInFlight).toBe(3);
 
-    for (const stop of stops) stop();
+    list.close();
     await vi.advanceTimersByTimeAsync(2_000);
-    const hidden = hostCalls().length;
-    await vi.advanceTimersByTimeAsync(5 * 60_000);
-    expect(hostCalls().length).toBe(hidden);
+    const hidden = hostCalls("workspace").length;
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    // Five checkouts, once every five minutes each.
+    expect(hostCalls("workspace").length - hidden).toBe(10);
+    list.stop();
     expect(hostCalls().some((call) => call.hostId === "h6")).toBe(false);
   });
 
-  test("an account's inbox is read once a minute while watched, and never while not", async () => {
+  test("an account's inbox is read once a minute with the page open, and every other minute without", async () => {
     vi.useFakeTimers();
     const world = twoHosts();
     world.inbox = { mine: [], asked: [INBOX_PR] };
     const { harness } = await start(world);
-    await vi.advanceTimersByTimeAsync(5 * 60_000);
-    expect(world.inboxReads ?? []).toEqual([]);
-
-    const stop = harness.behavior.experimental_watchRpc("inbox", { key: "smsunarto" });
+    const list = openList(harness);
     await vi.advanceTimersByTimeAsync(10 * 60_000 + 1_000);
-    stop();
+    list.close();
     const reads = world.inboxReads!.length;
     expect(reads).toBeGreaterThanOrEqual(10);
     expect(reads).toBeLessThanOrEqual(12);
@@ -2886,8 +2893,9 @@ describe("review page", () => {
         line: "Review requested",
       }),
     ]);
-    await vi.advanceTimersByTimeAsync(5 * 60_000);
-    expect(world.inboxReads!.length).toBe(reads);
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(world.inboxReads!.length - reads).toBe(5);
+    list.stop();
   });
 
   test("a server with no gh login reads the inbox, a pull request and its files through a host that has the account", async () => {
@@ -2921,9 +2929,10 @@ describe("review page", () => {
     await vi.advanceTimersByTimeAsync(100);
     expect(await accounts()).toEqual([{ login: "smsunarto", active: true }]);
 
-    const stop = harness.behavior.experimental_watchRpc("inbox", { key: "smsunarto" });
+    // No page needs to be open. It reads #77 ahead too, as its review is asked for.
+    const { controller } = harness.behavior.runService("keep-fresh");
     await vi.advanceTimersByTimeAsync(1_000);
-    stop();
+    controller.abort();
     const inbox = (await harness.behavior.callRpc("inbox", { keys: ["smsunarto"] })) as Record<
       string,
       { read: { rows: { key: string }[] } | null; problem: unknown }
