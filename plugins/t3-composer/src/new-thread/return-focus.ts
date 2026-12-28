@@ -28,3 +28,18 @@ export function trackReturnFocus() {
     stop: () => window.removeEventListener("focusin", moved),
   };
 }
+
+/** Keeps a send key that is still held down from repeating into whatever focus goes back to. */
+export function ignoreHeldKey() {
+  function repeated(event: KeyboardEvent) {
+    if (!event.repeat) return stop();
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  }
+  function stop() {
+    window.removeEventListener("keydown", repeated, true);
+    window.removeEventListener("keyup", stop, true);
+  }
+  window.addEventListener("keydown", repeated, true);
+  window.addEventListener("keyup", stop, true);
+}

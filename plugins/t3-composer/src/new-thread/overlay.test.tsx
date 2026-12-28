@@ -74,6 +74,7 @@ const TestHandle = createContext<{
   selection: ComposerSelection;
   isEmpty: boolean;
   draft: ComposerDraftSnapshot;
+  focus: () => void;
   replace: (next: ComposerDraftReplacement) => void;
   setSelection: (change: ComposerSelection) => Promise<ComposerSelection>;
 } | null>(null);
@@ -214,6 +215,7 @@ function TestComposer(props: NewThreadComposerProps) {
           : apply,
         isEmpty: !text,
         draft: { text, ...added },
+        focus: () => {},
         replace: (next: ComposerDraftReplacement) => {
           setText(next.text);
           setAdded({ mentions: next.mentions, attachments: next.attachments ?? added.attachments });
@@ -499,6 +501,24 @@ it("returns to the half-written message when a button press opened the popup", a
   await screen.findByText("Thread started");
 });
 
+it("does not repeat a held Enter into the half-written message", async () => {
+  const reply = halfWrittenReply();
+  const keydown = vi.fn();
+  reply.addEventListener("keydown", keydown);
+  const open = await mount();
+  await open();
+  fireEvent.click(await screen.findByText("proj_a"));
+  await write("Held");
+  mutate.mockResolvedValueOnce({ threadId: "thr_new" });
+  fireEvent.click(screen.getByText("Send"));
+  expect(fireEvent.keyDown(reply, { key: "Enter", repeat: true })).toBe(false);
+  expect(keydown).not.toHaveBeenCalled();
+  fireEvent.keyUp(reply, { key: "Enter" });
+  fireEvent.keyDown(reply, { key: "Enter" });
+  expect(keydown).toHaveBeenCalledOnce();
+  await screen.findByText("Thread started");
+});
+
 it("reopens each of two failed sends with everything typed, from another page", async () => {
   const open = await mount();
   await open();
@@ -567,6 +587,24 @@ it("keeps the popup open for a second send and gives a failed one back beside th
   fireEvent.click(screen.getByLabelText("Close"));
   await open();
   expect(await screen.findByDisplayValue("Background")).toBeTruthy();
+});
+
+it("reopens a failed send that another composer drew", async () => {
+  const open = await mount();
+  Renderer = () => null;
+  await open();
+  fireEvent.click(await screen.findByText("proj_a"));
+  await write("Another composer");
+  mutate.mockRejectedValueOnce(new Error("Machine offline"));
+  fireEvent.click(screen.getByText("Send"));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  fireEvent.click(await screen.findByText("Reopen"));
+  const restored = await screen.findByDisplayValue("Another composer");
+  expect(restored.dataset.model).toBe("codex/chosen");
+  fireEvent.click(screen.getByLabelText("Close"));
+  await open();
+  expect(await screen.findByDisplayValue("Another composer")).toBeTruthy();
+  expect(screen.queryByRole("alert")).toBeNull();
 });
 
 it("offers a dismissed failure at the next open and keeps the draft typed since", async () => {

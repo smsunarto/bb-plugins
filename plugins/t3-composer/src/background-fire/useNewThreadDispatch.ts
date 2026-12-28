@@ -16,8 +16,9 @@ import { pushDispatchToast } from "./toast-store";
 
 /** What a send that did not start any thread had in it. */
 export interface FailedSend {
+  /** Null when another composer drew the popup: bb then puts the prompt back under its key. */
   prompt: ComposerDraftSnapshot | null;
-  selection: ComposerSelection | null;
+  selection: ComposerSelection;
   targets: readonly FanoutModelTarget[];
   error: string;
 }
@@ -64,7 +65,15 @@ export function useNewThreadDispatch({
     const background = backgroundArmedRef.current;
     backgroundArmedRef.current = false;
     const prompt = draft.latest;
-    const selection = composer?.current?.selection ?? null;
+    const selection = composer?.current?.selection ?? {
+      projectId: request.projectId,
+      environment: request.environment,
+      providerId: request.providerId,
+      model: request.model,
+      reasoningLevel: request.reasoningLevel,
+      permissionMode: request.permissionMode,
+      serviceTier: request.serviceTier,
+    };
     const targets = getFanoutTargets(draft.key);
 
     async function launch() {
@@ -95,13 +104,17 @@ export function useNewThreadDispatch({
         throw new Error(summary.errorSummary ?? "Could not start threads.");
       reportBatchResultToast(summary, { background });
     }
-    void launch().catch((cause: unknown) => {
+    const settled = launch().catch((cause: unknown) => {
       const message = cause instanceof Error ? cause.message.trim() : "";
       onFailed({ prompt, selection, targets, error: message || "Could not start the thread." });
+      if (!prompt) throw cause;
     });
 
-    // Return at once, so BB keeps the draft cleared and the popup free for the next prompt.
-    if (!background) return onSent();
+    if (!background) {
+      onSent();
+      // Otherwise return at once: BB keeps its copy cleared, since `onFailed` has the prompt.
+      return prompt ? undefined : settled;
+    }
     setError(null);
     requestAnimationFrame(() => {
       editorRef.current?.focus({ preventScroll: true });

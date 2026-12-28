@@ -1,7 +1,7 @@
-import { PopupSelection } from "./overlay";
+import { PopupComposer, PopupSelection } from "./overlay";
 import { PopupPicksContext, type PopupPicks } from "./saved-picks";
 import { usePresetPicker } from "./preset-picker";
-import { type RefObject, useEffect, useId, useMemo } from "react";
+import { type RefObject, useContext, useEffect, useId, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   experimental_NewThreadComposer as Composer,
@@ -64,6 +64,12 @@ export default function Popup({
     onSent,
     onFailed,
   });
+  // Putting a prompt back leaves the caret at its start.
+  const composer = useContext(PopupComposer);
+  const [restored] = useState(draft.restore !== null && !sheet);
+  useEffect(() => {
+    if (restored) composer?.current?.focus();
+  }, [restored, composer]);
   const picks = useMemo<PopupPicks>(() => ({ following, applying: 0 }), [following]);
   const { track, picker } = usePresetPicker(closing, picks);
   const reduced = usePrefersReducedMotion();

@@ -69,15 +69,20 @@ function presentToast(toast: DispatchToast): ToastPresentation {
   }
 }
 
+/** One line under the heading that says which thread or prompt the toast is about. */
+function Subject({ children }: { children: string }) {
+  return (
+    <p title={children} className="min-h-4 truncate text-xs text-muted-foreground">
+      {children}
+    </p>
+  );
+}
+
 /** The new thread's name, which bb replaces once it has written a better one. */
 function ThreadName({ threadId }: { threadId: string }) {
   const { thread } = useThread(threadId);
   const name = useThreadTitleDisplayText(thread ? threadDisplayTitle(thread) : "");
-  return (
-    <p title={name} className="min-h-4 truncate text-xs text-muted-foreground">
-      {name}
-    </p>
-  );
+  return <Subject>{name}</Subject>;
 }
 
 function BatchToastBody({
@@ -156,6 +161,17 @@ function ToastCard({
           <div className="flex min-w-0 flex-1 flex-col">
             <span className="truncate text-sm font-medium">{presentation.heading}</span>
             {toast.kind === "single-success" ? <ThreadName threadId={toast.threadId} /> : null}
+            {toast.kind === "error" ? (
+              <>
+                {toast.prompt ? <Subject>{toast.prompt}</Subject> : null}
+                <p
+                  title={toast.message}
+                  className="line-clamp-4 text-xs leading-snug text-destructive [overflow-wrap:anywhere]"
+                >
+                  {toast.message}
+                </p>
+              </>
+            ) : null}
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-1">
@@ -185,15 +201,6 @@ function ToastCard({
           </Button>
         </div>
       </div>
-
-      {toast.kind === "error" ? (
-        <p
-          title={toast.message}
-          className="line-clamp-4 pl-6 text-xs leading-snug text-destructive [overflow-wrap:anywhere]"
-        >
-          {toast.message}
-        </p>
-      ) : null}
 
       {toast.kind === "batch-result" ? (
         <BatchToastBody toast={toast} onOpenThread={onOpenThread} />

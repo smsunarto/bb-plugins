@@ -1,5 +1,5 @@
 import { newDraft, type PopupDraft } from "./popup-draft";
-import { trackReturnFocus } from "./return-focus";
+import { ignoreHeldKey, trackReturnFocus } from "./return-focus";
 import { savedPicks } from "./saved-picks";
 import {
   COMPACT_VIEWPORT_QUERY,
@@ -178,10 +178,11 @@ export function NewThreadOverlay() {
   function putAway() {
     const open = current.current;
     if (!open) return;
-    if (composer.current && !composer.current.isEmpty) {
-      open.draft.selection = composer.current.selection;
-      unsent.current.push(open.draft);
-    } else clearFanoutTargets(open.draft.key);
+    if (composer.current?.isEmpty) return clearFanoutTargets(open.draft.key);
+    // Another composer reports nothing here, but bb still keeps its prompt under the key.
+    open.draft.selection = composer.current?.selection ?? null;
+    open.draft.error = null;
+    unsent.current.push(open.draft);
   }
   function close() {
     setRequest(null);
@@ -189,13 +190,16 @@ export function NewThreadOverlay() {
   }
   // The send settles after its popup closed, and perhaps after another opened.
   function keepFailed(popup: OpenPopup, { prompt, selection, targets, error }: FailedSend) {
-    const failed = newDraft({ selection, restore: prompt, error });
+    const failed = prompt
+      ? newDraft({ selection, restore: prompt, error })
+      : Object.assign(popup.draft, { selection, error });
     setFanoutTargets(failed.key, targets);
     // Behind any draft the user has moved on to.
     unsent.current.unshift(failed);
     failed.toastId = pushDispatchToast({
       kind: "error",
       message: error,
+      prompt: prompt?.text.trim().split("\n")[0] || prompt?.attachments[0]?.name,
       reopen() {
         const button = document.activeElement;
         const opener = current.current?.opener ?? returnFocus.current?.find(button) ?? null;
@@ -247,6 +251,7 @@ export function NewThreadOverlay() {
               }}
               onSent={() => {
                 clearFanoutTargets(draft.key);
+                ignoreHeldKey();
                 close();
               }}
               onFailed={(send) => keepFailed(request, send)}

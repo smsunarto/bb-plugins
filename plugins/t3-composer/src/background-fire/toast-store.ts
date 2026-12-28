@@ -31,6 +31,8 @@ export type DispatchToast =
       id: string;
       kind: "error";
       message: string;
+      /** Starts the prompt that was not sent, to tell two failures apart. */
+      prompt?: string;
       /** Opens the prompt that was not sent. The toast then stays until it is used or dismissed. */
       reopen?: () => void;
     };
