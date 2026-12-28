@@ -271,6 +271,91 @@ describe("keywordSelection with projects and machines", () => {
   });
 });
 
+describe("keywordSelection with a machine's short form", () => {
+  const personalMac = { id: "host_pmac", name: "Personal Mac", connected: true };
+  const devMac = { id: "host_dmac", name: "Dev Mac", connected: true };
+  const devPc = { id: "host_dpc", name: "Dev PC", connected: true };
+  const loaded: KeywordSources = {
+    ...sources,
+    projects: [{ id: "proj_web", name: "alpha-web" }],
+    machines: [personalMac, devMac, devPc],
+    placementEditable: true,
+  };
+  const withMachines = (...names: string[]): KeywordSources => ({
+    ...loaded,
+    machines: names.map((name) => ({ id: `host_${name}`, name, connected: true })),
+  });
+  const machineNamed = (word: string, from: KeywordSources) => {
+    const request = keywordSelection(word, from);
+    return request && "machine" in request ? request.machine.name : request;
+  };
+
+  it.each([
+    ["pmac", personalMac],
+    ["dmac", devMac],
+    ["dpc", devPc],
+    ["DMac", devMac],
+    ["DPC", devPc],
+  ])("picks the machine #%s is short for", (word, machine) => {
+    expect(keywordSelection(word, loaded)).toEqual({ machine, place: true });
+  });
+
+  it("refuses an offline machine, and any machine outside a new thread", () => {
+    expect(
+      keywordSelection("dmac", { ...loaded, machines: [{ ...devMac, connected: false }] }),
+    ).toEqual({ error: "Dev Mac is offline.", place: true });
+    expect(keywordSelection("dmac", { ...loaded, placementEditable: false })).toEqual({
+      error: "Only a new thread can change its machine.",
+      place: true,
+    });
+  });
+
+  it("leaves the word as text until every list has loaded", () => {
+    for (const list of ["reasoningLevels", "starredModels", "projects", "machines"] as const) {
+      expect(keywordSelection("dmac", { ...loaded, [list]: undefined })).toBeNull();
+    }
+  });
+
+  it("gives way to every other meaning of the word", () => {
+    // Short forms `full`, `high`, `opus` and `web`, each already taken.
+    const taken = withMachines("F Ull", "H Igh", "O Pus", "W Eb");
+    expect(keywordSelection("full", taken)).toEqual({ selection: { permissionMode: "full" } });
+    expect(keywordSelection("high", taken)).toEqual({ selection: { reasoningLevel: "high" } });
+    expect(keywordSelection("opus", taken)).toEqual({
+      selection: { providerId: "claude-code", model: "claude-opus-5-5" },
+    });
+    expect(keywordSelection("web", taken)).toEqual({
+      selection: { projectId: "proj_web" },
+      place: true,
+    });
+    expect(machineNamed("dmac", withMachines("Dev Mac", "dmac"))).toBe("dmac");
+    expect(machineNamed("dmac", withMachines("Dev Mac", "Old dmac"))).toBe("Old dmac");
+    // Whole words stay ambiguous as they were.
+    expect(keywordSelection("mac", loaded)).toEqual({
+      error: "#mac matches more than one machine: Personal Mac, Dev Mac.",
+      place: true,
+    });
+  });
+
+  it("refuses a short form two machines share", () => {
+    expect(keywordSelection("dpc", withMachines("Dev PC", "Desk PC"))).toEqual({
+      error: "#dpc matches more than one machine: Dev PC, Desk PC.",
+      place: true,
+    });
+  });
+
+  it("gives a one-word name none, and reads other names by their words", () => {
+    expect(keywordSelection("sstudio", withMachines("Studio"))).toBeNull();
+    expect(machineNamed("dpc", withMachines("dev-pc"))).toBe("dev-pc");
+    expect(keywordSelection("ss", withMachines("Scott's"))).toBeNull();
+    expect(machineNamed("smac", withMachines("Scott’s Mac"))).toBe("Scott’s Mac");
+    expect(machineNamed("mm2", withMachines("Mac mini 2"))).toBe("Mac mini 2");
+    expect(machineNamed("éпк", withMachines("Équipe ПК"))).toBe("Équipe ПК");
+    // A short form with no letter is a number, never a setting.
+    expect(keywordSelection("12", withMachines("1 2"))).toBeNull();
+  });
+});
+
 describe("keywordSelection while lists load", () => {
   const sol = { id: "proj_sol", name: "sol" };
   const devPc = { id: "host_pc", name: "dev-pc", connected: true };

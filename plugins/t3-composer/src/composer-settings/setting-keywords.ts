@@ -5,8 +5,9 @@ import type {
   ComposerSelection,
 } from "@get-bb/plugin-sdk/app";
 
-// Typing an exact setting keyword such as `#opus`, `#high`, `#full`, `#bb-plugins` or `#dev-pc`
-// and then a space sets that picker and removes the keyword. Other `#` words stay as typed.
+// Typing an exact setting keyword such as `#opus`, `#high`, `#full`, `#bb-plugins`, `#dev-pc`
+// or its short form `#dpc` and then a space sets that picker and removes the keyword. Other `#`
+// words stay as typed.
 
 type PermissionMode = NonNullable<ComposerSelection["permissionMode"]>;
 
@@ -117,6 +118,16 @@ function placesNamed<Place extends KeywordPlace>(word: string, places: readonly 
   return exact.length > 0 ? exact : places.filter((place) => words(place.name).includes(word));
 }
 
+/**
+ * The short form of a machine's name: the first letter of each word but the last, then the whole
+ * last word, as `dpc` is for `Dev PC`. A name of one word has none; `Scott's` is one word.
+ */
+function shortForm(name: string) {
+  const parts = words(name.replace(/['’]/g, ""));
+  const last = parts.pop();
+  return parts.length > 0 ? parts.map((part) => [...part][0]).join("") + last : null;
+}
+
 /** At most three names, so an error stays one short line. */
 function someNames(places: readonly KeywordPlace[]) {
   const names = places.slice(0, 3).map((place) => place.name);
@@ -155,7 +166,8 @@ function placeRequest(
  * when the others are all built on one of them; that one is set. A word is decided only once
  * every list that comes before its match has loaded, so a list still loading never lets a
  * later kind claim a word an earlier one would have, and a project or machine name never
- * changes what an existing keyword does.
+ * changes what an existing keyword does. A machine's short form counts only for a word that
+ * nothing else claims.
  */
 export function keywordSelection(word: string, sources: KeywordSources): KeywordRequest | null {
   const keyword = word.toLowerCase();
@@ -174,10 +186,14 @@ export function keywordSelection(word: string, sources: KeywordSources): Keyword
     return { selection: { providerId: model.providerId, model: model.model } };
   }
   if (!sources.projects || !sources.machines) return null;
+  const projects = placesNamed(keyword, sources.projects);
+  const machines = placesNamed(keyword, sources.machines);
   return placeRequest(
     word,
-    placesNamed(keyword, sources.projects),
-    placesNamed(keyword, sources.machines),
+    projects,
+    projects.length + machines.length > 0
+      ? machines
+      : sources.machines.filter((machine) => shortForm(machine.name) === keyword),
     sources.placementEditable ?? false,
   );
 }
