@@ -219,7 +219,7 @@ test("with nothing to say the header adds no button on the page, and keeps the w
   expect(beside.experimental_panelCalls).toEqual([]);
 });
 
-test("the header reads state, number, title; without a pull request it starts with the title", async () => {
+test("the header reads state, number, title; without a pull request it starts with the title and the state follows below", async () => {
   const slot = page((key) => detailOf(key));
   const title = await slot.findByTestId("sc-review-title");
   const state = slot.getByTestId("sc-review-state");
@@ -234,6 +234,9 @@ test("the header reads state, number, title; without a pull request it starts wi
   const local = page((key) => detailOf(key, { pr: null }));
   const branch = await local.findByTestId("sc-review-title");
   expect(branch.parentElement!.textContent).toBe("scott/forge-host");
+  expect(branch.compareDocumentPosition(local.getByTestId("sc-review-state"))).toBe(
+    Node.DOCUMENT_POSITION_FOLLOWING,
+  );
   // The branch is the title: pressing it copies it, and it is not named a second time.
   expect(local.getAllByTestId("sc-copy-branch")).toHaveLength(1);
   expect(branch.contains(local.getByTestId("sc-copy-branch"))).toBe(true);

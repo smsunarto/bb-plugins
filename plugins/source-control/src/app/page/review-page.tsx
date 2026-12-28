@@ -347,22 +347,26 @@ function Header({
   const draft = useStateActions(detail);
   const titleIsBranch = row.title === row.branch;
   const signals = <ReviewSignals detail={detail} fold={fold} phone={phone} />;
+  // It stands before the number and title; with no pull request the title starts the line.
+  const state = (
+    <PullRequestStateMenu
+      label={detail.status.label}
+      icon={<StateIcon state={row.state} size={11} />}
+      isDraft={row.state === "draft"}
+      pending={draft.pending}
+      onToggle={draft.toggle}
+      onClose={draft.close}
+      testId="sc-review-state"
+      triggerClassName="pointer-coarse:min-h-11"
+    />
+  );
   return (
     <header
       data-testid={phone ? "sc-phone-header" : "sc-review-header"}
       className={cx("flex min-w-0 shrink-0 flex-col", PAD, phone ? "py-1" : "gap-1.5 pt-3 pb-2")}
     >
       <div className="flex min-w-0 items-center gap-2">
-        <PullRequestStateMenu
-          label={detail.status.label}
-          icon={<StateIcon state={row.state} size={11} />}
-          isDraft={row.state === "draft"}
-          pending={draft.pending}
-          onToggle={draft.toggle}
-          onClose={draft.close}
-          testId="sc-review-state"
-          triggerClassName="pointer-coarse:min-h-11"
-        />
+        {row.number === null ? null : state}
         <div
           className={cx(
             "flex min-w-0 flex-1 items-center gap-1.5",
@@ -405,6 +409,7 @@ function Header({
         )}
       </div>
       <div className="flex min-w-0 items-center gap-2 text-xs leading-4 text-muted-foreground">
+        {row.number === null ? state : null}
         {phone ? (
           <>
             {titleIsBranch ? null : (

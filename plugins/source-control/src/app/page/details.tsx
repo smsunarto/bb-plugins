@@ -72,7 +72,7 @@ function signalsOf({ row, ship }: Ready): Signal[] {
         label: chip.id === "conflicted" ? "Conflicted in its checkout" : chip.label,
         tone: chip.tone === "warning" ? "warning" : "error",
       });
-  // What the checkout holds that the remote lacks. Without a pull request the state beside the
+  // What the checkout holds that the remote lacks. Without a pull request the state under the
   // title already says Unpushed.
   for (const { id, detail } of ship)
     if (id === "committed" || (id === "pushed" && row.number !== null))
