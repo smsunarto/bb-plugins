@@ -13,6 +13,10 @@ import {
 } from "@get-bb/plugin-sdk/app";
 import { QueryClientProvider } from "@tanstack/react-query";
 import {
+  // workaround:kitchen-sink/mcp-connections-closed begin
+  lazy,
+  Suspense,
+  // workaround:kitchen-sink/mcp-connections-closed end
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -44,6 +48,16 @@ import { ScriptDialog, type ScriptDraft } from "./script-dialog.tsx";
 import { DevServersCardRows } from "../worktree-lifecycle/dev-servers-row.tsx";
 
 type CardProps = ExperimentalThreadContextCardProps;
+
+// workaround:kitchen-sink/mcp-connections-closed begin
+/** Its own chunk; one that fails to load leaves out the notice, not these rows. */
+const McpNoticeSource = lazy<(props: { threadId: string }) => ReactNode>(() =>
+  import("../mcp-connections/notice-source.tsx").then(
+    (module) => ({ default: module.McpNoticeSource }),
+    () => ({ default: () => null }),
+  ),
+);
+// workaround:kitchen-sink/mcp-connections-closed end
 
 /** bb's thread context card rows for the thread's machine and the project's scripts. */
 export function WorkspaceRows(props: CardProps) {
@@ -290,6 +304,11 @@ function Workspace({ threadId, projectId }: CardProps) {
         />
       )}
       <ShareThreadRow thread={thread} />
+      {/* workaround:kitchen-sink/mcp-connections-closed begin */}
+      <Suspense fallback={null}>
+        <McpNoticeSource threadId={threadId} />
+      </Suspense>
+      {/* workaround:kitchen-sink/mcp-connections-closed end */}
     </>
   );
 }

@@ -16,6 +16,7 @@ Kitchen Sink adds two rows to bb's thread context card, the card at a thread pan
 - `ks-script-limit` refuses a 21st script with `A project keeps at most 20 scripts.`
 - `ks-scripts-failed` shows `Scripts unavailable` with a `Retry` trailing label when the list cannot load.
 - `ks-scripts-shared` shares one script list across every thread and client of a project.
+- `ks-mcp-closed` keeps bb's **MCP connections** section of the same card closed until someone opens it, with a chevron and a notice such as `Needs sign-in` or `2 need attention` in the closed heading. It presses bb's own heading button, so bb saves the state in `threadContextCard.collapsedSections`. The Info tab's copy is not touched.
 - `ks-scripts-rpc` lists and edits the same list from the CLI through the discoverable `projectScripts` and `saveProjectScript` RPC methods, which the `/project-scripts` skill drives.
 
 ## How to get to it (user POV)
@@ -93,6 +94,7 @@ Preconditions:
 
   Each call prints the whole list after the edit. An upsert with an existing `id` replaces that script in place. Delete with `{"projectId":"<ks-project-id>","edit":{"kind":"delete","scriptId":"verify-rpc"}}`. On a thread with a checkout, a reload then shows `Run Verify rpc`. <!-- unverified: the RPC-side upsert was checked by read-back only -->
 
+- **MCP connections closed.** Connect stand-in servers with `"$TB" mcp-gateway add <url> --name <name>` (it needs the `mcpGateway` experiment; a URL nothing listens on gives `Can't reach`). Save the section open with `"$TB" settings ui set threadContextCard.collapsedSections '[]'`, then load a thread: the heading has `aria-expanded="false"`, `[data-ks-mcp-fold="notice"]` holds the notice, and its `title` names each failing connection. Open it, then switch threads, reload, and unpin and pin the card: it is closed each time. Log `aria-expanded` in a `requestAnimationFrame` loop to prove no frame drew it open. Remove the connections with `"$TB" mcp-gateway remove <name>`.
 - **Limit.** Upsert 20 scripts with distinct ids through the RPC, then upsert a 21st id. The call exits 1 with `handler_error: HTTP 500: A project keeps at most 20 scripts.`; `projectScripts` still lists 20, and an upsert of an existing id still succeeds at the limit. In the dialog (**Project scripts → Add project script**, any name and command, **Save**) the same refusal shows a `Could not save the script` toast reading `A project keeps at most 20 scripts.`, and the dialog stays open; choose **Cancel**.
 - **Failure state.** `Scripts unavailable` needs the list read to fail, which has no disposable trigger. Treat it as unreachable unless the server is made to reject the call, and say so.
 - **Proof.** Capture the card before and after each change with `agent-browser --session "$RUN" screenshot "$EV/ks-card-<state>.png"` and `agent-browser --session "$RUN" snapshot -c -s '[data-thread-context-card]' > "$EV/ks-card-<state>.snapshot.txt"`.

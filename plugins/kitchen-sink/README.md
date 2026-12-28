@@ -17,6 +17,8 @@
 
 Kitchen Sink adds machine and checkout details, terminal access, and saved project scripts to BB's thread context card. Scripts can be added, edited, and run from the card. The card needs BB 0.48.1 or later with the `threadContextCard` experiment on; without it, these rows do not show.
 
+It also keeps bb's MCP connections section of that card closed until you open it. The closed heading says when a connection needs a sign-in or can't be reached.
+
 Its composer skills are `/project-scripts`, `/subthread`, and `/test-remotely`.
 
 ## Thread motion

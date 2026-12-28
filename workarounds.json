@@ -253,6 +253,23 @@
         "cd plugins/source-control && bun run typecheck && bunx vitest run src/app/composer-strip.test.tsx"
       ],
       "verify": "In banner layout (thread column under about 1072px wide), show bb's pull request Merge and Source Control's Ship it together: they sit side by side at the strip's right edge with no gap between them beyond bb's own inset."
+    },
+    {
+      "id": "kitchen-sink/mcp-connections-closed",
+      "defect": "bb's thread context card folds the MCP connections section by its heading, but a section starts open, an opened one stays open in every thread, and the closed heading has no chevron and does not say that a connection needs a sign-in or can't be reached. Kitchen Sink presses bb's own heading button when the section arrives open, and marks the heading for its chevron and notice.",
+      "verifiedOn": "0.52.0",
+      "files": [
+        "plugins/kitchen-sink/src/app/mcp-connections/fold.ts",
+        "plugins/kitchen-sink/src/app/mcp-connections/notice-source.tsx",
+        "plugins/kitchen-sink/test/mcp-connections.test.tsx",
+        "scripts/fixtures/bb-0.52-thread-context-card/card-open.html"
+      ],
+      "probe": {
+        "needed": "^(?=[\\s\\S]*\\\"data-thread-context-card\\\":``,hidden:)(?=[\\s\\S]*\\\"data-thread-context-card-section\\\":``)(?=[\\s\\S]*\\\"data-bb-plugin-root\\\":``,\\\"data-bb-plugin\\\":)[\\s\\S]*\\(`h3`,\\{className:\\w+,children:\\(0,\\w+\\.jsxs\\)\\(`button`,\\{type:`button`,\\\"aria-expanded\\\":!(\\w+)\\.collapsed,\\\"aria-controls\\\":\\w+,onClick:\\(\\)=>\\1\\.setCollapsed\\(!\\1\\.collapsed\\)",
+        "fixed": null
+      },
+      "afterRemoval": ["cd plugins/kitchen-sink && bun run typecheck && bun run test"],
+      "verify": "Remove it once bb itself starts this section closed in every thread and its closed heading shows a failing connection. To check whether it still works, connect several MCP servers, one of them unreachable, and open a thread in a wide pane: MCP connections is one line with its count, a chevron and the notice. Open it, switch threads, reload, and unpin and pin the card: it is closed each time and never drawn open first. After removing the workaround, delete its lines from Kitchen Sink's README and the kitchen-sink-thread-details feature file, and run `bb settings ui reset threadContextCard.collapsedSections`, or bb keeps the section closed as last saved. The switches and Manage work while it is open. If the notice is missing, compare the access.thread and connections.test RPC methods in notice-source.tsx with bb's MCP Gateway plugin (bb main has renamed them to accessThread and connectionsTest). If the heading no longer matches, recapture scripts/fixtures/bb-0.52-thread-context-card and update fold.ts and the probe."
     }
   ]
 }
