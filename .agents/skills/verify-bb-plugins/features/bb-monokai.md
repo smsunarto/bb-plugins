@@ -30,6 +30,7 @@ Each line names the state it needs: none, project, thread, diff, terminal, edito
 - `monokai-panel-tab-haptics` plays a selection haptic as the pager's active tab changes. (unreachable: bb's mobile app only)
 - `monokai-plugin-page-inset` runs phone plugin pages under the home indicator. (narrow; not registered by the current build, see Gotchas)
 - `monokai-archive-toast` restyles archive confirmations as a single-row `Thread archived` card with Undo and a trailing dismiss. (thread, consumed)
+- `monokai-toast-row` puts a toast's title, one action and dismiss on one row when it has no description, such as `Snoozed until…` with Undo. (thread)
 - `monokai-shell-layout` reshapes bb's shell beyond colour: the inset page and sidebar motion, scroll-edge fades, the phone drawer's depth, drawer-style menus on a phone, toast layout, and agent markdown and code blocks. <!-- unverified: added from a source audit, not driven -->
 
 ## How to get to it (user POV)
@@ -136,7 +137,7 @@ Preconditions:
 - Judge the clear's picker per painted frame, not per mutation. A MutationObserver sees the options a moment before the tag lands in the plugin's next animation frame, which is still before paint.
 - `Clear selected project` exists only in the New thread footer while a project is selected, and only after the control finishes loading (`aria-busy` cleared).
 - New thread autofocuses the composer. Press `Escape` before keyboard steps, and type into the new tab's search only after clicking its combobox, or the keys go elsewhere.
-- The archive toast's visible title comes from a CSS pseudo-element, so `wait --text "Archived"` does not match. Wait on `[data-monokai-archive-toast]` with `wait --fn` and probe before the toast times out. Other toasts are never tagged.
+- The archive toast's visible title comes from a CSS pseudo-element, so `wait --text "Archived"` does not match. Wait on `[data-monokai-archive-toast]` with `wait --fn` and probe before the toast times out. No other toast gets this tag.
 - Settings pages replace the left sidebar with settings navigation. Open threads from Home.
 - The new tab's `Review` action may start a review run; this was not tested. Do not press it while driving the launcher.
 - Run the archive bullet last. It archives its fixture thread, and `"$TB" project delete` removes both fixture threads.

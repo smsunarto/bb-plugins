@@ -3,7 +3,6 @@ import { mountNewThreadLayout } from "./app/new-thread-layout.ts";
 
 import "./app/diff-header.css";
 import "./app/project-control.css";
-import { mountArchiveToast } from "./app/archive-toast.ts";
 import { mountHairlineDensity } from "./app/hairline-density.ts";
 import { mountBbDomStyles } from "./app/bb-dom-styles.ts";
 import { mountPanelNewTab } from "./app/panel-new-tab.ts";
@@ -17,12 +16,13 @@ import { mountPluginPageMarker } from "./app/plugin-page-marker.ts";
 
 import { mountTerminalAppearance } from "./app/terminal-appearance.ts";
 import { mountTimelineTrace } from "./app/timeline-trace.ts";
+import { mountToastTags } from "./app/toast-tags.ts";
 import { UiFontBridge } from "./app/ui-font-bridge.ts";
 import { HomeMarker } from "./app/home-marker.ts";
 import { ThreadMarker } from "./app/thread-marker.ts";
 
 export default definePluginApp((app) => {
-  app.contentScripts.register({ id: "archive-toast", mount: mountArchiveToast });
+  app.contentScripts.register({ id: "toast-tags", mount: mountToastTags });
   app.contentScripts.register({ id: "hairline-density", mount: mountHairlineDensity });
   app.contentScripts.register({ id: "bb-dom-styles", mount: mountBbDomStyles });
   app.contentScripts.register({ id: "timeline-trace", mount: mountTimelineTrace });

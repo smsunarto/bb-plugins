@@ -17,7 +17,7 @@ T3 Composer replaces bb's prompt box on Home and in threads with a ChatGPT-style
 - `t3-model-shortcuts` handles bb's `modelPicker.cycleModel`, `cycleProvider`, and `cycleReasoning` keybindings (forward and backward) inside the composer.
 - `t3-permission` opens a `Permission mode` menu titled `How should <provider> actions be approved?` with `Accept Edits`, `Approve for me`, and `Full Access`. A mode above the machine limit is disabled with `Above the selected machine's permission limit. Change it in Settings → Machines.`
 - `t3-permission-kept` keeps a mode picked on a thread but not yet sent across thread switches in the same page. This is bb workaround `t3-composer/thread-permission-reset`.
-- `t3-keywords` handles `#full`, `#auto` or `#approve`, `#edits`, a reasoning level such as `#high`, or a starred model's word, followed by a space. It sets that picker and removes the keyword. An ambiguous model shows `#<word> matches more than one starred model.`
+- `t3-keywords` handles `#full`, `#auto` or `#approve`, `#edits`, a reasoning level such as `#high`, `#persistent` (GPT-6.3-Astra only), or a starred model's word, followed by a space. It sets that picker and removes the keyword. An ambiguous model shows `#<word> matches more than one starred model.`
 - `t3-slash-menu` lists commands and skills under `/`. Enter or a click on a bb built-in command inserts it and sends at once. Tab inserts without sending.
 - `t3-mention-menu` lists `@` mentions, including an `Attachments` group for attached non-image files, with `Searching mentions…`, `Failed to load suggestions`, and `Type to search mentions` states.
 - `t3-inline-prompts` makes a user-tier skill whose SKILL.md frontmatter has `inline: true` insert, when picked from `/`, a Zap pill whose body is sent with the message.
@@ -100,6 +100,8 @@ Preconditions:
 - **Keywords (`t3-keywords`).** Record the permission and effort pills, then focus `$ED`.
   - Type `keyboard type "#edits "`. The keyword leaves the draft, and the permission pill reads `Accept Edits`.
   - Repeat with `#auto ` for `Approve for me`, `#full ` for `Full Access`, and a recorded effort level such as `#low ` for `Effort: Low`.
+  - On GPT-6.3-Astra, `#persistent ` gives `Effort: Persistent`. On a model without it, a toast reads `This model does not support that effort.` and the pill shows the level bb applied.
+  - Check Persistent on the pill only, and never send a message at it: the turn can run for a very long time.
   - For a model keyword, first star a model (see Favorites), then type one word of its id followed by a space. With only Sonnet 5.5 starred, `#sonnet ` switched the pill to `Sonnet 5.5` and left the draft empty. Unstar the model afterwards.
   - A keyword that names nothing, such as `#foo `, stays in the text.
   - Clear the draft, then restore the recorded mode, effort, and model through the pills.

@@ -19,6 +19,7 @@ GTD Sidebar replaces bb's thread list with an inbox: threads sit on shelves by w
 - `gtd-settled-shelf` expands the folded `Settled` shelf to the last 24 hours of archives, project groups folded, each row with `Un-settle`.
 - `gtd-settle-undo` restores a settled thread from the toast's `Undo`: `Thread archived` for an instant settle, bb's `Archived <title>` otherwise.
 - `gtd-settle-advance` opens the next row in the same shelf when the open thread is settled.
+- `gtd-auto-settle` settles a family you have read and left idle for **Auto-settle idle threads (days)**, and keeps it while any thread in it is unread, failed, pinned, snoozed, working, opted out, asks you something or shows a Source Control card or pull request link in its last reply (landed cards under a 🚀 title aside), or has an open pull request, or when any of that can't be read now. A merged pull request or a 🚀 title settles nothing. The sweep runs every 5 minutes, so driving it takes a build with `AUTO_SETTLE_SWEEP_INTERVAL_MS` and `HELD_RECHECK_MS` patched to seconds in the instance's copy, and a fraction of a day as the setting. <!-- unverified: driven that way, except a sleeping machine, a checkout with an open pull request or a stack, and the shipped interval -->
 - `gtd-settle-palette` adds `GTD Sidebar: settle thread` to bb's command palette.
 - `gtd-row-menu` opens one right-click / `Shift+F10` menu per row: GTD moves first, then every bb and plugin thread action except Archive.
 - `gtd-rename-inline` renames a row in place from the menu's `Rename`; a click or double-click on a row only opens it.
@@ -55,7 +56,8 @@ GTD Sidebar replaces bb's thread list with an inbox: threads sit on shelves by w
 - Hover a row on a pointer device to reveal **Snooze until tomorrow** and **Settle**. On touch, or from the keyboard, focus the row link and press `Tab`.
 - Right-click a row, or focus it and press `Shift+F10`, for its context menu.
 - Open **Settings → Plugins → GTD Sidebar** for **Group threads by project**.
-- The same settings page holds **Local machine**, **Let agents name threads**, and **Enable mobile haptics**.
+- The same settings page holds **Auto-settle idle threads (days)**, where `0` turns it off. A row's menu has **Auto-settle → Default / Never** for one thread.
+- The same settings page also holds **Local machine**, **Let agents name threads**, and **Enable mobile haptics**.
 - Choose a folded shelf header (`Waiting`, `SlopCop`, `Snoozed`, `Settled`) to open or close it. A folded header shows only the shelf's name; its button's accessible name adds the count, such as `Snoozed (1)`. On a parked row, hover or `Tab` from its link to reach **Wake now** or **Un-settle**.
 - Right-click a project group header, or focus it and press `Shift+F10`, for **Move up** and **Move down**; drag a header onto another group on desktop. The header's `+` is **New thread in <project>**; with Captain running, an anchor beside it is **New Captain directing <project>**.
 - Choose a family's chevron (**Expand children of <title>** / **Collapse children of <title>**), or press `ArrowRight` / `ArrowLeft` on the parent row.

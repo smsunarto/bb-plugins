@@ -40,7 +40,7 @@ Needs a message with a directive or link. The free local agent under Preconditio
 - `sc-card-keyed` covers `::source-control{key="…" revision="…"}` (the share tool's output), with the moved and stale notes.
 - `sc-card-checkout` covers `::source-control{path="/abs" branch="name"}` for another checkout.
 - `sc-card-group` covers `::source-control{changes="…"}`, one card for 2 to 25 Changes with `Ship all` and `Merge all`.
-- `sc-landed-card` covers `::source-control-landed{prs="…" commits="…"}` and its legacy name `::code-review-landed`: `Landed work`, the per-item state, `Retry`, and `Settle thread`.
+- `sc-landed-card` covers `::source-control-landed{prs="…" commits="…"}` and its legacy name `::code-review-landed`: `Landed work`, the per-item state, `Retry`, and `Settle thread`. Nothing else settles the thread: `Ship to main` tells the agent to leave it open, and GTD Sidebar ignores the merge and the 🚀.
 - `sc-legacy-card` covers `::code-review{pr=…|branch=…|targets=…}` cards from the retired Code Review plugin.
 - `sc-pr-links` opens a plain click on a GitHub pull request link in a message as a Review tab (`Opening its review…`), which falls back to `Open #N on GitHub` and `Try again`.
 

@@ -317,6 +317,13 @@ function keywordSources(
       (provider.reasoningLevels ?? []).map((level) => level.id),
     ),
   );
+  // workaround:t3-composer/codex-persistent-effort begin
+  // bb's Codex provider does not declare the Persistent effort its GPT-6.3-Astra has. The model's
+  // own list has it, but may not be read yet when the word is typed.
+  if (available(directory).some((provider) => provider.id === "codex")) {
+    reasoningLevels.add("persistent");
+  }
+  // workaround:t3-composer/codex-persistent-effort end
   if (!offered || !starred) return { reasoningLevels };
   const providerIds = new Set(available(offered).map((provider) => provider.id));
   return {

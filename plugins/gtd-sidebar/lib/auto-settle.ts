@@ -1,13 +1,15 @@
 /**
- * Server-side auto-settle rules, bounded background sweep service, and
+ * Server-side auto-settle rule, bounded background sweep service, and
  * server-side Next Action classification.
  *
- * Eligibility fails closed: any thread that is pinned, working/running,
- * awaiting user input/approval, long-lived, snoozed, watching a PR, opted out
- * (`never`), or has an ineligible descendant is never auto-settled.
+ * Only a thread the user has truly left settles: read, idle for the configured
+ * days, with nothing asked, no change shown and no pull request open, and the
+ * same for every thread that archives with it. Whatever can't be read keeps the thread. A
+ * merged pull request or a 🚀 title settles nothing: that is the user's click.
  */
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
-import { z } from "zod";
+import { replyKeepReason } from "./last-reply.ts";
+import { ownsOpenPullRequest, watchesPullRequest, within } from "./open-pull-requests.ts";
 import { stayOpenReason } from "./long-lived.ts";
 import { pickNextActionThreadId } from "./inbox.ts";
 import type { AutoSettleBehavior } from "./rpc-contract.ts";
@@ -24,7 +26,6 @@ const BUSY_RUNTIME_STATUSES = new Set([
   "waiting-for-host",
 ]);
 const SLOPCOP_PLUGIN_ID = "slopcop";
-const SOURCE_CONTROL_PLUGIN_ID = "source-control";
 
 /** Interval between background auto-settle sweeps. */
 export const AUTO_SETTLE_SWEEP_INTERVAL_MS = 5 * 60_000;
@@ -34,10 +35,19 @@ export const AUTO_SETTLE_INITIAL_DELAY_MS = 30_000;
 const MAX_SWEEP_PAGES = 5;
 const PAGE_LIMIT = 200;
 const MAX_ARCHIVE_PER_SWEEP = 25;
-const INTERACTION_READ_BATCH_SIZE = 10;
-const PR_WATCH_BATCH_SIZE = 20;
-const PR_STATUS_BATCH_SIZE = 100;
-const SOURCE_CONTROL_RPC_TIMEOUT_MS = 5_000;
+/** Shorter than the interval, so families held up by one machine leave time for the rest. */
+export const SWEEP_DEADLINE_MS = 4 * 60_000;
+/** Threads of a family read at once. */
+const READS_AT_ONCE = 5;
+/** Families whose replies and pull requests one sweep reads. */
+const MAX_FAMILY_CHECKS_PER_SWEEP = 25;
+/**
+ * How long a family found with something open is left alone. Days go by before
+ * a thread is idle, so a few hours' delay costs nothing, and without it a full
+ * list of open threads would use up every sweep's checks.
+ */
+export const HELD_RECHECK_MS = 6 * 60 * 60_000;
+const BB_READ_TIMEOUT_MS = 5_000;
 
 /** Normalized thread shape read from `threads.sidebarPage` or fallback `threads.list`. */
 export interface SweepThread {
@@ -58,15 +68,34 @@ export interface SweepThread {
   createdAt: number;
   updatedAt: number;
   latestAttentionAt: number;
+  /** Null when the user marked it unread, or has never opened it. */
+  lastReadAt: number | null;
   statusChangedAt: number | null;
 }
 
 export interface AutoSettleConfig {
   idleDays: number;
-  onPrMerge: boolean;
 }
 
-export type AutoSettleReason = "idle" | "pr-merged";
+/** Why a thread keeps itself, and any family it is in, in the list. */
+export type KeepReason =
+  | "gone"
+  | "hidden"
+  | "pinned"
+  | "working"
+  | "failed"
+  | "waiting on the user"
+  | "stays open"
+  | "snoozed"
+  | "opted out"
+  | "recent"
+  | "unread"
+  | "asks the user"
+  | "shows a change"
+  | "open pull request"
+  | "too large"
+  | "changed"
+  | "unreadable";
 
 /**
  * Parses `autoSettleIdleDays` (string or number). Returns `0` (disabled) for
@@ -84,12 +113,6 @@ export function parseAutoSettleIdleDays(value: unknown): number {
     return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
   }
   return 0;
-}
-
-/** True when a thread's title carries Source Control's landed 🚀 marker. */
-export function hasLandedTitleMarker(title: string | null | undefined): boolean {
-  if (!title) return false;
-  return title.trimStart().startsWith("🚀");
 }
 
 /** True when the thread is currently working or running anything. */
@@ -115,111 +138,80 @@ export function isThreadSnoozed(
   return row.snoozedUntil > now && latestAttentionAt <= row.snoozedAt;
 }
 
+export interface KeepContext {
+  now: number;
+  idleDays: number;
+  snoozeByThreadId: ReadonlyMap<string, ThreadLifecycleRow>;
+  autoSettleBehaviorByThreadId: ReadonlyMap<string, AutoSettleBehavior>;
+}
+
 /**
- * Checks whether a single thread passes every auto-settle safety guard.
- * Does not check descendant safety (handled by `evaluateAutoSettleCandidates`).
+ * Why bb's own row keeps the thread, or null when the row alone doesn't. The
+ * last reply and pull requests are read apart, for the few threads that pass.
  */
-export function isThreadAutoSettleEligible(
-  thread: SweepThread,
-  context: {
-    now: number;
-    snoozeByThreadId: ReadonlyMap<string, ThreadLifecycleRow>;
-    autoSettleBehaviorByThreadId: ReadonlyMap<string, AutoSettleBehavior>;
-    watchingPrThreadIds: ReadonlySet<string>;
-  },
-): boolean {
-  if (thread.archivedAt !== null || thread.deletedAt !== null) return false;
-  if (thread.visibility === "hidden") return false;
-  if (thread.pinnedAt !== null) return false;
-  if (isSweepThreadWorking(thread)) return false;
-  // Fail closed when pending interaction status is unknown (null) or true.
-  if (thread.hasPendingInteraction !== false) return false;
-  if (stayOpenReason(thread) !== null) return false;
+export function rowKeepReason(thread: SweepThread, context: KeepContext): KeepReason | null {
+  if (thread.archivedAt !== null || thread.deletedAt !== null) return "gone";
+  if (thread.visibility === "hidden") return "hidden";
+  if (thread.pinnedAt !== null) return "pinned";
+  if (isSweepThreadWorking(thread)) return "working";
+  // The last turn or a queued one broke off, so the last reply is not the last
+  // word. A state this build doesn't know counts as one.
+  if (
+    thread.status !== "idle" ||
+    thread.runtimeDisplayStatus !== "idle" ||
+    thread.queuedWork !== "none"
+  )
+    return "failed";
+  // Unknown (null) keeps the thread too.
+  if (thread.hasPendingInteraction !== false) return "waiting on the user";
+  if (stayOpenReason(thread) !== null) return "stays open";
   if (
     isThreadSnoozed(context.snoozeByThreadId.get(thread.id), thread.latestAttentionAt, context.now)
   )
-    return false;
-  if (context.watchingPrThreadIds.has(thread.id)) return false;
-  if (context.autoSettleBehaviorByThreadId.get(thread.id) === "never") return false;
-  return true;
-}
-
-/**
- * Evaluates which active threads should be auto-settled right now, and why.
- * Never returns a thread that fails any guard or has a non-fork descendant
- * failing any guard (since archiving a parent cascades to children).
- */
-export function evaluateAutoSettleCandidates(
-  threads: readonly SweepThread[],
-  config: AutoSettleConfig,
-  context: {
-    now: number;
-    snoozeByThreadId: ReadonlyMap<string, ThreadLifecycleRow>;
-    autoSettleBehaviorByThreadId: ReadonlyMap<string, AutoSettleBehavior>;
-    watchingPrThreadIds: ReadonlySet<string>;
-    mergedPrThreadIds: ReadonlySet<string>;
-  },
-): { threadId: string; reason: AutoSettleReason }[] {
-  if (config.idleDays <= 0 && !config.onPrMerge) return [];
-
-  const eligible = new Set<string>();
-  const childrenByParent = new Map<string, string[]>();
-  for (const thread of threads) {
-    if (isThreadAutoSettleEligible(thread, context)) eligible.add(thread.id);
-    if (thread.originKind !== "fork" && thread.parentThreadId !== null) {
-      const list = childrenByParent.get(thread.parentThreadId);
-      if (list) list.push(thread.id);
-      else childrenByParent.set(thread.parentThreadId, [thread.id]);
-    }
-  }
-
-  // A parent with any ineligible descendant cannot be safely auto-settled.
-  const subtreeSafe = new Map<string, boolean>();
-  const checkSubtree = (threadId: string, visiting: Set<string>): boolean => {
-    const cached = subtreeSafe.get(threadId);
-    if (cached !== undefined) return cached;
-    if (!eligible.has(threadId)) {
-      subtreeSafe.set(threadId, false);
-      return false;
-    }
-    if (visiting.has(threadId)) return false;
-    visiting.add(threadId);
-    const children = childrenByParent.get(threadId) ?? [];
-    for (const childId of children) {
-      if (!checkSubtree(childId, visiting)) {
-        subtreeSafe.set(threadId, false);
-        return false;
-      }
-    }
-    visiting.delete(threadId);
-    subtreeSafe.set(threadId, true);
-    return true;
-  };
-
-  const candidates: { threadId: string; reason: AutoSettleReason }[] = [];
-  for (const thread of threads) {
-    if (!checkSubtree(thread.id, new Set())) continue;
-    const reason = settleReason(thread, config, context.now, context.mergedPrThreadIds);
-    if (reason) candidates.push({ threadId: thread.id, reason });
-  }
-  return candidates;
-}
-
-function settleReason(
-  thread: SweepThread,
-  config: AutoSettleConfig,
-  now: number,
-  merged: ReadonlySet<string>,
-): AutoSettleReason | null {
-  if (config.onPrMerge && (merged.has(thread.id) || hasLandedTitleMarker(thread.title)))
-    return "pr-merged";
+    return "snoozed";
+  if (context.autoSettleBehaviorByThreadId.get(thread.id) === "never") return "opted out";
   const activity = Math.max(
     thread.updatedAt,
     thread.latestAttentionAt,
     thread.statusChangedAt ?? 0,
     thread.createdAt,
   );
-  return config.idleDays > 0 && now - activity >= config.idleDays * DAY_MS ? "idle" : null;
+  if (!(context.idleDays > 0 && context.now - activity >= context.idleDays * DAY_MS))
+    return "recent";
+  // bb's own unread rule, as the sidebar's dot draws it.
+  if ((thread.lastReadAt ?? 0) < thread.latestAttentionAt) return "unread";
+  return null;
+}
+
+/**
+ * The families whose rows keep nothing open, each with its top thread first. A
+ * family settles whole or not at all: a finished subthread stays with a parent
+ * that isn't. A fork is a family of its own, and so is a crew thread, since the
+ * Captain above it always stays open. A thread whose parent isn't listed waits.
+ */
+export function abandonedFamilies(
+  threads: readonly SweepThread[],
+  context: KeepContext,
+): SweepThread[][] {
+  const byId = new Map(threads.map((thread) => [thread.id, thread]));
+  const children = new Map<string, SweepThread[]>();
+  const tops: SweepThread[] = [];
+  for (const thread of threads) {
+    const parentId = thread.originKind === "fork" ? null : thread.parentThreadId;
+    const parent = parentId === null ? undefined : byId.get(parentId);
+    if (parentId === null || (parent && stayOpenReason(parent) !== null)) {
+      tops.push(thread);
+    } else {
+      const siblings = children.get(parentId);
+      if (siblings) siblings.push(thread);
+      else children.set(parentId, [thread]);
+    }
+  }
+  const family = (thread: SweepThread): SweepThread[] =>
+    [thread].concat((children.get(thread.id) ?? []).flatMap(family));
+  return tops
+    .map(family)
+    .filter((threads) => threads.every((thread) => rowKeepReason(thread, context) === null));
 }
 
 /**
@@ -295,7 +287,7 @@ function sweepThread(t: ThreadRow): SweepThread {
     visibility: t.visibility,
     status: t.status,
     runtimeDisplayStatus: t.runtime?.displayStatus ?? null,
-    queuedWork: t.queuedWork ?? "none",
+    queuedWork: t.queuedWork,
     hasPendingInteraction:
       typeof t.hasPendingInteraction === "boolean" ? t.hasPendingInteraction : null,
     isWorkingActivity:
@@ -308,6 +300,7 @@ function sweepThread(t: ThreadRow): SweepThread {
     createdAt: t.createdAt,
     updatedAt: t.updatedAt,
     latestAttentionAt: t.latestAttentionAt,
+    lastReadAt: t.lastReadAt,
     statusChangedAt: typeof t.statusChangedAt === "number" ? t.statusChangedAt : null,
   };
 }
@@ -329,23 +322,15 @@ async function readSidebarPages(threadsApi: BbPluginApi["sdk"]["threads"], signa
   return results;
 }
 
-/** Reads active visible threads via `sidebarPage` (preferred) or `threads.list` fallback. */
+/** Reads active visible threads, by `threads.list` on a bb without `sidebarPage` (0.51). */
 export async function fetchActiveSweepThreads(
   bb: BbPluginApi,
   signal?: AbortSignal,
 ): Promise<SweepThread[]> {
   const threadsApi = bb.sdk.threads;
-  if (typeof threadsApi.sidebarPage === "function") {
-    try {
-      return await readSidebarPages(threadsApi, signal);
-    } catch {
-      // Fall back to `threads.list` when a test host omits `sidebarPage`.
-    }
-  }
-
+  if (typeof threadsApi.sidebarPage === "function") return readSidebarPages(threadsApi, signal);
   const results: SweepThread[] = [];
   for (let page = 0; page < MAX_SWEEP_PAGES; page++) {
-    if (signal?.aborted) break;
     const rows = await threadsApi.list({
       archived: false,
       limit: PAGE_LIMIT,
@@ -353,165 +338,28 @@ export async function fetchActiveSweepThreads(
       ...(signal ? { signal } : {}),
     });
     for (const thread of rows) results.push(sweepThread(thread));
-    if (rows.length < PAGE_LIMIT) break;
+    if (signal?.aborted || rows.length < PAGE_LIMIT) break;
   }
-
-  await resolvePendingInteractions(bb, results, signal);
   return results;
 }
 
-async function resolvePendingInteractions(
-  bb: BbPluginApi,
-  results: SweepThread[],
-  signal?: AbortSignal,
-) {
-  const threadsApi = bb.sdk.threads;
-  if (results.length > 0 && typeof threadsApi.interactions?.list === "function") {
-    const unknown = results.filter((thread) => thread.hasPendingInteraction === null);
-    for (let i = 0; i < unknown.length; i += INTERACTION_READ_BATCH_SIZE) {
-      if (signal?.aborted) break;
-      await Promise.all(
-        unknown.slice(i, i + INTERACTION_READ_BATCH_SIZE).map(async (thread) => {
-          if (signal?.aborted) return;
-          try {
-            const list = await threadsApi.interactions.list({ threadId: thread.id });
-            if (Array.isArray(list)) thread.hasPendingInteraction = list.length > 0;
-          } catch {
-            // Leave `null` so eligibility fails closed.
-          }
-        }),
-      );
-    }
+/** The first reason any thread gives, reading a few at a time. */
+async function firstReason(
+  threads: readonly SweepThread[],
+  read: (thread: SweepThread) => Promise<KeepReason | null>,
+): Promise<KeepReason | null> {
+  for (let start = 0; start < threads.length; start += READS_AT_ONCE) {
+    const reasons = await Promise.all(threads.slice(start, start + READS_AT_ONCE).map(read));
+    const found = reasons.find((reason) => reason !== null);
+    if (found) return found;
   }
-}
-
-const prWatchesOutputSchema = z.record(
-  z.string(),
-  z.object({
-    watches: z.array(z.object({ ended: z.boolean() }).passthrough()),
-  }),
-);
-
-const statusForThreadOutputSchema = z.record(
-  z.string(),
-  z
-    .object({
-      state: z.string(),
-      pullRequest: z.object({ state: z.string() }).passthrough().nullable().optional(),
-    })
-    .passthrough(),
-);
-
-function boundedSignal(parent?: AbortSignal): AbortSignal {
-  const timeout = AbortSignal.timeout(SOURCE_CONTROL_RPC_TIMEOUT_MS);
-  return parent ? AbortSignal.any([parent, timeout]) : timeout;
-}
-
-async function isSourceControlRunning(
-  bb: BbPluginApi,
-  signal?: AbortSignal,
-): Promise<boolean | null> {
-  if (typeof bb.sdk.plugins?.list !== "function") return null;
-  try {
-    const { plugins } = await bb.sdk.plugins.list({ signal: boundedSignal(signal) });
-    const provider = plugins.find((plugin) => plugin.id === SOURCE_CONTROL_PLUGIN_ID);
-    if (!provider?.enabled) return false;
-    return provider.status === "running" || provider.status === "degraded" ? true : null;
-  } catch {
-    return null;
-  }
-}
-
-interface SourceControlSignals {
-  ok: boolean;
-  running?: boolean;
-  watchingPrThreadIds: Set<string>;
-  mergedPrThreadIds: Set<string>;
-}
-
-/**
- * Reads active PR watches and merged PR statuses from `source-control`'s
- * stored-state-only RPCs. Never triggers host/GitHub reads and fails safely if
- * `source-control` is absent or unresponsive.
- */
-async function readSourceControlSignals(
-  bb: BbPluginApi,
-  threadIds: readonly string[],
-  checkMerged: boolean,
-  signal?: AbortSignal,
-  knownRunning = false,
-): Promise<SourceControlSignals> {
-  const watchingPrThreadIds = new Set<string>();
-  const mergedPrThreadIds = new Set<string>();
-  if (threadIds.length === 0) {
-    return { ok: true, watchingPrThreadIds, mergedPrThreadIds };
-  }
-  const running = knownRunning || (await isSourceControlRunning(bb, signal));
-  if (running === false) return { ok: true, watchingPrThreadIds, mergedPrThreadIds };
-  if (running === null || typeof bb.sdk.plugins?.callRpc !== "function") {
-    return { ok: false, watchingPrThreadIds, mergedPrThreadIds };
-  }
-
-  // Check active PR watches in bounded chunks of 20 (source-control's max).
-  for (let i = 0; i < threadIds.length; i += PR_WATCH_BATCH_SIZE) {
-    if (signal?.aborted) return { ok: false, watchingPrThreadIds, mergedPrThreadIds };
-    const chunk = threadIds.slice(i, i + PR_WATCH_BATCH_SIZE);
-    try {
-      const response = await bb.sdk.plugins.callRpc({
-        pluginId: SOURCE_CONTROL_PLUGIN_ID,
-        method: "prWatches",
-        input: { keys: chunk },
-        outputSchema: prWatchesOutputSchema,
-        signal: boundedSignal(signal),
-      });
-      for (const threadId of chunk) {
-        const entry = response[threadId];
-        if (!entry) return { ok: false, watchingPrThreadIds, mergedPrThreadIds };
-        if (entry.watches.some((watch) => !watch.ended)) {
-          watchingPrThreadIds.add(threadId);
-        }
-      }
-    } catch {
-      // Fail closed when Source Control is running but could not answer watch state,
-      // so we never settle a thread that might actively be watching a PR.
-      return { ok: false, watchingPrThreadIds, mergedPrThreadIds };
-    }
-  }
-
-  if (checkMerged) await readMergedThreads(bb, threadIds, mergedPrThreadIds, signal);
-  return { ok: true, running: true, watchingPrThreadIds, mergedPrThreadIds };
-}
-
-async function readMergedThreads(
-  bb: BbPluginApi,
-  threadIds: readonly string[],
-  merged: Set<string>,
-  signal?: AbortSignal,
-) {
-  for (let i = 0; i < threadIds.length; i += PR_STATUS_BATCH_SIZE) {
-    if (signal?.aborted) break;
-    const keys = threadIds.slice(i, i + PR_STATUS_BATCH_SIZE);
-    try {
-      const response = await bb.sdk.plugins.callRpc({
-        pluginId: SOURCE_CONTROL_PLUGIN_ID,
-        method: "statusForThread",
-        input: { keys },
-        outputSchema: statusForThreadOutputSchema,
-        signal: boundedSignal(signal),
-      });
-      for (const id of keys) {
-        const status = response[id];
-        if (status?.state === "change" && status.pullRequest?.state === "merged") merged.add(id);
-      }
-    } catch {
-      // A missing merge signal still allows the title and idle checks.
-    }
-  }
+  return null;
 }
 
 export interface AutoSettleSweepResult {
-  settled: { threadId: string; reason: AutoSettleReason }[];
-  skippedDueToWatchReadFailure: boolean;
+  settled: string[];
+  /** Families that passed on their rows and were kept for what they leave open. */
+  kept: { threadId: string; reason: KeepReason }[];
 }
 
 export interface AutoSettleServiceDeps {
@@ -522,186 +370,159 @@ export interface AutoSettleServiceDeps {
   now?: () => number;
   initialDelayMs?: number;
   intervalMs?: number;
+  deadlineMs?: number;
 }
 
 export function createAutoSettleService(deps: AutoSettleServiceDeps) {
+  const { bb } = deps;
   const now = deps.now ?? Date.now;
   const initialDelayMs = deps.initialDelayMs ?? AUTO_SETTLE_INITIAL_DELAY_MS;
   const intervalMs = deps.intervalMs ?? AUTO_SETTLE_SWEEP_INTERVAL_MS;
-  let stopped = false;
+  const deadlineMs = deps.deadlineMs ?? SWEEP_DEADLINE_MS;
+  /** When each family found with something open may be read again. */
+  const recheckAt = new Map<string, number>();
 
-  async function sweep(signal?: AbortSignal): Promise<AutoSettleSweepResult> {
-    if (signal?.aborted || stopped) {
-      return { settled: [], skippedDueToWatchReadFailure: false };
-    }
-    const config = await deps.readConfig();
-    if (config.idleDays <= 0 && !config.onPrMerge) {
-      return { settled: [], skippedDueToWatchReadFailure: false };
-    }
-    const threads = await fetchActiveSweepThreads(deps.bb, signal);
-    if (signal?.aborted || stopped || threads.length === 0) {
-      return { settled: [], skippedDueToWatchReadFailure: false };
-    }
-    const currentNow = now();
-    const snoozeByThreadId = new Map(deps.readSnoozes().map((row) => [row.threadId, row]));
-    const autoSettleBehaviorByThreadId = deps.readAutoSettleOverrides();
+  const keepContext = async (): Promise<KeepContext> => ({
+    now: now(),
+    idleDays: (await deps.readConfig()).idleDays,
+    snoozeByThreadId: new Map(deps.readSnoozes().map((row) => [row.threadId, row])),
+    autoSettleBehaviorByThreadId: deps.readAutoSettleOverrides(),
+  });
 
-    // Only query Source Control for threads that aren't already disqualified locally.
-    const local = {
-      now: currentNow,
-      snoozeByThreadId,
-      autoSettleBehaviorByThreadId,
-      watchingPrThreadIds: new Set<string>(),
-    };
-    const locallyEligibleIds = threads
-      .filter((thread) => isThreadAutoSettleEligible(thread, local))
-      .map((thread) => thread.id);
-
-    const sc = await readSourceControlSignals(
-      deps.bb,
-      locallyEligibleIds,
-      config.onPrMerge,
-      signal,
-    );
-    if (!sc.ok) {
-      return { settled: [], skippedDueToWatchReadFailure: true };
-    }
-    if (signal?.aborted || stopped) {
-      return { settled: [], skippedDueToWatchReadFailure: false };
-    }
-
-    // Keep the original eligibility boundary. A new opt-in needs a watch
-    // lookup of its own, so it waits for the next sweep.
-    const candidates = evaluateAutoSettleCandidates(threads, config, {
-      now: currentNow,
-      snoozeByThreadId,
-      autoSettleBehaviorByThreadId,
-      watchingPrThreadIds: sc.watchingPrThreadIds,
-      mergedPrThreadIds: sc.mergedPrThreadIds,
-    }).slice(0, MAX_ARCHIVE_PER_SWEEP);
-
-    return archiveCandidates(candidates, new Set(locallyEligibleIds), sc, signal);
-  }
-
-  async function archiveCandidates(
-    candidates: AutoSettleSweepResult["settled"],
-    checked: ReadonlySet<string>,
-    sc: SourceControlSignals,
-    signal?: AbortSignal,
-  ): Promise<AutoSettleSweepResult> {
-    const settled: AutoSettleSweepResult["settled"] = [];
-    const archived = new Set<string>();
-    for (const candidate of candidates) {
-      if (signal?.aborted || stopped || archived.size >= MAX_ARCHIVE_PER_SWEEP) break;
-      const { threadId } = candidate;
-      if (archived.has(threadId)) continue;
-      try {
-        const ids = await familyIds(
-          threadId,
-          checked,
-          MAX_ARCHIVE_PER_SWEEP - archived.size,
-          signal,
-        );
-        if (!ids) continue;
-        const fresh = await readSourceControlSignals(
-          deps.bb,
-          ids,
-          sc.mergedPrThreadIds.has(threadId),
-          signal,
-          sc.running,
-        );
-        if (!fresh.ok) return { settled, skippedDueToWatchReadFailure: true };
-        const reason = await currentReason(threadId, ids, fresh, signal);
-        if (!reason || signal?.aborted || stopped) continue;
-        const result = await deps.bb.sdk.threads.archive({ threadId });
-        for (const id of result.archivedThreadIds) archived.add(id);
-        if (archived.has(threadId)) settled.push({ threadId, reason });
-      } catch (error) {
-        deps.bb.log.warn(`Auto-settle could not archive thread ${threadId}: ${String(error)}`);
+  async function sweep(stop = new AbortController().signal): Promise<AutoSettleSweepResult> {
+    const result: AutoSettleSweepResult = { settled: [], kept: [] };
+    const context = await keepContext();
+    if (stop.aborted || context.idleDays <= 0) return result;
+    const signal = AbortSignal.any([stop, AbortSignal.timeout(deadlineMs)]);
+    let budget = MAX_ARCHIVE_PER_SWEEP;
+    for (const family of await familiesToCheck(context, signal)) {
+      if (signal.aborted || budget <= 0) break;
+      const threadId = family[0]!.id;
+      const reason = family.length > budget ? "too large" : await familyKeepReason(family, signal);
+      if (reason === null) {
+        const archived = await archive(threadId, signal);
+        budget -= archived.length;
+        if (archived.includes(threadId)) result.settled.push(threadId);
+      } else {
+        recheckAt.set(threadId, context.now + HELD_RECHECK_MS);
+        result.kept.push({ threadId, reason });
       }
     }
-    return { settled, skippedDueToWatchReadFailure: false };
+    return result;
   }
 
-  // Each previous write can change the cascade. Unseen descendants and families
-  // larger than the remaining thread budget wait for a future sweep.
-  async function familyIds(
-    threadId: string,
-    checked: ReadonlySet<string>,
-    remaining: number,
-    signal?: AbortSignal,
-  ) {
-    const cascade = await deps.bb.sdk.threads.experimental_listCascade({
-      threadIds: [threadId],
-      action: "archive",
-      signal: boundedSignal(signal),
-    });
-    const family = cascade.threads.find((row) => row.threadId === threadId);
-    if (!family) return null;
-    const ids = [...new Set([threadId, ...family.cascadeThreadIds])];
-    return ids.length <= remaining && ids.every((id) => checked.has(id)) ? ids : null;
-  }
-
-  async function currentReason(
-    threadId: string,
-    threadIds: string[],
-    fresh: SourceControlSignals,
-    signal?: AbortSignal,
-  ): Promise<AutoSettleReason | null> {
-    if (fresh.watchingPrThreadIds.size) return null;
-    const [config, rows] = await Promise.all([
-      deps.readConfig(),
-      deps.bb.sdk.threads.list({
-        threadIds,
-        archived: false,
-        limit: threadIds.length,
-        signal: boundedSignal(signal),
-      }),
-    ]);
-    const threads = rows.map(sweepThread);
-    if (threads.some((thread) => thread.hasPendingInteraction === null))
-      await resolvePendingInteractions(deps.bb, threads, signal);
-    const byId = new Map(threads.map((thread) => [thread.id, thread]));
-    const latestOverrides = deps.readAutoSettleOverrides();
-    const latest = {
-      now: now(),
-      snoozeByThreadId: new Map(deps.readSnoozes().map((row) => [row.threadId, row])),
-      autoSettleBehaviorByThreadId: latestOverrides,
-      watchingPrThreadIds: fresh.watchingPrThreadIds,
-    };
-    for (const id of threadIds) {
-      const thread = byId.get(id);
-      if (!thread || !isThreadAutoSettleEligible(thread, latest)) return null;
+  /** The families due a check, or none while Source Control isn't running: each would be unreadable. */
+  async function familiesToCheck(context: KeepContext, signal: AbortSignal) {
+    const threads = await within(signal, deadlineMs, (bounded) =>
+      fetchActiveSweepThreads(bb, bounded),
+    );
+    for (const [threadId, at] of recheckAt) if (at <= context.now) recheckAt.delete(threadId);
+    const due = abandonedFamilies(threads, context).filter(([top]) => !recheckAt.has(top!.id));
+    const [first] = due;
+    if (!first) return [];
+    try {
+      await watchesPullRequest(bb, first[0]!.id, signal);
+    } catch (error) {
+      if (!signal.aborted)
+        bb.log.info(`Auto-settle waits for Source Control, which it needs: ${String(error)}`);
+      return [];
     }
-    const root = byId.get(threadId);
-    return root ? settleReason(root, config, latest.now, fresh.mergedPrThreadIds) : null;
+    return due.slice(0, MAX_FAMILY_CHECKS_PER_SWEEP);
+  }
+
+  /** Archives the thread and all under it; returns every thread archived. */
+  async function archive(threadId: string, signal: AbortSignal): Promise<string[]> {
+    try {
+      const { archivedThreadIds } = await within(signal, deadlineMs, () =>
+        bb.sdk.threads.archive({ threadId }),
+      );
+      bb.log.info(`Auto-settled thread ${threadId} and ${archivedThreadIds.length - 1} under it`);
+      return archivedThreadIds;
+    } catch (error) {
+      bb.log.warn(`Auto-settle could not archive thread ${threadId}: ${String(error)}`);
+      return [];
+    }
+  }
+
+  /** What any thread of the family leaves open, or null when nothing does. */
+  async function familyKeepReason(
+    family: readonly SweepThread[],
+    signal: AbortSignal,
+  ): Promise<KeepReason | null> {
+    const ids = family.map((thread) => thread.id);
+    try {
+      return (
+        (await firstReason(family, async ({ id: threadId, title }) => {
+          const { output } = await within(signal, BB_READ_TIMEOUT_MS, (bounded) =>
+            bb.sdk.threads.output({ threadId, signal: bounded }),
+          );
+          // Null when the last turn left no reply.
+          return output ? replyKeepReason(output, title) : "unreadable";
+        })) ??
+        (await firstReason(family, async (thread) =>
+          (await ownsOpenPullRequest(bb, thread.id, now, signal)) ? "open pull request" : null,
+        )) ??
+        // Those reads can take minutes. A new child, a new turn or a change of
+        // settings since the list was read shows in what bb would archive now,
+        // and in its rows.
+        ((await archivesOnly(ids, signal)) ? await rowsKeepReason(ids, signal) : "changed")
+      );
+    } catch (error) {
+      if (!signal.aborted)
+        bb.log.info(
+          `Auto-settle kept thread ${ids[0]}, which it could not check: ${String(error)}`,
+        );
+      return "unreadable";
+    }
+  }
+
+  /** Whether archiving the first thread archives these and no other. */
+  async function archivesOnly(ids: readonly string[], signal: AbortSignal): Promise<boolean> {
+    const cascade = await within(signal, BB_READ_TIMEOUT_MS, (bounded) =>
+      bb.sdk.threads.experimental_listCascade({
+        threadIds: [ids[0]!],
+        action: "archive",
+        signal: bounded,
+      }),
+    );
+    const under = cascade.threads.find((row) => row.threadId === ids[0])?.cascadeThreadIds;
+    return under?.length === ids.length - 1 && under.every((id) => ids.includes(id));
+  }
+
+  /** Why the threads' rows, as bb has them now, keep them. */
+  async function rowsKeepReason(ids: readonly string[], signal: AbortSignal) {
+    const rows = await within(signal, BB_READ_TIMEOUT_MS, (bounded) =>
+      bb.sdk.threads.list({
+        threadIds: ids,
+        archived: false,
+        limit: ids.length,
+        signal: bounded,
+      }),
+    );
+    if (rows.length !== ids.length) return "gone";
+    const context = await keepContext();
+    return firstReason(rows.map(sweepThread), async (thread) => rowKeepReason(thread, context));
   }
 
   return {
     sweep,
     service: {
       start(signal: AbortSignal): Promise<void> {
-        stopped = false;
         return new Promise<void>((resolve) => {
           let timer: ReturnType<typeof setTimeout> | undefined;
           let inFlight: Promise<void> = Promise.resolve();
           const tick = () => {
-            if (signal.aborted || stopped) return;
+            if (signal.aborted) return;
             inFlight = sweep(signal)
               .then(() => undefined)
               .catch((error: unknown) => {
-                if (!signal.aborted && !stopped) {
-                  deps.bb.log.warn(`Auto-settle sweep failed: ${String(error)}`);
-                }
+                if (!signal.aborted) bb.log.warn(`Auto-settle sweep failed: ${String(error)}`);
               })
               .finally(() => {
-                if (!signal.aborted && !stopped) {
-                  timer = setTimeout(tick, intervalMs);
-                }
+                if (!signal.aborted) timer = setTimeout(tick, intervalMs);
               });
           };
           const finish = () => {
-            stopped = true;
             if (timer !== undefined) clearTimeout(timer);
             void inFlight.finally(resolve);
           };

@@ -85,6 +85,7 @@ the rest of bb, including its selected row, controls, dividers, and desktop
 card. Transient toasts use compact shadcn-style cards on mobile and desktop:
 a subtle border, quiet icons, a filled action button, and an inline dismiss
 button. Desktop toasts sit at the top center of the focused conversation.
+A toast with one action and no description keeps its title and action on one row.
 Archive confirmations use a single-row card with title, Undo, and a trailing dismiss;
 the thread-title description is hidden. Other notifications keep their details.
 Compact drawers, bb's own and the ones plugins vendor, use shadcn's Maia
@@ -97,7 +98,7 @@ from bb's push-notifications plugin are system-owned and cannot be restyled by a
 bb theme.
 
 The toast presentation is CSS-only. A palette-independent content script tags
-archive confirmations so switching palettes can restyle an existing toast
+archive confirmations and single-action toasts so switching palettes can restyle an existing toast
 immediately; only the selected Monokai theme applies the presentation overrides.
 
 ## Theme authoring

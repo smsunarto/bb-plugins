@@ -128,15 +128,8 @@ export default async function plugin(bb: BbPluginApi) {
       type: "string",
       label: "Auto-settle idle threads (days)",
       description:
-        "Automatically settle eligible idle threads after this many days of inactivity. Set to 0 to disable.",
+        "Settle a thread, and the threads under it, once you have read it and left it this many days with no question, Source Control card or open pull request. Needs Source Control. Set to 0 to disable.",
       default: "7",
-    },
-    autoSettleOnPrMerge: {
-      type: "boolean",
-      label: "Auto-settle on PR merge",
-      description:
-        "Automatically settle eligible threads once their pull request has merged or landed.",
-      default: true,
     },
     automaticallyNameThreads: {
       type: "boolean",
@@ -612,13 +605,9 @@ export default async function plugin(bb: BbPluginApi) {
 
   const autoSettle = createAutoSettleService({
     bb,
-    readConfig: async () => {
-      const current = await settings.get();
-      return {
-        idleDays: parseAutoSettleIdleDays(current.autoSettleIdleDays),
-        onPrMerge: current.autoSettleOnPrMerge === true,
-      };
-    },
+    readConfig: async () => ({
+      idleDays: parseAutoSettleIdleDays((await settings.get()).autoSettleIdleDays),
+    }),
     readSnoozes: readAll,
     readAutoSettleOverrides: readAutoSettleMap,
   });

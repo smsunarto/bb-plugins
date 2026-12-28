@@ -33,9 +33,9 @@ import { AlertDescription } from "@bb-plugins/ui/alert";
 
 /**
  * Create PR or Ship to main: one message asking the thread's agent to open a
- * pull request (`create-pr`) or land on the default branch and settle once
- * merged (`ship-to-main`). `at` is the card's `workAtCheckout` key when it
- * names a checkout or branch other than the thread's own.
+ * pull request (`create-pr`) or land on the default branch (`ship-to-main`).
+ * `at` is the card's `workAtCheckout` key when it names a checkout or branch
+ * other than the thread's own.
  */
 export function useShipThread(
   threadId: string,
