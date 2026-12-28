@@ -100,7 +100,9 @@ export function createPathChanges(deps: {
     const onHost = store.checkouts().find((each) => each.hostId === target.hostId);
     const facet = onHost ? store.local(target.hostId, target.path) : null;
     const placement =
-      onHost && (facet?.read || facet?.problem) ? { ...onHost, path: target.path } : null;
+      onHost && (facet?.read || facet?.problem || store.gone(target.hostId, target.path))
+        ? { ...onHost, path: target.path }
+        : null;
     return { target, placement };
   }
 
@@ -122,7 +124,7 @@ export function createPathChanges(deps: {
     const { branch } = target;
     const where = `${placement.path} on ${placement.hostName}`;
     const seen = deps.local.seen(placement);
-    const gone = goneReason(seen, placement);
+    const gone = goneReason(store.gone(placement.hostId, placement.path), placement);
     if (gone) return { kind: "missing", problem: unavailable(gone) };
     const facet = store.local(placement.hostId, placement.path);
     if (!seen || !facet.read)

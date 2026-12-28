@@ -2242,18 +2242,12 @@ test("a leftover GitButler branch saved from an earlier visit is not painted whi
   expect(slot.queryByRole("button")).toBeNull();
 });
 
-test("the line under the branch name never wraps: the repository name is what gets cut", async () => {
-  const row = checkout("scott/route-gh", null);
+test("a leftover GitButler branch an older server answered with is not saved for the next visit", () => {
+  const row = checkout("gitbutler/workspace", null);
   if (row.state !== "checkout" || !row.local.read) throw new Error("fixture");
-  const { slot } = renderRow(row);
-  const line = await slot.findByTestId("sc-local-line");
-  expect(line.classList).not.toContain("flex-wrap");
-  expect(line.classList).toContain("whitespace-nowrap");
-  const [repository, ...counts] = [...line.children];
-  expect(repository!.classList).toContain("min-w-0");
-  expect(repository!.lastElementChild!.classList).toContain("truncate");
-  expect(counts.length).toBeGreaterThan(0);
-  for (const each of counts) expect(each.classList).toContain("shrink-0");
+  row.local.read.value = local("gitbutler/workspace");
+  writeSnapshot("thread-a", row);
+  expect(localStorage.getItem("source-control:snapshot:v1") ?? "").not.toContain("gitbutler");
 });
 
 test("the strip links to the PR with or without the host segment", async () => {

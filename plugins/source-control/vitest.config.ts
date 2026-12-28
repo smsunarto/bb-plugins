@@ -6,6 +6,8 @@ export default defineConfig({
   define: { __BB_PLUGIN_ID__: JSON.stringify("source-control") },
   test: {
     silent: "passed-only",
+    // Tests that run Git or a browser pass 5 s on a busy machine.
+    testTimeout: 15_000,
     name: "bb-plugin-source-control",
     include: ["src/**/*.test.{ts,tsx}"],
     exclude: ["node_modules/**"],

@@ -55,6 +55,10 @@ export function rowsOf(
   });
 }
 
+/** The checkouts with a branch to list: every one but those whose last answer had none. */
+const listedCheckouts = (store: Store) =>
+  store.checkouts().filter(({ hostId, path }) => store.gone(hostId, path) === null);
+
 export const checkoutsOn = (store: Store, hostId: string) =>
   store.checkouts().filter((placement) => placement.hostId === hostId);
 
@@ -65,7 +69,7 @@ export const checkoutsOn = (store: Store, hostId: string) =>
  * checkout's alone.
  */
 function hostRows(store: Store, hostId: string, connected: boolean): HostRows {
-  const checkouts = checkoutsOn(store, hostId);
+  const checkouts = listedCheckouts(store).filter((placement) => placement.hostId === hostId);
   const facets = checkouts.map((placement) => store.local(placement.hostId, placement.path));
   const read = facets.flatMap((facet) => (facet.read ? [facet.read.at] : []));
   const host = checkouts[0]?.hostName ?? hostId;
@@ -195,7 +199,7 @@ export function createReviewSources(deps: {
         checkouts: { path: string; repo: string | null }[];
       }
     >();
-    for (const each of store.checkouts()) {
+    for (const each of listedCheckouts(store)) {
       const icon = icons.get(each.hostId);
       const host = hosts.get(each.hostId) ?? {
         hostId: each.hostId,
@@ -304,7 +308,7 @@ export function createReviewSources(deps: {
         if (deps.now() - pruneAttemptAt >= HOST_PRUNE_MS)
           yield* Effect.forkDetach(pruneRemovedHosts);
         const names = new Map<string, string>();
-        for (const each of checkouts) names.set(each.hostId, each.hostName);
+        for (const each of listedCheckouts(store)) names.set(each.hostId, each.hostName);
         return {
           hosts: [...names].map(([hostId, name]) => ({ hostId, name })),
           accounts: accounts.map(({ login, active }) => ({ login, active })),

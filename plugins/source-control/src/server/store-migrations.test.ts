@@ -279,11 +279,11 @@ test("upgrading drops review_run and removes bb review findings while preserving
   expect([...store.dismissed(key)]).toEqual(["you:d-2"]);
 });
 
-test("upgrading drops reads of checkouts on a leftover GitButler branch, and no others", () => {
+test("upgrading says which stored checkouts are on a leftover GitButler branch, dropping only their reads", () => {
   const { bb, harness } = createFakePluginHost({ pluginId: "source-control" });
   onTestFinished(() => harness.lifecycle.dispose());
   const db = bb.storage.database();
-  const before = MIGRATIONS.findIndex((sql) => sql.includes('"checkedOut":"gitbutler/'));
+  const before = MIGRATIONS.findIndex((sql) => sql.includes("ADD COLUMN gone"));
   expect(before).toBeGreaterThan(0);
   bb.storage.migrate(db, MIGRATIONS.slice(0, before));
   const put = db.prepare(`INSERT INTO local_facet (host_id, path, json) VALUES (?, ?, ?)`);
@@ -311,5 +311,7 @@ test("upgrading drops reads of checkouts on a leftover GitButler branch, and no 
     );
   const store = openStore(bb);
   expect(store.local("host-a", "/left").read).toBeNull();
+  expect(store.gone("host-a", "/left")).toBe("gitbutler");
+  expect(store.gone("host-a", "/own")).toBeNull();
   expect(store.local("host-a", "/own").read?.value.checkedOut).toBe("scott/gitbutler");
 });

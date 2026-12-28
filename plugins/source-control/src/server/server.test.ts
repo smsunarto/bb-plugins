@@ -1843,7 +1843,7 @@ describe("host calls", () => {
     });
 
     for (const now of ["detached", "not-git", "gitbutler"] as const)
-      test(`a watched checkout that is ${now} asks GitHub nothing, then once for the branch that returns`, async () => {
+      test(`a watched checkout that is ${now} keeps its last pull request read, then reads the branch that returns once`, async () => {
         vi.useFakeTimers();
         const { world, host, run, harness, checkout, hostCalls } = await readByAnother();
         NOW_ON[now](host);
@@ -1853,12 +1853,16 @@ describe("host calls", () => {
         const stop = harness.behavior.experimental_watchRpc("changeForThread", { key: "thread-a" });
         await vi.advanceTimersByTimeAsync(65_000);
         expect(hostCalls("workspace").length - reads).toBeGreaterThanOrEqual(3);
-        expect(world.ghCalls.slice(asked)).toEqual([]);
+        // The sidebar still shows it, so it is read when due: not on every look.
+        const kept = world.ghCalls.slice(asked);
+        expect(new Set(kept)).toEqual(new Set(["scott/route-gh"]));
+        expect(kept.length).toBeLessThan(hostCalls("workspace").length - reads);
 
         host.detachedPaths = [];
         host.checkouts = {};
+        const back = world.ghCalls.length;
         await vi.advanceTimersByTimeAsync(20_000);
-        expect(world.ghCalls.slice(asked)).toEqual(["scott/route-gh"]);
+        expect(world.ghCalls.slice(back)).toEqual(["scott/route-gh"]);
         expect((await checkout("thread-a")).forge.read?.value?.number).toBe(482);
         stop();
       });
@@ -5736,20 +5740,18 @@ describe("an arrival's read of a path review's checkout, and the moves around it
       breakCheckout: (world: World) => {
         world.hosts["host-a"]!.detachedPaths = [DOTFILES];
       },
-      tags: ARRIVAL_TAGS,
-      expected: [2, 2, 1, 1, 1],
+      reason: "has no branch checked out",
     },
     {
       label: "no repository",
       breakCheckout: (world: World) => {
         world.hosts["host-a"]!.checkouts![DOTFILES] = null;
       },
-      tags: [PAGE_SOURCES_TAG, hostTag("host-a"), changeTag(PATH_KEY), guideTag(PATH_KEY)],
-      expected: [2, 2, 1, 1],
+      reason: "No git repository",
     },
   ])(
-    "a second thread arriving at a checkout already read as $label tells each reader once per move",
-    async ({ breakCheckout, tags, expected }) => {
+    "a second thread arriving at a checkout already read as $label tells no reader, as nothing they show moved",
+    async ({ breakCheckout, reason }) => {
       const { world, harness } = await namedOnce();
       const review = harness.behavior.experimental_watchRpc("changeDetail", { key: PATH_KEY });
       await vi.advanceTimersByTimeAsync(1_000);
@@ -5758,15 +5760,13 @@ describe("an arrival's read of a path review's checkout, and the moves around it
       world.threads["thread-x"] = { hostId: "host-a", path: DOTFILES };
       await refresh(harness, "thread-x");
       await new Promise((resolve) => setTimeout(resolve, 100));
-      const before = tagCounts(harness, tags);
+      // The first arrival's read found it gone, and the open review says so.
+      expect(JSON.stringify(await detailOf(harness, PATH_KEY))).toContain(reason);
+      const before = tagCounts(harness, ARRIVAL_TAGS);
       world.threads["thread-e"] = { hostId: "host-a", path: DOTFILES };
       await refresh(harness, "thread-e");
       await new Promise((resolve) => setTimeout(resolve, 200));
-      // Two moves: the arrival, and the read clearing the thread. Each tells the page's hosts at
-      // once; the checkout's Changes hear once, from the clear, not again when the read ends.
-      expect(tagCounts(harness, tags).map((each, index) => each - before[index]!)).toEqual(
-        expected,
-      );
+      expect(tagCounts(harness, ARRIVAL_TAGS)).toEqual(before);
       review();
     },
   );
@@ -8110,6 +8110,191 @@ test("a leftover GitButler branch is no thread's work: every surface leaves it o
     source: "remembered",
     branch: "scott/route-gh",
     pullRequest: { number: 482 },
+  });
+});
+
+describe("a thread whose checkout is on a leftover GitButler branch", () => {
+  const PATH = "/Users/scott/bb-plugins";
+  const REASON = "This checkout is on an old GitButler branch.";
+  const NONE = { state: "none", reason: REASON };
+  const leave = (host: Host) => {
+    const name = "gitbutler/workspace";
+    host.workspace = workspace(PATH, {
+      checkedOut: name,
+      uncommitted: [{ path: "q11.sql", kind: "added" }],
+      stacks: [{ key: name, branches: [branch({ name })] }],
+    });
+  };
+  const wait = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+  /** The answer to `asked`, letting the fake clock run until it comes. */
+  const answer = async <T>(asked: Promise<T>): Promise<T> => {
+    const state = { open: true };
+    const done = asked.finally(() => (state.open = false));
+    done.catch(() => undefined);
+    while (state.open) await wait(5);
+    return done;
+  };
+
+  /** thread-a read its branch, with a pull request, before the checkout was left on GitButler's. */
+  async function left() {
+    vi.useFakeTimers();
+    const world = twoHosts();
+    const host = world.hosts["host-a"]!;
+    world.pullRequests["scott/route-gh"] = [PR];
+    const started = await start(world);
+    await answer(refresh(started.harness, "thread-a"));
+    leave(host);
+    await answer(refresh(started.harness, "thread-a"));
+    expect(await started.read("thread-a")).toEqual(NONE);
+    return { world, host, ...started };
+  }
+
+  const surfaces = async (instance: Harness) => ({
+    thread: (
+      (await instance.behavior.callRpc("changeForThread", { keys: ["thread-a"] })) as Record<
+        string,
+        ThreadChange
+      >
+    )["thread-a"],
+    rows: (await hostRowsOf(instance, "host-a")).read?.rows ?? [],
+    hosts: (
+      (await instance.behavior.callRpc("pageSources", {})) as { hosts: { hostId: string }[] }
+    ).hosts.map((each) => each.hostId),
+  });
+  const NOTHING = { thread: NONE, rows: [], hosts: [] };
+
+  test("its old branch stays off every surface while each look is on its way, and a look that finds nothing new tells no one", async () => {
+    const { host, harness, hostCalls, invalidations } = await left();
+    host.delayMs = 300;
+    const stops = [
+      harness.behavior.experimental_watchRpc("changeForThread", { key: "thread-a" }),
+      harness.behavior.experimental_watchRpc("hostChanges", { key: "host-a" }),
+    ];
+    await wait(1_000);
+    const reads = hostCalls("workspace").length;
+    const told = invalidations().length;
+    for (let at = 0; at < 45_000; at += 100) {
+      expect(await answer(surfaces(harness))).toEqual(NOTHING);
+      await wait(100);
+    }
+    expect(hostCalls("workspace").length - reads).toBeGreaterThanOrEqual(2);
+    const about = new Set([PAGE_SOURCES_TAG, hostTag("host-a"), "thread:thread-a"]);
+    expect(
+      invalidations()
+        .slice(told)
+        .filter((tag) => about.has(tag)),
+    ).toEqual([]);
+    for (const stop of stops) stop();
+  });
+
+  test("its old branch stays off every surface while its machine is offline", async () => {
+    const { host, harness } = await left();
+    host.online = false;
+    const stop = harness.behavior.experimental_watchRpc("changeForThread", { key: "thread-a" });
+    for (let at = 0; at < 65_000; at += 1_000) {
+      expect(await answer(surfaces(harness))).toEqual(NOTHING);
+      await wait(1_000);
+    }
+    stop();
+  });
+
+  test("a restart knows it before its machine answers", async () => {
+    const { host, restart } = await left();
+    host.online = false;
+    const next = await restart();
+    expect(await answer(surfaces(next))).toEqual(NOTHING);
+    await answer(refresh(next, "thread-a"));
+    expect(await answer(surfaces(next))).toEqual(NOTHING);
+    // Back on a branch, the first read shows it again.
+    host.online = true;
+    host.workspace = workspace(PATH);
+    await wait(60_000);
+    await answer(refresh(next, "thread-a"));
+    const shown = await answer(surfaces(next));
+    expect(shown.thread).toMatchObject({ state: "checkout", branch: "scott/route-gh" });
+    expect(shown).toMatchObject({ rows: [{ branch: "scott/route-gh" }], hosts: ["host-a"] });
+  });
+
+  test("a card for other work on its machine still shows, opens and ships; only its own says why it can't", async () => {
+    const world = elsewhere();
+    const zsh = world.hosts["host-a"]!.checkouts![DOTFILES]!;
+    zsh.target = { ref: "origin/main", head: "def4567", behind: 0, base: null, lastFetched: null };
+    leave(world.hosts["host-a"]!);
+    const key = at(DOTFILES, "scott/zsh");
+    const { harness, read, stop } = await shown(world, key);
+    await answer(refresh(harness, "thread-a"));
+    await wait(1_000);
+    expect(await read()).toMatchObject({ row: { state: "checkout", branch: "scott/zsh" } });
+    expect(await detailOf(harness, PATH_KEY)).toMatchObject({ state: "change" });
+    const own = (await harness.behavior.callRpc("workAtCheckout", {
+      keys: [at(null, "scott/route-gh")],
+    })) as Record<string, { row: ThreadChange }>;
+    expect(own[at(null, "scott/route-gh")]!.row).toEqual(NONE);
+    expect(
+      await answer(
+        harness.behavior.callRpc("shipThread", {
+          threadId: "thread-a",
+          at: key,
+          mode: "ship-to-main",
+          expected: { hostId: "host-a", path: DOTFILES, branch: "scott/zsh", head: "abc123" },
+        }),
+      ),
+    ).toEqual({ ok: true });
+    stop();
+  });
+
+  test("the pull request it opened earlier follows GitHub, and a second look at the sidebar reads no checkout", async () => {
+    const { world, harness, hostCalls } = await left();
+    const look = async () => {
+      const stop = harness.behavior.experimental_watchRpc("statusForThread", { key: "thread-a" });
+      await wait(1_000);
+      stop();
+      return statusOf(harness, "thread-a");
+    };
+    expect(await look()).toMatchObject({ pullRequest: { number: 482, state: "draft" } });
+    const reads = hostCalls("workspace").length;
+    world.pullRequests["scott/route-gh"] = [{ ...PR, state: "MERGED" }];
+    await wait(2 * 60_000);
+    await look();
+    expect(await statusOf(harness, "thread-a")).toMatchObject({
+      pullRequest: { number: 482, state: "merged" },
+    });
+    expect(hostCalls("workspace")).toHaveLength(reads);
+    // Past the sidebar's five minutes the checkout is looked at again, once.
+    await wait(5 * 60_000);
+    await look();
+    await look();
+    expect(hostCalls("workspace")).toHaveLength(reads + 1);
+  });
+
+  test("every write on it is refused, and nothing is written", async () => {
+    const { world, harness, hostCalls } = await left();
+    const threadId = "thread-a";
+    const expected = { number: 482, head: "c0ffee" };
+    const refused = await answer(
+      Promise.all([
+        harness.behavior.callRpc("shipThread", {
+          threadId,
+          mode: "ship-to-main",
+          expected: { ...routeTarget, branch: "gitbutler/workspace" },
+        }),
+        harness.behavior.callRpc("createPullRequest", {
+          threadId,
+          branch: "gitbutler/workspace",
+          head: "c0ffee",
+        }),
+        harness.behavior.callRpc("askToFix", { threadId }),
+        harness.behavior.callRpc("forgeAction", { threadId, action: { kind: "close" }, expected }),
+      ]),
+    );
+    expect(refused).toMatchObject([
+      { ok: false, message: REASON },
+      { ok: false, message: "gitbutler/workspace is not in this checkout any more." },
+      { ok: false, message: "No tool is missing from this checkout." },
+      { status: "failed", problem: { kind: "moved" } },
+    ]);
+    expect(world.writes ?? []).toEqual([]);
+    expect(hostCalls("vcsAction")).toEqual([]);
   });
 });
 

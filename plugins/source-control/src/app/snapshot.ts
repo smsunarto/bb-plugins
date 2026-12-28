@@ -102,7 +102,7 @@ export function readSnapshot(threadId: string, now = Date.now()): ThreadChange |
 }
 
 export function writeSnapshot(threadId: string, row: ThreadChange, now = Date.now()): void {
-  if (row.state === "pending") return;
+  if (row.state === "pending" || onInternalBranch(row)) return;
   const map = ensureCache();
   map.set(threadId, { row, savedAt: now, validated: true });
   const entries = [...map.entries()]

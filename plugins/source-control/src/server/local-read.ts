@@ -5,7 +5,9 @@
  * GitHub.
  */
 import { Effect, Semaphore } from "effect";
+import type { HostWorkspace } from "../contract/host.ts";
 import {
+  EMPTY_FACET,
   failed,
   isInternalBranch,
   succeeded,
@@ -25,16 +27,16 @@ import {
 } from "./host-calls.ts";
 import { checkoutId, type Placements } from "./placement.ts";
 import type { Share } from "./shared.ts";
-import type { Store } from "./store.ts";
+import type { CheckoutGone, Store } from "./store.ts";
 
 /**
  * What this server lifetime's last read of a checkout found. A stored read
  * from an earlier lifetime is not a check: the checkout may have gone since.
  */
-export type CheckoutSeen = "read" | "not-git" | "detached" | "gitbutler";
+export type CheckoutSeen = "read" | CheckoutGone;
 
 /** Why a checkout whose last read found no repository, or no branch a thread could work on, shows nothing; null otherwise. */
-export function goneReason(found: CheckoutSeen | null, placement: Placement): string | null {
+export function goneReason(found: CheckoutGone | null, placement: Placement): string | null {
   const where = `${placement.path} on ${placement.hostName}`;
   if (found === "not-git") return `No git repository bb can read at ${where}.`;
   if (found === "detached") return `${where} has no branch checked out.`;
@@ -43,24 +45,23 @@ export function goneReason(found: CheckoutSeen | null, placement: Placement): st
 }
 
 /** The same for a thread working there. */
-const THREAD_GONE_REASON: Record<Exclude<CheckoutSeen, "read">, string> = {
+const THREAD_GONE_REASON: Record<CheckoutGone, string> = {
   "not-git": "This thread's checkout is not a git repository.",
   detached: "This thread's checkout has no branch checked out.",
   gitbutler: "This checkout is on an old GitButler branch.",
 };
 
-type HostAnswer = Extract<Awaited<ReturnType<HostCalls["workspace"]>>, { ok: true }>["value"];
-/**
- * What a host's answer says is at the checkout. A leftover GitButler branch is
- * nobody's work, so the checkout ends there as one with no branch checked out does.
- */
-function foundAt(
-  answer: HostAnswer,
-): { found: "read"; workspace: WorkspaceValue } | { found: Exclude<CheckoutSeen, "read"> } {
-  if (answer.state !== "workspace") return { found: answer.state };
-  if (isInternalBranch(answer.value.checkedOut)) return { found: "gitbutler" };
-  return { found: "read", workspace: answer.value };
+/** Why a host's answer has no branch to show, or null: a leftover GitButler branch is nobody's work. */
+function goneIn(answer: HostWorkspace): CheckoutGone | null {
+  if (answer.state !== "workspace") return answer.state;
+  return isInternalBranch(answer.value.checkedOut) ? "gitbutler" : null;
 }
+
+/**
+ * A read that took the checkout off bb's lists or put it back, with the
+ * branches it had until then, whose readers are told they went.
+ */
+export type Relisted = { left: WorkspaceValue | null };
 
 /** Checkouts whose last finding is kept; the oldest is read again past it. */
 const SEEN_MAX = 1024;
@@ -83,7 +84,7 @@ export function createLocalReads(deps: {
    * A read found the checkout changed: its value, its problem, or whether
    * it is a repository with a branch checked out. Every reader of it is told.
    */
-  checkoutRead?: (hostId: string, path: string) => void;
+  checkoutRead?: (hostId: string, path: string, relisted?: Relisted) => void;
   now: () => number;
   deadlineMs: number;
 }) {
@@ -94,8 +95,8 @@ export function createLocalReads(deps: {
   const retryActive = new Set<string>();
   /** Monotonic order stamped on each `callHost` failure so `unreachable` cannot clobber newer reads. */
   const failureOrder = new WeakMap<CallFailure, number>();
-  /** What the last read of each checkout found this lifetime, by `checkoutId`, oldest first. */
-  const seen = boundedCache<string, CheckoutSeen>(SEEN_MAX);
+  /** When each checkout was last read this lifetime, by `checkoutId`, oldest first. */
+  const readAt = boundedCache<string, number>(SEEN_MAX);
   /**
    * Each checkout's reads in the order they started, and the latest of them
    * that has landed: any read, and an answer (a workspace, or no repository or
@@ -135,13 +136,6 @@ export function createLocalReads(deps: {
   const due = (placement: Placement): boolean => {
     const retry = slowRetry.get(checkoutId(placement));
     return !retry || deps.now() - retry.at >= retry.wait;
-  };
-
-  /** Records what a read found; whether that differs from the last read's finding. */
-  const see = (id: string, found: CheckoutSeen): boolean => {
-    const was = seen.get(id);
-    seen.set(id, found);
-    return was !== found;
   };
 
   /** A call to the checkout's host, held to `deadlineMs`, failing with its problem and run time. */
@@ -209,7 +203,8 @@ export function createLocalReads(deps: {
           const fresh = useRetryKey ? crypto.randomUUID() : undefined;
           let next: Facet<WorkspaceValue>;
           // A read that fails says nothing new about what is there.
-          let found: CheckoutSeen = seen.get(id) ?? "read";
+          const before = store.gone(hostId, path);
+          let gone = before;
           const answer = (yield* placements.connected(hostId))
             ? yield* callHost(placement, deps.deadlineMs, (callOptions) =>
                 deps.host.workspace(hostId, { path, ...(fresh ? { fresh } : {}) }, callOptions),
@@ -227,23 +222,27 @@ export function createLocalReads(deps: {
           } else if (!answer.success.ok) {
             next = failed(previous, failureProblem(placement, answer.success.error));
           } else {
-            const at = foundAt(answer.success.value);
-            if (at.found !== "read") {
-              const moved = see(id, at.found);
-              announce(placements.clear(threads, THREAD_GONE_REASON[at.found]));
-              if (moved) deps.checkoutRead?.(hostId, path);
-              return;
-            }
-            next = succeeded(at.workspace, deps.now());
-            found = "read";
+            const value = answer.success.value;
+            gone = goneIn(value);
+            // What a gone checkout had is dropped: it says nothing about the checkout any more.
+            next =
+              value.state === "workspace" && gone === null
+                ? succeeded(value.value, deps.now())
+                : EMPTY_FACET;
           }
           trackSlow(id, next.problem, useRetryKey);
-          // A branch checked out again can read exactly as it did before it went.
-          const back = gone(placement) !== null && found === "read";
-          const foundMoved = see(id, found);
-          const changed = store.setLocal(hostId, path, next);
-          if (changed || back) announce(threads);
-          if (changed || foundMoved) deps.checkoutRead?.(hostId, path);
+          const first = !readAt.has(id);
+          readAt.set(id, deps.now());
+          const changed = store.setLocal(hostId, path, next, gone);
+          if (changed) announce(threads);
+          if (changed || first)
+            deps.checkoutRead?.(
+              hostId,
+              path,
+              (before === null) === (gone === null)
+                ? undefined
+                : { left: previous.read?.value ?? null },
+            );
         }).pipe(
           Effect.ensuring(
             Effect.sync(() => {
@@ -256,14 +255,10 @@ export function createLocalReads(deps: {
     });
   };
 
-  /**
-   * Why a thread on this checkout has no Change, when its last read found no
-   * repository or no branch of anyone's; null otherwise. That read leaves the workspace read
-   * before it in the store, which says nothing about the checkout any more.
-   */
-  const gone = (placement: Placement): string | null => {
-    const found = seen.get(checkoutId(placement)) ?? "read";
-    return found === "read" ? null : THREAD_GONE_REASON[found];
+  /** Why a thread on this checkout has no Change, when its last answer had no branch to show; null otherwise. */
+  const gone = ({ hostId, path }: Placement): string | null => {
+    const found = store.gone(hostId, path);
+    return found && THREAD_GONE_REASON[found];
   };
 
   /** Records the branch the checkout's last read has out as the thread's. */
@@ -291,7 +286,8 @@ export function createLocalReads(deps: {
       // Only the checkout's own workspace read backs off its reads: a slow range or
       // diff read says nothing about how long Git status takes.
       yield* noteSlow(placement, previous, failure, "A range read of");
-      if (!store.setLocal(hostId, path, failed(previous, failure.problem))) return;
+      const next = failed(previous, failure.problem);
+      if (!store.setLocal(hostId, path, next, store.gone(hostId, path))) return;
       announce(store.threadsAt(hostId, path));
       deps.checkoutRead?.(hostId, path);
     });
@@ -309,7 +305,12 @@ export function createLocalReads(deps: {
       Effect.suspend(() => (due(placement) ? readCheckout(placement) : Effect.void)),
     callHost,
     /** What this lifetime's last read of the checkout found; null before its first read. */
-    seen: (placement: Placement): CheckoutSeen | null => seen.get(checkoutId(placement)) ?? null,
+    seen: (placement: Placement): CheckoutSeen | null =>
+      readAt.has(checkoutId(placement))
+        ? (store.gone(placement.hostId, placement.path) ?? "read")
+        : null,
+    /** When this lifetime last read the checkout, whatever it found; null before its first read. */
+    readAt: (placement: Placement): number | null => readAt.get(checkoutId(placement)) ?? null,
     gone,
     settleBranch,
     unreachable,

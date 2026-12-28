@@ -763,7 +763,7 @@ function LocalLine({
           <span className="shrink-0 text-muted-foreground">{headerCounts(pr, branch)}</span>
         </>
       ) : pr ? (
-        <span className="flex min-w-0 items-center gap-x-1.5">
+        <>
           <span className="min-w-0 truncate font-mono text-muted-foreground" title={name}>
             {name}
           </span>
@@ -780,7 +780,7 @@ function LocalLine({
             </PullRequestLink>{" "}
             · {headerCounts(pr, branch)}
           </span>
-        </span>
+        </>
       ) : (
         <>
           <span className="flex min-w-0 items-center gap-1.5" title={repo}>
