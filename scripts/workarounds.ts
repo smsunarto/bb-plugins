@@ -101,7 +101,7 @@ export function findBb(explicit?: string): string {
   return resolve(dirname(realpathSync(cli)), "../..");
 }
 
-function assetText(bbApp: string): string {
+export function assetText(bbApp: string): string {
   const assets = join(bbApp, "app/dist/assets");
   if (!existsSync(assets)) throw new Error(`No bb web assets at ${assets}; pass --bb <bb-app dir>`);
   return readdirSync(assets)
