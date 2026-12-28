@@ -1,6 +1,6 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { installDom } from "@bb-plugins/testing";
-import { mountArchiveToast } from "../app/archive-toast.ts";
+import { mountToastTags } from "../app/toast-tags.ts";
 
 installDom();
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -8,6 +8,7 @@ afterEach(() => document.body.replaceChildren());
 
 function toast(title = "Thread archived", action = "Undo") {
   const element = document.createElement("li");
+  element.className = "bb-app-toast";
   element.setAttribute("data-sonner-toast", "");
   element.innerHTML = `<div data-testid="app-toast-title"></div><div><div data-testid="app-toast-description">Thread title</div></div><button></button>`;
   element.querySelector('[data-testid="app-toast-title"]')!.textContent = title;
@@ -20,7 +21,7 @@ test("archive pills survive late mount and rerender, restore on disposal, and pr
   const error = toast("Thread archived", "Unarchive");
   document.body.append(initial, error);
   const controller = new AbortController();
-  mountArchiveToast({ signal: controller.signal });
+  mountToastTags({ signal: controller.signal });
   expect(initial.hasAttribute("data-monokai-archive-toast")).toBe(true);
   expect(error.hasAttribute("data-monokai-archive-toast")).toBe(false);
   const late = toast("Threads archived");
@@ -47,7 +48,7 @@ test("streaming text and leaf nodes leave existing siblings alone, while nested 
   leaf.textContent = "code";
   document.body.append(stream);
   const controller = new AbortController();
-  const dispose = mountArchiveToast({ signal: controller.signal });
+  const dispose = mountToastTags({ signal: controller.signal });
   try {
     const parentScans = spyOn(stream, "querySelectorAll");
     const leafScans = spyOn(leaf, "querySelectorAll");

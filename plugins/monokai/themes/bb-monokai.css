@@ -3463,6 +3463,69 @@ diffs-container {
   }
 }
 
+/* One action and no description: icon, title, action and dismiss share one
+ * row. bb puts the action under the title, and "Show more" under a cut title;
+ * both move onto the title's line. Only the title gives way, with an
+ * ellipsis. app/toast-tags.ts tags these toasts. */
+.dark [data-sonner-toast].bb-app-toast[data-monokai-toast-row] > div:not([data-content]),
+.dark [data-sonner-toast].bb-app-toast[data-monokai-toast-row] > :where([data-content]) > :where([data-title]) > div {
+  & > div {
+    align-items: center;
+  }
+
+  & > div > div:first-child {
+    margin-top: 0;
+  }
+
+  & > div > div:nth-child(2) {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  & > div > div:nth-child(2) > div:first-child {
+    flex: 1;
+  }
+
+  & > div > div:nth-child(2) > div:first-child > div {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  & [data-testid="app-toast-title"] {
+    flex: 1;
+    min-width: 0;
+  }
+
+  & > div > div:nth-child(2) > div:nth-child(2) {
+    flex: none;
+    margin-top: 0;
+  }
+
+  /* 12px after the action: the dismiss's 44px hit area reaches that far left. */
+  & button[aria-label="Dismiss notification"] {
+    margin-left: 2px;
+  }
+
+  /* Side by side, so each hit area is centered on its button. */
+  @media (width < 48rem), (pointer: coarse) {
+    & > div > div > div > div > button::after {
+      top: 50%;
+      bottom: auto;
+      transform: translate(-50%, -50%);
+    }
+  }
+}
+
+/* A phone's row has no room for both a plain message's "i" and its title. */
+@media (max-width: 767px) {
+  .dark [data-sonner-toast].bb-app-toast[data-monokai-toast-row="plain"] > div:not([data-content]) > div > div:first-child,
+  .dark [data-sonner-toast].bb-app-toast[data-monokai-toast-row="plain"] > :where([data-content]) > :where([data-title]) > div > div > div:first-child {
+    display: none;
+  }
+}
+
 /* Archive confirmations follow the single-row card: title, Undo, dismiss.
  * The dismiss stays trailing, where every other toast keeps it.
  * The content script tags the native toast; React keeps every handler. */

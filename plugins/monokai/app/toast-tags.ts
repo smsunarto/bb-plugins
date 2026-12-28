@@ -1,15 +1,37 @@
 import type { PluginContentScriptContext } from "@get-bb/plugin-sdk/app";
 
-const TOAST = "[data-sonner-toast]";
+const TOAST = "[data-sonner-toast].bb-app-toast";
+const TITLE = '[data-testid="app-toast-title"]';
+const DESCRIBED = '[data-testid="app-toast-description"]';
+const DISMISS = 'button[aria-label="Dismiss notification"]';
 const MARK = "data-monokai-archive-toast";
 const DESCRIPTION = "data-monokai-archive-description";
+const ROW = "data-monokai-toast-row";
+const INFO = 'svg[data-icon="Info"]';
 
-/** Tag only archive confirmations with Undo; other notifications retain their details. */
-export function mountArchiveToast({ signal }: Pick<PluginContentScriptContext, "signal">) {
+/**
+ * The toast's action buttons, without bb's own dismiss, "Show more" (right
+ * after the title), and any button a caller put inside the title.
+ */
+function actions(toast: Element, title: Element): Element[] {
+  return Array.from(toast.querySelectorAll("button")).filter(
+    (button) =>
+      !button.matches(DISMISS) && button !== title.nextElementSibling && !title.contains(button),
+  );
+}
+
+/**
+ * Tags bb's toasts for the theme's single-row layouts: archive confirmations
+ * with Undo, and any toast that has one action and no description. bb stacks
+ * the action under the title, and only the parts present tell the shapes
+ * apart; the theme allows no `:has()`, so a rule alone cannot pick them.
+ */
+export function mountToastTags({ signal }: Pick<PluginContentScriptContext, "signal">) {
   const marked = new Set<Element>();
 
   function clear(toast: Element) {
     toast.removeAttribute(MARK);
+    toast.removeAttribute(ROW);
     for (const description of toast.querySelectorAll(`[${DESCRIPTION}]`))
       description.removeAttribute(DESCRIPTION);
     marked.delete(toast);
@@ -17,15 +39,20 @@ export function mountArchiveToast({ signal }: Pick<PluginContentScriptContext, "
 
   function reconcile(toast: Element) {
     clear(toast);
-    const title = toast.querySelector('[data-testid="app-toast-title"]')?.textContent?.trim();
-    const undo = Array.from(toast.querySelectorAll("button")).some(
-      (button) => button.textContent?.trim() === "Undo",
-    );
-    if ((title !== "Thread archived" && title !== "Threads archived") || !undo) return;
+    const title = toast.querySelector(TITLE);
+    if (title === null) return;
+    const buttons = actions(toast, title);
+    const description = toast.querySelector(DESCRIBED);
+    if (description === null && buttons.length === 1) {
+      // bb's "i" marks a plain message; the other icons carry its tone.
+      toast.setAttribute(ROW, toast.querySelector(INFO) === null ? "tone" : "plain");
+      marked.add(toast);
+    }
+    const text = title.textContent?.trim();
+    const undo = buttons.some((button) => button.textContent?.trim() === "Undo");
+    if ((text !== "Thread archived" && text !== "Threads archived") || !undo) return;
     toast.setAttribute(MARK, "");
-    toast
-      .querySelector('[data-testid="app-toast-description"]')
-      ?.parentElement?.setAttribute(DESCRIPTION, "");
+    description?.parentElement?.setAttribute(DESCRIPTION, "");
     marked.add(toast);
   }
 

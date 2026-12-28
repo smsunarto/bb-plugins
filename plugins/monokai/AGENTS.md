@@ -36,6 +36,12 @@
 - The highlight is the pager's last child, a `span`, so the theme's `[mobile-panel-tab-pager] > div:first-child` rules keep matching the pinned views. Prepending it resized the pinned circles and made bb re-measure the pager.
 - Private contracts: `mobile-panel-tab-pager`, `mobile-panel-tab-viewport`, its row's inline `transform`, each chip wrapper's inline `visibility`, and `[data-tab-pill] > button[aria-pressed]` flipped in place. `test/panel-tab-glide.test.ts` covers them; recheck in a browser after bb upgrades.
 
+## Toast tags
+
+- `app/toast-tags.ts` tags bb's toasts for the theme's single-row layouts: `data-monokai-toast-row` on a toast with one action and no description (`plain` when bb draws its Info icon, else `tone`), and `data-monokai-archive-toast` on archive confirmations. bb draws every toast; plugins have no layout option.
+- Sonner can measure a toast with a cut title before the tag lands and keep the taller height. In an expanded phone stack, older toasts then sit about 46px lower than they need to.
+- Private contracts: `.bb-app-toast`, the `app-toast-title` and `app-toast-description` test ids, "Show more" as the element after the title, the dismiss button's label, and the nesting the theme's child selectors walk. `test/bb-toast.ts` holds the markup captured from bb. `test/toast-row.test.ts` fails when the bb installed on this machine no longer draws it (skipped where bb is absent, as on CI). Recapture it then.
+
 ## Plugin page marker
 
 - `app/plugin-page-marker.ts` sets `data-monokai-plugin-page` on bb's `[data-app-content-shell]` while it holds a `[data-testid="plugin-panel-body"]`. bb marks no route on the page, and a plugin page's wrappers clip it above the shell's home-indicator padding.
