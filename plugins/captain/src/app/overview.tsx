@@ -221,7 +221,10 @@ export function OverviewTab({ threadId }: ExperimentalThreadTabProps) {
           {section(
             "tasks",
             "Tasks",
-            formatCount(listed && { ...listed, total: listed.total - asked.length }),
+            // Not known while a repo's tasks are missing.
+            listed?.loading
+              ? undefined
+              : formatCount(listed && { ...listed, total: listed.total - asked.length }),
             <ReadState
               {...place("tasks")}
               read={reads.tasks}
@@ -488,7 +491,7 @@ function useSectionReads(
   const first = (read: Read) => read.data === undefined && read.error === null && !offline;
   const more = {
     needs: needs.data !== undefined && needs.waiting && !offline,
-    tasks: reads.tasks.data !== undefined && loadingTasks && !offline,
+    tasks: reads.tasks.data !== undefined && reads.tasks.error === null && loadingTasks && !offline,
   };
   const pending: Record<SectionId, boolean> = {
     needs: first(needs) || more.needs,

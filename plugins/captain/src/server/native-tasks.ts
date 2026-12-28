@@ -518,7 +518,9 @@ function readMethods(
       }
       return denied ? null : linearUrl(store.issueScope(issueId)?.url ?? stored);
     },
-    stillLoading: (id, error) => shared.warm.loading(teamOf(byProject(id)), error),
+    // Says no rather than fail where the repo is gone since: its own error is the one to show.
+    stillLoading: (id, error) =>
+      scopes().some((s) => projectId(s) === id && shared.warm.loading(teamOf(s), error)),
     async projectSnapshot(id, statuses) {
       const scope = byProject(id);
       const page = await snapshots.read(scope);

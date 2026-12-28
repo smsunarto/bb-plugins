@@ -149,6 +149,15 @@ test("Overview tasks answer loading while Tasks loads them, and any other failur
   expect(settled).toMatchObject({ captains: [{ id: captainId, tasks: [{}, {}, {}] }] });
 }, 15_000);
 
+test("asking whether a repo is still loading never fails, so a repo gone since shows its own error", async () => {
+  const { v2, tasks } = await setup();
+  const [project] = await tasks.listProjects();
+  v2.fail("v2ListTasks", "warming");
+  const error = await tasks.projectSnapshot(project!.id, ["todo"]).catch((e: unknown) => e);
+  expect(tasks.stillLoading(project!.id, error)).toBe(true);
+  expect(tasks.stillLoading("removed", error)).toBe(false);
+});
+
 test.each(["rate_limited", "offline", "timeout", "unavailable"] as const)(
   "cold %s preserves the fill error until the 30s probe recovers",
   async (code) => {

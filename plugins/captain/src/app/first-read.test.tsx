@@ -185,6 +185,25 @@ test("captain-4: tasks the Tasks plugin is still loading shimmer, and come in by
   await U.settle(20);
   U.hasText(tasks, "First repo", "Second repo");
   expect(shimmers(tasks)).toBe(0);
+  cleanup();
+
+  // A failed refresh of a partial list is a failure, with nothing left loading.
+  const partial = tasksOf([one], { loading: true });
+  let fail = false;
+  const broken = overview({
+    tasks: () => {
+      if (fail) throw new Error("Tasks is offline");
+      return partial;
+    },
+  });
+  const other = await broken.section("Tasks");
+  await within(other).findByText("First repo");
+  fail = true;
+  await broken.slot.behavior.experimental_invalidateRpc([crewTag(CAPTAIN)]);
+  await within(other).findByText(/Couldn't refresh/u);
+  U.hasText(other, "First repo");
+  expect(shimmers(other)).toBe(0);
+  expect(heading(other).textContent).not.toMatch(/\d/u);
 });
 
 test("captain-7: a Captain's child not read yet gets one place in the menu, not an Adopt that turns grey", () => {
