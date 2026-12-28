@@ -12,6 +12,8 @@ import {
   driveTag,
 } from "../contract/rpc.ts";
 import { readInside } from "./drive.ts";
+import { COMMAND_ALLOWANCE_MS } from "./status.ts";
+import { NOTICE } from "./store.ts";
 import { DRIVE_WALK_MAX, listDrive, TASKS_READ_MAX, TASKS_SHOWN, watchDrive } from "./overview.ts";
 import {
   captainHost,
@@ -211,6 +213,9 @@ describe("tasks", () => {
     const crew = async () => (await tasks()).tasks[0]?.crew;
     expect(await crew()).toMatchObject({ threadId: stopped, state: "stopped" });
     host.updateThread(idle, { status: "active" });
+    expect(await crew()).toMatchObject({ threadId: idle, state: "working" });
+    // Its turn ended with its tests still running.
+    host.updateThread(idle, { status: "idle", activity: background(1) });
     expect(await crew()).toMatchObject({ threadId: idle, state: "working" });
   });
 
@@ -504,6 +509,53 @@ describe("crew status changes & shared crew read", () => {
 });
 
 describe("the Tasks recheck & crew poll", () => {
+  test("background work that ends, or outlasts its half hour, refreshes the lists", async () => {
+    const s = await overviewHost();
+    const { host, captainId, tasks, trackTags } = s;
+    writeDrive(host, captainId, "repos/BBP.md", "Repo: org/a");
+    host.addTask("BBP-1", { status: "in_progress" });
+    const crew = await s.dispatch("BBP-1");
+    const state = async () => (await tasks()).tasks[0]?.crew?.state;
+    const refreshes = async (change: () => void) => {
+      const tags = trackTags();
+      change();
+      await vi.waitFor(() => expect(tags()).toContain(crewTag(captainId)));
+    };
+    host.updateThread(crew, { status: "idle", activity: background(1) });
+    await s.withWatch("activeTasks", async () => {
+      expect(await state()).toBe("working");
+      await refreshes(() => host.updateThread(crew, { activity: background(0) }));
+      expect(await state()).toBe("idle");
+      await refreshes(() => host.updateThread(crew, { activity: background(1) }));
+      const { store } = host.server;
+      const due = store.crewRole(crew)!.reportDueSince!;
+      store.noticeFirstSeen(NOTICE.command(crew, due), host.now());
+      await refreshes(() => host.setNow(host.now() + COMMAND_ALLOWANCE_MS));
+      expect(await state()).toBe("idle");
+    });
+  });
+
+  test("a tell refreshes the lists once its report is due, not only when it is sent", async () => {
+    const s = await overviewHost();
+    const { host, captainId } = s;
+    writeDrive(host, captainId, "repos/BBP.md", "Repo: org/a");
+    host.addTask("BBP-1", { status: "in_progress" });
+    const crew = await s.dispatch("BBP-1");
+    host.updateThread(crew, { status: "idle" });
+    const { store } = host.server;
+    const wrote = vi.spyOn(store, "setReportDue");
+    const tags = s.trackTags();
+    let before = -1;
+    wrote.mockImplementationOnce((...args) => {
+      before = tags().length;
+      wrote.mockRestore();
+      store.setReportDue(...args);
+    });
+    expectCliOk(await s.as(["tell", "BBP-1", "--message", "Go on."]));
+    expect(before).toBeGreaterThanOrEqual(0);
+    expect(tags().slice(before)).toContain(crewTag(captainId));
+  });
+
   test("refreshes when only the count changes from exact to truncated", async () => {
     const s = await overviewHost();
     for (let i = 1; i <= TASKS_READ_MAX; i += 1) s.own(`BBP-${i}`);

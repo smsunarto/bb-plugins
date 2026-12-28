@@ -78,19 +78,19 @@ In Needs you the button names the next step:
 
 In Running the lit bar and the word say what the task waits for:
 
-| Word              | Bar                       | It waits for                                                                        |
-| ----------------- | ------------------------- | ----------------------------------------------------------------------------------- |
-| **Build**         | Build                     | crew, which is building                                                             |
-| **Needs Captain** | the crew's: Build, Review | the Captain, to check what crew built or what a review reported                     |
-| **Review**        | Review                    | the review that is running                                                          |
-| **Findings**      | Review                    | the Captain or crew, after a review found something, until a crew reports           |
-| **Ready**         | Merge                     | your Ship                                                                           |
-| **Merge**         | Merge                     | the Captain, which merges it after your Ship                                        |
-| **Updating**      | Merge                     | crew, put on the change again after its review passed, as when its branch conflicts |
-| **Needs you**     | the crew's                | your answer to its crew                                                             |
-| **Stopped**       | the crew's                | you, to continue the crew you stopped                                               |
-| **Errored**       | the crew's                | someone to look at its crew thread, which failed                                    |
-| **Idle**          | the crew's                | crew that went quiet without a report                                               |
+| Word              | Bar                                | It waits for                                                                        |
+| ----------------- | ---------------------------------- | ----------------------------------------------------------------------------------- |
+| **Build**         | Build                              | crew, which is building                                                             |
+| **Needs Captain** | the crew's: Build, Review or Merge | the Captain, to check what crew built or what a review reported                     |
+| **Review**        | Review                             | the review that is running                                                          |
+| **Findings**      | Review                             | the Captain or crew, after a review found something, until a crew reports           |
+| **Ready**         | Merge                              | your Ship                                                                           |
+| **Merge**         | Merge                              | the Captain, which merges it after your Ship                                        |
+| **Updating**      | Merge                              | crew, put on the change again after its review passed, as when its branch conflicts |
+| **Needs you**     | the crew's                         | your answer to its crew                                                             |
+| **Stopped**       | the crew's                         | you, to continue the crew you stopped                                               |
+| **Errored**       | the crew's                         | someone to look at its crew thread, which failed                                    |
+| **Idle**          | the crew's                         | crew that went quiet without a report                                               |
 
 A change that crew worked on after its review passed is no longer ready, even with your Ship: it reads **Updating**, then **Needs Captain**, until the Captain records a review of it. Crew whose turn ended counts as at work while its background commands still run, for the half hour `bb captain status` allows them.
 

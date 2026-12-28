@@ -216,7 +216,9 @@ test("Needs you, Tasks and Drive list their items with counts, sublines, and plu
     "GAME-5 Verify Unity builds\nIn progress · Implement idle\nOpens the Implement thread",
   );
   // A task without crew has no chat: its row opens the task, and says so.
-  expect(rowTitle("Cache the builds")).toBe(A.issueTitle("BBP-53"));
+  expect(rowTitle("Cache the builds")).toBe(
+    `BBP-53 Cache the builds\nTodo\n${A.issueTitle("BBP-53")}`,
+  );
   expect(U.attr(U.link(tasks, /Cache the builds BBP-53/u), "href")).toBe(A.issueUrl("BBP-53"));
   U.noText(tasks, "In progress");
   U.noText(tasks, "Todo");
@@ -397,6 +399,28 @@ test("a row with crew says what it waits for, and is one link, to its thread", a
       options: { split: true },
     });
   }
+});
+
+test("a row without crew says as much on hover as one with it, then that it opens the task", async () => {
+  const bare = (key: string, over: Partial<CaptainTaskItem>) =>
+    task({ key, crew: null, taskUrl: `https://linear.app/x/issue/${key}`, ...over });
+  const { sec } = render({
+    tasks: [
+      bare("BBP-60", { report: "Tests pass" }),
+      bare("BBP-61", { status: "in_review", review: "findings" }),
+    ],
+  });
+  const { el, q } = await sec("Tasks");
+  await q.findAllByText("Verify Unity builds");
+  const quiet = U.link(el, /BBP-60/u);
+  expect(quiet.title).toMatch(
+    /^BBP-60 Verify Unity builds\nIn progress\nTests pass\nOpen BBP-60 in Linear/u,
+  );
+  expect(U.attr(quiet, "aria-description")).toBe("In progress");
+  const found = U.link(el, /BBP-61 Findings/u);
+  const said = "In review · Review found something, waiting on Captain";
+  expect(U.attr(found, "aria-description")).toBe(said);
+  expect(found.title.split("\n")[1]).toBe(said);
 });
 
 test.each([

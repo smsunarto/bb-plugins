@@ -295,8 +295,12 @@ export const readProjectTasks = (
   deps.tasks.projectSnapshot(projectId, statuses);
 
 /** A busy thread speaks for its task first, then one the user stopped. */
-const speaksFirst = ({ thread }: CrewThread): number =>
-  thread.stopped ? 1 : isActive(thread.status) ? 2 : 0;
+const speaksFirst = (member: CrewThread, row: CrewRow, now: number): number =>
+  member.thread.stopped
+    ? 1
+    : isActive(member.thread.status) || worksInBackground(member, row, now)
+      ? 2
+      : 0;
 
 /** When a report landed on the row's task; 0 when none did. */
 const reportedAtOf = (row: CrewRow): number =>
@@ -349,7 +353,7 @@ function crewByTask(
 ): Map<string, NonNullable<CaptainTaskItem["crew"]>> {
   const best = new Map<string, { member: CrewThread; row: CrewRow }>();
   const rank = ({ member, row }: { member: CrewThread; row: CrewRow }) => [
-    speaksFirst(member),
+    speaksFirst(member, row, now),
     Math.max(toldAtOf(member, row), reportedAtOf(row)),
     Date.parse(row.attachedAt) || 0,
   ];

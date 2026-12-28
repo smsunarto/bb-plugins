@@ -521,4 +521,22 @@ describe("tabs", () => {
     });
     expect((await slot.findByRole("tab", { name: /Running/u })).textContent).toBe("Running1");
   });
+
+  test("a task crew updates while its ship question is open is under way too", async () => {
+    const updating = A.makeTaskItem({
+      key: "BBP-1",
+      title: "Change 1",
+      ready: true,
+      review: "reopened",
+      crew: A.makeCrew("working", "Implement", "thr_1"),
+    });
+    const { slot } = A.renderCaptainBanner(banner, {
+      asks: [ship(1).item],
+      tasks: [updating],
+      rpc: { shipReview: () => ship(1).review } as never,
+    });
+    await slot.findByRole("tab", { name: /^Running/u });
+    U.pickTab(slot, /^Running/u);
+    await slot.findByText("Updating");
+  });
 });

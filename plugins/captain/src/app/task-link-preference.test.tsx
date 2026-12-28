@@ -107,7 +107,7 @@ test.each([
     expect(row.querySelector("svg")).toBeTruthy();
     expect(slot.queryAllByRole("link")).toEqual(linked ? [row] : []);
     expect(row.getAttribute("title")).toBe(
-      linked ? "Open BBP-99 in Linear app (Ctrl-click for web)" : "BBP-99 Cache\nIn review",
+      `BBP-99 Cache\nIn review${linked ? "\nOpen BBP-99 in Linear app (Ctrl-click for web)" : ""}`,
     );
   },
 );

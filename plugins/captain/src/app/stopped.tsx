@@ -58,7 +58,8 @@ export function Continue({
         <output
           data-captain-prose=""
           className={cn(
-            "block basis-full px-3 pb-2 text-xs break-words",
+            // In front of a row's link, so it can be selected and does not open the thread.
+            "relative z-1 block basis-full px-3 pb-2 text-xs break-words",
             note.failed ? "text-destructive" : "text-muted-foreground",
           )}
         >

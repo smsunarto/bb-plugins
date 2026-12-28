@@ -1,6 +1,7 @@
+import { isPlainClick } from "@bb-plugins/review-request";
 import { isNativeShell } from "@bb-plugins/ui/lib/native-shell";
 import { UrlLink, useBbNavigate, type UrlLinkProps } from "@get-bb/plugin-sdk/app";
-import { useEffect, type MouseEvent } from "react";
+import { useEffect } from "react";
 import { linearUrl } from "../contract/task-url.ts";
 import { createValueStore } from "./collapsed-storage.ts";
 
@@ -67,12 +68,6 @@ export function linearDeepLink(href: string) {
   if (!/^\/(?:[^/]+\/)?issue\/[^/]+(?:\/|$)/u.test(url.pathname)) return null;
   return "linear://" + url.host + url.pathname + url.search + url.hash;
 }
-
-/** A click that asks for nothing special, so the link may choose where it opens. */
-export const isPlainClick = (event: MouseEvent): boolean =>
-  !event.defaultPrevented &&
-  event.button === 0 &&
-  !(event.metaKey || event.ctrlKey || event.shiftKey || event.altKey);
 
 export function TaskUrlLink({ href, title, onClick, ...props }: UrlLinkProps) {
   const navigate = useBbNavigate();

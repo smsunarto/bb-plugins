@@ -29,7 +29,8 @@ import { shipReady } from "./ship-ready.ts";
 import { createIdleLinker } from "./ship-links.ts";
 import { dismissNote, noteItems, seeNotes } from "./notes.ts";
 import type { CommandDeps } from "./commands/deps.ts";
-import { continueCrew, isActive, linearProblem, listCrew } from "./crew.ts";
+import { continueCrew, isActive, joinCrew, linearProblem, listCrew } from "./crew.ts";
+import { crewState } from "./status.ts";
 import { askToReopen } from "./links.ts";
 import { sleep, createKeyedPass, errorMessage, pollSignature, withDeadline } from "./deadline.ts";
 import { DEFAULT_LADDERS, roleLadder } from "./ladder.ts";
@@ -505,10 +506,12 @@ function createCrewWatch(deps: CommandDeps, opts: WatchOptions, lifetime: AbortC
               captainId,
               deps.now() - (deps.obligationOverdueMs ?? OBLIGATION_OVERDUE_MS),
             ),
-            ...threads.map(
-              (thread) =>
-                `${thread.id}:${thread.title ?? ""}:${thread.status}:${thread.hasPendingInteraction}:${thread.stopped}`,
-            ),
+            // Background work ends, or outlasts its allowance, with no thread event.
+            ...joinCrew(deps, threads, []).map((member) => {
+              const { id, title, status, hasPendingInteraction, stopped } = member.thread;
+              const background = crewState(member, deps.now()) === "waiting";
+              return `${id}:${title ?? ""}:${status}:${hasPendingInteraction}:${stopped}:${background}`;
+            }),
           ].join(",");
         } catch (error) {
           if (signal.aborted) return null;

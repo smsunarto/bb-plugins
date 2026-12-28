@@ -28,6 +28,7 @@ import {
 } from "../crew.ts";
 import { Refusal, render, type Blocker, type Item } from "../output.ts";
 import type { Captain } from "../registry.ts";
+import { crewTag } from "../../contract/rpc.ts";
 import { parseRole, ROLE_SPECS, type Role } from "../roles.ts";
 import { disabledProviderRefusal, readProviderCatalog, type CatalogViews } from "../rung-checks.ts";
 import { eligibleStall, looksStalled } from "../status.ts";
@@ -433,6 +434,8 @@ async function tellMember(
   // A rule broadcast owes no report; any other tell does, from now.
   if (rule === null) {
     markReportDue(deps, captain.threadId, member.thread.id, member);
+    // The send already refreshed the lists, before this was written.
+    deps.bb.rpc.experimental_invalidate([crewTag(captain.threadId)]);
     await recordOutcome(
       deps,
       captain.threadId,

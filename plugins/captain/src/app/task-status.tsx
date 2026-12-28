@@ -1,4 +1,5 @@
-import { isPlainClick, TaskUrlLink } from "./task-url-link.tsx";
+import { isPlainClick } from "@bb-plugins/review-request";
+import { TaskUrlLink } from "./task-url-link.tsx";
 import { openTitle, taskLink } from "../contract/task-url.ts";
 import { surface } from "@bb-plugins/ui/surface";
 import { experimental_Icon as Icon, UrlLink, useBbNavigate } from "@get-bb/plugin-sdk/app";
@@ -318,7 +319,10 @@ function RowPrOverflow({ prs, more }: { prs: readonly ShipPullRequestLink[]; mor
   );
 }
 
-/** Four short bars, the one its state is about lit, and that state in words. */
+/**
+ * Four short bars, the one its state is about lit, and that state in words. The bars before it are
+ * dimmer than the quietest lit one, which has their color.
+ */
 function PhaseTrack({ state }: { state: ActiveTaskState }) {
   const phase = PHASES.indexOf(state.phase);
   const moving = state.tone === "active" || state.tone === "success";
@@ -338,7 +342,7 @@ function PhaseTrack({ state }: { state: ActiveTaskState }) {
               index === phase
                 ? "bg-current"
                 : index < phase
-                  ? "bg-muted-foreground"
+                  ? "bg-muted-foreground/50"
                   : "bg-(--surface-selected)",
             )}
           />
@@ -464,7 +468,9 @@ export function TaskRow({ task }: { task: CaptainTaskItem }) {
   const status = isWaitingOnShip(task)
     ? "Ready to ship"
     : (STATUS_LABEL[task.status] ?? task.status);
-  const said = isAtMerge(task) ? !isWaitingOnShip(task) : crew !== null;
+  const said = isAtMerge(task)
+    ? !isWaitingOnShip(task)
+    : crew !== null || task.review === "findings";
   const sub = said ? `${status} · ${state.full}` : status;
   const word = NAMED_BY_GROUP.has(taskGroup(task)) ? null : state.label;
   const destination = taskLink(task.key, task.taskUrl);
@@ -473,7 +479,7 @@ export function TaskRow({ task }: { task: CaptainTaskItem }) {
     .join("\n");
   const row = cn(
     TAP,
-    "flex min-w-0 flex-1 items-center gap-2 px-2.5 py-2 text-start text-sm no-underline",
+    "flex min-w-0 flex-1 items-center gap-2 px-2.5 py-2 text-start text-sm no-underline after:rounded-md",
   );
   const line = (
     <>
@@ -484,11 +490,11 @@ export function TaskRow({ task }: { task: CaptainTaskItem }) {
         {task.title}
       </span>
       {/* Its place on a phone, or in a narrow panel, goes to the title. */}
-      <span className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums max-md:sr-only @max-sm/task:sr-only">
+      <span className="max-w-[14ch] min-w-0 truncate font-mono text-2xs text-muted-foreground tabular-nums max-md:sr-only @max-md/task:sr-only">
         {task.key}
       </span>
       {word === null ? null : (
-        <span className="min-w-20 shrink-0 text-end text-xs whitespace-nowrap text-muted-foreground max-md:min-w-24">
+        <span className="min-w-20 shrink-0 text-end text-xs whitespace-nowrap text-muted-foreground max-md:min-w-26">
           {word}
         </span>
       )}
@@ -497,7 +503,7 @@ export function TaskRow({ task }: { task: CaptainTaskItem }) {
   return (
     <li
       className={cn(
-        "group/task @container/task relative isolate flex min-w-0 flex-wrap items-center rounded-md",
+        "@container/task relative isolate flex min-w-0 flex-wrap items-center rounded-md",
         (crew !== null || destination !== null) && "hover:bg-state-hover",
         // A finger-sized Continue fills its row, so keep it off the next one's.
         crew?.state === "stopped" && "max-md:py-0.75 pointer-coarse:py-0.75",
@@ -513,10 +519,10 @@ export function TaskRow({ task }: { task: CaptainTaskItem }) {
           {line}
         </CrewLink>
       ) : destination !== null ? (
-        // The link's own title names where it opens, and TaskUrlLink adds the app shortcut to it.
+        // TaskUrlLink adds the app shortcut to where the title says it opens.
         <TaskUrlLink
           href={destination}
-          title={openTitle(task.key, destination)}
+          title={`${about}\n${openTitle(task.key, destination)}`}
           aria-description={sub}
           className={cn(ROW_LINK, row)}
         >
@@ -529,7 +535,7 @@ export function TaskRow({ task }: { task: CaptainTaskItem }) {
       )}
       {word === null ? null : (
         // Its lane stays on a row with no clock, so the words line up.
-        <span className="flex min-w-15 shrink-0 justify-end pe-2.5">
+        <span className="flex min-w-15 shrink-0 max-md:min-w-18 justify-end pe-2.5">
           {crew === null || isAtMerge(task) ? null : (
             <CrewClock crew={crew} compact className={CLOCK} />
           )}

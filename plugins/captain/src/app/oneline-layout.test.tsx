@@ -497,6 +497,8 @@ const IP_TASKS = [
     ...ready,
     review: "reopened",
   }),
+  // A key past its limit, and as wide a clock as there is.
+  ip("WORKSPACEMOBILEAPPLICATION-153", work("thr_n", "Implement", F.NOW - 754_000)),
   ip("GAMESTUDIO-143", work("thr_h", "Implement", F.NOW - 89_000)),
 ];
 const LONG_KEY_TASKS = [
@@ -1071,6 +1073,11 @@ const pageHtml = (
 ) =>
   `<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><style>${style}</style></head><body style="${bodyStyle}"><div style="${boxStyle}" data-bb-plugin="captain">${body}</div></body></html>`;
 
+const THEME = readFileSync(resolve(ROOT, "plugins/monokai/themes/bb-monokai.css"), "utf8");
+/** The page in bb Monokai's own dark colors. */
+const dark = (...page: Parameters<typeof pageHtml>) =>
+  pageHtml(...page).replace("<html>", '<html class="dark">');
+
 /** Why a surface could not be drawn: its own test says so, and the others still run. */
 const undrawn = new Map<string, unknown>();
 const drawn = (name: string): string => {
@@ -1465,17 +1472,35 @@ test.each([
       {
         viewport: { width: viewport, height: 1600 },
         touch,
-        html: pageHtml(css + TOUCH_TYPE, drawn("banner: every task under way"), width),
+        html: dark(css + THEME + TOUCH_TYPE, drawn("banner: every task under way"), width),
       },
       async (page) => {
         await page.addStyleTag({ content: UNFOLDED });
         const rows = await page.evaluate(() => {
           const shown = (el: Element | null) => el !== null && el.getBoundingClientRect().width > 0;
+          const canvas = document.createElement("canvas").getContext("2d")!;
+          /** A color as it is drawn on the banner. */
+          const drawnAs = (color: string) => {
+            for (const fill of ["#1f1f20", color]) {
+              canvas.fillStyle = fill;
+              canvas.fillRect(0, 0, 1, 1);
+            }
+            return [...canvas.getImageData(0, 0, 1, 1).data].slice(0, 3);
+          };
           return [...document.querySelectorAll<HTMLElement>("[data-captain-body] li")].map((li) => {
             const link = li.querySelector<HTMLElement>("a:has([data-captain-title])");
             const fact = li.querySelector("[data-captain-fact]")!;
             const word = fact.querySelector(".truncate")!;
             const lit = getComputedStyle(word).color;
+            const bars = [...fact.querySelectorAll("[aria-hidden] > *")].map(
+              (el) => getComputedStyle(el).backgroundColor,
+            );
+            const bar = bars.indexOf(lit);
+            const apart = bars.flatMap((color, n) =>
+              n === bar
+                ? []
+                : [Math.max(...drawnAs(color).map((c, i) => Math.abs(c - drawnAs(lit)[i]!)))],
+            );
             const box = li.getBoundingClientRect();
             // From edge to edge: the row's own link, another control, or nothing to press.
             const under = [...Array(60).keys()].map((n) => {
@@ -1489,9 +1514,9 @@ test.each([
               status: li.querySelector("[data-icon]")?.getAttribute("data-icon") ?? null,
               word: word.textContent,
               cut: word.scrollWidth > word.clientWidth,
-              bar: [...fact.querySelectorAll("[aria-hidden] > *")].findIndex(
-                (el) => getComputedStyle(el).backgroundColor === lit,
-              ),
+              bar,
+              /** How far the lit bar's color is from the nearest other one's, of 255. */
+              stands: Math.min(...apart),
               clock: li.querySelector("time")?.textContent ?? null,
               opens: link?.title.split("\n").at(-1) ?? null,
               under: [...new Set(under)].toSorted(),
@@ -1527,10 +1552,12 @@ test.each([
           ["150", "GitMerge", "Merge", 3, null, thread],
           ["151", "Clock", "Needs Captain", 3, "6d", thread],
           ["152", "Play", "Updating", 3, "1m 29s", thread],
+          ["153", "Play", "Build", 1, "12m 34s", thread],
           ["143", "Play", "Build", 1, "1m 29s", thread],
         ]);
         for (const row of rows) {
           expect(row, row.key).toMatchObject({ overflow: 0, nested: 0, cut: false });
+          expect(row.stands, `${row.key}: its lit bar stands out`).toBeGreaterThanOrEqual(48);
           if (touch) expect(row.height, row.key).toBeGreaterThanOrEqual(44);
           const [opens, several] = [row.opens !== null, row.key.endsWith("137")];
           expect(row.pr, row.key).toBe(/(13[78]|15[01])$/u.test(row.key));
@@ -1553,6 +1580,8 @@ test.each([
   [1280, 728, "mouse"],
   [1280, 672, "mouse"],
   [1280, 512, "touch"],
+  [1280, 400, "mouse"],
+  [1280, 400, "touch"],
   [1280, 320, "mouse"],
   [390, 390, "touch"],
   [360, 360, "touch"],
@@ -1568,7 +1597,7 @@ test.each([
       },
       async (page) => {
         const rows = await page.evaluate(() =>
-          [...document.querySelectorAll<HTMLElement>('li[class*="group/task"]')].map((li) => {
+          [...document.querySelectorAll<HTMLElement>('li[class*="@container/task"]')].map((li) => {
             const link = li.querySelector<HTMLElement>("a")!;
             const spans = [...link.children] as HTMLElement[];
             const [title, key, word] = spans.slice(1);
@@ -1590,7 +1619,9 @@ test.each([
               overflow: li.scrollWidth - li.clientWidth,
               height: box.height,
               title: title!.getBoundingClientRect().width / box.width,
+              keyEnds: key!.getBoundingClientRect().right - box.left,
               wordEnds: word && word.getBoundingClientRect().right - box.left,
+              wordStarts: word && word.getBoundingClientRect().left - box.left,
             };
           }),
         );
@@ -1604,6 +1635,7 @@ test.each([
           ["146", "Build", null, thread],
           ["147", "Findings", "1m 29s", thread],
           ["152", "Updating", "1m 29s", thread],
+          ["153", "Build", "12m 34s", thread],
           ["143", "Build", "1m 29s", thread],
           ["139", "Needs Captain", "6d", thread],
           ["142", "In progress", null, linear("142")],
@@ -1625,14 +1657,35 @@ test.each([
           expect(row.title, `${row.key}: its title`).toBeGreaterThanOrEqual(0.3);
           if (touch) expect(row.height, row.key).toBeGreaterThanOrEqual(44);
         }
-        const ends = rows.flatMap((row) => (row.wordEnds ? [Math.round(row.wordEnds)] : []));
-        expect(new Set(ends).size, `the words line up: ${ends}`).toBe(1);
+        // Every row with a word has it in one lane, after its key's and before its clock's.
+        const said = rows.filter((row) => row.word !== null);
+        for (const edge of ["keyEnds", "wordStarts", "wordEnds"] as const) {
+          const at = said.map((row) => Math.round(row[edge]!));
+          expect(new Set(at).size, `${edge}: ${at}`).toBe(1);
+        }
         if (touch) expect(await layoutIssues(page)).toEqual([]);
       },
     );
   },
   60_000,
 );
+
+test("what came of a Continue lies in front of its row's link, whose ring has the row's corners", () =>
+  onPhone(drawn(STOPPED), BANNER, async (page) => {
+    const seen = await page.evaluate(() => {
+      const note = document.querySelector("output")!;
+      const row = note.closest("li")!;
+      const box = note.getBoundingClientRect();
+      const hit = document.elementFromPoint(box.x + box.width / 2, box.y + 8)!;
+      return {
+        note: note.contains(hit),
+        row: getComputedStyle(row).borderRadius,
+        ring: getComputedStyle(row.querySelector("a")!, "::after").borderRadius,
+      };
+    });
+    expect(seen).toMatchObject({ note: true, ring: seen.row });
+    expect(Number.parseFloat(seen.ring)).toBeGreaterThan(0);
+  }));
 
 /** What bb gives a thread: all of a phone, and under two bars from 768px. */
 const paneOf = (width: number, height: number) => (width < 768 ? height : height - 96);
@@ -2432,7 +2485,6 @@ test.each([
 );
 
 test("under bb Monokai Dark, Ship is filled with the foreground at rest, focused and pressed, and lightens on hover", async () => {
-  const theme = readFileSync(resolve(ROOT, "plugins/monokai/themes/bb-monokai.css"), "utf8");
   // A closed row's Ship says it by its place alone.
   for (const [name, recommended] of [
     ...SHIP_SURFACES,
@@ -2442,7 +2494,7 @@ test("under bb Monokai Dark, Ship is filled with the foreground at rest, focused
       {
         viewport: { width: 1280, height: 900 },
         touch: false,
-        html: pageHtml(css + theme, drawn(name), 720).replace("<html>", '<html class="dark">'),
+        html: dark(css + THEME, drawn(name), 720),
       },
       async (page) => {
         const ship = page

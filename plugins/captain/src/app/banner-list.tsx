@@ -38,7 +38,7 @@ import {
   type prepareQueue,
   type QueueItem,
 } from "../contract/queue.ts";
-import type { CaptainTaskItem } from "../contract/rpc.ts";
+import { type CaptainTaskItem, isWaitingOnShip } from "../contract/rpc.ts";
 import { SHIP_ANSWER, type ShipHold } from "../contract/ship.ts";
 import { useFormPollOwner, useSplitLayoutReader } from "./banner-actions.tsx";
 import {
@@ -233,7 +233,7 @@ function useLists({ captainId, prepared, tasks, refetch }: BannerListProps) {
       needs.flatMap((item) => (item.kind === "ask" && isShipAsk(item) ? [item.task] : [])),
     );
     // A task that only waits to ship shows once, as its question.
-    return (tasks ?? []).filter((task) => !(task.ready && asked.has(task.key)));
+    return (tasks ?? []).filter((task) => !(isWaitingOnShip(task) && asked.has(task.key)));
   }, [needs, tasks]);
   const onAnswered = useCallback(
     (askId: string, answer: string) => setRecorded((prev) => new Map(prev).set(askId, answer)),
