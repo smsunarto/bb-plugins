@@ -255,7 +255,13 @@ function CloudSwitch() {
     composer.focus();
   };
   if (pressed === null) {
-    return <UnknownCloudToggle failed={intent.isError} onRetry={() => void intent.refetch()} />;
+    // An outdated answer still in the cache keeps the error up while a retry runs.
+    return (
+      <UnknownCloudToggle
+        failed={intent.isError && !intent.isFetching}
+        onRetry={() => void intent.refetch()}
+      />
+    );
   }
   const armedLabel = `Next new Devin thread runs in Cloud${deadline === null ? "" : ` · ${minutesLeft(deadline, now)} min left`}`;
   return (

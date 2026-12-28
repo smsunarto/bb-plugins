@@ -503,15 +503,31 @@ test("coming back after a press waits for the new answer instead of showing the 
   expect(button.getAttribute("aria-pressed")).toBe("true");
 });
 
-test("Retry on the unknown switch takes its error down while it asks again", async () => {
-  const { read, retry } = failedRead();
-  const slot = renderSlot(
-    await cloudToggleBanner(),
-    {},
-    { pluginId: "devin", composer: NEW_DEVIN_THREAD, rpc: { ...TOGGLE_RPC, cloudIntent: read } },
-  );
-  await retry(slot.container);
-  expect(
-    slot.container.querySelector('[data-devin-cloud-unknown][aria-busy="true"]'),
-  ).not.toBeNull();
-});
+test.each([
+  ["a first read", false],
+  // The press leaves the outdated answer in the cache for the row's next visit.
+  ["a read after a press", true],
+])(
+  "Retry on the unknown switch takes the error of %s down while it asks again",
+  async (_, press) => {
+    const toggle = await cloudToggleBanner();
+    const mount = (cloudIntent: () => unknown) =>
+      renderSlot(
+        toggle,
+        {},
+        { pluginId: "devin", composer: NEW_DEVIN_THREAD, rpc: { ...TOGGLE_RPC, cloudIntent } },
+      );
+    if (press) {
+      const first = mount(() => ({ armed: false, expiresInMs: null }));
+      const cloud = await first.findByRole("button", { name: "Cloud" });
+      await act(async () => fireEvent.click(cloud));
+      first.unmount();
+    }
+    const { read, retry } = failedRead();
+    const slot = mount(read);
+    await retry(slot.container);
+    expect(
+      slot.container.querySelector('[data-devin-cloud-unknown][aria-busy="true"]'),
+    ).not.toBeNull();
+  },
+);
