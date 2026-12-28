@@ -25,8 +25,8 @@
   "scripts": {
     "dev": "bb plugin dev .",
     "build": "bb plugin build .",
-    "typecheck": "tsc --noEmit --incremental --tsBuildInfoFile ../../node_modules/.cache/tsc/plugins-genui.tsbuildinfo",
-    "test": "vitest run --config vitest.config.ts"
+    "typecheck": "bun run --bun tsc --noEmit --incremental --tsBuildInfoFile ../../node_modules/.cache/tsc/plugins-genui.tsbuildinfo",
+    "test": "bun test --parallel=${BUN_TEST_WORKERS:-2}"
   },
   "engines": {
     "bb": ">=0.52.0 <1.0.0",
@@ -72,6 +72,7 @@
   },
   "devDependencies": {
     "@bb-plugins/review-request": "workspace:*",
+    "@bb-plugins/testing": "workspace:*",
     "@bb-plugins/ui": "workspace:*",
     "@get-bb/plugin-sdk": "0.6.255",
     "@radix-ui/react-dialog": "^1.1.19",
@@ -83,17 +84,17 @@
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "better-sqlite3": "^12.0.0",
+    "bun-types": "1.5.0",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "cron-parser": "^5.5.0",
     "hono": "^4.11.9",
-    "jsdom": "^27.4.0",
+    "jsdom": "31.3.0",
     "react": "19.2.8",
     "react-dom": "19.2.8",
     "sonner": "^1.7.4",
     "tailwind-merge": "^3.4.0",
-    "typescript": "^5.7.0",
-    "vitest": "^4.1.11"
+    "typescript": "^5.7.0"
   },
   "private": true,
   "contributors": [

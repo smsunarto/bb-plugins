@@ -1083,7 +1083,7 @@ const pageHtml = (
 const undrawn = new Map<string, unknown>();
 const drawn = (name: string): string => {
   if (undrawn.has(name)) throw undrawn.get(name);
-  return markup.get(name) ?? expect.fail(`no surface named ${name}`);
+  return markup.get(name) ?? A.missing(`no surface named ${name}`);
 };
 
 beforeAll(async () => {

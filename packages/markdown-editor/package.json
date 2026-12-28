@@ -37,15 +37,15 @@
   },
   "devDependencies": {
     "@bb-plugins/testing": "workspace:*",
+    "@types/markdown-it": "^14.1.2",
     "@types/react": "^19.0.0",
-    "react": "19.2.8",
-    "react-dom": "19.2.8",
-    "vitest": "4.1.11",
+    "bun-types": "1.5.0",
     "jsdom": "25.0.1",
-    "@types/markdown-it": "^14.1.2"
+    "react": "19.2.8",
+    "react-dom": "19.2.8"
   },
   "scripts": {
-    "test": "vitest run",
-    "typecheck": "tsc --noEmit --incremental --tsBuildInfoFile ../../node_modules/.cache/tsc/packages-markdown-editor.tsbuildinfo"
+    "test": "bun test --isolate --environment=jsdom",
+    "typecheck": "bun run --bun tsc --noEmit --incremental --tsBuildInfoFile ../../node_modules/.cache/tsc/packages-markdown-editor.tsbuildinfo"
   }
 }

@@ -1,7 +1,7 @@
 $schema: "https://moonrepo.dev/schemas/v2/toolchains.json"
 
 # Infer the dependency graph and package aliases from Bun workspaces.
-# The per-package scripts still select their own tsc and test runner.
+# Package scripts set the TypeScript version and Bun test options.
 javascript:
   packageManager: bun
   syncPackageManagerField: false

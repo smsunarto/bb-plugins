@@ -16,7 +16,7 @@ function requireBindings<Args extends unknown[], Result>(invoke: (...args: Args)
  * Stand-in for `better-sqlite3` under `bun test`, backed by `bun:sqlite`.
  *
  * Matches the `better-sqlite3` surface that plugin tests and the SDK's fake
- * host rely on: strict named-parameter binding, `.open`, `.pragma()`, and
+ * host rely on: strict bindings, foreign keys, `.name`, `.open`, `.pragma()`, and
  * `statement.get()` returning `undefined` instead of `null` for missing rows.
  */
 class TestDatabase extends Database {
@@ -24,14 +24,20 @@ class TestDatabase extends Database {
 
   constructor(filename?: string) {
     super(filename, { strict: true });
+    this.exec("PRAGMA foreign_keys = ON");
+  }
+
+  get name(): string {
+    return this.filename;
   }
 
   get open(): boolean {
     return this.#open;
   }
 
-  pragma(source: string): unknown[] {
-    return this.query(`PRAGMA ${source}`).all();
+  pragma(source: string, options?: { simple?: boolean }): unknown {
+    const statement = this.query(`PRAGMA ${source}`);
+    return options?.simple ? statement.values()[0]?.[0] : statement.all();
   }
 
   override prepare<ReturnType, ParamsType extends SQLQueryBindings | SQLQueryBindings[]>(
@@ -48,7 +54,8 @@ class TestDatabase extends Database {
     const get = statement.get.bind(statement);
     statement.get = (...bindings) =>
       get(...bindings) ?? (undefined as unknown as ReturnType | null);
-    return statement;
+    // Cached statements can only be reused with their original connection.
+    return Object.assign(statement, { database: this });
   }
 
   override close(throwOnError?: boolean): void {

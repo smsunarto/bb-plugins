@@ -4,7 +4,7 @@
     "target": "es2023",
     "lib": ["es2023", "DOM"],
     "jsx": "react-jsx",
-    "types": ["node"],
+    "types": ["node", "bun-types/vitest"],
     "erasableSyntaxOnly": true,
     "noUncheckedIndexedAccess": true,
     "useUnknownInCatchVariables": true,

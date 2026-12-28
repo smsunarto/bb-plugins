@@ -323,7 +323,7 @@ A thread linked to a session shows its issue in the thread's context card: the i
 ## Development
 
 ```sh
-bun run test       # vitest: OAuth, refresh, webhook ingress, the Hookdeck tunnel and replay, sessions, streaming, secret leaks
+bun run test       # OAuth, refresh, webhook ingress, the Hookdeck tunnel and replay, sessions, streaming, secret leaks
 bun run typecheck
 ```
 

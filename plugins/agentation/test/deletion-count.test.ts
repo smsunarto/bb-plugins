@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import test from "node:test";
+import { test } from "bun:test";
 import Database from "better-sqlite3";
 
 import { expectedDeletionCounts, runDeletionCountContract } from "./deletion-count-contract";

@@ -56,9 +56,6 @@ jobs:
 
       - name: Test
         run: bun run test
-        env:
-          # Three concurrent suites share the eight cores with browsers and Git.
-          VITEST_MAX_WORKERS: "2"
 
   build:
     name: Build

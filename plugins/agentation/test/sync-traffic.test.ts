@@ -3,7 +3,7 @@
 // frame the page can see, and surfaces hearing one broadcast share a request.
 
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "bun:test";
 
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 

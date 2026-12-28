@@ -28,8 +28,8 @@
   "scripts": {
     "dev": "bb plugin dev .",
     "build": "bb plugin build .",
-    "typecheck": "tsc --noEmit --incremental --tsBuildInfoFile ../../node_modules/.cache/tsc/plugins-t3-composer.tsbuildinfo",
-    "test": "vitest run --config vitest.config.ts"
+    "typecheck": "bun run --bun tsc --noEmit --incremental --tsBuildInfoFile ../../node_modules/.cache/tsc/plugins-t3-composer.tsbuildinfo",
+    "test": "bun test --parallel=${BUN_TEST_WORKERS:-2} --timeout=15000"
   },
   "dependencies": {
     "@bb-plugins/instructions": "workspace:*",
@@ -58,6 +58,7 @@
     "zod": "^4.3.6"
   },
   "devDependencies": {
+    "@bb-plugins/testing": "workspace:*",
     "@bb-plugins/ui": "workspace:*",
     "@get-bb/plugin-sdk": "0.6.255",
     "@testing-library/dom": "^10.4.1",
@@ -66,11 +67,11 @@
     "@types/node": "^22.0.0",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
+    "bun-types": "1.5.0",
     "jsdom": "25.0.1",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
-    "typescript": "^6.0.0",
-    "vitest": "4.1.11"
+    "typescript": "^6.0.0"
   },
   "license": "MIT",
   "author": "Scott Sunarto",

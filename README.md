@@ -5,7 +5,7 @@
 **Plugins for [bb](https://github.com/get-bb/bb), the agent IDE — in one GitHub repository.**
 
 ![bb 0.40+](https://img.shields.io/badge/bb-0.40%2B-88C0D0?style=flat-square)
-![Bun workspace](https://img.shields.io/badge/Bun-1.3.14-3FA266?style=flat-square)
+![Bun workspace](https://img.shields.io/badge/Bun-1.5.0-3FA266?style=flat-square)
 ![macOS · Linux](https://img.shields.io/badge/platform-macOS%20%C2%B7%20Linux-F1B467?style=flat-square)
 
 </div>
@@ -77,10 +77,15 @@ bb plugin install ./plugins/<id>         # from the repo root
 
 ## Run workspace checks
 
-`bun install --frozen-lockfile` installs the pinned [Moon](https://moonrepo.dev/) CLI.
-`bun run moon` keeps the Bun and Node executables already selected on your PATH,
-including the Node ABI used by the SQLite postinstall. The first run downloads
-Moon's JavaScript and Bun toolchains.
+`bun install --frozen-lockfile` installs the workspace versions of Bun and
+[Moon](https://moonrepo.dev/). Use `bun run` to pick up those versions even if
+your shell has an older Bun. The first Moon run downloads its JavaScript and
+Bun toolchains. Keep Node 22 on PATH for BB and the native SQLite postinstall.
+
+All workspace suites run on Bun. Existing `vitest` imports and jsdom annotations
+use Bun 1.5's built-in compatibility API and `bun-types/vitest` declarations.
+New tests can import `bun:test` directly. The SDK's test host uses the shared
+`@bb-plugins/testing/sqlite-preload` adapter for suites that open a database.
 
 ```sh
 bun run check:affected                   # working tree, including downstream consumers
@@ -92,10 +97,10 @@ bun run test --force                     # rerun every suite without cache hits
 ```
 
 `bun run test`, `bun run typecheck`, and `bun run build` reuse successful tasks.
-For a focused test with runner-specific flags, run the package's own script,
+For a focused test, run the package’s own script,
 for example `(cd plugins/genui && bun run test core/acceptance.test.ts)`.
-Use `MOON_CONCURRENCY=2 VITEST_MAX_WORKERS=1 bun run check` on a busy machine.
-Locally, checks default to three jobs with up to three Vitest workers each.
+Use `MOON_CONCURRENCY=2 BUN_TEST_WORKERS=1 bun run check` on a busy machine.
+Checks default to three jobs. The larger suites use two Bun workers per job.
 The browser suites need Chromium and Firefox
 (`bunx playwright install --only-shell chromium firefox`). Builds and some tests
 also need the BB CLI.

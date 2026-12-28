@@ -4,37 +4,39 @@
  */
 import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { build } from "bun";
 import { chromium, type Browser, type Page } from "playwright";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
-import { build, type Rollup } from "vite";
 import { compileClasses, CONTROLS_CSS, ROOT, TOUCH_TYPE } from "../../test/browser-css.ts";
 
 const CAPTAIN = resolve(ROOT, "plugins/captain");
 
 /** The page's script: the banner and its fixtures, which only name `vitest` for their checks. */
 async function bundle(): Promise<string> {
-  const built = (await build({
-    configFile: false,
-    root: CAPTAIN,
-    logLevel: "error",
-    resolve: { tsconfigPaths: true },
+  const built = await build({
+    entrypoints: [resolve(CAPTAIN, "test/browser-banner.ts")],
+    target: "browser",
+    format: "iife",
     define: { __BB_PLUGIN_ID__: '"captain"', "process.env.NODE_ENV": '"test"' },
     plugins: [
       {
-        name: "no-vitest",
-        enforce: "pre",
-        resolveId: (id) => (id === "vitest" ? "\0vitest" : undefined),
-        load: (id) => (id === "\0vitest" ? "export const expect = null, vi = null;" : undefined),
+        name: "browser-fixture",
+        setup(builder) {
+          builder.onResolve({ filter: /^vitest$/ }, () => ({
+            path: "vitest",
+            namespace: "fixture",
+          }));
+          builder.onLoad({ filter: /^vitest$/, namespace: "fixture" }, () => ({
+            contents: "export const expect = null, vi = null;",
+            loader: "js",
+          }));
+        },
       },
     ],
-    build: {
-      write: false,
-      minify: false,
-      lib: { entry: "test/browser-banner.ts", formats: ["iife"], name: "page" },
-    },
-  })) as Rollup.RollupOutput[];
-  const chunk = built.flatMap(({ output }) => output).find(({ type }) => type === "chunk");
-  return (chunk as Rollup.OutputChunk).code;
+  });
+  const script = built.outputs.find((output) => output.kind === "entry-point");
+  if (!script) throw new Error("Missing browser banner bundle");
+  return script.text();
 }
 
 /** Every word of the sources that draw the banner: its classes are among them. */

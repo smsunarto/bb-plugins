@@ -4,31 +4,33 @@
   "license": "MIT",
   "private": true,
   "type": "module",
+  "packageManager": "bun@1.5.0",
   "workspaces": [
     "plugins/*",
     "packages/*"
   ],
   "comments": {
-    "trustedDependencies": "Bun runs no dependency lifecycle script unless the package is trusted, and declaring this field REPLACES Bun's default allow list rather than extending it -- so every package that needs its script must be named here. esbuild links its ABI-independent binary. canvas fetches its Node-API prebuild, which jsdom uses to give tests a real 2D context (kitchen-sink's annotator draws with Konva); Node-API binaries do not depend on the runtime's ABI. lefthook installs the repository Git hooks. better-sqlite3 is deliberately absent. It is a native addon used at the BB and plain-Node compatibility boundary, and its `prebuild-install` picks a binary by the NODE_MODULE_VERSION of the runtime that executes the script. Bun reports a different Node ABI from the supported Node 22 runtime, so a Bun-run install fetches a binary that BB and plain Node cannot load. Leaving it untrusted skips that wrong-ABI download and lets the root postinstall fetch the Node binary.",
+    "trustedDependencies": "Bun runs no dependency lifecycle script unless the package is trusted, and declaring this field REPLACES Bun's default allow list rather than extending it -- so every package that needs its script must be named here. The bun package links the pinned test runtime into node_modules/.bin. esbuild links its ABI-independent binary. canvas fetches its Node-API prebuild, which jsdom uses to give tests a real 2D context (kitchen-sink's annotator draws with Konva); Node-API binaries do not depend on the runtime's ABI. lefthook installs the repository Git hooks. better-sqlite3 is deliberately absent. It is a native addon used at the BB and plain-Node compatibility boundary, and its `prebuild-install` picks a binary by the NODE_MODULE_VERSION of the runtime that executes the script. Bun reports a different Node ABI from the supported Node 22 runtime, so a Bun-run install fetches a binary that BB and plain Node cannot load. Leaving it untrusted skips that wrong-ABI download and lets the root postinstall fetch the Node binary.",
     "postinstall": "better-sqlite3 is left out of trustedDependencies above, so nothing has built it by the time this runs. Invoking prebuild-install under `node` resolves the binary against the ABI used by the supported BB and plain-Node runtime. This is what `npm rebuild better-sqlite3` used to do, without needing npm on PATH. There is no node-gyp fallback here, unlike better-sqlite3's own `install` script -- a platform with no published prebuild fails loudly instead of building from source."
   },
   "trustedDependencies": [
+    "bun",
     "canvas",
     "esbuild",
     "lefthook"
   ],
   "scripts": {
     "postinstall": "(cd node_modules/better-sqlite3 && node ../.bin/prebuild-install) && bun scripts/link-ui-package.ts",
-    "moon": "MOON_TOOLCHAIN_FORCE_GLOBALS=true moon",
+    "moon": "MOON_TOOLCHAIN_FORCE_GLOBALS=true bun ./node_modules/.bin/moon",
     "build": "bun run moon run :build --concurrency ${MOON_CONCURRENCY:-12}",
     "icons": "bun scripts/plugin-icons.ts",
     "icons:check": "bun scripts/plugin-icons.ts --check",
     "screenshots": "bun scripts/plugin-screenshots.ts",
     "screenshots:fixtures": "bun scripts/plugin-screenshot-fixtures.ts",
-    "lint": "oxlint",
-    "lint:fix": "oxlint --fix",
-    "fmt": "oxfmt",
-    "fmt:check": "oxfmt --check",
+    "lint": "bun run --bun oxlint",
+    "lint:fix": "bun run --bun oxlint --fix",
+    "fmt": "bun run --bun oxfmt",
+    "fmt:check": "bun run --bun oxfmt --check",
     "typecheck": "bun run moon run :typecheck --concurrency ${MOON_CONCURRENCY:-6}",
     "test": "bun run moon run :test --concurrency ${MOON_CONCURRENCY:-3}",
     "check": "bun run moon run :lint :typecheck :test --concurrency ${MOON_CONCURRENCY:-3}",
@@ -36,9 +38,10 @@
     "package:check": "bun scripts/package-check.ts",
     "workarounds": "bun scripts/workarounds.ts",
     "clean": "bun run --filter '@smsunarto/bb-plugin-*' --parallel clean",
-    "doctor": "npx react-doctor@latest"
+    "doctor": "bun run --bun react-doctor"
   },
   "devDependencies": {
+    "@bb-plugins/testing": "workspace:*",
     "@bb-plugins/ui": "workspace:*",
     "@fontsource-variable/inter": "5.3.0",
     "@fontsource/ibm-plex-mono": "5.3.0",
@@ -47,8 +50,8 @@
     "@moonrepo/cli": "2.6.10",
     "@tanstack/react-query": "5.101.4",
     "@testing-library/react": "16.3.2",
-    "@types/bun": "1.3.14",
-    "@vitest/coverage-v8": "4.1.11",
+    "@types/bun": "1.5.0",
+    "bun": "1.5.0",
     "effect": "4.1.0",
     "lefthook": "2.1.12",
     "lightningcss": "1.33.0",
@@ -60,8 +63,6 @@
     "react-doctor": "^0.9.13",
     "react-dom": "19.2.8",
     "tailwindcss": "4.3.3",
-    "typescript": "^6.0.0",
-    "vite": "^8.2.1",
-    "vitest": "4.1.11"
+    "typescript": "^6.0.0"
   }
 }

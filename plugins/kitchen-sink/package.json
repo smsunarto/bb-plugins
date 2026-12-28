@@ -84,20 +84,19 @@
     "@types/jsdom": "21.1.7",
     "@types/node": "^22.0.0",
     "@types/react": "^19.0.0",
-    "bun-types": "^1.4.0",
+    "bun-types": "1.5.0",
     "canvas": "^3",
     "jsdom": "25.0.1",
     "react": "19.2.8",
     "react-dom": "19.2.8",
     "sonner": "^1.7.4",
-    "tsx": "4.23.12",
     "typescript": "^6.0.0"
   },
   "scripts": {
     "dev": "bb plugin dev .",
     "build": "bb plugin build .",
-    "lint": "oxlint",
-    "typecheck": "tsc --noEmit --incremental --tsBuildInfoFile ../../node_modules/.cache/tsc/plugins-kitchen-sink.tsbuildinfo",
+    "lint": "bun run --bun oxlint",
+    "typecheck": "bun run --bun tsc --noEmit --incremental --tsBuildInfoFile ../../node_modules/.cache/tsc/plugins-kitchen-sink.tsbuildinfo",
     "test": "bun test --isolate --preload @bb-plugins/testing/sqlite-preload src test --timeout=30000",
     "clean": "rm -rf dist"
   }

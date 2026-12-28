@@ -99,7 +99,7 @@
     "@types/node": "^22.0.0",
     "@types/react": "^19.0.0",
     "better-sqlite3": "^12.0.0",
-    "bun-types": "^1.4.0",
+    "bun-types": "1.5.0",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "hono": "^4.11.9",
@@ -113,8 +113,8 @@
   "scripts": {
     "dev": "bb plugin dev .",
     "build": "bb plugin build .",
-    "typecheck": "tsc --noEmit --incremental --tsBuildInfoFile ../../node_modules/.cache/tsc/plugins-gtd-sidebar.tsbuildinfo",
-    "test": "bun test --timeout=30000 test/*.test.ts && node --import ../../scripts/test-tmp-root-preload.mjs --experimental-strip-types --test test/feature-settings.node.ts test/snooze-family.node.ts test/family-folds.node.ts test/deletion-refresh.node.ts test/cli.node.ts test/automation-shelf.node.ts test/auto-settle.node.ts test/last-reply.node.ts test/settled-too-early.node.ts test/thread-groups.node.ts",
+    "typecheck": "bun run --bun tsc --noEmit --incremental --tsBuildInfoFile ../../node_modules/.cache/tsc/plugins-gtd-sidebar.tsbuildinfo",
+    "test": "bun test --isolate --timeout=30000",
     "clean": "rm -rf dist"
   },
   "bundledDependencies": [

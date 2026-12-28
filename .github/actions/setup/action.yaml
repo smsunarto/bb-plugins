@@ -13,14 +13,14 @@ inputs:
 runs:
   using: composite
   steps:
-    # Several plugin test scripts require Node 22.6+ (they use type stripping).
+    # The BB CLI and the native better-sqlite3 install use Node.
     - uses: actions/setup-node@v4
       with:
         node-version: 22
 
     - uses: oven-sh/setup-bun@v2
       with:
-        bun-version: 1.4.4
+        bun-version-file: package.json
         no-cache: true # the Namespace cache volume below is the only cache
 
     # Must run AFTER checkout — checkout wipes the workspace and would delete a
@@ -52,7 +52,7 @@ runs:
       run: |
         sudo apt-get update -qq
         sudo apt-get install -y -qq --no-install-recommends build-essential python3
-        npm install -g node-gyp
+        bun install --global node-gyp
 
     # `bun run build` runs `bb plugin build .` for every plugin. Install the
     # latest bb release so CI builds against what users install today.

@@ -13,11 +13,12 @@
   "devDependencies": {
     "@get-bb/plugin-sdk": "0.6.255",
     "@types/node": "^22.0.0",
+    "bun-types": "1.5.0",
     "typescript": "^6.0.0"
   },
   "scripts": {
-    "typecheck": "tsc --noEmit --incremental --tsBuildInfoFile ../../node_modules/.cache/tsc/packages-effect-bridge.tsbuildinfo",
-    "test": "node --test src/*.test.ts",
-    "lint": "oxlint"
+    "typecheck": "bun run --bun tsc --noEmit --incremental --tsBuildInfoFile ../../node_modules/.cache/tsc/packages-effect-bridge.tsbuildinfo",
+    "test": "bun test src",
+    "lint": "bun run --bun oxlint"
   }
 }

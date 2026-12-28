@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "bun:test";
 
 import { usableSourceFile, withoutBundleSource } from "../lib/annotation-hygiene.ts";
 import { makeAnnotation } from "./fixtures.ts";

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "bun:test";
 import Database from "better-sqlite3";
 
 import type { Annotation, BbContext } from "../lib/afs.ts";

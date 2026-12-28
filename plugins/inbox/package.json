@@ -40,14 +40,14 @@
     "@types/node": "^22.0.0",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
-    "bun-types": "^1.4.0",
+    "bun-types": "1.5.0",
     "react": "19.2.8",
     "react-dom": "19.2.8",
     "typescript": "^6.0.0"
   },
   "scripts": {
     "build": "bb plugin build .",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "bun run --bun tsc --noEmit",
     "test": "bun test ./test"
   }
 }

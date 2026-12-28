@@ -1,13 +1,11 @@
-/// <reference types="vitest/jsdom" />
 import { installTestPluginRuntime } from "@get-bb/plugin-sdk/testing/app";
 import { afterAll, vi } from "vitest";
 
 installTestPluginRuntime();
 
-// tiptap destroys an unmounted editor from a 1 ms timer, which needs `document`. Without this,
-// vitest can remove the page first. Node runs timers of one duration in the order they were set,
-// so by the time this one fires, those have. Hooks run last-registered first, so this one runs
-// after a file's own cleanup. The timer is taken here because a test may leave fake ones behind.
+// Tiptap destroys an unmounted editor on a 1 ms timer. Allow that callback
+// to finish while the file still has a document. Capture the real timer in
+// the preload so tests using fake timers cannot block teardown.
 const setRealTimeout = globalThis.setTimeout;
 afterAll(() => new Promise<void>((resolve) => void setRealTimeout(resolve, 1)));
 
