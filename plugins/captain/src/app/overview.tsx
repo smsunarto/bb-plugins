@@ -1135,9 +1135,17 @@ function useOpenDrive(
     : null;
 }
 
+/** A loaded row's height by its lines of text, as on a phone: one line is 38px with a mouse. */
+const ROW_PX = { 1: 44, 2: 54, 3: 70 };
+/** A Drive card with the gap under it. Every width shows at least two side by side. */
+const CARD_PX = 160;
+/** How many of `most` fit in the space, one at least, so that the placeholder is never taller. */
+const fitting = (most: number, px: number, space = Infinity) =>
+  Math.min(most, Math.max(1, Math.floor((space + 1) / px)));
+
 /**
- * Space for rows or cards while they first load, each the loaded one's height:
- * two-line rows by default, one-line rows with `line`.
+ * Space for rows or cards while they first load, each the loaded one's height: two-line rows by
+ * default. With a known height it takes that height, and draws only what fits in it.
  */
 function Placeholder({
   rows,
@@ -1152,20 +1160,29 @@ function Placeholder({
   /** A group's title above the rows, as over tasks. */
   heading?: boolean;
   cards?: boolean;
-  /** Take at least this height. */
+  /** How tall the content was last time. */
   height?: number | undefined;
 }) {
+  // Last time it held only a few words, such as "Nothing needs you."
+  if (height !== undefined && height < (cards ? CARD_PX : ROW_PX[lines]))
+    return (
+      <div aria-busy className="flex flex-col" style={{ minHeight: height }}>
+        <StillSkeleton className="m-2 h-5 w-1/2 rounded" />
+      </div>
+    );
+  const titled = heading && (height ?? Infinity) >= 2 * ROW_PX[1];
+  const space = height === undefined || !titled ? height : height - ROW_PX[1];
   // Loaded row: 8 + 20px (+ 16px for each further line) + 8 inside its edge, 44px on coarse pointer
   // for one-line.
   return (
     <div aria-busy className="flex flex-col" style={{ minHeight: height }}>
-      {heading ? (
+      {titled ? (
         <Item size="xs" className={cn(TAP, "flex-nowrap items-center")}>
           <StillSkeleton className="size-4 shrink-0 rounded" />
           <StillSkeleton className="h-3 w-20 rounded" />
         </Item>
       ) : null}
-      {Array.from({ length: rows }, (_, index) => (
+      {Array.from({ length: fitting(rows, ROW_PX[lines], space) }, (_, index) => (
         <Item
           key={index}
           size="xs"
@@ -1186,7 +1203,7 @@ function Placeholder({
       ))}
       {cards ? (
         <div className={cn("px-2 py-1", CARD_GRID)}>
-          {[0, 1, 2, 3, 4, 5].map((index) => (
+          {Array.from({ length: 2 * fitting(3, CARD_PX, space) }, (_, index) => (
             <span key={index} className="flex flex-col gap-1">
               <StillSkeleton className="h-32 rounded-lg" />
               <StillSkeleton className="h-5 w-1/2 rounded" />

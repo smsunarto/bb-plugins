@@ -2970,3 +2970,80 @@ test("the list fades at the edge that has more past it, and only there", async (
 test("the banner's styles hold no rule that shrinks every child", () => {
   expect(css).not.toMatch(/>\s*\*\s*\{\s*flex-shrink:\s*0/u);
 });
+
+/**
+ * A section loads in a placeholder of the height it last had, so nothing under it moves on the next
+ * visit. Measured on a phone and beside the thread, with short, long and empty sections.
+ */
+test("on the next visit every Overview section loads at the height it had", async () => {
+  const short = { asks: [decision], routines: ROUTINES.slice(0, 1) };
+  const none = { asks: [], routines: [] };
+  const drive = (count: number) => () => ({
+    total: count,
+    truncated: false,
+    files: F.FILES.slice(0, count),
+    folder: null,
+  });
+  const tasks = (rows: CaptainTaskItem[]) => () => ({
+    ...A.EMPTY_TASKS,
+    tasks: rows,
+    total: rows.length,
+  });
+  const cases: [string, Queue, Overrides][] = [
+    ["long", { asks: [decision, ship, F.plan] }, {}],
+    ["short", short, { drive: drive(1), tasks: tasks(F.TASKS.slice(0, 1)) }],
+    ["empty", none, { drive: drive(0), tasks: tasks([]), routinePresets: () => ({ presets: [] }) }],
+  ];
+  const never = () => new Promise<never>(() => {});
+  const reads = ["asks", "notes", "crew", "tasks", "routines", "routinePresets", "drive"];
+  const open = (html: string, touch: boolean, style: string) =>
+    withRenderedPage(
+      {
+        viewport: { width: touch ? PHONE_WIDTH : 1200, height: 1600 },
+        touch,
+        html: pageHtml(style + (touch ? TOUCH_TYPE : ""), html, touch ? PHONE_WIDTH : 775),
+      },
+      (page) =>
+        page
+          .locator("[data-section]")
+          .evaluateAll((all) =>
+            Object.fromEntries(
+              all.map((el) => [
+                (el as HTMLElement).dataset["section"]!,
+                [el, el.querySelector(".flow-root, [aria-busy]")!].map((box) =>
+                  Math.round(box.getBoundingClientRect().height),
+                ),
+              ]),
+            ),
+          ),
+    );
+  for (const [name, queue, rpc] of cases) {
+    const loaded = await capture(renderOverview(queue, rpc), async (slot) => {
+      await waitFor(() => expect(slot.container.querySelector("[aria-busy]")).toBeNull());
+    });
+    for (const touch of [true, false]) {
+      const had = await open(loaded, touch, (await compileCss(loaded)) + CONTROLS_CSS);
+      const heights = Object.entries(had).map(([id, [, body]]) => [id, Math.min(body!, 640)]);
+      localStorage.setItem(
+        `captain:overview-heights:${F.CAPTAIN}`,
+        JSON.stringify(Object.fromEntries(heights)),
+      );
+      const loading = await capture(
+        renderOverview(queue, Object.fromEntries(reads.map((read) => [read, never]))),
+        async (slot) => {
+          await waitFor(() =>
+            expect(slot.container.querySelectorAll("[data-section] [aria-busy]")).toHaveLength(4),
+          );
+        },
+      );
+      const has = await open(loading, touch, (await compileCss(loading)) + CONTROLS_CSS);
+      const moved = Object.entries(had).filter(
+        ([id, [section, body]]) => body! <= 640 && Math.abs(has[id]![0]! - section!) > 1,
+      );
+      expect(
+        moved.map(([id, was]) => `${id}: ${String(was)} -> ${String(has[id])}`),
+        `${name}, ${touch ? "phone" : "desktop"}`,
+      ).toEqual([]);
+    }
+  }
+}, 60_000);
