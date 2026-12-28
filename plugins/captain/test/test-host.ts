@@ -328,12 +328,15 @@ function fakeAutomations(now: () => number = Date.now) {
 }
 
 const built: { root: string; dispose(): Promise<void> }[] = [];
+// Closing each host's database waits for the disk, and one file builds up to 76 hosts.
 afterAll(async () => {
-  for (const { root, dispose } of built.splice(0)) {
-    await dispose().catch(() => undefined);
-    fs.rmSync(root, { recursive: true, force: true });
-  }
-});
+  await Promise.all(
+    built.splice(0).map(async ({ root, dispose }) => {
+      await dispose().catch(() => undefined);
+      fs.rmSync(root, { recursive: true, force: true });
+    }),
+  );
+}, 60_000);
 
 async function waitGate(gate: Hold, signal?: AbortSignal): Promise<void> {
   if (!gate) return;

@@ -216,6 +216,9 @@ export interface RunComment {
   line: number | null;
   url: string | null;
   bodyExcerpt: string;
+  /** Stored for the review reader only. Activity and CLI reads stay small. */
+  body?: string;
+  diffHunk?: string | null;
   attribution: "marker" | "header" | "account";
   /** From the comment's marker; null when the reviewer gave none. */
   priority: Priority | null;
