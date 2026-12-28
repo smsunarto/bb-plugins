@@ -8177,7 +8177,7 @@ describe("a thread whose checkout is on a leftover GitButler branch", () => {
     host.delayMs = 300;
     const stops = [
       harness.behavior.experimental_watchRpc("changeForThread", { key: "thread-a" }),
-      harness.behavior.experimental_watchRpc("hostChanges", { key: "host-a" }),
+      openList(harness).stop,
     ];
     await wait(1_000);
     const reads = hostCalls("workspace").length;
