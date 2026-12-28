@@ -35,7 +35,8 @@ interface Cut {
  * and returns the first prefix that compiles, with `complete: false` and the
  * FULL source's diagnostics (so a finished-but-broken spec can still be
  * reported). `program` is null only when no prefix compiles (e.g. only state
- * declarations so far, or empty).
+ * declarations so far, or empty). `open` holds the calls this closed itself,
+ * whose remaining arguments are still to come (see openCalls).
  */
 export function compileStreaming(source: string) {
   return compileStream(source);
@@ -58,29 +59,55 @@ export function createStreamingPreview() {
 }
 
 interface PrefixCache {
-  last: { prefix: string; program: Program } | null;
+  last: { prefix: string; program: Program; open: ReadonlySet<string> } | null;
 }
+
+const NONE_OPEN: ReadonlySet<string> = new Set();
 
 function compileStream(source: string, cache?: PrefixCache): {
   program: Program | null;
   diagnostics: Diagnostic[];
   complete: boolean;
+  open: ReadonlySet<string>;
 } {
   const full = compile(source);
   if (full.program !== null) {
     if (cache) cache.last = null;
-    return { ...full, complete: true };
+    return { ...full, complete: true, open: NONE_OPEN };
   }
   const cuts = lastCuts(source);
   for (let k = cuts.length - 1; k >= 0; k--) {
     const prefix = source.slice(0, cuts[k].end) + cuts[k].closers;
-    if (cache?.last?.prefix === prefix) return { program: cache.last.program, diagnostics: full.diagnostics, complete: false };
+    if (cache?.last?.prefix === prefix) return { program: cache.last.program, diagnostics: full.diagnostics, complete: false, open: cache.last.open };
     const { program } = compile(prefix);
     if (program === null) continue;
-    if (cache) cache.last = { prefix, program };
-    return { program, diagnostics: full.diagnostics, complete: false };
+    const open = openCalls(source.slice(0, cuts[k].end));
+    if (cache) cache.last = { prefix, program, open };
+    return { program, diagnostics: full.diagnostics, complete: false, open };
   }
-  return { program: null, diagnostics: full.diagnostics, complete: false };
+  return { program: null, diagnostics: full.diagnostics, complete: false, open: NONE_OPEN };
+}
+
+/** Where each call still open at the end of `source` starts, as `line:column`: the key of the node it makes (evaluate.ts). */
+function openCalls(source: string): ReadonlySet<string> {
+  /** Where each open bracket is, outermost first. */
+  const brackets: number[] = [];
+  for (let i = 0; i < source.length; i++) {
+    const end = skipLiteral(source, i);
+    if (end === -1) break;
+    if (end !== i) i = end - 1;
+    else if ("([{".includes(source[i])) brackets.push(i);
+    else if (")]}".includes(source[i])) brackets.pop();
+  }
+  const starts = brackets.flatMap((at) => {
+    if (calleeAt(source, at) === null) return [];
+    let start = at;
+    while (/\s/.test(source[start - 1])) start--;
+    while (start > 0 && /\w/.test(source[start - 1])) start--;
+    const lines = source.slice(0, start).split("\n");
+    return [`${lines.length}:${lines.at(-1)!.length + 1}`];
+  });
+  return new Set(starts);
 }
 
 /**

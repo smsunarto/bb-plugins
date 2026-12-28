@@ -7,7 +7,13 @@ import type * as PluginSdkApp from "@get-bb/plugin-sdk/app";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ExperimentalCodeFenceRendererProps, PluginSettingsState } from "@get-bb/plugin-sdk/app";
 import { answerPullRequestReviewAvailability, takePullRequestReviews, type PullRequestReviewRequest } from "@bb-plugins/review-request";
+import { styles } from "../../../packages/ui/src/styles";
 import { SlotFence } from "./SlotFence";
+
+// Before motion.ts reads it: heights glide where `height: auto` interpolates.
+vi.hoisted(() => {
+  CSS.supports = (property: string) => property === "interpolate-size";
+});
 
 /** The plugin's settings as BB serves them: a store its subscribers re-render from, like BB's query. */
 const settings = vi.hoisted(() => {
@@ -44,6 +50,7 @@ vi.mock("@get-bb/plugin-sdk/app", async (importOriginal) => ({
   useComposers: () => [],
   useSdk: () => sdk,
   useBbNavigate: () => navigate,
+  experimental_usePluginId: () => "genui",
   experimental_copyToClipboard: copyToClipboard,
   useRpc: () => rpc,
   useSettings: () => useSyncExternalStore(settings.subscribe, settings.get),
@@ -134,19 +141,188 @@ function renderedBlocks() {
   });
 }
 
-describe("Handoff progress", () => {
+describe("Handoff", () => {
   renderedBlocks();
+
+  it("says a finished request in one line, without naming the parts it doesn't have", () => {
+    render("ui", "closed", 'Handoff("Rename the settings tab")');
+    expect(within(container).getByRole("heading").textContent).toBe("Rename the settings tab");
+    expect(within(container).getByRole("region").textContent).toBe("DoneRename the settings tabDone");
+  });
+
+  it("puts a primary link beside the title and keeps answers together under the question", () => {
+    render("ui", "closed", `Handoff("Add export", status: "blocked", questions: ["Ship it?"], actions: [
+      Button("Open the preview", OpenUrl("https://example.com"), variant: "primary"), Button("Ship it"), Button("Hold it")
+    ])`);
+    const groups = [...container.querySelectorAll("[data-button-group]")].map((group) => [...group.querySelectorAll("button")].map((button) => button.textContent));
+    expect(groups).toEqual([["Open the preview"], ["Ship it", "Hold it"]]);
+  });
+
+  it("never splits a set of answers, whichever is primary", () => {
+    render("ui", "closed", 'Handoff("Add export", actions: [Button("Ship it", variant: "primary"), Button("Hold it")])');
+    expect(container.querySelectorAll("[data-button-group]")).toHaveLength(1);
+  });
 
   it("counts only completed work and labels the running spinner", () => {
     render("ui", "closed", `Handoff("Migrate components", status: "in_progress", tried: [
       {text: "Backup", status: "done"},
       {text: "Inputs", status: "in_progress"}
     ])`);
-    expect(container.querySelector('[data-slot="badge"]')?.textContent).toBe("In progress");
-    expect(container.textContent).toContain("1 of 2 done");
+    expect(within(container).getByRole("region", { name: "Handoff: In progress" })).toBeTruthy();
+    expect(container.textContent).toContain("1 of 2 steps");
     const running = within(container).getByText("Inputs").closest("li")!;
     expect(running.querySelector('[data-icon="Spinner"]')).not.toBeNull();
     expect(within(running).getByText("In progress")).toBeTruthy();
+  });
+});
+
+describe("Details around a reply's evidence", () => {
+  renderedBlocks();
+  const CHECK = 'Acceptance([{name: "Unit tests", status: "passed"}])';
+  const fold = () => within(container).queryByRole("button", { name: "Proof" });
+
+  it.each([
+    ["checks", CHECK],
+    ["changed files", 'Changes("94c05fa")'],
+    ["pictures", 'Gallery(["a.png"]), Image("a.png"), Compare(["a.png", "b.png"])'],
+    ["a video", 'Video("a.mp4")'],
+    ["a handoff", 'Handoff("Fix it")'],
+    ["checks still loading", 'Acceptance(Load("checks.json"))'],
+    ["evidence in a row", `Row([Image("a.png"), Stack([${CHECK}])])`],
+  ])("shows %s under a plain heading", (_, children) => {
+    rpc.call.mockReturnValue(new Promise(() => {}));
+    render("ui", "closed", `Card("Fixes", [Details("Proof", [${children}])])`);
+    const heading = within(container).getByRole("heading", { name: "Proof" });
+    expect(heading.closest("button")).toBeNull();
+    expect(within(container).getByRole("region", { name: "Proof" }).childElementCount).toBeGreaterThan(0);
+    expect(within(container).queryByRole("button", { name: "Proof" })).toBeNull();
+  });
+
+  it.each([
+    ["prose", 'Text("Long output")'],
+    ["prose beside evidence", `Text("Long output"), ${CHECK}`],
+  ])("still folds %s", (_, children) => {
+    render("ui", "closed", `Card("Fixes", [Details("Notes", [${children}])])`);
+    expect(within(container).getByRole("button", { name: "Notes" }).getAttribute("aria-expanded")).toBe("false");
+    expect(container.textContent).not.toContain("Long output");
+  });
+
+  it("keeps evidence on screen when prose streams in after it", () => {
+    const start = `Card("Fixes", [Details("Proof", [`;
+    render("ui", "streaming", start);
+    // Neither a heading nor a fold until it is known which.
+    expect(container.textContent).not.toContain("Proof");
+    render("ui", "streaming", `${start}${CHECK},`);
+    expect(within(container).getByRole("heading", { name: "Proof" })).toBeTruthy();
+    expect(fold()).toBeNull();
+    expect(container.textContent).toContain("Unit tests");
+    render("ui", "closed", `${start}${CHECK}, Text("And a note")])])`);
+    expect(fold()?.getAttribute("aria-expanded")).toBe("true");
+    expect(container.textContent).toContain("Unit tests");
+  });
+
+  it.each(["Row", "Stack", "Grid"])("shows nothing around a %s that is still empty, then never a fold", (layout) => {
+    const source = `Card("Fixes", [Details("Proof", [${layout}([Image("a.png")]), ${layout}([${CHECK}])])])`;
+    rpc.call.mockReturnValue(new Promise(() => {}));
+    let shown = false;
+    for (let end = source.indexOf("Details"); end < source.length; end++) {
+      render("ui", "streaming", source.slice(0, end));
+      expect(fold()).toBeNull();
+      const heading = within(container).queryByRole("heading", { name: "Proof" }) !== null;
+      if (heading) expect(source.slice(0, end)).toContain("Image(");
+      expect(heading || !shown).toBe(true);
+      shown = heading;
+    }
+    expect(shown).toBe(true);
+  });
+
+  it("glides a fold that streamed in, and leaves a plain heading alone", () => {
+    const observed: Element[] = [];
+    vi.stubGlobal("ResizeObserver", class { observe(target: Element) { observed.push(target); } unobserve() {} disconnect() {} });
+    const watched = (title: string) => observed.some((box) => box.firstElementChild?.matches(title));
+    render("ui", "streaming", 'Details("Proof", [');
+    render("ui", "streaming", 'Details("Proof", [Text("Long output"),');
+    expect(watched("button[aria-expanded]")).toBe(true);
+    act(() => root.render(null));
+    render("ui", "closed", 'Details("Proof", [Video("a.mp4")])');
+    expect(within(container).getByRole("heading", { name: "Proof" })).toBeTruthy();
+    expect(watched("h4")).toBe(false);
+  });
+});
+
+describe("long evidence lists", () => {
+  renderedBlocks();
+  const check = (index: number, extra = 'status: "passed"') => `{name: "Check ${index}", ${extra}}`;
+  const rows = () => [...container.querySelectorAll('ul[aria-label="Criteria"] > li')].map((row) => /Check \d+/.exec(row.textContent!)![0]);
+  const press = (name: string) => act(() => within(container).getByRole("button", { name }).click());
+  const first = [1, 2, 3, 4, 5, 6].map((index) => `Check ${index}`);
+
+  it("shows the first checks and every required failed, blocked or untested one, opens in place and closes", () => {
+    const special: Record<number, string> = {
+      9: 'status: "failed"', 12: 'status: "blocked"', 20: 'status: "untested"', 25: 'status: "failed", required: false', 30: 'status: "claimed"',
+    };
+    const list = Array.from({ length: 40 }, (_, at) => check(at + 1, special[at + 1])).join(", ");
+    render("ui", "closed", `Acceptance([${list}])`);
+    const collapsed = [...first, "Check 9", "Check 12", "Check 20"];
+    expect(rows()).toEqual(collapsed);
+    const control = within(container).getByRole("button", { name: "Show all 40 checks" });
+    const atRest = control.className;
+    press("Show all 40 checks");
+    // It looks the same open: the kit's ghost button would stay filled, like a stuck selection.
+    expect(control.getAttribute("aria-expanded")).toBe("true");
+    expect(control.className).toBe(atRest);
+    expect(control.className.split(" ")).not.toContain(styles.ghost);
+    // Opening only appends: what was on screen stays where it was.
+    expect(rows().slice(0, collapsed.length)).toEqual(collapsed);
+    expect(new Set(rows()).size).toBe(40);
+    press("Show fewer");
+    expect(rows()).toEqual(collapsed);
+  });
+
+  it("shows a short list whole, with no control", () => {
+    render("ui", "closed", `Acceptance([${[1, 2, 3, 4, 5, 6].map((index) => check(index)).join(", ")}])`);
+    expect(rows()).toEqual(first);
+    expect(container.textContent).not.toContain("Show all");
+  });
+
+  it("never takes a check away while the list streams in", () => {
+    let source = "Acceptance([";
+    let before: string[] = [];
+    for (let index = 1; index <= 12; index++) {
+      source += `${check(index, index === 9 ? 'status: "failed"' : undefined)}, `;
+      render("ui", "streaming", source);
+      expect(rows().slice(0, before.length)).toEqual(before);
+      before = rows();
+    }
+    expect(before).toEqual([...first, "Check 9"]);
+  });
+
+  it("waits for a half-written check instead of calling it untested, until the reply ends", () => {
+    const start = `Acceptance([${check(1)}, `;
+    render("ui", "streaming", `${start}{name: "Check 2",`);
+    expect(rows()).toEqual(["Check 1"]);
+    expect(container.textContent).not.toContain("Not done");
+    render("ui", "closed", `${start}{name: "Check 2"}])`);
+    expect(rows()).toEqual(["Check 1", "Check 2"]);
+    expect(container.textContent).toContain("Not done");
+  });
+
+  it("limits changed files, opens in place, closes, and stays open when the reply is scrolled back to", async () => {
+    const files = Array.from({ length: 60 }, (_, at) => ({ path: `src/file-${at}.ts`, previousPath: null, kind: "modified", untracked: false, diff: "text", additions: 1, deletions: 0 }));
+    rpc.call.mockResolvedValue({
+      ok: true, scope: { kind: "commit", sha: "267c06d", subject: null }, files, totalFiles: 60, filter: null, patches: [], livePatches: true,
+      stored: false, takenAt: 0, listTruncated: false,
+    });
+    const shown = () => container.querySelectorAll('ul[aria-label="Changed files"] > li').length;
+    render("ui", "closed", 'Changes("267c06d")');
+    await vi.waitFor(() => expect(shown()).toBe(8));
+    press("Show all 60 files");
+    expect(shown()).toBe(60);
+    act(() => root.render(null));
+    render("ui", "closed", 'Changes("267c06d")');
+    await vi.waitFor(() => expect(shown()).toBe(60));
+    press("Show fewer");
+    expect(shown()).toBe(8);
   });
 });
 
@@ -169,6 +345,78 @@ describe("a streaming card", () => {
     expect(container.textContent).not.toContain("Ready");
     render("ui", "closed", revised + 'continue"))])', id);
     expect(container.textContent).toContain("Proceed");
+  });
+});
+
+describe("a half-written block", () => {
+  renderedBlocks();
+
+  it("shows no error for what has yet to arrive, and shows it once the reply ends without it", () => {
+    render("ui", "streaming", 'Card("Fixes", [Gallery([');
+    expect(container.textContent).toBe("Fixes");
+    render("ui", "closed", 'Card("Fixes", [Gallery([])])');
+    expect(container.textContent).toContain("Gallery needs images");
+  });
+
+  it("hides only what is half-written: a finished part keeps its error and its untested check while the rest streams", () => {
+    const acceptance = 'Acceptance([{name: "Unit tests", status: "passed", evidence: "a.test.ts"}, {name: "Safari"}])';
+    render("ui", "streaming", `Card("Fixes", [Gallery([]), ${acceptance}, Text("Next`);
+    expect(container.textContent).toContain("Gallery needs images");
+    expect(container.textContent).toContain("Safari");
+    expect(container.textContent).toContain("1 not tested");
+  });
+
+  it.each(["closed", "unclosed"] as const)("shows an untested last check once the reply ends, its fence %s", (status) => {
+    const half = 'Acceptance([{name: "Unit tests", status: "passed", evidence: "a.test.ts"}, {name: "Safari"}';
+    render("ui", "streaming", half);
+    expect(container.textContent).not.toContain("Safari");
+    render("ui", status, status === "closed" ? `${half}])` : half);
+    expect(container.textContent).toContain("Safari");
+    expect(container.textContent).toContain("1 not tested");
+  });
+
+  it("draws nothing for checks before the first is complete, and says so of a finished empty list", () => {
+    const source = 'Acceptance([{name: "Unit tests", status: "passed"}])';
+    for (let end = "Acceptance(".length; end < source.length; end++) {
+      render("ui", "streaming", source.slice(0, end));
+      expect(["", "AcceptanceDone: 1 criterion provenUnit testsPassed"]).toContain(container.querySelector("section")?.textContent ?? "");
+      expect(container.textContent).not.toContain("No criteri");
+    }
+    render("ui", "closed", "Acceptance([])");
+    expect(container.textContent).toContain("No criteria yet.");
+  });
+
+  it("keeps every finished step of a Handoff while the rest streams in", () => {
+    const source = `Handoff("Add export", tried: [{text: "Plan"}, {text: "Build", status: "failed"}, {text: "Ship"}], actions: [Button("Open it", OpenUrl("https://example.com")), Button("Hold")])`;
+    let before: string[] = [];
+    for (let end = source.indexOf("tried"); end <= source.length; end++) {
+      render("ui", end === source.length ? "closed" : "streaming", source.slice(0, end));
+      const steps = [...container.querySelectorAll('ul[aria-label="Steps"] > li')].map((step) => step.textContent!);
+      expect(steps.slice(0, before.length)).toEqual(before);
+      before = steps;
+    }
+    expect(before).toEqual(["DonePlan", "FailedBuild", "DoneShip"]);
+  });
+
+  it("shows no status or button of a Handoff before it is known, then puts both in their place", () => {
+    const start = 'Handoff("Add export",';
+    render("ui", "streaming", start);
+    expect(container.querySelector("section")!.getAttribute("aria-label")).toBe("Handoff");
+    render("ui", "streaming", `${start} status: "blocked", actions: [Button("Open it", OpenUrl("https://example.com"),`);
+    expect(container.querySelector("section")!.getAttribute("aria-label")).toBe("Handoff: Blocked");
+    expect(container.querySelector("button")).toBeNull();
+    render("ui", "streaming", `${start} status: "blocked", actions: [Button("Open it", OpenUrl("https://example.com"), variant: "primary"), Button("Hold`);
+    expect([...container.querySelectorAll("button")].map((button) => button.textContent)).toEqual(["Open it"]);
+    render("ui", "closed", `${start} actions: [Button("Open it")])`);
+    expect(container.querySelector("section")!.getAttribute("aria-label")).toBe("Handoff: Done");
+  });
+
+  it("sums up what it needs from the user below the checks, once they are all in", () => {
+    const start = 'Acceptance([{name: "Live match", status: "blocked", needs: "Restore billing"}, ';
+    render("ui", "streaming", `${start}{name: "Build", status: "passed"},`);
+    expect(container.textContent).not.toMatch(/Build.*Restore billing/);
+    render("ui", "closed", `${start}{name: "Build", status: "passed"}])`);
+    expect(container.textContent).toMatch(/Build.*Restore billing/);
   });
 });
 

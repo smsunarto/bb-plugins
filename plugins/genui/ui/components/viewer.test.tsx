@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
-// Full screen while BB shows threads side by side: the view covers the pane
-// of the block that opened it, not the whole window across both threads.
-import { act } from "react";
+// The full-screen view (diagrams). While BB shows threads side by side it covers
+// the pane of the block that opened it, not the whole window across both. It
+// offers its picture to the annotator, and leaves a dialog over it alone.
+import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ANNOTATE_VIEWER_EVENT, type AnnotatableViewer } from "../annotate";
 import { FullScreen } from "./viewer";
 
 vi.mock("@get-bb/plugin-sdk/app", () => ({
@@ -31,12 +33,14 @@ function split(count: number): HTMLElement {
   return block;
 }
 
-function open(onClose = () => undefined) {
+const picture = async () => null;
+
+function open(onClose = () => undefined, onKeyDown?: () => void, children: ReactNode = <div />) {
   root = createRoot(host);
   act(() =>
     root.render(
-      <FullScreen label="Picture" tone="photo" onClose={onClose}>
-        <div />
+      <FullScreen label="Diagram" picture={picture} onClose={onClose} onKeyDown={onKeyDown}>
+        {children}
       </FullScreen>,
     ),
   );
@@ -76,5 +80,83 @@ describe("FullScreen in BB's split view", () => {
     const view = open();
     expect(view.style.left).toBe("");
     expect(view.previousElementSibling).toBeNull();
+  });
+});
+
+describe("FullScreen and what opens over it", () => {
+  it("offers itself to the annotator while open, with its close button and its picture", async () => {
+    host = split(1);
+    const heard: AnnotatableViewer[] = [];
+    const hear = (event: Event) => heard.push((event as CustomEvent<AnnotatableViewer>).detail);
+    window.addEventListener(ANNOTATE_VIEWER_EVENT, hear);
+    try {
+      const view = open();
+      expect(heard).toHaveLength(1);
+      expect(heard[0]!.dialog).toBe(view);
+      expect(heard[0]!.close.getAttribute("aria-label")).toBe("Close");
+      expect(await heard[0]!.picture()).toBeNull();
+      expect(heard[0]!.signal.aborted).toBe(false);
+      act(() => root.render(null));
+      expect(heard[0]!.signal.aborted).toBe(true);
+    } finally {
+      window.removeEventListener(ANNOTATE_VIEWER_EVENT, hear);
+    }
+  });
+
+  it("closes on the first Escape: no control has focus, so no tooltip is open to take it", () => {
+    host = split(1);
+    const onClose = vi.fn();
+    const view = open(onClose);
+    expect(document.activeElement).toBe(view);
+    expect(document.querySelector('[role="tooltip"]')).toBeNull();
+    act(() => void view.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));
+    expect(onClose).toHaveBeenCalledOnce();
+    act(() => void view.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", shiftKey: true, bubbles: true, cancelable: true })));
+    expect(document.activeElement?.getAttribute("aria-label")).toBe("Close");
+  });
+
+  it("keeps focus from the page, but not from a dialog opened over it", () => {
+    host = split(1);
+    const behind = document.body.appendChild(document.createElement("button"));
+    document.body.prepend(behind);
+    const view = open();
+    act(() => behind.focus());
+    expect(view.contains(document.activeElement)).toBe(true);
+    const over = document.createElement("div");
+    over.setAttribute("role", "dialog");
+    const field = over.appendChild(document.createElement("input"));
+    document.body.append(over);
+    act(() => field.focus());
+    expect(document.activeElement).toBe(field);
+  });
+
+  it("leaves Escape pressed in a picture opened from inside it to that picture", async () => {
+    const { createPortal } = await import("react-dom");
+    host = split(1);
+    const onClose = vi.fn();
+    const onKeyDown = vi.fn();
+    const view = open(
+      onClose,
+      onKeyDown,
+      createPortal(
+        // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- bb's lightbox is a div
+        <div role="dialog">
+          <button type="button">In the lightbox</button>
+        </div>,
+        document.body,
+      ),
+    );
+    const escape = () => new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    const inLightbox = [...document.querySelectorAll("button")].find((button) => button.textContent === "In the lightbox")!;
+    // bb's lightbox listens on the window, so the key has to get there.
+    const onWindow = vi.fn();
+    window.addEventListener("keydown", onWindow);
+    act(() => inLightbox.dispatchEvent(escape()));
+    window.removeEventListener("keydown", onWindow);
+    expect(onWindow).toHaveBeenCalledOnce();
+    expect(onKeyDown).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    act(() => view.dispatchEvent(escape()));
+    expect(onClose).toHaveBeenCalledOnce();
   });
 });
