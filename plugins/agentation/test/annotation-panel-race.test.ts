@@ -6,6 +6,7 @@ installAgentationDom();
 
 const { renderSlot } = await import("@get-bb/plugin-sdk/testing/app");
 const { act, cleanup, fireEvent, waitFor } = await import("@testing-library/react");
+const { failedRead } = await import("@bb-plugins/testing/unanswered");
 const { AnnotationPanel } = await import("../components/annotation-panel.tsx");
 
 afterEach(cleanup);
@@ -178,4 +179,42 @@ test("a new read after a failure shows loading instead of the old error", async 
   await slot.findByText(/still offline/u);
   expect(slot.queryByLabelText("Loading annotations")).toBeNull();
   expect(slot.queryByRole("button", { name: "Retry" })).not.toBeNull();
+});
+
+test("Retry, and coming back to a filter that failed, both show loading", async () => {
+  const { read, retry } = failedRead();
+  const mounted = () =>
+    renderSlot(
+      { component: AnnotationPanel },
+      {},
+      { pluginId: "agentation", rpc: { listAnnotations: read } },
+    );
+  await retry(mounted().container);
+  cleanup();
+
+  let open = 0;
+  // Ended below: the panel shares its running read with later mounts.
+  const rest = deferred<unknown>();
+  const slot = renderSlot(
+    { component: AnnotationPanel },
+    {},
+    {
+      pluginId: "agentation",
+      rpc: {
+        listAnnotations: (input) => {
+          const statuses = (input as { statuses: string[] | null }).statuses;
+          if (statuses?.includes("pending") && open++ === 0) throw new Error("offline");
+          return rest.promise;
+        },
+      },
+    },
+  );
+  await slot.findByText(/Could not load annotations/u);
+  fireEvent.click(slot.getByRole("radio", { name: "Resolved" }));
+  await act(async () => {});
+  fireEvent.click(slot.getByRole("radio", { name: "Open" }));
+  await act(async () => {});
+  expect(slot.queryByRole("alert")).toBeNull();
+  expect(slot.queryByLabelText("Loading annotations")).not.toBeNull();
+  await act(async () => rest.resolve({ annotations: [], routings: {} }));
 });

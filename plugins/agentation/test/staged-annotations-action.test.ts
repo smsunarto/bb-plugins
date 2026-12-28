@@ -504,3 +504,64 @@ test("a failed refresh keeps the last batch, and a failed first read retries by 
   await act(async () => {});
   expect(slot.queryByRole("button", { name: "1 annotation" })).not.toBeNull();
 });
+
+test("failed reads stop after the listed waits, pause out of sight or offline, and resume on return", async () => {
+  // Holds the long waits, so a test can end each one.
+  const waits: Array<{ delay: number; end: () => void }> = [];
+  const realSetTimeout = globalThis.setTimeout;
+  globalThis.setTimeout = ((run: () => void, delay = 0, ...rest: unknown[]) => {
+    if (delay < 2_000) return realSetTimeout(run, delay, ...(rest as []));
+    waits.push({ delay, end: run });
+    return 0;
+  }) as unknown as typeof setTimeout;
+  let hidden = false;
+  Object.defineProperty(document, "hidden", { configurable: true, get: () => hidden });
+  const show = (visible: boolean) => {
+    hidden = !visible;
+    document.dispatchEvent(new Event("visibilitychange"));
+  };
+  let reads = 0;
+  const settle = () => act(() => new Promise((resolve) => realSetTimeout(resolve, 20)));
+  try {
+    const slot = renderAction({
+      rpc: {
+        listStagedAnnotations: () => {
+          reads += 1;
+          throw new Error("offline");
+        },
+      },
+    });
+    const endWait = async () => {
+      waits.pop()?.end();
+      await settle();
+    };
+    await settle();
+    const delays: number[] = [];
+    while (waits.length > 0 && delays.length < 10) {
+      delays.push(waits.at(-1)!.delay);
+      await endWait();
+    }
+    expect(delays).toEqual([2_000, 5_000, 15_000, 30_000]);
+    expect(reads).toBe(5);
+
+    await act(async () => show(true));
+    await settle();
+    expect(reads).toBe(6);
+    await act(async () => show(false));
+    await endWait();
+    expect(reads).toBe(6);
+    await act(async () => show(true));
+    await settle();
+    expect(reads).toBe(7);
+
+    await slot.behavior.setRealtimeConnectionState("connecting");
+    await endWait();
+    expect(reads).toBe(7);
+    await slot.behavior.setRealtimeConnectionState("connected");
+    await settle();
+    expect(reads).toBe(8);
+  } finally {
+    globalThis.setTimeout = realSetTimeout;
+    Reflect.deleteProperty(document, "hidden");
+  }
+});

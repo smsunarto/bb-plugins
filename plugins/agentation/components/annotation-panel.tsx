@@ -80,6 +80,8 @@ function useAnnotations(filter: FilterId) {
   const [loadedFor, setLoadedFor] = useState<FilterId | null>(null);
   const hasLoaded = loadedFor === filter;
   const [failure, setFailure] = useState<{ filter: FilterId; message: string } | null>(null);
+  // Coming back to a filter reads it again, without the failure from last time.
+  if (failure !== null && failure.filter !== filter) setFailure(null);
   const requestSeq = useRef(0);
 
   const statuses = useMemo(
@@ -170,7 +172,7 @@ function useAnnotations(filter: FilterId) {
     annotations: hasLoaded ? annotations : NO_ANNOTATIONS,
     routings: hasLoaded ? routings : NO_ROUTINGS,
     hasLoaded,
-    error: failure?.filter === filter ? failure.message : null,
+    error: failure?.message ?? null,
     retry,
     apply,
   };

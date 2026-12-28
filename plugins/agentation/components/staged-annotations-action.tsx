@@ -82,6 +82,9 @@ function StagedAnnotations({ threadId }: { threadId: string | null }) {
   const hasStaged = batch !== null && batch.annotations.length > 0;
   const chipSlot = useComposerContextSlot(anchor, hasStaged);
 
+  const connected = useRealtimeConnectionState() === "connected";
+  const online = useRef(connected);
+
   const refresh = useCallback(
     function read(failures = 0): Promise<void> {
       const sequence = ++refreshSequence.current;
@@ -96,8 +99,12 @@ function StagedAnnotations({ threadId }: { threadId: string | null }) {
         () => {
           // Keep the last batch: a failed read says nothing about what is waiting.
           if (sequence !== refreshSequence.current) return;
-          const delay = RETRY_DELAYS_MS[Math.min(failures, RETRY_DELAYS_MS.length - 1)];
-          retryTimer.current = setTimeout(() => void read(failures + 1), delay);
+          const delay = RETRY_DELAYS_MS[failures];
+          if (delay === undefined) return;
+          retryTimer.current = setTimeout(() => {
+            // Coming back into view or online reads again below.
+            if (online.current && !document.hidden) void read(failures + 1);
+          }, delay);
         },
       );
     },
@@ -152,14 +159,18 @@ function StagedAnnotations({ threadId }: { threadId: string | null }) {
     composer.replace((current) => withoutAnnotationMentions(current, pluginId, itemIds));
   };
 
-  const connection = useRealtimeConnectionState();
-  const previousConnection = useRef(connection);
   useEffect(() => {
-    if (previousConnection.current === "reconnecting" && connection === "connected") {
-      void refresh();
-    }
-    previousConnection.current = connection;
-  }, [connection, refresh]);
+    const returned = connected && !online.current;
+    online.current = connected;
+    if (returned) void refresh();
+  }, [connected, refresh]);
+  useEffect(() => {
+    const seen = () => {
+      if (online.current && !document.hidden) void refresh();
+    };
+    document.addEventListener("visibilitychange", seen);
+    return () => document.removeEventListener("visibilitychange", seen);
+  }, [refresh]);
 
   // In a composer with a context row, the batch shows there as a chip beside
   // the draft's attachments; elsewhere it stays a button in the action row.
