@@ -14,7 +14,10 @@ export interface Workspace {
 // Integration imports that are intentionally not runtime package dependencies.
 const TEST_EDGES: Record<string, string[]> = {
   "@smsunarto/bb-plugin-captain": ["@smsunarto/bb-plugin-kitchen-sink"],
-  "@smsunarto/bb-plugin-gtd-sidebar": ["@smsunarto/bb-plugin-genui"],
+  "@smsunarto/bb-plugin-gtd-sidebar": [
+    "@smsunarto/bb-plugin-genui",
+    "@smsunarto/bb-plugin-source-control",
+  ],
   "@smsunarto/bb-plugin-scott-tasks": [
     "@smsunarto/bb-plugin-captain",
     "@smsunarto/bb-plugin-linear-agent",

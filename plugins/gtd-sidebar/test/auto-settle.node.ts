@@ -1,18 +1,32 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { makeThreadResponse } from "@get-bb/plugin-sdk/testing";
 import {
+  EMPTY_FACET,
+  failed,
+  succeeded,
+  threadChangeSchema,
+  type CheckoutChange,
+  type Problem,
+  type PullRequest,
+  type WorkspaceValue,
+} from "../../source-control/src/core/change.ts";
+import {
   abandonedFamilies,
+  AUTO_SETTLE_SWEEP_INTERVAL_MS,
   createAutoSettleService,
   HELD_RECHECK_MS,
   parseAutoSettleIdleDays,
   rowKeepReason,
   selectNextActionThread,
+  SWEEP_DEADLINE_MS,
   type AutoSettleServiceDeps,
   type KeepContext,
   type KeepReason,
   type SweepThread,
 } from "../lib/auto-settle.ts";
+import { within } from "../lib/open-pull-requests.ts";
 import plugin from "../server.ts";
 import { withGtdPlugin } from "./helpers.ts";
 import {
@@ -79,6 +93,10 @@ const abandoned = (overrides: Partial<PastThread> = {}): PastFamily => {
   return { ...family, threads: [{ ...threads[0], ...overrides }] };
 };
 
+const offline = () => {
+  throw new Error("offline");
+};
+
 /** Replaces Source Control's answer to one method. */
 function answer(world: World, method: string, reply: (input: unknown) => unknown) {
   const others = world.sdk.plugins.callRpc;
@@ -136,6 +154,10 @@ describe("auto-settle row rule", () => {
     ["working", { isWorkingActivity: true }],
     ["working", { queuedWork: "waiting" }],
     ["failed", { status: "error" }],
+    ["failed", { status: "a state from a newer bb" }],
+    ["failed", { runtimeDisplayStatus: "a state from a newer bb" }],
+    ["failed", { runtimeDisplayStatus: null }],
+    ["failed", { queuedWork: "a state from a newer bb" }],
     ["waiting on the user", { hasPendingInteraction: true }],
     ["waiting on the user", { hasPendingInteraction: null }],
     ["stays open", { originPluginId: "captain" }],
@@ -152,6 +174,33 @@ describe("auto-settle row rule", () => {
       assert.equal(rowKeepReason(makeSweepThread("a", change), context), reason);
     });
   }
+
+  it("lets only the idle one of every state bb has through", () => {
+    // Typed over the SDK's own lists: a state added there fails the typecheck here.
+    type Row = Awaited<ReturnType<BbPluginApi["sdk"]["threads"]["list"]>>[number];
+    const statuses: Record<Row["status"], KeepReason | null> = {
+      pending: "working",
+      idle: null,
+      starting: "working",
+      active: "working",
+      stopping: "working",
+      error: "failed",
+    };
+    const displayStatuses: Record<Row["runtime"]["displayStatus"], KeepReason | null> = {
+      ...statuses,
+      provisioning: "working",
+      "waiting-for-host": "working",
+    };
+    const queuedWork: Record<Row["queuedWork"], KeepReason | null> = {
+      none: null,
+      waiting: "working",
+      failed: "failed",
+    };
+    const states = { status: statuses, runtimeDisplayStatus: displayStatuses, queuedWork };
+    for (const [field, reasons] of Object.entries(states))
+      for (const [state, reason] of Object.entries(reasons))
+        assert.equal(rowKeepReason(makeSweepThread("a", { [field]: state }), context), reason);
+  });
 
   it("takes families whole, from the thread at their top", () => {
     const child = (id: string, parentThreadId: string, change: Partial<SweepThread> = {}) =>
@@ -170,7 +219,10 @@ describe("auto-settle row rule", () => {
       child("crew", "captain", { originPluginId: "captain" }),
       child("orphan", "not-listed"),
     ];
-    assert.deepEqual(abandonedFamilies(threads, context), ["done", "busy-fork", "crew"]);
+    assert.deepEqual(
+      abandonedFamilies(threads, context).map((family) => family.map((thread) => thread.id)),
+      [["done", "done-child", "done-grandchild"], ["busy-fork"], ["crew"]],
+    );
   });
 
   it("keeps every thread when the days are 0", () => {
@@ -198,145 +250,6 @@ describe("auto-settle sweep", () => {
     assert.deepEqual(world.archived, []);
   });
 
-  const offline = () => {
-    throw new Error("offline");
-  };
-  const change = (forge: string, state: string | null) => () => ({
-    thr_root: {
-      state: "change",
-      forge: { state: forge },
-      pullRequest: state && { number: 1, state },
-    },
-  });
-  const held: [what: string, reason: KeepReason, arrange: (world: World) => void][] = [
-    [
-      "watches a pull request",
-      "open pull request",
-      (world) => answer(world, "prWatches", () => ({ thr_root: { watches: [{ ended: false }] } })),
-    ],
-    [
-      "has an open pull request",
-      "open pull request",
-      (world) => answer(world, "statusForThread", change("read", "open")),
-    ],
-    [
-      "has a draft pull request",
-      "open pull request",
-      (world) => answer(world, "statusForThread", change("read", "draft")),
-    ],
-    [
-      "names an open pull request",
-      "open pull request",
-      (world) =>
-        answer(world, "landedCard", () => ({ ok: true, landed: { prs: [{ state: "open" }] } })),
-    ],
-    [
-      "has a last reply bb can't read",
-      "unreadable",
-      (world) => {
-        world.sdk.threads.output = offline;
-      },
-    ],
-    [
-      "has no last reply",
-      "unreadable",
-      (world) => {
-        world.sdk.threads.output = async () => ({ output: null });
-      },
-    ],
-    [
-      "shows a card for a branch it doesn't name",
-      "unreadable",
-      (world) => {
-        world.sdk.threads.output = async () => ({
-          output: '::source-control{path="/tmp/x" branch="scott/x"}',
-        });
-      },
-    ],
-    [
-      "has a family bb can't list",
-      "unreadable",
-      (world) => {
-        world.sdk.threads.experimental_listCascade = offline;
-      },
-    ],
-    [
-      "has a row bb can't read again",
-      "unreadable",
-      (world) => {
-        world.sdk.threads.list = offline;
-      },
-    ],
-    [
-      "has no Source Control to ask",
-      "unreadable",
-      (world) => {
-        world.sdk.plugins.callRpc = offline;
-      },
-    ],
-    [
-      "has watches Source Control can't read",
-      "unreadable",
-      (world) => answer(world, "prWatches", offline),
-    ],
-    [
-      "has watches Source Control leaves out",
-      "unreadable",
-      (world) => answer(world, "prWatches", () => ({})),
-    ],
-    [
-      "has a checkout Source Control can't refresh",
-      "unreadable",
-      (world) => answer(world, "refreshThread", offline),
-    ],
-    [
-      "has a branch Source Control can't read",
-      "unreadable",
-      (world) => answer(world, "statusForThread", offline),
-    ],
-    [
-      "has a branch Source Control leaves out",
-      "unreadable",
-      (world) => answer(world, "statusForThread", () => ({})),
-    ],
-    [
-      "has a branch not read yet",
-      "unreadable",
-      (world) => answer(world, "statusForThread", () => ({ thr_root: { state: "pending" } })),
-    ],
-    [
-      "has a pull request not read yet",
-      "unreadable",
-      (world) => answer(world, "statusForThread", change("unread", null)),
-    ],
-    [
-      "has a pull request GitHub wouldn't show",
-      "unreadable",
-      (world) => answer(world, "statusForThread", change("failed", "merged")),
-    ],
-    [
-      "names a pull request GitHub wouldn't show",
-      "unreadable",
-      (world) =>
-        answer(world, "landedCard", () => ({ ok: false, message: "Not found", away: false })),
-    ],
-    [
-      "names a pull request Source Control leaves out",
-      "unreadable",
-      (world) => answer(world, "landedCard", () => ({ ok: true, landed: { prs: [] } })),
-    ],
-  ];
-  for (const [what, reason, arrange] of held) {
-    it(`keeps an idle thread that ${what}`, async () => {
-      const world = pastWorld(abandoned());
-      arrange(world);
-      await withService(world, async ({ sweep }) => {
-        assert.deepEqual(await sweep(), { settled: [], kept: [{ threadId: "thr_root", reason }] });
-      });
-      assert.deepEqual(world.archived, []);
-    });
-  }
-
   it("keeps an idle thread whose last reply asks something", async () => {
     const world = pastWorld(abandoned({ reply: "Done. Should I deploy it?" }));
     await withService(world, async ({ sweep }) => {
@@ -345,14 +258,14 @@ describe("auto-settle sweep", () => {
     assert.deepEqual(world.archived, []);
   });
 
-  it("settles a thread whose pull requests are closed, or not on GitHub", async () => {
-    for (const status of [change("read", "closed"), change("unsupported", null)]) {
-      const world = pastWorld(abandoned());
-      answer(world, "statusForThread", status);
-      await withService(world, async ({ sweep }) => {
-        assert.deepEqual((await sweep()).settled, ["thr_root"]);
-      });
-    }
+  it("reads every thread of a family, past the few it reads at once", async () => {
+    const [root, child] = familyWith({}).threads;
+    const done = Array.from({ length: 6 }, (_, i) => ({ ...child!, id: `thr_done_${i}` }));
+    const asking = { ...child!, id: "thr_asking", reply: "Which one?" };
+    const world = pastWorld({ ...familyWith({}), threads: [root, ...done, asking] });
+    await withService(world, async ({ sweep }) => {
+      assert.deepEqual((await sweep()).kept, [{ threadId: "thr_root", reason: "asks the user" }]);
+    });
   });
 
   it("reads a kept thread again only after the recheck wait, then settles it", async () => {
@@ -402,12 +315,307 @@ describe("auto-settle sweep", () => {
       const members = Array.from({ length: children }, (_, i) => ({ ...child!, id: `child-${i}` }));
       const world = pastWorld({ ...familyWith({}), threads: [root, ...members] });
       await withService(world, async ({ sweep }) => {
-        assert.deepEqual((await sweep()).settled, children === 24 ? ["thr_root"] : []);
+        assert.deepEqual(
+          await sweep(),
+          children === 24
+            ? { settled: ["thr_root"], kept: [] }
+            : { settled: [], kept: [{ threadId: "thr_root", reason: "too large" }] },
+        );
       });
       assert.equal(world.archived.length, children === 24 ? 25 : 0);
     });
   }
 
+  it("counts families too large to settle as checked, and lets them wait", async () => {
+    const [root, child] = familyWith({}).threads;
+    const threads = Array.from({ length: 30 }, (_, f) => [
+      { ...root, id: `thr_${f}` },
+      ...Array.from({ length: 25 }, (_, c) => ({
+        ...child!,
+        id: `thr_${f}_${c}`,
+        parentThreadId: `thr_${f}`,
+      })),
+    ]).flat();
+    const world = pastWorld({ ...familyWith({}), threads: [threads[0]!, ...threads.slice(1)] });
+    let cascades = 0;
+    world.sdk.threads.experimental_listCascade = async () => {
+      cascades++;
+      return { threads: [] };
+    };
+    await withService(world, async ({ sweep }) => {
+      for (const checked of [25, 5, 0]) assert.equal((await sweep()).kept.length, checked);
+    });
+    assert.equal(cascades, 0);
+  });
+});
+
+describe("auto-settle while Source Control or a machine is away", () => {
+  it("reads no reply and holds no thread while Source Control isn't running", async () => {
+    const world = pastWorld(abandoned());
+    let isRunning = false;
+    let replies = 0;
+    const { callRpc } = world.sdk.plugins;
+    world.sdk.plugins.callRpc = async (call) => (isRunning ? callRpc(call) : offline());
+    const { output } = world.sdk.threads;
+    world.sdk.threads.output = async (args) => {
+      replies++;
+      return output(args);
+    };
+    await withService(world, async ({ sweep }) => {
+      assert.deepEqual(await sweep(), { settled: [], kept: [] });
+      assert.equal(replies, 0);
+      isRunning = true;
+      assert.deepEqual((await sweep()).settled, ["thr_root"]);
+    });
+  });
+
+  it("stops waiting for one call at its own limit", async () => {
+    const asleep = () => new Promise((resolve) => setTimeout(resolve, 1_000));
+    await assert.rejects(within(new AbortController().signal, 50, asleep), {
+      name: "TimeoutError",
+    });
+  });
+
+  it("ends a sweep at its deadline, and gets to the other threads in the next one", async () => {
+    const [root] = abandoned().threads;
+    const world = pastWorld({ ...abandoned(), threads: [{ ...root, id: "thr_asleep" }, root] });
+    answer(world, "refreshThread", (input) =>
+      (input as { threadId: string }).threadId === "thr_asleep"
+        ? new Promise((resolve) => setTimeout(resolve, 2_000))
+        : { ok: true },
+    );
+    await withService(
+      world,
+      async ({ sweep }) => {
+        const started = performance.now();
+        assert.deepEqual(await sweep(), {
+          settled: [],
+          kept: [{ threadId: "thr_asleep", reason: "unreadable" }],
+        });
+        assert.ok(performance.now() - started < 1_500);
+        assert.deepEqual((await sweep()).settled, ["thr_root"]);
+      },
+      { deadlineMs: 300 },
+    );
+    assert.ok(SWEEP_DEADLINE_MS < AUTO_SETTLE_SWEEP_INTERVAL_MS);
+  });
+});
+
+const WORKSPACE: WorkspaceValue = {
+  provider: "git",
+  path: "/repo",
+  commonDir: "/repo/.git",
+  checkedOut: "work",
+  github: { repo: { owner: "acme", name: "client" }, headOwner: "acme" },
+  uncommitted: [],
+  moreUncommitted: 0,
+  conflicted: [],
+  stacks: [],
+  target: null,
+};
+const PULL_REQUEST: Omit<PullRequest, "state" | "isDraft"> = {
+  number: 1,
+  url: "https://github.com/acme/client/pull/1",
+  title: "Tidy the settings page",
+  headRefOid: "c0ffee",
+  baseRef: "main",
+  reviewDecision: null,
+  approvals: 0,
+  mergeable: "mergeable",
+  additions: 412,
+  deletions: 96,
+  changedFiles: 14,
+  commits: 3,
+  checks: { passed: 4, failed: 0, pending: 0 },
+};
+
+/** A checkout and its pull request, as Source Control's own schema has them. */
+const checkout =
+  (change: Partial<CheckoutChange> = {}) =>
+  () => ({
+    thr_root: threadChangeSchema.parse({
+      state: "checkout",
+      placement: { hostId: "h", hostName: "laptop", path: "/repo", environmentId: "env" },
+      readOnly: false,
+      branch: "work",
+      key: "gh:acme/client:acme:work",
+      local: succeeded(WORKSPACE, NOW),
+      forge: succeeded(null, NOW),
+      ...change,
+    }),
+  });
+const pr = (state: "open" | "merged" | "closed", isDraft = false) => ({
+  ...PULL_REQUEST,
+  state,
+  isDraft,
+});
+const away: Problem = { kind: "host-offline", host: "laptop" };
+const read = checkout()().thr_root as CheckoutChange;
+const local = { key: "local:h:/repo/.git:main" as CheckoutChange["key"], forge: EMPTY_FACET };
+/** Source Control finds no checkout, and bb says what the thread was given. */
+const noCheckout = (world: World, environment: { isGitRepo: boolean } | null) => {
+  answer(world, "changeForThread", () => ({
+    thr_root: { state: "none", reason: "This thread's environment is destroyed." },
+  }));
+  world.sdk.threads.get = async ({ threadId }) => ({ id: threadId, environment });
+};
+const change = (rows: () => unknown) => (world: World) => answer(world, "changeForThread", rows);
+
+describe("what keeps an idle thread with nothing open in its row or reply", () => {
+  const held: [what: string, reason: KeepReason, arrange: (world: World) => void][] = [
+    [
+      "watches a pull request",
+      "open pull request",
+      (world) => answer(world, "prWatches", () => ({ thr_root: { watches: [{ ended: false }] } })),
+    ],
+    [
+      "has an open pull request",
+      "open pull request",
+      change(checkout({ forge: succeeded(pr("open"), NOW) })),
+    ],
+    [
+      "has a draft pull request",
+      "open pull request",
+      change(checkout({ forge: succeeded(pr("open", true), NOW) })),
+    ],
+    [
+      "has an open pull request below it in its stack",
+      "open pull request",
+      change(checkout({ stackForges: { base: pr("open") } })),
+    ],
+    [
+      "has a last reply bb can't read",
+      "unreadable",
+      (world) => {
+        world.sdk.threads.output = offline;
+      },
+    ],
+    [
+      "has no last reply",
+      "unreadable",
+      (world) => {
+        world.sdk.threads.output = async () => ({ output: null });
+      },
+    ],
+    [
+      "shows a card for other work",
+      "shows a change",
+      (world) => {
+        world.sdk.threads.output = async () => ({ output: '::source-control{pr="acme/web#1"}' });
+      },
+    ],
+    [
+      "has a family bb can't list",
+      "unreadable",
+      (world) => {
+        world.sdk.threads.experimental_listCascade = offline;
+      },
+    ],
+    [
+      "has a row bb can't read again",
+      "unreadable",
+      (world) => {
+        world.sdk.threads.list = offline;
+      },
+    ],
+    [
+      "has a checkout Source Control can't refresh",
+      "unreadable",
+      (world) => answer(world, "refreshThread", offline),
+    ],
+    ["has a branch Source Control can't read", "unreadable", change(offline)],
+    ["has a branch Source Control leaves out", "unreadable", change(() => ({}))],
+    ["has a branch not read yet", "unreadable", change(() => ({ thr_root: { state: "pending" } }))],
+    [
+      "is on a machine that went offline after a read of main",
+      "unreadable",
+      change(checkout({ ...local, local: failed(read.local, away) })),
+    ],
+    ["has a checkout never read", "unreadable", change(checkout({ local: EMPTY_FACET }))],
+    [
+      "has a checkout whose refresh failed without saying so",
+      "unreadable",
+      change(checkout({ ...local, local: succeeded(read.local.read!.value, NOW - 1) })),
+    ],
+    [
+      "has a pull request GitHub wouldn't show again",
+      "unreadable",
+      change(checkout({ forge: failed(succeeded(pr("merged"), NOW), away) })),
+    ],
+    ["has a pull request not read yet", "unreadable", change(checkout({ forge: EMPTY_FACET }))],
+    [
+      "has a pull request read before the refresh",
+      "unreadable",
+      change(checkout({ forge: succeeded(pr("merged"), NOW - 1) })),
+    ],
+    [
+      "has a checkout on no branch",
+      "unreadable",
+      change(checkout({ branch: null, key: null, forge: EMPTY_FACET })),
+    ],
+    [
+      "has a checkout or machine that was removed",
+      "unreadable",
+      (world) => noCheckout(world, { isGitRepo: true }),
+    ],
+    [
+      "has a workspace bb can't describe",
+      "unreadable",
+      (world) => {
+        noCheckout(world, null);
+        world.sdk.threads.get = offline;
+      },
+    ],
+    [
+      "has a workspace bb leaves out",
+      "unreadable",
+      (world) => {
+        noCheckout(world, null);
+        world.sdk.threads.get = async ({ threadId }) => ({ id: threadId }) as never;
+      },
+    ],
+  ];
+  for (const [what, reason, arrange] of held) {
+    it(`keeps a thread that ${what}`, async () => {
+      const world = pastWorld(abandoned());
+      arrange(world);
+      await withService(world, async ({ sweep }) => {
+        assert.deepEqual(await sweep(), { settled: [], kept: [{ threadId: "thr_root", reason }] });
+      });
+      assert.deepEqual(world.archived, []);
+    });
+  }
+
+  it("keeps a family whose child's watches Source Control leaves out", async () => {
+    const world = pastWorld(familyWith({}));
+    answer(world, "prWatches", () => ({ thr_root: { watches: [{ ended: true }] } }));
+    await withService(world, async ({ sweep }) => {
+      assert.deepEqual((await sweep()).kept, [{ threadId: "thr_root", reason: "unreadable" }]);
+    });
+  });
+});
+
+describe("an idle thread whose work is done", () => {
+  const settled: [what: string, arrange: (world: World) => void][] = [
+    ["has no pull request", change(checkout())],
+    ["has a merged pull request", change(checkout({ forge: succeeded(pr("merged"), NOW) }))],
+    ["has a closed pull request", change(checkout({ forge: succeeded(pr("closed"), NOW) }))],
+    ["has nothing on GitHub", change(checkout(local))],
+    ["never had an environment", (world) => noCheckout(world, null)],
+    ["never had a repository", (world) => noCheckout(world, { isGitRepo: false })],
+  ];
+  for (const [what, arrange] of settled) {
+    it(`settles a thread that ${what}`, async () => {
+      const world = pastWorld(abandoned());
+      arrange(world);
+      await withService(world, async ({ sweep }) => {
+        assert.deepEqual(await sweep(), { settled: ["thr_root"], kept: [] });
+      });
+    });
+  }
+});
+
+describe("auto-settle while threads change", () => {
   // Each family is checked after the archives before it, and again after its
   // own slow reads, so a change at either time keeps it.
   const races: [what: string, change: (race: Race) => void][] = [
@@ -460,9 +668,9 @@ describe("auto-settle sweep", () => {
     });
     it(`keeps a family when ${what} while GitHub is being read`, async () => {
       const state = race();
-      answer(state.world, "landedCard", () => {
+      answer(state.world, "refreshThread", () => {
         change(state);
-        return { ok: true, landed: { prs: [{ state: "merged" }] } };
+        return { ok: true };
       });
       assert.deepEqual(await sweepRace(state), []);
     });
@@ -486,9 +694,9 @@ describe("auto-settle sweep", () => {
   it("archives nothing once stopped in the middle of a family's reads", async () => {
     const world = pastWorld(abandoned());
     const controller = new AbortController();
-    answer(world, "landedCard", () => {
+    answer(world, "refreshThread", () => {
       controller.abort();
-      return { ok: true, landed: { prs: [{ state: "merged" }] } };
+      return { ok: true };
     });
     await withService(world, async ({ sweep }) => void (await sweep(controller.signal)));
     assert.deepEqual(world.archived, []);
@@ -515,14 +723,12 @@ describe("auto-settle settings, RPCs and nextActionThread", () => {
         { settings: { autoSettleOnPrMerge: stored, autoSettleIdleDays: "3" } },
         async ({ harness: initial }) => {
           const { harness } = await initial.lifecycle.reload(plugin);
-          for (const { inspection, behavior } of [initial, harness]) {
+          for (const { inspection } of [initial, harness])
             assert.equal(
               inspection.registrations.settingsDescriptors.autoSettleOnPrMerge,
               undefined,
             );
-            if (behavior === harness.behavior)
-              assert.deepEqual(await behavior.callRpc("listAutoSettle", {}), { overrides: {} });
-          }
+          assert.deepEqual(await harness.behavior.callRpc("listAutoSettle", {}), { overrides: {} });
         },
       );
     });

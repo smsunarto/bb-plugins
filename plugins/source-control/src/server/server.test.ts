@@ -3507,18 +3507,21 @@ describe("review items and drafts", () => {
   test("author threads get share, reply, watch, and landed tools without report_findings", async () => {
     const world = twoHosts();
     const { harness } = await start(world);
+    const configuration = (pluginMetadata: Record<string, string>) =>
+      harness.behavior.resolveAgentConfiguration(
+        makePluginAgentConfigurationContext({ pluginMetadata }),
+      );
     const tools = async (pluginMetadata: Record<string, string>) =>
-      (
-        await harness.behavior.resolveAgentConfiguration(
-          makePluginAgentConfigurationContext({ pluginMetadata }),
-        )
-      ).tools.map((tool) => tool.name);
+      (await configuration(pluginMetadata)).tools.map((tool) => tool.name);
     expect(await tools({})).toEqual([
       "source_control_share_change",
       "source_control_reply",
       "source_control_watch_pr",
       "source_control_share_landed",
     ]);
+    const given = JSON.stringify(await configuration({}));
+    expect(given).toContain("do not archive the thread yourself unless the human asks");
+    expect(given).not.toMatch(/thread archive|archive --self/);
     expect(await tools({ kind: "guide", changeKey: KEY })).toEqual([
       "source_control_write_guide",
       "source_control_share_change",

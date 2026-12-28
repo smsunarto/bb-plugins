@@ -24,24 +24,14 @@ export interface PastThread {
   latestAttentionAt: number;
   lastReadAt: number | null;
   reply: string;
-  /** Source Control's stored row for the thread's own branch. */
-  change:
-    | { state: "none" | "pending" }
-    | {
-        state: "change";
-        forge: "read" | "unread" | "failed" | "unsupported";
-        pr: "draft" | "open" | "merged" | "closed" | null;
-      };
+  /** The pull request of the thread's own branch, or why there is none to read. */
+  change: "open" | "merged" | "closed" | "no pull request" | "no repository" | "not read";
 }
 
 export interface PastFamily {
   name: string;
   threads: [root: PastThread, ...children: PastThread[]];
-  /** Every pull request a reply names, as GitHub reported it. */
-  pullRequests: Record<string, "open" | "merged" | "closed">;
 }
-
-const merged = { state: "change", forge: "read", pr: "merged" } as const;
 
 /** Three merged pull requests, one still open, and a form of open questions. */
 const umbrellaReply = `The search is stopped, the three PRs are merged, and the display fix is up as [client #17](https://github.com/acme/client/pull/17) with CI green.
@@ -71,7 +61,7 @@ Card("Next steps", [Form([
 const umbrellaChild = (
   index: number,
   reply: string,
-  change: PastThread["change"] = { state: "change", forge: "read", pr: null },
+  change: PastThread["change"] = "no pull request",
 ): PastThread => {
   const createdAt = ARCHIVED_AT - 25 * HOUR_MS + index;
   return {
@@ -114,34 +104,19 @@ export const umbrella: PastFamily = {
       latestAttentionAt: ARCHIVED_AT - 4 * MINUTE_MS,
       lastReadAt: ARCHIVED_AT - 3 * MINUTE_MS,
       reply: umbrellaReply,
-      change: merged,
+      change: "merged",
     },
     umbrellaChild(1, formReply),
     umbrellaChild(2, "Both machines now keep six months of history."),
     umbrellaChild(3, openPrReply("acme/studio#2", "acme/backend#8")),
     umbrellaChild(4, "The search is running in its own thread."),
     umbrellaChild(5, formReply),
-    umbrellaChild(6, "The PR is open: https://github.com/acme/tools/pull/57", {
-      state: "change",
-      forge: "read",
-      pr: "open",
-    }),
+    umbrellaChild(6, "The PR is open: https://github.com/acme/tools/pull/57", "open"),
     umbrellaChild(7, formReply),
-    umbrellaChild(8, openPrReply("acme/studio#1", "acme/engine#13"), { state: "pending" }),
+    umbrellaChild(8, openPrReply("acme/studio#1", "acme/engine#13"), "not read"),
     umbrellaChild(9, "Agents spent 220 hours blocked on shell commands."),
     umbrellaChild(10, formReply),
   ],
-  pullRequests: {
-    "acme/studio#1": "open",
-    "acme/studio#2": "open",
-    "acme/studio#6": "merged",
-    "acme/backend#8": "open",
-    "acme/engine#13": "open",
-    "acme/client#14": "merged",
-    "acme/client#17": "open",
-    "acme/tools#57": "open",
-    "acme/tools#66": "merged",
-  },
 };
 
 /** Four merged, one draft waiting on the user, and two decision buttons. Never read. */
@@ -170,15 +145,9 @@ Card("PR 8", [Waiting([{what: "Add a publish token to engine", on: "you"}])])
 Card("Next", [Button("⭐ Release to shared dev"), Button("Leave it merged for now")])
 \`\`\`
 `,
-      change: merged,
+      change: "merged",
     },
   ],
-  pullRequests: {
-    "acme/engine#13": "merged",
-    "acme/backend#14": "merged",
-    "acme/client#6": "merged",
-    "acme/tools#50": "open",
-  },
 };
 
 /** Everything listed had merged; whether to deploy it was still open. Never read. */
@@ -205,15 +174,9 @@ Merging doesn't deploy the backend.
 Card("Deploy the dev server", [Button("⭐ Deploy to dev"), Button("Leave dev as it is")])
 \`\`\`
 `,
-      change: merged,
+      change: "merged",
     },
   ],
-  pullRequests: {
-    "acme/engine#14": "merged",
-    "acme/backend#9": "merged",
-    "acme/client#5": "merged",
-    "acme/client#1": "merged",
-  },
 };
 
 /** A finished root over one child: `child` says what that child leaves open. */
@@ -231,7 +194,7 @@ export function familyWith(child: Partial<PastThread>): PastFamily {
         latestAttentionAt: ARCHIVED_AT - HOUR_MS,
         lastReadAt: ARCHIVED_AT - 30 * MINUTE_MS,
         reply: `The page is tidy.\n\n::source-control-landed{prs="acme/client#30"}\n`,
-        change: merged,
+        change: "merged",
       },
       {
         id: "thr_child",
@@ -242,11 +205,10 @@ export function familyWith(child: Partial<PastThread>): PastFamily {
         latestAttentionAt: createdAt,
         lastReadAt: createdAt,
         reply: "The phone layout is fine.",
-        change: { state: "none" },
+        change: "no repository",
         ...child,
       },
     ],
-    pullRequests: { "acme/client#30": "merged", "acme/client#31": "open" },
   };
 }
 
@@ -301,6 +263,10 @@ export function pastWorld(family: PastFamily) {
       output: async ({ threadId }: { threadId: string }) => ({
         output: byId.get(threadId)?.reply ?? null,
       }),
+      get: async ({ threadId }: { threadId: string }) => ({
+        id: threadId,
+        environment: null as { isGitRepo: boolean } | null,
+      }),
       archive: async ({ threadId }: { threadId: string }) => {
         const ids = [threadId, ...cascade(threadId)];
         archived.push(...ids);
@@ -312,24 +278,12 @@ export function pastWorld(family: PastFamily) {
         plugins: [{ id: "source-control", enabled: true, status: "running" }],
       }),
       callRpc: async ({ method, input }: { method: string; input?: unknown }) => {
-        const { keys = [], prs = [] } = input as {
-          keys?: string[];
-          prs?: { owner: string; repo: string; number: number }[];
-        };
+        const { keys = [] } = input as { keys?: string[] };
         if (method === "prWatches")
           return Object.fromEntries(keys.map((id) => [id, { watches: [] }]));
         if (method === "refreshThread") return { ok: true };
-        if (method === "statusForThread")
-          return Object.fromEntries(keys.map((id) => [id, statusRow(byId.get(id)!.change)]));
-        if (method === "landedCard") {
-          const states = prs.map((ref) => ({
-            ref,
-            state: family.pullRequests[`${ref.owner}/${ref.repo}#${ref.number}`],
-          }));
-          return states.every(({ state }) => state !== undefined)
-            ? { ok: true, landed: { prs: states, commits: [] } }
-            : { ok: false, message: "Not found", away: false };
-        }
+        if (method === "changeForThread")
+          return Object.fromEntries(keys.map((id) => [id, changeRow(byId.get(id)!.change)]));
         throw new Error(`Unexpected Source Control call ${method}`);
       },
     },
@@ -337,11 +291,18 @@ export function pastWorld(family: PastFamily) {
   return { archived, rows, unlisted, sdk };
 }
 
-function statusRow(change: PastThread["change"]) {
-  if (change.state !== "change") return change;
+/** Later than any time a test asks at, so a read counts as made now. */
+const JUST_READ = 4_000_000_000_000;
+
+/** Source Control's `changeForThread` row: a checkout and GitHub, both read now. */
+function changeRow(change: PastThread["change"]) {
+  if (change === "not read") return { state: "pending" };
+  if (change === "no repository") return { state: "none", reason: "Not a git repository." };
+  const value = change === "no pull request" ? null : { state: change };
   return {
-    state: "change",
-    forge: { state: change.forge },
-    pullRequest: change.pr && { number: 1, state: change.pr },
+    state: "checkout",
+    key: "gh:acme/client:acme:work",
+    local: { read: { at: JUST_READ, value: {} }, problem: null },
+    forge: { read: { at: JUST_READ, value }, problem: null },
   };
 }

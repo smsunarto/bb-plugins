@@ -1,11 +1,13 @@
 /**
- * What a thread's last reply leaves open, read from its text: whether it asks
- * the user something, and the pull requests it names.
+ * What a thread's last reply leaves open, read from its text.
  *
- * Auto-settle uses this to keep threads, so a wrong "asks" only leaves a
- * thread in the list while a missed one hides an open question. Every check
- * here prefers the first mistake.
+ * Auto-settle uses this to keep threads, so a wrong answer here only leaves a
+ * thread in the list, while a missed question hides one. Whatever is unclear
+ * keeps the thread. Each pattern takes time linear in the reply.
  */
+
+/** A longer reply isn't read, and keeps its thread. */
+export const MAX_REPLY_LENGTH = 256 * 1024;
 
 /**
  * GenUI calls the user answers with: every `Inputs` component, `Plan` (which
@@ -36,60 +38,56 @@ export const ASKING_CALLS = [
   "Toggle",
 ] as const;
 
-const UI_FENCE = /^[\s>*-]*(?:`{3,}|~{3,})[ \t]*ui\b/m;
-const ASKING_CALL = new RegExp(`\\b(?:${ASKING_CALLS.join("|")})\\s*\\(`);
-/** `Waiting([{what, on: "you"}])` and a subagent's own `on: "you"`. */
-const ON_YOU = /\bon["']?\s*:\s*["'`]you["'`]/;
-/** A Waiting list loaded from a file: who it waits on is not in the reply. */
-const LOADED_WAITING = /\bWaiting\s*\((?!\s*\[)/;
-/** A Handoff's open questions. */
-const HANDOFF_QUESTIONS = /\bquestions["']?\s*:(?!\s*(?:\[\s*\]|null\b))/;
-/** An `app` fence that puts its answer in the user's message box. */
-const APP_ANSWER = /\bgenui\.answer\s*\(/;
-const YOUR_TURN = /^\s*(?:#{1,6}\s|\*\*|__).*\byour turn\b/im;
+const UI_FENCE = /(?:`{3}|~{3})[ \t]*ui\b/i;
+const ASKS_IN_UI = [
+  new RegExp(`\\b(?:${ASKING_CALLS.join("|")})\\s*\\(`),
+  // `Waiting([{what, on: "you"}])` and a subagent's own `on: "you"`.
+  /\bon["']?\s*:\s*["'`]you["'`]/,
+  // A Waiting list loaded from a file: who it waits on is not in the reply.
+  /\bWaiting\s*\((?!\s*\[)/,
+  // A Handoff's open questions.
+  /\bquestions["']?\s*:(?!\s*(?:\[\s*\]|null\b))/,
+];
 
-/** Fenced blocks, inline code and link targets, where a `?` is syntax. */
-const NOT_PROSE =
-  /^[ \t]*(`{3,}|~{3,})[\s\S]*?(?:^[ \t]*\1|$(?![\s\S]))|`[^`\n]*`|\]\([^)\s]*\)|https?:\S+/gm;
+/**
+ * Whether a line holds a `?` that may ask. Code counts as prose, since telling
+ * them apart takes a Markdown parser: only a code span's ` ?? ` and a `?`
+ * inside a URL are known not to ask.
+ */
+function lineAsks(line: string): boolean {
+  if (!line.includes("?")) return false;
+  const prose = line.replace(/`[^`]*`/g, (span) => span.replaceAll(" ?? ", " "));
+  return prose.split(/[\s"'`<>|,;()[\]{}]+/).some((word) => {
+    const url = word.indexOf("://");
+    if (url === -1) return word.includes("?");
+    return word.slice(0, url).includes("?") || /\?[^\w?]*$/.test(word);
+  });
+}
 
-/** Whether the reply asks the user something, or may. */
-export function asksUser(reply: string): boolean {
-  if (YOUR_TURN.test(reply) || APP_ANSWER.test(reply) || reply.replace(NOT_PROSE, "").includes("?"))
-    return true;
+function asksUser(reply: string): boolean {
   return (
-    UI_FENCE.test(reply) &&
-    [ASKING_CALL, ON_YOU, LOADED_WAITING, HANDOFF_QUESTIONS].some((asks) => asks.test(reply))
+    /your turn|genui\.answer/i.test(reply) ||
+    reply.split("\n").some(lineAsks) ||
+    (UI_FENCE.test(reply) && ASKS_IN_UI.some((asks) => asks.test(reply)))
   );
 }
 
-export interface PullRequestRef {
-  owner: string;
-  repo: string;
-  number: number;
+/**
+ * Whether the reply shows a Source Control or Code Review card, or links to a
+ * pull request. Which of them still need the user isn't looked up, so any
+ * keeps the thread, except the landed cards of a thread whose title carries
+ * Source Control's 🚀: everything it listed has landed.
+ */
+function showsChange(reply: string, title: string | null): boolean {
+  const cards = reply.match(/::(?:source-control|code-review)[\w-]*/g) ?? [];
+  if (cards.length > 0 && title?.startsWith("🚀"))
+    return cards.some((card) => card !== "::source-control-landed");
+  return cards.length > 0 || /\/(?:pull|merge_requests)\/\d/.test(reply);
 }
 
-const PR_LINK = /github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)/g;
-const PR_KEY = /([\w.-]+)\/([\w.-]+)#(\d+)/g;
-const CARD = /::(?:source-control|code-review)(?:-landed)?(?:\{([^}\n]*)\})?/g;
-/** A card's other ways to name work: none of them says its pull request. */
-const NAMES_BRANCH = /\b(?:path|branch|key|changes)=/;
-
-/**
- * The pull requests a reply names: on its Source Control cards, and by link.
- * `unnamed` says it also shows a card for work it names only by its checkout,
- * branch or Change. `owner/repo#12` outside a card may be an issue, so it isn't read.
- */
-export function pullRequestsIn(reply: string): { refs: PullRequestRef[]; unnamed: boolean } {
-  const cards = [...reply.matchAll(CARD)].map((match) => match[1] ?? "");
-  const matches = [
-    ...reply.matchAll(PR_LINK),
-    ...cards.flatMap((attributes) => [...attributes.matchAll(PR_KEY)]),
-  ];
-  const refs = new Map<string, PullRequestRef>();
-  for (const [, owner, repo, number] of matches) {
-    const ref = { owner: owner!, repo: repo!, number: Number(number) };
-    refs.set(`${owner}/${repo}#${number}`.toLowerCase(), ref);
-  }
-  const unnamed = cards.some((card) => NAMES_BRANCH.test(card) && card.match(PR_KEY) === null);
-  return { refs: [...refs.values()], unnamed };
+/** Why a thread's last reply keeps it, or null when it leaves nothing open. */
+export function replyKeepReason(reply: string, title: string | null) {
+  if (reply.length > MAX_REPLY_LENGTH) return "unreadable";
+  if (asksUser(reply)) return "asks the user";
+  return showsChange(reply, title) ? "shows a change" : null;
 }

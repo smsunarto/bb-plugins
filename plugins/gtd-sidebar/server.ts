@@ -128,7 +128,7 @@ export default async function plugin(bb: BbPluginApi) {
       type: "string",
       label: "Auto-settle idle threads (days)",
       description:
-        "Settle a thread, and the threads under it, once you have read it and left it this many days with no question for you and no open pull request. Needs Source Control. Set to 0 to disable.",
+        "Settle a thread, and the threads under it, once you have read it and left it this many days with no question, Source Control card or open pull request. Needs Source Control. Set to 0 to disable.",
       default: "7",
     },
     automaticallyNameThreads: {

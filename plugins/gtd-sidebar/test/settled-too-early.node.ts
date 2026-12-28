@@ -52,10 +52,7 @@ const read = (family: PastFamily): PastFamily => ({
 const unfinishedChildren: [string, PastFamily][] = [
   ["unread", familyWith({ latestAttentionAt: ARCHIVED_AT - DAY_MS / 12 })],
   ["asking a question", familyWith({ reply: "## Your turn\n\nPick a layout." })],
-  [
-    "holding an open pull request",
-    familyWith({ change: { state: "change", forge: "read", pr: "open" } }),
-  ],
+  ["holding an open pull request", familyWith({ change: "open" })],
   ["naming an open pull request", familyWith({ reply: '::source-control{pr="acme/client#31"}' })],
 ];
 

@@ -158,13 +158,16 @@ threads (days)** settles a thread you have read and left for that many days, 7 b
 default, together with the threads under it. It keeps the whole family when any thread
 in it:
 
-- is pinned, snoozed, working, failed, waiting on you, or set to **Auto-settle → Never**;
+- is pinned, snoozed, working, failed (its queued message included), waiting on you, or set to **Auto-settle → Never**;
 - has a reply you haven't read, or was active more recently;
 - ends its last reply with something for you: a question, a **Your turn** section, or a
   GenUI button, input, decision or item waiting on you;
-- watches a pull request, or has one open on its branch or named in its last reply;
-- has anything of this that can't be read. Pull requests come from Source Control, so
-  without that plugin running nothing settles by itself.
+- shows a Source Control card or links a pull request in its last reply, whatever became
+  of that work, unless its title carries 🚀 and it shows landed cards only;
+- watches a pull request, or has one open on its branch;
+- has anything of this that can't be read now, such as a checkout on a sleeping machine
+  or one bb has removed. Pull requests come from Source Control, so without that plugin
+  running nothing settles by itself.
 
 A merged pull request or a 🚀 title never settles a thread. Un-settling a thread opts it
 out until you choose **Auto-settle → Default** in its menu.

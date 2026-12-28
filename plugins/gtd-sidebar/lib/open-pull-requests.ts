@@ -1,127 +1,112 @@
 /**
- * Whether threads own an open pull request, asked of Source Control. A thread's
- * own branch is not enough: a crew thread's worktree is often gone or moved on
- * by the time it finishes, so the pull requests its last reply names count too.
+ * Whether a thread has an open pull request, asked of Source Control. Only a
+ * read of the thread's checkout and of GitHub that succeeds now may say no:
+ * everything else throws, so the caller can't take silence for "none".
  */
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
-import type { PullRequestRef } from "./last-reply.ts";
 
-const SOURCE_CONTROL = "source-control";
 const RPC_TIMEOUT_MS = 5_000;
-/** A refresh reads the checkout's machine and GitHub; a landed list, GitHub. */
-const LIVE_READ_TIMEOUT_MS = 30_000;
-/** Source Control's own limits per call. */
-const WATCH_KEYS = 20;
-const LISTED_PRS = 25;
-/** Machines and GitHub are asked about this many threads at once. */
-const REFRESHES_AT_ONCE = 5;
+/** A refresh reads the checkout's machine and GitHub. */
+const REFRESH_TIMEOUT_MS = 30_000;
 
 const watchesSchema = z.record(
   z.string(),
   z.object({ watches: z.array(z.object({ ended: z.boolean() })) }),
 );
 
-const statusSchema = z.record(
+const pullRequestSchema = z.object({ state: z.enum(["open", "merged", "closed"]) });
+const facetSchema = <T extends z.ZodType>(value: T) =>
+  z.object({ read: z.object({ value, at: z.number() }).nullable(), problem: z.unknown() });
+const changesSchema = z.record(
   z.string(),
   z.discriminatedUnion("state", [
-    z.object({ state: z.literal("pending") }),
-    z.object({ state: z.literal("none") }),
+    z.object({ state: z.enum(["pending", "none"]) }),
     z.object({
-      state: z.literal("change"),
-      forge: z.object({ state: z.enum(["unsupported", "failed", "read", "unread"]) }),
-      pullRequest: z.object({ state: z.enum(["draft", "open", "merged", "closed"]) }).nullable(),
+      state: z.literal("checkout"),
+      /** Starts with `local:` when the branch can have no pull request on GitHub. */
+      key: z.string().nullable(),
+      local: facetSchema(z.unknown()),
+      forge: facetSchema(pullRequestSchema.nullable()),
+      /** The other branches of its stack. */
+      stackForges: z.record(z.string(), pullRequestSchema).optional(),
     }),
   ]),
 );
 
-const listedSchema = z.discriminatedUnion("ok", [
-  z.object({
-    ok: z.literal(true),
-    landed: z.object({
-      prs: z.array(z.object({ state: z.enum(["open", "merged", "closed"]) })),
+/** Runs one call, and stops waiting after `ms` or once `signal` aborts, whatever the call does. */
+export async function within<T>(
+  signal: AbortSignal,
+  ms: number,
+  call: (signal: AbortSignal) => Promise<T>,
+): Promise<T> {
+  const bounded = AbortSignal.any([signal, AbortSignal.timeout(ms)]);
+  bounded.throwIfAborted();
+  return Promise.race([
+    call(bounded),
+    new Promise<never>((_, reject) => {
+      bounded.addEventListener("abort", () => reject(bounded.reason), { once: true });
     }),
-  }),
-  z.object({ ok: z.literal(false), message: z.string() }),
-]);
-
-function chunks<T>(items: readonly T[], size: number): T[][] {
-  return Array.from({ length: Math.ceil(items.length / size) }, (_, i) =>
-    items.slice(i * size, (i + 1) * size),
-  );
+  ]);
 }
 
-/**
- * True when one of the threads watches a pull request, has one open on its
- * branch, or names an open one. Throws when Source Control isn't running or
- * can't say, so the caller can't take silence for "none".
- */
-export async function ownsOpenPullRequest(
+function ask<Output>(
   bb: BbPluginApi,
-  threadIds: readonly string[],
-  named: readonly PullRequestRef[],
-  signal?: AbortSignal,
-): Promise<boolean> {
-  const bounded = (ms: number) => {
-    const timeout = AbortSignal.timeout(ms);
-    return signal ? AbortSignal.any([signal, timeout]) : timeout;
-  };
-  const call = <Output>(
-    method: string,
-    input: Parameters<typeof bb.sdk.plugins.callRpc>[0]["input"],
-    outputSchema: z.ZodType<Output>,
-    timeoutMs = RPC_TIMEOUT_MS,
-  ) =>
+  signal: AbortSignal,
+  method: string,
+  input: { keys: string[] } | { threadId: string },
+  outputSchema: z.ZodType<Output>,
+  ms = RPC_TIMEOUT_MS,
+): Promise<Output> {
+  return within(signal, ms, (bounded) =>
     bb.sdk.plugins.callRpc({
-      pluginId: SOURCE_CONTROL,
+      pluginId: "source-control",
       method,
       input,
       outputSchema,
-      signal: bounded(timeoutMs),
-    });
+      signal: bounded,
+    }),
+  );
+}
 
-  for (const keys of chunks(threadIds, WATCH_KEYS)) {
-    const rows = await call("prWatches", { keys }, watchesSchema);
-    for (const key of keys) {
-      const row = rows[key];
-      if (!row) throw new Error(`Source Control did not say what ${key} watches`);
-      if (row.watches.some((watch) => !watch.ended)) return true;
-    }
-  }
+/** Whether the thread's agent watches a pull request. Reads Source Control's store only. */
+export async function watchesPullRequest(bb: BbPluginApi, threadId: string, signal: AbortSignal) {
+  const rows = await ask(bb, signal, "prWatches", { keys: [threadId] }, watchesSchema);
+  const row = rows[threadId];
+  if (!row) throw new Error(`Source Control did not say what ${threadId} watches`);
+  return row.watches.some((watch) => !watch.ended);
+}
 
-  // The stored rows can be older than the idle wait, so read each again first.
-  for (const batch of chunks(threadIds, REFRESHES_AT_ONCE)) {
-    await Promise.all(
-      batch.map((threadId) =>
-        call(
-          "refreshThread",
-          { threadId },
-          z.object({ ok: z.literal(true) }),
-          LIVE_READ_TIMEOUT_MS,
-        ),
-      ),
-    );
-  }
-  const rows = await call("statusForThread", { keys: [...threadIds] }, statusSchema);
-  for (const threadId of threadIds) {
-    const row = rows[threadId];
-    if (row?.state === "none") continue;
-    if (row?.state !== "change" || row.forge.state === "unread" || row.forge.state === "failed")
-      throw new Error(`Source Control could not read ${threadId}'s pull request`);
-    if (row.pullRequest?.state === "open" || row.pullRequest?.state === "draft") return true;
-  }
+export async function ownsOpenPullRequest(
+  bb: BbPluginApi,
+  threadId: string,
+  now: () => number,
+  signal: AbortSignal,
+): Promise<boolean> {
+  if (await watchesPullRequest(bb, threadId, signal)) return true;
+  // A refresh that fails answers `ok` and leaves the last read in place, so
+  // each read must be from after it was asked for.
+  const askedAt = now();
+  const ok = z.object({ ok: z.literal(true) });
+  await ask(bb, signal, "refreshThread", { threadId }, ok, REFRESH_TIMEOUT_MS);
+  const changes = await ask(bb, signal, "changeForThread", { keys: [threadId] }, changesSchema);
+  const change = changes[threadId];
+  if (change?.state === "none" && !(await hasRepository(bb, threadId, signal))) return false;
+  if (change?.state !== "checkout")
+    throw new Error(`Source Control has no checkout to read for ${threadId}`);
+  const { key, local, forge, stackForges = {} } = change;
+  const isFresh = ({ read, problem }: typeof local) =>
+    problem === null && read !== null && read.at >= askedAt;
+  if (!isFresh(local) || !(key?.startsWith("local:") || isFresh(forge)))
+    throw new Error(`Source Control could not read ${threadId}'s branch and pull request now`);
+  return [forge.read?.value, ...Object.values(stackForges)].some((pr) => pr?.state === "open");
+}
 
-  for (const prs of chunks(named, LISTED_PRS)) {
-    const answer = await call(
-      "landedCard",
-      { account: null, threadId: threadIds[0]!, prs: prs.map((ref) => ({ ...ref })), commits: [] },
-      listedSchema,
-      LIVE_READ_TIMEOUT_MS,
-    );
-    if (!answer.ok) throw new Error(answer.message);
-    if (answer.landed.prs.length !== prs.length)
-      throw new Error("Source Control left out a pull request a reply names");
-    if (answer.landed.prs.some((pr) => pr.state === "open")) return true;
-  }
-  return false;
+/** Whether bb ever gave the thread a repository, even one since removed. */
+async function hasRepository(bb: BbPluginApi, threadId: string, signal: AbortSignal) {
+  const thread = await within(signal, RPC_TIMEOUT_MS, (bounded) =>
+    bb.sdk.threads.get({ threadId, include: "environment", signal: bounded }),
+  );
+  if (!("environment" in thread)) throw new Error(`bb did not say where ${threadId} works`);
+  return thread.environment?.isGitRepo ?? false;
 }
