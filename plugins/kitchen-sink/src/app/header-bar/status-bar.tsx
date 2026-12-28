@@ -16,7 +16,6 @@ import {
   useCallback,
   useEffect,
   useMemo,
-  useState,
   useSyncExternalStore,
   type MouseEvent,
 } from "react";
@@ -120,7 +119,7 @@ function HeaderStatusBarContent({ threadId }: ExperimentalThreadHeaderRowProps) 
 
   usePublishHeaderBarSegments(threadId, "kitchen-sink", ownSegments);
 
-  const [hadLineage] = useState(() => recallCount("header-bar", threadId) > 0);
+  const hadLineage = useMemo(() => recallCount("header-bar", threadId) > 0, [threadId]);
   const hasLineage = lineage !== null;
   useEffect(() => {
     if (status === "ready") rememberCount("header-bar", threadId, hasLineage ? 1 : 0);

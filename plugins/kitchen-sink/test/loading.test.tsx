@@ -393,6 +393,11 @@ test("the header bar's place is held on a reload of a thread that had one", asyn
   const again = mount(headerBar);
   expect(shimmers(again)).toBe(1);
   expect(bar(again)).toBe(loaded!);
+  // Another thread in the same place has its own memory.
+  const HeaderBar = headerBar.component;
+  again.rerender(<HeaderBar {...props} threadId="thr_other" />);
+  expect(bar(again)).toBeUndefined();
+  again.rerender(<HeaderBar {...props} />);
   await setHost({ sidebar: ready(child, HOSTS, [parent]) });
   await again.findByText("Parent: The parent");
   expect(shimmers(again)).toBe(0);
