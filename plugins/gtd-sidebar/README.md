@@ -285,7 +285,7 @@ agent's renames.
 ## Configuration
 
 Choose preferences in **Settings → Plugins → GTD Sidebar**. Project grouping
-defaults **on**. Optional enhancements default **off**, including while settings are loading. The SDK stores
+defaults **on**. Optional enhancements default **off**. The SDK stores
 these preferences on the server and updates open clients when they change.
 
 ### Feature catalog
@@ -347,9 +347,14 @@ there. Another installed thread list can also win Automatic; pick one explicitly
 it starts working or asks you a question.
 
 **Uninstalling left data behind.** Snoozes live in the plugin's own database,
-which bb removes with the plugin. Earlier versions also cached them in the
-browser's `localStorage` under `gtd-sidebar:v1:*`. This version removes those
-entries the first time it loads, so nothing stays behind.
+which bb removes with the plugin. Each browser also keeps a copy of the
+sidebar's last answers (snoozes, groups, open families, settings) in
+`localStorage` under `gtd-sidebar:*`, to open on while bb answers. bb doesn't
+clear those; clear the site's data to remove them.
+
+**The sidebar says it couldn't load something.** The list is drawn without it,
+so a thread may sit in the wrong section. Press **Retry**. "Send and go to the
+next thread" stays on the current thread until the list has loaded.
 
 ## Credits
 

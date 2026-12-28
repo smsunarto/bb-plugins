@@ -29,7 +29,7 @@ const NO_COUNTS: Readonly<Record<string, number>> = {};
 /** Statuses in which Captain's server answers its RPCs. */
 const SERVING = new Set(["running", "degraded"]);
 const AVAILABILITY_TIMEOUT_MS = 5_000;
-/** Unanswered tries at bb's plugin list before the sidebar stops showing it as loading. */
+/** Failed tries at bb's plugin list before the sidebar stops showing it as loading. */
 const AVAILABILITY_TRIES = 4;
 /**
  * The last `hiddenCaptains` answer and each hidden Captain's last confirmed
@@ -139,7 +139,11 @@ function refreshAvailability(
         );
       }
       if (next?.captain !== undefined) saveAnswer(CAPTAIN_ROW, next.captain ? 1 : 0);
-      const available = { captain, sourceControl, failed: cache.tries >= AVAILABILITY_TRIES };
+      const available = {
+        captain,
+        sourceControl,
+        failed: !next && cache.tries >= AVAILABILITY_TRIES,
+      };
       if (JSON.stringify(available) !== JSON.stringify(last)) {
         cache.available = available;
         for (const listener of cache.listeners) listener();
@@ -395,9 +399,10 @@ export function useCaptainRoster(threads: readonly PluginSidebarThread[]): Capta
       name: "Captains",
       state,
       decorates: true,
+      starting: availability === "loading",
       retry: () => (available ? refetch() : retryAvailability()),
     }),
-    [state, available, refetch, retryAvailability],
+    [state, availability, available, refetch, retryAvailability],
   );
 
   return useMemo(

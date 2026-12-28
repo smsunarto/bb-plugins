@@ -157,11 +157,19 @@ function RowLabel({ row }: { row: MenuRow }) {
 }
 
 /** Stands in for a choice list until its read answers; `retry` is the menu's own item. */
-function UnreadChoices({ read, retry }: { read: ListRead; retry: ReactNode }) {
-  if (read.state === "loading") return <MenuShimmer />;
+function UnreadChoices({
+  read,
+  retry,
+  inset = "px-2",
+}: {
+  read: ListRead;
+  retry: ReactNode;
+  inset?: string;
+}) {
+  if (read.state === "loading") return <MenuShimmer inset={inset} />;
   return (
     <>
-      <div className="truncate px-2 py-1 text-xs text-muted-foreground">
+      <div className={cn("truncate py-1 text-xs text-muted-foreground", inset)}>
         Couldn’t load {read.name}.
       </div>
       {retry}
@@ -352,6 +360,7 @@ export function ThreadSheetMenu({
           {isUnread(stepRow) ? (
             <UnreadChoices
               read={stepRow.read}
+              inset="px-4"
               retry={
                 <SheetItem haptics={haptics} onSelect={() => stepRow.read.retry()}>
                   Retry

@@ -21,6 +21,8 @@ export interface ListRead {
   saved?: boolean;
   /** Decorates its own rows only, so the list opens without it. */
   decorates?: boolean;
+  /** bb is still starting the plugin that answers it, so no deadline runs. */
+  starting?: boolean;
   retry(): unknown;
 }
 
@@ -90,9 +92,9 @@ export interface ListGate {
  *
  * A read that decides where a thread goes holds the list until it answers or
  * fails, or draws from this browser's copy of its last answer, so no thread
- * shows in one place and then jumps. A read that failed,
- * or that went unanswered past the deadline, lets the list draw and is named
- * with Retry. The deadline runs only while bb is connected.
+ * shows in one place and then jumps. A read that failed, or that went
+ * unanswered past the deadline, lets the list draw and is named with Retry.
+ * The deadline runs only while bb is connected.
  */
 export function useListGate(reads: readonly ListRead[]): ListGate {
   const connected = useRealtimeConnectionState() === "connected";
@@ -100,7 +102,7 @@ export function useListGate(reads: readonly ListRead[]): ListGate {
   const [late, setLate] = useState(false);
   /** The Retry still running, one object per press. */
   const [run, setRun] = useState<object | null>(null);
-  const loading = reads.some((read) => read.state === "loading");
+  const loading = reads.some((read) => read.state === "loading" && !read.starting);
   const open =
     opened ||
     late ||
@@ -115,9 +117,10 @@ export function useListGate(reads: readonly ListRead[]): ListGate {
       setRun(null);
     }, READ_DEADLINE_MS);
     return () => clearTimeout(timer);
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- each Retry gets a full deadline
   }, [waiting, run]);
   const failed = reads.filter(
-    (read) => read.state === "failed" || (late && read.state === "loading"),
+    (read) => read.state === "failed" || (late && read.state === "loading" && !read.starting),
   );
   const retry = useCommittedEvent(() => {
     const pressed = {};

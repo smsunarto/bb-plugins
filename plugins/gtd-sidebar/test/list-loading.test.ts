@@ -108,6 +108,7 @@ const rows = (slot: { container: Element }) =>
     row.getAttribute("data-gtd-row"),
   );
 const placeholder = () => screen.queryByRole("status", { name: "Loading threads" });
+// Node checks use `=== null`: a failed `assert.equal` on a node diffs the whole tree.
 const shimmers = (root: Element) => root.querySelectorAll(".animate-pulse").length;
 const pause = (ms: number) => act(() => new Promise<void>((resolve) => setTimeout(resolve, ms)));
 const loaded = (slot: { container: Element }) =>
@@ -145,7 +146,7 @@ describe("before anything answers", () => {
     );
     // Two pinned places, and no button that settings might have unpinned.
     assert.equal(shimmers(slot.container), 2);
-    assert.equal(slot.queryByRole("button", { name: "Search" }), null);
+    assert.ok(slot.queryByRole("button", { name: "Search" }) === null);
   });
 });
 
@@ -198,13 +199,13 @@ describe("a read that decides where a thread goes", () => {
       },
     });
     await pause(300);
-    assert.equal(slot.queryByRole("heading", { name: "Next Action" }), null);
+    assert.ok(slot.queryByRole("heading", { name: "Next Action" }) === null);
     await act(async () =>
       workers.resolve([{ id: "w", parentThreadId: "a", visibility: "hidden", status: "active" }]),
     );
     await loaded(slot);
     assert.ok(slot.getByRole("region", { name: "Waiting" }));
-    assert.equal(slot.queryByRole("region", { name: "Next Action" }), null);
+    assert.ok(slot.queryByRole("region", { name: "Next Action" }) === null);
   });
 });
 
@@ -236,7 +237,7 @@ describe("this browser's copy of the last answers", () => {
     const slot = mount({ threads: PARENT, ...everything });
     assert.deepEqual(rows(slot), ["parent", "child"]);
     assert.equal(slot.container.querySelector("[data-gtd-thread-content]")!.textContent, drawn);
-    assert.equal(slot.queryByText(/Couldn’t load/), null);
+    assert.ok(slot.queryByText(/Couldn’t load/) === null);
   });
 
   it("is not acted on", async () => {
@@ -300,7 +301,7 @@ describe("a read that failed", () => {
     assert.equal(asked, 1);
     await act(async () => {});
     assert.ok(slot.getByText("Couldn’t load settled threads."));
-    assert.equal(slot.queryByText("No threads yet"), null);
+    assert.ok(slot.queryByText("No threads yet") === null);
   });
 
   it("takes the line down once Retry answers", async () => {
@@ -316,7 +317,7 @@ describe("a read that failed", () => {
     const retry = await slot.findByRole("button", { name: "Retry" });
     broken = false;
     fireEvent.click(retry);
-    await waitFor(() => assert.equal(slot.queryByText(/Couldn’t load/), null));
+    await waitFor(() => assert.ok(slot.queryByText(/Couldn’t load/) === null));
     assert.equal(shimmers(slot.container), 0);
   });
 });
@@ -342,7 +343,7 @@ describe("a read that never answers", () => {
     const slot = mount({ rpc: { listLifecycle: held }, connection: "reconnecting" });
     await advance(READ_DEADLINE_MS * 3);
     assert.deepEqual(rows(slot), []);
-    assert.equal(slot.queryByText(/Couldn’t load/), null);
+    assert.ok(slot.queryByText(/Couldn’t load/) === null);
   });
 });
 
@@ -399,7 +400,7 @@ describe("acting on the list", () => {
     const slot = mount({ rpc: { listAutoSettle: () => saved.promise } });
     const menu = await openChoices(slot, "Auto-settle");
     assert.equal(shimmers(menu), 2);
-    assert.equal(within(menu).queryByRole("menuitem"), null);
+    assert.ok(within(menu).queryByRole("menuitem") === null);
     await act(async () => saved.resolve({ overrides: { a: "never" } }));
     await waitFor(() =>
       assert.equal(
@@ -414,11 +415,11 @@ describe("acting on the list", () => {
     const slot = mount({ rpc: { listGroups: () => read() } });
     const menu = await openChoices(slot, "Group");
     assert.ok(within(menu).getByText("Couldn’t load groups."));
-    assert.equal(within(menu).queryByText("New group…"), null);
+    assert.ok(within(menu).queryByText("New group…") === null);
     read = held;
     fireEvent.click(within(menu).getByRole("menuitem", { name: "Retry" }));
     await waitFor(() => assert.equal(shimmers(menu), 2));
-    assert.equal(within(menu).queryByText(/Couldn’t load/), null);
+    assert.ok(within(menu).queryByText(/Couldn’t load/) === null);
   });
 });
 
@@ -500,6 +501,35 @@ describe("Captains", () => {
     });
   });
 
+  it("does not call Captains failed while bb is still starting it", async () => {
+    jest.useFakeTimers();
+    const starting = { plugins: [{ id: "captain", enabled: true, status: "starting" }] };
+    const slot = mount({
+      threads: [thread("a"), captain("thr_one")],
+      sdk: { plugins: { list: async () => starting } },
+    });
+    for (let second = 0; second < 40; second++) {
+      await act(async () => jest.advanceTimersByTime(1_000));
+    }
+    assert.deepEqual(rows(slot), ["a"]);
+    assert.equal(shimmers(slot.getByRole("region", { name: "Captains" })), 1);
+    assert.ok(slot.queryByText(/Couldn’t load/) === null);
+  });
+
+  it("names Captains, and stops waiting, when bb's plugin list keeps failing", async () => {
+    jest.useFakeTimers();
+    const slot = mount({
+      threads: [thread("a"), captain("thr_one")],
+      sdk: { plugins: { list: fails } },
+    });
+    for (let second = 0; second < 20; second++) {
+      await act(async () => jest.advanceTimersByTime(1_000));
+    }
+    assert.ok(slot.getByText("Couldn’t load Captains."));
+    assert.deepEqual(rows(slot), ["thr_one", "a"]);
+    assert.equal(shimmers(slot.container), 0);
+  });
+
   it("gives up New Captain's place once bb is known to lack Captain", async () => {
     const plugins = deferred<unknown>();
     const nav = mountNav(() => plugins.promise);
@@ -527,10 +557,10 @@ describe("rows that wait on their own", () => {
       },
     });
     await loaded(slot);
-    assert.equal(slot.container.querySelector(".gtd-host-lead"), null);
+    assert.ok(slot.container.querySelector(".gtd-host-lead") === null);
     broken = false;
     await waitFor(() => assert.ok(slot.getByLabelText("On other")), { timeout: 3_000 });
-    assert.equal(slot.queryByLabelText("On local"), null);
+    assert.ok(slot.queryByLabelText("On local") === null);
   });
 
   it("keeps the machine's column until the main machine is known", async () => {
@@ -542,6 +572,7 @@ describe("rows that wait on their own", () => {
         thread("parent", { projectId: "two", host }),
         thread("child", { projectId: "two", parentThreadId: "parent", host }),
         thread("c"),
+        thread("d", { projectId: "three" }),
       ],
       sdk: { system: { config: () => config.promise } },
     });
@@ -550,11 +581,11 @@ describe("rows that wait on their own", () => {
       slot.container
         .querySelector('[data-gtd-row="parent"] [data-gtd-columns]')
         ?.getAttribute("data-gtd-columns");
-    const before = columns();
-    assert.ok(before);
+    // Projects are grouped, so this one's rows carry the column by themselves.
+    assert.equal(columns(), "shared");
     await act(async () => config.resolve({ primaryHostId: "local" }));
     assert.ok(slot.getAllByLabelText("On other").length > 0);
-    assert.equal(columns(), before);
+    assert.equal(columns(), "shared");
   });
 
   it("lists a settled thread whose parent never could be read", async () => {
@@ -605,7 +636,7 @@ describe("New Captain's projects", () => {
   it("shimmer while they load, then tick the project the person is in", async () => {
     const { update } = await render("loading");
     assert.equal(shimmers(screen.getByRole("dialog")), 4);
-    assert.equal(screen.queryByText(/No bb projects/), null);
+    assert.ok(screen.queryByText(/No bb projects/) === null);
     update("ready", [
       { id: "one", name: "One" },
       { id: "two", name: "Two" },
@@ -625,7 +656,7 @@ describe("New Captain's projects", () => {
     await render("error");
     assert.ok(screen.getByText("Couldn’t load projects."));
     assert.ok(screen.getByRole("button", { name: "Retry" }));
-    assert.equal(screen.queryByText(/No bb projects/), null);
+    assert.ok(screen.queryByText(/No bb projects/) === null);
   });
 });
 
@@ -676,7 +707,7 @@ describe("the rail's menu", () => {
     });
     assert.equal(screen.getByRole("alert").textContent, "Could not load settings.");
     fireEvent.click(screen.getByRole("menuitem", { name: "Retry" }));
-    assert.equal(screen.queryByRole("alert"), null);
+    assert.ok(screen.queryByRole("alert") === null);
     assert.equal(shimmers(slot.container), 2);
     await act(async () => answer.resolve({ values: { railVisibility: "" } }));
     assert.equal(shimmers(slot.container), 0);
@@ -697,6 +728,6 @@ describe("the rail's menu", () => {
     });
     const server = await sub("Server");
     assert.equal(shimmers(server), 2);
-    assert.equal(within(server).queryByText(document.defaultView!.location.hostname), null);
+    assert.ok(within(server).queryByText(document.defaultView!.location.hostname) === null);
   });
 });

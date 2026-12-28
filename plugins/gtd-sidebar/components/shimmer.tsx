@@ -8,12 +8,12 @@ export function Shimmer({ className }: { className: string }) {
 }
 
 /** Two menu rows' worth of space while a menu's choices load. */
-export function MenuShimmer() {
+export function MenuShimmer({ inset = "px-2" }: { inset?: string }) {
   return ["w-28", "w-20"].map((width) => (
     <div
       key={width}
       aria-hidden
-      className="flex h-8 items-center px-2 max-md:h-11 pointer-coarse:h-11"
+      className={cn("flex h-8 items-center max-md:h-11 pointer-coarse:h-11", inset)}
     >
       <Shimmer className={cn("h-3", width)} />
     </div>

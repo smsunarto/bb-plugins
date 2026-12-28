@@ -36,6 +36,13 @@
 
 ### Patch Changes
 
+- The list no longer draws before it knows where threads go. Until snoozes,
+  the Automation shelf, groups, open families, settings and hidden reviews
+  have answered it shows placeholder rows, or what this browser last showed. A
+  read that fails, or takes over five seconds, is named above the list with
+  **Retry**. Captains' counts, the rail's pins, New Captain and the menus wait
+  the same way instead of showing a guess, and a slow answer from bb no longer
+  makes Captain or Source Control look uninstalled.
 - The Shelved group on the Captains shelf reads as a labelled divider: a small
   label, how many Captains it holds and a line to the edge, so it no longer
   looks like a project or a Captain. Read titles inside it are fainter. Unread
