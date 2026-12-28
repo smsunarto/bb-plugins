@@ -1,7 +1,7 @@
 /**
  * Shared reset and RPC-slot helpers for Source Control review-page tests.
  */
-import type { ComponentType } from "react";
+import { createElement, Fragment, type ComponentType } from "react";
 import {
   renderSlot,
   type PluginRpcTestHandlers,
@@ -12,7 +12,10 @@ import { resetPendingViewed } from "../src/app/guide-data.ts";
 import { resetPendingWrites } from "../src/app/review-data.ts";
 import { resetComposerDrafts } from "../src/app/page/composer-drafts.ts";
 import { resetPatchStores } from "../src/app/page/patches.ts";
+import { DetailsTab } from "../src/app/page/details.tsx";
+import { resetPageFocus } from "../src/app/page/review-focus.ts";
 import { resetNavStores } from "../src/app/page/sources.ts";
+import { ReviewPanel } from "../src/app/review-entry.tsx";
 
 export type SourceControlHandlers = PluginRpcTestHandlers<typeof sourceControlContract>;
 
@@ -23,6 +26,17 @@ export function resetReviewStores(): void {
   resetPendingViewed();
   resetPatchStores();
   resetComposerDrafts();
+  resetPageFocus();
+}
+
+/** The review page with its tab in bb's right sidebar, mounted apart as bb mounts them. */
+export function PageWithDetails({ subPath }: { subPath: string }) {
+  return createElement(
+    Fragment,
+    null,
+    createElement(ReviewPanel, { subPath }),
+    createElement(DetailsTab, { subPath }),
+  );
 }
 
 export function renderSourceControl<P extends Record<string, unknown>>(

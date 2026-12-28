@@ -1826,7 +1826,7 @@ export function FilesView({
               : null
           }
         >
-          <div className="flex min-w-0 flex-col gap-3 p-3 @lg/diff:p-4 @3xl/diff:px-5">
+          <div className="flex min-w-0 flex-col gap-3 p-3 @lg/diff:p-4 @3xl/diff:px-6">
             {lead}
             <ViewerContext.Provider value={viewer}>
               <FilesColumnBody

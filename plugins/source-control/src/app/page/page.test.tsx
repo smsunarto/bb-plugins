@@ -32,6 +32,7 @@ import {
   type CheckoutProblem,
 } from "../../core/review.ts";
 import { shipPath } from "../../core/status.ts";
+import { DetailsTab } from "./details.tsx";
 import { ReviewPanel as ReviewPage, ReviewSidebar as ChangesSidebar } from "../review-entry.tsx";
 import { chooseFilter } from "./sources.ts";
 import { OVERSCAN } from "./use-window.ts";
@@ -88,7 +89,7 @@ const emptyPatches = (paths: string[]) => ({
   value: { files: paths.map((path) => makeFilePatch(path, "")) },
 });
 
-/** The page and its sidebar, as bb mounts them for one route, with a subPath tests can move. */
+/** The page and both its sidebars, as bb mounts them for one route, with a subPath tests can move. */
 let subPath = "";
 const pathListeners = new Set<() => void>();
 function moveTo(next: string) {
@@ -107,6 +108,7 @@ function Route() {
     <>
       <ChangesSidebar subPath={current} />
       <ReviewPage subPath={current} />
+      <DetailsTab subPath={current} />
     </>
   );
 }
@@ -347,7 +349,7 @@ test("a hostChanges call that never answers blocks neither the inbox rows nor th
   ]);
 });
 
-test("a Change that conflicts with its base says so in the header and on the ship path", async () => {
+test("a Change that conflicts with its base says so in the header", async () => {
   const conflicting = row("scott/forge-host", {
     number: 482,
     chips: [{ id: "conflicts", label: "Conflicts with main", tone: "error", icon: "cross" }],
@@ -385,8 +387,8 @@ test("a Change that conflicts with its base says so in the header and on the shi
     },
     reviewPath({ key: conflicting.key }),
   );
-  expect((await slot.findByTestId("sc-review-conflicts")).textContent).toBe("Conflicts with main");
-  expect(slot.getByTestId("sc-review-page").textContent).toContain("MergedConflicts with main");
+  const signals = await slot.findByTestId("sc-review-signals");
+  expect(signals.textContent).toContain("Conflicts with main");
 });
 
 test("the status menu closes the reader's own pull request, and offers nothing on another's", async () => {

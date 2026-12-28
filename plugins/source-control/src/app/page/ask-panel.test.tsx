@@ -9,9 +9,26 @@ import {
   type SourceControlHandlers as Handlers,
 } from "../../../test/review-harness.ts";
 import { reviewPath, type ChangeDetail } from "../../core/review.ts";
-import { ReviewPanel as ReviewPage } from "../review-entry.tsx";
+import { ReviewPanel } from "../review-entry.tsx";
+import { useOpenAsk } from "./ask-panel.tsx";
 
 const KEY = makeKey("scott/forge-host");
+
+/** The page, and an opener outside it, as its details in bb's sidebar are. */
+function ReviewPage({ subPath }: { subPath: string }) {
+  const open = useOpenAsk(KEY);
+  return (
+    <>
+      <ReviewPanel subPath={subPath} />
+      <button
+        type="button"
+        data-testid="open-ask"
+        aria-label="Open"
+        onClick={(event) => open({ trigger: event.currentTarget })}
+      />
+    </>
+  );
+}
 
 const ROW = makeChangeRow({
   key: KEY,
@@ -63,7 +80,7 @@ test("nothing mounts or is asked until the first open; the panel opens on the co
       return { ok: true, threadId: "ask-1" };
     },
   });
-  const trigger = await slot.findByTestId("sc-ask-agent");
+  const trigger = await slot.findByTestId("open-ask");
   expect(slot.queryByTestId("sc-ask-panel")).toBeNull();
   fireEvent.click(trigger);
   const panel = panelOf(slot);
@@ -78,7 +95,7 @@ test("nothing mounts or is asked until the first open; the panel opens on the co
 
 test("Escape closes the panel without reaching the page, and focus returns to the trigger", async () => {
   const slot = render({});
-  const trigger = await slot.findByTestId("sc-ask-agent");
+  const trigger = await slot.findByTestId("open-ask");
   // bb's own Escape ("Back to app") listens on the window.
   let pageSawEscape = 0;
   const onWindowKey = (event: KeyboardEvent) => {
@@ -110,7 +127,7 @@ test("a typed question survives close and reopen; sending it once shows the Ask 
       return { ok: true, threadId: "ask-1" };
     },
   });
-  const trigger = await slot.findByTestId("sc-ask-agent");
+  const trigger = await slot.findByTestId("open-ask");
   fireEvent.click(trigger);
   fireEvent.change(slot.getByRole("textbox", { name: "Question" }), {
     target: { value: "Why the account?" },
@@ -152,7 +169,7 @@ test("with the owning thread's host away, the panel shows the conversation and s
       return Object.fromEntries(keys.map((k) => [k, { threadId: "ask-1" }]));
     },
   });
-  fireEvent.click(await slot.findByTestId("sc-ask-agent"));
+  fireEvent.click(await slot.findByTestId("open-ask"));
   expect((await slot.findByTestId("bb-thread-chat")).getAttribute("data-thread-id")).toBe("ask-1");
   expect(slot.getByTestId("sc-ask-offline").textContent).toBe(
     "studio-mac is not answering, so questions wait until it is back.",
@@ -174,7 +191,7 @@ test("before the Ask thread exists, a host away disables the first question", as
   const slot = render({
     changeDetail: ({ keys }) => Object.fromEntries(keys.map((k) => [k, away])),
   });
-  fireEvent.click(await slot.findByTestId("sc-ask-agent"));
+  fireEvent.click(await slot.findByTestId("open-ask"));
   fireEvent.change(slot.getByRole("textbox", { name: "Question" }), {
     target: { value: "Still there?" },
   });
@@ -213,7 +230,7 @@ test("error and sending state are scoped per ChangeKey when switching Changes", 
       },
     },
   );
-  fireEvent.click(await slot.findByTestId("sc-ask-agent"));
+  fireEvent.click(await slot.findByTestId("open-ask"));
   fireEvent.change(slot.getByRole("textbox", { name: "Question" }), {
     target: { value: "Question on A" },
   });
@@ -245,7 +262,7 @@ test("Escape inside an inline ThreadChat popup does not close AskPanel", async (
   const slot = render({
     askForChange: ({ keys }) => Object.fromEntries(keys.map((k) => [k, { threadId: "ask-1" }])),
   });
-  fireEvent.click(await slot.findByTestId("sc-ask-agent"));
+  fireEvent.click(await slot.findByTestId("open-ask"));
   const panel = panelOf(slot);
   const chat = await slot.findByTestId("bb-thread-chat");
   // Simulate ThreadChat opening an inline slash/mention listbox inside AskPanel.
@@ -278,7 +295,7 @@ test("AskPanel truncates long branch titles without pushing action buttons out",
         keys.map((k) => [k, detail({ row: { ...ROW, number: null, branch: longBranch } })]),
       ),
   });
-  fireEvent.click(await slot.findByTestId("sc-ask-agent"));
+  fireEvent.click(await slot.findByTestId("open-ask"));
   const panel = panelOf(slot);
   const titleEl = panel.querySelector(`[title="Ask about ${longBranch}"]`);
   expect(titleEl).not.toBeNull();

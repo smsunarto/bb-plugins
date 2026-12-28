@@ -15,6 +15,7 @@ import {
 import { installJsdomShims } from "../../../test/jsdom.ts";
 import {
   renderSourceControl,
+  PageWithDetails,
   resetReviewStores,
   type SourceControlHandlers as Handlers,
 } from "../../../test/review-harness.ts";
@@ -156,7 +157,7 @@ const label = (button: HTMLElement) =>
     .join("");
 
 function Guided() {
-  return <ReviewPanel subPath={reviewPath({ key: KEY, tab: "overview" })} />;
+  return <PageWithDetails subPath={reviewPath({ key: KEY, tab: "overview" })} />;
 }
 
 const order = (root: HTMLElement) =>
@@ -672,81 +673,91 @@ test("opening a hidden comment from the review restores its file in the guide", 
   expect(within(card(cards, path)).getByText("Why here?")).toBeTruthy();
 });
 
-test("pressing an outline section lists its files under it, and a file there opens it in the column", async () => {
-  Object.defineProperty(window, "innerWidth", { configurable: true, value: 1280 });
-  const state = server({
+/** The guide of `guideFor`, its first step's two files a step each. */
+const threeSteps = () => {
+  const guide = guideFor(HEAD);
+  const [client, ...rest] = guide.groups;
+  const [c, b] = client!.files;
+  return server({
     guide: {
       ...EMPTY_GUIDE_VIEW,
       state: "done",
       phase: "done",
       revision: HEAD,
-      guide: guideFor(HEAD),
+      guide: {
+        ...guide,
+        groups: [
+          { ...client!, files: [c!] },
+          { ...client!, id: "caller", title: "The first caller", files: [b!] },
+          ...rest,
+        ],
+      },
     },
   });
-  const slot = render(state);
-  const outline = await slot.findByTestId("sc-guide-outline");
-  const row = async (id: string) =>
-    await waitFor(() => {
-      const found = within(outline)
-        .getAllByTestId("sc-outline-row")
-        .find((element) => element.getAttribute("data-group") === id);
-      expect(found).toBeDefined();
-      return found!;
-    });
-  const listed = () =>
-    within(outline)
-      .queryAllByTestId("sc-outline-file")
-      .map((element) => element.getAttribute("data-path"));
+};
 
-  const client = await row("client");
-  expect(client.getAttribute("aria-expanded")).toBe("false");
-  expect(listed()).toEqual([]);
+test("the floating reading order says where the reader is, lists every step and goes to one", async () => {
+  const slot = render(threeSteps());
+  const order = await slot.findByTestId("sc-reading-order");
+  // A press opens the list on the first step, or the one being read; arrows walk it.
+  fireEvent.click(order);
+  const list = await slot.findByTestId("sc-reading-order-list");
+  const steps = within(list).getAllByTestId("sc-order-step");
+  expect(steps.map((step) => step.title)).toEqual([
+    "Move the gh client to the host entry",
+    "The first caller",
+    "Callers",
+  ]);
+  await waitFor(() => expect(list.contains(document.activeElement)).toBe(true));
+  steps[0]!.focus();
+  fireEvent.keyDown(steps[0]!, { key: "ArrowDown" });
+  expect(document.activeElement).toBe(steps[1]);
+  fireEvent.keyDown(steps[1]!, { key: "ArrowUp" });
+  fireEvent.keyDown(steps[0]!, { key: "ArrowUp" });
+  expect(document.activeElement).toBe(steps.at(-1));
 
-  fireEvent.click(client);
-  expect(client.getAttribute("aria-expanded")).toBe("true");
-  expect(listed()).toEqual(["src/c.ts", "src/b.ts"]);
-
-  const b = within(outline)
-    .getAllByTestId("sc-outline-file")
-    .find((element) => element.getAttribute("data-path") === "src/b.ts")!;
-  fireEvent.click(b);
-  await waitFor(() => expect(b.getAttribute("aria-current")).toBe("location"));
-  expect(card(slot.getByTestId("sc-guided-cards"), "src/b.ts").getAttribute("data-open")).toBe(
-    "true",
-  );
-
-  // One section at a time.
-  fireEvent.click(await row("rest"));
-  expect(listed()).toEqual(["src/a.ts"]);
-  expect(client.getAttribute("aria-expanded")).toBe("false");
-
-  // Pressing the open section folds its files away.
-  fireEvent.click(await row("rest"));
-  expect(listed()).toEqual([]);
+  fireEvent.click(steps[1]!);
+  await waitFor(() => expect(slot.queryByTestId("sc-reading-order-list")).toBeNull());
+  expect(order.getAttribute("aria-label")).toBe("Reading order: step 2 of 3, The first caller");
 });
 
-test("file search remains accessible with the compact and three-pane guide layouts", async () => {
-  const state = server({
-    guide: {
-      ...EMPTY_GUIDE_VIEW,
-      state: "done",
-      phase: "done",
-      revision: HEAD,
-      guide: guideFor(HEAD),
-    },
-  });
-  Object.defineProperty(window, "innerWidth", { configurable: true, value: 1024 });
-  const twoPane = render(state);
-  expect(await twoPane.findByTestId("sc-guide-jump")).toBeTruthy();
-  expect(twoPane.queryByTestId("sc-guide-outline")).toBeNull();
-  expect(twoPane.getByLabelText("Stack, checks and review")).toBeTruthy();
-  twoPane.unmount();
+test("the reading order opens under a resting pointer without taking focus, and a press keeps it", async () => {
+  const slot = render(threeSteps());
+  const order = await slot.findByTestId("sc-reading-order");
+  // jsdom has no PointerEvent: its events carry the pointer's type by hand.
+  const pointer = (type: "pointerover" | "pointerout", pointerType: string) => {
+    const event = new MouseEvent(type, { bubbles: true, relatedTarget: document.body });
+    Object.defineProperty(event, "pointerType", { value: pointerType });
+    act(() => void order.dispatchEvent(event));
+  };
+  pointer("pointerover", "touch");
+  await new Promise((resolve) => setTimeout(resolve, 120));
+  expect(slot.queryByTestId("sc-reading-order-list")).toBeNull();
+  pointer("pointerout", "touch");
+  pointer("pointerover", "mouse");
+  const list = await slot.findByTestId("sc-reading-order-list");
+  expect(list.contains(document.activeElement)).toBe(false);
+  fireEvent.click(order);
+  expect(list.contains(document.activeElement)).toBe(true);
+  pointer("pointerout", "mouse");
+  await new Promise((resolve) => setTimeout(resolve, 220));
+  expect(slot.getByTestId("sc-reading-order-list")).toBeTruthy();
+});
 
-  Object.defineProperty(window, "innerWidth", { configurable: true, value: 1280 });
-  const threePane = render(state);
-  expect(await threePane.findByTestId("sc-guide-outline")).toBeTruthy();
-  expect(threePane.getByRole("button", { name: "Jump to file or section" })).toBeTruthy();
-  expect(threePane.getByLabelText("Stack, checks and review")).toBeTruthy();
+test("with fewer than three steps there is no reading order to float; every file is in Jump to", async () => {
+  const slot = render(server());
+  expect(await slot.findByTestId("sc-guided-cards")).toBeTruthy();
+  expect(slot.queryByTestId("sc-reading-order")).toBeNull();
+  expect(slot.getByRole("button", { name: "Jump to file or section" })).toBeTruthy();
+});
+
+test("bb's summary leads the page, above the description and the guide's state", async () => {
+  const state = threeSteps();
+  const slot = render(state);
+  const summary = await slot.findByTestId("sc-guide-summary");
+  const cards = await slot.findByTestId("sc-guided-cards");
+  expect(summary.previousElementSibling).toBeNull();
+  expect(summary.compareDocumentPosition(cards)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
 });
 
 test("already-viewed files start collapsed with a review count badge and expand on click", async () => {

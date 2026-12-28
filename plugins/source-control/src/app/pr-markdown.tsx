@@ -8,9 +8,31 @@ import { createContext, useContext, useMemo } from "react";
 import type { ChangeKey } from "../core/ids.ts";
 import { PR_IMAGE_PATH, routeGitHubImages, servesImage } from "../core/pr-images.ts";
 import { parseChangeKey } from "../core/review.ts";
+import { cx } from "./format.ts";
 
 /** The Change whose pull request the Markdown below comes from. */
 export const PrImagesContext = createContext<ChangeKey | null>(null);
+
+/**
+ * GitHub's Markdown scale (its `markdown-body` stylesheet) at this page's 14px
+ * body: h1 2em, h2 1.5em, h3 1.25em, h4 1em, h5 .875em, h6 .85em, all 600,
+ * with its spacing around blocks. bb's Markdown heads a chat message, so its
+ * own h1 is 18px and its h3 no larger than the text. It takes only a className
+ * and gives each element its own utilities; these descendant rules out-rank
+ * them, except its `first:mt-0` and `last:mb-0`, which keep the box even.
+ */
+const GITHUB_SCALE = [
+  "text-sm leading-[1.5]",
+  "[&_h1]:mt-6 [&_h2]:mt-6 [&_h3]:mt-6 [&_h1]:mb-4 [&_h2]:mb-4 [&_h3]:mb-4 [&_h1]:leading-[1.25] [&_h2]:leading-[1.25] [&_h3]:leading-[1.25] [&_h1]:font-semibold [&_h2]:font-semibold [&_h3]:font-semibold",
+  "[&_h4]:mt-6 [&_h5]:mt-6 [&_h6]:mt-6 [&_h4]:mb-4 [&_h5]:mb-4 [&_h6]:mb-4 [&_h4]:leading-[1.25] [&_h5]:leading-[1.25] [&_h6]:leading-[1.25] [&_h4]:font-semibold [&_h5]:font-semibold [&_h6]:font-semibold",
+  "[&_h5]:normal-case [&_h6]:normal-case",
+  "[&_h1]:text-[2em] [&_h2]:text-[1.5em] [&_h3]:text-[1.25em] [&_h4]:text-[1em] [&_h5]:text-[.875em] [&_h5]:text-foreground [&_h6]:text-[.85em]",
+  "[&_h1]:border-b [&_h1]:border-solid [&_h1]:border-border-hairline [&_h1]:pb-[.3em] [&_h2]:border-b [&_h2]:border-solid [&_h2]:border-border-hairline [&_h2]:pb-[.3em]",
+  "[&_p]:mb-4 [&_ul]:mb-4 [&_ol]:mb-4 [&_ul]:pl-[2em] [&_li]:mt-[.25em] [&_li]:mb-0 [&_li_ul]:mb-0 [&_li_ol]:mb-0",
+  "[&_blockquote]:my-0 [&_blockquote]:mb-4 [&_blockquote]:border-l-[.25em] [&_blockquote]:px-[1em]",
+  "[&_td]:px-[13px] [&_td]:py-1.5 [&_th]:px-[13px] [&_th]:py-1.5 [&_th]:font-semibold",
+  "[&_a]:underline-offset-4",
+].join(" ");
 
 /** Where the page asks for `src`, an image in `key`'s pull request. */
 export function prImageUrl(pluginId: string, key: ChangeKey, src: string, origin: string): string {
@@ -47,5 +69,5 @@ export function PrMarkdown({
       (image) => servesImage(image, change.repo, change.headOwner),
     );
   }, [content, key, pluginId]);
-  return <Markdown content={routed} className={className} />;
+  return <Markdown content={routed} className={cx(GITHUB_SCALE, className)} />;
 }

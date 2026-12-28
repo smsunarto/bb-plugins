@@ -115,10 +115,10 @@ export function useWidth(ref: RefObject<HTMLElement | null>, measured = false): 
   return width;
 }
 
-/** Wide enough for the right rail beside the diffs. */
+/** Wide enough for the send controls and the progress beside the tabs in full. */
 export const WIDE = 1024;
-/** Wide enough for both the left tree/outline and the right rail beside a readable diff column. */
-export const THREE_PANE = 1280;
+/** Wide enough for the file tree or commit list beside a readable diff column. */
+export const TWO_PANE = 976;
 /** Narrower than this, diff lines wrap so long lines stay readable without horizontal scrolling. */
 export const DIFF_WRAP = 560;
 /** Narrower than this, the page is the phone list. */

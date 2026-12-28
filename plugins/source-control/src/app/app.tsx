@@ -9,6 +9,7 @@ import { LEGACY_REVIEW_DIRECTIVE, LegacyReviewDirective } from "./legacy-card.ts
 import { StripAction, StripSummary, useStripVisible } from "./composer-strip.tsx";
 import { ReviewPanel, ReviewSidebar, useReviewBadge, useReviewTitle } from "./review-entry.tsx";
 import { ReviewTab } from "./review-tab.tsx";
+import { DETAILS_TAB, DetailsTab } from "./page/details.tsx";
 import { PatchFileOpener } from "./patch-file-opener.tsx";
 import { mountPullRequestLinks } from "./pr-links.ts";
 import { headerActionItem, useHeaderActionData } from "./thread-info.tsx";
@@ -90,6 +91,15 @@ export default definePluginApp((app) => {
     experimental_sidebar: ReviewSidebar,
     experimental_useBadge: useReviewBadge,
     experimental_usePageTitle: useReviewTitle,
+  });
+  // The open Change's stack, checks and review, in bb's own right sidebar beside that page. A
+  // visibility hook would drop the tab for a render at each move, so with no Change it says so.
+  app.slots.experimental_tab({
+    ...DETAILS_TAB,
+    title: "Checks and review",
+    icon: "ListTodo",
+    component: DetailsTab,
+    layout: "flush",
   });
   // .patch and .diff files open as the Files view draws a Change.
   app.slots.fileOpener({
