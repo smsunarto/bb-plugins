@@ -34,7 +34,7 @@ import {
   type EnvironmentsResult,
   type PullRequestState,
 } from "../../core/project";
-import { environmentPull, forgeReadAt, noPullLabel, parseThreadStatuses, SOURCE_CONTROL_PLUGIN_ID, type StatusTone } from "../../core/sourceControl";
+import { environmentPull, forgeReadAt, noPullLabel, parseThreadStatuses, SOURCE_CONTROL_PLUGIN_ID, statusPending, type StatusTone } from "../../core/sourceControl";
 import { sourceControlContract } from "../../source-control-contract";
 import type { rpcContract } from "../../server";
 import { useUiRuntime } from "../runtime";
@@ -628,12 +628,17 @@ function Position({ status, environment }: { status: CheckoutStatus; environment
 
 const STATUS_TONE: Record<StatusTone, Tone> = { neutral: "neutral", warning: "warn", error: "bad", success: "good", merged: "neutral" };
 
+/** How long a fact waits for Source Control's rows without hearing anything new. */
+const GIVE_UP_MS = 15_000;
+
 /**
- * Source Control's rows for threads. Only what is missing of these threads
- * counts: `reading` when it is on its way (bb asks once the component is on
- * the page, so its first frame waits too), `error` when it couldn't be read.
+ * Source Control's rows for threads, whose checkout is on `branch` when that
+ * is known. Only these threads' rows that aren't answers yet count, missing or
+ * still being read: `waiting` while they are on their way (bb asks once the
+ * component is on the page, so its first frame waits too), then `failure` when
+ * a read failed or nothing changed for GIVE_UP_MS.
  */
-export function useThreadStatuses(threadIds: readonly string[]) {
+export function useThreadStatuses(threadIds: readonly string[], branch: string | null = null) {
   const rows = useRpcKeyedQuery({
     pluginId: SOURCE_CONTROL_PLUGIN_ID,
     contract: sourceControlContract,
@@ -643,12 +648,28 @@ export function useThreadStatuses(threadIds: readonly string[]) {
   });
   const [asked, setAsked] = useState(false);
   useEffect(() => setAsked(true), []);
+  const [gaveUpOn, setGaveUpOn] = useState<string | null>(null);
+  const statuses = parseThreadStatuses(rows.data);
   const missing = threadIds.some((id) => !Object.hasOwn(rows.data ?? {}, id));
+  const pending = threadIds.some((id) => statusPending(statuses[id], branch));
+  const asking = rows.isFetching || !asked;
+  const heard = missing || pending ? JSON.stringify(threadIds.map((id) => statuses[id] ?? null)) : "";
+  // Source Control announces a pending row once it has read it; a missing one comes only with a read.
+  const coming = asking || (pending && rows.error === null);
+  const waiting = heard !== "" && coming && gaveUpOn !== heard;
+  useEffect(() => {
+    if (!waiting) return;
+    const timer = setTimeout(() => setGaveUpOn(heard), GIVE_UP_MS);
+    return () => clearTimeout(timer);
+  }, [waiting, heard]);
   return {
-    statuses: parseThreadStatuses(rows.data),
-    reading: missing && (rows.isFetching || !asked),
-    error: missing ? rows.error : null,
-    refetch: rows.refetch,
+    statuses,
+    waiting,
+    failure: heard === "" || waiting ? null : (rows.error?.message ?? "it hasn't read this yet"),
+    retry: () => {
+      setGaveUpOn(null);
+      void rows.refetch();
+    },
   };
 }
 
@@ -660,10 +681,10 @@ export function useThreadStatuses(threadIds: readonly string[]) {
  * when the row tells.
  */
 function PullFact({ pull, threadIds, branch }: { pull: EnvironmentPull; threadIds: readonly string[]; branch: string | null }) {
-  const rows = useThreadStatuses(branch === null ? [] : threadIds);
+  const rows = useThreadStatuses(branch === null ? [] : threadIds, branch);
   const now = useNow();
   const live = branch === null ? null : environmentPull(threadIds, rows.statuses, branch);
-  const shown = pullToShow(pull, live, rows.reading);
+  const shown = pullToShow(pull, live, rows);
   if (shown === null) {
     return (
       <span role="status" aria-label="Reading the pull request" className="flex h-5 items-center">
@@ -679,7 +700,7 @@ function PullFact({ pull, threadIds, branch }: { pull: EnvironmentPull; threadId
       </>
     );
     const shape = "flex min-w-0 max-w-[45%] items-center gap-1";
-    if (rows.error === null) {
+    if (rows.failure === null) {
       return (
         <span className={shape} title={shown.message}>
           {content}
@@ -689,8 +710,8 @@ function PullFact({ pull, threadIds, branch }: { pull: EnvironmentPull; threadId
     return (
       <button
         type="button"
-        onClick={() => void rows.refetch()}
-        title={`Source Control couldn't say: ${rows.error.message}\nPress to retry`}
+        onClick={rows.retry}
+        title={`Source Control couldn't say: ${rows.failure}\nPress to retry`}
         aria-label="PR unknown: retry"
         className={cn(shape, "cursor-pointer rounded-sm hover:text-foreground max-md:min-h-11 max-md:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11", FOCUS_RING)}
       >

@@ -4,7 +4,7 @@ import {
   forgeReadAt,
   noPullLabel,
   parseThreadStatuses,
-  pullPending,
+  statusPending,
 } from "./sourceControl";
 
 const PR = { number: 7, title: "Fix", url: "https://github.com/acme/app/pull/7", state: "open" };
@@ -95,11 +95,16 @@ describe("Source Control's statusForThread rows", () => {
       read: row({ pullRequest: null, forge: { state: "read", at: 1 } }),
       failed: row({ pullRequest: null, forge: { state: "failed", at: null, problem: {} } }),
       found: row(),
+      none: { state: "none" },
+      // Placed on its checkout, whose branch isn't the thread's yet.
+      placed: row({ pullRequest: null, branch: null, forge: { state: "unsupported" } }),
+      noGitHub: row({ pullRequest: null, forge: { state: "unsupported" } }),
+      elsewhere: row({ pullRequest: null, branch: "other", forge: { state: "unread" } }),
     });
-    const waits = (id: string) => pullPending(environmentPull([id], rows, "b"));
-    expect(["reading", "unread", "read", "failed", "found", "missing"].filter(waits)).toEqual([
-      "reading",
-      "unread",
-    ]);
+    const waiting = (branch: string | null) =>
+      Object.keys(rows).filter((id) => statusPending(rows[id], branch));
+    expect(waiting("b")).toEqual(["reading", "unread", "placed"]);
+    // Without a known branch, a row without one may be a checkout on none.
+    expect(waiting(null)).toEqual(["reading", "unread", "elsewhere"]);
   });
 });

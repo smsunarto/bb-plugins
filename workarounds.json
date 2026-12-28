@@ -38,18 +38,6 @@
       "verify": "Scroll a thread whose reply ends in Changes of 60 files to its end and press Show all. The rows above the control must stay where they were, at 390px and 1440px."
     },
     {
-      "id": "genui/split-pane-width",
-      "defect": "WideBlock sizes a filling block to --md-wide-block-max, else to its container less 2rem. bb never sets the property in a split pane, whose column is narrower than that, so the right edge is cut off.",
-      "verifiedOn": "0.52.0",
-      "files": [],
-      "probe": {
-        "needed": null,
-        "fixed": null
-      },
-      "afterRemoval": ["cd plugins/genui && bun run typecheck && bun run test"],
-      "verify": "Open a thread whose reply holds an app block in a split pane at 1440px. The block's right edge must stay inside the pane, and its width outside a split must not change."
-    },
-    {
       "id": "monokai/plugin-settings-controls",
       "defect": "BB renders the plugin back link, toggle switches, selects and inputs below 44px on touch screens. Plugin settings descriptors cannot size these controls or constrain their labels.",
       "verifiedOn": "0.52.0",

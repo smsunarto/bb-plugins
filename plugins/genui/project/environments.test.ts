@@ -390,7 +390,7 @@ describe("environments: one environment's detail", () => {
       const { source } = fakeBb({ statuses });
       return ((await source.environment("thr_mine00", "env_wt01")) as EnvironmentDetail).pull;
     };
-    expect(await pull(() => ({ state: "pending" }))).toEqual({ ok: false, pending: true, message: "Source Control hasn't read this environment's threads yet" });
+    expect(await pull(() => ({ state: "pending" }))).toEqual({ ok: false, message: "Source Control hasn't read this environment's threads yet" });
     // A row that doesn't parse is as good as none.
     expect(await pull(() => ({ state: "change", branch: 7 }))).toEqual({ ok: false, message: "Source Control hasn't read this environment's threads yet" });
     // A row for another branch of the checkout says nothing about this one.

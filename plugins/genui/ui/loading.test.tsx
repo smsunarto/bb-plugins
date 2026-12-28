@@ -6,6 +6,7 @@ import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { failedRead } from "@bb-plugins/testing/unanswered";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EnvironmentDetail, EnvironmentInfo } from "../core/environments";
+import { threadTag } from "../core/sourceControl";
 import { GalleryFooter } from "./FrameFooter";
 import { rememberHeight } from "./reservedHeight";
 import { SlotFence } from "./SlotFence";
@@ -512,7 +513,6 @@ describe("Environments", () => {
   it("shimmers while Source Control is still reading, and says unknown only of a failure", async () => {
     const pending = {
       ok: false,
-      pending: true,
       message: "Source Control hasn't read this environment's threads yet",
     };
     const first = card({
@@ -533,7 +533,7 @@ describe("Environments", () => {
   }, 12_000);
 
   it("shimmers while a failed pull request is read again, though other rows are in", async () => {
-    const pending = { ok: false, pending: true, message: "Not read yet" };
+    const pending = { ok: false, message: "Not read yet" };
     let answer = (): unknown => {
       throw new Error("no gh");
     };
@@ -554,7 +554,7 @@ describe("Environments", () => {
   }, 12_000);
 
   it("shows the pull request a thread's row names when another thread's can't be read", async () => {
-    const pending = { ok: false, pending: true, message: "Not read yet" };
+    const pending = { ok: false, message: "Not read yet" };
     const { findByText } = card(
       {
         project_environment: () => ({ ...detail(pending), threadIds: ["thr_e1", "thr_e2"] }),
@@ -569,6 +569,86 @@ describe("Environments", () => {
     );
     await findByText("#7", {}, { timeout: 8000 });
   }, 12_000);
+
+  /** Two threads on one branch: the first has no pull request, `peer` answers for the second. */
+  const pair = (first: string, peer: (ask: number) => unknown, code = "Environments()") => {
+    let asks = 0;
+    const second = `${first}_peer`;
+    const slot = card(
+      {
+        project_environment: () => ({
+          ...detail({ ...PULL, pullRequest: null }),
+          threadIds: [first, second],
+        }),
+        statusForThread: ({ keys }: { keys: string[] }) => ({
+          ...(keys.includes(first) ? { [first]: NO_PULL } : {}),
+          ...(keys.includes(second) ? { [second]: peer(++asks) } : {}),
+        }),
+      },
+      { code },
+    );
+    return {
+      ...slot,
+      readAgain: () => slot.experimental_invalidateRpc([threadTag(second)], "source-control"),
+    };
+  };
+  const READING = "Reading the pull request";
+  const pass = (ms: number) => act(async () => vi.advanceTimersByTimeAsync(ms));
+
+  it.each([
+    ["isn't read yet", { state: "pending" }],
+    ["waits for GitHub", () => ({ ...NO_PULL, forge: { state: "unread" } })],
+    ["has no branch yet", () => ({ ...NO_PULL, branch: null, forge: { state: "unsupported" } })],
+  ])("waits while another thread on the branch %s, then says what it says", async (what, row) => {
+    vi.useFakeTimers();
+    const early = typeof row === "function" ? row() : row;
+    const { container, readAgain } = pair(`thr_wait_${what.length}`, (ask) =>
+      ask === 1 ? early : NO_PULL,
+    );
+    await pass(200);
+    expect(waits(container, READING)).not.toBeNull();
+    expect(container.textContent).not.toMatch(/no PR|PR unknown/);
+    await readAgain();
+    await pass(200);
+    expect(waits(container, READING)).toBeNull();
+    expect(container.textContent).toContain("no PR");
+  });
+
+  it("gives up on a thread that stays unread for 15 seconds, and waits again on Retry", async () => {
+    vi.useFakeTimers();
+    let answer: unknown = { state: "pending" };
+    const { container, getByRole, queryByRole } = pair("thr_stuck", () => answer);
+    // React renders when `pass` ends, so the wait starts after this one.
+    await pass(200);
+    await pass(14_000);
+    expect(waits(container, READING)).not.toBeNull();
+    await pass(2_000);
+    expect(waits(container, READING)).toBeNull();
+    const retry = { name: "PR unknown: retry" };
+    fireEvent.click(getByRole("button", retry));
+    await pass(200);
+    expect(waits(container, READING)).not.toBeNull();
+    await pass(15_000);
+    answer = NO_PULL;
+    fireEvent.click(getByRole("button", retry));
+    await pass(200);
+    expect(queryByRole("button", retry)).toBeNull();
+    expect(container.textContent).toContain("no PR");
+  });
+
+  it("offers Retry when the read after a pending row fails", async () => {
+    vi.useFakeTimers();
+    const { container, getByRole, readAgain } = pair("thr_then_fails", (ask) => {
+      if (ask > 1) throw new Error("no gh");
+      return { state: "pending" };
+    });
+    await pass(200);
+    expect(waits(container, READING)).not.toBeNull();
+    await readAgain();
+    await pass(8_000);
+    expect(waits(container, READING)).toBeNull();
+    getByRole("button", { name: "PR unknown: retry" });
+  });
 
   const NO_PULL = {
     state: "change",
@@ -603,7 +683,7 @@ describe("Environments", () => {
           };
         },
         project_environment: ({ environmentId }: { environmentId: string }) => ({
-          ...detail({ ok: false, pending: true, message: "Not read yet" }),
+          ...detail({ ok: false, message: "Not read yet" }),
           threadIds: [thread, "thr_other"],
           ...(environmentId === "env_2" ? { id: "env_2", ...second } : {}),
         }),
@@ -774,6 +854,35 @@ describe("a retired PullRequest", () => {
     expect(waits(container, "Loading the pull request")).not.toBeNull();
   });
 
+  it.each(["PullRequest()", 'PullRequest(["acme/app#7"])'])(
+    "says %s couldn't be read when the read after a pending row fails, and retries",
+    async (code) => {
+      vi.useFakeTimers();
+      let answer = (): unknown => ({ state: "pending" });
+      const slot = block(code, {
+        rpc: {
+          statusForThread: ({ keys }: { keys: string[] }) => ({ [keys[0]!]: answer() }),
+        },
+      });
+      const { container, getByRole } = slot;
+      const pass = (ms: number) => act(async () => vi.advanceTimersByTimeAsync(ms));
+      await pass(200);
+      expect(shimmer(container)).not.toBeNull();
+      answer = () => {
+        throw new Error("no gh");
+      };
+      await slot.experimental_invalidateRpc([threadTag(slot.thread)], "source-control");
+      await pass(8_000);
+      expect(shimmer(container)).toBeNull();
+      expect(container.textContent).toContain("Couldn't read the pull request's state");
+      answer = () => ROW;
+      fireEvent.click(getByRole("button", { name: "Retry" }));
+      await pass(200);
+      expect(container.textContent).toContain("Checks passing");
+      expect(container.textContent).not.toContain("Couldn't read");
+    },
+  );
+
   it("holds the place of a named one's state", () => {
     const { container } = block('PullRequest(["acme/app#7"])', { rpc: { statusForThread: held } });
     expect(container.textContent).toContain("acme/app#7");
@@ -796,13 +905,6 @@ describe("an app that uses a library", () => {
     const placeholder = waits(container, "Loading app libraries") as HTMLElement;
     expect(placeholder.style.height).toBe("480px");
   });
-
-  // workaround:genui/split-pane-width begin
-  it("is as wide as its column where bb gives a wide block no width, as in a split pane", () => {
-    const { container } = block("<p>Hi</p>", { language: "app" });
-    expect(container.querySelector('[class~="[--md-wide-block-max:100%]"]')).not.toBeNull();
-  });
-  // workaround:genui/split-pane-width end
 });
 
 /** Holds one answer back until the test gives it. */

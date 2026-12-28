@@ -77,28 +77,27 @@ describe("the pull request a row shows", () => {
   });
   const OPEN = answer(PR);
   const NONE = answer(null);
-  const UNREAD = answer(null, { state: "unread" });
-  const PENDING: EnvironmentPull = { ok: false, pending: true, message: "not read yet" };
-  const FAILED: EnvironmentPull = { ok: false, message: "no answer" };
-  const [settled, reading] = [false, true];
+  const UNKNOWN: EnvironmentPull = { ok: false, message: "no answer" };
+  const FAILED: EnvironmentPull = { ok: false, message: "no gh" };
+  const settled = { waiting: false, failure: null };
+  const waiting = { waiting: true, failure: null };
+  const failed = { waiting: false, failure: "no gh" };
 
   it.each([
-    ["a live pull request, though another thread loads", PENDING, OPEN, reading, OPEN],
-    ["a wait for the other thread, not the first one's \"no PR\"", PENDING, NONE, reading, null],
-    ["\"no PR\" once every thread is in", PENDING, NONE, settled, NONE],
-    ["the detail's answer while the live rows load", OPEN, FAILED, reading, OPEN],
-    ["the detail's \"no PR\" while the live rows load", NONE, NONE, reading, NONE],
+    ["a live pull request, though another thread is awaited", UNKNOWN, OPEN, waiting, OPEN],
+    ["a live pull request, though another thread failed", UNKNOWN, OPEN, failed, OPEN],
+    ["the detail's pull request while the rows are awaited", OPEN, UNKNOWN, waiting, OPEN],
+    ["the detail's pull request when the rows failed", OPEN, UNKNOWN, failed, OPEN],
+    ["a wait for the other thread, not the first one's \"no PR\"", UNKNOWN, NONE, waiting, null],
+    ["a wait, not the detail's \"no PR\", which another thread may still change", NONE, NONE, waiting, null],
+    ["the failure, not \"no PR\", once the other thread won't answer", NONE, NONE, failed, FAILED],
+    ["the failure of the only thread", UNKNOWN, UNKNOWN, failed, FAILED],
+    ["\"no PR\" once every thread is in", UNKNOWN, NONE, settled, NONE],
     ["the live answer over the detail's", OPEN, NONE, settled, NONE],
-    ["the detail's answer when no live row says", OPEN, FAILED, settled, OPEN],
-    ["the detail's answer while GitHub is unread", OPEN, UNREAD, settled, OPEN],
-    ["a wait while GitHub is unread", PENDING, UNREAD, settled, null],
-    ["a wait while Source Control reads", FAILED, PENDING, settled, null],
-    ["a wait on Retry", PENDING, FAILED, reading, null],
-    ["the failure once nothing more comes", PENDING, FAILED, settled, FAILED],
+    ["the detail's answer when no live row says", OPEN, UNKNOWN, settled, OPEN],
     ["the detail's answer without a branch", NONE, null, settled, NONE],
-    ["the detail's failure without a branch", FAILED, null, settled, FAILED],
-  ] as const)("is %s", (_what, detail, live, isReading, shown) => {
-    expect(pullToShow(detail, live, isReading)).toBe(shown);
+    ["the detail's failure without a branch", UNKNOWN, null, settled, UNKNOWN],
+  ] as const)("is %s", (_what, detail, live, rows, shown) => {
+    expect(pullToShow(detail, live, rows)).toEqual(shown);
   });
-
 });

@@ -161,13 +161,7 @@ export function AppBlock({
   // An app has no natural width: in an assistant message it takes the room
   // bb gives wide tables, as inline-vis frames do; elsewhere it fills its column.
   return (
-    <WideBlock
-      fit="fill"
-      /* workaround:genui/split-pane-width begin */
-      // bb sets this property inline where it widens the block, which wins; in a split pane it sets none.
-      className="[--md-wide-block-max:100%]"
-      /* workaround:genui/split-pane-width end */
-    >
+    <WideBlock fit="fill">
       <Frame source={html} language="html" diagnostics={[]}>
         <div className="relative">
           {libraries === null ? null : !libraries.ok ? (

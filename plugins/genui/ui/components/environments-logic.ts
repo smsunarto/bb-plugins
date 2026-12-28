@@ -1,7 +1,7 @@
 // Pure pieces of Environments (environments.tsx): which rows show, and which
 // rows on screen need their git status and pull request (re)read.
 import { defaultEnvironments, type EnvironmentDetailResult, type EnvironmentInfo } from "../../core/environments";
-import { pullPending, type EnvironmentPull } from "../../core/sourceControl";
+import type { EnvironmentPull } from "../../core/sourceControl";
 
 /** Environment details read at once. */
 export const DETAIL_CONCURRENCY = 3;
@@ -64,20 +64,28 @@ export function detailsDue(
   });
 }
 
+/** Whether the threads' rows are all in: `waiting` while one is on its way, `failure` once it won't come. */
+export interface RowsAnswer {
+  readonly waiting: boolean;
+  readonly failure: string | null;
+}
+
 /**
  * What a pull request fact shows, or null while it waits: `detail` came with
- * the environment, `live` is what the threads' rows say (null without a
- * branch), and `reading` is whether some of those rows are still on their way.
+ * the environment, and `live` is what the threads' rows say (null without a
+ * branch). A known pull request shows at once. That there is none is only said
+ * once every row is in, as another thread's may still name one.
  */
 export function pullToShow(
   detail: EnvironmentPull,
   live: EnvironmentPull | null,
-  reading: boolean,
+  { waiting, failure }: RowsAnswer,
 ): EnvironmentPull | null {
   if (live?.ok && live.pullRequest !== null) return live;
-  // Another thread's row may still name one.
-  if (live?.ok && !reading && !pullPending(live)) return live;
-  if (detail.ok && !pullPending(detail)) return detail;
-  const answer = live ?? detail;
-  return reading || pullPending(answer) ? null : answer;
+  if (waiting || failure !== null) {
+    if (detail.ok && detail.pullRequest !== null) return detail;
+    return failure === null ? null : { ok: false, message: failure };
+  }
+  if (live?.ok) return live;
+  return detail.ok ? detail : (live ?? detail);
 }

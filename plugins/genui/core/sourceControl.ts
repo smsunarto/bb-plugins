@@ -148,8 +148,7 @@ export type EnvironmentPull =
       readonly tone: StatusTone;
       readonly forge: ForgeRead;
     }
-  /** `pending`: Source Control is still reading; its rows say more soon. */
-  | { readonly ok: false; readonly message: string; readonly pending?: true };
+  | { readonly ok: false; readonly message: string };
 
 /**
  * The pull request of `branch` from the rows of the threads on its checkout,
@@ -179,24 +178,28 @@ export function environmentPull(
       tone: row.tone,
       forge: row.forge,
     };
-  const message = "Source Control hasn't read this environment's threads yet";
-  if (known.some((candidate) => candidate.state === "pending"))
-    return { ok: false, pending: true, message };
-  if (known.length < threadIds.length) return { ok: false, message };
+  if (
+    known.length < threadIds.length ||
+    known.some((candidate) => statusPending(candidate, branch))
+  )
+    return { ok: false, message: "Source Control hasn't read this environment's threads yet" };
   return { ok: false, message: `Source Control has no thread on ${branch}` };
 }
 
-/** Whether Source Control is still reading a thread's row, so a missing pull request isn't the answer yet. */
-export function statusPending(row: ThreadStatus | undefined): boolean {
-  if (row?.state === "change") return row.pullRequest === null && row.forge.state === "unread";
-  return row?.state === "pending";
-}
-
-/** Whether Source Control is still reading what `pull` says, so its words aren't the answer yet. */
-export function pullPending(pull: EnvironmentPull): boolean {
-  return pull.ok
-    ? pull.pullRequest === null && pull.forge.state === "unread"
-    : pull.pending === true;
+/**
+ * Whether Source Control is still reading a thread's row, so a missing pull
+ * request isn't the answer yet. With `branch`, the one the thread's checkout is
+ * on, a row without a branch isn't either: it is one just after `pending`. A
+ * row on another branch says nothing of this one, so there is nothing to wait for.
+ */
+export function statusPending(
+  row: ThreadStatus | undefined,
+  branch: string | null = null,
+): boolean {
+  if (row?.state !== "change") return row?.state === "pending";
+  if (row.pullRequest !== null) return false;
+  if (branch !== null && row.branch !== branch) return row.branch === null;
+  return row.forge.state === "unread";
 }
 
 /** What a pull request fact says when there is none: as much as the row knows. */
