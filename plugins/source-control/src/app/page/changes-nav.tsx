@@ -1,9 +1,10 @@
 /**
- * The Changes nav (board A, left) and the phone list (board D): every
- * Change from every source, by repository and stack, closest to shipping
- * first. Each kind has a fixed height in rem, so a window of rows only
- * needs the size of a single rem, even with large text enabled.
+ * The Changes nav (board A, left; a phone's drawer): every Change from every
+ * source, by repository and stack, closest to shipping first. Each kind has
+ * a fixed height in rem, so a window of rows only needs the size of a single
+ * rem, even with large text enabled.
  */
+import { useBbNavigate } from "@get-bb/plugin-sdk/app";
 import {
   memo,
   useCallback,
@@ -45,7 +46,14 @@ import { Item } from "@bb-plugins/ui/item";
 import { Separator } from "@bb-plugins/ui/separator";
 import { ToggleGroup, ToggleGroupItem } from "@bb-plugins/ui/toggle-group";
 import { useEscapeLayer } from "../escape.ts";
-import { INLINE_HIT_CLASS, RETRY_ROW_CLASS, RelativeAge, RetryButton, TEXT_LINK } from "../ui.tsx";
+import {
+  Hint,
+  INLINE_HIT_CLASS,
+  RETRY_ROW_CLASS,
+  RelativeAge,
+  RetryButton,
+  TEXT_LINK,
+} from "../ui.tsx";
 import {
   BulkBar,
   RowCheck,
@@ -55,7 +63,7 @@ import {
   useSelectionKeys,
   type BulkSelection,
 } from "./bulk-bar.tsx";
-import { useGo, useNow } from "./hooks.ts";
+import { PANEL_PATH, useGo, useNow } from "./hooks.ts";
 import { Chevron, HostIcon, StackIcon, StateIcon } from "./icons.tsx";
 import {
   chooseAccount,
@@ -70,8 +78,6 @@ import {
   type SourceState,
 } from "./sources.ts";
 import { useListWindow, WINDOW_AFTER } from "./use-window.ts";
-
-export type Variant = "nav" | "phone";
 
 // ── Flat items ─────────────────────────────────────────────────────────
 
@@ -169,28 +175,19 @@ export function ChangeStatus({ row, className }: { row: NavRow; className?: stri
 /** The narrowest a host chip draws: its icon alone, between the chip's padding. */
 const HOST_CHIP_MIN = "min-w-7.5";
 
-function HostChip({ name, phone }: { name: string; phone: boolean }) {
+function HostChip({ name }: { name: string }) {
   return (
     // Squeezed, the name truncates and then goes: the icon keeps its place at the start, where
     // centred content that overflowed would push it off the chip's middle.
     <Badge
-      variant={phone ? "secondary" : "outline"}
+      variant="outline"
       // The name on hover, once the chip has squeezed down to its icon.
       title={name}
       data-testid="sc-host-chip"
-      className={cx(
-        "h-5 justify-start gap-1 rounded-full px-2 py-0",
-        HOST_CHIP_MIN,
-        phone && "max-w-1/3 shrink-[3]",
-      )}
+      className={cx("h-5 justify-start gap-1 rounded-full px-2 py-0", HOST_CHIP_MIN)}
     >
       <HostIcon />
-      <span
-        className={cx(
-          "max-w-32 truncate leading-4 text-muted-foreground",
-          phone ? "text-xs" : "text-[11px] font-medium",
-        )}
-      >
+      <span className="max-w-32 truncate text-[11px] leading-4 font-medium text-muted-foreground">
         {name}
       </span>
     </Badge>
@@ -239,7 +236,6 @@ const ChangeRowView = memo(function ChangeRowView({
   checked,
   selecting,
   tapChecks,
-  variant,
   hostNames,
   onSelect,
   onCheck,
@@ -254,7 +250,6 @@ const ChangeRowView = memo(function ChangeRowView({
   selecting: boolean;
   /** A touch list's Select mode: a tap checks the row instead of opening it. */
   tapChecks: boolean;
-  variant: Variant;
   hostNames: ReadonlyMap<string, string>;
   onSelect: (key: ChangeKey) => void;
   onCheck: (key: ChangeKey, shift: boolean) => void;
@@ -262,7 +257,6 @@ const ChangeRowView = memo(function ChangeRowView({
   /** A long press on a touch screen: Select turns on with this row checked. */
   onPress: (key: ChangeKey) => void;
 }) {
-  const phone = variant === "phone";
   const longPress = useLongPress(row.key, onPress);
   const hosts = row.hosts.map((id) => hostNames.get(id) ?? id);
 
@@ -297,7 +291,7 @@ const ChangeRowView = memo(function ChangeRowView({
                 ICON_SLOT[`${selecting}`],
               )}
             >
-              <StateIcon state={row.state} phone={phone} />
+              <StateIcon state={row.state} />
             </span>
             <span
               title={row.title}
@@ -320,22 +314,17 @@ const ChangeRowView = memo(function ChangeRowView({
                 className={cx("flex h-5 shrink-[3] flex-wrap gap-2 overflow-hidden", HOST_CHIP_MIN)}
               >
                 {hosts.map((name) => (
-                  <HostChip key={name} name={name} phone={phone} />
+                  <HostChip key={name} name={name} />
                 ))}
               </span>
             ) : null}
             {row.author ? (
               <span
                 title={row.author}
-                className={cx(
-                  "flex min-w-0 items-center gap-1.5 text-xs text-(--tertiary-foreground)",
-                  !phone && "ms-auto min-w-4 shrink-[2]",
-                )}
+                className="ms-auto flex min-w-4 shrink-[2] items-center gap-1.5 text-xs text-(--tertiary-foreground)"
               >
-                {phone ? null : <GitHubAvatar login={row.author} className="size-4 shrink-0" />}
-                <span
-                  className={cx("min-w-0 truncate", !phone && "sr-only @min-[300px]:not-sr-only")}
-                >
+                <GitHubAvatar login={row.author} className="size-4 shrink-0" />
+                <span className="sr-only min-w-0 truncate @min-[300px]:not-sr-only">
                   {row.author}
                 </span>
               </span>
@@ -363,7 +352,6 @@ type ItemProps = {
   checked: boolean;
   selecting: boolean;
   tapChecks: boolean;
-  variant: Variant;
   hostNames: ReadonlyMap<string, string>;
   onSelect: (key: ChangeKey) => void;
   onCheck: (key: ChangeKey, shift: boolean) => void;
@@ -417,17 +405,10 @@ const ItemView = memo(function ItemView({ item, ...props }: ItemProps) {
 
 // ── Header: account picker and filters ─────────────────────────────────
 
-function AccountPicker({
-  sources,
-  variant,
-}: {
-  sources: ChangeSources["sources"];
-  variant: Variant;
-}) {
+function AccountPicker({ sources }: { sources: ChangeSources["sources"] }) {
   const choice = useAccountChoice();
-  const phone = variant === "phone";
   if (sources === undefined) {
-    return phone ? null : <Skeleton className="h-6 w-28 self-start rounded-md" aria-hidden />;
+    return <Skeleton className="h-6 w-28 self-start rounded-md" aria-hidden />;
   }
   const accounts = sources.accounts;
   if (accounts.length === 0) return null;
@@ -438,36 +419,29 @@ function AccountPicker({
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <Button
-          variant={phone ? "ghost" : "outline"}
+          variant="outline"
           size="sm"
           disabled={accounts.length < 2}
           data-testid="sc-account-picker"
-          className={cx(
-            "min-w-0 gap-2 font-normal text-muted-foreground disabled:opacity-100",
-            phone
-              ? "h-8 min-w-11 shrink px-1 text-[14px] leading-5 max-md:pointer-coarse:h-11"
-              : "h-6 shrink self-start px-2 text-xs leading-4 pointer-coarse:h-11",
-          )}
+          className="h-6 min-w-0 shrink gap-2 self-start px-2 text-xs leading-4 font-normal text-muted-foreground disabled:opacity-100 pointer-coarse:h-11"
         >
-          {phone ? null : (
-            <span className="flex" aria-hidden>
-              {dots.map((account) => (
-                <GitHubAvatar
-                  key={account.login}
-                  login={account.login}
-                  className="-ms-1 size-3.5 ring-1 ring-popover first:ms-0"
-                  fallbackClassName={ACCOUNT_DOTS[accounts.indexOf(account) % ACCOUNT_DOTS.length]}
-                />
-              ))}
-            </span>
-          )}
+          <span className="flex" aria-hidden>
+            {dots.map((account) => (
+              <GitHubAvatar
+                key={account.login}
+                login={account.login}
+                className="-ms-1 size-3.5 ring-1 ring-popover first:ms-0"
+                fallbackClassName={ACCOUNT_DOTS[accounts.indexOf(account) % ACCOUNT_DOTS.length]}
+              />
+            ))}
+          </span>
           <span className="min-w-0 max-w-36 truncate" title={label}>
             {label}
           </span>
           {accounts.length > 1 ? <Chevron /> : null}
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align={phone ? "end" : "start"} className="min-w-44">
+      <DropdownMenuContent align="start" className="min-w-44">
         <DropdownMenuRadioGroup
           value={chosen?.login ?? ALL_ACCOUNTS}
           onValueChange={(value) => chooseAccount(value === ALL_ACCOUNTS ? null : value)}
@@ -493,9 +467,8 @@ const FILTERS: readonly { id: Filter; label: string }[] = [
   { id: "asked", label: "Asked" },
 ];
 
-function Filters({ counts, variant }: { counts: Record<Filter, number>; variant: Variant }) {
+function Filters({ counts }: { counts: Record<Filter, number> }) {
   const filter = useFilter();
-  const phone = variant === "phone";
   return (
     <ToggleGroup
       type="single"
@@ -505,10 +478,7 @@ function Filters({ counts, variant }: { counts: Record<Filter, number>; variant:
       onValueChange={(next) => {
         if (next) chooseFilter(next);
       }}
-      className={cx(
-        "flex w-full min-w-0 gap-0 bg-surface-raised p-1",
-        phone ? "rounded-lg" : "rounded-md",
-      )}
+      className="flex w-full min-w-0 gap-0 rounded-md bg-surface-raised p-1"
     >
       {FILTERS.map((option) => {
         return (
@@ -518,12 +488,9 @@ function Filters({ counts, variant }: { counts: Record<Filter, number>; variant:
             data-testid={`sc-filter-${option.id}`}
             className={cx(
               // No overflow clip here: it would cut the kit's 44px tap area; the label truncates instead.
-              "h-auto min-w-0 flex-1",
-              phone
-                ? "rounded-md py-2 text-[14px] leading-5"
-                : "rounded-sm px-1 py-1 text-xs leading-4",
-              // The nav variant also fills the phone's sidebar sheet, where a finger needs more room.
-              !phone && "max-md:pointer-coarse:py-2",
+              "h-auto min-w-0 flex-1 rounded-sm px-1 py-1 text-xs leading-4",
+              // The nav also fills the phone's sidebar sheet, where a finger needs more room.
+              "max-md:pointer-coarse:py-2",
               "max-md:min-h-11 pointer-coarse:min-h-11",
               "data-[state=on]:font-semibold",
             )}
@@ -707,15 +674,7 @@ function hasSourcesFooter(sources: ChangeSources): boolean {
   );
 }
 
-function SourcesFooter({
-  sources,
-  phone,
-  drawer,
-}: {
-  sources: ChangeSources;
-  phone: boolean;
-  drawer: boolean;
-}) {
+function SourcesFooter({ sources, drawer }: { sources: ChangeSources; drawer: boolean }) {
   const shown = sources.states.filter((state) => state.status !== "ready");
   if (!hasSourcesFooter(sources)) return null;
   return (
@@ -726,11 +685,9 @@ function SourcesFooter({
     <ul
       className={cx(
         "m-0 flex shrink-0 list-none flex-col border-t border-solid border-border-hairline px-2 pt-2",
-        phone
-          ? "bg-background pb-[calc(0.5rem+var(--plugin-page-bottom-inset,0px))]"
-          : drawer
-            ? "bg-sidebar pb-[calc(0.5rem+var(--sidebar-list-bottom-inset,0px))]"
-            : "sticky bottom-0 bg-sidebar pb-2",
+        drawer
+          ? "bg-sidebar pb-[calc(0.5rem+var(--sidebar-list-bottom-inset,0px))]"
+          : "sticky bottom-0 bg-sidebar pb-2",
       )}
     >
       {sources.sourcesError ? (
@@ -881,21 +838,16 @@ function ListItems({
  * The list's own scroll, and the bottom inset nothing below it keeps clear
  * when no sources footer does.
  */
-function scrollAreaClass(phone: boolean, drawer: boolean, footer: boolean): string {
+function scrollAreaClass(drawer: boolean, footer: boolean): string {
   return cx(
     "min-h-0 flex-1",
-    (phone || drawer) &&
+    drawer &&
       "overflow-y-auto overscroll-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
-    phone &&
-      !footer &&
-      "pb-[max(0.75rem,var(--plugin-page-bottom-inset,env(safe-area-inset-bottom,0px)))]",
     drawer && !footer && "pb-[var(--sidebar-list-bottom-inset,0px)]",
   );
 }
 
 /** The bar's own clearance of the home indicator where no footer ends the list. */
-const PHONE_BAR_INSET =
-  "pb-[max(0.75rem,var(--plugin-page-bottom-inset,env(safe-area-inset-bottom,0px)))]";
 const DRAWER_BAR_INSET = "pb-[calc(0.5rem+var(--sidebar-list-bottom-inset,0px))]";
 
 /**
@@ -926,22 +878,19 @@ function useNavSelection(
 function ListEnd({
   selection,
   sources,
-  phone,
   drawer,
 }: {
   selection: BulkSelection;
   sources: ChangeSources;
-  phone: boolean;
   drawer: boolean;
 }) {
-  const footer = <SourcesFooter sources={sources} phone={phone} drawer={drawer} />;
+  const footer = <SourcesFooter sources={sources} drawer={drawer} />;
   if (!selection.open) return footer;
   let inset = "pb-3";
   if (hasSourcesFooter(sources)) inset = "pb-2";
-  else if (phone) inset = PHONE_BAR_INSET;
   else if (drawer) inset = DRAWER_BAR_INSET;
   return (
-    <div className={cx("z-10 flex shrink-0 flex-col", !(phone || drawer) && "sticky bottom-0")}>
+    <div className={cx("z-10 flex shrink-0 flex-col", !drawer && "sticky bottom-0")}>
       <BulkBar
         selection={selection}
         variant="float"
@@ -954,8 +903,7 @@ function ListEnd({
 }
 
 /** Select on a touch list, where no pointer hovers a row to show its checkbox. */
-function SelectToggle({ selection, variant }: { selection: BulkSelection; variant: Variant }) {
-  const phone = variant === "phone";
+function SelectToggle({ selection }: { selection: BulkSelection }) {
   return (
     <Button
       type="button"
@@ -964,12 +912,7 @@ function SelectToggle({ selection, variant }: { selection: BulkSelection; varian
       data-testid="sc-select-toggle"
       aria-pressed={selection.selecting}
       onClick={() => (selection.selecting ? selection.clear() : selection.setMode(true))}
-      className={cx(
-        "shrink-0 font-normal text-muted-foreground aria-pressed:bg-transparent",
-        phone
-          ? "h-11 px-2 text-[14px] leading-5"
-          : "hidden h-11 px-2 text-xs leading-4 pointer-coarse:inline-flex",
-      )}
+      className="hidden h-11 shrink-0 px-2 text-xs leading-4 font-normal text-muted-foreground aria-pressed:bg-transparent pointer-coarse:inline-flex"
     >
       {selection.selecting ? "Done" : "Select"}
     </Button>
@@ -981,15 +924,7 @@ function SelectToggle({ selection, variant }: { selection: BulkSelection; varian
  * own list, so the footer ends the column at the screen's edge instead of floating above the
  * home indicator's strip that bb Monokai pads the column's end with.
  */
-export function ChangesList({
-  subPath,
-  variant,
-  drawer = false,
-}: {
-  subPath: string;
-  variant: Variant;
-  drawer?: boolean;
-}) {
+export function ChangesList({ subPath, drawer = false }: { subPath: string; drawer?: boolean }) {
   const selectedKey = useMemo(() => parseReviewPath(subPath).key, [subPath]);
   const { sources, filter, query, counts, shelves, order } = useChangeList();
   const footer = hasSourcesFooter(sources);
@@ -1000,9 +935,9 @@ export function ChangesList({
     [hosts],
   );
   const go = useGo();
+  const navigate = useBbNavigate();
   const onSelect = useCallback((key: ChangeKey) => go({ key }), [go]);
   const [list, setList] = useState<HTMLDivElement | null>(null);
-  const phone = variant === "phone";
   const { sizeOf, keyOf, remBox } = useRowMetrics(items);
   const win = useListWindow({ count: items.length, sizeOf, keyOf, list });
   const selection = useNavSelection(items, sources.rowSets);
@@ -1017,7 +952,6 @@ export function ChangesList({
       checked={item.kind === "row" && selection.selected.has(item.key)}
       selecting={selection.selecting}
       tapChecks={selection.mode}
-      variant={variant}
       hostNames={hostNames}
       onSelect={onSelect}
       onCheck={selection.check}
@@ -1040,39 +974,39 @@ export function ChangesList({
     >
       <div
         className={cx(
-          "flex shrink-0 flex-col gap-2",
           // bb scrolls the sidebar; the head stays above the list as board A draws it.
-          phone ? "gap-3 px-5 pt-2 pb-3" : "sticky top-0 z-10 bg-sidebar px-4 pt-3 pb-3",
+          "sticky top-0 z-10 flex shrink-0 flex-col gap-2 bg-sidebar px-4 pt-3 pb-3",
         )}
       >
-        {phone ? (
-          <div className="flex items-center justify-between gap-2">
-            <h2 className="m-0 text-[28px] leading-8.5 font-bold tracking-[-0.02em] text-foreground">
-              Changes
-            </h2>
-            <div className="flex min-w-0 flex-1 items-center justify-end gap-1">
-              <AccountPicker sources={sources.sources} variant={variant} />
-              <SelectToggle selection={selection} variant={variant} />
-            </div>
+        <div className="flex min-w-0 items-center justify-between gap-2">
+          <h2 className="m-0 -ms-2 min-w-0 shrink-0">
+            {/* The way back to what needs the reader, from any open Change. */}
+            <Hint label="Show what needs you">
+              <Button
+                variant="ghost"
+                size="sm"
+                aria-current={selectedKey === null ? "page" : undefined}
+                onClick={() => navigate.toPluginPanel(PANEL_PATH, { subPath: "" })}
+                className="h-7 px-2 text-sm leading-5 font-semibold pointer-coarse:h-11"
+              >
+                Changes
+              </Button>
+            </Hint>
+          </h2>
+          <div className="flex min-h-6 min-w-0 items-center justify-end gap-1">
+            <AccountPicker sources={sources.sources} />
+            <SelectToggle selection={selection} />
           </div>
-        ) : (
-          <div className="flex min-w-0 items-center justify-between gap-2">
-            <h2 className="m-0 shrink-0 text-sm leading-5 font-semibold">Changes</h2>
-            <div className="flex min-h-6 min-w-0 items-center justify-end gap-1">
-              <AccountPicker sources={sources.sources} variant={variant} />
-              <SelectToggle selection={selection} variant={variant} />
-            </div>
-          </div>
-        )}
-        <Filters counts={counts} variant={variant} />
-        <InputGroup className={phone ? undefined : "h-8"}>
+        </div>
+        <Filters counts={counts} />
+        <InputGroup className="h-8 max-md:pointer-coarse:h-11">
           <InputGroupInput
             type="search"
             aria-label="Filter changes"
-            placeholder={phone ? "Title, repo, branch, @author or #PR" : "Filter changes…"}
+            placeholder="Filter changes…"
             value={query}
             onChange={(event) => searchChanges(event.target.value)}
-            className={phone ? undefined : "text-[13px]"}
+            className="text-[13px] max-md:pointer-coarse:text-base"
             onKeyDown={(event) => {
               if (event.nativeEvent.isComposing || event.defaultPrevented) return;
               if (event.key === "Escape" && query) {
@@ -1090,12 +1024,12 @@ export function ChangesList({
           </InputGroupAddon>
         </InputGroup>
       </div>
-      {/* bb's sidebar scrolls this list; on a phone page, and in a phone drawer that the nav
-          fills, nothing above it does, so it scrolls itself. The window follows `list`'s nearest
-          scrolling ancestor, so the ref sits inside. */}
+      {/* bb's sidebar scrolls this list; in a phone drawer that the nav fills, nothing above it
+          does, so it scrolls itself. The window follows `list`'s nearest scrolling ancestor, so
+          the ref sits inside. */}
       <div
         data-testid="sc-nav-scroll"
-        className={scrollAreaClass(phone, drawer, footer || selection.open)}
+        className={scrollAreaClass(drawer, footer || selection.open)}
       >
         <div ref={setList} className="pb-2">
           {items.length > WINDOW_AFTER && (
@@ -1104,7 +1038,7 @@ export function ChangesList({
           {body}
         </div>
       </div>
-      <ListEnd selection={selection} sources={sources} phone={phone} drawer={drawer} />
+      <ListEnd selection={selection} sources={sources} drawer={drawer} />
     </nav>
   );
 }

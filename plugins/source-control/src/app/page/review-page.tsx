@@ -1,7 +1,7 @@
 /**
  * The review page (board A): the selected Change's header, ship path, Files
- * and Commits tabs, and the rail. With no Change selected, a phone shows the
- * Changes list here (board D) and a desktop shows the review queue.
+ * and Commits tabs, and the rail. With no Change selected, it shows
+ * the review queue at every width.
  *
  * Everything below `ReviewPage` is keyed by ChangeKey, so local state (open
  * files, menus, write outcomes) belongs to one Change, and a late answer for
@@ -66,8 +66,6 @@ import {
   TEXT_LINK,
 } from "../ui.tsx";
 import { ReviewQueue, useQueuePlace } from "./review-queue.tsx";
-import { ChangesList } from "./changes-nav.tsx";
-import { usePhoneViewport, usePublishPhoneList } from "./phone-list.ts";
 import { CommitsView } from "./commits-view.tsx";
 import { ConversationView, PullRequestDescription } from "./conversation-view.tsx";
 import { PrImagesContext } from "../pr-markdown.tsx";
@@ -1236,28 +1234,15 @@ function ReviewBody({ location, width, hint }: { location: Here; width: number; 
   );
 }
 
-/** The phone page's Changes list. While it is drawn, the sidebar drawer leaves the list to it. */
-function PhoneList({ subPath }: { subPath: string }) {
-  usePublishPhoneList();
-  return <ChangesList subPath={subPath} variant="phone" />;
-}
-
 export function ReviewPage({ subPath }: { subPath: string }) {
   const location = useMemo(() => parseReviewPath(subPath), [subPath]);
-  return <ReviewView location={location} subPath={subPath} />;
+  return <ReviewView location={location} />;
 }
 
 /** The review of `location`, as the page draws it, laid out for the window's width at first. */
-export function ReviewView({
-  location,
-  subPath,
-}: {
-  location: ReviewLocation;
-  /** The page's subPath, for the phone's Changes list when no Change is picked. */
-  subPath: string;
-}) {
+export function ReviewView({ location }: { location: ReviewLocation }) {
   const root = useRef<HTMLDivElement>(null);
-  return <ReviewFrame root={root} width={useWidth(root)} location={location} subPath={subPath} />;
+  return <ReviewFrame root={root} width={useWidth(root)} location={location} />;
 }
 
 /**
@@ -1267,24 +1252,20 @@ export function ReviewView({
  */
 export function PanelReview({ location }: { location: Here }) {
   const root = useRef<HTMLDivElement>(null);
-  return <ReviewFrame root={root} width={useWidth(root, true)} location={location} subPath="" />;
+  return <ReviewFrame root={root} width={useWidth(root, true)} location={location} />;
 }
 
 function ReviewFrame({
   root,
   width,
   location,
-  subPath,
 }: {
   root: RefObject<HTMLDivElement | null>;
   /** Null until measured: nothing is drawn yet. */
   width: number | null;
   location: ReviewLocation;
-  subPath: string;
 }) {
   const { key } = location;
-  // A narrow viewport means a phone-wide page now, a render before its measured width says so.
-  const phoneList = usePhoneViewport() || (width !== null && width < PHONE);
   const queuePlace = useQueuePlace();
   // Outlives each Change's keyed page, so a step to one still being read keeps the bar's row.
   const [stackKeys, onStack] = useState("");
@@ -1294,8 +1275,8 @@ function ReviewFrame({
       ref={root}
       data-bb-plugin="source-control"
       data-testid="sc-review-page"
-      // Under bb Monokai on a phone the page runs under the home indicator; the phone
-      // list and the guided view's action bar pad by --plugin-page-bottom-inset.
+      // Under bb Monokai on a phone the page runs under the home indicator; the queue
+      // and the guided view's action bar pad by --plugin-page-bottom-inset.
       className="@container relative flex h-[calc(100%+var(--plugin-page-bottom-inset,0px))] mb-[calc(-1*var(--plugin-page-bottom-inset,0px))] min-h-0 min-w-0 flex-col bg-background text-foreground"
     >
       {width === null ? null : (
@@ -1303,8 +1284,6 @@ function ReviewFrame({
           {key ? null : <ReadNotice />}
           {key ? (
             <Review key={key} location={{ ...location, key }} width={width} hint={hint} />
-          ) : phoneList ? (
-            <PhoneList subPath={subPath} />
           ) : (
             <ReviewQueue place={queuePlace} />
           )}

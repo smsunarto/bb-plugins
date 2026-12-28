@@ -4,7 +4,8 @@
  */
 import type { RowState } from "../../core/review.ts";
 
-const INK_3 = "var(--tertiary-foreground)";
+// Only bb Monokai defines the tertiary ink; elsewhere the glyph would lose its stroke.
+const INK_3 = "var(--tertiary-foreground, var(--muted-foreground))";
 
 const STATE_STROKE: Record<RowState, string> = {
   local: INK_3,
@@ -23,37 +24,8 @@ const LABEL: Record<RowState, string> = {
 };
 
 /** A Change's state: a branch, a draft, an open, merged or closed pull request. */
-export function StateIcon({
-  state,
-  phone = false,
-  size = 14,
-}: {
-  state: RowState;
-  /** The phone list draws a local branch as a dashed ring. */
-  phone?: boolean;
-  size?: number;
-}) {
+export function StateIcon({ state, size = 14 }: { state: RowState; size?: number }) {
   const stroke = STATE_STROKE[state];
-  if (state === "local" && phone)
-    return (
-      <svg
-        width={size}
-        height={size}
-        viewBox="0 0 14 14"
-        className="shrink-0"
-        aria-label={LABEL[state]}
-      >
-        <circle
-          cx="7"
-          cy="7"
-          r="5"
-          fill="none"
-          stroke={stroke}
-          strokeWidth="1.3"
-          strokeDasharray="2.4 2"
-        />
-      </svg>
-    );
   const top = state === "local" ? [7.5, 2.5] : state === "merged" ? [7.5, 5.6] : [7.5, 8];
   return (
     <svg
