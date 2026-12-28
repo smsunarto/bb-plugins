@@ -2,6 +2,7 @@ import type { PluginSidebarThread } from "@get-bb/plugin-sdk";
 import { activeSectionFor, effectiveParentThreadId } from "./inbox.ts";
 import { lineageOf, type LineageLookup } from "./lineage.ts";
 import { isLongLivedThread } from "./long-lived.ts";
+import { isThreadWorking } from "./lifecycle.ts";
 
 export type InboxLifecycle = "active" | "snoozed" | "settled";
 export type InboxShelf =
@@ -51,6 +52,14 @@ export interface VisibleInboxRow {
 function statusPriority(thread: PluginSidebarThread): number {
   if (thread.hasPendingInteraction || thread.indicator === "waiting-for-input") return 5;
   if (thread.indicator === "unread-error") return 4;
+  // A command left running should never mask a working family member.
+  if (
+    (thread.indicator === "background-command" ||
+      thread.indicator === "working-draft" ||
+      thread.indicator === "draft") &&
+    !isThreadWorking(thread)
+  )
+    return 1;
   if (
     thread.queuedWork === "waiting" ||
     (thread.indicator !== "none" && thread.indicator !== "unread-success")

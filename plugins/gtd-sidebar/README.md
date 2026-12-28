@@ -129,9 +129,10 @@ on.
 
 ### A working thread can never be snoozed
 
-Workflows, background agents, background commands, plan mode, and goals all count as
-live work. Any of them blocks snoozing and wakes a snoozed thread, so running work is
-never hidden.
+An active turn, workflow, background agent, or plan blocks snoozing and wakes a
+snoozed thread. When only a background command such as a preview server is
+still running, the thread returns to **Next Action**. You can snooze it while
+the command runs. Auto-settle keeps the thread open until the command exits.
 
 ### Snoozing
 

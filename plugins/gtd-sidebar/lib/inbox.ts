@@ -7,8 +7,7 @@ export type ActiveSection = "next-action" | "waiting";
  * The active section whose next move can change the thread.
  *
  * A pending interaction always needs the user, even when background work is
- * still live. Otherwise any foreground or background work means the user is
- * waiting for the agent; a quiet thread is ready for the user's next action.
+ * still live. Otherwise the user waits only while the agent is working.
  */
 export function activeSectionFor(thread: PluginSidebarThread): ActiveSection {
   return thread.hasPendingInteraction || !isThreadWorking(thread) ? "next-action" : "waiting";
