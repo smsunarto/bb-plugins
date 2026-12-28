@@ -51,7 +51,7 @@ bb captain status [--since <cursor>] [--all]
 
 The Overview's Tasks list shows only the Captain's own open tasks: ones it created with `create` (in one of its repos), dispatched crew on once the thread started, or claimed with `claim`; `release` drops a mistaken claim. Crew the background check adopts as children count as dispatched. Linear does not say which Captain made an issue, so Captain keeps that record in its `task_owners` table. A task with no owner belongs to nobody until a Captain claims or dispatches it.
 
-The list is grouped by who acts next: Working, With the Captain, Ready to ship, Stopped, Not started, and Parked follow-ups (low priority and not started, folded until opened). A task that Needs you names is listed only there. Each group folds, and stays that way per Captain in that browser. Hover a row for the first line of its task's latest report. A row's clock or arrow opens its crew thread beside the Captain, as the Running tab and the header's crew menu do.
+The list is grouped by who acts next: Working, With the Captain, Ready to ship, Stopped, Not started, and Parked follow-ups (low priority and not started, folded until opened). A task that Needs you names is listed only there. Each group folds, and stays that way per Captain in that browser. Hover a row for the first line of its task's latest report. A row says what its task waits for in the Running tab's words, unless its group's name already does. Anywhere on it opens its crew thread beside the Captain, as in the Running tab and the header's crew menu; a task with no crew thread opens in Linear instead.
 
 ## Crew the user stopped
 
@@ -68,7 +68,7 @@ A crew thread whose turn the user stopped reads **Stopped** in Overview, the ban
 The banner on a Captain's thread is up to three lists, each a tab that exists only while it has something in it:
 
 - **Needs you:** questions, blockers, paused crew and Captain problems. A row opens in place, one at a time, with its text and every way to answer. A lone item opens by itself.
-- **Running:** the Captain's active tasks, with how far along each is (Plan, Build, Review, Merge). A task whose ship question is open shows there instead. Tasks whose thread the user stopped come last, marked Stopped and left out of the count.
+- **Running:** the Captain's active tasks, with what each waits for (the table below) beside four bars for Plan, Build, Review and Merge. Anywhere on a row opens its crew thread beside the Captain, and Ctrl- or middle-click opens it as any thread link in bb does; its pull request link opens the pull request. A row with no crew thread is text, or opens its change once it is ready. A task whose ship question is open shows there instead. Tasks whose thread the user stopped come last, marked Stopped and left out of the count.
 - **Updates:** answers and results that ask for nothing. Opening one marks it seen.
 
 **On a phone** (a window narrower than 48rem) the banner is one line: each list's name and count, then what needs you first by its title, where there is room.
@@ -91,6 +91,28 @@ In Needs you the button names the next step:
 | **View**   | a blocker, or a problem with nothing to retry                             | opens the row       |
 | **Open**   | paused crew, or a problem in a thread                                     | goes to that thread |
 | **Retry**  | a problem that can be tried again                                         | tries it again      |
+
+In Running the lit bar and the word say what the task waits for:
+
+| Word              | Bar                                | It waits for                                                                        |
+| ----------------- | ---------------------------------- | ----------------------------------------------------------------------------------- |
+| **Build**         | Build                              | crew, which is building                                                             |
+| **Needs Captain** | the crew's: Build, Review or Merge | the Captain, to check what crew built or what a review reported                     |
+| **Review**        | Review                             | the review that is running                                                          |
+| **Findings**      | Review                             | the Captain or crew, after a review found something, until a crew reports           |
+| **Ready**         | Merge                              | your Ship                                                                           |
+| **Merge**         | Merge                              | the Captain, which merges it after your Ship                                        |
+| **Updating**      | Merge                              | crew, put on the change again after its review passed, as when its branch conflicts |
+| **Needs you**     | the crew's                         | your answer to its crew                                                             |
+| **Stopped**       | the crew's                         | you, to continue the crew you stopped                                               |
+| **Errored**       | the crew's                         | someone to look at its crew thread, which failed                                    |
+| **Idle**          | the crew's                         | crew that went quiet without a report                                               |
+
+A change that crew worked on after its review passed is no longer ready, even with your Ship: it reads **Updating**, then **Needs Captain**, until the Captain records a review of it. Crew whose turn ended counts as at work while its background commands still run, for the half hour `bb captain status` allows them.
+
+With no crew thread it reads **In progress** or **In review**, as its status does.
+
+With several crew threads on a task, the row is about the one that waits for you, else one at work, one you stopped, or the last one told or to report.
 
 An answered row has no button: it waits for nothing. A press just after **Review** became **Ship**, because the change passed meanwhile, does nothing.
 

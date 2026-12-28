@@ -1,6 +1,7 @@
 import { describe, expect, test, vi } from "vitest";
 import { PluginContextStaleError } from "@get-bb/plugin-sdk/testing";
 import {
+  activeTasksTag,
   asksTag,
   captainContract,
   CAPTAINS_TAG,
@@ -27,6 +28,7 @@ import {
   sleep,
   wireRoutineRun,
   type CaptainHost,
+  openStoredAsk,
 } from "../../test/test-host.ts";
 
 type Items = { items: Record<string, unknown>[] };
@@ -167,6 +169,16 @@ describe("the banner's reads", () => {
 });
 
 describe("answering from the banner", () => {
+  test("a Ship answer refreshes both task lists, whose rows then say it merges", async () => {
+    const { host, captainId, resolve, invalidations } = await bannerHost();
+    const { id } = openStoredAsk(host.server.store, captainId, {}, host.tasks.tasks);
+    const before = invalidations().length;
+    await resolve("Ship", id);
+    expect(invalidations().slice(before)).toEqual(
+      expect.arrayContaining([asksTag(captainId), activeTasksTag(captainId), crewTag(captainId)]),
+    );
+  });
+
   test("resolveAsk takes the CLI's path, refuses empty resend or a different second answer", async () => {
     const { host, captainId, cli, resolve, asks, invalidations } = await bannerHost();
     expectCliRefused(await cli(["ask", "resolve", "a1"]), "a1 has no answer to send again");
