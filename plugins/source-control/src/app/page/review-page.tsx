@@ -34,7 +34,7 @@ import {
   type ReviewLocation,
   type ReviewTab,
 } from "../../core/review.ts";
-import { walkableStackBranches, type StackSummary } from "../../core/stack-summary.ts";
+import { walkableStackBranches } from "../../core/stack-summary.ts";
 import { sourceControlContract } from "../../contract/rpc.ts";
 import { Confirm } from "../branch-actions.tsx";
 import { cx } from "../format.ts";
@@ -60,7 +60,13 @@ import {
 } from "../ui.tsx";
 import { ReviewQueue, useQueuePlace } from "./review-queue.tsx";
 import { CommitsView } from "./commits-view.tsx";
-import { ConversationView, PullRequestDescription } from "./conversation-view.tsx";
+import {
+  ConversationView,
+  DescriptionSkeleton,
+  PullRequestDescription,
+} from "./conversation-view.tsx";
+import { usePullRequestRead, type PullRequestRead } from "./pull-request-read.ts";
+import { FileRowsSkeleton, PatchesProblem } from "../file-cards.tsx";
 import { PrImagesContext } from "../pr-markdown.tsx";
 import { FilesView, WrapContext } from "./files-view.tsx";
 import { GuidedView, ViewedProgress } from "./guided-view.tsx";
@@ -69,6 +75,7 @@ import { DIFF_WRAP, PHONE, TWO_PANE, WIDE, useGo, useIsPage, useWidth, type Go }
 import { AskHost } from "./ask-panel.tsx";
 import { ArrowRight, StackIcon, StateIcon } from "./icons.tsx";
 import { ChangeDetails, ReviewSignals, type DetailsFold } from "./details.tsx";
+import { stackRead, type StackRead } from "./rail.tsx";
 import { FocusContext, pageFocus, ReviewFocus } from "./review-focus.ts";
 import { StackOverview } from "./stack-overview.tsx";
 import { useScopePinned, useStackOverviewScope } from "./bulk-bar.tsx";
@@ -327,6 +334,10 @@ function BranchMetadata({ detail }: { detail: Ready }) {
   );
 }
 
+/** The pill's 44px of touch height, drawn by nothing: its row is as tall, so it covers no neighbour. */
+const PILL_TARGET =
+  "relative max-md:after:absolute max-md:after:inset-x-0 max-md:after:-inset-y-2.5 pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-inset-y-2.5";
+
 /** The title's own type, which the pull request's number shares. */
 const TITLE = "font-semibold tracking-[-0.01em]";
 
@@ -354,7 +365,7 @@ function Header({
       onToggle={draft.toggle}
       onClose={draft.close}
       testId="sc-review-state"
-      triggerClassName={REVIEW_TARGET}
+      triggerClassName={PILL_TARGET}
     />
   );
   return (
@@ -593,12 +604,35 @@ function Missing({
 
 type Here = ReviewLocation & { key: ChangeKey };
 
+function RevisionState({ detail, pr }: { detail: Ready; pr: PullRequestRead }) {
+  if (pr.state === "unread") return <FileRowsSkeleton rows={6} label="Loading files…" />;
+  if (pr.state === "failed")
+    return (
+      <PatchesProblem
+        text={`${describeProblem(pr.problem)} Files appear once bb can read them.`}
+        onRetry={pr.retry}
+      />
+    );
+  return (
+    <EmptyState
+      messageClassName="m-0"
+      message={
+        detail.problem
+          ? `${describeProblem(detail.problem)} Files appear once bb can read them.`
+          : "Files appear once bb has read this change's head and base."
+      }
+    />
+  );
+}
+
 function MissingRevision({
   detail,
+  pr,
   bar,
   description,
 }: {
   detail: Ready;
+  pr: PullRequestRead;
   bar: ReactNode;
   description: ReactNode;
 }) {
@@ -609,19 +643,17 @@ function MissingRevision({
       contentClassName={cx("flex flex-col gap-4 pt-4", PAD)}
     >
       {description}
-      {/* EmptyState takes no testid: the wrapper carries it. */}
       <div data-testid="sc-no-revision">
-        <EmptyState
-          messageClassName="m-0"
-          message={
-            detail.problem
-              ? `${describeProblem(detail.problem)} Files appear once bb can read them.`
-              : "Files appear once bb has read this change's head and base."
-          }
-        />
+        <RevisionState detail={detail} pr={pr} />
       </div>
     </ReviewScroller>
   );
+}
+
+/** The Overview's description, held while GitHub has not said whether there is a pull request. */
+function descriptionOf(key: ChangeKey, pr: PullRequestRead): ReactNode {
+  if (pr.state === "unread") return <DescriptionSkeleton />;
+  return pr.state === "read" ? <PullRequestDescription changeKey={key} /> : null;
 }
 
 /** The tab's body: no files before a revision is known, else the tab's own view. */
@@ -639,7 +671,7 @@ function TabBody({
 }: {
   location: Here;
   detail: Ready;
-  stackSummary: StackSummary | null;
+  stackSummary: StackRead;
   lastContentTab: Exclude<ReviewTab, "stack">;
   go: Go;
   /** Wide enough to show the file tree or commit list alongside the diff column. */
@@ -661,18 +693,9 @@ function TabBody({
         {bar}
       </PhoneBar>
     ) : null;
-  const description =
-    tab === "overview" && detail.row.number !== null ? (
-      <PullRequestDescription changeKey={key} />
-    ) : null;
-  if (tab === "conversation")
-    return (
-      <ConversationView
-        changeKey={key}
-        hasPullRequest={detail.row.number !== null}
-        bar={floatingBar}
-      />
-    );
+  const pr = usePullRequestRead(detail);
+  const description = tab === "overview" ? descriptionOf(key, pr) : null;
+  if (tab === "conversation") return <ConversationView changeKey={key} pr={pr} bar={floatingBar} />;
   const stackSelected = tab === "stack" && (hasStack || overviewPinned);
   // Without a revision we can still show the stack, but only the Stack tab owns bulk actions.
   if (stackSelected || (!revision && hasStack))
@@ -687,7 +710,7 @@ function TabBody({
       />
     );
   if (!revision) {
-    return <MissingRevision detail={detail} bar={floatingBar} description={description} />;
+    return <MissingRevision detail={detail} pr={pr} bar={floatingBar} description={description} />;
   }
   if (tab === "overview")
     return (
@@ -831,7 +854,7 @@ function useReviewStack(detail: Ready, tab: ReviewTab, onStack: StackHint["onSta
     input: { key },
     enabled: hasStack,
   });
-  const stackSummary = hasStack ? (stackSummaryQuery.data ?? null) : null;
+  const stackSummary = hasStack ? stackRead(stackSummaryQuery) : null;
   const stackCount = useMemo(
     () =>
       detail.stack && detail.stack.length >= 2 ? walkableStackBranches(detail.stack).length : 0,
@@ -913,7 +936,7 @@ function ReviewReady({
         {hasStack ? (
           <StackStepper
             detail={detail}
-            summary={stackSummary}
+            summary={stackSummary ?? null}
             activeTab={location.tab}
             lastContentTab={lastContentTab}
             go={go}
@@ -972,16 +995,24 @@ type StackHint = {
   onStack: (keys: string) => void;
 };
 
-/** Keep the reader's place and drafts mounted during a connection interruption. */
-function ReadNotice({ at, error, retry }: { at?: number; error?: string; retry?: () => void }) {
-  const connection = useRealtimeConnectionState();
-  if (connection === "connected" && !error) return null;
-  const label =
-    connection === "connected"
-      ? "Couldn’t refresh this change."
-      : connection === "connecting"
-        ? "Connecting to bb…"
-        : "Reconnecting to bb…";
+/**
+ * Keep the reader's place and drafts mounted during a connection interruption.
+ * A page still opening its first connection has lost nothing, and says nothing.
+ */
+function ReadNotice({
+  at,
+  error,
+  retrying = false,
+  retry,
+}: {
+  at?: number;
+  error?: string;
+  retrying?: boolean;
+  retry?: () => void;
+}) {
+  const lost = useRealtimeConnectionState() === "reconnecting";
+  if (!lost && !error) return null;
+  const label = lost ? "Reconnecting to bb…" : "Couldn’t refresh this change.";
   return (
     <div
       data-testid="sc-review-connection"
@@ -998,7 +1029,7 @@ function ReadNotice({ at, error, retry }: { at?: number; error?: string; retry?:
           <RelativeAge render={(now) => readAgo(at, now)} />
         </span>
       ) : null}
-      {retry && connection === "connected" ? <RetryButton onClick={retry} pending={false} /> : null}
+      {retry && !lost ? <RetryButton onClick={retry} pending={retrying} /> : null}
     </div>
   );
 }
@@ -1067,7 +1098,12 @@ function ReviewBody({ location, width, hint }: { location: Here; width: number; 
   if (detail.state === "missing") return <Missing changeKey={key} problem={detail.problem} />;
   return (
     <>
-      <ReadNotice at={detail.at} error={query.error?.message} retry={() => void query.refetch()} />
+      <ReadNotice
+        at={detail.at}
+        error={query.error?.message}
+        retrying={query.isFetching}
+        retry={() => void query.refetch()}
+      />
       <ReviewReady
         location={location}
         detail={detail}

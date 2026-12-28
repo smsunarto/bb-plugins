@@ -12,7 +12,8 @@ import {
 } from "@get-bb/plugin-sdk/testing";
 import { makeBranch, makeWorkspace } from "../../test/builders.ts";
 import type { Exec, RunResult } from "../forge/github.ts";
-import type { HostRows, SourceRows } from "../core/review.ts";
+import { changeTag, PAGE_SOURCES_TAG, type ChangeKey } from "../core/ids.ts";
+import type { ChangeDetail, HostRows, PageSources, SourceRows } from "../core/review.ts";
 import { createSourceControl } from "./server.ts";
 
 const SECOND = 1_000;
@@ -34,7 +35,18 @@ type World = {
   accounts: string[];
   asked: Pr[];
   mine: Pr[];
-  hosts: Record<string, { online: boolean; checkouts: string[]; accounts?: string[] }>;
+  hosts: Record<
+    string,
+    {
+      online: boolean;
+      checkouts: string[];
+      accounts?: string[];
+      /** Answers the sign-in check in place of `accounts`. */
+      signIns?: () => Promise<unknown>;
+      /** What a checkout holds, in place of one branch named for its path. */
+      workspace?: (path: string) => unknown;
+    }
+  >;
   /** Calls that reached a host bb has disconnected. */
   asleep: string[];
   /** Pull requests whose repository no account can see any more. */
@@ -43,6 +55,8 @@ type World = {
   hold?: Promise<void>;
   /** Holds an inbox read open until it resolves. */
   holdInbox?: Promise<void>;
+  /** Holds the server's sign-in check open until it resolves. */
+  holdAuth?: Promise<void>;
   /** How GitHub answers an inbox read in place of the rows. */
   inboxFails?: Partial<RunResult>;
   rateLimit?: { remaining: number; resetAt: string };
@@ -103,6 +117,7 @@ function github(world: World): Exec {
     if (args[1] === "token") return { code: 0, stdout: `token-${args.at(-1)}`, stderr: "" };
     if (args[0] === "auth") {
       if (world.accounts.length > 0) count("auth");
+      await world.holdAuth;
       return {
         code: world.accounts.length > 0 ? 0 : 1,
         stdout: world.accounts
@@ -222,13 +237,23 @@ async function start(world: World) {
         throw new Error(`${method} reached a sleeping host`);
       }
       if (method === "forgeAccounts")
-        return { ok: true, value: { accounts: world.hosts[hostId]!.accounts ?? [] } };
+        return (
+          world.hosts[hostId]!.signIns?.() ?? {
+            ok: true,
+            value: { accounts: world.hosts[hostId]!.accounts ?? [] },
+          }
+        );
       if (method === "forgeReview")
         return { ok: true, value: { kind: "inbox", entries: [], pausedUntil: null } };
       if (method !== "workspace") throw new Error(`unexpected ${method}`);
       const { path, unwatched } = input as { path: string; unwatched?: true };
       world.reads.push({ hostId, path, unwatched: unwatched === true, at: Date.now() });
-      return { ok: true, value: { state: "workspace", value: checkoutAt(path) } };
+      return (
+        world.hosts[hostId]!.workspace?.(path) ?? {
+          ok: true,
+          value: { state: "workspace", value: checkoutAt(path) },
+        }
+      );
     },
   });
   const plugin = createSourceControl({ serverExec: github(world), now: () => Date.now() });
@@ -260,6 +285,16 @@ async function start(world: World) {
     host: async (hostId: string) =>
       (await call<Record<string, HostRows>>("hostChanges", { keys: [hostId] }))[hostId]!,
     openPage: () => current.behavior.experimental_watchRpc("reviewPageOpen", { input: {} }),
+    sources: () => call<PageSources>("pageSources", {}),
+    detail: async (key: string) => {
+      const answer = await call<Record<string, ChangeDetail>>("changeDetail", { keys: [key] });
+      const detail = answer[key]!;
+      if (detail.state !== "change") throw new Error(`expected a Change, got ${detail.state}`);
+      return detail;
+    },
+    /** How often the page was told to read what carries `tag` again. */
+    told: (tag: string) =>
+      current.inspection.experimental_rpcInvalidations.filter((tags) => tags?.includes(tag)).length,
   };
 }
 
@@ -781,4 +816,206 @@ test("with no account signed in GitHub is not asked; a sign-in is noticed within
   world.accounts = ["mira"];
   await advance(2 * MINUTE + 15 * SECOND);
   expect((await inbox()).read?.rows).toHaveLength(1);
+});
+
+// ── What has not been read yet says so ─────────────────────────────────
+
+const signInsFail = () => Promise.reject(new Error("gh exploded"));
+
+test.each<{ what: string; overrides: Partial<World>; logins: string[] }>([
+  { what: "no machine at all", overrides: {}, logins: ["mira"] },
+  { what: "nobody signed in on the server", overrides: { accounts: [] }, logins: [] },
+  {
+    what: "a machine asleep",
+    overrides: { hosts: { mac: { online: false, checkouts: ["/srv/work-1"] } } },
+    logins: ["mira"],
+  },
+  {
+    what: "a machine whose check fails",
+    overrides: {
+      hosts: { mac: { online: true, checkouts: ["/srv/work-1"], signIns: signInsFail } },
+    },
+    logins: ["mira"],
+  },
+])(
+  "with $what, the accounts are awaited until each place was asked once, and the page is told",
+  async ({ overrides, logins }) => {
+    let release = () => {};
+    const world = makeWorld({ ...overrides, holdAuth: new Promise((done) => (release = done)) });
+    const { sources, told } = await start(world);
+    expect(await sources()).toMatchObject({ accounts: [], accountsPending: true });
+    release();
+    await advance(20 * SECOND);
+    expect(told(PAGE_SOURCES_TAG)).toBeGreaterThan(0);
+    const settled = await sources();
+    expect(settled.accountsPending).toBe(false);
+    expect(settled.accounts.map((each) => each.login)).toEqual(logins);
+    // The page asks again whenever it is told, so being told nothing new would never end.
+    const before = told(PAGE_SOURCES_TAG);
+    for (let look = 0; look < 30; look++) {
+      await advance(20 * SECOND);
+      expect((await sources()).accountsPending).toBe(false);
+    }
+    expect(told(PAGE_SOURCES_TAG)).toBe(before);
+  },
+);
+
+test("one machine's slow sign-in check holds back no other account, and still counts as awaited", async () => {
+  let answer: (value: unknown) => void = () => {};
+  const signIns = () => new Promise((done) => (answer = done));
+  const world = makeWorld({
+    hosts: { mac: { online: true, checkouts: ["/srv/work-1"], signIns } },
+  });
+  const { sources, told } = await start(world);
+  await sources();
+  await advance(SECOND);
+  expect(await sources()).toMatchObject({ accounts: [{ login: "mira" }], accountsPending: true });
+  const before = told(PAGE_SOURCES_TAG);
+  answer({ ok: true, value: { accounts: ["home"] } });
+  await advance(SECOND);
+  expect(told(PAGE_SOURCES_TAG)).toBeGreaterThan(before);
+  expect(await sources()).toMatchObject({
+    accounts: [{ login: "mira" }, { login: "home" }],
+    accountsPending: false,
+  });
+});
+
+test("a Retry elsewhere keeps the server's accounts listed while they are asked for again", async () => {
+  const world = makeWorld({ hosts: { mac: { online: true, checkouts: ["/srv/work-1"] } } });
+  const { behavior, sources } = await start(world);
+  await sources();
+  await advance(SECOND);
+  let release = () => {};
+  world.holdAuth = new Promise((done) => (release = done));
+  const retry = behavior().callRpc("refreshThread", {
+    threadId: threadId("/srv/work-1"),
+    reprobe: true,
+  });
+  await advance(SECOND);
+  expect(await sources()).toMatchObject({ accounts: [{ login: "mira" }], accountsPending: false });
+  release();
+  await advance(SECOND);
+  await retry;
+});
+
+test("a machine that comes back is asked who is signed in at once, not at the next five-minute look", async () => {
+  const world = makeWorld({
+    hosts: { mac: { online: false, checkouts: ["/srv/work-1"], accounts: ["home"] } },
+  });
+  const { startServices, sources } = await start(world);
+  startServices();
+  await advance(MINUTE);
+  expect((await sources()).accounts).toMatchObject([{ login: "mira" }]);
+  world.hosts.mac!.online = true;
+  await advance(MINUTE + 5 * SECOND);
+  // Its checkout, never read before, is not left for the next five-minute look either.
+  expect(world.reads).toHaveLength(1);
+  expect((await sources()).accounts).toMatchObject([{ login: "mira" }, { login: "home" }]);
+});
+
+/** What a host answers for a checkout left on GitButler's own branch: none to list. */
+const leftBehind = (path: string) => {
+  const only = makeBranch({ name: "gitbutler/workspace" });
+  return { ok: true, value: { state: "workspace", value: makeWorkspace({ path, branch: only }) } };
+};
+
+test("a checkout with no branch to list is read no more often than any other", async () => {
+  const world = makeWorld({
+    hosts: { dev: { online: true, checkouts: ["/srv/work-1"], workspace: leftBehind } },
+  });
+  const { startServices } = await start(world);
+  expect(world.reads).toHaveLength(1);
+  startServices();
+  await advance(4 * MINUTE);
+  expect(world.reads).toHaveLength(1);
+  await advance(2 * MINUTE);
+  expect(world.reads).toHaveLength(2);
+});
+
+test("Retry on a machine reads the checkouts it lists, and none with no branch", async () => {
+  const dev: World["hosts"][string] = {
+    online: true,
+    checkouts: ["/srv/work-1", "/srv/left-2"],
+    workspace: (path) => (path === "/srv/left-2" ? leftBehind(path) : undefined),
+  };
+  const world = makeWorld({ hosts: { dev } });
+  const { behavior, host } = await start(world);
+  dev.workspace = () => ({ ok: false, error: { code: "failed", message: "index.lock exists" } });
+  for (const path of dev.checkouts)
+    void behavior().callRpc("refreshThread", { threadId: threadId(path) });
+  await advance(SECOND);
+  expect((await host("dev")).checkouts).toHaveLength(1);
+  world.reads = [];
+  void behavior().callRpc("retryHost", { hostId: "dev" });
+  await advance(SECOND);
+  expect(world.reads.map((each) => each.path)).toEqual(["/srv/work-1"]);
+});
+
+test("a listed pull request not read in full yet says what the list knows, never that it is unpushed", async () => {
+  let release = () => {};
+  const world = makeWorld({
+    asked: [pr(77)],
+    hold: new Promise<void>((done) => (release = done)),
+  });
+  const { startServices, detail } = await start(world);
+  startServices();
+  await advance(3 * SECOND);
+  expect(await detail("gh:acme/api:acme:fix/77")).toMatchObject({
+    status: { label: "Open", tone: "open", number: 77 },
+    forge: { state: "unread" },
+  });
+  release();
+});
+
+test("an open Change's stack reads the branches nothing else reads, and tells a failure from none", async () => {
+  const names = ["work/1", "work/2", "work/3", "work/4"];
+  const branches = names.map((name) => makeBranch({ name, head: `head-${name}` }));
+  const workspace = (path: string) => ({
+    ok: true,
+    value: {
+      state: "workspace",
+      value: makeWorkspace({
+        path,
+        checkedOut: "work/1",
+        github: { repo: { owner: "acme", name: "api" }, headOwner: "acme" },
+        stacks: [{ key: "work", branches }],
+      }),
+    },
+  });
+  const world = makeWorld({
+    hosts: { dev: { online: true, checkouts: ["/srv/work-1"], workspace } },
+    // Merged, so in no inbox: only a look at the branch finds it.
+    mine: [
+      pr(2, { branch: "work/2", state: "MERGED" }),
+      pr(3, { branch: "work/3", state: "MERGED" }),
+    ],
+    unseen: [3],
+  });
+  const { startServices, behavior, detail, told } = await start(world);
+  startServices();
+  const key = "gh:acme/api:acme:work/1" as ChangeKey;
+  const stack = async () =>
+    Object.fromEntries(
+      (await detail(key)).stack!.map((each) => [each.branch, [each.state, each.unanswered]]),
+    );
+  expect(await stack()).toMatchObject({
+    "work/2": ["local", "unread"],
+    "work/3": ["local", "unread"],
+    "work/4": ["local", "unread"],
+  });
+  const before = told(changeTag(key));
+  const close = behavior().experimental_watchRpc("changeDetail", { key });
+  await advance(10 * SECOND);
+  expect(told(changeTag(key))).toBeGreaterThan(before);
+  expect(await stack()).toMatchObject({
+    "work/2": ["merged", null],
+    "work/3": ["local", "failed"],
+    "work/4": ["local", null],
+  });
+  // Closed, nothing asks about them again.
+  close();
+  await advance(SECOND);
+  const quiet = times(world, "pr").length;
+  await advance(10 * MINUTE);
+  expect(times(world, "pr").length).toBe(quiet);
 });

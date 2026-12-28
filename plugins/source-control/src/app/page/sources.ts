@@ -165,6 +165,9 @@ function useSameArray<T>(next: readonly T[]): readonly T[] {
 export type ChangeSources = {
   sources: PageSources | undefined;
   sourcesError: string | null;
+  sourcesFetching: boolean;
+  /** Something has not answered for the first time, so rows may be missing. */
+  pending: boolean;
   retrySources(): void;
   states: readonly SourceState[];
   /** Hosts the reader stopped, still known to the placement table. */
@@ -238,6 +241,34 @@ function useFirstRows(asked: boolean, waiting: boolean): boolean {
   return asked && waiting && !drawn;
 }
 
+/**
+ * The sources as last settled, while a server that just restarted asks again
+ * who is signed in: rows on screen stay there meanwhile.
+ */
+class SettledSources {
+  private settled: PageSources | undefined;
+
+  current(next: PageSources | undefined): PageSources | undefined {
+    if (next?.accountsPending && this.settled) return { ...this.settled, hosts: next.hosts };
+    if (next && !next.accountsPending) this.settled = next;
+    return next;
+  }
+}
+
+function useSettledSources(data: PageSources | undefined): PageSources | undefined {
+  const [settled] = useState(() => new SettledSources());
+  return useMemo(() => settled.current(data), [settled, data]);
+}
+
+/** Whether something has not answered for the first time; what failed has. */
+const anyPending = (
+  sources: PageSources | undefined,
+  failed: boolean,
+  states: readonly SourceState[],
+) =>
+  (sources ? sources.accountsPending : !failed) ||
+  states.some((state) => state.status === "pending");
+
 export function useChangeSources(): ChangeSources {
   // Held open for the server, which reads more often while a list is on screen.
   useRpcQuery({ contract: sourceControlContract, method: "reviewPageOpen", input: {} });
@@ -245,8 +276,9 @@ export function useChangeSources(): ChangeSources {
   const page = useRpcQuery({ contract: sourceControlContract, method: "pageSources", input: {} });
   const choice = useAccountChoice();
   const stopped = useStoppedHosts();
-  const accounts = page.data?.accounts;
-  const hosts = page.data?.hosts;
+  const sources = useSettledSources(page.data);
+  const accounts = sources?.accounts;
+  const hosts = sources?.hosts;
   const logins = useMemo(() => {
     const all = (accounts ?? []).map((account) => account.login);
     // A chosen account that is gone falls back to all of them.
@@ -344,8 +376,10 @@ export function useChangeSources(): ChangeSources {
   }, []);
   return {
     // Unknown until its rows can be drawn with it.
-    sources: arriving ? undefined : page.data,
+    sources: arriving ? undefined : sources,
     sourcesError: page.error?.message ?? null,
+    sourcesFetching: page.isFetching,
+    pending: anyPending(sources, page.error !== null, states),
     retrySources: () => void page.refetch(),
     states: arriving ? NO_STATES : states,
     stopped: stoppedList,

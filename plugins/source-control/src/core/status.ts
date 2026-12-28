@@ -21,7 +21,6 @@ import { changeKeySchema, type ChangeKey } from "./ids.ts";
 
 /** What the derivations read: one Change as its facets last said. */
 export type ChangeSummary = {
-  readOnly?: boolean;
   ownDefaultBranch?: boolean;
   key: ChangeKey | null;
   branch: Branch | null;
@@ -43,7 +42,6 @@ export function summarize(row: ThreadChange | undefined, findings = 0): ChangeSu
   const branch = findBranch(workspace, row.branch);
   return {
     key: row.key,
-    readOnly: row.readOnly,
     ownDefaultBranch: !!branch && isOwnDefaultBranch(workspace, branch.name),
     branch,
     onGitHub: workspace.github !== null,
@@ -212,7 +210,12 @@ export const changeStateSchema = z
   .strict();
 export type ChangeState = z.infer<typeof changeStateSchema>;
 
-const PR_LABEL = { draft: "Draft", open: "Open", merged: "Merged", closed: "Closed" } as const;
+export const PR_LABEL = {
+  draft: "Draft",
+  open: "Open",
+  merged: "Merged",
+  closed: "Closed",
+} as const;
 
 /**
  * Where the Change stands, as the chat card's chip and the composer strip's
@@ -428,7 +431,6 @@ function canOpenPullRequest({ branch, onGitHub, pullRequest }: ChangeSummary): b
 
 /** The one next step the Change's owner takes, or null when it waits on someone else. */
 export function primaryAction(summary: ChangeSummary): PrimaryAction {
-  if (summary.readOnly) return null;
   const pr = summary.pullRequest;
   if (pr?.state === "merged" || pr?.state === "closed" || summary.conflicted) return null;
   if (conflictsWithBase(pr)) return null;
@@ -452,7 +454,6 @@ export function hasWork(summary: ChangeSummary): boolean {
  * anyone's, so only a thread with no commits of its own is offered them.
  */
 export function canShip(summary: ChangeSummary): boolean {
-  if (summary.readOnly) return false;
   const { branch, pullRequest: pr } = summary;
   if (pr?.state === "merged" || pr?.state === "closed") return false;
   if (!branch?.head || commitCount(branch) === 0) return false;
@@ -522,7 +523,13 @@ export const forgeStateSchema = z.discriminatedUnion("state", [
 ]);
 export type ForgeState = z.infer<typeof forgeStateSchema>;
 
-function forgeState(key: ChangeKey | null, facet: Facet<ForgeValue>): ForgeState {
+/** GitHub never said whether the branch has a pull request: not asked yet, or every read failed. */
+export function unansweredBy(forge: ForgeState): "unread" | "failed" | null {
+  if (forge.state === "unread") return "unread";
+  return forge.state === "failed" && forge.at === null ? "failed" : null;
+}
+
+export function forgeState(key: ChangeKey | null, facet: Facet<ForgeValue>): ForgeState {
   if (!key?.startsWith("gh:")) return { state: "unsupported" };
   if (facet.problem) return { state: "failed", at: facet.read?.at ?? null, problem: facet.problem };
   return facet.read ? { state: "read", at: facet.read.at } : { state: "unread" };

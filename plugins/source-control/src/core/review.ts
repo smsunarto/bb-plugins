@@ -12,6 +12,7 @@ import {
   chipSchema,
   shipStepSchema,
   changeStateSchema,
+  forgeStateSchema,
   sortKey,
   STATE_WORDS,
   statusLine,
@@ -147,6 +148,8 @@ export const pageSourcesSchema = z
   .object({
     hosts: z.array(z.object({ hostId: z.string(), name: z.string() }).strict()),
     accounts: z.array(z.object({ login: z.string(), active: z.boolean() }).strict()),
+    /** Somewhere has not said yet who is signed in, so `accounts` may be missing some. */
+    accountsPending: z.boolean(),
   })
   .strict();
 export type PageSources = z.infer<typeof pageSourcesSchema>;
@@ -606,6 +609,12 @@ export const reviewRevisionSchema = z
   .strict();
 export type ReviewRevision = z.infer<typeof reviewRevisionSchema>;
 
+/**
+ * On a stack's branch whose pull request GitHub never answered about: still
+ * to be read, or the read failed. Its `local` state is then no answer.
+ */
+export const unansweredSchema = z.enum(["unread", "failed"]);
+
 export const stackBranchSchema = z
   .object({
     key: changeKeySchema,
@@ -615,6 +624,7 @@ export const stackBranchSchema = z
     commits: z.number().int().nonnegative(),
     /** This Change. */
     current: z.boolean(),
+    unanswered: unansweredSchema.nullable(),
   })
   .strict();
 
@@ -640,6 +650,8 @@ export const changeDetailSchema = z.discriminatedUnion("state", [
       ship: z.array(shipStepSchema).max(6),
       /** `changeState` of the same summary: the chip the chat card shows, as the strip words it. */
       status: changeStateSchema,
+      /** Whether GitHub has said if there is a pull request, and why not. */
+      forge: forgeStateSchema,
       problem: problemSchema.nullable(),
       at: z.number().int().nonnegative(),
       /**

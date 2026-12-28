@@ -241,6 +241,7 @@ test("batches: skips payload='null', reconciles stale sending rows, deduplicates
     canMarkReady: false,
     ship: [],
     status: { tone: "neutral", label: "Draft" } as never,
+    forge: { state: "read", at: 1 },
     problem: null,
     at: 100,
   };

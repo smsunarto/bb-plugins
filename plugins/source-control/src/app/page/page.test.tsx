@@ -62,6 +62,7 @@ const SOURCES: PageSources = {
     { hostId: "host-b", name: "build-linux" },
   ],
   accounts: [{ login: "smsunarto", active: true }],
+  accountsPending: false,
 };
 
 const revision = (head: string): ReviewRevision => ({
@@ -435,6 +436,9 @@ test("the status menu closes the reader's own pull request, and offers nothing o
     reviewPath({ key: own.key }),
   );
   const chip = await slot.findByTestId("sc-review-state");
+  // A pill as tall as the others, with the 44px a finger needs drawn by nothing.
+  expect(chip.className).not.toMatch(/(^|\s)(max-md|pointer-coarse):(min-)?h-/);
+  expect(chip.className).toContain("max-md:after:-inset-y-2.5");
   act(() => {
     chip.focus();
     fireEvent.keyDown(chip, { key: "Enter" });
@@ -497,6 +501,7 @@ test("a step along a stack to a Change still being read keeps the stack bar's ro
       state: each.state,
       commits: 1,
       current: each.key === current.key,
+      unanswered: null,
     }));
   const late = deferred<Record<string, ChangeDetail>>();
   const slot = render(
@@ -546,6 +551,7 @@ test("a move from a stacked Change to a standalone one still being read draws no
     state: each.state,
     commits: 1,
     current: each.key === a.key,
+    unanswered: null,
   }));
   const late = deferred<void>();
   const of = (k: string) =>
@@ -731,7 +737,7 @@ test("the desktop account row keeps its height when no accounts load", async () 
   const row = (await slot.findByTestId("sc-select-toggle")).parentElement!;
   expect(row.classList.contains("min-h-6")).toBe(true);
   await act(async () => {
-    sources.resolve({ accounts: [], hosts: [] });
+    sources.resolve({ accounts: [], accountsPending: false, hosts: [] });
   });
   await waitFor(() => expect(row.childElementCount).toBe(1));
   expect(slot.getByTestId("sc-select-toggle").parentElement).toBe(row);
@@ -957,12 +963,14 @@ test("the queue says nothing needs the reader only once every source has answere
     hostChanges: () => host.promise,
   });
   const queue = within(await slot.findByTestId("sc-review-queue"));
-  expect(await queue.findByText("Still reading changes…")).toBeTruthy();
+  // One line shimmers where the sentence will stand; the rows already read are listed.
+  await waitFor(() => expect(queue.getByLabelText("Loading changes").childElementCount).toBe(1));
+  expect(queue.queryByText("Nothing needs you")).toBeNull();
   await act(async () => {
     host.resolve({ "host-a": hostRead([]), "host-b": hostRead([]) });
   });
   expect(await queue.findByText("Nothing needs you")).toBeTruthy();
-  expect(queue.queryByText("Still reading changes…")).toBeNull();
+  expect(queue.queryByLabelText("Loading changes")).toBeNull();
 });
 
 test("with one source failed and another still being read, the queue keeps its skeleton", async () => {

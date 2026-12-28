@@ -347,6 +347,9 @@ function createAccountProbes(deps: ForgeSitesDeps) {
   const hosts = new Map<string, Probe>();
   let serverInflight: Promise<Probe> | null = null;
   const hostInflight = new Map<string, Promise<Probe>>();
+  /** The sites asked at least once, whatever came of it; null for the server. */
+  const asked = new Set<string | null>();
+  const askedOnce = (site: string | null) => Effect.ensuring(Effect.sync(() => asked.add(site)));
 
   const fresh = (probe: Probe | null | undefined): probe is Probe =>
     !!probe && deps.now() - probe.at < probe.ttlMs;
@@ -430,7 +433,7 @@ function createAccountProbes(deps: ForgeSitesDeps) {
 
   const serverProbe = Effect.suspend(() =>
     fresh(server) ? Effect.succeed(server) : joinPromise(probeServer()),
-  );
+  ).pipe(askedOnce(null));
 
   const hostProbe = (hostId: string) =>
     Effect.gen(function* () {
@@ -438,7 +441,7 @@ function createAccountProbes(deps: ForgeSitesDeps) {
       // Asked anew before a call to the host, so one that just came back is not passed over.
       if (!(yield* deps.connected(hostId, { fresh: !fresh(known) }))) return AWAY;
       return fresh(known) ? known : yield* joinPromise(probeHost(hostId));
-    });
+    }).pipe(askedOnce(hostId));
 
   const serverSource: Effect.Effect<ProbeSource> = serverProbe.pipe(
     Effect.map((probe) => ({
@@ -506,31 +509,24 @@ function createAccountProbes(deps: ForgeSitesDeps) {
       return found.some((probe) => probe.accounts.length > 0);
     });
 
-  const signature = (list: readonly Access[]) =>
-    list
-      .map((each) => `${each.hostId ?? ""}:${each.account.login}:${each.account.active}`)
-      .join(",");
+  /** Whether the server or a host has never been asked, so `cachedAccounts` may be missing some. */
+  const accountsPending = (placements: readonly Placement[]): boolean =>
+    !asked.has(null) || placements.some((each) => !asked.has(each.hostId));
 
-  /** Refresh stale server and host probes in the background; true when the known accounts changed. */
-  const probeSites = (placements: readonly Placement[]) =>
-    Effect.gen(function* () {
-      const before = signature(cachedAccounts(placements));
+  /** Refresh stale server and host probes in the background; `answered` runs after each one. */
+  const probeSites = (placements: readonly Placement[], answered: Effect.Effect<void>) =>
+    Effect.suspend(() => {
       const staleHosts = uniqueHosts(placements).filter((each) => !fresh(hosts.get(each.hostId)));
-      const needServer = !fresh(server);
-      if (!needServer && staleHosts.length === 0) return false;
-      yield* Effect.all(
+      return Effect.all(
         [
-          needServer ? serverProbe : Effect.void,
-          staleHosts.length > 0
-            ? Effect.forEach(staleHosts, (each) => hostProbe(each.hostId), {
-                concurrency: 3,
-                discard: true,
-              })
-            : Effect.void,
+          fresh(server) ? Effect.void : Effect.andThen(serverProbe, answered),
+          Effect.forEach(staleHosts, (each) => Effect.andThen(hostProbe(each.hostId), answered), {
+            concurrency: 3,
+            discard: true,
+          }),
         ],
         { concurrency: "unbounded", discard: true },
       );
-      return signature(cachedAccounts(placements)) !== before;
     });
 
   return {
@@ -542,6 +538,7 @@ function createAccountProbes(deps: ForgeSitesDeps) {
     knownAccounts,
     probeHosts,
     probeSites,
+    accountsPending,
     /** Whether the host answered its account probe cleanly lately; an unreachable one has not. */
     answered: (hostId: string) => {
       const known = hosts.get(hostId);
@@ -549,9 +546,9 @@ function createAccountProbes(deps: ForgeSitesDeps) {
     },
     /** Forget every probe, as an explicit retry does. */
     reset() {
-      server = null;
       serverInflight = null;
-      // Known until asked again: a host that is away keeps its accounts listed.
+      // Known until asked again: the page keeps listing them, a host's too while it is away.
+      if (server) server.ttlMs = 0;
       for (const probe of hosts.values()) probe.ttlMs = 0;
       hostInflight.clear();
     },
@@ -692,6 +689,7 @@ export function createForgeSites(deps: ForgeSitesDeps) {
     knownAccounts,
     probeHosts,
     probeSites,
+    accountsPending,
   } = probes;
 
   /** The account that read the repository: every write on it runs as that one, never another. */
@@ -1077,6 +1075,7 @@ export function createForgeSites(deps: ForgeSitesDeps) {
       knownAccounts(placements).pipe(Effect.map((accesses) => accesses.map(toSiteAccount))),
     probeHosts,
     probeSites,
+    accountsPending,
     inbox,
     repoRead,
     imageRead,

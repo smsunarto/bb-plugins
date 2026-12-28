@@ -1,0 +1,395 @@
+// @vitest-environment jsdom
+/** What the review page and the page list show before their reads have answered, and after one failed. */
+import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/react";
+import { failedRead, mountUnanswered } from "@bb-plugins/testing/unanswered";
+import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
+import { afterEach, beforeEach, expect, test } from "vitest";
+import {
+  deferred,
+  makeChangeDetail,
+  makeChangeReview,
+  makeChangeRow,
+  makeHostRows,
+  makeKey,
+  makeSourceRows,
+  mapKeys,
+} from "../../../test/builders.ts";
+import {
+  PageWithDetails,
+  renderSourceControl,
+  resetReviewStores,
+  type SourceControlHandlers as Handlers,
+} from "../../../test/review-harness.ts";
+import { sourceControlContract } from "../../contract/rpc.ts";
+import { changeTag, PAGE_SOURCES_TAG } from "../../core/ids.ts";
+import { reviewPath, type PageSources, type ReviewTab } from "../../core/review.ts";
+import type { StackSummary } from "../../core/stack-summary.ts";
+import { ReviewPanel, ReviewSidebar } from "../review-entry.tsx";
+
+const KEY = makeKey("scott/route-gh");
+const SOURCES: PageSources = {
+  hosts: [],
+  accounts: [{ login: "smsunarto", active: true }],
+  accountsPending: false,
+};
+const FAILED = { kind: "failed" as const, site: "GitHub", detail: "HTTP 502" };
+
+const listed = makeChangeRow({ key: KEY, branch: "scott/route-gh", number: 482, state: "open" });
+/** A pull request an inbox lists and nothing has read, as the server answers for it. */
+const unread = (overrides: Parameters<typeof makeChangeDetail>[0] = {}) =>
+  makeChangeDetail({
+    row: listed,
+    head: null,
+    files: null,
+    additions: null,
+    deletions: null,
+    revision: null,
+    forge: { state: "unread" },
+    ...overrides,
+  });
+
+function PageList() {
+  return (
+    <>
+      <ReviewSidebar subPath="" />
+      <ReviewPanel subPath="" />
+    </>
+  );
+}
+
+const slotOptions = (rpc: Partial<Handlers>, until: string) => ({
+  experimental_rpcContract: sourceControlContract,
+  pluginId: "source-control",
+  rpc,
+  until,
+});
+
+beforeEach(resetReviewStores);
+afterEach(cleanup);
+
+test("the page list claims nothing while a restarted server still asks who is signed in", async () => {
+  const pageSources = () => ({ hosts: [], accounts: [], accountsPending: true });
+  const slot = await mountUnanswered(
+    renderSlot,
+    { component: PageList },
+    {},
+    slotOptions({ pageSources }, "[data-testid=sc-filter-all] .animate-pulse"),
+  );
+  for (const id of ["sc-changes-nav", "sc-review-queue"])
+    expect(slot.getByTestId(id).querySelector("[aria-busy=true] .animate-pulse")).not.toBeNull();
+});
+
+test.each(["overview", "files", "commits", "conversation"] as const)(
+  "the review page's %s and its details claim nothing before GitHub has answered",
+  async (tab) => {
+    const slot = await mountUnanswered(
+      renderSlot,
+      { component: PageWithDetails },
+      { subPath: reviewPath({ key: KEY, tab }) },
+      slotOptions(
+        {
+          changeDetail: ({ keys }) => mapKeys(keys, unread()),
+          checksForChange: ({ keys }) => mapKeys(keys, { read: null, problem: null }),
+          reviewForChange: ({ keys }) =>
+            mapKeys(keys, makeChangeReview({ forge: { at: null, problem: null } })),
+        },
+        "[data-testid=sc-review-title]",
+      ),
+    );
+    expect(slot.container.textContent).not.toMatch(/once b|once it|once the/);
+    expect(slot.getByLabelText("Reading checks")).toBeTruthy();
+    expect(slot.getByLabelText("Reading the review")).toBeTruthy();
+    // The page is still opening its first connection: nothing was lost, so no strip pushes it down.
+    expect(slot.queryByTestId("sc-review-connection")).toBeNull();
+  },
+);
+
+const review = (rpc: Partial<Handlers>, tab: ReviewTab = "overview") =>
+  renderSourceControl(
+    PageWithDetails,
+    { subPath: reviewPath({ key: KEY, tab }) },
+    {
+      changeFiles: () => ({ ok: true as const, files: [], more: false }),
+      checksForChange: ({ keys }) => mapKeys(keys, { read: null, problem: null }),
+      reviewForChange: ({ keys }) => mapKeys(keys, makeChangeReview()),
+      ...rpc,
+    },
+  );
+
+test("a branch whose pull request is unread shimmers; one with none says so", async () => {
+  const local = makeChangeRow({ key: KEY, branch: "scott/route-gh", number: null, state: "local" });
+  let forge: ReturnType<typeof unread>["forge"] = { state: "unread" };
+  const slot = review(
+    { changeDetail: ({ keys }) => mapKeys(keys, unread({ row: local, forge })) },
+    "conversation",
+  );
+  expect(await slot.findByTestId("sc-conversation-loading")).toBeTruthy();
+  expect(slot.queryByText(/has a pull request|no pull request/)).toBeNull();
+  forge = { state: "read", at: 1 };
+  await slot.experimental_invalidateRpc([changeTag(KEY)]);
+  expect(await slot.findByText(/This change has no pull request yet/)).toBeTruthy();
+  expect(slot.getByText("Checks run once the branch has a pull request.")).toBeTruthy();
+  expect(slot.getByText("No comments yet.")).toBeTruthy();
+});
+
+test.each([
+  { tab: "conversation" as const, loading: "Reading the conversation", button: "Try again" },
+  { tab: "files" as const, loading: "Loading files…", button: "Try again" },
+  { tab: "overview" as const, loading: "Loading files…", button: "Try again" },
+])(
+  "when GitHub never answered, $tab says why; Try again shimmers until it answers",
+  async ({ tab, loading, button }) => {
+    const failed = { read: null, problem: FAILED };
+    let detail = unread({ problem: FAILED, forge: { state: "failed", at: null, problem: FAILED } });
+    const again = deferred<{ ok: true }>();
+    const slot = review(
+      {
+        changeDetail: ({ keys }) => mapKeys(keys, detail),
+        checksForChange: ({ keys }) => mapKeys(keys, failed),
+        reviewForChange: ({ keys }) =>
+          mapKeys(keys, makeChangeReview({ forge: { at: null, problem: FAILED } })),
+        refreshChange: () => again.promise,
+        changeConversation: () => ({
+          ok: true as const,
+          readAt: 1,
+          stale: null,
+          description: null,
+          items: [],
+        }),
+      },
+      tab,
+    );
+    const page = within(await slot.findByTestId("sc-review-page"));
+    fireEvent.click(await page.findByRole("button", { name: button }));
+    expect(await page.findByLabelText(loading)).toBeTruthy();
+    expect(page.queryByRole("button", { name: button })).toBeNull();
+    detail = makeChangeDetail({ row: listed });
+    await act(async () => again.resolve({ ok: true }));
+    await waitFor(() => expect(page.queryByLabelText(loading)).toBeNull());
+    expect(page.queryByRole("button", { name: button })).toBeNull();
+  },
+);
+
+test("the details' Retry reads the pull request again, and never calls unread comments the last ones", async () => {
+  const asked: unknown[] = [];
+  const again = deferred<{ ok: true }>();
+  const slot = review({
+    changeDetail: ({ keys }) =>
+      mapKeys(keys, unread({ forge: { state: "failed", at: null, problem: FAILED } })),
+    checksForChange: ({ keys }) => mapKeys(keys, { read: null, problem: FAILED }),
+    reviewForChange: ({ keys }) =>
+      mapKeys(keys, makeChangeReview({ forge: { at: null, problem: FAILED } })),
+    refreshChange: (input) => {
+      asked.push(input);
+      return again.promise;
+    },
+  });
+  const rail = within(await slot.findByTestId("sc-rail-review"));
+  expect(await rail.findByText(/Couldn't read the review/)).toBeTruthy();
+  expect(rail.queryByText(/last GitHub comments|No comments yet/)).toBeNull();
+  fireEvent.click(slot.getByRole("button", { name: "Retry checks" }));
+  expect(await slot.findByLabelText("Reading checks")).toBeTruthy();
+  expect(await rail.findByLabelText("Reading the review")).toBeTruthy();
+  expect(asked).toEqual([{ key: KEY }]);
+  // It failed again: both say so, and nothing shimmers on.
+  await act(async () => again.resolve({ ok: true }));
+  expect(await slot.findByRole("button", { name: "Retry checks" })).toBeTruthy();
+  expect(rail.queryByLabelText("Reading the review")).toBeNull();
+});
+
+test("no comments is not said while SlopCop has not answered", async () => {
+  const answer = deferred<unknown>();
+  const slot = review({
+    changeDetail: ({ keys }) => mapKeys(keys, makeChangeDetail({ row: listed })),
+    // SlopCop's own read: the harness answers every plugin's by its name.
+    ...({ pullRequestReview: () => answer.promise } as Partial<Handlers>),
+  });
+  const rail = within(await slot.findByTestId("sc-rail-review"));
+  expect(await rail.findByLabelText("Reading the review")).toBeTruthy();
+  expect(rail.queryByText("No comments yet.")).toBeNull();
+  await act(async () =>
+    answer.resolve({
+      state: "none",
+      finishedAt: null,
+      findings: 0,
+      canRunAgain: false,
+      reason: null,
+    }),
+  );
+  expect(await rail.findByText("No comments yet.")).toBeTruthy();
+});
+
+test("a failed refresh of a pull request already read keeps what is on screen", async () => {
+  const problem = FAILED;
+  const slot = review(
+    {
+      changeDetail: ({ keys }) =>
+        mapKeys(
+          keys,
+          makeChangeDetail({ row: listed, problem, forge: { state: "failed", at: 1, problem } }),
+        ),
+      reviewForChange: ({ keys }) => mapKeys(keys, makeChangeReview({ forge: { at: 1, problem } })),
+      changeConversation: () => ({
+        ok: true as const,
+        readAt: 1,
+        stale: null,
+        description: null,
+        items: [],
+      }),
+    },
+    "conversation",
+  );
+  expect(await slot.findByText("No activity yet.")).toBeTruthy();
+  expect(await slot.findByText(/These are the last GitHub comments bb read/)).toBeTruthy();
+});
+
+test("a conversation GitHub refused is shown as being read while Try again runs", async () => {
+  const { promise, resolve } = deferred<Awaited<ReturnType<Handlers["changeConversation"]>>>();
+  let answer: Handlers["changeConversation"] = () => ({ ok: false as const, problem: FAILED });
+  const slot = review(
+    {
+      changeDetail: ({ keys }) => mapKeys(keys, makeChangeDetail({ row: listed })),
+      changeConversation: (...input) => answer(...input),
+    },
+    "conversation",
+  );
+  const button = await slot.findByRole("button", { name: "Try again" });
+  answer = () => promise;
+  fireEvent.click(button);
+  expect(await slot.findByTestId("sc-conversation-loading")).toBeTruthy();
+  await act(async () =>
+    resolve({ ok: true, readAt: 1, stale: null, description: null, items: [] }),
+  );
+  expect(await slot.findByText("No activity yet.")).toBeTruthy();
+});
+
+test("a refresh of the change that failed keeps it, and its Retry says it is trying", async () => {
+  const answered = mapKeys([KEY], makeChangeDetail({ row: listed }));
+  let answer: () => typeof answered | Promise<typeof answered> = () => answered;
+  const slot = review({ changeDetail: () => answer() });
+  await slot.findByTestId("sc-review-title");
+  answer = () => Promise.reject(new Error("bb is away"));
+  await slot.experimental_invalidateRpc([changeTag(KEY)]);
+  const strip = within(await slot.findByTestId("sc-review-connection", {}, { timeout: 5_000 }));
+  expect(strip.getByText("Couldn’t refresh this change.")).toBeTruthy();
+  const held = deferred<typeof answered>();
+  answer = () => held.promise;
+  fireEvent.click(strip.getByRole("button", { name: "Retry" }));
+  expect(await strip.findByRole("button", { name: "Retrying…" })).toBeTruthy();
+  expect(slot.getByTestId("sc-review-title")).toBeTruthy();
+  await act(async () => held.resolve(answered));
+  await waitFor(() => expect(slot.queryByTestId("sc-review-connection")).toBeNull());
+});
+
+const stackOf = (unanswered: "unread" | "failed" | null = null) =>
+  (["scott/top", "scott/route-gh"] as const).map((branch) => ({
+    key: makeKey(branch),
+    branch,
+    number: null,
+    state: "local" as const,
+    commits: 2,
+    current: branch === "scott/route-gh",
+    unanswered: branch === "scott/top" ? unanswered : null,
+  }));
+
+test.each([
+  { unanswered: "unread" as const, badge: null },
+  { unanswered: "failed" as const, badge: "Not read" },
+  { unanswered: null, badge: "No PR" },
+])("a stack's branch reads $badge when its pull request is $unanswered", async (given) => {
+  const slot = review({
+    changeDetail: ({ keys }) =>
+      mapKeys(keys, makeChangeDetail({ row: listed, stack: stackOf(given.unanswered) })),
+    stackSummary: () => null,
+  });
+  const row = (await slot.findAllByTestId("sc-rail-stack-row"))[0]!;
+  const badge = row.querySelector("[data-slot=badge]");
+  expect(badge?.textContent ?? null).toBe(given.badge);
+  expect(row.querySelector(".animate-pulse") !== null).toBe(given.badge === null);
+});
+
+test("a stack's sizes shimmer until the summary answers, and stop when it fails", async () => {
+  const summary = deferred<StackSummary | null>();
+  const slot = review({
+    changeDetail: ({ keys }) => mapKeys(keys, makeChangeDetail({ row: listed, stack: stackOf() })),
+    stackSummary: () => summary.promise,
+  });
+  const rows = () => slot.getAllByTestId("sc-rail-stack-row");
+  await slot.findAllByTestId("sc-rail-stack-row");
+  expect(rows().map((row) => row.querySelectorAll(".animate-pulse").length)).toEqual([1, 1]);
+  await act(async () => summary.reject(new Error("gone")));
+  await waitFor(() =>
+    expect(rows().map((row) => row.querySelectorAll(".animate-pulse").length)).toEqual([0, 0]),
+  );
+});
+
+const list = (rpc: Partial<Handlers>) =>
+  renderSourceControl(
+    PageList,
+    {},
+    {
+      pageSources: () => SOURCES,
+      inbox: ({ keys }) => mapKeys(keys, makeSourceRows([])),
+      hostChanges: ({ keys }) => mapKeys(keys, makeHostRows([])),
+      ...rpc,
+    },
+  );
+
+test("a failed first read of the sources says so with no counts; Retry goes back to the shimmer", async () => {
+  const { read, retry } = failedRead();
+  const slot = list({ pageSources: read });
+  expect(await slot.findByText("Couldn’t load sources", {}, { timeout: 5_000 })).toBeTruthy();
+  expect(slot.getByTestId("sc-filter-all").textContent?.trim()).toBe("All");
+  expect(slot.container.querySelector(".animate-pulse")).toBeNull();
+  await retry(slot.container);
+  expect(slot.getByTestId("sc-changes-nav").querySelector("[aria-busy=true]")).not.toBeNull();
+});
+
+test("Retry after the sources could not refresh says it is trying, in the list and the queue", async () => {
+  let answer: () => PageSources | Promise<PageSources> = () => SOURCES;
+  const slot = list({ pageSources: () => answer() });
+  await waitFor(() => expect(slot.getByTestId("sc-filter-all").textContent).toBe("All 0"));
+  answer = () => Promise.reject(new Error("bb is away"));
+  await slot.experimental_invalidateRpc([PAGE_SOURCES_TAG]);
+  await slot.findByText("Sources couldn’t refresh", {}, { timeout: 5_000 });
+  const held = deferred<PageSources>();
+  answer = () => held.promise;
+  fireEvent.click(slot.getAllByRole("button", { name: "Retry" })[0]!);
+  await waitFor(() => expect(slot.getAllByRole("button", { name: "Retrying…" })).toHaveLength(2));
+  await act(async () => held.resolve(SOURCES));
+  await waitFor(() => expect(slot.queryByText("Sources couldn’t refresh")).toBeNull());
+});
+
+test("rows and counts on screen stay while a restarted server asks again who is signed in", async () => {
+  let sources = SOURCES;
+  const slot = list({
+    pageSources: () => sources,
+    inbox: ({ keys }) => mapKeys(keys, makeSourceRows([listed])),
+  });
+  await waitFor(() => expect(slot.getByTestId("sc-filter-all").textContent).toBe("All 1"));
+  sources = { hosts: [], accounts: [], accountsPending: true };
+  await slot.experimental_invalidateRpc([PAGE_SOURCES_TAG]);
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 50)));
+  expect(slot.getAllByTestId("sc-nav-row")).toHaveLength(1);
+  expect(slot.getByTestId("sc-filter-all").textContent).toBe("All 1");
+  // The check ended, and nobody is signed in any more.
+  sources = { hosts: [], accounts: [], accountsPending: false };
+  await slot.experimental_invalidateRpc([PAGE_SOURCES_TAG]);
+  await waitFor(() => expect(slot.queryByTestId("sc-nav-row")).toBeNull());
+});
+
+test("a source being read for the first time shimmers in the list's footer, the counts and the queue's end", async () => {
+  const slot = list({
+    pageSources: () => ({ ...SOURCES, hosts: [{ hostId: "mac", name: "studio-mac" }] }),
+    inbox: ({ keys }) => mapKeys(keys, makeSourceRows([{ ...listed, asked: true, mine: false }])),
+    hostChanges: ({ keys }) => mapKeys(keys, { read: null, problem: null, checkouts: [] }),
+  });
+  const line = await slot.findByTestId("sc-source-pending");
+  expect(line.querySelector(".bg-warning")).toBeNull();
+  expect(line.querySelector(".animate-pulse")).not.toBeNull();
+  expect(slot.getByTestId("sc-filter-all").textContent?.trim()).toBe("All");
+  const queue = slot.getByTestId("sc-review-queue");
+  expect(queue.textContent).toContain("Needs your review");
+  // The last thing in the queue, so nothing below it moves when it goes.
+  expect(queue.lastElementChild?.getAttribute("aria-label")).toBe("Loading changes");
+});

@@ -146,18 +146,34 @@ export function createReviewSources(deps: {
       return { entries, gone, problem: null, pausedUntil };
     });
 
-  /** Ask which accounts are signed in where it was not asked lately, and tell the page when that moved. */
+  const accountsNow = () => {
+    const checkouts = store.checkouts();
+    return {
+      accounts: deps.sites
+        .cachedAccounts(checkouts)
+        .map(({ login, active }) => ({ login, active })),
+      accountsPending: deps.sites.accountsPending(checkouts),
+    };
+  };
+  /** The accounts as the page was last told, so it hears of a move whoever's read found it, and only then. */
+  let told: string | null = null;
+  const tellAccounts = () => {
+    const now = JSON.stringify(accountsNow());
+    if (told !== null && told !== now) deps.invalidate([PAGE_SOURCES_TAG]);
+    told = now;
+  };
+
+  /** Ask which accounts are signed in where it was not asked lately, telling the page as each answers. */
   const probe = Effect.suspend(() =>
     deps.share(
       "probe-hosts",
-      deps.sites.probeSites(store.checkouts()).pipe(
-        Effect.tap((changed) =>
-          Effect.sync(() => {
-            if (changed) deps.invalidate([PAGE_SOURCES_TAG]);
-          }),
-        ),
-        Effect.asVoid,
-      ),
+      Effect.gen(function* () {
+        const tell = Effect.sync(tellAccounts);
+        // Again for a machine whose first checkout came meanwhile: its accounts are awaited too.
+        do yield* deps.sites.probeSites(store.checkouts(), tell);
+        while (deps.sites.accountsPending(store.checkouts()));
+        yield* tell;
+      }),
     ),
   );
 
@@ -262,14 +278,15 @@ export function createReviewSources(deps: {
     pageSources: () =>
       Effect.gen(function* () {
         const checkouts = store.checkouts();
-        const accounts = deps.sites.cachedAccounts(checkouts);
+        tellAccounts();
+        const signedIn = accountsNow();
         yield* Effect.forkDetach(probe);
         yield* Effect.forkDetach(pruneWhenDue);
         const names = new Map<string, string>();
         for (const each of listed(store, checkouts)) names.set(each.hostId, each.hostName);
         return {
           hosts: [...names].map(([hostId, name]) => ({ hostId, name })),
-          accounts: accounts.map(({ login, active }) => ({ login, active })),
+          ...signedIn,
         } satisfies PageSources;
       }),
     inbox(keys: readonly string[]): Record<string, SourceRows> {
@@ -313,7 +330,7 @@ export function createReviewSources(deps: {
       Effect.suspend(() => {
         deps.local.invalidateHost?.(hostId);
         return Effect.forEach(
-          checkoutsOn(store, hostId).filter(
+          listed(store, checkoutsOn(store, hostId)).filter(
             (each) => store.local(each.hostId, each.path).problem !== null,
           ),
           (each) =>

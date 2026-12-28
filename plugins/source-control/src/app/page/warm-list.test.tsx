@@ -54,6 +54,7 @@ test("a page opened after its rows moved draws the new ones in its first frame, 
       pageSources: () => ({
         hosts: [{ hostId: "host-a", name: "studio-mac" }],
         accounts: [{ login: "mira", active: true }],
+        accountsPending: false,
       }),
       inbox: ({ keys }) => (reads("inbox"), mapKeys(keys, makeSourceRows(inbox))),
       hostChanges: ({ keys }) => (reads("hostChanges"), mapKeys(keys, makeHostRows(local))),
@@ -91,7 +92,11 @@ test("an opened list draws rows already read in its first pass, with none thrown
     {
       // Held, as its answer would draw the list again.
       reviewPageOpen: () => new Promise(() => {}),
-      pageSources: () => ({ hosts: [], accounts: [{ login: "mira", active: true }] }),
+      pageSources: () => ({
+        hosts: [],
+        accounts: [{ login: "mira", active: true }],
+        accountsPending: false,
+      }),
       inbox,
     },
   );
@@ -116,6 +121,7 @@ test("a page the browser has just loaded draws every source's stored rows at onc
       pageSources: () => ({
         hosts: [{ hostId: "host-a", name: "studio-mac" }],
         accounts: [{ login: "mira", active: true }],
+        accountsPending: false,
       }),
       inbox: ({ keys }) => (reads(), mapKeys(keys, makeSourceRows([row("a", "First ask")]))),
       hostChanges: async ({ keys }) => {

@@ -97,6 +97,8 @@ export function createKeepFresh(deps: {
   readInbox: (login: string, offline: string | null) => Effect.Effect<InboxOutcome, unknown>;
   /** Read the checkout under the shared permits, unless it is slow and backing off. */
   readCheckout: (placement: Placement) => Effect.Effect<unknown, unknown>;
+  /** When this lifetime last read the checkout, whatever it found: one with no branch stores no read. */
+  readAt: (placement: Placement) => number | null;
   /** Place a thread bb has not placed yet. */
   place: (threadId: string) => Effect.Effect<unknown, unknown>;
 }) {
@@ -202,23 +204,29 @@ export function createKeepFresh(deps: {
   /** When each checkout was last tried here, by `checkoutId`. */
   const tried = new Map<string, number>();
   /** The checkout's next read counts from its last read by anyone, or its last try here. */
-  const checkoutDue = (placement: Placement) =>
-    dueAt({
+  const checkoutDue = (placement: Placement) => {
+    const { read, problem } = store.local(placement.hostId, placement.path);
+    // One with no branch keeps no read, so its answer counts by when it came. A read that failed,
+    // as on a sleeping host, was no answer: the checkout stays due.
+    const at = read?.at ?? (problem ? null : deps.readAt(placement));
+    return dueAt({
       at: Math.max(
         tried.get(checkoutId(placement)) ?? Number.NEGATIVE_INFINITY,
-        store.local(placement.hostId, placement.path).read?.at ?? Number.NEGATIVE_INFINITY,
+        at ?? Number.NEGATIVE_INFINITY,
       ),
       idle: CHECKOUT_IDLE_MS,
       open: CHECKOUT_OPEN_MS,
       notBefore: 0,
     });
+  };
   const readCheckout = (placement: Placement) =>
     Effect.suspend(() => {
       tried.set(checkoutId(placement), now());
       return logged(`Reading ${placement.path}`, deps.readCheckout(placement));
     });
-  const hostLoop = (hostId: string) =>
-    loop<Placement>({
+  const hostLoop = (hostId: string) => {
+    let away = false;
+    return loop<Placement>({
       sources: () =>
         store
           .checkouts()
@@ -226,11 +234,19 @@ export function createKeepFresh(deps: {
       read: (placement) =>
         Effect.gen(function* () {
           // Left due, so a host that comes back is read as soon as it is seen.
-          if (yield* deps.connected(hostId)) yield* readCheckout(placement);
-          else yield* Effect.sleep(OFFLINE_MS);
+          if (yield* deps.connected(hostId)) {
+            // Back: who is signed in there is asked now, not when the next look is due.
+            if (away) probedAt = Number.NEGATIVE_INFINITY;
+            away = false;
+            yield* readCheckout(placement);
+          } else {
+            away = true;
+            yield* Effect.sleep(OFFLINE_MS);
+          }
         }),
       gapMs: () => (openedAt === null ? CHECKOUT_GAP_MS : 0),
     });
+  };
 
   /** Keeps one loop per host with a checkout. */
   const hostLoops = Effect.scoped(
