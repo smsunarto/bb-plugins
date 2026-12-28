@@ -75,20 +75,25 @@ export type SkillFileBuffer = {
   bytes: Buffer;
 };
 
+export type TrashKind = "doc" | "skill" | "rule";
+
 export type TrashMeta = {
-  kind: "doc" | "skill";
+  kind: TrashKind;
   key: string;
   name: string;
   at: number;
+  /** Why bb deleted it, when nobody asked for it. */
+  reason?: string;
   fileName: string;
 };
 
 export type TrashPayload =
   | {
-      kind: "doc";
+      kind: "doc" | "rule";
       key: string;
       name: string;
       at: number;
+      reason?: string;
       rawBase64: string;
     }
   | {
@@ -121,10 +126,16 @@ export class ShaCache<T> {
   }
 }
 
+/** A rule file nothing can follow, and why. */
+export interface UnreadableRule {
+  path: string;
+  error: string;
+}
+
 export type SourceLoadCaches = {
   statCache: WalkStatCache;
   docCache: ShaCache<LoadedDoc | null>;
-  ruleCache: ShaCache<LoadedRuleEntry | null>;
+  ruleCache: ShaCache<LoadedRuleEntry | UnreadableRule>;
   skillFileMetaCache: ShaCache<SkillFileMeta>;
   skillHeaderCache: ShaCache<SkillHeader>;
 };
@@ -139,7 +150,10 @@ export function createSourceLoadCaches(): SourceLoadCaches {
   };
 }
 
-export function trashFileName(kind: "skill" | "doc", key: string): string {
+const isTrashKind = (kind: unknown): kind is TrashKind =>
+  kind === "doc" || kind === "skill" || kind === "rule";
+
+export function trashFileName(kind: TrashKind, key: string): string {
   return `${kind}--${encodeURIComponent(key)}.json`;
 }
 
@@ -194,7 +208,7 @@ export class TrashStore {
       ) as Partial<TrashPayload>;
       if (
         parsed &&
-        (parsed.kind === "doc" || parsed.kind === "skill") &&
+        isTrashKind(parsed.kind) &&
         typeof parsed.key === "string" &&
         typeof parsed.name === "string" &&
         typeof parsed.at === "number"
@@ -204,6 +218,9 @@ export class TrashStore {
           key: parsed.key,
           name: parsed.name,
           at: parsed.at,
+          ...("reason" in parsed && typeof parsed.reason === "string"
+            ? { reason: parsed.reason }
+            : {}),
           fileName: entry,
         };
       }
@@ -218,7 +235,7 @@ export class TrashStore {
       const parsed = JSON.parse(
         await readFile(join(this.trashDir, entry.fileName), "utf8"),
       ) as TrashPayload;
-      if (parsed && (parsed.kind === "doc" || parsed.kind === "skill") && parsed.key) return parsed;
+      if (parsed && isTrashKind(parsed.kind) && parsed.key) return parsed;
     } catch {
       // Corrupt or removed trash file.
     }
@@ -234,7 +251,7 @@ export class TrashStore {
     this.dirty = true;
   }
 
-  async remove(kind: "skill" | "doc", key: string): Promise<void> {
+  async remove(kind: TrashKind, key: string): Promise<void> {
     await unlink(join(this.trashDir, trashFileName(kind, key))).catch(() => undefined);
     this.dirty = true;
   }
@@ -329,11 +346,19 @@ export async function loadRules(
   sourceDir: string,
   rulePaths: readonly string[],
   manifest: SyncManifest,
-  cache: ShaCache<LoadedRuleEntry | null>,
+  cache: ShaCache<LoadedRuleEntry | UnreadableRule>,
   log: SourceLogger,
-): Promise<{ rules: Rule[]; validRuleIds: Set<string> }> {
+): Promise<{ rules: Rule[]; validRuleIds: Set<string>; unreadable: UnreadableRule[] }> {
   const nextRulesWithOrder: LoadedRuleEntry[] = [];
   const nextValidRuleIds = new Set<string>();
+  const unreadable: UnreadableRule[] = [];
+  const take = (entry: LoadedRuleEntry | UnreadableRule) => {
+    if ("error" in entry) unreadable.push(entry);
+    else {
+      nextRulesWithOrder.push(entry);
+      nextValidRuleIds.add(entry.id);
+    }
+  };
   for (const relPath of rulePaths) {
     const segments = relPath.split("/");
     if (segments.length !== 2 || !segments[1]!.endsWith(".md")) continue;
@@ -341,35 +366,27 @@ export async function loadRules(
     const digest = manifest[relPath]!;
     const cached = cache.get(relPath, digest.sha256);
     if (cached.hit) {
-      if (cached.value) {
-        nextRulesWithOrder.push(cached.value);
-        nextValidRuleIds.add(id);
-      }
+      take(cached.value);
       continue;
     }
     const file = await readSyncFile(sourceDir, relPath);
     if (!file) continue;
     const text = editableText(file.bytes);
-    if (text === null) {
-      log.warn(`source: ignoring non-UTF8 rule ${relPath}`);
-      cache.set(relPath, file.sha256, null);
-      continue;
-    }
-    const parsed = parseRuleFile(id, text);
-    if ("error" in parsed) {
-      log.warn(`source: skipping invalid rule ${relPath}: ${parsed.error}`);
-      cache.set(relPath, file.sha256, null);
-      continue;
-    }
-    const entry: LoadedRuleEntry = { id, order: parsed.order, rule: parsed.rule };
+    const parsed =
+      text === null ? { error: "The file is not UTF-8 text." } : parseRuleFile(id, text);
+    if ("error" in parsed) log.warn(`source: skipping invalid rule ${relPath}: ${parsed.error}`);
+    const entry: LoadedRuleEntry | UnreadableRule =
+      "error" in parsed
+        ? { path: relPath, error: parsed.error }
+        : { id, order: parsed.order, rule: parsed.rule };
     cache.set(relPath, file.sha256, entry);
-    nextRulesWithOrder.push(entry);
-    nextValidRuleIds.add(id);
+    take(entry);
   }
   nextRulesWithOrder.sort(compareOrdered);
   return {
     rules: nextRulesWithOrder.map((r) => r.rule),
     validRuleIds: nextValidRuleIds,
+    unreadable,
   };
 }
 
@@ -529,16 +546,19 @@ export function hasCatalogChanged(
     docs: readonly LoadedDoc[];
     skills: readonly LoadedSkill[];
     conflicts: readonly string[];
+    unreadable: readonly UnreadableRule[];
   },
   next: {
     docs: readonly LoadedDoc[];
     skills: readonly LoadedSkill[];
     conflicts: readonly string[];
+    unreadable: readonly UnreadableRule[];
   },
   trashChanged: boolean,
 ): boolean {
   if (trashChanged) return true;
   if (JSON.stringify(next.conflicts) !== JSON.stringify(prev.conflicts)) return true;
+  if (JSON.stringify(next.unreadable) !== JSON.stringify(prev.unreadable)) return true;
   if (next.docs.length !== prev.docs.length) return true;
   if (
     next.docs.some(

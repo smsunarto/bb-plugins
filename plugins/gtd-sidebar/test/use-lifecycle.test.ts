@@ -300,9 +300,12 @@ describe("review activity", () => {
     assert.equal(slot.container.textContent, "other:nextAction:true,parent:nextAction:true");
   });
 
-  it("wakes a snoozed parent when a hidden review starts", async () => {
+  it("keeps a command snoozed until a hidden review starts", async () => {
     let reviews: Reviews = [];
-    const { slot, change } = await mountReviews(async () => reviews, [thread("parent")], true);
+    const parent = thread("parent");
+    parent.activity = { ...parent.activity, backgroundCommands: 1 };
+    parent.indicator = "background-command";
+    const { slot, change } = await mountReviews(async () => reviews, [parent], true);
     assert.equal(slot.container.textContent, "parent:snoozed:true");
     reviews = [review()];
     await change("thread-created");

@@ -6,6 +6,7 @@ import type { CatalogChange, ChangeResult } from "../catalog/contract.ts";
 import { checkSkillTree, pathError } from "../catalog/edit-rules.ts";
 import { MAX_DESCRIPTION_LENGTH, SKILL_NAME_PATTERN } from "../catalog/skill-rules.ts";
 import { treeSha } from "../catalog/tree.ts";
+import type { Rule } from "../shared/rules.ts";
 import {
   deleteSyncFileAndPrune,
   readSyncFile,
@@ -14,6 +15,7 @@ import {
 } from "../sync/paths.ts";
 import { serializeDocFile } from "./format.ts";
 import type {
+  TrashKind,
   LoadedDoc,
   LoadedSkill,
   LoadedSkillFile,
@@ -31,6 +33,7 @@ export type CatalogOpContext = {
   readonly tmpDir: string;
   getRevision(): number;
   getDocs(): readonly LoadedDoc[];
+  getRules(): readonly Rule[];
   getSkills(): readonly LoadedSkill[];
   getDeleted(): readonly TrashMeta[];
   enabledSkillNames(): Set<string>;
@@ -42,7 +45,7 @@ export type CatalogOpContext = {
   ): Promise<SkillFileBuffer[]>;
   readTrashPayload(entry: TrashMeta): Promise<TrashPayload | null>;
   writeTrash(payload: TrashPayload): Promise<void>;
-  removeTrash(kind: "skill" | "doc", key: string): Promise<void>;
+  removeTrash(kind: TrashKind, key: string): Promise<void>;
   commitLocal(force?: { catalog?: boolean; rules?: boolean }): Promise<void>;
 };
 
@@ -330,12 +333,12 @@ async function handleDeleteDoc(
 }
 
 async function restoreTrashPayload(ctx: CatalogOpContext, entry: TrashPayload): Promise<void> {
-  if (entry.kind === "doc") {
+  if (entry.kind !== "skill") {
     const bytes = Buffer.from(entry.rawBase64, "base64");
     await writeSyncFileAtomic(
       ctx.sourceDir,
       ctx.tmpDir,
-      `instructions/${entry.key}.md`,
+      `${entry.kind === "doc" ? "instructions" : "rules"}/${entry.key}.md`,
       bytes,
       false,
     );
@@ -372,7 +375,9 @@ async function handleRestore(
   const taken =
     change.kind === "skill"
       ? ctx.getSkills().some((s) => s.name.toLowerCase() === lowerKey)
-      : ctx.getDocs().some((d) => d.id.toLowerCase() === lowerKey);
+      : change.kind === "doc"
+        ? ctx.getDocs().some((d) => d.id.toLowerCase() === lowerKey)
+        : ctx.getRules().some((r) => r.id.toLowerCase() === lowerKey);
   if (taken) {
     return invalid(`Something named ${change.key} exists now; rename or delete it first`);
   }
@@ -380,7 +385,7 @@ async function handleRestore(
   if (!entry) return conflict("It is no longer in Recently deleted");
   await restoreTrashPayload(ctx, entry);
   await ctx.removeTrash(change.kind, change.key);
-  await ctx.commitLocal({ catalog: true });
+  await ctx.commitLocal({ catalog: true, rules: change.kind === "rule" });
   const restoredSkill =
     change.kind === "skill" ? ctx.getSkills().find((s) => s.name === change.key) : undefined;
   return {
