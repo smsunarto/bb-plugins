@@ -30,7 +30,13 @@ import {
 } from "./banner-actions.tsx";
 import { BannerButton, type Press } from "./banner-dismiss.tsx";
 import { GuidedSteps, isStepsAsk } from "./banner-steps.tsx";
-import { FOCUS_OUTLINE, LINK_REACH, PROSE, useDisclosureToggle } from "./banner-tokens.ts";
+import {
+  FOCUS_OUTLINE,
+  LINK_REACH,
+  LINK_ROOM,
+  PROSE,
+  useDisclosureToggle,
+} from "./banner-tokens.ts";
 import {
   ActionButton,
   bannerKind,
@@ -395,6 +401,7 @@ export function OpenMeta({
       className={cn(
         // Where the closed row has its task, so nothing on these two lines moves as it opens.
         "flex min-h-5 min-w-0 items-center gap-3 ps-9.5 pe-3.5 text-xs text-muted-foreground",
+        href !== null && LINK_ROOM,
       )}
     >
       {item.task === null ? null : href === null ? (

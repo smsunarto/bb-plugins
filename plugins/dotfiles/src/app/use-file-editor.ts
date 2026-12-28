@@ -23,6 +23,11 @@ export interface ReadyFileEditor {
   readonly saveError: string | null;
   /** The draft came back from an earlier visit whose save failed or never finished. */
   readonly restoredDraft: boolean;
+  /** The last read of the file failed, so what is shown may be older than the disk. */
+  readonly refreshError: string | null;
+  readonly refreshing: boolean;
+  /** Read the file again, keeping any draft. */
+  readonly refresh: () => void;
   readonly flush: () => void;
   readonly reload: () => void;
   readonly overwrite: () => void;
@@ -254,15 +259,14 @@ export function useFileEditor(hostId: string, path: RepoPath): FileEditor {
     };
   }, [hostId, path, save, updateBackup]);
 
-  if (file.isError) {
+  if (content === null) {
+    // A file read earlier stays open below, whatever happens to a later read of it.
+    if (!file.isError || file.data !== undefined) return { status: "loading" };
     return {
       status: "error",
       message: errorMessage(file.error),
       retry: () => void file.refetch(),
     };
-  }
-  if (content === null) {
-    return { status: "loading" };
   }
   return {
     status: "ready",
@@ -277,6 +281,9 @@ export function useFileEditor(hostId: string, path: RepoPath): FileEditor {
     conflict,
     saveError,
     restoredDraft,
+    refreshError: file.isError ? errorMessage(file.error) : null,
+    refreshing: file.isFetching,
+    refresh: () => void file.refetch(),
     flush() {
       void save();
     },

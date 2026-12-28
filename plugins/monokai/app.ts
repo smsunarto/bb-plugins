@@ -17,11 +17,12 @@ import { mountPluginPageMarker } from "./app/plugin-page-marker.ts";
 import { mountTerminalAppearance } from "./app/terminal-appearance.ts";
 import { mountTimelineTrace } from "./app/timeline-trace.ts";
 import { mountToastTags } from "./app/toast-tags.ts";
-import { UiFontBridge } from "./app/ui-font-bridge.ts";
+import { mountRememberedUiFont, UiFontBridge } from "./app/ui-font-bridge.ts";
 import { HomeMarker } from "./app/home-marker.ts";
 import { ThreadMarker } from "./app/thread-marker.ts";
 
 export default definePluginApp((app) => {
+  app.contentScripts.register({ id: "ui-font", mount: mountRememberedUiFont });
   app.contentScripts.register({ id: "toast-tags", mount: mountToastTags });
   app.contentScripts.register({ id: "hairline-density", mount: mountHairlineDensity });
   app.contentScripts.register({ id: "bb-dom-styles", mount: mountBbDomStyles });

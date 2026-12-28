@@ -53,6 +53,10 @@ it("asks for configuration, with today's message, when gh is signed out", async 
     const service = harness.behavior.runService("watcher");
     await service.done;
     expect(harness.inspection.needsConfigurationMessages).toEqual([NEEDS_CONFIGURATION]);
+    expect(await harness.behavior.callRpc("status", null)).toMatchObject({
+      ghLogin: null,
+      ghCheck: "done",
+    });
   } finally {
     await harness.lifecycle.dispose();
   }
@@ -99,9 +103,18 @@ it("fails the watcher, so bb restarts it, when gh cannot reach GitHub", async ()
   );
   try {
     await plugin(bb);
+    // A page open now must not read the missing account as signed out.
+    expect(await harness.behavior.callRpc("status", null)).toMatchObject({ ghCheck: "pending" });
     await expect(harness.behavior.runService("watcher").done).rejects.toThrow(
       "error connecting to api.github.com",
     );
+    expect(await harness.behavior.callRpc("status", null)).toMatchObject({
+      ghLogin: null,
+      ghCheck: "unreachable",
+    });
+    // bb restarts the failed service; the same outage is not told again.
+    await expect(harness.behavior.runService("watcher").done).rejects.toThrow();
+    expect(harness.inspection.realtimeSignals.map((sent) => sent.channel)).toEqual(["gh-checked"]);
     expect(harness.inspection.needsConfigurationMessages).toEqual([]);
   } finally {
     await harness.lifecycle.dispose();

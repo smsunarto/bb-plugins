@@ -70,18 +70,3 @@ export function setCaptainIcon(
 export function refreshIcon(deps: Pick<CommandDeps, "bb">, captainId: string): void {
   deps.bb.rpc.experimental_invalidate([iconTag(captainId), ICONS_TAG]);
 }
-
-/**
- * The `icons` read: an entry for every key, null for a thread that is not a
- * live Captain. bb's keyed read fails the whole batch when a key is missing.
- */
-export function captainIcons(
-  deps: Pick<CommandDeps, "registry" | "store">,
-  keys: readonly string[],
-): Record<string, CaptainIcon | null> {
-  const icons: Record<string, CaptainIcon | null> = {};
-  for (const key of new Set(keys)) {
-    icons[key] = deps.registry.get(key) === null ? null : deps.store.captainIcon(key);
-  }
-  return icons;
-}

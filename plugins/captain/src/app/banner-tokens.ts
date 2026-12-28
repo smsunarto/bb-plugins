@@ -12,9 +12,15 @@ export const TAP =
 export const SMALL_BOX =
   "max-md:min-h-0 max-md:min-w-0 pointer-coarse:min-h-0 pointer-coarse:min-w-0";
 
-/** The same spread for a link in a line of text, which the kit leaves out. */
+/**
+ * A 44px touch target for the link that starts an opened row's 20px facts line. The control above
+ * ends where the line starts, so the target hangs from the line's top, and a short link's grows to
+ * the left, into the row's indent. The line needs `LINK_ROOM` under it.
+ */
 export const LINK_REACH =
-  "relative max-md:after:absolute max-md:after:-inset-x-1 max-md:after:-top-2 max-md:after:-bottom-6 pointer-coarse:after:absolute pointer-coarse:after:-inset-x-1 pointer-coarse:after:-top-2 pointer-coarse:after:-bottom-6";
+  "relative h-5 max-md:after:absolute max-md:after:top-0 max-md:after:-right-1 max-md:after:h-11 max-md:after:w-[calc(100%+0.5rem)] max-md:after:min-w-11 pointer-coarse:after:absolute pointer-coarse:after:top-0 pointer-coarse:after:-right-1 pointer-coarse:after:h-11 pointer-coarse:after:w-[calc(100%+0.5rem)] pointer-coarse:after:min-w-11";
+/** With the row's own 12px gap, what is left of `LINK_REACH` under its line, clear of what follows. */
+export const LINK_ROOM = "max-md:mb-3 pointer-coarse:mb-3";
 
 /** A phone or touch screen row gets 44px height, Apple's minimum. */
 export const TOUCH_ROW = "max-md:min-h-11 pointer-coarse:min-h-11";

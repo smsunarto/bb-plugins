@@ -1237,7 +1237,8 @@ function ActivityActions({ run, expand }: { run: Run; expand: (id: string) => vo
   );
 }
 
-function Activity({ runs, ruleCount }: { runs: Run[]; ruleCount: number }) {
+/** `ruleCount` is null until the rules have loaded. */
+function Activity({ runs, ruleCount }: { runs: Run[]; ruleCount: number | null }) {
   const navigate = useBbNavigate();
   const rpc = useRpc<typeof rpcContract>();
   const [expanded, setExpanded] = useState<string | null>(null);
@@ -1294,9 +1295,12 @@ function Activity({ runs, ruleCount }: { runs: Run[]; ruleCount: number }) {
   if (runs.length === 0) {
     return (
       <p className="py-8 text-center text-xs text-muted-foreground">
-        {ruleCount === 0
-          ? "No runs yet. Create a rule on the Rules tab; its runs show up here."
-          : "No runs yet. Rules dispatch for new issues or matching pull requests."}
+        No runs yet.
+        {ruleCount === null
+          ? null
+          : ruleCount === 0
+            ? " Create a rule on the Rules tab; its runs show up here."
+            : " Rules dispatch for new issues or matching pull requests."}
       </p>
     );
   }
@@ -1347,7 +1351,11 @@ function Activity({ runs, ruleCount }: { runs: Run[]; ruleCount: number }) {
               {expanded === run.id ? (
                 <div className="mt-2 flex min-w-0 flex-col gap-4 border-l border-border pl-3">
                   {commentsLoading[run.id] && comments[run.id] === undefined ? (
-                    <output className="text-xs text-muted-foreground">Loading comments…</output>
+                    <ListSkeleton
+                      label="Loading comments…"
+                      rows={Math.min(run.commentCount, 3)}
+                      rowClassName="h-4"
+                    />
                   ) : null}
                   {commentsError[run.id] ? (
                     <LoadError
@@ -1398,13 +1406,29 @@ function GhStatusLabel({
   ghLogin,
   onRetry,
 }: {
-  statusState: "loading" | "ready" | "error";
+  statusState: "loading" | "checking" | "ready" | "error";
   statusError: string | null;
   ghLogin: string | null;
   onRetry: () => void;
 }) {
-  if (statusState === "loading") {
-    return <span className={`${ACCOUNT_LABEL} text-muted-foreground`}>Checking gh…</span>;
+  // An account read earlier stays while a later read runs or fails.
+  if (ghLogin !== null) {
+    return (
+      <span
+        className={`${ACCOUNT_LABEL} text-muted-foreground`}
+        title={statusError === null ? `gh: ${ghLogin}` : `gh: ${ghLogin}. ${statusError}`}
+      >
+        gh: {ghLogin}
+      </span>
+    );
+  }
+  if (statusState === "loading" || statusState === "checking") {
+    return (
+      <span className={ACCOUNT_LABEL}>
+        <span className="sr-only">Checking gh…</span>
+        <Skeleton aria-hidden="true" className="h-4 w-28" />
+      </span>
+    );
   }
   if (statusState === "error") {
     return (
@@ -1422,14 +1446,7 @@ function GhStatusLabel({
       </span>
     );
   }
-  if (ghLogin === null) {
-    return <span className={`${ACCOUNT_LABEL} text-warning-text`}>gh not authenticated</span>;
-  }
-  return (
-    <span className={`${ACCOUNT_LABEL} text-muted-foreground`} title={`gh: ${ghLogin}`}>
-      gh: {ghLogin}
-    </span>
-  );
+  return <span className={`${ACCOUNT_LABEL} text-warning-text`}>gh not authenticated</span>;
 }
 
 function useMountedRef() {
@@ -1449,35 +1466,24 @@ function useRulesLoader(
 ) {
   const [rules, setRules] = useState<RuleView[]>([]);
   const [loaded, setLoaded] = useState(false);
-  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const seqRef = useRef(0);
 
   const load = useCallback(async () => {
     const seq = ++seqRef.current;
+    setError(null);
     try {
       const result = await rpc.call("listRules", null);
       if (!mountedRef.current || seqRef.current !== seq) return;
       setRules(result.rules as RuleView[]);
       setLoaded(true);
-      setError(null);
     } catch (caught: unknown) {
       if (!mountedRef.current || seqRef.current !== seq) return;
       setError(errorMessage(caught, "Could not load rules."));
-    } finally {
-      if (mountedRef.current && seqRef.current === seq) {
-        setLoading(false);
-      }
     }
   }, [mountedRef, rpc]);
 
-  const retry = useCallback(() => {
-    setLoading(true);
-    setError(null);
-    void load();
-  }, [load]);
-
-  return { rules, loaded, loading, error, load, retry };
+  return { rules, loaded, error, load };
 }
 
 function useRunsLoader(
@@ -1486,7 +1492,6 @@ function useRunsLoader(
 ) {
   const [runs, setRuns] = useState<Run[]>([]);
   const [loaded, setLoaded] = useState(false);
-  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const seqRef = useRef(0);
   const inFlightRef = useRef(false);
@@ -1501,12 +1506,12 @@ function useRunsLoader(
         }
         inFlightRef.current = true;
         const seq = ++seqRef.current;
+        setError(null);
         try {
           const result = await rpc.call("listRuns", { limit: 50 });
           if (!mountedRef.current || seqRef.current !== seq) return;
           setRuns(result.runs);
           setLoaded(true);
-          setError(null);
         } catch (caught: unknown) {
           if (!mountedRef.current || seqRef.current !== seq) return;
           setError(errorMessage(caught, "Could not load runs."));
@@ -1514,13 +1519,9 @@ function useRunsLoader(
           if (seqRef.current === seq) {
             inFlightRef.current = false;
           }
-          if (mountedRef.current) {
-            if (queuedRef.current && !inFlightRef.current) {
-              queuedRef.current = false;
-              void run(true);
-            } else if (seqRef.current === seq) {
-              setLoading(false);
-            }
+          if (mountedRef.current && queuedRef.current && !inFlightRef.current) {
+            queuedRef.current = false;
+            void run(true);
           }
         }
       }
@@ -1529,13 +1530,7 @@ function useRunsLoader(
     [mountedRef, rpc],
   );
 
-  const retry = useCallback(() => {
-    setLoading(true);
-    setError(null);
-    load();
-  }, [load]);
-
-  return { runs, loaded, loading, error, load, retry };
+  return { runs, loaded, error, load };
 }
 
 function useStatusLoader(
@@ -1543,18 +1538,27 @@ function useStatusLoader(
   mountedRef: React.RefObject<boolean>,
 ) {
   const [ghLogin, setGhLogin] = useState<string | null>(null);
-  const [state, setState] = useState<"loading" | "ready" | "error">("loading");
+  // "checking" is the server's answer that its own look at `gh` is still running.
+  const [state, setState] = useState<"loading" | "checking" | "ready" | "error">("loading");
   const [error, setError] = useState<string | null>(null);
   const seqRef = useRef(0);
 
   const load = useCallback(async () => {
     const seq = ++seqRef.current;
+    setError(null);
+    setState((current) => (current === "error" ? "loading" : current));
     try {
       const result = await rpc.call("status", null);
       if (!mountedRef.current || seqRef.current !== seq) return;
-      setGhLogin(result.ghLogin);
-      setState("ready");
-      setError(null);
+      if (result.ghCheck === "done") setGhLogin(result.ghLogin);
+      if (result.ghCheck === "unreachable") setError("GitHub did not answer.");
+      setState(
+        result.ghCheck === "unreachable"
+          ? "error"
+          : result.ghCheck === "pending"
+            ? "checking"
+            : "ready",
+      );
     } catch (caught: unknown) {
       if (!mountedRef.current || seqRef.current !== seq) return;
       setState("error");
@@ -1562,19 +1566,26 @@ function useStatusLoader(
     }
   }, [mountedRef, rpc]);
 
-  const retry = useCallback(() => {
-    setState((current) => (current === "ready" ? current : "loading"));
-    setError(null);
-    void load();
-  }, [load]);
+  useRealtime(
+    "gh-checked",
+    useCallback(() => void load(), [load]),
+  );
+  const connected = useRealtimeConnectionState() === "connected";
+  const [early] = useState(!connected);
 
-  return { ghLogin, state, error, load, retry };
+  return {
+    ghLogin,
+    state,
+    error,
+    load,
+    /** The check may have ended before this page, opened while bb connected, could hear it. */
+    mayHaveMissedCheck: early && connected && state === "checking",
+  };
 }
 
 function RulesTabBody({
   rules,
   loaded,
-  loading,
   error,
   onRetry,
   onEdit,
@@ -1582,7 +1593,6 @@ function RulesTabBody({
 }: {
   rules: RuleView[];
   loaded: boolean;
-  loading: boolean;
   error: string | null;
   onRetry: () => void;
   onEdit: (rule: RuleView) => void;
@@ -1598,7 +1608,9 @@ function RulesTabBody({
           staleNote={loaded ? "Showing rules from the last successful load." : undefined}
         />
       ) : null}
-      {!loaded && loading ? <ListSkeleton label="Loading rules…" rowClassName="h-24" /> : null}
+      {!loaded && error === null ? (
+        <ListSkeleton label="Loading rules…" rowClassName="h-24" />
+      ) : null}
       {loaded ? <RulesList rules={rules} onEdit={onEdit} onToggle={onToggle} /> : null}
     </>
   );
@@ -1608,14 +1620,12 @@ function ActivityTabBody({
   runs,
   ruleCount,
   loaded,
-  loading,
   error,
   onRetry,
 }: {
   runs: Run[];
-  ruleCount: number;
+  ruleCount: number | null;
   loaded: boolean;
-  loading: boolean;
   error: string | null;
   onRetry: () => void;
 }) {
@@ -1629,18 +1639,28 @@ function ActivityTabBody({
           staleNote={loaded ? "Showing runs from the last successful load." : undefined}
         />
       ) : null}
-      {!loaded && loading ? <ListSkeleton label="Loading runs…" rowClassName="h-12" /> : null}
+      {!loaded && error === null ? (
+        <ListSkeleton label="Loading runs…" rowClassName="h-12" />
+      ) : null}
       {loaded ? <Activity runs={runs} ruleCount={ruleCount} /> : null}
     </>
   );
 }
 
 /** Placeholder rows shaped like the list that replaces them, so the page does not jump. */
-function ListSkeleton({ label, rowClassName }: { label: string; rowClassName: string }) {
+function ListSkeleton({
+  label,
+  rows = 3,
+  rowClassName,
+}: {
+  label: string;
+  rows?: number;
+  rowClassName: string;
+}) {
   return (
     <output className="flex flex-col gap-2">
       <span className="sr-only">{label}</span>
-      {[0, 1, 2].map((row) => (
+      {Array.from({ length: rows }, (_, row) => (
         <Skeleton key={row} aria-hidden="true" className={rowClassName} />
       ))}
     </output>
@@ -1702,7 +1722,7 @@ function Management({ tab }: { tab: "rules" | "activity" }) {
   const statusData = useStatusLoader(rpc, mountedRef);
   const { load: loadRules } = rulesData;
   const { load: loadRuns } = runsData;
-  const { load: loadStatus } = statusData;
+  const { load: loadStatus, mayHaveMissedCheck } = statusData;
 
   const refresh = useCallback(() => {
     void loadRules();
@@ -1715,6 +1735,9 @@ function Management({ tab }: { tab: "rules" | "activity" }) {
   }, [refresh]);
 
   useRefreshOnReconnect(refresh);
+  useEffect(() => {
+    if (mayHaveMissedCheck) void loadStatus();
+  }, [mayHaveMissedCheck, loadStatus]);
 
   const handleRunsChanged = useCallback(() => {
     loadRuns(true);
@@ -1777,7 +1800,7 @@ function Management({ tab }: { tab: "rules" | "activity" }) {
           statusState={statusData.state}
           statusError={statusData.error}
           ghLogin={statusData.ghLogin}
-          onRetry={statusData.retry}
+          onRetry={() => void loadStatus()}
         />
         {/* One stable action, even when the first read returns an empty list. */}
         <Button
@@ -1795,20 +1818,18 @@ function Management({ tab }: { tab: "rules" | "activity" }) {
             <RulesTabBody
               rules={rulesData.rules}
               loaded={rulesData.loaded}
-              loading={rulesData.loading}
               error={rulesData.error}
-              onRetry={rulesData.retry}
+              onRetry={() => void loadRules()}
               onEdit={openEditor}
               onToggle={handleToggleRule}
             />
           ) : (
             <ActivityTabBody
               runs={runsData.runs}
-              ruleCount={rulesData.rules.length}
+              ruleCount={rulesData.loaded ? rulesData.rules.length : null}
               loaded={runsData.loaded}
-              loading={runsData.loading}
               error={runsData.error}
-              onRetry={runsData.retry}
+              onRetry={() => loadRuns()}
             />
           )}
         </div>

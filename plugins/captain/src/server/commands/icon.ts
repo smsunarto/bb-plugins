@@ -23,7 +23,8 @@ const PATH_LIKE = /[/\\]|^\.|\.[A-Za-z0-9]{2,5}$/u;
  */
 export function iconCommand(deps: CommandDeps) {
   return cliCommand({
-    summary: "Set the Captain's sidebar icon to a bb icon name; --clear restores the default",
+    summary:
+      "Set the icon in the Captain's crew threads' Back to link to a bb icon name; --clear restores the default",
     positionals: [VALUE],
     options: {
       clear: { type: "boolean", description: "Go back to the default Captain icon" },

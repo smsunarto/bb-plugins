@@ -17,7 +17,7 @@ test("every CLI and RPC entry has an explicit maintenance policy", async () => {
       rpcPolicies,
       "retryObligation|adopt|newCaptain|continueCrew|reopenBrowser|routineAction|saveRoutine",
       "resolveAsk|shipReady|dismiss|finishSteps|itemImageResult",
-      "linearProblem|maintenanceStatus|answerMaintenance|setLadder|setHidden|seeNote|moveSteps|defer|setIcon|ladders|captains|hiddenCaptains|homeProjects|asks|notes|crew|crewRoster|tasks|activeTasks|drive|needsYou|crewOf|adoptOptions|icons|captainIcons|routines|routinePresets|routineRuns|shipReview|shipTaskTitle",
+      "linearProblem|maintenanceStatus|answerMaintenance|setLadder|setHidden|seeNote|moveSteps|defer|setIcon|ladders|captains|hiddenCaptains|homeProjects|asks|notes|crew|crewRoster|tasks|activeTasks|drive|needsYou|crewOf|adoptOptions|captainIcons|routines|routinePresets|routineRuns|shipReview|shipTaskTitle",
     ],
   ] as const;
   await store.guarded("freeze", async () =>
