@@ -1266,14 +1266,16 @@ test.each([
         word: banner.querySelector("[data-captain-fold]")!.textContent,
         height: banner.getBoundingClientRect().height,
         past: list.scrollHeight - list.clientHeight,
+        fill: getComputedStyle(banner.querySelector("[data-captain-fold]")!).backgroundColor,
         // The control is on the banner's first line, which does not scroll.
         less: document
           .elementFromPoint(less.x + less.width / 2, less.y + less.height / 2)
           ?.hasAttribute("data-captain-fold"),
       };
     });
-    expect(seen).toMatchObject({ word: "Less", less: true });
-    expect(seen.height).toBeLessThanOrEqual(roomOf(size));
+    expect(seen).toMatchObject({ word: "Less", less: true, fill: "rgba(0, 0, 0, 0)" });
+    // A card of 60px between the banner and the composer does not push Less under the header.
+    expect(seen.height).toBeLessThanOrEqual(size[1] - 200 - 48 - 60);
     expect(seen.past).toBeGreaterThan(0);
   }),
 );

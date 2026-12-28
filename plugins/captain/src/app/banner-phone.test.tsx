@@ -339,6 +339,31 @@ test("Ship 2 that comes up under a finger takes a tap only half a second on", as
   await waitFor(() => expect(of("shipReady")).toHaveLength(1));
 });
 
+test.each([
+  ["a phone", 390, "stays on the question"],
+  ["a phone", 390, "goes to Running"],
+  ["a desktop", 1440, "stays on the question"],
+  ["a desktop", 1440, "goes to Running"],
+])("on %s (%i) an answer that fails says so where the user is, who %s", async (_, width, does) => {
+  Object.assign(screen, { width, coarse: width < 768 });
+  const reply = deferred<never>();
+  const { of, slot } = render(
+    { asks: asks(1, 2), tasks: running(1) },
+    { resolveAsk: () => reply.promise },
+  );
+  await shows(...questions(1, 2));
+  U.toggleRow("ask:a1");
+  U.clickBtn(slot, /^Redis/u);
+  await waitFor(() => expect(of("resolveAsk")).toHaveLength(1));
+  const away = does === "goes to Running";
+  if (away) U.pickTab(slot, /^Running/u);
+  await act(async () => (reply.reject(new Error("no connection")), await U.settle(20)));
+  const said = await slot.findByText(/no connection/u);
+  // In the row that is open, or else under the list the user went to.
+  expect(said.closest("[data-captain-item]") === null).toBe(away);
+  expect(list()).toBe(away ? "Running1" : "Needs you2");
+});
+
 describe("all rows", () => {
   test("hold through a visit to another thread, for that Captain alone", async () => {
     const view = render({ asks: asks(1, 2, 3) });

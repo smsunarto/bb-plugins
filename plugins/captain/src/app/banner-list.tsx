@@ -380,6 +380,12 @@ function useFold(
   };
 }
 
+/**
+ * A phone's list also leaves room for one more card above the composer: without it, all rows push
+ * the line with Less on it under bb's header. An open row needs that room for its answers.
+ */
+const LIST_ROOM = "max-md:[--room:max(8.25rem,100cqh_-_19.25rem)]";
+
 /** The items on show: none in Running, so a list that takes its place by itself counts as moved. */
 const itemsOf = (
   tab: TabId | undefined,
@@ -499,7 +505,7 @@ export function BannerList(props: BannerListProps) {
   const focusReturnRef = useFocusReturn(root);
   const { open, auto } = useOpenRow(captainId, needs, { shown: tab === "needs", phone }, chosen);
   const items = itemsOf(tab, lists);
-  const state = useItemUi(open, setNotice);
+  const state = useItemUi(open, setNotice, holds(items, open));
   const settled = useSettled(picks, items);
   const moveFocus = useFocusMove(root);
   const dropSecondPress = useDropSecondPress();
@@ -587,7 +593,7 @@ export function BannerList(props: BannerListProps) {
       aria-label={`Captain: ${tabs.map((id) => `${counts[id]} ${TAB_LABEL[id].toLowerCase()}`).join(", ")}`}
       data-testid="captain-needs-you"
       data-captain-review={captainId}
-      className={FRAME}
+      className={cn(FRAME, openAt < 0 && LIST_ROOM)}
       {...dropSecondPress}
     >
       <Tabs
@@ -710,7 +716,8 @@ function FoldButton(props: {
     <BannerButton
       ref={buttonRef}
       action
-      tone="muted"
+      // Its word says that the list is open; the fill of an open ghost button would say it twice.
+      variant="plain"
       aria-label={`${word}, ${does}`}
       aria-expanded={!few}
       aria-controls={listId}
