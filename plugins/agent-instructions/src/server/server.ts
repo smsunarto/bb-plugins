@@ -13,6 +13,14 @@ import { catalogHandlers } from "../catalog/rpc.ts";
 import { documentContracts } from "../documents/model.ts";
 import { documentHandlers } from "../documents/server.ts";
 import { hostContract, hostSignals } from "../host-contract.ts";
+import { duplicateContracts } from "../duplicates/model.ts";
+import { duplicateHandlers } from "../duplicates/server.ts";
+import { mcpContracts } from "../mcp/contract.ts";
+import { openMcp } from "../mcp/server.ts";
+import { previewContracts } from "../preview/preview.ts";
+import { previewHandlers } from "../preview/server.ts";
+import { projectContracts } from "../projects/model.ts";
+import { projectHandlers } from "../projects/server.ts";
 import { promptContract, promptHandlers } from "../prompts/server/server.ts";
 import { openSourceStore } from "../source/store.ts";
 import { openSyncManager } from "../sync/manager.ts";
@@ -26,6 +34,9 @@ import { publishCommand, publishFindings } from "./command/publish.ts";
 import { remove } from "./command/remove.ts";
 import { syncCommand } from "./command/sync.ts";
 import type { AgentInstructionsContext } from "./lib/context.ts";
+import { openRemovedTargets } from "./lib/removed-targets.ts";
+import { changeRule, changeRuleContract } from "./rpc/change-rule.ts";
+import { models, modelsContract } from "./rpc/models.ts";
 import { rules, rulesContract } from "./rpc/rules.ts";
 import { saveRules, saveRulesContract } from "./rpc/save-rules.ts";
 import { targets, targetsContract } from "./rpc/targets.ts";
@@ -33,12 +44,18 @@ import { targets, targetsContract } from "./rpc/targets.ts";
 export const contract = defineRpcContract({
   ...documentContracts,
   ...catalogContracts,
+  ...previewContracts,
+  ...duplicateContracts,
+  ...projectContracts,
+  ...mcpContracts,
   plugins: promptContract.plugins,
   file: promptContract.file,
   save: promptContract.save,
   rules: rulesContract,
   saveRules: saveRulesContract,
+  changeRule: changeRuleContract,
   targets: targetsContract,
+  models: modelsContract,
 });
 
 /** The longest dispose waits for a running publish and the store's disk work, together. */
@@ -122,16 +139,28 @@ async function startPlugin(
 
   const prompts = promptHandlers(bb);
   const catalogRpc = catalogHandlers(ctx);
+  const documents = documentHandlers(bb);
+  const removedTargets = openRemovedTargets(bb, store);
 
   bb.rpc.register(contract, {
-    ...documentHandlers(bb),
+    ...documents,
     ...catalogRpc,
+    ...previewHandlers(bb, store, documents.readDocument),
+    ...duplicateHandlers(bb, store, documents, catalogRpc.changeCatalog),
+    ...projectHandlers(bb, documents.readDocument),
+    ...openMcp(bb),
     plugins: prompts.plugins,
     file: prompts.file,
     save: prompts.save,
     rules: () => rules(ctx),
     saveRules: (input) => saveRules(ctx, input),
-    targets: () => targets(ctx),
+    changeRule: (input) => changeRule(ctx, input),
+    // A project leaves no event, so opening the page is when a removed one is noticed.
+    targets: () => {
+      void removedTargets.check();
+      return targets(ctx);
+    },
+    models: (input) => models(ctx, input),
   });
 
   bb.cli.register(
@@ -251,6 +280,7 @@ async function startPlugin(
     store.startWatch();
     publishInBackground();
     publishDevinInBackground();
+    void removedTargets.check();
   }
 
   // `configure`, unlike `contributeInstructions`, sees the host, provider,
