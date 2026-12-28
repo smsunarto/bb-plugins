@@ -1258,21 +1258,23 @@ async function dueForMove(c: Ctx, captainId: string) {
   return { due, blockers };
 }
 
-/** Automations in a project that name `captainId`'s routines but are not the ones they use. */
+/** Captain's own automations in a project for `captainId`'s routines, other than the ones they use. */
 async function otherAutomations(c: Ctx, captainId: string, projectId: string) {
   const current = new Map(c.store.routinesOf(captainId).map((r) => [r.id, r.automationId]));
-  return (await c.automations.listRoutineAutomations(projectId)).filter(
+  const others = (await c.automations.listRoutineAutomations(projectId)).filter(
     (row) => current.has(row.routineId) && current.get(row.routineId) !== row.automationId,
   );
+  // One the user made or changed is never bound or deleted.
+  const owned = await mapLimit(others, MAINTENANCE_CONCURRENCY, ({ automationId, routineId }) =>
+    nullIfMissing(c.automations.ownedBy({ projectId, automationId }, routineId)),
+  );
+  return others.filter((_, i) => owned[i]);
 }
 
 /** Delete a move's copies in `projectId`, or throw: what is left could fire a second time. */
 async function dropCopies(c: Ctx, captainId: string, projectId: string): Promise<void> {
-  for (const { automationId, routineId } of await otherAutomations(c, captainId, projectId)) {
-    const found = { projectId, automationId };
-    if (await nullIfMissing(c.automations.ownedBy(found, routineId)))
-      await nullIfMissing(c.automations.delete(found));
-  }
+  for (const { automationId } of await otherAutomations(c, captainId, projectId))
+    await nullIfMissing(c.automations.delete({ projectId, automationId }));
 }
 
 /** A paused copy of each routine's automation in `projectId`, by routine. A one-shot already spent gets none. */

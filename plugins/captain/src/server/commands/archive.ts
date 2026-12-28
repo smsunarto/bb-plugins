@@ -24,6 +24,7 @@ export function archiveCommand(deps: CommandDeps) {
         );
       }
       const { captain } = await actingFor(deps, ctx, { captain: address });
+      deps.store.requireAvailable(captain.threadId);
       return deps.store.withArchive(captain.threadId, async () => {
         const items = await releaseCrew(deps, captain.threadId);
         if (items.some((item) => !item.ok)) {

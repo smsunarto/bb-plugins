@@ -59,13 +59,10 @@ export async function planHome(
 }
 
 /** Where a successor in the shared project starts. Makes the project when it is missing. */
-export async function sharedPlace(deps: CommandDeps, oldProjectId: string) {
+export async function sharedPlace(deps: CommandDeps) {
   const hostId = await serverHost(deps);
-  const projectId = await ensureSharedProject(deps, hostId);
-  if (projectId === oldProjectId)
-    refuseWith("this Captain is already in the shared Captains project", "nothing to move");
   return {
-    projectId,
+    projectId: await ensureSharedProject(deps, hostId),
     // An environment belongs to its project, so the shared one uses its own.
     environment: { type: "host", hostId, workspace: { type: "unmanaged", path: null } },
   } as const;
@@ -106,10 +103,14 @@ export function continuation(
 export const missedRuns = ({ store, now }: CommandDeps, home: HomeMove) =>
   Object.entries(home.due)
     .filter(([, at]) => at <= now())
-    .map(
-      ([id, at]) =>
-        `Warning: routine ${id} ${JSON.stringify(store.routine(id)?.name ?? "")} was due at ${new Date(at).toISOString()} during the move and did not run. Run it with bb captain routine run ${id} if it is needed`,
-    );
+    .map(([id, at]) => {
+      const routine = store.routine(id);
+      const missed = `Warning: routine ${id} ${JSON.stringify(routine?.name ?? "")} was due at ${new Date(at).toISOString()} during the move and did not run`;
+      // A one-shot past its time has no schedule left to run.
+      return !routine || "at" in routine.schedule
+        ? missed
+        : `${missed}. Run it with bb captain routine run ${id} if it is needed`;
+    });
 
 /** What the old project still holds, and so whether the user can delete it. Captain never does. */
 export async function oldProjectNote({ bb, routines }: CommandDeps, from: string) {

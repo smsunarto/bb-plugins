@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
+import { START_EXPIRY_MS } from "./store/starts.ts";
 import {
   captainSession,
   expectCliOk,
@@ -296,6 +297,93 @@ test("a plugin started during the move knows where the Captain went", async () =
   expect(registry.get(s.id)).toBeNull();
 });
 
+test("a rerun waits for a routine that is due soon, while its routines are still on", async () => {
+  const s = await ownSession();
+  const { host } = s;
+  const [cron] = s.routines as [string];
+  host.sdkGate.before = (path) => {
+    if (path === "threads.queuedMessages.list" && host.sdkCalls("threads.spawn").length > 3)
+      throw new Error("bb is gone");
+  };
+  expect((await s.move()).exitCode).toBe(1);
+  host.sdkGate.before = null;
+  const pending = s.store().modelMove(s.id);
+  expect(pending).toMatchObject({ message: null });
+  s.auto(cron).nextRunAt = host.now() + 110_000;
+  expect(expectCliOk(await s.move("--dry-run")).stdout).toContain(`Blocked: Routine ${cron}`);
+  expectCliRefused(await s.move(), `Routine ${cron}`);
+  expect(s.auto(cron).enabled).toBe(true);
+  expect(s.store().modelMove(s.id)).toEqual(pending);
+  s.auto(cron).nextRunAt = host.now() + LATER;
+  expectCliOk(await s.move());
+  await s.expectWhole("shared");
+});
+
+test("a start bb has not confirmed holds up the move, and one that ran out goes along", async () => {
+  const s = await ownSession();
+  const { host, id, store } = s;
+  store().openStart({
+    id: "start_1",
+    captainId: id,
+    taskId: "task_9",
+    taskKey: "BBP-9",
+    role: "implement",
+    rung: null,
+    baseBranch: null,
+    startedAt: host.now(),
+    ruleId: 0,
+    round: null,
+    restarts: null,
+  });
+  const says = "has not said yet whether it started the implement thread for BBP-9";
+  expect(expectCliOk(await s.move("--dry-run")).stdout).toContain(says);
+  expectCliRefused(await s.move(), says);
+  await s.expectUntouched();
+  host.setNow(host.now() + START_EXPIRY_MS);
+  expectCliOk(await s.move());
+  await s.expectWhole("shared");
+  expect(
+    host.database().prepare("SELECT captain_id FROM crew_starts WHERE id='start_1'").get(),
+  ).toEqual({ captain_id: s.owner() });
+});
+
+test("archive refuses a Captain in the middle of a move, by name too", async () => {
+  const s = await ownSession();
+  s.host.archiveFails.add(s.id);
+  expect((await s.move()).exitCode).toBe(1);
+  s.host.archiveFails.clear();
+  for (const address of ["Plugins", s.id, s.owner()])
+    expect((await s.host.runCli(["archive", "--captain", address])).exitCode).toBe(1);
+  expect(s.store().modelMove(s.id)).not.toBeNull();
+  expectCliOk(await s.move());
+  await s.expectWhole("shared");
+});
+
+test.each(["commit", "abort"] as const)(
+  "an automation the user made from a routine's is left alone, on %s",
+  async (outcome) => {
+    const s = await ownSession();
+    const [cron] = s.routines as [string];
+    const mine = (id: string, projectId: string) => {
+      const row = structuredClone(s.auto(cron));
+      Object.assign(row, { id, projectId });
+      row.execution.script = "echo mine";
+      s.host.automations.rows.set(id, row);
+      return structuredClone(row);
+    };
+    const rows = [mine("auto_mine_own", s.own), mine("auto_mine_shared", SHARED)];
+    if (outcome === "abort") s.host.archiveFails.add(s.id);
+    const { exitCode } = await s.move();
+    expect(exitCode).toBe(outcome === "abort" ? 1 : 0);
+    if (outcome === "abort") expectCliOk(await s.abort());
+    for (const row of rows) {
+      expect(s.host.automations.rows.get(row.id)).toEqual(row);
+      s.host.automations.rows.delete(row.id);
+    }
+    await s.expectWhole(outcome === "commit" ? "shared" : "own");
+  },
+);
+
 test("a lost answer to the spawn says what may be left, and a rerun moves the Captain", async () => {
   const s = await ownSession();
   s.host.sdkGate.after = (path) => {
@@ -326,6 +414,8 @@ test("a first message that did not go out is delivered by the same command", asy
   expect(s.owner()).not.toBe(s.id);
   expectCliRefused(await s.abort(), "already committed");
   s.host.sdkGate.before = null;
+  // The old thread is not needed for it any more.
+  s.host.threads.delete(s.id);
   expectCliOk(await s.move());
   await s.expectWhole("shared");
 });
@@ -417,6 +507,25 @@ describe("a routine that comes due during the move", () => {
     expect(wakes(s, cron)).toHaveLength(1);
   });
 
+  test("is named when only the first message is left to deliver", async () => {
+    const s = await ownSession();
+    const [cron] = s.routines as [string];
+    const at = s.host.now() + LATER;
+    s.auto(cron).nextRunAt = at;
+    s.host.sdkGate.before = (path) => {
+      if (path === "threads.archive") s.host.setNow(at + 1);
+      if (path === "threads.queuedMessages.send") throw new Error("queued message is claimed");
+    };
+    const { exitCode, stderr } = await s.move();
+    s.host.sdkGate.before = null;
+    expect(exitCode).toBe(1);
+    expect(stderr).toContain("queued message is claimed");
+    expect(stderr).toContain(`routine ${cron}`);
+    const rerun = expectCliOk(await s.move());
+    expect(rerun.stdout).not.toContain("was due at");
+    await s.expectWhole("shared");
+  });
+
   test("a one-shot is reported as missed, and one already spent gets no copy", async () => {
     const s = await ownSession();
     const { host, id, store } = s;
@@ -437,7 +546,23 @@ describe("a routine that comes due during the move", () => {
     expect(store().captain(s.owner())).toMatchObject({ homeProjectId: SHARED });
     expect(result.stdout).toContain(`routine ${soon.id} "Soon" was due`);
     expect(result.stdout).not.toContain(`routine ${spent.id}`);
+    expect(result.stdout).not.toContain(`routine run ${soon.id}`);
     expect(store().routine(spent.id)!.automationId).toBeNull();
+    // The old project keeps none of them, and the shared one has one copy of each still ahead.
+    const mine = new Set([...s.routines, spent.id, soon.id]);
+    const left = [...host.automations.rows.values()].filter((row) =>
+      mine.has(row.execution.env?.["BB_CAPTAIN_ROUTINE_ID"] ?? ""),
+    );
+    expect(left.filter((row) => row.projectId === s.own)).toEqual([]);
+    expect(
+      left.map((row) => [row.projectId, row.execution.env?.["BB_CAPTAIN_ROUTINE_ID"], row.enabled]),
+    ).toEqual(
+      expect.arrayContaining([
+        ...s.routines.map((r, i) => [SHARED, r, i !== 1]),
+        [SHARED, soon.id, false],
+      ]),
+    );
+    expect(left).toHaveLength(s.routines.length + 1);
     expect(wakes(s, soon.id)).toEqual([]);
     const view = await host.server.routines.view(store().routine(soon.id)!);
     expect(view).toMatchObject({ done: false, automation: { enabled: false } });

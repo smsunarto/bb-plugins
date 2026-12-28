@@ -230,8 +230,7 @@ async function moveToShared(
   given: Target | null,
   dry: boolean,
 ) {
-  const { store } = deps;
-  const old = await sourceThread(deps, source, name);
+  const { store, bb, routines } = deps;
   const pending = store.modelMove(source) ?? store.pendingDelivery(source);
   let target: MoveTarget;
   let blockers: Refusal["blockers"] = [];
@@ -239,7 +238,10 @@ async function moveToShared(
     target = moveTarget(pending.settings);
     if (!target.home || (given && modelLabel(given) !== modelLabel(target)))
       refuseWith("Finish the pending switch first", finishCommand(source, pending.settings));
+    // Not bound yet: its routines may still be on.
+    if (pending.message === null) ({ blockers } = await routines.dueForMove(source));
   } else {
+    const old = await sourceThread(deps, source, name);
     const planned = await planHome(deps, source, old.projectId);
     if (!planned) {
       const there = `${name} is already in the shared Captains project`;
@@ -251,8 +253,11 @@ async function moveToShared(
   }
   const data = await move(deps, source, name, target, dry, blockers);
   if (dry) return data;
-  const note = `${await oldProjectNote(deps, old.projectId)}. Its files stay in ${target.home?.folder}.`;
-  return { ...data, plan: [...data.plan, note] };
+  // A committed move needs its old thread no more, so it may be gone.
+  const old = await bb.sdk.threads.get({ threadId: source }).catch(() => null);
+  const notes = old ? [`${await oldProjectNote(deps, old.projectId)}.`] : [];
+  notes.push(`Its files stay in ${target.home?.folder}.`);
+  return { ...data, plan: [...data.plan, notes.join(" ")] };
 }
 
 async function move(
@@ -368,11 +373,14 @@ async function transfer(
     await deps.routines.switchSchedules(source, threadId, true);
     if (home) await deps.routines.retireSchedules(threadId, old.projectId);
     store.finishMove(source, "commit");
-    if (home) {
-      report.warnings.push(...missedRuns(deps, home));
-      await deps.routines.drainCleanup();
-    }
-    if (store.pendingDelivery(source)) await release(deps, source, threadId, message, name, target);
+    const missed = home ? missedRuns(deps, home) : [];
+    report.warnings.push(...missed);
+    if (home) await deps.routines.drainCleanup();
+    if (store.pendingDelivery(source))
+      await release(deps, source, threadId, message, name, target).catch((error: unknown) => {
+        // The rerun only delivers, so this is the last chance to name them.
+        throw new Error([errorMessage(error), ...missed].join(". "), { cause: error });
+      });
     const how = home ? `in the shared Captains project, on ${modelLabel(target)}` : settings;
     return { ...report, plan: [`${source} → ${threadId} ${how}`], successor: threadId };
   });
@@ -579,7 +587,7 @@ async function spawnSuccessor(
   await requireIdle(deps, source, "source", true);
   const enabled = await deps.routines.preflightSchedules(source);
   const place = home
-    ? await sharedPlace(deps, old.projectId)
+    ? await sharedPlace(deps)
     : { projectId: old.projectId, environment: { type: "reuse", environmentId } as const };
   const title = old.title ?? name;
   // Hold the first turn through a process restart or a long retry. Only release the recorded row.
@@ -789,7 +797,7 @@ async function abortMove(deps: CommandDeps, source: string, name: string) {
     registry.switched(successor, source);
   }
   await threads.updatePluginMetadata({ threadId: source, set: { captain: { name } } });
-  await moveFolder(bb, old.projectId, to, from);
+  if (!home) await moveFolder(bb, old.projectId, to, from);
   if (next.archivedAt === null) {
     if ((await listChildren(bb, successor, false)).length)
       throw new Error("Successor still has children");
