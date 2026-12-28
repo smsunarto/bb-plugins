@@ -1,0 +1,155 @@
+/** Settings of `renderSlot` this helper fills; everything else passes through. */
+type SlotOptions = Record<string, unknown> & {
+  rpc?: object;
+  sdk?: object;
+};
+
+type MountedSlot = {
+  container: Element;
+  behavior: { setRealtimeConnectionState(state: "connecting"): Promise<void> };
+};
+
+/** Words that state a result. A screen that shows one before its data arrived is guessing. */
+const CLAIMS = [
+  /(?:^|[.!?·]\s+)No\s/,
+  /\bnothing\b/i,
+  /\bnot (?:found|authenticated|connected|signed in|set|installed|available)\b/i,
+  /\bunbound\b/i,
+  /\boffline\b/i,
+  /\bdisconnected\b/i,
+  /\b(?:couldn['’]t|could not|can['’]t reach)\b/i,
+  /\bunavailable\b/i,
+  /\bfailed\b/i,
+  /^0(?:\s|$)/,
+];
+
+type Read = () => Promise<never>;
+
+/** Reads that answer nothing while the screen is up, then fail so no cache waits on them. */
+function holdReads() {
+  const waiting = new Set<(cause: Error) => void>();
+  let released = false;
+  const gone = () => new Error("The screen this read was held for is gone.");
+  const read: Read = () =>
+    released
+      ? Promise.reject(gone())
+      : new Promise((_resolve, reject) => {
+          waiting.add(reject);
+        });
+  /** Requests can be shared through module state, which outlives the test that made them. */
+  const releaseAfter = (container: Element) => {
+    const timer = setInterval(() => {
+      if (container.isConnected) return;
+      clearInterval(timer);
+      released = true;
+      for (const reject of waiting) reject(gone());
+    }, 5);
+  };
+  return { read, releaseAfter };
+}
+
+/** `provided`, with a held read in place of every method it lacks. */
+function holdMissing(provided: object | undefined, read: Read): object {
+  return new Proxy(provided ?? {}, { get: (target, key) => Reflect.get(target, key) ?? read });
+}
+
+/** The same for `useSdk()`, whose methods sit one level down in areas. */
+function holdSdk(provided: object | undefined, read: Read): object {
+  return new Proxy(provided ?? {}, {
+    get(target, key) {
+      const given: unknown = Reflect.get(target, key);
+      if (typeof given === "function") return given;
+      // The one call on the client itself, and not a read.
+      if (key === "subscribe") return () => () => {};
+      return holdMissing(given as object | undefined, read);
+    },
+  });
+}
+
+/** Each run of text and each label a person can see or have read out. */
+function statedText(container: Element): string[] {
+  const texts: string[] = [];
+  const visit = (element: Element) => {
+    if (element.nodeName === "STYLE" || element.nodeName === "SCRIPT") return;
+    for (const name of ["aria-label", "title"]) texts.push(element.getAttribute(name) ?? "");
+    // React draws `exit {code}` as two text nodes; read them as the one sentence they are.
+    let run = "";
+    for (const node of element.childNodes) {
+      if (node.nodeType === node.TEXT_NODE) run += node.textContent;
+      else if (node.nodeType === node.ELEMENT_NODE) {
+        texts.push(run);
+        run = "";
+        visit(node as Element);
+      }
+    }
+    texts.push(run);
+  };
+  visit(container);
+  return texts.map((text) => text.replace(/\s+/g, " ").trim()).filter(Boolean);
+}
+
+/**
+ * Mount a plugin's page, tab or card as it looks before anything has answered:
+ * every RPC, `useSdk()` call and `fetch` held open and the connection at
+ * `connecting`. Throws when the text claims something ("No rules yet", "not
+ * found", "Offline", a bare 0), and returns the slot for further checks.
+ *
+ * To cover another plugin, add `"@bb-plugins/testing": "workspace:*"` to its
+ * devDependencies and one test (under `bun test`, call `installDom()` first):
+ *
+ *   test("the page claims nothing before its data arrives", async () => {
+ *     const app = await loadPluginApp(() => import("./app.tsx"));
+ *     const page = app.navPanels[0]!; // or .tabs, .settingsSections, .threadContextCardRows, …
+ *     const slot = await mountUnanswered(renderSlot, page, { subPath: "" });
+ *     expect(slot.container.querySelector(".animate-pulse")).not.toBeNull();
+ *   });
+ *
+ * Keep that last line: without it a screen that draws nothing also passes. The
+ * composer's prompt stack is the exception, where nothing is the right wait.
+ *
+ * The fourth argument takes `renderSlot`'s options. Handlers given in `rpc` or
+ * `sdk` do answer, which is how to test one late read after an earlier one.
+ * Every held read fails once the test's `cleanup()` removes the slot.
+ * `renderSlot` is passed in so a plugin pinned to another SDK version uses its own.
+ */
+export async function mountUnanswered<Slot extends MountedSlot>(
+  renderSlot: (registration: never, props: never, options?: never) => Slot,
+  registration: object,
+  props: object,
+  options: SlotOptions = {},
+): Promise<Slot> {
+  const realFetch = globalThis.fetch;
+  const { read, releaseAfter } = holdReads();
+  globalThis.fetch = read as unknown as typeof fetch;
+  try {
+    const slot = renderSlot(
+      registration as never,
+      props as never,
+      {
+        sidebarThreads: { status: "loading" },
+        providers: { status: "loading" },
+        environmentProviders: { status: "loading" },
+        ...options,
+        realtimeConnectionState: "connecting",
+        rpc: holdMissing(options.rpc, read),
+        sdk: holdSdk(options.sdk, read),
+      } as never,
+    );
+    releaseAfter(slot.container);
+    // Long enough for effects, resolved handlers and the renders they cause.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await slot.behavior.setRealtimeConnectionState("connecting");
+
+    const claims = statedText(slot.container).filter((text) =>
+      CLAIMS.some((claim) => claim.test(text)),
+    );
+    if (claims.length > 0) {
+      throw new Error(
+        `Nothing has answered yet, but the screen says: ${claims.map((text) => JSON.stringify(text)).join(", ")}. Draw a Skeleton from @bb-plugins/ui/skeleton until the read answers.`,
+      );
+    }
+    return slot;
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+}
