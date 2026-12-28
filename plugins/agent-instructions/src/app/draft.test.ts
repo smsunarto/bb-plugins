@@ -166,11 +166,10 @@ test.each(["success", "conflict", "failure"] as const)(
 );
 
 /** What the store throws while edits are refused, as the client receives it. */
+const GUARD_BLOCK_REASON =
+  "Leftover backup folder(s) sit beside source/ in /data/plugins/agent-instructions (.source-backup-aaaaaa).";
 const readOnlyRefusal = () =>
-  Object.assign(
-    new Error("source/ awaits restore from a backup."),
-    readOnlyRefusalOf("source/ awaits restore from a backup."),
-  );
+  Object.assign(new Error(GUARD_BLOCK_REASON), readOnlyRefusalOf(GUARD_BLOCK_REASON));
 
 test("a block that clears without a new revision lets a failed save keep its edit", async () => {
   const failures: boolean[] = [];

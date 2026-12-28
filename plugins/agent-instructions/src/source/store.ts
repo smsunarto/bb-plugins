@@ -1,7 +1,6 @@
 import { experimental_PluginRpcRefusal, type BbPluginApi } from "@get-bb/plugin-sdk";
-import { randomBytes } from "node:crypto";
 import { watch, type FSWatcher } from "node:fs";
-import { readdir, readFile, rename, rm } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { CatalogChange, CatalogListing, ChangeResult } from "../catalog/contract.ts";
 import { editableText, linksInto, pathError } from "../catalog/edit-rules.ts";
@@ -38,26 +37,6 @@ import {
   type SourceLogger,
   type TrashMeta,
 } from "./loader.ts";
-import {
-  hasExistingSourceFiles,
-  hasLegacyCatalog,
-  hasMigrationMarker,
-  exportedCatalogSize,
-  thinExport,
-  type ThinExport,
-  openReadOnlySqlite,
-  parseLegacyRules,
-  readLegacySqlite,
-  BACKUP_PREFIX,
-  clearRestoreMarker,
-  readRestoreMarker,
-  removeWithRetry,
-  RESTORE_MARKER_FILE,
-  STAGE_PREFIX,
-  STRAY_PREFIX,
-  runMigration,
-  type LegacyData,
-} from "./migrate.ts";
 
 export type SourceChangeEvent = {
   reason: "disk" | "local" | "sync";
@@ -77,41 +56,6 @@ export type ReloadOutcome = {
   manifestChanged: boolean;
 };
 
-/** Backup and set-aside folders beside `source/`, as absolute paths. */
-export type Leftovers = { backups: string[]; strays: string[] };
-
-/** Advice for kept folders only while no block holds: a blocked backup can be the only catalog copy. */
-const DELETE_BY_HAND = "inspect them and delete them by hand";
-
-/** The backup and set-aside folders among `entries` of `pluginDir`, as sorted absolute paths. */
-function pickLeftovers(pluginDir: string, entries: readonly string[]): Leftovers {
-  const pick = (prefix: string) =>
-    entries
-      .filter((e) => e.startsWith(prefix))
-      .sort()
-      .map((e) => join(pluginDir, e));
-  return { backups: pick(BACKUP_PREFIX), strays: pick(STRAY_PREFIX) };
-}
-
-/** One wording for the folders kept beside `source/`, or null when there are none. */
-export function formatLeftovers({ backups, strays }: Leftovers, advice: string): string | null {
-  const parts = [
-    ...(backups.length === 0 ? [] : [`migration backups: ${backups.join(", ")}`]),
-    ...(strays.length === 0 ? [] : [`folders set aside by a restore: ${strays.join(", ")}`]),
-  ];
-  if (parts.length === 0) return null;
-  return `Kept beside source/: ${parts.join("; ")}${advice === "" ? "" : `; ${advice}`}`;
-}
-
-type MarkerOutcome = {
-  blocked: boolean;
-  /** The backup the marker accounted for. */
-  settled: string | null;
-  /** That backup's path when removing it failed. */
-  kept: string | null;
-  sourcePresent: boolean;
-};
-
 type PersistedRevisions = {
   version: 1;
   rulesRevision: number;
@@ -120,13 +64,71 @@ type PersistedRevisions = {
 
 const REMEMBERED_SESSIONS = 200;
 const WATCH_DEBOUNCE_MS = 150;
-const LEGACY_KV_KEY = "state";
+const MIGRATION_MARKER_FILE = "migration.json";
+const LEGACY_DB_FILE = "data.db";
+const BACKUP_PREFIX = ".source-backup-";
+const RESTORE_MARKER_FILE = "restore-pending.json";
+const GUARD_HELD =
+  "Publishing, mirror sync, and edits stay blocked so an empty or wrong catalog never replaces the published one.";
 const UNCHANGED_RELOAD: ReloadOutcome = {
   changed: false,
   catalogChanged: false,
   rulesChanged: false,
   manifestChanged: false,
 };
+
+function backupGuardMessage(args: {
+  pluginDir: string;
+  sourceDir: string;
+  legacyDbPath: string;
+  restorePendingPath: string;
+  backups: readonly string[];
+  sourcePresent: boolean;
+  hasRestoreMarker: boolean;
+}): string {
+  const {
+    pluginDir,
+    sourceDir,
+    legacyDbPath,
+    restorePendingPath,
+    backups,
+    sourcePresent,
+    hasRestoreMarker,
+  } = args;
+  const backupList = backups.join(", ");
+  if (sourcePresent && hasRestoreMarker) {
+    return (
+      `Leftover backup folder(s) (${backupList}) and a restore marker (${restorePendingPath}) sit beside source/ in ${pluginDir}. ${GUARD_HELD} ` +
+      `Agents keep source/'s rules meanwhile. ` +
+      `Open ${restorePendingPath} and check its "state": ` +
+      `if "state" is "restore", move ${sourceDir} away, move the named backup to ${sourceDir}, delete any remaining backups and ${restorePendingPath}, and reload the plugin; ` +
+      `if "state" is "drop", keep ${sourceDir}, delete the backup folder(s) and ${restorePendingPath}, and reload the plugin; ` +
+      `if ${restorePendingPath} is empty, unreadable, or names nothing, choose the right backup or ${sourceDir} by hand (keep ${sourceDir}, or move ${sourceDir} away and move the chosen backup to ${sourceDir}), delete any remaining backups and ${restorePendingPath}, and reload the plugin.`
+    );
+  }
+  if (sourcePresent) {
+    return (
+      `Leftover backup folder(s) sit beside source/ in ${pluginDir} (${backupList}). ${GUARD_HELD} ` +
+      `Agents keep source/'s rules meanwhile. ` +
+      `To keep source/, delete the backup folder(s) and reload the plugin. ` +
+      `To use a backup instead, move ${sourceDir} away, move the right backup to ${sourceDir}, delete any remaining backups, and reload the plugin.`
+    );
+  }
+  if (hasRestoreMarker) {
+    return (
+      `source/ is missing in ${pluginDir}, and leftover backup folder(s) (${backupList}) and a restore marker (${restorePendingPath}) are present. ${GUARD_HELD} ` +
+      `Open ${restorePendingPath} and check its "state": ` +
+      `if "state" is "restore" or "drop" (with source/ missing, the backup is the only copy, so restore it), move the named backup to ${sourceDir}, delete any remaining backups and ${restorePendingPath}, and reload the plugin; ` +
+      `if ${restorePendingPath} is empty, unreadable, or names nothing, choose the right backup by hand, move it to ${sourceDir}, delete any remaining backups and ${restorePendingPath}, and reload the plugin. ` +
+      `To start empty on purpose, delete every backup and ${restorePendingPath}, move ${legacyDbPath} (if present) out of ${pluginDir}, and reload the plugin.`
+    );
+  }
+  return (
+    `source/ is missing in ${pluginDir}, and leftover backup folder(s) are present (${backupList}). ${GUARD_HELD} ` +
+    `To restore a backup, move the right backup to ${sourceDir}, delete any remaining backups, and reload the plugin. ` +
+    `To start empty on purpose, delete every backup, move ${legacyDbPath} (if present) out of ${pluginDir}, and reload the plugin.`
+  );
+}
 
 async function readPersistedRevisions(
   revisionsPath: string,
@@ -164,30 +166,6 @@ async function writePersistedRevisions(
       `failed to persist revisions: ${error instanceof Error ? error.message : String(error)}`,
     );
   });
-}
-
-/** Reads legacy SQLite + KV data for one-time migration (read-only). */
-async function readLegacyDataFromDisk(
-  bb: BbPluginApi,
-  legacyDbPath: string,
-  options: { lenient?: boolean } = {},
-): Promise<LegacyData> {
-  let sqliteData: Omit<LegacyData, "rules"> = { docs: [], skills: [], deleted: [] };
-  if (await pathExists(legacyDbPath)) {
-    const opened = await openReadOnlySqlite(legacyDbPath);
-    try {
-      sqliteData = readLegacySqlite(opened.db);
-    } finally {
-      opened.close();
-    }
-  }
-  const rawKv = await bb.storage.kv.get(LEGACY_KV_KEY);
-  // parseLegacyRules treats only null/undefined as absent, so falsy junk such as "" or 0 still fails strict parsing.
-  const legacyRules = parseLegacyRules(rawKv, {
-    lenient: options.lenient,
-    onWarning: (msg) => bb.log.warn(msg),
-  });
-  return { ...sqliteData, rules: legacyRules };
 }
 
 /** Writes `nextRules` to `source/rules/*.md` and removes only previously valid deleted rule files. */
@@ -258,11 +236,8 @@ class FileSourceStore {
   readonly pluginDir: string;
   readonly sourceDir: string;
   readonly tmpDir: string;
-  readonly markerPath: string;
-  readonly legacyDbPath: string;
 
   private readonly revisionsPath: string;
-  private readonly restorePendingPath: string;
   private readonly trash: TrashStore;
   private readonly caches = createSourceLoadCaches();
 
@@ -270,21 +245,14 @@ class FileSourceStore {
   private rulesRevision = 0;
   private persistedRulesHash: string | null = null;
   private booted = false;
-  private migrationBlockedReason: string | null = null;
   /**
-   * The block reason while source/ cannot be trusted to hold the catalog: an interrupted swap's
-   * backup could not be moved back, backups no restore marker names sit beside it, or source/ is
-   * missing while data.db remains. Until the operator or a later boot resolves it, nothing may
-   * write or reload `source/`: a missing or stray one would publish over the live catalog.
-   * `restorePendingPath` journals each swap (see `RestoreMarker`).
+   * Non-null when boot's source guard detected a state where publishing, mirror sync, or edits
+   * could overwrite the published catalog with an empty or wrong one (for example, `data.db`
+   * exists without both `source/` and `migration.json`, or a leftover backup folder / restore
+   * marker sits in `pluginDir`). Boot still serves a present `source/` read-only so agents keep
+   * their rules until the operator resolves it and reloads.
    */
-  private restoreBlockedReason: string | null = null;
-  /**
-   * `legacy` when the only copy left is the legacy data.db, which `migrate --apply` exports
-   * again; `backup` when a backup or restore marker holds the catalog, which migrate would
-   * orphan.
-   */
-  private restoreBlockKind: "backup" | "legacy" | null = null;
+  private blockedReason: string | null = null;
 
   private currentManifest: SyncManifest = Object.create(null) as SyncManifest;
   private currentLastWalk: WalkResult = {
@@ -319,10 +287,7 @@ class FileSourceStore {
     this.pluginDir = join(bb.server.experimental_dataDir, "plugins", bb.pluginId);
     this.sourceDir = join(this.pluginDir, "source");
     this.tmpDir = join(this.pluginDir, ".tmp");
-    this.markerPath = join(this.pluginDir, "migration.json");
     this.revisionsPath = join(this.pluginDir, "revisions.json");
-    this.restorePendingPath = join(this.pluginDir, RESTORE_MARKER_FILE);
-    this.legacyDbPath = join(this.pluginDir, "data.db");
     this.trash = new TrashStore(join(this.pluginDir, "trash"), this.tmpDir);
   }
 
@@ -338,282 +303,113 @@ class FileSourceStore {
     }
   }
 
-  /** Serializes an external operation (such as mirror sync or migration) with store mutations. */
+  /** Serializes an external operation (such as mirror sync) with store mutations. */
   withLock<T>(task: () => Promise<T>): Promise<T> {
     const run = this.queue.then(task);
     this.queue = run.catch(() => undefined);
     return run;
   }
 
-  /** Non-null when boot detected an incomplete or failed migration state. */
-  migrationBlocked(): string | null {
-    return this.migrationBlockedReason;
+  /** Non-null when boot's source guard blocked publishing, mirror sync, and edits. */
+  blocked(): string | null {
+    return this.blockedReason;
   }
 
   publishBlocked(): string | null {
-    return this.migrationBlockedReason;
+    return this.blockedReason;
   }
 
-  /** Non-null while edits are refused because source/ may not hold the catalog (see `restoreBlockedReason`). */
-  restoreBlocked(): string | null {
-    return this.restoreBlockedReason;
-  }
-
-  /** True while only data.db is left to restore source/ from, which `migrate --apply` may do. */
-  legacyBlocked(): boolean {
-    return this.restoreBlockKind === "legacy";
-  }
-
-  /** Why `migrate --apply` is refused: a backup or marker holds the catalog it would replace. */
-  migrateRefusal(): string | null {
-    return this.restoreBlockKind === "backup" ? this.restoreBlockedReason : null;
-  }
-
-  /** After `migrate --apply` wrote source/: lifts the publish block, and a block it resolved. */
-  clearMigrationBlocked(): void {
-    this.migrationBlockedReason = null;
-    if (this.restoreBlockKind === "legacy") {
-      this.restoreBlockedReason = null;
-      this.restoreBlockKind = null;
-    }
-  }
-
-  /** Backup and set-aside folders beside `source/`, as absolute paths. */
-  async leftovers(): Promise<Leftovers> {
-    return pickLeftovers(this.pluginDir, await readdir(this.pluginDir).catch(() => []));
-  }
-
-  /**
-   * Names the folders kept beside `source/`, or null. Advises deleting them only while no
-   * block holds; during one, the block's own text says which copy to keep.
-   */
-  leftoversNote({ backups, strays }: Leftovers): string | null {
-    return formatLeftovers(
-      { backups, strays },
-      this.migrationBlockedReason === null ? DELETE_BY_HAND : "",
-    );
-  }
-
-  /**
-   * After `runMigration` threw while the caller holds the lock: finishes the swap from its
-   * restore marker before the watcher can reload a missing `source/`, or blocks.
-   */
-  async recoverAfterFailedMigration(): Promise<void> {
-    await this.recoverFailedSwap();
-    if (this.restoreBlockedReason === null) {
-      this.restartWatch();
-      await this.reloadUnlocked("disk");
-    }
-  }
-
-  /** Refuses as read-only while source/ may not hold the catalog (see `restoreBlockedReason`). */
+  /** Refuses as read-only while boot's source guard holds (see `blockedReason`). */
   private assertSourceWritable(): void {
-    if (this.restoreBlockedReason === null) return;
-    throw new experimental_PluginRpcRefusal(readOnlyRefusal(this.restoreBlockedReason));
+    if (this.blockedReason === null) return;
+    throw new experimental_PluginRpcRefusal(readOnlyRefusal(this.blockedReason));
   }
 
   /**
-   * Blocks writes, reloads, publishing, and mirror sync; a `backup` block also refuses migrate,
-   * which a `legacy` block allows. Boot still serves a present `source/` read-only, so agents
-   * keep their rules while the operator decides.
+   * Blocks writes, reloads, publishing, and mirror sync. Boot still serves a present `source/`
+   * read-only, so agents keep their rules while the operator resolves the issue and reloads.
    */
-  private blockRecovery(reason: string, kind: "backup" | "legacy" = "backup"): void {
-    this.restoreBlockedReason = reason;
-    this.restoreBlockKind = kind;
-    this.migrationBlockedReason = reason;
+  private blockSource(reason: string): void {
+    this.blockedReason = reason;
     this.bb.log.error(reason);
   }
 
-  /** Moves `backup` back to `source/`, setting `source/` found there aside rather than deleting it. */
-  private async restoreBackup(backup: string, sourcePresent: boolean): Promise<boolean> {
-    try {
-      if (sourcePresent) {
-        const stray = join(this.pluginDir, `${STRAY_PREFIX}${randomBytes(6).toString("hex")}`);
-        await rename(this.sourceDir, stray);
-        this.bb.log.warn(`moved source/ created while its restore was pending to ${stray}`);
-      }
-      await rename(join(this.pluginDir, backup), this.sourceDir);
-    } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error);
-      // The marker stays, so the next boot retries this restore.
-      this.blockRecovery(
-        `source/ awaits restore from the interrupted migration backup ${join(this.pluginDir, backup)}, which failed: ${msg}. ` +
-          `Publishing, mirror sync, and edits stay blocked so the backup is kept; reload the plugin to retry, or move the backup to ${this.sourceDir} and reload.`,
-      );
-      return false;
-    }
-    await clearRestoreMarker(this.restorePendingPath);
-    return true;
-  }
-
   /**
-   * Finishes an interrupted migration swap, on boot and after a failed swap. Only the restore
-   * marker authorises moving or deleting a backup: `restore` moves it back to `source/`, `drop`
-   * deletes it beside the committed `source/`. A backup no marker names is never restored or
-   * deleted; it blocks until the operator keeps one copy and reloads.
+   * Guards against publishing an empty or wrong catalog over the published one, without reading
+   * `data.db` or `restore-pending.json` or deleting/moving any leftover files:
+   * - Leftover backup folders (`.source-backup-*`) or a restore marker (`restore-pending.json`)
+   *   block publishing, mirror sync, and edits until the operator resolves them.
+   * - Any `data.db` present without both `source/` and `migration.json` blocks publishing,
+   *   mirror sync, and edits without creating `source/`.
    */
-  private async recoverInterruptedMigrationDirs(): Promise<void> {
-    let entries: string[];
-    try {
-      entries = await readdir(this.pluginDir);
-    } catch {
+  private async checkSourceGuard(): Promise<void> {
+    const entries = await readdir(this.pluginDir).catch((): string[] => []);
+    const sourcePresent = await pathExists(this.sourceDir);
+    const legacyDbPath = join(this.pluginDir, LEGACY_DB_FILE);
+    const restorePendingPath = join(this.pluginDir, RESTORE_MARKER_FILE);
+    const hasRestoreMarker = entries.includes(RESTORE_MARKER_FILE);
+    const backups = entries
+      .filter((e) => e.startsWith(BACKUP_PREFIX))
+      .sort()
+      .map((e) => join(this.pluginDir, e));
+
+    if (backups.length > 0) {
+      this.blockSource(
+        backupGuardMessage({
+          pluginDir: this.pluginDir,
+          sourceDir: this.sourceDir,
+          legacyDbPath,
+          restorePendingPath,
+          backups,
+          sourcePresent,
+          hasRestoreMarker,
+        }),
+      );
       return;
     }
-    for (const entry of entries) {
-      if (entry.startsWith(STAGE_PREFIX)) {
-        await rm(join(this.pluginDir, entry), { recursive: true, force: true }).catch(
-          () => undefined,
-        );
-      }
-    }
-    const backups = entries.filter((e) => e.startsWith(BACKUP_PREFIX)).sort();
-    const outcome = await this.applyRestoreMarker(backups, await pathExists(this.sourceDir));
-    if (outcome.blocked) return;
-    const unnamed = backups.filter((b) => b !== outcome.settled);
-    // Only a marker that acted can have set source/ aside, so only then read the folder again.
-    const strays = (
-      outcome.settled === null ? pickLeftovers(this.pluginDir, entries) : await this.leftovers()
-    ).strays;
-    this.reportLeftovers(
-      unnamed.map((b) => join(this.pluginDir, b)),
-      strays,
-      outcome,
-    );
-  }
 
-  /** Carries out the restore marker. */
-  private async applyRestoreMarker(
-    backups: readonly string[],
-    sourcePresent: boolean,
-  ): Promise<MarkerOutcome> {
-    const marker = await readRestoreMarker(this.restorePendingPath);
-    const none: MarkerOutcome = { blocked: false, settled: null, kept: null, sourcePresent };
-    if (marker === null) return none;
-    if (marker === "unreadable") {
-      // Without it every backup counts as unnamed, which blocks rather than loses data.
-      this.bb.log.warn(
-        `cleared ${this.restorePendingPath}: it could not be read as a restore marker, so any backup beside source/ is left for you to resolve`,
-      );
-      await clearRestoreMarker(this.restorePendingPath);
-      return none;
-    }
-    const named = marker.backup;
-    const namedPath = join(this.pluginDir, named);
-    if (!backups.includes(named)) {
-      // Its restore or removal finished; only removing the marker did not.
-      await clearRestoreMarker(this.restorePendingPath);
-      return none;
-    }
-    if (marker.state === "restore") {
-      if (!(await this.restoreBackup(named, sourcePresent))) return { ...none, blocked: true };
-      return { blocked: false, settled: named, kept: null, sourcePresent: true };
-    }
-    if (!sourcePresent) {
-      // The swap committed, then its new source/ went missing: the backup is the only copy left.
-      this.blockRecovery(
-        `source/ is missing although its last migration committed (${this.restorePendingPath} marks ${namedPath} for removal). ` +
-          `That backup holds the catalog from before the migration and is kept. Publishing, mirror sync, and edits stay blocked. ` +
-          `To restore it, move ${namedPath} to ${this.sourceDir} and reload the plugin. ` +
-          `To start empty instead, delete ${namedPath} and ${this.restorePendingPath}, move ${this.legacyDbPath} (if present) out of ${this.pluginDir}, and reload the plugin.`,
-      );
-      return { ...none, blocked: true };
-    }
-    if (!(await removeWithRetry(namedPath))) {
-      return { blocked: false, settled: named, kept: namedPath, sourcePresent };
-    }
-    await clearRestoreMarker(this.restorePendingPath);
-    return { blocked: false, settled: named, kept: null, sourcePresent };
-  }
-
-  /** Blocks on backups no marker names, and names every folder kept beside source/. */
-  private reportLeftovers(
-    unnamed: readonly string[],
-    strays: string[],
-    { sourcePresent, kept }: MarkerOutcome,
-  ): void {
-    if (unnamed.length > 0) {
-      const listed = formatLeftovers({ backups: [...unnamed], strays }, "");
-      this.blockRecovery(
+    if (hasRestoreMarker) {
+      this.blockSource(
         sourcePresent
-          ? `Interrupted migration backups sit beside source/ in ${this.pluginDir}, and no ${RESTORE_MARKER_FILE} says which copy holds the catalog. ${listed}. ` +
-              `Nothing is restored or deleted automatically, so publishing, mirror sync, and edits stay blocked; agents keep source/'s rules meanwhile. ` +
-              `Keep the right copy: delete the backups to keep source/, or move ${this.sourceDir} away, move one backup to ${this.sourceDir}, and delete the rest; then reload the plugin.`
-          : `source/ is missing, and no ${RESTORE_MARKER_FILE} names which interrupted migration backup in ${this.pluginDir} to restore. ${listed}. ` +
-              `Nothing is restored automatically, so publishing, mirror sync, and edits stay blocked. ` +
-              `Move the right backup to ${this.sourceDir}, delete the rest, and reload the plugin. ` +
-              `To start empty instead, delete every backup, move ${this.legacyDbPath} (if present) out of ${this.pluginDir}, and reload the plugin.`,
+          ? `A leftover restore marker (${restorePendingPath}) sits beside source/ in ${this.pluginDir}. ${GUARD_HELD} ` +
+              `Agents keep source/'s rules meanwhile. ` +
+              `Confirm ${this.sourceDir} holds the right catalog, delete ${restorePendingPath}, and reload the plugin.`
+          : `source/ is missing in ${this.pluginDir}, and a leftover restore marker (${restorePendingPath}) is present. ${GUARD_HELD} ` +
+              `To put source/ back, restore ${this.sourceDir} from a backup or another machine's mirror, delete ${restorePendingPath}, and reload the plugin. ` +
+              `To start empty on purpose, delete ${restorePendingPath}, move ${legacyDbPath} (if present) out of ${this.pluginDir}, and reload the plugin.`,
       );
       return;
     }
-    const note = formatLeftovers(
-      { backups: kept === null ? [] : [kept], strays },
-      kept === null ? DELETE_BY_HAND : "removing the backup failed, and the next boot retries",
-    );
-    if (note !== null) this.bb.log.warn(note);
-  }
 
-  /** The step that starts empty while only data.db is left: it then holds nothing to restore. */
-  startEmptyStep(): string {
-    return `move ${this.legacyDbPath} out of ${this.pluginDir} and reload the plugin`;
-  }
+    if (!(await pathExists(legacyDbPath))) return;
+    const markerPath = join(this.pluginDir, MIGRATION_MARKER_FILE);
+    const hasMigrationMarker = await pathExists(markerPath);
+    if (sourcePresent && hasMigrationMarker) return;
 
-  /** Why re-exporting `data` would thin the published catalog (see `thinExport`), or null. */
-  async thinExport(data: LegacyData): Promise<ThinExport | null> {
-    return thinExport(data, this.legacyDbPath, await exportedCatalogSize(this.markerPath));
-  }
-
-  /** False when legacy KV rules are stored but cannot be parsed, which strict `migrate` refuses. */
-  async legacyRulesReadable(): Promise<boolean> {
-    try {
-      parseLegacyRules(await this.bb.storage.kv.get(LEGACY_KV_KEY));
-      return true;
-    } catch {
-      return false;
+    if (sourcePresent) {
+      this.blockSource(
+        `source/ sits beside ${legacyDbPath} in ${this.pluginDir}, so boot cannot confirm source/ holds the complete catalog. ${GUARD_HELD} ` +
+          `Agents keep source/'s rules meanwhile. ` +
+          `Confirm ${this.sourceDir} holds the right catalog, move ${legacyDbPath} out of ${this.pluginDir}, and reload the plugin. ` +
+          `If ${this.sourceDir} is empty or not the right catalog, restore ${this.sourceDir} from a backup or another machine's mirror first, then move ${legacyDbPath} out of ${this.pluginDir} and reload the plugin.`,
+      );
+      return;
     }
-  }
 
-  /**
-   * Blocks when source/ is missing although it was exported from a data.db still here: creating
-   * an empty source/ would publish an empty catalog over the published one. The advice offers
-   * `migrate --apply` only when data.db holds docs or skills to export (legacy KV rules alone
-   * don't qualify); the operator starts empty by moving data.db away.
-   */
-  private async blockIfOnlyLegacyLeft(): Promise<void> {
-    if (await pathExists(this.sourceDir)) return;
-    if (!(await hasMigrationMarker(this.markerPath))) return;
-    if (!(await pathExists(this.legacyDbPath))) return;
-    const db = this.legacyDbPath;
-    const held =
-      "Publishing, mirror sync, and edits stay blocked so an empty catalog never replaces the published one.";
-    const startEmpty = this.startEmptyStep();
-    let thin: ThinExport | null;
-    try {
-      thin = await this.thinExport(await this.readLegacyData({ lenient: true }));
-    } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error);
-      thin = {
-        reason: `${db} cannot be read (${msg}), so there is no catalog to export from it`,
-        rules: 0,
-      };
-    }
-    // Strict `migrate --apply` refuses unreadable KV rules; inside this block `--force` skips them.
-    const exportCommand = (await this.legacyRulesReadable())
-      ? "Run `bb agent-instructions migrate --apply` to export it again"
-      : "The legacy rules saved before the migration cannot be read, so run `bb agent-instructions migrate --apply --force` to export it again without them";
-    this.blockRecovery(
-      thin === null
-        ? `source/ is missing, and ${db} still holds the catalog it was exported from. ${held} ` +
-            `${exportCommand}; changes made after that export are not in data.db. ` +
-            `To start empty instead, ${startEmpty}.`
-        : `source/ is missing, and ${thin.reason}. ${held} To start empty, ${startEmpty}.` +
-            (thin.rules > 0
-              ? " To restore only those rules anyway, run `bb agent-instructions migrate --apply --force`."
-              : ""),
-      "legacy",
+    const legacyList = hasMigrationMarker ? `${markerPath} and ${legacyDbPath}` : legacyDbPath;
+    const verb = hasMigrationMarker ? "are" : "is";
+    const moveDbIfUnmarked = hasMigrationMarker
+      ? ""
+      : `, move ${legacyDbPath} out of ${this.pluginDir},`;
+    this.blockSource(
+      `source/ is missing in ${this.pluginDir}, while ${legacyList} ${verb} still present. ` +
+        `Publishing, mirror sync, and edits stay blocked so an empty catalog never replaces the published one. ` +
+        `To put source/ back, restore ${this.sourceDir} from a backup or another machine's mirror${moveDbIfUnmarked} and reload the plugin. ` +
+        `To start empty on purpose, move ${legacyDbPath} out of ${this.pluginDir} and reload the plugin.`,
     );
   }
 
-  /** Loads a present `source/` once, read-only, while recovery is blocked. */
+  /** Loads a present `source/` once, read-only, while the source guard blocks boot. */
   private async loadBlockedSnapshot(): Promise<void> {
     if (!(await pathExists(this.sourceDir))) return;
     try {
@@ -621,16 +417,8 @@ class FileSourceStore {
       await this.reloadUnlocked("local", undefined, { whileBlocked: true });
     } catch (error) {
       this.bb.log.warn(
-        `could not read source/ while recovery is blocked: ${error instanceof Error ? error.message : String(error)}`,
+        `could not read source/ while blocked: ${error instanceof Error ? error.message : String(error)}`,
       );
-    }
-  }
-
-  /** After a swap threw: finishes it from a `restore` marker, which only a swap that moved source/ aside leaves. */
-  private async recoverFailedSwap(): Promise<void> {
-    const marker = await readRestoreMarker(this.restorePendingPath);
-    if (marker !== null && marker !== "unreadable" && marker.state === "restore") {
-      await this.recoverInterruptedMigrationDirs();
     }
   }
 
@@ -642,12 +430,11 @@ class FileSourceStore {
     }
   }
 
-  /** Loads the source folder (auto-migrating once if legacy data exists and source is empty). */
+  /** Loads the source folder (or enters a read-only blocked state when the source guard trips). */
   async load(): Promise<void> {
     await this.withLock(async () => {
-      await this.recoverInterruptedMigrationDirs();
-      if (this.restoreBlockedReason === null) await this.blockIfOnlyLegacyLeft();
-      if (this.restoreBlockedReason !== null) {
+      await this.checkSourceGuard();
+      if (this.blockedReason !== null) {
         // Serve a present source/ read-only so agents keep their rules; never create one.
         await this.loadBlockedSnapshot();
         this.booted = true;
@@ -655,65 +442,9 @@ class FileSourceStore {
       }
       await ensureSourceFolders(this.sourceDir);
       await this.loadPersistedRevisions();
-      await this.maybeAutoMigrate();
       await this.reloadUnlocked("local");
       this.booted = true;
     });
-  }
-
-  private async maybeAutoMigrate(): Promise<void> {
-    if (await hasMigrationMarker(this.markerPath)) {
-      this.migrationBlockedReason = null;
-      return;
-    }
-    const hasFiles = await hasExistingSourceFiles(this.sourceDir);
-    let legacy: LegacyData;
-    try {
-      legacy = await this.readLegacyData({ lenient: true });
-    } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error);
-      // Block publishing and mirror sync unconditionally whether source/ is empty or partial,
-      // so an unreadable/corrupt legacy DB never unlinks existing published skills or AGENTS.md.
-      this.migrationBlockedReason = `Failed to read legacy catalog/rules during startup migration: ${msg}`;
-      this.bb.log.error(this.migrationBlockedReason);
-      return;
-    }
-    if (!hasLegacyCatalog(legacy)) return;
-
-    if (hasFiles) {
-      // Partial source/ exists alongside unmigrated legacy data with no migration.json!
-      // Refuse silent truncation of published user-tier catalog; let operator run `migrate`.
-      this.migrationBlockedReason =
-        "Partial source/ folder found alongside unmigrated legacy data without migration.json. " +
-        "Skipping automatic publish to prevent catalog truncation; run `bb agent-instructions migrate` to inspect or `bb agent-instructions migrate --apply --force` to complete migration.";
-      this.bb.log.error(this.migrationBlockedReason);
-      return;
-    }
-
-    try {
-      const report = await runMigration({
-        data: legacy,
-        targetDir: this.sourceDir,
-        tmpDir: this.tmpDir,
-        markerPath: this.markerPath,
-        apply: true,
-      });
-      this.migrationBlockedReason = null;
-      for (const warning of report.plan.warnings) this.bb.log.warn(`migration: ${warning}`);
-      if (report.backupLeft !== undefined) {
-        this.bb.log.warn(
-          `migration: could not remove the replaced folder's backup ${report.backupLeft}; the next boot retries`,
-        );
-      }
-      this.bb.log.info(
-        `migrated legacy catalog to ${this.sourceDir}: ${report.plan.docs.length} docs, ${report.plan.rules.length} rules, ${report.plan.skills.length} skills (${report.verification.skillFilesChecked} files)`,
-      );
-    } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error);
-      this.migrationBlockedReason = `Startup migration failed: ${msg}`;
-      this.bb.log.error(this.migrationBlockedReason);
-      await this.recoverFailedSwap();
-    }
   }
 
   private scheduleWatchReload(): void {
@@ -754,22 +485,6 @@ class FileSourceStore {
         `could not start source folder watch: ${error instanceof Error ? error.message : String(error)}`,
       );
     }
-  }
-
-  /**
-   * Re-attaches `fs.watch` to `sourceDir`'s new inode after an atomic directory swap, or starts
-   * it when a block kept boot from starting it.
-   */
-  restartWatch(): void {
-    if (this.disposed) return;
-    if (this.watchTimer) {
-      clearTimeout(this.watchTimer);
-      this.watchTimer = null;
-    }
-    this.watcher?.close();
-    this.watcher = null;
-    this.diskDirty = true;
-    this.startWatch();
   }
 
   /** Resolves once every queued disk read, write, and reload has settled. */
@@ -817,9 +532,9 @@ class FileSourceStore {
     originHostId?: string,
     options: { whileBlocked?: boolean } = {},
   ): Promise<ReloadOutcome> {
-    // Blocked recovery serves only the read-only snapshot boot took; a walk could pick up a
+    // A blocked store serves only the read-only snapshot boot took; a walk could pick up a
     // missing or stray source/.
-    if (this.restoreBlockedReason !== null && options.whileBlocked !== true) {
+    if (this.blockedReason !== null && options.whileBlocked !== true) {
       return UNCHANGED_RELOAD;
     }
     const walked = await walkSyncTree(this.sourceDir, { statCache: this.caches.statCache });
@@ -900,7 +615,7 @@ class FileSourceStore {
       this.rulesRevision++;
       this.persistedRulesHash = nextRulesHash;
       // A blocked store writes nothing to disk, its revision bookkeeping included.
-      if (this.restoreBlockedReason === null)
+      if (this.blockedReason === null)
         await writePersistedRevisions(
           this.revisionsPath,
           this.tmpDir,
@@ -993,11 +708,6 @@ class FileSourceStore {
   /** Metadata from the most recent source tree walk (symlinks, tooLarge, truncated). */
   lastWalk(): WalkResult {
     return this.currentLastWalk;
-  }
-
-  /** Reads legacy SQLite + KV data (read-only) for `migrate` CLI. */
-  readLegacyData(options: { lenient?: boolean } = {}): Promise<LegacyData> {
-    return readLegacyDataFromDisk(this.bb, this.legacyDbPath, options);
   }
 
   // --- PublishSource contract ---
@@ -1134,12 +844,9 @@ class FileSourceStore {
     return { revision: this.rulesRevision, rules: this.loadedRules, ...this.blockState() };
   }
 
-  /** `blocked` while publishing is blocked, plus `readOnly` while edits are refused too. */
+  /** `blocked` and `readOnly` while boot's source guard holds. */
   private blockState(): { blocked?: string; readOnly?: boolean } {
-    return {
-      ...(this.migrationBlockedReason === null ? {} : { blocked: this.migrationBlockedReason }),
-      ...(this.restoreBlockedReason === null ? {} : { readOnly: true }),
-    };
+    return this.blockedReason === null ? {} : { blocked: this.blockedReason, readOnly: true };
   }
 
   updateRules(change: (current: Rule[]) => Rule[]): Promise<RulesState> {
@@ -1164,7 +871,7 @@ class FileSourceStore {
     });
   }
 
-  /** Writes `nextRules` to disk; refuses while `source/` awaits restore. Caller must hold `withLock`. */
+  /** Writes `nextRules` to disk; refuses while blocked. Caller must hold `withLock`. */
   private async writeRulesUnlocked(nextRules: Rule[]): Promise<void> {
     this.assertSourceWritable();
     await writeRulesToDisk({
@@ -1191,8 +898,7 @@ class FileSourceStore {
 }
 
 /**
- * Unified file-backed source of truth under `<dataDir>/plugins/<pluginId>/source/`.
- * Replaces SQLite (`data.db`) and KV (`state`) as the authoritative store for
+ * Unified file-backed source of truth under `<dataDir>/plugins/<pluginId>/source/` for
  * global docs (`instructions/*.md`), scoped rules (`rules/*.md`), and skills (`skills/<name>/...`).
  */
 export function openSourceStore(bb: BbPluginApi) {

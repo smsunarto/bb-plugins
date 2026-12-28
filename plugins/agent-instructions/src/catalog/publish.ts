@@ -42,7 +42,7 @@ import { treeSha } from "./tree.ts";
 
 /** What publishing reads from the catalog. */
 export type PublishSource = {
-  /** Non-null when publishing must be refused (for example, an incomplete or failed migration). */
+  /** Non-null when publishing must be refused (for example, when the source guard blocks boot). */
   publishBlocked?(): string | null;
   publishable(): { name: string; treeSha: string }[];
   /** Reads a skill's files; stops reading, by throwing, once `signal` aborts. */
@@ -308,7 +308,7 @@ async function collect(
 }
 
 /** The global text agents get: enabled docs in order, or null when there are none. */
-export function globalText(docs: ReturnType<PublishSource["docs"]>): string | null {
+function globalText(docs: ReturnType<PublishSource["docs"]>): string | null {
   const text = docs
     .filter((d) => d.enabled && d.body.trim().length > 0)
     .map((d) => d.body.trim())

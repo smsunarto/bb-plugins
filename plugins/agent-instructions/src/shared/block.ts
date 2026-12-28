@@ -1,6 +1,6 @@
 /**
- * How a migration block reaches clients: `blocked` names any block, and `readOnly` is set
- * only while edits are refused too (a backup still awaits restore to `source/`).
+ * How a source-guard block reaches clients: `blocked` names any block, and `readOnly` is set
+ * while edits are refused too.
  */
 export type Block = { blocked?: string; readOnly?: boolean };
 

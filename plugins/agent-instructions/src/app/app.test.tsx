@@ -126,11 +126,11 @@ test("a saved rule shows its scope by name", async () => {
 
 test("the rules page shows the rules and says when publishing is blocked", async () => {
   const { slot } = await page([browser], {
-    blocked: "Interrupted migration backups sit beside source/.",
+    blocked: "Leftover backup folder(s) sit beside source/.",
   });
   await slot.findByText("Publishing and mirror sync are blocked");
-  slot.getByText("Interrupted migration backups sit beside source/.");
-  // A migration block still accepts edits, so the editor stays live.
+  slot.getByText("Leftover backup folder(s) sit beside source/.");
+  // A non-read-only block still accepts edits, so the editor stays live.
   expect(slot.getByRole("button", { name: "Add rule" })).toHaveProperty("disabled", false);
   expect(await slot.findByRole("textbox", { name: "Browser review instructions" })).toBeTruthy();
   slot.unmount();
@@ -138,7 +138,7 @@ test("the rules page shows the rules and says when publishing is blocked", async
 
 test("a read-only store disables every rule control and says so", async () => {
   const { slot } = await page([browser], {
-    blocked: "Interrupted migration backups sit beside source/. Keep the right copy; then reload.",
+    blocked: "Leftover backup folder(s) sit beside source/. Confirm source/ and reload.",
     readOnly: true,
   });
   await slot.findByText("Read-only: edits, publishing, and mirror sync are blocked");
@@ -165,7 +165,7 @@ test("a read-only store disables every rule control and says so", async () => {
 
 test("a save refused because the store turned read-only reverts the edit and says why", async () => {
   const { slot, saves, open } = await page([browser], {
-    refuseSaves: "source/ awaits restore from the interrupted migration backup. Reload to retry.",
+    refuseSaves: "Leftover backup folder(s) sit beside source/. Reload after resolving.",
   });
   const { queryClient } = await import("./query.ts");
   const { queryKey } = await import("./rpc.ts");
@@ -179,7 +179,7 @@ test("a save refused because the store turned read-only reverts the edit and say
   // The catalog shares the block, so its views refetch too.
   expect(queryClient.getQueryState(queryKey("catalog"))?.isInvalidated).toBe(true);
   // The reason stays in the banner, and the status beside Add rule says it too.
-  expect(alert.textContent).not.toContain("awaits restore");
+  expect(alert.textContent).not.toContain("Leftover backup");
   expect(slot.getByRole("status").textContent).toBe("Not saved: read-only.");
   await waitFor(() =>
     expect(slot.getByRole("switch", { name: "Browser review enabled" })).toHaveProperty(
@@ -200,7 +200,8 @@ test("a save refused because the store turned read-only reverts the edit and say
 
 test("a rules refusal gives focus to Add rule once the block clears", async () => {
   const { slot, saves, server } = await page([browser], {
-    refuseSaves: "source/ awaits restore. Reload to retry.",
+    refuseSaves:
+      "Leftover backup folder(s) sit beside source/ in /data/plugins/agent-instructions (.source-backup-aaaaaa).",
   });
   fireEvent.click(slot.getByRole("switch", { name: "Browser review enabled" }));
   await waitFor(() => expect(saves).toHaveLength(1), { timeout: 2000 });
@@ -227,7 +228,8 @@ test("a refetch that fails after a refusal keeps the rules read-only until one s
   let failing = false;
   let failed = 0;
   const { slot, saves, server } = await page([browser], {
-    refuseSaves: "source/ awaits restore. Reload to retry.",
+    refuseSaves:
+      "Leftover backup folder(s) sit beside source/ in /data/plugins/agent-instructions (.source-backup-aaaaaa).",
     fetched: async () => {
       if (!failing) return;
       failed += 1;
@@ -288,7 +290,8 @@ test("editing a second rule keeps the first edit and deleting a third saves both
 
 test("the block notice stays after an autosave", async () => {
   const { slot, saves } = await page([browser], {
-    blocked: "Partial source/ folder found alongside unmigrated legacy data.",
+    blocked:
+      "source/ sits beside data.db, so boot cannot confirm source/ holds the complete catalog.",
   });
   await slot.findByText("Publishing and mirror sync are blocked");
   fireEvent.change(slot.getByRole("textbox", { name: "Rule name" }), {

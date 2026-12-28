@@ -514,18 +514,18 @@ test("overview and sidebar surface sync conflicts, and editor footer shows path 
 test("the overview says when publishing is blocked, and still shows the catalog", async () => {
   const fake = server({
     catalog: () =>
-      listing({ blocked: "Interrupted migration backups sit beside source/.", published: null }),
+      listing({ blocked: "Leftover backup folder(s) sit beside source/.", published: null }),
   });
   const overview = await page("global", fake);
   await overview.findByText("Publishing and mirror sync are blocked");
-  overview.getByText("Interrupted migration backups sit beside source/.");
+  overview.getByText("Leftover backup folder(s) sit beside source/.");
   await overview.findByText("/data/plugins/agent-instructions/source");
   expect(overview.queryByText(/Not published since bb started/)).toBeNull();
   overview.unmount();
 });
 
 test("the sidebar shows the block in place of the publish state and disables Publish", async () => {
-  const reason = "Interrupted migration backups sit beside source/. Keep the right copy.";
+  const reason = "Leftover backup folder(s) sit beside source/. Confirm source/ and reload.";
   const fake = server({
     catalog: () => listing({ blocked: reason, readOnly: true, published: null }),
     rules: () => ({ revision: 2_000_000, rules: storedRules, blocked: reason, readOnly: true }),
@@ -546,7 +546,11 @@ test("the sidebar shows the block in place of the publish state and disables Pub
 
 test("a read-only catalog disables the doc editor's edits", async () => {
   const fake = server({
-    catalog: () => listing({ blocked: "source/ awaits restore. Reload to retry.", readOnly: true }),
+    catalog: () =>
+      listing({
+        blocked: "Leftover backup folder(s) sit beside source/. Reload after resolving.",
+        readOnly: true,
+      }),
   });
   const editor = await page("global/docs/doc_shared", fake);
   await editor.findByText("instructions/doc_shared.md");
@@ -563,7 +567,11 @@ test("a read-only catalog disables the doc editor's edits", async () => {
 
 test("a read-only catalog disables a skill file's edits, and Ctrl+S saves nothing", async () => {
   const fake = server({
-    catalog: () => listing({ blocked: "source/ awaits restore. Reload to retry.", readOnly: true }),
+    catalog: () =>
+      listing({
+        blocked: "Leftover backup folder(s) sit beside source/. Reload after resolving.",
+        readOnly: true,
+      }),
   });
   const editor = await page("global/skills/dev/scripts/run.sh", fake);
   const text = await editor.findByRole("textbox", { name: "scripts/run.sh" });
@@ -582,12 +590,11 @@ test("a read-only catalog disables a skill file's edits, and Ctrl+S saves nothin
   editor.unmount();
 });
 
+const GUARD_BLOCK_REASON =
+  "Leftover backup folder(s) sit beside source/ in /data/plugins/agent-instructions (.source-backup-aaaaaa).";
+
 const refuseEdits = () => {
-  throw new experimental_PluginRpcRefusal(
-    readOnlyRefusal(
-      "source/ awaits restore from /data/plugins/agent-instructions/.source-backup-aaaaaa.",
-    ),
-  );
+  throw new experimental_PluginRpcRefusal(readOnlyRefusal(GUARD_BLOCK_REASON));
 };
 
 /**
@@ -595,7 +602,7 @@ const refuseEdits = () => {
  * block `clear()` lifts; the listing reports the block only once refetched.
  */
 function refusingServer(overrides: Record<string, (input: never) => unknown> = {}) {
-  const reason = "source/ awaits restore from a backup. Reload to retry.";
+  const reason = GUARD_BLOCK_REASON;
   let block: { blocked?: string; readOnly?: boolean } = {};
   const fake = server({
     catalog: () => listing(block),
@@ -654,7 +661,7 @@ test("a restore refused as read-only says so briefly beside the row", async () =
   const deleted = await tab.findByRole("region", { name: "Recently deleted" });
   fireEvent.click(within(deleted).getByRole("button", { name: "Restore" }));
   await within(deleted).findByText("Not saved: read-only.");
-  expect(within(deleted).queryByText(/awaits restore/)).toBeNull();
+  expect(within(deleted).queryByText(/Leftover backup/)).toBeNull();
   tab.unmount();
 });
 
@@ -855,7 +862,7 @@ test("a sidebar refusal notice scrolls into view again once the read-only block 
   HTMLElement.prototype.scrollIntoView = function (this: HTMLElement) {
     scrolled.push(this);
   };
-  const reason = "source/ awaits restore from a backup. Reload to retry.";
+  const reason = GUARD_BLOCK_REASON;
   const refuse = {
     "+ New skill": async (tab: Awaited<ReturnType<typeof sidebar>>) => {
       fireEvent.click(await tab.findByRole("button", { name: "+ New skill" }));
@@ -1023,7 +1030,7 @@ test("a refetch with unchanged data re-renders nothing in the sidebar, editor, o
 // With only the sidebar open nothing remounts, so the sidebar's own fetch must lift a rules
 // refusal: after the refetch that follows it fails, an unchanged state keeps its identity.
 test("a rules refusal in the sidebar lifts on a later unchanged fetch after a failed one", async () => {
-  const reason = "source/ awaits restore from a backup. Reload to retry.";
+  const reason = GUARD_BLOCK_REASON;
   const state: {
     revision: number;
     rules: typeof storedRules;

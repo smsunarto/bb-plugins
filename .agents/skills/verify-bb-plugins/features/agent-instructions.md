@@ -1,6 +1,6 @@
 # Agent Instructions
 
-Agent Instructions adds an **Agent Instructions** page to bb's nav rail with three editors: **Global** edits the file-based source folder (`<dataDir>/plugins/agent-instructions/source/`) holding global instruction docs (`instructions/*.md`), scoped rules (`rules/*.md`), and skills (`skills/<name>/...`), publishes them into bb's user tier (`<dataDir>/AGENTS.md` and `<dataDir>/skills/<name>`), and syncs them two-way with every connected remote host's mirror (`<daemonDataDir>/plugins/agent-instructions/host-data/mirror/`). **Projects** edits a registered checkout's `AGENTS.md`, `CLAUDE.md`, `.bb/AGENTS.md`, and project skills. **Plugin prompts** edits the agent-facing Markdown of plugins installed from a local path and reloads them. A `bb agent-instructions …` CLI covers `path`, `catalog`, `list`, `preview`, `publish`, `sync`, `migrate`, and sha-guarded skill and doc edits.
+Agent Instructions adds an **Agent Instructions** page to bb's nav rail with three editors: **Global** edits the file-based source folder (`<dataDir>/plugins/agent-instructions/source/`) holding global instruction docs (`instructions/*.md`), scoped rules (`rules/*.md`), and skills (`skills/<name>/...`), publishes them into bb's user tier (`<dataDir>/AGENTS.md` and `<dataDir>/skills/<name>`), and syncs them two-way with every connected remote host's mirror (`<daemonDataDir>/plugins/agent-instructions/host-data/mirror/`). **Projects** edits a registered checkout's `AGENTS.md`, `CLAUDE.md`, `.bb/AGENTS.md`, and project skills. **Plugin prompts** edits the agent-facing Markdown of plugins installed from a local path and reloads them. A `bb agent-instructions …` CLI covers `path`, `catalog`, `list`, `preview`, `publish`, `sync`, and sha-guarded skill and doc edits.
 
 ## Sub-features
 
@@ -8,7 +8,6 @@ Agent Instructions adds an **Agent Instructions** page to bb's nav rail with thr
 - `ai-global-overview` shows the Global overview, the server source path, the `N skills · N docs` status, sync conflict notices, and the publish state.
 - `ai-disk-edit` edits `instructions/*.md`, `rules/*.md`, or `skills/<name>/...` directly on disk without any CLI write call; the server watcher reloads, publishes to `<dataDir>/AGENTS.md` and `<dataDir>/skills/<name>`, updates rule delivery for new threads, and refreshes open Global editors live via `sourceChanged`.
 - `ai-mirror-sync` syncs `source/` two-way with each connected non-primary host's `<daemonDataDir>/plugins/agent-instructions/host-data/mirror/` (watching via `experimental_watch` and `mirrorChanged`), and preserves concurrent edits under `conflicts/<host>-<timestamp>-<rand>/<path>` without publishing `conflicts/`.
-- `ai-migrate` exports legacy SQLite `data.db` and KV `state` rules losslessly to `source/` (`bb agent-instructions migrate`, dry-run by default; `--apply` to stage, verify, atomically swap, and write `migration.json`).
 - `ai-doc-create` creates a global instructions doc (`instructions/<id>.md`) from `+ New doc`.
 - `ai-doc-edit` edits, saves (`Save`, Ctrl/Cmd+S), and reverts a doc. The saved text is published as `<dataDir>/AGENTS.md`.
 - `ai-doc-toggle` turns a doc off and on (`enabled: false` in frontmatter). An off doc leaves `AGENTS.md`.
@@ -28,7 +27,7 @@ Agent Instructions adds an **Agent Instructions** page to bb's nav rail with thr
 - `ai-prompts-list` lists each plugin's tools (with `code` and `stale` badges), prompts, skills, and reference files, editable plugins first.
 - `ai-prompts-edit` edits a plugin's agent file and `Save & reload`s it. It refuses an edit that adds or removes a `{{placeholder}}`, an empty tool description, a tool thread snippet over 4096 characters, a file that changed on disk, and any edit to a plugin not installed from a path.
 - `ai-prompts-code-tool` shows a tool whose description lives in code, read-only.
-- `ai-cli-catalog` covers `path`, `catalog`, `sync`, `migrate`, `skill show|create|write|delete`, and `doc show|write|delete`, with `--expect <sha256>` guards.
+- `ai-cli-catalog` covers `path`, `catalog`, `sync`, `skill show|create|write|delete`, and `doc show|write|delete`, with `--expect <sha256>` guards.
 - `ai-phone` shows the editor switcher and list (with source folder and expandable sync conflicts) in the page and a `Back to …` bar on a compact layout.
 - `ai-breadcrumbs` shows the editor › item trail in the title bar, each level linking back up; a compact layout shows only the open item. <!-- unverified: added from a source audit, not driven -->
 - `ai-startup-publish` republishes `source/` each time the plugin loads, finishing a publish an earlier run left half done and logging clashes. Drive it with `"$TB" plugin reload agent-instructions` and the plugin's logs.
@@ -40,7 +39,7 @@ Agent Instructions adds an **Agent Instructions** page to bb's nav rail with thr
 - Global routes are `…/instructions/global`, `…/global/docs/<doc-id>`, `…/global/skills/<name>/<path>`, `…/global/rules`, and `…/global/rules/<rule-id>`.
 - Projects routes are `…/instructions/projects/<project-id>/<source-id>/<path>`.
 - Plugin prompts routes are `…/instructions/prompts/<plugin-id>/file/<path>` and `…/prompts/<plugin-id>/tool/<name>`.
-- The CLI is `bb agent-instructions path|sync|migrate|list|add|remove|preview|catalog|publish|skill show|skill create|skill write|skill delete|doc show|doc write|doc delete`.
+- The CLI is `bb agent-instructions path|sync|list|add|remove|preview|catalog|publish|skill show|skill create|skill write|skill delete|doc show|doc write|doc delete`.
 - There is no plugin settings page, and the plugin registers no agent tool.
 
 ## Driving it with agent-browser
@@ -83,9 +82,6 @@ Preconditions:
   - With a second enrolled host connected to the test server, run `MIRROR=$("$TB" agent-instructions path --host <host2>)`.
   - Confirm a file written in `$SRC` arrives in `$MIRROR`, and a file edited in `$MIRROR` flows back to `$SRC`, updates `<dataDir>/AGENTS.md` / `<dataDir>/skills/`, and reaches a new thread's prompt.
   - Edit the same file concurrently on both `$SRC` and `$MIRROR` (while offline or before `"$TB" agent-instructions sync --host <host2>`): verify the server version stays at the canonical path and the host's bytes are preserved under `conflicts/<host>-<timestamp>-<rand>/<path>`.
-- **One-time migration (`ai-migrate`).**
-  - On a test instance with legacy `data.db` and KV `state`, run `"$TB" agent-instructions migrate` (dry-run; writes nothing) and confirm `Verification: PASS — 0 mismatches (100% lossless)` and `AGENTS.md sha256: ... (MATCH)`.
-  - Run `"$TB" agent-instructions migrate --apply` (or `--apply --force` when replacing an existing non-empty `source/`), confirm `migration.json` is written, and confirm `source/` + `<dataDir>/AGENTS.md` + `<dataDir>/skills/` match.
 - **Open from the nav rail (`ai-nav`).** Run `agent-browser --session "$RUN" open "$URL"`, `agent-browser --session "$RUN" wait --text "New thread"`, and `agent-browser --session "$RUN" find role button click --name "Agent Instructions"`. Then run `agent-browser --session "$RUN" wait --url "**/plugins/agent-instructions/instructions**"` and `agent-browser --session "$RUN" wait --text "Instructions and skills for every agent" --timeout 15000`.
   - The sidebar has nav `Instruction editors` with buttons `Global` (`aria-pressed="true"`), `Projects`, `Plugin prompts`; the status line `0 skills · 0 docs  Published`; searchbox `Filter the catalog` (placeholder `Filter docs, skills, and files`); and nav `Catalog` with regions `Global instructions` (`No global instructions yet.`, `+ New doc`), `Rules` (`+ New rule`), and `Skills` (`+ New skill`).
   - The overview shows the server source path (`$SRC`).
