@@ -275,6 +275,21 @@ test("two Captains, open asks only, j/k navigate and e/h keep local triage", asy
   expect(dismissals).toEqual([]);
   localStorage.clear();
 });
+for (const [binding, status] of [
+  ["x", "You marked done"],
+  ["h", "Dream hid"],
+] as const)
+  test(binding + " on a Captain row shows " + status + " in Closed", async () => {
+    const { slot, key } = await decisions();
+    try {
+      key(binding);
+      await waitFor(() => expect(slot.queryByText("Choose storage")).toBeNull());
+      fireEvent.click(slot.getByTitle("Closed"));
+      expect(slot.getByText("Choose storage").closest("button")?.textContent).toContain(status);
+    } finally {
+      localStorage.clear();
+    }
+  });
 for (const [index, answer] of ["Disk", "Memory", "Cloud", "Hold"].entries())
   test("option key " + (index + 1), async () => {
     const { slot, key, answers } = await decisions();

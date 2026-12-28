@@ -2,8 +2,7 @@ import { defineRpcContract, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 
 const message = z.object({ sender: z.string(), body: z.string(), time: z.number() });
-type Message = z.infer<typeof message>;
-export type Item = Message & { id: string; place: string; title: string; target: string };
+export type Message = z.infer<typeof message>;
 export const contract = defineRpcContract({
   openAskIds: { input: z.object({ captainId: z.string() }), output: z.array(z.string()) },
   pending: {
@@ -27,7 +26,7 @@ function agents(bb: BbPluginApi) {
   }
   const active = new Map<string, Promise<{ time: number; body: string } | null>>();
   return {
-    pending(threadId: string, revision: number) {
+    pending({ threadId, revision }: { threadId: string; revision: number }) {
       const key = threadId + ":" + revision;
       const current = active.get(key);
       if (current) return current;
@@ -40,7 +39,7 @@ function agents(bb: BbPluginApi) {
       active.set(key, read);
       return read;
     },
-    async history(threadId: string) {
+    async history({ threadId }: { threadId: string }) {
       const events = await bb.sdk.threads.events.list({
         threadId,
         limit: 60,
@@ -74,8 +73,8 @@ function agents(bb: BbPluginApi) {
 }
 
 export default function plugin(bb: BbPluginApi) {
-  const { pending, history } = agents(bb);
   bb.rpc.register(contract, {
+    ...agents(bb),
     async openAskIds(input) {
       const { items } = await bb.sdk.plugins.callRpc({
         pluginId: "captain",
@@ -95,7 +94,5 @@ export default function plugin(bb: BbPluginApi) {
         item.kind === "ask" && item.answer === null ? [item.id] : [],
       );
     },
-    pending: ({ threadId, revision }) => pending(threadId, revision),
-    history: ({ threadId }) => history(threadId),
   });
 }

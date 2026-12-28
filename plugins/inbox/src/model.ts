@@ -1,5 +1,6 @@
 import type { AskItem } from "./captain-contract";
-import type { Item } from "./server";
+import type { Message } from "./server";
+export type Item = Message & { id: string; place: string; title: string; target: string };
 export const sources = ["Agents", "Captain"] as const;
 export type Provider = (typeof sources)[number];
 export const tabs = ["Needs you", "In progress", "Later", "Closed"] as const;

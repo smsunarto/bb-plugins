@@ -87,10 +87,9 @@ function useInbox(pane = true) {
   const queries = [agents, status];
   const state = useMoves();
   const now = useSyncExternalStore(subscribeClock, clockSnapshot);
-  const a = agents.data;
   const all = useMemo(
-    () => [...rows("Agents", a, state, now), ...rows("Captain", asks, state, now)],
-    [asks, a, state, now],
+    () => [...rows("Agents", agents.data, state, now), ...rows("Captain", asks, state, now)],
+    [asks, agents.data, state, now],
   );
   return { subscriptions, queries, all, now, ids, state };
 }
@@ -150,7 +149,7 @@ function History({ row }: { row: Row }) {
   );
   return (
     <>
-      {isError && <p>Couldn’t load the conversation. Open the original to read it.</p>}
+      {isError && <p>Couldn’t load the conversation. Open in bb to read it.</p>}
       {(data?.length ? data : [row]).map((m) => (
         <article key={m.sender + m.time + m.body.slice(0, 30)}>
           <Card size="sm" className="px-4">
@@ -162,7 +161,7 @@ function History({ row }: { row: Row }) {
               >
                 {m.sender}
               </span>
-              {row.source} · {age(m.time)}
+              {age(m.time)}
             </header>
             <p className="whitespace-pre-wrap wrap-anywhere leading-relaxed">{m.body}</p>
           </Card>
@@ -547,7 +546,7 @@ function useKeys(view: View, actions: Actions) {
       enter: () => (detail ? original() : current && view.show(current.key)),
       e: done,
       h: () => move("Closed", true),
-      x: () => move("Closed", current?.source !== "Agents"),
+      x: () => move("Closed"),
       l: () => move("Later"),
       m: () => move("Needs you"),
       o: original,
