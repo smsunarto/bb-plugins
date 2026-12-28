@@ -191,7 +191,7 @@ const settleRun = Effect.fnUntraced(function* (
         detail: result.detail,
         commentCount: result.comments.length,
       });
-      ctx.announce();
+      ctx.announce(run.id);
       yield* Effect.logInfo(
         `run ${run.id} (${run.ruleName} ${run.targetKind} #${run.prNumber}) -> ${result.status}`,
       );
