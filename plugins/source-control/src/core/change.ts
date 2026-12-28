@@ -652,7 +652,7 @@ export function describeProblem(problem: Problem): string {
   }
 }
 
-/** Synthetic workspace refs combine unrelated branches. Never publish or rewrite them. */
+/** Branches GitButler left behind combine unrelated work. Never show, publish or rewrite them. */
 export function isInternalBranch(branch: string | null | undefined): boolean {
   return branch?.startsWith("gitbutler/") ?? false;
 }

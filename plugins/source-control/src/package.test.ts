@@ -45,7 +45,7 @@ test("the plugin imports only the public Plugin SDK, zod, Node, Pierre, sonner, 
     "test/compile-css.ts": ["tailwindcss"],
     "src/app/composer-strip-hold.test.tsx": ["playwright"],
     "src/app/composer-strip-layout.test.tsx": ["playwright"],
-    "src/app/changes-tab-layout.test.tsx": ["playwright", "tailwindcss"],
+    "src/app/changes-tab-layout.test.tsx": ["playwright"],
   };
   const violations = scan.violations.filter(
     (entry) =>

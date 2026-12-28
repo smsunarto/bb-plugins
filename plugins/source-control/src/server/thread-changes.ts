@@ -36,10 +36,10 @@ import type { ThreadStatus } from "../core/status.ts";
 import { createActions } from "./actions.ts";
 import { createPathChanges, type PathChanges } from "./path-changes.ts";
 import { createCheckoutWork } from "./checkout-work.ts";
-import { createForgePublisher, createForgeReads } from "./forge-read.ts";
+import { createForgePublisher, createForgeReads, type ForgeReads } from "./forge-read.ts";
 import type { ForgeSites } from "./forge-sites.ts";
 import { HOST_DEADLINE_MS, WORKSPACE_DEADLINE_MS, type HostCalls } from "./host-calls.ts";
-import { createLocalReads, type LocalReads } from "./local-read.ts";
+import { createLocalReads, workingCheckout, type LocalReads, type Relisted } from "./local-read.ts";
 import { checkoutId, createPlacements, type ThreadMove } from "./placement.ts";
 import { createRemembered } from "./remembered.ts";
 import { rowsOf } from "./review-sources.ts";
@@ -209,7 +209,7 @@ function bindCheckoutNews(deps: {
   fork: (work: Effect.Effect<void>) => void;
   /** The path reviews open on a checkout that was read or a thread arrived at. */
   pathReviewsMoved: ThreadChangesDeps["pathReviewsMoved"];
-  checkoutRead: ReturnType<typeof relay<[hostId: string, path: string]>>;
+  checkoutRead: ReturnType<typeof relay<[hostId: string, path: string, relisted?: Relisted]>>;
   threadsMoved: ReturnType<typeof relay<[move: ThreadMove]>>;
 }) {
   const { store, paths, review, checkoutWork } = deps;
@@ -231,8 +231,17 @@ function bindCheckoutNews(deps: {
     review.listingMoved(hostId, path);
     checkoutWork.checkoutRead(hostId, path);
   };
-  deps.checkoutRead.bind((hostId, path) => {
+  deps.checkoutRead.bind((hostId, path, relisted) => {
     told(hostId, path);
+    if (relisted) {
+      const workspace = relisted.left;
+      const left = workspace ? rowsOf(store, { hostId, path }, { workspace }) : [];
+      deps.invalidate([
+        PAGE_SOURCES_TAG,
+        checkoutThreadsTag(hostId, path),
+        ...left.flatMap(({ key }) => [changeTag(key), changeThreadsTag(key)]),
+      ]);
+    }
     review.checkoutRead(hostId, path);
     checkoutWork.checkoutRead(hostId, path);
     openPathReviews(hostId, path);
@@ -302,6 +311,24 @@ function createKeyThreadIndex() {
   };
 }
 
+/**
+ * Reads the thread's pull request when it is due: its branch's, or its last
+ * Change's while the checkout has no branch to show. bb's recorded branch
+ * infers nothing there, as bb still has the checkout.
+ */
+function forgeWhenDue(deps: {
+  local: Pick<LocalReads, "gone">;
+  forge: Pick<ForgeReads, "readIfDue">;
+  remembered: Pick<ReturnType<typeof createRemembered>, "read">;
+}) {
+  return (threadId: string, placement: Placement): Effect.Effect<void> =>
+    Effect.suspend(() =>
+      deps.local.gone(placement) === null
+        ? deps.forge.readIfDue(threadId, placement)
+        : deps.remembered.read(threadId, null),
+    );
+}
+
 export function createThreadChanges(deps: ThreadChangesDeps) {
   const {
     bb,
@@ -335,7 +362,6 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
       return where;
     }
     const { placement } = where;
-    // Each look at the thread places it on its checkout again before the host answers.
     const gone = local.gone(placement);
     if (gone !== null) {
       setThreadKey(threadId, null);
@@ -374,7 +400,7 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
     threadsOnChange(store, key, keyThreads.get(key), keyOf);
   // Bound once the review page's reads exist; a checkout read, or a thread
   // arriving or leaving, reaches the checkout's readers through them.
-  const checkoutRead = relay<[hostId: string, path: string]>(deps.disposed);
+  const checkoutRead = relay<[hostId: string, path: string, relisted?: Relisted]>(deps.disposed);
   const threadsMoved = relay<[move: ThreadMove]>(deps.disposed);
   const placements = createPlacements({ bb, store, now, threadsMoved: threadsMoved.call });
   const local = createLocalReads({
@@ -399,12 +425,8 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
     },
     hostProblemChanged: (key, hostId, requester) => {
       const threads = showing(key).filter((threadId) => {
-        const placement = store.placement(threadId);
-        return (
-          (placement?.state === "checkout"
-            ? placement.placement.hostId
-            : store.lastChange(threadId)?.host.hostId) === hostId
-        );
+        const at = workingCheckout(store, threadId);
+        return (at.ok ? at.placement : store.lastChange(threadId)?.host)?.hostId === hostId;
       });
       announce(requester ? [requester, ...threads] : threads);
     },
@@ -433,6 +455,7 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
     yield* local.readCheckout(placement);
     yield* local.settleBranch(threadId, placement);
     const keyBefore = yield* Fiber.join(forgeFirst);
+    if (local.gone(placement) !== null) return yield* readForgeIfDue(threadId, placement);
     const key = keyOf(threadId);
     if (key && key !== keyBefore) yield* forge.readForge(threadId, placement);
   });
@@ -481,12 +504,14 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
     glanceMs: GLANCE_MS,
   });
 
+  const readForgeIfDue = forgeWhenDue({ local, forge, remembered });
+
   const watch = createWatch({
     store,
     host: deps.host,
     placements,
     local,
-    forge,
+    forge: { ...forge, readIfDue: readForgeIfDue },
     refresh,
     keyOf,
     isHostWatched: review.isHostWatched,
@@ -561,17 +586,16 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
             ? refresh(threadId, { forceRemembered: false })
             : Effect.void;
         }
-        // A checkout that stays slow waits out its back-off, however old its last read;
-        // its pull request does not, as on a watched tick.
-        if (where?.state === "checkout" && !local.due(where.placement))
-          return forge.readIfDue(threadId, where.placement);
-        const readAt =
-          where?.state === "checkout"
-            ? store.local(where.placement.hostId, where.placement.path).read?.at
-            : undefined;
-        if (readAt !== undefined && now() - readAt < GLANCE_MS) {
-          if (where?.state === "checkout") return forge.readIfDue(threadId, where.placement);
-          return Effect.void;
+        if (where?.state === "checkout") {
+          const { placement } = where;
+          const readAt =
+            local.gone(placement) === null
+              ? store.local(placement.hostId, placement.path).read?.at
+              : local.readAt(placement);
+          // A checkout that stays slow waits out its back-off, however old its last read;
+          // its pull request does not, as on a watched tick.
+          if (!local.due(placement) || (readAt != null && now() - readAt < GLANCE_MS))
+            return readForgeIfDue(threadId, placement);
         }
         return refresh(threadId, { forceRemembered: false });
       }),

@@ -428,3 +428,45 @@ test("settling a thread on the branch it already has writes nothing", () => {
   expect(store.setBranch("thr-a", null)).toBe(true);
   expect(store.branch("thr-a")).toBeNull();
 });
+
+test("which checkouts have no branch to show is one query for all of them, reading none of their stored work", () => {
+  const { bb, harness } = createFakePluginHost({ pluginId: "source-control" });
+  onTestFinished(() => harness.lifecycle.dispose());
+  const before = openStore(bb);
+  const empty = { read: null, problem: null };
+  const own = { read: { value: workspace("/own", ["own"]), at: 1 }, problem: null };
+  before.setLocal("host-a", "/left", empty, "gitbutler");
+  before.setLocal("host-b", "/bare", empty, "detached");
+  before.setLocal("host-a", "/own", own);
+
+  // As a restart opens it, counting the statements that read stored work.
+  const db = bb.storage.database();
+  const ran: string[] = [];
+  const prepare = db.prepare.bind(db);
+  const spy = vi.spyOn(db, "prepare").mockImplementation(((sql: string) => {
+    const statement = prepare(sql);
+    for (const method of ["get", "all"] as const) {
+      const call = statement[method].bind(statement);
+      statement[method] = ((...args: unknown[]) => {
+        if (sql.includes("FROM local_facet")) ran.push(sql);
+        return call(...args);
+      }) as never;
+    }
+    return statement;
+  }) as never);
+  onTestFinished(() => spy.mockRestore());
+  const store = openStore(bb);
+  expect(store.gone("host-a", "/left")).toBe("gitbutler");
+  expect(store.gone("host-b", "/bare")).toBe("detached");
+  expect(store.gone("host-a", "/own")).toBeNull();
+  expect(ran).toHaveLength(1);
+
+  // A branch back, a branch gone, and a machine bb removed all move it.
+  expect(store.setLocal("host-a", "/left", empty)).toBe(true);
+  expect(store.gone("host-a", "/left")).toBeNull();
+  expect(store.setLocal("host-a", "/own", empty, "not-git")).toBe(true);
+  expect(store.gone("host-a", "/own")).toBe("not-git");
+  store.forgetHost("host-a", 2);
+  expect(store.gone("host-a", "/own")).toBeNull();
+  expect(store.gone("host-b", "/bare")).toBe("detached");
+});

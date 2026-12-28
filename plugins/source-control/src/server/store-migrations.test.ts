@@ -278,3 +278,40 @@ test("upgrading drops review_run and removes bb review findings while preserving
   expect(store.selected(key)).toEqual(["you:d-1"]);
   expect([...store.dismissed(key)]).toEqual(["you:d-2"]);
 });
+
+test("upgrading says which stored checkouts are on a leftover GitButler branch, dropping only their reads", () => {
+  const { bb, harness } = createFakePluginHost({ pluginId: "source-control" });
+  onTestFinished(() => harness.lifecycle.dispose());
+  const db = bb.storage.database();
+  const before = MIGRATIONS.findIndex((sql) => sql.includes("ADD COLUMN gone"));
+  expect(before).toBeGreaterThan(0);
+  bb.storage.migrate(db, MIGRATIONS.slice(0, before));
+  const put = db.prepare(`INSERT INTO local_facet (host_id, path, json) VALUES (?, ?, ?)`);
+  const value = (checkedOut: string, path: string) => ({
+    provider: "git",
+    path,
+    commonDir: `${path}/.git`,
+    checkedOut,
+    github: null,
+    // A file name that quotes the key is not the key.
+    uncommitted: [{ path: '"checkedOut":"gitbutler/workspace"', kind: "added" }],
+    moreUncommitted: 0,
+    conflicted: [],
+    stacks: [],
+    target: null,
+  });
+  for (const [path, branch] of [
+    ["/left", "gitbutler/workspace"],
+    ["/own", "scott/gitbutler"],
+  ] as const)
+    put.run(
+      "host-a",
+      path,
+      JSON.stringify({ read: { at: 1, value: value(branch, path) }, problem: null }),
+    );
+  const store = openStore(bb);
+  expect(store.local("host-a", "/left").read).toBeNull();
+  expect(store.gone("host-a", "/left")).toBe("gitbutler");
+  expect(store.gone("host-a", "/own")).toBeNull();
+  expect(store.local("host-a", "/own").read?.value.checkedOut).toBe("scott/gitbutler");
+});
