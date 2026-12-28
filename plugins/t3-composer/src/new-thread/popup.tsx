@@ -1,12 +1,20 @@
-import { PopupComposer, PopupSelection } from "./overlay";
+import {
+  PopupComposer,
+  PopupEditor,
+  PopupSelection,
+  type PopupPhase,
+  type PopupRequest,
+} from "./overlay";
 import { PopupPicksContext, type PopupPicks } from "./saved-picks";
 import { usePresetPicker } from "./preset-picker";
-import { type RefObject, useContext, useEffect, useId, useMemo, useState } from "react";
+import { type RefObject, useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   experimental_NewThreadComposer as Composer,
   type ComposerSelection,
+  type PluginComposerApi,
 } from "@get-bb/plugin-sdk/app";
+import { CompactViewportOverrideProvider } from "@bb-plugins/ui/hooks/use-compact-viewport";
 import { Dialog, DialogContent, DialogTitle, DialogClose } from "@bb-plugins/ui/dialog";
 
 import { Icon } from "@bb-plugins/ui/icon";
@@ -15,6 +23,8 @@ import { PersistentResponsiveDrawerShell } from "@bb-plugins/ui/responsive-overl
 import { usePrefersReducedMotion } from "@bb-plugins/ui/hooks/use-media-query";
 import { NewThreadPopupDispatchContext } from "../background-fire/context";
 import { useNewThreadDispatch, type FailedSend } from "../background-fire/useNewThreadDispatch";
+import { applySelection } from "../composer-settings/apply-selection";
+import type { PromptLinkSeed } from "../prompt-links/events";
 import { PopupDraftContext, type PopupDraft } from "./popup-draft";
 
 // The context rows, attachments and toolbar all change height independently.
@@ -30,12 +40,89 @@ export function measureSheet(body: HTMLDivElement) {
   return () => observer.disconnect();
 }
 
-export default function Popup({
+/** An open popup: its prompt link and starting picks. What outlives it is in `NewThreadOverlay`. */
+export default function PopupHost({
+  request,
+  composer,
+  phase,
+  setPhase,
+  onClose,
+  onSent,
+  onFailed,
+}: {
+  request: PopupRequest;
+  composer: RefObject<PluginComposerApi | null>;
+  phase: PopupPhase;
+  setPhase: (phase: PopupPhase) => void;
+  onClose: () => void;
+  onSent: () => void;
+  onFailed: (send: FailedSend) => void;
+}) {
+  const editorRef = useRef<HTMLElement>(null);
+  const appliedPromptLinkRef = useRef<PromptLinkSeed | null>(null);
+  const { draft, promptLink } = request;
+  useEffect(() => {
+    if (!promptLink || appliedPromptLinkRef.current === promptLink) return;
+    const handle = composer.current;
+    if (!handle) return;
+    appliedPromptLinkRef.current = promptLink;
+    if (typeof handle.replace === "function" && handle.draft?.text !== promptLink.text) {
+      handle.replace({ text: promptLink.text, mentions: [] });
+    }
+    const requested: ComposerSelection = {};
+    if (request.projectId) requested.projectId = request.projectId;
+    if (promptLink.providerId) requested.providerId = promptLink.providerId;
+    if (promptLink.model) requested.model = promptLink.model;
+    if (Object.keys(requested).length > 0 && typeof handle.setSelection === "function") {
+      void applySelection(handle, requested).then(({ applied, error }) => {
+        promptLink.onApplied?.(applied, error);
+        return undefined;
+      });
+    }
+  }, [request, promptLink, composer]);
+  // A link that names a model and a resumed draft open on their own selection.
+  const own: ComposerSelection | null = promptLink
+    ? promptLink.providerId || promptLink.model
+      ? {
+          projectId: request.projectId ?? undefined,
+          providerId: promptLink.providerId,
+          model: promptLink.model,
+        }
+      : null
+    : draft.selection;
+  const seed = own ?? { ...request.saved, projectId: request.projectId ?? undefined };
+  return (
+    <PopupEditor.Provider value={phase === "focus" ? editorRef : "passive"}>
+      <PopupComposer.Provider value={composer}>
+        {/* Keep Dialog from remounting the editor as a drawer on resize. */}
+        <CompactViewportOverrideProvider isCompactViewport={false}>
+          <Popup
+            sheet={request.sheet}
+            draft={draft}
+            composer={composer}
+            editorRef={editorRef}
+            closing={phase === "closing"}
+            dismiss={() => setPhase("closing")}
+            initialPrompt={promptLink?.text}
+            seed={seed}
+            following={own === null}
+            close={onClose}
+            onSent={onSent}
+            onFailed={onFailed}
+          />
+        </CompactViewportOverrideProvider>
+      </PopupComposer.Provider>
+    </PopupEditor.Provider>
+  );
+}
+
+function Popup({
   sheet,
   draft,
   seed,
   following,
   initialPrompt,
+  composer,
   editorRef,
   closing,
   dismiss: beginExit,
@@ -49,6 +136,7 @@ export default function Popup({
   /** Whether `seed` holds the saved picks rather than a selection of its own. */
   following: boolean;
   initialPrompt?: string;
+  composer: RefObject<PluginComposerApi | null>;
   editorRef: RefObject<HTMLElement | null>;
   closing: boolean;
   dismiss: () => void;
@@ -65,10 +153,9 @@ export default function Popup({
     onFailed,
   });
   // Putting a prompt back leaves the caret at its start.
-  const composer = useContext(PopupComposer);
   const [restored] = useState(draft.restore !== null && !sheet);
   useEffect(() => {
-    if (restored) composer?.current?.focus();
+    if (restored) composer.current?.focus();
   }, [restored, composer]);
   const picks = useMemo<PopupPicks>(() => ({ following, applying: 0 }), [following]);
   const { track, picker } = usePresetPicker(closing, picks);
