@@ -742,11 +742,13 @@ test("undeliverable and evidence alerts are independently dismissible", async ()
   const delivery = "health:report:" + row.commentId;
   const evidence = "health:evidence:" + row.commentId;
   expect(await keys()).toEqual(expect.arrayContaining([delivery, evidence]));
-  // The sidebar's count keeps the report that only Tasks knows of while Tasks is down.
+  // The sidebar's count keeps the report that only Tasks knows of while Tasks is down. After a
+  // reload no page watches the tasks, which would keep them in memory.
+  await s.host.reload();
   const count = () => s.rpc("needsYou", { keys: [s.captainId] });
   expect(await count()).toEqual({ [s.captainId]: 2 });
   s.host.tasks.down = true;
-  expect(await keys()).not.toContain(delivery);
+  expect(await keys()).toEqual([evidence]);
   expect(await count()).toEqual({ [s.captainId]: 2 });
   s.host.tasks.down = false;
   await s.rpc("dismiss", { captainId: s.captainId, key: delivery });
