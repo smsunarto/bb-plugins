@@ -5,8 +5,7 @@
  * Choose a dataset in the footer. Reload preserves ?data=worst etc. Stop with
  * Ctrl+C and reload to use real data. Nothing here is imported by a plugin.
  */
-import { homedir } from "node:os";
-import { join } from "node:path";
+import { SHARED, assertReservation, dirs } from "./test-instance";
 import { chromium, type Page } from "playwright";
 import { z } from "zod";
 import type { CatalogListing } from "../plugins/agent-instructions/src/catalog/contract";
@@ -316,10 +315,17 @@ if (import.meta.main) {
   const id = process.env.BB_THREAD_ID;
   if (!id || flag !== "--session" || !session)
     throw new Error("Usage inside BB: bun scripts/plugin-stress.ts --session <id>");
-  const state = await Bun.file(join(homedir(), ".bb-test", "instances", id, "state.json")).json();
-  const { serverPort } = z
-    .object({ owner: z.literal(id), serverPort: z.number().int() })
+  const state = await Bun.file(dirs(SHARED).state).json();
+  const reservation = z
+    .object({
+      owner: z.literal(id),
+      serverPort: z.number().int(),
+      checkout: z.string(),
+      expiresAt: z.string(),
+    })
     .parse(state);
+  assertReservation(reservation, id, process.cwd(), "sync");
+  const { serverPort } = reservation;
   const origin = `http://127.0.0.1:${serverPort}`;
   const cdp = await chromium.connectOverCDP(browser(session, "get", "cdp-url"), {
     noDefaults: true,

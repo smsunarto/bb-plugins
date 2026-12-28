@@ -8,6 +8,7 @@ import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { makePluginRuntime } from "@bb-plugins/effect-bridge";
 import { Layer } from "effect";
 import { createSlopCopCli } from "./lib/cli";
+import { registerFeedback } from "./lib/feedback";
 import { createWatcher } from "./lib/poller";
 import { createReconciler } from "./lib/reconcile";
 import { registerReviewCheckout } from "./lib/review-checkout";
@@ -28,6 +29,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
   bb.background.service("watcher", { start: runtime.service(createWatcher(ctx, reconciler)) });
 
   bb.rpc.register(rpcContract, createRpcHandlers(ctx));
+  registerFeedback(ctx);
   // A separate registration, so only these two methods are discoverable.
   bb.rpc.register(sourceControlRpcContract, createSourceControlHandlers(ctx), {
     experimental_discoverable: true,

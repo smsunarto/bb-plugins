@@ -273,13 +273,13 @@ it("keeps the same focused New rule action and count slot when an empty list arr
   );
   const action = slot.getByRole("button", { name: "New rule" });
   action.focus();
-  const count = slot.getByRole("tab", { name: /rules/i }).querySelector('[data-slot="badge"]');
+  const count = slot.getByRole("tab", { name: /rules/i }).querySelector('[data-slot="count"]');
   expect(count?.getAttribute("aria-hidden")).toBe("true");
   pending.resolve({ rules: [] });
   await slot.findByText("No rules yet");
   expect(slot.getByRole("button", { name: "New rule" })).toBe(action);
   expect(document.activeElement).toBe(action);
-  expect(slot.getByRole("tab", { name: /rules 0/i }).querySelector('[data-slot="badge"]')).toBe(
+  expect(slot.getByRole("tab", { name: /rules 0/i }).querySelector('[data-slot="count"]')).toBe(
     count,
   );
 });
@@ -485,7 +485,7 @@ it("handles getRunComments and setRuleEnabled RPC failures without unhandled rej
           path: "src/app.ts",
           line: 10,
           url: null,
-          bodyExcerpt: "Looks good",
+          bodyExcerpt: "Looks **good** in `app.ts…",
           attribution: "slopcop",
         },
       ],
@@ -515,10 +515,18 @@ it("handles getRunComments and setRuleEnabled RPC failures without unhandled rej
   const activityTab = slot.getByRole("tab", { name: /activity/i });
   fireEvent.mouseDown(activityTab);
   fireEvent.click(activityTab);
+  expect(slot.inspection.navigateCalls).toHaveLength(1);
+  expect(slot.inspection.navigateCalls.at(-1)).toMatchObject({
+    method: "toPluginPanel",
+    path: "slopcop",
+    options: { subPath: "activity" },
+  });
+  const Panel = app.navPanels[0]!.component;
+  slot.lifecycle.rerender(<Panel subPath="activity" />);
   fireEvent.click(await slot.findByRole("button", { name: "1 comment" }));
   await slot.findByText("Comments unavailable");
   fireEvent.click(slot.getByRole("button", { name: "Retry" }));
-  await slot.findByText("Looks good");
+  expect((await slot.findByTestId("bb-markdown")).textContent).toBe("Looks **good** in `app.ts…`");
 });
 
 it("saves a provider switch whose new model has no service tier", async () => {
