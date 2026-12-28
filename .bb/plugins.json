@@ -82,6 +82,10 @@
     {
       "name": "linear-agent",
       "source": "./plugins/linear-agent"
+    },
+    {
+      "name": "scott-advisor",
+      "source": "./plugins/scott-advisor"
     }
   ]
 }

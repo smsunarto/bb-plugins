@@ -10,7 +10,7 @@ type WorkerList = Awaited<ReturnType<PluginBrowserBbSdk["threads"]["list"]>>;
 
 const RUNNING = new Set(["pending", "starting", "active", "stopping"]);
 /** Plugins whose workers run hidden under the thread that launched them. */
-const WORKER_PLUGINS = ["review", "scott-engineering"];
+const WORKER_PLUGINS = ["review", "scott-engineering", "scott-advisor"];
 const WORKER_CHANGES = new Set([
   "thread-created",
   "parent-changed",
@@ -68,9 +68,9 @@ export interface HiddenWorkerActivityState {
 }
 
 /**
- * Hidden Review and Arena workers are absent from the sidebar roster; the
- * thread that launched them still has live work. Reviewers are children of
- * that thread, while Arena workers only follow its lifecycle.
+ * Hidden Review, Arena and Advisor workers are absent from the sidebar roster;
+ * the thread that launched them still has live work. Reviewers and advisors are
+ * children of that thread, while Arena workers only follow its lifecycle.
  */
 export function useHiddenWorkerActivity(
   threads: readonly PluginSidebarThread[],

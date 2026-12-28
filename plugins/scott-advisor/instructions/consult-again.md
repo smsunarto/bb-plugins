@@ -1,0 +1,1 @@
+The agent in @thread:{{threadId}} asks for your advice again. Read what was added to its transcript since you last read it and what came of your earlier advice, then reply with your advice or `Approved`.
