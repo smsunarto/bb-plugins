@@ -37,35 +37,38 @@ export function deferredEditor<Props extends object>(load: () => Promise<Compone
       };
     }, [Editor, attempt]);
     if (Editor) return <Editor {...props} />;
-    // The editor's own classes hold the height its caller gave it. The inner minimum is
-    // the editor's own: its toolbar above six lines of text.
+    // The caller's own classes hold the height the editor will have.
     const { className } = props as { className?: string };
     return (
-      <div className={cn("relative flex flex-1 overflow-hidden", className)} aria-busy={!failed}>
+      <div
+        className={cn(
+          "relative flex min-h-32 flex-1 items-center justify-center gap-3 overflow-hidden p-4",
+          className,
+        )}
+        aria-busy={!failed}
+      >
         {!failed && (
           <Skeleton
             aria-hidden="true"
             className="absolute inset-0 rounded-none motion-reduce:animate-none"
           />
         )}
-        <div className="relative flex min-h-32 min-w-0 flex-1 items-center justify-center gap-3 p-4">
-          <output className={failed ? "truncate text-sm text-muted-foreground" : "sr-only"}>
-            {failed ? "Could not load editor." : "Loading editor…"}
-          </output>
-          {failed && (
-            <Button
-              type="button"
-              className="min-h-11 min-w-11"
-              variant="outline"
-              onClick={() => {
-                setFailed(false);
-                setAttempt((value) => value + 1);
-              }}
-            >
-              Retry
-            </Button>
-          )}
-        </div>
+        <output className={failed ? "relative truncate text-sm text-muted-foreground" : "sr-only"}>
+          {failed ? "Could not load editor." : "Loading editor…"}
+        </output>
+        {failed && (
+          <Button
+            type="button"
+            className="min-h-11 min-w-11"
+            variant="outline"
+            onClick={() => {
+              setFailed(false);
+              setAttempt((value) => value + 1);
+            }}
+          >
+            Retry
+          </Button>
+        )}
       </div>
     );
   };
