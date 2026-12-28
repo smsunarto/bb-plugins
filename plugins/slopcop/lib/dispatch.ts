@@ -7,7 +7,7 @@ const prompts = instructionFiles(import.meta.url);
 // shadow mode it forbids posting entirely and asks for the review as text, so
 // the same rule can be dry-run before it is ever visible on a PR.
 import path from "node:path";
-import { buildMarker, buildHeader } from "./marker";
+import { buildMarker, buildHeader, withoutEchoes } from "./marker";
 import { isTrustedAuthor } from "./matcher";
 import type { GitHubIssue, GitHubTarget, PullRequest, Rule, Trigger } from "./types";
 
@@ -26,8 +26,14 @@ const SKILL_DIR = path.join(prompts.root, "skills", "slopcop");
 /** Providers with their own lens launch instructions; others get the generic ones. */
 const LENS_LAUNCH_PROVIDERS = new Set(["claude-code", "acp-antigravity"]);
 
+/**
+ * Whether the turn ended waiting. bb joins a turn's messages, so a wait can
+ * follow progress text or earlier waits.
+ */
 export function isAwaitingChildren(message: string | null): boolean {
-  return message?.trim() === AWAITING_CHILDREN_MARKER;
+  return withoutEchoes(message ?? "")
+    .trimEnd()
+    .endsWith(AWAITING_CHILDREN_MARKER);
 }
 
 export interface DispatchContext {

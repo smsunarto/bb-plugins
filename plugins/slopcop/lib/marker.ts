@@ -97,6 +97,17 @@ export function buildHeader(kind: CommentKind, ruleName: string): string {
  * that says SLOP COP is ours even if the agent mangled the rule slug, and
  * treating it as ours is what turns an unattributable comment into a warning.
  */
+/**
+ * Drops Antigravity system messages the model repeated in its own text. Gemini
+ * does this after a turn that only waits: the last subagent report follows.
+ */
+export function withoutEchoes(message: string): string {
+  return message.replace(
+    /(?:ユーザー\s*)?The following is a <SYSTEM_MESSAGE> not actually sent by the user\.[\s\S]*?<\/SYSTEM_MESSAGE>/g,
+    "",
+  );
+}
+
 export function hasVisibleHeader(body: string): boolean {
   return /🚨\s*(\*\*)?\s*SLOP\s*COP|🚨\s*`?slopcop\//i.test(body);
 }

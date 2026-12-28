@@ -13,7 +13,12 @@ import {
   matchGlob,
   matchesPrDescription,
 } from "./matcher";
-import { buildFollowUpPrompt, buildPrompt } from "./dispatch";
+import {
+  AWAITING_CHILDREN_MARKER,
+  buildFollowUpPrompt,
+  buildPrompt,
+  isAwaitingChildren,
+} from "./dispatch";
 import { expandShadow } from "./shadow-findings";
 import type { ReviewComment } from "./feedback-contract";
 import { verifyLive, verifyShadow } from "./verify";
@@ -842,6 +847,14 @@ const marked = (kind: "summary" | "inline", run = "run_1") =>
     kind,
   });
 
+// Gemini repeats the subagent message it was just woken with.
+const ECHO = `ユーザー
+The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system.
+
+<SYSTEM_MESSAGE>
+[Message] sender=05e978bb content=# Lens C Report
+</SYSTEM_MESSAGE>`;
+
 describe("live verification", () => {
   const base = {
     repo: "acme/checkout-api",
@@ -980,8 +993,40 @@ describe("shadow verification", () => {
     expect(result.status).toBe("commented_unattributed");
   });
 
+  it("keeps only the last review of a turn that waited, echoed and wrote twice", () => {
+    const result = verifyShadow({
+      runId: "run_1",
+      finalMessage: [
+        `${AWAITING_CHILDREN_MARKER}${ECHO}`,
+        marked("summary").replace("a finding", "an early finding"),
+        marked("summary"),
+      ].join("\n\n"),
+    });
+    expect(result.status).toBe("shadowed");
+    expect(result.comments[0]?.body).toBe("a finding");
+  });
+
   it("catches an empty turn", () => {
     expect(verifyShadow({ runId: "run_1", finalMessage: null }).status).toBe("no_comment");
+  });
+});
+
+describe("waiting for subagents", () => {
+  it.each([
+    ["the marker alone", AWAITING_CHILDREN_MARKER],
+    ["two waits in one turn", `${AWAITING_CHILDREN_MARKER}\n\n${AWAITING_CHILDREN_MARKER}\n`],
+    ["progress text before the wait", `Launched the lenses.\n\n${AWAITING_CHILDREN_MARKER}`],
+    ["a repeated subagent report after the wait", `${AWAITING_CHILDREN_MARKER}${ECHO}`],
+  ])("keeps the run open for %s", (_case, message) => {
+    expect(isAwaitingChildren(message)).toBe(true);
+  });
+
+  it.each([
+    ["no output", null],
+    ["a review after a wait", `${AWAITING_CHILDREN_MARKER}\n\n${marked("summary")}`],
+    ["a report after a wait", `${AWAITING_CHILDREN_MARKER}\n\nPosted the review.`],
+  ])("finishes the run for %s", (_case, message) => {
+    expect(isAwaitingChildren(message)).toBe(false);
   });
 });
 
