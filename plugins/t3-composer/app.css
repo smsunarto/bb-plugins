@@ -1610,3 +1610,20 @@
     transition-duration: 100ms;
   }
 }
+
+/* Where bb shows its own toasts: over the top of the conversation, never over a composer.
+   The Monokai theme names the conversation; without it the stack centers on the window. */
+[data-t3-dispatch-toast-stack] {
+  position-anchor: --bb-monokai-conversation;
+  top: calc(env(safe-area-inset-top, 0px) + var(--bb-app-chrome-row-height, 48px) + 16px);
+  left: anchor(center, 50%);
+  width: min(384px, calc(100vw - 24px));
+  transform: translateX(-50%);
+}
+
+@media (max-width: 767px) {
+  [data-t3-dispatch-toast-stack] {
+    top: calc(env(safe-area-inset-top, 0px) + 8px);
+    left: 50%;
+  }
+}

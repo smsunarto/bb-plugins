@@ -14,7 +14,8 @@ import { usePortalScopeProps } from "@bb-plugins/ui/lib/portal-scope";
 import { PersistentResponsiveDrawerShell } from "@bb-plugins/ui/responsive-overlay";
 import { usePrefersReducedMotion } from "@bb-plugins/ui/hooks/use-media-query";
 import { NewThreadPopupDispatchContext } from "../background-fire/context";
-import { useNewThreadDispatch } from "../background-fire/useNewThreadDispatch";
+import { useNewThreadDispatch, type FailedSend } from "../background-fire/useNewThreadDispatch";
+import { PopupDraftContext, type PopupDraft } from "./popup-draft";
 
 // The context rows, attachments and toolbar all change height independently.
 // Measure the natural content inside the scroll region, never the capped drawer.
@@ -31,7 +32,7 @@ export function measureSheet(body: HTMLDivElement) {
 
 export default function Popup({
   sheet,
-  draftKey,
+  draft,
   seed,
   following,
   initialPrompt,
@@ -39,9 +40,11 @@ export default function Popup({
   closing,
   dismiss: beginExit,
   close,
+  onSent,
+  onFailed,
 }: {
   sheet: boolean;
-  draftKey: string;
+  draft: PopupDraft;
   seed: ComposerSelection;
   /** Whether `seed` holds the saved picks rather than a selection of its own. */
   following: boolean;
@@ -49,30 +52,30 @@ export default function Popup({
   editorRef: RefObject<HTMLElement | null>;
   closing: boolean;
   dismiss: () => void;
-  close: (restore: boolean) => void;
+  close: () => void;
+  onSent: () => void;
+  onFailed: (send: FailedSend) => void;
 }) {
   const scope = usePortalScopeProps();
   const titleId = useId();
-  const { submit, error, sending, dispatchContextValue } = useNewThreadDispatch({
-    draftKey,
+  const { submit, error, dispatchContextValue } = useNewThreadDispatch({
+    draft,
     editorRef,
-    close,
+    onSent,
+    onFailed,
   });
-  useEffect(() => {
-    if (error && !sending) editorRef.current?.focus({ preventScroll: true });
-  }, [error, sending, editorRef]);
   const picks = useMemo<PopupPicks>(() => ({ following, applying: 0 }), [following]);
-  const { track, picker } = usePresetPicker(sending || closing, picks);
+  const { track, picker } = usePresetPicker(closing, picks);
   const reduced = usePrefersReducedMotion();
 
   function dismiss(open: boolean) {
-    if (open || sending || closing) return;
-    if (reduced || !window.CSS?.supports("transition", "opacity 100ms")) close(true);
+    if (open || closing) return;
+    if (reduced || !window.CSS?.supports("transition", "opacity 100ms")) close();
     else beginExit();
   }
   useEffect(() => {
     if (!closing) return;
-    const timer = window.setTimeout(() => close(true), 100);
+    const timer = window.setTimeout(() => close(), 100);
     return () => window.clearTimeout(timer);
   }, [closing, close]);
   const content = (
@@ -86,20 +89,22 @@ export default function Popup({
       <NewThreadPopupDispatchContext.Provider value={dispatchContextValue}>
         <PopupSelection.Provider value={track}>
           <PopupPicksContext.Provider value={picks}>
-            <Composer
-              draftKey={draftKey}
-              initialPrompt={initialPrompt}
-              defaultProjectId={seed.projectId}
-              defaultEnvironment={seed.environment}
-              defaultProviderId={seed.providerId}
-              defaultModel={seed.model}
-              defaultReasoningLevel={seed.reasoningLevel}
-              defaultPermissionMode={seed.permissionMode}
-              defaultServiceTier={seed.serviceTier}
-              layout="document"
-              focusRequest={1}
-              onSubmit={submit}
-            />
+            <PopupDraftContext.Provider value={draft}>
+              <Composer
+                draftKey={draft.key}
+                initialPrompt={initialPrompt}
+                defaultProjectId={seed.projectId}
+                defaultEnvironment={seed.environment}
+                defaultProviderId={seed.providerId}
+                defaultModel={seed.model}
+                defaultReasoningLevel={seed.reasoningLevel}
+                defaultPermissionMode={seed.permissionMode}
+                defaultServiceTier={seed.serviceTier}
+                layout="document"
+                focusRequest={1}
+                onSubmit={submit}
+              />
+            </PopupDraftContext.Provider>
           </PopupPicksContext.Provider>
         </PopupSelection.Provider>
       </NewThreadPopupDispatchContext.Provider>
@@ -112,7 +117,7 @@ export default function Popup({
     return (
       <PersistentResponsiveDrawerShell
         initialFocusRef={editorRef}
-        open={!closing && !sending}
+        open={!closing}
         onOpenChange={dismiss}
         motionDurationMs={reduced ? 0 : closing ? 100 : 150}
         labelledBy={titleId}
@@ -129,7 +134,6 @@ export default function Popup({
               </h2>
               <button
                 type="button"
-                disabled={sending}
                 aria-label="Close"
                 onClick={() => dismiss(false)}
                 className={control + " size-11 shrink-0"}
@@ -149,7 +153,6 @@ export default function Popup({
         <div
           {...scope}
           data-t3-scrim=""
-          hidden={sending}
           data-exiting={closing}
           aria-hidden
           className="fixed inset-0 z-50 bg-background/60"
@@ -162,8 +165,8 @@ export default function Popup({
         data-t3-new-thread=""
 
         data-exiting={closing}
-        inert={closing || sending}
-        style={{ animation: "none", display: sending ? "none" : undefined }}
+        inert={closing}
+        style={{ animation: "none" }}
         onOpenAutoFocus={(event) => event.preventDefault()}
         onCloseAutoFocus={(event) => event.preventDefault()}
         onInteractOutside={(event) => {
@@ -176,7 +179,6 @@ export default function Popup({
           <DialogTitle className="sr-only">New thread</DialogTitle>
           {picker}
           <DialogClose
-            disabled={sending}
             aria-label="Close"
             className={control + " size-7 max-md:size-11 pointer-coarse:size-11"}
           >

@@ -1,6 +1,11 @@
 import { useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
-import { useBbNavigate } from "@get-bb/plugin-sdk/app";
+import {
+  experimental_threadDisplayTitle as threadDisplayTitle,
+  experimental_useThread as useThread,
+  experimental_useThreadTitleDisplayText as useThreadTitleDisplayText,
+  useBbNavigate,
+} from "@get-bb/plugin-sdk/app";
 import { Button } from "@bb-plugins/ui/button";
 import { Icon } from "@bb-plugins/ui/icon";
 import { usePortalScopeProps } from "@bb-plugins/ui/lib/portal-scope";
@@ -39,7 +44,7 @@ function presentToast(toast: DispatchToast): ToastPresentation {
         role: "status",
         icon: "CircleCheck",
         iconClass: "size-4 shrink-0 text-success",
-        heading: "Started in background",
+        heading: toast.heading ?? "Started in background",
       };
     case "error":
       return {
@@ -62,6 +67,17 @@ function presentToast(toast: DispatchToast): ToastPresentation {
       return _exhaustive;
     }
   }
+}
+
+/** The new thread's name, which bb replaces once it has written a better one. */
+function ThreadName({ threadId }: { threadId: string }) {
+  const { thread } = useThread(threadId);
+  const name = useThreadTitleDisplayText(thread ? threadDisplayTitle(thread) : "");
+  return (
+    <p title={name} className="min-h-4 truncate text-xs text-muted-foreground">
+      {name}
+    </p>
+  );
 }
 
 function BatchToastBody({
@@ -117,33 +133,44 @@ function ToastCard({
   onDismiss: (id: string) => void;
 }) {
   const presentation = presentToast(toast);
+  const action =
+    toast.kind === "single-success"
+      ? { label: "Open", run: () => onOpenThread(toast.threadId) }
+      : toast.kind === "error" && toast.reopen
+        ? { label: "Reopen", run: toast.reopen }
+        : null;
 
   return (
     <div
       role={presentation.role}
       data-t3-dispatch-toast={toast.kind}
-      className="pointer-events-auto flex w-full max-w-sm flex-col gap-2 rounded-lg border border-border bg-popover p-3 text-popover-foreground shadow-lg"
+      className="pointer-events-auto flex w-full flex-col gap-2 rounded-lg border border-border bg-popover p-3 text-popover-foreground shadow-lg"
     >
       <div className="flex min-w-0 items-center justify-between gap-2">
         <div className="flex min-w-0 flex-1 items-center gap-2">
-          <Icon name={presentation.icon} aria-hidden className={presentation.iconClass} />
-          <span className="min-w-0 flex-1 truncate text-sm font-medium">
-            {presentation.heading}
-          </span>
+          <Icon
+            name={presentation.icon}
+            aria-hidden
+            className={`mt-0.5 self-start ${presentation.iconClass}`}
+          />
+          <div className="flex min-w-0 flex-1 flex-col">
+            <span className="truncate text-sm font-medium">{presentation.heading}</span>
+            {toast.kind === "single-success" ? <ThreadName threadId={toast.threadId} /> : null}
+          </div>
         </div>
         <div className="flex shrink-0 items-center gap-1">
-          {toast.kind === "single-success" ? (
+          {action ? (
             <Button
               type="button"
               variant="ghost"
               size="sm"
               onClick={() => {
-                onOpenThread(toast.threadId);
+                action.run();
                 onDismiss(toast.id);
               }}
               className="h-7 px-2 text-xs text-primary max-md:min-h-11 max-md:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
             >
-              Open
+              {action.label}
             </Button>
           ) : null}
           <Button
@@ -160,7 +187,12 @@ function ToastCard({
       </div>
 
       {toast.kind === "error" ? (
-        <p className="text-xs leading-snug text-destructive">{toast.message}</p>
+        <p
+          title={toast.message}
+          className="line-clamp-4 pl-6 text-xs leading-snug text-destructive [overflow-wrap:anywhere]"
+        >
+          {toast.message}
+        </p>
       ) : null}
 
       {toast.kind === "batch-result" ? (
@@ -171,8 +203,8 @@ function ToastCard({
 }
 
 /**
- * Non-blocking toast stack for background-fired threads and multi-model fan-out
- * results (including partial failures). Renders nothing when idle.
+ * Non-blocking toast stack for threads started from the New thread popup or in the
+ * background, and multi-model fan-out results (including partial failures). Renders nothing when idle.
  */
 export function BackgroundFireToastHost({
   onNavigateThread,
@@ -194,7 +226,7 @@ export function BackgroundFireToastHost({
       {...scope}
       data-t3-dispatch-toast-stack=""
       aria-live="polite"
-      className="pointer-events-none fixed bottom-4 right-4 z-[60] flex max-w-[calc(100vw-2rem)] flex-col gap-2 max-md:bottom-[max(1rem,env(safe-area-inset-bottom))] max-md:left-4 max-md:right-4 max-md:items-center"
+      className="pointer-events-none fixed z-[60] flex flex-col gap-2"
     >
       {toasts.map((toast) => (
         <ToastCard
