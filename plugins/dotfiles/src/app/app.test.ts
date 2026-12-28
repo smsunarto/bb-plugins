@@ -213,7 +213,7 @@ for (const connected of [true, false]) {
   });
 }
 
-test("workflows open their source on the picked machine and stay out of Files", async () => {
+test("workflows open here on the picked machine and stay out of Files, and the repository's AGENTS.md opens in Agent Instructions", async () => {
   const captured = await loadPluginApp(() => import("./app.tsx"));
   const workflowPath =
     ".dotfiles/.agents/plugins/scott-engineering/skills/dev/playbooks/feature.md";
@@ -226,7 +226,10 @@ test("workflows open their source on the picked machine and stay out of Files", 
         {
           id: "agents",
           title: "Agent config",
-          files: [{ path: ".dotfiles/mcp.json", title: "MCP servers", exists: true, dirty: false }],
+          files: [
+            { path: ".dotfiles/mcp.json", title: "MCP servers", exists: true, dirty: false },
+            { path: "AGENTS.md", title: "Repository", exists: true, dirty: false },
+          ],
         },
         {
           id: "workflows",
@@ -237,10 +240,8 @@ test("workflows open their source on the picked machine and stay out of Files", 
     }),
   };
   const workflows = renderSection(captured, "Workflows", { subPath: "" }, { rpc });
-  await workflows.findByText(/After saving there, run Refresh/);
-  const workflow = await workflows.findByRole("link", { name: /^Feature/ });
-  assert.ok(workflow.getAttribute("href")?.includes("/global/at/host_mac/"));
-  assert.ok(workflow.getAttribute("href")?.endsWith(workflowPath));
+  await workflows.findByText(/After saving, run Refresh/);
+  await workflows.findByRole("button", { name: /^Feature/ });
   assert.equal(workflows.queryByRole("button", { name: "MCP servers" }), null);
   assert.deepEqual(workflows.rpcCalls.find((call) => call.method === "overview")?.input, {
     hostId: "host_mac",
@@ -250,6 +251,8 @@ test("workflows open their source on the picked machine and stay out of Files", 
   const files = renderSection(captured, "Files", { subPath: "" }, { rpc });
   await files.findByRole("button", { name: "MCP servers" });
   assert.equal(files.queryByRole("button", { name: /^Feature/ }), null);
+  const own = files.getByRole("link", { name: /^Repository/ });
+  assert.match(own.getAttribute("href") ?? "", /\/projects\/at\/host_mac\/.+\/AGENTS\.md$/);
   files.unmount();
 });
 

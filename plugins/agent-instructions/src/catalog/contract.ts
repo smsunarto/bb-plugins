@@ -2,6 +2,8 @@ import { z } from "zod";
 
 /** The catalog editor's RPC methods. Types only cross into the app bundle. */
 
+const deletedKind = z.enum(["skill", "doc", "rule"]);
+
 const publishReport = z.object({
   linked: z.array(z.string()),
   relinked: z.array(z.string()),
@@ -37,6 +39,8 @@ export const catalogListing = z.object({
   sourcePath: z.string(),
   /** Sync conflict copies under `conflicts/` waiting for manual resolution. */
   conflicts: z.array(z.string()),
+  /** Rule files that could not be read, so no agent follows them. */
+  unreadable: z.array(z.object({ path: z.string(), error: z.string() })),
   docs: z.array(
     z.object({
       id: z.string(),
@@ -62,9 +66,16 @@ export const catalogListing = z.object({
       ),
     }),
   ),
-  /** Deleted skills and docs, kept in server trash so they can be restored. */
+  /** Deleted skills, docs and rules, kept in server trash so they can be restored. */
   deleted: z.array(
-    z.object({ kind: z.enum(["skill", "doc"]), key: z.string(), name: z.string(), at: z.number() }),
+    z.object({
+      kind: deletedKind,
+      key: z.string(),
+      name: z.string(),
+      at: z.number(),
+      /** Why it was deleted, when bb did it, such as a rule whose only machine was removed. */
+      reason: z.string().optional(),
+    }),
   ),
   /** The latest publish since this plugin loaded, or null before the first one. */
   published: publishOutcome.nullable(),
@@ -111,8 +122,8 @@ export const catalogChange = z.discriminatedUnion("op", [
   z.object({ op: z.literal("renameDoc"), id: z.string(), name }),
   z.object({ op: z.literal("setDocEnabled"), id: z.string(), enabled: z.boolean() }),
   z.object({ op: z.literal("deleteDoc"), id: z.string(), expectedSha256: sha }),
-  z.object({ op: z.literal("restore"), kind: z.enum(["skill", "doc"]), key: z.string() }),
-  z.object({ op: z.literal("forget"), kind: z.enum(["skill", "doc"]), key: z.string() }),
+  z.object({ op: z.literal("restore"), kind: deletedKind, key: z.string() }),
+  z.object({ op: z.literal("forget"), kind: deletedKind, key: z.string() }),
 ]);
 export type CatalogChange = z.infer<typeof catalogChange>;
 

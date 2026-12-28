@@ -9,7 +9,13 @@ export async function loadTargets(bb: BbPluginApi): Promise<Targets> {
     bb.sdk.projects.list(),
   ]);
   return {
-    hosts: hosts.map(({ id, name }) => ({ id, name })),
+    hosts: hosts.map(({ id, name, status, kind, os }) => ({
+      id,
+      name,
+      connected: status === "connected",
+      kind,
+      os,
+    })),
     providers: providers.map(({ id, displayName }) => ({ id, name: displayName })),
     projects: projects.map(({ id, name }) => ({ id, name })),
   };

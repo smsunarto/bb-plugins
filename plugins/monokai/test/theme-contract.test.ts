@@ -13,6 +13,7 @@ import {
   readCodeThemeRules,
 } from "../scripts/code-theme-rules";
 import { auditTheme, renderCodeTheme, renderTheme, roleValues } from "../scripts/generate-theme";
+import { workspacePlugins } from "../../../scripts/plugin-package";
 import { convertRules } from "../scripts/sync-code-theme";
 
 const themePath = fileURLToPath(new URL("../themes/bb-monokai.css", import.meta.url));
@@ -40,6 +41,9 @@ function styleRules(css: string): Array<{ selector: string; atRules: string[]; b
   return rules;
 }
 
+// bb marks each plugin's DOM with the id it derives from the package name.
+const workspace = workspacePlugins(fileURLToPath(new URL("../../..", import.meta.url)));
+
 describe("bb Monokai stylesheet guardrails", () => {
   test("the shipped CSS tokens are generated from the code-owned roles", () => {
     expect(theme).toBe(renderTheme(theme));
@@ -59,13 +63,22 @@ describe("bb Monokai stylesheet guardrails", () => {
   });
 
   test("limits only inline-vis frames to assistant prose width", () => {
+    const fork = workspace.find((plugin) => plugin.directory === "t3-inline-vis");
     const overrides = styleRules(theme).filter((rule) =>
       rule.body.includes("--md-wide-block-max:"),
     );
     expect(overrides.map((rule) => rule.selector)).toEqual([
-      '.dark [data-message-column="assistant"] [data-bb-plugin="inline-vis"] > [data-wide-block="fill"]',
+      `.dark [data-message-column="assistant"] :is([data-bb-plugin="inline-vis"], [data-bb-plugin="${fork?.id}"]) > [data-wide-block="fill"]`,
     ]);
     expect(overrides[0]?.body).toContain("--md-wide-block-max: 100% !important");
+  });
+
+  test("names no plugin id that this repo has renamed or removed", () => {
+    const bundledWithBb = ["inline-vis"];
+    const known = new Set([...bundledWithBb, ...workspace.map((plugin) => plugin.id)]);
+    const named = [...theme.matchAll(/\[data-bb-plugin="([^"]+)"\]/g)].map(([, id = ""]) => id);
+    expect(named.length).toBeGreaterThan(0);
+    expect(named.filter((id) => !known.has(id))).toEqual([]);
   });
 
   /* workaround:monokai/lazy-work-image begin */

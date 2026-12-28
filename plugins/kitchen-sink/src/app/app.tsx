@@ -15,6 +15,9 @@ import { ThreadActivityProbe } from "./timeline-motion/thread-activity-probe.tsx
 import { JUMP_TO_LATEST_COMMAND, jumpToLatestEvent } from "./timeline-motion/jump-to-latest.ts";
 import { HeaderStatusBar } from "./header-bar/status-bar.tsx";
 import { canShareCommandThread, shareCommandThreadLink } from "./lib/share-thread.ts";
+// workaround:kitchen-sink/mcp-connections-closed begin
+import { mountMcpConnectionsFold } from "./mcp-connections/fold.ts";
+// workaround:kitchen-sink/mcp-connections-closed end
 import { AnnotatorOverlay } from "./image-annotator/Annotator.tsx";
 import { mountImageAnnotator } from "./image-annotator/mount.ts";
 import { PromptNavigator } from "./prompt-navigator/prompt-navigator.tsx";
@@ -64,6 +67,9 @@ export default definePluginApp((app) => {
   });
   // The script editor outlives the card rows, which bb unmounts when its popover closes.
   app.slots.experimental_appOverlay({ id: "script-editor", component: ScriptEditorOverlay });
+  // workaround:kitchen-sink/mcp-connections-closed begin
+  app.contentScripts.register({ id: "mcp-connections-fold", mount: mountMcpConnectionsFold });
+  // workaround:kitchen-sink/mcp-connections-closed end
   // Annotate in bb's image lightbox and genui's diagram viewer; the overlay draws the annotator.
   app.contentScripts.register({
     id: "image-annotator",

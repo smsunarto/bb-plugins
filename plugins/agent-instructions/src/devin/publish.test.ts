@@ -150,7 +150,7 @@ test("composeDevinAgentsMd matches only this host and the devin provider", () =>
     rule("devin-and-codex", "Both.", { providers: ["devin", "codex"] }),
     rule("codex", "Codex.", { providers: ["codex"] }),
     rule("claude", "Claude.", { providers: ["claude-code"] }),
-    rule("model", "Model.", { models: ["devin-*"] }),
+    rule("model", "Model.", { models: ["devin"] }),
     rule("project", "Project.", { projects: ["proj_1"] }),
     { ...rule("off", "Off."), enabled: false },
     rule("blank", "  \n "),
