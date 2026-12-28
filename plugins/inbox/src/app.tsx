@@ -1078,7 +1078,10 @@ function Threads({ view, actions, popup }: { view: View; actions: Actions; popup
         )}
         {waiting &&
           ["w-3/5", "w-4/5", "w-2/5", "w-1/2"].map((width) => (
-            <div key={width} className="flex h-14 items-center gap-5 px-2.5 @2xl:h-11">
+            <div
+              key={width}
+              className="flex h-[calc(2lh+1rem)] items-center gap-5 px-2.5 @2xl:h-11"
+            >
               <Skeleton className="size-6 shrink-0" />
               <Skeleton className={"h-4 " + width} />
             </div>

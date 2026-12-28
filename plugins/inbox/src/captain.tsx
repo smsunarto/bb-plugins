@@ -218,7 +218,8 @@ function ShipPreview({ ask, captainId }: { ask: Ask; captainId: string }) {
         )}
       </p>
     ) : (
-      <Skeleton className="h-38.5" />
+      // As tall as the box below: its link, three lines of text, gaps, padding and border.
+      <Skeleton className="h-[calc(3lh+94px)]" />
     );
   const label = s.pr ? "#" + s.pr.number + " " + s.pr.title : "Direct to " + s.targetBranch;
   const c = s.checks;
