@@ -151,14 +151,16 @@ function useSelectedKey(captainId: string, phone: boolean): Chosen {
   return [selected, select];
 }
 
-/** Focus goes to `home` when a part of the banner that holds it leaves the page. */
+/** Focus goes to `home` when a part of the banner that holds it leaves the page, or folds. */
 function useFocusReturn(home: HTMLElement | null): RefCallback<HTMLElement> {
   const lost = useRef(false);
   useLayoutEffect(() => {
-    if (!lost.current) return;
+    const focused = document.activeElement;
+    // Something else may have taken the focus of a part that left.
+    const gone = lost.current && focused === document.body;
+    const folded = home?.contains(focused) && focused?.closest("li[hidden]");
     lost.current = false;
-    // Something else may have taken focus already.
-    if (document.activeElement === document.body) home?.focus({ preventScroll: true });
+    if (gone || folded) home?.focus({ preventScroll: true });
   });
   return useCallback(
     (node: HTMLElement | null) =>
@@ -435,29 +437,25 @@ function useSettled(picks: number, items: readonly QueueItem[]): Settled {
 /**
  * Opening or closing a row slides the list, so the second press of a double tap lands on whatever
  * has come under the finger: same place, moments later. That one is dropped. A press meant for
- * another control lands somewhere else, and one from the keyboard is always meant.
+ * another control lands somewhere else, and one from the keyboard is always meant. A phone's tabs
+ * switch as the press starts, so there it is dropped from its start.
  */
 function useDropSecondPress() {
   const toggled = useRef({ x: 0, y: 0, at: Number.NEGATIVE_INFINITY });
-  const onClickCapture = useCallback((event: MouseEvent) => {
-    const { detail, clientX: x, clientY: y, timeStamp: at } = event;
-    if (detail === 0) return;
+  const onPress = useCallback((event: MouseEvent) => {
+    const { type, detail, clientX: x, clientY: y, timeStamp: at } = event;
+    const pressed = event.target as Element;
+    const starts = type === "mousedown";
+    if (detail === 0 || (starts && !pressed.closest("[data-captain-switches]"))) return;
     const last = toggled.current;
     if (at - last.at < SETTLE_MS && Math.hypot(x - last.x, y - last.y) < FINGER_PX) {
       event.preventDefault();
       event.stopPropagation();
-    } else if (
-      (event.target as Element).closest("button[data-captain-toggle], [data-captain-opens]")
-    ) {
+    } else if (starts || pressed.closest("button[data-captain-toggle], [data-captain-opens]")) {
       toggled.current = { x, y, at };
     }
   }, []);
-  // A tab switches as the press starts, and its click can fall on what has come in its place.
-  const onMouseDownCapture = useCallback((event: MouseEvent) => {
-    if ((event.target as Element).closest("[data-captain-switches]"))
-      toggled.current = { x: event.clientX, y: event.clientY, at: event.timeStamp };
-  }, []);
-  return { onClickCapture, onMouseDownCapture };
+  return { onClickCapture: onPress, onMouseDownCapture: onPress };
 }
 
 /**
@@ -562,12 +560,12 @@ export function BannerList(props: BannerListProps) {
   };
   const strips = (
     <>
-      <ProblemStrip problems={problems} alone={tabs.length === 0} stripRef={focusReturnRef} />
+      <ProblemStrip problems={problems} alone={tab === undefined} stripRef={focusReturnRef} />
       <DismissRefusalBar refused={dismissal.refused} />
       {notice === null ? null : <Notice>{notice}</Notice>}
     </>
   );
-  if (tabs.length === 0) {
+  if (tab === undefined) {
     return (
       // The same element as with items, so focus on the banner outlasts its last one.
       <section {...frame} data-captain-empty={captainId} className={cn(FRAME, "empty:hidden")}>
@@ -586,7 +584,7 @@ export function BannerList(props: BannerListProps) {
     running: running.filter((task) => !isStopped(task)).length,
     updates: updates.length,
   };
-  const count = tab === "running" ? running.length : items.length;
+  const count = lists[tab].length;
   return (
     <section
       {...frame}
@@ -623,13 +621,15 @@ export function BannerList(props: BannerListProps) {
             />
             <OverviewIcon className="@max-lg:hidden" />
             {/* Last, so that nothing that comes late moves it. */}
-            {phone && count > FEW ? (
-              <FoldButton {...{ count, few, listId }} buttonRef={focusReturnRef} onClick={onFold} />
-            ) : null}
+            <FoldButton
+              {...{ phone, count, few, listId }}
+              buttonRef={focusReturnRef}
+              onClick={onFold}
+            />
           </div>
         </div>
         <TabsContent
-          value={tab ?? ""}
+          value={tab}
           className={cn(surface.divider, "mt-0 flex min-h-0 min-w-0 flex-col bg-popover")}
         >
           {tab === "running" ? (
@@ -704,13 +704,15 @@ function ListTabs(props: {
 
 /** A phone's one control over how much of the list shows: all of it, or its first rows. */
 function FoldButton(props: {
+  phone: boolean;
   count: number;
   few: boolean;
   listId: string;
   buttonRef: RefCallback<HTMLElement>;
   onClick: () => void;
 }) {
-  const { count, few, listId, buttonRef, onClick } = props;
+  const { phone, count, few, listId, buttonRef, onClick } = props;
+  if (!phone || count <= FEW) return null;
   const [word, does] = few ? ["More", `show all ${count}`] : ["Less", `show ${FEW}`];
   return (
     <BannerButton
@@ -722,8 +724,9 @@ function FoldButton(props: {
       aria-expanded={!few}
       aria-controls={listId}
       data-captain-fold=""
-      // Showing more moves the line up from under the finger, and a row takes its place.
-      data-captain-opens={few ? "" : undefined}
+      // The line moves from under the finger, and a row takes its place. In a short window it does
+      // not, and the next press would undo this one.
+      data-captain-opens=""
       className="h-11 min-w-11 px-1.5 font-normal"
       onClick={onClick}
     >
@@ -922,7 +925,7 @@ function Row(props: RowProps) {
         <ClosedRow {...shown} />
       )}
       {open ? (
-        <div id={body} className="flex min-w-0 flex-col gap-3">
+        <div id={body} ref={focusReturnRef} className="flex min-w-0 flex-col gap-3">
           <OpenMeta {...{ captainId, item, now, taskUrlOf }} />
           <OpenItem {...props} />
         </div>
@@ -966,7 +969,8 @@ const nameOf = (item: QueueItem) => item.task ?? bannerTitle(item);
  * and whoever presses once more where the chevron was must not ship. A small window's list has
  * its More there too, so the chevron is a rem further in.
  */
-function OpenHead({ captainId, item, closable, onToggle, onDismiss, body }: ShownRow) {
+function OpenHead(props: ShownRow) {
+  const { captainId, item, closable, onToggle, onDismiss, body, focusReturnRef } = props;
   const title = bannerTitle(item);
   const className = cn(
     FOCUS_OUTLINE,
@@ -986,6 +990,7 @@ function OpenHead({ captainId, item, closable, onToggle, onDismiss, body }: Show
   );
   return (
     <div
+      ref={focusReturnRef}
       className={cn(
         "grid min-w-0 gap-x-1.5",
         closable
