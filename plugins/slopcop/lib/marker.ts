@@ -99,11 +99,12 @@ export function buildHeader(kind: CommentKind, ruleName: string): string {
  */
 /**
  * Drops Antigravity system messages the model repeated in its own text. Gemini
- * does this after a turn that only waits: the last subagent report follows.
+ * does this after a turn that only waits: the last subagent report follows. It
+ * often puts the name of the next speaker in front, such as `users`.
  */
 export function withoutEchoes(message: string): string {
   return message.replace(
-    /(?:ユーザー\s*)?The following is a <SYSTEM_MESSAGE> not actually sent by the user\.[\s\S]*?<\/SYSTEM_MESSAGE>/g,
+    /(?:(?<=^|-->)[^\S\n]*\p{L}{1,20}\s*)?The following is a <SYSTEM_MESSAGE> not actually sent by the user\.[\s\S]*?<\/SYSTEM_MESSAGE>/gmu,
     "",
   );
 }

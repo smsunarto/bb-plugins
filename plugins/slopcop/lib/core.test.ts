@@ -1017,6 +1017,14 @@ describe("waiting for subagents", () => {
     ["two waits in one turn", `${AWAITING_CHILDREN_MARKER}\n\n${AWAITING_CHILDREN_MARKER}\n`],
     ["progress text before the wait", `Launched the lenses.\n\n${AWAITING_CHILDREN_MARKER}`],
     ["a repeated subagent report after the wait", `${AWAITING_CHILDREN_MARKER}${ECHO}`],
+    [
+      "a repeated report under another speaker name",
+      `${AWAITING_CHILDREN_MARKER}${ECHO.replace("ユーザー", "users")}`,
+    ],
+    [
+      "a repeated report without a speaker name",
+      `${AWAITING_CHILDREN_MARKER}${ECHO.replace("ユーザー", "")}`,
+    ],
   ])("keeps the run open for %s", (_case, message) => {
     expect(isAwaitingChildren(message)).toBe(true);
   });
