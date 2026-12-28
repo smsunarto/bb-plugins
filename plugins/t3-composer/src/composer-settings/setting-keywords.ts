@@ -69,7 +69,7 @@ function words(text: string): string[] {
 }
 
 /** A number such as `#5` is an issue or a version, never a setting. */
-export function hasLetter(word: string) {
+function hasLetter(word: string) {
   return /\p{L}/u.test(word);
 }
 
@@ -159,8 +159,9 @@ function placeRequest(
  */
 export function keywordSelection(word: string, sources: KeywordSources): KeywordRequest | null {
   const keyword = word.toLowerCase();
-  const permissionMode = PERMISSION_KEYWORDS[keyword];
-  if (permissionMode) return { selection: { permissionMode } };
+  if (Object.hasOwn(PERMISSION_KEYWORDS, keyword)) {
+    return { selection: { permissionMode: PERMISSION_KEYWORDS[keyword] } };
+  }
   // A number such as `#5` is an issue or a version, never a setting.
   if (!hasLetter(keyword)) return null;
   if (!sources.reasoningLevels) return null;

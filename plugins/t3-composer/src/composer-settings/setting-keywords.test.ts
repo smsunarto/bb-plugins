@@ -41,6 +41,7 @@ describe("keywordSelection", () => {
   it("names no setting for other words and numbers, and refuses an ambiguous model", () => {
     expect(keywordSelection("foo", sources)).toBeNull();
     expect(keywordSelection("5", sources)).toBeNull();
+    expect(keywordSelection("constructor", sources)).toBeNull();
     expect(keywordSelection("gpt", sources)).toEqual({
       error: "#gpt matches more than one starred model.",
     });

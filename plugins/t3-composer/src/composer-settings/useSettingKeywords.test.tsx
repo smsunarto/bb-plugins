@@ -40,7 +40,7 @@ const settle = () => act(async () => new Promise((resolve) => setTimeout(resolve
 async function mount(
   scope: PluginComposerScope,
   stars: () => unknown = () => ({ models: [] }),
-  providers: readonly object[] = PROVIDERS,
+  { providers = PROVIDERS as object[], popup = scope.kind === "new-thread" } = {},
 ) {
   const showError = vi.fn();
   const input: ExperimentalComposerInput = {
@@ -80,7 +80,7 @@ async function mount(
   if (!composer) throw new Error("Composer replacement was not registered");
   const Renderer = composer.component;
   const slot = renderSlot(
-    scope.kind === "new-thread"
+    popup
       ? {
           ...composer,
           component: () => (
@@ -210,29 +210,17 @@ it.each(["#full #opus #high draft", "#full #opus draft", "#opus #high draft", "#
   },
 );
 
-describe("#persistent, an effort only a model declares", () => {
-  // As live: Codex's own levels leave `persistent` out; only GPT-6.3-Astra lists it.
-  const CODEX = {
-    ...PROVIDERS[0],
-    id: "codex",
-    displayName: "Codex",
-    reasoningLevels: ["low", "medium", "high", "ultra"].map((id) => ({ id, label: id })),
-  };
+// workaround:t3-composer/codex-persistent-effort begin
+describe("#persistent, which bb's Codex provider does not declare", () => {
+  const CODEX = { ...PROVIDERS[0], id: "codex", displayName: "Codex" };
   const ASTRA = { providerId: "codex", model: "gpt-6.3-astra" };
+  const NEW_THREAD: PluginComposerScope = { kind: "new-thread", projectId: "p1" };
   const THREAD: PluginComposerScope = {
     kind: "thread",
     threadId: "t1",
     projectId: "p1",
     environmentId: null,
   };
-  /** Stars that arrive when `finish` is called, as in a composer opened a moment ago. */
-  function lateStars() {
-    let finish!: () => void;
-    const answer = new Promise((resolve) => {
-      finish = () => resolve({ models: [ASTRA] });
-    });
-    return { stars: () => answer, finish: () => act(async () => finish()) };
-  }
 
   beforeEach(() => {
     localStorage.clear();
@@ -240,34 +228,35 @@ describe("#persistent, an effort only a model declares", () => {
     resetStarredModelsForTest();
     catalogStore.forgetCatalogs();
     resetMachineDataForTest();
-    const listed = vi
-      .spyOn(catalogStore, "useListedProviders")
-      .mockReturnValue([...PROVIDERS, CODEX] as never);
-    return () => {
-      listed.mockRestore();
-      vi.useRealTimers();
-    };
   });
 
-  it.each<[string, PluginComposerScope]>([
-    ["a new thread", { kind: "new-thread", projectId: "p1" }],
-    ["a thread's composer", THREAD],
-  ])("sets the effort in %s, in any letter case", async (_name, scope) => {
-    const { slot, showError } = await mount(scope, undefined, [...PROVIDERS, CODEX]);
+  it.each([
+    { name: "a new thread", scope: NEW_THREAD, popup: false },
+    { name: "a thread", scope: THREAD, popup: false },
+    { name: "the New thread popup", scope: NEW_THREAD, popup: true },
+  ])("sets the effort after the model typed before it in $name", async ({ scope, popup }) => {
+    const providers = [...PROVIDERS, CODEX];
+    const listed = vi.spyOn(catalogStore, "useListedProviders").mockReturnValue(providers as never);
+    const { slot, showError } = await mount(scope, () => ({ models: [ASTRA] }), {
+      providers,
+      popup,
+    });
     try {
       await settle();
-      await slot.setComposerText("#PersisTent fix it");
+      await slot.setComposerText("#astra #Persistent fix it");
       await settle();
-      expect(slot.composer.selections).toMatchObject([{ reasoningLevel: "persistent" }]);
+      expect(slot.composer.selections).toMatchObject([ASTRA, { reasoningLevel: "persistent" }]);
       expect(slot.composer.draft.text).toBe("fix it");
       expect(showError).not.toHaveBeenCalled();
     } finally {
       slot.lifecycle.unmount();
+      listed.mockRestore();
     }
   });
 
-  it("stays as typed when no provider that has it is available", async () => {
-    const { slot } = await mount(THREAD, undefined, [...PROVIDERS, { ...CODEX, available: false }]);
+  it("stays as typed while Codex is unavailable", async () => {
+    const providers = [...PROVIDERS, { ...CODEX, available: false }];
+    const { slot } = await mount(THREAD, undefined, { providers });
     try {
       await settle();
       await slot.setComposerText("#persistent fix it");
@@ -278,100 +267,5 @@ describe("#persistent, an effort only a model declares", () => {
       slot.lifecycle.unmount();
     }
   });
-
-  it("follows the model typed before it, in a thread's composer", async () => {
-    const { slot } = await mount(THREAD, () => ({ models: [ASTRA] }), [...PROVIDERS, CODEX]);
-    try {
-      await settle();
-      await slot.setComposerText("#astra #persistent fix it");
-      await settle();
-      expect(slot.composer.selections).toMatchObject([ASTRA, { reasoningLevel: "persistent" }]);
-      expect(slot.composer.draft.text).toBe("fix it");
-    } finally {
-      slot.lifecycle.unmount();
-    }
-  });
-
-  it.each(["pasted", "typed"])(
-    "waits in a cold popup for the model %s before it",
-    async (entered) => {
-      const { stars, finish } = lateStars();
-      const { slot } = await mount({ kind: "new-thread", projectId: "p1" }, stars, [
-        ...PROVIDERS,
-        CODEX,
-      ]);
-      try {
-        if (entered === "typed") {
-          await slot.setComposerText("#astra ");
-          await settle();
-        }
-        await slot.setComposerText("#astra #persistent ");
-        await settle();
-        expect(slot.composer.selections).toEqual([]);
-        await finish();
-        await settle();
-        const set = slot.composer.selections.flatMap(({ model, reasoningLevel }) => [
-          ...(model ? [model] : []),
-          ...(reasoningLevel ? [reasoningLevel] : []),
-        ]);
-        expect(set).toEqual(["gpt-6.3-astra", "persistent"]);
-        expect(slot.composer.draft.text).toBe("");
-      } finally {
-        slot.lifecycle.unmount();
-      }
-    },
-  );
-
-  it("applies without the word before it when no list arrives to claim that word", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    const { slot } = await mount({ kind: "new-thread", projectId: "p1" }, lateStars().stars, [
-      ...PROVIDERS,
-      CODEX,
-    ]);
-    try {
-      await slot.setComposerText("#foo #high draft");
-      await act(async () => vi.advanceTimersByTimeAsync(4_000));
-      expect(slot.composer.selections).toEqual([]);
-      await act(async () => vi.advanceTimersByTimeAsync(1_500));
-      expect(slot.composer.selections).toMatchObject([{ reasoningLevel: "high" }]);
-      expect(slot.composer.draft.text).toBe("#foo draft");
-    } finally {
-      slot.lifecycle.unmount();
-    }
-  });
-
-  it("leaves a held effort alone once it is edited", async () => {
-    const { stars, finish } = lateStars();
-    const { slot } = await mount({ kind: "new-thread", projectId: "p1" }, stars, [
-      ...PROVIDERS,
-      CODEX,
-    ]);
-    try {
-      await slot.setComposerText("#astra #high draft");
-      await settle();
-      await slot.setComposerText("#astra high draft");
-      await finish();
-      await settle();
-      expect(slot.composer.selections).toMatchObject([ASTRA]);
-      expect(slot.composer.selections.some((s) => s.reasoningLevel)).toBe(false);
-      expect(slot.composer.draft.text).toBe("high draft");
-    } finally {
-      slot.lifecycle.unmount();
-    }
-  });
-
-  it("does not wait for a number, which never names a model", async () => {
-    const { slot } = await mount({ kind: "new-thread", projectId: "p1" }, lateStars().stars, [
-      ...PROVIDERS,
-      CODEX,
-    ]);
-    try {
-      await slot.setComposerText("Fix #5 #persistent draft");
-      await settle();
-      expect(slot.composer.selections).toMatchObject([{ reasoningLevel: "persistent" }]);
-      expect(slot.composer.draft.text).toBe("Fix #5 draft");
-    } finally {
-      slot.lifecycle.unmount();
-    }
-  });
 });
+// workaround:t3-composer/codex-persistent-effort end

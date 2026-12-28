@@ -14,10 +14,10 @@ import type {
   ExperimentalComposerRootProps,
   ExperimentalComposerRendererApi,
   ExperimentalFailedVoiceRecordingsProps,
+  PluginComposerApi,
   PluginComposerScope,
 } from "@get-bb/plugin-sdk/app";
-import { ComposerHandleProvider } from "./composer-handle";
-import * as applySelectionStore from "./composer-settings/apply-selection";
+import * as composerHandle from "./composer-handle";
 import { SaveDraftAction } from "./SaveDraftAction";
 import {
   changeStarredModels,
@@ -97,9 +97,9 @@ function starServer(initial: readonly StarredModel[] = []) {
 /** The save action as the composer mounts it: under the one reader of bb's composer. */
 function SaveDraft({ available }: { available: boolean }) {
   return (
-    <ComposerHandleProvider>
+    <composerHandle.ComposerHandleProvider>
       <SaveDraftAction available={available} />
-    </ComposerHandleProvider>
+    </composerHandle.ComposerHandleProvider>
   );
 }
 
@@ -646,7 +646,6 @@ async function openModelPicker(slot: Awaited<ReturnType<typeof mountComposer>>["
   return slot.findByPlaceholderText("Search models...");
 }
 
-const applyForReal = applySelectionStore.applySelection;
 const OPUS_HIGH = { providerId: "claude-code", model: "claude-opus-5-5", reasoningLevel: "high" };
 
 describe("T3 Code model picker", () => {
@@ -1603,47 +1602,42 @@ describe("setting keywords", () => {
     }
   });
 
-  it.each(["persistent", "ultra"])(
-    "says so when the model lacks #%s, and shows the effort bb applied",
-    async (effort) => {
-      const codex = {
-        ...PROVIDERS[1],
-        reasoningLevels: ["low", "high", "max", "ultra"].map((id) => ({ id, label: id })),
-      };
-      const applySelection = vi.spyOn(applySelectionStore, "applySelection");
-      // bb answers with a level the model has, here Low.
-      applySelection.mockImplementation((composer, requested) =>
-        applyForReal(
-          {
-            setSelection: (selection) =>
-              composer.setSelection({ ...selection, reasoningLevel: "low" }),
-          },
-          requested,
-        ),
+  it.each([
+    "ultra",
+    // workaround:t3-composer/codex-persistent-effort begin
+    "persistent",
+    // workaround:t3-composer/codex-persistent-effort end
+  ])("says so when the model lacks #%s, and shows the effort bb applied", async (effort) => {
+    const codex = { ...PROVIDERS[1], reasoningLevels: [{ id: "ultra", label: "Ultra" }] };
+    const handles = vi.spyOn(composerHandle, "useComposerHandle");
+    const { slot, renderer } = await mountComposer(
+      {},
+      { kind: "thread", threadId: "t1", projectId: "p1", environmentId: null },
+      {
+        ...pickerOptions(OPUS_HIGH),
+        providers: { status: "ready", providers: [PROVIDERS[0], codex] as never },
+      },
+    );
+    const sdkComposer: PluginComposerApi = handles.mock.results[0]!.value;
+    const accept = sdkComposer.setSelection;
+    // bb answers with a level the model has, here Low.
+    const setSelection = vi
+      .spyOn(sdkComposer, "setSelection")
+      .mockImplementation((selection) => accept({ ...selection, reasoningLevel: "low" }));
+    try {
+      await slot.findByRole("button", { name: "Effort: High" });
+      await slot.setComposerText(`#${effort} hello`);
+      await slot.findByRole("button", { name: "Effort: Low" });
+      expect(setSelection.mock.calls).toEqual([[{ reasoningLevel: effort }]]);
+      expect(renderer.showError).toHaveBeenCalledExactlyOnceWith(
+        "This model does not support that effort.",
       );
-      const { slot, renderer } = await mountComposer(
-        {},
-        { kind: "thread", threadId: "t1", projectId: "p1", environmentId: null },
-        {
-          ...pickerOptions(OPUS_HIGH),
-          providers: { status: "ready", providers: [PROVIDERS[0], codex] as never },
-        },
-      );
-      try {
-        await slot.findByRole("button", { name: "Effort: High" });
-        await slot.setComposerText(`#${effort} hello`);
-        await slot.findByRole("button", { name: "Effort: Low" });
-        expect(applySelection).toHaveBeenCalledWith(expect.anything(), { reasoningLevel: effort });
-        expect(renderer.showError).toHaveBeenCalledExactlyOnceWith(
-          "This model does not support that effort.",
-        );
-        expect(slot.composer.draft.text).toBe("hello");
-      } finally {
-        slot.lifecycle.unmount();
-        applySelection.mockRestore();
-      }
-    },
-  );
+      expect(slot.composer.draft.text).toBe("hello");
+    } finally {
+      slot.lifecycle.unmount();
+      handles.mockRestore();
+    }
+  });
 
   it("applies a repeated keyword each time it was typed, so the last one wins", async () => {
     const { slot } = await mountComposer({}, undefined, pickerOptions(OPUS_HIGH));
