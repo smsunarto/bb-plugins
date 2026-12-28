@@ -1772,7 +1772,7 @@ test.each([
 test("what came of a Continue lies in front of its row's link, whose ring has the row's corners", () =>
   onPhone(drawn(STOPPED), BANNER, async (page) => {
     const seen = await page.evaluate(() => {
-      const note = document.querySelector("output")!;
+      const note = document.querySelector("li output")!;
       const row = note.closest("li")!;
       const box = note.getBoundingClientRect();
       const hit = document.elementFromPoint(box.x + box.width / 2, box.y + 8)!;
