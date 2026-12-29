@@ -377,9 +377,12 @@ function useOutline(preview: Preview) {
   return { outline, text, active, show, onScroll };
 }
 
-/** Room after the last part, from where it starts, so that it can reach the top like any other. */
+/** Room after the last part, from where it starts, so that its row can bring it to the top too. */
 const EndRoom = () => (
-  <div aria-hidden className="pointer-events-none absolute h-[calc(100%-0.5rem)] w-px" />
+  <div
+    aria-hidden
+    className="pointer-events-none absolute h-[calc(100%-0.5rem)] w-px @max-2xl:hidden"
+  />
 );
 
 /** A wide screen: the outline on the left, the text itself on the right. */
