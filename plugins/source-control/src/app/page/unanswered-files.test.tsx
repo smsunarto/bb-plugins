@@ -362,7 +362,13 @@ test("a read has settled for the key it is asked about, and each visit asks agai
   // With no key there is nothing to wait for, at first as later.
   expect(at(null, false)).toBe(true);
   expect(at("a", false)).toBe(false);
-  expect(renderHook(() => useSettled(null, false)).result.current).toBe(true);
+  let renders = 0;
+  const none = renderHook(() => {
+    renders += 1;
+    return useSettled(null, false);
+  });
+  expect(none.result.current).toBe(true);
+  expect(renders).toBe(1);
 });
 
 // ── The stack ──────────────────────────────────────────────────────────

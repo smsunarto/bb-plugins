@@ -81,29 +81,36 @@ function usePageGo(): Go {
  * its Retry keeps it so. With no key there is nothing to wait for.
  */
 export function useSettled(key: string | null, done: boolean): boolean {
-  const [last, setLast] = useState({ key, done });
-  const settled = done || key === null || (last.key === key && last.done);
+  const known = done || key === null;
+  const [last, setLast] = useState({ key, done: known });
+  const settled = known || (last.key === key && last.done);
   if (last.key !== key || last.done !== settled) setLast({ key, done: settled });
   return settled;
 }
 
 /**
- * A person's Retry: each Change's checkout and pull request are read now, then `read`, which
- * brings what shows them. It is retrying until that has answered.
+ * A person's Retry of `keys`: the checkout and pull request of each that `failed` are read now, then
+ * `read`, which brings what shows them. It is retrying until that has answered, for the Changes it
+ * was started for: another selection's Retry, running or ended, says nothing about these.
  */
-export function useReadAgain(keys: readonly ChangeKey[], read: () => Promise<unknown>) {
+export function useReadAgain(
+  keys: readonly ChangeKey[],
+  read: () => Promise<unknown>,
+  failed = keys,
+) {
   const { mutate } = useRpcMutation({ contract: sourceControlContract, method: "refreshChange" });
-  const [retrying, setRetrying] = useState(false);
+  const [runs, setRuns] = useState<readonly (readonly ChangeKey[])[]>([]);
   const retry = useCallback(() => {
-    setRetrying(true);
+    const run = [...keys];
+    setRuns((now) => [...now, run]);
     void runEach(
-      keys.map((key) => ({ key })),
+      failed.map((key) => ({ key })),
       (target) => mutate(target).then(() => null),
     )
       .then(read)
-      .finally(() => setRetrying(false));
-  }, [keys, mutate, read]);
-  return { retry, retrying };
+      .finally(() => setRuns((now) => now.filter((each) => each !== run)));
+  }, [keys, failed, mutate, read]);
+  return { retry, retrying: runs.some((run) => run.some((key) => keys.includes(key))) };
 }
 
 // workaround:source-control/keyed-query-error begin
