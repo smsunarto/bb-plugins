@@ -62,7 +62,8 @@ const begin = ({ target, timeStamp }: PointerEvent | KeyboardEvent) =>
 /** For the root of what answers: a press that is held is known there from its start. */
 export const PRESS_START = {
   onPointerDownCapture: begin,
-  onKeyDownCapture: (event: KeyboardEvent) => event.key === " " && !event.repeat && begin(event),
+  onKeyDownCapture: (event: KeyboardEvent) =>
+    /^( |Enter)$/u.test(event.key) && !event.repeat && begin(event),
 };
 /** When a press began: a click comes only as the button is let go. */
 export const startOf = ({ timeStamp, target }: Omit<Press, "detail">): number =>

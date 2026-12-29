@@ -108,28 +108,35 @@ describe("shipping from a row", () => {
   });
 
   test.each([
-    ["a click", 1],
-    ["a key", 0],
-  ])("Ship N ready sends nothing by %s as its number has only just changed", async (_, detail) => {
-    const pass = stopClock();
-    const view = render([ship(1), ship(2), ship(3, { checks: PENDING })]);
-    await U.findBtn(view.slot, /^Ship 2 ?ready$/u);
-    pass(550);
-    view.reviews.set("a3", ship(3).review);
-    await refresh(view);
-    const button = await U.findBtn(view.slot, /^Ship 3 ?ready$/u);
-    pass(400);
-    U.mouse(button, detail);
-    await U.settle(20);
-    expect(view.of("shipReady")).toEqual([]);
-    pass(150);
-    U.mouse(button, detail);
-    await waitFor(() =>
-      expect(view.inputsOf("shipReady")).toEqual([
-        { captainId: A.CAPTAIN, askIds: ["a1", "a2", "a3"] },
-      ]),
-    );
-  });
+    ["a click", 1, (button: HTMLElement) => fireEvent.pointerDown(button)],
+    ["Space", 0, (button: HTMLElement) => fireEvent.keyDown(button, { key: " " })],
+    ["Enter", 0, (button: HTMLElement) => fireEvent.keyDown(button, { key: "Enter" })],
+  ])(
+    "Ship N ready sends nothing by %s as its number has only just changed",
+    async (_, detail, begin) => {
+      const pass = stopClock();
+      const view = render([ship(1), ship(2), ship(3, { checks: PENDING })]);
+      await U.findBtn(view.slot, /^Ship 2 ?ready$/u);
+      pass(550);
+      view.reviews.set("a3", ship(3).review);
+      await refresh(view);
+      const button = await U.findBtn(view.slot, /^Ship 3 ?ready$/u);
+      pass(400);
+      begin(button);
+      U.mouse(button, detail);
+      await U.settle(20);
+      expect(view.of("shipReady")).toEqual([]);
+      pass(150);
+      // Whatever began the one before, Enter begins a press of its own.
+      fireEvent.keyDown(button, { key: "Enter" });
+      U.mouse(button, 0);
+      await waitFor(() =>
+        expect(view.inputsOf("shipReady")).toEqual([
+          { captainId: A.CAPTAIN, askIds: ["a1", "a2", "a3"] },
+        ]),
+      );
+    },
+  );
 
   test("a change the server leaves out stays open, with the reason", async () => {
     const pass = stopClock();
@@ -660,6 +667,7 @@ describe("Ship pressed before its live review is in", () => {
   test.each([
     ["mouse or finger", 1, (button: HTMLElement) => fireEvent.pointerDown(button)],
     ["Space", 0, (button: HTMLElement) => fireEvent.keyDown(button, { key: " " })],
+    ["Enter", 0, (button: HTMLElement) => fireEvent.keyDown(button, { key: "Enter" })],
   ])(
     "a press held by %s counts from its start: what came meanwhile was not read",
     async (_, detail, hold) => {
