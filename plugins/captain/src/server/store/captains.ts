@@ -113,6 +113,13 @@ export function captainsTables(db: Database) {
           at,
           threadId,
         ]);
+        // A deleted source can only be recovered by archive. Release the dispatch
+        // hold and its steps atomically with the record, without queuing delivery.
+        run(
+          "DELETE FROM model_move_steps WHERE source IN (SELECT source FROM model_moves WHERE source=? OR successor=?)",
+          [threadId, threadId],
+        );
+        run("DELETE FROM model_moves WHERE source=? OR successor=?", [threadId, threadId]);
         run("DELETE FROM captain_icons WHERE thread_id = ?", [threadId]);
         run("DELETE FROM crew_starts WHERE captain_id = ?", [threadId]);
       })();

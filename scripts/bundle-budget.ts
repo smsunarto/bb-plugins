@@ -13,7 +13,9 @@ const limits: Record<string, number | { initial: number; total: number }> = {
   devin: 90,
   dotfiles: { initial: 180, total: 860 },
   genui: 1170,
-  "gtd-sidebar": 530,
+  // The project folder menu (BBP-241) left 161 bytes under 530,
+  // too little for the next small change.
+  "gtd-sidebar": 535,
   inbox: 100,
   "kitchen-sink": { initial: 400, total: 590 },
   "linear-agent": 230,

@@ -10,6 +10,7 @@ import {
   giveOwnProject,
   newCaptain,
   parseCliJson,
+  queuedRow,
   sentTexts,
 } from "../../test/test-host.ts";
 
@@ -178,11 +179,11 @@ test("it can change the model too, and refuses half a model or one for a Captain
 });
 
 describe("a refusal makes nothing", () => {
-  const reasons: Record<string, [says: string, stop: (s: Session) => void]> = {
+  const reasons: Record<string, [says: string | RegExp, stop: (s: Session) => void]> = {
     "a busy Captain": ["status=active", (s) => s.host.updateThread(s.id, { status: "active" })],
     "a routine that runs": ["is running", (s) => (s.auto(s.routines[0]!).running = true)],
     "a routine due within two minutes": [
-      "is due at 1970-01-01T00:0",
+      /is due at 1970-01-01T00:0.*or pause it first/,
       (s) => (s.auto(s.routines[0]!).nextRunAt = s.host.now() + 110_000),
     ],
   };
@@ -192,7 +193,7 @@ describe("a refusal makes nothing", () => {
     s.host.createdProjects.delete(s.host.captainsDir);
     const made = s.host.sdkCalls("projects.create").length;
     stop(s);
-    expect(expectCliOk(await s.move("--dry-run")).stdout).toContain(says);
+    expect(expectCliOk(await s.move("--dry-run")).stdout).toMatch(says);
     expectCliRefused(await s.move(), says);
     expect(s.host.sdkCalls("projects.create")).toHaveLength(made);
     s.host.updateThread(s.id, { status: "idle" });
@@ -310,8 +311,13 @@ test("a rerun waits for a routine that is due soon, while its routines are still
   const pending = s.store().modelMove(s.id);
   expect(pending).toMatchObject({ message: null });
   s.auto(cron).nextRunAt = host.now() + 110_000;
-  expect(expectCliOk(await s.move("--dry-run")).stdout).toContain(`Blocked: Routine ${cron}`);
-  expectCliRefused(await s.move(), `Routine ${cron}`);
+  const preview = expectCliOk(await s.move("--dry-run")).stdout;
+  expect(preview).toContain(`Blocked: Routine ${cron}`);
+  const refusal = expectCliRefused(await s.move(), `Routine ${cron}`);
+  for (const advice of [preview, refusal.stderr]) {
+    expect(advice).toContain("Rerun after that time");
+    expect(advice).not.toContain("pause it first");
+  }
   expect(s.auto(cron).enabled).toBe(true);
   expect(s.store().modelMove(s.id)).toEqual(pending);
   s.auto(cron).nextRunAt = host.now() + LATER;
@@ -352,12 +358,128 @@ test("archive refuses a Captain in the middle of a move, by name too", async () 
   s.host.archiveFails.add(s.id);
   expect((await s.move()).exitCode).toBe(1);
   s.host.archiveFails.clear();
+  s.host.threadFaults.get = new Error("offline");
+  expectCliRefused(await s.host.runCli(["archive", "--captain", s.id]), "offline");
+  s.host.threadFaults.get = null;
   for (const address of ["Plugins", s.id, s.owner()])
     expect((await s.host.runCli(["archive", "--captain", address])).exitCode).toBe(1);
   expect(s.store().modelMove(s.id)).not.toBeNull();
   expectCliOk(await s.move());
   await s.expectWhole("shared");
 });
+
+test.each(["before", "after"])("archive recovers a deleted source %s the switch", async (when) => {
+  const { host, id, move, store, crew, owner, routines, own } = await ownSession();
+  await host.server.routines.maintain();
+  host.sdkGate.after = (path) => {
+    if (when === "before" && path === "automations_create") throw new Error("answer lost");
+  };
+  host.archiveFails.add(id);
+  expect((await move()).exitCode).toBe(1);
+  host.sdkGate.after = null;
+  const { successor } = store().modelMove(id)!;
+  const current = owner();
+  expect(current).toBe(when === "before" ? id : successor);
+  host.threads.delete(id);
+  await host.emitThread("thread.deleted", { id });
+  await host.server.routines.maintain();
+  const queued = host.queued.get(successor)!;
+  if (when === "after") queued[0]!.content[0]!.text = "edited continuation";
+  const userMessage = queuedRow("qm_user", "keep me", { kind: "time" });
+  queued.push(userMessage);
+  expectCliRefused(await move(), `bb captain archive --captain ${id}`);
+  // A host without foreign key enforcement won't cascade the journal deletion.
+  host.database().exec("PRAGMA foreign_keys = OFF");
+  expectCliOk(await host.runCli(["archive", "--captain", id]));
+  expect(host.server.registry.byName("Plugins")).toBeNull();
+  expect(store().captain(current)?.archivedAt).toBe(host.now());
+  expect(store().modelMove(id)).toBeNull();
+  expect(
+    host.database().prepare("SELECT 1 FROM model_move_steps WHERE source=?").get(id),
+  ).toBeUndefined();
+  expect(store().holdsDispatch(successor)).toBe(false);
+  expect(host.threads.get(successor)?.archivedAt).toBeTruthy();
+  expect(host.threads.get(crew)).toMatchObject({
+    parentThreadId: null,
+    parentNotifications: "off",
+  });
+  expect(host.released.some((entry) => entry.threadId === successor)).toBe(false);
+  expect(host.queued.get(successor)).toEqual([userMessage]);
+  expect(host.metadata.get(`${successor} captain`)?.["captain"]).toEqual(
+    when === "before" ? undefined : { name: "Plugins" },
+  );
+  const remaining = [...host.automations.rows.values()].filter((row) =>
+    routines.includes(row.execution.env?.["BB_CAPTAIN_ROUTINE_ID"] ?? ""),
+  );
+  expect(remaining.map((row) => row.projectId)).toEqual(
+    routines.map(() => (when === "before" ? own : SHARED)),
+  );
+  if (when === "before") {
+    await host.server.routines.maintain();
+    expect(store().routinesOf(id)).toEqual([]);
+    for (const row of remaining) expect(host.automations.rows.has(row.id)).toBe(false);
+  }
+});
+
+test("a missing source takes precedence over an unavailable automation service", async () => {
+  const { host, id, move, store } = await ownSession();
+  host.automations.failNext.add("automations_pause");
+  expect((await move()).exitCode).toBe(1);
+  expect(store().modelMove(id)).toMatchObject({ message: null });
+  host.threads.delete(id);
+  host.automations.down = true;
+  const calls = host.automations.calls.length;
+  expectCliRefused(await move(), `bb captain archive --captain ${id}`);
+  expect(host.automations.calls).toHaveLength(calls);
+});
+
+test("a missing source leaves only the archive command as advice", async () => {
+  const { host, id, move, abort } = await ownSession();
+  host.archiveFails.add(id);
+  expect((await move()).exitCode).toBe(1);
+  host.threads.delete(id);
+  for (const result of [
+    await move(),
+    await move(...MODEL),
+    await move("--dry-run"),
+    await abort(),
+  ]) {
+    expectCliRefused(result, `bb captain archive --captain ${id}`);
+    expect(result.stderr).not.toContain("bb captain switch-model");
+  }
+});
+
+test.each([false, true])(
+  "abort names the edited automation it leaves paused (retry %s)",
+  async (retry) => {
+    const s = await ownSession();
+    const cron = s.routines[0]!;
+    const edited = s.auto(cron);
+    edited.execution.script = "echo mine";
+    edited.name = "My custom schedule";
+    s.host.automations.rows.set("auto_running", { ...structuredClone(edited), id: "auto_running" });
+    s.host.archiveFails.add(s.id);
+    expect((await s.move()).exitCode).toBe(1);
+    expect(s.owner()).not.toBe(s.id);
+    if (retry) {
+      s.host.sdkGate.before = (path) => {
+        if (path === "automations_delete") throw new Error("offline");
+      };
+      expectCliRefused(await s.abort(), "repeat --abort");
+      s.host.sdkGate.before = null;
+      await s.host.reload();
+    }
+    const { stderr } = expectCliOk(await s.abort());
+    expect(s.host.automations.rows.get(edited.id)).toMatchObject({
+      enabled: false,
+      execution: { script: "echo mine" },
+    });
+    expect(s.auto(cron).enabled).toBe(true);
+    expect(s.auto(cron).id).not.toBe(edited.id);
+    for (const text of [edited.id, edited.name, cron, "paused"]) expect(stderr).toContain(text);
+    expect(stderr).not.toContain("auto_running");
+  },
+);
 
 test.each(["commit", "abort"] as const)(
   "an automation the user made from a routine's is left alone, on %s",
@@ -366,7 +488,7 @@ test.each(["commit", "abort"] as const)(
     const [cron] = s.routines as [string];
     const mine = (id: string, projectId: string) => {
       const row = structuredClone(s.auto(cron));
-      Object.assign(row, { id, projectId });
+      Object.assign(row, { id, projectId, enabled: false });
       row.execution.script = "echo mine";
       s.host.automations.rows.set(id, row);
       return structuredClone(row);
@@ -375,7 +497,7 @@ test.each(["commit", "abort"] as const)(
     if (outcome === "abort") s.host.archiveFails.add(s.id);
     const { exitCode } = await s.move();
     expect(exitCode).toBe(outcome === "abort" ? 1 : 0);
-    if (outcome === "abort") expectCliOk(await s.abort());
+    if (outcome === "abort") expect(expectCliOk(await s.abort()).stderr).toBe("");
     for (const row of rows) {
       expect(s.host.automations.rows.get(row.id)).toEqual(row);
       s.host.automations.rows.delete(row.id);
