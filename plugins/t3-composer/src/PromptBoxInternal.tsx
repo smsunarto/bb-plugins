@@ -1,7 +1,7 @@
 import { forgetTyped, noteEdit } from "./composer-settings/useSettingKeywords";
 import type { TypedInput } from "./composer-settings/setting-keywords";
 import { NewThreadPopupDispatchContext } from "./background-fire/context";
-import { PopupEditor } from "./new-thread/overlay";
+import { PopupEditor, popupKeepsFocusFrom } from "./new-thread/overlay";
 import {
   experimental_ComposerRoot as ComposerRoot,
   experimental_FailedVoiceRecordings as FailedVoiceRecordings,
@@ -366,7 +366,7 @@ function focusEditorAtEnd(editor: Editor): void {
     .setSelection(TextSelection.atEnd(editor.state.doc))
     .scrollIntoView();
   editor.view.dispatch(transaction);
-  editor.view.focus();
+  if (!popupKeepsFocusFrom(editor.view.dom)) editor.view.focus();
 }
 
 const SAFARI_POST_COMPOSITION_KEYDOWN_WINDOW_MS = 500;
@@ -1870,7 +1870,7 @@ export function PromptBoxInternal({
       focus: () => {
         const currentEditor = editorRef.current;
         if (!currentEditor || currentEditor.isDestroyed) return false;
-        if (!currentEditor.isEditable) return false;
+        if (!currentEditor.isEditable || popupKeepsFocusFrom(currentEditor.view.dom)) return false;
         currentEditor.view.focus();
         return true;
       },

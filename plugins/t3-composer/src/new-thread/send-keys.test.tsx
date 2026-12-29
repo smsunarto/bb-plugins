@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
-import { useLayoutEffect, useMemo } from "react";
+import { useContext, useLayoutEffect, useMemo } from "react";
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import type {
   ExperimentalComposerCommandSearch,
+  ExperimentalComposerEditor,
   ExperimentalComposerInput,
+  ExperimentalComposerRootProps,
   PluginComposerApi,
   PluginComposerScope,
 } from "@get-bb/plugin-sdk/app";
@@ -14,15 +16,22 @@ import { editorIn, input as typeKey } from "../../test/typing";
 import { NewThreadPopupDispatchContext } from "../background-fire/context";
 import { clearAllDispatchToasts, getDispatchToastsSnapshot } from "../background-fire/toast-store";
 import { clearAllFanoutTargets, setFanoutTargets } from "../multi-model-fanout/store";
+import { PopupEditor } from "./overlay";
 
 const commands = vi.hoisted(() => ({ search: null as ExperimentalComposerCommandSearch | null }));
 /** The key bb gives the composer, where the harness's own does not say what it edits. */
 const bbKey = vi.hoisted(() => ({ value: undefined as string | undefined }));
 const bbComposer = vi.hoisted(() => ({ current: null as PluginComposerApi | null }));
+/** The editor the composer hands bb. */
+const bbEditor = vi.hoisted(() => ({ current: null as ExperimentalComposerEditor | null }));
 vi.mock("@get-bb/plugin-sdk/app", async (original) => {
   const sdk = await original<typeof import("@get-bb/plugin-sdk/app")>();
   return {
     ...sdk,
+    experimental_ComposerRoot: (props: ExperimentalComposerRootProps) => {
+      bbEditor.current = props.editor;
+      return <sdk.experimental_ComposerRoot {...props} />;
+    },
     useComposer: () => {
       const composer = sdk.useComposer();
       const key = bbKey.value;
@@ -32,6 +41,19 @@ vi.mock("@get-bb/plugin-sdk/app", async (original) => {
       return useMemo(
         () => (key ? Object.create(composer, { key: { value: key } }) : composer),
         [composer, key],
+      );
+    },
+    /** The popup's composer, as far as it takes focus and keeps what is typed. */
+    experimental_NewThreadComposer: () => {
+      const editor = useContext(PopupEditor);
+      return (
+        <textarea
+          aria-label="Popup prompt"
+          ref={(node) => {
+            if (editor && editor !== "passive") editor.current = node;
+            node?.focus();
+          }}
+        />
       );
     },
     experimental_useComposerCommandSearch: () =>
@@ -81,7 +103,10 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function mount(place: Place, { text = "Fix the build", attachments = {} } = {}) {
+async function mount(
+  place: Place,
+  { text = "Fix the build", attachments = {}, autoFocus = false } = {},
+) {
   calls = [];
   bbKey.value = place.key;
   const run = vi.fn(() => void calls.push("submit"));
@@ -89,7 +114,7 @@ async function mount(place: Place, { text = "Fix the build", attachments = {} } 
   const startThreads = vi.fn();
   const input: ExperimentalComposerInput = {
     // Its own focus comes a frame later and would move the caret.
-    autoFocus: false,
+    autoFocus,
     executionControls: null,
     mentionTriggers: ["@"],
     commandTriggers: ["/"],
@@ -159,10 +184,14 @@ async function mount(place: Place, { text = "Fix the build", attachments = {} } 
   onTestFinished(() => slot.lifecycle.unmount());
   await waitFor(() => expect(slot.container.querySelector(".ProseMirror")).not.toBeNull());
   const editor = editorIn(slot.container);
-  act(() => void editor.commands.focus("end"));
+  if (!autoFocus) act(() => void editor.commands.focus("end"));
   const press = (keys: KeyboardEventInit = {}) =>
     act(async () => void fireEvent.keyDown(editor.view.dom, { key: "Enter", ...keys }));
-  return { slot, editor, press, run, startThread, startThreads, input, component };
+  const focusEnd = () => {
+    bbEditor.current!.focusEnd();
+    bbEditor.current!.focus();
+  };
+  return { slot, editor, focusEnd, press, run, startThread, startThreads, input, component };
 }
 const shift = { shiftKey: true };
 const alt = { altKey: true };
@@ -486,4 +515,40 @@ it("names both keys on the Send button, in New thread composers only", async () 
   }
   const { slot } = await mount(others["a thread"]!);
   expect(slot.container.querySelector("[data-promptbox-submit-tooltip]")).toBeNull();
+});
+
+it.each([
+  { closing: "focuses the element it was opened from", leaves: false },
+  { closing: "focuses the thread, once that element has left with its page", leaves: true },
+])("keeps focus from a thread that is just opening, and closing $closing", async ({ leaves }) => {
+  const opener = document.body.appendChild(document.createElement("button"));
+  onTestFinished(() => opener.remove());
+  opener.focus();
+  const app = await loadPluginApp(() => import("../../app"));
+  const overlay = renderSlot(
+    app.appOverlays.find(({ id }) => id === "new-thread")!,
+    {},
+  );
+  onTestFinished(() => overlay.lifecycle.unmount());
+  await act(async () => {
+    const context = { projectId: "p1", navigate: { toCompose: vi.fn() } };
+    await app.commands.find(({ id }) => id === "new-thread")!.run(context as never);
+  });
+  const prompt = await screen.findByLabelText<HTMLTextAreaElement>("Popup prompt");
+  expect(document.activeElement).toBe(prompt);
+  fireEvent.change(prompt, { target: { value: "Next prompt" } });
+
+  if (leaves) opener.remove();
+  // The thread's composer asks for focus itself, and bb asks for it too.
+  const { editor, focusEnd } = await mount(others["a thread"]!, { text: "", autoFocus: true });
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 50)));
+  act(focusEnd);
+  expect(document.activeElement).toBe(prompt);
+  expect(prompt.value).toBe("Next prompt");
+
+  fireEvent.click(screen.getByLabelText("Close"));
+  await waitFor(() => expect(prompt.isConnected).toBe(false));
+  expect(document.activeElement).toBe(leaves ? editor.view.dom : opener);
+  act(focusEnd);
+  expect(document.activeElement).toBe(editor.view.dom);
 });

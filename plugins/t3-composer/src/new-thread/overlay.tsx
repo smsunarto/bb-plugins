@@ -38,6 +38,17 @@ export function offerFailedSend(detail: FailedSend) {
   window.dispatchEvent(new CustomEvent(failedEvent, { detail }));
 }
 
+/** The page's editor that last asked for focus while the popup had it. */
+let waiting: HTMLElement | null = null;
+
+/** Whether an open popup keeps focus from `editor`, such as one of a thread that just opened. */
+export function popupKeepsFocusFrom(editor: HTMLElement) {
+  const popup = document.querySelector("[data-t3-new-thread]");
+  if (!popup || popup.contains(editor)) return false;
+  waiting = editor;
+  return true;
+}
+
 /** One opening of the popup, kept until it closes. */
 export interface PopupRequest {
   draft: PopupDraft;
@@ -201,7 +212,11 @@ export function NewThreadOverlay() {
   }
   function close() {
     setRequest(null);
-    current.current?.opener?.focus({ preventScroll: true });
+    const opener = current.current?.opener;
+    // Opening a thread takes the old page's focused element away.
+    const back = opener?.isConnected && opener !== document.body ? opener : waiting;
+    waiting = null;
+    back?.focus({ preventScroll: true });
   }
   /**
    * The send settles after its popup closed, and perhaps after another opened. Without a prompt,
