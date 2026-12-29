@@ -496,8 +496,9 @@ export function BannerList(props: BannerListProps) {
     if (recorded.has(item.id)) return "sent";
     return isSending(item) || oneClick.shipping.has(item.id) ? "sending" : null;
   };
-  // Once every answer is sent, no button is left to look at.
-  const asks = tab === "needs" && needs.some((item) => sentState(item) === null);
+  // A row that is sent or folded has no button to look at.
+  const isAsking = (item: QueueItem, index: number) => !isFolded(index) && sentState(item) === null;
+  const asks = tab === "needs" && (ready.size > 1 || items.some(isAsking));
   const dropOnMoved = useMovedButtons(root, asks);
   const row = (item: QueueItem, index: number) => {
     const sent = sentState(item);

@@ -478,6 +478,17 @@ test(
     await page.evaluate(() => window.captain.replace());
     await shows(page, '[data-captain-item="ask:a5"]');
     expect(await looks(), `one more, ${size}`).toBeGreaterThan(5);
+    await mount(page, { ...PLANS, few: true }, "Approve BBP-1");
+    if (page.viewportSize()!.width < 768) {
+      for (const n of [1, 2])
+        await counts(page, await middleOf(button(page, `Approve BBP-${n}`)), `few ${n}, ${size}`);
+      await pass(page, 100);
+      expect(await looks(), `the rest folded, ${size}`).toBe(0);
+      await page.locator("[data-captain-fold]").evaluate((each: HTMLElement) => each.click());
+      await shows(page, named("Approve BBP-3"));
+      const last = await middleOf(button(page, "Approve BBP-3"));
+      await dropped(page, last, `the last one, ${size}`);
+    }
     await page.evaluate(() => window.captain.close());
     await pass(page, 100);
     expect(await looks(), `gone, ${size}`).toBe(0);
