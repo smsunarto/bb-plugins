@@ -237,6 +237,12 @@
   overflow-y: auto;
 }
 
+/* A phone rename has a keyboard under it and an error below its row. This lets
+   the last rows scroll up as far as the editor's scroll-mb asks. */
+[data-gtd-thread-scroll="compact"]:has([data-sidebar-rename-editor]) {
+  --gtd-thread-end-padding: calc(50dvh + var(--gtd-thread-bottom-inset));
+}
+
 /* The list owns its trailing space. An empty full-width spacer below the
  * rows otherwise moves with every change in the number of placeholders. */
 [data-gtd-thread-scroll="compact"] > [data-gtd-thread-content] {
