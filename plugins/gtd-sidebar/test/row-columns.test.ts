@@ -66,6 +66,9 @@ const THREADS = [
   thread("waiting", working),
   thread("waiting-parent", { projectId: "two", host: on("other"), ...working }),
   child("waiting-child", "waiting-parent"),
+  thread("waiting-loose", { projectId: "captains", ...working }),
+  thread("waiting-loose-parent", { projectId: "captains", host: on("other"), ...working }),
+  child("waiting-loose-child", "waiting-loose-parent"),
   thread("pinned", { isPinned: true }),
   thread("pinned-loose", { projectId: "captains", isPinned: true }),
   thread("pinned-loose-parent", { projectId: "captains", isPinned: true, host: on("other") }),
@@ -78,6 +81,8 @@ const THREADS = [
     }),
   ]),
   makeSettledThread("thr_settled"),
+  // Nothing says whose work this is until bb finds its parent.
+  makeSettledThread("thr_undecided", { parentThreadId: "thr_gone" }),
 ];
 /** The user's own group, whose rows sit under its header in both modes. */
 const GROUP = {
@@ -104,6 +109,8 @@ interface Options {
   machineKnown?: boolean;
   /** False holds the answers that say which Captains are shelved. */
   captainsPlaced?: boolean;
+  /** False holds the answer that says whose a settled child is. */
+  settledKnown?: boolean;
 }
 
 const held = () => new Promise<never>(() => {});
@@ -114,6 +121,7 @@ function mount({
   status = "ready",
   machineKnown = true,
   captainsPlaced = true,
+  settledKnown = true,
 }: Options) {
   return renderSlot(
     inbox,
@@ -163,7 +171,10 @@ function mount({
       },
       sdk: {
         subscribe: () => () => {},
-        threads: { list: async () => [] },
+        threads: {
+          list: ({ threadIds }: { threadIds?: string[] }) =>
+            threadIds === undefined || settledKnown ? Promise.resolve([]) : held(),
+        },
         hosts: { list: async () => [] },
         plugins: { list: async () => ({ plugins: CAPTAIN_RUNNING_PLUGINS }) },
         system: { config: () => (machineKnown ? { primaryHostId: "local" } : held()) },
@@ -288,78 +299,130 @@ afterEach(() => {
 
 const STEP = 16;
 const LAYOUTS = [
-  { name: "desktop, grouped", phone: false, grouped: true, title: 48, chevron: 10, folders: 32 },
-  { name: "desktop, flat", phone: false, grouped: false, title: 42, chevron: 10, folders: 42 },
-  { name: "phone, grouped", phone: true, grouped: true, title: 56, chevron: 12, folders: 40 },
-  { name: "phone, flat", phone: true, grouped: false, title: 50, chevron: 12, folders: 50 },
+  {
+    name: "desktop, grouped",
+    phone: false,
+    grouped: true,
+    title: 48,
+    chevron: 10,
+    globe: 30,
+    folders: 32,
+  },
+  {
+    name: "desktop, flat",
+    phone: false,
+    grouped: false,
+    title: 42,
+    chevron: 10,
+    globe: 24,
+    folders: 42,
+  },
+  {
+    name: "phone, grouped",
+    phone: true,
+    grouped: true,
+    title: 56,
+    chevron: 12,
+    globe: 34,
+    folders: 40,
+  },
+  {
+    name: "phone, flat",
+    phone: true,
+    grouped: false,
+    title: 50,
+    chevron: 12,
+    globe: 28,
+    folders: 50,
+  },
 ];
 
-describe.each(LAYOUTS)("row columns: $name", ({ phone, grouped, title, chevron, folders }) => {
-  it("lines Captains up with Next Action and Waiting, and shelves the hidden one step in", async () => {
-    const { rows, folder, shelvedDivider } = await measure({ phone, grouped });
-    const at = (id: string, edge: keyof Edges) => rows[id]![edge];
+describe.each(LAYOUTS)(
+  "row columns: $name",
+  ({ phone, grouped, title, chevron, globe, folders }) => {
+    it("lines Captains up with Next Action and Waiting, and shelves the hidden one step in", async () => {
+      const { rows, folder, shelvedDivider } = await measure({ phone, grouped });
+      const at = (id: string, edge: keyof Edges) => rows[id]![edge];
 
-    const roots = ["captain", "captain-parent", "captain-asks", "waiting", "waiting-parent"];
-    roots.push(...Object.keys(rows).filter((id) => /^next(-far)?(-loose)?(-parent)?$/.test(id)));
-    assert.equal(roots.length, 11);
-    assert.deepEqual(
-      Object.fromEntries(roots.map((id) => [id, at(id, "title")])),
-      Object.fromEntries(roots.map((id) => [id, title])),
-    );
-    for (const id of roots) {
-      const isParent = id.endsWith("parent");
-      assert.equal(at(id, "chevron"), isParent ? chevron : null, `${id}'s chevron`);
-    }
-    assert.equal(at("waiting-parent", "globe"), at("next-far", "globe"));
+      const roots = ["captain", "captain-parent", "captain-asks"];
+      roots.push(
+        ...Object.keys(rows).filter((id) => /^(next|waiting)(-far)?(-loose)?(-parent)?$/.test(id)),
+      );
+      assert.equal(roots.length, 13);
+      assert.deepEqual(
+        Object.fromEntries(roots.map((id) => [id, at(id, "title")])),
+        Object.fromEntries(roots.map((id) => [id, title])),
+      );
+      for (const id of roots) {
+        const isParent = id.endsWith("parent");
+        assert.equal(at(id, "chevron"), isParent ? chevron : null, `${id}'s chevron`);
+      }
+      // A globe on each root of another machine, and on no other; a Captain never has one.
+      const far = new Set([
+        "next-far",
+        "next-far-parent",
+        "next-loose-parent",
+        "waiting-parent",
+        "waiting-loose-parent",
+      ]);
+      assert.deepEqual(
+        Object.fromEntries(roots.map((id) => [id, at(id, "globe")])),
+        Object.fromEntries(roots.map((id) => [id, far.has(id) ? globe : null])),
+      );
+      assert.equal(at("crew-far", "globe"), globe + STEP);
 
-    // Crew steps in as any other thread's children do, at every level.
-    for (const [crew, other] of [
-      ["crew", "next-child"],
-      ["crew-far", "next-child-far"],
-      ["crew-of-crew", "next-grandchild"],
-    ] as const) {
-      assert.deepEqual(rows[crew], rows[other], crew);
-    }
-    assert.equal(at("crew", "title"), title + STEP);
+      // Crew steps in as any other thread's children do, at every level.
+      for (const [crew, other] of [
+        ["crew", "next-child"],
+        ["crew-far", "next-child-far"],
+        ["crew-of-crew", "next-grandchild"],
+      ] as const) {
+        assert.deepEqual(rows[crew], rows[other], crew);
+      }
+      assert.equal(at("crew", "title"), title + STEP);
 
-    // A Captain in the user's own group starts where the group's threads do.
-    assert.deepEqual(rows["group-captain-parent"], { chevron, globe: null, title });
-    assert.deepEqual(rows["group-captain-parent"], rows["group-parent"]);
-    assert.deepEqual(rows["group-crew"], rows["group-child"]);
+      // A Captain in the user's own group starts where the group's threads do.
+      assert.deepEqual(rows["group-captain-parent"], { chevron, globe: null, title });
+      assert.deepEqual(rows["group-captain-parent"], rows["group-parent"]);
+      assert.deepEqual(rows["group-crew"], rows["group-child"]);
 
-    // Shelved: its divider on the Captains' titles, its Captains a step in.
-    assert.equal(shelvedDivider, title);
-    assert.deepEqual(rows["shelved"], { ...rows["captain"], title: title + STEP });
-    assert.equal(at("shelved-parent", "title"), title + STEP);
-    assert.equal(at("shelved-parent", "chevron"), chevron + STEP);
-    assert.equal(at("shelved-crew", "title"), title + 2 * STEP);
+      // Shelved: its divider on the Captains' titles, its Captains a step in.
+      assert.equal(shelvedDivider, title);
+      assert.deepEqual(rows["shelved"], { ...rows["captain"], title: title + STEP });
+      assert.equal(at("shelved-parent", "title"), title + STEP);
+      assert.equal(at("shelved-parent", "chevron"), chevron + STEP);
+      assert.equal(at("shelved-crew", "title"), title + 2 * STEP);
 
-    // The other shelves stay where they were.
-    if (grouped) assert.equal(folder, folders);
-    for (const shelf of ["pinned", "snoozed", "slopcop", "automation"]) {
-      assert.equal(at(shelf, "title"), title, shelf);
-      assert.equal(at(`${shelf}-loose`, "title"), folders, `${shelf}-loose`);
-    }
-    assert.equal(at("settled", "title"), folders);
-    // Room for a chevron beside a machine.
-    assert.equal(at("pinned-loose-parent", "title"), grouped ? folders + 10 : folders);
-  }, 30_000);
+      // The other shelves stay where they were.
+      if (grouped) assert.equal(folder, folders);
+      for (const shelf of ["pinned", "snoozed", "slopcop", "automation"]) {
+        assert.equal(at(shelf, "title"), title, shelf);
+        assert.equal(at(`${shelf}-loose`, "title"), folders, `${shelf}-loose`);
+      }
+      assert.equal(at("settled", "title"), folders);
+      // Room for a chevron beside a machine.
+      assert.equal(at("pinned-loose-parent", "title"), grouped ? folders + 10 : folders);
+    }, 30_000);
 
-  it("draws loading rows where the loaded ones land", async () => {
-    const first = await measure({ phone, grouped, status: "loading" });
-    assert.deepEqual([...new Set(first.loading[""])], [title]);
-    cleanup();
-    localStorage.clear();
-    const { rows, loading } = await measure({
-      phone,
-      grouped,
-      machineKnown: false,
-      captainsPlaced: false,
-    });
-    assert.deepEqual([...new Set(loading["Captains"])], [title]);
-    // The main machine is unknown: only a loose family on another shelf waits.
-    assert.equal(loading["Next Action"], undefined);
-    assert.equal(rows["next-loose-parent"]!.title, title);
-    assert.deepEqual(loading["Pinned"], grouped ? [folders, folders] : undefined);
-  }, 30_000);
-});
+    it("draws loading rows where the loaded ones land", async () => {
+      const first = await measure({ phone, grouped, status: "loading" });
+      assert.deepEqual([...new Set(first.loading[""])], [title]);
+      cleanup();
+      localStorage.clear();
+      const { rows, loading } = await measure({
+        phone,
+        grouped,
+        machineKnown: false,
+        captainsPlaced: false,
+        settledKnown: false,
+      });
+      assert.deepEqual([...new Set(loading["Captains"])], [title]);
+      // The main machine is unknown: only a loose family on another shelf waits.
+      assert.equal(loading["Next Action"], undefined);
+      assert.equal(rows["next-loose-parent"]!.title, title);
+      assert.deepEqual(loading["Settled"], [folders]);
+      assert.equal(rows["settled"]!.title, folders);
+      assert.deepEqual(loading["Pinned"], grouped ? [folders, folders] : undefined);
+    }, 30_000);
+  },
+);

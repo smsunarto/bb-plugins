@@ -363,7 +363,7 @@
 [data-gtd-shelved-group] .gtd-project-group-toggle {
   gap: 6px;
   /* On the Captains' own column; the ones it holds start one step in. */
-  padding-left: calc(var(--gtd-title-inset) + var(--gtd-family-inset));
+  padding-left: calc(var(--gtd-title-inset) + var(--gtd-family-inset, 0px));
   font-size: 12px;
   font-weight: 400;
 }

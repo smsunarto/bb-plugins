@@ -101,6 +101,10 @@
   answer is checked against bb, and the row shows what bb reports. "Thread
   archived" offers Undo only when this window's request archived the
   thread, and Undo restores every thread bb archived with it.
+- With threads grouped by project, Captains now start at the same x as the
+  threads in Next Action and Waiting, one step further in than before. So do
+  the Shelved group, loading rows, and rows of those two sections that sit
+  outside a project.
 - Threads started from T3 Composer's New thread popup are now named by their
   agent too, as those from bb's New thread page are. Threads that plugins start
   for themselves still keep their titles.
