@@ -265,6 +265,34 @@ const Waiting = () => (
   </li>
 );
 
+/** A list that is on its way, or that could not be read, with Retry. Nothing once it is there. */
+function Unread({
+  read,
+  what,
+}: {
+  read: { data: unknown; isError: boolean; isFetching: boolean; refetch: () => unknown };
+  what: string;
+}) {
+  if (!read.isError || read.isFetching) return read.data === undefined ? <Waiting /> : null;
+  return (
+    <li>
+      <button
+        type="button"
+        onClick={() => void read.refetch()}
+        className={cn(
+          "flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-md px-2 text-left text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
+          ROW,
+        )}
+      >
+        <span className="min-w-0 flex-1 truncate" title={what}>
+          {what}
+        </span>
+        <span className="shrink-0 font-medium">Retry</span>
+      </button>
+    </li>
+  );
+}
+
 /** A folder's own files first, then its folders, as `{ name, path }` and nested folders. */
 interface Folder {
   files: { name: string; path: string }[];
@@ -407,7 +435,7 @@ function ProjectRows({
   });
   if (checkout === undefined) return <Note>No checkout</Note>;
   if (!checkout.connected) return <Note>{`${checkout.hostName} is offline`}</Note>;
-  if (files.data === undefined) return files.isError ? <Note>Could not read it</Note> : <Waiting />;
+  if (files.data === undefined) return <Unread read={files} what="Could not read it" />;
   const missing = new Set(files.data.missing);
   const listed = files.data.files.filter((path) => !missing.has(path));
   const open = route.page === "project-file" ? route.path : null;
@@ -569,7 +597,15 @@ function McpSection({ mcp, route }: { mcp: McpState; route: Route }) {
       }
     >
       {mcp.loading && <Waiting />}
-      {mcp.unavailable !== null && <Note>{mcp.unavailable}</Note>}
+      {mcp.unavailable !== null &&
+        (mcp.retry === null ? (
+          <Note>{mcp.unavailable}</Note>
+        ) : (
+          <Unread
+            read={{ data: undefined, isError: true, isFetching: false, refetch: mcp.retry }}
+            what="Could not list servers"
+          />
+        ))}
       {mcp.servers.map((server) => {
         const state = server.enabled ? mcp.health.get(server.id)?.state : undefined;
         const copies = mcp.copies.get(server.slug)?.length ?? 0;
@@ -646,7 +682,7 @@ export function Tree({ route, home = false }: { route: Route; home?: boolean }) 
   const sources = useSources();
   const plugins = usePlugins();
   const mcp = useMcp();
-  const issues = useIssues(mcp);
+  const { issues, loading: checking } = useIssues(mcp);
   const entries = useEntries();
   const [query, setQuery] = useState("");
   const wanted = query.trim().toLowerCase();
@@ -678,7 +714,13 @@ export function Tree({ route, home = false }: { route: Route; home?: boolean }) 
           {found.map(({ icon, label, route: to }) => (
             <Leaf key={JSON.stringify(to)} icon={icon} label={label} route={to} {...go} />
           ))}
-          {found.length === 0 && <Note>Nothing matches</Note>}
+          {found.length === 0 &&
+            (mcp.loading ||
+            [catalog, rules, sources, plugins].some(({ isPending }) => isPending) ? (
+              <Waiting />
+            ) : (
+              <Note>Nothing matches</Note>
+            ))}
         </ul>
       ) : (
         <>
@@ -713,7 +755,11 @@ export function Tree({ route, home = false }: { route: Route; home?: boolean }) 
                 current={here === "attention"}
                 end={
                   <span className="flex items-center gap-2 text-xs text-muted-foreground tabular-nums">
-                    {issues.length}
+                    {issues.length === 0 && checking ? (
+                      <Skeleton className="h-3 w-3" />
+                    ) : (
+                      issues.length
+                    )}
                     {go.end}
                   </span>
                 }
@@ -749,8 +795,8 @@ export function Tree({ route, home = false }: { route: Route; home?: boolean }) 
                 current={here === "doc"}
                 {...go}
               />
-            ) : catalog.isPending ? (
-              <Waiting />
+            ) : catalog.data === undefined ? (
+              <Unread read={catalog} what="Could not list your files" />
             ) : null}
             {home ? (
               <>
@@ -770,7 +816,7 @@ export function Tree({ route, home = false }: { route: Route; home?: boolean }) 
                 >
                   {() =>
                     rules.data === undefined ? (
-                      <Waiting />
+                      <Unread read={rules} what="Could not list rules" />
                     ) : (
                       rules.data.rules.map(({ id, name }) => (
                         <Leaf
@@ -794,7 +840,7 @@ export function Tree({ route, home = false }: { route: Route; home?: boolean }) 
                 >
                   {() =>
                     catalog.data === undefined ? (
-                      <Waiting />
+                      <Unread read={catalog} what="Could not list skills" />
                     ) : (
                       <SkillRows catalog={catalog.data} route={route} />
                     )
@@ -804,8 +850,7 @@ export function Tree({ route, home = false }: { route: Route; home?: boolean }) 
             )}
           </Section>
           <Section id="projects" label="Projects">
-            {sources.isPending && <Waiting />}
-            {sources.isError && <Note>Could not list projects</Note>}
+            <Unread read={sources} what="Could not list projects" />
             <Some
               id="projects"
               items={sources.data?.projects ?? []}
@@ -835,8 +880,7 @@ export function Tree({ route, home = false }: { route: Route; home?: boolean }) 
             </Some>
           </Section>
           <Section id="plugins" label="Plugins">
-            {plugins.isPending && <Waiting />}
-            {plugins.isError && <Note>Could not list plugins</Note>}
+            <Unread read={plugins} what="Could not list plugins" />
             <Some
               id="plugins"
               items={plugins.data?.plugins ?? []}

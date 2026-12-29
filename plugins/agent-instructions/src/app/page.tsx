@@ -9,7 +9,15 @@ import {
   SelectValue,
 } from "@bb-plugins/ui/select";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
-import { createContext, useContext, useMemo, type MouseEvent, type ReactNode } from "react";
+import type { UseQueryResult } from "@tanstack/react-query";
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useMemo,
+  type MouseEvent,
+  type ReactNode,
+} from "react";
 import { cn } from "../../lib/utils.ts";
 import { askToLeave } from "./drafts.ts";
 import { hrefOf, PANEL_PATH, subPathOf, type Route } from "./routes.ts";
@@ -291,11 +299,81 @@ export function TextSkeleton({ lines = 6 }: { lines?: number }) {
   );
 }
 
-export function RowSkeletons({ rows = 8 }: { rows?: number }) {
+/**
+ * One item's place while it loads: its name, a box of `facts` about it, then its text. On a phone
+ * the title bar has the name, unless the page edits it (`fields`); fields are taller there too.
+ */
+export function ItemSkeleton({ facts = 0, fields = false }: { facts?: number; fields?: boolean }) {
+  return (
+    <Column>
+      <Skeleton className={cn("h-8 w-64 max-w-full", fields ? "max-md:h-11" : "max-md:hidden")} />
+      {facts > 0 && (
+        <div className="flex flex-col rounded-lg border border-border px-3.5 max-md:rounded-none max-md:border-0 max-md:px-0">
+          {WIDTHS.slice(0, facts).map((width) => (
+            <div
+              key={width}
+              className={cn(
+                "flex min-h-10.5 items-center gap-3 border-b border-border last:border-b-0",
+                fields ? "max-md:box-content max-md:min-h-14" : "max-md:min-h-12",
+              )}
+            >
+              <Skeleton className="h-3.5 w-16 shrink-0" />
+              <Skeleton className="h-3.5 w-40" />
+            </div>
+          ))}
+        </div>
+      )}
+      <TextSkeleton />
+    </Column>
+  );
+}
+
+/** What a list the open item belongs to knows about itself. */
+type ListRead = Pick<
+  UseQueryResult<unknown, Error>,
+  "data" | "error" | "isError" | "isFetching" | "isFetchedAfterMount" | "refetch"
+>;
+
+/**
+ * Stands for an item its list does not hold. A list kept from an earlier visit can miss one made
+ * since, however recent it is, so this reads the list again and says that the item is gone
+ * (`children`) only once that agrees.
+ */
+export function Missing({
+  list,
+  loading,
+  children,
+}: {
+  list: ListRead;
+  loading?: ReactNode;
+  children: string;
+}) {
+  const { isFetchedAfterMount, refetch } = list;
+  useEffect(() => {
+    // Joins a read that is already running.
+    if (!isFetchedAfterMount) void refetch({ cancelRefetch: false });
+  }, [isFetchedAfterMount, refetch]);
+  const looking =
+    list.data === undefined
+      ? !list.isError
+      : !isFetchedAfterMount || (list.isError && list.isFetching);
+  if (looking) return loading ?? <ItemSkeleton />;
+  if (!list.isError) return <Nothing>{children}</Nothing>;
+  return (
+    <Column>
+      <Failed error={list.error?.message ?? ""} retry={() => void refetch()} />
+    </Column>
+  );
+}
+
+export function RowSkeletons({ rows = 8, className }: { rows?: number; className?: string }) {
   return (
     <div aria-busy="true" aria-label="Loading" className="flex flex-col">
       {Array.from({ length: rows }, (_, index) => (
-        <div key={index} className="flex h-10 items-center gap-4 border-b border-border px-5">
+        <div
+          key={index}
+          className={cn("flex h-10 items-center gap-4 border-b border-border px-5", className)}
+        >
           <Skeleton className="size-4 shrink-0" />
           <Skeleton className={cn("h-3.5", WIDTHS[index % WIDTHS.length])} />
         </div>

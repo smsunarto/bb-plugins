@@ -2,8 +2,6 @@ import {
   experimental_DetailRow as DetailRow,
   experimental_ThreadContextCardRow as CardRow,
   experimental_copyToClipboard as copyToClipboard,
-  experimental_machineIconName as machineIconName,
-  experimental_useEnvironment as useEnvironment,
   experimental_useSidebarThreads as useSidebarThreads,
   useBbNavigate,
   useSdk,
@@ -13,9 +11,7 @@ import {
 } from "@get-bb/plugin-sdk/app";
 import { QueryClientProvider } from "@tanstack/react-query";
 import {
-  useCallback,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -27,11 +23,14 @@ import { toast } from "sonner";
 
 import type { ProjectScript, ProjectScriptEdit } from "../../shared/thread-details.ts";
 import { Button } from "@bb-plugins/ui/button";
-import { DelayedLoading } from "@bb-plugins/ui/delayed-loading";
 import { usePointerCoarse } from "@bb-plugins/ui/hooks/use-pointer-coarse";
 import { ShareIcon } from "@bb-plugins/ui/share-button";
 import { canShare } from "@bb-plugins/ui/lib/native-shell";
-import { threadSharePayload, useThreadShare } from "../lib/share-thread.ts";
+import {
+  resolveCommandThreadSharePayload,
+  threadSharePayload,
+  useThreadShare,
+} from "../lib/share-thread.ts";
 import { queryClient } from "../query.ts";
 import {
   queryKey,
@@ -39,9 +38,17 @@ import {
   useRpcMutation as usePluginMutation,
   useRpcQuery,
 } from "../rpc.ts";
-import { MenuItem, MenuLabel, MenuSeparator, RowMenu } from "./rows.tsx";
+import {
+  LoadingLabel,
+  LoadingValue,
+  MenuItem,
+  MenuLabel,
+  MenuSeparator,
+  RowMenu,
+} from "./rows.tsx";
 import { ScriptDialog, type ScriptDraft } from "./script-dialog.tsx";
 import { DevServersCardRows } from "../worktree-lifecycle/dev-servers-row.tsx";
+import { unknownMachineIcon, useWorkplace, type Checkout, type Machine } from "./workplace.tsx";
 
 type CardProps = ExperimentalThreadContextCardProps;
 
@@ -59,159 +66,6 @@ export type ScriptsState =
   | { state: "loading" }
   | { state: "failed"; message: string; retry(): void }
   | { state: "ready"; scripts: readonly ProjectScript[] };
-
-function useSidebarThread(threadId: string) {
-  const sidebar = useSidebarThreads();
-  return {
-    thread: sidebar.threads.find((candidate) => candidate.id === threadId) ?? null,
-    projects: sidebar.projects,
-    loading: sidebar.status === "loading",
-  };
-}
-
-/** Where the thread's work lives: its own environment, or one it works in. */
-interface Checkout {
-  environmentId: string;
-  path: string | null;
-  isWorktree: boolean | null;
-  /** The thread runs in no environment and works in this one. */
-  linked: boolean;
-}
-
-interface Machine {
-  name: string;
-  icon: string;
-}
-
-/** The thread's checkout and machine; `loading` while a linked checkout is still being read. */
-interface Workplace {
-  checkout: Checkout | null;
-  machine: Machine | null;
-  loading: boolean;
-}
-
-/** bb's icon for a machine it knows nothing about, as its own rows draw it. */
-const unknownMachineIcon = () => machineIconName({ kind: null, os: null });
-
-type LinkedEnvironment = NonNullable<ReturnType<typeof useEnvironment>["environment"]>;
-
-/**
- * The machine a linked checkout runs on: its name once bb's machine list has it,
- * else its id, which the checkout always carries.
- */
-function machineOf(environment: LinkedEnvironment | null): Machine | null {
-  if (!environment) return null;
-  const host = environment.host;
-  return host
-    ? { name: host.name, icon: host.icon }
-    : { name: environment.hostId, icon: unknownMachineIcon() };
-}
-
-type EnvironmentState = ReturnType<typeof useEnvironment>;
-type EnvironmentStates = ReadonlyMap<string, EnvironmentState>;
-
-const NO_IDS: readonly string[] = [];
-
-/** Reads one linked environment for the selection below; draws nothing. */
-function EnvironmentProbe({
-  id,
-  report,
-}: {
-  id: string;
-  report(id: string, state: EnvironmentState | null): void;
-}) {
-  const state = useEnvironment(id);
-  // Hooks cannot read a list of environments, so each probe reports its read up
-  // to one flat selection. Before paint, so a cached checkout shows at once.
-  // react-doctor-disable-next-line react-doctor/no-prop-callback-in-effect
-  useLayoutEffect(() => report(id, state), [id, state, report]);
-  // An unlinked environment's last read must not choose a checkout if it is linked again.
-  // react-doctor-disable-next-line react-doctor/no-prop-callback-in-effect
-  useLayoutEffect(() => () => report(id, null), [id, report]);
-  return null;
-}
-
-/**
- * The environments a thread with none of its own works in (a bb harness thread
- * on the bb server), read side by side so one slow read holds up no other.
- */
-function useLinkedEnvironments(thread: PluginSidebarThread | null) {
-  const ids = thread && !thread.environment?.id ? thread.experimental_workEnvironmentIds : NO_IDS;
-  const [states, setStates] = useState<EnvironmentStates>(() => new Map());
-  const report = useCallback((id: string, state: EnvironmentState | null) => {
-    setStates((previous) => {
-      const known = previous.get(id);
-      if (state === null) {
-        if (!known) return previous;
-        const next = new Map(previous);
-        next.delete(id);
-        return next;
-      }
-      if (known?.status === state.status && known.environment === state.environment)
-        return previous;
-      // A snapshot: what this probe last reported, not a live view of the read.
-      return new Map(previous).set(id, {
-        status: state.status,
-        environment: state.environment,
-      } as EnvironmentState);
-    });
-  }, []);
-  // Every linked environment at once: a chain of reads, each waiting on the one
-  // before, exceeds React's update depth with many links.
-  const probes = ids.map((id) => <EnvironmentProbe key={id} id={id} report={report} />);
-  return { ids, states, probes };
-}
-
-function linkedCheckout(environment: LinkedEnvironment): Checkout {
-  return {
-    environmentId: environment.id,
-    path: environment.path,
-    isWorktree: environment.isWorktree,
-    linked: true,
-  };
-}
-
-/**
- * The thread's checkout and machine. A thread with none of its own uses the
- * first linked environment bb can use now, in bb's order of preference, as bb's
- * own terminal does; one confirmed usable is offered while earlier ones load.
- */
-function selectWorkplace(
-  thread: PluginSidebarThread,
-  ids: readonly string[],
-  states: EnvironmentStates,
-): Workplace {
-  const planned = thread.host
-    ? { name: thread.host.name, icon: thread.host.experimental_icon }
-    : null;
-  const own = thread.environment;
-  if (own?.id) {
-    const checkout = {
-      environmentId: own.id,
-      path: own.path,
-      isWorktree: own.isWorktree,
-      linked: false,
-    };
-    return { checkout, machine: planned, loading: false };
-  }
-  const environments = ids.map((id) => states.get(id)?.environment ?? null);
-  const usable = environments.find((environment) => environment?.unavailableLabel === null);
-  if (usable) {
-    return {
-      checkout: linkedCheckout(usable),
-      machine: planned ?? machineOf(usable),
-      loading: false,
-    };
-  }
-  const named = environments.map(machineOf).find((machine) => machine !== null) ?? null;
-  const loading = ids.some((id) => (states.get(id)?.status ?? "loading") === "loading");
-  return { checkout: null, machine: planned ?? named, loading };
-}
-
-/** The machine row's place while bb's thread list, or a harness thread's checkout, loads. */
-function LoadingMachineRow() {
-  return <CardRow icon={unknownMachineIcon()} label={<LoadingLabel>Loading…</LoadingLabel>} />;
-}
 
 /*
  * bb unmounts the card's rows whenever its narrow-pane popover closes, which a
@@ -266,30 +120,29 @@ function subscribeEditor(listener: () => void) {
   return () => editorListeners.delete(listener);
 }
 
-function Workspace({ threadId, projectId }: CardProps) {
-  const { thread, projects, loading } = useSidebarThread(threadId);
-  const linked = useLinkedEnvironments(thread);
-  if (!thread) return loading ? <LoadingMachineRow /> : null;
+function Workspace({ threadId, projectId, environment }: CardProps) {
+  const { thread, projects, probes, checkout, machine, loading } = useWorkplace(threadId);
+  if (!thread && !loading) return null;
   const projectName = projects.find((candidate) => candidate.id === projectId)?.name ?? null;
-  const place = selectWorkplace(thread, linked.ids, linked.states);
   return (
     <>
-      {linked.probes}
-      {/* Only while a linked checkout is read for the first time does bb know no machine. */}
-      {place.loading && place.machine === null ? (
-        <LoadingMachineRow />
-      ) : (
-        <WorkspaceCardRows
-          // One instance per checkout, so a launch in flight survives link changes.
-          key={place.checkout?.environmentId ?? "none"}
-          threadId={threadId}
-          projectId={projectId}
-          projectName={projectName}
-          checkout={place.checkout}
-          machine={place.machine}
-        />
-      )}
-      <ShareThreadRow thread={thread} />
+      {probes}
+      <WorkspaceCardRows
+        // One instance per checkout, so a launch in flight survives link changes.
+        key={checkout?.environmentId ?? "none"}
+        threadId={threadId}
+        projectId={projectId}
+        projectName={projectName}
+        checkout={checkout}
+        machine={machine}
+        // Before the thread is listed, only bb's `environment` says that it has a checkout.
+        loading={loading && (thread !== null || environment !== null)}
+      />
+      <ShareThreadRow threadId={threadId} thread={thread} />
+      {/* Last, so servers found by the first check move none of the rows above. */}
+      {checkout || loading ? (
+        <DevServersCardRows threadId={threadId} environmentId={checkout?.environmentId ?? null} />
+      ) : null}
     </>
   );
 }
@@ -300,12 +153,14 @@ function WorkspaceCardRows({
   projectName,
   checkout,
   machine,
+  loading,
 }: {
   threadId: string;
   projectId: string;
   projectName: string | null;
   checkout: Checkout | null;
-  machine: Machine | null;
+  machine: Machine | null | undefined;
+  loading: boolean;
 }) {
   const [lastRunId, setLastRunId] = useState(() => lastRunByThread.get(threadId) ?? null);
   const scriptsMenu = useRef<HTMLButtonElement>(null);
@@ -314,32 +169,35 @@ function WorkspaceCardRows({
     <>
       <MachineRow machine={machine} checkout={checkout} threadId={threadId} />
       {checkout ? (
-        <>
-          <ScriptsRow
-            threadId={threadId}
-            scripts={scriptsState}
-            lastRunId={lastRunId}
-            menuRef={scriptsMenu}
-            checkout={checkout}
-            onRun={(scriptId) => {
-              lastRunByThread.set(threadId, scriptId);
-              setLastRunId(scriptId);
-            }}
-            onEdit={(script) =>
-              setEditorRequest({
-                threadId,
-                projectId,
-                projectName,
-                script,
-                returnFocus: returnFocusFor(threadId, scriptsMenu),
-              })
-            }
-          />
-          <DevServersCardRows threadId={threadId} environmentId={checkout.environmentId} />
-        </>
+        <ScriptsRow
+          threadId={threadId}
+          scripts={scriptsState}
+          lastRunId={lastRunId}
+          menuRef={scriptsMenu}
+          checkout={checkout}
+          onRun={(scriptId) => {
+            lastRunByThread.set(threadId, scriptId);
+            setLastRunId(scriptId);
+          }}
+          onEdit={(script) =>
+            setEditorRequest({
+              threadId,
+              projectId,
+              projectName,
+              script,
+              returnFocus: returnFocusFor(threadId, scriptsMenu),
+            })
+          }
+        />
+      ) : loading ? (
+        <LoadingScriptsRow />
       ) : null}
     </>
   );
+}
+
+function LoadingScriptsRow() {
+  return <CardRow icon="Play" label={<LoadingLabel>Loading scripts…</LoadingLabel>} />;
 }
 
 /**
@@ -359,7 +217,7 @@ function returnFocusFor(threadId: string, menu: RefObject<HTMLButtonElement | nu
 /** The project's scripts, read while the rows need them. */
 function useProjectScripts(projectId: string, enabled: boolean): ScriptsState {
   const scripts = useRpcQuery("projectScripts", { projectId }, { enabled, staleTime: 30_000 });
-  return scripts.isSuccess
+  return scripts.data
     ? { state: "ready", scripts: scripts.data.scripts }
     : scripts.isError
       ? { state: "failed", message: scripts.error.message, retry: () => void scripts.refetch() }
@@ -381,8 +239,11 @@ function ScriptEditor({ request }: { request: ScriptEditorRequest }) {
   const { projectId, script, threadId } = request;
   const rpc = useKitchenSinkRpc();
   const save = usePluginMutation("saveProjectScript", {
-    onSuccess: (result) =>
-      queryClient.setQueryData(queryKey("projectScripts", { projectId }), result),
+    onSuccess: (result) => {
+      const key = queryKey("projectScripts", { projectId });
+      if (result.unread) void queryClient.resetQueries({ queryKey: key });
+      else queryClient.setQueryData(key, { scripts: result.scripts });
+    },
   });
   const close = () => setEditorRequest(null);
   const saveEdit = (edit: ProjectScriptEdit, done: (before: readonly ProjectScript[]) => void) => {
@@ -550,16 +411,16 @@ function MachineRow({
   checkout,
   threadId,
 }: {
-  machine: Machine | null;
+  machine: Machine | null | undefined;
   checkout: Checkout | null;
   threadId: string;
 }) {
   const terminal = useThreadTerminal(threadId, checkout);
-  const name = machine?.name ?? "No machine";
+  const name = machine === undefined ? undefined : (machine?.name ?? "No machine");
   return (
     <CardRow
       icon={machine?.icon ?? unknownMachineIcon()}
-      label={name}
+      label={name ?? <LoadingLabel>Loading…</LoadingLabel>}
       title={checkout?.path ?? name}
       action={
         checkout ? (
@@ -600,14 +461,11 @@ export function ScriptsInfoRow(props: ExperimentalThreadInfoProps) {
 }
 
 function ScriptsInfoRowContent({ threadId, projectId }: ExperimentalThreadInfoProps) {
-  const { thread, projects } = useSidebarThread(threadId);
-  const linked = useLinkedEnvironments(thread);
-  if (!thread) return null;
+  const { projects, probes, checkout, loading } = useWorkplace(threadId);
   const projectName = projects.find((candidate) => candidate.id === projectId)?.name ?? null;
-  const { checkout } = selectWorkplace(thread, linked.ids, linked.states);
   return (
     <>
-      {linked.probes}
+      {probes}
       {checkout ? (
         <ScriptsInfoRowBody
           // One instance per checkout, so a launch in flight survives link changes.
@@ -617,8 +475,18 @@ function ScriptsInfoRowContent({ threadId, projectId }: ExperimentalThreadInfoPr
           projectName={projectName}
           checkout={checkout}
         />
+      ) : loading ? (
+        <LoadingScriptsInfoRow />
       ) : null}
     </>
+  );
+}
+
+function LoadingScriptsInfoRow() {
+  return (
+    <DetailRow icon="Play" label="Scripts">
+      <LoadingValue className="h-3 w-28">Loading scripts…</LoadingValue>
+    </DetailRow>
   );
 }
 
@@ -648,13 +516,7 @@ function ScriptsInfoRowBody({
         (document.activeElement instanceof HTMLElement ? document.activeElement : null),
     });
 
-  if (scriptsState.state === "loading") {
-    return (
-      <DetailRow icon="Play" label="Scripts">
-        <Muted>Loading scripts…</Muted>
-      </DetailRow>
-    );
-  }
+  if (scriptsState.state === "loading") return <LoadingScriptsInfoRow />;
   if (scriptsState.state === "failed") {
     return (
       <DetailRow icon="Play" label="Scripts">
@@ -728,12 +590,8 @@ export function ShareThreadInfoRow(props: ExperimentalThreadInfoProps) {
 }
 
 function ShareThreadInfoRowContent({ threadId }: ExperimentalThreadInfoProps) {
-  const { thread } = useSidebarThread(threadId);
-  const payload = useMemo(
-    () => threadSharePayload({ href: thread?.href, title: thread?.displayTitle }),
-    [thread?.href, thread?.displayTitle],
-  );
-  const onShare = useThreadShare(payload);
+  const thread = useSidebarThreads().threads.find((candidate) => candidate.id === threadId) ?? null;
+  const { onShare } = useThreadLink(threadId, thread);
   if (onShare === null) return null;
   return (
     <DetailRow icon="Link" label="Link">
@@ -753,12 +611,27 @@ function ShareThreadInfoRowContent({ threadId }: ExperimentalThreadInfoProps) {
   );
 }
 
-function ShareThreadRow({ thread }: { thread: PluginSidebarThread }) {
+/** The thread's link, which bb gives before its thread list has loaded. */
+function useThreadLink(threadId: string, thread: PluginSidebarThread | null) {
+  const navigate = useBbNavigate();
   const payload = useMemo(
-    () => threadSharePayload({ href: thread.href, title: thread.displayTitle }),
-    [thread.href, thread.displayTitle],
+    () =>
+      thread
+        ? threadSharePayload({ href: thread.href, title: thread.displayTitle })
+        : resolveCommandThreadSharePayload(threadId, navigate),
+    [threadId, thread, navigate],
   );
-  const onShare = useThreadShare(payload);
+  return { payload, onShare: useThreadShare(payload) };
+}
+
+function ShareThreadRow({
+  threadId,
+  thread,
+}: {
+  threadId: string;
+  thread: PluginSidebarThread | null;
+}) {
+  const { payload, onShare } = useThreadLink(threadId, thread);
   if (onShare === null || payload === null) return null;
   return (
     <CardRow
@@ -835,8 +708,7 @@ function ScriptsRow({
     focusScriptsRowFor.delete(threadId);
     focusScriptsRow(threadId, menuRef.current);
   }, [scriptsList, threadId, menuRef]);
-  if (state.state === "loading")
-    return <CardRow icon="Play" label={<LoadingLabel>Loading scripts…</LoadingLabel>} />;
+  if (state.state === "loading") return <LoadingScriptsRow />;
   if (state.state === "failed") {
     return (
       <>
@@ -897,15 +769,6 @@ function ScriptsRow({
 /** The scripts row's label, marked so focus can find the row's button after a delete. */
 function ScriptsRowLabel({ threadId, children }: { threadId: string; children: ReactNode }) {
   return <span data-kitchen-sink-scripts-row={threadId}>{children}</span>;
-}
-
-/** A loading label that keeps its row's place but stays blank for a fast load. */
-function LoadingLabel({ children }: { children: string }) {
-  return (
-    <span className="text-muted-foreground" aria-busy="true">
-      <DelayedLoading>{children}</DelayedLoading>
-    </span>
-  );
 }
 
 function Muted({ children }: { children: ReactNode }) {

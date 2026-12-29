@@ -1,5 +1,6 @@
 import { experimental_Icon as Icon, useBbNavigate } from "@get-bb/plugin-sdk/app";
 import { Checkbox } from "@bb-plugins/ui/checkbox";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { StatusDot } from "@bb-plugins/ui/status-dot";
 import { Switch } from "@bb-plugins/ui/switch";
 import { ToggleGroup, ToggleGroupItem } from "@bb-plugins/ui/toggle-group";
@@ -8,14 +9,17 @@ import { useEffect, useState, type ReactNode } from "react";
 import { cn } from "../../../lib/utils.ts";
 import type { LocalServer, McpHealth, McpServer } from "../../mcp/contract.ts";
 import type { Targets } from "../../shared/targets.ts";
-import { AgentStack, IconChip, MachineChip, Universal } from "../chips.tsx";
+import { AgentStack, IconChip, LoadingChip, MachineChip, Universal } from "../chips.tsx";
 import {
   messageOf,
   refreshMcp,
+  retryFailed,
   useFreshScan,
   useMcp,
   useSources,
-  useTargets,
+  useServers,
+  useTargetNames,
+  type McpState,
   type MovableServer,
 } from "../data.ts";
 import { Footer } from "../editing.tsx";
@@ -27,11 +31,12 @@ import {
   Column,
   Failed,
   Heading,
+  ItemSkeleton,
+  Missing,
   Nothing,
   PageLink,
   RowSkeletons,
   Search,
-  TextSkeleton,
   useGo,
 } from "../page.tsx";
 import { queryKey, useRpcMutation, useRpcQuery } from "../rpc.ts";
@@ -56,7 +61,8 @@ export function Places({
     <span className="flex min-w-0 items-center gap-1.5">
       <AgentStack agents={agents} />
       {hosts.map((id) => {
-        const host = targets?.hosts.find((entry) => entry.id === id);
+        if (targets === undefined) return <LoadingChip key={id} />;
+        const host = targets.hosts.find((entry) => entry.id === id);
         return <MachineChip key={id} host={host} name={host?.name ?? id} />;
       })}
     </span>
@@ -128,11 +134,16 @@ export function SignInButton({
   );
 }
 
-const Unavailable = ({ children }: { children: string }) => (
+/** Why bb has no servers to show: its gateway is missing, or its list could not be read. */
+const Unavailable = ({ why, retry }: { why: string; retry: McpState["retry"] }) => (
   <Column>
-    <Banner tone="plain" icon={ICON.mcp}>
-      <p>{children}</p>
-    </Banner>
+    {retry !== null ? (
+      <Failed error={why} retry={retry} />
+    ) : (
+      <Banner tone="plain" icon={ICON.mcp}>
+        <p>{why}</p>
+      </Banner>
+    )}
   </Column>
 );
 
@@ -165,16 +176,16 @@ const STATE: Record<
 
 export function McpServerPage({ id }: { id: string }) {
   const mcp = useMcp();
-  const targets = useTargets().data;
+  const list = useServers();
+  const targets = useTargetNames();
   const server = mcp.servers.find((entry) => entry.id === id);
-  if (mcp.loading)
+  if (mcp.unavailable !== null) return <Unavailable why={mcp.unavailable} retry={mcp.retry} />;
+  if (server === undefined)
     return (
-      <Column>
-        <TextSkeleton />
-      </Column>
+      <Missing list={list} loading={<ItemSkeleton facts={3} />}>
+        This server is no longer in bb.
+      </Missing>
     );
-  if (mcp.unavailable !== null) return <Unavailable>{mcp.unavailable}</Unavailable>;
-  if (server === undefined) return <Nothing>This server is no longer in bb.</Nothing>;
   return (
     <Server
       key={id}
@@ -193,16 +204,18 @@ function Server({
   targets,
 }: {
   server: McpServer;
-  health: McpHealth | undefined;
+  health: McpHealth | null | undefined;
   copies: readonly LocalServer[];
   targets: Targets | undefined;
 }) {
   const client = useQueryClient();
-  const sources = useSources().data;
+  const sources = useSources();
   const signOut = useRpcMutation("mcpSignOut", { onSettled: () => refreshMcp(client) });
   const remove = useRemoveCopies();
-  const project = sources?.projects.find(({ id }) => id === server.projectId)?.name;
-  const state = health === undefined ? undefined : STATE[health.state];
+  const project = sources.isPending
+    ? undefined
+    : (sources.data?.projects.find(({ id }) => id === server.projectId)?.name ?? server.projectId);
+  const state = health ? STATE[health.state] : undefined;
   // A server without a sign-in answers without one, so there is nothing to sign out of.
   const open = health?.state === "ok" && !server.signedIn;
   return (
@@ -210,8 +223,10 @@ function Server({
       <Heading title={server.name}>
         {server.projectId === null ? (
           <Universal named />
+        ) : project == null ? (
+          <LoadingChip />
         ) : (
-          <IconChip name={ICON.project}>{project ?? server.projectId}</IconChip>
+          <IconChip name={ICON.project}>{project}</IconChip>
         )}
       </Heading>
       <div className="flex flex-col rounded-lg border border-border px-3.5 max-md:rounded-none max-md:border-0 max-md:px-0">
@@ -234,13 +249,23 @@ function Server({
               </Act>
             ) : health?.state === "sign-in" ? (
               <SignInButton connection={server.id} />
+            ) : health === null ? (
+              <Act
+                icon="ai/revert"
+                variant="ghost"
+                onClick={() => void retryFailed(client, ["mcpHealth"])}
+              >
+                Try again
+              </Act>
             ) : undefined
           }
         >
           {!server.enabled ? (
             <span className="text-muted-foreground">Turned off</span>
+          ) : health === null ? (
+            <span className="truncate text-muted-foreground">Could not check</span>
           ) : state === undefined ? (
-            <span className="text-muted-foreground">Checking…</span>
+            <Skeleton className="h-3.5 w-20" />
           ) : (
             <>
               <StatusDot tone={state.tone} />
@@ -249,9 +274,13 @@ function Server({
           )}
         </FactRow>
         <FactRow label="Projects">
-          <span className={cn("truncate", server.projectId === null && "text-muted-foreground")}>
-            {server.projectId === null ? "Any project" : (project ?? server.projectId)}
-          </span>
+          {server.projectId === null ? (
+            <span className="truncate text-muted-foreground">Any project</span>
+          ) : project == null ? (
+            <Skeleton className="h-3.5 w-24" />
+          ) : (
+            <span className="truncate">{project}</span>
+          )}
         </FactRow>
       </div>
       {health?.state === "unreachable" && health.message !== null && (
@@ -338,10 +367,12 @@ function Tools({ connection }: { connection: string }) {
         )}
       </div>
       {setTool.isError && <Failed error={setTool.error.message} />}
-      {tools.isError ? (
-        <Failed error={tools.error.message} retry={() => void tools.refetch()} />
-      ) : tools.data === undefined ? (
-        <RowSkeletons rows={6} />
+      {tools.data === undefined ? (
+        tools.isError ? (
+          <Failed error={tools.error.message} retry={() => void tools.refetch()} />
+        ) : (
+          <RowSkeletons rows={6} className="px-0 max-md:h-15" />
+        )
       ) : (
         <ul>
           {shown.map(({ name, title, description, enabled }) => (
@@ -438,7 +469,7 @@ export function McpAddPage() {
       setError(messageOf(thrown));
     }
   };
-  if (mcp.unavailable !== null) return <Unavailable>{mcp.unavailable}</Unavailable>;
+  if (mcp.unavailable !== null) return <Unavailable why={mcp.unavailable} retry={mcp.retry} />;
   return (
     <Column>
       <Heading title="Add server" />
@@ -546,7 +577,7 @@ const noteOn = ({ reason, needsValues }: MovableServer): string | null =>
 export function McpMovePage() {
   const mcp = useMcp();
   useFreshScan();
-  const targets = useTargets().data;
+  const targets = useTargetNames();
   const client = useQueryClient();
   const move = useRpcMutation("mcpMove");
   const [skipped, setSkipped] = useState<ReadonlySet<string>>(new Set());
@@ -555,7 +586,7 @@ export function McpMovePage() {
   >(new Map());
   const [moving, setMoving] = useState<string | null>(null);
   const [asking, setAsking] = useState<MovableServer[]>([]);
-  if (mcp.unavailable !== null) return <Unavailable>{mcp.unavailable}</Unavailable>;
+  if (mcp.unavailable !== null) return <Unavailable why={mcp.unavailable} retry={mcp.retry} />;
   // One that moved has left the settings, so its row stays from the result.
   const listed = [
     ...mcp.movable,
@@ -613,10 +644,14 @@ export function McpMovePage() {
           Moving a server lets every agent use it, and removes it from the settings of the agents
           that have it now.
         </p>
-        {mcp.loading ? (
-          <RowSkeletons rows={4} />
-        ) : listed.length === 0 ? (
-          <Nothing>Every server your agents use is in bb.</Nothing>
+        {listed.length === 0 ? (
+          mcp.scan.pending ? (
+            <RowSkeletons rows={4} className="h-12 px-0" />
+          ) : mcp.scan.error !== null ? (
+            <Failed error={mcp.scan.error} retry={mcp.scan.retry} />
+          ) : (
+            <Nothing>Every server your agents use is in bb.</Nothing>
+          )
         ) : (
           <div className="flex flex-col">
             <div className="flex h-8 items-center gap-3.5 border-b border-border text-xs text-muted-foreground max-md:hidden">

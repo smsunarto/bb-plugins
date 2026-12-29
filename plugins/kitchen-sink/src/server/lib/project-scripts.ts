@@ -37,6 +37,8 @@ export async function readResolvedProjectScripts(
     checkout?: { hostId: string; rootPath: string };
     timeoutMs?: number;
     bypassCache?: boolean;
+    /** Throw when t3.json could not be read and nothing is saved, rather than answer with none. */
+    rejectUnread?: boolean;
   },
 ): Promise<ProjectScript[]> {
   const [saved, fromT3] = await Promise.all([
@@ -52,7 +54,9 @@ export async function readResolvedProjectScripts(
           bypassCache: options?.bypassCache,
         }),
   ]);
-  return mergeProjectScripts(saved, fromT3);
+  if (fromT3 === null && saved.length === 0 && options?.rejectUnread)
+    throw new Error("Could not read t3.json on the project's machine.");
+  return mergeProjectScripts(saved, fromT3 ?? []);
 }
 
 /** One edit at a time per project, so two clients' edits both land instead of the later list winning. */

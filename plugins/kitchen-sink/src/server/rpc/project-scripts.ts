@@ -18,5 +18,7 @@ export async function projectScripts(
   { bb }: KitchenSinkContext,
   { projectId, environmentId }: z.output<typeof projectScriptsContract.input>,
 ): Promise<z.input<typeof projectScriptsContract.output>> {
-  return { scripts: await readResolvedProjectScripts(bb, projectId, { environmentId }) };
+  return {
+    scripts: await readResolvedProjectScripts(bb, projectId, { environmentId, rejectUnread: true }),
+  };
 }

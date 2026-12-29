@@ -1,6 +1,7 @@
 import { experimental_Icon as Icon } from "@get-bb/plugin-sdk/app";
 import { Button } from "@bb-plugins/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@bb-plugins/ui/popover";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { cn } from "../../../lib/utils.ts";
@@ -24,10 +25,18 @@ import { SignInButton } from "./mcp.tsx";
 
 /** What only a person can settle, one line each. */
 export function AttentionPage() {
-  const issues = useIssues(useMcp());
-  if (issues.length === 0) return <Nothing>Nothing needs you.</Nothing>;
+  const { issues, loading, failed } = useIssues(useMcp());
+  if (issues.length === 0 && failed === null && !loading)
+    return <Nothing>Nothing needs you.</Nothing>;
   return (
     <Column className="gap-2">
+      {failed !== null && <Failed error={failed.error} retry={failed.retry} />}
+      {issues.length === 0 && loading && (
+        <div className="flex flex-col gap-2" aria-busy="true" aria-label="Loading">
+          <Skeleton className="h-12 rounded-lg" />
+          <Skeleton className="h-12 rounded-lg" />
+        </div>
+      )}
       {issues.map((issue) => (
         <Banner
           key={issue.key}
@@ -117,7 +126,7 @@ export function DeletedPage() {
         <Failed error={catalog.error.message} retry={() => void catalog.refetch()} />
       </Column>
     ) : (
-      <RowSkeletons rows={4} />
+      <RowSkeletons rows={4} className="h-11 max-md:h-15 max-md:px-4" />
     );
   const { deleted, readOnly = false } = catalog.data;
   const recent = deleted.toSorted((a, b) => b.at - a.at);

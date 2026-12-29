@@ -1,6 +1,7 @@
 import { experimental_Icon as Icon } from "@get-bb/plugin-sdk/app";
 import { Button } from "@bb-plugins/ui/button";
 import { Checkbox } from "@bb-plugins/ui/checkbox";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { Switch } from "@bb-plugins/ui/switch";
 import { useState, type ReactNode } from "react";
 import { cn } from "../../lib/utils.ts";
@@ -23,6 +24,59 @@ export interface Line {
 const NAME = "@3xl:w-50 @3xl:shrink-0";
 const READ_BY = "w-56 shrink-0 @max-3xl:hidden";
 const SIZE = "w-14 shrink-0 text-right tabular-nums @max-3xl:hidden";
+
+const LINE =
+  "flex min-h-10 min-w-0 items-center gap-3 border-b border-border px-5 @max-3xl:min-h-18 @max-3xl:px-4";
+
+/** The headings. The line stays above the rows when a narrow page drops them. */
+const Head = ({ readBy }: { readBy: boolean }) => (
+  <div className="shrink-0 border-b border-border">
+    <div className="flex h-8 items-center gap-3 px-5 text-xs text-muted-foreground @max-3xl:hidden">
+      <span className="w-4 shrink-0" />
+      <span className="w-3.5 shrink-0" />
+      <span className={NAME}>Name</span>
+      <span className="min-w-0 flex-1">What it says</span>
+      {readBy && <span className={READ_BY}>Read by</span>}
+      <span className={SIZE}>Size</span>
+      <span className="w-8 shrink-0">On</span>
+    </div>
+  </div>
+);
+
+/** The table while it loads, with its headings and rows where they will be. */
+export function LineSkeletons({ readBy = false, rows }: { readBy?: boolean; rows: number }) {
+  return (
+    <div
+      className="@container flex min-h-0 flex-1 flex-col overflow-hidden"
+      aria-busy="true"
+      aria-label="Loading"
+    >
+      <Head readBy={readBy} />
+      <ul>
+        {Array.from({ length: rows }, (_, index) => (
+          <li key={index} className={LINE}>
+            <Skeleton className="size-4 shrink-0 @max-3xl:hidden" />
+            <Skeleton className="size-3.5 shrink-0 @max-3xl:hidden" />
+            <div className="flex min-w-0 flex-1 flex-col gap-2.5 @3xl:flex-row @3xl:items-center @3xl:gap-3">
+              <span className={NAME}>
+                <Skeleton className="h-3.5 w-32" />
+              </span>
+              <span className="min-w-0 @3xl:flex-1">
+                <Skeleton className="h-3.5 w-3/5" />
+              </span>
+              {readBy && (
+                <span className={READ_BY}>
+                  <Skeleton className="h-6 w-20" />
+                </span>
+              )}
+            </div>
+            <Skeleton className="h-4.5 w-8 shrink-0 rounded-full" />
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
 
 /** The rules or skills table: a grid on a wide page, two lines a row on a narrow one. */
 export function Lines({
@@ -62,24 +116,13 @@ export function Lines({
   const keys = chosen.map(({ key }) => key);
   return (
     <div className="@container relative flex min-h-0 flex-1 flex-col">
-      {/* The line stays above the rows when a narrow page drops the headings. */}
-      <div className="shrink-0 border-b border-border">
-        <div className="flex h-8 items-center gap-3 px-5 text-xs text-muted-foreground @max-3xl:hidden">
-          <span className="w-4 shrink-0" />
-          <span className="w-3.5 shrink-0" />
-          <span className={NAME}>Name</span>
-          <span className="min-w-0 flex-1">What it says</span>
-          {readBy && <span className={READ_BY}>Read by</span>}
-          <span className={SIZE}>Size</span>
-          <span className="w-8 shrink-0">On</span>
-        </div>
-      </div>
+      <Head readBy={readBy} />
       <ul className={cn("min-h-0 flex-1 pb-24", SCROLL)}>
         {lines.map((line) => (
           <li
             key={line.key}
             data-picked={picked.has(line.key) || undefined}
-            className="relative flex min-h-10 min-w-0 items-center gap-3 border-b border-border px-5 hover:bg-state-hover data-picked:bg-primary/10 @max-3xl:min-h-18 @max-3xl:px-4"
+            className={cn("relative hover:bg-state-hover data-picked:bg-primary/10", LINE)}
           >
             <PageLink route={line.route} label={line.name} className="absolute inset-0" />
             <Checkbox

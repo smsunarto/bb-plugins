@@ -18,6 +18,7 @@ import {
 } from "@bb-plugins/ui/dropdown-menu";
 import { usePointerCoarse } from "@bb-plugins/ui/hooks/use-pointer-coarse";
 import { useResponsiveOverlayBehavior } from "@bb-plugins/ui/responsive-overlay";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { Spinner } from "@bb-plugins/ui/spinner";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@bb-plugins/ui/tooltip";
 import { TruncateStart } from "@bb-plugins/ui/truncate-start";
@@ -160,4 +161,24 @@ export function MenuLabel({ children }: { children: ReactNode }) {
 
 export function MenuSeparator() {
   return <DropdownMenuSeparator />;
+}
+
+/** A card row's label while it loads; `children` says so to screen readers. */
+export function LoadingLabel({ children }: { children: string }) {
+  return (
+    <span aria-busy="true">
+      <Skeleton className="h-3 w-24" />
+      <span className="sr-only">{children}</span>
+    </span>
+  );
+}
+
+/** An Info tab value while it loads, as tall as the buttons that take its place. */
+export function LoadingValue({ children, className }: { children: string; className: string }) {
+  return (
+    <span aria-busy="true" className="flex h-5 items-center max-md:pointer-coarse:h-11">
+      <Skeleton className={className} />
+      <span className="sr-only">{children}</span>
+    </span>
+  );
 }
