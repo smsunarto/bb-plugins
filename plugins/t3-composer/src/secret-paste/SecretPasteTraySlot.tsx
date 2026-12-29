@@ -36,9 +36,9 @@ export function SecretPasteTraySlot({ state }: { state: SecretPasteController })
         </div>
       ) : (
         <>
-          <div className={`flex h-6 items-center justify-between ${TOUCH_HEIGHT}`}>
-            <Skeleton className="h-4 w-36" />
-            <Skeleton className={`h-6 w-40 ${TOUCH_HEIGHT}`} />
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <Skeleton className="h-5 w-39" />
+            <Skeleton className={`h-6 w-47 ${TOUCH_HEIGHT}`} />
           </div>
           <div className="flex flex-wrap gap-2">
             {state.stagedSecrets.map(({ id }) => (

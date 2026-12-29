@@ -362,31 +362,34 @@ function PromptLinkBanner({
   onDismiss: () => void;
 }) {
   return (
-    <Alert
-      variant={variant}
-      data-t3-prompt-link-banner=""
-      data-variant={variant}
-      className="pointer-events-auto shadow-lg"
-    >
-      {icon}
-      <AlertTitle className="truncate pr-8 text-xs" title={title}>
-        {title}
-      </AlertTitle>
-      {children}
-      <AlertAction className="top-1.5 right-1.5">
-        <Button
-          type="button"
-          size="icon"
-          variant="ghost"
-          aria-label={dismissLabel}
-          data-t3-prompt-link-dismiss=""
-          onClick={onDismiss}
-          className="size-7 max-md:size-11 pointer-coarse:size-11"
-        >
-          <Icon name="X" className="size-3.5" aria-hidden />
-        </Button>
-      </AlertAction>
-    </Alert>
+    // The tones are translucent, so the page would show through without a solid backing.
+    <div className="rounded-lg bg-popover">
+      <Alert
+        variant={variant}
+        data-t3-prompt-link-banner=""
+        data-variant={variant}
+        className="pointer-events-auto shadow-lg"
+      >
+        {icon}
+        <AlertTitle className="truncate pr-8 text-xs" title={title}>
+          {title}
+        </AlertTitle>
+        {children}
+        <AlertAction className="top-1.5 right-1.5">
+          <Button
+            type="button"
+            size="icon"
+            variant="ghost"
+            aria-label={dismissLabel}
+            data-t3-prompt-link-dismiss=""
+            onClick={onDismiss}
+            className="size-7 max-md:size-11 pointer-coarse:size-11"
+          >
+            <Icon name="X" className="size-3.5" aria-hidden />
+          </Button>
+        </AlertAction>
+      </Alert>
+    </div>
   );
 }
 
@@ -602,7 +605,7 @@ export default function PromptLinkDialog() {
       {createPortal(
         <div
           {...scopeProps}
-          className="pointer-events-none fixed left-1/2 top-4 z-50 flex w-[min(32rem,calc(100%-2rem))] -translate-x-1/2 flex-col gap-2"
+          className="pointer-events-none fixed left-1/2 top-[max(1rem,env(safe-area-inset-top))] z-50 flex w-[min(32rem,calc(100%-2rem))] -translate-x-1/2 flex-col gap-2"
         >
           {notice ? (
             <PromptLinkBanner
@@ -628,7 +631,7 @@ export default function PromptLinkDialog() {
                 finishIncoming();
               }}
             >
-              <AlertDescription className="flex flex-col gap-2 text-xs">
+              <AlertDescription className="flex min-w-0 flex-col gap-2 text-xs">
                 <span className="truncate">{incoming.prompt}</span>
                 <Skeleton className="h-3 w-32" />
               </AlertDescription>
