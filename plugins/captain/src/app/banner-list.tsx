@@ -76,7 +76,7 @@ import { OpenItem, OpenMeta, useItemUi, type OpenItemProps } from "./open-item.t
 import { OVERVIEW_TAB } from "./overview-default.ts";
 import { plural } from "./rpc-hooks.ts";
 import { SETTLE_MS, useMeant } from "./loading.tsx";
-import { useMovedButtons } from "./moved-buttons.ts";
+import { ANSWERS, useMovedButtons } from "./moved-buttons.ts";
 import { isShipAsk } from "./ship-ask.tsx";
 import { shownHold, useBriefly, useOneClickShip, useShipPress } from "./ship-check.ts";
 import { revealSnoozed } from "./snooze.tsx";
@@ -864,8 +864,7 @@ function Row(props: RowProps) {
       className={cn("min-w-0", !first && surface.divider, folded && FOLDED_ROW)}
       onClickCapture={(press) => {
         // Any other button of a row that was not meant costs nothing.
-        const answers = "[data-captain-answer], [data-captain-dismiss]";
-        if (settled(press) || !(press.target as Element).closest(answers)) return;
+        if (settled(press) || !(press.target as Element).closest(ANSWERS)) return;
         press.preventDefault();
         press.stopPropagation();
       }}
