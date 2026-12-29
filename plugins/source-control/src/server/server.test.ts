@@ -1895,7 +1895,8 @@ describe("host calls", () => {
       expect(await read("thread-a2")).toMatchObject({ branch: "scott/route-gh" });
       host.workspace = onBranch("scott/next");
       await run("thread-a");
-      expect(await read("thread-a2")).toEqual({ state: "pending" });
+      // Its first read has ended: it takes the branch at once, and never goes back to loading.
+      expect(await read("thread-a2")).toMatchObject({ branch: "scott/next" });
       await vi.advanceTimersByTimeAsync(21_000);
       expect(await read("thread-a2")).toMatchObject({ branch: "scott/next" });
       stop();
@@ -1918,7 +1919,7 @@ describe("host calls", () => {
       stop();
     });
 
-    test("a thread whose first look failed takes the checkout's branch within a tick", async () => {
+    test("a thread whose first look failed takes the checkout's branch from its last read", async () => {
       vi.useFakeTimers();
       const { world, host, run, harness, read } = await readByAnother();
       await run("thread-a2");
@@ -1929,8 +1930,6 @@ describe("host calls", () => {
       const stop = harness.behavior.experimental_watchRpc("changeForThread", { key: "thread-a2" });
       await vi.advanceTimersByTimeAsync(1_000);
       expect(world.failThreadLookups).toBe(0);
-      expect(await read("thread-a2")).toEqual({ state: "pending" });
-      await vi.advanceTimersByTimeAsync(21_000);
       expect(await read("thread-a2")).toMatchObject({ branch: "scott/next" });
       stop();
     });
@@ -4833,6 +4832,60 @@ describe("before a surface's first read has ended", () => {
     expect(await read("thread-a2")).toMatchObject({ branch: "scott/next" });
     stop();
   });
+
+  test.each([
+    [
+      "bb can't say where the thread is, however often it is asked",
+      (world: World) => {
+        world.failThreadLookups = Number.POSITIVE_INFINITY;
+      },
+    ],
+    [
+      "its machine went away",
+      (world: World) => {
+        world.hosts["host-a"]!.online = false;
+      },
+    ],
+    [
+      "its checkout can't be read",
+      (world: World) => {
+        world.hosts["host-a"]!.failure = { code: "failed", message: "git crashed" };
+      },
+    ],
+  ])(
+    "a branch not recorded yet stops loading when the first read ends, though %s",
+    async (_why, fail) => {
+      vi.useFakeTimers();
+      const world = twoHosts();
+      world.threads["thread-a2"] = { hostId: "host-a", path: HOME };
+      const { harness, read, invalidations } = await start(world);
+      await tickRefresh(harness, "thread-a2");
+      const next = branch({ name: "scott/next" });
+      world.hosts["host-a"]!.workspace = workspace(HOME, {
+        checkedOut: next.name,
+        stacks: [{ key: next.name, branches: [next] }],
+      });
+      world.pullRequests["scott/next"] = [{ ...PR, headRefName: "scott/next" }];
+      await tickRefresh(harness, "thread-a");
+      fail(world);
+      expect(await read("thread-a2")).toEqual({ state: "pending" });
+      const before = invalidations().length;
+      const stop = watchThread(harness, "thread-a2");
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(invalidations().slice(before)).toContain("thread:thread-a2");
+      // GitHub is asked for the branch too: the pull request must not load forever instead.
+      expect(await read("thread-a2")).toMatchObject({
+        state: "checkout",
+        branch: "scott/next",
+        forge: { read: { value: { number: 482 } } },
+      });
+      for (let tick = 0; tick < 10; tick += 1) {
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(await read("thread-a2")).toMatchObject({ branch: "scott/next" });
+      }
+      stop();
+    },
+  );
 
   test("a branch an older read lacks is not called missing until the card's own read ends", async () => {
     vi.useFakeTimers();

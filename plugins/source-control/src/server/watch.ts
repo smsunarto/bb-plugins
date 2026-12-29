@@ -32,6 +32,8 @@ export function createWatch(deps: {
   keyOf: (threadId: string) => ChangeKey | null;
   /** The thread's first watched read ended without reading its checkout. */
   settledUnread: (threadId: string) => void;
+  /** Whether the branch out in the thread's own checkout is not recorded as the thread's. */
+  unrecorded: (threadId: string) => boolean;
   /** Whether the Review page is currently watching `hostId`'s list. */
   isHostWatched?: (hostId: string) => boolean;
   now: () => number;
@@ -49,6 +51,10 @@ export function createWatch(deps: {
     const where = store.placement(threadId);
     if (where?.state === "checkout" && (local.readAt(where.placement) ?? 0) < startedAt)
       deps.settledUnread(threadId);
+    // A read that failed before it could record the branch leaves that, and its pull request, to this.
+    return where?.state === "checkout" && deps.unrecorded(threadId)
+      ? settleWatched([threadId], where.placement).pipe(Effect.ignore)
+      : Effect.void;
   };
   const tickMs = (threadId: string) => {
     const where = store.placement(threadId);
@@ -131,7 +137,7 @@ export function createWatch(deps: {
           deps
             .refresh(threadId)
             .pipe(
-              Effect.andThen(Effect.sync(() => settle(threadId, startedAt))),
+              Effect.andThen(Effect.suspend(() => settle(threadId, startedAt))),
               Effect.andThen(
                 Effect.suspend(() => Effect.delay(tick(threadId), tickMs(threadId))).pipe(
                   Effect.ignore,

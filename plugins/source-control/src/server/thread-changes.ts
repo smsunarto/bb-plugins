@@ -399,8 +399,8 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
     if (tags.length > 0) bb.rpc.experimental_invalidate(tags);
   }
 
-  /** The thread's Change from the store alone. */
-  function row(threadId: string): ThreadChange {
+  /** The thread's Change from the store alone, on `named` when its branch is known and not recorded. */
+  function row(threadId: string, named?: string): ThreadChange {
     const where = store.placement(threadId);
     if (!where) return { state: "pending" };
     if (where.state === "none") {
@@ -431,7 +431,7 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
           }
         : { state: "pending" };
     }
-    const branchName = branchOf(store, threadId);
+    const branchName = named ?? branchOf(store, threadId);
     const workspace = facet.read?.value ?? null;
     const branch = workspace ? findBranch(workspace, branchName) : null;
     const primaryBranch = branch ? branchName : null;
@@ -451,6 +451,16 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
     };
   }
 
+  /** The branch out in the checkout bb made for the thread, when that is not recorded as the thread's. */
+  function unrecorded(threadId: string): string | undefined {
+    const current = row(threadId);
+    if (current.state !== "checkout" || current.branch !== null) return undefined;
+    const workspace = current.local.read?.value;
+    return workspace && findBranch(workspace, workspace.checkedOut)
+      ? (workspace.checkedOut ?? undefined)
+      : undefined;
+  }
+
   /** Whether this lifetime read the checkout lately, well or not: its problem is not an old one. */
   const readLately = (placement: Placement) =>
     now() - (local.readAt(placement) ?? Number.NEGATIVE_INFINITY) < NEWS_MS;
@@ -459,17 +469,17 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
    * The row as a surface draws it: pending while the environment is being set
    * up, or while the branch out in the checkout bb made for the thread is not
    * recorded yet, and without a problem from before the read now starting.
-   * Drawing it starts the watch that settles each of these.
+   * Drawing it starts the watch, whose first read ends the last two however it
+   * ends: a branch still not recorded is then drawn from the checkout's last read.
    */
   function drawn(threadId: string): ThreadChange {
     const where = store.placement(threadId);
     if (where?.state === "none" && where.preparing) return { state: "pending" };
-    const current = row(threadId);
+    const out = unrecorded(threadId);
+    if (out !== undefined && !watch.settled(threadId)) return { state: "pending" };
+    const current = row(threadId, out);
     if (current.state !== "checkout") return current;
     const { local: facet, placement } = current;
-    const workspace = facet.read?.value;
-    if (current.branch === null && workspace && findBranch(workspace, workspace.checkedOut))
-      return { state: "pending" };
     return !facet.problem || watch.settled(threadId) || readLately(placement)
       ? current
       : { ...current, local: { ...facet, problem: null } };
@@ -618,6 +628,7 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
     keyOf,
     isHostWatched: review.isHostWatched,
     settledUnread: tellProblem,
+    unrecorded: (threadId) => unrecorded(threadId) !== undefined,
     now,
     deadlineMs: hostDeadlineMs,
   });
