@@ -275,7 +275,7 @@ test("a local pass promotes once when the reviewed commits reach a draft PR", as
   expect(s.store().ask("a1")?.head).toBe(local.currentSha);
   writeDrive(s.host, s.captainId, "repos/BBP.md", "Repo: org/b");
   s.live.repo = "org/b";
-  expect((await s.pass(token, true)).stderr).toContain("review round is on org/a, which");
+  expect((await s.pass(token, true)).stderr).toContain("its review round is on org/a");
 });
 
 test("promotion refuses checkout, branch, base and PR mismatches without consuming the report", async () => {

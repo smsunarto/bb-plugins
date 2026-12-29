@@ -6,7 +6,7 @@ import {
   TASK_KEY_POSITIONAL,
   type CommandDeps,
 } from "./deps.ts";
-import { verifyRound, isLocalReview } from "../rounds.ts";
+import { verifyRound } from "../rounds.ts";
 import { cliCommand } from "@get-bb/plugin-sdk";
 import { FULL_SHA_RE } from "../../contract/ship.ts";
 import { ASK_TEXT_MAX, captainComment, openAsk, shipBlockers, supersedeShipAsks } from "../asks.ts";
@@ -22,7 +22,7 @@ import {
   VERDICT_FIELDS,
   type VerdictField,
 } from "../roles.ts";
-import { shipReason, verifySkippedTip, type ShipPrepared } from "../ship-data.ts";
+import { isLocalReview, shipReason, verifySkippedTip, type ShipPrepared } from "../ship-data.ts";
 import type { Ask } from "../store.ts";
 import { TasksError, tasksFor, type TasksTask } from "../tasks-client.ts";
 

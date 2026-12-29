@@ -13,7 +13,6 @@ import { z } from "zod";
 import { isSafeRef } from "../ship-data.ts";
 import { advanceRound } from "../rounds.ts";
 import { refuseWith, render } from "../output.ts";
-import { supersedeShipAsksOnMove } from "../asks.ts";
 
 const text = z.string().trim().min(1);
 const severities = [
@@ -125,8 +124,6 @@ export function roundCommand(deps: CommandDeps, action: "show" | "update" | "res
           let r = deps.store.reviewRound(captain.threadId, t.id);
           if (!r) refuseWith("missing review round", "dispatch Review first");
           const original = JSON.stringify(r);
-          const { repo } = r;
-          const notes: string[] = [];
           if (action === "rescope") {
             const reason = options.reason?.trim();
             if (!reason) refuseWith("missing rescope reason", "pass --reason");
@@ -146,13 +143,10 @@ export function roundCommand(deps: CommandDeps, action: "show" | "update" | "res
           if (action !== "show" && original !== JSON.stringify(r)) {
             r = deps.store.saveRound(r, deps.now());
             await recordOutcome(deps, captain.threadId, "round " + action, deps.now(), t.id);
-            if (r.repo !== repo)
-              notes.push(...(await supersedeShipAsksOnMove(deps, captain, t, r.repo)));
           }
           return render(
             [{ id: t.key, ok: true, state: action, detail: JSON.stringify(r), data: r }],
             options.json,
-            notes,
           );
         };
         return action === "show" ? execute() : deps.taskGuard(t.id, execute);

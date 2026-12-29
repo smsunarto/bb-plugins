@@ -341,13 +341,14 @@ The output stays within bb's 32,768-character limit. Only Drive text is ever cut
 
 In a project with several repos, crew list them with `bb environment repos "$BB_ENVIRONMENT_ID" --json` and isolate work in any repo besides the main one in a separate Git worktree. Implement reports the branch, PR and head of each repo it changed, and Review checks every one.
 
-To review and ship tasks of several repos in one bb project, list each repo once, on its own `Repo: <owner>/<repo>` line, in `repos/<bbProjectId>.md`. That file's other rules, such as `Target branch:`, then hold for all of them; a task's own go in its brief.
+To review and ship tasks of several repos in one bb project:
 
-- **Which repo a task is in:** the one a `Repo: <owner>/<repo>` line in its brief names. Its review round remembers it. With neither, Captain refuses and says what to write.
-- **How to write the line:** on its own, with nothing around it. Captain refuses a `Repo:` line it cannot read, and a repo the project's file does not list. In a brief, quotes, code and comments do not count.
-- **When a round is on the wrong repo:** correct the brief, then run `bb captain round rescope <task> --reason "<why>"`. The round moves with its findings, and an open ship question on the old repo closes.
-- **One task, one repo:** a task that changes two repos ships only the one its brief names.
-- **When a team's bb project was deleted:** dispatch refuses and gives the command that starts the task in the project that holds the repo now. A Captain without that team takes it on with `bb captain repo add <deleted project's id> --team <KEY>`, which works when another Captain had it, archived or not.
+1. In `repos/<bbProjectId>.md`, list each repo on its own `Repo: <owner>/<repo>` line. The file's other rules hold for all of them.
+2. In each task's brief, write the `Repo:` line of the one repo it is in. Captain never guesses: without that line, dispatch, verdict and ship refuse and say what to write.
+
+- **Another repo later:** the first review round fixes the repo. When the brief then names another one, Captain refuses and gives the command for a new round there, which starts from nothing.
+- **`Remote: none`:** only for a project with one repo.
+- **A deleted bb project:** dispatch gives the command that starts its task in the project that holds the repo now. A Captain without the task's team gets the `bb captain repo add <deleted project> --team <KEY>` that binds it.
 
 ## Requirements
 

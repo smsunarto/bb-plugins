@@ -514,20 +514,19 @@ export function ownerRoute(owner: Pick<Captain, "name" | "threadId">): Blocker {
 }
 /**
  * The refusal for a team none of a Captain's repos is bound to, with the command that binds it.
- * Null when no Captain ever had the team, so the project is not known.
+ * Null when no other Captain had the team in a project this one can bind it to.
  */
 export function unboundTeam(
   store: Pick<CommandDeps["store"], "projectsOfTeam">,
   captain: Pick<Captain, "name" | "threadId" | "repos">,
   team: string,
 ): Blocker | null {
-  const known = store.projectsOfTeam(team);
-  if (known.length === 0) return null;
-  const id = known.length === 1 ? known[0]! : `<${known.join("|")}>`;
-  const add = captain.repos.some((repo) => repo.bbProjectId === id) ? "bind" : "add";
+  const own = (id: string) => captain.repos.find((repo) => repo.bbProjectId === id);
+  const id = store.projectsOfTeam(team).find((known) => !own(known)?.linearTeamKey);
+  if (id === undefined) return null;
   return {
     reason: `no repo of the ${captain.name} Captain is bound to Linear team ${team}`,
-    fix: `bb captain repo ${add} ${id} --team ${team} --captain ${captain.threadId}`,
+    fix: `bb captain repo ${own(id) ? "bind" : "add"} ${id} --team ${team} --captain ${captain.threadId}`,
   };
 }
 

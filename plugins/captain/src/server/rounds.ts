@@ -15,12 +15,12 @@ import {
   isSafeRef,
   readTaskCrewInfo,
   type ShipRepoInfo,
-  parseBriefRemoteLine,
+  isLocalReview,
   parseBriefTargetBranch,
   isProjectDeleted,
-  repoOfRemote,
   readRepoLines,
   resolveTaskRepo,
+  sameRepo,
   parseRepoFromPrUrl,
   type ShipPrepared,
   type ShipClassification,
@@ -32,8 +32,6 @@ type Deps = Pick<
   CommandDeps,
   "store" | "ship" | "bb" | "drive" | "registry" | "now" | "files" | "issues" | "tasks"
 >;
-export const isLocalReview = (task: TasksTask) =>
-  /^`?none`?(?:$|[.;:]|\s*\()/iu.test(parseBriefRemoteLine(task.description) ?? "");
 const fail = (reason: string): never =>
   refuseWith(reason, "check bb captain round show and the task's branch, then retry");
 function commit(value: string | null, label: string) {
@@ -70,46 +68,45 @@ async function localCheckout(deps: Deps, projectId: string, hostId: string | nul
   };
 }
 
-/** The GitHub repo of a project's main folder, null when bb knows none. */
-async function mainRepo(deps: Pick<Deps, "bb">, projectId: string) {
-  const signal = AbortSignal.timeout(10000);
-  return repoOfRemote((await deps.bb.sdk.projects.get({ projectId, signal })).gitRemoteUrl);
-}
-
-/** `Remote: none` compares commits in the project's main folder, so the task must be there. */
-async function checkLocalRepo(
-  deps: Deps,
-  projectId: string,
-  task: TasksTask,
-  { body, driveFile }: ReturnType<typeof repoPolicy>,
+/** What a project's Drive file says of a task's repo, for `resolveTaskRepo`. */
+function repoRules(
+  deps: Pick<Deps, "drive" | "registry">,
+  captain: Captain,
+  project: Captain["repos"][number],
 ) {
+  const dir = deps.registry.driveDir(captain.threadId);
+  const { body, driveFile } = repoPolicy(deps.drive, dir, project);
   const { repos, unreadable } = readRepoLines(body, "drive");
-  if (repos.length + unreadable.length < 2) return;
-  const repo = resolveTaskRepo({ task, driveFile, policy: body, saved: null });
-  const main = await mainRepo(deps, projectId);
-  if (repo.toLowerCase() !== main?.toLowerCase())
-    refuseWith(
-      `Remote: none reviews only the project's main folder, which is ${main ?? "on no GitHub repo"}, not ${repo}`,
-      `push the work and change the Remote: line in ${task.key}'s brief`,
-    );
+  return {
+    rules: { bbProjectId: project.bbProjectId, driveFile, policy: body },
+    several: repos.length + unreadable.length > 1,
+    listed: repos.length,
+  };
 }
 
-/**
- * Whether a round is on another repo than the main one of its project. Review's worktree is of
- * the main repo, which does not have the round's branch.
- */
-export async function isOutsideMainRepo(
-  deps: Pick<Deps, "bb" | "drive" | "registry">,
+/** Whether a project's worktrees may be of another repo than a task's. */
+export function holdsSeveralRepos(
+  deps: Pick<Deps, "drive" | "registry">,
   captain: Captain,
   bbProjectId: string,
-  round: Round,
 ) {
   const project = captain.repos.find((r) => r.bbProjectId === bbProjectId);
-  if (!project || round.repo.startsWith("local:")) return false;
-  const { body } = repoPolicy(deps.drive, deps.registry.driveDir(captain.threadId), project);
-  if (readRepoLines(body, "drive").repos.length < 2) return false;
-  const main = await mainRepo(deps, bbProjectId);
-  return main !== null && main.toLowerCase() !== round.repo.toLowerCase();
+  return project !== undefined && repoRules(deps, captain, project).several;
+}
+
+/** Refuse a task whose repo is not clear. Only Review and shipping need the file to list one. */
+export function checkTaskRepo(
+  deps: Pick<Deps, "drive" | "registry">,
+  captain: Captain,
+  bbProjectId: string | null,
+  task: TasksTask,
+  round: Round | null,
+  again: boolean,
+) {
+  const project = captain.repos.find((r) => r.bbProjectId === bbProjectId);
+  if (!project) return;
+  const { rules, several, listed } = repoRules(deps, captain, project);
+  if (several || listed > 0) resolveTaskRepo({ ...rules, task, round, again });
 }
 
 async function localScope(
@@ -199,7 +196,7 @@ async function resolveScope(
   hostId: string | null,
   bbProjectId: string | null,
   saved: Round | null,
-  { reads = scopeReads(deps, captain), moves = false } = {},
+  { reads = scopeReads(deps, captain), again = false } = {},
 ) {
   const project =
     bbProjectId !== null
@@ -210,19 +207,18 @@ async function resolveScope(
 
   const target = briefTarget ?? baseline ?? (await reads.implementBase(task));
   if (target && !isSafeRef(target)) return fail("invalid review baseline");
-  const dir = deps.registry.driveDir(captain.threadId);
-  const policy = repoPolicy(deps.drive, dir, project);
   if (isLocalReview(task)) {
-    if (!saved) await checkLocalRepo(deps, project.bbProjectId, task, policy);
+    checkTaskRepo(deps, captain, project.bbProjectId, task, saved, again);
     return {
       ...(await localScope(deps, project.bbProjectId, branch, target, hostId)),
       repoInfo: undefined,
+      moved: false,
     };
   }
-  const { body, driveFile } = policy;
   const provider = deps.ship.provider;
   const signal = AbortSignal.timeout(20000);
-  const repo = resolveTaskRepo({ task, driveFile, policy: body, saved: saved?.repo, moves });
+  const { rules } = repoRules(deps, captain, project);
+  const { repo, moved } = resolveTaskRepo({ ...rules, task, round: saved, again });
   const info = await reads.repo(repo, signal);
   if (info.nameWithOwner.toLowerCase() !== repo.toLowerCase()) return fail("mismatched repo");
   const baseRef = target ?? info.defaultBranch;
@@ -231,14 +227,12 @@ async function resolveScope(
   const baseSha = commit(await reads.base(targetRepo, baseRef, signal), baseRef);
   const head = await provider.readBranchHead(repo, branch, signal);
   if (head === null)
-    refuseWith(
-      `missing or unpushed ${branch} on ${repo}`,
-      `push it to ${repo}; if ${task.key} is in another repo, list that one in ${driveFile} and name it in the brief`,
-    );
+    refuseWith(`missing or unpushed ${branch} on ${repo}`, `push ${branch} to ${repo}`);
   const currentSha = commit(head, branch);
   return {
     projectId: project.bbProjectId,
     repoInfo: info,
+    moved,
     scope: { repo, targetRepo, branch, baseRef, baseSha, currentSha },
     readBaseMove: (from: string) =>
       provider.readBaseMove(
@@ -328,6 +322,7 @@ export async function dispatchRound(
   hostId: string | null,
   restart?: string,
   projectId?: string,
+  again = false,
 ): Promise<Round> {
   const old = deps.store.reviewRound(captain.threadId, task.id);
   const bbProjectId = await roundProject(deps, captain, task, old, projectId);
@@ -338,9 +333,8 @@ export async function dispatchRound(
       fail("Remote: none requires the Review checkout to run on the server host");
     return { ...old, hostId, bbProjectId };
   }
-  if (old?.finalRound) refuseWith("final round cannot advance", "bb captain ask");
   checkBaseline(task, baseline);
-  const { scope } = await resolveScope(
+  const { scope, moved } = await resolveScope(
     deps,
     captain,
     task,
@@ -349,8 +343,11 @@ export async function dispatchRound(
     hostId,
     bbProjectId,
     old,
+    { again },
   );
-  if (old) {
+  // On another repo nothing of the old round counts, not even that it was the final one.
+  if (old && !moved) {
+    if (old.finalRound) refuseWith("final round cannot advance", "bb captain ask");
     checkBase(old, scope, task.key);
     if (old.currentSha !== scope.currentSha || old.branch !== branch)
       return fail("review head changed, use round rescope or tell");
@@ -363,7 +360,7 @@ export async function dispatchRound(
     captainId: captain.threadId,
     taskId: task.id,
     round: 1,
-    version: 0,
+    version: old?.version ?? 0,
     priorSha: null,
     priorBase: null,
     reviewerThreadId: "",
@@ -398,7 +395,8 @@ const refuseMovedBase = (key: string): never =>
     "bb captain round rescope " + key + " --reason <why>, then " + recheckCommand(key),
   );
 function checkBase(round: Round, s: Scope, key: string) {
-  if (round.repo !== s.repo || round.targetRepo !== s.targetRepo) fail("mismatched repo");
+  if (!sameRepo(round.repo, s.repo) || !sameRepo(round.targetRepo, s.targetRepo))
+    fail("mismatched repo");
   if (round.finalRound && round.baseRef !== s.baseRef)
     refuseWith("final round cannot advance: the base ref changed", freshApproval(key));
   if (round.baseRef !== s.baseRef || round.baseSha !== s.baseSha) refuseMovedBase(key);
@@ -493,7 +491,6 @@ function priorRange(round: Round, reports: readonly Report[]) {
 
 function sameScope(round: Round, scope: Scope) {
   return (
-    round.repo === scope.repo &&
     round.currentSha === scope.currentSha &&
     round.baseRef === scope.baseRef &&
     round.baseSha === scope.baseSha
@@ -546,7 +543,6 @@ async function advanceFinalRound(
 ): Promise<Round> {
   const refuse = (why: string) =>
     refuseWith("final round cannot advance: " + why, freshApproval(task.key));
-  if (scope.repo !== round.repo) refuse("the repo changed");
   if (scope.currentSha !== round.currentSha) refuse("the review head changed");
   if (scope.baseRef !== round.baseRef) refuse("the base ref changed");
   const moved = scope.baseSha !== round.baseSha;
@@ -606,11 +602,10 @@ export async function advanceRound(
     round.hostId,
     round.bbProjectId,
     round,
-    { reads, moves: reason !== null },
+    { reads },
   );
   const { scope } = resolved;
-  const moved = scope.repo !== round.repo;
-  if (!(moved && reason) && (moved || scope.targetRepo !== round.targetRepo))
+  if (!sameRepo(scope.repo, round.repo) || !sameRepo(scope.targetRepo, round.targetRepo))
     fail("mismatched repo");
   const reports = newReports(deps, round);
   // An explicit approval starts a new review even if the head and base stayed put.
@@ -629,8 +624,7 @@ export async function advanceRound(
     finalRound: final,
     round: round.round + 1,
     standaloneBaseline,
-    // Another repo has none of the commits reviewed so far.
-    ...(moved ? { priorSha: null, priorBase: null } : priorRange(round, reports)),
+    ...priorRange(round, reports),
     checkEvidence: [],
     sourceReportToken: null,
     sourceReportCommentId: null,

@@ -31,7 +31,7 @@ import type { Captain } from "./registry.ts";
 import { isShipVerdict, SHIP_READY_REVIEWS, type ShipVerdict } from "./roles.ts";
 import { actionFields, mergeAction, sameAction } from "./store/action.ts";
 import { NOTICE, visibleMessageSeq, type Answerer, type Ask, type AskKind } from "./store.ts";
-import { parseStoredShipSummary } from "./ship-data.ts";
+import { parseStoredShipSummary, sameRepo } from "./ship-data.ts";
 import { tasksFor, TasksError, type Evidence, type TasksTask } from "./tasks-client.ts";
 import { clip, displayWidth } from "./width.ts";
 
@@ -319,15 +319,14 @@ async function supersedeMatchingShipAsks(
   deps: CommandDeps,
   captain: Captain,
   task: TasksTask,
-  recorded: string | ((ask: Ask) => string),
+  recorded: string,
   keep?: (ask: Ask) => boolean,
 ): Promise<string[]> {
   const notes: string[] = [];
   const owners = new Set<string>();
   for (const ask of deps.store.openAsksOnTask(task.id)) {
     if (ask.kind !== "ship" || keep?.(ask) === true) continue;
-    const against = typeof recorded === "string" ? recorded : recorded(ask);
-    if (await supersedeOne(deps, captain, task.id, ask, against, notes)) owners.add(ask.captainId);
+    if (await supersedeOne(deps, captain, task.id, ask, recorded, notes)) owners.add(ask.captainId);
   }
   if (owners.size > 0) deps.bb.rpc.experimental_invalidate([...owners].map(asksTag));
   return notes;
@@ -342,30 +341,33 @@ export function supersedeShipAsks(
   const head = verdict.head?.toLowerCase() ?? null;
   const keepVerdict = isShipVerdict(verdict.value) && head !== null ? verdict.value : null;
   const { repo } = verdict;
-  const sameRepo = (ask: Ask) => repo === null || isAskOnRepo(ask, repo);
   return supersedeMatchingShipAsks(
     deps,
     captain,
     task,
+    `review ${verdict.value}${head === null ? "" : ` at ${head}`}`,
     (ask) =>
-      `review ${verdict.value}${head === null ? "" : ` at ${head}`}${sameRepo(ask) ? "" : ` on ${repo}`}`,
-    (ask) =>
-      keepVerdict !== null && ask.head === head && ask.verdict === keepVerdict && sameRepo(ask),
+      keepVerdict !== null &&
+      ask.head === head &&
+      ask.verdict === keepVerdict &&
+      (repo === null || isAskOnRepo(ask, repo)),
   );
 }
 
 /** Whether a ship ask is on this repo; one stored without its repo counts as on it. */
 const isAskOnRepo = (ask: Ask, repo: string) =>
-  (parseStoredShipSummary(ask.shipData, ask.head)?.repo ?? repo).toLowerCase() ===
-  repo.toLowerCase();
+  sameRepo(parseStoredShipSummary(ask.shipData, ask.head)?.repo ?? repo, repo);
 
-/** Supersede the open ship asks on a task whose review round moved to another repo. */
-export const supersedeShipAsksOnMove = (
+/** Supersede the open ship asks on another repo than the one a task's review round is on now. */
+export const supersedeShipAsksElsewhere = (
   deps: CommandDeps,
   captain: Captain,
   task: TasksTask,
   repo: string,
-): Promise<string[]> => supersedeMatchingShipAsks(deps, captain, task, `review round on ${repo}`);
+): Promise<string[]> =>
+  supersedeMatchingShipAsks(deps, captain, task, `review round on ${repo}`, (ask) =>
+    isAskOnRepo(ask, repo),
+  );
 
 /** Supersede every open ship ask on a task closed as `status`: there is nothing left to ship. */
 export const supersedeShipAsksOnClose = (

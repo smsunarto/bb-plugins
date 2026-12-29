@@ -118,10 +118,10 @@ export function captainsTables(db: Database) {
       })();
     },
     putRepo,
-    /** The bb projects any Captain, archived ones too, has bound to a team, by its key or UUID. */
+    /** The bb projects any Captain, archived ones too, has bound to a team, newest first. */
     projectsOfTeam: (team: string): string[] =>
       all<{ id: string }>(
-        "SELECT DISTINCT bb_project_id AS id FROM captain_repos WHERE linear_team_key = ? OR linear_team_id = ?",
+        "SELECT bb_project_id AS id FROM captain_repos WHERE linear_team_key = ? OR linear_team_id = ? ORDER BY rowid DESC",
         [team, team],
       ).map((row) => row.id),
     /** The folder `repo add` put on the Captain's project for a repo, and its source; null when none. */
