@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { useMemo } from "react";
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import type {
@@ -14,10 +15,20 @@ import { clearAllDispatchToasts, getDispatchToastsSnapshot } from "../background
 import { clearAllFanoutTargets, setFanoutTargets } from "../multi-model-fanout/store";
 
 const commands = vi.hoisted(() => ({ search: null as ExperimentalComposerCommandSearch | null }));
+/** The key bb gives the composer, where the harness's own does not say what it edits. */
+const bbKey = vi.hoisted(() => ({ value: undefined as string | undefined }));
 vi.mock("@get-bb/plugin-sdk/app", async (original) => {
   const sdk = await original<typeof import("@get-bb/plugin-sdk/app")>();
   return {
     ...sdk,
+    useComposer: () => {
+      const composer = sdk.useComposer();
+      const key = bbKey.value;
+      return useMemo(
+        () => (key ? Object.create(composer, { key: { value: key } }) : composer),
+        [composer, key],
+      );
+    },
     experimental_useComposerCommandSearch: () =>
       commands.search ?? sdk.experimental_useComposerCommandSearch(),
   };
@@ -25,12 +36,16 @@ vi.mock("@get-bb/plugin-sdk/app", async (original) => {
 
 const thread = { kind: "thread", threadId: "t1", projectId: "p1", environmentId: null } as const;
 const newThread = { kind: "new-thread", projectId: "p1" } as const;
-type Place = { scope: PluginComposerScope } & Pick<ExperimentalComposerInput, "surface" | "id">;
+type Place = { scope: PluginComposerScope; key?: string } & Pick<
+  ExperimentalComposerInput,
+  "surface" | "id"
+>;
 const page: Place = { surface: "new-thread", id: "root-compose-prompt", scope: newThread };
 const sideChat = { ...newThread, projectId: "side-chat-composer-t1" };
 const others: Record<string, Place> = {
   "a thread": { surface: "thread", scope: thread },
-  "a side chat": { surface: "new-thread", scope: sideChat },
+  "an edited message": { surface: "thread", scope: thread, key: "sent-message:t1:op1" },
+  "a side chat": { surface: "new-thread", scope: sideChat, id: "root-compose-prompt" },
   "a queued message": {
     surface: "thread",
     scope: { ...thread, kind: "queued-message", queuedMessageId: "q1" },
@@ -63,6 +78,7 @@ afterEach(() => {
 
 async function mount(place: Place, { text = "Fix the build", attachments = {} } = {}) {
   calls = [];
+  bbKey.value = place.key;
   const run = vi.fn(() => void calls.push("submit"));
   const startThread = vi.fn(async () => ({ threadId: "thr_new" }));
   const startThreads = vi.fn();
