@@ -15,6 +15,7 @@ import {
   useSyncExternalStore,
   type RefObject,
 } from "react";
+import { describeProblem, type Problem } from "../../core/change.ts";
 import type { ChangeKey } from "../../core/ids.ts";
 import { reviewPath, type ReviewLocation } from "../../core/review.ts";
 
@@ -68,6 +69,43 @@ function usePageGo(): Go {
       }),
     [],
   );
+}
+
+/** Whether `done` has been true for `key`: a read that failed once has settled, and its Retry keeps it so. */
+export function useSettled(key: string | null, done: boolean): boolean {
+  const [settled, setSettled] = useState<string | null>(null);
+  if (done && settled !== key) setSettled(key);
+  return done || settled === key;
+}
+
+/**
+ * Why the first read of `key` failed. bb keeps one error for all of a keyed method's keys, also
+ * while it reads again, so it is this key's only once its own read, which starts as it mounts, has ended.
+ */
+export function useKeyedFailure(
+  query: { error: { message: string } | null; isFetching: boolean },
+  key: string | null,
+): string | null {
+  const [asked, setAsked] = useState<string | null>(null);
+  // After the query's own effect, which starts the read.
+  useEffect(() => queueMicrotask(() => setAsked(key)), [key]);
+  return key !== null && asked === key && !query.isFetching ? (query.error?.message ?? null) : null;
+}
+
+/** A read the server can refuse: its answer, or why there is none. Neither while it is read, a Retry included. */
+export function answerOf<Answer extends { ok: true }>(query: {
+  data: Answer | { ok: false; problem: Problem } | undefined;
+  error: { message: string } | null;
+  isFetching: boolean;
+  refetch: () => Promise<void>;
+}) {
+  const { data, error, isFetching, refetch } = query;
+  const failure = data && !data.ok ? describeProblem(data.problem) : (error?.message ?? null);
+  return {
+    answer: data?.ok ? data : null,
+    failure: isFetching || data?.ok ? null : failure,
+    retry: () => void refetch(),
+  };
 }
 
 const windowWidth = () => (typeof window === "undefined" ? 1280 : window.innerWidth);

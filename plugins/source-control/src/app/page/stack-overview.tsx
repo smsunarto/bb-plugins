@@ -25,7 +25,13 @@ import {
 } from "../../core/stack-summary.ts";
 import { useEscapeLayer } from "../escape.ts";
 import { cx, plural } from "../format.ts";
-import { COARSE_ROW_CLASS, COARSE_TARGET_CLASS, SECTION_LABEL_CLASS } from "../ui.tsx";
+import {
+  COARSE_ROW_CLASS,
+  COARSE_TARGET_CLASS,
+  RETRY_ROW_CLASS,
+  RetryButton,
+  SECTION_LABEL_CLASS,
+} from "../ui.tsx";
 import { formatCompactLines } from "./category-bar.tsx";
 import type { Go } from "./hooks.ts";
 import {
@@ -62,34 +68,47 @@ function categoryBreakdownTooltip(categories: CategoryCounts): string {
   }).join(" · ");
 }
 
+/** The branches as the Change's own read lists them, their files unread. */
 function fallbackBranches(detail: Ready): StackBranchSummary[] {
-  return (detail.stack ?? []).map((entry) => ({
-    key: entry.key,
-    branch: entry.branch,
-    title: entry.branch,
-    number: entry.number,
-    state: entry.state,
-    unanswered: entry.unanswered,
-    commits: entry.commits,
-    current: entry.current,
-    files: entry.commits === 0 ? 0 : null,
-    additions: entry.commits === 0 ? 0 : null,
-    deletions: entry.commits === 0 ? 0 : null,
-    categories: null,
-    viewedCode: 0,
-    totalCode: 0,
-    viewedReviewable: 0,
-    totalReviewable: 0,
-    viewedTotal: 0,
-    openFindings: 0,
-    unsentDrafts: 0,
-    guidePhase: "none",
-  }));
+  return (detail.stack ?? []).map((entry) => {
+    const none = entry.commits === 0 ? 0 : null;
+    return Object.assign(
+      {
+        title: entry.branch,
+        files: none,
+        additions: none,
+        deletions: none,
+        categories: null,
+        viewedCode: 0,
+        totalCode: 0,
+        viewedReviewable: 0,
+        totalReviewable: 0,
+        viewedTotal: 0,
+        openFindings: 0,
+        unsentDrafts: 0,
+        guidePhase: "none" as const,
+      },
+      entry,
+    );
+  });
 }
 
-function CategoryProportionBar({ totals }: { totals: CategoryCounts }) {
+function CategoryProportionBar({
+  totals,
+  loading,
+}: {
+  totals: CategoryCounts;
+  /** More branches are still to come. */
+  loading: boolean;
+}) {
   const totalLines = FILE_CATEGORIES.reduce((sum, cat) => sum + totals[cat].additions, 0);
-  if (totalLines === 0) return null;
+  if (totalLines === 0)
+    return loading ? (
+      <>
+        <Skeleton className="h-2 w-full rounded-full" />
+        <Skeleton className="h-4 w-48" />
+      </>
+    ) : null;
   return (
     <div className="flex flex-col gap-2">
       <div aria-hidden className="flex h-2 w-full overflow-hidden rounded-full bg-surface-raised">
@@ -127,6 +146,7 @@ function CategoryProportionBar({ totals }: { totals: CategoryCounts }) {
             </span>
           );
         })}
+        {loading ? <Skeleton className="h-3 w-16" /> : null}
       </div>
     </div>
   );
@@ -319,12 +339,105 @@ const OverviewBranchRow = memo(function OverviewBranchRow({
   );
 });
 
+/** The stack's counts, sizes and where to start, over its branches. */
+function StackCard({
+  branches,
+  loading,
+  failed,
+  retry,
+  onOpen,
+}: {
+  branches: readonly StackBranchSummary[];
+  /** A branch's files are still being read. */
+  loading: boolean;
+  /** One could not be. */
+  failed: boolean;
+  retry: () => void;
+  onOpen: (key: ChangeKey) => void;
+}) {
+  const totals = useMemo(() => {
+    let commits = 0;
+    let reviewed = 0;
+    let categories = emptyCategoryCounts();
+    for (const branch of branches) {
+      commits += branch.commits;
+      if (isBranchReviewed(branch)) reviewed += 1;
+      if (branch.categories) categories = addCategoryCounts(categories, branch.categories);
+    }
+    return { commits, reviewed, categories };
+  }, [branches]);
+
+  const startBranch = branches.find((branch) => !isBranchReviewed(branch)) ?? branches[0];
+  const startUnread = loading && (startBranch?.files === null || totals.reviewed === 0);
+  const count = (
+    <>
+      {plural(totals.commits, "commit")}
+      {failed ? null : (
+        <>
+          {" · "}
+          {loading ? (
+            <Skeleton className="inline-block h-3 w-8 align-middle" />
+          ) : (
+            `${totals.reviewed}/${branches.length}`
+          )}{" "}
+          reviewed
+        </>
+      )}
+    </>
+  );
+  return (
+    <Card size="xs">
+      <CardHeader>
+        <div className="flex min-w-0 items-center justify-between gap-3">
+          <div className="flex min-w-0 items-center gap-2">
+            <StackIcon />
+            <h2 className={cx(SECTION_LABEL_CLASS, "truncate")}>
+              Stack · {plural(branches.length, "branch", "branches")}
+            </h2>
+            <span className="hidden shrink-0 text-xs whitespace-nowrap text-muted-foreground tabular-nums @lg:inline">
+              {count}
+            </span>
+          </div>
+          {startUnread ? (
+            <Skeleton className={cx("h-7 w-28 shrink-0", COARSE_TARGET_CLASS)} />
+          ) : startBranch ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              data-testid="sc-stack-start"
+              onClick={() => onOpen(startBranch.key)}
+              className={cx("h-7 shrink-0 whitespace-nowrap text-xs", COARSE_TARGET_CLASS)}
+            >
+              {totals.reviewed > 0 ? "Continue review" : "Start from bottom"}
+            </Button>
+          ) : null}
+        </div>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-2">
+        <span className="text-xs text-muted-foreground tabular-nums @lg:hidden">{count}</span>
+        <CategoryProportionBar totals={totals.categories} loading={loading} />
+        {failed ? (
+          <div className={cx("flex items-center gap-2 text-xs", RETRY_ROW_CLASS)}>
+            <span className="min-w-0 truncate text-muted-foreground">
+              Couldn't read every branch's files.
+            </span>
+            <RetryButton pending={false} onClick={retry} />
+          </div>
+        ) : null}
+      </CardContent>
+    </Card>
+  );
+}
+
 /** A read-only overview's rows take no selection keys. */
 const ignoreKey = () => {};
 
 export const StackOverview = memo(function StackOverview({
   detail,
   summary,
+  retry,
+  retrying,
   targetTab,
   go,
   selectable,
@@ -332,6 +445,9 @@ export const StackOverview = memo(function StackOverview({
 }: {
   detail: Ready;
   summary: StackRead;
+  /** Reads the summary again. */
+  retry: () => void;
+  retrying: boolean;
   targetTab: Exclude<ReviewTab, "stack">;
   /**
    * Whether the overview offers Select and bulk actions: only the explicit Stack tab does. The
@@ -345,27 +461,9 @@ export const StackOverview = memo(function StackOverview({
     () => walkableStackBranches(summary?.branches ?? fallbackBranches(detail)),
     [summary, detail],
   );
-  const loading = summary === undefined || summary?.loading === true;
-  const totals = useMemo(() => {
-    let commits = 0;
-    let reviewed = 0;
-    let categories = emptyCategoryCounts();
-    let loaded = 0;
-    for (const branch of branches) {
-      commits += branch.commits;
-      if (isBranchReviewed(branch)) reviewed += 1;
-      if (branch.categories) {
-        categories = addCategoryCounts(categories, branch.categories);
-        loaded += 1;
-      }
-    }
-    return { commits, reviewed, categories, loaded };
-  }, [branches]);
-
-  const startBranch = useMemo(
-    () => branches.find((branch) => !isBranchReviewed(branch)) ?? branches[0] ?? null,
-    [branches],
-  );
+  // A branch whose files are unread is neither reviewed nor not: nothing is counted until it is.
+  const unread = branches.some((branch) => branch.files === null);
+  const loading = unread && (summary === undefined || summary?.loading === true || retrying);
   const openBranch = (key: ChangeKey) => {
     go({ key, tab: targetTab }, { inPlace: true });
   };
@@ -385,48 +483,13 @@ export const StackOverview = memo(function StackOverview({
       contentClassName="flex min-w-0 flex-col gap-4 px-3 py-4 @lg:px-4 @3xl:px-6"
     >
       <div data-testid="sc-stack-overview" className="flex min-w-0 flex-col gap-4">
-        <Card size="xs">
-          <CardHeader>
-            <div className="flex min-w-0 items-center justify-between gap-3">
-              <div className="flex min-w-0 items-center gap-2">
-                <StackIcon />
-                <h2 className={cx(SECTION_LABEL_CLASS, "truncate")}>
-                  Stack · {plural(branches.length, "branch", "branches")}
-                </h2>
-                <span className="hidden shrink-0 text-xs whitespace-nowrap text-muted-foreground tabular-nums @lg:inline">
-                  {plural(totals.commits, "commit")} · {totals.reviewed}/{branches.length} reviewed
-                </span>
-              </div>
-              {startBranch ? (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  data-testid="sc-stack-start"
-                  onClick={() => openBranch(startBranch.key)}
-                  className={cx("h-7 shrink-0 whitespace-nowrap text-xs", COARSE_TARGET_CLASS)}
-                >
-                  {totals.reviewed > 0 ? "Continue review" : "Start from bottom"}
-                </Button>
-              ) : null}
-            </div>
-          </CardHeader>
-          <CardContent className="flex flex-col gap-2">
-            <span className="text-xs text-muted-foreground tabular-nums @lg:hidden">
-              {plural(totals.commits, "commit")} · {totals.reviewed}/{branches.length} reviewed
-            </span>
-            {totals.loaded > 0 ? (
-              <CategoryProportionBar totals={totals.categories} />
-            ) : loading ? (
-              <Skeleton className="h-5 w-full" />
-            ) : null}
-            {summary?.loading ? (
-              <p className="m-0 text-xs leading-4 text-(--tertiary-foreground)">
-                Calculating remaining branches… ({totals.loaded}/{branches.length})
-              </p>
-            ) : null}
-          </CardContent>
-        </Card>
+        <StackCard
+          branches={branches}
+          loading={loading}
+          failed={unread && !loading}
+          retry={retry}
+          onOpen={openBranch}
+        />
 
         <section
           ref={listRoot}

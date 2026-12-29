@@ -9,6 +9,7 @@ import {
 import { useCallback, useMemo, useState } from "react";
 import { sourceControlContract } from "../../contract/rpc.ts";
 import type { Problem } from "../../core/change.ts";
+import type { ChangeReview } from "../../core/items.ts";
 import type { ChangeDetail } from "../../core/review.ts";
 
 type Ready = Extract<ChangeDetail, { state: "change" }>;
@@ -49,4 +50,16 @@ export function usePullRequestRead({ row, forge }: Ready): PullRequestRead {
       : { state: "failed", problem: forge.problem, ...again };
   if (forge.state === "unread") return { state: "unread", ...again };
   return { state: number === null ? "none" : "read", ...again };
+}
+
+/** Whether GitHub's comments are known. A later read that failed leaves the last ones known. */
+export function commentsState(
+  forge: ChangeReview["forge"],
+  pr: PullRequestRead,
+): "unread" | "failed" | "read" {
+  if (pr.state === "unread") return "unread";
+  if (forge.at !== null) return "read";
+  if (pr.retrying) return "unread";
+  if (forge.problem) return "failed";
+  return pr.state === "read" ? "unread" : "read";
 }

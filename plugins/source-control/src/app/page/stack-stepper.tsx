@@ -4,15 +4,12 @@
  * shortcuts), opens the Stack Overview, and quietly prefetches the next
  * branch's metadata and file list.
  */
-import {
-  experimental_useRpcKeyedQuery as useRpcKeyedQuery,
-  experimental_useRpcQuery as useRpcQuery,
-} from "@get-bb/plugin-sdk/app";
+import { experimental_useRpcKeyedQuery as useRpcKeyedQuery } from "@get-bb/plugin-sdk/app";
 import { Badge } from "@bb-plugins/ui/badge";
 import { Button } from "@bb-plugins/ui/button";
 import { memo, useCallback, useEffect, useMemo } from "react";
 import type { ChangeKey } from "../../core/ids.ts";
-import type { ChangeDetail, ReviewTab } from "../../core/review.ts";
+import type { ChangeDetail, ReviewRevision, ReviewTab } from "../../core/review.ts";
 import {
   isBranchReviewed,
   stackNeighborBranches,
@@ -22,7 +19,9 @@ import {
 } from "../../core/stack-summary.ts";
 import { sourceControlContract } from "../../contract/rpc.ts";
 import { cx } from "../format.ts";
+import { useGuide } from "../guide-data.ts";
 import { COARSE_TARGET_CLASS, Hint } from "../ui.tsx";
+import { useFilesRead } from "./files-view.tsx";
 import type { Go } from "./hooks.ts";
 import { StackIcon } from "./icons.tsx";
 
@@ -42,7 +41,7 @@ function isEditableTarget(target: EventTarget | null): boolean {
   return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
 }
 
-/** Prefetches the next branch's detail and file list quietly; never starts a guide run. */
+/** Prefetches the next branch's detail, file list and guide quietly; never starts a guide run. */
 function NextBranchPrefetch({ nextKey }: { nextKey: ChangeKey | null }) {
   const keys = useMemo(() => (nextKey ? [nextKey] : NO_KEYS), [nextKey]);
   const detailQuery = useRpcKeyedQuery({
@@ -53,18 +52,19 @@ function NextBranchPrefetch({ nextKey }: { nextKey: ChangeKey | null }) {
   });
   const nextDetail = nextKey ? detailQuery.data?.[nextKey] : undefined;
   const revision = nextDetail?.state === "change" ? nextDetail.revision : null;
-  useRpcQuery({
-    contract: sourceControlContract,
-    method: "changeFiles",
-    input:
-      nextKey && revision
-        ? { key: nextKey, revision }
-        : {
-            key: "" as ChangeKey,
-            revision: { head: "", base: "", source: { kind: "forge", number: 1 } },
-          },
-    enabled: nextKey !== null && revision !== null,
-  });
+  // The next branch's files wait for its marks and guide.
+  useGuide(nextKey);
+  return nextKey && revision ? <FilesPrefetch changeKey={nextKey} revision={revision} /> : null;
+}
+
+function FilesPrefetch({
+  changeKey,
+  revision,
+}: {
+  changeKey: ChangeKey;
+  revision: ReviewRevision;
+}) {
+  useFilesRead(changeKey, revision, true);
   return null;
 }
 

@@ -68,14 +68,15 @@ import {
 import { usePullRequestRead, type PullRequestRead } from "./pull-request-read.ts";
 import { FileRowsSkeleton, PatchesProblem } from "../file-cards.tsx";
 import { PrImagesContext } from "../pr-markdown.tsx";
-import { FilesView, WrapContext } from "./files-view.tsx";
+import { FileWorkspace } from "./file-navigation.tsx";
+import { FilesView, useFilesRead, WrapContext } from "./files-view.tsx";
 import { GuidedView, ViewedProgress } from "./guided-view.tsx";
 import { ReviewBar, ReviewScroller } from "./review-bar.tsx";
 import { DIFF_WRAP, PHONE, TWO_PANE, WIDE, useGo, useIsPage, useWidth, type Go } from "./hooks.ts";
 import { AskHost } from "./ask-panel.tsx";
 import { ArrowRight, StackIcon, StateIcon } from "./icons.tsx";
 import { ChangeDetails, ReviewSignals, type DetailsFold } from "./details.tsx";
-import { stackRead, type StackRead } from "./rail.tsx";
+import { stackRead } from "./rail.tsx";
 import { FocusContext, pageFocus, ReviewFocus } from "./review-focus.ts";
 import { StackOverview } from "./stack-overview.tsx";
 import { useScopePinned, useStackOverviewScope } from "./bulk-bar.tsx";
@@ -626,27 +627,32 @@ function RevisionState({ detail, pr }: { detail: Ready; pr: PullRequestRead }) {
 }
 
 function MissingRevision({
+  tab,
   detail,
   pr,
   bar,
   description,
 }: {
+  tab: ReviewTab;
   detail: Ready;
   pr: PullRequestRead;
   bar: ReactNode;
   description: ReactNode;
 }) {
+  // The files' toolbar keeps its row, so what loads under it stays in place.
   return (
-    <ReviewScroller
-      bar={bar}
-      className="min-h-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-      contentClassName={cx("flex flex-col gap-4 pt-4", PAD)}
-    >
-      {description}
-      <div data-testid="sc-no-revision">
-        <RevisionState detail={detail} pr={pr} />
-      </div>
-    </ReviewScroller>
+    <FileWorkspace navigation={pr.state === "unread" && tab !== "commits" ? "loading" : null}>
+      <ReviewScroller
+        bar={bar}
+        className="min-h-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        contentClassName={cx("flex flex-col gap-4 pt-4", PAD)}
+      >
+        {description}
+        <div data-testid="sc-no-revision">
+          <RevisionState detail={detail} pr={pr} />
+        </div>
+      </ReviewScroller>
+    </FileWorkspace>
   );
 }
 
@@ -660,8 +666,7 @@ function descriptionOf(key: ChangeKey, pr: PullRequestRead): ReactNode {
 function TabBody({
   location,
   detail,
-  stackSummary,
-  lastContentTab,
+  stack: { stackSummary, retryStack, retryingStack, lastContentTab },
   go,
   showNav,
   phone,
@@ -671,8 +676,7 @@ function TabBody({
 }: {
   location: Here;
   detail: Ready;
-  stackSummary: StackRead;
-  lastContentTab: Exclude<ReviewTab, "stack">;
+  stack: ReturnType<typeof useReviewStack>;
   go: Go;
   /** Wide enough to show the file tree or commit list alongside the diff column. */
   showNav: boolean;
@@ -703,6 +707,8 @@ function TabBody({
       <StackOverview
         detail={detail}
         summary={stackSummary}
+        retry={retryStack}
+        retrying={retryingStack}
         targetTab={lastContentTab}
         go={go}
         selectable={stackSelected}
@@ -710,7 +716,15 @@ function TabBody({
       />
     );
   if (!revision) {
-    return <MissingRevision detail={detail} pr={pr} bar={floatingBar} description={description} />;
+    return (
+      <MissingRevision
+        tab={tab}
+        detail={detail}
+        pr={pr}
+        bar={floatingBar}
+        description={description}
+      />
+    );
   }
   if (tab === "overview")
     return (
@@ -723,6 +737,7 @@ function TabBody({
         description={description}
         phone={phone}
         bar={bar}
+        pr={pr}
       />
     );
   if (tab === "commits")
@@ -750,6 +765,7 @@ function TabBody({
       bar={floatingBar}
       showTree={showNav}
       annotate
+      pr={pr}
     />
   );
 }
@@ -774,7 +790,7 @@ function TabControls({
   return (
     <div className="ms-auto flex min-w-0 flex-wrap items-center justify-end gap-2 pb-1 @4xl:gap-3 @4xl:pb-0">
       {progress}
-      {progress ? <Separator orientation="vertical" className="h-4 self-center" /> : null}
+      <Separator orientation="vertical" className="h-4 self-center first:hidden" />
       {send}
     </div>
   );
@@ -814,12 +830,7 @@ function OrderedBar({
   revision: NonNullable<Ready["revision"]>;
   children: ReactNode;
 }) {
-  const query = useRpcQuery({
-    contract: sourceControlContract,
-    method: "changeFiles",
-    input: { key: changeKey, revision },
-  });
-  const files = query.data?.ok ? query.data.files : null;
+  const files = useFilesRead(changeKey, revision, true).answer?.files;
   const order = useMemo(
     () =>
       files ? new Map(readingOrder(files).map((file, index) => [file.path, index])) : NO_ORDER,
@@ -866,7 +877,14 @@ function useReviewStack(detail: Ready, tab: ReviewTab, onStack: StackHint["onSta
   if (tab !== "stack" && tab !== lastContentTab) {
     setLastContentTab(tab);
   }
-  return { hasStack, stackSummary, stackCount, lastContentTab };
+  return {
+    hasStack,
+    stackSummary,
+    retryStack: stackSummaryQuery.refetch,
+    retryingStack: stackSummaryQuery.isFetching,
+    stackCount,
+    lastContentTab,
+  };
 }
 
 function useReviewLayout(width: number, treeShows: boolean) {
@@ -910,11 +928,8 @@ function ReviewReady({
     location.tab === "files" || location.tab === "commits",
   );
   const fold = useDetailsFold();
-  const { hasStack, stackSummary, stackCount, lastContentTab } = useReviewStack(
-    detail,
-    location.tab,
-    onStack,
-  );
+  const stack = useReviewStack(detail, location.tab, onStack);
+  const { hasStack, stackSummary, stackCount, lastContentTab } = stack;
   const onOverview = useCallback(() => go({ key, tab: "stack" }, { inPlace: true }), [go, key]);
   const onPath = useCallback(
     (path: string) =>
@@ -970,8 +985,7 @@ function ReviewReady({
             <TabBody
               location={location}
               detail={detail}
-              stackSummary={stackSummary}
-              lastContentTab={lastContentTab}
+              stack={stack}
               go={go}
               showNav={showNav}
               phone={phone}

@@ -24,7 +24,7 @@ import {
 } from "../../core/review.ts";
 import { resetEscapeLayers } from "../escape.ts";
 import { ReviewSidebar as ChangesSidebar } from "../review-entry.tsx";
-import { accountTag } from "../../core/ids.ts";
+import { accountTag, changeTag } from "../../core/ids.ts";
 import { bulkRunScopes, LONG_PRESS_MS, openStackKeys, resetBulkRuns } from "./bulk-bar.tsx";
 
 const SOURCES: PageSources = {
@@ -591,10 +591,127 @@ test("Open on GitHub stays off for two selected while the second is still loadin
   openActions(slot);
   const later = await slot.findByTestId("sc-bulk-open", {}, { timeout: 4000 });
   expect(later.getAttribute("data-disabled")).not.toBeNull();
-  expect(later.getAttribute("title")).toBe(
-    "A browser opens one tab per click. Copy the links to open several.",
+  expect(later.getAttribute("title")).toBe("Still reading the selected changes");
+  await act(async () => second.resolve(detailsFor(() => rows)({ keys: [rows[1]!.key] })));
+  await waitFor(() =>
+    expect(slot.getByTestId("sc-bulk-open").getAttribute("title")).toBe(
+      "A browser opens one tab per click. Copy the links to open several.",
+    ),
   );
-  second.resolve(detailsFor(() => rows)({ keys: [rows[1]!.key] }));
+});
+
+const ACTIONS = ["ready", "draft", "open", "copy", "close"].map((id) => `sc-bulk-${id}`);
+
+test("no action counts or runs until every selected change is read, by bb and by GitHub", async () => {
+  const rows = [1, 2, 3].map((n) => row(`scott/c${n}`, n, { state: "draft" }));
+  const written: string[] = [];
+  let pending = true;
+  let forge: ReturnType<typeof makeChangeDetail>["forge"] = { state: "unread" };
+  const read = detailsFor(
+    () => rows,
+    (r) => ({ canMarkReady: true, ...(r.number === 3 ? { forge } : {}) }),
+  );
+  const slot = render({
+    inbox: ({ keys }) => mapKeys(keys, makeSourceRows(rows)),
+    // Two are read at once; the third waits for its checkout, then for GitHub.
+    changeDetail: ({ keys }) => ({
+      ...read({ keys }),
+      ...(pending ? { [rows[2]!.key]: { state: "pending" as const } } : {}),
+    }),
+    changeForgeAction: ({ key }) => {
+      written.push(key);
+      return { status: "done" as const };
+    },
+  });
+  await waitFor(() => expect(slot.getAllByTestId("sc-nav-row")).toHaveLength(3));
+  for (const each of rows) fireEvent.click(checkbox(slot, each.key));
+  await choose(slot, "sc-bulk-ready");
+  const nothingYet = () => {
+    for (const id of ACTIONS) {
+      const item = slot.getByTestId(id);
+      expect(item.getAttribute("data-disabled")).not.toBeNull();
+      expect(item.getAttribute("title")).toBe("Still reading the selected changes");
+      expect(item.querySelector(".animate-pulse")).not.toBeNull();
+      expect(item.textContent).not.toMatch(/\d|…/);
+    }
+  };
+  await waitFor(nothingYet);
+  pending = false;
+  await slot.experimental_invalidateRpc([changeTag(rows[2]!.key)]);
+  nothingYet();
+  expect(written).toEqual([]);
+  expect(slot.getByTestId("sc-bulk-count").textContent).toBe("3 selected");
+  forge = { state: "read", at: 1 };
+  await slot.experimental_invalidateRpc([changeTag(rows[2]!.key)]);
+  const ready = slot.getByTestId("sc-bulk-ready");
+  await waitFor(() => expect(ready.textContent).toBe("Mark ready for review3"));
+  act(() => {
+    ready.focus();
+    fireEvent.keyDown(ready, { key: "Enter" });
+  });
+  await waitFor(() => expect(written.toSorted()).toEqual(rows.map((each) => each.key).toSorted()));
+});
+
+test("a selected change that could not be read says so; Retry keeps the menu open and counts again", async () => {
+  const rows = [row("scott/one", 1, { state: "draft" })];
+  let answer: () => Promise<Record<string, ChangeDetail>> = () =>
+    Promise.reject(new Error("bb is away"));
+  const slot = render({
+    inbox: ({ keys }) => mapKeys(keys, makeSourceRows(rows)),
+    changeDetail: () => answer(),
+  });
+  await waitFor(() => expect(slot.getAllByTestId("sc-nav-row")).toHaveLength(1));
+  fireEvent.click(checkbox(slot, rows[0]!.key));
+  openActions(slot);
+  const retry = await slot.findByTestId("sc-bulk-retry", {}, { timeout: 4000 });
+  expect(retry.textContent).toBe("Couldn't read every change. Retry");
+  const menu = () => slot.getByRole("menu");
+  expect(menu().querySelector(".animate-pulse")).toBeNull();
+  expect(slot.getByTestId("sc-bulk-copy").getAttribute("title")).toBeNull();
+  expect(slot.getByTestId("sc-bulk-copy").getAttribute("data-disabled")).not.toBeNull();
+  const again = deferred<Record<string, ChangeDetail>>();
+  answer = () => again.promise;
+  act(() => {
+    retry.focus();
+    fireEvent.keyDown(retry, { key: "Enter" });
+  });
+  await waitFor(() => expect(retry.textContent).toBe("Retrying…"));
+  expect(slot.getByTestId("sc-bulk-ready").querySelector(".animate-pulse")).not.toBeNull();
+  await act(async () =>
+    again.resolve(
+      detailsFor(
+        () => rows,
+        () => ({ canMarkReady: true }),
+      )({ keys: [rows[0]!.key] }),
+    ),
+  );
+  await waitFor(() => expect(slot.queryByTestId("sc-bulk-retry")).toBeNull());
+  expect(slot.getByTestId("sc-bulk-ready").textContent).toBe("Mark ready for review1");
+});
+
+test("a pull request GitHub never answered for is read again by Retry, and says so meanwhile", async () => {
+  const problem = { kind: "failed" as const, site: "GitHub", detail: "HTTP 502" };
+  const rows = [row("scott/one", 1), row("scott/two", 2)];
+  let forge: ReturnType<typeof makeChangeDetail>["forge"] = { state: "failed", at: null, problem };
+  const asked: string[] = [];
+  const slot = render({
+    inbox: ({ keys }) => mapKeys(keys, makeSourceRows(rows)),
+    changeDetail: detailsFor(
+      () => rows,
+      (r) => (r.number === 2 ? { forge } : {}),
+    ),
+    refreshChange: ({ key }) => {
+      asked.push(key);
+      forge = { state: "read", at: 1 };
+      return { ok: true as const };
+    },
+  });
+  await waitFor(() => expect(slot.getAllByTestId("sc-nav-row")).toHaveLength(2));
+  for (const each of rows) fireEvent.click(checkbox(slot, each.key));
+  await choose(slot, "sc-bulk-retry");
+  await waitFor(() => expect(slot.queryByTestId("sc-bulk-retry")).toBeNull());
+  expect(asked).toEqual([rows[1]!.key]);
+  expect(slot.getByTestId("sc-bulk-draft").textContent).toBe("Convert to draft2");
 });
 
 // Round 2, finding 11: the lift after a long press on the state glyph lands on the checkbox now
