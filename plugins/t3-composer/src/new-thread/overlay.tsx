@@ -70,8 +70,8 @@ export function NewThreadOverlay() {
     returnFocus.current = focus;
     let Popup: PopupComponent | undefined;
     let invocation = 0;
-    // The link of an opening still loading its chunk. A second opening takes it along.
-    let waitingLink: { projectId: string | null; promptLink: PromptLinkSeed } | undefined;
+    // The link of an opening still loading its chunk.
+    let loadingLink: PromptLinkSeed | undefined;
     async function loadPopup() {
       Popup = (await import("./popup")).default;
       return Popup;
@@ -87,20 +87,22 @@ export function NewThreadOverlay() {
         );
     function invalidatePending() {
       window.removeEventListener("keydown", escape, true);
+      loadingLink?.onFailed();
+      loadingLink = undefined;
       return ++invocation;
     }
     function escape(key: KeyboardEvent) {
       if (key.key !== "Escape") return;
       key.preventDefault();
       key.stopImmediatePropagation();
-      waitingLink = undefined;
       invalidatePending();
     }
     function open(event: Event) {
       if (!(event instanceof CustomEvent) || !event.detail) return;
+      const { projectId, promptLink, source } = event.detail;
       // Even a page fallback supersedes a desktop request still loading its chunk.
       const id = invalidatePending();
-      if (compact()) return;
+      if (compact()) return promptLink?.onFailed();
       event.preventDefault();
       // The SDK reports "new-thread" for both page and plugin editors.
       const page = document.getElementById("root-compose-main-panel");
@@ -110,14 +112,11 @@ export function NewThreadOverlay() {
         !editor.closest('[inert],[hidden],[aria-hidden="true"]') &&
         editor.checkVisibility?.() !== false
       ) {
-        editor.focus({ preventScroll: true });
+        if (promptLink) promptLink.onFailed();
+        else editor.focus({ preventScroll: true });
         return;
       }
       const sheet = getMediaQuerySnapshot(POINTER_COARSE_QUERY);
-      const { source } = event.detail;
-      const { projectId, promptLink } = event.detail.promptLink
-        ? event.detail
-        : (waitingLink ?? event.detail);
       const opener = focus.find(event.detail.opener ?? document.activeElement);
       const fresh = newDraft();
       function show(component: PopupComponent) {
@@ -143,20 +142,20 @@ export function NewThreadOverlay() {
         });
       }
       if (Popup) return show(Popup);
-      waitingLink = promptLink && { projectId, promptLink };
+      loadingLink = promptLink;
+      promptLink?.signal.addEventListener("abort", () => {
+        if (id === invocation) invalidatePending();
+      });
       window.addEventListener("keydown", escape, true);
       void loadPopup().then(
         (component) => {
           if (id !== invocation) return;
-          waitingLink = undefined;
+          loadingLink = undefined;
           window.removeEventListener("keydown", escape, true);
           return show(component);
         },
         () => {
-          if (id !== invocation) return;
-          waitingLink = undefined;
-          window.removeEventListener("keydown", escape, true);
-          promptLink?.onFailed?.();
+          if (id === invocation) invalidatePending();
         },
       );
     }

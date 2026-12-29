@@ -636,11 +636,17 @@ it.each(["open", "closed"])("sets nothing from a prompt link's words, popup %s",
     press("Close");
     await waitFor(() => expect(screen.queryByRole("button", { name: "Chat" })).toBeNull());
   }
+  const promptLink = {
+    text: WORDS,
+    signal: new AbortController().signal,
+    onShown() {},
+    onFailed() {},
+  };
   act(() => {
     window.dispatchEvent(
       new CustomEvent("t3-composer:new-thread", {
         cancelable: true,
-        detail: { projectId: "proj_code", source: "command", promptLink: { text: WORDS } },
+        detail: { projectId: "proj_code", source: "command", promptLink },
       }),
     );
   });

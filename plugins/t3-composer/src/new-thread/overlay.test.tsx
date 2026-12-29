@@ -923,20 +923,86 @@ it.each(["rotate", "supersede", "escape"])(
   },
 );
 
-it("takes a prompt link along when a second open overtakes the one loading for it", async () => {
+/** Opens the popup as the command does, or for a link whose end it counts. */
+function openPopup(projectId: string, text?: string) {
+  const ended = { shown: vi.fn(), failed: vi.fn(), controller: new AbortController() };
+  const promptLink = text && {
+    text,
+    providerId: "codex",
+    model: "linked",
+    signal: ended.controller.signal,
+    onShown: ended.shown,
+    onFailed: ended.failed,
+  };
+  const event = new CustomEvent("t3-composer:new-thread", {
+    cancelable: true,
+    detail: { projectId, source: "command", promptLink },
+  });
+  window.dispatchEvent(event);
+  return ended;
+}
+
+it("opens a manual New thread without the link it overtakes, now and later", async () => {
   await mount();
-  const open = (detail: object) =>
-    window.dispatchEvent(new CustomEvent("t3-composer:new-thread", { cancelable: true, detail }));
+  let link!: ReturnType<typeof openPopup>;
   await act(async () => {
-    const promptLink = { text: "From the link", providerId: "codex", model: "linked" };
-    open({ projectId: "proj_a", promptLink });
-    open({ projectId: "proj_b" });
+    link = openPopup("proj_a", "From the link");
+    openPopup("proj_b");
     await import("./popup");
   });
-  const prompt = await screen.findByLabelText("Prompt");
-  expect(prompt.getAttribute("data-model")).toBe("codex/linked");
-  screen.getByText("proj_a");
+  expect(link.failed).toHaveBeenCalledOnce();
+  expect(link.shown).not.toHaveBeenCalled();
+  for (let turn = 0; turn < 2; turn++) {
+    const prompt = await screen.findByLabelText<HTMLTextAreaElement>("Prompt");
+    expect(prompt.value).toBe("");
+    expect(prompt.getAttribute("data-model")).not.toBe("codex/linked");
+    screen.getByText("proj_b");
+    await closePopup();
+    await act(async () => void openPopup("proj_b"));
+  }
 });
+
+it("says a link is shown once its prompt is in the popup, over a draft too", async () => {
+  await mount();
+  await act(async () => {
+    openPopup("proj_b");
+    await import("./popup");
+  });
+  const prompt = await screen.findByLabelText<HTMLTextAreaElement>("Prompt");
+  fireEvent.change(prompt, { target: { value: "My draft" } });
+  let link!: ReturnType<typeof openPopup>;
+  await act(async () => void (link = openPopup("proj_a", "From the link")));
+  expect(prompt.value).toBe("From the link");
+  expect(link.shown).toHaveBeenCalledOnce();
+  expect(link.failed).not.toHaveBeenCalled();
+});
+
+it.each(["phone", "new thread page", "Escape", "cancel", "unmount"])(
+  "gives a link back that cannot be shown: %s",
+  async (reason) => {
+    const rotate = rotatingViewport();
+    await mount();
+    if (reason === "phone") rotate(true);
+    if (reason === "new thread page") {
+      const page = document.createElement("div");
+      page.id = "root-compose-main-panel";
+      page.innerHTML = '<div data-promptbox><div contenteditable="true"></div></div>';
+      document.body.append(page);
+      onTestFinished(() => page.remove());
+    }
+    let link!: ReturnType<typeof openPopup>;
+    await act(async () => {
+      link = openPopup("proj_a", "From the link");
+      if (reason === "Escape") fireEvent.keyDown(window, { key: "Escape" });
+      if (reason === "cancel") link.controller.abort();
+      if (reason === "unmount") cleanup();
+      await import("./popup");
+    });
+    expect(link.failed).toHaveBeenCalledOnce();
+    expect(link.shown).not.toHaveBeenCalled();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  },
+);
 
 it("applies only on click, stays chosen through a manual edit and reopens on the current project", async () => {
   ready = false;

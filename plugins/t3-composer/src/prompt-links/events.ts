@@ -4,13 +4,17 @@ import type { ParsedPromptLink } from "./url";
 /** Says that a link or a notice is waiting. */
 export const PROMPT_LINK_EVENT = "t3-composer:prompt-link";
 
+/** A link the new-thread popup opens on. The opening ends with `onShown` or `onFailed`, once. */
 export interface PromptLinkSeed {
   text: string;
   providerId?: string;
   model?: string;
+  /** Aborted when nobody waits for the opening any more, which ends one still loading. */
+  signal: AbortSignal;
+  /** The prompt is in the popup's composer. */
+  onShown: () => void;
+  onFailed: () => void;
   onApplied?: (applied: ComposerSelection | null, error: string | null) => void;
-  /** The popup could not be loaded, so the link is still unopened. */
-  onFailed?: () => void;
 }
 
 export interface PromptLinkNotice {

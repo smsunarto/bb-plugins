@@ -15,6 +15,7 @@ import {
   useComposers,
   useSdk,
   type BbNavigate,
+  type ComposerDraftSnapshot,
   type ComposerSelection,
   type PluginBrowserBbSdk,
   type PluginComposerApi,
@@ -37,7 +38,7 @@ import { Icon } from "@bb-plugins/ui/icon";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { Spinner } from "@bb-plugins/ui/spinner";
 import { usePortalScopeProps } from "@bb-plugins/ui/lib/portal-scope";
-import { isDraftEmpty } from "../composer-draft";
+import { areDraftsEqual, isDraftEmpty } from "../composer-draft";
 import { applySelection } from "../composer-settings/apply-selection";
 import { currentPlaces } from "../machine-picker/machine-data";
 import { stashComposerDraft } from "../prompt-stash/events";
@@ -62,35 +63,9 @@ const WAIT_LIMIT_MS = 8_000;
 /** A link that opens sooner says nothing about waiting. */
 const WAIT_NOTICE_DELAY_MS = 300;
 
-/** One link opens at a time. The others wait behind it until it is handled. */
-function useIncomingLinks() {
-  const [links, setLinks] = useState<readonly ParsedPromptLink[]>([]);
-  const [notice, setNotice] = useState<PromptLinkNotice | null>(null);
-  useEffect(() => {
-    const receive = () => {
-      const received = takePromptLinks();
-      if (received.length > 0) setLinks((current) => [...current, ...received]);
-      const nextNotice = takePromptLinkNotice();
-      if (nextNotice) setNotice(nextNotice);
-    };
-    window.addEventListener(PROMPT_LINK_EVENT, receive);
-    receive();
-    return () => window.removeEventListener(PROMPT_LINK_EVENT, receive);
-  }, []);
-  return {
-    incoming: links[0] ?? null,
-    finishIncoming: () => setLinks((current) => current.slice(1)),
-    notice,
-    setNotice,
-  };
-}
-
 interface ResolvedPromptLink {
   link: ParsedPromptLink;
   finalPrompt: string;
-  targetComposer: PluginComposerApi | null;
-  /** Whether the link fills that composer itself. Otherwise the popup opens on it. */
-  fillsComposer: boolean;
   matchedProjectId: string | null;
   matchedProjectName: string | null;
   providerId: string | undefined;
@@ -144,9 +119,17 @@ type ProjectMatch = { projectId: string | null; projectName: string | null; noti
 async function resolveProjectMatch(
   sdk: PluginBrowserBbSdk,
   repo: string | null,
+  signal: AbortSignal,
 ): Promise<ProjectMatch | null> {
   if (!repo) return { projectId: null, projectName: null, notice: null };
-  const list = () => sdk.projects.list({ signal: AbortSignal.timeout(WAIT_LIMIT_MS / 2) });
+  const list = () => {
+    signal.throwIfAborted();
+    const attempt = new AbortController();
+    const stop = () => attempt.abort();
+    const timer = setTimeout(stop, WAIT_LIMIT_MS / 2);
+    signal.addEventListener("abort", stop);
+    return sdk.projects.list({ signal: attempt.signal }).finally(() => clearTimeout(timer));
+  };
   const projects: readonly ProjectMatchCandidate[] | null =
     currentPlaces().projects ??
     (await list()
@@ -228,42 +211,49 @@ async function fillComposer(
   onReconciled(applied, error);
 }
 
-/** Opens the popup on the link. False when nothing takes it. */
+/** Opens the popup on the link, and says whether it did. */
 function openInPopup(
   { finalPrompt, matchedProjectId, providerId, model }: ResolvedPromptLink,
-  onReconciled: Reconciled,
-  onFailed: () => void,
-): boolean {
-  const promptLink: PromptLinkSeed = {
-    text: finalPrompt,
-    providerId,
-    model,
-    onApplied: onReconciled,
-    onFailed,
-  };
-  return !window.dispatchEvent(
-    new CustomEvent("t3-composer:new-thread", {
-      cancelable: true,
-      detail: { projectId: matchedProjectId, source: "command", promptLink },
-    }),
-  );
+  onApplied: Reconciled,
+  signal: AbortSignal,
+): Promise<boolean> {
+  return new Promise((resolve) => {
+    const onFailed = () => resolve(false);
+    setTimeout(onFailed, WAIT_LIMIT_MS);
+    const promptLink: PromptLinkSeed = {
+      text: finalPrompt,
+      providerId,
+      model,
+      signal,
+      onShown: () => resolve(true),
+      onFailed,
+      onApplied,
+    };
+    const isUnheard = window.dispatchEvent(
+      new CustomEvent("t3-composer:new-thread", {
+        cancelable: true,
+        detail: { projectId: matchedProjectId, source: "command", promptLink },
+      }),
+    );
+    if (isUnheard) onFailed();
+  });
 }
+
+type Answer = "cancel" | "replace" | "save";
 
 function ConfirmOverwriteDialog({
   pending,
-  onCancel,
-  onConfirm,
+  onAnswer,
 }: {
   pending: ResolvedPromptLink;
-  onCancel: () => void;
-  onConfirm: (stashCurrentFirst: boolean) => void;
+  onAnswer: (answer: Answer) => void;
 }) {
   const hiddenCount = pending.link.strippedCount;
   return (
     <Dialog
       open
       onOpenChange={(open) => {
-        if (!open) onCancel();
+        if (!open) onAnswer("cancel");
       }}
     >
       <DialogContent data-t3-prompt-link-confirm="" className="max-w-md gap-3 p-4">
@@ -315,7 +305,7 @@ function ConfirmOverwriteDialog({
             type="button"
             size="sm"
             variant="ghost"
-            onClick={onCancel}
+            onClick={() => onAnswer("cancel")}
             className="max-md:min-h-11 pointer-coarse:min-h-11"
           >
             Cancel
@@ -325,7 +315,7 @@ function ConfirmOverwriteDialog({
             size="sm"
             variant="secondary"
             data-t3-prompt-link-stash-replace=""
-            onClick={() => onConfirm(true)}
+            onClick={() => onAnswer("save")}
             className="max-md:min-h-11 pointer-coarse:min-h-11"
           >
             Save template &amp; replace
@@ -335,7 +325,7 @@ function ConfirmOverwriteDialog({
             size="sm"
             variant="default"
             data-t3-prompt-link-replace=""
-            onClick={() => onConfirm(false)}
+            onClick={() => onAnswer("replace")}
             className="max-md:min-h-11 pointer-coarse:min-h-11"
           >
             Replace draft
@@ -368,12 +358,11 @@ function PromptLinkBanner({
         variant={variant}
         data-t3-prompt-link-banner=""
         data-variant={variant}
-        className="pointer-events-auto shadow-lg"
+        // On a touch screen a lone title is lower than the button beside it.
+        className="pointer-events-auto content-center shadow-lg max-md:min-h-14 pointer-coarse:min-h-14"
       >
         {icon}
-        <AlertTitle className="truncate pr-8 text-xs" title={title}>
-          {title}
-        </AlertTitle>
+        <AlertTitle className="text-xs">{title}</AlertTitle>
         {children}
         <AlertAction className="top-1.5 right-1.5">
           <Button
@@ -402,11 +391,12 @@ interface Surroundings {
   composers: readonly PluginComposerApi[];
   activeComposer: PluginComposerApi | null;
   providersState: PluginProvidersState;
+  mutate: ReturnType<typeof useTemplateChange>["mutate"];
 }
 
 interface Target {
   composer: PluginComposerApi | null;
-  /** Whether the link fills that composer itself, so it cannot open without one. */
+  /** Whether the link fills that composer itself. Otherwise the popup opens on it. */
   fills: boolean;
   /** Why the link cannot open while that composer is missing. */
   error?: string;
@@ -434,7 +424,8 @@ async function findTarget(
       () => (isRootComposeVisible() ? find(isNewThreadComposer) : null),
       signal,
     );
-    if (composer || isCompact) {
+    // The popup does not open over that page.
+    if (composer || isCompact || isRootComposeVisible()) {
       return { composer, fills: true, error: "Could not open the new thread page" };
     }
   }
@@ -442,27 +433,22 @@ async function findTarget(
   return { composer: find(isNewThreadComposer), fills: false };
 }
 
-/** Everything the link needs, or why it cannot open. Waits for what is still loading. */
+/** Everything the link asks for, or null when the projects could not be read. */
 async function resolveLink(
   link: ParsedPromptLink,
   now: () => Surroundings,
   signal: AbortSignal,
-): Promise<ResolvedPromptLink | FailedPromptLink> {
-  const [projectMatch, target] = await Promise.all([
-    resolveProjectMatch(now().sdk, link.targetThreadId ? null : link.repo),
-    findTarget(link, now, signal),
+): Promise<ResolvedPromptLink | null> {
+  const [projectMatch] = await Promise.all([
+    resolveProjectMatch(now().sdk, link.targetThreadId ? null : link.repo, signal),
     link.provider && waitFor(() => now().providersState.status !== "loading", signal),
   ]);
-  if (!projectMatch) return { link, title: "Could not load projects" };
-  if (target.fills && !target.composer) return { link, title: target.error! };
-
+  if (!projectMatch) return null;
   const provider = resolveProviderSelection(now().providersState, link.provider, link.model);
   const noun = link.strippedCount === 1 ? "character" : "characters";
   return {
     link,
     finalPrompt: formatPromptWithPr(link.prompt, link.pr),
-    targetComposer: target.composer,
-    fillsComposer: target.fills,
     matchedProjectId: projectMatch.projectId,
     matchedProjectName: projectMatch.projectName,
     providerId: provider.providerId,
@@ -494,94 +480,171 @@ function reconciledMessage(
   return error;
 }
 
-/** Puts the link where it goes, and calls `fail` when it could not. */
-async function applyLink(
-  resolved: ResolvedPromptLink,
-  setNotice: (notice: PromptLinkNotice) => void,
-  fail: (title: string) => void,
-): Promise<void> {
-  const { link, targetComposer, warnings, notices } = resolved;
-  const initialBanner = buildSafetyMessages(link, warnings, notices);
-  if (initialBanner) setNotice(initialBanner);
-  const onReconciled: Reconciled = (applied, error) => {
-    const message = reconciledMessage(resolved, applied, error);
-    const merged = message && buildSafetyMessages(link, warnings, [...notices, message]);
-    if (merged) setNotice(merged);
-  };
-  if (targetComposer && resolved.fillsComposer) {
-    await fillComposer(targetComposer, resolved, onReconciled);
-    return;
-  }
-  const onFailed = () => fail("Could not open the new thread window");
-  if (!openInPopup(resolved, onReconciled, onFailed)) onFailed();
+interface LinkContext {
+  now: () => Surroundings;
+  /** Aborted when the link is cancelled. */
+  signal: AbortSignal;
+  /** Asks whether the link may replace the draft that is there. */
+  ask: (resolved: ResolvedPromptLink) => Promise<Answer>;
+  setNotice: (notice: PromptLinkNotice) => void;
 }
 
-export default function PromptLinkDialog() {
-  const { incoming, finishIncoming, notice, setNotice } = useIncomingLinks();
-  const scopeProps = usePortalScopeProps();
+/** A draft the person let a link replace, and whether it still has to be saved. */
+interface GivenDraft {
+  key: string;
+  draft: ComposerDraftSnapshot;
+  mustSave: boolean;
+}
+
+/**
+ * Where the link goes, once no draft is in its way, or why it ends here: null when it was
+ * cancelled. Looks again after each wait on the person or a save, so no draft goes unasked.
+ */
+async function findRoom(
+  resolved: ResolvedPromptLink,
+  context: LinkContext,
+  given?: GivenDraft,
+): Promise<Target | string | null> {
+  const { now, signal, ask } = context;
+  const target = await findTarget(resolved.link, now, signal);
+  const { composer, fills, error } = target;
+  if (signal.aborted) return null;
+  if (fills && !composer) return error!;
+  if (!composer || isDraftEmpty(composer.draft)) return target;
+
+  const { key, draft } = composer;
+  if (given?.key !== key || !areDraftsEqual(given.draft, draft)) {
+    const answer = await ask(resolved);
+    if (answer === "cancel") return null;
+    return findRoom(resolved, context, { key, draft, mustSave: answer === "save" });
+  }
+  if (!given.mustSave) return target;
+  if (!(await stashComposerDraft({ composer, mutate: now().mutate }))) {
+    return "Could not save your draft as a template";
+  }
+  return findRoom(resolved, context, { ...given, mustSave: false });
+}
+
+/** Takes one link from its reads to a composer, and says why it could not. */
+async function openLink(link: ParsedPromptLink, context: LinkContext): Promise<string | null> {
+  const { now, signal, setNotice } = context;
+  const resolved = await resolveLink(link, now, signal);
+  if (!resolved) return "Could not load projects";
+  const target = await findRoom(resolved, context);
+  if (target === null || typeof target === "string") return target;
+
+  const { warnings, notices } = resolved;
+  const showNotice = (more: readonly string[]) => {
+    const notice = buildSafetyMessages(link, warnings, [...notices, ...more]);
+    if (notice) setNotice(notice);
+  };
+  showNotice([]);
+  const onReconciled: Reconciled = (applied, refusal) => {
+    const message = reconciledMessage(resolved, applied, refusal);
+    if (message) showNotice([message]);
+  };
+  if (target.composer && target.fills) {
+    await fillComposer(target.composer, resolved, onReconciled);
+    return null;
+  }
+  const isOpen = await openInPopup(resolved, onReconciled, signal);
+  return isOpen ? null : "Could not open the new thread window";
+}
+
+/** Opens one link, and holds what that needs from BB only until it has ended. */
+function LinkOpener({
+  link,
+  setIsWaiting,
+  setNotice,
+  onEnd,
+}: {
+  link: ParsedPromptLink;
+  setIsWaiting: (isWaiting: boolean) => void;
+  setNotice: (notice: PromptLinkNotice) => void;
+  onEnd: (error: string | null) => void;
+}) {
   const sdk = useSdk();
   const navigate = useBbNavigate();
   const activeComposer = useActiveComposer();
   const composers = useComposers();
   const providersState = useProviders();
+  const { mutate } = useTemplateChange();
   const surroundings = useRef<Surroundings>(null);
   useLayoutEffect(() => {
-    surroundings.current = { sdk, navigate, composers, activeComposer, providersState };
+    surroundings.current = { sdk, navigate, composers, activeComposer, providersState, mutate };
   });
-
-  const [pendingConfirm, setPendingConfirm] = useState<ResolvedPromptLink | null>(null);
-  const [isWaiting, setIsWaiting] = useState(false);
-  const [failed, setFailed] = useState<readonly FailedPromptLink[]>([]);
-  const fail = (link: ParsedPromptLink, title: string) =>
-    setFailed((current) => [...current, { link, title }]);
-
-  const arrive = useEffectEvent((result: ResolvedPromptLink | FailedPromptLink) => {
-    setIsWaiting(false);
-    if (!("finalPrompt" in result)) {
-      fail(result.link, result.title);
-    } else if (result.targetComposer && !isDraftEmpty(result.targetComposer.draft)) {
-      setPendingConfirm(result);
-      return;
-    } else {
-      void applyLink(result, setNotice, (title) => fail(result.link, title));
-    }
-    finishIncoming();
-  });
+  const [question, setQuestion] = useState<{
+    resolved: ResolvedPromptLink;
+    answer: (answer: Answer) => void;
+  } | null>(null);
+  const end = useEffectEvent(onEnd);
 
   useEffect(() => {
-    if (!incoming) return;
     const controller = new AbortController();
-    const timer = window.setTimeout(() => setIsWaiting(true), WAIT_NOTICE_DELAY_MS);
-    void resolveLink(incoming, () => surroundings.current!, controller.signal).then((result) => {
-      if (controller.signal.aborted) return;
+    const { signal } = controller;
+    const waitSoon = () => window.setTimeout(() => setIsWaiting(true), WAIT_NOTICE_DELAY_MS);
+    let timer = waitSoon();
+    const ask = async (resolved: ResolvedPromptLink) => {
       window.clearTimeout(timer);
-      return arrive(result);
-    });
+      setIsWaiting(false);
+      const answer = await new Promise<Answer>((resolve) =>
+        setQuestion({ resolved, answer: resolve }),
+      );
+      setQuestion(null);
+      timer = waitSoon();
+      return answer;
+    };
+    void openLink(link, { now: () => surroundings.current!, signal, ask, setNotice }).then(
+      (error) => signal.aborted || end(error),
+    );
     return () => {
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [incoming]);
+  }, [link, setIsWaiting, setNotice]);
+
+  return (
+    question && <ConfirmOverwriteDialog pending={question.resolved} onAnswer={question.answer} />
+  );
+}
+
+export default function PromptLinkDialog() {
+  // One link opens at a time, on its own turn. The others wait behind it until it has ended.
+  const [{ turn, links }, setQueue] = useState<{
+    turn: number;
+    links: readonly ParsedPromptLink[];
+  }>({ turn: 0, links: [] });
+  const [notice, setNotice] = useState<PromptLinkNotice | null>(null);
+  const [isWaiting, setIsWaiting] = useState(false);
+  const [failed, setFailed] = useState<readonly FailedPromptLink[]>([]);
+  const scopeProps = usePortalScopeProps();
+  const incoming = links[0];
+
+  useEffect(() => {
+    const receive = () => {
+      const received = takePromptLinks();
+      if (received.length > 0) {
+        setQueue((queue) => ({ ...queue, links: [...queue.links, ...received] }));
+      }
+      const nextNotice = takePromptLinkNotice();
+      if (nextNotice) setNotice(nextNotice);
+    };
+    window.addEventListener(PROMPT_LINK_EVENT, receive);
+    receive();
+    return () => window.removeEventListener(PROMPT_LINK_EVENT, receive);
+  }, []);
 
   useEffect(() => {
     if (!notice?.autoDismissMs) return;
     const timer = window.setTimeout(() => setNotice(null), notice.autoDismissMs);
     return () => window.clearTimeout(timer);
-  }, [notice, setNotice]);
+  }, [notice]);
 
-  const { mutate } = useTemplateChange();
-  const confirmAndApply = async (resolved: ResolvedPromptLink, stashCurrentFirst: boolean) => {
-    const { link, targetComposer: composer } = resolved;
-    setPendingConfirm(null);
-    finishIncoming();
-    const mustStash = stashCurrentFirst && composer && !isDraftEmpty(composer.draft);
-    if (mustStash && !(await stashComposerDraft({ composer, mutate }))) {
-      fail(link, "Could not save your draft as a template");
-      return;
-    }
-    await applyLink(resolved, setNotice, (title) => fail(link, title));
+  const endTurn = (error: string | null) => {
+    setIsWaiting(false);
+    if (error && incoming) setFailed((current) => [...current, { link: incoming, title: error }]);
+    setQueue((queue) => ({ turn: queue.turn + 1, links: queue.links.slice(1) }));
   };
-
   const failure = failed[0];
   const forgetFailure = () => setFailed((current) => current.slice(1));
   const retry = ({ link }: FailedPromptLink) => {
@@ -592,78 +655,79 @@ export default function PromptLinkDialog() {
 
   return (
     <>
-      {pendingConfirm ? (
-        <ConfirmOverwriteDialog
-          pending={pendingConfirm}
-          onCancel={() => {
-            setPendingConfirm(null);
-            finishIncoming();
-          }}
-          onConfirm={(stashCurrentFirst) => void confirmAndApply(pendingConfirm, stashCurrentFirst)}
+      {incoming ? (
+        <LinkOpener
+          key={turn}
+          link={incoming}
+          setIsWaiting={setIsWaiting}
+          setNotice={setNotice}
+          onEnd={endTurn}
         />
       ) : null}
-      {createPortal(
-        <div
-          {...scopeProps}
-          className="pointer-events-none fixed left-1/2 top-[max(1rem,env(safe-area-inset-top))] z-50 flex w-[min(32rem,calc(100%-2rem))] -translate-x-1/2 flex-col gap-2"
-        >
-          {notice ? (
-            <PromptLinkBanner
-              variant={notice.variant}
-              icon={<Icon name={NOTICE_ICONS[notice.variant]} className="size-4" aria-hidden />}
-              title={notice.title}
-              dismissLabel="Dismiss notice"
-              onDismiss={() => setNotice(null)}
-            >
-              {notice.messages.length > 0 ? (
-                <AlertDescription className="text-xs">{notice.messages.join(" ")}</AlertDescription>
-              ) : null}
-            </PromptLinkBanner>
-          ) : null}
-          {incoming && isWaiting ? (
-            <PromptLinkBanner
-              variant="default"
-              icon={<Spinner className="size-4" />}
-              title="Opening prompt link"
-              dismissLabel="Cancel prompt link"
-              onDismiss={() => {
-                setIsWaiting(false);
-                finishIncoming();
-              }}
-            >
-              <AlertDescription className="flex min-w-0 flex-col gap-2 text-xs">
-                <span className="truncate">{incoming.prompt}</span>
-                <Skeleton className="h-3 w-32" />
-              </AlertDescription>
-            </PromptLinkBanner>
-          ) : null}
-          {failure ? (
-            <PromptLinkBanner
-              variant="warning"
-              icon={<Icon name="AlertTriangle" className="size-4" aria-hidden />}
-              title={failure.title}
-              dismissLabel="Dismiss prompt link"
-              onDismiss={forgetFailure}
-            >
-              <AlertDescription className="flex flex-col items-start gap-2 text-xs">
-                <span className="max-h-32 w-full select-text overflow-y-auto whitespace-pre-wrap break-words [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-                  {failure.link.prompt}
-                </span>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="secondary"
-                  onClick={() => retry(failure)}
-                  className="max-md:min-h-11 pointer-coarse:min-h-11"
-                >
-                  Retry
-                </Button>
-              </AlertDescription>
-            </PromptLinkBanner>
-          ) : null}
-        </div>,
-        document.body,
-      )}
+      {(notice || (incoming && isWaiting) || failure) &&
+        createPortal(
+          <div
+            {...scopeProps}
+            className="pointer-events-none fixed left-1/2 top-[max(1rem,env(safe-area-inset-top))] z-50 flex w-[min(32rem,calc(100%-2rem))] -translate-x-1/2 flex-col gap-2"
+          >
+            {notice ? (
+              <PromptLinkBanner
+                variant={notice.variant}
+                icon={<Icon name={NOTICE_ICONS[notice.variant]} className="size-4" aria-hidden />}
+                title={notice.title}
+                dismissLabel="Dismiss notice"
+                onDismiss={() => setNotice(null)}
+              >
+                {notice.messages.length > 0 ? (
+                  <AlertDescription className="text-xs">
+                    {notice.messages.join(" ")}
+                  </AlertDescription>
+                ) : null}
+              </PromptLinkBanner>
+            ) : null}
+            {incoming && isWaiting ? (
+              <PromptLinkBanner
+                variant="default"
+                icon={<Spinner className="size-4" />}
+                title="Opening prompt link"
+                dismissLabel="Cancel prompt link"
+                onDismiss={() => endTurn(null)}
+              >
+                <AlertDescription className="flex min-w-0 flex-col gap-2 text-xs">
+                  <span title={incoming.prompt} className="truncate">
+                    {incoming.prompt}
+                  </span>
+                  <Skeleton className="h-3 w-32" />
+                </AlertDescription>
+              </PromptLinkBanner>
+            ) : null}
+            {failure ? (
+              <PromptLinkBanner
+                variant="warning"
+                icon={<Icon name="AlertTriangle" className="size-4" aria-hidden />}
+                title={failure.title}
+                dismissLabel="Dismiss prompt link"
+                onDismiss={forgetFailure}
+              >
+                <AlertDescription className="flex flex-col items-start gap-2 text-xs">
+                  <span className="max-h-32 w-full select-text overflow-y-auto whitespace-pre-wrap break-words [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+                    {failure.link.prompt}
+                  </span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => retry(failure)}
+                    className="max-md:min-h-11 pointer-coarse:min-h-11"
+                  >
+                    Retry
+                  </Button>
+                </AlertDescription>
+              </PromptLinkBanner>
+            ) : null}
+          </div>,
+          document.body,
+        )}
     </>
   );
 }

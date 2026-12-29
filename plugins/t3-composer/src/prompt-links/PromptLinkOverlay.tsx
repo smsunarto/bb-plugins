@@ -4,13 +4,14 @@ import { PROMPT_LINK_EVENT, hasPromptLinkNews, takePromptLinks } from "./events"
 
 type PromptLinks = typeof import("./PromptLinkDialog").default;
 
-async function loadPromptLinks(attemptsLeft = 2): Promise<PromptLinks> {
+async function loadPromptLinks(signal: AbortSignal, attemptsLeft = 2): Promise<PromptLinks> {
   try {
     return (await import("./PromptLinkDialog")).default;
   } catch (error) {
     if (attemptsLeft === 0) throw error;
     await new Promise((resolve) => setTimeout(resolve, 2_000));
-    return loadPromptLinks(attemptsLeft - 1);
+    signal.throwIfAborted();
+    return loadPromptLinks(signal, attemptsLeft - 1);
   }
 }
 
@@ -19,14 +20,17 @@ export function PromptLinkOverlay() {
   const [Links, setLinks] = useState<PromptLinks | null>(null);
 
   useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
     let isLoading = false;
     const load = () => {
       if (isLoading || !hasPromptLinkNews()) return;
       isLoading = true;
-      loadPromptLinks().then(
+      loadPromptLinks(signal).then(
         (loaded) => setLinks(() => loaded),
         () => {
           isLoading = false;
+          if (signal.aborted) return;
           for (const { prompt } of takePromptLinks()) {
             const message = `Could not open the prompt link: ${prompt}`;
             showErrorToast({ error: new Error(message), fallbackMessage: message });
@@ -36,7 +40,10 @@ export function PromptLinkOverlay() {
     };
     window.addEventListener(PROMPT_LINK_EVENT, load);
     load();
-    return () => window.removeEventListener(PROMPT_LINK_EVENT, load);
+    return () => {
+      controller.abort();
+      window.removeEventListener(PROMPT_LINK_EVENT, load);
+    };
   }, []);
 
   return Links && <Links />;

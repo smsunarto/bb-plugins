@@ -11,11 +11,16 @@ import type {
 } from "@get-bb/plugin-sdk/app";
 import { afterEach, describe, expect, it, vi, onTestFinished } from "vitest";
 import { mountUnanswered } from "@bb-plugins/testing/unanswered";
+import { renderWithPortals } from "../../test/portals";
 import { stubMatchMedia } from "../../test-setup";
 import { isDraftEmpty } from "../composer-draft";
 import { copyPromptLink } from "./copy";
 const saveTemplate = vi.hoisted(() => vi.fn(async () => 1));
-import { emitIncomingPromptLink, resetPromptLinkBuffersForTest } from "./events";
+import {
+  emitIncomingPromptLink,
+  resetPromptLinkBuffersForTest,
+  type PromptLinkSeed,
+} from "./events";
 import { mountPromptLinkListener } from "./listener";
 import { buildPromptLinkUrl, parsePromptLinkUrl } from "./url";
 
@@ -400,55 +405,68 @@ describe("Safe Prompt Links", () => {
   });
 });
 
+const PROJECT = {
+  id: "proj_bb",
+  name: "bb-plugins",
+  kind: "standard",
+  gitRemoteUrl: "https://github.com/smsunarto/bb-plugins.git",
+};
+const popups: CustomEvent[] = [];
+/** Whether the popup takes a link at once, or the test ends each opening itself. */
+let doesPopupOpen = true;
+const linkIn = (popup: CustomEvent) => popup.detail.promptLink as PromptLinkSeed;
+
+async function openLink(path: string, params: string) {
+  popups.length = 0;
+  doesPopupOpen = true;
+  const onPopup = (event: Event) => {
+    event.preventDefault();
+    popups.push(event as CustomEvent);
+    if (doesPopupOpen) linkIn(event as CustomEvent).onShown();
+  };
+  window.addEventListener("t3-composer:new-thread", onPopup);
+  onTestFinished(() => window.removeEventListener("t3-composer:new-thread", onPopup));
+  const app = await loadPluginApp(() => import("../../app"));
+  const overlay = app.appOverlays.find(({ id }) => id === "prompt-links")!;
+  emitIncomingPromptLink(
+    parsePromptLinkUrl(`${window.location.origin}${path}#bb-prompt?${params}`)!,
+  );
+  const mounted = renderSlot(overlay, {});
+  onTestFinished(() => mounted.unmount());
+}
+/** BB draws again with new composer and provider objects, as it does while it loads. */
+const change = (
+  composers: PluginComposerApi[] = composersRef.current,
+  status: "ready" | "loading" = "ready",
+) =>
+  act(async () => {
+    composersRef.current = [...composers];
+    providersStateRef.current = { ...providersStateRef.current, status };
+    composersRef.redraw();
+    await new Promise((resolve) => setTimeout(resolve, 80));
+  });
+function showComposePage() {
+  const page = document.createElement("div");
+  page.id = "root-compose-main-panel";
+  page.innerHTML = '<div data-promptbox><div contenteditable="true"></div></div>';
+  document.body.append(page);
+  onTestFinished(() => page.remove());
+}
+/** The next read of the projects, which ends when the test says so. */
+function heldProjects() {
+  let end!: (projects: (typeof PROJECT)[]) => void;
+  projectsList.mockImplementationOnce(() => new Promise((resolve) => (end = resolve)));
+  return () => act(async () => end([PROJECT]));
+}
+const queue = (url: string) =>
+  act(() => emitIncomingPromptLink(parsePromptLinkUrl(`https://bb.local${url}`)!));
+const pass = (ms: number) => {
+  const now = Date.now();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now + ms);
+  onTestFinished(() => clock.mockRestore());
+};
+
 describe("a prompt link opened before BB is ready", () => {
-  const PROJECT = {
-    id: "proj_bb",
-    name: "bb-plugins",
-    kind: "standard",
-    gitRemoteUrl: "https://github.com/smsunarto/bb-plugins.git",
-  };
-  const popups: CustomEvent[] = [];
-
-  async function openLink(path: string, params: string) {
-    popups.length = 0;
-    const onPopup = (event: Event) => {
-      event.preventDefault();
-      popups.push(event as CustomEvent);
-    };
-    window.addEventListener("t3-composer:new-thread", onPopup);
-    onTestFinished(() => window.removeEventListener("t3-composer:new-thread", onPopup));
-    const app = await loadPluginApp(() => import("../../app"));
-    const overlay = app.appOverlays.find(({ id }) => id === "prompt-links")!;
-    emitIncomingPromptLink(
-      parsePromptLinkUrl(`${window.location.origin}${path}#bb-prompt?${params}`)!,
-    );
-    const mounted = renderSlot(overlay, {});
-    onTestFinished(() => mounted.unmount());
-  }
-  /** BB draws again with new composer and provider objects, as it does while it loads. */
-  const change = (
-    composers: PluginComposerApi[] = composersRef.current,
-    status: "ready" | "loading" = "ready",
-  ) =>
-    act(async () => {
-      composersRef.current = [...composers];
-      providersStateRef.current = { ...providersStateRef.current, status };
-      composersRef.redraw();
-      await new Promise((resolve) => setTimeout(resolve, 80));
-    });
-  function showComposePage() {
-    const page = document.createElement("div");
-    page.id = "root-compose-main-panel";
-    page.innerHTML = '<div data-promptbox><div contenteditable="true"></div></div>';
-    document.body.append(page);
-    onTestFinished(() => page.remove());
-  }
-  const pass = (ms: number) => {
-    const now = Date.now();
-    const clock = vi.spyOn(Date, "now").mockReturnValue(now + ms);
-    onTestFinished(() => clock.mockRestore());
-  };
-
   it("shimmers with the link's text, and claims nothing", async () => {
     projectsList.mockImplementationOnce(() => new Promise(() => {}));
     emitIncomingPromptLink(
@@ -456,11 +474,10 @@ describe("a prompt link opened before BB is ready", () => {
     );
     const app = await loadPluginApp(() => import("../../app"));
     const overlay = app.appOverlays.find(({ id }) => id === "prompt-links")!;
-    await mountUnanswered(renderSlot, overlay, {});
-    const banner = await screen.findByText("Opening prompt link");
-    const box = banner.closest("[data-t3-prompt-link-banner]")!;
-    expect(box.querySelector(".animate-pulse")).not.toBeNull();
-    expect(box.textContent).toBe("Opening prompt linkFix it");
+    const until = "[data-t3-prompt-link-banner] .animate-pulse";
+    await mountUnanswered(renderWithPortals, overlay, {}, { until });
+    const banners = document.querySelectorAll("[data-t3-prompt-link-banner]");
+    expect([...banners].map((banner) => banner.textContent)).toEqual(["Opening prompt linkFix it"]);
   });
 
   it("opens once, whatever BB draws again while the projects load", async () => {
@@ -575,12 +592,133 @@ describe("a prompt link opened before BB is ready", () => {
 
   it("keeps the text when the new thread window cannot load", async () => {
     await openLink("/plugins/docs", "prompt=Fix+it");
+    doesPopupOpen = false;
     await waitFor(() => expect(popups).toHaveLength(1));
-    act(() => popups[0]!.detail.promptLink.onFailed());
-    screen.getByText("Could not open the new thread window");
+    act(() => linkIn(popups[0]!).onFailed());
+    await screen.findByText("Could not open the new thread window");
     screen.getByText("Fix it");
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(popups).toHaveLength(2));
+  });
+
+  it("fills the new thread page the person went to while the projects loaded", async () => {
+    const endProjects = heldProjects();
+    await openLink("/plugins/docs", "prompt=Fix+it&repo=smsunarto/bb-plugins");
+    await waitFor(() => expect(projectsList).toHaveBeenCalled());
+    showComposePage();
+    const page = makeComposer({ scopeKind: "new-thread" });
+    await change([page.composer]);
+    await endProjects();
+    await waitFor(() => expect(page.composer.draft.text).toBe("Fix it"));
+    expect(popups).toHaveLength(0);
+  });
+
+  it("says so when that page never gets a composer, instead of dropping the link", async () => {
+    showComposePage();
+    await openLink("/", "prompt=Fix+it");
+    await screen.findByText("Opening prompt link");
+    pass(9_000);
+    await screen.findByText("Could not open the new thread page");
+    screen.getByText("Fix it");
+    expect(popups).toHaveLength(0);
+  });
+
+  it("asks before it replaces a draft begun in the popup while the projects loaded", async () => {
+    const endProjects = heldProjects();
+    await openLink("/plugins/docs", "prompt=Fix+it&repo=smsunarto/bb-plugins");
+    await waitFor(() => expect(projectsList).toHaveBeenCalled());
+    const popup = makeComposer({ scopeKind: "new-thread", text: "My draft" });
+    await change([popup.composer]);
+    await endProjects();
+    await screen.findByText("Replace current draft?");
+    expect(popups).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", { name: "Replace draft" }));
+    await waitFor(() => expect(popups).toHaveLength(1));
+    expect(linkIn(popups[0]!).text).toBe("Fix it");
+  });
+
+  it("asks again when the draft changed while the question was open", async () => {
+    const target = makeComposer({ threadId: "thr_target", text: "My draft" });
+    composersRef.current = [target.composer];
+    await openLink("/threads/thr_target", "prompt=Fix+it");
+    await screen.findByText("Replace current draft?");
+    target.composer.replace({ text: "Another draft", mentions: [] });
+    fireEvent.click(screen.getByRole("button", { name: "Save template & replace" }));
+    await change();
+    screen.getByText("Replace current draft?");
+    expect(saveTemplate).not.toHaveBeenCalled();
+    expect(target.composer.draft.text).toBe("Another draft");
+    fireEvent.click(screen.getByRole("button", { name: "Save template & replace" }));
+    await waitFor(() => expect(target.composer.draft.text).toBe("Fix it"));
+    expect(saveTemplate).toHaveBeenCalledOnce();
+  });
+
+  it("starts the next link only once the draft of this one is saved", async () => {
+    let endSave!: (count: number) => void;
+    saveTemplate.mockImplementationOnce(() => new Promise((resolve) => (endSave = resolve)));
+    const target = makeComposer({ threadId: "thr_target", text: "My draft" });
+    composersRef.current = [target.composer];
+    await openLink("/threads/thr_target", "prompt=First");
+    await screen.findByText("Replace current draft?");
+    queue("/threads/thr_target#bb-prompt?prompt=Second");
+    fireEvent.click(screen.getByRole("button", { name: "Save template & replace" }));
+    await waitFor(() => expect(saveTemplate).toHaveBeenCalledOnce());
+    await change();
+    expect(screen.queryByText("Replace current draft?")).toBeNull();
+    expect(target.composer.draft.text).toBe("My draft");
+
+    await act(async () => endSave(1));
+    await waitFor(() => expect(target.composer.draft.text).toBe("First"));
+    await screen.findByText("Replace current draft?");
+    screen.getByText("Second");
+    expect(document.body.textContent).not.toContain("Could not save");
+  });
+
+  it("starts the next link only once the popup shows this one", async () => {
+    await openLink("/plugins/docs", "prompt=First");
+    doesPopupOpen = false;
+    await waitFor(() => expect(popups).toHaveLength(1));
+    queue("/plugins/docs#bb-prompt?prompt=Second");
+    await change();
+    expect(popups).toHaveLength(1);
+    const popup = makeComposer({ scopeKind: "new-thread", text: "First" });
+    await change([popup.composer]);
+    act(() => linkIn(popups[0]!).onShown());
+    await screen.findByText("Replace current draft?");
+    screen.getByText("Second");
+  });
+
+  it("gives up on a popup that never comes, which then stays closed", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => void vi.useRealTimers());
+    await openLink("/plugins/docs", "prompt=Fix+it");
+    doesPopupOpen = false;
+    for (let turn = 0; turn < 20 && popups.length === 0; turn++) await act(async () => {});
+    const { signal } = linkIn(popups[0]!);
+    expect(signal.aborted).toBe(false);
+    await act(async () => void vi.advanceTimersByTime(9_000));
+    vi.useRealTimers();
+    await screen.findByText("Could not open the new thread window");
+    expect(signal.aborted).toBe(true);
+  });
+
+  it("stops reading the projects when it is cancelled, and leaves nothing behind", async () => {
+    let signal!: AbortSignal;
+    projectsList.mockImplementationOnce(((options: { signal: AbortSignal }) => {
+      signal = options.signal;
+      return new Promise((_resolve, reject) =>
+        signal.addEventListener("abort", () => reject(new Error("aborted"))),
+      );
+    }) as never);
+    const children = document.body.childElementCount;
+    await openLink("/plugins/docs", "prompt=Fix+it&repo=smsunarto/bb-plugins");
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel prompt link" }));
+    expect(signal.aborted).toBe(true);
+    await change();
+    expect(projectsList).toHaveBeenCalledOnce();
+    expect(popups).toHaveLength(0);
+    // Only the slot itself: no portal waits there for the next banner.
+    expect(document.body.childElementCount).toBe(children + 1);
   });
 });
 

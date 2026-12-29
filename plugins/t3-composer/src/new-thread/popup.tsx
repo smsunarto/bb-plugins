@@ -63,22 +63,28 @@ export default function PopupHost({
   const { draft, promptLink } = request;
   useEffect(() => {
     if (!promptLink || appliedPromptLinkRef.current === promptLink) return;
-    const handle = composer.current;
-    if (!handle) return;
-    appliedPromptLinkRef.current = promptLink;
-    if (typeof handle.replace === "function" && handle.draft?.text !== promptLink.text) {
-      handle.replace({ text: promptLink.text, mentions: [] });
+    // bb may mount the composer after its popup.
+    const timer = window.setInterval(apply, 50);
+    function apply() {
+      const handle = composer.current;
+      if (!promptLink || !handle || promptLink.signal.aborted) return;
+      window.clearInterval(timer);
+      appliedPromptLinkRef.current = promptLink;
+      if (handle.draft.text !== promptLink.text) {
+        handle.replace({ text: promptLink.text, mentions: [] });
+      }
+      promptLink.onShown();
+      const requested: ComposerSelection = {};
+      if (request.projectId) requested.projectId = request.projectId;
+      if (promptLink.providerId) requested.providerId = promptLink.providerId;
+      if (promptLink.model) requested.model = promptLink.model;
+      if (Object.keys(requested).length === 0) return;
+      void applySelection(handle, requested).then(({ applied, error }) =>
+        promptLink.onApplied?.(applied, error),
+      );
     }
-    const requested: ComposerSelection = {};
-    if (request.projectId) requested.projectId = request.projectId;
-    if (promptLink.providerId) requested.providerId = promptLink.providerId;
-    if (promptLink.model) requested.model = promptLink.model;
-    if (Object.keys(requested).length > 0 && typeof handle.setSelection === "function") {
-      void applySelection(handle, requested).then(({ applied, error }) => {
-        promptLink.onApplied?.(applied, error);
-        return undefined;
-      });
-    }
+    apply();
+    return () => window.clearInterval(timer);
   }, [request, promptLink, composer]);
   // A link that names a model and a resumed draft open on their own selection.
   const own: ComposerSelection | null = promptLink
