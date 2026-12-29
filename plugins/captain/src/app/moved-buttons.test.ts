@@ -502,7 +502,8 @@ test.each(Object.entries(LONG))(
     const ship = page.locator("[data-captain-ship-answers] button").first();
     /** Presses Ship after it stood still for a while, and what the press took along. */
     const press = async () => {
-      await ship.scrollIntoViewIfNeeded();
+      // As far as the user has to scroll for it, and no further.
+      await ship.evaluate((button) => button.scrollIntoView({ block: "nearest" }));
       await sized(page);
       await pass(page, 700);
       const at = await middleOf(ship);
