@@ -126,7 +126,8 @@ export function useShipPress(
     const node = says.current;
     if (step || !pressed.current || !node) return;
     pressed.current = false;
-    if (isInFront(node)) return;
+    // Nor from under the user, who is typing what should change.
+    if (isInFront(node) || document.activeElement?.matches("textarea")) return;
     node.scrollIntoView({ block: "center" });
     shows();
   }, [step]);

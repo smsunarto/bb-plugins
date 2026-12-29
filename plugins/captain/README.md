@@ -128,7 +128,7 @@ An answered row has no button: it waits for nothing. An answer the server refuse
 
 - **Every Ship asks the server** (`shipReady`), from the row, the opened question and the Overview. It reads the change again from GitHub and records Ship when the change passes. Otherwise the question stays open with the reason.
 - **Ship again ships past a reason you have read.** A press takes along the reason that showed for at least half a second and is in view (`seen`). The server ships if that is still exactly what speaks against the change, be it its checks, its review or a blocker. Any other reason comes back, and is brought into view for you to read. A change with a new commit, or a pull request merged or closed, never ships.
-- **While the server looks,** a change known to pass reads **Sending…** at once, as after any answer. On any other, Ship says **Checking…** in the same place and size and takes no second press, and the other answers still count: a Don’t ship, Dismiss or Remind me later pressed meanwhile wins.
+- **While the server looks,** a change known to pass reads **Sending…** at once, as after any answer. On any other, Ship says **Checking…** in the same place and size and takes no second press, and the other answers still count: Request changes sent with its words, Dismiss or Remind me later wins over it. A Ship that is refused leaves an open Request changes box and its words alone, and does not scroll away from it.
 - **Whenever Ship did not ship, the question says why:** the server’s answer, or a review read after it. A press that did not reach the server says so until the next one. An answer that was recorded but did not reach the Captain says so too, also when it was the last question.
 - **A change is ready** when its live review is in, its review passed, its checks passed on the reviewed commit, and nothing blocks its task. A draft pull request counts; so does a direct ship with no CI. With two or more changes ready, **Ship N ready** ships them all.
 - **Any other change** says why to look first ("2 checks failed", "Checks running", "Blocker").
@@ -169,6 +169,8 @@ Split the store change out
 ```
 
 Approve and Hold arrive as the ordinary one-line answer. An older decision ask whose text starts `Approve the plan` or `Review the plan` still shows its detail as a plan, with its own options, and its row has Approve when that is the first of them.
+
+An opened ship question has **Ship** and **Request changes**, which opens the same box and arrives the same way, also on questions opened before it had the button. It is stored as the answer `Request changes` with its feedback, never counts as Ship, and is refused without feedback. The Captain sends the words to Implement, has the new head reviewed and opens a new ship question. To put the question away without an answer, use Dismiss or Remind me later. Cancel keeps what was typed for the next time the box opens. Ship asks are still stored with the options Ship and Hold, so `ask show` lists those, and Hold is still taken from a terminal: it keeps the change open.
 
 When a crew thread waits in bb's plan mode, its row shows that plan inline (from the interaction's `subject.plan`) with **Review in thread**, which opens the thread's own plan form. The user answers there; Captain never answers it.
 
@@ -214,7 +216,7 @@ Run `bb captain --help` for every option. Every command takes `--json`.
 
 ## A final review round
 
-A final round starts no new fix round without the user: a new head, another base ref, a rewritten base or a conflict needs a decision they answered `Fix & check`, passed as `bb captain round rescope <task> --after-ask <id> --reason "<why>"`. The answer lasts until something else is saved on the round. Settling a Review report by its token keeps it, when that report was on the task before the question was opened. A finding, a disposition of a finding, a changed reason, check evidence, another Review or a new round needs a fresh answer, and so does settling a report that landed after the question: the user was not asked about it.
+A final round starts no new fix round without the user: a new head, another base ref, a rewritten base or a conflict needs a decision they answered `Fix & check`, passed as `bb captain round rescope <task> --after-ask <id> --reason "<why>"`. **Request changes** on the task's ship question is such a decision too, for the head it asked about, so the user is not asked a second time. Either answer opens one round. It lasts until something else is saved on the round. Settling a Review report by its token keeps it, when that report was on the task before the question was opened. A finding, a disposition of a finding, a changed reason, check evidence, another Review or a new round needs a fresh answer, and so does settling a report that landed after the question: the user was not asked about it.
 
 - **When only the base moved:** `bb captain round rescope <task> --reason "<why>"` is enough. Captain checks that the head and base ref are the same, that the base only gained commits, and that the head merges into it without conflicts. It refuses when it cannot find out, when Review found a serious regression in the round, and while Review is in the middle of the round. A Review that has reported, stalled or answered `Blocked:` does not hold it back.
 - **How it checks:** with `git merge-tree` (Git 2.38 or later), in a temporary repository that fetches commits and trees, and file contents only where the merge needs them, signed in through `gh`. For a `Remote: none` task it borrows the objects of the checkout on the server host. The machine's git config, merge drivers and `GIT_*` variables are left out, so none of them can hide a conflict. A timeout ends git and deletes the repository, and the next check deletes what a killed server left. GitHub's own `mergeable` is not used, because it can describe an older base.
@@ -242,7 +244,7 @@ In Needs you, a click meant for something else is dropped on every button that a
 - **One made within half a second of a change** in what the row says of the item, or of a refused answer. Ship needs none of this: the server knows what you had read.
 - **One on Ship N ready within half a second of its number changing**, by key too: it sends what the button said.
 
-On an opened ship question in the Overview, a change of the lines beside the answers also holds back Dismiss, which is under them. Any other key press counts, and so does any click on an update's Dismiss.
+On an opened ship question in the Overview, a change of the lines beside the answers also holds back Dismiss, which is under them. There, nothing in an open question takes a click for half a second after its answer box closes. The answers in a plan's tab wait as long after its box opens or closes. Any other key press counts, and so does any click on an update's Dismiss.
 
 Where a plan's tab stays open after a Dismiss, it reads "Dismissed". A plan closed from another device reads "No longer waiting", since the tab cannot tell how.
 

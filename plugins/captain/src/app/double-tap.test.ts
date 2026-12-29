@@ -279,7 +279,7 @@ describe.each([
       const names = [
         ...(height === low && width < 512 ? [/^Ship BBP-1$/u] : []),
         ...(height === low ? [/^Dismiss/u] : []),
-        ...(height === answers ? [/^(?:Don’t ship|Redis)/u] : []),
+        ...(height === answers ? [/^(?:Request changes|Redis)/u] : []),
       ];
       for (const name of names) expect(under).toContainEqual(expect.stringMatching(name));
       await page.context().close();

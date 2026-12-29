@@ -254,6 +254,30 @@ test(
 );
 
 test(
+  "Request changes of an open change, which opens its box only once it stands still",
+  everywhere(async (page, size) => {
+    await mount(page, {}, "Ship BBP-1");
+    await toggle(page, "ask:a1");
+    const changes = page.locator('button:has-text("Request changes")');
+    await changes.waitFor();
+    await pass(page, 1000);
+    const from = await middleOf(changes);
+    await composer(60)(page);
+    const at = await middleOf(changes);
+    expect(at, size).not.toEqual(from);
+    expect(await under(page, at), size).toBe("Request changes");
+    const boxes = page.locator("[data-captain-item] textarea");
+    await page.mouse.click(at.x, at.y);
+    await pass(page, SETTLE_MS);
+    expect(await boxes.count(), `at once, ${size}`).toBe(0);
+    await page.mouse.click(at.x, at.y);
+    await pass(page, 20);
+    expect(await boxes.count(), `later, ${size}`).toBe(1);
+    expect(await sent(page), size).toEqual([]);
+  }),
+);
+
+test(
   "Dismiss, on rows that moved",
   everywhere(
     async (page) => {
@@ -483,18 +507,18 @@ test.each(Object.entries(PLACES))(
 );
 
 /** A long question: its reason not to ship can be far from Ship. */
-const LONG: Record<string, { overview?: boolean; reread?: boolean; height: number }> = {
-  "the Overview": { overview: true, height: 500 },
+const LONG: Record<string, { tab?: "overview"; reread?: boolean; height: number }> = {
+  "the Overview": { tab: "overview", height: 500 },
   "the banner in a low window": { height: 445 },
   "the banner in a taller one": { height: 667 },
   "the banner, whose review is read again": { height: 1200, reread: true },
 };
 test.each(Object.entries(LONG))(
   "what the server found is brought into view, and the press after that ships: %s",
-  async (_, { overview = false, reread = false, height }) => {
+  async (_, { tab, reread = false, height }) => {
     const page = await pages.open(358, { viewport: { width: 390, height }, hasTouch: true });
-    await drawBanner(page, { overview, reread, refused: reread ? 8 : 30 });
-    if (overview) await page.addStyleTag({ content: "body{height:auto;display:block}" });
+    await drawBanner(page, { ...(tab && { tab }), reread, refused: reread ? 8 : 30 });
+    if (tab) await page.addStyleTag({ content: "body{height:auto;display:block}" });
     const row = page.locator("button[aria-expanded]", { hasText: "Change 3" });
     await until(page, () => document.body.textContent.includes("Change 3"), null, "the question");
     if ((await row.getAttribute("aria-expanded")) === "false")
@@ -1142,3 +1166,89 @@ test.each([1000, 150])(
     await page.context().close();
   },
 );
+
+/** A finger taps Cancel of an open question's box twice, at each of some places and paces. */
+async function tapCancelTwice(scene: Scene, from: string, open: (page: Page) => Promise<unknown>) {
+  const came: string[] = [];
+  await Promise.all(
+    [320, 390, 430].map(async (width) => {
+      const page = await pages.open(width - 32, {
+        viewport: { width, height: 844 },
+        hasTouch: true,
+        isMobile: true,
+      });
+      for (const across of [0.1, 0.5, 0.9])
+        for (const gap of [40, 150, 300, 480]) {
+          const what = `${width} px, at ${across}, ${gap} ms`;
+          await draw(page, scene, from);
+          await pass(page, 1000);
+          await open(page);
+          await pass(page, 1000);
+          await page.locator('button:has-text("Request changes")').tap();
+          await pass(page, 1000);
+          const cancel = page.locator('button:has-text("Cancel")');
+          await cancel.scrollIntoViewIfNeeded();
+          const box = (await cancel.boundingBox())!;
+          const at = { x: box.x + box.width * across, y: box.y + box.height / 2 };
+          expect(await under(page, at), what).toBe("Cancel");
+          await page.touchscreen.tap(at.x, at.y);
+          await pass(page, gap);
+          const there = await under(page, at);
+          came.push(`${width} ${there}`);
+          await page.touchscreen.tap(at.x, at.y);
+          await pass(page, SETTLE_MS);
+          expect(await sent(page), `${what}, on ${there}`).toEqual([]);
+          expect(await cancel.count(), what).toBe(0);
+          // The answer there still takes the next tap.
+          if (gap < 480 || !/^(?:Ship|Approve|Hold|Dismiss)/u.test(there)) continue;
+          await page.touchscreen.tap(at.x, at.y);
+          await pass(page, 20);
+          expect(await sent(page), `${what}, later`).toHaveLength(1);
+        }
+      await page.context().close();
+    }),
+  );
+  return came;
+}
+test.each([
+  ["", {}],
+  [" before its review is in", { unreviewed: true }],
+])(
+  "a double tap on Cancel of a change's box, where Ship comes back, ships nothing%s",
+  async (_, scene) => {
+    const came = await tapCancelTwice(scene, named("Ship BBP-1"), (page) => toggle(page, "ask:a1"));
+    for (const width of [320, 390, 430])
+      expect(came).toContainEqual(expect.stringMatching(new RegExp(`^${width} Ship`, "u")));
+  },
+  120_000,
+);
+test.each([
+  ["change", {}, "Change 1"],
+  ["change that has no review yet", { unreviewed: true }, "Change 1"],
+  ["plan", PLANS, "Approve plan 1"],
+] as const)(
+  "nor does one in the Overview answer or dismiss a %s",
+  async (_, scene, title) => {
+    const row = `button[aria-expanded]:has([title="${title}"])`;
+    const came = await tapCancelTwice({ ...scene, tab: "overview" }, row, async (page) => {
+      const closed = page.locator(`${row}[aria-expanded="false"]`);
+      if ((await closed.count()) > 0) await closed.tap();
+    });
+    // Dismiss, or an answer, was there to be tapped.
+    expect(came).toContainEqual(expect.stringMatching(/ (?:Ship|Approve|Hold|Dismiss)/u));
+  },
+  120_000,
+);
+test("one in a plan's tab on a phone sends nothing, and leaves the box closed", async () => {
+  const came = await tapCancelTwice({ ...PLANS, tab: "plan" }, "button", async (page) => {
+    // As tall as the panel, with its answers at the end.
+    await page.addStyleTag({ content: "body { padding: 0 !important }" });
+    await page.locator("[data-testid=captain-plan-tab]").evaluate((tab) => {
+      tab.style.height = "100vh";
+    });
+  });
+  // It would open again: this button, and neither Approve nor Hold, comes back under Cancel.
+  expect(new Set(came)).toEqual(
+    new Set([320, 390, 430].map((width) => `${width} Request changes`)),
+  );
+}, 120_000);

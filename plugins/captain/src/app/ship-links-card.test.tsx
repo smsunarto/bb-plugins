@@ -39,7 +39,7 @@ async function openShip(
   });
   await U.findId(slot, "captain-needs-you");
   if (U.openKey() === null) U.toggleRow("ask:a1");
-  await U.findBtn(slot, "Don’t ship");
+  await U.findBtn(slot, "Request changes");
   return slot;
 }
 
@@ -100,7 +100,7 @@ describe("an opened ship question's links", () => {
   test("a change nothing is known of has no links, and its answers stay", async () => {
     const slot = await openShip(null, { ask: { task: null } });
     expect(slot.queryAllByRole("link")).toEqual([]);
-    expect(U.answerNames()).toEqual(["Ship", "Don’t ship", "Remind me later"]);
+    expect(U.answerNames()).toEqual(["Ship", "Request changes", "Remind me later"]);
     U.hasText(U.byId(slot, "ship-error-reason"), "ship snapshot unavailable");
   });
 

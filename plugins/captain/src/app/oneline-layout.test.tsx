@@ -741,9 +741,9 @@ const SURFACES: Surface[] = [
     /Open preview/u,
     [],
   ),
-  bSurf("ship ask, its reason being typed", { asks: [ship] }, /Convex P0/u, [], async (s) => {
+  bSurf("ship ask, Request changes open", { asks: [ship] }, /Convex P0/u, [], async (s) => {
     await open(ship.key)(s);
-    fireEvent.click(await U.findBtn(s, "Don’t ship"), { shiftKey: true });
+    await U.clickFound(s, "Request changes");
     await s.findByRole("textbox");
     await U.findBtn(s, "View diff");
   }),
@@ -835,7 +835,7 @@ const SURFACES: Surface[] = [
   ),
   ovSurf("a ship ask open", { asks: [ship] }, [], async (s) => {
     fireEvent.click((await s.findAllByText(/Convex P0/u))[0]!);
-    await U.findBtn(s, "Don’t ship");
+    await U.findBtn(s, "Request changes");
     await U.findId(s, "ship-work-summary");
   }),
   ovSurf(
@@ -844,7 +844,7 @@ const SURFACES: Surface[] = [
     [LEGACY_OPTION],
     async (s) => {
       fireEvent.click((await s.findAllByText(/Convex P0/u))[0]!);
-      await U.findBtn(s, "Don’t ship");
+      await U.findBtn(s, "Request changes");
       await U.findId(s, "ship-work-summary");
     },
   ),
@@ -2638,7 +2638,7 @@ test.each([
   [1280, 900, 291],
   [1280, 900, 471],
 ] as [number, number, number, string?][])(
-  "Ship and Don’t ship share one row, unclipped, at %i × %i in a %ipx panel",
+  "Ship and Request changes share one row, unclipped, at %i × %i in a %ipx panel",
   async (width, height, panel, bodyStyle) => {
     const touch = width < 640;
     for (const [name] of SHIP_SURFACES) {
@@ -2684,13 +2684,17 @@ test.each([
           expect(
             buttons.map((b) => b.texts),
             name,
-          ).toEqual([["Ship"], ["Don’t ship"], ...third]);
+          ).toEqual([["Ship"], ["Request changes"], ...third]);
           const [ship, hold] = buttons;
           expect(ship!.top, name).toBe(hold!.top);
           expect(ship!.height, name).toBe(hold!.height);
           expect(ship!.right, name).toBeLessThan(hold!.left);
-          if (inBanner && box < 512) expect(ship!.width, name).toBeCloseTo(hold!.width, 1);
-          expect([ship!.clipped, hold!.clipped], name).toEqual([false, false]);
+          // Equal halves on a phone, as long as the longer label fits in one.
+          if (inBanner && box < 512 && box > 320)
+            expect(ship!.width, name).toBeCloseTo(hold!.width, 1);
+          // Where both words do not fit, the longer ends in an ellipsis, with its title whole.
+          const tight = width === 240 || (width === 320 && name.includes("third option"));
+          expect([ship!.clipped, hold!.clipped], name).toEqual([false, tight]);
           expect([spill, pageSpill], name).toEqual([0, 0]);
           for (const b of buttons) {
             expect(b, name).toMatchObject({
@@ -2875,7 +2879,7 @@ describe("a ship question holds its height while its review loads", () => {
 
 const SHIP_PLACES = ["row", "lone row", "opened question", "Overview"] as const;
 test.each(SHIP_PLACES)(
-  "Ship of the %s has one place and size: before its review, whatever that says, and while it is checked",
+  "Ship of the %s, and Request changes beside it, have one place and size: before the review, whatever that says, and while it is checked",
   async (where) => {
     const queue = { asks: where === "lone row" ? [ship] : [ship, decision] };
     const never = () => new Promise<never>(() => {});
@@ -2951,7 +2955,8 @@ test.each(SHIP_PLACES)(
         }
         await waitFor(() => shipOf());
         await then();
-        shipOf().dataset["measured"] = "";
+        for (const button of [shipOf(), ...(closed ? [] : [U.btn(s, "Request changes")])])
+          button.dataset["measured"] = "";
       });
       const live = "body { font-family: 'SF Pro Text', sans-serif !important }";
       const style = (await compileCss(body)) + CONTROLS_CSS + TOUCH_TYPE + live;
@@ -2964,26 +2969,35 @@ test.each(SHIP_PLACES)(
           ] as const
         ).map((size) =>
           inThread(body, style, size, (page) =>
-            page.locator("[data-measured]").evaluate((button) => {
-              const { left, right, top, bottom } = button.getBoundingClientRect();
-              // The banner grows upward from the message box, and the Overview down from its top.
-              const item = button.closest("[data-captain-item]")?.getBoundingClientRect();
-              return {
-                place: [
-                  left,
-                  right,
-                  ...(item ? [item.bottom - top, item.bottom - bottom] : [top, bottom]),
-                ].map(Math.round),
-                cut: [...button.querySelectorAll("span:not(.sr-only)")].some(
-                  (el) => el.scrollWidth > el.clientWidth + 1,
-                ),
-              };
-            }),
+            page.locator("[data-measured]").evaluateAll((buttons) =>
+              buttons.map((button) => {
+                const { left, right, top, bottom } = button.getBoundingClientRect();
+                // The banner grows upward from the message box, and the Overview down from its top.
+                const item = button.closest("[data-captain-item]")?.getBoundingClientRect();
+                return {
+                  place: [
+                    left,
+                    right,
+                    ...(item ? [item.bottom - top, item.bottom - bottom] : [top, bottom]),
+                  ].map(Math.round),
+                  cut: [...button.querySelectorAll("span:not(.sr-only)")].some(
+                    (el) => el.scrollWidth > el.clientWidth + 1,
+                  ),
+                };
+              }),
+            ),
           ),
         ),
       );
     }
+    // Request changes keeps its words on the narrowest phone, and Ship says "Check…" there.
+    if (where === "opened question") {
+      const narrow = (places["checking"] as { cut: boolean }[][])[1]![0]!;
+      expect(narrow.cut).toBe(true);
+      narrow.cut = false;
+    }
     for (const [state, at] of Object.entries(places)) expect(at, state).toEqual(places["loading"]);
+    expect(places["loading"]).toMatchObject(Array(3).fill(Array(closed ? 1 : 2).fill({})));
     expect(JSON.stringify(places)).not.toContain('"cut":true');
   },
   60_000,

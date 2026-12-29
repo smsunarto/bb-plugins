@@ -201,6 +201,27 @@ describe("shipReady", () => {
     expect(s.answerOf("a2")).toBeNull();
   });
 
+  test("Request changes, sent while Ship is being checked, wins with its words", async () => {
+    let read = () => {};
+    const reading = new Promise<void>((done) => (read = done));
+    let asked = false;
+    const s = await threeShips({
+      readChecks: async () => {
+        if (asked) await reading;
+        return checks("passed");
+      },
+    });
+    asked = true;
+    const pressed = s.ship("a1");
+    await s.rpc("resolveAsk", { askId: "a1", answer: "Request changes", feedback: "Rename it" });
+    read();
+    expect(await pressed).toEqual([stopped("a1", "Already answered")]);
+    expect(s.host.server.store.ask("a1")).toMatchObject({
+      answer: "Request changes",
+      feedback: "Rename it",
+    });
+  });
+
   test("says when it read a change, as the review it leaves for the page does", async () => {
     const s = await threeShips({ readChecks: async () => checks("failed") });
     const { results } = await s.rpc<{ results: ShipReadyResult[] }>("shipReady", {
@@ -214,16 +235,16 @@ describe("shipReady", () => {
     expect(results[0]!.at).toBe(review.readAt!);
   });
 
-  test("the same click sent twice answers once, and never overrides Don’t ship", async () => {
+  test("the same click sent twice answers once, and never overrides Request changes", async () => {
     const s = await threeShips();
-    await s.rpc("resolveAsk", { askId: "a2", answer: "Hold" });
+    await s.rpc("resolveAsk", { askId: "a2", answer: "Request changes", feedback: "Rename it" });
     expect(await s.ship("a1", "a1")).toEqual([answered("a1")]);
     expect(await s.ship("a1", "a2", "a9")).toEqual([
       answered("a1"),
       stopped("a2", "Already answered"),
       stopped("a9", "No longer waiting"),
     ]);
-    expect(s.answerOf("a2")).toBe("Hold");
+    expect(s.answerOf("a2")).toBe("Request changes");
   });
 
   test("only the user ships", async () => {

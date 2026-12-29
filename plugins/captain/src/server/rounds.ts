@@ -3,6 +3,7 @@ import { isDeepStrictEqual, promisify } from "node:util";
 import { readLocalBaseMove } from "./base-move.ts";
 import { errorMessage } from "./deadline.ts";
 import { repoPolicy } from "./repos.ts";
+import { answerIs, PLAN_CHANGES } from "../contract/ask-answer.ts";
 import { FULL_SHA_RE, SUPERSEDED_ANSWER } from "../contract/ship.ts";
 import { askTags, isAskOn } from "./asks.ts";
 import type { Ask } from "./store.ts";
@@ -98,7 +99,7 @@ export function checkTaskRepo(
   required = false,
 ) {
   const rules = repoRules(deps, captain, bbProjectId);
-  if (afterAsk) rescopeReason(deps, task, round, { reason: "", afterAsk });
+  if (afterAsk) rescopeReason(deps, task, round, { reason: "", afterAsk }, true);
   if (rules.lines === 0 && !required) return { repo: "", moved: false };
   return resolveTaskRepo({ ...rules, task, round, again, approved: !!afterAsk });
 }
@@ -410,8 +411,11 @@ type ResolvedScope = Awaited<ReturnType<typeof resolveScope>>;
 type Scope = ResolvedScope["scope"];
 const recheckCommand = (key: string) =>
   "bb captain tell " + key + " --role Review --message recheck";
-const freshApproval = (key: string) =>
+const freshDecision = (key: string) =>
   "bb captain ask --task " + key + " with a fresh Fix & check decision";
+const freshApproval = (key: string) =>
+  freshDecision(key) +
+  ", or --after-ask <id> of its ship ask answered Request changes at the round's head";
 const refuseReported = (key: string): never =>
   refuseWith(
     "Review already reported on this head and base",
@@ -492,11 +496,22 @@ function answerHolds(deps: Pick<Deps, "store">, round: Round, askedAt: number, a
 
 type Rescope = { baseline: string | undefined; reason: string; afterAsk: string | undefined };
 
+/**
+ * Whether the answer itself asks for another round: `Fix & check`, or Request changes with its
+ * words on the ship ask for the head this round reviewed.
+ */
+const asksForRound = (round: Round, ask: Ask) =>
+  ask.kind === "ship"
+    ? answerIs(ask.answer, PLAN_CHANGES) && ask.feedback !== null && ask.head === round.currentSha
+    : ask.kind === "decision" && ask.answer === "Fix & check";
+
 function rescopeReason(
   deps: Deps,
   task: TasksTask,
   round: Round | null,
   { reason, afterAsk }: { reason: string; afterAsk?: string | undefined },
+  /** To another repo, which only the decision that asks about it allows. */
+  moves = false,
 ) {
   if (afterAsk === undefined) return reason;
   if (!round?.finalRound) return fail("--after-ask requires a final round");
@@ -505,14 +520,14 @@ function rescopeReason(
     !ask ||
     ask.captainId !== round.captainId ||
     ask.issueId !== task.id ||
-    ask.kind !== "decision" ||
     ask.answeredBy !== "user" ||
     ask.dismissedAt !== null ||
-    ask.answer !== "Fix & check" ||
+    !asksForRound(round, ask) ||
+    (moves && ask.kind === "ship") ||
     ask.answeredAt === null ||
     !answerHolds(deps, round, ask.askedAt, ask.answeredAt)
   )
-    refuseWith("invalid final round approval", freshApproval(task.key));
+    refuseWith("invalid final round approval", (moves ? freshDecision : freshApproval)(task.key));
   return `After ${afterAsk}: ${reason}`;
 }
 

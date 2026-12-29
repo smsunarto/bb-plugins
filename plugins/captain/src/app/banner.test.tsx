@@ -935,7 +935,7 @@ test("changing the selected side-panel tab does not rerender CaptainGate or Bann
   expect(renderCounts).toEqual(before);
 });
 
-test("an opened ship ask ignores implicit Enter, answers Hold on Don’t ship, and accepts legacy Merge", async () => {
+test("an opened ship ask ignores implicit Enter, sends nothing on Request changes, and accepts legacy Merge", async () => {
   const { slot, inputsOf } = renderShipAsk(A.makeShipSummary());
   await openItem(slot);
   const card = U.byId(slot, "captain-needs-you");
@@ -947,10 +947,12 @@ test("an opened ship ask ignores implicit Enter, answers Hold on Don’t ship, a
   act(() => ship.focus());
   expect(fireEvent.keyDown(ship, { key: "Enter" })).toBe(false);
   expect(inputsOf("resolveAsk")).toEqual([]);
-  const hold = U.btn(slot, "Don’t ship");
-  expect(hold.title).toContain("keep open without shipping");
-  fireEvent.click(hold);
-  await expectResolve(inputsOf, { askId: "a1", answer: "Hold" });
+  const changes = U.btn(slot, "Request changes");
+  expect(changes.title).toBe("Request changes — say what should change");
+  fireEvent.click(changes);
+  slot.getByRole("textbox");
+  await U.settle();
+  expect(inputsOf("resolveAsk")).toEqual([]);
   cleanup();
 
   // Compatibility: a pre-rename ship ask with legacy option renders Ship and submits Ship.
@@ -1024,7 +1026,7 @@ test("Ship is primary when its review is unavailable, and beside a leading link"
   U.follows(U.btn(slot, /Open preview/u), ship.parentElement!);
   expect(U.buttonNames(ship.parentElement!)).toEqual([
     "ShipRecommended",
-    "Don’t ship",
+    "Request changes",
     "Remind me later",
   ]);
 });
@@ -1949,7 +1951,7 @@ describe("Other… drafts", () => {
     );
   });
 
-  test("Alt/Shift-click prefills Other… on decisions; on a ship ask Shift-click prefills Hold, never Ship", async () => {
+  test("Alt/Shift-click prefills Other… on decisions, and nothing on a ship ask", async () => {
     const { slot, inputsOf } = await renderCard();
     const sqlite = U.btn(slot, /SQLite/u);
     expect(U.attr(sqlite, "title")).toContain("Alt- or Shift-click");
@@ -1960,22 +1962,19 @@ describe("Other… drafts", () => {
     U.key(box, "Escape");
     fireEvent.click(U.btn(slot, /Redis/u), { shiftKey: true });
     expect(otherBox(slot).value).toBe("Redis ");
+    U.key(otherBox(slot), "Escape");
     expect(inputsOf("resolveAsk")).toEqual([]);
     cleanup();
 
     const ship = await renderCard([
-      { ...decision, askKind: "ship" as const, options: ["Ship", "Hold"] },
+      { ...decision, askKind: "ship" as const, options: ["Ship", "Hold", "Later"] },
     ]);
     await openItem(ship.slot);
-    expect(U.btn(ship.slot, /^Ship/u).title).not.toContain("Shift-click");
-    fireEvent.click(U.btn(ship.slot, "Don’t ship"), { shiftKey: true });
-    const shipBox = otherBox(ship.slot);
-    expect(shipBox.value).toBe("Hold ");
-    submitOther(shipBox, "Ship");
-    await ship.slot.findByText(/Ship only with the Ship button/u);
+    for (const name of [/^Ship/u, "Request changes", "Later"])
+      expect(U.btn(ship.slot, name).title).not.toContain("Shift-click");
+    fireEvent.click(U.btn(ship.slot, "Request changes"), { shiftKey: true });
+    expect((ship.slot.getByRole("textbox") as HTMLTextAreaElement).value).toBe("");
     expect(ship.inputsOf("resolveAsk")).toEqual([]);
-    submitOther(shipBox, "Hold until CI is green");
-    await expectResolve(ship.inputsOf, { askId: "a1", answer: "Hold until CI is green" });
   });
 });
 

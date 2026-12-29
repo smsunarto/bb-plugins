@@ -1132,7 +1132,7 @@ describe("the Ship gate: only the Captain or the user acts for a Captain", () =>
     const s = await crewHost();
     await s.as(verdictArgs);
     const resolveShip = ["ask", "resolve", "a1", "--answer", "Ship"];
-    await s.asFail(resolveShip, "only the user answers Ship or Hold");
+    await s.asFail(resolveShip, "only the user ships a change or asks for changes");
     await expect(
       s.host.callRpc("resolveAsk", { askId: "a1", answer: "Ship" }, PLUGIN_CALLER),
     ).rejects.toThrow("only the user answers an ask");

@@ -253,7 +253,7 @@ test.each(["banner", "Overview"] as const)(
       U.noBtns(slot, "View diff", "Retry checks");
       U.noText(root(), /check|stale|Recommended/iu);
       U.hasText(root(), "Review passed", "1 file", "+40");
-      U.btn(slot, "Don’t ship");
+      U.btn(slot, "Request changes");
       expect(U.queryId(slot, "ship-trouble")).toBeNull();
       // The places of the checks and View diff, still in the banner.
       expect(shimmers(root())).toBe(where === "banner" ? 0 : 2);
@@ -348,7 +348,7 @@ test("captain-12: Ship pressed early in the Overview has the server look first, 
   button().focus();
   replies[1]!.resolve({ results: [{ askId: "a1", state: "answered", reason: null, at: 5 }] });
   await slot.findByText("Sending…");
-  U.noBtns(slot, SHIP, "Don’t ship");
+  U.noBtns(slot, SHIP, "Request changes");
   U.focused(U.byId(slot, "captain-overview-answer"));
   expect(inputs("resolveAsk")).toEqual([]);
   expect(reviews.length).toBeGreaterThan(0);
@@ -403,7 +403,7 @@ test.each(
     const review = await U.findBtn(slot, "Review");
     U.hasText(U.byId(slot, "ship-trouble"), "Already merged");
     U.noBtns(slot, SHIP);
-    U.btn(slot, "Don’t ship");
+    U.btn(slot, "Request changes");
     reviews.at(-1)!.resolve({ ...answerOf(A.makeShipSummary({ pr: over })), readAt: 5 });
     await U.findId(slot, "ship-checks-badge");
     expect(U.btn(slot, "Review")).toBe(review);
@@ -495,7 +495,6 @@ describe.each(["banner", "Overview"] as const)("an opened question in the %s", (
 
   test("while the server looks, every other answer counts at once", async () => {
     for (const [name, method] of [
-      ["Don’t ship", "resolveAsk"],
       ["Dismiss", "dismiss"],
       ...(where === "Overview" ? [["Remind me later", "defer"]] : []),
     ] as const) {
@@ -556,7 +555,9 @@ test("another answer's failure waits in the Overview for its question to be open
   const { slot } = await openShip("Overview", A.makeShipSummary(), {
     resolveAsk: () => reply.promise,
   });
-  U.clickBtn(slot, "Don’t ship");
+  U.clickBtn(slot, "Request changes");
+  U.change(slot.getByRole("textbox"), "Rename it");
+  U.clickBtn(slot, "Send changes");
   const toggle = () => slot.getByRole("button", { name: /Ship ask banner layout/u });
   fireEvent.click(toggle());
   await act(async () => reply.reject(new Error("network down")));
@@ -699,10 +700,14 @@ test("captain-25: Dismiss of the Overview is not pressed by mistake as checks pa
 });
 
 test.each(["banner", "Overview"] as const)(
-  "captain-25: where nothing moves in the %s, Don’t ship and Ship take a press at once",
+  "captain-25: where nothing moves in the %s, Request changes and Ship take a press at once",
   async (where) => {
     for (const press of [
-      (slot: Slot) => U.mouse(U.btn(slot, "Don’t ship")),
+      (slot: Slot) => (
+        U.mouse(U.btn(slot, "Request changes")),
+        fireEvent.change(slot.getByRole("textbox"), { target: { value: "Rename it" } }),
+        U.clickBtn(slot, "Send changes")
+      ),
       (slot: Slot) => U.mouse(U.btn(slot, SHIP)),
     ]) {
       const { slot, reviews } = await openShip(where, A.makeShipSummary());
