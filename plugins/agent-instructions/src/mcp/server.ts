@@ -2,8 +2,9 @@ import { experimental_PluginRpcRefusal as Refusal, type BbPluginApi } from "@get
 import { createHash } from "node:crypto";
 import { posix, win32 } from "node:path";
 import { z } from "zod";
+import { GATEWAY } from "../shared/gateway.ts";
 import { isNotFound } from "../shared/not-found.ts";
-import type { LocalServer, McpHealth, McpServer, MoveResult } from "./contract.ts";
+import type { LocalServer, McpHealth, McpServer, MoveResult, SignInStart } from "./contract.ts";
 import { removeServer, SettingsEditError, type SettingsSource } from "./settings-file.ts";
 
 /**
@@ -12,7 +13,6 @@ import { removeServer, SettingsEditError, type SettingsSource } from "./settings
  * gateway and are never returned, logged, or stored here.
  */
 
-const GATEWAY = "bb--mcp-gateway";
 const HEALTH_TTL_MS = 5 * 60_000;
 const SCAN_TTL_MS = 60_000;
 const CALL_MS = 30_000;
@@ -22,7 +22,13 @@ const connectionSchema = z.looseObject({
   id: z.string(),
   slug: z.string(),
   name: z.string(),
+  /** Empty when it runs a command. */
   url: z.string(),
+  /** bb 0.52.0 has no such field, and no such connections. */
+  command: z
+    .looseObject({ command: z.string(), args: z.array(z.string()) })
+    .nullable()
+    .optional(),
   enabled: z.boolean(),
   homeProjectId: z.string().nullable(),
   signIn: z.looseObject({ needsMoreAccess: z.boolean() }).nullable(),
@@ -35,6 +41,7 @@ const probeSchema = z.union([
 const foundSchema = z.looseObject({
   key: z.string(),
   name: z.string(),
+  transport: z.string(),
   url: z.string().nullable(),
   source: z.string(),
   agent: z.string(),
@@ -66,6 +73,12 @@ const SOURCES: Record<string, { source: SettingsSource; agent: string }> = {
   cursor: { source: "cursor", agent: "cursor" },
 };
 
+/**
+ * bb itself takes local commands since 0.52.1 and refused them before. Moving one from here would
+ * also need its environment's values and the person's approval of what it runs.
+ */
+const LOCAL_COMMAND = "Runs as a local command, which Move to bb can't move";
+
 /** One address for the same server however it is written. */
 function sameAddress(url: string): string {
   try {
@@ -95,21 +108,53 @@ export function displayAddress(url: string): string {
   }
 }
 
+const SECRET_NAME = /token|key|secret|auth|passw|credential|bearer|cookie/i;
+const secretArgument = (value: string) =>
+  /^(?:(?:sk|rk|pk|gh[a-z]|github_pat|xox[a-z])[-_]|eyJ).{8}/.test(value) ||
+  /^[\da-f]{32,}$/i.test(value) ||
+  (/^[\w+=.-]{20,}$/.test(value) &&
+    [/[a-z]/, /[A-Z]/, /\d/].every((letters) => letters.test(value)));
+
+function displayArgument(argument: string): string {
+  if (/^[a-z][a-z\d+.-]*:\/\//i.test(argument)) return displayAddress(argument);
+  // `--token=…`, `API_KEY=…` and `Authorization: …`.
+  const [, name, value] = /^(-*[\w.-]+(?:=|:\s*))(.+)$/s.exec(argument) ?? [];
+  if (name !== undefined && value !== undefined)
+    return name + (SECRET_NAME.test(name) ? "…" : displayArgument(value));
+  return secretArgument(argument) ? "…" : argument;
+}
+
+/** A command line safe to show: what looks like a key is masked, wherever it is written. */
+export function displayCommand({ command, args }: { command: string; args: string[] }): string {
+  const shown = args.map((argument, index) => {
+    const flag = args[index - 1] ?? "";
+    const isValue = /^-[^=]*$/.test(flag) && SECRET_NAME.test(flag) && !argument.startsWith("-");
+    return isValue ? "…" : displayArgument(argument);
+  });
+  return [command, ...shown].map((part) => (/[\s'"]/.test(part) ? `"${part}"` : part)).join(" ");
+}
+
 const toServer = (connection: Connection): McpServer => ({
   id: connection.id,
   slug: connection.slug,
   name: connection.name,
-  address: displayAddress(connection.url),
+  ...(connection.command
+    ? { address: null, command: displayCommand(connection.command) }
+    : { address: displayAddress(connection.url) }),
   enabled: connection.enabled,
   signedIn: connection.signIn !== null,
   needsMoreAccess: connection.signIn?.needsMoreAccess ?? false,
   projectId: connection.homeProjectId,
 });
 
+const REFUSALS: Record<string, McpHealth["state"]> = {
+  needs_sign_in: "sign-in",
+  needs_approval: "approval",
+};
 const toHealth = (probe: z.infer<typeof probeSchema>): McpHealth =>
   probe.ok
     ? { state: "ok", message: null }
-    : { state: probe.reason === "needs_sign_in" ? "sign-in" : "unreachable", message: probe.error };
+    : { state: REFUSALS[probe.reason] ?? "unreachable", message: probe.error };
 
 const cursorSchema = z.looseObject({
   mcpServers: z
@@ -184,7 +229,7 @@ export function openMcp(bb: BbPluginApi) {
         agent: "Cursor",
         path,
         needsValues: Object.keys(headers ?? {}),
-        reason: url === undefined ? "Local commands can't be imported." : null,
+        reason: url === undefined ? LOCAL_COMMAND : null,
         existing: same?.slug ?? null,
       };
     });
@@ -206,7 +251,18 @@ export function openMcp(bb: BbPluginApi) {
     return {
       found: [
         ...found.map(
-          ({ key, name, url, source, agent, path, needsValues, reason, existing }): Found => ({
+          ({
+            key,
+            name,
+            transport,
+            url,
+            source,
+            agent,
+            path,
+            needsValues,
+            reason,
+            existing,
+          }): Found => ({
             key,
             name,
             url,
@@ -214,7 +270,7 @@ export function openMcp(bb: BbPluginApi) {
             agent,
             path,
             needsValues,
-            reason,
+            reason: transport === "stdio" ? LOCAL_COMMAND : reason,
             existing,
           }),
         ),
@@ -406,19 +462,32 @@ export function openMcp(bb: BbPluginApi) {
       return null;
     },
 
-    async mcpSignIn({ connection, origin }: { connection: string; origin?: string | undefined }) {
+    async mcpSignIn({
+      connection,
+      origin,
+    }: {
+      connection: string;
+      origin?: string | undefined;
+    }): Promise<SignInStart> {
       health.delete(connection);
       const begun = await call(
         "connections.signIn",
         { connection, ...(origin === undefined ? {} : { origin }) },
         z.union([
           z.looseObject({ status: z.literal("open"), authorizationUrl: z.string() }),
-          z.looseObject({ status: z.literal("needs_client"), message: z.string() }),
+          z.looseObject({ status: z.literal("signed_in") }),
+          z.looseObject({
+            status: z.enum(["needs_client", "choose_server"]),
+            message: z.string(),
+          }),
         ]),
       );
-      return begun.status === "open"
-        ? { url: begun.authorizationUrl, message: null }
-        : { url: null, message: begun.message };
+      if (begun.status === "open") return { status: "open", url: begun.authorizationUrl };
+      if (begun.status !== "signed_in") return { status: "settings", message: begun.message };
+      // A page may have checked it while bb was signing in.
+      health.delete(connection);
+      changed();
+      return { status: "signed-in" };
     },
 
     async mcpSignOut({ connection }: { connection: string }) {
@@ -438,7 +507,7 @@ export function openMcp(bb: BbPluginApi) {
       const first = places[0]!;
       const entry = (await scan(first.hostId, true)).found.find(({ key }) => key === first.key);
       if (entry === undefined || entry.url === null)
-        throw refuse("This server changed or is gone from the agent's settings.");
+        throw refuse(entry?.reason ?? "This server changed or is gone from the agent's settings.");
       let slug = entry.existing;
       let missing = entry.needsValues;
       if (slug === null && entry.source === "cursor") {

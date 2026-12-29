@@ -8,8 +8,13 @@ export const mcpServerSchema = z.object({
   id: z.string(),
   slug: z.string(),
   name: z.string(),
-  /** The address without its query, and with anything that looks like a key masked. */
-  address: z.string(),
+  /**
+   * The address without its query, and with anything that looks like a key masked. Null for a
+   * server that runs a command.
+   */
+  address: z.string().nullable(),
+  /** The command line it runs, masked the same way. Absent for a server with an address. */
+  command: z.string().optional(),
   enabled: z.boolean(),
   signedIn: z.boolean(),
   needsMoreAccess: z.boolean(),
@@ -25,7 +30,8 @@ export const mcpServersSchema = z.object({
 });
 
 export const mcpHealthSchema = z.object({
-  state: z.enum(["ok", "sign-in", "unreachable"]),
+  /** `approval` is a command bb runs only once a person approves it in bb's settings. */
+  state: z.enum(["ok", "sign-in", "approval", "unreachable"]),
   message: z.string().nullable(),
 });
 export type McpHealth = z.infer<typeof mcpHealthSchema>;
@@ -77,6 +83,16 @@ export const moveResultSchema = z.object({
 });
 export type MoveResult = z.infer<typeof moveResultSchema>;
 
+/** How a sign-in went on from the click. */
+export const signInStartSchema = z.discriminatedUnion("status", [
+  z.object({ status: z.literal("open"), url: z.string() }),
+  /** bb signed in by itself. */
+  z.object({ status: z.literal("signed-in") }),
+  /** bb asks for something only its own MCP settings can take, and says what. */
+  z.object({ status: z.literal("settings"), message: z.string() }),
+]);
+export type SignInStart = z.infer<typeof signInStartSchema>;
+
 const connection = z.object({ connection: id }).strict();
 
 export const mcpContracts = {
@@ -112,7 +128,7 @@ export const mcpContracts = {
   mcpRemove: { input: connection, output: z.null() },
   mcpSignIn: {
     input: connection.extend({ origin: z.string().max(2048).optional() }),
-    output: z.object({ url: z.string().nullable(), message: z.string().nullable() }),
+    output: signInStartSchema,
   },
   mcpSignOut: { input: connection, output: z.null() },
   /** Copies one server to bb, then takes it out of every settings file in `places`. */

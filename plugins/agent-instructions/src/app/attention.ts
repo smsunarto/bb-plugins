@@ -118,6 +118,13 @@ export function issuesOf({
         text: `${server.name} needs you to sign in again.`,
         act: { kind: "sign-in", connection: server.id },
       });
+    if (state === "approval")
+      issues.push({
+        key: `mcp:${server.id}`,
+        tone: "warning",
+        text: `${server.name} runs a command that waits for your approval.`,
+        act: { kind: "open", route: { page: "mcp", id: server.id } },
+      });
     if (state === "unreachable")
       issues.push({
         key: `mcp:${server.id}`,

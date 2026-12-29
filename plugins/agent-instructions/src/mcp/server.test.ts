@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { displayAddress, openMcp } from "./server.ts";
+import { displayAddress, displayCommand, openMcp } from "./server.ts";
 
 const HOST = "host_1";
 const SETTINGS = "/home/me/.claude.json";
@@ -11,7 +11,12 @@ const TOKEN = "Bearer token-that-must-stay-put";
 type Copy = { key: string; name: string; source: string; agent: string; path: string };
 
 /** The gateway and one machine's files, as the module reaches them through the SDK. */
-function setup({ state = "ok", needsValues = [] as string[] } = {}) {
+function setup({
+  state = "ok",
+  needsValues = [] as string[],
+  /** What bb answers for these methods instead. */
+  answers = {} as Record<string, unknown>,
+} = {}) {
   const files = new Map([
     [
       SETTINGS,
@@ -36,6 +41,7 @@ function setup({ state = "ok", needsValues = [] as string[] } = {}) {
   const connections: { id: string; slug: string; url: string }[] = [];
   const calls: { method: string; input: unknown }[] = [];
   const logs: string[] = [];
+  const published: string[] = [];
   let beforeWrite: (() => void) | null = null;
   const connection = (entry: (typeof connections)[number]) => ({
     ...entry,
@@ -46,6 +52,7 @@ function setup({ state = "ok", needsValues = [] as string[] } = {}) {
   });
   const defined = (copy: Copy) => files.get(copy.path)!.includes(URL_DOCS);
   const answer = (method: string): unknown => {
+    if (method in answers) return answers[method];
     switch (method) {
       case "connections.list":
         return { connections: connections.map(connection) };
@@ -65,6 +72,7 @@ function setup({ state = "ok", needsValues = [] as string[] } = {}) {
             source,
             agent,
             path,
+            transport: "http",
             url: URL_DOCS,
             needsValues,
             reason: null,
@@ -82,7 +90,7 @@ function setup({ state = "ok", needsValues = [] as string[] } = {}) {
   const sha = (text: string) => createHash("sha256").update(text).digest("hex");
   const bb = {
     log: { warn: (line: string) => logs.push(line) },
-    realtime: { publish: () => {} },
+    realtime: { publish: (channel: string) => published.push(channel) },
     sdk: {
       plugins: {
         callRpc: async ({
@@ -129,6 +137,7 @@ function setup({ state = "ok", needsValues = [] as string[] } = {}) {
     calls,
     connections,
     logs,
+    published,
     onWrite: (run: () => void) => (beforeWrite = run),
     places: copies.map(({ key }) => ({ hostId: HOST, key })),
   };
@@ -203,4 +212,155 @@ test("nothing the page or the log gets holds a header value or a key in an addre
   expect(displayAddress("https://u:p@mcp.example.com/s/abcdEFGH1234abcdEFGH1234?key=1#x")).toBe(
     "https://mcp.example.com/s/…",
   );
+});
+
+const command = {
+  key: "k_blender",
+  name: "blender",
+  source: "claude-user",
+  agent: "Claude Code",
+  path: SETTINGS,
+  transport: "stdio",
+  url: null,
+  existing: null,
+};
+
+test("a local command can't be moved, whichever way bb's scan describes it", async () => {
+  for (const [version, entry] of Object.entries({
+    "0.52.0": {
+      command: null,
+      needsValues: [],
+      importable: false,
+      reason: "Local commands come in a later version (phase 2).",
+    },
+    "0.52.1": {
+      command: "blender-mcp",
+      args: [],
+      cwd: null,
+      envNames: ["DISABLE_TELEMETRY"],
+      needsValues: ["DISABLE_TELEMETRY"],
+      importable: true,
+      reason: null,
+    },
+    "0.52.1, refused by bb too": {
+      command: "blender-mcp",
+      needsValues: [],
+      importable: false,
+      reason: "An argument has a line break in it.",
+    },
+  })) {
+    const { mcp, calls, files } = setup({
+      answers: { "imports.scan": { found: [{ ...command, ...entry }], unreadable: [] } },
+    });
+    files.set("/home/me/.cursor/mcp.json", '{"mcpServers":{"local":{"command":"x"}}}');
+    const { found } = await mcp.mcpScan({ hostId: HOST });
+    const why = "Runs as a local command, which Move to bb can't move";
+    expect([version, ...found.map(({ name, reason }) => [name, reason])]).toEqual([
+      version,
+      ["blender", why],
+      ["local", why],
+    ]);
+    const before = new Map(files);
+    await expect(
+      mcp.mcpMove({ places: [{ hostId: HOST, key: "k_blender" }] }),
+    ).rejects.toMatchObject({ message: why });
+    expect(files).toEqual(before);
+    expect(calls.some(({ method }) => method === "imports.apply")).toBe(false);
+  }
+});
+
+test("bb's own reason stays for a server with an address", async () => {
+  const reason = "Headers supplied by a command cannot be imported.";
+  const { mcp } = setup({
+    answers: {
+      "imports.scan": {
+        found: [{ ...command, transport: "http", url: URL_DOCS, needsValues: [], reason }],
+        unreadable: [],
+      },
+    },
+  });
+  expect((await mcp.mcpScan({ hostId: HOST })).found).toMatchObject([{ reason }]);
+});
+
+test("each answer to a sign-in says what comes next", async () => {
+  const begin = async (answer: object) => {
+    const made = setup({ state: "sign-in", answers: { "connections.signIn": answer } });
+    await made.mcp.mcpHealth({ connection: "docs" });
+    return { ...made, started: await made.mcp.mcpSignIn({ connection: "docs" }) };
+  };
+  const open = await begin({ status: "open", authorizationUrl: "https://a.example", expiresAt: 1 });
+  expect(open.started).toEqual({ status: "open", url: "https://a.example" });
+  for (const status of ["needs_client", "choose_server"]) {
+    const { started } = await begin({ status, message: "Choose where to sign in.", options: [] });
+    expect(started).toEqual({ status: "settings", message: "Choose where to sign in." });
+  }
+  const done = await begin({ status: "signed_in" });
+  expect(done.started).toEqual({ status: "signed-in" });
+  expect(done.published).toEqual(["mcpChanged"]);
+  // The answer from before the sign-in is gone.
+  await done.mcp.mcpHealth({ connection: "docs" });
+  expect(done.calls.filter(({ method }) => method === "connections.test")).toHaveLength(2);
+});
+
+test("a connection that runs a command shows it, and says when it waits for approval", async () => {
+  const shared = { slug: "x", enabled: true, homeProjectId: null, signIn: null };
+  const { mcp } = setup({
+    answers: {
+      "connections.list": {
+        connections: [
+          { ...shared, id: "old", name: "From 0.52.0", url: URL_DOCS },
+          { ...shared, id: "http", name: "Docs", url: URL_DOCS, command: null },
+          {
+            ...shared,
+            id: "local",
+            name: "Blender",
+            url: "",
+            command: {
+              hostId: HOST,
+              command: "/usr/bin/uvx",
+              args: ["blender-mcp", "--api-key", "made-up"],
+              cwd: null,
+              env: [],
+            },
+          },
+        ],
+      },
+      "connections.test": { ok: false, reason: "needs_approval", error: "Approve it." },
+    },
+  });
+  const { servers } = await mcp.mcpServers();
+  expect(servers.map(({ address, command: runs }) => [address, runs])).toEqual([
+    [URL_DOCS, undefined],
+    [URL_DOCS, undefined],
+    [null, "/usr/bin/uvx blender-mcp --api-key …"],
+  ]);
+  expect(await mcp.mcpHealth({ connection: "local" })).toEqual({
+    state: "approval",
+    message: "Approve it.",
+  });
+});
+
+test("a command line is shown without anything that looks like a key", () => {
+  const show = (...args: string[]) => displayCommand({ command: "npx", args });
+  for (const args of [
+    ["--api-key", "hunter2"],
+    ["--token=hunter2"],
+    ["--header", "Authorization: Bearer hunter2"],
+    ["API_KEY=hunter2"],
+    ["https://u:hunter2@mcp.example.com/mcp?key=hunter2"],
+    ["--url=https://mcp.example.com/mcp?key=hunter2"],
+    ["postgres://me:hunter2@db.example.com/app"],
+    ["sk-hunter2hunter2"],
+    ["Zm9vYmFyhunter2QmF6cXV4"],
+  ])
+    expect(show(...args)).not.toContain("hunter2");
+  const plain = [
+    "-y",
+    "@modelcontextprotocol/server-filesystem@2025.11.25",
+    "--port=4747",
+    "/home/me/.nvm/versions/node/v24.1.0/lib",
+    "http://localhost:4747/mcp",
+  ];
+  expect(show(...plain)).toBe(`npx ${plain.join(" ")}`);
+  expect(show("two words")).toBe('npx "two words"');
 });

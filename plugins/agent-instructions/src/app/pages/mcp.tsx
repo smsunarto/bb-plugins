@@ -8,12 +8,14 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState, type ReactNode } from "react";
 import { cn } from "../../../lib/utils.ts";
 import type { LocalServer, McpHealth, McpServer } from "../../mcp/contract.ts";
+import { GATEWAY } from "../../shared/gateway.ts";
 import type { Targets } from "../../shared/targets.ts";
 import { AgentStack, IconChip, LoadingChip, MachineChip, Universal } from "../chips.tsx";
 import {
   messageOf,
   refreshMcp,
   retryFailed,
+  useFreshHealth,
   useFreshScan,
   useMcp,
   useSources,
@@ -69,13 +71,34 @@ export function Places({
   );
 }
 
-/** Opens a server's sign-in page and watches until bb's copy answers. */
-export function useSignIn(connection: string) {
+/** Why a sign-in did not start, and whether bb's own MCP settings are where to go on. */
+type Problem = { message: string; inSettings: boolean };
+
+/** Starts a server's sign-in, the same way wherever it is started from. */
+function useBeginSignIn() {
   const client = useQueryClient();
   const navigate = useBbNavigate();
-  const [waiting, setWaiting] = useState(false);
-  const [problem, setProblem] = useState<string | null>(null);
   const begin = useRpcMutation("mcpSignIn");
+  return async (connection: string): Promise<"open" | "signed-in" | Problem> => {
+    try {
+      const started = await begin.mutateAsync({ connection, origin: window.location.origin });
+      if (started.status === "settings") return { message: started.message, inSettings: true };
+      if (started.status === "open") navigate.openUrl(started.url);
+      else void refreshMcp(client);
+      return started.status;
+    } catch (error) {
+      return { message: messageOf(error), inSettings: false };
+    }
+  };
+}
+
+/** Signs in to a server. When its page opens in the browser, watches until bb's copy answers. */
+function useSignIn(connection: string) {
+  const client = useQueryClient();
+  const begin = useBeginSignIn();
+  const [phase, setPhase] = useState<"idle" | "starting" | "waiting" | "signed-in">("idle");
+  const [problem, setProblem] = useState<Problem | null>(null);
+  const waiting = phase === "waiting";
   const health = useRpcQuery(
     "mcpHealth",
     { connection, fresh: true },
@@ -85,51 +108,91 @@ export function useSignIn(connection: string) {
   useEffect(() => {
     if (!done) return;
     // oxlint-disable-next-line react/set-state-in-effect -- the poll's answer ends the wait.
-    setWaiting(false);
+    setPhase("signed-in");
     void refreshMcp(client);
   }, [client, done]);
   useEffect(() => {
     if (!waiting) return;
-    const timer = setTimeout(() => setWaiting(false), WAIT_FOR_SIGN_IN_MS);
+    const timer = setTimeout(() => setPhase("idle"), WAIT_FOR_SIGN_IN_MS);
     return () => clearTimeout(timer);
   }, [waiting]);
   const start = async () => {
     setProblem(null);
-    try {
-      const { url, message } = await begin.mutateAsync({
-        connection,
-        origin: window.location.origin,
-      });
-      if (url === null) setProblem(message ?? "This server did not start a sign-in.");
-      else {
-        navigate.openUrl(url);
-        setWaiting(true);
-      }
-    } catch (error) {
-      setProblem(messageOf(error));
+    setPhase("starting");
+    const begun = await begin(connection);
+    if (typeof begun === "string") setPhase(begun === "open" ? "waiting" : "signed-in");
+    else {
+      setPhase("idle");
+      setProblem(begun);
     }
   };
-  return { start: () => void start(), waiting: waiting || begin.isPending, problem };
+  return { start: () => void start(), phase, problem };
+}
+type SignIn = ReturnType<typeof useSignIn>;
+
+const SignInAct = ({ signIn: { start, phase } }: { signIn: SignIn }) => (
+  <Act
+    icon={phase === "signed-in" ? "Check" : "ai/sign-in"}
+    disabled={phase === "starting" || phase === "waiting"}
+    onClick={start}
+  >
+    {phase === "idle" ? "Sign in" : phase === "signed-in" ? "Signed in" : "Waiting…"}
+  </Act>
+);
+
+/** Opens bb's own MCP settings, which can do more with a connection than these pages. */
+function SettingsAct({ connection }: { connection: string }) {
+  const client = useQueryClient();
+  const navigate = useBbNavigate();
+  const open = () => {
+    // Settings replaces this page, so whatever is changed there is read on the way back.
+    for (const key of [queryKey("mcpServers"), queryKey("mcpHealth", { connection })])
+      void client.invalidateQueries({ queryKey: key, refetchType: "none" });
+    navigate.experimental_toPluginManagement(GATEWAY);
+  };
+  return (
+    <Act icon="Settings" onClick={open}>
+      Open MCP settings
+    </Act>
+  );
 }
 
-export function SignInButton({
-  connection,
-  label = "Sign in",
-}: {
-  connection: string;
-  label?: string;
-}) {
-  const { start, waiting, problem } = useSignIn(connection);
+const InSettings = ({ connection, message }: { connection: string; message: string }) => (
+  <Banner tone="warning" actions={<SettingsAct connection={connection} />}>
+    <p className="min-w-0 break-words">{message}</p>
+  </Banner>
+);
+
+const SignInProblem = ({ connection, problem }: { connection: string; problem: Problem }) =>
+  problem.inSettings ? (
+    <InSettings connection={connection} message={problem.message} />
+  ) : (
+    <Failed error={problem.message} />
+  );
+
+/** The sign-in of a server listed among others, with any problem on the same line. */
+export function SignInButton({ connection }: { connection: string }) {
+  const signIn = useSignIn(connection);
+  const { problem } = signIn;
   return (
     <span className="flex min-w-0 items-center gap-2">
       {problem !== null && (
-        <span className="min-w-0 truncate text-destructive-text" role="alert" title={problem}>
-          {problem}
+        <span
+          className={cn(
+            "min-w-0 truncate",
+            problem.inSettings ? "text-warning-text" : "text-destructive-text",
+          )}
+          role="alert"
+          title={problem.message}
+        >
+          {problem.message}
         </span>
       )}
-      <Act icon="ai/sign-in" disabled={waiting} onClick={start}>
-        {waiting ? "Waiting…" : label}
-      </Act>
+      {problem?.inSettings === true ? (
+        <SettingsAct connection={connection} />
+      ) : (
+        <SignInAct signIn={signIn} />
+      )}
     </span>
   );
 }
@@ -171,6 +234,7 @@ const STATE: Record<
 > = {
   ok: { tone: "success", label: "Signed in" },
   "sign-in": { tone: "warning", label: "Signed out" },
+  approval: { tone: "warning", label: "Needs approval" },
   unreachable: { tone: "destructive", label: "Does not answer" },
 };
 
@@ -212,6 +276,10 @@ function Server({
   const sources = useSources();
   const signOut = useRpcMutation("mcpSignOut", { onSettled: () => refreshMcp(client) });
   const remove = useRemoveCopies();
+  const signIn = useSignIn(server.id);
+  useFreshHealth(server.id, health?.state);
+  const command = server.command !== undefined;
+  const target = server.command ?? server.address ?? "";
   const project = sources.isPending
     ? undefined
     : (sources.data?.projects.find(({ id }) => id === server.projectId)?.name ?? server.projectId);
@@ -230,13 +298,13 @@ function Server({
         )}
       </Heading>
       <div className="flex flex-col rounded-lg border border-border px-3.5 max-md:rounded-none max-md:border-0 max-md:px-0">
-        <FactRow label="Address">
-          <span className="truncate font-mono text-xs" title={server.address}>
-            {server.address}
+        <FactRow label={command ? "Command" : "Address"}>
+          <span className="truncate font-mono text-xs" title={target}>
+            {target}
           </span>
         </FactRow>
         <FactRow
-          label="Sign-in"
+          label={command ? "Status" : "Sign-in"}
           end={
             !server.enabled ? undefined : server.signedIn && health?.state === "ok" ? (
               <Act
@@ -248,7 +316,7 @@ function Server({
                 Sign out
               </Act>
             ) : health?.state === "sign-in" ? (
-              <SignInButton connection={server.id} />
+              <SignInAct signIn={signIn} />
             ) : health === null ? (
               <Act
                 icon="ai/revert"
@@ -269,7 +337,9 @@ function Server({
           ) : (
             <>
               <StatusDot tone={state.tone} />
-              <span className="truncate">{open ? "Needs no sign-in" : state.label}</span>
+              <span className="truncate">
+                {!open ? state.label : command ? "Answers" : "Needs no sign-in"}
+              </span>
             </>
           )}
         </FactRow>
@@ -285,6 +355,15 @@ function Server({
       </div>
       {health?.state === "unreachable" && health.message !== null && (
         <Failed error={health.message} />
+      )}
+      {health?.state === "approval" && (
+        <InSettings
+          connection={server.id}
+          message={health.message ?? "bb runs this command only after you approve it."}
+        />
+      )}
+      {health?.state === "sign-in" && signIn.problem !== null && (
+        <SignInProblem connection={server.id} problem={signIn.problem} />
       )}
       {copies.length > 0 && (
         <Banner
@@ -439,37 +518,60 @@ export function McpAddPage() {
   const mcp = useMcp();
   const go = useGo();
   const client = useQueryClient();
-  const navigate = useBbNavigate();
   const [address, setAddress] = useState("");
   const [typedName, setTypedName] = useState<string | null>(null);
   const [signIn, setSignIn] = useState("browser");
   const [token, setToken] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  /** In bb, but its sign-in did not start. */
+  const [added, setAdded] = useState<{ connection: string; problem: Problem } | null>(null);
   const add = useRpcMutation("mcpAdd");
-  const begin = useRpcMutation("mcpSignIn");
+  const begin = useBeginSignIn();
   const name = typedName ?? nameFrom(address);
   const valid = /^https?:\/\/[^\s/]+/.test(address.trim());
   const ready = valid && name.trim() !== "" && (signIn !== "token" || token.trim() !== "");
   const only = mcp.movable.filter(({ reason }) => reason === null).length;
   const submit = async () => {
     setError(null);
+    setBusy(true);
     try {
       const { connection, health } = await add.mutateAsync({
         name: name.trim(),
         url: address.trim(),
         ...(signIn === "token" ? { token: token.trim() } : {}),
       });
-      if (signIn === "browser" && health.state === "sign-in") {
-        const { url } = await begin.mutateAsync({ connection, origin: window.location.origin });
-        if (url !== null) navigate.openUrl(url);
-      }
+      const begun =
+        signIn === "browser" && health.state === "sign-in" ? await begin(connection) : "open";
       void refreshMcp(client);
-      go({ page: "mcp", id: connection });
+      if (typeof begun === "string") go({ page: "mcp", id: connection });
+      else setAdded({ connection, problem: begun });
     } catch (thrown) {
       setError(messageOf(thrown));
+    } finally {
+      setBusy(false);
     }
   };
   if (mcp.unavailable !== null) return <Unavailable why={mcp.unavailable} retry={mcp.retry} />;
+  // The form is gone by now, since sending it again would add the server twice.
+  if (added !== null)
+    return (
+      <Column>
+        <Heading title="Add server" />
+        <Banner
+          tone="info"
+          icon={ICON.mcp}
+          actions={
+            <Act icon="ArrowRight" onClick={() => go({ page: "mcp", id: added.connection })}>
+              Open server
+            </Act>
+          }
+        >
+          <p className="min-w-0 break-words">{name.trim()} is in bb, but not signed in yet.</p>
+        </Banner>
+        <SignInProblem {...added} />
+      </Column>
+    );
   return (
     <Column>
       <Heading title="Add server" />
@@ -477,7 +579,7 @@ export function McpAddPage() {
         className="flex flex-col gap-4"
         onSubmit={(event) => {
           event.preventDefault();
-          if (ready && !add.isPending) void submit();
+          if (ready && !busy) void submit();
         }}
       >
         <div className="flex gap-3 max-md:flex-col">
@@ -529,27 +631,29 @@ export function McpAddPage() {
               icon="Plus"
               type="submit"
               variant="default"
-              disabled={!ready || add.isPending}
+              disabled={!ready || busy}
               className="max-md:w-full"
             >
-              {add.isPending ? "Adding…" : "Add server"}
+              {busy ? "Adding…" : "Add server"}
             </Act>
           </div>
         </div>
       </form>
       {error !== null && <Failed error={error} />}
-      {only > 0 && (
+      {mcp.movable.length > 0 && (
         <Banner
-          tone="info"
+          tone={only > 0 ? "info" : "plain"}
           icon={ICON.mcp}
           actions={
             <Act icon="ArrowRight" onClick={() => go({ page: "mcp-move" })}>
-              Move to bb
+              {only > 0 ? "Move to bb" : "See why"}
             </Act>
           }
         >
           <p>
-            {only === 1 ? "1 server is" : `${only} servers are`} only in your agents' own settings.
+            {only === 0
+              ? "Move to bb can't move the servers in your agents' own settings."
+              : `${only === 1 ? "1 server is" : `${only} servers are`} only in your agents' own settings.`}
           </p>
         </Banner>
       )}
@@ -565,13 +669,7 @@ type Outcome = {
 };
 
 const noteOn = ({ reason, needsValues }: MovableServer): string | null =>
-  reason !== null
-    ? /command/i.test(reason)
-      ? "Runs as a command, which bb can't connect to yet"
-      : reason
-    : needsValues.length > 0
-      ? "Asks for its token once"
-      : null;
+  reason ?? (needsValues.length > 0 ? "Asks for its token once" : null);
 
 /** Moves servers one after another: two can live in the same settings file. */
 export function McpMovePage() {

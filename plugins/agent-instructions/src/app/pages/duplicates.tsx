@@ -5,7 +5,7 @@ import { lazy, Suspense, useState, type ReactNode } from "react";
 import { cn } from "../../../lib/utils.ts";
 import type { DocumentSource } from "../../documents/model.ts";
 import type { DuplicateLine, DuplicateSkill, LineHome } from "../../duplicates/model.ts";
-import type { LocalServer, McpServer } from "../../mcp/contract.ts";
+import type { LocalServer, McpHealth, McpServer } from "../../mcp/contract.ts";
 import { IconChip } from "../chips.tsx";
 import { Confirm } from "../confirm.tsx";
 import {
@@ -420,7 +420,7 @@ function ServerLine({
 }: {
   server: McpServer;
   places: readonly LocalServer[];
-  state: "ok" | "sign-in" | "unreachable" | undefined;
+  state: McpHealth["state"] | undefined;
   targets: Parameters<typeof Places>[0]["targets"];
   busy: boolean;
   onRemove: () => void;

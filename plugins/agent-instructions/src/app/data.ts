@@ -201,6 +201,28 @@ export function useFreshScan(): void {
   }, [client, machines, rpc]);
 }
 
+/**
+ * Checks a server again as its page opens, when the last answer was one a person settles elsewhere,
+ * such as in bb's MCP settings.
+ */
+export function useFreshHealth(connection: string, state: McpHealth["state"] | undefined): void {
+  const rpc = useAgentInstructionsRpc();
+  const client = useQueryClient();
+  const waits = state === "sign-in" || state === "approval";
+  useEffect(() => {
+    if (!waits) return;
+    void rpc.call("mcpHealth", { connection, fresh: true }).then(
+      (health) => {
+        client.setQueryData(queryKey("mcpHealth", { connection }), health);
+        if (health.state === "ok")
+          void client.invalidateQueries({ queryKey: queryKey("mcpServers") });
+        return undefined;
+      },
+      () => undefined,
+    );
+  }, [client, connection, rpc, waits]);
+}
+
 const MCP_READS = new Set(["mcpServers", "mcpHealth", "mcpScan", "mcpTools"]);
 
 export const refreshMcp = (client: QueryClient) =>
