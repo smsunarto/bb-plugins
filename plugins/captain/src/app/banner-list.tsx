@@ -486,7 +486,6 @@ export function BannerList(props: BannerListProps) {
   const state = useItemUi(open, setNotice, holds(items, open));
   const moveFocus = useFocusMove(root);
   const dropSecondPress = useDropSecondPress();
-  const dropOnMoved = useMovedButtons(root, tab === "needs");
   const openAt = items.findIndex(({ key }) => key === open);
   const { few, isFolded, onFold } = useFold(captainId, root, { phone, openAt, select });
   const listId = useId();
@@ -497,6 +496,9 @@ export function BannerList(props: BannerListProps) {
     if (recorded.has(item.id)) return "sent";
     return isSending(item) || oneClick.shipping.has(item.id) ? "sending" : null;
   };
+  // Once every answer is sent, no button is left to look at.
+  const asks = tab === "needs" && needs.some((item) => sentState(item) === null);
+  const dropOnMoved = useMovedButtons(root, asks);
   const row = (item: QueueItem, index: number) => {
     const sent = sentState(item);
     return (

@@ -15,6 +15,14 @@ import {
 } from "../../test/browser-page.ts";
 import { SETTLE_MS } from "./loading.tsx";
 
+declare global {
+  interface Window {
+    /** How many frames the page has asked for while `looks` counts them. */
+    asked: number;
+    restore: () => void;
+  }
+}
+
 let pages: BannerPages;
 beforeAll(async () => void (pages = await bannerPages()), 120_000);
 afterAll(async () => void (await pages?.close()));
@@ -366,33 +374,36 @@ test.each(Object.entries(LONG_AGO))("the first press long after %s", async (what
     await mount(page, { ...PLANS, steps: true }, "Approve BBP-2");
     await move(page, page.viewportSize()!.width);
     await pass(page, 700);
-    // The one that opened, or else another that is in view.
-    const there = await page.evaluate(() => {
-      for (const n of [2, 1, 3]) {
-        const each = document.querySelector(`button[aria-label="Approve BBP-${n}"]`)!;
-        const { x, y, width, height } = each.getBoundingClientRect();
-        const middle = { x: x + width / 2, y: y + height / 2 };
-        if (each.contains(document.elementFromPoint(middle.x, middle.y))) return middle;
-      }
-      throw new Error("no Approve in view");
-    });
+    // The one that moved, or else another that is in view.
+    const there = await page.evaluate(
+      (order) => {
+        for (const n of order) {
+          const each = document.querySelector(`button[aria-label="Approve BBP-${n}"]`)!;
+          const { x, y, width, height } = each.getBoundingClientRect();
+          const middle = { x: x + width / 2, y: y + height / 2 };
+          if (each.contains(document.elementFromPoint(middle.x, middle.y))) return middle;
+        }
+        throw new Error("no Approve in view");
+      },
+      what.includes("scrolled") ? [3, 2, 1] : [2, 1, 3],
+    );
     await counts(page, there, `${what}, ${size}`);
   })();
 });
 
+const hide = (page: Page, hidden: boolean) =>
+  page.evaluate((value) => {
+    Object.defineProperty(document, "hidden", { value, configurable: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+  }, hidden);
 test(
   "rows that changed while the page was hidden",
   everywhere(async (page, size) => {
     await mount(page, PLANS, "Approve BBP-2");
-    const hide = (hidden: boolean) =>
-      page.evaluate((value) => {
-        Object.defineProperty(document, "hidden", { value, configurable: true });
-        document.dispatchEvent(new Event("visibilitychange"));
-      }, hidden);
-    await hide(true);
+    await hide(page, true);
     await page.evaluate(() => window.captain.arriveLast());
     await pass(page, 1000);
-    await hide(false);
+    await hide(page, false);
     await counts(page, await middleOf(button(page, "Approve BBP-2")), size);
   }),
 );
@@ -436,6 +447,40 @@ test(
       await pass(page, 20);
       expect(await sent(page), `${made} ms, ${size}`).toHaveLength(answers);
     }
+  }),
+);
+
+test(
+  "the buttons are looked at only while there are some to press",
+  everywhere(async (page, size) => {
+    await mount(page, PLANS, "Approve BBP-1");
+    /** How many frames the page asks for in a second. */
+    const looks = async () => {
+      await page.evaluate(() => {
+        const ask = window.requestAnimationFrame;
+        window.asked = 0;
+        window.requestAnimationFrame = (run) => (window.asked++, ask(run));
+        window.restore = () => (window.requestAnimationFrame = ask);
+      });
+      await pass(page, 1000);
+      return page.evaluate(() => (window.restore(), window.asked));
+    };
+    expect(await looks(), size).toBeGreaterThan(5);
+    await hide(page, true);
+    expect(await looks(), `hidden, ${size}`).toBe(0);
+    await hide(page, false);
+    for (const n of [1, 2, 3]) {
+      await pass(page, 1000);
+      await counts(page, await middleOf(button(page, `Approve BBP-${n}`)), `BBP-${n}, ${size}`);
+    }
+    await pass(page, 100);
+    expect(await looks(), `all sent, ${size}`).toBe(0);
+    await page.evaluate(() => window.captain.replace());
+    await shows(page, '[data-captain-item="ask:a5"]');
+    expect(await looks(), `one more, ${size}`).toBeGreaterThan(5);
+    await page.evaluate(() => window.captain.close());
+    await pass(page, 100);
+    expect(await looks(), `gone, ${size}`).toBe(0);
   }),
 );
 

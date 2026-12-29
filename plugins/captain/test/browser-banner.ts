@@ -150,6 +150,7 @@ async function mount(scene: Scene = {}): Promise<void> {
     fail: change(() => (failing = !failing)),
     unread: change(() => (unread = !unread)),
     finish: change(() => (running = [])),
+    close: () => A.cleanupBannerTest(),
   });
   if (few || !matchMedia("(max-width: 767px)").matches) return;
   while (A.ui.fold() === null) await A.ui.settle(10);
@@ -176,6 +177,8 @@ declare global {
       unread: () => void;
       /** Every task under way is done. */
       finish: () => void;
+      /** Takes the banner off the page. */
+      close: () => void;
       /** The answers the banner has sent, the row that is open, and whether a phone shows all. */
       state: () => { sent: string[]; open: string | null; all: boolean };
     };
