@@ -22,7 +22,7 @@ import {
 import { attention, type Need } from "../../core/attention.ts";
 import type { NavRow } from "../../core/review.ts";
 import { cx } from "../format.ts";
-import { DisclosureChevron, RETRY_ROW_CLASS, RetryButton } from "../ui.tsx";
+import { DisclosureChevron, RETRY_ROW_CLASS, RetryButton, PAGE_SCROLL_CLASS } from "../ui.tsx";
 import { useGo, type Go } from "./hooks.ts";
 import { StateIcon } from "./icons.tsx";
 import {
@@ -397,12 +397,7 @@ export function ReviewQueue({ place }: { place: QueuePlace }) {
   const filtering = searching || filter !== "all";
 
   return (
-    <div
-      ref={list}
-      onScroll={onScroll}
-      data-testid="sc-review-empty"
-      className="min-h-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-    >
+    <div ref={list} onScroll={onScroll} data-testid="sc-review-empty" className={PAGE_SCROLL_CLASS}>
       <div
         data-testid="sc-review-queue"
         data-queue

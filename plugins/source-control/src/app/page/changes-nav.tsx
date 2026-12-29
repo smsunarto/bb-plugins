@@ -52,6 +52,7 @@ import {
   RETRY_ROW_CLASS,
   RelativeAge,
   RetryButton,
+  SCROLL_CLASS,
   TEXT_LINK,
 } from "../ui.tsx";
 import {
@@ -851,8 +852,7 @@ function ListItems({
 function scrollAreaClass(drawer: boolean, footer: boolean): string {
   return cx(
     "min-h-0 flex-1",
-    drawer &&
-      "overflow-y-auto overscroll-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
+    drawer && SCROLL_CLASS,
     drawer && !footer && "pb-[var(--sidebar-list-bottom-inset,0px)]",
   );
 }

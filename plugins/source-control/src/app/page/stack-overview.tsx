@@ -31,6 +31,7 @@ import {
   RETRY_ROW_CLASS,
   RetryButton,
   SECTION_LABEL_CLASS,
+  PAGE_SCROLL_CLASS,
 } from "../ui.tsx";
 import { formatCompactLines } from "./category-bar.tsx";
 import type { Go } from "./hooks.ts";
@@ -480,7 +481,7 @@ export const StackOverview = memo(function StackOverview({
   return (
     <ReviewScroller
       bar={bar}
-      className="min-h-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+      className={PAGE_SCROLL_CLASS}
       contentClassName="flex min-w-0 flex-col gap-4 px-3 py-4 @lg:px-4 @3xl:px-6"
     >
       <div data-testid="sc-stack-overview" className="flex min-w-0 flex-col gap-4">
