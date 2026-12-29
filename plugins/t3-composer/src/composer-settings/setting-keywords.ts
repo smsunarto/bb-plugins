@@ -297,7 +297,8 @@ export function spliceTyped(
     const isThere = previous.slice(0, at) + input.text + previous.slice(at) === next;
     return isThere ? splice(at, "1") : splice(start, "0");
   }
-  return splice(start, input ? "1" : "0");
+  // An edit may do more than put the text in, as when a typed `> ` turns lines into a quote.
+  return splice(start, input?.text.includes(next.slice(start, end)) ? "1" : "0");
 }
 
 /**

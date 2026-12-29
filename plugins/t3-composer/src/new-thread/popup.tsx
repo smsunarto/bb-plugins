@@ -66,8 +66,9 @@ export default function PopupHost({
     // bb may mount the composer after its popup.
     const timer = window.setInterval(apply, 50);
     function apply() {
+      if (!promptLink || promptLink.signal.aborted) return window.clearInterval(timer);
       const handle = composer.current;
-      if (!promptLink || !handle || promptLink.signal.aborted) return;
+      if (!handle) return;
       window.clearInterval(timer);
       appliedPromptLinkRef.current = promptLink;
       if (handle.draft.text !== promptLink.text) {

@@ -94,14 +94,16 @@ export default function PromptStashDialog({
               <RetryButton
                 isTrying={isMigrating}
                 onRetry={retryMigration}
-                label={isMigrating ? "Importing saved drafts…" : "Retry importing saved drafts"}
+                label="Retry importing saved drafts"
+                tryingLabel="Importing saved drafts…"
               />
             )}
             {query.data && query.error && (
               <RetryButton
                 isTrying={query.isFetching}
                 onRetry={query.refetch}
-                label={query.isFetching ? "Refreshing…" : "Refresh failed · Retry"}
+                label="Refresh failed · Retry"
+                tryingLabel="Refreshing…"
               />
             )}
             <div className="relative min-h-0 flex-1">
@@ -192,7 +194,7 @@ function MissingTemplates({
     return (
       <div className="flex h-full flex-col items-center justify-center gap-2 text-sm text-muted-foreground">
         <p>Could not load templates</p>
-        <RetryButton isTrying={false} onRetry={query.refetch} label="Retry" />
+        <RetryButton onRetry={query.refetch} label="Retry" />
       </div>
     );
   }
@@ -208,14 +210,17 @@ function MissingTemplates({
 }
 
 function RetryButton({
-  isTrying,
+  isTrying = false,
   onRetry,
   label,
+  tryingLabel,
 }: {
-  isTrying: boolean;
+  isTrying?: boolean;
   onRetry: () => void;
   label: string;
+  tryingLabel?: string;
 }) {
+  const shown = (isTrying && tryingLabel) || label;
   return (
     <Button
       variant="secondary"
@@ -226,8 +231,8 @@ function RetryButton({
       }}
     >
       {isTrying && <Spinner className="size-3.5" />}
-      <span title={label} className="truncate">
-        {label}
+      <span title={shown} className="truncate">
+        {shown}
       </span>
     </Button>
   );

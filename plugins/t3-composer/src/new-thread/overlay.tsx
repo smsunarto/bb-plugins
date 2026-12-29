@@ -143,13 +143,11 @@ export function NewThreadOverlay() {
       }
       if (Popup) return show(Popup);
       loadingLink = promptLink;
-      promptLink?.signal.addEventListener("abort", () => {
-        if (id === invocation) invalidatePending();
-      });
       window.addEventListener("keydown", escape, true);
       void loadPopup().then(
         (component) => {
           if (id !== invocation) return;
+          if (promptLink?.signal.aborted) return void invalidatePending();
           loadingLink = undefined;
           window.removeEventListener("keydown", escape, true);
           return show(component);

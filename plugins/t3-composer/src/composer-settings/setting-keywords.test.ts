@@ -6,6 +6,7 @@ import {
   followEdit,
   standsAt,
   keywordSelection,
+  spliceTyped,
   withoutRanges,
   type KeywordSources,
 } from "./setting-keywords";
@@ -540,5 +541,18 @@ describe("followEdit and standsAt", () => {
   it("finds nothing in a long draft with no #", () => {
     const prose = "a".repeat(500_000);
     expect(completedKeywords(prose, draft(`${prose}b`))).toEqual([]);
+  });
+});
+
+describe("spliceTyped", () => {
+  it("marks nothing as typed that the keyboard did not put in", () => {
+    const previous = ">#full\nrest";
+    const input = { text: " ", start: () => 1 };
+    const before = "1" + "0".repeat(previous.length - 1);
+    for (const next of ["> #full\n\nrest", "> #full\n> rest"]) {
+      const typed = spliceTyped(before, previous, next, input);
+      expect(typed).toBe("1" + "0".repeat(next.length - 1));
+    }
+    expect(spliceTyped("00", "ab", "aXYb", { text: "XY", start: () => 1 })).toBe("0110");
   });
 });

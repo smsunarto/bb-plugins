@@ -1801,6 +1801,21 @@ describe("which words of a draft the person typed", () => {
     }
   });
 
+  it("does not take a pasted word for typing when a line follows it into a quote", async () => {
+    const { slot } = await mountComposer({}, undefined, { ...pickerOptions(OPUS_HIGH), text: "" });
+    try {
+      await listsLoad();
+      await paste(slot, "#full\nrest");
+      act(() => void editorIn(slot.container).commands.setTextSelection(1));
+      for (const key of "> ") await typeIn(slot, key);
+      await listsLoad();
+      expect(slot.composer.draft.text).toContain("> #full\n");
+      expect(slot.composer.selections).toEqual([]);
+    } finally {
+      slot.lifecycle.unmount();
+    }
+  });
+
   // A phone's keyboard edits the page itself, and ProseMirror reads the change back from it.
   describe("words a phone's keyboard writes", () => {
     async function onPhone() {
