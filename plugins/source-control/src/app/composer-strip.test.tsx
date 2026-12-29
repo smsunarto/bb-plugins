@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/react";
 import type { ComponentType } from "react";
 import { afterEach, expect, test, vi } from "vitest";
 import { renderSlot, type PluginRpcTestHandlers } from "@get-bb/plugin-sdk/testing/app";
@@ -11,9 +11,10 @@ import {
   makeKey,
   makeWorkspace,
 } from "../../test/builders.ts";
-import type { ThreadChange } from "../core/change.ts";
+import type { Problem, ThreadChange } from "../core/change.ts";
 import { summarize, type ChangeSummary } from "../core/status.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
+import { threadTag } from "../core/ids.ts";
 import type { ExperimentalEnvironment, PluginSidebarThread } from "@get-bb/plugin-sdk/app";
 import {
   useStripVisible as useVisible,
@@ -249,8 +250,15 @@ const UNREAD: ThreadChange = {
   forge: { read: null, problem: null },
 };
 
+const problemRow = (problem: Problem): ThreadChange => ({
+  ...UNREAD,
+  local: { read: null, problem },
+});
+const FAILED = problemRow({ kind: "tool-missing", tool: "git", host: "dev-pc", detail: "" });
+const OFFLINE = problemRow({ kind: "host-offline", host: "dev-pc" });
+
 test("the strip holds its row for any known branch until its own answer arrives", () => {
-  for (const unanswered of [undefined, { state: "pending" }, UNREAD] as const) {
+  for (const unanswered of [undefined, { state: "pending" }, UNREAD, FAILED] as const) {
     expect(stripVisible(unanswered, "scott/new")).toBe(true);
     // The strip speaks for a checkout on its default branch too.
     expect(stripVisible(unanswered, "main")).toBe(true);
@@ -260,8 +268,8 @@ test("the strip holds its row for any known branch until its own answer arrives"
   }
   expect(stripVisible(rowFor("new"), null)).toBe(true);
   expect(stripVisible({ state: "none", reason: "No checkout" }, "scott/new")).toBe(false);
-  const problem = { kind: "host-offline", host: "dev-pc" } as const;
-  expect(stripVisible({ ...UNREAD, local: { read: null, problem } }, "scott/new")).toBe(false);
+  // Every thread on a sleeping machine would say so, and no Retry wakes it.
+  expect(stripVisible(OFFLINE, "scott/new")).toBe(false);
 });
 
 type Known = {
@@ -310,6 +318,7 @@ function renderPane(
   read: Handlers["changeForThread"],
   host: Host = { environments: { env: ready() } },
   first: PaneProps = { threadId: "new" },
+  handlers: Partial<Handlers> = {},
 ) {
   /** Each render's thread and answer, in order. */
   const seen: [threadId: string, visible: boolean][] = [];
@@ -329,12 +338,17 @@ function renderPane(
       />
     );
   }
-  const Pane = (props: PaneProps) => <Observer key={props.threadId} {...props} />;
+  const Pane = ({ beside, ...props }: PaneProps & { beside?: string }) => (
+    <>
+      <Observer key={props.threadId} {...props} />
+      {beside && <Observer key={beside} threadId={beside} />}
+    </>
+  );
   const slot = renderSlot({ component: Pane }, first, {
     pluginId: "source-control",
     ...host,
     experimental_rpcContract: sourceControlContract,
-    rpc: { changeForThread: read } as Partial<Handlers> as Handlers,
+    rpc: { ...handlers, changeForThread: read } as Partial<Handlers> as Handlers,
   });
   return {
     ...slot,
@@ -342,8 +356,8 @@ function renderPane(
     answers: (threadId: string) => [
       ...new Set(seen.filter(([id]) => id === threadId).map(([, visible]) => visible)),
     ],
-    open: (threadId: string) =>
-      act(async () => slot.lifecycle.rerender(<Pane threadId={threadId} />)),
+    open: (threadId: string, beside?: string) =>
+      act(async () => slot.lifecycle.rerender(<Pane threadId={threadId} beside={beside} />)),
   };
 }
 
@@ -496,7 +510,7 @@ test("the sidebar is read only while the thread has neither an answer nor an env
   expect(enabled().at(-1)).toBe(false);
 });
 
-test("a failed first read releases the strip reservation, then a retry survives a refresh error", async () => {
+test("a failed first read says so until a later one works, which survives a refresh error", async () => {
   const first = deferred<Record<string, ThreadChange>>();
   const read = vi
     .fn()
@@ -507,9 +521,13 @@ test("a failed first read releases the strip reservation, then a retry survives 
   await waitFor(() => expect(read).toHaveBeenCalledTimes(1));
   expect(slot.getByTestId("sc-strip-loading").getAttribute("aria-busy")).toBe("true");
   first.reject(new Error("read failed"));
-  await waitFor(() => expect(slot.queryByTestId("sc-strip-loading")).toBeNull());
+  expect((await slot.findByTestId("sc-strip-failed")).textContent).toContain(
+    "Couldn't read this branch.",
+  );
+  expect(slot.queryByTestId("sc-strip-loading")).toBeNull();
   await act(async () => slot.experimental_invalidateRpc(null));
   await slot.findByRole("button", { name: /scott\/new/ });
+  expect(slot.queryByTestId("sc-strip-failed")).toBeNull();
   await act(async () => slot.experimental_invalidateRpc(null));
   expect(read).toHaveBeenCalledTimes(3);
   expect(slot.getByRole("button", { name: /scott\/new/ })).toBeTruthy();
@@ -523,28 +541,49 @@ test("a thread's strip holds its row while its own read runs, whatever another t
     undefined,
     { threadId: "a" },
   );
-  await waitFor(() => expect(slot.answers("a")).toEqual([true, false]));
+  await slot.findByTestId("sc-strip-failed");
   const read = deferred<Record<string, ThreadChange>>();
   answer = () => read.promise;
   await slot.open("b");
   expect(slot.getByTestId("sc-strip-loading")).toBeTruthy();
-  expect(slot.answers("b")).toEqual([true]);
-  // Its own failure releases the row, and a retry does not bring it back empty.
+  expect(slot.queryByTestId("sc-strip-failed")).toBeNull();
+  // Its own failure says so, and stays while bb reads again by itself.
   await act(async () => read.reject(new Error("read failed")));
-  await waitFor(() => expect(slot.queryByTestId("sc-strip-loading")).toBeNull());
+  await slot.findByTestId("sc-strip-failed");
   const again = deferred<Record<string, ThreadChange>>();
   const retry = vi.fn(() => again.promise);
   answer = retry;
   const retried = slot.experimental_invalidateRpc(null);
   await waitFor(() => expect(retry).toHaveBeenCalled());
-  expect(slot.queryByTestId("sc-strip-loading")).toBeNull();
+  expect(slot.getByTestId("sc-strip-failed")).toBeTruthy();
   again.resolve({ b: rowFor("b") });
   await retried;
   await slot.findByTestId("sc-strip");
-  expect(slot.answers("b")).toEqual([true, false]);
+  expect(slot.answers("b")).toEqual([true]);
 });
 
-test("a pending then error response clears the busy strip until a successful retry", async () => {
+test("a pending row whose next reads fail offers Retry, which brings the branch", async () => {
+  const read = vi
+    .fn()
+    .mockResolvedValueOnce({ new: { state: "pending" } })
+    .mockRejectedValueOnce(new Error("placement failed"))
+    // Its own read, which tells its failure from another thread's.
+    .mockRejectedValueOnce(new Error("placement failed"))
+    .mockResolvedValueOnce({ new: rowFor("new") });
+  const slot = renderPane(read);
+  await waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+  expect(slot.getByTestId("sc-strip-loading").getAttribute("aria-busy")).toBe("true");
+  await act(async () => slot.experimental_invalidateRpc(null));
+  const failed = await slot.findByTestId("sc-strip-failed");
+  expect(read).toHaveBeenCalledTimes(3);
+  expect(slot.queryByTestId("sc-strip-loading")).toBeNull();
+  expect(slot.queryByTestId("sc-strip")).toBeNull();
+  fireEvent.click(within(failed).getByRole("button", { name: "Retry" }));
+  await slot.findByRole("button", { name: /scott\/new/ });
+  expect(read).toHaveBeenCalledTimes(4);
+});
+
+test("a pending row recovers by itself when only one read failed", async () => {
   const read = vi
     .fn()
     .mockResolvedValueOnce({ new: { state: "pending" } })
@@ -552,13 +591,223 @@ test("a pending then error response clears the busy strip until a successful ret
     .mockResolvedValueOnce({ new: rowFor("new") });
   const slot = renderPane(read);
   await waitFor(() => expect(read).toHaveBeenCalledTimes(1));
-  expect(slot.getByTestId("sc-strip-loading").getAttribute("aria-busy")).toBe("true");
-  await act(async () => slot.experimental_invalidateRpc(null));
-  await waitFor(() => expect(slot.queryByTestId("sc-strip-loading")).toBeNull());
-  expect(slot.queryByTestId("sc-strip")).toBeNull();
   await act(async () => slot.experimental_invalidateRpc(null));
   await slot.findByRole("button", { name: /scott\/new/ });
+  expect(slot.queryByTestId("sc-strip-failed")).toBeNull();
   expect(read).toHaveBeenCalledTimes(3);
+});
+
+test("Retry asks again, shimmers meanwhile, and says so again if that fails too", async () => {
+  let answer = (): Promise<Record<string, ThreadChange>> => Promise.reject(new Error("no"));
+  const read = vi.fn(() => answer());
+  const slot = renderPane(read);
+  const failed = await slot.findByTestId("sc-strip-failed");
+  const again = deferred<Record<string, ThreadChange>>();
+  answer = () => again.promise;
+  fireEvent.click(within(failed).getByRole("button", { name: "Retry" }));
+  await slot.findByTestId("sc-strip-loading");
+  expect(slot.queryByTestId("sc-strip-failed")).toBeNull();
+  await act(async () => again.reject(new Error("no")));
+  answer = async () => ({ new: rowFor("new") });
+  fireEvent.click(
+    within(await slot.findByTestId("sc-strip-failed")).getByRole("button", { name: "Retry" }),
+  );
+  await slot.findByTestId("sc-strip");
+  expect(read).toHaveBeenCalledTimes(3);
+  expect(slot.answers("new")).toEqual([true]);
+});
+
+test("a checkout its machine could not read says why, and Retry reads the checkout itself again", async () => {
+  let row = FAILED as ThreadChange;
+  const refreshThread = vi.fn(async () => {
+    row = rowFor("new");
+    return { ok: true as const };
+  });
+  const slot = renderPane(async () => ({ new: row }), undefined, undefined, { refreshThread });
+  const failed = await slot.findByTestId("sc-strip-failed");
+  expect(failed.textContent).toContain("dev-pc has no git, so bb cannot read this checkout.");
+  fireEvent.click(within(failed).getByRole("button", { name: "Retry" }));
+  await slot.findByTestId("sc-strip");
+  expect(refreshThread.mock.calls[0]).toMatchObject([{ threadId: "new", reprobe: true }]);
+});
+
+/** Every strip's state now, and each it went through. */
+function watchStrips(container: HTMLElement) {
+  const now = () =>
+    [...container.querySelectorAll<HTMLElement>("[data-testid^=sc-strip]")].map(
+      (strip) => strip.dataset["testid"]!.replace("sc-strip-", "") + ":" + strip.textContent,
+    );
+  const seen: string[][] = [now()];
+  const observer = new MutationObserver(() => seen.push(now()));
+  observer.observe(container, {
+    subtree: true,
+    childList: true,
+    characterData: true,
+    attributes: true,
+  });
+  return { now, seen, stop: () => observer.disconnect() };
+}
+const settle = () => act(async () => new Promise<void>((resolve) => setTimeout(resolve, 20)));
+
+/** Retry on a broken checkout, whose tag the server invalidates while it reads the checkout again. */
+async function retryDuringInvalidation() {
+  const held = deferred<Record<string, ThreadChange>>();
+  let answer = async (): Promise<Record<string, ThreadChange>> => ({ new: FAILED });
+  const read = vi.fn(() => answer());
+  let invalidated: Promise<void> | undefined;
+  const refreshThread = vi.fn(async () => {
+    answer = () => held.promise;
+    invalidated = slot.experimental_invalidateRpc([threadTag("new")]);
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+    return { ok: true as const };
+  });
+  const slot = renderPane(read, undefined, undefined, { refreshThread });
+  await slot.findByText("dev-pc has no git, so bb cannot read this checkout.");
+  const strips = watchStrips(slot.container);
+  fireEvent.click(slot.getByRole("button", { name: "Retry" }));
+  await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+  await settle();
+  const end = async (finish: () => void) => {
+    await act(async () => finish());
+    await invalidated;
+    await settle();
+    strips.stop();
+  };
+  return { slot, read, held, strips, end };
+}
+
+test("Retry waits for a read bb had already begun, then says why that one failed", async () => {
+  const { read, held, strips, end } = await retryDuringInvalidation();
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(strips.now()).toEqual(["loading:"]);
+  await end(() => held.reject(new Error("no")));
+  expect(strips.now()).toEqual(["failed:Couldn't read this branch.Retry"]);
+});
+
+test("Retry goes from its placeholder to the strip, never back through the old error", async () => {
+  const { slot, held, strips, end } = await retryDuringInvalidation();
+  await end(() => held.resolve({ new: rowFor("new") }));
+  expect(slot.getByTestId("sc-strip")).toBeTruthy();
+  const started = strips.seen.findIndex(([strip]) => strip === "loading:");
+  expect(started).toBeGreaterThanOrEqual(0);
+  expect(strips.seen.slice(started).flat().join()).not.toContain("failed");
+});
+
+test("Retry waits for another thread's read that asks for this one too", async () => {
+  let answer = (): Promise<Record<string, ThreadChange>> => Promise.reject(new Error("no"));
+  const read = vi.fn((_input: { keys: string[] }) => answer());
+  const slot = renderPane(read, undefined, { threadId: "a" });
+  await slot.findByTestId("sc-strip-failed");
+  const held = deferred<Record<string, ThreadChange>>();
+  answer = () => held.promise;
+  await slot.open("a", "b");
+  await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+  expect([...read.mock.calls[1]![0].keys].sort()).toEqual(["a", "b"]);
+  const strips = watchStrips(slot.container);
+  // No Retry pressed: b's read changes nothing here.
+  expect(strips.now()).toEqual(["failed:Couldn't read this branch.Retry", "loading:"]);
+  fireEvent.click(slot.getByRole("button", { name: "Retry" }));
+  await settle();
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(strips.now()).toEqual(["loading:", "loading:"]);
+  await act(async () => held.reject(new Error("no")));
+  await settle();
+  strips.stop();
+  expect(strips.now()).toEqual([
+    "failed:Couldn't read this branch.Retry",
+    "failed:Couldn't read this branch.Retry",
+  ]);
+});
+
+test("another thread's read leaves a failed strip and its Retry alone", async () => {
+  let answer = (): Promise<Record<string, ThreadChange>> => Promise.reject(new Error("no"));
+  const read = vi.fn(() => answer());
+  const slot = renderPane(read, undefined, { threadId: "a" });
+  const states = () =>
+    slot
+      .getAllByTestId(/^sc-strip-(failed|loading)$/)
+      .map((strip) => strip.dataset["testid"]!.replace("sc-strip-", ""));
+  await slot.findByTestId("sc-strip-failed");
+  let held = deferred<Record<string, ThreadChange>>();
+  answer = () => held.promise;
+  await slot.open("a", "b");
+  await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+  expect(states()).toEqual(["failed", "loading"]);
+  await act(async () => held.reject(new Error("no")));
+  await waitFor(() => expect(states()).toEqual(["failed", "failed"]));
+
+  // One thread's Retry is that thread's alone.
+  held = deferred();
+  fireEvent.click(slot.getAllByRole("button", { name: "Retry" })[0]!);
+  await waitFor(() => expect(read).toHaveBeenCalledTimes(3));
+  expect(states()).toEqual(["loading", "failed"]);
+  await act(async () => held.resolve({ a: rowFor("a"), b: rowFor("b") }));
+  await waitFor(() => expect(slot.getAllByTestId("sc-strip")).toHaveLength(2));
+});
+
+for (const [name, first, shows] of [
+  ["its machine's problem", FAILED, "dev-pc has no git, so bb cannot read this checkout.Retry"],
+  ["its placeholder", { state: "pending" }, ""],
+] as const)
+  test(`another thread's failed read leaves a strip ${name}`, async () => {
+    let failing = false;
+    const read = vi.fn(async ({ keys }: { keys: string[] }) => {
+      if (failing && keys.join() === "b") throw new Error("no");
+      return Object.fromEntries(keys.map((key) => [key, key === "a" ? first : UNREAD]));
+    });
+    const slot = renderPane(read, undefined, { threadId: "a" });
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+    await act(async () => {});
+    failing = true;
+    await slot.open("a", "b");
+    await waitFor(() => expect(read).toHaveBeenCalledWith({ keys: ["b"] }));
+    for (let turn = 0; turn < 5; turn += 1) {
+      const strips = slot.getAllByTestId(/^sc-strip-(failed|loading)$/);
+      expect(strips[0]!.textContent).toBe(shows);
+      await act(async () => new Promise((resolve) => setTimeout(resolve, 5)));
+    }
+    // Asked for itself at most once.
+    expect(read.mock.calls.length).toBeLessThanOrEqual(3);
+  });
+
+test("a Retry that can't reach bb says that, not the problem read before it", async () => {
+  let answer = async (): Promise<Record<string, ThreadChange>> => ({ new: FAILED });
+  const refreshThread = vi.fn(() => Promise.reject(new Error("offline")));
+  const slot = renderPane(() => answer(), undefined, undefined, { refreshThread });
+  const retry = async () =>
+    fireEvent.click(
+      within(await slot.findByTestId("sc-strip-failed")).getByRole("button", { name: "Retry" }),
+    );
+  await slot.findByText("dev-pc has no git, so bb cannot read this checkout.");
+  answer = () => Promise.reject(new Error("offline"));
+  await retry();
+  await slot.findByText("Couldn't read this branch.");
+  expect(slot.container.textContent).not.toContain("no git");
+  // Reached again, the machine's own problem is the news.
+  answer = async () => ({ new: FAILED });
+  await retry();
+  await slot.findByText("dev-pc has no git, so bb cannot read this checkout.");
+});
+
+test("a sleeping machine's thread has no strip until the machine is back", async () => {
+  let row = OFFLINE as ThreadChange;
+  const slot = renderPane(async () => ({ new: row }));
+  await waitFor(() => expect(slot.answers("new")).toEqual([true, false]));
+  expect(slot.container.textContent).toBe("");
+  row = rowFor("new");
+  await act(async () => slot.experimental_invalidateRpc(null));
+  await slot.findByTestId("sc-strip");
+});
+
+test("a failed read shows nothing for a thread without a repository", async () => {
+  const read = vi.fn(() => Promise.reject(new Error("read failed")));
+  const slot = renderPane(read, {
+    environments: { env: ready({ isGitRepo: false, branchName: null }) },
+  });
+  await waitFor(() => expect(read).toHaveBeenCalled());
+  await act(async () => {});
+  expect(slot.answers("new")).toEqual([false]);
+  expect(slot.container.textContent).toBe("");
 });
 
 test("steps preserve independent local, base, checks and review evidence on a narrow track", () => {
