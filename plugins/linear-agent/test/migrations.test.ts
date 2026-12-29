@@ -169,4 +169,29 @@ describe("migrations upgrade in place (round 2, B8)", () => {
       { key: "stop:a1", state: "owed" },
     ]);
   });
+
+  test("BBP-268: the delegations a database remembers move to their windows, and none is lost", async () => {
+    const before = MIGRATIONS.slice(
+      0,
+      MIGRATIONS.findIndex((s) => s.includes("delegation_windows")),
+    );
+    const { db, storage } = await databaseAt(before);
+    const written = Date.now() - 5 * 60_000;
+    const insert = db.prepare("INSERT INTO self_delegations VALUES (?, 'org-1', ?, ?)");
+    insert.run("a1", "issue-1", written + 60_000);
+    insert.run("a2", "issue-2", written + 60_000);
+    db.prepare(
+      `INSERT INTO agent_sessions (session_id, organization_id, event_seq, webhook_timestamp,
+        state, created_at, updated_at) VALUES ('s', 'org-1', 1, 1, 'running', 1, 1)`,
+    ).run();
+    const store = openStore(storage);
+    for (const issue of ["issue-1", "issue-2"]) {
+      expect(store.selfDelegated("org-1", issue, written)).toBe(true);
+      expect(store.selfDelegated("org-1", issue, written + 60_000)).toBe(false);
+    }
+    expect(store.session("s")?.state).toBe("running");
+    // The table an earlier build reads and writes is as it was.
+    expect(db.prepare("SELECT count(*) FROM self_delegations").pluck().get()).toBe(2);
+    insert.run("a3", "issue-3", written);
+  });
 });

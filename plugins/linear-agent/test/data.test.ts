@@ -1622,10 +1622,10 @@ test("definite failure cancels suppression, ambiguous retry preserves it", async
   store.putInstallation({ ...store.installation(org.organizationId)!, appUserId: id }, T0);
   const update = () => call("dataIssueUpdate", { ...target, fields: { delegateId: id } });
   expect(await update()).toMatchObject({ code: "rejected" });
-  expect(store.selfDelegated(org.organizationId, issue.id)).toBe(false);
+  expect(store.selfDelegated(org.organizationId, issue.id, T0)).toBe(false);
   expect(await update()).toMatchObject({ code: "unknown_outcome" });
   expect(await update()).toMatchObject({ code: "rejected" });
-  expect(store.selfDelegated(org.organizationId, issue.id)).toBe(true);
+  expect(store.selfDelegated(org.organizationId, issue.id, T0)).toBe(true);
 });
 
 test("self creation without a caller UUID is guarded before the response and on readback", async () => {
@@ -1636,7 +1636,7 @@ test("self creation without a caller UUID is guarded before the response and on 
     .mockImplementationOnce(async () => Response.json({ data: access }))
     .mockImplementationOnce(async (_url, init) => {
       allocated = JSON.parse(String(init.body)).variables.input.id;
-      expect(store.selfDelegated(org.organizationId, allocated)).toBe(true);
+      expect(store.selfDelegated(org.organizationId, allocated, T0)).toBe(true);
       return Response.json({ data: write({ ...issue, id: allocated, delegate: { id } }) });
     });
   const result = await call("dataIssueCreate", {
@@ -1644,8 +1644,8 @@ test("self creation without a caller UUID is guarded before the response and on 
     fields: { title: "test", delegateId: id },
   });
   expect(result).toMatchObject(ok({ id: allocated, delegate: { id } }));
-  expect(store.selfDelegated(org.organizationId, allocated)).toBe(true);
-  expect(store.selfDelegated("other", allocated)).toBe(false);
+  expect(store.selfDelegated(org.organizationId, allocated, T0)).toBe(true);
+  expect(store.selfDelegated("other", allocated, T0)).toBe(false);
 });
 
 test("delegate evidence starts after the probe boundary and includes session-only events", async () => {
