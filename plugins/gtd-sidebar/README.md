@@ -109,6 +109,13 @@ and **Move down**, the keyboard path. Both reorder the project in bb itself,
 so every shelf agrees and bb's own project lists follow along. The personal
 project's group never drags and nothing lands after it.
 
+The same menu starts with the project's folder. **Open in Finder** (**Open
+folder** off a Mac) shows it on the machine named by **Local machine**, and
+**Copy path** copies it. A project with no folder on that machine gets only
+**Copy path**, for its folder elsewhere, because bb has no folder view to open.
+A phone's or tablet's menu never offers opening. If the machine is offline or
+the folder is gone, a message says so.
+
 The shelf still comes first: the same project appears under Next Action and
 under Waiting when it has work in both, and folding it in one shelf leaves it
 open in the other. A subthread stays under its parent even when it belongs to another
@@ -273,7 +280,7 @@ agent's renames.
 - On a phone, hold a row for a moment (iOS's Fast Haptic Touch timing) for the full action
   menu, drawn as an iOS-style frosted sheet beside the lifted row: below a row in the
   top half of the screen, above one in the bottom half. Hold a project group header on a coarse
-  touch screen for its bottom sheet (**New thread**, **Move up**, **Move down**); right-click
+  touch screen for its bottom sheet (**New thread**, **Copy path**, **Move up**, **Move down**); right-click
   and `Shift+F10` keep the desktop context menu on fine pointers, including narrow desktop
   windows. A choice list, such as notification levels, opens in place with Back. In bb's mobile
   app (iOS and Android), long-pressing a row plays a light impact haptic, and swipe threshold
@@ -317,10 +324,10 @@ requests.
 | Enable mobile haptics (`mobileHaptics`)              | Off     | Play a native selection haptic on long-press sheet item taps in bb's mobile app (iOS and Android).                                                                                                         |
 | Let agents name threads (`automaticallyNameThreads`) | Off     | Give the agent of each root thread you start instructions to title it on the first request and rename it when the work changes direction, with your project naming rules inlined. Off leaves titles to bb. |
 
-| Supporting preference              | Default                   | Purpose                                                                                                   |
-| ---------------------------------- | ------------------------- | --------------------------------------------------------------------------------------------------------- |
-| Local machine (`localMachineId`)   | bb's primary host         | Choose which machine's threads omit the globe. This does not move threads or change their execution host. |
-| Rail visibility (`railVisibility`) | Source Control and Search | Which navigation items the rail shows. Set it with the pins in the rail's **More** menu, not by hand.     |
+| Supporting preference              | Default                   | Purpose                                                                                                                                        |
+| ---------------------------------- | ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| Local machine (`localMachineId`)   | bb's primary host         | The machine you sit at: its threads omit the globe, and project folders open there. This does not move threads or change their execution host. |
+| Rail visibility (`railVisibility`) | Source Control and Search | Which navigation items the rail shows. Set it with the pins in the rail's **More** menu, not by hand.                                          |
 
 ### Opt-in and migration behavior
 

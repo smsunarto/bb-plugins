@@ -31,6 +31,16 @@ export const threadGroupSchema = z.object({
 });
 export type ThreadGroupRecord = z.infer<typeof threadGroupSchema>;
 
+const projectFolderSchema = z.object({
+  projectId: z.string(),
+  /** On the user's machine when the project has a folder there, else on `machine`. */
+  path: z.string(),
+  machine: z.string(),
+  /** The user's machine's file manager; null when the folder is only on another machine. */
+  opensIn: z.enum(["finder", "other"]).nullable(),
+});
+export type ProjectFolder = z.infer<typeof projectFolderSchema>;
+
 const threadIdSchema = z.object({ threadId: z.string().trim().min(1) });
 const nonEmptyId = z.string().trim().min(1);
 const groupNameSchema = z.string().trim().min(1).max(120);
@@ -140,6 +150,17 @@ export const gtdSidebarRpcContract = defineRpcContract({
   removeThreadsFromGroup: {
     input: z.object({ threadIds: z.array(nonEmptyId).min(1) }),
     output: groupsWriteOutputSchema,
+  },
+  /** Each project's folder: the one on the user's machine where it has one. */
+  listProjectFolders: {
+    input: z.object({}),
+    output: z.object({ folders: z.array(projectFolderSchema) }),
+  },
+  /** Shows a project's folder in the user's machine's file manager, or says why it could not. */
+  openProjectFolder: {
+    // Only the project: the server looks up its machine and path.
+    input: z.object({ projectId: nonEmptyId }).strict(),
+    output: z.object({ failure: z.string().nullable() }),
   },
   nextActionThread: {
     input: z.object({ excludeThreadId: nonEmptyId.optional() }),

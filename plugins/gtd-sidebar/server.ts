@@ -12,6 +12,7 @@ import { cliCommand, defineCli, PluginCliError, type BbPluginApi } from "@get-bb
 import type { ThreadLifecycleRow } from "./lib/lifecycle.ts";
 import { threadFamilyIds } from "./lib/thread-family.ts";
 import { stayOpenReason } from "./lib/long-lived.ts";
+import { createProjectFolders } from "./lib/project-folders.ts";
 import { registerThreadNaming } from "./thread-naming-server.ts";
 import { RETIRED_PROJECT_MIGRATIONS } from "./lib/retired-project-migrations.ts";
 import { RETIRED_BOT_MIGRATIONS } from "./lib/retired-bot-migrations.ts";
@@ -108,7 +109,8 @@ export default async function plugin(bb: BbPluginApi) {
     localMachineId: {
       type: "string",
       label: "Local machine",
-      description: "Machine ID whose threads show no machine globe. Empty uses bb's primary host.",
+      description:
+        "ID of the machine you sit at. Its threads show no machine globe, and project folders open there. Empty uses bb's primary host.",
       default: "",
     },
     groupThreadsByProject: {
@@ -400,9 +402,17 @@ export default async function plugin(bb: BbPluginApi) {
     },
   });
 
+  const projectFolders = createProjectFolders(
+    bb,
+    async () => (await settings.get()).localMachineId,
+  );
   bb.rpc.register(
     gtdSidebarRpcContract,
     {
+      async listProjectFolders() {
+        return { folders: await projectFolders.list() };
+      },
+      openProjectFolder: ({ projectId }) => projectFolders.open(projectId),
       async listExpandedThreads() {
         return { threadIds: await expandedThreads.read() };
       },

@@ -9,12 +9,7 @@ import {
 } from "react";
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import {
-  ContextMenu,
-  ContextMenuGroup,
-  ContextMenuItem,
-  ContextMenuTrigger,
-} from "@bb-plugins/ui/context-menu";
+import { ContextMenu, ContextMenuTrigger } from "@bb-plugins/ui/context-menu";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -30,6 +25,7 @@ import { useIosLongPress } from "../../hooks/use-ios-long-press";
 import { FadingText } from "./thread-details";
 import { ShelvedRows } from "./thread-row-frame";
 import { MenuSurface, openMenuFromKeyboard } from "./menu-surface";
+import { ProjectMenuItems } from "./project-menu-items";
 import { useNestProjectHeader } from "../../hooks/use-nest-drag";
 import { DRAG_KIND } from "../../lib/sidebar-drag";
 import type { InboxShelf } from "../../lib/inbox-tree";
@@ -49,9 +45,10 @@ export function SortableProjectGroup(props: ProjectGroupProps) {
 /**
  * One project inside a shelf: a header naming the project, then its rows.
  *
- * Right-clicking the header (or pressing Shift+F10 / Menu) opens Move up /
- * Move down on fine pointers — including narrow desktop windows — while coarse
- * touch long-press opens the kit DropdownMenu bottom sheet.
+ * Right-clicking the header (or pressing Shift+F10 / Menu) opens the project's
+ * menu — its folder, then Move up / Move down — on fine pointers, including
+ * narrow desktop windows, while coarse touch long-press opens the kit
+ * DropdownMenu bottom sheet.
  */
 export function ProjectGroup({
   projectId,
@@ -88,7 +85,6 @@ export function ProjectGroup({
     resolve: (element) => element.closest<HTMLElement>(".gtd-project-group-header"),
     mouse: false,
   });
-  const hasReorderMenu = onMoveUp !== undefined || onMoveDown !== undefined;
   // Snoozed holds threads the user put away: its headers carry no attention
   // color and no quick New thread, which belongs on live work.
   const parked = shelf === "snoozed";
@@ -106,11 +102,21 @@ export function ProjectGroup({
       isCompactViewport={isCompactViewport}
       useTouchSheet={useTouchSheet}
       isDropOver={drop.isOver}
-      hasReorderMenu={hasReorderMenu}
       onToggle={onToggle}
       onNewThread={parked ? undefined : () => onNewThread(projectId)}
       onSortablePointerDown={(event) => sortable?.listeners?.onPointerDown?.(event)}
       longPressProps={longPress}
+    />
+  );
+
+  // Rendered only while a menu is open.
+  const menuItems = (
+    <ProjectMenuItems
+      projectId={projectId}
+      canOpen={!isCoarsePointer}
+      sheet={useTouchSheet}
+      onMoveUp={onMoveUp}
+      onMoveDown={onMoveDown}
     />
   );
 
@@ -122,23 +128,24 @@ export function ProjectGroup({
       data-dragging={sortable?.isDragging || undefined}
       style={sortableStyle(sortable)}
     >
-      {!useTouchSheet && hasReorderMenu ? (
-        <ProjectGroupContextMenu name={name} onMoveUp={onMoveUp} onMoveDown={onMoveDown}>
-          {header}
-        </ProjectGroupContextMenu>
-      ) : (
-        header
-      )}
       {useTouchSheet ? (
-        <ProjectGroupTouchSheet
-          name={name}
-          open={touchSheetOpen}
-          onOpenChange={setTouchSheetOpen}
-          onNewThread={() => onNewThread(projectId)}
-          onMoveUp={onMoveUp}
-          onMoveDown={onMoveDown}
-        />
-      ) : null}
+        <>
+          {header}
+          <ProjectGroupTouchSheet
+            name={name}
+            open={touchSheetOpen}
+            onOpenChange={setTouchSheetOpen}
+            onNewThread={() => onNewThread(projectId)}
+          >
+            {menuItems}
+          </ProjectGroupTouchSheet>
+        </>
+      ) : (
+        <ContextMenu>
+          <ContextMenuTrigger asChild>{header}</ContextMenuTrigger>
+          <MenuSurface aria-label={`${name} project actions`}>{menuItems}</MenuSurface>
+        </ContextMenu>
+      )}
       <SlidingDisclosure id={panelId} open={expanded} appear={false}>
         <ul className="gtd-project-group-rows flex flex-col">{children}</ul>
       </SlidingDisclosure>
@@ -222,7 +229,6 @@ interface ProjectGroupHeaderProps extends React.HTMLAttributes<HTMLDivElement> {
   isCompactViewport: boolean;
   useTouchSheet: boolean;
   isDropOver: boolean;
-  hasReorderMenu: boolean;
   onToggle: () => void;
   /** Absent on parked shelves, which draw no New thread button. */
   onNewThread?: () => void;
@@ -244,7 +250,6 @@ const ProjectGroupHeader = forwardRef<HTMLDivElement, ProjectGroupHeaderProps>(
       isCompactViewport,
       useTouchSheet,
       isDropOver,
-      hasReorderMenu,
       onToggle,
       onNewThread,
       onSortablePointerDown,
@@ -296,7 +301,7 @@ const ProjectGroupHeader = forwardRef<HTMLDivElement, ProjectGroupHeaderProps>(
           type="button"
           onClick={onToggle}
           onKeyDown={(event) => {
-            if (!useTouchSheet && hasReorderMenu) openMenuFromKeyboard(event);
+            if (!useTouchSheet) openMenuFromKeyboard(event);
           }}
           aria-expanded={expanded}
           aria-controls={panelId}
@@ -320,83 +325,37 @@ const ProjectGroupHeader = forwardRef<HTMLDivElement, ProjectGroupHeaderProps>(
   },
 );
 
-function ProjectGroupContextMenu({
-  name,
-  onMoveUp,
-  onMoveDown,
-  children,
-}: {
-  name: string;
-  onMoveUp?: () => void;
-  onMoveDown?: () => void;
-  children: ReactNode;
-}) {
-  return (
-    <ContextMenu>
-      <ContextMenuTrigger asChild>{children}</ContextMenuTrigger>
-      <MenuSurface aria-label={`${name} project actions`}>
-        <ContextMenuGroup>
-          {onMoveUp === undefined ? null : (
-            <ContextMenuItem onSelect={onMoveUp}>
-              <Icon name="ChevronUp" />
-              Move up
-            </ContextMenuItem>
-          )}
-          {onMoveDown === undefined ? null : (
-            <ContextMenuItem onSelect={onMoveDown}>
-              <Icon name="ChevronDown" />
-              Move down
-            </ContextMenuItem>
-          )}
-        </ContextMenuGroup>
-      </MenuSurface>
-    </ContextMenu>
-  );
-}
-
 /**
  * Coarse-touch replacement for the header's hover-only New thread tooltip and
- * desktop right-click Move up/down menu, built on the kit DropdownMenu drawer.
+ * desktop right-click menu, built on the kit DropdownMenu drawer.
  */
 function ProjectGroupTouchSheet({
   name,
   open,
   onOpenChange,
   onNewThread,
-  onMoveUp,
-  onMoveDown,
+  children,
 }: {
   name: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onNewThread: () => void;
-  onMoveUp?: () => void;
-  onMoveDown?: () => void;
+  children: ReactNode;
 }) {
-  const select = (action: () => void) => () => {
-    haptic("selection");
-    action();
-  };
   return (
     <DropdownMenu open={open} onOpenChange={onOpenChange}>
       <DropdownMenuContent mobileTitle={`${name} project actions`}>
         <DropdownMenuLabel>{name}</DropdownMenuLabel>
-        <DropdownMenuItem className="min-h-11" onSelect={select(onNewThread)}>
+        <DropdownMenuItem
+          onSelect={() => {
+            haptic("selection");
+            onNewThread();
+          }}
+        >
           <Icon name="Plus" aria-hidden />
           <span className="truncate">New thread in {name}</span>
         </DropdownMenuItem>
-        {onMoveUp === undefined ? null : (
-          <DropdownMenuItem className="min-h-11" onSelect={select(onMoveUp)}>
-            <Icon name="ChevronUp" aria-hidden />
-            <span className="truncate">Move up</span>
-          </DropdownMenuItem>
-        )}
-        {onMoveDown === undefined ? null : (
-          <DropdownMenuItem className="min-h-11" onSelect={select(onMoveDown)}>
-            <Icon name="ChevronDown" aria-hidden />
-            <span className="truncate">Move down</span>
-          </DropdownMenuItem>
-        )}
+        {children}
       </DropdownMenuContent>
     </DropdownMenu>
   );

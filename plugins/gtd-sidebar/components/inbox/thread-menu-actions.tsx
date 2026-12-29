@@ -154,16 +154,19 @@ function RowLabel({ row }: { row: MenuRow }) {
 }
 
 /** Stands in for a choice list until its read answers; `retry` is the menu's own item. */
-function UnreadChoices({
+export function UnreadChoices({
   read,
   retry,
   inset = "px-2",
+  rows = 2,
 }: {
   read: ListRead;
   retry: ReactNode;
   inset?: string;
+  /** How many rows shimmer. */
+  rows?: 1 | 2;
 }) {
-  if (read.state === "loading") return <MenuShimmer inset={inset} />;
+  if (read.state === "loading") return <MenuShimmer inset={inset} rows={rows} />;
   const message = `Couldn’t load ${read.name}.`;
   return (
     <>

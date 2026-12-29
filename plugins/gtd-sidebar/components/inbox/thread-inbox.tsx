@@ -121,6 +121,7 @@ import {
   type ProjectOrderOverride,
 } from "../../lib/project-groups";
 import { ProjectGroup, ShelvedGroup, SortableProjectGroup } from "./project-group";
+import { ProjectFoldersPreload } from "../../hooks/use-project-folders";
 import type { LineageLookup } from "../../lib/lineage";
 import { isOwnWork, isShelvedThread, SIDEBAR_LIFECYCLES } from "../../lib/settled-threads";
 import { isLongLivedThread, stayOpenReason } from "../../lib/long-lived";
@@ -775,6 +776,7 @@ function InboxList({
       knownMachines={sidebar.experimental_hosts}
     >
       {pendingActions.runners}
+      {grouped ? <ProjectFoldersPreload /> : null}
       <SettleWaitsContext.Provider value={settleWaits}>
         <DragBatchContext.Provider value={dragBatch}>
           <DndContext {...sidebarDrag.contextProps}>
