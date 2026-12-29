@@ -89,6 +89,21 @@ describe("commits a command made", () => {
   });
 });
 
+test("of a command that failed, only what git printed", () => {
+  const command = `git switch -c a && git switch -c b && git commit -m "One thing" && bun test`;
+  const output = "Switched to a new branch 'a'\n[a 1a2b3c4] One thing\n1 fail";
+  expect(madeByCommand(command, output, true)).toEqual({
+    branches: ["a"],
+    commits: ["1a2b3c4"],
+    subjects: [],
+  });
+  expect(madeByCommand(command, "1 fail", true)).toEqual({
+    branches: [],
+    commits: [],
+    subjects: [],
+  });
+});
+
 test("the longest and oddest text takes milliseconds", () => {
   const mega = 1_000_000;
   const fill = (text: string) => text.repeat(Math.ceil(mega / text.length));

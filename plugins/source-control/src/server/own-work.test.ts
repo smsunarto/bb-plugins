@@ -313,6 +313,27 @@ describe("a thread in a folder other threads use", () => {
     ["a branch made with checkout", ran("git checkout -q -b 'scott/forge-host'")],
     ["a branch made in full words", ran("git switch --create scott/forge-host")],
     ["a branch it moved", ran("git branch -f scott/forge-host HEAD~1")],
+    [
+      "a commit in a line that failed later",
+      {
+        ...ran(
+          `git commit -m "Moved since" && bun test`,
+          "[scott/forge-host c0ffee1] Moved since\n 1 file changed\n1 fail",
+        ),
+        status: "failed",
+        exitCode: 1,
+      },
+    ],
+    [
+      "a branch made in a line that failed later",
+      {
+        ...ran(
+          "git switch -c scott/forge-host && bun test",
+          "Switched to a new branch 'scott/forge-host'\n1 fail",
+        ),
+        exitCode: 1,
+      },
+    ],
     ["a file it edited", edited(`${FOLDER}/src/a.ts`)],
     ["a file it edited, by a path from here", edited("./src/a.ts")],
     ["a file it edited, by its path in the folder", edited("src/a.ts")],
@@ -337,8 +358,19 @@ describe("a thread in a folder other threads use", () => {
     ["failed", { ...ran("git switch -c scott/forge-host"), status: "failed", exitCode: 128 }],
     ["ended badly", { ...ran(`git commit -m "Move gh to the host"`), exitCode: 1 }],
     [
+      "failed quietly after a commit",
+      { ...ran(`git commit -qm "Move gh to the host" && false`), status: "failed", exitCode: 1 },
+    ],
+    [
       "was denied",
-      { ...ran("git switch -c scott/forge-host"), status: "failed", approvalStatus: "denied" },
+      {
+        ...ran(
+          "git switch -c scott/forge-host && git commit -m x",
+          "Switched to a new branch 'scott/forge-host'\n[scott/forge-host c0ffee1] x",
+        ),
+        status: "failed",
+        approvalStatus: "denied",
+      },
     ],
     ["is still running", { ...ran("git switch -c scott/forge-host"), status: "pending" }],
     [

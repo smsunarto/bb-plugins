@@ -109,7 +109,7 @@ function commitsSaid(output: string): string[] {
 /** Subcommands that write a commit and say so. */
 const COMMITTERS = new Set(["commit", "cherry-pick", "revert"]);
 
-/** What a command that succeeded made. */
+/** What a command made. */
 export type Made = {
   branches: string[];
   /** Short ids of its commits, from its output. */
@@ -127,12 +127,16 @@ function subjectsGiven({ name, args }: GitCall, documents: readonly string[]): s
   return (message === null ? documents : [subjectOf(message)]).map(plainSubject).filter(Boolean);
 }
 
-/** Whether the branch was made, though another command of the line can have succeeded in git's place. */
-const wasMade = (branch: string, maybe: boolean, output: string) =>
+/** Whether the branch was made; `unsure` when the line's end does not say, so git itself must. */
+const wasMade = (branch: string, unsure: boolean, output: string) =>
   !output.includes(`'${branch}' already exists`) &&
-  (!maybe || output.includes(`new branch '${branch}'`));
+  (!unsure || output.includes(`new branch '${branch}'`));
 
-export function madeByCommand(command: string, output: string): Made {
+/**
+ * What a finished command made. One that `failed` can have failed after git
+ * did its part, so only what git printed counts, never what it was asked.
+ */
+export function madeByCommand(command: string, output: string, failed = false): Made {
   if (!command.includes("git")) return { branches: [], commits: [], subjects: [] };
   const { parts, documents } = commandsIn(command);
   const calls = parts.flatMap(({ words, maybe }) => {
@@ -151,8 +155,8 @@ export function madeByCommand(command: string, output: string): Made {
   return {
     branches: [...branches]
       .slice(0, MAX_CLAIMS)
-      .flatMap(([branch, maybe]) => (wasMade(branch, maybe, output) ? [branch] : [])),
+      .flatMap(([branch, maybe]) => (wasMade(branch, maybe || failed, output) ? [branch] : [])),
     commits: commits.length > 0 ? commitsSaid(output) : [],
-    subjects: [...subjects].slice(0, MAX_CLAIMS),
+    subjects: failed ? [] : [...subjects].slice(0, MAX_CLAIMS),
   };
 }

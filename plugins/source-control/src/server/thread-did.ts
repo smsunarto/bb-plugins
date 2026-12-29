@@ -42,13 +42,14 @@ const itemSchema = z.discriminatedUnion("type", [
     exitCode: z.number().nullish(),
   }),
 ]);
+/** Finished, and not denied. */
 const doneSchema = z.object({
   item: z
-    .object({ status: z.literal("completed"), approvalStatus: z.null().optional() })
+    .object({ status: z.enum(["completed", "failed"]), approvalStatus: z.null().optional() })
     .and(itemSchema),
 });
 
-type Item = z.infer<typeof itemSchema>;
+type Item = z.infer<typeof doneSchema>["item"];
 /** Looked at before parsing: most events are neither. */
 const KINDS = new Set<unknown>(["fileChange", "commandExecution"]);
 
@@ -81,22 +82,25 @@ type Folder = { folder: string; knownSince: number };
 
 /** Adds what one finished item did. */
 function addItem(more: Did, item: Item, createdAt: number, { folder, knownSince }: Folder): void {
+  const failed = item.status === "failed";
   if (item.type === "fileChange") {
+    if (failed) return;
     const paths = item.changes.flatMap(({ path, movePath }) => [path, movePath ?? ""]);
     more.files.push(...paths.flatMap((path) => fullPath(path, folder) ?? []));
     return;
   }
-  if (item.exitCode) return;
-  const made = madeByCommand(item.command, item.aggregatedOutput ?? "");
+  // Some agents call a command completed whatever it exited with.
+  const bad = failed || !!item.exitCode;
+  const made = madeByCommand(item.command, item.aggregatedOutput ?? "", bad);
   more.commits.push(...made.commits);
   more.subjects.push(...made.subjects);
   more.branches.push(...made.branches);
-  if (createdAt < knownSince) more.named.push(...pathsNamed(item.command, folder));
+  if (!bad && createdAt < knownSince) more.named.push(...pathsNamed(item.command, folder));
 }
 
 /**
  * `did` with what these later events add; `did` itself when they add
- * nothing. Only an item that finished and succeeded counts.
+ * nothing. Of a command that failed, only what git printed counts.
  */
 export function withEvents(did: Did, events: readonly LoggedEvent[], at: Folder): Did {
   const more: Did = { files: [], named: [], commits: [], subjects: [], branches: [] };
