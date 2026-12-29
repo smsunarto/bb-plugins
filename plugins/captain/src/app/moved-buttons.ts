@@ -1,80 +1,95 @@
 import { useCallback, useEffect, useRef, type MouseEvent } from "react";
+import { usePageVisible } from "./banner-actions.tsx";
 import { isEarly, SETTLE_MS } from "./loading.tsx";
 
-const ANSWERS = "[data-captain-answer], [data-captain-dismiss]";
+export const ANSWERS = "[data-captain-answer], [data-captain-dismiss]";
 const ROW = "[data-captain-item]";
-/** How often the buttons are looked at. */
+/** What brings answers the user waits for: it opens a row, or goes to another guided step. */
+const LEADS = "[data-captain-toggle], [data-captain-opens], [data-captain-steps] li button";
+/** How often the buttons are looked at, and how often while none shows, as in a hidden pane. */
 const LOOK_MS = 100;
+const NONE_MS = 250;
+
+/** Where a button stands, on the screen and `inList`, scrolled or not, and since when. */
+type Stand = { box: DOMRect; inList: number; at: number };
+
+const near = (a: number, b: number) => Math.abs(a - b) < 0.6;
+/** Whether a button is where it was, or `scrolled` along with the list as the user did that. */
+const hasStayed = (was: Stand, { box, inList }: Stand, scrolled: boolean): boolean =>
+  near(box.left, was.box.left) &&
+  near(box.width, was.box.width) &&
+  near(box.height, was.box.height) &&
+  (near(box.top, was.box.top) || (scrolled && near(inList, was.inList)));
 
 /**
  * Drops a press on a button that answers or dismisses, when it was made within half a second of
  * the button coming to where it is: it was aimed at what stood there before. The buttons are looked
  * at ten times a second while `on`, so nothing here has to know what can move them, and once more
- * at each press. A press from the keyboard always counts. What the banner is first drawn with has
- * not moved, nor has what shows as the user comes back to the page.
+ * at each press. The user's own scroll is no such move, and a press from the keyboard always
+ * counts. What the banner is first drawn with has not moved, nor has what shows as the user comes
+ * back to the page.
  */
 export function useMovedButtons(root: HTMLElement | null, on: boolean) {
-  /** Where each button stands, and when it was first seen there. */
-  const seen = useRef(new Map<Element, { place: string; at: number }>());
-  /** When a button in a row was last pressed. */
-  const pressed = useRef(new WeakMap<Element, number>());
+  const seen = useRef(new Map<Element, Stand>());
+  /** The list's place with the height of what is in it, and its scroll: the user's while those stay. */
+  const list = useRef({ place: "", scroll: 0 });
+  /** When a press in a row led on, unless another button of it was pressed since. */
+  const led = useRef(new WeakMap<Element, number>());
   /** The next look is the first one, or the first since the page was hidden. */
   const first = useRef(true);
+  const visible = usePageVisible();
   const look = useCallback(() => {
     const now = performance.now();
-    /** The answers of a row the user just opened, or its next step, are what the press was for. */
     const isAwaited = (button: Element) => {
       const row = button.closest(ROW);
-      return (
-        row?.matches("[data-open]") && now - (pressed.current.get(row) ?? -Infinity) < SETTLE_MS
-      );
+      return row?.matches("[data-open]") && now - (led.current.get(row) ?? -Infinity) < SETTLE_MS;
     };
     const last = seen.current;
     seen.current = new Map();
-    for (const button of root?.querySelectorAll(ANSWERS) ?? []) {
-      const { left, top, right, bottom } = button.getBoundingClientRect();
-      // In a folded row, or a hidden pane: it is new when it shows again.
-      if (left === right) continue;
-      const place = [left, top, right, bottom].map(Math.round).join(" ");
+    // A hidden pane has no width, and nothing in it is read.
+    const body = root?.offsetWidth ? root.querySelector("[data-captain-body]") : null;
+    const { x, y, width, height } = body?.getBoundingClientRect() ?? new DOMRect();
+    const before = list.current;
+    const place = [x, y, width, height, body?.scrollHeight].join(" ");
+    const scroll = body?.scrollTop ?? 0;
+    const scrolled = before.place === place && before.scroll !== scroll;
+    list.current = { place, scroll };
+    for (const button of body ? root!.querySelectorAll(ANSWERS) : []) {
+      const box = button.getBoundingClientRect();
+      // In a folded row: it is new when it shows again.
+      if (box.width === 0) continue;
+      const row = button.closest(ROW);
+      // An open row's answers stick to the list's end for a part of the way, so they go by the row.
+      const sticks = button.closest("[data-captain-answers]") !== null;
+      const { top } = sticks && row ? row.getBoundingClientRect() : box;
+      const stand = { box, inList: top + scroll, at: now };
       const was = last.get(button);
-      const free = first.current || (was === undefined && isAwaited(button));
-      const at = was?.place === place ? was.at : free ? -Infinity : now;
-      seen.current.set(button, { place, at });
+      if (was && hasStayed(was, stand, scrolled && row !== null)) stand.at = was.at;
+      else if (first.current || (was === undefined && isAwaited(button))) stand.at = -Infinity;
+      seen.current.set(button, stand);
     }
     first.current = false;
   }, [root]);
   useEffect(() => {
+    if (!visible) {
+      first.current = true;
+      return;
+    }
     if (root === null) return;
     if (!on) {
       seen.current.clear();
       first.current = false;
       return;
     }
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let frame = 0;
-    // In a frame, where the page is laid out anyway.
+    let timer: ReturnType<typeof setTimeout>;
     const next = () => {
-      frame = requestAnimationFrame(() => {
-        look();
-        timer = setTimeout(next, LOOK_MS);
-      });
+      look();
+      timer = setTimeout(next, seen.current.size > 0 ? LOOK_MS : NONE_MS);
     };
-    const stop = () => {
-      clearTimeout(timer);
-      cancelAnimationFrame(frame);
-    };
-    const onVisibility = () => {
-      stop();
-      if (document.hidden) first.current = true;
-      else next();
-    };
-    if (!document.hidden) next();
-    document.addEventListener("visibilitychange", onVisibility);
-    return () => {
-      stop();
-      document.removeEventListener("visibilitychange", onVisibility);
-    };
-  }, [root, on, look]);
+    // Not while the banner is being drawn.
+    timer = setTimeout(next, 0);
+    return () => clearTimeout(timer);
+  }, [visible, root, on, look]);
 
   return (press: MouseEvent) => {
     const target = press.target as Element;
@@ -89,6 +104,8 @@ export function useMovedButtons(root: HTMLElement | null, on: boolean) {
       }
     }
     const row = target.closest("button") && target.closest(ROW);
-    if (row) pressed.current.set(row, performance.now());
+    if (!row) return;
+    if (target.closest(LEADS)) led.current.set(row, performance.now());
+    else led.current.delete(row);
   };
 }

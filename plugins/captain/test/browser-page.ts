@@ -62,7 +62,7 @@ export async function drawBanner(page: Page, scene?: Scene) {
   let drawn = false;
   const drawing = page
     .evaluate((o) => window.captain.mount(o), scene)
-    .then(() => void (drawn = true));
+    .finally(() => void (drawn = true));
   while (!drawn) await pass(page, 10);
   await drawing;
 }
