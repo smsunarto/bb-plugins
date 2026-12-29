@@ -5,7 +5,7 @@ import { lazy, Suspense, useState, type ReactNode } from "react";
 import { cn } from "../../../lib/utils.ts";
 import type { DocumentSource } from "../../documents/model.ts";
 import type { DuplicateLine, DuplicateSkill, LineHome } from "../../duplicates/model.ts";
-import type { LocalServer, McpServer } from "../../mcp/contract.ts";
+import type { LocalServer, McpHealth, McpServer } from "../../mcp/contract.ts";
 import { IconChip } from "../chips.tsx";
 import { Confirm } from "../confirm.tsx";
 import {
@@ -130,7 +130,7 @@ export function DuplicatesPage() {
     </IconChip>
   );
   const removeAll = async () => {
-    for (const { server, places } of removable) await copies.run(server.slug, places);
+    for (const { server, places } of removable) await copies.run(server.id, places);
   };
 
   return (
@@ -177,7 +177,7 @@ export function DuplicatesPage() {
                   state={mcp.health.get(server.id)?.state}
                   targets={targets}
                   busy={copies.busy}
-                  onRemove={() => void copies.run(server.slug, places)}
+                  onRemove={() => void copies.run(server.id, places)}
                 />
               ))}
             </Group>
@@ -420,7 +420,7 @@ function ServerLine({
 }: {
   server: McpServer;
   places: readonly LocalServer[];
-  state: "ok" | "sign-in" | "unreachable" | undefined;
+  state: McpHealth["state"] | undefined;
   targets: Parameters<typeof Places>[0]["targets"];
   busy: boolean;
   onRemove: () => void;
@@ -429,11 +429,13 @@ function ServerLine({
   const note =
     state === "sign-in"
       ? "bb is signed out"
-      : state === "unreachable"
-        ? "bb's copy does not answer"
-        : other !== undefined
-          ? `Called "${other.name}" there`
-          : undefined;
+      : state === "approval"
+        ? "bb's copy needs approval"
+        : state === "unreachable"
+          ? "bb's copy does not answer"
+          : other !== undefined
+            ? `Called "${other.name}" there`
+            : undefined;
   return (
     <Row
       icon={ICON.mcp}

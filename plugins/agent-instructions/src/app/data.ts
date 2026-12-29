@@ -201,12 +201,35 @@ export function useFreshScan(): void {
   }, [client, machines, rpc]);
 }
 
-const MCP_READS = new Set(["mcpServers", "mcpHealth", "mcpScan", "mcpTools"]);
+/**
+ * Reads bb's servers and checks this one as its page opens, behind what is already shown. bb's own
+ * settings change a sign-in or an approval without telling this plugin.
+ */
+export function useOpenedServer(id: string): void {
+  const list = useRpcQuery("mcpServers", null, { staleTime: MINUTE, refetchOnMount: "always" });
+  useRpcQuery(
+    "mcpHealth",
+    { connection: id },
+    {
+      enabled: list.data?.servers.some((server) => server.id === id && server.enabled) === true,
+      staleTime: 5 * MINUTE,
+      refetchOnMount: "always",
+      retry: false,
+    },
+  );
+}
 
-export const refreshMcp = (client: QueryClient) =>
-  client.invalidateQueries({
-    predicate: ({ queryKey: [method] }) => MCP_READS.has(String(method)),
-  });
+/** Reads again which servers there are, and what is known of the one connection that changed. */
+export async function refreshMcp(client: QueryClient, connection?: string): Promise<void> {
+  const lists = ["mcpServers", "mcpScan"].map((method) => [method]);
+  const own =
+    connection === undefined
+      ? []
+      : [queryKey("mcpHealth", { connection }), queryKey("mcpTools", { connection })];
+  // Invalidating joins a first read on its way, which is from before the change.
+  await Promise.all(own.map((key) => client.cancelQueries({ queryKey: key })));
+  await Promise.all([...lists, ...own].map((key) => client.invalidateQueries({ queryKey: key })));
+}
 
 function revisionsOf(payload: unknown): { catalog: number | null; rules: number | null } {
   const read = (key: string) => {
@@ -244,7 +267,9 @@ export function useLiveUpdates(): void {
       void client.invalidateQueries({ queryKey: queryKey("projectDuplicates") });
     }
   });
-  useRealtime("mcpChanged", () => void refreshMcp(client));
+  useRealtime("mcpChanged", (connection: unknown) => {
+    void refreshMcp(client, typeof connection === "string" ? connection : undefined);
+  });
 }
 
 /** A change to the catalog; every view that lists it follows. */

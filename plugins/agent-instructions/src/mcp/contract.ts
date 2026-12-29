@@ -8,8 +8,13 @@ export const mcpServerSchema = z.object({
   id: z.string(),
   slug: z.string(),
   name: z.string(),
-  /** The address without its query, and with anything that looks like a key masked. */
-  address: z.string(),
+  /**
+   * The address without its query, and with anything that looks like a key masked. Null for a
+   * server that runs a command.
+   */
+  address: z.string().nullable(),
+  /** The program it runs, without its arguments. Absent for a server with an address. */
+  command: z.string().optional(),
   enabled: z.boolean(),
   signedIn: z.boolean(),
   needsMoreAccess: z.boolean(),
@@ -25,7 +30,8 @@ export const mcpServersSchema = z.object({
 });
 
 export const mcpHealthSchema = z.object({
-  state: z.enum(["ok", "sign-in", "unreachable"]),
+  /** `approval` is a command bb runs only once a person approves it in bb's settings. */
+  state: z.enum(["ok", "sign-in", "approval", "unreachable"]),
   message: z.string().nullable(),
 });
 export type McpHealth = z.infer<typeof mcpHealthSchema>;
@@ -54,7 +60,7 @@ export const localServerSchema = z.object({
   needsValues: z.array(z.string()),
   /** Why bb can't take it, or null when it can. */
   reason: z.string().nullable(),
-  /** The bb connection with the same address, or null when bb has none. */
+  /** The slug of the bb connection with the same address, or null when bb has none. */
   connection: z.string().nullable(),
 });
 export type LocalServer = z.infer<typeof localServerSchema>;
@@ -70,12 +76,23 @@ const place = z.object({ hostId: id, key: id }).strict();
 export const moveResultSchema = z.object({
   /** `kept` means bb has it, but a copy stayed because bb's own is not working yet. */
   outcome: z.enum(["moved", "kept", "failed"]),
+  /** Its id in bb. */
   connection: z.string().nullable(),
   /** What is left to do, or why it failed. */
   message: z.string().nullable(),
   next: z.enum(["sign-in", "values"]).nullable(),
 });
 export type MoveResult = z.infer<typeof moveResultSchema>;
+
+/** How a sign-in went on from the click. */
+export const signInStartSchema = z.discriminatedUnion("status", [
+  z.object({ status: z.literal("open"), url: z.string() }),
+  /** bb signed in by itself. */
+  z.object({ status: z.literal("signed-in") }),
+  /** bb asks for something only its own MCP settings can take, and says what. */
+  z.object({ status: z.literal("settings"), message: z.string() }),
+]);
+export type SignInStart = z.infer<typeof signInStartSchema>;
 
 const connection = z.object({ connection: id }).strict();
 
@@ -86,7 +103,7 @@ export const mcpContracts = {
     output: z.array(z.object({ id: z.string(), name: z.string(), connected: z.boolean() })),
   },
   mcpHealth: {
-    input: connection.extend({ fresh: z.boolean().optional() }),
+    input: connection,
     output: mcpHealthSchema,
   },
   mcpTools: { input: connection, output: z.object({ tools: z.array(mcpToolSchema) }) },
@@ -112,7 +129,7 @@ export const mcpContracts = {
   mcpRemove: { input: connection, output: z.null() },
   mcpSignIn: {
     input: connection.extend({ origin: z.string().max(2048).optional() }),
-    output: z.object({ url: z.string().nullable(), message: z.string().nullable() }),
+    output: signInStartSchema,
   },
   mcpSignOut: { input: connection, output: z.null() },
   /** Copies one server to bb, then takes it out of every settings file in `places`. */
