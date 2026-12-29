@@ -468,7 +468,7 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
     store,
     host: deps.host,
     placements,
-    ownWork: createOwnWork({ bb, store }),
+    ownWork: createOwnWork({ bb, store, share }),
     share,
     announce,
     checkoutRead: checkoutRead.call,
@@ -672,8 +672,8 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
       action: ForgeAction,
       expected: { number: number; head: string; key?: ChangeKey | undefined },
     ) {
-      const where = store.placement(threadId);
-      if (where?.state !== "checkout")
+      const at = workingCheckout(store, threadId);
+      if (!at.ok)
         return {
           status: "failed",
           problem: { kind: "moved", detail: "This thread has no checkout." },
@@ -683,17 +683,8 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
           status: "conflict",
           detail: "The thread moved to another branch since you looked, so nothing was merged.",
         } satisfies ForgeResult;
-      const { placement } = where;
       const { number, head } = expected;
-      const at = workingCheckout(store, threadId);
-      if (at.ok || local.gone(placement) !== null)
-        return yield* forge.act(threadId, placement, action, { number, head });
-      // None of its work is checked out, but it may still show the pull request linked to it.
-      const linked = remembered.linked(threadId, number);
-      if (!linked) return { status: "failed", problem: at.problem } satisfies ForgeResult;
-      const result = yield* forge.act(threadId, placement, action, { number, head }, linked.key);
-      yield* review.readForge(linked.key, linked.host);
-      return result;
+      return yield* forge.act(threadId, at.placement, action, { number, head });
     }),
     refresh,
     /** The thread's Change from stored rows, if its checkout and branch are known. */
@@ -703,7 +694,6 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
       remembered.forget(threadId);
       setThreadKey(threadId, null);
       store.forgetThread(threadId);
-      store.forgetWork(threadId);
       // bb deletes threads Source Control never placed, such as hidden runs: nothing to clear.
       const where = store.placement(threadId);
       if (where === null) return;

@@ -304,6 +304,8 @@ const ready = (overrides: Partial<ExperimentalEnvironment> = {}): EnvironmentSta
     isGitRepo: true,
     branchName: "scott/new",
     defaultBranch: "main",
+    managed: true,
+    environmentProviderId: "git-worktree",
     ...overrides,
   } as ExperimentalEnvironment,
 });

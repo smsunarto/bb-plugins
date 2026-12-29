@@ -173,9 +173,8 @@ export function createPublish(deps: { bb: BbPluginApi; store: Store; track: Trac
   return {
     /** The Create PR children still around for the thread's checkout. */
     async requests(threadId: string): Promise<PublishRequest[]> {
-      const where = store.placement(threadId);
-      if (where?.state !== "checkout") return [];
-      return requestsAt(where.placement);
+      const at = workingCheckout(store, threadId);
+      return at.ok ? requestsAt(at.placement) : [];
     },
 
     /**

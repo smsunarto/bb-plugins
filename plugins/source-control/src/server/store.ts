@@ -188,9 +188,6 @@ export const MIGRATIONS = [
    WHERE instr(json_extract(json, '$.placement.path'), '/plugins/environment-git-worktree/host-data/worktrees/') > 0`,
   `INSERT INTO thread_work (thread_id, json) SELECT thread_id, '{"early":true}' FROM thread_placement
    WHERE json_extract(json, '$.state') = 'checkout' AND json_extract(json, '$.shared') IS NULL`,
-  // When bb began to ask: which files an earlier shell command wrote cannot be known.
-  `CREATE TABLE thread_work_since (at INTEGER NOT NULL)`,
-  `INSERT INTO thread_work_since (at) VALUES (CAST(strftime('%s', 'now') AS INTEGER) * 1000)`,
 ];
 
 export type Store = ReturnType<typeof openStore>;
@@ -516,7 +513,7 @@ function askTables(db: Database) {
 }
 
 /** The last Change each thread was read on, and the host it was read from, kept after its checkout goes. */
-function threadChangeTables(db: Database) {
+function threadChangeTables(db: Database, forgetWork: (threadId: string) => void) {
   const getLastChange = db.prepare<
     [string],
     { change_key: string; host_id: string; host_name: string; inferred: number }
@@ -562,10 +559,11 @@ function threadChangeTables(db: Database) {
     },
     forgetInference: (threadId: string): boolean => forgetInference.run(threadId).changes > 0,
     forgetChange: (threadId: string): boolean => dropThreadChange.run(threadId).changes > 0,
-    /** Removes per-thread remembered Change and branch rows when bb deletes the thread. */
+    /** Removes what is remembered of a thread bb deleted: its Change, its branch and what it did. */
     forgetThread: db.transaction((threadId: string) => {
       dropThreadChange.run(threadId);
       dropThreadBranch.run(threadId);
+      forgetWork(threadId);
     }),
   };
 }
@@ -592,8 +590,6 @@ function threadWorkTables(db: Database) {
     return work;
   };
   return {
-    /** When bb began to ask whose work a shared checkout holds. */
-    workKnownSince: db.prepare<[], { at: number }>(`SELECT at FROM thread_work_since`).get()!.at,
     /** What the thread did; null for one whose log was never needed. */
     threadWork,
     /** Writes only what `change` replaces. */
@@ -1290,6 +1286,7 @@ export function openStore(bb: BbPluginApi) {
   bb.storage.migrate(db, MIGRATIONS);
 
   const review = reviewTables(db);
+  const { forgetWork, ...threadWork } = threadWorkTables(db);
   const forgeFacets = forgeFacetTables(db, review);
   const hostForgottenListeners = new Set<(hostId: string) => void>();
   const notifyHostForgotten = (hostId: string) => {
@@ -1302,8 +1299,8 @@ export function openStore(bb: BbPluginApi) {
     ...guideTables(db),
     ...askTables(db),
     ...cutoverTables(db),
-    ...threadChangeTables(db),
-    ...threadWorkTables(db),
+    ...threadChangeTables(db, forgetWork),
+    ...threadWork,
     ...inboxTables(db),
     ...placementTables(db, notifyHostForgotten),
     ...forgeFacets,

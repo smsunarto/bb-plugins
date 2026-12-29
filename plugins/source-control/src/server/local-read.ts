@@ -326,9 +326,14 @@ export function createLocalReads(deps: {
         return;
       if (where.shared) {
         const before = shownOf(store, threadId);
-        yield* deps.ownWork.catchUp(threadId);
-        if (shownOf(store, threadId) !== before) announce([threadId]);
-        return;
+        // What part of a long log said stays when the rest fails.
+        return yield* deps.ownWork.catchUp(threadId).pipe(
+          Effect.ensuring(
+            Effect.sync(() => {
+              if (shownOf(store, threadId) !== before) announce([threadId]);
+            }),
+          ),
+        );
       }
       const workspace = store.local(placement.hostId, placement.path).read?.value;
       if (workspace && store.setBranch(threadId, workspace.checkedOut)) announce([threadId]);

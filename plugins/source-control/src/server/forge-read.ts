@@ -21,6 +21,7 @@ import { parseChangeKey } from "../core/review.ts";
 import { boundedCache } from "./bounded-cache.ts";
 import type { ForgeSites } from "./forge-sites.ts";
 import { branchOf } from "./own-work.ts";
+import { checkoutId } from "./placement.ts";
 import type { Share } from "./shared.ts";
 import { FACET_CACHE_MAX, type Store } from "./store.ts";
 
@@ -145,21 +146,23 @@ export function createForgeReads(deps: {
 }) {
   const { store } = deps;
 
-  /** A Change with what GitHub needs to find its pull request; null for a local one, as a default branch is. */
-  function onGitHub(key: ChangeKey) {
-    const parsed = parseChangeKey(key);
-    if (parsed?.kind !== "gh") return null;
-    const { repo, headOwner, branch } = parsed;
-    return { key, query: { repo, headOwner, branch } };
-  }
-
-  /** The Change the store places the thread on, with what GitHub needs to find its pull request. */
+  /** The Change the store places the thread on there now, with what GitHub needs to find its pull request. */
   function target(threadId: string, placement: Placement) {
+    // The thread can have left, or lost its checkout, since the caller looked.
+    const where = store.placement(threadId);
+    if (where?.state !== "checkout" || checkoutId(where.placement) !== checkoutId(placement))
+      return null;
     const workspace = store.local(placement.hostId, placement.path).read?.value;
     const branch = workspace ? findBranch(workspace, branchOf(store, threadId)) : null;
     if (!workspace || !branch || !workspace.github) return null;
     const key = changeKeyForBranch(placement.hostId, workspace, branch);
-    return onGitHub(key);
+    // The repository's own default branch is a local Change, with no pull request of its own.
+    const parsed = parseChangeKey(key);
+    if (parsed?.kind !== "gh") return null;
+    return {
+      key,
+      query: { repo: parsed.repo, headOwner: parsed.headOwner, branch: parsed.branch },
+    };
   }
 
   /** Read the thread's pull request now; returns the Change it was read for. */
@@ -190,19 +193,14 @@ export function createForgeReads(deps: {
         .pipe(Effect.as(key));
     });
 
-  /**
-   * One write on the thread's pull request, at the head the reader saw; then
-   * read it again. `linked` names the Change of one the thread keeps while
-   * its checkout holds none of its work.
-   */
+  /** One write on the thread's pull request, at the head the reader saw; then read it again. */
   const act = Effect.fnUntraced(function* (
     threadId: string,
     placement: Placement,
     action: ForgeAction,
     expected: { number: number; head: string },
-    linked?: ChangeKey,
   ) {
-    const found = linked ? onGitHub(linked) : target(threadId, placement);
+    const found = target(threadId, placement);
     if (!found)
       return {
         status: "failed",

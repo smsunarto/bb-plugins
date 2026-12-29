@@ -340,7 +340,7 @@ test("localMatch prefers direct branch owner over a stacked review worktree hold
 
 test("store caches what a thread did, and writes it only when it changed", () => {
   const { store, counts, resetCounts } = openInstrumentedStore();
-  const did = { files: ["/repo/a.ts"], named: [], commits: [], subjects: [], branches: [] };
+  const did = { files: ["/repo/a.ts"], commits: [], subjects: [], branches: [] };
   expect(store.threadWork("thr-1")).toBeNull();
   store.updateThreadWork("thr-1", { did, seq: 4 });
   resetCounts();
@@ -352,7 +352,7 @@ test("store caches what a thread did, and writes it only when it changed", () =>
   expect(store.threadWork("thr-2")).toBeNull();
   expect(store.threadWork("thr-2")).toBeNull();
   expect(counts).toEqual({ thread_work: 1 });
-  store.forgetWork("thr-1");
+  store.forgetThread("thr-1");
   expect(store.threadWork("thr-1")).toBeNull();
 });
 

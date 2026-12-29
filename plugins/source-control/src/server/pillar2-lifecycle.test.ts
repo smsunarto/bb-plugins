@@ -469,7 +469,7 @@ test("publish: prunes dead KV entries while tolerating transient errors and re-c
   });
   onTestFinished(() => harness.lifecycle.dispose());
   const store = openStore(bb);
-  store.setPlacement("thr-a", { state: "checkout", placement: PLACEMENT }, 100);
+  store.setPlacement("thr-a", { state: "checkout", placement: PLACEMENT, shared: false }, 100);
   await bb.storage.kv.set(`publish:${PLACEMENT.hostId}:${PLACEMENT.path}`, [
     { branch: "b-dead", threadId: "dead-1" },
     { branch: "b-err", threadId: "err-1" },
