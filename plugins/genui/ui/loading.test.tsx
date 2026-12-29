@@ -1367,6 +1367,8 @@ describe("a text drawn by bb's Markdown", () => {
     expect(markdown?.classList.contains("aria-busy:hidden")).toBe(true);
     expect(skeleton?.classList.contains("animate-pulse")).toBe(true);
     expect(skeleton?.classList.contains("peer-aria-busy/prose:block")).toBe(true);
+    // bb Monokai sizes a reply's text by this mark.
+    expect(skeleton?.hasAttribute("data-markdown-preview")).toBe(true);
     expect(words(skeleton)).toEqual(["a bold word"]);
     expect(skeleton?.textContent).toBe("");
   });

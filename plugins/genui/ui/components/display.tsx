@@ -48,11 +48,12 @@ function proseWords(paragraph: string): string {
 /**
  * Holds a text's place while BB's Markdown loads: the browser wraps its words at the same
  * width and type size. Each paragraph is a `<p>` with BB's own margins, so a caller's `[&_p]`
- * classes size it too. The words are drawn from an attribute, so the page's text has them once.
+ * classes size it too, and it carries BB's own mark, so a theme that sizes a reply's Markdown
+ * sizes it alike. The words are drawn from an attribute, so the page's text has them once.
  */
 const ProseSkeleton = memo(function ProseSkeleton({ content, className }: { content: string; className: string }) {
   return (
-    <Skeleton aria-hidden className={cn(className, "hidden select-none text-transparent [overflow-wrap:break-word] peer-aria-busy/prose:block motion-reduce:animate-none")}>
+    <Skeleton aria-hidden data-markdown-preview="" className={cn(className, "hidden select-none text-transparent [overflow-wrap:break-word] peer-aria-busy/prose:block motion-reduce:animate-none")}>
       {content.trim().split(PROSE_BREAK).map((paragraph, index) => (
         // Paragraphs have no name but their place.
         <p key={index} data-prose={proseWords(paragraph)} className="mb-2 mt-0 before:content-[attr(data-prose)] last:mb-0" />
