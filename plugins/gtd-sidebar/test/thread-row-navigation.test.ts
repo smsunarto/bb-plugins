@@ -3467,6 +3467,22 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       assert.deepEqual(currentActions.rename.mock.calls, [["a", "日本"]]);
     });
 
+    it("edits the whole title of a row that shows its [Scope] as a chip", async () => {
+      const currentActions = actions();
+      const title = "[Billing] Retry the webhook";
+      const named = { ...thread("a"), title, displayTitle: title };
+      const view = mount({ ...hostState([named]), actions: currentActions });
+      assert.ok(row(view.slot, "a").parentElement!.querySelector('[data-slot="scope-chip"]'));
+      await renameFromMenu(view.slot, "a");
+      const editor = await screen.findByRole("textbox", { name: "Thread name" });
+      assert.equal((editor as HTMLInputElement).value, title);
+      fireEvent.change(editor, { target: { value: "[Billing] Retry it twice" } });
+      await act(async () => {
+        fireEvent.keyDown(editor, { key: "Enter" });
+      });
+      assert.deepEqual(currentActions.rename.mock.calls, [["a", "[Billing] Retry it twice"]]);
+    });
+
     // One rename session for the list: each row subscribes only to whether it
     // is the row being renamed.
     it("redraws no row while typing, and only the two rows a new editor moves between", async () => {

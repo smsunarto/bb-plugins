@@ -11,7 +11,7 @@ import {
   type ThreadAction,
 } from "./thread-actions";
 import { STATUS_SLOT_CLASS, ShortcutPill, StatusOrTime } from "./status-slot";
-import { FadingText, HostLead } from "./thread-details";
+import { HostLead, ThreadTitleText } from "./thread-details";
 import { snoozeWakeLabel } from "../../lib/lifecycle";
 import { useDragBatchSelected, useStartDragBatch } from "../../hooks/use-drag-batch-action";
 import { useMinuteClock } from "../../hooks/use-minute-clock";
@@ -160,7 +160,7 @@ const SlimRowBody = memo(function SlimRowBody({
             "group-hover/slim:text-foreground",
           )}
         >
-          <FadingText text={title} />
+          <ThreadTitleText title={title} />
         </span>
       )}
       <SlimRowStatus

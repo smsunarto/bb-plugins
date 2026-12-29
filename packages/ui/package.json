@@ -53,6 +53,7 @@
     "./progress": "./src/progress.tsx",
     "./radio-group": "./src/radio-group.tsx",
     "./responsive-overlay": "./src/responsive-overlay.tsx",
+    "./scope-chip": "./src/scope-chip.tsx",
     "./select": "./src/select.tsx",
     "./separator": "./src/separator.tsx",
     "./share-button": "./src/share-button.tsx",

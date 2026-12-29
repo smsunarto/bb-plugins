@@ -27,7 +27,7 @@ import {
   type ThreadActionPlan,
 } from "./thread-actions";
 import { STATUS_SLOT_CLASS, StatusOrTime } from "./status-slot";
-import { FadingText, HostLead } from "./thread-details";
+import { HostLead, ThreadTitleText } from "./thread-details";
 import { useCommittedEvent } from "../../hooks/use-committed-event";
 import { useDragBatchSelected, useStartDragBatch } from "../../hooks/use-drag-batch-action";
 import { useNestRow, type SidebarDragApi } from "../../hooks/use-nest-drag";
@@ -368,7 +368,7 @@ function ThreadTitle({
   }
   return (
     <span className={typography}>
-      <FadingText text={title} />
+      <ThreadTitleText title={title} />
     </span>
   );
 }

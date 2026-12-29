@@ -28,6 +28,7 @@ import { toast } from "sonner";
 import { cn } from "@bb-plugins/ui/utils";
 import { FailedRead, RowShimmer, Shimmer } from "../shimmer";
 import { ThreadCard } from "./thread-card";
+import { ThreadTitleText } from "./thread-details";
 import { SlimRow } from "./slim-row";
 import {
   rowActionPlan,
@@ -1526,7 +1527,7 @@ function NestDragGhost({ title }: { title: string }) {
   return (
     <div className="gtd-nest-ghost">
       <span className="gtd-thread-title min-w-0 text-sidebar-accent-foreground">
-        <span className="truncate">{title}</span>
+        <ThreadTitleText title={title} />
       </span>
     </div>
   );

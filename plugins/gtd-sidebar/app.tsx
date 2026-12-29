@@ -10,6 +10,7 @@ import { mountNewThreadFabStyle } from "./components/inbox/new-thread-fab-style"
 import { LinearRail } from "./components/nav/linear-rail";
 import { RailHeader } from "./components/nav/rail-header";
 import { CapyNavigation } from "./components/nav/capy-navigation";
+import { ThreadHeaderTitle } from "./components/thread-header-title";
 import { archiveThread, canSettleThread } from "./lib/sidebar-actions-bridge";
 import { newThreadHeaderAction, settleHeaderAction } from "./lib/header-actions";
 import { disposeCaptainAvailability } from "./hooks/use-captain";
@@ -50,6 +51,12 @@ export default definePluginApp((app) => {
     description: "Capy-style rows above the thread list, Search included.",
     placement: "list",
     component: CapyNavigation,
+  });
+
+  // The open thread's title shows its [Scope] as the chip its row has.
+  app.slots.experimental_threadHeaderTitle({
+    id: "scoped-title",
+    component: ThreadHeaderTitle,
   });
 
   // On a phone, New thread and Settle are rows of the open thread's "…" menu.
