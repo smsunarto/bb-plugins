@@ -949,7 +949,6 @@ function StandardAnswer(p: {
             setOther(null);
             root?.focus();
           }}
-          onRefused={p.onError}
           onSend={(text, feedback) => {
             root?.focus();
             setEditing(false);

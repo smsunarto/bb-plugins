@@ -104,7 +104,7 @@ export function answerLine(answer: string): { text: string; full: boolean } {
 }
 
 export const PLAN_APPROVE = "Approve" as const;
-/** The one answer that carries feedback, which says what to change. */
+/** The one answer that carries feedback, which says what to change; a ship ask takes it too. */
 export const PLAN_CHANGES = "Request changes" as const;
 export const PLAN_HOLD = "Hold" as const;
 /** A plan ask's options, in the order its buttons show and keys 1 to 3 pick them. */
@@ -121,12 +121,12 @@ export function isPlanAnswer(answer: string): answer is PlanAnswer {
 }
 
 /**
- * Why feedback cannot go with `answer` on a plan ask, or null: Request changes
- * needs it, and the other answers take none.
+ * Why feedback cannot go with `answer` on a plan or ship ask, or null: Request
+ * changes needs it, and the other answers take none.
  */
 export function planFeedbackProblem(answer: string, feedback: string | null): string | null {
   const text = feedback?.trim() ?? "";
-  if (answer !== PLAN_CHANGES) {
+  if (!answerIs(answer, PLAN_CHANGES)) {
     return text === "" ? null : `only ${PLAN_CHANGES} takes feedback`;
   }
   if (text === "") return "say what to change";

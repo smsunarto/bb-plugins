@@ -820,7 +820,7 @@ function answerer(ask: Ask, fromThread: string | null): Answerer {
   if (ask.answer === null && (ask.kind === "ship" || ask.kind === "plan"))
     refuseWith(
       ask.kind === "ship"
-        ? `${ask.id} is a ship ask; only the user answers Ship or Hold`
+        ? `${ask.id} is a ship ask; only the user ships a change or asks for changes`
         : `${ask.id} is a plan ask; only the user approves a plan or asks for changes`,
       "leave it in the user's banner",
     );
@@ -858,21 +858,21 @@ function alreadyAnsweredBlocker(ask: Ask & { answer: string }): Blocker {
 }
 
 /**
- * Feedback rules for a first answer: only a plan ask takes it, its answer is
- * one of the fixed three, and Request changes needs it. A rerun keeps the
- * stored feedback, so these hold only while the ask is open.
+ * Feedback rules for a first answer: only a plan or ship ask takes it, and
+ * Request changes needs it. A plan ask's answer is one of the fixed three. A
+ * rerun keeps the stored feedback, so these hold only while the ask is open.
  */
 function feedbackBlockers(ask: Ask, answer: string | null, feedback: string | null): Blocker[] {
   // No answer, or a recorded one, only sends the recorded answer again.
   if (answer === null || ask.answer !== null) return [];
-  if (ask.kind !== "plan")
+  if (ask.kind !== "plan" && ask.kind !== "ship")
     return feedback === null
       ? []
       : oneBlocker(
-          `${ask.id} is a ${ask.kind} ask; only a plan ask takes feedback`,
+          `${ask.id} is a ${ask.kind} ask; only a plan or ship ask takes feedback`,
           "drop --feedback",
         );
-  if (!isPlanAnswer(answer))
+  if (ask.kind === "plan" && !isPlanAnswer(answer))
     return oneBlocker(
       `${ask.id} is a plan ask; its answers are ${PLAN_ANSWERS.join(", ")}`,
       '--answer "Approve"',
@@ -959,7 +959,7 @@ export async function postAnsweredComment(
  * `fromThread` is the calling thread, or null for the user (the banner or a
  * terminal). Only the ask's own Captain thread may answer from a thread, and
  * never a ship or plan ask's first answer: Ship and plan approval are the
- * user's alone. A plan ask's Request changes takes `feedback`, stored with the
+ * user's alone. Their Request changes takes `feedback`, stored with the
  * answer and sent with it; a rerun sends the stored feedback and ignores a new
  * one. Throws a `Refusal`.
  */

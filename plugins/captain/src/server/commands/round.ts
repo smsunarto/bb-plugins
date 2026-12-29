@@ -104,7 +104,7 @@ export function roundCommand(deps: CommandDeps, action: "show" | "update" | "res
             "after-ask": {
               type: "string" as const,
               description:
-                "Task decision ID answered Fix & check by the user after the final round last changed. Settling a Review report that was on the task before the question was opened does not count as a change. Not needed when only the base moved forward and the head still merges into it",
+                "ID of the task's decision the user answered Fix & check, or of its ship ask for the round's head they answered Request changes, after the final round last changed. One answer opens one round. Settling a Review report that was on the task before the question was opened does not count as a change. Not needed when only the base moved forward and the head still merges into it",
             },
           }
         : {}),

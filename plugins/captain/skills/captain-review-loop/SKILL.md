@@ -59,15 +59,17 @@ bb captain round update <task> --head <sha> --data '{"dispositions":{"F1":"Fixed
 
 ## Reopen a final round
 
+**If the user answered the ship ask for this head with Request changes:** that is the approval. Ask nothing, follow “When the user requests changes” in `captain-ship`, and pass the ship ask's ID in step 3.
+
 1. A serious new regression blocks passing even with a disposition, and so does a new head or a conflict with the base. Save the findings first. Run `bb captain ask "Fix and review again?" --task <task> --kind decision --option "Fix & check" --option Hold --detail-file <path>`. Explain the regression or conflict in the detail. Stop for the user.
 2. Only if the user answers `Fix & check`, send the fix to Implement and check the result. After the answer, save nothing on the round before the rescope in step 3, except to settle a Review report by its token that was on the task before you opened the question: that keeps the answer. If you save anything else, or settle a report that landed after the question, ask again.
-3. Run `bb captain round rescope <task> --after-ask <id> --reason "<why>"` with that decision ID. This starts a non-final round on the same task. Tell Review to recheck and collect fresh evidence before passing.
+3. Run `bb captain round rescope <task> --after-ask <id> --reason "<why>"` with that ID. This starts a non-final round on the same task. Tell Review to recheck and collect fresh evidence before passing.
 
 ## Stop
 
 - Stop when a round finds only rare edge cases. File those as follow-up tasks with `bb captain create` (using `--priority low` for low-severity follow-ups), then record `review passed`; those `--priority low` follow-ups stay parked in `backlog` by default with no dispatch ask. Name the follow-up tasks in a `bb captain post --kind result` note, not in thread text.
 - **Follow-up of a follow-up:** ask the user with `bb captain ask` before filing or dispatching a follow-up spawned from an earlier follow-up task.
-- **Final round:** once the Captain calls a fix round final, any new findings from it become a follow-up task or a `bb captain ask`, unless the user approves reopening as described above.
+- **Final round:** once the Captain calls a fix round final, any new findings from it become a follow-up task or a `bb captain ask`, unless the user approves reopening as described above. What the user asks for on a ship ask is never a follow-up: it goes to Implement now.
 - **When most findings sit in code the last fix added, or round 1 has more than about 10 findings:** stop patching. Step back to redesign or simplify the mechanism — removing the fragile layer or asking the user with `bb captain ask` — instead of running another fix round.
 - Stop and ask the user, with `bb captain ask`, when the same finding survives two fix rounds. Keep options ≤12 columns (wide characters count 2) with no ⭐/markers, such as `Fix again` or `Accept`; the finding goes in `--detail-file`.
 

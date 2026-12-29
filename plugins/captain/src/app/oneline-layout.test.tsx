@@ -756,9 +756,9 @@ const SURFACES: Surface[] = [
     /Open preview/u,
     [],
   ),
-  bSurf("ship ask, its reason being typed", { asks: [ship] }, /Convex P0/u, [], async (s) => {
+  bSurf("ship ask, Request changes open", { asks: [ship] }, /Convex P0/u, [], async (s) => {
     await open(ship.key)(s);
-    fireEvent.click(await U.findBtn(s, "Don’t ship"), { shiftKey: true });
+    await U.clickFound(s, "Request changes");
     await s.findByRole("textbox");
     await U.findBtn(s, "View diff");
   }),
@@ -850,7 +850,7 @@ const SURFACES: Surface[] = [
   ),
   ovSurf("a ship ask open", { asks: [ship] }, [], async (s) => {
     fireEvent.click((await s.findAllByText(/Convex P0/u))[0]!);
-    await U.findBtn(s, "Don’t ship");
+    await U.findBtn(s, "Request changes");
     await U.findId(s, "ship-work-summary");
   }),
   ovSurf(
@@ -859,7 +859,7 @@ const SURFACES: Surface[] = [
     [LEGACY_OPTION],
     async (s) => {
       fireEvent.click((await s.findAllByText(/Convex P0/u))[0]!);
-      await U.findBtn(s, "Don’t ship");
+      await U.findBtn(s, "Request changes");
       await U.findId(s, "ship-work-summary");
     },
   ),
@@ -2652,18 +2652,19 @@ test.each([
   [393, 852, 393, INSETS],
   [320, 568, 320],
   // Narrower than any supported phone, for the Overview: the banner's row also holds the clock.
-  [240, 844, 240],
+  [280, 653, 280],
   // A side panel dragged narrow beside a desktop thread.
   [1280, 900, 291],
   [1280, 900, 471],
 ] as [number, number, number, string?][])(
-  "Ship and Don’t ship share one row, unclipped, at %i × %i in a %ipx panel",
+  "Ship and Request changes share one row, unclipped, at %i × %i in a %ipx panel",
   async (width, height, panel, bodyStyle) => {
     const touch = width < 640;
     for (const [name] of SHIP_SURFACES) {
       const inBanner = name.startsWith("banner");
       // Three 44px targets with whole labels need more room than this.
-      if (width === 240 && (inBanner || name.includes("third option"))) continue;
+      if (width === 280 && inBanner) continue;
+      if (width <= 320 && name.includes("third option")) continue;
       const box = inBanner ? Math.min(width - 32, panel) : panel;
       await withRenderedPage(
         {
@@ -2703,12 +2704,14 @@ test.each([
           expect(
             buttons.map((b) => b.texts),
             name,
-          ).toEqual([["Ship"], ["Don’t ship"], ...third]);
+          ).toEqual([["Ship"], ["Request changes"], ...third]);
           const [ship, hold] = buttons;
           expect(ship!.top, name).toBe(hold!.top);
           expect(ship!.height, name).toBe(hold!.height);
           expect(ship!.right, name).toBeLessThan(hold!.left);
-          if (inBanner && box < 512) expect(ship!.width, name).toBeCloseTo(hold!.width, 1);
+          // Equal halves on a phone, as long as the longer label fits in one.
+          if (inBanner && box < 512 && box > 320)
+            expect(ship!.width, name).toBeCloseTo(hold!.width, 1);
           expect([ship!.clipped, hold!.clipped], name).toEqual([false, false]);
           expect([spill, pageSpill], name).toEqual([0, 0]);
           for (const b of buttons) {
@@ -2893,7 +2896,7 @@ describe("a ship question holds its height while its review loads", () => {
 });
 
 test.each(["banner", "Overview"] as const)(
-  "Ship, Don’t ship and View diff of the %s come up in the places kept for them",
+  "Ship, Request changes and View diff of the %s come up in the places kept for them",
   async (where) => {
     const queue = { asks: [ship, decision] };
     const loading: Overrides = { shipReview: () => new Promise(() => {}) };
@@ -2926,7 +2929,7 @@ test.each(["banner", "Overview"] as const)(
             await page.locator(row).evaluate((root) =>
               Object.fromEntries(
                 [...root.querySelectorAll("button")].flatMap((button) => {
-                  const name = /^(?:Ship(?=Recommended|$)|Don’t ship|View diff)/u.exec(
+                  const name = /^(?:Ship(?=Recommended|$)|Request changes|View diff)/u.exec(
                     button.textContent,
                   );
                   if (name === null) return [];
@@ -2940,7 +2943,7 @@ test.each(["banner", "Overview"] as const)(
         });
       places.push(measured);
     }
-    expect(Object.keys(places[0]![0]!).sort()).toEqual(["Don’t ship", "Ship", "View diff"]);
+    expect(Object.keys(places[0]![0]!).sort()).toEqual(["Request changes", "Ship", "View diff"]);
     expect(places[0]).toEqual(places[1]!);
   },
   30_000,

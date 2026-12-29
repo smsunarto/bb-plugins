@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 /** A ship question's facts lie flat on the banner, and each shows once. */
-import { fireEvent, waitFor, within } from "@testing-library/react";
+import { waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, test } from "vitest";
 import { surface } from "@bb-plugins/ui/surface";
 import type { ShipReviewResult, ShipSummary } from "../contract/ship.ts";
@@ -131,7 +131,7 @@ describe("an opened ship question", () => {
     expect(nestedSurfaces(row)).toEqual([]);
     // The title, what is known, then the answers, with the links last.
     U.follows(row.querySelector("[data-captain-title]")!, facts);
-    U.follows(facts, U.btn(row, "Don’t ship"));
+    U.follows(facts, U.btn(row, "Request changes"));
     expect(facts.querySelector("a, button")).toBeNull();
   });
 
@@ -237,27 +237,26 @@ describe("an opened ship question", () => {
     expect(slot.getAllByTestId(id)).toHaveLength(1);
   });
 
-  test("Ship, Don’t ship and the clock share a row, and the links follow", async () => {
+  test("Ship, Request changes and the clock share a row, and the links follow", async () => {
     const { slot, row } = await openShip({ data: summary({ checks: FAILED }) });
     expect(U.answerNames(row)).toEqual([
       "Ship",
-      "Don’t ship",
+      "Request changes",
       "Remind me later",
       "#402",
       "View diff",
     ]);
     const answers = row.querySelector<HTMLElement>("[data-captain-ship-answers]")!;
-    expect(U.buttonNames(answers)).toEqual(["Ship", "Don’t ship", "Remind me later"]);
+    expect(U.buttonNames(answers)).toEqual(["Ship", "Request changes", "Remind me later"]);
     // The clock is an icon: its name and its tooltip say what it does.
     const later = U.btn(slot, "Remind me later");
     expect([later.textContent, later.title]).toEqual(["", "Remind me later"]);
     for (const link of [U.byId(slot, "ship-pr-link"), U.btn(slot, "View diff")])
       expect(answers.contains(link)).toBe(false);
-    // Shift-click opens the answer box with the option in it, in place of the answers. What the
-    // answer is about stays: a reason is written with the change at hand.
-    fireEvent.click(U.btn(slot, "Don’t ship"), { shiftKey: true });
+    // What to change is typed in place of the answers. What it is about stays: it is written with
+    // the change at hand.
+    U.clickBtn(slot, "Request changes");
     const box = await slot.findByRole("textbox");
-    expect((box as HTMLTextAreaElement).value).toContain("Hold");
     U.noBtns(slot, "Ship", "Remind me later");
     U.follows(box, U.byId(slot, "ship-pr-link"));
     U.follows(U.byId(slot, "ship-pr-link"), U.btn(slot, "View diff"));

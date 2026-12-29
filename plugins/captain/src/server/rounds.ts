@@ -3,6 +3,7 @@ import { isDeepStrictEqual, promisify } from "node:util";
 import { readLocalBaseMove } from "./base-move.ts";
 import { errorMessage } from "./deadline.ts";
 import { repoPolicy } from "./repos.ts";
+import { answerIs, PLAN_CHANGES } from "../contract/ask-answer.ts";
 import { FULL_SHA_RE } from "../contract/ship.ts";
 import type { CommandDeps } from "./commands/deps.ts";
 import { findCaptainRepo, firstLine, memoOnce, readCrew } from "./crew.ts";
@@ -22,6 +23,7 @@ import {
   type ShipPrepared,
   type ShipClassification,
 } from "./ship-data.ts";
+import type { Ask } from "./store.ts";
 import type { Finding, Round } from "./store/rounds.ts";
 import type { TasksTask } from "./tasks-client.ts";
 
@@ -334,7 +336,9 @@ type Scope = ResolvedScope["scope"];
 const recheckCommand = (key: string) =>
   "bb captain tell " + key + " --role Review --message recheck";
 const freshApproval = (key: string) =>
-  "bb captain ask --task " + key + " with a fresh Fix & check decision";
+  "bb captain ask --task " +
+  key +
+  " with a fresh Fix & check decision, or --after-ask <id> of its ship ask answered Request changes at the round's head";
 const refuseReported = (key: string): never =>
   refuseWith(
     "Review already reported on this head and base",
@@ -414,6 +418,15 @@ function answerHolds(deps: Pick<Deps, "store">, round: Round, askedAt: number, a
 
 type Rescope = { baseline: string | undefined; reason: string; afterAsk: string | undefined };
 
+/**
+ * Whether the answer itself asks for another round: `Fix & check`, or Request changes with its
+ * words on the ship ask for the head this round reviewed.
+ */
+const asksForRound = (round: Round, ask: Ask) =>
+  ask.kind === "ship"
+    ? answerIs(ask.answer, PLAN_CHANGES) && ask.feedback !== null && ask.head === round.currentSha
+    : ask.kind === "decision" && ask.answer === "Fix & check";
+
 function rescopeReason(deps: Deps, task: TasksTask, round: Round, { reason, afterAsk }: Rescope) {
   if (afterAsk === undefined) return reason;
   if (!round.finalRound) fail("--after-ask requires a final round");
@@ -422,10 +435,9 @@ function rescopeReason(deps: Deps, task: TasksTask, round: Round, { reason, afte
     !ask ||
     ask.captainId !== round.captainId ||
     ask.issueId !== task.id ||
-    ask.kind !== "decision" ||
     ask.answeredBy !== "user" ||
     ask.dismissedAt !== null ||
-    ask.answer !== "Fix & check" ||
+    !asksForRound(round, ask) ||
     ask.answeredAt === null ||
     !answerHolds(deps, round, ask.askedAt, ask.answeredAt)
   )

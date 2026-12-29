@@ -259,32 +259,24 @@ function approvalLabel(label: string | undefined) {
 export const isPlanAsk = (item: QueueItem | undefined): item is AskItem & { askKind: "plan" } =>
   item?.kind === "ask" && item.askKind === "plan";
 
-/** The open answer box shared by Banner and Overview: PlanFeedback for plan asks, else OtherAnswer. */
+/**
+ * The open answer box shared by Banner and Overview: what should change, for a plan or a change to
+ * ship, else OtherAnswer.
+ */
 export function ItemAnswerEditor(
   props: AnswerEditorBaseProps & {
     item: AskItem;
     pending: boolean;
     compact?: boolean;
-    onRefused: (reason: string) => void;
     onSend: (text: string, feedback?: string) => void;
   },
 ) {
-  const { item, compact = true, onRefused, onSend, ...base } = props;
+  const { item, compact = true, onSend, ...base } = props;
   const { value, onChange, onCancel, pending, className } = base;
   const hintId = useId();
   const [refused, setRefused] = useState(false);
-  if (!isPlanAsk(item)) {
-    return (
-      <OtherAnswer
-        {...base}
-        showCancel={compact}
-        onSubmit={(text) => {
-          const problem = typedAnswerProblem(item, text);
-          if (problem === null) onSend(text);
-          else onRefused(problem);
-        }}
-      />
-    );
+  if (!isPlanAsk(item) && !isShipAsk(item)) {
+    return <OtherAnswer {...base} showCancel={compact} onSubmit={(text) => onSend(text)} />;
   }
   const Control = compact ? CompactButton : Button;
   const submit = () => {
@@ -305,7 +297,7 @@ export function ItemAnswerEditor(
     >
       <Textarea
         ref={focusOnMount}
-        aria-label="What should change in the plan"
+        aria-label={`What should change ${isPlanAsk(item) ? "in the plan" : "before it ships"}`}
         aria-describedby={hintId}
         aria-invalid={refused || undefined}
         placeholder="What should change? The Captain gets this with your answer."
@@ -371,7 +363,7 @@ const KBD_CLASS = "h-4 min-w-4 text-2xs";
 /**
  * An item's buttons in order. A ship ask's answers share one row that never
  * wraps: equal columns when `equal`, else each as wide as its label. There,
- * Ship and Don't ship take their width first and any further option truncates.
+ * Ship and Request changes take their width first and any further option truncates.
  * Direct actions come before that row.
  */
 export function ActionList({
@@ -729,7 +721,7 @@ type ActionContext = {
   fail: (error: unknown) => void;
   /** What the live review of a ship question says. */
   ship?: ShipLive;
-  /** Open a plan ask's feedback box; without it the ask offers no Request changes. */
+  /** Open a plan or ship ask's feedback box; without it the ask offers no Request changes. */
   requestChanges?: () => void;
 } & Omit<DirectContext, "navigate" | "sdk">;
 
@@ -797,6 +789,13 @@ export function itemActions(item: QueueItem, ctx: ActionContext): Action[] {
   ];
 }
 
+/** On a plan and on a change to ship: it sends nothing itself, but opens the feedback box. */
+const REQUEST_CHANGES = {
+  label: PLAN_CHANGES,
+  tooltip: "Request changes — say what should change",
+  restoresFocus: true,
+};
+
 function askActions(
   item: AskItem,
   ctx: ActionContext,
@@ -814,16 +813,7 @@ function askActions(
         primary: !leads,
         tooltip: "Approve — the Captain goes ahead with this plan",
       },
-      ...(ctx.requestChanges
-        ? [
-            {
-              label: PLAN_CHANGES,
-              run: ctx.requestChanges,
-              tooltip: "Request changes — say what should change",
-              restoresFocus: true,
-            },
-          ]
-        : []),
+      ...(ctx.requestChanges ? [{ ...REQUEST_CHANGES, run: ctx.requestChanges }] : []),
       {
         label: PLAN_HOLD,
         run: () => ctx.answer(item.id, PLAN_HOLD),
@@ -838,7 +828,8 @@ function askActions(
       run: () => ctx.answer(item.id, option),
       primary: first && !leads,
       recommended: first,
-      ...(item.askKind === "ship" ? { shipAnswer: true, settles: lines } : {}),
+      // A ship ask's box takes what should change, not an answer.
+      ...(item.askKind === "ship" ? { shipAnswer: true, settles: lines } : { prefill: option }),
     };
     if (item.askKind === "ship" && isShipApproval(option)) {
       const hint =
@@ -860,21 +851,16 @@ function askActions(
         tooltip: `Ship — ${hint}`,
       };
     }
-    if (item.askKind === "ship" && option === HOLD_ANSWER) {
-      return {
-        ...base,
-        label: "Don’t ship",
-        tooltip: `Don’t ship — keep open without shipping`,
-        prefill: option,
-      };
-    }
+    // Every ship ask is stored with Hold. Not to ship is to say what should change, or to put the
+    // question away with Dismiss or Remind me later.
+    if (item.askKind === "ship" && option === HOLD_ANSWER && ctx.requestChanges)
+      return { ...base, ...REQUEST_CHANGES, run: ctx.requestChanges };
     const detail = item.optionDetails?.[index] ?? null;
     // A Captain lists its recommendation first.
     return {
       ...base,
       label: option,
       tooltip: `${option}${detail ? ` — ${detail}` : ""}`,
-      prefill: option,
       ...(detail ? { detail } : {}),
     };
   });
@@ -1019,15 +1005,6 @@ function focusOnMount(node: HTMLTextAreaElement | null): void {
   node.focus({ preventScroll: true });
   // A prefilled or restored draft continues where it ends.
   node.setSelectionRange(node.value.length, node.value.length);
-}
-
-/**
- * Why a typed answer cannot go, or null: words on a ship ask never ship, so
- * typing the Ship answer itself is refused; Ship is its button's alone.
- */
-export function typedAnswerProblem(item: QueueItem, text: string): string | null {
-  if (item.kind !== "ask" || item.askKind !== "ship" || !isShipApproval(text)) return null;
-  return "Ship only with the Ship button; a typed answer holds the change";
 }
 
 /** The clock for ages and Later: a coarse tick while visible, plus a wake when the next Later ends. */

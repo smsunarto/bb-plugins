@@ -70,7 +70,7 @@ export function askCommand(deps: CommandDeps) {
         values: ASK_KINDS,
         default: "decision",
         description:
-          "decision, access, improve or plan; a plan ask reads its plan from --plan-file and answers Approve, Request changes or Hold; a ship ask opens only through bb captain verdict --ship",
+          "decision, access, improve or plan; a plan ask reads its plan from --plan-file and answers Approve, Request changes or Hold; a ship ask opens only through bb captain verdict --ship, and the user answers it Ship or Request changes",
       },
       task: {
         type: "string",
@@ -233,12 +233,12 @@ export function askResolveCommand(deps: CommandDeps) {
         required: false,
         placeholder: "words",
         description:
-          "The answer, usually one of the ask's options; a plan ask takes Approve, Request changes or Hold; omit it to send the recorded answer again",
+          "The answer, usually one of the ask's options; a plan ask takes Approve, Request changes or Hold; a ship ask Ship or Request changes; omit it to send the recorded answer again",
       },
       feedback: {
         type: "string",
         placeholder: "text",
-        description: `What to change, with a plan ask's Request changes, which needs it; at most ${PLAN_FEEDBACK_MAX} characters`,
+        description: `What to change, with a plan or ship ask's Request changes, which needs it; at most ${PLAN_FEEDBACK_MAX} characters`,
       },
       json: JSON_OPTION,
     },
