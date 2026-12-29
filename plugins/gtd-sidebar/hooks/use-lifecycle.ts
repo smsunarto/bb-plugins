@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   experimental_useRpcMutation as useRpcMutation,
-  experimental_useRpcQuery as useRpcQuery,
   type ExperimentalRpcOptimisticCache,
 } from "@get-bb/plugin-sdk/app";
 import type { PluginSidebarThread } from "@get-bb/plugin-sdk";
@@ -24,7 +23,7 @@ import { focusRowWhenBack } from "../lib/row-focus";
 import { rosterFamilyIds } from "../lib/thread-family";
 import { useCommittedEvent } from "./use-committed-event";
 import { useOrderedWrites } from "./use-ordered-writes";
-import { usePaintGate } from "./use-paint-gate";
+import { useListRead, type ListRead } from "./use-list-gate";
 
 const LIFECYCLE_READ = {};
 
@@ -49,12 +48,8 @@ function signalsFor(thread: PluginSidebarThread): ThreadActivitySignals {
 
 export interface LifecycleApi {
   shelfFor(thread: PluginSidebarThread): ThreadShelf;
-  /**
-   * Whether the shelves are worth painting yet: true once the first read
-   * resolves or rejects. It does not mean the rows came from the server, and
-   * nothing may be written on the strength of it.
-   */
-  shelvesReady: boolean;
+  /** The snooze read; without its answer every thread reads as awake. */
+  read: ListRead;
   canPark(thread: PluginSidebarThread): boolean;
   wakeAtFor(thread: PluginSidebarThread): number | null;
   /** When the current snooze began; null while the thread is not snoozed. */
@@ -86,12 +81,7 @@ export interface LifecycleApi {
  * record.
  */
 export function useLifecycle(threads: readonly PluginSidebarThread[]): LifecycleApi {
-  const { data, isLoading } = useRpcQuery({
-    contract: gtdSidebarRpcContract,
-    method: "listLifecycle",
-    input: LIFECYCLE_READ,
-  });
-  const shelvesReady = usePaintGate(isLoading);
+  const { data, live, read } = useListRead("listLifecycle", "snoozes");
   const [now, setNow] = useState(() => Date.now());
 
   // bb asks for a write's prediction once, while `mutate` runs. The family and
@@ -131,7 +121,7 @@ export function useLifecycle(threads: readonly PluginSidebarThread[]): Lifecycle
   });
   const [undos] = useState(() => new SnoozeUndos());
   useEffect(() => () => undos.dispose(), [undos]);
-  const base = data?.rows ?? writes.answer?.rows;
+  const base = live?.rows ?? writes.answer?.rows ?? data?.rows;
   // bb keeps an unchanged read's rows, so a refresh that changes nothing
   // leaves the map, and the sidebar's partition, alone.
   const drawn = useMemo(() => {
@@ -246,13 +236,13 @@ export function useLifecycle(threads: readonly PluginSidebarThread[]): Lifecycle
   return useMemo<LifecycleApi>(
     () => ({
       shelfFor: (thread) => resolveShelf(drawn.get(thread.id), signalsFor(thread), now),
-      shelvesReady,
+      read,
       canPark: (thread) => canPark(signalsFor(thread)),
       wakeAtFor: (thread) => drawn.get(thread.id)?.snoozedUntil ?? null,
       snoozedAtFor: (thread) => drawn.get(thread.id)?.snoozedAt ?? null,
       unsnooze: (threadId) => wake(threadId, { kind: "wake" }),
       snooze,
     }),
-    [drawn, now, shelvesReady, snooze, wake],
+    [drawn, now, read, snooze, wake],
   );
 }
