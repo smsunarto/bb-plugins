@@ -2220,7 +2220,7 @@ test("a leftover GitButler branch saved from an earlier visit is not painted whi
   saved.local.read.value = local("gitbutler/workspace");
   // As stored: the tab read it back in a new window.
   localStorage.setItem(
-    "source-control:snapshot:v1",
+    "source-control:snapshot:v2",
     JSON.stringify({ "thread-a": { row: saved, savedAt: Date.now() } }),
   );
   const reason = "This checkout is on an old GitButler branch.";
@@ -2247,7 +2247,7 @@ test("a leftover GitButler branch an older server answered with is not saved for
   if (row.state !== "checkout" || !row.local.read) throw new Error("fixture");
   row.local.read.value = local("gitbutler/workspace");
   writeSnapshot("thread-a", row);
-  expect(localStorage.getItem("source-control:snapshot:v1") ?? "").not.toContain("gitbutler");
+  expect(localStorage.getItem("source-control:snapshot:v2") ?? "").not.toContain("gitbutler");
 });
 
 test("the strip links to the PR with or without the host segment", async () => {

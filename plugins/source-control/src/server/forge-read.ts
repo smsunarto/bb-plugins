@@ -20,6 +20,8 @@ import { changeTag, checksTag, reviewTag, type ChangeKey } from "../core/ids.ts"
 import { parseChangeKey } from "../core/review.ts";
 import { boundedCache } from "./bounded-cache.ts";
 import type { ForgeSites } from "./forge-sites.ts";
+import { branchOf } from "./own-work.ts";
+import { checkoutId } from "./placement.ts";
 import type { Share } from "./shared.ts";
 import { FACET_CACHE_MAX, type Store } from "./store.ts";
 
@@ -144,10 +146,14 @@ export function createForgeReads(deps: {
 }) {
   const { store } = deps;
 
-  /** The Change the store places the thread on, with what GitHub needs to find its pull request. */
+  /** The Change the store places the thread on there now, with what GitHub needs to find its pull request. */
   function target(threadId: string, placement: Placement) {
+    // The thread can have left, or lost its checkout, since the caller looked.
+    const where = store.placement(threadId);
+    if (where?.state !== "checkout" || checkoutId(where.placement) !== checkoutId(placement))
+      return null;
     const workspace = store.local(placement.hostId, placement.path).read?.value;
-    const branch = workspace ? findBranch(workspace, store.branch(threadId)) : null;
+    const branch = workspace ? findBranch(workspace, branchOf(store, threadId)) : null;
     if (!workspace || !branch || !workspace.github) return null;
     const key = changeKeyForBranch(placement.hostId, workspace, branch);
     // The repository's own default branch is a local Change, with no pull request of its own.

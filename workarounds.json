@@ -329,7 +329,7 @@
         "scripts/fixtures/bb-0.52-thread-context-card/card-open.html"
       ],
       "probe": {
-        "needed": "^(?=[\\s\\S]*\\\"data-thread-context-card\\\":``,hidden:)(?=[\\s\\S]*\\\"data-thread-context-card-section\\\":``)(?=[\\s\\S]*\\\"data-bb-plugin-root\\\":``,\\\"data-bb-plugin\\\":)[\\s\\S]*\\(`h3`,\\{className:\\w+,children:\\(0,\\w+\\.jsxs\\)\\(`button`,\\{type:`button`,\\\"aria-expanded\\\":!(\\w+)\\.collapsed,\\\"aria-controls\\\":\\w+,onClick:\\(\\)=>\\1\\.setCollapsed\\(!\\1\\.collapsed\\)",
+        "needed": "^(?=[\\s\\S]*\\\"data-thread-context-card\\\":``,hidden:)(?=[\\s\\S]*\\\"data-thread-context-card-section\\\":``)(?=[\\s\\S]*\\\"data-bb-plugin-root\\\":``,\\\"data-bb-plugin\\\":)[\\s\\S]*\\(`h3`,\\{className:[\\w$]+,children:\\(0,[\\w$]+\\.jsxs\\)\\(`button`,\\{type:`button`,\\\"aria-expanded\\\":!([\\w$]+)\\.collapsed,\\\"aria-controls\\\":[\\w$]+,onClick:\\(\\)=>\\1\\.setCollapsed\\(!\\1\\.collapsed\\)",
         "fixed": null
       },
       "afterRemoval": ["cd plugins/kitchen-sink && bun run typecheck && bun run test"],

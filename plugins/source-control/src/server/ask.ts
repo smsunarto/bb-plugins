@@ -4,7 +4,7 @@ import { askTag, type ChangeKey } from "../core/ids.ts";
 import type { ChangeDetail, ReviewRevision } from "../core/review.ts";
 import { guideDiff } from "./guides.ts";
 import { message } from "./host-calls.ts";
-import { workingCheckout } from "./local-read.ts";
+import { threadCheckout } from "./local-read.ts";
 import { isNotFound } from "./placement.ts";
 import { changeHome, fenced, inlineCode } from "./change-home.ts";
 import type { WorktreeHost } from "./worktree-host.ts";
@@ -227,7 +227,7 @@ export function createAsk(deps: {
 
     /** A thread on the checkout's host, asked to install the tool its read is missing. */
     async toFix(threadId: string): Promise<AskResult> {
-      const at = workingCheckout(store, threadId);
+      const at = threadCheckout(store, threadId);
       if (!at.ok) return { ok: false, message: at.problem.detail };
       const { placement } = at;
       const missing = store.local(placement.hostId, placement.path).problem;

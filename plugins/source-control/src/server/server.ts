@@ -533,7 +533,10 @@ function listen(
   // The Changes list hears of a turn's work at its end. A hidden run is not the reader's work,
   // and placing it would list its checkout.
   const checkoutMayHaveMoved = (thread: { id: string; visibility: string }) => {
-    if (thread.visibility !== "hidden") runtime.fork(changes.review.turnEnded(thread.id));
+    if (thread.visibility !== "hidden")
+      runtime.fork(
+        Effect.andThen(changes.review.turnEnded(thread.id), changes.settleOwn(thread.id)),
+      );
   };
   // The idle event carries the closing reply, so no thread's events are listed to find it.
   bb.events.on("thread.idle", ({ thread, lastAssistantText }) => {
