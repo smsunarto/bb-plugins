@@ -207,9 +207,12 @@ Desktop only.
 
 ### Thread names
 
-With **Let agents name threads** enabled, each root thread's agent names the
-thread itself. Its instructions tell it to run
-`bb gtd-sidebar rename --title "<title>"` once it understands the first request,
+With **Let agents name threads** enabled, the agent of each root thread you
+start names the thread itself, whether you start it from bb's New thread page or
+from T3 Composer's New thread popup, with one model or several. Subthreads and
+threads that a plugin starts, such as side chats, Captains, SlopCop reviews and
+automation runs, keep the title they were given. The agent's instructions tell it
+to run `bb gtd-sidebar rename --title "<title>"` once it understands the first request,
 and again only when the work clearly changes direction, never for follow-ups,
 fixes, tests, or shipping on the same task. The instructions carry the title
 rules and your project naming rules, so a rename is one command with no lookups.
@@ -307,12 +310,12 @@ requests.
 | Row layout           | Every thread takes one line. On mobile, long-press opens the action sheet without requiring haptics.                                             |
 | Rename command       | `bb gtd-sidebar rename [<threadId>] --title "<title>"` sets the title you pass, with automatic naming on or off.                                 |
 
-| Optional setting (key)                               | Default | Effect when enabled                                                                                                                                                                         |
-| ---------------------------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Group threads by project (`groupThreadsByProject`)   | On      | Organize shelves into project groups. Settled stays one flat list.                                                                                                                          |
-| Auto-settle idle threads (`autoSettleIdleDays`)      | 7 days  | Settle a thread you have read and left this long with nothing open, as [Settling](#settling) lists. `0` turns it off.                                                                       |
-| Enable mobile haptics (`mobileHaptics`)              | Off     | Play a native selection haptic on long-press sheet item taps in bb's mobile app (iOS and Android).                                                                                          |
-| Let agents name threads (`automaticallyNameThreads`) | Off     | Give each root thread's agent instructions to title it on the first request and rename it when the work changes direction, with your project naming rules inlined. Off leaves titles to bb. |
+| Optional setting (key)                               | Default | Effect when enabled                                                                                                                                                                                        |
+| ---------------------------------------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Group threads by project (`groupThreadsByProject`)   | On      | Organize shelves into project groups. Settled stays one flat list.                                                                                                                                         |
+| Auto-settle idle threads (`autoSettleIdleDays`)      | 7 days  | Settle a thread you have read and left this long with nothing open, as [Settling](#settling) lists. `0` turns it off.                                                                                      |
+| Enable mobile haptics (`mobileHaptics`)              | Off     | Play a native selection haptic on long-press sheet item taps in bb's mobile app (iOS and Android).                                                                                                         |
+| Let agents name threads (`automaticallyNameThreads`) | Off     | Give the agent of each root thread you start instructions to title it on the first request and rename it when the work changes direction, with your project naming rules inlined. Off leaves titles to bb. |
 
 | Supporting preference              | Default                   | Purpose                                                                                                   |
 | ---------------------------------- | ------------------------- | --------------------------------------------------------------------------------------------------------- |
