@@ -383,7 +383,7 @@ export function ActionList({
         <div
           data-captain-ship-answers=""
           className={cn(
-            "grid max-w-full min-w-0 auto-cols-fr grid-flow-col gap-2 max-sm:gap-1.5",
+            "grid max-w-full min-w-0 auto-cols-[1fr] grid-flow-col gap-2 max-sm:gap-1.5",
             !equal && "grid-cols-[minmax(0,max-content)_minmax(0,max-content)]",
           )}
         >

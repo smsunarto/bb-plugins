@@ -1,4 +1,5 @@
 /** Request changes on a ship ask: its words reach the Captain, and it opens one more round. */
+import { readFileSync } from "node:fs";
 import { expect, test } from "vitest";
 import { isShipApproval } from "../contract/ship.ts";
 import { checks, H1, H2, key, setup } from "../../test/review-round.ts";
@@ -193,4 +194,31 @@ test("after a round that was not final, the changes go to Review without a resco
   s.live.head = H2;
   expectCliOk(await s.tell());
   expect(s.round()).toMatchObject({ round: 2, currentSha: H2 });
+});
+
+test("help and skills give the Captain the whole way from the user's words to a new ship ask", async () => {
+  const { host } = await setup();
+  const read = (path: string) =>
+    readFileSync(new URL(`../../${path}`, import.meta.url), "utf8").replace(/\s+/gu, " ");
+  const help = async (...args: string[]) =>
+    (await host.runCli([...args, "--help"])).stdout!.replace(/\s+/gu, " ");
+  // Implement, then Review, then a new ship ask, with no question on the way.
+  for (const text of [await help("verdict"), await help("ask")])
+    expect(text).toMatch(
+      /Request changes.*Implement.*[Rr]eview.*new ship ask.*(?:without|no question)/u,
+    );
+  expect(await help("ask", "resolve")).toContain("a ship ask Ship or Request changes");
+  expect(await help("round", "rescope")).toMatch(/ship ask.*Request changes/u);
+
+  const heading = "When the user requests changes";
+  const ship = read("skills/captain-ship/SKILL.md");
+  const steps = ship.split(`### ${heading} `)[1]!.split(" ### ")[0]!;
+  expect(steps).toMatch(
+    /never ask whether to go on.*--role Implement.*--after-ask <ship ask id>.*reviewed.*new ship ask/u,
+  );
+  // The review loop sends the Captain there by that name, and the instructions by the skill's.
+  expect(read("skills/captain-review-loop/SKILL.md")).toContain(`“${heading}” in \`captain-ship\``);
+  expect(read("instructions/captain.md")).toMatch(
+    /Request changes on that head's ship ask, permits `round rescope --after-ask`.*on a ship ask, per `captain-ship`/u,
+  );
 });

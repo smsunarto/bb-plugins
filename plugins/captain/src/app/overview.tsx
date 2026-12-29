@@ -45,7 +45,7 @@ import {
   useDismiss,
   DismissRefusalBar,
 } from "./banner-dismiss.tsx";
-import { ShipAskBody, shipAskTitle, ShipTrouble } from "./ship-ask.tsx";
+import { isShipAsk, ShipAskBody, shipAskTitle, ShipTrouble } from "./ship-ask.tsx";
 import { NoteFooter } from "./banner-notes.tsx";
 import {
   ActionButton,
@@ -946,7 +946,8 @@ function StandardAnswer(p: {
           pending={commands.pending}
           onChange={setOther}
           onCancel={() => {
-            setOther(null);
+            if (isShipAsk(item)) setEditing(false);
+            else setOther(null);
             root?.focus();
           }}
           onSend={(text, feedback) => {

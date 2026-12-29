@@ -2652,7 +2652,7 @@ test.each([
   [393, 852, 393, INSETS],
   [320, 568, 320],
   // Narrower than any supported phone, for the Overview: the banner's row also holds the clock.
-  [280, 653, 280],
+  [240, 844, 240],
   // A side panel dragged narrow beside a desktop thread.
   [1280, 900, 291],
   [1280, 900, 471],
@@ -2663,8 +2663,7 @@ test.each([
     for (const [name] of SHIP_SURFACES) {
       const inBanner = name.startsWith("banner");
       // Three 44px targets with whole labels need more room than this.
-      if (width === 280 && inBanner) continue;
-      if (width <= 320 && name.includes("third option")) continue;
+      if (width === 240 && (inBanner || name.includes("third option"))) continue;
       const box = inBanner ? Math.min(width - 32, panel) : panel;
       await withRenderedPage(
         {
@@ -2712,7 +2711,9 @@ test.each([
           // Equal halves on a phone, as long as the longer label fits in one.
           if (inBanner && box < 512 && box > 320)
             expect(ship!.width, name).toBeCloseTo(hold!.width, 1);
-          expect([ship!.clipped, hold!.clipped], name).toEqual([false, false]);
+          // Where both words do not fit, the longer ends in an ellipsis, with its title whole.
+          const tight = width === 240 || (width === 320 && name.includes("third option"));
+          expect([ship!.clipped, hold!.clipped], name).toEqual([false, tight]);
           expect([spill, pageSpill], name).toEqual([0, 0]);
           for (const b of buttons) {
             expect(b, name).toMatchObject({

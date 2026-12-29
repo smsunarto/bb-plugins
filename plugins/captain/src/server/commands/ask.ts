@@ -70,7 +70,7 @@ export function askCommand(deps: CommandDeps) {
         values: ASK_KINDS,
         default: "decision",
         description:
-          "decision, access, improve or plan; a plan ask reads its plan from --plan-file and answers Approve, Request changes or Hold; a ship ask opens only through bb captain verdict --ship, and the user answers it Ship or Request changes",
+          "decision, access, improve or plan; a plan ask reads its plan from --plan-file and answers Approve, Request changes or Hold; a ship ask opens only through bb captain verdict --ship, and on Request changes its feedback goes to Implement, then to Review, then into a new ship ask, with no question in between",
       },
       task: {
         type: "string",

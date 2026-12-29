@@ -142,7 +142,8 @@ function useOpenItem(props: Omit<OpenItemProps, "onDismiss">) {
     write,
     cancelWriting: () => {
       returnFocus.current = true;
-      setDraft(null);
+      // What to change before a ship stays as typed; every other box starts afresh.
+      if (!isShipAsk(item)) setDraft(null);
       patch({ editing: false });
     },
     send: (askId: string, text: string, feedback?: string) =>

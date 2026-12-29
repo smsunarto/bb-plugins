@@ -82,7 +82,7 @@ test.each(surfaces)("the word Ship typed in the %s's box never ships", async (wh
 });
 
 test.each(surfaces)(
-  "Cancel in the %s sends nothing and brings the answers back, as on a plan",
+  "Cancel in the %s sends nothing, brings the answers back and keeps what was typed",
   async (where) => {
     const { slot, inputs } = await openShip(where);
     U.clickBtn(slot, "Request changes");
@@ -94,7 +94,7 @@ test.each(surfaces)(
     if (where === "banner") U.focused(U.btn(slot, "Request changes"));
     else expect(document.activeElement).not.toBe(document.body);
     U.clickBtn(slot, "Request changes");
-    expect(box(slot).value).toBe("");
+    expect(box(slot).value).toBe("Rename it");
     expect(inputs()).toEqual([]);
   },
 );
@@ -118,16 +118,22 @@ test("the words typed stay through a closed row, a reload, the Overview and a re
   expect(box(second.slot).value).toBe(WORDS);
 });
 
-test("a ship question can still be put away without an answer", async () => {
-  for (const where of surfaces) {
+test.each(
+  surfaces.flatMap((where) => (["dismiss", "defer"] as const).map((op) => [where, op] as const)),
+)(
+  "in the %s, a question whose Request changes was cancelled can still be put away: %s",
+  async (where, op) => {
     const { slot, inputs, key } = await openShip(where);
-    U.btn(slot, "Remind me later");
+    U.clickBtn(slot, "Request changes");
+    U.change(box(slot), "Rename it");
+    U.clickBtn(slot, "Cancel");
     const item = where === "banner" ? U.row(key) : slot.container;
-    fireEvent.click(within(item).getByRole("button", { name: /^Dismiss/u }));
+    if (op === "dismiss") fireEvent.click(within(item).getByRole("button", { name: /^Dismiss/u }));
+    else if (where === "banner") U.pickLater(slot, /^In 1 hour/u);
+    else U.clickBtn(slot, "Remind me later");
     await waitFor(() =>
-      expect(slot.inspection.rpcCalls.filter(({ method }) => method === "dismiss")).toHaveLength(1),
+      expect(slot.inspection.rpcCalls.filter(({ method }) => method === op)).toHaveLength(1),
     );
     expect(inputs()).toEqual([]);
-    A.cleanupBannerTest();
-  }
-});
+  },
+);
