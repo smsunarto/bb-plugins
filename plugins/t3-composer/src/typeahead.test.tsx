@@ -214,15 +214,19 @@ describe("the code behind Antigravity's / menu", () => {
   });
 
   it("still shimmers after it failed while the machine has not answered", async () => {
+    const { loads } = antigravityChunk;
     let fail!: (error: Error) => void;
     antigravityChunk.arrives = new Promise((_resolve, reject) => (fail = reject));
-    search.command = { ...searchState([]), ...loading };
+    search.command = { ...searchState([]), status: "loading" };
     const { slot, type } = await mountComposer("thread", "acp-antigravity");
     type("/");
+    await waitFor(() => expect(menuOf(slot).querySelector(".animate-pulse")).not.toBeNull());
+    await waitFor(() => expect(antigravityChunk.loads).toBe(loads + 1));
     await act(async () => fail(new Error("offline")));
-    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
     expect(menuOf(slot).querySelector(".animate-pulse")).not.toBeNull();
     expect(slot.queryByText("Failed to load commands")).toBeNull();
+    answer({ command: searchState([]) });
+    await waitFor(() => expect(menuOf(slot).textContent).toContain("Failed to load commands"));
     slot.lifecycle.unmount();
   });
 
@@ -1070,13 +1074,16 @@ describe("while a menu's search has not answered", () => {
     });
 
     it("still shimmers after they failed while the search has not answered", async () => {
-      search.command = { ...searchState([skills("review")]), ...loading };
-      const offline = () => Promise.reject(new Error("offline"));
-      const { slot, type } = await mountComposer("thread", "codex", [], offline);
+      search.command = { ...searchState([skills("review")]), status: "loading" };
+      const { read, end } = heldRead();
+      const { slot, type } = await mountComposer("thread", "codex", [], read);
       type("/");
-      await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+      await waitFor(() => expect(isShimmering(slot)).toBe(true));
+      await end(() => Promise.reject(new Error("offline")));
       expect(isShimmering(slot)).toBe(true);
       expect(slot.queryByText("Failed to load commands")).toBeNull();
+      answer({ command: searchState([skills("review")]) });
+      await waitFor(() => expect(listOf(slot).textContent).toContain("Failed to load commands"));
       slot.lifecycle.unmount();
     });
 
@@ -1088,13 +1095,12 @@ describe("while a menu's search has not answered", () => {
         const mounted = await mountComposer("thread", "acp-antigravity", [], read);
         act(() => mounted.element.focus());
         mounted.type(text);
-        await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
         return mounted;
       }
 
       it("sends a path that no command matches", async () => {
         const { slot, element, run } = await openAntigravity("/etc");
-        expect(slot.container.querySelector("[data-t3-typeahead-list]")).toBeNull();
+        await waitFor(() => expect(listOf(slot)).toBeNull());
         fireEvent.keyDown(element, { key: "Enter" });
         expect(run).toHaveBeenCalledOnce();
         slot.lifecycle.unmount();
@@ -1102,7 +1108,7 @@ describe("while a menu's search has not answered", () => {
 
       it("shows a command as all there is when none of your skills matches", async () => {
         const { slot } = await openAntigravity("/compact");
-        expect(rows(slot)).toEqual(["compact"]);
+        await waitFor(() => expect(rows(slot)).toEqual(["compact"]));
         expect(isShimmering(slot)).toBe(false);
         expect(slot.queryByText("Failed to load commands")).toBeNull();
         slot.lifecycle.unmount();
@@ -1110,10 +1116,11 @@ describe("while a menu's search has not answered", () => {
 
       it("holds back a skill of yours that matches", async () => {
         const { slot } = await openAntigravity("/rev");
+        await waitFor(() => {
+          const isFailed = listOf(slot).textContent!.includes("Failed to load commands");
+          expect([isShimmering(slot), isFailed]).toEqual([state === "loading", state === "failed"]);
+        });
         expect(rows(slot)).toEqual([]);
-        expect(isShimmering(slot)).toBe(state === "loading");
-        const isFailed = listOf(slot).textContent!.includes("Failed to load commands");
-        expect(isFailed).toBe(state === "failed");
         slot.lifecycle.unmount();
       });
     });
