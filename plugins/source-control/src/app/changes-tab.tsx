@@ -47,7 +47,7 @@ import { HostGate, NO_CHECKOUT, offlineReason } from "./host-gate.ts";
 import { cx, plural, shortRef } from "./format.ts";
 import { readSnapshot, writeSnapshot } from "./snapshot.ts";
 import { BotIcon } from "./page/ask-panel.tsx";
-import { useKeyedFailure } from "./page/hooks.ts";
+import { useCardFailure } from "./chat-card.tsx";
 import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
 import { CompactButton } from "@bb-plugins/ui/button";
 import { Card, CardContent } from "@bb-plugins/ui/card";
@@ -108,7 +108,7 @@ export function ChangesTab({ threadId }: { threadId: string }) {
   // Keyed by thread: writes, questions, and open commits belong to one
   // thread, so a late answer for A never lands in B's cards.
   const row = fromRead ? live : (snapshot ?? live);
-  const readError = useKeyedFailure(query, threadId);
+  const readError = useCardFailure(query, threadId, visible);
   const { refetch } = query;
   const onRefetch = useCallback(() => void refetch(), [refetch]);
   // A hidden tab stays mounted on its snapshot; only an active one ticks and polls.

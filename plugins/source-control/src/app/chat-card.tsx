@@ -79,7 +79,7 @@ export function useSeen(ref: RefObject<HTMLElement | null>): boolean {
   return seen && onScreen;
 }
 
-/** Why a card's own read of `key` failed, once it was on screen to be read. */
+/** Why a card's or tab's own read of `key` failed, once it was on screen to be read. */
 export const useCardFailure = (
   query: Parameters<typeof useKeyedFailure>[0],
   key: string,

@@ -272,6 +272,24 @@ test("Send says nothing of another change's failed review", async () => {
   expect(pulse(send())).not.toBeNull();
 });
 
+test("a hidden tab, which reads nothing yet, takes no other thread's failure for its own", async () => {
+  const slot = renderSourceControl(
+    () => (
+      <>
+        <Tab threadId="thread-a" environment={{ id: "env" }} />
+        {card({}, "thread-b")}
+      </>
+    ),
+    {},
+    { ...base, changeForThread: rejected },
+    { tabVisible: false },
+  );
+  await slot.findByTestId("sc-card-failed");
+  await act(async () => {});
+  expect(slot.queryByTestId("sc-failed")).toBeNull();
+  expect(slot.getByTestId("sc-loading")).toBeTruthy();
+});
+
 test("the tab's Try again on a checkout that could not be read goes back to loading", async () => {
   const again = deferred<{ ok: true }>();
   const row = makeCheckoutChange({ local: { read: null, problem: OFFLINE } });
