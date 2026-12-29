@@ -1086,6 +1086,8 @@ function backfillDefaults(c: Ctx, signal?: AbortSignal): Promise<SeedResult> {
 }
 
 async function applyCleanup(c: Ctx, id: string, action: "pause" | "remove") {
+  // Archive needs the deleted source's routine IDs to find its copies. Leave removal queued until then.
+  if (action === "remove" && c.store.modelMove(id)?.source === id) return;
   if (action === "remove") await removeCaptain(c, id);
   else {
     await pauseCaptain(c, id);

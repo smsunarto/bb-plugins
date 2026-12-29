@@ -236,10 +236,12 @@ async function moveToShared(
   dry: boolean,
 ) {
   const { store, bb, routines } = deps;
-  const pending = store.modelMove(source) ?? store.pendingDelivery(source);
+  const moving = store.modelMove(source);
+  const pending = moving ?? store.pendingDelivery(source);
   let target: MoveTarget;
   let blockers: Refusal["blockers"] = [];
   if (pending) {
+    if (moving) await sourceThread(deps, source, name);
     target = moveTarget(pending.settings);
     if (!target.home || (given && modelLabel(given) !== modelLabel(target)))
       refuseWith("Finish the pending switch first", finishCommand(source, pending.settings));
@@ -670,8 +672,9 @@ export async function discardContinuation(
   const queue = deps.bb.sdk.threads.queuedMessages;
   const rows = await queue.list({ threadId });
   const expected = deps.store.heldMessage(source);
-  const text = continuation(deps, name, source, home);
-  const held = findHeld(rows, text, expected);
+  const held = expected
+    ? rows.find((row) => row.id === expected)
+    : findHeld(rows, continuation(deps, name, source, home), undefined);
   if (held) await queue.delete({ threadId, queuedMessageId: held.id });
 }
 
