@@ -56,6 +56,7 @@ async function open(
     health = { state: "sign-in", message: null } as McpHealth,
     scan = [] as LocalServer[],
     signIn = { status: "signed-in" } as SignInStart | Error | Promise<SignInStart>,
+    sidebar = false,
   } = {},
 ) {
   /** `next` answers the next check instead of `health`. */
@@ -113,7 +114,15 @@ async function open(
         ? { outcome: "kept", connection: "con_docs", message: null, next: "sign-in" }
         : { outcome: "moved", connection: "new", message: null, next: null },
   };
-  const slot = renderSlot(panel, { subPath }, { rpc: rpc as never });
+  const Sidebar = panel.experimental_sidebar!;
+  const both = (props: { subPath: string }) => (
+    <>
+      <Sidebar {...props} />
+      <panel.component {...props} />
+    </>
+  );
+  const shown = sidebar ? { ...panel, component: both } : panel;
+  const slot = renderSlot(shown, { subPath }, { rpc: rpc as never });
   const Page = panel.component;
   return {
     slot,
@@ -152,6 +161,30 @@ beforeEach(() => {
   queryClient.setDefaultOptions({ queries: { retry: false } });
 });
 
+const OK: McpHealth = { state: "ok", message: null };
+const OUT: McpHealth = { state: "sign-in", message: null };
+const settled = () => act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+const button = async ({ slot }: Opened, name: string) =>
+  (await slot.findByRole("button", { name })) as HTMLButtonElement;
+
+// Stays the first test: only then does the page arrive after the sidebar has read, as in bb.
+test("a page that opens reads the list once and checks its server once, each time", async () => {
+  for (const [sidebar, known] of [
+    [true, false],
+    [true, true],
+    [false, false],
+    [false, true],
+  ]) {
+    if (!known) queryClient.clear();
+    const { slot, calls } = await open("mcp/con_docs", { sidebar });
+    await slot.findByRole("button", { name: "Sign in" });
+    await settled();
+    expect(calls("mcpServers")).toHaveLength(1);
+    expect(calls("mcpHealth").map(({ input }) => input)).toEqual([{ connection: "con_docs" }]);
+    slot.unmount();
+  }
+});
+
 for (const [caller, start] of Object.entries(CALLERS)) {
   test(`${caller}: a sign-in bb finished by itself shows as signed in`, async () => {
     const page = await start({ status: "signed-in" });
@@ -182,23 +215,6 @@ for (const [caller, start] of Object.entries(CALLERS)) {
     await waitFor(() => expect(page.asked()).toContain("https://login.example.com/"));
   });
 }
-
-const OK: McpHealth = { state: "ok", message: null };
-const OUT: McpHealth = { state: "sign-in", message: null };
-const settled = () => act(() => new Promise((resolve) => setTimeout(resolve, 20)));
-const button = async ({ slot }: Opened, name: string) =>
-  (await slot.findByRole("button", { name })) as HTMLButtonElement;
-
-test("a page that opens reads the list once and checks its server once, each time", async () => {
-  for (const _ of ["cold", "with everything known"]) {
-    const { slot, calls } = await open("mcp/con_docs");
-    await slot.findByRole("button", { name: "Sign in" });
-    await settled();
-    expect(calls("mcpServers")).toHaveLength(1);
-    expect(calls("mcpHealth").map(({ input }) => input)).toEqual([{ connection: "con_docs" }]);
-    slot.unmount();
-  }
-});
 
 test("a change to one server checks that one, and a change to the list checks none", async () => {
   const wiki = { ...HTTP, id: "con_wiki", slug: "wiki", name: "Wiki" };

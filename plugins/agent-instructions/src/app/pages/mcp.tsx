@@ -18,7 +18,7 @@ import {
   retryFailed,
   useFreshScan,
   useMcp,
-  useOpenedServer,
+  useServers,
   useSources,
   useTargetNames,
   type McpState,
@@ -251,7 +251,8 @@ const STATE: Record<
 
 export function McpServerPage({ id }: { id: string }) {
   const mcp = useMcp();
-  const { list, server } = useOpenedServer(id);
+  const list = useServers();
+  const server = mcp.servers.find((entry) => entry.id === id);
   const targets = useTargetNames();
   if (mcp.unavailable !== null) return <Unavailable why={mcp.unavailable} retry={mcp.retry} />;
   if (server === undefined)

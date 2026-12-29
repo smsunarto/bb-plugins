@@ -81,6 +81,9 @@ const LOCAL_COMMAND = "Can't be moved: runs a local command";
 /** bb's words for the same problem in the settings it reads itself. */
 const NO_ADDRESS = "Not a complete HTTP or HTTPS address.";
 
+/** What bb says of a server it has and could otherwise take. `existing` says that here. */
+const HAS_IT = "Already connected.";
+
 /** One address for the same server however it is written. */
 function sameAddress(url: string): string {
   try {
@@ -266,8 +269,7 @@ export function openMcp(bb: BbPluginApi) {
             agent,
             path,
             needsValues,
-            // bb gives a server it already has a reason too. `existing` says that.
-            reason: existing !== null ? null : transport === "stdio" ? LOCAL_COMMAND : reason,
+            reason: transport === "stdio" ? LOCAL_COMMAND : reason === HAS_IT ? null : reason,
             existing,
           }),
         ),
@@ -555,7 +557,7 @@ export function openMcp(bb: BbPluginApi) {
       const address = sameAddress(entry.url);
       const { failed } = await removeCopies(
         places,
-        (copy) => copy.url !== null && sameAddress(copy.url) === address,
+        (copy) => copy.reason === null && copy.url !== null && sameAddress(copy.url) === address,
       );
       return failed.length === 0
         ? { outcome: "moved", connection, message: null, next: null }

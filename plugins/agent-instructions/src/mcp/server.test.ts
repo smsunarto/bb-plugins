@@ -496,6 +496,45 @@ test("Move to bb refuses a server bb gives a reason for, and moves one bb alread
   });
 });
 
+test("Move to bb refuses what bb can't take even when bb has that address, and removes nothing", async () => {
+  const reason = "Headers supplied by a command cannot be imported.";
+  const docs = { id: "con_docs", slug: "docs", url: URL_DOCS };
+  const entry = {
+    ...command,
+    name: "docs",
+    transport: "http",
+    url: URL_DOCS,
+    needsValues: [],
+    existing: "docs",
+  };
+  const codex = { ...entry, source: "codex-config", agent: "Codex", path: CODEX };
+  const scanned = (inClaude: string, inCodex: string) => ({
+    "imports.scan": {
+      found: [
+        { ...entry, key: "k_0", reason: inClaude },
+        { ...codex, key: "k_1", reason: inCodex },
+      ],
+      unreadable: [],
+    },
+  });
+  const places = [0, 1].map((at) => ({ hostId: HOST, key: `k_${at}` }));
+
+  const first = setup({ answers: scanned(reason, "Already connected.") });
+  first.connections.push(docs);
+  const before = new Map(first.files);
+  await expect(first.mcp.mcpMove({ places })).rejects.toMatchObject({ message: reason });
+  expect(first.files).toEqual(before);
+
+  // A later copy with a reason stays too.
+  const later = setup({ answers: scanned("Already connected.", reason) });
+  later.connections.push(docs);
+  const moved = await later.mcp.mcpMove({ places });
+  expect(moved.outcome).toBe("kept");
+  expect(moved.message).toContain("docs in Codex changed.");
+  expect(later.files.get(SETTINGS)).not.toContain(URL_DOCS);
+  expect(later.files.get(CODEX)).toBe(before.get(CODEX));
+});
+
 test("a copy stays while bb's own waits for approval, and that is what it says", async () => {
   const { mcp, files, connections, places } = setup({
     answers: { "connections.test": { ok: false, reason: "needs_approval", error: "Approve it." } },

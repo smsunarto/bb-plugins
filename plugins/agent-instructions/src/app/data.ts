@@ -205,20 +205,18 @@ export function useFreshScan(): void {
  * Reads bb's servers and checks this one as its page opens, behind what is already shown. bb's own
  * settings change a sign-in or an approval without telling this plugin.
  */
-export function useOpenedServer(id: string) {
+export function useOpenedServer(id: string): void {
   const list = useRpcQuery("mcpServers", null, { staleTime: MINUTE, refetchOnMount: "always" });
-  const server = list.data?.servers.find((entry) => entry.id === id);
   useRpcQuery(
     "mcpHealth",
     { connection: id },
     {
-      enabled: server?.enabled === true,
+      enabled: list.data?.servers.some((server) => server.id === id && server.enabled) === true,
       staleTime: 5 * MINUTE,
       refetchOnMount: "always",
       retry: false,
     },
   );
-  return { list, server };
 }
 
 /** Reads again which servers there are, and what is known of the one connection that changed. */
