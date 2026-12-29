@@ -1,0 +1,415 @@
+// @vitest-environment jsdom
+/**
+ * What the banner and the ship question show while a value is read for the first time: in the
+ * banner nothing, in the Overview a shimmer in its place, and never a guess, a wrong button or a
+ * failure. Every test holds a read open. The ids in the names are the rows of the loading scan
+ * (BBP-209); `first-read.test.tsx` has the others.
+ */
+import { cleanup, fireEvent, waitFor } from "@testing-library/react";
+import { afterEach, expect, test, vi } from "vitest";
+import type { AskItem, QueueItem } from "../contract/queue.ts";
+import { activeTasksTag } from "../contract/rpc.ts";
+import type { ShipReviewResult, ShipSummary } from "../contract/ship.ts";
+import * as A from "../../test/app-fixtures.ts";
+
+const { CAPTAIN, ui: U } = A;
+const { banner, overview } = await A.loadCaptainSlots();
+const never = () => new Promise<never>(() => {});
+const PROBLEM = /couldn.t|retry|warming|loading its tasks|unavailable/iu;
+const LOADING = { ...A.EMPTY_TASKS, loading: true };
+const KEY = "ask:a1";
+
+afterEach(() => (A.cleanupBannerTest(), vi.useRealTimers(), vi.restoreAllMocks()));
+
+type Slot = ReturnType<typeof A.renderCaptainBanner>["slot"];
+const tabs = (slot: Slot) => slot.queryAllByRole("tab").map((tab) => tab.textContent);
+const shimmers = (root: ParentNode) => root.querySelectorAll(".animate-pulse").length;
+const note = A.makeNote({ text: "Told you" });
+const running = A.makeTaskItem({ key: "RUN-1", title: "Under way", crew: A.makeCrew("working") });
+const listing = (...tasks: (typeof running)[]) => ({
+  ...A.EMPTY_TASKS,
+  tasks,
+  total: tasks.length,
+});
+const answerOf = (
+  summary: ShipSummary,
+  liveHead: ShipReviewResult["liveHead"] = "matched",
+): ShipReviewResult => ({ summary, unavailableReason: null, liveHead });
+
+/** The banner over tasks that answer with `answer`, which a test changes as the server would. */
+function overTasks(answer: () => unknown, items: Parameters<typeof A.renderCaptainBanner>[1] = {}) {
+  const server = { answer };
+  const view = A.renderCaptainBanner(banner, {
+    ...items,
+    rpc: { activeTasks: () => server.answer() },
+  });
+  const change = async (next: () => unknown) => {
+    server.answer = next;
+    await view.slot.behavior.experimental_invalidateRpc([activeTasksTag(CAPTAIN)]);
+  };
+  return { ...view, change };
+}
+
+test("captain-3: tasks the Tasks plugin is still loading are no problem and no empty queue", async () => {
+  const { slot, of, change } = overTasks(() => LOADING);
+  await waitFor(() => expect(of("activeTasks")).toHaveLength(1));
+  await U.settle(50);
+  U.noText(slot.container, PROBLEM, "All clear", "Running");
+  await change(() => listing(running));
+  await slot.findByText("Under way");
+
+  // Tasks starts again behind the banner: the list stays.
+  await change(() => LOADING);
+  await waitFor(() => expect(of("activeTasks")).toHaveLength(3));
+  await U.settle(20);
+  U.hasText(slot.container, "Under way");
+  U.noText(slot.container, PROBLEM);
+  cleanup();
+
+  // A repo that failed says so at once, and so does a wait that ends in a failure.
+  const failed = overTasks(() => ({ ...LOADING, unavailable: ["game-studio"] }));
+  await failed.slot.findByText("Couldn’t load game-studio");
+  await failed.change(() => {
+    throw new Error("Tasks is offline");
+  });
+  await failed.slot.findByText(/Couldn’t load tasks/u);
+  U.noText(failed.slot.container, "All clear");
+});
+
+test("captain-11: Updates waits for the tasks, so Running never takes its place", async () => {
+  const tasks = A.deferred<unknown>();
+  const { slot, of } = overTasks(() => tasks.promise, { notes: [note] });
+  await waitFor(() => expect(of("activeTasks")).toHaveLength(1));
+  await U.settle(700);
+  U.noText(slot.container, "Told you", "Updates");
+  tasks.resolve(listing(running));
+  await slot.findByText("Under way");
+  expect(U.selectedTab()).toBe("Running1");
+  expect(tabs(slot)).toEqual(["Running1", "Updates1"]);
+});
+
+test.each([
+  ["Tasks still loads them", () => LOADING],
+  [
+    "their read failed",
+    () => {
+      throw new Error("Tasks is offline");
+    },
+  ],
+])("captain-11: Updates shows when %s, and stays when tasks come in", async (_, first) => {
+  const { slot, change } = overTasks(first, { notes: [note] });
+  await slot.findByText("Told you");
+  await change(() => listing(running));
+  await waitFor(() => expect(tabs(slot)).toEqual(["Running1", "Updates1"]));
+  expect(U.selectedTab()).toBe("Updates1");
+  U.hasText(slot.container, "Told you");
+});
+
+test("captain-11: questions come up with the tasks, but wait no longer than a moment for them", async () => {
+  const tasks = A.deferred<unknown>();
+  const soon = overTasks(() => tasks.promise, { asks: [A.makeAsk()] });
+  await waitFor(() => expect(soon.of("activeTasks")).toHaveLength(1));
+  await U.settle(50);
+  expect(tabs(soon.slot)).toEqual([]);
+  tasks.resolve(listing(running));
+  await waitFor(() => expect(tabs(soon.slot)).toEqual(["Needs you1", "Running1"]));
+  cleanup();
+
+  const { slot } = overTasks(never, { asks: [A.makeAsk()] });
+  await waitFor(() => expect(tabs(slot)).toEqual(["Needs you1"]));
+});
+
+const FAILED = A.makeShipChecks({ status: "failed", passed: 1, failed: 2, items: [] });
+const PENDING = A.makeShipChecks({ status: "pending", passed: 2, pending: 3 });
+
+test("captain-12: a change's row has no button until it is known which, and none is pressed by mistake", async () => {
+  const review = A.deferred<ShipReviewResult>();
+  const summary = A.makeShipSummary();
+  // Two questions, so that neither opens by itself.
+  const { slot, of } = A.renderCaptainBanner(banner, {
+    asks: [A.makeShipAsk(summary), A.makeAsk({ id: "a2" })],
+    rpc: { shipReview: () => review.promise, shipReady: () => ({ results: [] }) },
+  });
+  await U.findId(slot, "captain-needs-you");
+  await waitFor(() => expect(of("shipReview").length).toBeGreaterThan(0));
+  const names = () =>
+    [...U.row(KEY).querySelectorAll("button")].map((b) => b.ariaLabel ?? b.textContent);
+  expect(names().filter((name) => /^(?:Ship|Review) BBP/u.test(name ?? ""))).toEqual([]);
+  expect(shimmers(slot.container)).toBe(0);
+
+  review.resolve(answerOf(summary));
+  const ship = await U.findBtn(slot, "Ship BBP-282");
+  // It came up under the pointer: that press was not for it. One from the keyboard is.
+  U.mouse(ship);
+  await U.settle(20);
+  expect(of("shipReady")).toHaveLength(0);
+  fireEvent.click(ship);
+  await waitFor(() => expect(of("shipReady")).toHaveLength(1));
+  cleanup();
+
+  const held = A.renderCaptainBanner(banner, {
+    asks: [A.makeShipAsk(summary), A.makeAsk({ id: "a2" })],
+    rpc: { shipReview: () => answerOf({ ...summary, checks: FAILED }) },
+  });
+  await U.findBtn(held.slot, "Review BBP-282");
+  U.noBtns(held.slot, "Ship BBP-282");
+});
+
+/** Opens a row of the Overview, which remembers the one left open. */
+async function openRow(slot: Slot, name: RegExp) {
+  const row = await slot.findByRole("button", { name });
+  if (U.expanded(row) === "false") fireEvent.click(row);
+}
+/** The answer, with or without its mark: a row of the Overview starts with the word too. */
+const SHIP = /^Ship ?(?:Recommended)?$/u;
+/** An opened ship question, stored with `preview`, whose live review the test answers. */
+async function openShip(where: "banner" | "Overview", preview: ShipSummary) {
+  const reviews: ReturnType<typeof A.deferred<ShipReviewResult>>[] = [];
+  const rpc = {
+    shipReview: () => {
+      reviews.push(A.deferred<ShipReviewResult>());
+      return reviews.at(-1)!.promise;
+    },
+  };
+  const ask = A.makeShipAsk(preview);
+  const slot =
+    where === "banner"
+      ? A.renderCaptainBanner(banner, { asks: [ask], rpc }).slot
+      : A.renderCaptainOverview(overview, {
+          rpc: { ...A.EMPTY_OVERVIEW_RPC, ...rpc, asks: () => ({ items: [ask as QueueItem] }) },
+        });
+  if (where === "banner") {
+    await U.findId(slot, "captain-needs-you");
+    U.toggleRow(KEY);
+  } else await openRow(slot, /Ship ask banner layout/u);
+  const facts = await U.findId(slot, "captain-ship-ask");
+  await waitFor(() => expect(reviews.length).toBeGreaterThan(0));
+  /** The facts and the answers, which are apart in the banner. */
+  const root = () => facts.closest("li")!;
+  return { slot, root, reviews };
+}
+
+test.each(["banner", "Overview"] as const)(
+  "captain-5, captain-20, captain-25: the %s offers no Ship, no checks and no diff on what was stored",
+  async (where) => {
+    for (const checks of [PENDING, FAILED, A.makeShipChecks()]) {
+      const stored = A.makeShipSummary({ checks, checksStale: true });
+      const { slot, root, reviews } = await openShip(where, stored);
+      U.noBtns(slot, SHIP, "View diff", "Retry checks");
+      U.noText(root(), /check|stale|Recommended/iu);
+      U.hasText(root(), "Review passed", "1 file", "+40");
+      U.btn(slot, "Don’t ship");
+      expect(U.queryId(slot, "ship-trouble")).toBeNull();
+      // The places of the checks, Ship and View diff, still in the banner.
+      expect(shimmers(root())).toBe(where === "banner" ? 0 : 3);
+      expect(root().querySelectorAll("button[aria-hidden=true]:disabled")).toHaveLength(2);
+      const said = () =>
+        [...root().querySelectorAll("[data-captain-loading-status]")].map((el) => el.textContent);
+      await waitFor(() => expect(said()).toEqual(["Loading ship review…"]));
+
+      reviews.at(-1)!.resolve(answerOf(A.makeShipSummary()));
+      await U.findBtn(slot, /^Ship ?Recommended$/u);
+      U.btn(slot, "View diff");
+      U.hasText(root(), "3 checks passed");
+      expect(shimmers(root())).toBe(0);
+      expect(said()).toEqual([""]);
+      A.cleanupBannerTest();
+    }
+  },
+);
+
+test("captain-5: a review that fails offers Ship with the reason, and Retry keeps both in the banner", async () => {
+  const { slot, reviews } = await openShip("banner", A.makeShipSummary());
+  reviews.at(-1)!.reject(new Error("gh is not signed in"));
+  await slot.findByText("gh is not signed in");
+  U.btn(slot, "Ship");
+  const asked = reviews.length;
+  const retry = U.btn(slot, "Retry checks");
+  retry.focus();
+  fireEvent.click(retry);
+  await waitFor(() => expect(reviews.length).toBe(asked + 1));
+  await U.settle(20);
+  U.hasText(slot.container, "gh is not signed in", "Checking…");
+  U.btn(slot, "Ship");
+  U.focused(retry);
+});
+
+test("captain-20: a refresh keeps what is known of the head", async () => {
+  const { slot, root, reviews } = await openShip("banner", A.makeShipSummary());
+  const [first] = [reviews.at(-1)!];
+  first!.resolve(answerOf(A.makeShipSummary({ checks: PENDING }), "unknown"));
+  await U.findId(slot, "ship-head-unknown");
+  const asked = reviews.length;
+  U.clickBtn(slot, "Retry checks");
+  await waitFor(() => expect(reviews.length).toBe(asked + 1));
+  await U.settle(20);
+  U.hasText(root(), "Head not checked", "3/5 checks pending");
+  U.btn(slot, "View diff");
+});
+
+const SESSION = "0f8e1c2d-3b4a-4c5d-8e6f-7a8b9c0d1e2f";
+const browserAsk = (): AskItem =>
+  A.makeAsk({
+    askKind: "access",
+    text: "Sign in to Expo",
+    options: ["Done"],
+    browser: {
+      sessionId: SESSION,
+      threadId: "thr_crew",
+      hostId: "host_dev",
+      backend: "local",
+    },
+  });
+const session = (state: string) => ({
+  id: SESSION,
+  threadId: "thr_crew",
+  hostId: "host_dev",
+  backend: "local",
+  state,
+  expiresAt: Date.now() + 1_800_000,
+});
+/** The banner over an item that waits in a browser: how its session list and live view answer. */
+const overBrowser = (list: () => unknown, preview: () => unknown) =>
+  A.renderCaptainBanner(banner, {
+    asks: [browserAsk()],
+    sdk: {
+      plugins: {
+        callRpc: async ({ method }: { method: string }) => (method === "list" ? list() : preview()),
+      },
+    },
+  });
+
+test("captain-9: Open browser is not offered until the session is known to be open", async () => {
+  const list = A.deferred<unknown>();
+  const { slot } = overBrowser(() => list.promise, never);
+  await slot.findByRole("figure");
+  U.noBtns(slot, "Open browser", "Ask crew to reopen");
+  expect(shimmers(slot.container)).toBe(0);
+  list.resolve([session("closed")]);
+  await U.findBtn(slot, "Ask crew to reopen");
+  U.noBtns(slot, "Open browser");
+  A.cleanupBannerTest();
+
+  const failed = overBrowser(() => Promise.reject(new Error("reloading")), never);
+  await U.findBtn(failed.slot, "Open browser");
+});
+
+test("captain-10: the live view keeps its box until a picture comes, and is not Live before", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  let view: () => unknown = () => {
+    throw new Error("down");
+  };
+  const { slot } = overBrowser(
+    () => [session("ready")],
+    () => view(),
+  );
+  const figure = await slot.findByRole("figure");
+  const box = () => figure.querySelector(".aspect-video");
+  await slot.findByText(/Reconnecting…/u);
+  expect(box()).not.toBeNull();
+  // An answer without a picture.
+  view = () => ({ session: session("ready"), frame: null });
+  await U.tick(2_500);
+  U.hasText(figure, "Connecting…");
+  U.noText(figure, "· Live");
+  expect(box()).not.toBeNull();
+  expect(shimmers(figure)).toBe(0);
+  const frame = { sequence: 1, mimeType: "image/jpeg", data: "AAAA", width: 16, height: 9 };
+  view = () => ({ session: session("ready"), frame: { ...frame, url: "", title: "Expo" } });
+  await U.tick(1_000);
+  U.hasText(figure, "· Live");
+  expect(box()!.querySelector("img")).not.toBeNull();
+});
+
+test("captain-13: the maintenance card comes up whole, and stays while a failed read is tried again", async () => {
+  const status = A.deferred<unknown>();
+  let answer: () => unknown = () => status.promise;
+  const rpc = {
+    captains: () => ({ ids: [CAPTAIN], maintenance: true }),
+    maintenanceStatus: () => answer(),
+  };
+  const { slot, of } = A.renderCaptainBanner(banner, { rpc });
+  await slot.findByText("All clear");
+  expect(of("maintenanceStatus")).toHaveLength(1);
+  U.noText(slot.container, /maintenance/iu);
+  const pending = { reports: 0, answers: 0, recoveries: 0, missedSchedules: 0 };
+  status.resolve({
+    enabled: true,
+    actor: "operator",
+    at: 1,
+    reason: "Cutover paused",
+    blocked: "Task mutations",
+    stage: "frozen",
+    operator: "Use blocker",
+    pending,
+    decisions: [],
+  });
+  await slot.findByText("Captain maintenance is on");
+  U.hasText(slot.container, "Cutover paused", "Task mutations");
+  cleanup();
+
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  answer = () => Promise.reject(new Error("no answer"));
+  const failed = A.renderCaptainBanner(banner, { rpc });
+  await failed.slot.findByRole("alert");
+  answer = never;
+  await U.tick(30_000);
+  await waitFor(() => expect(failed.of("maintenanceStatus")).toHaveLength(2));
+  await failed.slot.findByRole("alert");
+});
+
+test("captain-22: a secret step in the Overview holds its form's place until crew is read", async () => {
+  const binding = {
+    threadId: "thr_crew",
+    interaction: "pint_key",
+    host: "Dev PC",
+    path: "/r/.env",
+  };
+  const ask = A.makeAsk({
+    askKind: "access",
+    text: "Set up the deploy key",
+    options: [],
+    steps: [
+      { title: "Paste it", action: { kind: "secret", name: "DEPLOY_KEY", env: ".env.local" } },
+    ],
+    stepProgress: { at: 0, outcomes: [null], bindings: [binding] },
+  });
+  const crew = A.deferred<unknown>();
+  let answer: () => unknown = () => crew.promise;
+  const open = async () => {
+    const slot = A.renderCaptainOverview(overview, {
+      rpc: {
+        ...A.EMPTY_OVERVIEW_RPC,
+        asks: () => ({ items: [ask as QueueItem] }),
+        crew: () => answer(),
+      },
+    });
+    await openRow(slot, /Set up the deploy key/u);
+    await waitFor(() => expect(form(slot)).not.toBeNull());
+    return slot;
+  };
+  const form = (slot: Slot) =>
+    slot.container.querySelector<HTMLElement>("[data-captain-secret-step]");
+  const slot = await open();
+  U.noBtns(form(slot)!, "Retry", "Send", "Show value");
+  U.noText(form(slot)!, "Checking the secret request");
+  expect(form(slot)!.querySelector("input")!.disabled).toBe(true);
+  // The box, the button and the line under them.
+  expect(shimmers(form(slot)!)).toBe(3);
+  const state = { askId: "a1", step: 0, threadId: "thr_crew", interaction: "pint_key" };
+  crew.resolve({ items: [], secretSteps: [{ ...state, status: "pending" }] });
+  await U.findBtn(form(slot)!, "Send");
+  expect(shimmers(form(slot)!)).toBe(0);
+  U.hasText(form(slot)!, "DEPLOY_KEY goes to");
+  cleanup();
+
+  // A request the read does not know, or a read that failed, still says so.
+  for (const next of [() => ({ items: [] }), () => Promise.reject(new Error("no crew"))]) {
+    answer = next;
+    const known = await open();
+    await U.findBtn(form(known)!, "Retry");
+    U.hasText(form(known)!, "Checking the secret request…");
+    cleanup();
+    sessionStorage.clear();
+  }
+});

@@ -112,7 +112,7 @@ async function readCaptainTasks(
     ([threads, rows, error]) => ({
       crew: joinCrew(deps, threads, rows),
       error: error?.message ?? null,
-      loading: scope === "open" && error?.loading === true,
+      loading: error?.loading === true,
     }),
     (error: unknown) => ({
       crew: [] as CrewThread[],
@@ -285,9 +285,9 @@ type OpenTasksRead = {
  * Every task in `statuses` in the Captain's repos, each repo paged to `TASKS_READ_MAX`;
  * a repo with no bound team reads none. Repos are read side by side, and
  * one that fails is named in `unavailable`. When every repo with a project
- * fails, or Tasks cannot list its projects, the read rejects. In the open
- * scope a repo Tasks is still loading is not a failure: it sets `loading`,
- * and the watch reads the list again once its tasks arrive.
+ * fails, or Tasks cannot list its projects, the read rejects. A repo Tasks is
+ * still loading is not a failure: it sets `loading`, and the watch reads the
+ * list again once its tasks arrive.
  */
 async function readScopedTasks(
   deps: Pick<CommandDeps, "registry" | "tasks">,
@@ -305,7 +305,7 @@ async function readScopedTasks(
     if (result.status === "fulfilled") {
       read.tasks.push(...result.value.tasks);
       read.truncated ||= result.value.truncated;
-    } else if (scope === "open" && deps.tasks.stillLoading(projects[index]!.id, result.reason)) {
+    } else if (deps.tasks.stillLoading(projects[index]!.id, result.reason)) {
       read.loading = true;
     } else {
       failure = result.reason;

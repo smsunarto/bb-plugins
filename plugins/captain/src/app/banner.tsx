@@ -13,6 +13,7 @@ import { BannerList, type ReadProblem } from "./banner-list.tsx";
 import { StepRequestsProvider, useStepRequests } from "./banner-steps.tsx";
 import { NO_INPUT } from "./collapsed-storage.ts";
 import { useNow } from "./item-controls.tsx";
+import { useLastLoaded, useSteadyRead, type Read } from "./loading.tsx";
 import { useOverviewOnOpen } from "./overview-default.ts";
 import { useCaptainMutation, useCaptainQuery } from "./rpc-hooks.ts";
 import { StoppedStrip } from "./stopped.tsx";
@@ -24,7 +25,7 @@ export function NeedsYouBanner() {
 }
 
 function MaintenanceBanner() {
-  const status = useCaptainQuery("maintenanceStatus", NO_INPUT);
+  const status = useSteadyRead(useCaptainQuery("maintenanceStatus", NO_INPUT));
   const d = status.data;
   const { refetch } = status;
   const visible = usePageVisible();
@@ -39,6 +40,7 @@ function MaintenanceBanner() {
     const timer = window.setInterval(() => void refetch(), 30000);
     return () => window.clearInterval(timer);
   }, [refetch, visible, connected]);
+  if (d === undefined && status.error === null) return null;
   return (
     <section
       data-bb-plugin="captain"
@@ -145,38 +147,28 @@ function OverviewOnOpen({ threadId, isCaptain }: { threadId: string; isCaptain: 
   return isCaptain === false ? null : <span ref={anchor} hidden data-captain-overview-anchor="" />;
 }
 
-type Failure = { code: string; message: string } | null;
-
 /**
  * A read's error, but not that of a read a harness left out: the prompt banner contract mounts
  * this with only some of its reads.
  */
-const failure = (error: Failure): string | null =>
+const failure = (error: Read<unknown>["error"]): string | null =>
   error === null ||
   (error.code === "unknown_method" && error.message.includes("renderSlot options.rpc"))
     ? null
     : error.message;
 
-type Read<T> = {
-  data: T | undefined;
-  error: Failure;
-  isFetching: boolean;
-  refetch: () => unknown;
-};
+/** How long questions wait for the tasks, so that the lists come up together. */
+const TASKS_GRACE_MS = 500;
 
-/**
- * A read that has never succeeded drops its error while it is tried again. Keep it until the
- * read settles, so pressing Retry doesn't take the strip, or the whole banner, away.
- */
-function useSteadyRead<T>({ data, error, isFetching, refetch }: Read<T>): Read<T> {
-  const [last, setLast] = useState<Failure>(null);
-  if (error !== null && error.message !== last?.message) setLast(error);
-  return {
-    data,
-    error: error ?? (data === undefined && isFetching ? last : null),
-    isFetching,
-    refetch,
-  };
+/** True once `waiting` has lasted that long. */
+function useOverdue(waiting: boolean): boolean {
+  const [overdue, setOverdue] = useState(false);
+  useEffect(() => {
+    if (!waiting) return;
+    const timer = setTimeout(() => setOverdue(true), TASKS_GRACE_MS);
+    return () => clearTimeout(timer);
+  }, [waiting]);
+  return overdue;
 }
 
 function Banner({ captainId }: { captainId: string }) {
@@ -191,10 +183,15 @@ function Banner({ captainId }: { captainId: string }) {
     [asks.data, crew.data, notes.data, now],
   );
   const stepRequests = useStepRequests(crew, asks);
-  const active = useMemo(() => activeWorkTasks(tasks.data?.tasks), [tasks.data]);
+  // While the Tasks plugin still loads its tasks, they are as good as not read.
+  const newest = useLastLoaded(tasks.data, captainId);
+  const listed = newest?.loading ? undefined : newest;
+  const active = useMemo(() => activeWorkTasks(listed?.tasks), [listed]);
+  const unread = (read: Read<unknown>) => read.data === undefined && read.error === null;
   // Any read can hold the row that was open, so the first paint waits for all three.
-  if ([asks, crew, notes].some((read) => read.data === undefined && read.error === null))
-    return null;
+  const waiting = [asks, crew, notes].some(unread);
+  const overdue = useOverdue(!waiting && unread(tasks));
+  if (waiting || (unread(tasks) && !overdue)) return null;
   const problem = (
     read: Read<unknown>,
     what: string,
@@ -220,14 +217,13 @@ function Banner({ captainId }: { captainId: string }) {
       <BannerList
         captainId={captainId}
         prepared={prepared}
-        tasks={
-          tasks.data === undefined && failure(tasks.error) === tasks.error ? undefined : active
-        }
+        tasks={listed === undefined && failure(tasks.error) === tasks.error ? undefined : active}
+        tasksRead={unread(tasks) ? "waiting" : listed === undefined ? "missing" : "read"}
         problems={[
           ...problem(asks, "questions"),
           ...problem(crew, "crew"),
           ...problem(notes, "updates"),
-          ...problem(tasks, "tasks"),
+          ...problem({ ...tasks, data: listed }, "tasks"),
           ...(tasks.error === null ? problem(tasks, "crew", tasks.data?.crewError ?? null) : []),
           ...(unavailable.length > 0
             ? problem(tasks, unavailable.join(", "), "Its tasks are missing from this list")

@@ -5,6 +5,7 @@
  */
 import { useBbNavigate, useSdk } from "@get-bb/plugin-sdk/app";
 import {
+  useContext,
   useEffect,
   useId,
   useMemo,
@@ -51,10 +52,11 @@ import {
 import { BANNER_ACTION, BANNER_CONTROL, type Press } from "./banner-dismiss.tsx";
 import { NoteFooter, useSeeNote } from "./banner-notes.tsx";
 import { BANNER_PRIMARY, TAP } from "./banner-tokens.ts";
-import { ItemText } from "./item-text.tsx";
+import { ItemText, LoadingShimmer } from "./item-text.tsx";
+import { HELD, HeldFill, useSteadyRead } from "./loading.tsx";
 import { prefillText } from "./other-drafts.ts";
 import { useCaptainMutation, useCaptainQuery } from "./rpc-hooks.ts";
-import { isShipAsk, shipAskTitle } from "./ship-ask.tsx";
+import { isShipAsk, isUnread, shipAskTitle } from "./ship-ask.tsx";
 import { itemTitle, useDefer } from "./snooze.tsx";
 import { Button, CompactButton } from "@bb-plugins/ui/button";
 import { useMediaQuery } from "@bb-plugins/ui/hooks/use-media-query";
@@ -87,6 +89,8 @@ export type Action = {
   icon?: string;
   /** Shown but not clickable, such as a request already sent. */
   disabled?: boolean;
+  /** Not known to be right yet: its place is kept, and nothing is offered. `disabled` with it. */
+  held?: boolean;
   /**
    * An answer Alt- or Shift-click puts in Other… instead of sending, so the
    * user can add a caveat; absent where a click must stay the only way, as on Ship.
@@ -100,13 +104,25 @@ export type Action = {
   shipAnswer?: boolean;
 };
 
+/**
+ * A ship question's live review, and whether something speaks against shipping: `unread` until it
+ * first answers or fails, as what was stored with the question may no longer hold.
+ */
 export function useShipAskReview(captainId: string, item: QueueItem | undefined) {
   const shipAskId = item?.kind === "ask" && item.askKind === "ship" ? item.id : null;
   const input = useMemo(() => ({ captainId, askId: shipAskId ?? "a0" }), [captainId, shipAskId]);
-  const review = useCaptainQuery("shipReview", input, shipAskId !== null);
+  const read = useCaptainQuery("shipReview", input, shipAskId !== null);
+  const steady = useSteadyRead(read, input.askId);
+  // A page goes back to its shimmer when a first read is tried again.
+  const review = useContext(LoadingShimmer) ? read : steady;
   const preview = review.data?.summary ?? (item?.kind === "ask" ? item.ship : null);
   const errorReason = review.error?.message ?? review.data?.unavailableReason ?? null;
-  return { review, caution: shipAskId !== null && isShipCaution(preview, errorReason) };
+  return {
+    review,
+    caution:
+      shipAskId !== null &&
+      (isUnread(review) ? ("unread" as const) : isShipCaution(preview, errorReason)),
+  };
 }
 
 /** How often a ship question whose checks still run is read again while it shows. */
@@ -527,13 +543,19 @@ function actionButtonMeta(
     action.tooltip && prefill !== undefined
       ? `${action.tooltip} · ${PREFILL_HINT}`
       : action.tooltip;
+  const own = cn(
+    className,
+    // As wide with the recommended mark as without it.
+    action.shipAnswer && action.primary && "min-w-19",
+    action.held && HELD,
+  );
   return {
     classes: bannerKind
       ? cn(
           BANNER_CONTROL,
           action.primary && BANNER_PRIMARY,
           action.host !== undefined && "max-w-full min-w-0 @2xl:max-w-80 @2xl:shrink-0",
-          className,
+          own,
         )
       : cn(
           TAP,
@@ -541,7 +563,7 @@ function actionButtonMeta(
           action.shipAnswer && "min-w-0",
           // The theme greys a plain primary button; Ship keeps the banner's white fill.
           action.shipAnswer && action.primary && [surface.bannerHover, BANNER_PRIMARY],
-          className,
+          own,
         ),
     title: bannerKind ? tooltip : undefined,
     labelTitle: bannerKind && tooltip !== undefined ? undefined : action.label,
@@ -589,6 +611,7 @@ export function ActionButton(props: {
       }}
       title={meta.title}
       aria-description={meta.description}
+      aria-hidden={action.held}
       disabled={action.disabled}
       onClick={(event) =>
         prefill !== undefined && (event.altKey || event.shiftKey)
@@ -596,6 +619,7 @@ export function ActionButton(props: {
           : action.run()
       }
     >
+      <HeldFill held={action.held} />
       {action.icon !== undefined ? (
         <Icon
           name={action.icon}
@@ -672,7 +696,8 @@ type ActionContext = {
   navigate: ReturnType<typeof useBbNavigate>;
   sdk: ReturnType<typeof useSdk>;
   fail: (error: unknown) => void;
-  shipCaution?: boolean;
+  /** Whether something speaks against shipping; `unread` until the live review says. */
+  shipCaution?: boolean | "unread";
   /** Open a plan ask's feedback box; without it the ask offers no Request changes. */
   requestChanges?: () => void;
 } & Omit<DirectContext, "navigate" | "sdk">;
@@ -777,7 +802,7 @@ function askActions(
       ...(item.askKind === "ship" ? { shipAnswer: true } : {}),
     };
     if (item.askKind === "ship" && isShipApproval(option)) {
-      const caution = ctx.shipCaution ?? isShipCaution(item.ship);
+      const caution = ctx.shipCaution ?? "unread";
       const hint =
         item.ship?.path === "direct" || item.shipPath === "direct"
           ? `ships directly to ${item.ship?.targetBranch ?? "target"}, no PR`
@@ -791,6 +816,8 @@ function askActions(
         // Always the filled button: caution only drops the recommendation.
         primary: true,
         recommended: first && !caution,
+        held: caution === "unread",
+        disabled: caution === "unread",
         tooltip: `Ship — ${hint}`,
       };
     }

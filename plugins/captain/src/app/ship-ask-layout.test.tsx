@@ -263,16 +263,14 @@ describe("an opened ship question", () => {
     U.follows(U.byId(slot, "ship-pr-link"), U.btn(slot, "View diff"));
   });
 
-  test("a question stored without a preview holds its place while its review loads", async () => {
+  test("a question stored without a preview offers nothing while its review loads, and never shimmers", async () => {
     const { slot } = renderShip({ legacy: true, review: () => new Promise<never>(() => {}) });
     // The row waits for the review before it offers Ship.
-    const ship = await U.findBtn(slot, `Ship ${TASK}`);
-    expect([ship.disabled, ship.title]).toEqual([true, "Checking the change"]);
-    expect(U.row(KEY).querySelector(".animate-pulse")).not.toBeNull();
+    await U.findId(slot, "captain-needs-you");
+    U.noBtns(slot, `Ship ${TASK}`, `Review ${TASK}`);
     U.toggleRow(KEY);
-    const facts = U.byId(slot, "captain-ship-ask");
-    expect(U.attr(facts, "aria-busy")).toBe("true");
-    expect(U.byId(slot, "ship-work-summary").querySelector(".animate-pulse")).not.toBeNull();
+    expect(U.attr(U.byId(slot, "captain-ship-ask"), "aria-busy")).toBe("true");
+    expect(slot.container.querySelector(".animate-pulse")).toBeNull();
   });
 });
 

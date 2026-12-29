@@ -20,6 +20,7 @@ import {
 } from "../contract/ship.ts";
 import { BannerButton, StillSkeleton } from "./banner-dismiss.tsx";
 import { SMALL_BOX, TAP, TEXT_ACTION_PRESS } from "./banner-tokens.ts";
+import { HELD, HeldFill, LoadingStatus } from "./loading.tsx";
 import { plural } from "./rpc-hooks.ts";
 import { GithubPrLink } from "./ship-links-card.tsx";
 import { Icon } from "@bb-plugins/ui/icon";
@@ -54,6 +55,10 @@ export type ShipReviewQueryState = {
   refetch: () => unknown;
 };
 
+/** The live review has neither answered nor failed yet. */
+export const isUnread = ({ data, error }: Pick<ShipReviewQueryState, "data" | "error">) =>
+  data === undefined && error === null;
+
 function reviewedCompareUrl(preview: ShipSummary | ShipPreview): string | null {
   const mergeBase = preview.mergeBase ?? null;
   if (!mergeBase || !FULL_SHA_RE.test(mergeBase)) return null;
@@ -72,19 +77,20 @@ function reviewedPrDiffUrl(preview: ShipSummary | ShipPreview, prUrl: string): s
     : null;
 }
 
+/** What View diff opens: null when there is nothing to open, undefined while that is not known. */
 function buildDiffOpener(
   captainId: string,
-  preview: ShipSummary | ShipPreview | null,
-  liveHeadMatched: boolean,
+  { preview, headMatched, unread }: ReturnType<typeof readFacts>,
   openUrl: (url: string) => boolean,
-): (() => void) | null {
-  if (preview === null) return null;
+): (() => void) | null | undefined {
+  if (preview === null) return unread ? undefined : null;
   const openExternal = (url: string) =>
     void (!openUrl(url) && window.open(url, "_blank", "noopener,noreferrer"));
   if (preview.path !== "direct" && preview.pr !== null) {
+    if (unread) return undefined;
     const { url: prUrl, headSha } = preview.pr;
     if (
-      liveHeadMatched &&
+      headMatched &&
       preview.headMoved === null &&
       (headSha === null || headSha.toLowerCase() === preview.head.toLowerCase())
     ) {
@@ -102,7 +108,6 @@ function buildDiffOpener(
 
 function isLiveHeadMatched(review: ShipReviewQueryState, summary: ShipSummary | null): boolean {
   return (
-    !review.isFetching &&
     review.error === null &&
     summary !== null &&
     review.data?.liveHead === "matched" &&
@@ -123,20 +128,23 @@ const ACTION_ROW = "h-5 max-md:h-11 pointer-coarse:h-11";
 function readFacts(item: AskItem, review: ShipReviewQueryState) {
   const summary = review.data?.summary ?? null;
   const preview = summary ?? item.ship ?? null;
-  const loading = preview === null && review.data === undefined && review.error === null;
-  const missing = preview === null && !loading ? "Ship review details unavailable" : null;
+  const unread = isUnread(review);
+  const missing = preview === null ? "Ship review details unavailable" : null;
   return {
     preview,
-    loading,
-    error:
-      review.error?.message ??
-      review.data?.unavailableReason ??
-      preview?.unavailableReason ??
-      missing,
+    /** Only what never changes shows: the size, the path and the verdict. */
+    unread,
+    loading: unread && preview === null,
+    error: unread
+      ? null
+      : (review.error?.message ??
+        review.data?.unavailableReason ??
+        preview?.unavailableReason ??
+        missing),
     head: preview?.head ?? item.head ?? null,
     verdict: preview?.verdict ?? item.verdict ?? null,
     headMatched: isLiveHeadMatched(review, summary),
-    headUnknown: !review.isFetching && review.data?.liveHead === "unknown",
+    headUnknown: review.data?.liveHead === "unknown",
   };
 }
 
@@ -150,8 +158,8 @@ type ShipFactsProps = { captainId: string; item: AskItem; review: ShipReviewQuer
 export function ShipAskBody({ captainId, item, review }: ShipFactsProps) {
   const { openUrl } = useBbNavigate();
   const facts = readFacts(item, review);
-  const { preview, loading, error, head } = facts;
-  const openDiff = buildDiffOpener(captainId, preview, facts.headMatched, openUrl);
+  const { preview, unread, loading, error, head } = facts;
+  const openDiff = buildDiffOpener(captainId, facts, openUrl);
   const { statuses, retry } = readStatuses(facts);
   const passed = statuses.filter(({ tone }) => tone === "success");
   return (
@@ -160,9 +168,9 @@ export function ShipAskBody({ captainId, item, review }: ShipFactsProps) {
         className="flex min-w-0 flex-col gap-1 text-xs leading-5 text-muted-foreground"
         data-testid="captain-ship-ask"
         data-ship-head={head ?? undefined}
-        aria-busy={loading}
-        aria-label={loading ? "Loading ship review" : undefined}
+        aria-busy={unread}
       >
+        <LoadingStatus busy={unread} label={LOADING} />
         <div className={FACTS}>
           <div className={cn("flex min-w-0 items-center", ACTION_ROW)} data-testid="ship-path-line">
             {loading ? (
@@ -186,20 +194,12 @@ export function ShipAskBody({ captainId, item, review }: ShipFactsProps) {
               </span>
             ) : null}
           </div>
-          {loading ? <StillSkeleton className="h-3 w-[4.5rem]" /> : null}
-          {openDiff ? (
-            <BannerButton
-              action
-              tone="muted"
-              className="h-5 shrink-0 gap-1 px-0 text-xs hover:text-foreground"
-              onClick={openDiff}
-            >
-              <Icon name="FileDiff" aria-hidden className="size-3.5!" />
-              <span>View diff</span>
-            </BannerButton>
-          ) : null}
+          <DiffButton
+            open={openDiff}
+            className="h-5 shrink-0 gap-1 px-0 text-xs hover:text-foreground"
+          />
         </div>
-        {loading || retry || passed.length > 0 ? (
+        {unread || retry || passed.length > 0 ? (
           <div
             className="flex min-h-5 min-w-0 flex-wrap items-center gap-x-3"
             data-testid="ship-verification-strip"
@@ -207,7 +207,7 @@ export function ShipAskBody({ captainId, item, review }: ShipFactsProps) {
             {passed.map((status) => (
               <Status key={status["data-testid"]} {...status} />
             ))}
-            {loading ? <StillSkeleton className="h-3 w-24" /> : null}
+            {unread ? <StillSkeleton className="h-3 w-24" /> : null}
             {retry ? (
               <BannerButton
                 action
@@ -222,6 +222,34 @@ export function ShipAskBody({ captainId, item, review }: ShipFactsProps) {
         ) : null}
       </div>
     </div>
+  );
+}
+
+const LOADING = "Loading ship review…";
+
+/** View diff, or its place while it is not known what it opens. */
+function DiffButton(props: {
+  open: ReturnType<typeof buildDiffOpener>;
+  size?: "sm";
+  className: string;
+}) {
+  const { open, size, className } = props;
+  if (open === null) return null;
+  const held = open === undefined;
+  return (
+    <BannerButton
+      action
+      tone="muted"
+      size={size}
+      className={cn(className, held && HELD)}
+      disabled={held}
+      aria-hidden={held}
+      onClick={open}
+    >
+      <HeldFill held={held} />
+      <Icon name="FileDiff" aria-hidden className="size-3.5!" />
+      View diff
+    </BannerButton>
   );
 }
 
@@ -255,21 +283,20 @@ export function ShipTrouble({ item, review }: Omit<ShipFactsProps, "captainId">)
 /** The line under an opened ship question's title: how big the change is and what passed. */
 export function ShipFacts({ item, review }: Omit<ShipFactsProps, "captainId">) {
   const facts = readFacts(item, review);
-  const { preview, loading, error, head } = facts;
+  const { preview, unread, error, head } = facts;
   return (
     <span
       // A narrow pane shows the whole size; a long task key beside it gives way.
       className="flex min-w-0 items-center gap-3 @max-lg:shrink-0"
       data-testid="captain-ship-ask"
       data-ship-head={head ?? undefined}
-      aria-busy={loading}
-      aria-label={loading ? "Loading ship review" : undefined}
+      aria-busy={unread}
     >
+      <LoadingStatus busy={unread} label={LOADING} />
       <span
         className="flex shrink-0 items-center gap-2 tabular-nums"
         data-testid="ship-work-summary"
       >
-        {loading ? <StillSkeleton className="h-3 w-28" /> : null}
         {preview ? <ShipSize preview={preview} known={error === null} /> : null}
       </span>
       {readStatuses(facts)
@@ -289,7 +316,7 @@ export function ShipProblems({ item, review }: Omit<ShipFactsProps, "captainId">
   const { statuses, retry } = readStatuses(facts);
   const wrong = statuses.filter(({ tone }) => tone !== "success");
   if (facts.error === null && wrong.length === 0) return null;
-  const waiting = facts.preview?.checks.status;
+  const waiting = facts.unread ? null : facts.preview?.checks.status;
   return (
     <div className="flex min-w-0 flex-col gap-1 text-sm" data-testid="ship-trouble">
       {wrong.map((status) => (
@@ -332,8 +359,14 @@ export function ShipLinks({ captainId, item, review }: ShipFactsProps) {
   const { openUrl } = useBbNavigate();
   const facts = readFacts(item, review);
   const { preview } = facts;
-  if (preview === null) return null;
-  const openDiff = buildDiffOpener(captainId, preview, facts.headMatched, openUrl);
+  const diff = (
+    <DiffButton
+      open={buildDiffOpener(captainId, facts, openUrl)}
+      size="sm"
+      className="h-8 px-3 text-xs hover:text-foreground"
+    />
+  );
+  if (preview === null) return diff;
   const { pr, targetBranch, head } = preview;
   const where = `into ${targetBranch} at ${shortSha(head)}`;
   return (
@@ -355,28 +388,24 @@ export function ShipLinks({ captainId, item, review }: ShipFactsProps) {
           Direct to {targetBranch}
         </span>
       )}
-      {openDiff ? (
-        <BannerButton
-          action
-          tone="muted"
-          size="sm"
-          className="h-8 px-3 text-xs hover:text-foreground"
-          onClick={openDiff}
-        >
-          <Icon name="FileDiff" aria-hidden className="size-3.5!" />
-          View diff
-        </BannerButton>
-      ) : null}
+      {diff}
     </>
   );
 }
 
 /** The review, the checks and a head that moved since. */
-function readStatuses({ preview, error, headUnknown, ...facts }: ReturnType<typeof readFacts>) {
+function readStatuses({
+  preview,
+  unread,
+  error,
+  headUnknown,
+  ...facts
+}: ReturnType<typeof readFacts>) {
   const verdict = formatVerdict(facts.verdict);
   const rounds = verdict?.tone === "success" ? preview?.reviewRounds : null;
-  const stale = preview !== null && (preview.checksStale || error !== null);
-  const moved = preview?.headMoved;
+  const live = unread ? null : preview;
+  const stale = live !== null && (live.checksStale || error !== null);
+  const moved = live?.headMoved;
   const statuses = [
     verdict && {
       ...verdict,
@@ -385,10 +414,10 @@ function readStatuses({ preview, error, headUnknown, ...facts }: ReturnType<type
         <span className="@max-lg:hidden"> · {plural(rounds, "round")}</span>
       ) : null,
     },
-    preview && {
-      ...formatChecks(preview.checks, stale, preview.checksCapturedAt),
+    live && {
+      ...formatChecks(live.checks, stale, live.checksCapturedAt),
       "data-testid": "ship-checks-badge",
-      "data-check-status": preview.checks.status,
+      "data-check-status": live.checks.status,
     },
     moved && {
       tone: "warning" as const,
@@ -406,7 +435,7 @@ function readStatuses({ preview, error, headUnknown, ...facts }: ReturnType<type
   ].filter((status) => !!status);
   return {
     statuses,
-    retry: error !== null || stale || preview?.checks.status === "unavailable",
+    retry: error !== null || stale || live?.checks.status === "unavailable",
   };
 }
 

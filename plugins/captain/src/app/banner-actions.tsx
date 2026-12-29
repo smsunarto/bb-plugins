@@ -13,7 +13,7 @@ import {
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { z } from "zod";
 import { cn } from "@bb-plugins/ui/utils";
-import { BANNER_ACTION, StillSkeleton } from "./banner-dismiss.tsx";
+import { BANNER_ACTION } from "./banner-dismiss.tsx";
 import { createKeyedStore } from "./collapsed-storage.ts";
 import {
   BROWSER_PLUGIN_ID,
@@ -44,6 +44,8 @@ export type DirectAction = {
   tooltip: string;
   /** Shown but not clickable, such as while it runs or once it has been done. */
   disabled?: boolean;
+  /** Its place is kept, but it is not known yet whether this is what to offer. `disabled` with it. */
+  held?: boolean;
 };
 
 /**
@@ -501,10 +503,12 @@ function browserAction(
       run: ctx.reopen,
     });
   }
+  const held = ctx.session?.state === "checking";
   return direct({
     label: note.opening ? "Opening browser…" : "Open browser",
     primary,
-    disabled: note.opening === true,
+    held,
+    disabled: held || note.opening === true,
     icon: "AppWindow",
     tooltip:
       browser.backend === "desktop"
@@ -678,7 +682,7 @@ export function BrowserPreview({
           sequence.current = result.frame.sequence;
           setFrame(result.frame);
         }
-        setStatus("live");
+        setStatus(sequence.current > 0 ? "live" : "connecting");
         wait = Math.max(0, PREVIEW_MIN_INTERVAL_MS - (Date.now() - started));
       } catch {
         if (stop.signal.aborted) return;
@@ -704,7 +708,7 @@ export function BrowserPreview({
       aria-label={`Browser preview: ${label}`}
       className="m-0 flex min-w-0 flex-col gap-1"
     >
-      {open && (frame !== null || status === "connecting") ? (
+      {open && (frame !== null || !stopped) ? (
         <div className="relative aspect-video w-full max-w-md overflow-hidden rounded-md border border-border bg-muted">
           {frame ? (
             <img
@@ -714,9 +718,7 @@ export function BrowserPreview({
               height={frame.height}
               className={cn("size-full object-contain", !live && "opacity-60")}
             />
-          ) : (
-            <StillSkeleton aria-hidden className="size-full rounded-none" />
-          )}
+          ) : null}
         </div>
       ) : null}
       <figcaption className="flex min-w-0 items-center gap-1.5 text-2xs text-muted-foreground">

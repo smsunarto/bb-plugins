@@ -2638,7 +2638,7 @@ test("a ship question's facts are one line, above its reason", async () => {
 const SHIP_SURFACES = [
   ["banner: ship ask, clean", true],
   ["banner: ship ask, two checks failed", false],
-  ["banner: ship ask, preview loading", true],
+  ["banner: ship ask, preview loading", false],
   ["banner: ship ask, long names", true],
   ["banner: ship ask, a link leads", true],
   ["Overview tab: a ship ask open", true],
@@ -2732,7 +2732,8 @@ test.each([
 test("under bb Monokai Dark, Ship is filled with the foreground at rest, focused and pressed, and lightens on hover", async () => {
   // A closed row's Ship says it by its place alone.
   for (const [name, recommended] of [
-    ...SHIP_SURFACES,
+    // While it loads, Ship is only a place.
+    ...SHIP_SURFACES.filter(([name]) => !name.endsWith("loading")),
     ["banner: every kind, closed", false],
   ] as const)
     await withRenderedPage(
@@ -2860,7 +2861,7 @@ describe("a ship question holds its height while its review loads", () => {
       ] as const) {
         const heights: number[][] = [];
         for (const [rpc, ready] of [
-          [loading, () => U.row(ship.key).querySelector(".animate-pulse") !== null],
+          [loading, () => !U.row(ship.key).textContent.includes("12953")],
           [loaded, () => shows("12953")],
         ] as const) {
           const body = await capture(renderBanner(queue, rpc), async (slot) => {

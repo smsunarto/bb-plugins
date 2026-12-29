@@ -899,7 +899,7 @@ const OverviewOtherButton = ({ hasDraft, onClick }: { hasDraft: boolean; onClick
 
 function StandardAnswer(p: {
   dismiss: () => void;
-  caution: boolean;
+  caution: boolean | "unread";
   captainId: string;
   item: QueueItem;
   root: HTMLDivElement | null;

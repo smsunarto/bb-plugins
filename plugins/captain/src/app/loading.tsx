@@ -3,8 +3,10 @@
  * screen reader hears once for the whole surface, and the rule that a later reload keeps what shows.
  * The banner above the message box is not one of them: it draws nothing until it has content.
  */
-import { useEffect, useState } from "react";
+import { useContext, useEffect, useState } from "react";
+import { StillSkeleton } from "./banner-dismiss.tsx";
 import { NO_INPUT } from "./collapsed-storage.ts";
+import { LoadingShimmer } from "./item-text.tsx";
 import { useCaptainQuery } from "./rpc-hooks.ts";
 
 /**
@@ -21,6 +23,38 @@ export function LoadingStatus({ busy, label }: { busy: boolean; label: string })
       {said}
     </output>
   );
+}
+
+/**
+ * What keeps the place of a control that is not known to be right yet, spread on the control
+ * itself so that its size cannot differ: `HELD` hides it, and `HeldFill` inside it shimmers in a
+ * page and draws nothing in the banner. Make the control `disabled` too.
+ */
+export const HELD = "relative invisible disabled:opacity-100";
+export const HeldFill = ({ held = false }: { held?: boolean | undefined }) =>
+  useContext(LoadingShimmer) && held ? (
+    <StillSkeleton className="visible absolute inset-0 rounded-[inherit]" />
+  ) : null;
+
+type Failure = { code: string; message: string } | null;
+export type Read<T> = {
+  data: T | undefined;
+  error: Failure;
+  isFetching: boolean;
+  refetch: () => unknown;
+};
+
+/**
+ * A read that has never succeeded drops its error while it is tried again. In the banner, keep it
+ * until the read settles, so pressing Retry doesn't take the strip, or the whole banner, away.
+ * `id` is what is read.
+ */
+export function useSteadyRead<T>({ data, error, isFetching, refetch }: Read<T>, id = ""): Read<T> {
+  const [last, setLast] = useState<{ id: string; error: Failure }>({ id, error: null });
+  if (error !== null && (error.message !== last.error?.message || last.id !== id))
+    setLast({ id, error });
+  const kept = data === undefined && isFetching && last.id === id ? last.error : null;
+  return { data, error: error ?? kept, isFetching, refetch };
 }
 
 /** While an answer says its server still loads the rest, reads it again every 2 s, on a page that shows. */

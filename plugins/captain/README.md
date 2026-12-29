@@ -83,15 +83,20 @@ Every row reads in one order: its icon and title, its task, how it stands, its b
 
 In Needs you the button names the next step:
 
-| Button     | On                                                                        | What it does        |
-| ---------- | ------------------------------------------------------------------------- | ------------------- |
-| **Ship**   | a change that is ready; the one filled button, off while its review loads | ships it            |
-| **Review** | any other change, and a plan                                              | opens the row       |
-| **Answer** | a question or a suggestion                                                | opens the row       |
-| **Start**  | an access request or guided steps; **Resume** once a step is behind you   | opens the row       |
-| **View**   | a blocker, or a problem with nothing to retry                             | opens the row       |
-| **Open**   | paused crew, or a problem in a thread                                     | goes to that thread |
-| **Retry**  | a problem that can be tried again                                         | tries it again      |
+| Button     | On                                                                      | What it does        |
+| ---------- | ----------------------------------------------------------------------- | ------------------- |
+| **Ship**   | a change that is ready; the one filled button                           | ships it            |
+| **Review** | any other change, and a plan                                            | opens the row       |
+| **Answer** | a question or a suggestion                                              | opens the row       |
+| **Start**  | an access request or guided steps; **Resume** once a step is behind you | opens the row       |
+| **View**   | a blocker, or a problem with nothing to retry                           | opens the row       |
+| **Open**   | paused crew, or a problem in a thread                                   | goes to that thread |
+| **Retry**  | a problem that can be tried again                                       | tries it again      |
+
+**While it loads** the banner draws nothing it has not read, and no shimmer.
+
+- **The lists** come up together. Questions wait for the tasks half a second at most; Updates waits for their first answer. Tasks the Tasks plugin is still loading, for up to a minute after bb starts, are left out, and the banner reads them again by itself.
+- **A change's row** has no button until its live review says Ship or Review. Opened, it shows its size, its path and its review; the checks, Ship and View diff come with the live review, or with the reason it could not be read. The Overview shimmers in their places.
 
 In Running the lit bar and the word say what the task waits for:
 

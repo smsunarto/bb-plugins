@@ -71,11 +71,10 @@ describe("an opened ship question's links", () => {
       link.focus();
       U.focused(link);
     }
-    // The browser owns the GitHub link. Until the head is known to match, the diff is the
-    // reviewed commits'.
+    // The browser owns the GitHub link. Where the diff opens is not known before the review is read.
     fireEvent.click(task);
-    U.clickBtn(slot, "View diff");
-    U.openUrls(slot, A.issueAppUrl("BBP-185"), COMPARE);
+    U.noBtns(slot, "View diff");
+    U.openUrls(slot, A.issueAppUrl("BBP-185"));
   });
 
   test("a PR that Source Control cannot name keeps the same link to GitHub", async () => {

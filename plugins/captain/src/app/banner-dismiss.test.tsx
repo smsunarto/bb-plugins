@@ -284,13 +284,14 @@ describe("every closed row ends in a labelled button, then Dismiss", () => {
     expect(view.inputsOf("dismiss")).toEqual([]);
   });
 
-  test("a change, while its review loads and once it has passed: Ship, the one filled button", async () => {
+  test("a change: no button while its review loads, then Ship, the one filled button", async () => {
     const reply = A.deferred<unknown>();
     const view = await render([KINDS.ship, TWIN], { rpc: { shipReview: () => reply.promise } });
     const button = () => buttonsOf(KINDS.ship)[1]!;
-    expect([button().textContent, button().disabled]).toEqual(["Ship", true]);
+    // The title and Dismiss alone, with the button's lane between them.
+    expect(buttonsOf(KINDS.ship)).toHaveLength(2);
     await act(async () => reply.resolve(await passed["shipReview"]!()));
-    await waitFor(() => expect(button().disabled).toBe(false));
+    await waitFor(() => expect(button().textContent).toBe("Ship"));
     expect(filled(button())).toBe(true);
     expect([...view.card.querySelectorAll("li button")].filter(filled)).toEqual([button()]);
   });
@@ -449,7 +450,7 @@ describe("a click right after another", () => {
     const change = { ...KINDS.ship, id: "a5", key: "ask:a5", task: "PLUG-8" } as QueueItem;
     const view = await render([decision, change, crew], { rpc: passed });
     const ship = await U.findBtn(U.row(change.key), /^Ship/u);
-    await waitFor(() => expect(ship.disabled).toBe(false));
+    await U.settle(SETTLED);
     U.mouse(U.row(decision.key).querySelector<HTMLElement>("[data-captain-toggle]")!);
     expect(U.openKey()).toBe(decision.key);
     U.mouse(U.btn(U.row(crew.key), /^Open/u));
