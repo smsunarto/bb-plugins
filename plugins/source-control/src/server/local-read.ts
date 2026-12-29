@@ -26,7 +26,7 @@ import {
   type HostCalls,
 } from "./host-calls.ts";
 import { checkoutId, type Placements } from "./placement.ts";
-import { shownOf, type OwnWork } from "./own-work.ts";
+import { NOTHING_OWN, shownOf, type OwnWork } from "./own-work.ts";
 import type { Share } from "./shared.ts";
 import type { CheckoutGone, Store } from "./store.ts";
 
@@ -52,14 +52,15 @@ const THREAD_GONE_REASON: Record<CheckoutGone, string> = {
   gitbutler: "This checkout is on an old GitButler branch.",
 };
 
-/**
- * The checkout a thread's own work is on, or why it has none to read or
- * write: bb gave it no checkout, or that checkout has no branch to show.
- */
-export function workingCheckout(
+type ThreadCheckout =
+  | { ok: true; placement: Placement }
+  | { ok: false; problem: Problem & { detail: string } };
+
+/** The checkout a thread is in, or why it has none to read: bb gave it none, or that has no branch to show. */
+export function threadCheckout(
   store: Pick<Store, "placement" | "gone">,
   threadId: string,
-): { ok: true; placement: Placement } | { ok: false; problem: Problem & { detail: string } } {
+): ThreadCheckout {
   const where = store.placement(threadId);
   if (where?.state !== "checkout")
     return { ok: false, problem: { kind: "moved", detail: "This thread has no checkout." } };
@@ -67,6 +68,20 @@ export function workingCheckout(
   if (gone)
     return { ok: false, problem: { kind: "unavailable", detail: THREAD_GONE_REASON[gone] } };
   return { ok: true, placement: where.placement };
+}
+
+/**
+ * The checkout a thread's own work is on, for everything that reads or
+ * writes that work. A checkout other threads share is refused unless what
+ * is there now is known to be this thread's.
+ */
+export function workingCheckout(
+  store: Parameters<typeof shownOf>[0] & Pick<Store, "gone">,
+  threadId: string,
+): ThreadCheckout {
+  const at = threadCheckout(store, threadId);
+  if (!at.ok || shownOf(store, threadId) === "work") return at;
+  return { ok: false, problem: { kind: "unavailable", detail: NOTHING_OWN } };
 }
 
 /** Why a host's answer has no branch to show, or null: a leftover GitButler branch is nobody's work. */
@@ -116,8 +131,6 @@ export function createLocalReads(deps: {
   const failureOrder = new WeakMap<CallFailure, number>();
   /** When each checkout was last read this lifetime, by `checkoutId`, oldest first. */
   const readAt = boundedCache<string, number>(SEEN_MAX);
-  /** When the last read that found a branch began, by `checkoutId`: it holds everything done before. */
-  const readFrom = boundedCache<string, number>(SEEN_MAX);
   /**
    * Each checkout's reads in the order they started, and the latest of them
    * that has landed: any read, and an answer (a workspace, or no repository or
@@ -232,7 +245,6 @@ export function createLocalReads(deps: {
           else if (!unwatched) normalStarted.set(id, deps.now());
           const { hostId, path } = placement;
           const order = ++started;
-          const from = deps.now();
           let next: Facet<WorkspaceValue>;
           const answer = (yield* placements.connected(hostId))
             ? yield* callHost(placement, deps.deadlineMs, (callOptions) =>
@@ -261,13 +273,15 @@ export function createLocalReads(deps: {
               value.state === "workspace" && gone === null
                 ? succeeded(value.value, deps.now())
                 : EMPTY_FACET;
-            if (next.read) readFrom.set(id, from);
           }
           trackSlow(id, next.problem, useRetryKey);
           const first = !readAt.has(id);
           readAt.set(id, deps.now());
           const changed = store.setLocal(hostId, path, next, gone);
-          if (changed) announce(threads);
+          if (changed) {
+            for (const threadId of threads) deps.ownWork.keepOwn(threadId);
+            announce(threads);
+          }
           if (changed || first)
             deps.checkoutRead?.(
               hostId,
@@ -295,22 +309,32 @@ export function createLocalReads(deps: {
   };
 
   /**
-   * Records the branch the checkout's last read has out as the thread's. In
-   * a shared checkout it is the thread's only once the thread worked on it.
+   * Brings what the thread shows up to the checkout's last read. A checkout
+   * bb made for it has its branch recorded as the thread's; in a shared one
+   * the thread's log says what is its own. Asks bb first where the thread is
+   * when it is not known whether its checkout is shared.
    */
-  const settleBranch = Effect.fnUntraced(function* (threadId: string, placement: Placement) {
-    if (gone(placement) !== null) return;
-    const before = shownOf(store, threadId);
-    const from = readFrom.get(checkoutId(placement));
-    const where = store.placement(threadId);
-    if (where?.state === "checkout" && where.shared && from !== undefined)
-      yield* deps.ownWork.judge(threadId, placement, from);
-    const workspace = store.local(placement.hostId, placement.path).read?.value;
-    if (!workspace) return;
-    const shown = shownOf(store, threadId);
-    const moved = store.setBranch(threadId, shown === "work" ? workspace.checkedOut : null);
-    if (moved || shown !== before) announce([threadId]);
-  });
+  const settleBranch = Effect.fnUntraced(
+    function* (threadId: string, placement: Placement) {
+      let where = store.placement(threadId);
+      if (where?.state === "checkout" && where.shared === undefined) {
+        where = (yield* placements.settle(threadId)).where;
+        announce([threadId]);
+      }
+      if (gone(placement) !== null) return;
+      if (where?.state !== "checkout" || checkoutId(where.placement) !== checkoutId(placement))
+        return;
+      if (where.shared) {
+        const before = shownOf(store, threadId);
+        yield* deps.ownWork.catchUp(threadId);
+        if (shownOf(store, threadId) !== before) announce([threadId]);
+        return;
+      }
+      const workspace = store.local(placement.hostId, placement.path).read?.value;
+      if (workspace && store.setBranch(threadId, workspace.checkedOut)) announce([threadId]);
+    },
+    Effect.catch((error) => Effect.logWarning("Could not read whose work a checkout holds", error)),
+  );
 
   /**
    * Another read of the checkout's host found it gone or too slow: the
@@ -352,8 +376,6 @@ export function createLocalReads(deps: {
         : null,
     /** When this lifetime last read the checkout, whatever it found; null before its first read. */
     readAt: (placement: Placement): number | null => readAt.get(checkoutId(placement)) ?? null,
-    /** Whether this lifetime read the checkout's branch, so a thread's work there can be judged. */
-    judgeable: (placement: Placement): boolean => readFrom.has(checkoutId(placement)),
     gone,
     settleBranch,
     unreachable,

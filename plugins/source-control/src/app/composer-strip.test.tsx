@@ -488,6 +488,7 @@ for (const [name, thread, held] of [
   ["no path", listed("new", { path: null }), false],
   ["an empty branch name", listed("new", { branchName: "" }), false],
   ["a folder other threads use", listed("new", { providerId: null }), false],
+  ["a project folder bb cloned", listed("new", { providerId: "project-checkout" }), false],
   ["another thread", listed("other"), false],
 ] as const)
   test(`the sidebar's branch holds the row only for the thread's own checkout: ${name}`, () => {

@@ -95,7 +95,11 @@ const branchOfEnvironment = (environment: ExperimentalEnvironment): string | nul
 
 /** The same from the sidebar's copy, which names a provider only for a checkout bb made. */
 const branchOfListed = (listed: NonNullable<PluginSidebarThread["environment"]>): string | null =>
-  listed.path !== null && listed.providerId !== null && listed.providerId !== "project-checkout"
+  listed.path !== null &&
+  !isSharedCheckout({
+    managed: listed.providerId !== null,
+    environmentProviderId: listed.providerId,
+  })
     ? listed.branchName || null
     : null;
 

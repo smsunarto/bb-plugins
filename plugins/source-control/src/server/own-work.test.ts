@@ -1,15 +1,16 @@
-import { describe, expect, onTestFinished, test } from "vitest";
+import { describe, expect, onTestFinished, test, vi } from "vitest";
 import {
   createFakePluginHost,
   makeHostResponse,
   makeThreadResponse,
 } from "@get-bb/plugin-sdk/testing";
-import { makeBranch, makeWorkspace } from "../../test/builders.ts";
+import { deferred, makeBranch, makeWorkspace } from "../../test/builders.ts";
 import type { ThreadChange, WorkspaceValue } from "../core/change.ts";
 import type { HostRows } from "../core/review.ts";
 import type { ThreadStatus } from "../core/status.ts";
 import { createSourceControl } from "./server.ts";
 import { MIGRATIONS, openStore } from "./store.ts";
+import { WATCH_TICK_MS } from "./watch.ts";
 
 const FOLDER = "/work/bb-plugins";
 const NOTHING = { state: "none", reason: "This thread has no branch of its own here." };
@@ -41,6 +42,23 @@ const ran = (command: string, aggregatedOutput = ""): Item => ({
   command,
   aggregatedOutput,
 });
+/** The folder on another thread's branch, with nothing of anyone else's there. */
+const onOther = () =>
+  othersWork({
+    uncommitted: [],
+    branch: makeBranch({
+      name: "scott/other",
+      head: "beef001",
+      commits: [{ id: "beef001", subject: "Other work", createdAt: null, conflicted: false }],
+    }),
+  });
+/** The folder as it rests: its default branch, with nothing to commit or push. */
+const resting = (overrides: Parameters<typeof makeWorkspace>[0] = {}) =>
+  othersWork({
+    uncommitted: [],
+    branch: makeBranch({ name: "main", head: "a41c9e2", commits: [], ahead: 0 }),
+    ...overrides,
+  });
 const edited = (path: string, status = "completed"): Item => ({
   type: "fileChange",
   status,
@@ -55,10 +73,19 @@ type World = {
   online: boolean;
   /** bb cannot serve a thread's log. */
   logsDown: boolean;
-  /** Pages of a thread's log bb served. */
+  /** Pages of a thread's log bb was asked for, and how many events it gave. */
   pages: string[];
+  served: number;
+  /** Holds a thread's log back after its first page. */
+  held: Record<string, Promise<void>>;
+  /** The page that fails, counting every one asked for. */
+  failsAt: number | null;
+  /** Placing a thread fails: bb cannot say where it is. */
+  threadsDown: boolean;
   pullRequests: Record<string, (typeof PR)[]>;
   ghCalls: string[];
+  /** Pull requests closed on GitHub. */
+  writes: string[];
 };
 
 function sharedFolder(threads: Record<string, Where>, workspace = othersWork()): World {
@@ -69,12 +96,20 @@ function sharedFolder(threads: Record<string, Where>, workspace = othersWork()):
     online: true,
     logsDown: false,
     pages: [],
+    served: 0,
+    held: {},
+    failsAt: null,
+    threadsDown: false,
     pullRequests: {},
     ghCalls: [],
+    writes: [],
   };
 }
 
-function log(world: World, threadId: string, items: Item[], createdAt = Date.now()) {
+/** After bb began to ask whose work it is, to the second it keeps that in. */
+const LATELY = () => Date.now() + 60_000;
+
+function log(world: World, threadId: string, items: Item[], createdAt = LATELY()) {
   const events = (world.logs[threadId] ??= []);
   for (const item of items)
     events.push({ seq: events.length + 1, createdAt, type: "item/completed", data: { item } });
@@ -87,6 +122,7 @@ async function start(world: World, seed?: (db: any, migrate: (to: string[]) => v
     sdk: {
       threads: {
         get: (async ({ threadId }: { threadId: string }) => {
+          if (world.threadsDown) throw new Error("service unavailable");
           const where = world.threads[threadId]!;
           return {
             ...makeThreadResponse({ id: threadId } as never),
@@ -104,13 +140,24 @@ async function start(world: World, seed?: (db: any, migrate: (to: string[]) => v
           };
         }) as never,
         events: {
-          list: (async (input: { threadId: string; limit: number; beforeSeq?: number }) => {
+          list: (async (input: {
+            threadId: string;
+            limit: number;
+            order?: "asc" | "desc";
+            afterSeq?: number;
+            beforeSeq?: number;
+          }) => {
             world.pages.push(input.threadId);
-            if (world.logsDown) throw new Error("service unavailable");
-            return (world.logs[input.threadId] ?? [])
-              .filter(({ seq }) => input.beforeSeq === undefined || seq < input.beforeSeq)
-              .toReversed()
-              .slice(0, input.limit);
+            if (world.logsDown || world.pages.length === world.failsAt)
+              throw new Error("service unavailable");
+            const { afterSeq = 0, beforeSeq = Infinity } = input;
+            if (afterSeq > 0) await world.held[input.threadId];
+            const found = (world.logs[input.threadId] ?? []).filter(
+              ({ seq }) => seq > afterSeq && seq < beforeSeq,
+            );
+            const page = (input.order === "asc" ? found : found.toReversed()).slice(0, input.limit);
+            world.served += page.length;
+            return page;
           }) as never,
         },
       } as never,
@@ -132,6 +179,17 @@ async function start(world: World, seed?: (db: any, migrate: (to: string[]) => v
             value: world.workspaces[(input as { path: string }).path],
           },
         };
+      if (method === "range" || method === "patches" || method === "baseHistory")
+        return {
+          ok: true,
+          value:
+            method === "range"
+              ? { kind: "patches", files: [] }
+              : method === "patches"
+                ? { files: [] }
+                : { commits: [], hasMore: false },
+        };
+      if (method === "vcsAction") return { status: "done" };
       if (method === "renewWatch") return { watching: true };
       if (method === "forgeAccounts") return { ok: true, value: { accounts: [] } };
       throw new Error(`unexpected ${method}`);
@@ -144,6 +202,10 @@ async function start(world: World, seed?: (db: any, migrate: (to: string[]) => v
     now: () => Date.now(),
     serverExec: async (args, options) => {
       const run = (stdout: string) => ({ code: 0, stdout, stderr: "" });
+      if (args[1] === "close") {
+        world.writes.push(args[2]!);
+        return run("");
+      }
       if (args[0] === "auth")
         return run(
           args[1] === "token"
@@ -168,6 +230,15 @@ async function start(world: World, seed?: (db: any, migrate: (to: string[]) => v
   const rpc = async <T>(method: string, input: unknown) =>
     (await current.behavior.callRpc(method, input)) as T;
   return {
+    rpc,
+    /** What was asked of a machine, but for reads of its checkouts. */
+    asked: () =>
+      current.inspection.experimental_hostRpcCalls
+        .map((call) => call.method)
+        .filter((method) => !["workspace", "renewWatch", "forgeAccounts"].includes(method)),
+    /** The thread's tab is open until the returned function is called. */
+    openTab: (threadId: string) =>
+      current.behavior.experimental_watchRpc("changeForThread", { key: threadId }),
     refresh: (threadId: string) => rpc("refreshThread", { threadId }),
     row: async (threadId: string) =>
       (await rpc<Record<string, ThreadChange>>("changeForThread", { keys: [threadId] }))[threadId]!,
@@ -240,7 +311,10 @@ describe("a thread in a folder other threads use", () => {
     ],
     ["a branch it made", ran("git fetch -q; git switch -c scott/forge-host origin/main")],
     ["a branch made with checkout", ran("git checkout -q -b 'scott/forge-host'")],
+    ["a branch made in full words", ran("git switch --create scott/forge-host")],
+    ["a branch it moved", ran("git branch -f scott/forge-host HEAD~1")],
     ["a file it edited", edited(`${FOLDER}/src/a.ts`)],
+    ["a file it edited, by a path from here", edited("./src/a.ts")],
     ["a file it edited, by its path in the folder", edited("src/a.ts")],
   ])("shows its work, known by %s", async (_, item) => {
     const world = sharedFolder({ worker: {} });
@@ -253,6 +327,57 @@ describe("a thread in a folder other threads use", () => {
     showsTheWork(row);
     expect(row).toMatchObject({ forge: { read: { value: { number: 482 } } } });
     expect(row.state === "checkout" && row.local.read?.value.uncommitted).toHaveLength(1);
+  });
+
+  test.each<[string, Item]>([
+    ["reads a branch's history", ran("git show-branch scott/forge-host")],
+    ["searches for a branch", ran(`git log --grep="branch scott/forge-host"`)],
+    ["reads a file that names a commit", ran("cat notes.md", "[x c0ffee1]")],
+    ["writes the words down", ran("cat > a.md <<'E'\ngit switch -c scott/forge-host\nE")],
+    ["failed", { ...ran("git switch -c scott/forge-host"), status: "failed", exitCode: 128 }],
+    ["ended badly", { ...ran(`git commit -m "Move gh to the host"`), exitCode: 1 }],
+    [
+      "was denied",
+      { ...ran("git switch -c scott/forge-host"), status: "failed", approvalStatus: "denied" },
+    ],
+    ["is still running", { ...ran("git switch -c scott/forge-host"), status: "pending" }],
+    [
+      "found the branch there",
+      ran(
+        "git switch -c scott/forge-host; git status",
+        "fatal: a branch named 'scott/forge-host' already exists",
+      ),
+    ],
+    ["commits with another message", ran(`git commit -m "Move gh"`)],
+  ])("shows nothing for a command that %s", async (_, item) => {
+    const world = sharedFolder({ reader: {} });
+    log(world, "reader", [item]);
+    const app = await start(world);
+    await app.refresh("reader");
+    // Later events were once read less strictly than a log's first ones.
+    log(world, "reader", [item]);
+    await app.refresh("reader");
+    expect(await app.row("reader")).toEqual(NOTHING);
+  });
+
+  test("an empty subject or path matches nothing", async () => {
+    const world = sharedFolder(
+      { reader: {} },
+      othersWork({
+        uncommitted: [],
+        branch: makeBranch({
+          commits: [
+            { id: "c0ffee1", subject: "", createdAt: null, conflicted: false },
+            { id: "c0ffee2", subject: "\\", createdAt: null, conflicted: false },
+          ],
+        }),
+      }),
+    );
+    log(world, "reader", [ran(`git commit --allow-empty-message -m ""`), edited("")]);
+    log(world, "reader", [ran(`git commit -m "other"`)]);
+    const app = await start(world);
+    await app.refresh("reader");
+    expect(await app.row("reader")).toEqual(NOTHING);
   });
 
   test("shows its work once a later turn does some, with no tab open", async () => {
@@ -297,9 +422,7 @@ describe("a thread in a folder other threads use", () => {
     showsTheWork(await app.row("worker"));
 
     const mine = world.workspaces[FOLDER]!;
-    world.workspaces[FOLDER] = othersWork({
-      branch: makeBranch({ name: "scott/other", head: "beef001" }),
-    });
+    world.workspaces[FOLDER] = onOther();
     log(world, "other", [ran("git switch -c scott/other")]);
     await app.refresh("other");
     showsTheWork(await app.row("other"), "scott/other");
@@ -347,13 +470,9 @@ describe("until it is known whose work the folder holds", () => {
   });
 
   test("a folder that cannot be read says so, with none of what it held", async () => {
-    const world = sharedFolder({ worker: {}, late: {} });
-    log(world, "worker", [edited("src/a.ts")]);
-    const app = await start(world);
-    await app.refresh("worker");
+    const world = sharedFolder({ late: {} });
     world.online = false;
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    await app.restart();
+    const app = await start(world);
     await app.refresh("late");
     expect(await app.row("late")).toMatchObject({
       state: "checkout",
@@ -361,7 +480,17 @@ describe("until it is known whose work the folder holds", () => {
       key: null,
       local: { read: null, problem: { kind: "host-offline" } },
     });
-    // The thread whose work it is keeps its last read.
+  });
+
+  test("a folder that went offline keeps its last read, for the thread whose work it is", async () => {
+    const world = sharedFolder({ worker: {}, late: {} });
+    log(world, "worker", [edited("src/a.ts")]);
+    const app = await start(world);
+    await app.refresh("worker");
+    world.online = false;
+    await app.restart();
+    await app.refresh("late");
+    expect(await app.row("late")).toEqual(NOTHING);
     showsTheWork(await app.row("worker"));
   });
 });
@@ -380,31 +509,269 @@ test("the answer survives a restart, without the logs or the machine", async () 
   expect(app.reads()).toBe(0);
 });
 
-test("more threads in the folder cost no more reads of it, nor a long log a second reading", async () => {
-  const threads = Object.fromEntries(["a", "b", "c", "d"].map((id) => [id, {}]));
-  const world = sharedFolder(threads);
-  log(
-    world,
-    "a",
-    Array.from({ length: 250 }, () => ran("ls")),
-    Date.now() - 1_000,
-  );
-  const app = await start(world);
-  await app.refresh("a");
-  expect(world.pages).toEqual(["a", "a", "a"]);
-  const reads = app.reads();
-  // Placed in the store as bb lists them, each comes into view.
-  for (const id of ["b", "c", "d"]) await app.turnEnds(id);
-  await settled();
-  const placed = app.reads();
-  for (const id of ["b", "c", "d"]) await app.glance(id);
-  expect(app.reads()).toBe(placed);
-  expect(reads).toBe(1);
-  for (const id of ["b", "c", "d"]) expect(await app.row(id)).toEqual(NOTHING);
+describe("reading what threads did", () => {
+  const long = (count: number) => Array.from({ length: count }, () => ran("ls"));
 
-  world.pages = [];
-  await app.refresh("a");
-  expect(world.pages).toEqual(["a"]);
+  test("more threads in the folder cost no more reads of it", async () => {
+    const world = sharedFolder({ a: {}, b: {}, c: {}, d: {} });
+    world.online = false;
+    const app = await start(world);
+    // Placed while the folder could not be read, so nothing is known of what they did.
+    for (const id of ["b", "c", "d"]) await app.refresh(id);
+    world.online = true;
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 60_000 });
+    onTestFinished(() => void vi.useRealTimers());
+    await app.refresh("a");
+    const reads = app.reads();
+    for (const id of ["b", "c", "d"]) expect(await app.row(id)).toEqual({ state: "pending" });
+    for (const id of ["b", "c", "d"]) await app.glance(id);
+    for (const id of ["b", "c", "d"]) expect(await app.row(id)).toEqual(NOTHING);
+    expect(app.reads()).toBe(reads);
+  });
+
+  test("a log is read once, then only what is new in it", async () => {
+    const world = sharedFolder({ a: {} });
+    log(world, "a", long(250));
+    const app = await start(world);
+    await app.refresh("a");
+    expect(world.served).toBe(250);
+    await app.refresh("a");
+    expect(world.served).toBe(250);
+    log(world, "a", [edited("src/a.ts")]);
+    await app.refresh("a");
+    expect(world.served).toBe(251);
+    showsTheWork(await app.row("a"));
+  });
+
+  test("a folder on a clean default branch needs no log", async () => {
+    const world = sharedFolder({ a: {} }, resting());
+    log(world, "a", long(250));
+    const app = await start(world);
+    await app.refresh("a");
+    await app.turnEnds("a");
+    await settled();
+    expect(await app.row("a")).toEqual(NOTHING);
+    expect(world.pages).toEqual([]);
+  });
+
+  test("a thread with little to read does not wait for ones with long logs", async () => {
+    const world = sharedFolder({ long1: {}, long2: {}, long3: {}, short: {} });
+    const held = deferred();
+    for (const id of ["long1", "long2", "long3"]) {
+      log(world, id, long(150));
+      world.held[id] = held.promise;
+    }
+    log(world, "short", [edited("src/a.ts")]);
+    const app = await start(world);
+    const reading = ["long1", "long2", "long3"].map((id) => app.refresh(id));
+    await settled();
+    await app.refresh("short");
+    showsTheWork(await app.row("short"));
+    expect(await app.row("long1")).toEqual({ state: "pending" });
+    held.resolve();
+    await Promise.all(reading);
+    for (const id of ["long1", "long2", "long3"]) expect(await app.row(id)).toEqual(NOTHING);
+  });
+
+  test("a log bb cannot serve is asked for once, and moves nothing", async () => {
+    const world = sharedFolder({ a: {} });
+    log(world, "a", [edited("src/a.ts")]);
+    world.logsDown = true;
+    const app = await start(world);
+    await app.refresh("a");
+    expect(world.pages).toEqual(["a"]);
+    world.logsDown = false;
+    await app.refresh("a");
+    showsTheWork(await app.row("a"));
+  });
+});
+
+describe("a log bb stops serving part way", () => {
+  const events = (count: number) => [
+    edited("src/b.ts"),
+    ...Array.from({ length: count - 2 }, () => ran("ls")),
+    edited("src/a.ts"),
+  ];
+
+  test.each([
+    ["is read again from where it was", 150, 2, 150 + 100],
+    ["keeps the parts of a very long one it had", 2_150, 21, 2_150],
+  ])("%s", async (_, count, failsAt, served) => {
+    const world = sharedFolder({ a: {} });
+    log(world, "a", events(count));
+    world.failsAt = failsAt;
+    const app = await start(world);
+    await app.refresh("a");
+    expect(world.pages).toHaveLength(failsAt);
+    expect(await app.row("a")).toEqual({ state: "pending" });
+    await app.refresh("a");
+    showsTheWork(await app.row("a"));
+    expect(world.served).toBe(served);
+  });
+});
+
+describe("work done while another branch is out", () => {
+  test("a branch made before it is switched to", async () => {
+    const world = sharedFolder({ worker: {} }, resting());
+    log(world, "worker", [ran("ls")]);
+    const app = await start(world);
+    await app.refresh("worker");
+    log(world, "worker", [ran("git branch scott/forge-host")], Date.now());
+    await app.refresh("worker");
+    expect(await app.row("worker")).toEqual(NOTHING);
+    world.workspaces[FOLDER] = othersWork();
+    await app.refresh("worker");
+    showsTheWork(await app.row("worker"));
+  });
+
+  test("a commit on a branch another thread left before anyone looked", async () => {
+    const world = sharedFolder({ worker: {}, other: {} }, onOther());
+    log(world, "worker", [ran(`git commit -qm "Move gh to the host"`)]);
+    const app = await start(world);
+    await app.refresh("worker");
+    expect(await app.row("worker")).toEqual(NOTHING);
+    world.workspaces[FOLDER] = othersWork({ uncommitted: [] });
+    // Someone else's read of the folder is enough: nothing asks about this thread again.
+    await app.refresh("other");
+    showsTheWork(await app.row("worker"));
+  });
+
+  test("an uncommitted edit carried to another branch", async () => {
+    const world = sharedFolder(
+      { worker: {} },
+      resting({ uncommitted: [{ path: "src/a.ts", kind: "modified" }] }),
+    );
+    log(world, "worker", [edited("src/a.ts")], Date.now() - 1_000);
+    const app = await start(world);
+    await app.refresh("worker");
+    expect(await app.row("worker")).toMatchObject({ state: "checkout", branch: "main" });
+    world.workspaces[FOLDER] = othersWork();
+    await app.refresh("worker");
+    showsTheWork(await app.row("worker"));
+  });
+
+  test("an edit someone else commits while the thread's tab is closed", async () => {
+    const world = sharedFolder({ worker: {}, other: {} }, onOther());
+    log(world, "worker", [edited("src/a.ts")]);
+    const app = await start(world);
+    await app.refresh("worker");
+    expect(await app.row("worker")).toEqual(NOTHING);
+    world.workspaces[FOLDER] = othersWork();
+    await app.refresh("other");
+    world.workspaces[FOLDER] = othersWork({ uncommitted: [] });
+    await app.refresh("other");
+    await app.restart();
+    showsTheWork(await app.row("worker"));
+  });
+
+  test("a closed tab's row has its branch and pull request as soon as the branch is back", async () => {
+    const world = sharedFolder({ worker: {}, other: {} });
+    world.pullRequests["scott/forge-host"] = [PR];
+    log(world, "worker", [ran(`git commit -m "Move gh to the host"`)]);
+    log(world, "other", [ran("git switch -c scott/other")]);
+    const app = await start(world);
+    await app.refresh("worker");
+    world.workspaces[FOLDER] = onOther();
+    await app.refresh("other");
+    await app.refresh("worker");
+    expect(await app.row("worker")).toEqual(NOTHING);
+    world.workspaces[FOLDER] = othersWork();
+    await app.refresh("other");
+    const mine = { branch: "scott/forge-host", pullRequest: { number: 482 } };
+    expect(await app.status("worker")).toMatchObject(mine);
+    await app.glance("worker");
+    showsTheWork(await app.row("worker"));
+    expect(await app.status("worker")).toMatchObject(mine);
+  });
+
+  test("a thread that showed nothing shows later work when its row comes into view", async () => {
+    const world = sharedFolder({ worker: {}, other: {} });
+    const app = await start(world);
+    await app.refresh("worker");
+    expect(await app.row("worker")).toEqual(NOTHING);
+    log(world, "worker", [edited("src/a.ts")]);
+    await app.refresh("other");
+    await app.glance("worker");
+    showsTheWork(await app.row("worker"));
+  });
+});
+
+describe("while none of the thread's work is checked out", () => {
+  const head = { head: "c0ffee1" };
+  const expected = { head: "c0ffee1", target: null };
+  const close = (number: number) => ({
+    action: { kind: "close" },
+    expected: { number, ...head },
+  });
+
+  test("nothing reads or writes the folder's work for it", async () => {
+    const world = sharedFolder({ reader: {}, worker: {} });
+    world.pullRequests["scott/forge-host"] = [PR];
+    log(world, "worker", [edited("src/a.ts")]);
+    const app = await start(world);
+    await app.refresh("worker");
+    await app.refresh("reader");
+    const threadId = "reader";
+    const refused = { problem: { detail: NOTHING.reason } };
+    const branch = "scott/forge-host";
+    for (const action of [
+      { kind: "commit", branch, message: "Mine", paths: ["src/a.ts"] },
+      { kind: "push", branch, force: false, acceptedLoss: [] },
+    ])
+      expect(await app.rpc("vcsAction", { threadId, action, expected })).toMatchObject(refused);
+    expect(await app.rpc("patches", { threadId, source: { kind: "uncommitted" } })).toMatchObject(
+      refused,
+    );
+    expect(await app.rpc("baseHistory", { threadId, from: "a41c9e2", limit: 5 })).toMatchObject(
+      refused,
+    );
+    expect(await app.rpc("createPullRequest", { threadId, branch, ...head })).toEqual({
+      ok: false,
+      message: NOTHING.reason,
+    });
+    expect(await app.rpc("forgeAction", { threadId, ...close(482) })).toMatchObject(refused);
+    expect(app.asked()).toEqual([]);
+    expect(world.writes).toEqual([]);
+  });
+
+  test("the pull request linked to it can still be closed, and no other", async () => {
+    const world = sharedFolder({
+      mover: { path: "/wt/mover", managed: true, provider: "git-worktree" },
+    });
+    world.workspaces["/wt/mover"] = makeWorkspace({
+      path: "/wt/mover",
+      branch: makeBranch({ name: "scott/mine" }),
+    });
+    world.pullRequests["scott/mine"] = [PR];
+    world.pullRequests["scott/forge-host"] = [{ ...PR, number: 500 }];
+    const app = await start(world);
+    await app.refresh("mover");
+    world.threads.mover = {};
+    await app.refresh("mover");
+    expect(await app.rpc("forgeAction", { threadId: "mover", ...close(500) })).toMatchObject({
+      status: "failed",
+      problem: { detail: NOTHING.reason },
+    });
+    expect(world.writes).toEqual([]);
+    await app.rpc("forgeAction", { threadId: "mover", ...close(482) });
+    expect(world.writes).toEqual(["482"]);
+  });
+
+  test("the page still reads the folder's Change, with no thread's work there", async () => {
+    const world = sharedFolder({ reader: {} });
+    const app = await start(world);
+    await app.refresh("reader");
+    expect(await app.row("reader")).toEqual(NOTHING);
+    const row = (await app.listed()).read!.rows.find((each) => each.branch === "scott/forge-host")!;
+    const revision = {
+      head: "c0ffee1",
+      base: "a41c9e2",
+      source: { kind: "host", hostId: "host-a", path: FOLDER },
+    };
+    const answer = await app.rpc("changePatches", { key: row.key, revision, paths: ["src/a.ts"] });
+    expect(answer).toMatchObject({ ok: true });
+    expect(app.asked()).toContain("range");
+  });
 });
 
 describe("a thread from before bb asked whose work it is", () => {
@@ -482,6 +849,45 @@ describe("a thread from before bb asked whose work it is", () => {
       branch: "scott/forge-host",
       pullRequest: { number: 482 },
     });
+  });
+
+  test("asks bb where it is again when that failed the first time", async () => {
+    const world = sharedFolder({ old: {}, other: {} });
+    log(world, "old", [edited("src/a.ts")], LONG_AGO);
+    const app = await start(world, before(["old"]));
+    await app.refresh("other");
+    vi.useFakeTimers();
+    onTestFinished(() => void vi.useRealTimers());
+    world.threadsDown = true;
+    const close = app.openTab("old");
+    await vi.advanceTimersByTimeAsync(100);
+    expect(await app.row("old")).toEqual({ state: "pending" });
+    world.threadsDown = false;
+    await vi.advanceTimersByTimeAsync(WATCH_TICK_MS + 1_000);
+    showsTheWork(await app.row("old"));
+    close();
+  });
+
+  test("in a checkout bb made for it another way has its branch at a glance", async () => {
+    const world = sharedFolder({ old: { managed: true, provider: "another-provider" }, other: {} });
+    const app = await start(world, before(["old"]));
+    await app.refresh("other");
+    world.workspaces[FOLDER] = onOther();
+    await app.refresh("other");
+    await app.glance("old");
+    expect(await app.row("old")).toMatchObject({ state: "checkout", branch: "scott/other" });
+  });
+
+  test("on a machine named like a worktree's path is still asked about", () => {
+    const { bb, harness } = createFakePluginHost({ pluginId: "source-control" });
+    onTestFinished(() => harness.lifecycle.dispose());
+    const db = bb.storage.database();
+    before(["old"])(db, (to) => bb.storage.migrate(db, to));
+    db.prepare(`UPDATE thread_placement SET json = replace(json, ?, ?)`).run(
+      "studio-mac",
+      "/plugins/environment-git-worktree/host-data/worktrees/",
+    );
+    expect(openStore(bb).placement("old")).not.toHaveProperty("shared");
   });
 
   test("in a worktree bb made shows as before at once", () => {

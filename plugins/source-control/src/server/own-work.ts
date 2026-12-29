@@ -1,216 +1,213 @@
 /**
  * Whether a shared checkout's work is a thread's own. Several threads can
  * work in a checkout bb did not make for one of them, such as a project's
- * own folder, so what is there says nothing about who did it. A thread's
- * event log does: the branch checked out is the thread's once an item in its
- * log made a commit on it, changed a file still uncommitted there, or
- * created it. A checkout bb made for a thread is always its own.
+ * own folder, so what is there says nothing about who did it. What the
+ * thread did does (thread-did.ts): the branch checked out is the thread's
+ * once it made that branch, made a commit on it, or edited a file still
+ * uncommitted there. A checkout bb made for a thread is always its own.
  *
- * Judged only against a read of the checkout that some other reader asked
- * for, and only from the events since the last judgement, so it costs no
- * call to a host or to GitHub.
+ * The answer is worked out from the store whenever it is asked for, so a
+ * branch that leaves and comes back needs nothing read again. Only the
+ * thread's new log events are ever read, from bb itself: no call to a host
+ * or to GitHub.
  */
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { Effect, Semaphore } from "effect";
-import { z } from "zod";
-import {
-  findBranch,
-  isDefaultBranch,
-  type Placement,
-  type WorkspaceValue,
-} from "../core/change.ts";
+import { findBranch, isDefaultBranch, type WorkspaceValue } from "../core/change.ts";
 import { parseChangeKey } from "../core/review.ts";
-import type { Share } from "./shared.ts";
-import type { Store } from "./store.ts";
+import { plainSubject } from "./git-commands.ts";
+import type { Store, ThreadWork } from "./store.ts";
+import { DID_NOTHING, withEvents, type Did } from "./thread-did.ts";
+
+/** What a thread that did no work in a shared checkout says of it. */
+export const NOTHING_OWN = "This thread has no branch of its own here.";
 
 /** bb's most events in one answer. */
 const PAGE = 100;
-/** Threads whose logs are read at once: a long thread's first read takes many pages. */
-const CONCURRENT_LOGS = 2;
-
-/** The items that can change a checkout; any other kind fails to parse and is skipped. */
-const itemSchema = z.discriminatedUnion("type", [
-  z.object({
-    type: z.literal("fileChange"),
-    status: z.string().optional(),
-    changes: z.array(z.object({ path: z.string(), movePath: z.string().optional() })),
-  }),
-  z.object({
-    type: z.literal("commandExecution"),
-    command: z.string(),
-    aggregatedOutput: z.string().optional(),
-  }),
-]);
-const itemDataSchema = z.object({ item: itemSchema });
-
-const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-
-/** Git's own word for a commit just made: `[branch 1a2b3c4] subject`. */
-const COMMIT_MADE = /\[[^\]\n]*\b([0-9a-f]{7,40})\]/g;
-
-/** What one item in a thread's log must match to have made the branch checked out in `workspace`. */
-function workMatcher(workspace: WorkspaceValue, folder: string) {
-  const name = workspace.checkedOut;
-  const branch = findBranch(workspace, name);
-  const uncommitted = new Set(workspace.uncommitted.map((file) => file.path));
-  const commits = (branch?.commits ?? [])
-    .filter(({ subject }) => subject !== "")
-    .map((commit) => ({
-      id: commit.id,
-      // The whole subject, as a message is quoted or written on its own line.
-      said: new RegExp(`(?:^|["'\\n])${escaped(commit.subject.replaceAll("\\", ""))}(?:["'\\n]|$)`),
-    }));
-  const created =
-    name === null || isDefaultBranch(workspace, name)
-      ? null
-      : new RegExp(
-          "\\bgit\\b[^;&|\\n]*\\b" +
-            "(?:(?:switch|checkout)\\b[^;&|\\n]*\\s-[cCbB]|branch|worktree\\s+add\\b[^;&|\\n]*\\s-[bB])" +
-            `\\s+["']?${escaped(name)}(?=["'\\s;&|)]|$)`,
-        );
-
-  const isUncommitted = (path: string) => {
-    const full = path.startsWith("/") ? path : `${folder}/${path}`;
-    return [workspace.path, folder].some(
-      (root) => full.startsWith(`${root}/`) && uncommitted.has(full.slice(root.length + 1)),
-    );
-  };
-
-  /**
-   * `early`: the item is from before bb asked whose work this is. Which
-   * files a command wrote then cannot be known, so one that names a file
-   * still uncommitted counts.
-   */
-  return (data: unknown, early: boolean): boolean => {
-    const parsed = itemDataSchema.safeParse(data);
-    if (!parsed.success) return false;
-    const { item } = parsed.data;
-    if (item.type === "fileChange")
-      return (
-        item.status === "completed" &&
-        item.changes.some(({ path, movePath }) =>
-          [path, movePath].some((each) => each !== undefined && isUncommitted(each)),
-        )
-      );
-    // A shell command quoted inside another escapes its quotes.
-    const command = item.command.replaceAll("\\", "");
-    if (created?.test(command)) return true;
-    if (/\bcommit\b/.test(command) && commits.some(({ said }) => said.test(command))) return true;
-    for (const [, made] of (item.aggregatedOutput ?? "").matchAll(COMMIT_MADE))
-      if (commits.some(({ id }) => id.startsWith(made!))) return true;
-    return early && [...uncommitted].some((path) => command.includes(path));
-  };
-}
+/** Pages read before what they said is stored, so a long log that fails keeps what it had. */
+const PAGES_PER_READ = 20;
+const PAGE_DEADLINE = "10 seconds";
+/** Long logs read at once. A thread's first page never waits for one. */
+const CONCURRENT_LONG_LOGS = 2;
+const MAX_OWN_BRANCHES = 200;
 
 /** What a thread shows of its checkout: its work, nothing, or not known yet. */
 export type Shown = "work" | "nothing" | "unknown";
 
+type Folder = { hostId: string; path: string };
+const isOwn = (work: ThreadWork, at: Folder, branch: string) =>
+  work.own.some((own) => own.branch === branch && own.path === at.path && own.hostId === at.hostId);
+
+/** Whether anything is checked out here that someone could have done: a clean default branch is nobody's. */
+function holdsWork(workspace: WorkspaceValue): boolean {
+  const name = workspace.checkedOut;
+  const branch = findBranch(workspace, name);
+  return (
+    (name !== null && !isDefaultBranch(workspace, name)) ||
+    workspace.uncommitted.length > 0 ||
+    workspace.moreUncommitted > 0 ||
+    (branch !== null && branch.commits.length > 0)
+  );
+}
+
+/** Whether the branch checked out in `workspace` holds something the thread did. */
+export function didThis(did: Did, workspace: WorkspaceValue, folder: string): boolean {
+  const name = workspace.checkedOut;
+  if (name !== null && !isDefaultBranch(workspace, name) && did.branches.includes(name))
+    return true;
+  const subjects = new Set(did.subjects);
+  const commits = findBranch(workspace, name)?.commits ?? [];
+  // No stored subject is empty.
+  if (commits.some(({ subject }) => subjects.has(plainSubject(subject)))) return true;
+  if (did.commits.some((made) => commits.some(({ id }) => id.startsWith(made)))) return true;
+  if (workspace.uncommitted.length === 0) return false;
+  const files = new Set([...did.files, ...did.named]);
+  // The folder can be reached by another path than the one git names.
+  const roots = new Set([workspace.path, folder].filter(Boolean));
+  return workspace.uncommitted.some(({ path }) =>
+    [...roots].some((root) => files.has(`${root.replace(/\/+$/, "")}/${path}`)),
+  );
+}
+
+type Reads = Pick<Store, "placement" | "threadWork" | "local" | "branch">;
+
+/** The last answer for each stored record, while the checkout's read is the same one. */
+const answers = new WeakMap<
+  ThreadWork,
+  { workspace: WorkspaceValue; path: string; did: boolean }
+>();
+
 /** From the store alone, so every client and a restarted bb get the same answer. */
-export function shownOf(
-  store: Pick<Store, "placement" | "threadWork" | "local">,
-  threadId: string,
-): Shown {
+export function shownOf(store: Reads, threadId: string): Shown {
   const where = store.placement(threadId);
   if (where?.state !== "checkout" || where.shared === false) return "work";
-  const { hostId, path } = where.placement;
-  const work = where.shared ? store.threadWork(threadId, where.placement) : null;
-  if (!work || work.judgedAt === 0) return "unknown";
-  const branch = store.local(hostId, path).read?.value.checkedOut ?? null;
-  return branch !== null && work.branches.includes(branch) ? "work" : "nothing";
+  const { placement, shared } = where;
+  const workspace = store.local(placement.hostId, placement.path).read?.value;
+  if (!shared || !workspace) return "unknown";
+  if (workspace.checkedOut === null) return "nothing";
+  const work = store.threadWork(threadId);
+  if (work && isOwn(work, placement, workspace.checkedOut)) return "work";
+  if (!holdsWork(workspace)) return "nothing";
+  if (!work || work.seq === null) return "unknown";
+  let answer = answers.get(work);
+  if (answer?.workspace !== workspace || answer.path !== placement.path) {
+    answer = {
+      workspace,
+      path: placement.path,
+      did: didThis(work.did, workspace, placement.path),
+    };
+    answers.set(work, answer);
+  }
+  if (answer.did) return "work";
+  return work.behind ? "unknown" : "nothing";
 }
 
-export function createOwnWork(deps: { bb: BbPluginApi; store: Store; share: Share }) {
-  const { bb, store } = deps;
-  const logs = Semaphore.makeUnsafe(CONCURRENT_LOGS);
+/** The branch a thread's work is on: in a shared checkout, the one checked out while that is its own. */
+export function branchOf(store: Reads, threadId: string): string | null {
+  const where = store.placement(threadId);
+  if (where?.state !== "checkout" || where.shared === false) return store.branch(threadId);
+  if (shownOf(store, threadId) !== "work") return null;
+  const { hostId, path } = where.placement;
+  return store.local(hostId, path).read?.value.checkedOut ?? null;
+}
 
-  /** Whether an event since `after` made the branch checked out, newest first. */
-  const madeSince = Effect.fnUntraced(function* (
-    threadId: string,
-    after: number,
-    matches: ReturnType<typeof workMatcher>,
-  ) {
-    let beforeSeq: number | undefined;
-    while (true) {
-      const page = yield* Effect.tryPromise((signal) =>
-        bb.sdk.threads.events.list({
-          threadId,
-          // A command that has started may have done its work already. A log read for the
-          // first time can be long, and the next read judges what had only started.
-          types: after === 0 ? ["item/completed"] : ["item/started", "item/completed"],
-          order: "desc",
-          limit: PAGE,
-          ...(beforeSeq === undefined ? {} : { beforeSeq }),
-          signal,
-        }),
-      );
-      for (const event of page) {
-        if (event.createdAt <= after) return false;
-        if (matches(event.data, event.createdAt < store.workKnownSince)) return true;
-      }
-      const oldest = page.at(-1);
-      if (!oldest || page.length < PAGE) return false;
-      beforeSeq = oldest.seq;
+export function createOwnWork(deps: { bb: BbPluginApi; store: Store }) {
+  const { bb, store } = deps;
+  const longLogs = Semaphore.makeUnsafe(CONCURRENT_LONG_LOGS);
+
+  const page = (threadId: string, after: number | null) =>
+    Effect.tryPromise((signal) =>
+      bb.sdk.threads.events.list({
+        threadId,
+        types: ["item/completed"],
+        order: "asc",
+        limit: PAGE,
+        ...(after === null ? {} : { afterSeq: after }),
+        signal,
+      }),
+    ).pipe(Effect.timeout(PAGE_DEADLINE));
+
+  /** The thread's own shared folder now, or null. */
+  const folderOf = (threadId: string): Folder | null => {
+    const where = store.placement(threadId);
+    return where?.state === "checkout" && where.shared ? where.placement : null;
+  };
+
+  /**
+   * A branch once matched stays the thread's: what matched it, such as an
+   * uncommitted file, can go. Called whenever a read of its log or its
+   * checkout lands, the only times the answer can change.
+   */
+  const keepOwn = (threadId: string): void => {
+    const at = folderOf(threadId);
+    const branch = at && store.local(at.hostId, at.path).read?.value.checkedOut;
+    if (!at || !branch) return;
+    const work = store.threadWork(threadId);
+    const shown = shownOf(store, threadId);
+    if (shown === "work" && work && !isOwn(work, at, branch))
+      store.updateThreadWork(threadId, {
+        own: [...work.own, { hostId: at.hostId, path: at.path, branch }].slice(-MAX_OWN_BRANCHES),
+      });
+    // Remembered from this checkout before bb asked whose work was there. One for
+    // another branch may be the thread's own, so it stays.
+    if (shown === "nothing" && work?.early) {
+      const change = store.lastChange(threadId);
+      const key = change ? parseChangeKey(change.key) : null;
+      if (key?.kind === "gh" && key.branch === branch) store.forgetChange(threadId);
     }
+  };
+
+  /** Reads some of the log after what is stored, and stores it: all of it, or none when bb fails. */
+  const readSome = Effect.fnUntraced(function* (threadId: string, first?: FirstPage) {
+    const at = folderOf(threadId);
+    if (!at) return;
+    const before = store.threadWork(threadId);
+    let did = before?.did ?? DID_NOTHING;
+    let seq = before?.seq ?? null;
+    let behind = true;
+    for (let pages = 0; behind && pages < PAGES_PER_READ; pages++) {
+      // Read before its turn came: another read may have got past it.
+      const ready = pages === 0 && first?.after === seq;
+      const events = ready ? first.events : yield* page(threadId, seq);
+      did = withEvents(did, events, { folder: at.path, knownSince: store.workKnownSince });
+      const last = events.at(-1)?.seq ?? 0;
+      if (events.length > 0 && last <= (seq ?? -1))
+        return yield* Effect.fail(new Error("bb gave events it was asked to leave out"));
+      seq = Math.max(seq ?? 0, last);
+      behind = events.length === PAGE;
+    }
+    // Another read of this log may have got further meanwhile.
+    const stored = store.threadWork(threadId);
+    if (!folderOf(threadId) || (stored?.seq ?? -1) > (seq ?? -1)) return;
+    store.updateThreadWork(threadId, { did, seq, behind });
+    keepOwn(threadId);
   });
 
-  const rememberedBranch = (threadId: string): string | null => {
-    const change = store.lastChange(threadId);
-    const key = change ? parseChangeKey(change.key) : null;
-    return key?.kind === "gh" ? key.branch : null;
-  };
-
-  const judgeNow = (threadId: string, placement: Placement, readFrom: number) =>
-    deps.share(
-      `own-work:${threadId}`,
-      logs.withPermit(
-        Effect.gen(function* () {
-          const workspace = store.local(placement.hostId, placement.path).read?.value;
-          const branch = workspace?.checkedOut;
-          if (!workspace || !branch) return;
-          const before = store.threadWork(threadId, placement);
-          if (before && before.judgedAt >= readFrom) return;
-          const branches = before?.branches ?? [];
-          const known = branches.includes(branch);
-          const made =
-            known ||
-            (yield* madeSince(
-              threadId,
-              before?.judgedAt ?? 0,
-              workMatcher(workspace, placement.path),
-            ));
-          store.setThreadWork(threadId, placement, {
-            branches: made && !known ? [...branches, branch] : branches,
-            judgedAt: readFrom,
-          });
-          // Remembered from this checkout before bb asked whose work was there. One for
-          // another branch may be the thread's own, so it stays.
-          if (before?.judgedAt === 0 && !made && rememberedBranch(threadId) === branch)
-            store.forgetChange(threadId);
-        }).pipe(
-          Effect.catch((error) =>
-            Effect.logWarning(`Could not read what ${threadId} did in its checkout`, error),
-          ),
-        ),
-      ),
-    );
-
   return {
+    keepOwn,
     /**
-     * Judge the thread against the checkout's read that began at `readFrom`.
-     * Events after that are judged again with the next read, as the read may
-     * not hold what they did. A log bb cannot serve leaves the last answer.
+     * Read what the thread did since its log was last read. Nothing while its
+     * checkout holds nobody's work and nothing was read of it yet. Fails when
+     * bb cannot serve the log, leaving what was stored.
      */
-    judge: (threadId: string, placement: Placement, readFrom: number) => {
-      const judged = judgeNow(threadId, placement, readFrom);
-      // It may have joined a judgement against an older read.
-      return Effect.andThen(
-        judged,
-        Effect.suspend(() =>
-          (store.threadWork(threadId, placement)?.judgedAt ?? 0) < readFrom ? judged : Effect.void,
-        ),
-      );
-    },
+    catchUp: Effect.fnUntraced(function* (threadId: string) {
+      const at = folderOf(threadId);
+      const workspace = at && store.local(at.hostId, at.path).read?.value;
+      if (!workspace) return;
+      const before = store.threadWork(threadId);
+      const after = before?.seq ?? null;
+      if (after === null && !holdsWork(workspace)) return;
+      const first = { after, events: yield* page(threadId, after) };
+      if (first.events.length < PAGE) return yield* readSome(threadId, first);
+      yield* longLogs.withPermit(readSome(threadId, first));
+      while (store.threadWork(threadId)?.behind && folderOf(threadId))
+        yield* longLogs.withPermit(readSome(threadId));
+    }),
   };
 }
 
+type FirstPage = {
+  after: number | null;
+  events: Awaited<ReturnType<BbPluginApi["sdk"]["threads"]["events"]["list"]>>;
+};
 export type OwnWork = ReturnType<typeof createOwnWork>;

@@ -11,6 +11,7 @@ import { instructionFiles } from "@bb-plugins/instructions";
 import { describeProblem, findBranch, type Placement } from "../core/change.ts";
 import { message, type HostCalls } from "./host-calls.ts";
 import { fenced, quote } from "./change-home.ts";
+import { workingCheckout } from "./local-read.ts";
 import { isNotFound } from "./placement.ts";
 import type { Store } from "./store.ts";
 
@@ -135,9 +136,10 @@ export function createPublish(deps: { bb: BbPluginApi; store: Store; track: Trac
     branchName: string,
     head: string,
   ): { refused: string } | { refused: null; placement: Placement } {
-    const where = store.placement(threadId);
-    if (where?.state !== "checkout") return { refused: "This thread has no checkout." };
-    const workspace = store.local(where.placement.hostId, where.placement.path).read?.value;
+    const at = workingCheckout(store, threadId);
+    if (!at.ok) return { refused: at.problem.detail };
+    const { placement } = at;
+    const workspace = store.local(placement.hostId, placement.path).read?.value;
     const branch = workspace ? findBranch(workspace, branchName) : null;
     if (!workspace || !branch)
       return { refused: `${branchName} is not in this checkout any more.` };
@@ -145,7 +147,7 @@ export function createPublish(deps: { bb: BbPluginApi; store: Store; track: Trac
       return { refused: "The branch changed since you looked. Review it and try again." };
     if (workspace.checkedOut !== branchName)
       return { refused: `${branchName} is no longer checked out here. Refresh and try again.` };
-    return { refused: null, placement: where.placement };
+    return { refused: null, placement };
   }
 
   async function spawn(threadId: string, placement: Placement, branch: string) {

@@ -8415,7 +8415,7 @@ describe("a thread whose checkout is on a leftover GitButler branch", () => {
     );
     expect(refused).toMatchObject([
       { ok: false, message: REASON },
-      { ok: false, message: "gitbutler/workspace is not in this checkout any more." },
+      { ok: false, message: "This checkout is on an old GitButler branch." },
       { ok: false, message: REASON },
       { status: "failed", problem: { kind: "moved" } },
     ]);

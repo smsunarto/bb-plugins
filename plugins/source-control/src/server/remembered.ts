@@ -181,6 +181,12 @@ export function createRemembered(deps: {
         ? rememberedStatus(change.key, change.branch, store.forge(change.key, change.host.hostId))
         : threadStatus(row);
     },
+    /** The remembered Change, when this is its pull request. */
+    linked(threadId: string, number: number) {
+      const change = last(threadId);
+      const read = change && store.forge(change.key, change.host.hostId).read;
+      return read?.value?.number === number ? change : null;
+    },
     /** Whether a list row should resolve the thread again. */
     due(threadId: string): boolean {
       const at = lookedAt.get(threadId);

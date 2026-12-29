@@ -4,7 +4,7 @@ One **Change** per branch: the checkout's state from the host that has it, and i
 
 - **Branches:** The thread follows the checked-out branch. Use a separate Git worktree for each concurrent task. Synthetic workspace heads are read-only.
 - **Local facet:** read on the thread's own checkout host with plain git.
-- **Shared checkouts:** a folder bb did not make for the thread shows on that thread only while its branch holds work from the thread's own event log: a commit, a file it edited that is still uncommitted, or a branch it made. An uncommitted file changed only through the shell shows once committed.
+- **Shared checkouts:** a folder bb did not make for the thread shows on that thread only while its branch holds work from the thread's own event log: a commit, a file it edited that is still uncommitted, or a branch it made, by a command that succeeded. A branch once matched stays the thread's. Without a match, commits, pushes and pull request writes from the thread are refused too. An uncommitted file changed only through the shell shows once committed.
 - **Forge facet:** read with `gh` on the bb server when it is signed in, otherwise on the checkout's host.
 - **Freshness:** a thread's Change is read while its tab is visible, and at the end of each of its turns. Each facet keeps its last good value and is labelled with when it was read and what is wrong now. The Review list stays fresh in the background; see [Background refresh](#background-refresh).
 - **Header icon:** the thread header button shows its git-branch icon on bb 0.51 and later; bb 0.50 draws its label only.
