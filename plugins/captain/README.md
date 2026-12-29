@@ -80,17 +80,20 @@ The banner on a Captain's thread is up to three lists, each a tab that exists on
 
 Every row reads in one order: its icon and title, its task, how it stands, its button, and in Needs you, last at the edge, an X that dismisses it. From 42rem of banner it is one line; narrower, the task and how it stands go under the title.
 
-In Needs you the button names the next step:
+In Needs you the button is white and names the next step:
 
-| Button     | On                                                                      | What it does        |
-| ---------- | ----------------------------------------------------------------------- | ------------------- |
-| **Ship**   | a change that is ready; the one filled button                           | ships it            |
-| **Review** | any other change, and a plan                                            | opens the row       |
-| **Answer** | a question or a suggestion                                              | opens the row       |
-| **Start**  | an access request or guided steps; **Resume** once a step is behind you | opens the row       |
-| **View**   | a blocker, or a problem with nothing to retry                           | opens the row       |
-| **Open**   | paused crew, or a problem in a thread                                   | goes to that thread |
-| **Retry**  | a problem that can be tried again                                       | tries it again      |
+| Button      | On                                                                      | What it does        |
+| ----------- | ----------------------------------------------------------------------- | ------------------- |
+| **Ship**    | a change                                                                | ships it            |
+| **Approve** | a plan                                                                  | approves it         |
+| **Review**  | a change with a new commit, or whose pull request is merged or closed   | opens the row       |
+| **Answer**  | a question or a suggestion                                              | opens the row       |
+| **Start**   | an access request or guided steps; **Resume** once a step is behind you | opens the row       |
+| **View**    | a blocker, or a problem with nothing to retry                           | opens the row       |
+| **Open**    | paused crew, or a problem in a thread                                   | goes to that thread |
+| **Retry**   | a problem that can be tried again                                       | tries it again      |
+
+An opened item has one white button too: the answer the Captain recommends, or on an access request its link.
 
 **While it loads** the banner draws nothing it has not read, and no shimmer.
 
@@ -119,11 +122,13 @@ With no crew thread it reads **In progress** or **In review**, as its status doe
 
 With several crew threads on a task, the row is about the one that waits for you, else one at work, one you stopped, or the last one told or to report.
 
-An answered row has no button: it waits for nothing. A press just after **Review** became **Ship**, because the change passed meanwhile, does nothing.
+An answered row has no button: it waits for nothing. An answer the server refuses comes back, with the reason under the list.
 
-A change ships from its row, without opening it, when its review passed, its checks passed on the reviewed commit, and nothing blocks its task. A draft pull request counts; so does a direct ship with no CI. Any other change says why in its row ("2 checks failed", "New commit") and has to be opened first, which its **Review** does; Ship there is still the user's own call. With two or more changes ready, **Ship N ready** ships them all.
+**Approve** and **Ship** answer from the row, as they do in the opened item. Press the row anywhere else to read it first.
 
-Both send `shipReady`, and the server reads each change again from GitHub before it records Ship. One that no longer passes stays open with the reason.
+- **A change is ready** when its review passed, its checks passed on the reviewed commit, and nothing blocks its task. A draft pull request counts; so does a direct ship with no CI. Its Ship sends `shipReady`: the server reads the change again from GitHub before it records Ship, and one that no longer passes stays open with the reason. Until the banner has read that itself, the row's Ship asks the server to check once more. With two or more changes ready, **Ship N ready** ships them all the same way.
+- **Any other change** says in its row why to look first ("2 checks failed", "Checks running", "Blocker"). Its Ship is the user's own call, so it is recorded as it is.
+- **Where Ship can lead nowhere** the row has **Review** instead: Ship covers the reviewed commit alone, so not a change with a new one, nor a pull request already merged or closed.
 
 **Read plan** opens a plan question's whole text in the side panel, in a Plan tab beside the thread.
 
@@ -159,7 +164,7 @@ Feedback:
 Split the store change out
 ```
 
-Approve and Hold arrive as the ordinary one-line answer. An older decision ask whose text starts `Approve the plan` or `Review the plan` still shows its detail as a plan, with its own options.
+Approve and Hold arrive as the ordinary one-line answer. An older decision ask whose text starts `Approve the plan` or `Review the plan` still shows its detail as a plan, with its own options, and its row has Approve when that is the first of them.
 
 When a crew thread waits in bb's plan mode, its row shows that plan inline (from the interaction's `subject.plan`) with **Review in thread**, which opens the thread's own plan form. The user answers there; Captain never answers it.
 
@@ -224,9 +229,15 @@ Every item in the banner has a **Dismiss** button, apart from its answers and qu
 - **A closed row in Needs you:** an X at the edge, always there and clear of the row's button. A row in a banner narrower than 32rem, as on a phone, has none: open it first.
 - **A closed row in Updates:** the word, at the end of the row. An update also leaves on its own.
 
-Nothing on a row appears or moves for Dismiss when the pointer comes, so a click or tap anywhere else on a closed row opens it. On a closed row, Space dismisses and Enter does not, so a row just reached by keyboard is not lost. An item whose answer is being sent has no Dismiss.
+Nothing on a row appears or moves for Dismiss when the pointer comes, so a click or tap anywhere else on a closed row opens it. On a closed row, Space dismisses, approves and ships, and Enter does none of these, so nothing happens to a row just reached by keyboard. An item whose answer is being sent has no Dismiss.
 
-In Needs you, two clicks are dropped because they were meant for another row: the second click of a double click, and one within half a second of the rows moving on their own. The same holds for Ship and the other buttons on a closed row. On an opened ship question it holds for Ship and Don’t ship, and in the Overview for Remind me later and Dismiss, when the live review adds or takes away a line above them. A key press always counts, and so does any click on an update's Dismiss.
+In Needs you, a click meant for something else is dropped on every button that answers or dismisses:
+
+- **The second click of a double click**, on a closed row's button, on Dismiss and on Ship N ready.
+- **One made within half a second of the button coming to where it is on the screen**, whatever moved it: another row, a line under the list, the message box, a row that opened, closed or grew, or the list itself coming up. The banner looks at where these buttons stand ten times a second and once more at each click, so this holds for causes nobody listed. Your own scroll of the list holds nothing back, except in the half second after you open a row or press a guided step, when the banner may scroll by itself. What the banner is first drawn with, or shows as you come back to it, takes a click at once, as do the answers of a row you just opened, and one step after another.
+- **One made within half a second of a change** in what the row says of the item, or of a refused answer.
+
+On an opened ship question the last also holds for Ship and Don’t ship, and in the Overview for Remind me later and Dismiss, when the live review adds or takes away a line above them. A key press always counts, and so does any click on an update's Dismiss.
 
 Where a plan's tab stays open after a Dismiss, it reads "Dismissed". A plan closed from another device reads "No longer waiting", since the tab cannot tell how.
 

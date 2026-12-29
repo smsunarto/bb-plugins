@@ -34,12 +34,6 @@ const reviewOf = (summary = A.makeShipSummary()) => ({
   unavailableReason: null,
   liveHead: "matched",
 });
-/** Holds the banner's clock still, and moves it on by hand. */
-function stopClock() {
-  let now = performance.now();
-  vi.spyOn(performance, "now").mockImplementation(() => now);
-  return (ms: number) => void (now += ms);
-}
 const note = A.makeNote({ text: "An answer", detail: "All of it." });
 
 type Server = { asks: QueueItem[]; notes: NoteItem[]; tasks: CaptainTaskItem[] };
@@ -295,48 +289,6 @@ describe("a question that arrives", () => {
     expect(list()).toBe("Updates1");
     expect(U.openKey()).toBe(note.key);
   });
-
-  test("does not take a press that was meant for the row that stood there", async () => {
-    const pass = stopClock();
-    const { to, of, slot } = render(
-      { asks: [ship(2), ship(3)] },
-      { shipReview: () => reviewOf(), shipReady: () => new Promise(() => {}) },
-    );
-    await waitFor(() => expect(U.btn(slot, "Ship BBP-2").disabled).toBe(false));
-    pass(5_000);
-    await to({ asks: [ship(1), ship(2), ship(3)] });
-    await waitFor(() => expect(U.btn(slot, "Ship BBP-1").disabled).toBe(false));
-    pass(300);
-    U.mouse(U.btn(slot, "Ship BBP-1"));
-    await U.settle();
-    expect(of("shipReady")).toEqual([]);
-    pass(700);
-    U.mouse(U.btn(slot, "Ship BBP-1"));
-    await waitFor(() => expect(of("shipReady")).toHaveLength(1));
-  });
-});
-
-test("Ship 2 that comes up under a finger takes a tap only half a second on", async () => {
-  const pass = stopClock();
-  const second = deferred<ReturnType<typeof reviewOf>>();
-  const { of, slot } = render(
-    { asks: [ship(1), ship(2)] },
-    {
-      shipReview: ({ askId }: { askId: string }) => (askId === "a1" ? reviewOf() : second.promise),
-    },
-  );
-  await waitFor(() => expect(U.btn(slot, "Ship BBP-1").disabled).toBe(false));
-  pass(5_000);
-  U.noBtns(slot, /^Ship 2/u);
-  second.resolve(reviewOf());
-  const both = await U.findBtn(slot, /^Ship 2/u);
-  pass(400);
-  U.mouse(both);
-  await U.settle();
-  expect(of("shipReady")).toEqual([]);
-  pass(200);
-  U.mouse(both);
-  await waitFor(() => expect(of("shipReady")).toHaveLength(1));
 });
 
 test.each([

@@ -44,13 +44,20 @@ export const HeldFill = (props: { held?: boolean | undefined; className?: string
 
 /** A press this soon after a control changed or moved was aimed at what stood there before. */
 export const SETTLE_MS = 500;
-/** Whether a press is meant for a control that goes by `value`. One from the keyboard always is. */
-export function useMeant(value: string): (press: { detail: number }) => boolean {
-  const seen = useRef({ value, at: Number.NEGATIVE_INFINITY });
+type Press = { detail: number; timeStamp: number };
+/**
+ * Whether a press was made too soon after `at`. It counts from when it was made, as a page that is
+ * busy gets to it later. One from the keyboard is never too soon.
+ */
+export const isEarly = ({ detail, timeStamp }: Press, at: number): boolean =>
+  detail > 0 && timeStamp - at < SETTLE_MS;
+/** Whether a press is meant for a control that goes by `value`. */
+export function useMeant(value: string): (press: Press) => boolean {
+  const seen = useRef({ value, at: -Infinity });
   useLayoutEffect(() => {
     if (seen.current.value !== value) seen.current = { value, at: performance.now() };
   }, [value]);
-  return ({ detail }) => detail === 0 || performance.now() - seen.current.at >= SETTLE_MS;
+  return (press) => !isEarly(press, seen.current.at);
 }
 
 type Failure = { code: string; message: string } | null;

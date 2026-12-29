@@ -1175,7 +1175,7 @@ export function createShipService(provider: ShipDataProvider) {
     };
   }
 
-  /** Refreshes ONLY live head-moved status and CI checks against the immutable snapshot. */
+  /** Refreshes ONLY the live head, the pull request's state and the CI checks of the immutable snapshot. */
   async function refreshFromSnapshot(
     cacheKey: string,
     snapshot: ShipSummary,
@@ -1189,6 +1189,8 @@ export function createShipService(provider: ShipDataProvider) {
       readLiveHead(provider, snapshot, signal),
       provider.readChecks(snapshot.repo, snapshot.head, signal).catch(() => null),
     ]);
+    if (snapshot.pr !== null && liveRead.prState !== undefined)
+      snapshot = { ...snapshot, pr: { ...snapshot.pr, state: liveRead.prState } };
     const headMoved = liveRead.status === "moved" ? liveRead.moved : snapshot.headMoved;
     const liveHead: ShipLiveHeadState = headMoved !== null ? "moved" : liveRead.status;
     if (checks === null) {
@@ -1325,10 +1327,11 @@ export function createShipService(provider: ShipDataProvider) {
   };
 }
 
-type LiveHeadRead =
+type LiveHeadRead = (
   | { status: "matched" }
   | { status: "moved"; moved: ShipHeadMoved }
-  | { status: "unknown" };
+  | { status: "unknown" }
+) & { prState?: ShipPullRequest["state"] | undefined };
 
 async function readLiveHead(
   provider: ShipDataProvider,
@@ -1341,14 +1344,18 @@ async function readLiveHead(
   const isBranch =
     !isPr && snapshot.crewBranch !== null && snapshot.crewBranch !== snapshot.targetBranch;
   if (!isPr && !isBranch) return { status: "unknown" };
+  const pr = isPr
+    ? await provider.readPullRequest(repo, snapshot.pr!.number, signal).catch(() => null)
+    : null;
+  const prState = pr?.state;
   const raw = isPr
-    ? (await provider.readPullRequest(repo, snapshot.pr!.number, signal).catch(() => null))?.headSha
+    ? pr?.headSha
     : await provider.readBranchHead(repo, snapshot.crewBranch!, signal).catch(() => null);
   const currentHead = raw?.trim().toLowerCase() ?? "";
-  if (currentHead === "") return { status: "unknown" };
+  if (currentHead === "") return { status: "unknown", prState };
   return currentHead === snapshot.head
-    ? { status: "matched" }
-    : { status: "moved", moved: { currentHead, source: isPr ? "pr" : "branch" } };
+    ? { status: "matched", prState }
+    : { status: "moved", moved: { currentHead, source: isPr ? "pr" : "branch" }, prState };
 }
 
 export function verifyNativeOwners(

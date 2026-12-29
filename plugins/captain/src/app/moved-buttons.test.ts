@@ -1,0 +1,871 @@
+/**
+ * A press on a button that has just come under the pointer, in Chromium: whatever moved it, the
+ * press was aimed at what stood there before, so nothing is answered. The page's clock stands still but
+ * for `pass`, so it makes no difference how fast the test talks to the browser.
+ */
+import type { Page } from "playwright-core";
+import { afterAll, beforeAll, expect, test } from "vitest";
+import {
+  bannerPages,
+  drawBanner,
+  pass,
+  until,
+  type BannerPages,
+  type Scene,
+} from "../../test/browser-page.ts";
+import { SETTLE_MS } from "./loading.tsx";
+
+declare global {
+  interface Window {
+    /** Ends a count of the frames and timers the page asks for. */
+    counted: () => { frames: number; timers: number };
+  }
+}
+
+let pages: BannerPages;
+beforeAll(async () => void (pages = await bannerPages()), 120_000);
+afterAll(async () => void (await pages?.close()));
+
+type Point = { x: number; y: number };
+
+const button = (page: Page, name: string) => page.locator(`button[aria-label="${name}"]`);
+/** Ship N ready: the one button that answers outside the rows. */
+const SHIP_READY = "[data-captain-answer]:not([data-captain-item] *)";
+const shipReady = (page: Page) => page.locator(SHIP_READY);
+const middleOf = async (target: ReturnType<typeof button>): Promise<Point> => {
+  const box = (await target.boundingBox())!;
+  return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+};
+/** What answers at a point: the name of the button there. */
+const under = (page: Page, at: Point) =>
+  page.evaluate(({ x, y }) => {
+    const there = document.elementFromPoint(x, y)?.closest("button");
+    return there?.ariaLabel ?? there?.textContent ?? "nothing";
+  }, at);
+const sent = (page: Page) => page.evaluate(() => window.captain.state().sent);
+const toggle = (page: Page, key: string) =>
+  page
+    .locator(`[data-captain-item="${key}"] [data-captain-toggle]`)
+    // A key's click, which leaves the pointer where it is.
+    .evaluate((row: HTMLElement) => row.click());
+const pick = (page: Page, name: string) =>
+  page
+    .locator("[role=tab]", { hasText: name })
+    .evaluate((tab) => void tab.dispatchEvent(new MouseEvent("mousedown", { bubbles: true })));
+/** Whether a row shows, or a button by its name. */
+const shows = (page: Page, selector: string, wanted = true) =>
+  until(
+    page,
+    ([each, there]) => {
+      const node = document.querySelector(each);
+      return (node !== null && node.getBoundingClientRect().width > 0) === there;
+    },
+    [selector, wanted] as const,
+    `${selector} ${wanted ? "shown" : "gone"}`,
+  );
+const named = (name: string) => `button[aria-label="${name}"]`;
+
+/** Draws the banner; `ready` is what shows once it has read all it needs. */
+async function draw(page: Page, scene: Scene, ready: string) {
+  await drawBanner(page, scene);
+  await shows(page, ready);
+}
+/** Draws it, and leaves it long enough for every press to count. */
+async function mount(page: Page, scene: Scene, ready: string) {
+  await draw(page, scene, named(ready));
+  await pass(page, 1000);
+}
+
+/** The windows each case runs in, at the same time: their widths, heights, and the banner's. */
+const WINDOWS = [
+  [1280, 900, 728],
+  [390, 844, 358],
+  [320, 844, 288],
+] as const;
+/** Runs one case in every window, each with a page of its own. */
+const everywhere =
+  (
+    run: (page: Page, at: string) => Promise<void>,
+    windows: readonly (readonly [number, number, number])[] = WINDOWS,
+  ) =>
+  async () => {
+    await Promise.all(
+      windows.map(async ([width, height, banner]) => {
+        const phone = width < 768;
+        const page = await pages.open(banner, {
+          viewport: { width, height },
+          hasTouch: phone,
+          isMobile: phone,
+        });
+        await run(page, `${width} px`);
+        await page.context().close();
+      }),
+    );
+  };
+
+/** One press counts, on a button that answers. */
+async function counts(page: Page, at: Point, what: string) {
+  const before = await sent(page);
+  expect(await under(page, at), what).toMatch(/^(?:Approve|Ship|Dismiss)/u);
+  await page.mouse.click(at.x, at.y);
+  await pass(page, 20);
+  expect((await sent(page)).length, what).toBe(before.length + 1);
+}
+/** A press at a point does nothing, and the same press half a second later answers. */
+async function dropped(page: Page, at: Point, what: string) {
+  const before = await sent(page);
+  expect(await under(page, at), `${what}, what is there`).toMatch(/^(?:Approve|Ship|Dismiss)/u);
+  await page.mouse.click(at.x, at.y);
+  await pass(page, SETTLE_MS);
+  expect(await sent(page), `${what}, on ${await under(page, at)}`).toEqual(before);
+  await counts(page, at, `${what}, later`);
+}
+
+/** What moves the rows, and `from`: the button the press is aimed at. */
+type Move = {
+  scene?: Scene;
+  from: string;
+  before?: (page: Page) => Promise<unknown>;
+  move: (page: Page) => Promise<unknown>;
+  /** The press is on `from` itself, where it went to: under the old place is no answer. */
+  follow?: boolean;
+  /** What the pointer is on after it, where that is one thing at every size. */
+  to?: RegExp;
+};
+const call =
+  (name: Exclude<keyof typeof window.captain, "mount" | "refuse" | "state">) => (page: Page) =>
+    page.evaluate((each) => window.captain[each](), name);
+const composer = (height: number) => (page: Page) =>
+  page.evaluate((px) => void (document.body.style.paddingBottom = `${px}px`), height);
+const PLANS = { plans: true };
+
+const MOVES: Record<string, Move> = {
+  "a question that comes last": { from: "Approve BBP-1", move: call("arriveLast") },
+  "a question that comes last, on changes": {
+    scene: {},
+    from: "Ship BBP-2",
+    move: call("arriveLast"),
+    to: /^Ship BBP-3$/u,
+  },
+  "the last question, as it goes": { from: "Approve BBP-2", move: call("leave") },
+  "a read that fails": { from: "Approve BBP-1", move: call("unread") },
+  "a read that works again": {
+    from: "Approve BBP-3",
+    before: async (page) => {
+      await page.evaluate(() => window.captain.unread());
+      await shows(page, "[data-captain-read-problem]");
+    },
+    move: call("unread"),
+  },
+  "a composer that grows": { from: "Approve BBP-1", move: composer(200) },
+  "a composer that shrinks": {
+    from: "Approve BBP-3",
+    before: composer(200),
+    move: composer(150),
+  },
+  "a row that opens": {
+    from: "Approve BBP-1",
+    move: (page) => toggle(page, "ask:a3"),
+    follow: true,
+  },
+  "a row that closes": {
+    from: "Approve BBP-1",
+    before: (page) => toggle(page, "ask:a3"),
+    move: (page) => toggle(page, "ask:a3"),
+    follow: true,
+  },
+};
+
+test.each(Object.entries(MOVES))(
+  "%s",
+  async (what, { scene = PLANS, from, before, move, to, follow }) => {
+    await everywhere(async (page, size) => {
+      await mount(page, scene, from);
+      await before?.(page);
+      await pass(page, 1000);
+      const at = await middleOf(button(page, from));
+      const bottom = await button(page, from).evaluate((el) => el.getBoundingClientRect().bottom);
+      await move(page);
+      await until(
+        page,
+        ([name, old]) =>
+          document.querySelector(`button[aria-label="${name}"]`)?.getBoundingClientRect().bottom !==
+          old,
+        [from, bottom] as const,
+        "the move",
+      );
+      if (to) expect(await under(page, at), size).toMatch(to);
+      await dropped(page, follow ? await middleOf(button(page, from)) : at, `${what}, ${size}`);
+    })();
+  },
+);
+
+/** What comes under the pointer by appearing, rather than by moving. */
+const COMES: [string, Scene, (page: Page) => Promise<unknown>, string][] = [
+  ["a change that comes first", { late: true }, call("arrive"), named("Ship BBP-1")],
+  ["Ship 2 ready, as a second change is", { late: true }, call("arrive"), SHIP_READY],
+  ["a row in the place of another", PLANS, call("replace"), named("Dismiss BBP-5")],
+];
+test.each(COMES)("%s", async (what, scene, come, target) => {
+  await everywhere(
+    async (page, size) => {
+      await mount(page, scene, scene.plans ? "Approve BBP-2" : "Ship BBP-2");
+      await come(page);
+      await shows(page, target);
+      await dropped(page, await middleOf(page.locator(target)), `${what}, ${size}`);
+    },
+    // A narrow row has no X.
+    target.includes("Dismiss") ? WINDOWS.slice(0, 1) : WINDOWS,
+  )();
+});
+
+test(
+  "the first question, in a banner that had nothing",
+  everywhere(async (page, size) => {
+    await draw(page, { ...PLANS, empty: true, few: true }, "[data-captain-empty]");
+    await pass(page, 5000);
+    await page.evaluate(() => window.captain.arrive());
+    await shows(page, "[data-captain-item]");
+    const answer = page.locator('[data-captain-answer]:has-text("Approve")').first();
+    await dropped(page, await middleOf(answer), size);
+  }),
+);
+
+test(
+  "Ship 2 ready, gone and back in its place",
+  everywhere(async (page, size) => {
+    await mount(page, {}, "Ship BBP-1");
+    const at = await middleOf(shipReady(page));
+    await page.evaluate(() => window.captain.fail());
+    await shows(page, SHIP_READY, false);
+    await page.evaluate(() => window.captain.fail());
+    await shows(page, SHIP_READY);
+    expect(await middleOf(shipReady(page)), size).toEqual(at);
+    await dropped(page, at, size);
+  }),
+);
+
+test(
+  "Dismiss, on rows that moved",
+  everywhere(
+    async (page) => {
+      await mount(page, PLANS, "Dismiss BBP-1");
+      const at = await middleOf(button(page, "Dismiss BBP-1"));
+      await page.evaluate(() => window.captain.arriveLast());
+      await shows(page, '[data-captain-item="ask:a5"]');
+      await dropped(page, at, "Dismiss");
+    },
+    WINDOWS.slice(0, 1),
+  ),
+);
+
+test(
+  "an answer that is refused, and its reason going again",
+  everywhere(async (page, size) => {
+    await mount(page, PLANS, "Approve BBP-2");
+    await page.evaluate(() => window.captain.refuse(true));
+    const at = await middleOf(button(page, "Approve BBP-2"));
+    await page.mouse.click(at.x, at.y);
+    await shows(page, "[role=alert]");
+    await page.evaluate(() => window.captain.refuse(false));
+    const moved = await middleOf(button(page, "Approve BBP-2"));
+    await page.mouse.click(moved.x, moved.y);
+    await pass(page, 20);
+    expect(await sent(page), size).toEqual(["resolveAsk"]);
+    // It goes by itself.
+    await pass(page, 9_000);
+    await shows(page, "[role=alert]");
+    const last = await middleOf(button(page, "Approve BBP-2"));
+    for (let step = 0; step < 200; step++) {
+      if ((await page.locator("[role=alert]").count()) === 0) break;
+      await pass(page, 10);
+    }
+    const now = await middleOf(button(page, "Approve BBP-2"));
+    expect(now.y, size).toBeGreaterThan(last.y);
+    await dropped(page, now, `the reason went, ${size}`);
+  }),
+);
+
+test(
+  "Needs you, come forward by itself, and Ship 3 ready, moved down",
+  everywhere(async (page, size) => {
+    await mount(page, { ready: true, tasks: 6 }, "Ship BBP-1");
+    await pick(page, "Running");
+    await shows(page, "[data-captain-item]", false);
+    await pass(page, 1000);
+    await page.evaluate(() => window.captain.finish());
+    await shows(page, named("Ship BBP-1"));
+    await dropped(page, await middleOf(button(page, "Ship BBP-1")), `a row that came, ${size}`);
+    await mount(page, { ready: true, few: true }, "Ship BBP-1");
+    const { y } = await middleOf(shipReady(page));
+    await composer(100)(page);
+    const now = await middleOf(shipReady(page));
+    expect(now.y, size).toBeGreaterThan(y);
+    await dropped(page, now, `Ship 3, ${size}`);
+  }),
+);
+
+test(
+  "More and Less on a phone",
+  everywhere(async (page, size) => {
+    for (const few of [true, false]) {
+      await mount(page, { ...PLANS, few }, "Approve BBP-1");
+      const { y } = await middleOf(button(page, "Approve BBP-1"));
+      await page.locator("[data-captain-fold]").evaluate((each: HTMLElement) => each.click());
+      await shows(page, '[data-captain-item="ask:a3"]', few);
+      const now = await middleOf(button(page, "Approve BBP-1"));
+      expect(now.y, size).not.toBe(y);
+      await dropped(page, now, `${few ? "More" : "Less"}, ${size}`);
+    }
+  }, WINDOWS.slice(1)),
+);
+
+test(
+  "a row that stood still, one the banner is drawn with, and a key at any time, answer at once",
+  everywhere(async (page, size) => {
+    await mount(page, PLANS, "Approve BBP-2");
+    await counts(page, await middleOf(button(page, "Approve BBP-2")), size);
+    await draw(page, { ...PLANS, few: true }, named("Approve BBP-2"));
+    await counts(page, await middleOf(button(page, "Approve BBP-2")), `drawn, ${size}`);
+    await mount(page, PLANS, "Approve BBP-3");
+    await button(page, "Approve BBP-3").focus();
+    await page.evaluate(() => window.captain.arriveLast());
+    await until(
+      page,
+      () => document.querySelector('[data-captain-item="ask:a5"]') !== null,
+      null,
+      "it",
+    );
+    await page.keyboard.press("Space");
+    await pass(page, 20);
+    expect(await sent(page), `a key, ${size}`).toEqual(["resolveAsk"]);
+  }),
+);
+
+/** Moves long past, after which the row stands still: the first press has to count. */
+const LONG_AGO: Record<string, (page: Page, width: number) => Promise<unknown>> = {
+  "a wider and taller window": (page, width) =>
+    page.setViewportSize({ width: width + 200, height: 1000 }),
+  "a narrower and lower one": (page, width) =>
+    page.setViewportSize({ width: Math.max(width - 200, 300), height: 700 }),
+  "a row that opened, closed, and then moved up": async (page) => {
+    await toggle(page, "ask:a2");
+    await composer(160)(page);
+    await pass(page, 1000);
+    await toggle(page, "ask:a2");
+    await pass(page, 1000);
+    await page.evaluate(() => window.captain.arriveLast());
+    await shows(page, '[data-captain-item="ask:a5"]');
+  },
+  "a list that scrolled": async (page, width) => {
+    await page.setViewportSize({ width, height: 340 });
+    await pass(page, 1000);
+    const top = await page.locator("[data-captain-body]").evaluate((body) => {
+      body.scrollTop = 34;
+      return body.scrollTop;
+    });
+    expect(top).toBeGreaterThan(0);
+  },
+};
+test.each(Object.entries(LONG_AGO))("the first press long after %s", async (what, move) => {
+  await everywhere(async (page, size) => {
+    await mount(page, { ...PLANS, steps: true }, "Approve BBP-2");
+    await move(page, page.viewportSize()!.width);
+    await pass(page, 700);
+    // The one that moved, or else another that is in view.
+    const there = await page.evaluate(
+      (order) => {
+        for (const n of order) {
+          const each = document.querySelector(`button[aria-label="Approve BBP-${n}"]`)!;
+          const { x, y, width, height } = each.getBoundingClientRect();
+          const middle = { x: x + width / 2, y: y + height / 2 };
+          if (each.contains(document.elementFromPoint(middle.x, middle.y))) return middle;
+        }
+        throw new Error("no Approve in view");
+      },
+      what.includes("scrolled") ? [3, 2, 1] : [2, 1, 3],
+    );
+    await counts(page, there, `${what}, ${size}`);
+  })();
+});
+
+const hide = (page: Page, hidden: boolean) =>
+  page.evaluate((value) => {
+    const visibilityState = value ? "hidden" : "visible";
+    Object.defineProperty(document, "hidden", { value, configurable: true });
+    Object.defineProperty(document, "visibilityState", {
+      value: visibilityState,
+      configurable: true,
+    });
+    document.dispatchEvent(new Event("visibilitychange"));
+  }, hidden);
+test(
+  "rows that changed while the page was hidden",
+  everywhere(async (page, size) => {
+    await mount(page, PLANS, "Approve BBP-2");
+    await hide(page, true);
+    await page.evaluate(() => window.captain.arriveLast());
+    await pass(page, 1000);
+    await hide(page, false);
+    await counts(page, await middleOf(button(page, "Approve BBP-2")), size);
+    await draw(page, { ...PLANS, empty: true, few: true }, "[data-captain-empty]");
+    await pass(page, 1000);
+    await hide(page, true);
+    await page.evaluate(() => window.captain.arrive());
+    await pass(page, 1000);
+    await hide(page, false);
+    const answer = page.locator('[data-captain-answer]:has-text("Approve")').first();
+    await counts(page, await middleOf(answer), `into an empty banner, ${size}`);
+  }),
+);
+
+/** Shows or hides all there is, as bb does with a pane it keeps. */
+const paneShows = (page: Page, shown: boolean) =>
+  page.evaluate((value) => {
+    document.body.style.display = value ? "" : "none";
+  }, shown);
+test(
+  "a pane that is shown again, or for the first time",
+  everywhere(async (page, size) => {
+    for (const shown of [0, 100]) {
+      await mount(page, PLANS, "Approve BBP-1");
+      await paneShows(page, false);
+      await pass(page, 1300);
+      await paneShows(page, true);
+      await pass(page, shown);
+      const what = `${shown} ms, ${size}`;
+      await counts(page, await middleOf(button(page, "Approve BBP-1")), `again, ${what}`);
+
+      await paneShows(page, false);
+      await drawBanner(page, { ...PLANS, few: true });
+      await pass(page, 50);
+      await paneShows(page, true);
+      await pass(page, shown);
+      await counts(page, await middleOf(button(page, "Approve BBP-1")), `first, ${what}`);
+    }
+  }),
+);
+
+test(
+  "rows that move just after their pane is shown again",
+  everywhere(async (page, size) => {
+    await mount(page, PLANS, "Approve BBP-1");
+    await paneShows(page, false);
+    await pass(page, 1300);
+    await paneShows(page, true);
+    await pass(page, 100);
+    const at = await middleOf(button(page, "Approve BBP-2"));
+    await page.evaluate(() => window.captain.leave());
+    await shows(page, '[data-captain-item="ask:a3"]', false);
+    await pass(page, 100);
+    expect(await under(page, at), size).toBe("Approve BBP-1");
+    await dropped(page, at, size);
+  }),
+);
+test(
+  "a press long after the first one in a pane shown again, which moved the rows",
+  everywhere(async (page, size) => {
+    await mount(page, PLANS, "Approve BBP-1");
+    await paneShows(page, false);
+    await pass(page, 150);
+    await paneShows(page, true);
+    const { y } = await middleOf(button(page, "Approve BBP-2"));
+    // A narrow row has no X, so there the last row goes just after an answer.
+    const wide = page.viewportSize()!.width >= 768;
+    const first = button(page, wide ? "Dismiss BBP-3" : "Approve BBP-1");
+    await counts(page, await middleOf(first), size);
+    if (!wide) await page.evaluate(() => window.captain.leave());
+    await pass(page, 750);
+    const now = await middleOf(button(page, "Approve BBP-2"));
+    expect(now.y, size).toBeGreaterThan(y);
+    await counts(page, now, `the second, ${size}`);
+  }),
+);
+
+test(
+  "Dismiss of an open row that grows, as when its review lands",
+  everywhere(async (page, size) => {
+    await mount(page, PLANS, "Approve BBP-1");
+    await toggle(page, "ask:a2");
+    await pass(page, 1000);
+    const dismiss = page.locator('[data-captain-item="ask:a2"] [data-captain-dismiss]');
+    const { y } = await middleOf(dismiss);
+    await page
+      .locator('[data-captain-item="ask:a2"] > :last-child')
+      .evaluate((body: HTMLElement) => void (body.style.paddingBottom = "59px"));
+    const now = await middleOf(dismiss);
+    expect(now.y, size).toBeLessThan(y);
+    await dropped(page, now, size);
+  }),
+);
+
+test(
+  "a button that moves within its row",
+  everywhere(async (page, size) => {
+    await mount(page, PLANS, "Approve BBP-2");
+    const { y } = await middleOf(button(page, "Approve BBP-2"));
+    await button(page, "Approve BBP-2").evaluate((each: HTMLElement) => {
+      each.style.position = "relative";
+      each.style.top = "4px";
+    });
+    const now = await middleOf(button(page, "Approve BBP-2"));
+    expect(now.y, size).toBe(y + 4);
+    await dropped(page, now, size);
+
+    // And in the middle of the user's scroll.
+    await mount(page, { plans: 12 }, "Approve BBP-2");
+    await button(page, "Approve BBP-4").evaluate((each: HTMLElement) => {
+      each.style.position = "relative";
+      each.style.top = "4px";
+      document.querySelector("[data-captain-body]")!.scrollTop = 60;
+    });
+    await dropped(page, await middleOf(button(page, "Approve BBP-4")), `scrolled, ${size}`);
+  }),
+);
+
+test(
+  "a press that a busy page handles late counts from when it was made",
+  everywhere(async (page, size) => {
+    for (const [made, answers] of [
+      [-50, 0],
+      [90, 0],
+      [390, 0],
+      [700, 1],
+    ] as const) {
+      await composer(150)(page);
+      await mount(page, PLANS, "Approve BBP-1");
+      const moved = await page.evaluate(() => performance.now());
+      await composer(200)(page);
+      await pass(page, 900);
+      await button(page, "Approve BBP-1").evaluate((target, at) => {
+        const click = new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 });
+        Object.defineProperty(click, "timeStamp", { value: at });
+        target.dispatchEvent(click);
+      }, moved + made);
+      await pass(page, 20);
+      expect(await sent(page), `${made} ms, ${size}`).toHaveLength(answers);
+    }
+  }),
+);
+
+test(
+  "the buttons are looked at only while there are some to press",
+  everywhere(async (page, size) => {
+    await mount(page, PLANS, "Approve BBP-1");
+    /** How often it asks for a timer in a second. It never asks for a frame. */
+    const looks = async () => {
+      await page.evaluate(() => {
+        const { requestAnimationFrame: ask, setTimeout: wait } = window;
+        const count = { frames: 0, timers: 0 };
+        window.requestAnimationFrame = (run) => (count.frames++, ask(run));
+        window.setTimeout = ((...of: Parameters<typeof wait>) => (
+          count.timers++,
+          wait(...of)
+        )) as typeof wait;
+        window.counted = () => {
+          Object.assign(window, { requestAnimationFrame: ask, setTimeout: wait });
+          return count;
+        };
+      });
+      await pass(page, 1000);
+      const { frames, timers } = await page.evaluate(() => window.counted());
+      expect(frames, size).toBe(0);
+      return timers;
+    };
+    expect(await looks(), size).toBeLessThanOrEqual(10);
+    await paneShows(page, false);
+    await pass(page, 300);
+    expect(await looks(), `a hidden pane, ${size}`).toBeLessThanOrEqual(10);
+    await paneShows(page, true);
+    await hide(page, true);
+    expect(await looks(), `hidden, ${size}`).toBe(0);
+    await hide(page, false);
+    for (const n of [1, 2, 3]) {
+      await pass(page, 1000);
+      await counts(page, await middleOf(button(page, `Approve BBP-${n}`)), `BBP-${n}, ${size}`);
+    }
+    await pass(page, 100);
+    expect(await looks(), `all sent, ${size}`).toBe(0);
+    await page.evaluate(() => window.captain.replace());
+    await shows(page, '[data-captain-item="ask:a5"]');
+    expect(await looks(), `one more, ${size}`).toBeLessThanOrEqual(10);
+    await mount(page, { ...PLANS, few: true }, "Approve BBP-1");
+    if (page.viewportSize()!.width < 768) {
+      for (const n of [1, 2])
+        await counts(page, await middleOf(button(page, `Approve BBP-${n}`)), `few ${n}, ${size}`);
+      await pass(page, 100);
+      expect(await looks(), `the rest folded, ${size}`).toBe(0);
+      await page.locator("[data-captain-fold]").evaluate((each: HTMLElement) => each.click());
+      await shows(page, named("Approve BBP-3"));
+      const last = await middleOf(button(page, "Approve BBP-3"));
+      await dropped(page, last, `the last one, ${size}`);
+    }
+    await page.evaluate(() => window.captain.close());
+    await pass(page, 100);
+    expect(await looks(), `gone, ${size}`).toBe(0);
+  }),
+);
+
+/** Shorter than a press is held back. */
+const SOON = 250;
+test(
+  "answers in a row the user just opened, and one step after another, count at once",
+  everywhere(async (page, size) => {
+    // Short enough that the list scrolls, so what grows moves what is under it.
+    await page.setViewportSize({ width: page.viewportSize()!.width, height: 560 });
+    let atOnce = 0;
+    /** Presses a button of a row at once, or half a second after the scroll it takes to see it. */
+    const answer = async (key: string, name: string) => {
+      const target = page
+        .locator(`[data-captain-item="${key}"] [data-captain-answer]:has-text("${name}")`)
+        .first();
+      if ((await under(page, await middleOf(target))) === name) atOnce++;
+      else {
+        // So soon after a press that leads on, a scroll may be the banner's own.
+        await target.evaluate((each) => {
+          const list = each.closest("[data-captain-body]")!;
+          list.scrollTop +=
+            each.getBoundingClientRect().top - list.getBoundingClientRect().top - 60;
+        });
+        await pass(page, 700);
+      }
+      const { x, y } = await middleOf(target);
+      expect(await under(page, { x, y }), size).toBe(name);
+      await page.mouse.click(x, y);
+      await pass(page, 20);
+    };
+    // At its start, as a second press at one place is dropped for a double tap.
+    const open = (key: string) =>
+      page
+        .locator(`[data-captain-item="${key}"] [data-captain-toggle]`)
+        .first()
+        .click({ position: { x: 8, y: 8 } });
+    for (const [key, name] of [
+      ["ask:a3", "Hold"],
+      ["ask:a1", "Approve"],
+    ] as const) {
+      await mount(page, { plans: true, steps: true }, "Approve BBP-1");
+      await open(key);
+      await pass(page, SOON);
+      await answer(key, name);
+      expect(await sent(page), `${key}, ${size}`).toEqual(["resolveAsk"]);
+    }
+    await mount(page, { plans: true, steps: true }, "Approve BBP-1");
+    await open("ask:a6");
+    for (const step of ["One", "Two", "Three", "Finish"]) {
+      await pass(page, SOON);
+      await answer("ask:a6", step);
+    }
+    expect(await sent(page), `steps, ${size}`).toEqual([
+      "moveSteps",
+      "moveSteps",
+      "moveSteps",
+      "finishSteps",
+    ]);
+    expect(atOnce, size).toBeGreaterThan(0);
+  }),
+);
+
+/** The user scrolls the list by a finger or the wheel, `down` or back, until it is at rest. */
+async function scroll(page: Page, down: boolean) {
+  const body = page.locator("[data-captain-body]");
+  const box = (await body.boundingBox())!;
+  const top = () => body.evaluate((each) => each.scrollTop);
+  const before = await top();
+  const middle = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  if (page.viewportSize()!.width < 768) {
+    const cdp = await page.context().newCDPSession(page);
+    const touch = (type: "touchStart" | "touchMove" | "touchEnd", y?: number) =>
+      cdp.send("Input.dispatchTouchEvent", {
+        type,
+        touchPoints: y === undefined ? [] : [{ x: middle.x, y }],
+      });
+    await touch("touchStart", middle.y);
+    for (let step = 1; step <= 6; step++) {
+      await touch("touchMove", middle.y + (down ? -15 : 15) * step);
+      await pass(page, 20);
+    }
+    await touch("touchEnd");
+    await cdp.detach();
+  } else {
+    await page.mouse.move(middle.x, middle.y);
+    await page.mouse.wheel(0, down ? 90 : -90);
+  }
+  // It slides by the browser's own clock.
+  let last = before;
+  for (let still = 0, tries = 0; still < 5; tries++) {
+    if (tries > 100) throw new Error(`The list did not scroll from ${before}`);
+    await Bun.sleep(30);
+    await pass(page, 20);
+    const now = await top();
+    still = now === last && now !== before ? still + 1 : 0;
+    last = now;
+  }
+  return last;
+}
+/** The first button in view that approves. */
+const inView = (page: Page) =>
+  page.evaluate(() => {
+    for (const each of document.querySelectorAll('button[aria-label^="Approve"]')) {
+      const { x, y, width, height } = each.getBoundingClientRect();
+      const at = { x: x + width / 2, y: y + height / 2 };
+      if (each.contains(document.elementFromPoint(at.x, at.y))) return at;
+    }
+    throw new Error("no Approve in view");
+  });
+
+test(
+  "the user's own scroll holds nothing back",
+  everywhere(async (page, size) => {
+    for (const after of [0, 100, 300]) {
+      await mount(page, { plans: 12 }, "Approve BBP-1");
+      const top = await scroll(page, true);
+      expect(top, size).toBeGreaterThan(20);
+      await pass(page, after);
+      const at = await inView(page);
+      await (page.viewportSize()!.width < 768
+        ? page.touchscreen.tap(at.x, at.y)
+        : page.mouse.click(at.x, at.y));
+      await pass(page, 20);
+      expect(await sent(page), `${after} ms, ${size}`).toEqual(["resolveAsk"]);
+    }
+  }),
+);
+
+test(
+  "a scroll that ends as the last rows go",
+  everywhere(async (page, size) => {
+    await mount(page, { plans: 12 }, "Approve BBP-1");
+    const top = () => page.locator("[data-captain-body]").evaluate((each) => each.scrollTop);
+    await page
+      .locator("[data-captain-body]")
+      .evaluate((each) => void (each.scrollTop = each.scrollHeight));
+    await pass(page, 1000);
+    const before = await top();
+    await page.evaluate(() => window.captain.leave());
+    await shows(page, '[data-captain-item="ask:a12"]', false);
+    expect(await top(), size).toBeLessThan(before);
+    await dropped(page, await inView(page), size);
+  }),
+);
+
+test(
+  "nor from the answers of an open row, which stick to the list's end for a part of the way",
+  everywhere(
+    async (page) => {
+      await mount(page, { plans: 12 }, "Approve BBP-2");
+      await toggle(page, "ask:a7");
+      await pass(page, 1000);
+      const approve = page.locator('[data-captain-item="ask:a7"] [data-captain-answer]').first();
+      const [top, start] = [(await middleOf(approve)).y, await scroll(page, false)];
+      await pass(page, 1000);
+      const stuck = (await middleOf(approve)).y;
+      const went = (await scroll(page, true)) - start;
+      await scroll(page, true);
+      const at = await middleOf(approve);
+      expect([stuck - top < 90, went > 0, at.y < stuck]).toEqual([true, true, true]);
+      await counts(page, at, "at once");
+    },
+    [[1280, 600, 728]],
+  ),
+);
+
+test(
+  "rows that the banner scrolls, as one opens and another as tall closes",
+  everywhere(
+    async (page) => {
+      const list = () =>
+        page
+          .locator("[data-captain-body]")
+          .evaluate(({ scrollTop, scrollHeight }) => ({ scrollTop, scrollHeight }));
+      await mount(page, { plans: 12 }, "Approve BBP-1");
+      await toggle(page, "ask:a10");
+      await pass(page, 1000);
+      await page.locator("[data-captain-body]").evaluate((each) => void (each.scrollTop = 0));
+      await pass(page, 1000);
+      const [before, { y }] = [await list(), await middleOf(button(page, "Approve BBP-8"))];
+      await toggle(page, "ask:a9");
+      await until(
+        page,
+        () => document.querySelector('[data-captain-item="ask:a9"]')!.hasAttribute("data-open"),
+        null,
+        "it opens",
+      );
+      const [after, at] = [await list(), await middleOf(button(page, "Approve BBP-8"))];
+      expect(after.scrollHeight).toBe(before.scrollHeight);
+      expect(after.scrollTop).toBeGreaterThan(0);
+      expect(at.y).toBeLessThan(y);
+      await dropped(page, at, "Approve BBP-8");
+    },
+    [[1280, 600, 728]],
+  ),
+);
+
+/** The user scrolls to the end, and before the next look as many rows come as go. */
+async function scrollAsRowsSwap(page: Page) {
+  await page.evaluate(() => {
+    const body = document.querySelector("[data-captain-body]")!;
+    body.scrollTop = body.scrollHeight;
+    window.captain.arrive();
+    window.captain.leave();
+  });
+  const came = () => document.querySelector('[data-captain-item="ask:a1"]') !== null;
+  await until(page, came, null, "the first");
+}
+test(
+  "rows that came and went in the middle of the user's scroll",
+  everywhere(
+    async (page) => {
+      await mount(page, { plans: 12, late: true }, "Approve BBP-2");
+      await scrollAsRowsSwap(page);
+      await dropped(page, await middleOf(button(page, "Approve BBP-7")), "a closed row");
+    },
+    WINDOWS.slice(0, 1),
+  ),
+);
+test(
+  "the same, where the answers of an open row stick to the list's end",
+  everywhere(
+    async (page) => {
+      await mount(page, { plans: 12, late: true }, "Approve BBP-2");
+      await toggle(page, "ask:a7");
+      await pass(page, 1000);
+      await scrollAsRowsSwap(page);
+      const approve = page.locator('[data-captain-item="ask:a7"] [data-captain-answer]').first();
+      await dropped(page, await middleOf(approve), "an open row");
+    },
+    [[1280, 600, 728]],
+  ),
+);
+
+test.each([1000, 150])(
+  "a second click on Cancel, where Hold comes back, %i ms on",
+  async (wait) => {
+    // In a split pane as narrow as this, Hold stands where Cancel did.
+    const page = await pages.open(380, { viewport: { width: 1024, height: 900 } });
+    const inRow = (word: string) =>
+      page.locator(`[data-captain-item="ask:a2"] button:has-text("${word}")`);
+    await mount(page, PLANS, "Approve BBP-1");
+    await toggle(page, "ask:a2");
+    await pass(page, wait);
+    const hold = (await inRow("Hold").boundingBox())!;
+    await inRow("Request changes").click();
+    await pass(page, wait);
+    const cancel = (await inRow("Cancel").boundingBox())!;
+    const at = {
+      x: (hold.x + cancel.x + cancel.width) / 2,
+      y: (cancel.y + hold.y + hold.height) / 2,
+    };
+    expect(await under(page, at)).toBe("Cancel");
+    await page.mouse.click(at.x, at.y);
+    await pass(page, 150);
+    expect(await under(page, at)).toBe("Hold");
+    await page.mouse.click(at.x, at.y);
+    await pass(page, SETTLE_MS);
+    expect(await sent(page)).toEqual([]);
+    await page.mouse.click(at.x, at.y);
+    await pass(page, 20);
+    expect(await sent(page)).toEqual(["resolveAsk"]);
+    await page.context().close();
+  },
+);

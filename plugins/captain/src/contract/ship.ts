@@ -420,10 +420,10 @@ export const shipReviewResultSchema = z
 export type ShipReviewResult = z.infer<typeof shipReviewResultSchema>;
 
 /**
- * Why a change cannot ship on one click, in the few words a row has; null when it can. The
- * banner offers Ship on a row, and Ship N ready, by this rule, and the server applies it again
- * to a fresh read before it records the answer. Ship on an opened question stays the user's own
- * call, whatever this says.
+ * Why a change needs a look before it ships, in the few words a row has; null when it does not.
+ * Ship N ready, and Ship on a row that says nothing, go by this rule, and the server applies it
+ * again to a fresh read before it records the answer. Where a row or an opened question says why,
+ * Ship is the user's own call.
  */
 export type ShipHold = { reason: string; failed: boolean };
 
@@ -439,6 +439,19 @@ export function shipHold(review: ShipReviewResult): ShipHold | null {
   return checksHold(summary, liveHead === "matched") ?? pullRequestHold(summary);
 }
 
+/**
+ * Whether Ship can lead nowhere: its answer covers the reviewed commit alone, which is no longer
+ * the change's newest, or whose pull request is already merged or closed.
+ */
+export const cannotShip = (
+  ship: Pick<ShipPreview, "headMoved" | "path" | "pr"> | null,
+  liveHead?: ShipLiveHeadState,
+): boolean =>
+  liveHead === "moved" || (ship !== null && (ship.headMoved !== null || isPullRequestOver(ship)));
+
+const isPullRequestOver = ({ path, pr }: Pick<ShipPreview, "path" | "pr">) =>
+  path !== "direct" && (pr?.state === "merged" || pr?.state === "closed");
+
 function checksHold(summary: ShipSummary, headMatched: boolean): ShipHold | null {
   const { status, failed } = summary.checks;
   if (status === "failed")
@@ -450,9 +463,9 @@ function checksHold(summary: ShipSummary, headMatched: boolean): ShipHold | null
   return status === "none" && summary.path !== "direct" ? holdFor("No checks yet") : null;
 }
 
-function pullRequestHold({ path, pr }: ShipSummary): ShipHold | null {
-  if (path === "direct") return null;
-  if (pr === null) return holdFor("No pull request");
+function pullRequestHold(summary: ShipSummary): ShipHold | null {
+  if (summary.path === "direct") return null;
+  if (summary.pr === null) return holdFor("No pull request");
   // A draft is no reason: most changes ship from one.
-  return pr.state === "merged" || pr.state === "closed" ? holdFor(`Already ${pr.state}`) : null;
+  return isPullRequestOver(summary) ? holdFor(`Already ${summary.pr.state}`) : null;
 }

@@ -199,7 +199,7 @@ describe("every item can be dismissed", () => {
   });
 });
 
-/** Each kind's closed row, and the word on its button. A crew's form and a problem keep theirs. */
+/** Each kind's closed row that its button opens, and the word on it. */
 const LABELS: [string, QueueItem, string][] = [
   ["a question", decision, "Answer"],
   ["an improvement", KINDS.improve, "Answer"],
@@ -215,13 +215,14 @@ const LABELS: [string, QueueItem, string][] = [
     }),
     "Resume",
   ],
-  ["a plan", KINDS.plan, "Review"],
-  // Nothing answers its review here, so why it is on hold is that it could not be read.
-  ["a change on hold", KINDS.ship, "Review"],
   ["a blocker", KINDS.blocker, "View"],
   ["a problem with nothing to press", { ...KINDS.health, action: null }, "View"],
 ];
+/** The rows whose button acts, and what it is named by. */
 const RUNS: [string, QueueItem, string][] = [
+  ["a plan", KINDS.plan, "Approve"],
+  // Nothing answers its review here: it could not be read, and the row says so.
+  ["a change on hold", KINDS.ship, "Ship"],
   ["a crew's approval", KINDS["blocked approval"], "Open"],
   ["a crew's secret", KINDS["blocked secret"], "Open"],
   ["a crew's password", KINDS["blocked sudo"], "Open"],
@@ -235,7 +236,7 @@ const buttonsOf = (item: QueueItem) => [
 const filled = (button: Element) => button.classList.contains("bg-(--foreground)");
 
 describe("every closed row ends in a labelled button, then Dismiss", () => {
-  /** The row, its own button and Dismiss, in that order, and no chevron or fill. */
+  /** The row, its own button and Dismiss, in that order, and no chevron. Of the three it alone is white. */
   async function closedRow(item: QueueItem, label: string) {
     const view = await render([item, TWIN]);
     await waitFor(() => expect(buttonsOf(item)[1]!.textContent).toBe(label));
@@ -244,7 +245,8 @@ describe("every closed row ends in a labelled button, then Dismiss", () => {
     expect([U.expanded(toggle!), U.expanded(button!)]).toEqual(["false", null]);
     expect(cross).toBe(U.dismissBtn(item.key));
     expect(U.row(item.key).querySelector('[data-icon^="Chevron"]')).toBeNull();
-    expect([button!.disabled, filled(button!)]).toEqual([false, false]);
+    expect(button!.disabled).toBe(false);
+    expect([toggle, button, cross].map((each) => filled(each!))).toEqual([false, true, false]);
     return { view, button: button! };
   }
 
@@ -266,7 +268,7 @@ describe("every closed row ends in a labelled button, then Dismiss", () => {
   test.each(RUNS)("%s, which acts from the row", async (_, item, label) => {
     const { button } = await closedRow(item, label);
     const title = U.row(item.key).querySelector("[data-captain-title]")!.textContent!;
-    expect(button.getAttribute("aria-label")).toContain(title);
+    expect(button.getAttribute("aria-label")).toContain(item.kind === "ask" ? item.task : title);
     expect(button.hasAttribute("data-captain-opens")).toBe(false);
   });
 
@@ -284,7 +286,7 @@ describe("every closed row ends in a labelled button, then Dismiss", () => {
     expect(view.inputsOf("dismiss")).toEqual([]);
   });
 
-  test("a change: no button while its review loads, then Ship, the one filled button", async () => {
+  test("a change: no button while its review loads, then Ship", async () => {
     const reply = A.deferred<unknown>();
     const view = await render([KINDS.ship, TWIN], { rpc: { shipReview: () => reply.promise } });
     const button = () => buttonsOf(KINDS.ship)[1]!;
@@ -292,8 +294,39 @@ describe("every closed row ends in a labelled button, then Dismiss", () => {
     expect(buttonsOf(KINDS.ship)).toHaveLength(2);
     await act(async () => reply.resolve(await passed["shipReview"]!()));
     await waitFor(() => expect(button().textContent).toBe("Ship"));
-    expect(filled(button())).toBe(true);
-    expect([...view.card.querySelectorAll("li button")].filter(filled)).toEqual([button()]);
+    expect([...view.card.querySelectorAll("li button")].filter(filled)).toEqual([
+      button(),
+      buttonsOf(TWIN)[1]!,
+    ]);
+  });
+
+  const link = { url: "https://example.com/spec", label: "Read the spec", bbBrowser: false };
+  test.each<[string, QueueItem, string]>([
+    ["a question", KINDS.decision, "Redis"],
+    ["an improvement", KINDS.improve, "Redis"],
+    ["a plan", KINDS.plan, "Approve"],
+    ["a change", KINDS.ship, "Ship"],
+    ["a question with a link", { ...(decision as AskItem), link }, "Redis"],
+    ["a plan with a link", { ...(KINDS.plan as AskItem), link }, "Approve"],
+    ["a change with a link", { ...(KINDS.ship as AskItem), link }, "Ship"],
+    ["a sign-in, whose link is the step to take", KINDS.access, "Sign in to Linear"],
+    [
+      "an improvement with only a link",
+      { ...(KINDS.improve as AskItem), options: [], link },
+      "Read the spec",
+    ],
+    ["a crew's secret", KINDS["blocked secret"], "Go to secret form"],
+    ["a crew's plan", KINDS["blocked plan"], "Review in thread"],
+  ])("opened, %s has one white button: %s", async (_, item, label) => {
+    const view = await render([item], { rpc: passed });
+    if (U.openKey() !== item.key) {
+      await waitFor(() => expect(buttonsOf(item)).toHaveLength(3));
+      openItem(item.key);
+    }
+    await waitFor(() => {
+      const white = [...view.card.querySelectorAll("button")].filter(filled);
+      expect(white.map((each) => each.textContent!.startsWith(label))).toEqual([true]);
+    });
   });
 });
 
@@ -328,8 +361,6 @@ describe("a Dismiss nobody meant", () => {
       U.mouse(U.dismissBtn(first!));
       await waitFor(() => expect(rows()).toHaveLength(2));
       U.mouse(U.dismissBtn(second!), 2);
-      // A press the browser does not count as a double click lands on a row that just moved up.
-      U.mouse(U.dismissBtn(second!));
       // Long after, a second click is still one the row under it did not ask for.
       await U.settle(SETTLED);
       U.mouse(U.dismissBtn(second!), 2);
@@ -365,29 +396,6 @@ describe("a Dismiss nobody meant", () => {
     expect(view.inputsOf("dismiss")).toHaveLength(1);
   });
 
-  test("a question that takes the place of another, its key only longer, takes no click", async () => {
-    const [one, ten] = ["a1", "a10"].map((id) => ask({ id, key: `ask:${id}`, text: id, task: id }));
-    const view = await render([one!]);
-    await waitFor(() => expect(U.openKey()).toBe(one!.key));
-    view.server.splice(0, 1, ten!);
-    await act(() => view.slot.experimental_invalidateRpc(null));
-    await waitFor(() => expect(U.openKey()).toBe(ten!.key));
-    U.mouse(U.dismissBtn(ten!.key));
-    await U.settle();
-    expect(view.inputsOf("dismiss")).toEqual([]);
-  });
-
-  test("a list that comes forward on its own takes no click meant for the one it replaced", async () => {
-    const view = await render([KINDS["update: an answer"]], { rpc: passed });
-    U.dismissBtn("note:n5");
-    view.server.push(decision, TWIN);
-    await act(() => view.slot.experimental_invalidateRpc(null));
-    await waitFor(() => expect(rows()).toEqual([decision.key, TWIN.key]));
-    U.mouse(U.dismissBtn(decision.key));
-    await U.settle();
-    expect(view.inputsOf("dismiss")).toEqual([]);
-  });
-
   test("an item whose answer is being sent has no Dismiss", async () => {
     const never = () => new Promise<never>(() => {});
     const stepsDone = {
@@ -421,28 +429,13 @@ describe("a Dismiss nobody meant", () => {
 
 /** Every click here is one the user meant, so each counts at once. */
 describe("a click right after another", () => {
-  test("Dismiss, after opening or closing a row", async () => {
+  test("Dismiss, after opening its row", async () => {
     const view = await render([decision, LOGS, TWIN]);
     const toggle = (key: string) =>
       U.mouse(U.row(key).querySelector<HTMLElement>("[data-captain-toggle]")!);
     toggle(LOGS.key);
     U.mouse(U.dismissBtn(LOGS.key));
     await sent(view, [{ captainId: CAPTAIN, key: LOGS.key }]);
-    await U.settle(SETTLED);
-    toggle(TWIN.key);
-    toggle(TWIN.key);
-    expect(U.openKey()).toBeNull();
-    U.mouse(U.dismissBtn(decision.key));
-    await waitFor(() => expect(rows()).toEqual([TWIN.key]));
-  });
-
-  test("Dismiss, after choosing a list", async () => {
-    const view = await render([decision, TWIN, KINDS["update: an answer"]]);
-    U.pickTab(view.slot, /^Updates/u);
-    expect(rows()).toEqual(["note:n5"]);
-    U.pickTab(view.slot, /^Needs you/u);
-    U.mouse(U.dismissBtn(decision.key));
-    await sent(view, [A1]);
   });
 
   test("Ship and Open, after opening another row", async () => {

@@ -167,7 +167,12 @@ function StepButton(
 ) {
   const { primary, icon, className, children, ...rest } = p;
   return (
-    <CompactButton size="sm" className={cn(BUTTON, primary && PRIMARY, className)} {...rest}>
+    <CompactButton
+      size="sm"
+      data-captain-answer=""
+      className={cn(BUTTON, primary && PRIMARY, className)}
+      {...rest}
+    >
       {icon ? (
         <Icon name={icon} aria-hidden data-icon="inline-start" className="size-3.5!" />
       ) : null}
