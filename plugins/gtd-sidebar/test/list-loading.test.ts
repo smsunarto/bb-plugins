@@ -1067,38 +1067,98 @@ describe("New Captain's projects", () => {
     );
   });
 
-  it("say when they could not be read, and shimmer from Retry until bb answers", async () => {
+  // Traced on bb 0.52.0: what the new reader and the list say after Retry, and
+  // what the form shows. With a copy of the list in the browser, bb gives it to
+  // the reader at once and to the list some milliseconds later.
+  type Step = [wait: number, reader: string, list: string, shows: "shimmer" | "projects" | "error"];
+  const traces: [string, Step[]][] = [
+    [
+      "a read that answers",
+      [
+        [0, "loading", "error", "shimmer"],
+        [7, "loading", "loading", "shimmer"],
+        [51, "ready", "ready", "projects"],
+      ],
+    ],
+    [
+      "a read that takes 2 seconds",
+      [
+        [0, "loading", "error", "shimmer"],
+        [5, "loading", "loading", "shimmer"],
+        [2_000, "loading", "loading", "shimmer"],
+        [26, "ready", "ready", "projects"],
+      ],
+    ],
+    [
+      "a read that fails at once",
+      [
+        [0, "loading", "error", "shimmer"],
+        [7, "loading", "loading", "shimmer"],
+        [51, "error", "error", "error"],
+      ],
+    ],
+    [
+      "a read that hangs",
+      [
+        [0, "loading", "error", "shimmer"],
+        [7, "loading", "loading", "shimmer"],
+        [READ_DEADLINE_MS - 100, "loading", "loading", "shimmer"],
+        [100, "loading", "loading", "error"],
+      ],
+    ],
+    [
+      "bb's copy, whether the read answers, takes 2 seconds or hangs",
+      [
+        [0, "ready", "error", "shimmer"],
+        [9, "ready", "ready", "projects"],
+        [READ_DEADLINE_MS, "ready", "ready", "projects"],
+      ],
+    ],
+    [
+      "bb's copy and a read that fails",
+      [
+        [0, "ready", "error", "shimmer"],
+        [9, "ready", "ready", "projects"],
+        [250, "error", "error", "error"],
+      ],
+    ],
+  ];
+  it.each(traces)("shimmer from Retry until there are projects: %s", async (_name, steps) => {
     const { runtime } = sdkRuntime();
     const original = runtime.experimental_useSidebarThreads;
     const asked: unknown[] = [];
-    // bb reads again when a reader mounts on the failed read.
+    let reader = steps[0]![1];
     runtime.experimental_useSidebarThreads = (options: unknown) => {
       asked.push(options);
-      return { status: answer };
+      return { status: reader };
     };
-    let answer = "loading";
+    jest.useFakeTimers();
     try {
       const { update } = await render("error");
-      assert.ok(screen.getByText("Couldn’t load projects."));
+      const shows = () =>
+        shimmers(screen.getByRole("dialog")) === 2
+          ? "shimmer"
+          : screen.queryByRole("checkbox", { name: "One" })
+            ? "projects"
+            : screen.queryByText("Couldn’t load projects.") && "error";
+      assert.equal(shows(), "error");
       assert.ok(screen.queryByText(/No bb projects/) === null);
       assert.equal(asked.length, 0);
-      const retry = () => fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-      retry();
-      await act(async () => {});
-      assert.equal(shimmers(screen.getByRole("dialog")), 2);
-      assert.ok(screen.queryByText(/Couldn’t load/) === null);
+      fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+      const seen: unknown[] = [];
+      for (const [wait, status, list] of steps) {
+        await advance(wait);
+        reader = status;
+        update(list, list === "ready" ? [{ id: "one", name: "One" }] : []);
+        await advance(0);
+        seen.push(shows());
+      }
+      assert.deepEqual(
+        seen,
+        steps.map(([, , , shown]) => shown),
+      );
       // The list's own read, archive and all.
       assert.deepEqual(asked[0], { experimental_lifecycles: ["active", "archived"] });
-      answer = "error";
-      update("error", []);
-      await waitFor(() => assert.ok(screen.getByText("Couldn’t load projects.")));
-      answer = "loading";
-      retry();
-      await act(async () => {});
-      assert.equal(shimmers(screen.getByRole("dialog")), 2);
-      answer = "ready";
-      update("ready", [{ id: "one", name: "One" }]);
-      await waitFor(() => assert.ok(screen.getByRole("checkbox", { name: "One" })));
     } finally {
       runtime.experimental_useSidebarThreads = original;
     }
@@ -1120,10 +1180,12 @@ describe("New Captain's projects", () => {
     };
     jest.useFakeTimers();
     try {
-      await render("error");
+      const { update } = await render("error");
       const retry = () => fireEvent.click(screen.getByRole("button", { name: "Retry" }));
       const mounted = () => readers.map((reader) => reader.mounted);
       retry();
+      await advance(7);
+      update("loading", []);
       await advance(READ_DEADLINE_MS + 100);
       assert.ok(screen.getByText("Couldn’t load projects."));
       assert.deepEqual(mounted(), [false]);
@@ -1133,6 +1195,7 @@ describe("New Captain's projects", () => {
       await act(async () => readers[0]!.answer("error"));
       await advance(100);
       assert.equal(shimmers(screen.getByRole("dialog")), 2);
+      update("error", []);
       await act(async () => readers[1]!.answer("error"));
       await advance(0);
       assert.ok(screen.getByText("Couldn’t load projects."));

@@ -175,7 +175,7 @@ export function NewCaptainForm({
         <FieldLegend id={reposId} variant="label" className="mb-1.5">
           Repos
         </FieldLegend>
-        {read.retrying ? <ProjectsReader onEnd={endRetry} /> : null}
+        {read.retrying ? <ProjectsReader shown={reposStatus} onEnd={endRetry} /> : null}
         {read.state === "loading" || read.retrying ? (
           <div className="flex flex-col rounded-md border">
             <MenuShimmer inset="h-9 border-t px-3 first:border-t-0" />
@@ -233,11 +233,21 @@ export function NewCaptainForm({
   );
 }
 
-/** bb reads its thread list again when a reader mounts on the failed read, so each Retry mounts one. */
-function ProjectsReader({ onEnd }: { onEnd: () => void }) {
+/**
+ * bb reads its thread list again when a reader mounts on the failed read, so
+ * each Retry mounts one. When bb kept a copy of the list, this reader has it at
+ * once and the list a moment later, so the Retry ends when the two agree.
+ */
+function ProjectsReader({
+  shown,
+  onEnd,
+}: {
+  shown: PluginSidebarThreadsState["status"];
+  onEnd: () => void;
+}) {
   const { status } = useSidebarThreads({ experimental_lifecycles: SIDEBAR_LIFECYCLES });
   useEffect(() => {
-    if (status !== "loading") onEnd();
+    if (status !== "loading" && status === shown) onEnd();
   });
   return null;
 }
