@@ -31,6 +31,7 @@ const connectionSchema = z.looseObject({
     .looseObject({ command: z.string(), args: z.array(z.string()) })
     .nullable()
     .optional(),
+  launch: z.looseObject({ approved: z.boolean() }).nullable().optional(),
   enabled: z.boolean(),
   homeProjectId: z.string().nullable(),
   signIn: z.looseObject({ needsMoreAccess: z.boolean() }).nullable(),
@@ -121,6 +122,7 @@ const toServer = (connection: Connection): McpServer => ({
   ...(connection.command
     ? { address: null, command: displayCommand(connection.command) }
     : { address: displayAddress(connection.url) }),
+  ...(connection.launch?.approved === false ? { needsApproval: true } : {}),
   enabled: connection.enabled,
   signedIn: connection.signIn !== null,
   needsMoreAccess: connection.signIn?.needsMoreAccess ?? false,

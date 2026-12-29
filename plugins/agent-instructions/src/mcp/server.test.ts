@@ -322,6 +322,7 @@ test("a connection that runs a command shows it, and says when it waits for appr
               cwd: null,
               env: [],
             },
+            launch: { approved: false },
           },
         ],
       },
@@ -334,6 +335,7 @@ test("a connection that runs a command shows it, and says when it waits for appr
     [URL_DOCS, undefined],
     [null, "/usr/bin/uvx …"],
   ]);
+  expect(servers.map(({ needsApproval }) => needsApproval)).toEqual([undefined, undefined, true]);
   expect(await mcp.mcpHealth({ connection: "local" })).toEqual({
     state: "approval",
     message: "Approve it.",

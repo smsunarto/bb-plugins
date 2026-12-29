@@ -120,7 +120,12 @@ export function useMcp(): McpState {
       new Map(
         results.flatMap(({ data, isError }, index) => {
           const server = list.filter(({ enabled }) => enabled)[index];
-          const known = data ?? (isError ? null : undefined);
+          const read = data ?? (isError ? null : undefined);
+          // An approval taken back outdates a check from when the command could still run.
+          const known =
+            server?.needsApproval === true && read?.state !== "approval"
+              ? ({ state: "approval", message: null } as const)
+              : read;
           return known === undefined || server === undefined ? [] : [[server.id, known] as const];
         }),
       ),

@@ -256,6 +256,23 @@ test("a command that waits for approval shows what it runs and where to approve 
   await back.slot.findByText("Answers");
 });
 
+test("an approval taken back shows, whatever the last check of the command found", async () => {
+  const { slot, state } = await open("mcp/con_blender", {
+    servers: [COMMAND],
+    health: { state: "ok", message: null },
+  });
+  await slot.findByText("Answers");
+  // The check is still the remembered one; only bb's list of connections knows.
+  state.servers = [{ ...COMMAND, needsApproval: true }];
+  await slot.emitRealtime("mcpChanged", null);
+  await slot.findByText("Needs approval");
+  expect(slot.container.textContent).not.toContain("Answers");
+  await slot.findByText("bb runs this command only after you approve it.");
+  state.servers = [COMMAND];
+  await slot.emitRealtime("mcpChanged", null);
+  await slot.findByText("Answers");
+});
+
 test("Needs attention names a command that waits for approval", async () => {
   const { slot, asked } = await open("attention", {
     servers: [COMMAND],

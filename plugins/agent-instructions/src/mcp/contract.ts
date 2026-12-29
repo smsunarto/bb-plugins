@@ -15,6 +15,8 @@ export const mcpServerSchema = z.object({
   address: z.string().nullable(),
   /** The program it runs, without its arguments. Absent for a server with an address. */
   command: z.string().optional(),
+  /** Its command waits for a person's approval, also when the last check still found it running. */
+  needsApproval: z.boolean().optional(),
   enabled: z.boolean(),
   signedIn: z.boolean(),
   needsMoreAccess: z.boolean(),
