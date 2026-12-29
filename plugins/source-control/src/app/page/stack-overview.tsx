@@ -376,7 +376,7 @@ function StackCard({
         <>
           {" · "}
           {loading ? (
-            <Skeleton className="inline-block h-3 w-8 align-middle" />
+            <Skeleton className="inline-block h-3 w-4.5 align-middle" />
           ) : (
             `${totals.reviewed}/${branches.length}`
           )}{" "}

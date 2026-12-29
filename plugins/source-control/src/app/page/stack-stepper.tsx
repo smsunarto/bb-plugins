@@ -165,7 +165,7 @@ function StepButton({
 /** How many branches are reviewed. Null while a branch is not read: half a stack's count is not the stack's. */
 function ReviewedBadge(props: { reviewed: number | null; of: number; loading: boolean }) {
   if (props.reviewed === null)
-    return props.loading ? <Skeleton className="hidden h-4 w-7 @sm:block" /> : null;
+    return props.loading ? <Skeleton className="hidden h-4 w-8 @sm:block" /> : null;
   return props.reviewed > 0 ? (
     <Badge variant="count" className="hidden @sm:inline-flex">
       {props.reviewed}/{props.of}

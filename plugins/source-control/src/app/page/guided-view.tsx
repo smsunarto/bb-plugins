@@ -811,7 +811,7 @@ export const ViewedProgress = memo(function ViewedProgress({
     () => (files && hasFolded ? groupByCategory(files) : []),
     [files, hasFolded],
   );
-  if (loading) return <Skeleton className={cx("h-3 shrink-0", compact ? "w-10" : "w-24")} />;
+  if (loading) return <Skeleton className={cx("h-3 shrink-0", compact ? "w-10" : "w-37")} />;
   if (!totalCount || !view) return null;
   const viewedTotal = viewedSet.size;
   const numerator = hasFolded ? countViewed(reviewable, viewedSet) : viewedTotal;
@@ -1165,7 +1165,11 @@ export function GuidedView({
                 hasOrder && !phone && "pointer-coarse:ps-11",
               )}
             >
-              {resolved.summary ? <SummaryCard summary={resolved.summary} /> : null}
+              {resolved.summary ? (
+                <SummaryCard summary={resolved.summary} />
+              ) : settled ? null : (
+                <Skeleton className="h-[90px] max-w-3xl rounded-lg" />
+              )}
               <div ref={rest} className="flex min-w-0 flex-col gap-3">
                 {settled || !description ? description : <DescriptionSkeleton />}
                 {/* A change with no files has nothing to guide: its empty state stands alone. */}
