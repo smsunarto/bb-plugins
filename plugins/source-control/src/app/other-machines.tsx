@@ -40,7 +40,7 @@ import {
   RETRY_ROW_CLASS,
   RetryButton,
 } from "./ui.tsx";
-import { useNow } from "./page/hooks.ts";
+import { useKeyedFailure, useNow } from "./page/hooks.ts";
 import { useActive } from "./surface-active.ts";
 import { EmptyState } from "@bb-plugins/ui/empty-state";
 import { Item, ItemActions, ItemContent, ItemFooter, ItemMedia } from "@bb-plugins/ui/item";
@@ -226,7 +226,6 @@ function HostBody({
   repo,
   changeKey,
   openReview,
-  retrying,
   onRetryRead,
 }: {
   host: Host;
@@ -239,7 +238,6 @@ function HostBody({
   repo: string;
   changeKey: ChangeKey | null;
   openReview: OpenReview;
-  retrying: boolean;
   onRetryRead: () => void;
 }) {
   // Why a checkout there can't be read is on the machine's own line.
@@ -265,14 +263,19 @@ function HostBody({
       </ul>
     );
   }
-  if (source && !source.read && (source.problem || source.checkouts.length > 0)) return null;
+  if (
+    source &&
+    !source.read &&
+    (source.problem || (source.checkouts.length > 0 && unread !== "reading"))
+  )
+    return null;
   if (readError) {
     return (
       <div className={cx("flex min-w-0 items-center gap-2 px-3 pb-2", RETRY_ROW_CLASS)}>
         <p className="m-0 min-w-0 flex-1 text-xs leading-4 text-muted-foreground">
           Couldn't read {host.name}. {readError}
         </p>
-        <RetryButton pending={retrying} onClick={onRetryRead} name={`Retry ${host.name}`} />
+        <RetryButton pending={false} onClick={onRetryRead} name={`Retry ${host.name}`} />
       </div>
     );
   }
@@ -352,6 +355,10 @@ function HostSection({
   // With none of the repository's checkouts known there, one bb can't read may be it.
   const concerned = checkouts.length > 0 ? checkouts : unread;
   const problem = hostProblem(source, concerned);
+  // Each says it was read or why not on its own: one that failed does not answer for the others.
+  const reading =
+    !source?.problem &&
+    unread.some((each) => !source?.checkouts.some(({ path }) => path === each.path));
   const hasRetry = Boolean(problem || (readError && !source));
   return (
     <section
@@ -388,11 +395,10 @@ function HostSection({
         readError={readError}
         rows={rows}
         checkouts={checkouts}
-        unread={unread.length === 0 ? null : problem ? "failed" : "reading"}
+        unread={unread.length === 0 ? null : reading ? "reading" : "failed"}
         repo={repo}
         changeKey={changeKey}
         openReview={openReview}
-        retrying={retrying}
         onRetryRead={onRetryRead}
       />
     </section>
@@ -431,6 +437,7 @@ function Hosts({
     keys,
     enabled: active && keys.length > 0,
   });
+  const readError = useKeyedFailure(reads, active ? keys.join() : null);
   // Retry reads the host's troubled checkouts now, back-off or not, then its rows again.
   const retryHost = useRpcMutation({ contract: sourceControlContract, method: "retryHost" });
   const retrying = useMemo(
@@ -468,7 +475,6 @@ function Hosts({
         message="bb knows no checkout on another machine."
       />
     );
-  const readError = reads.error?.message ?? null;
   return (
     <div className="flex min-w-0 flex-col">
       {hosts.map((host) => (
@@ -480,7 +486,7 @@ function Hosts({
           repo={repo}
           changeKey={changeKey}
           openReview={openReview}
-          retrying={retrying.has(host.hostId) || (readError !== null && reads.isFetching)}
+          retrying={retrying.has(host.hostId)}
           retry={retry}
           onRetryRead={() => void reads.refetch()}
           now={now}

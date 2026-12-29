@@ -100,7 +100,6 @@ type Read =
 function useLanded(target: LandedListed, threadId: string, active: boolean) {
   const rpc = useRpc<typeof sourceControlContract>();
   const [read, setRead] = useState<Read>({ state: "loading" });
-  const [retrying, setRetrying] = useState(false);
   // A hand-written card names no account: the server reads it as the thread's own host can.
   const input = JSON.stringify(target.account === null ? { ...target, threadId } : target);
   const [attempt, setAttempt] = useState(0);
@@ -116,7 +115,6 @@ function useLanded(target: LandedListed, threadId: string, active: boolean) {
     let live = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const load = async () => {
-      setRetrying(true);
       try {
         const answer = await rpc.call(
           "landedCard",
@@ -144,8 +142,6 @@ function useLanded(target: LandedListed, threadId: string, active: boolean) {
                   message: error instanceof Error ? error.message : String(error),
                 },
           );
-      } finally {
-        if (live) setRetrying(false);
       }
     };
     void load();
@@ -155,17 +151,18 @@ function useLanded(target: LandedListed, threadId: string, active: boolean) {
     };
   }, [rpc, request, active]);
   const retry = useCallback(() => {
+    setRead((before) => (before.state === "ready" ? before : { state: "loading" }));
     settledRef.current = { input, settled: false };
     setAttempt((n) => n + 1);
   }, [input]);
-  return { read, retrying, retry };
+  return { read, retry };
 }
 
 function LandedCard({ target, threadId }: { target: LandedListed; threadId: string }) {
   const root = useRef<HTMLElement>(null);
   const visible = useSeen(root);
   const active = useSurfaceActive(visible);
-  const { read, retrying, retry } = useLanded(target, threadId, active);
+  const { read, retry } = useLanded(target, threadId, active);
   const data = read.state === "ready" ? read.landed : undefined;
   const look = landedLook(read, target.prs.length + target.commits.length);
   return (
@@ -213,7 +210,7 @@ function LandedCard({ target, threadId }: { target: LandedListed; threadId: stri
         <Alert variant="warning" className="mx-3 my-2 w-auto">
           <AlertDescription className={cx("flex min-w-0 items-center gap-2", RETRY_ROW_CLASS)}>
             <span className="min-w-0 flex-1">{failedText(read.message)}</span>
-            <RetryButton pending={retrying} onClick={retry} name="Retry checking landed work" />
+            <RetryButton pending={false} onClick={retry} name="Retry checking landed work" />
           </AlertDescription>
         </Alert>
       ) : null}

@@ -64,6 +64,14 @@ export type ThreadPlacement =
       shared?: boolean | undefined;
     };
 
+/** bb is still setting the thread's environment up. */
+export const isPreparing = (where: ThreadPlacement | null): boolean =>
+  where?.state === "none" && where.preparing === true;
+
+/** bb was not asked yet where the thread works, or was still setting that up: ask it again. */
+export const notPlacedYet = (where: ThreadPlacement | null): boolean =>
+  where === null || isPreparing(where);
+
 const ownBranchSchema = z.object({ hostId: z.string(), path: z.string(), branch: z.string() });
 const threadWorkSchema = z.object({
   /** What it did, as far as its log was read. */

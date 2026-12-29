@@ -28,14 +28,6 @@ export function Pending({ pending, icon }: { pending: boolean; icon?: string }) 
   return icon ? <Icon name={icon} className="size-3.5 shrink-0" aria-hidden /> : null;
 }
 
-/** A read's answer: none yet while one that failed is asked for again. */
-export function answerOf<T extends { ok: boolean }>(read: {
-  data: T | undefined;
-  isFetching: boolean;
-}): T | undefined {
-  return read.isFetching && !read.data?.ok ? undefined : read.data;
-}
-
 /** A control's 44px touch target under a finger on a phone, Apple's minimum. */
 export const COARSE_TARGET_CLASS = "max-md:pointer-coarse:h-11 max-md:pointer-coarse:text-[14px]";
 /** Review controls stay tappable on compact layouts and on wider touchscreens. */

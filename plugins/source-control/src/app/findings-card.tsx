@@ -204,7 +204,9 @@ export const FindingsCard = memo(function FindingsCard({
   const fix = useFixSelected(changeKey, stable, head, threadId);
   const items = stable.items;
   if (error) return <FindingsError error={error} retry={refetch} />;
-  const waiting = !review || (review.forge.at === null && (forge === "unread" || forge === "read"));
+  const waiting =
+    !review ||
+    (review.forge.at === null && !review.forge.problem && (forge === "unread" || forge === "read"));
   if (items.length === 0)
     return waiting ? (
       <Skeleton aria-busy="true" aria-label="Reading the findings" className="h-9 rounded-lg" />

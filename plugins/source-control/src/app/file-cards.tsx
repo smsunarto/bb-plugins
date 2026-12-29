@@ -13,20 +13,14 @@ import {
 import { SVGSpriteSheet, getSingularPatch } from "@pierre/diffs";
 import { FileDiff } from "@pierre/diffs/react";
 import { memo, useMemo, useRef, type ReactNode } from "react";
-import {
-  describeProblem,
-  type FileChange,
-  type FilePatch,
-  type PatchSource,
-} from "../core/change.ts";
+import { type FileChange, type FilePatch, type PatchSource } from "../core/change.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
 // workaround:source-control/shadow-code-sidebar-swipe begin
 import { guardCodeSwipe } from "./code-swipe.ts";
 // workaround:source-control/shadow-code-sidebar-swipe end
 import { cx } from "./format.ts";
-import { answerOf } from "./ui.tsx";
 import { CompactButton } from "@bb-plugins/ui/button";
-import { DIFF_WRAP, useWidth } from "./page/hooks.ts";
+import { answerOf, DIFF_WRAP, useWidth } from "./page/hooks.ts";
 import { CopyValue } from "./copy-value.tsx";
 import { Chevron } from "./page/icons.tsx";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
@@ -354,23 +348,17 @@ const UNCOMMITTED: PatchSource = Object.freeze({ kind: "uncommitted" });
 /** One file's diff from the uncommitted work, read when its row opens. */
 export function UncommittedDiff({ threadId, path }: { threadId: string; path: string }) {
   const read = usePatches(threadId, UNCOMMITTED);
-  const answer = answerOf(read);
-  const file = answer?.ok ? answer.value.files.find((entry) => entry.path === path) : undefined;
+  const { answer, failure, retry } = answerOf(read);
+  const file = answer?.value.files.find((entry) => entry.path === path);
+  if (file) return <FileDiffCard file={file} />;
   // One answer holds every file: one read before this file changed does not have it yet.
-  if (answer === undefined || (answer.ok && !file && read.isFetching)) {
-    if (read.error && !read.isFetching)
-      return <PatchesProblem text={read.error.message} onRetry={() => void read.refetch()} />;
+  const error = failure ?? read.error?.message;
+  if (read.isFetching || !(answer || error))
     return <FileRowsSkeleton rows={2} label="Loading the diff…" />;
-  }
-  if (!answer.ok)
-    return (
-      <PatchesProblem text={describeProblem(answer.problem)} onRetry={() => void read.refetch()} />
-    );
-  if (!file)
-    return (
-      <p className="m-0 border-t border-border-hairline px-3 py-2 text-[11px] leading-4 text-muted-foreground">
-        This file has no uncommitted change now. It was committed or discarded.
-      </p>
-    );
-  return <FileDiffCard file={file} />;
+  if (error) return <PatchesProblem text={error} onRetry={retry} />;
+  return (
+    <p className="m-0 border-t border-border-hairline px-3 py-2 text-[11px] leading-4 text-muted-foreground">
+      This file has no uncommitted change now. It was committed or discarded.
+    </p>
+  );
 }

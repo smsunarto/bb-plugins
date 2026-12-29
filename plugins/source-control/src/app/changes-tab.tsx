@@ -47,6 +47,7 @@ import { HostGate, NO_CHECKOUT, offlineReason } from "./host-gate.ts";
 import { cx, plural, shortRef } from "./format.ts";
 import { readSnapshot, writeSnapshot } from "./snapshot.ts";
 import { BotIcon } from "./page/ask-panel.tsx";
+import { useKeyedFailure } from "./page/hooks.ts";
 import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
 import { CompactButton } from "@bb-plugins/ui/button";
 import { Card, CardContent } from "@bb-plugins/ui/card";
@@ -107,7 +108,7 @@ export function ChangesTab({ threadId }: { threadId: string }) {
   // Keyed by thread: writes, questions, and open commits belong to one
   // thread, so a late answer for A never lands in B's cards.
   const row = fromRead ? live : (snapshot ?? live);
-  const readError = query.error?.message ?? null;
+  const readError = useKeyedFailure(query, threadId);
   const { refetch } = query;
   const onRefetch = useCallback(() => void refetch(), [refetch]);
   // A hidden tab stays mounted on its snapshot; only an active one ticks and polls.
@@ -121,7 +122,6 @@ export function ChangesTab({ threadId }: { threadId: string }) {
           row={row}
           live={fromRead}
           readError={readError}
-          refetching={query.isFetching}
           onRefetch={onRefetch}
         />
       </SurfaceActive.Provider>
@@ -175,39 +175,6 @@ function ActionErrorBanner({ error, onDismiss }: { error: string | null; onDismi
   );
 }
 
-function ReadFailedBody({
-  message,
-  refetching,
-  onRefetch,
-}: {
-  message: string;
-  refetching: boolean;
-  onRefetch: () => void;
-}) {
-  return (
-    <Empty size="sm" data-testid="sc-failed" role="alert">
-      <EmptyHeader>
-        <EmptyTitle className="flex items-center gap-2">
-          <span className="size-2 shrink-0 rounded-full bg-destructive" aria-hidden />
-          Couldn't read this checkout
-        </EmptyTitle>
-        <EmptyDescription>{message}</EmptyDescription>
-      </EmptyHeader>
-      <EmptyContent className="flex-row flex-wrap justify-center">
-        <CompactButton
-          size="sm"
-          variant="outline"
-          className={COARSE_TARGET_CLASS}
-          onClick={onRefetch}
-          disabled={refetching}
-        >
-          {refetching ? "Trying…" : "Try again"}
-        </CompactButton>
-      </EmptyContent>
-    </Empty>
-  );
-}
-
 function ChangesBody({
   threadId,
   view,
@@ -215,7 +182,6 @@ function ChangesBody({
   vcs,
   readState,
   readError,
-  refetching,
   onRefetch,
   onRetry,
   retrying,
@@ -226,18 +192,13 @@ function ChangesBody({
   vcs: Vcs;
   readState: ReactNode;
   readError: string | null;
-  refetching: boolean;
   onRefetch: () => void;
   onRetry: () => void;
   retrying: boolean;
 }) {
-  if (view.kind === "loading") {
-    return readError ? (
-      <ReadFailedBody message={readError} refetching={refetching} onRefetch={onRefetch} />
-    ) : (
-      <LoadingBody />
-    );
-  }
+  if (view.kind === "loading" && readError)
+    return <FailedBody threadId={threadId} problem={readError} onRetry={onRefetch} />;
+  if (view.kind === "loading" || (view.kind === "failed" && retrying)) return <LoadingBody />;
   if (view.kind === "none") {
     return (
       <EmptyState
@@ -248,14 +209,7 @@ function ChangesBody({
     );
   }
   if (view.kind === "failed") {
-    return (
-      <FailedBody
-        threadId={threadId}
-        problem={view.problem}
-        onRetry={onRetry}
-        retrying={retrying}
-      />
-    );
+    return <FailedBody threadId={threadId} problem={view.problem} onRetry={onRetry} />;
   }
   if (!checkout) return null;
   return (
@@ -273,7 +227,6 @@ const ChangesView = memo(function ChangesView({
   row,
   live,
   readError,
-  refetching,
   onRefetch,
 }: {
   threadId: string;
@@ -281,7 +234,6 @@ const ChangesView = memo(function ChangesView({
   /** From the server's read now, not the last snapshot. */
   live: boolean;
   readError: string | null;
-  refetching: boolean;
   onRefetch: () => void;
 }) {
   const refresh = useRpcMutation({ contract: sourceControlContract, method: "refreshThread" });
@@ -324,7 +276,6 @@ const ChangesView = memo(function ChangesView({
             vcs={vcs}
             readState={readState}
             readError={readError}
-            refetching={refetching}
             onRefetch={onRefetch}
             onRetry={onRetry}
             retrying={refresh.isPending}
@@ -567,16 +518,16 @@ function FailedBody({
   threadId,
   problem,
   onRetry,
-  retrying,
 }: {
   threadId: string;
-  problem: Problem;
+  /** The checkout's problem, or why the request itself failed. */
+  problem: Problem | string;
   onRetry(): void;
-  retrying: boolean;
 }) {
-  const detail = "detail" in problem ? problem.detail : null;
+  const known = typeof problem === "string" ? null : problem;
+  const detail = known && "detail" in known ? known.detail : null;
   // A first read that ran long is not an error: the host is connected and bb reads again.
-  const slow = problem.kind === "host-slow";
+  const slow = known?.kind === "host-slow";
   return (
     <Empty
       size="sm"
@@ -593,7 +544,7 @@ function FailedBody({
           {slow ? "Still reading this checkout" : "Couldn't read this checkout"}
         </EmptyTitle>
         <EmptyDescription>
-          {describeProblem(problem)}
+          {typeof problem === "string" ? problem : describeProblem(problem)}
           {slow ? " bb will read it again." : null}
         </EmptyDescription>
         {detail ? (
@@ -601,15 +552,14 @@ function FailedBody({
         ) : null}
       </EmptyHeader>
       <EmptyContent className="flex-row flex-wrap justify-center">
-        {problem.kind === "tool-missing" ? <AskToFix threadId={threadId} /> : null}
+        {known?.kind === "tool-missing" ? <AskToFix threadId={threadId} /> : null}
         <CompactButton
           size="sm"
           variant="outline"
           className={COARSE_TARGET_CLASS}
           onClick={onRetry}
-          disabled={retrying}
         >
-          {retrying ? "Trying…" : "Try again"}
+          Try again
         </CompactButton>
       </EmptyContent>
     </Empty>
@@ -947,7 +897,8 @@ function ThisThread({
   // The repository's own default branch is a local Change: GitHub has no pull request to read for it.
   const onGitHub = workspace.github !== null && row.key?.startsWith("gh:") === true;
   const draft = usePullRequestActions(threadId, pr ?? null);
-  const unread = forgeState(row.key, forge).state === "unread";
+  const forgeRead = forgeState(row.key, forge).state;
+  const unread = forgeRead === "unread";
   const note = headerNote(forge, branch);
   const uncommitted = uncommittedCount(workspace);
   const visible = useTabVisible();
@@ -1018,7 +969,7 @@ function ThisThread({
           changeKey={row.key}
           threadId={threadId}
           head={branch?.head ?? null}
-          forge={forgeState(row.key, forge).state}
+          forge={forgeRead}
           visible={visible}
         />
       ) : null}

@@ -14,7 +14,7 @@ import { useCallback, useMemo, useRef } from "react";
 import { parsePrReference, prKey, prLookup, prUrl } from "../core/watch.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
 import type { ChangeKey } from "../core/ids.ts";
-import { CardSkeleton, ChangeCard, useSeen } from "./chat-card.tsx";
+import { CardSkeleton, ChangeCard, useCardFailure, useSeen } from "./chat-card.tsx";
 import { ChangeGroup, type GroupItem } from "./group-card.tsx";
 import { cx } from "./format.ts";
 import { RETRY_ROW_CLASS, RetryButton, SourceControlTooltips } from "./ui.tsx";
@@ -91,13 +91,11 @@ export function LegacyReviewDirective({
 function LegacyNote({
   target,
   found,
-  retrying,
   onRetry,
 }: {
   target: Target;
   /** Undefined when the lookup failed. */
   found: Found;
-  retrying: boolean;
   onRetry: () => void;
 }) {
   return (
@@ -129,7 +127,7 @@ function LegacyNote({
             ) : null}
           </span>
           <RetryButton
-            pending={retrying}
+            pending={false}
             onClick={onRetry}
             name={`Retry looking up ${target.label}`}
           />
@@ -153,7 +151,7 @@ export function LegacyCards({ targets, threadId }: { targets: Target[]; threadId
     enabled: visible,
   });
   const data = query.data;
-  const failed = query.error !== null;
+  const failed = useCardFailure(query, keys.join(), visible) !== null;
   const { refetch } = query;
   const onRetry = useCallback(() => void refetch(), [refetch]);
   const items = useMemo(
@@ -165,17 +163,10 @@ export function LegacyCards({ targets, threadId }: { targets: Target[]; threadId
           ? { id: each.lookup, entry: { key: found.key, revision: each.head } }
           : {
               id: each.lookup,
-              note: (
-                <LegacyNote
-                  target={each}
-                  found={found}
-                  retrying={query.isFetching}
-                  onRetry={onRetry}
-                />
-              ),
+              note: <LegacyNote target={each} found={found} onRetry={onRetry} />,
             };
       }),
-    [targets, data, failed, query.isFetching, onRetry],
+    [targets, data, failed, onRetry],
   );
   if (items.length > 1)
     return (

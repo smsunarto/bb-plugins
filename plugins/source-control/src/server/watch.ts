@@ -12,7 +12,7 @@ import { hostCall, type HostCalls } from "./host-calls.ts";
 import { FORGE_ACTIVE_MS, type ForgeReads } from "./forge-read.ts";
 import type { LocalReads } from "./local-read.ts";
 import { checkoutId, type Placements } from "./placement.ts";
-import type { Store } from "./store.ts";
+import { isPreparing, type Store } from "./store.ts";
 
 /** How often a watched thread is looked at; most looks make no call. */
 export const WATCH_TICK_MS = FORGE_ACTIVE_MS;
@@ -56,10 +56,8 @@ export function createWatch(deps: {
       ? settleWatched([threadId], where.placement).pipe(Effect.ignore)
       : Effect.void;
   };
-  const tickMs = (threadId: string) => {
-    const where = store.placement(threadId);
-    return where?.state === "none" && where.preparing ? PREPARING_TICK_MS : WATCH_TICK_MS;
-  };
+  const tickMs = (threadId: string) =>
+    isPreparing(store.placement(threadId)) ? PREPARING_TICK_MS : WATCH_TICK_MS;
 
   /** Keep the host's watch on the checkout: a read renews it too. */
   const renewLease = (placement: Placement) =>

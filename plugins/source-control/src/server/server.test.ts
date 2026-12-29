@@ -225,6 +225,8 @@ type World = {
   /** Pull requests by the head branch name GitHub was asked about. */
   pullRequests: Record<string, unknown[]>;
   ghCalls: string[];
+  /** Each `gh` run on the server answers after this long. */
+  ghDelayMs?: number;
   /** When each `gh` run on the server started, by the fake clock. */
   ghRuns?: number[];
   /** Server accounts GitHub answers "not found" for this repository. */
@@ -548,6 +550,7 @@ function findPrByNumber(world: World, number: number | undefined) {
 function serverGh(world: World): Exec {
   return async (args, options) => {
     (world.ghRuns ??= []).push(Date.now());
+    if (world.ghDelayMs) await new Promise((resolve) => setTimeout(resolve, world.ghDelayMs));
     if (args[0] === "auth") return fakeAuth(world, args);
     const special = fakeApi(world, args, options);
     if (special) return special;
@@ -4759,6 +4762,45 @@ describe("before a surface's first read has ended", () => {
     },
   );
 
+  test.each(["starting", "creating", "provisioning"])(
+    "a card alone on a thread whose environment is %s shows its checkout within seconds of being ready",
+    async (status) => {
+      vi.useFakeTimers();
+      const world = elsewhere();
+      world.threads["thread-a"]!.status = status;
+      const { read, stop, invalidations } = await shown(world, at(DOTFILES));
+      expect(await read()).toEqual({ row: { state: "pending" }, reviewable: false });
+      delete world.threads["thread-a"]!.status;
+      const before = invalidations().length;
+      await vi.advanceTimersByTimeAsync(2_500);
+      expect((await read()).row).toMatchObject({ state: "checkout", branch: "scott/zsh" });
+      // The thread's other readers were told it is set up too.
+      expect(invalidations().slice(before)).toContain("thread:thread-a");
+      stop();
+    },
+  );
+
+  test("a thread glanced at while bb sets it up is read when its turn ends, or at the next glance", async () => {
+    vi.useFakeTimers();
+    for (const next of ["turn", "glance"] as const) {
+      const world = twoHosts();
+      world.threads["thread-a"]!.status = "provisioning";
+      const { harness, read, hostCalls } = await start(world);
+      const glance = async () => {
+        const stop = harness.behavior.experimental_watchRpc("statusForThread", { key: "thread-a" });
+        await vi.advanceTimersByTimeAsync(1_000);
+        stop();
+      };
+      await glance();
+      expect(await read("thread-a")).toEqual({ state: "pending" });
+      delete world.threads["thread-a"]!.status;
+      if (next === "turn") await emitIdle(harness, "thread-a");
+      else await glance();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect([next, hostCalls("workspace").length]).toEqual([next, 1]);
+    }
+  });
+
   test("an environment whose setup failed says so", async () => {
     const world = twoHosts();
     world.threads["thread-a"]!.status = "error";
@@ -4898,7 +4940,6 @@ describe("before a surface's first read has ended", () => {
     const git = at(DOTFILES, "scott/git");
     const { harness, stop, invalidations } = await shown(world, zsh);
     stop();
-    await vi.advanceTimersByTimeAsync(61_000);
     const work = async (key: string) =>
       ((await harness.behavior.callRpc("workAtCheckout", { keys: [key] })) as Record<string, any>)[
         key
@@ -4923,6 +4964,101 @@ describe("before a surface's first read has ended", () => {
     await vi.advanceTimersByTimeAsync(1_100);
     expect(await work(git)).toMatchObject({ state: "checkout", branch: "scott/git" });
     close();
+  });
+
+  test.each([
+    ["is slow", 31_000, { kind: "host-slow" }],
+    ["fails", 1_000, { kind: "failed" }],
+  ])(
+    "a branch an older read lacks is not called missing when the machine %s: the card says that",
+    async (_, wait, problem) => {
+      vi.useFakeTimers();
+      const world = elsewhere();
+      const host = world.hosts["host-a"]!;
+      const { harness, stop } = await shown(world, at(DOTFILES, "scott/zsh"));
+      if (problem.kind === "failed") host.failure = { code: "failed", message: "git crashed" };
+      else host.hungPaths = [DOTFILES];
+      await vi.advanceTimersByTimeAsync(60_000 + wait);
+      stop();
+      addGitBranch(world);
+      const git = at(DOTFILES, "scott/git");
+      const work = async () =>
+        (
+          (await harness.behavior.callRpc("workAtCheckout", { keys: [git] })) as Record<string, any>
+        )[git].row;
+      const reads = workspaceReadCount(harness, DOTFILES);
+      const close = harness.behavior.experimental_watchRpc("workAtCheckout", { key: git });
+      await vi.advanceTimersByTimeAsync(1_000);
+      // A slow machine is not asked again yet.
+      if (problem.kind === "host-slow") expect(workspaceReadCount(harness, DOTFILES)).toBe(reads);
+      expect(await work()).toMatchObject({ state: "checkout", local: { read: null, problem } });
+      host.hungPaths = [];
+      host.failure = undefined;
+      const retry = harness.behavior.callRpc("refreshThread", {
+        threadId: "thread-a",
+        reprobe: true,
+        at: git,
+      });
+      await vi.advanceTimersByTimeAsync(1_000);
+      await retry;
+      expect(await work()).toMatchObject({ branch: "scott/git", local: { problem: null } });
+      close();
+    },
+  );
+
+  test("a card hears of a pull request read another reader had begun", async () => {
+    vi.useFakeTimers();
+    const world = elsewhere();
+    world.pullRequests["scott/zsh"] = [{ ...PR, headRefName: "scott/zsh" }];
+    world.ghDelayMs = 2_000;
+    const key = at(DOTFILES);
+    const { harness, invalidations } = await start(world);
+    // A review page open on the Change.
+    const review = harness.behavior.callRpc("refreshChange", { key: KEY });
+    await vi.advanceTimersByTimeAsync(100);
+    const stop = harness.behavior.experimental_watchRpc("workAtCheckout", { key });
+    await vi.advanceTimersByTimeAsync(1_000);
+    const forge = async () =>
+      ((await harness.behavior.callRpc("workAtCheckout", { keys: [key] })) as Record<string, any>)[
+        key
+      ].row.forge;
+    expect(await forge()).toMatchObject({ read: null, problem: null });
+    const before = invalidations().length;
+    await vi.advanceTimersByTimeAsync(6_000);
+    await review;
+    expect(await forge()).toMatchObject({ read: { value: { number: 482 } } });
+    expect(invalidations().slice(before)).toContain(checkoutWorkTag(key));
+    stop();
+  });
+
+  test("a card's read names only its own thread's checkout, and forgets sign-ins only for Try again", async () => {
+    vi.useFakeTimers();
+    const world = elsewhere();
+    world.serverAccounts = [];
+    const { harness, stop, hostCalls } = await shown(world, at(DOTFILES));
+    const reads = () => workspaceReadCount(harness, DOTFILES);
+    const probes = () => hostCalls("forgeAccounts").length;
+    const call = async (key: string, reprobe?: boolean) => {
+      const done = harness.behavior.callRpc("refreshThread", {
+        threadId: "thread-a",
+        at: key,
+        ...(reprobe === undefined ? {} : { reprobe }),
+      });
+      const settled = Promise.allSettled([done]);
+      await vi.advanceTimersByTimeAsync(1_000);
+      return (await settled)[0]!.status;
+    };
+    const before = reads();
+    for (const key of ["malformed", at(DOTFILES, null, "thread-b")])
+      expect(await call(key, true)).toBe("rejected");
+    expect(reads()).toBe(before);
+    const ran = probes();
+    expect(await call(at(DOTFILES))).toBe("fulfilled");
+    expect(reads()).toBe(before + 1);
+    expect(probes()).toBe(ran);
+    expect(await call(at(DOTFILES), true)).toBe("fulfilled");
+    expect(probes()).toBe(ran + 1);
+    stop();
   });
 
   test("a card's Try again reads the checkout it names now", async () => {

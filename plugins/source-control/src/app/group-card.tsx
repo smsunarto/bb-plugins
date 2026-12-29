@@ -16,7 +16,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import type { GroupEntry } from "../core/directive.ts";
 import type { ChangeDetail } from "../core/review.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
-import { ChangeCard, useSeen } from "./chat-card.tsx";
+import { ChangeCard, useCardFailure, useSeen } from "./chat-card.tsx";
 import { useEscapeLayer } from "./escape.ts";
 import { cx, plural } from "./format.ts";
 import { mergeAll, mergeAllText } from "./merge-all.ts";
@@ -74,7 +74,11 @@ function groupStatus(
       continue;
     }
     const detail = details?.[item.entry.key];
-    if (!detail || detail.state === "pending") {
+    if (
+      !detail ||
+      detail.state === "pending" ||
+      (detail.state === "change" && detail.forge.state === "unread")
+    ) {
       if (!readFailed) return { kind: "reading" };
       unread += 1;
     } else if (detail.state === "missing") unread += 1;
@@ -101,7 +105,6 @@ function groupStatus(
 type GroupStatusRead = {
   status: GroupStatus;
   readFailed: boolean;
-  retrying: boolean;
   retry: () => void;
 };
 
@@ -117,11 +120,11 @@ function useGroupStatus(items: readonly GroupItem[], enabled: boolean): GroupSta
     keys,
     enabled: enabled && keys.length > 0,
   });
-  const failed = query.error !== null && query.error !== undefined;
+  const failed = useCardFailure(query, keys.join(), enabled) !== null;
   const status = useMemo(() => groupStatus(items, query.data, failed), [items, query.data, failed]);
   const { refetch } = query;
   const retry = useCallback(() => void refetch(), [refetch]);
-  return { status, readFailed: failed, retrying: query.isFetching, retry };
+  return { status, readFailed: failed, retry };
 }
 
 /** "1 of 3 merged. 1 closed." for a card with work left or places it cannot read. */
@@ -220,14 +223,12 @@ function GroupMergeButton({
 function GroupActions({
   read,
   readFailed,
-  retrying,
   onRetry,
   ship,
   merging,
 }: {
   read: Extract<GroupStatus, { kind: "read" }>;
   readFailed: boolean;
-  retrying: boolean;
   onRetry: () => void;
   ship: ShipAll;
   merging: MergeAll;
@@ -254,7 +255,7 @@ function GroupActions({
             </p>
           ) : null}
           {readFailed ? (
-            <RetryButton pending={retrying} onClick={onRetry} name="Retry reading changes" />
+            <RetryButton pending={false} onClick={onRetry} name="Retry reading changes" />
           ) : null}
         </div>
       ) : null}
@@ -281,7 +282,7 @@ function GroupActions({
 }
 
 function GroupFooter({ threadId, read }: { threadId: string; read: GroupStatusRead }) {
-  const { status, readFailed, retrying, retry } = read;
+  const { status, readFailed, retry } = read;
   const ship = useShipAll(threadId, status.kind === "read" ? status.remaining : []);
   const merging = useMergeAll();
   const cancel = useRef<HTMLButtonElement>(null);
@@ -339,7 +340,6 @@ function GroupFooter({ threadId, read }: { threadId: string; read: GroupStatusRe
       <GroupActions
         read={status}
         readFailed={readFailed}
-        retrying={retrying}
         onRetry={retry}
         ship={ship}
         merging={merging}

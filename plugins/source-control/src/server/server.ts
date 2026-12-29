@@ -1,7 +1,8 @@
-import type {
-  BbPluginApi,
-  ExperimentalPluginRpcHandlersWithContext,
-  PluginAgentToolContext,
+import {
+  experimental_PluginRpcRefusal as Refusal,
+  type BbPluginApi,
+  type ExperimentalPluginRpcHandlersWithContext,
+  type PluginAgentToolContext,
 } from "@get-bb/plugin-sdk";
 import { instructionFiles } from "@bb-plugins/instructions";
 import { makePluginRuntime, type PluginRuntime } from "@bb-plugins/effect-bridge";
@@ -16,6 +17,7 @@ import {
 import { sourceControlContract } from "../contract/rpc.ts";
 import type { ChangeKey } from "../core/ids.ts";
 import { createShipGroup, createShipThread } from "./ship-group.ts";
+import { parseCheckoutWorkKey } from "../core/checkout-work.ts";
 import { parsePrReference, prLookup } from "../core/watch.ts";
 import { groupDirective, MAX_GROUP, shareDirective, type GroupEntry } from "../core/directive.ts";
 import { execGh } from "../forge/exec-gh.ts";
@@ -316,17 +318,26 @@ function registerRpc(
       changeForThread: ({ keys }) => changes.read(keys),
       statusForThread: ({ keys }) => changes.status(keys),
       // A caller that stops waiting stops only its wait; the shared read still lands in the store.
-      refreshThread: ({ threadId, reprobe, at }, context) =>
-        runFireAndObserve(
+      refreshThread: ({ threadId, reprobe, at }, context) => {
+        // A card reads only through the thread it is in.
+        if (at !== undefined && parseCheckoutWorkKey(at)?.threadId !== threadId)
+          throw new Refusal({
+            code: "invalid",
+            message: "This card names no checkout of this thread's.",
+          });
+        return runFireAndObserve(
           runtime,
-          at !== undefined
-            ? changes.checkoutWork.retry(at)
-            : reprobe
+          at === undefined
+            ? reprobe
               ? changes.retry(threadId)
-              : changes.refresh(threadId),
+              : changes.refresh(threadId)
+            : reprobe
+              ? Effect.andThen(Effect.sync(changes.reprobe), changes.checkoutWork.retry(at))
+              : changes.checkoutWork.refresh(at),
           context.experimental_signal,
           disposed,
-        ),
+        );
+      },
       patches: ({ threadId, source }, context) =>
         runtime.run(changes.patches(threadId, source), context.experimental_signal),
       checkoutStatus: ({ environmentId, base }, context) =>

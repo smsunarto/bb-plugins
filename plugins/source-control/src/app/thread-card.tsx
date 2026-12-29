@@ -30,12 +30,11 @@ import {
 } from "../core/status.ts";
 import type { ChangeKey } from "../core/ids.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
-import { CardNote, CardSkeleton, ChangeCard, useSeen } from "./chat-card.tsx";
+import { CardSkeleton, ChangeCard, FailedNote, useCardFailure, useSeen } from "./chat-card.tsx";
 import { cx } from "./format.ts";
 import { CompactButton } from "@bb-plugins/ui/button";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
-import { CARD_ACTION_CLASS, COARSE_TARGET_CLASS, Pending } from "./ui.tsx";
-import { AlertDescription } from "@bb-plugins/ui/alert";
+import { CARD_ACTION_CLASS, Pending } from "./ui.tsx";
 
 /**
  * Create PR or Ship to main: one message asking the thread's agent to open a
@@ -180,13 +179,14 @@ export function OwnChangeCard({
     enabled: visible,
   });
   const row = query.data?.[threadId];
+  const failure = useCardFailure(query, threadId, visible);
   const ship = useShipThread(threadId, row, () => void query.refetch());
   const summary = summarize(row);
   const own = summary !== null && summary.key === changeKey;
   let thread: ThreadShip | null = null;
   if (own) thread = threadShip(summary, ship);
   // Whether the Change is this thread's own can take as long as the checkout's first read: only its actions wait.
-  else if (row && tabView(row).kind === "loading")
+  else if (row && !failure && tabView(row).kind === "loading")
     thread = {
       button: <Skeleton className={cx("h-7", CARD_ACTION_CLASS)} />,
       sent: null,
@@ -199,7 +199,7 @@ export function OwnChangeCard({
         revision={revision}
         threadId={threadId}
         thread={thread}
-        waiting={!row && !query.error}
+        waiting={!row && !failure}
       />
     </div>
   );
@@ -217,7 +217,8 @@ function UnreadCard({
   threadId: string;
   at?: string | undefined;
   row: CheckoutChange | undefined;
-  error: Error | null;
+  /** Why the card's own read failed. */
+  error: string | null;
   errorPrefix: string;
   retry: () => Promise<unknown>;
 }) {
@@ -225,7 +226,7 @@ function UnreadCard({
   const [retrying, setRetrying] = useState(false);
   const [retryError, setRetryError] = useState<string | null>(null);
   const problem = row?.local.problem;
-  if (retrying || !(problem || (error && !row))) return <CardSkeleton />;
+  if (retrying || !(problem || error)) return <CardSkeleton />;
   // A read that ran long is not an error: bb reads again on its own.
   const slow = problem?.kind === "host-slow";
   const onRetry = async () => {
@@ -242,24 +243,12 @@ function UnreadCard({
     }
   };
   return (
-    <CardNote testId="sc-card-failed" tone={slow ? "note" : "failed"}>
-      <AlertDescription>
-        {slow ? "Still reading this checkout. " : null}
-        {problem ? describeProblem(problem) : `${errorPrefix} ${error?.message}`}
-        {slow ? " bb will read it again." : null}
-        {retryError ? ` Couldn't try again. ${retryError}` : null}
-      </AlertDescription>
-      <div>
-        <CompactButton
-          size="sm"
-          variant="outline"
-          className={COARSE_TARGET_CLASS}
-          onClick={() => void onRetry()}
-        >
-          Try again
-        </CompactButton>
-      </div>
-    </CardNote>
+    <FailedNote tone={slow ? "note" : "failed"} onRetry={() => void onRetry()}>
+      {slow ? "Still reading this checkout. " : null}
+      {problem ? describeProblem(problem) : `${errorPrefix} ${error}`}
+      {slow ? " bb will read it again." : null}
+      {retryError ? ` Couldn't try again. ${retryError}` : null}
+    </FailedNote>
   );
 }
 
@@ -292,7 +281,7 @@ export function WorkCardShell({
   noneReason: (reason: string) => string;
   renderSummary: (summary: ChangeSummary, checkout: CheckoutChange | undefined) => ReactNode;
   ship: ReturnType<typeof useShipThread>;
-  error: Error | null;
+  error: string | null;
   errorPrefix: string;
   retry: () => Promise<unknown>;
   shellClassName?: string;
@@ -331,7 +320,7 @@ export function WorkCardShell({
   return (
     <div ref={root} data-bb-plugin="source-control" className="flex w-full min-w-0">
       <div className={shell}>
-        {summary ? (
+        {summary && !error ? (
           <CardSkeleton />
         ) : (
           <UnreadCard
@@ -359,6 +348,7 @@ export function ThreadCard({ threadId }: { threadId: string }) {
     keys,
     enabled: visible,
   });
+  const error = useCardFailure(query, threadId, visible);
   const ship = useShipThread(threadId, query.data?.[threadId], () => void query.refetch());
   return (
     <WorkCardShell
@@ -373,7 +363,7 @@ export function ThreadCard({ threadId }: { threadId: string }) {
         </Quiet>
       )}
       ship={ship}
-      error={query.error ?? null}
+      error={error}
       errorPrefix="Couldn't read this thread's changes."
       retry={query.refetch}
     />

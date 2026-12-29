@@ -48,7 +48,7 @@ import { createReview } from "./review.ts";
 import { withStackSummaryTags } from "./stack-summary.ts";
 import { localMatch } from "./review-change.ts";
 import type { Share } from "./shared.ts";
-import type { Store } from "./store.ts";
+import { isPreparing, type Store } from "./store.ts";
 import type { WorktreeHost } from "./worktree-host.ts";
 import { createWatch } from "./watch.ts";
 
@@ -452,8 +452,7 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
   }
 
   /** The branch out in the checkout bb made for the thread, when that is not recorded as the thread's. */
-  function unrecorded(threadId: string): string | undefined {
-    const current = row(threadId);
+  function unrecorded(current: ThreadChange): string | undefined {
     if (current.state !== "checkout" || current.branch !== null) return undefined;
     const workspace = current.local.read?.value;
     return workspace && findBranch(workspace, workspace.checkedOut)
@@ -473,11 +472,13 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
    * ends: a branch still not recorded is then drawn from the checkout's last read.
    */
   function drawn(threadId: string): ThreadChange {
-    const where = store.placement(threadId);
-    if (where?.state === "none" && where.preparing) return { state: "pending" };
-    const out = unrecorded(threadId);
-    if (out !== undefined && !watch.settled(threadId)) return { state: "pending" };
-    const current = row(threadId, out);
+    if (isPreparing(store.placement(threadId))) return { state: "pending" };
+    let current = row(threadId);
+    const out = unrecorded(current);
+    if (out !== undefined) {
+      if (!watch.settled(threadId)) return { state: "pending" };
+      current = row(threadId, out);
+    }
     if (current.state !== "checkout") return current;
     const { local: facet, placement } = current;
     return !facet.problem || watch.settled(threadId) || readLately(placement)
@@ -536,17 +537,23 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
       announce(requester ? [requester, ...threads] : threads);
     },
     forgeRead: (key) => review.items.settleIfBehind(key),
+    readEnded: (key) => checkoutWork.forgeRead(key),
     now,
   });
   const forge = createForgeReads({ store, sites: deps.sites, share, beginForgeRead, now });
+
+  /** Ask bb where the thread works; the thread's own readers are told when that moved. */
+  const placeThread = (threadId: string) =>
+    placements
+      .settle(threadId)
+      .pipe(Effect.tap(({ changed }) => Effect.sync(() => changed && announce([threadId]))));
 
   /** Local and forge together; the forge again if the local read moved the Change. */
   const refreshNow = Effect.fn("refreshThread")(function* (
     threadId: string,
     options?: { forceRemembered?: boolean },
   ) {
-    const { where, changed, environment } = yield* placements.settle(threadId);
-    if (changed) announce([threadId]);
+    const { where, changed, environment } = yield* placeThread(threadId);
     if (where.state === "none")
       return yield* remembered.read(threadId, environment, {
         // One being set up is asked about often: its last pull request waits until it is due.
@@ -601,7 +608,7 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
     worktreeHost: deps.worktreeHost,
     paths,
     checkoutWatched: ({ hostId, path }) => store.threadsAt(hostId, path).some(watch.watched),
-    placeThread: placements.settle,
+    placeThread,
   });
   const remembered = createRemembered({
     store,
@@ -628,7 +635,7 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
     keyOf,
     isHostWatched: review.isHostWatched,
     settledUnread: tellProblem,
-    unrecorded: (threadId) => unrecorded(threadId) !== undefined,
+    unrecorded: (threadId) => unrecorded(row(threadId)) !== undefined,
     now,
     deadlineMs: hostDeadlineMs,
   });
@@ -644,7 +651,7 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
 
   const checkoutWork = createCheckoutWork({
     store,
-    placements,
+    placements: { settle: placeThread },
     local,
     readForge: review.readForge,
     forgeDue: review.forgeDue,
@@ -691,7 +698,7 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
       Effect.suspend(() => {
         if (watch.watched(threadId)) return Effect.void;
         const where = store.placement(threadId);
-        if (where?.state === "none") {
+        if (where?.state === "none" && !isPreparing(where)) {
           if (
             where.reason === "This thread no longer exists." ||
             where.reason === "This thread was deleted."

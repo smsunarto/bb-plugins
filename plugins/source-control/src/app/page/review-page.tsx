@@ -13,7 +13,6 @@ import {
   experimental_useRpcMutation as useRpcMutation,
   experimental_useRpcQuery as useRpcQuery,
   UrlLink,
-  useRealtimeConnectionState,
 } from "@get-bb/plugin-sdk/app";
 import {
   useCallback,
@@ -37,6 +36,7 @@ import {
 import { walkableStackBranches } from "../../core/stack-summary.ts";
 import { sourceControlContract } from "../../contract/rpc.ts";
 import { Confirm } from "../branch-actions.tsx";
+import { useConnectionLost } from "../surface-active.ts";
 import { cx } from "../format.ts";
 import { ChangeGuideContext, useGuide, useOpenGuide } from "../guide-data.ts";
 import { MergeButton, mergeTarget, useChangeMerge } from "../merge.tsx";
@@ -554,8 +554,7 @@ function ReviewTabs({
 
 // ── States ─────────────────────────────────────────────────────────────
 
-/** The page while its Change is read; stepping along a stack keeps the stack bar's row. */
-/** The review before it is read; `title` is what is known of it already. */
+/** The review before it is read, with the stack bar's row while stepping along a stack; `title` is what is known of it already. */
 export function HeaderSkeleton({ stacked = false, title }: { stacked?: boolean; title?: string }) {
   return (
     <div
@@ -1068,7 +1067,7 @@ function ReadNotice({
   retrying?: boolean;
   retry?: () => void;
 }) {
-  const lost = useRealtimeConnectionState() === "reconnecting";
+  const lost = useConnectionLost();
   if (!lost && !error) return null;
   const label = lost ? "Reconnecting to bb…" : "Couldn’t refresh this change.";
   return (

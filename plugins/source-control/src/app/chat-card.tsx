@@ -29,6 +29,7 @@ import { StateBadge } from "./page/rail.tsx";
 import { STATE_WORDS, type ChangeState } from "../core/status.ts";
 import { useChangeReview, useReviewActions, type ReviewRead } from "./review-data.ts";
 import { useConnectionLost } from "./surface-active.ts";
+import { useKeyedFailure, useSettled } from "./page/hooks.ts";
 import { MergeButton, mergeTarget, readyToMerge, useChangeMerge, useMergePhase } from "./merge.tsx";
 import { latestBatch } from "./review-model.ts";
 import { BatchLine, useFixSelected } from "./send.tsx";
@@ -77,6 +78,13 @@ export function useSeen(ref: RefObject<HTMLElement | null>): boolean {
   }, [ref]);
   return seen && onScreen;
 }
+
+/** Why a card's own read of `key` failed, once it was on screen to be read. */
+export const useCardFailure = (
+  query: Parameters<typeof useKeyedFailure>[0],
+  key: string,
+  visible: boolean,
+): string | null => useKeyedFailure(query, useSettled(key, visible) ? key : null);
 
 export const CARD =
   "flex w-full max-w-[576px] min-w-0 flex-col overflow-clip rounded-lg border border-solid border-border bg-background text-start font-sans text-foreground";
@@ -148,7 +156,7 @@ export function CardNote({
 }: {
   children: ReactNode;
   testId: string;
-  tone?: "failed" | "note";
+  tone?: "failed" | "note" | undefined;
 }) {
   return (
     <Alert
@@ -159,6 +167,33 @@ export function CardNote({
     >
       {children}
     </Alert>
+  );
+}
+
+/** A read that failed: why, and Try again. */
+export function FailedNote({
+  children,
+  tone,
+  onRetry,
+}: {
+  children: ReactNode;
+  tone?: "failed" | "note";
+  onRetry: () => void;
+}) {
+  return (
+    <CardNote testId="sc-card-failed" tone={tone}>
+      <AlertDescription>{children}</AlertDescription>
+      <div>
+        <CompactButton
+          size="sm"
+          variant="outline"
+          className={COARSE_TARGET_CLASS}
+          onClick={onRetry}
+        >
+          Try again
+        </CompactButton>
+      </div>
+    </CardNote>
   );
 }
 
@@ -426,7 +461,8 @@ export function ChangeCard({
     enabled: visible,
   });
   const detail = query.data?.[changeKey];
-  const review = useChangeReview(changeKey, visible);
+  const failure = useCardFailure(query, changeKey, visible);
+  const review = useChangeReview(changeKey, visible && detail?.state !== "missing");
   // The card draws once, with everything that sizes it: nothing arrives later to move the messages below.
   const complete =
     detail?.state === "change" &&
@@ -436,26 +472,20 @@ export function ChangeCard({
   const [drawn, setDrawn] = useState<ChangeKey | null>(null);
   if (complete && drawn !== changeKey) setDrawn(changeKey);
   const loading = <CardSkeleton actions={1 + (thread?.count ?? 0)} />;
+  const unread = detail?.state !== "missing" && !complete && drawn !== changeKey;
   let body;
-  if (!detail || detail.state === "pending")
-    body =
-      query.error && !detail ? (
-        <CardNote testId="sc-card-failed">
-          <AlertDescription>Couldn't read this change. {query.error.message}</AlertDescription>
-          <div>
-            <CompactButton
-              size="sm"
-              variant="outline"
-              className={COARSE_TARGET_CLASS}
-              onClick={() => void query.refetch()}
-            >
-              Try again
-            </CompactButton>
-          </div>
-        </CardNote>
-      ) : (
-        loading
-      );
+  if (
+    !detail ||
+    detail.state === "pending" ||
+    (unread && detail.state === "change" && detail.forge.state === "unread")
+  )
+    body = failure ? (
+      <FailedNote onRetry={() => void query.refetch()}>
+        Couldn't read this change. {failure}
+      </FailedNote>
+    ) : (
+      loading
+    );
   else if (detail.state === "missing")
     body = (
       <CardNote testId="sc-card-missing" tone="note">
@@ -469,7 +499,7 @@ export function ChangeCard({
         />
       </CardNote>
     );
-  else if (!complete && drawn !== changeKey) body = loading;
+  else if (unread) body = loading;
   else
     body = (
       <ReadyCard

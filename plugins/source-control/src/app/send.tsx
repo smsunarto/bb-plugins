@@ -1272,9 +1272,9 @@ function Tray({ controls, isDraft }: { controls: SendControlState; isDraft: bool
             />
           </div>
           <div className="flex min-w-0 shrink-0 items-center gap-3 border-t border-solid border-border-hairline bg-surface-recessed px-4 py-3">
-            <p
+            <div
               className={cx(
-                "m-0 max-h-20 min-w-0 flex-1 overflow-y-auto text-xs leading-4 [overflow-wrap:anywhere] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
+                "max-h-20 min-w-0 flex-1 overflow-y-auto text-xs leading-4 [overflow-wrap:anywhere] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
                 error ? "text-warning" : "text-(--tertiary-foreground)",
               )}
               data-testid="sc-tray-note"
@@ -1287,7 +1287,7 @@ function Tray({ controls, isDraft }: { controls: SendControlState; isDraft: bool
               ) : (
                 <Skeleton className="h-4 w-48 max-w-full" />
               )}
-            </p>
+            </div>
             <Button
               size="sm"
               variant="default"

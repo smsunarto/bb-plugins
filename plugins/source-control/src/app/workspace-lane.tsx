@@ -7,7 +7,6 @@
 import { experimental_Icon as Icon } from "@get-bb/plugin-sdk/app";
 import { memo, useCallback, useMemo, useState, type ReactNode } from "react";
 import {
-  describeProblem,
   type Branch,
   type BranchStatus,
   type Commit,
@@ -36,18 +35,12 @@ import {
   UncommittedDiff,
   usePatches,
 } from "./file-cards.tsx";
+import { answerOf } from "./page/hooks.ts";
 import { absoluteTime, cx, plural, shortAge } from "./format.ts";
 import { Badge, badgeVariants, type BadgeProps } from "@bb-plugins/ui/badge";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@bb-plugins/ui/collapsible";
 import { cn } from "@bb-plugins/ui/utils";
-import {
-  answerOf,
-  COARSE_TARGET_CLASS,
-  Hint,
-  MERGED_BADGE,
-  RelativeAge,
-  SectionLabel,
-} from "./ui.tsx";
+import { COARSE_TARGET_CLASS, Hint, MERGED_BADGE, RelativeAge, SectionLabel } from "./ui.tsx";
 import { Button } from "@bb-plugins/ui/button";
 import { EmptyState } from "@bb-plugins/ui/empty-state";
 import { Separator } from "@bb-plugins/ui/separator";
@@ -177,21 +170,14 @@ function CommitFiles({
     (path: string) => setExpanded((current) => (current === path ? null : path)),
     [],
   );
-  const answer = answerOf(read);
-  const files = read.data?.ok ? read.data.value.files : undefined;
+  const { answer, failure, retry } = answerOf(read);
+  const files = answer?.value.files;
   const changes = useMemo<FileChange[]>(
     () => (files ?? []).map((file) => ({ path: file.path, kind: file.kind })),
     [files],
   );
-  if (answer === undefined) {
-    if (read.error && !read.isFetching)
-      return <PatchesProblem text={read.error.message} onRetry={() => void read.refetch()} />;
-    return <FileRowsSkeleton label="Loading changes…" />;
-  }
-  if (!answer.ok)
-    return (
-      <PatchesProblem text={describeProblem(answer.problem)} onRetry={() => void read.refetch()} />
-    );
+  if (failure) return <PatchesProblem text={failure} onRetry={retry} />;
+  if (!answer) return <FileRowsSkeleton label="Loading changes…" />;
   if (changes.length === 0)
     return (
       <EmptyState

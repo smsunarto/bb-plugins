@@ -114,7 +114,6 @@ test.each([576, 358])(
           .locator("#card")
           .evaluate((element) => element.getBoundingClientRect().height);
       }
-      console.info(width, heights);
       for (const name of [...Object.keys(ROWS), OWN]) {
         expect(heights[name]).toBeGreaterThan(160);
         expect([name, heights[name]]).toEqual([name, heights[`${name} loading`]]);

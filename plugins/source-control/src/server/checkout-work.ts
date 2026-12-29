@@ -31,7 +31,8 @@ import { boundedCache } from "./bounded-cache.ts";
 import { goneReason, type LocalReads } from "./local-read.ts";
 import type { Placements } from "./placement.ts";
 import { localMatch } from "./review-change.ts";
-import type { Store } from "./store.ts";
+import { isPreparing, notPlacedYet, type Store } from "./store.ts";
+import { PREPARING_TICK_MS } from "./watch.ts";
 
 /** Cards whose last announcement is kept; the oldest is forgotten past it. */
 const ANNOUNCED_MAX = 256;
@@ -83,27 +84,31 @@ export function createCheckoutWork(deps: {
       : goneReason(store.gone(placement.hostId, placement.path), placement);
 
   /**
-   * The named work from the store alone. Until the card's own read has ended,
-   * or while no other is recent, an older one does not say that the branch is
-   * missing or the checkout can't be read.
+   * The named work from the store alone. Only the card's own read says that the
+   * branch is missing, and only when it got through: a host that is slow or
+   * away is said instead. An older read's problem is not told either, unless recent.
    */
   function work(key: string, target: CheckoutTarget, said = settled.has(key)): CheckoutWork {
     const where = store.placement(target.threadId);
     if (!where) return NOT_READ;
-    if (where.state === "none") return where.preparing ? NOT_READ : none(where.reason);
+    if (where.state === "none") return isPreparing(where) ? NOT_READ : none(where.reason);
     const placement = placementOf(target)!;
     const gone = goneAt(placement, where.placement.path);
     if (gone) return none(gone);
     const facet = store.local(placement.hostId, placement.path);
-    const current = said || deps.readLately(placement);
-    const local = current ? facet : { ...facet, problem: null };
+    const local = said || deps.readLately(placement) ? facet : { ...facet, problem: null };
     const workspace = local.read?.value ?? null;
     const name = target.branch ?? workspace?.checkedOut ?? null;
-    if (workspace && name === null)
-      return none(`${placement.path} has several branches applied. Name one with branch="…".`);
     const branch = workspace ? findBranch(workspace, name) : null;
-    if (workspace && !branch)
-      return current ? none(`${name} is not a branch in ${placement.path}.`) : NOT_READ;
+    if (workspace && !branch) {
+      if (!said) return NOT_READ;
+      if (local.problem) return branchWork(placement, { ...local, read: null }, null);
+      return none(
+        name === null
+          ? `${placement.path} has several branches applied. Name one with branch="…".`
+          : `${name} is not a branch in ${placement.path}.`,
+      );
+    }
     return branchWork(placement, local, branch);
   }
 
@@ -175,7 +180,7 @@ export function createCheckoutWork(deps: {
   ) {
     const target = parseCheckoutWorkKey(key);
     if (!target) return;
-    if (!store.placement(target.threadId))
+    if (notPlacedYet(store.placement(target.threadId)))
       yield* Effect.ignore(deps.placements.settle(target.threadId));
     const placement = placementOf(target);
     if (placement) {
@@ -216,7 +221,8 @@ export function createCheckoutWork(deps: {
         }
         while (true) {
           yield* settle(key);
-          yield* Effect.sleep(CHECKOUT_WORK_MS);
+          const preparing = target && isPreparing(store.placement(target.threadId));
+          yield* Effect.sleep(preparing ? PREPARING_TICK_MS : CHECKOUT_WORK_MS);
         }
       }).pipe(
         Effect.ensuring(
@@ -230,6 +236,8 @@ export function createCheckoutWork(deps: {
           }),
         ),
       ),
+    /** Read what the card names now. */
+    refresh: (key: string) => settle(key, { force: true }),
     /** A card's Try again: read what it names now, its host's connection asked for again. */
     retry: (key: string) =>
       Effect.suspend(() => {
@@ -246,6 +254,12 @@ export function createCheckoutWork(deps: {
         if (target && placement?.hostId === hostId && placement.path === path)
           announce(key, target);
       }
+    },
+    /** Another reader's read of the Change's pull request ended: the cards showing it are told, on screen or not. */
+    forgeRead(changeKey: ChangeKey) {
+      for (const key of announced.keys())
+        if (announced.get(key)?.includes(JSON.stringify(changeKey)))
+          announce(key, parseCheckoutWorkKey(key)!);
     },
     /** The thread arrived at a checkout or left it: the cards naming it are told, on screen or not. */
     threadMoved(threadId: string) {
