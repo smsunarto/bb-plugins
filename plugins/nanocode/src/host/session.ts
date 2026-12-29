@@ -23,6 +23,7 @@ import {
 } from "../shared/models.ts";
 import { familyFor } from "../shared/pool.ts";
 import { execArgs, failure, resolveCli } from "./cli.ts";
+import { splitGateway } from "./connections.ts";
 import { eventStream, nativeId, usageMeter } from "./events.ts";
 import type { toolRelay } from "./mcp.ts";
 import { poolClient } from "./pool.ts";
@@ -132,7 +133,7 @@ export function session(args: Start | Resume, services: Services, resumeId?: str
   for (const tool of args.dynamicTools ?? []) {
     if (!blocked.has(tool.name)) tools.set(tool.name, tool);
   }
-  const ctx = { home, threadId, providerThreadId, tools, servers: args.mcpServers ?? [] };
+  const ctx = { home, threadId, providerThreadId, tools, ...splitGateway(args.mcpServers) };
   const usage = usageMeter();
   let active: ActiveTurn | undefined;
   let stopping = false;
@@ -184,6 +185,7 @@ export function session(args: Start | Resume, services: Services, resumeId?: str
       command,
       env,
       home: userHome,
+      access,
     } = await resolveCli(options.envVars ?? args.options.envVars);
     signal.throwIfAborted();
     if (!command) throw new Error("Nanocode is no longer installed on this machine.");
@@ -229,6 +231,7 @@ export function session(args: Start | Resume, services: Services, resumeId?: str
         ctx,
         services.tempDir,
         env.NANOCODE_HOME || join(userHome, ".nanocode"),
+        access,
         pool,
       );
       if (pool) {
@@ -374,6 +377,7 @@ export function session(args: Start | Resume, services: Services, resumeId?: str
         });
       }
       stopping = true;
+      ctx.connections?.close();
       if (active) {
         active.controller.abort();
         await active.done;

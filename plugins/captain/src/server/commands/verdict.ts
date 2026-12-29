@@ -6,10 +6,17 @@ import {
   TASK_KEY_POSITIONAL,
   type CommandDeps,
 } from "./deps.ts";
-import { verifyRound, isLocalReview } from "../rounds.ts";
+import { verifyRound } from "../rounds.ts";
 import { cliCommand } from "@get-bb/plugin-sdk";
 import { FULL_SHA_RE } from "../../contract/ship.ts";
-import { ASK_TEXT_MAX, captainComment, openAsk, shipBlockers, supersedeShipAsks } from "../asks.ts";
+import {
+  ASK_TEXT_MAX,
+  captainComment,
+  isAskOn,
+  openAsk,
+  shipBlockers,
+  supersedeShipAsks,
+} from "../asks.ts";
 import { withoutImages } from "../../contract/item-images.ts";
 import { IMAGES_HELP, placeImages } from "../item-images.ts";
 import { resolveTask, tasksOrRefuse } from "../crew.ts";
@@ -22,7 +29,13 @@ import {
   VERDICT_FIELDS,
   type VerdictField,
 } from "../roles.ts";
-import { shipReason, verifySkippedTip, type ShipPrepared } from "../ship-data.ts";
+import {
+  isLocalReview,
+  shipReason,
+  verifySkippedTip,
+  type ShipPrepared,
+  type ShipRepo,
+} from "../ship-data.ts";
 import type { Ask } from "../store.ts";
 import { TasksError, tasksFor, type TasksTask } from "../tasks-client.ts";
 
@@ -70,7 +83,11 @@ function validateVerdictArgs(
   return blockers;
 }
 
-type ShipPlan = { existing: Ask | null; prepared: Extract<ShipPrepared, { ok: true }> | null };
+type ShipPlan = {
+  target: ShipRepo | null;
+  existing: Ask | null;
+  prepared: Extract<ShipPrepared, { ok: true }> | null;
+};
 
 async function prepareShipAsk(
   deps: CommandDeps,
@@ -81,7 +98,6 @@ async function prepareShipAsk(
   reason: string | null,
   classified?: Extract<ShipPrepared, { ok: true }>["classified"],
 ): Promise<ShipPlan> {
-  const existing = deps.store.findShipAskForHead(captain.threadId, task.id, head, verdict);
   if (verdict === "skipped") {
     const target = await deps.ship.verifyTarget(deps, captain, task, head);
     classified = target;
@@ -98,7 +114,15 @@ async function prepareShipAsk(
         { reason: "missing or moved ship head", fix: "verify the current commit" },
       ]);
   }
-  if (existing !== null) return { existing, prepared: null };
+  const target = classified ?? null;
+  const existing = deps.store.findShipAskForHead(
+    captain.threadId,
+    task.id,
+    head,
+    verdict,
+    isAskOn(target),
+  );
+  if (existing !== null) return { target, existing, prepared: null };
   const prepared = await deps.ship.prepare(deps, captain, {
     task,
     head,
@@ -110,7 +134,7 @@ async function prepareShipAsk(
   if (verdict === "skipped" && prepared.summary.headMoved)
     throw new Refusal([{ reason: "ship head moved", fix: "verify the current commit" }]);
   if (verdict === "skipped") await verifySkippedTip(deps.ship.provider, prepared.classified, head);
-  return { existing: null, prepared };
+  return { target: prepared.classified, existing: null, prepared };
 }
 
 async function maybeAdvanceToReview(
@@ -145,9 +169,10 @@ async function applyVerdict(
     head: string | null;
     reason: string | null;
     shipPlan: ShipPlan | null;
+    target: ShipRepo | null;
   },
 ): Promise<{ items: Item[]; notes: string[] }> {
-  const { field, value, head, reason, shipPlan } = args;
+  const { field, value, head, reason, shipPlan, target } = args;
   deps.issues.recordVerdict(task, field, value, head);
   const notes = await maybeAdvanceToReview(deps, captain, task, field, value);
   if (args.reason !== null) {
@@ -172,7 +197,7 @@ async function applyVerdict(
     },
   ];
   if (field === "review")
-    notes.push(...(await supersedeShipAsks(deps, captain, task, { value, head })));
+    notes.push(...(await supersedeShipAsks(deps, captain, task, { value, head, target })));
   if (shipPlan !== null && head !== null && isShipVerdict(value)) {
     const { existing, prepared } = shipPlan;
     const rawText = `Ship ${task.key}: ${task.title.replace(/\s+/gu, " ").trim()}`;
@@ -183,6 +208,7 @@ async function applyVerdict(
       verdict: value,
       shipPath: prepared?.classified.path ?? existing?.shipPath ?? null,
       shipData: prepared === null ? null : JSON.stringify(prepared.summary),
+      target,
       text:
         rawText.length <= ASK_TEXT_MAX
           ? rawText
@@ -272,6 +298,13 @@ export function verdictCommand(deps: CommandDeps) {
             options.ship && head !== null && isShipVerdict(value)
               ? await prepareShipAsk(deps, captain, task, head, value, reason, record?.classified)
               : null;
+          // An open ship ask for this very verdict stays, but only on the repo the task is in now.
+          const stays = (ask: Ask) =>
+            ask.kind === "ship" && ask.verdict === value && ask.head === head && head !== null;
+          let target = shipPlan?.target ?? record?.classified ?? null;
+          if (field === "review" && !record && !target)
+            if (deps.store.openAsksOnTask(task.id).some(stays))
+              target = await deps.ship.verifyTarget(deps, captain, task, head!);
           await record?.commit(shipPlan);
           const { items, notes } = await applyVerdict(deps, captain, task, {
             field,
@@ -279,6 +312,7 @@ export function verdictCommand(deps: CommandDeps) {
             head,
             reason,
             shipPlan,
+            target,
           });
           await recordOutcome(deps, captain.threadId, "verdict", deps.now(), task.id);
           return render(items, options.json, notes);

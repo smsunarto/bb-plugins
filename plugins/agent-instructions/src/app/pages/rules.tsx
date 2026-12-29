@@ -15,9 +15,18 @@ import { messageOf, useModels, useRuleChange, useRules, useTargetNames } from ".
 import { EditorFrame, useEditing, type SaveOutcome, type Stored } from "../editing.tsx";
 import { ICON } from "../icons.tsx";
 import { firstLine, Lines, LineSkeletons, sizeOf } from "../list.tsx";
-import { Banner, Failed, ItemSkeleton, Missing, Pick, Search, Toolbar, useGo } from "../page.tsx";
+import {
+  AddButton,
+  Banner,
+  Failed,
+  ItemSkeleton,
+  Missing,
+  Pick,
+  Search,
+  Toolbar,
+  useGo,
+} from "../page.tsx";
 import { NEW_RULE, subPathOf } from "../routes.ts";
-import { AddButton } from "../sidebar.tsx";
 import { TextBody } from "../text.tsx";
 import { TokenField, type Token } from "../token-field.tsx";
 

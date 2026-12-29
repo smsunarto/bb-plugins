@@ -63,7 +63,7 @@ bb captain round update <task> --head <sha> --data '{"dispositions":{"F1":"Fixed
 
 1. A serious new regression blocks passing even with a disposition, and so does a new head or a conflict with the base. Save the findings first. Run `bb captain ask "Fix and review again?" --task <task> --kind decision --option "Fix & check" --option Hold --detail-file <path>`. Explain the regression or conflict in the detail. Stop for the user.
 2. Only if the user answers `Fix & check`, send the fix to Implement and check the result. After the answer, save nothing on the round before the rescope in step 3, except to settle a Review report by its token that was on the task before you opened the question: that keeps the answer. If you save anything else, or settle a report that landed after the question, ask again.
-3. Run `bb captain round rescope <task> --after-ask <id> --reason "<why>"` with that ID. This starts a non-final round on the same task. Tell Review to recheck and collect fresh evidence before passing.
+3. Run `bb captain round rescope <task> --after-ask <id> --reason "<why>"` with that ID. This starts a non-final round on the same task. **If the final round is on another repo than the brief now names:** run the `dispatch` command the refusal gives instead, with the ID of a `Fix & check` answer. Request changes does not move a round to another repo. Tell Review to recheck and collect fresh evidence before passing.
 
 ## Stop
 

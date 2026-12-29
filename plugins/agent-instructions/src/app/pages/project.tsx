@@ -8,9 +8,10 @@ import { AgentStack, IconChip, machineIcon, Universal } from "../chips.tsx";
 import { messageOf, useSources, useTargets } from "../data.ts";
 import { EditorFrame, useEditing, type SaveOutcome, type Stored } from "../editing.tsx";
 import { ICON } from "../icons.tsx";
-import { NewSkillDialog } from "../new-dialogs.tsx";
+import { NewSkillDialog } from "../dialogs.tsx";
 import {
   Act,
+  AddButton,
   Banner,
   Column,
   Failed,
@@ -20,14 +21,13 @@ import {
   Nothing,
   PageLink,
   Pick,
-  Search,
   SCROLL,
+  Search,
   Toolbar,
   useGo,
 } from "../page.tsx";
 import { checkoutOf, documentSource, subPathOf, type Checkout, type Route } from "../routes.ts";
 import { queryKey, useRpcMutation, useRpcQuery } from "../rpc.ts";
-import { AddButton } from "../sidebar.tsx";
 import { SkillFiles } from "../skill-files.tsx";
 import { SkillText } from "./catalog.tsx";
 

@@ -11,13 +11,13 @@ test("every CLI and RPC entry has an explicit maintenance policy", async () => {
       commandPolicies,
       "maintenance drop-comment|role set|new|switch-model|archive|repo bind|repo add|repo remove|create|claim|release|dispatch|round update|round rescope|verdict|report|milestone|task status|ack|tell|ask|routine add|routine update|routine pause|routine resume|routine run|routine remove",
       "ask resolve|routine fire",
-      "maintenance decision open|maintenance decision approve|maintenance decision reject|maintenance decision list|maintenance recover|maintenance on|maintenance off|role show|maintenance status|repo list|drive read|drive write|round show|report show|task list|task show|ask bind|ask show|post|post clear|status|routine list|routine show|icon",
+      "maintenance decision open|maintenance decision approve|maintenance decision reject|maintenance decision list|maintenance recover|maintenance on|maintenance off|role show|maintenance status|repo list|drive read|drive write|round show|report show|task list|task show|ask bind|ask show|post|post clear|status|routine list|routine show",
     ],
     [
       rpcPolicies,
       "retryObligation|adopt|newCaptain|continueCrew|reopenBrowser|routineAction|saveRoutine",
       "resolveAsk|shipReady|dismiss|finishSteps|itemImageResult",
-      "linearProblem|maintenanceStatus|answerMaintenance|setLadder|setHidden|seeNote|moveSteps|defer|setIcon|ladders|captains|hiddenCaptains|homeProjects|asks|notes|crew|crewRoster|tasks|activeTasks|drive|needsYou|crewOf|adoptOptions|captainIcons|routines|routinePresets|routineRuns|shipReview|shipTaskTitle",
+      "linearProblem|maintenanceStatus|answerMaintenance|setLadder|setHidden|seeNote|moveSteps|defer|ladders|captains|hiddenCaptains|homeProjects|asks|notes|crew|crewRoster|tasks|activeTasks|drive|needsYou|crewOf|adoptOptions|routines|routinePresets|routineRuns|shipReview|shipTaskTitle",
     ],
   ] as const;
   await store.guarded("freeze", async () =>

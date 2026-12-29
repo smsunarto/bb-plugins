@@ -1,13 +1,12 @@
 import { drainQueue, idleBlockers, requireIdle, unmovableQueueBlockers } from "./switch-queue.ts";
 import { cliCommand } from "@get-bb/plugin-sdk";
 import { cp, lstat, rm } from "node:fs/promises";
-import { CAPTAINS_TAG, HIDDEN_CAPTAINS_TAG, ICONS_TAG, crewTag } from "../../contract/rpc.ts";
+import { CAPTAINS_TAG, HIDDEN_CAPTAINS_TAG, crewTag } from "../../contract/rpc.ts";
 import { markPersonFacing } from "../audience.ts";
 import { actingFor } from "../caller.ts";
 import { foldersArea } from "../captain-project.ts";
 import { listChildren, rawCrewMetadata } from "../crew.ts";
 import { errorMessage, withCaptainLock, withDeadline } from "../deadline.ts";
-import { refreshIcon } from "../icon.ts";
 import { drivePreview } from "../routines.ts";
 import { Refusal, refuse, refuseWith, render } from "../output.ts";
 import { setPushLevel } from "../push.ts";
@@ -40,15 +39,7 @@ export const recheckDispatch = (bb: CommandDeps["bb"]) => {
   void bb.experimental_hooks.recheck("message.dispatch").catch(() => {});
 };
 export function invalidateSwitchUi(deps: CommandDeps, a: string, b: string) {
-  deps.bb.rpc.experimental_invalidate([
-    CAPTAINS_TAG,
-    HIDDEN_CAPTAINS_TAG,
-    ICONS_TAG,
-    crewTag(a),
-    crewTag(b),
-  ]);
-  refreshIcon(deps, a);
-  refreshIcon(deps, b);
+  deps.bb.rpc.experimental_invalidate([CAPTAINS_TAG, HIDDEN_CAPTAINS_TAG, crewTag(a), crewTag(b)]);
 }
 
 export function switchModelCommand(deps: CommandDeps) {
@@ -534,7 +525,7 @@ function preview(
       target.home
         ? `Copy ${from} to a clean successor Drive, and each routine's automation to the shared project`
         : `Copy ${from} to a clean successor Drive and replace its project folder`,
-      `Rebind captains (including hidden state), captain_icons, notices and ${OWNER_TABLES.join(", ")}. Reset timeline links to task fallback and refresh registry.`,
+      `Rebind captains (including hidden state), notices and ${OWNER_TABLES.join(", ")}. Reset timeline links to task fallback and refresh registry.`,
     );
   }
   for (const c of crew)

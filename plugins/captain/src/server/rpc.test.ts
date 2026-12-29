@@ -898,7 +898,7 @@ describe("the Overview's routines", () => {
 });
 
 type Roster = {
-  captain: { threadId: string; name: string; icon: unknown };
+  captain: { threadId: string; name: string };
   members: { threadId: string; role: string | null; task: string | null; state: string }[];
 };
 
@@ -951,12 +951,10 @@ describe("crewRoster", () => {
         return id;
       }),
     );
-    await rpc("setIcon", { captainId, icon: { kind: "icon", name: "Star" } });
     const roster = await rpc<Roster>("crewRoster", { captainId });
     expect(roster.captain).toEqual({
       threadId: captainId,
       name: "Plugins",
-      icon: { kind: "icon", name: "Star" },
     });
     expect(roster.members.map((m) => [m.threadId, m.state, m.task, m.role])).toEqual([
       [blockedCrew, "needs-input", "BBP-4", "Implement"],
@@ -1011,15 +1009,9 @@ describe("crewRoster", () => {
 });
 
 describe("zero-arg RPC inputs", () => {
-  test("ladders, captains, hiddenCaptains, homeProjects and captainIcons accept both {} and null, and reject unknown keys", async () => {
+  test("ladders, captains, hiddenCaptains and homeProjects accept both {} and null, and reject unknown keys", async () => {
     const { captainId, rpc } = await bannerHost();
-    for (const method of [
-      "ladders",
-      "captains",
-      "hiddenCaptains",
-      "homeProjects",
-      "captainIcons",
-    ] as const) {
+    for (const method of ["ladders", "captains", "hiddenCaptains", "homeProjects"] as const) {
       expect(await rpc(method, null)).toEqual(await rpc(method, {}));
       await expect(rpc(method, { unexpected: true })).rejects.toThrow(
         /rpc input validation failed/u,
@@ -1028,6 +1020,15 @@ describe("zero-arg RPC inputs", () => {
     expect(await rpc("captains", null)).toEqual({ ids: [captainId] });
     expect(await rpc("hiddenCaptains", null)).toEqual({ ids: [] });
   });
+});
+
+test("a page from before BBP-256 gets a plain error for the removed icon calls, and the next call works", async () => {
+  const { captainId, rpc } = await bannerHost();
+  await expect(rpc("captainIcons")).rejects.toMatchObject({ code: "unknown_method" });
+  await expect(rpc("setIcon", { captainId, icon: null })).rejects.toMatchObject({
+    code: "unknown_method",
+  });
+  expect(await rpc("captains")).toEqual({ ids: [captainId] });
 });
 
 describe("crewWatch disposal and stale context", () => {

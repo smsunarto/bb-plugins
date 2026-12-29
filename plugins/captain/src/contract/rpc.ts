@@ -17,7 +17,6 @@ import {
   stepProgressSchema,
 } from "./steps.ts";
 import { answerProblem, describeAnswerProblem, PLAN_FEEDBACK_MAX } from "./ask-answer.ts";
-import { captainIconSchema, iconChoiceSchema } from "./icon.ts";
 import { LADDER_ROLES, ladderSchema, rungSchema } from "./ladder.ts";
 import { BROWSER_SESSION_ID, threadIdSchema as threadId } from "./link.ts";
 import {
@@ -50,9 +49,6 @@ export const notesTag = (captainId: string) => `notes:${captainId}`;
 export const activeTasksTag = (captainId: string) => `active-tasks:${captainId}`;
 export const driveTag = (captainId: string) => `drive:${captainId}`;
 export const CAPTAINS_TAG = "captains";
-export const iconTag = (captainId: string) => `icon:${captainId}`;
-/** Any Captain's icon changed: the settings list reads every one. */
-export const ICONS_TAG = "icons";
 /**
  * Which live Captains are hidden from the sidebar: a hide or unhide invalidates
  * only this, so reads of the whole roster (adopt options, crew) stay put.
@@ -102,7 +98,6 @@ const crewRosterSchema = z
       .object({
         threadId,
         name: z.string(),
-        icon: captainIconSchema,
       })
       .strict(),
     members: z.array(crewRosterMemberSchema),
@@ -509,7 +504,7 @@ export const captainContract = defineRpcContract({
   crewRoster: {
     input: captainInput,
     output: crewRosterSchema,
-    tags: ({ captainId }) => [crewTag(captainId), iconTag(captainId), CAPTAINS_TAG],
+    tags: ({ captainId }) => [crewTag(captainId), CAPTAINS_TAG],
   },
   tasks: {
     input: captainInput,
@@ -680,17 +675,6 @@ export const captainContract = defineRpcContract({
     input: adoptInputSchema,
     output: adoptResultSchema,
   },
-  captainIcons: {
-    input: noInput,
-    output: z
-      .object({
-        captains: z.array(
-          z.object({ threadId, name: z.string(), icon: captainIconSchema }).strict(),
-        ),
-      })
-      .strict(),
-    tags: () => [CAPTAINS_TAG, ICONS_TAG],
-  },
   routines: {
     input: captainInput,
     output: z
@@ -748,13 +732,6 @@ export const captainContract = defineRpcContract({
       })
       .strict(),
     output: saveRoutineResultSchema,
-  },
-  /** Set a Captain's icon, as `bb captain icon` does; null goes back to the default. */
-  setIcon: {
-    experimental_description:
-      "Set a live Captain's icon, shown in its crew threads' Back to link, to a bb icon name or an image data URL; null restores the default Captain glyph.",
-    input: z.object({ captainId: threadId, icon: iconChoiceSchema }).strict(),
-    output: captainIconSchema,
   },
   /** Live review data for one ship ask at its exact recorded head: PR/target, commits, files, review rounds, CI checks, and head-moved status. */
   shipReview: {

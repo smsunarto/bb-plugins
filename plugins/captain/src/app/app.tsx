@@ -3,7 +3,6 @@ import { ADOPT_ICON, ADOPT_LABEL, AdoptOverlay, adoptItem, useAdoptData } from "
 import { NeedsYouBanner } from "./banner.tsx";
 import { CAPTAIN_HEADER_ROW_ORDER, CaptainHeaderRow } from "./header-row.tsx";
 import { HIDE_ICON, HIDE_TITLE, hideItem, useHideData } from "./hide.tsx";
-import { CaptainIconSettings } from "./icon-settings.tsx";
 // workaround:captain/panel-new-tab-intent begin
 // oxlint-disable-next-line import/no-duplicates -- its own import, so the block leaves whole.
 import { watchNewTabClicks } from "./overview-default.ts";
@@ -16,8 +15,8 @@ import { linearDesktop } from "./task-url-link.tsx";
 import { CrewModelsSettings, TaskLinkSettings } from "./settings.tsx";
 
 /**
- * Registers the Needs you banner, the Overview and Plan tabs, the crew model ladders and
- * Captain icons in Captain's settings, and Adopt into Captain in every thread menu.
+ * Registers the Needs you banner, the Overview and Plan tabs, the crew model ladders in
+ * Captain's settings, and Adopt into Captain in every thread menu.
  * Each Captain's own menu also gets Hide or Unhide for the sidebar's Shelved group.
  */
 export default definePluginApp((app) => {
@@ -38,12 +37,6 @@ export default definePluginApp((app) => {
     title: "Crew models",
     description: "The provider, model and reasoning each crew role starts on, in fallback order.",
     component: CrewModelsSettings,
-  });
-  app.slots.settingsSection({
-    id: "captain-icons",
-    title: "Captain icons",
-    description: "The icon or picture each Captain shows in its crew threads' “Back to” link.",
-    component: CaptainIconSettings,
   });
   // Captain ↔ Crew orientation and quick switching directly under the thread header.
   app.slots.experimental_threadHeaderRow({

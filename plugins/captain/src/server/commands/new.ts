@@ -13,7 +13,6 @@ import { resolveBbProject, type BbProject } from "../repos.ts";
 import { setPushLevel } from "../push.ts";
 import { TasksError } from "../tasks-client.ts";
 import { ensureStorageRoot, JSON_OPTION, type CommandDeps } from "./deps.ts";
-import { refreshIcon } from "../icon.ts";
 import {
   ensureSharedProject,
   syncCaptainFolders,
@@ -220,7 +219,6 @@ async function apply(deps: CommandDeps, planned: Plan): Promise<StartedCaptain> 
 async function finalizeCaptain(deps: CommandDeps, captain: Captain, isNew: boolean) {
   const { bb } = deps;
   bb.rpc.experimental_invalidate([CAPTAINS_TAG]);
-  refreshIcon(deps, captain.threadId);
   // Also on a rerun, so `new` converges a Captain started before the mark.
   const stepWarnings = [
     await setPushLevel(bb, captain.threadId),

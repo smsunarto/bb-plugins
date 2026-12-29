@@ -2,8 +2,9 @@ import { experimental_PluginRpcRefusal as Refusal, type BbPluginApi } from "@get
 import { createHash } from "node:crypto";
 import { posix, win32 } from "node:path";
 import { z } from "zod";
+import { GATEWAY } from "../shared/gateway.ts";
 import { isNotFound } from "../shared/not-found.ts";
-import type { LocalServer, McpHealth, McpServer, MoveResult } from "./contract.ts";
+import type { LocalServer, McpHealth, McpServer, MoveResult, SignInStart } from "./contract.ts";
 import { removeServer, SettingsEditError, type SettingsSource } from "./settings-file.ts";
 
 /**
@@ -12,8 +13,6 @@ import { removeServer, SettingsEditError, type SettingsSource } from "./settings
  * gateway and are never returned, logged, or stored here.
  */
 
-const GATEWAY = "bb--mcp-gateway";
-const HEALTH_TTL_MS = 5 * 60_000;
 const SCAN_TTL_MS = 60_000;
 const CALL_MS = 30_000;
 const EDIT_TRIES = 3;
@@ -22,7 +21,13 @@ const connectionSchema = z.looseObject({
   id: z.string(),
   slug: z.string(),
   name: z.string(),
+  /** Empty when it runs a command. */
   url: z.string(),
+  /** bb 0.52.0 has no such field, and no such connections. */
+  command: z
+    .looseObject({ command: z.string(), args: z.array(z.string()) })
+    .nullable()
+    .optional(),
   enabled: z.boolean(),
   homeProjectId: z.string().nullable(),
   signIn: z.looseObject({ needsMoreAccess: z.boolean() }).nullable(),
@@ -35,6 +40,7 @@ const probeSchema = z.union([
 const foundSchema = z.looseObject({
   key: z.string(),
   name: z.string(),
+  transport: z.string(),
   url: z.string().nullable(),
   source: z.string(),
   agent: z.string(),
@@ -66,6 +72,21 @@ const SOURCES: Record<string, { source: SettingsSource; agent: string }> = {
   cursor: { source: "cursor", agent: "cursor" },
 };
 
+/**
+ * bb itself takes local commands since 0.52.1 and refused them before. Moving one from here would
+ * also need its environment's values and the person's approval of what it runs.
+ */
+const LOCAL_COMMAND = "Can't be moved: runs a local command";
+
+/** bb's words for the same problem in the settings it reads itself. */
+const NO_ADDRESS = "Not a complete HTTP or HTTPS address.";
+
+/** What bb says of a server it has and could otherwise take. `existing` says that here. */
+const HAS_IT = "Already connected.";
+
+const isWebAddress = (url: string): boolean =>
+  ["http:", "https:"].includes(URL.parse(url)?.protocol ?? "");
+
 /** One address for the same server however it is written. */
 function sameAddress(url: string): string {
   try {
@@ -95,21 +116,31 @@ export function displayAddress(url: string): string {
   }
 }
 
+/** The program alone: any argument can hold a key, and no rule tells which. */
+const displayCommand = ({ command, args }: { command: string; args: string[] }) =>
+  args.length === 0 ? command : `${command} …`;
+
 const toServer = (connection: Connection): McpServer => ({
   id: connection.id,
   slug: connection.slug,
   name: connection.name,
-  address: displayAddress(connection.url),
+  ...(connection.command
+    ? { address: null, command: displayCommand(connection.command) }
+    : { address: displayAddress(connection.url) }),
   enabled: connection.enabled,
   signedIn: connection.signIn !== null,
   needsMoreAccess: connection.signIn?.needsMoreAccess ?? false,
   projectId: connection.homeProjectId,
 });
 
+const REFUSALS: Record<string, McpHealth["state"]> = {
+  needs_sign_in: "sign-in",
+  needs_approval: "approval",
+};
 const toHealth = (probe: z.infer<typeof probeSchema>): McpHealth =>
   probe.ok
     ? { state: "ok", message: null }
-    : { state: probe.reason === "needs_sign_in" ? "sign-in" : "unreachable", message: probe.error };
+    : { state: REFUSALS[probe.reason] ?? "unreachable", message: probe.error };
 
 const cursorSchema = z.looseObject({
   mcpServers: z
@@ -117,6 +148,7 @@ const cursorSchema = z.looseObject({
       z.string(),
       z.looseObject({
         url: z.string().optional(),
+        command: z.unknown().optional(),
         headers: z.record(z.string(), z.unknown()).optional(),
       }),
     )
@@ -124,7 +156,8 @@ const cursorSchema = z.looseObject({
 });
 
 export function openMcp(bb: BbPluginApi) {
-  const health = new Map<string, { at: number; value: McpHealth }>();
+  /** Checks on their way, by connection id. No answer is kept: bb's settings change them unseen. */
+  const checks = new Map<string, Promise<McpHealth>>();
   const scans = new Map<string, { at: number; value: Promise<Scan> }>();
   type Scan = { found: Found[]; unreadable: { path: string; error: string }[] };
 
@@ -145,10 +178,24 @@ export function openMcp(bb: BbPluginApi) {
       )
     ).connections;
 
-  async function test(connection: string): Promise<McpHealth> {
-    const value = toHealth(await call("connections.test", { connection }, probeSchema));
-    health.set(connection, { at: Date.now(), value });
-    return value;
+  /** Whether bb reaches a connection. Checks asked for at once share one call. */
+  function check(connection: string): Promise<McpHealth> {
+    const running = checks.get(connection);
+    if (running !== undefined) return running;
+    const started = call("connections.test", { connection }, probeSchema)
+      .then(toHealth)
+      .finally(() => {
+        if (checks.get(connection) === started) checks.delete(connection);
+      });
+    checks.set(connection, started);
+    return started;
+  }
+
+  /** Tells every window what changed: one connection, or with null only which ones there are. */
+  function changed(connection: string | null): void {
+    // A check from before the change answers whoever asked for it, and nobody after.
+    if (connection !== null) checks.delete(connection);
+    bb.realtime.publish("mcpChanged", connection);
   }
 
   /** Cursor's settings, which bb's own scan does not read. */
@@ -171,20 +218,23 @@ export function openMcp(bb: BbPluginApi) {
     } catch {
       return { found: [], unreadable: [{ path, error: "Malformed configuration." }] };
     }
-    const found = Object.entries(servers).map(([name, { url, headers }]): Found => {
+    const found = Object.entries(servers).map(([name, entry]): Found => {
+      const { url: written = "", command, headers } = entry;
+      const local = command !== undefined || written === "";
+      const url = !local && isWebAddress(written) ? written : null;
       const same =
-        url === undefined ? undefined : all.find((c) => sameAddress(c.url) === sameAddress(url));
+        url === null ? undefined : all.find((c) => sameAddress(c.url) === sameAddress(url));
       return {
         key: `cursor_${createHash("sha256")
-          .update(JSON.stringify([hostId, path, name, url]))
+          .update(JSON.stringify([hostId, path, name, written]))
           .digest("base64url")}`,
         name,
-        url: url ?? null,
+        url,
         source: "cursor",
         agent: "Cursor",
         path,
         needsValues: Object.keys(headers ?? {}),
-        reason: url === undefined ? "Local commands can't be imported." : null,
+        reason: local ? LOCAL_COMMAND : url === null ? NO_ADDRESS : null,
         existing: same?.slug ?? null,
       };
     });
@@ -206,7 +256,18 @@ export function openMcp(bb: BbPluginApi) {
     return {
       found: [
         ...found.map(
-          ({ key, name, url, source, agent, path, needsValues, reason, existing }): Found => ({
+          ({
+            key,
+            name,
+            transport,
+            url,
+            source,
+            agent,
+            path,
+            needsValues,
+            reason,
+            existing,
+          }): Found => ({
             key,
             name,
             url,
@@ -214,7 +275,12 @@ export function openMcp(bb: BbPluginApi) {
             agent,
             path,
             needsValues,
-            reason,
+            reason:
+              transport === "stdio"
+                ? LOCAL_COMMAND
+                : existing !== null && reason === HAS_IT
+                  ? null
+                  : reason,
             existing,
           }),
         ),
@@ -250,8 +316,7 @@ export function openMcp(bb: BbPluginApi) {
         ? null
         : createHash("sha256").update(sameAddress(entry.url)).digest("base64url").slice(0, 22),
     needsValues: entry.needsValues,
-    // bb's scan gives a duplicate a reason too; `connection` already says that.
-    reason: entry.existing === null ? entry.reason : null,
+    reason: entry.reason,
     connection: entry.existing,
   });
 
@@ -300,12 +365,20 @@ export function openMcp(bb: BbPluginApi) {
         scans.delete(hostId);
       }
     }
-    bb.realtime.publish("mcpChanged", null);
+    changed(null);
     return { removed, failed };
   }
 
   const refuse = (message: string) => new Refusal({ code: "conflict", message });
-  const changed = () => void bb.realtime.publish("mcpChanged", null);
+
+  /** A scan names bb's copy by its slug. Everything else here goes by its id. */
+  async function find(by: { id: string } | { slug: string }): Promise<Connection> {
+    const found = (await connections()).find((entry) =>
+      "id" in by ? entry.id === by.id : entry.slug === by.slug,
+    );
+    if (found === undefined) throw refuse("This server is no longer in bb.");
+    return found;
+  }
 
   return {
     async mcpServers() {
@@ -331,12 +404,7 @@ export function openMcp(bb: BbPluginApi) {
       }));
     },
 
-    async mcpHealth({ connection, fresh }: { connection: string; fresh?: boolean | undefined }) {
-      const cached = health.get(connection);
-      if (!fresh && cached !== undefined && Date.now() - cached.at < HEALTH_TTL_MS)
-        return cached.value;
-      return test(connection);
-    },
+    mcpHealth: ({ connection }: { connection: string }) => check(connection),
 
     async mcpTools({ connection }: { connection: string }) {
       const { tools, failed } = await call(
@@ -380,16 +448,14 @@ export function openMcp(bb: BbPluginApi) {
         },
         z.looseObject({ connection: connectionSchema, probe: probeSchema }),
       );
-      const value = toHealth(added.probe);
-      health.set(added.connection.id, { at: Date.now(), value });
       scans.clear();
-      changed();
-      return { connection: added.connection.id, health: value };
+      changed(added.connection.id);
+      return { connection: added.connection.id, health: toHealth(added.probe) };
     },
 
     async mcpSetEnabled({ connection, enabled }: { connection: string; enabled: boolean }) {
       await call("connections.update", { connection, update: { enabled } }, z.unknown());
-      changed();
+      changed(connection);
       return null;
     },
 
@@ -400,31 +466,42 @@ export function openMcp(bb: BbPluginApi) {
 
     async mcpRemove({ connection }: { connection: string }) {
       await call("connections.remove", { connection }, z.unknown());
-      health.delete(connection);
       scans.clear();
-      changed();
+      // Naming it would have every window check a server that is gone.
+      changed(null);
       return null;
     },
 
-    async mcpSignIn({ connection, origin }: { connection: string; origin?: string | undefined }) {
-      health.delete(connection);
+    async mcpSignIn({
+      connection,
+      origin,
+    }: {
+      connection: string;
+      origin?: string | undefined;
+    }): Promise<SignInStart> {
       const begun = await call(
         "connections.signIn",
         { connection, ...(origin === undefined ? {} : { origin }) },
         z.union([
           z.looseObject({ status: z.literal("open"), authorizationUrl: z.string() }),
-          z.looseObject({ status: z.literal("needs_client"), message: z.string() }),
+          z.looseObject({ status: z.literal("signed_in") }),
+          z.looseObject({
+            status: z.enum(["needs_client", "choose_server"]),
+            message: z.string(),
+          }),
         ]),
       );
-      return begun.status === "open"
-        ? { url: begun.authorizationUrl, message: null }
-        : { url: null, message: begun.message };
+      // The page waits for an "ok" from here on. One from before must not end that wait.
+      checks.delete(connection);
+      if (begun.status === "open") return { status: "open", url: begun.authorizationUrl };
+      if (begun.status !== "signed_in") return { status: "settings", message: begun.message };
+      changed(connection);
+      return { status: "signed-in" };
     },
 
     async mcpSignOut({ connection }: { connection: string }) {
       await call("connections.signOut", { connection }, z.unknown());
-      health.delete(connection);
-      changed();
+      changed(connection);
       return null;
     },
 
@@ -437,18 +514,18 @@ export function openMcp(bb: BbPluginApi) {
     }): Promise<MoveResult> {
       const first = places[0]!;
       const entry = (await scan(first.hostId, true)).found.find(({ key }) => key === first.key);
-      if (entry === undefined || entry.url === null)
-        throw refuse("This server changed or is gone from the agent's settings.");
-      let slug = entry.existing;
+      if (entry === undefined || entry.url === null || entry.reason !== null)
+        throw refuse(entry?.reason ?? "This server changed or is gone from the agent's settings.");
+      let connection = entry.existing === null ? null : (await find({ slug: entry.existing })).id;
       let missing = entry.needsValues;
-      if (slug === null && entry.source === "cursor") {
+      if (connection === null && entry.source === "cursor") {
         const added = await call(
           "connections.add",
           { name: entry.name, url: entry.url },
           z.looseObject({ connection: connectionSchema }),
         );
-        slug = added.connection.slug;
-      } else if (slug === null) {
+        connection = added.connection.id;
+      } else if (connection === null) {
         const applied = await call(
           "imports.apply",
           { hostId: first.hostId, keys: [first.key] },
@@ -467,23 +544,23 @@ export function openMcp(bb: BbPluginApi) {
             message: applied.skipped[0]?.reason ?? "bb did not take this server.",
             next: null,
           };
-        slug = added.connection.slug;
+        connection = added.connection.id;
         missing = added.needsValues;
       }
       const given = Object.fromEntries(
         Object.entries(values ?? {}).filter(([name]) => missing.includes(name)),
       );
       if (Object.keys(given).length > 0)
-        await call("connections.setHeaderValues", { connection: slug, values: given }, z.unknown());
+        await call("connections.setHeaderValues", { connection, values: given }, z.unknown());
       scans.delete(first.hostId);
-      changed();
-      const state = await test(slug);
+      changed(connection);
+      const state = await check(connection);
       // bb's copy must answer before the one that works today goes away.
       if (state.state !== "ok") {
         const lacking = missing.some((name) => given[name] === undefined);
         return {
           outcome: "kept",
-          connection: slug,
+          connection,
           message: state.message,
           next: state.state === "sign-in" ? (lacking ? "values" : "sign-in") : null,
         };
@@ -491,11 +568,11 @@ export function openMcp(bb: BbPluginApi) {
       const address = sameAddress(entry.url);
       const { failed } = await removeCopies(
         places,
-        (copy) => copy.url !== null && sameAddress(copy.url) === address,
+        (copy) => copy.reason === null && copy.url !== null && sameAddress(copy.url) === address,
       );
       return failed.length === 0
-        ? { outcome: "moved", connection: slug, message: null, next: null }
-        : { outcome: "kept", connection: slug, message: failed.join(" "), next: null };
+        ? { outcome: "moved", connection, message: null, next: null }
+        : { outcome: "kept", connection, message: failed.join(" "), next: null };
     },
 
     async mcpRemoveCopies({
@@ -505,14 +582,15 @@ export function openMcp(bb: BbPluginApi) {
       connection: string;
       places: { hostId: string; key: string }[];
     }) {
-      const state = await test(connection);
-      if (state.state !== "ok")
-        throw refuse(
-          state.state === "sign-in"
-            ? "Sign in to bb's copy first. Without it, no working copy would be left."
-            : `bb's copy does not answer, so the other one stays. ${state.message ?? ""}`.trim(),
-        );
-      return removeCopies(places, (copy) => copy.existing === connection);
+      const { slug } = await find({ id: connection });
+      const { state, message } = await check(connection);
+      if (state === "sign-in")
+        throw refuse("Sign in to bb's copy first. Without it, no working copy would be left.");
+      if (state === "approval")
+        throw refuse("Approve bb's copy first. Without it, no working copy would be left.");
+      if (state !== "ok")
+        throw refuse(`bb's copy does not answer, so the other one stays. ${message ?? ""}`.trim());
+      return removeCopies(places, (copy) => copy.existing === slug);
     },
   };
 }

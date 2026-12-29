@@ -32,7 +32,7 @@ import {
 import { putDraft } from "./drafts.ts";
 import { Hint } from "./hint.tsx";
 import { ICON } from "./icons.tsx";
-import { NameDialog, NewSkillDialog } from "./new-dialogs.tsx";
+import { NameDialog, NewSkillDialog } from "./dialogs.tsx";
 import { attempt } from "./notice.tsx";
 import { PageLink, TOUCH, useGo } from "./page.tsx";
 import { previewFor } from "./pages/preview.tsx";

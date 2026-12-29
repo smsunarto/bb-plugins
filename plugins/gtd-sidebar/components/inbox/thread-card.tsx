@@ -34,6 +34,7 @@ import { useNestRow, type SidebarDragApi } from "../../hooks/use-nest-drag";
 import type { DragBatchActionKind } from "../../lib/drag-batch-action";
 import { isLongLivedThread } from "../../lib/long-lived";
 import {
+  FamilyColumns,
   ShelvedRows,
   ThreadRowFrame,
   threadRowBaseClass,
@@ -50,7 +51,8 @@ export {
 } from "./thread-row-frame";
 
 interface ThreadCardProps {
-  isCaptain: boolean;
+  /** The machine the row marks when it is not the main one; null for a Captain. */
+  host: PluginSidebarThread["host"];
   thread: PluginSidebarThread;
   isUnread: boolean;
   shelf: ActiveThreadShelf;
@@ -118,7 +120,7 @@ export const ThreadCard = memo(function ThreadCard(props: ThreadCardProps) {
  * the user or the agent can act next.
  */
 const ThreadCardBody = memo(function ThreadCardBody({
-  isCaptain,
+  host,
   thread,
   isUnread,
   shelf,
@@ -175,7 +177,7 @@ const ThreadCardBody = memo(function ThreadCardBody({
 
   const title = (
     <>
-      <HostLead host={thread.host} isCaptain={isCaptain} />
+      <HostLead host={host} />
       <ThreadTitle
         editor={rename.editor}
         title={titleText}
@@ -187,7 +189,9 @@ const ThreadCardBody = memo(function ThreadCardBody({
     </>
   );
   const metadata = <RowMetadata thread={thread} hidden={rename.isEditing} />;
-  const swipeDisabled = rename.isEditing || menuState === "open";
+  // A placeholder names no thread, so a swipe on it must not settle one.
+  const isWaiting = useContext(FamilyColumns) === "waiting";
+  const swipeDisabled = rename.isEditing || menuState === "open" || isWaiting;
   const threadIsUnread = thread.isUnread;
   const threadIsPinned = thread.pinnedAt !== null;
   const canArchive = canSwipeArchive(thread, settleWait);

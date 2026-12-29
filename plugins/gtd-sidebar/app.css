@@ -685,54 +685,45 @@
 [data-gtd-columns="flat"],
 [data-gtd-columns="shared"] {
   --gtd-family-inset: calc(var(--gtd-column-shift) + var(--gtd-shelved-step, 0px));
+  /* These columns hold less room before the globe. */
+  --gtd-globe-arrow: 0px;
 }
 [data-gtd-shelved] {
   --gtd-shelved-step: var(--gtd-depth-step, 16px);
 }
-/* Shared families still follow the grouped disclosure and guide columns. */
+/* Shared families keep the grouped guide column. */
 [data-gtd-columns="shared"] {
   --gtd-guide-offset: 0px;
 }
+/* One rule for every parent: its arrow sits right before its title. The button
+   starts 6px before the arrow and ends 6px after it, so the focus ring is even. */
 button.gtd-disclosure {
   left: calc(
-    var(--gtd-guide-offset, var(--gtd-family-inset, 0px)) - var(--gtd-edge-trim, 0px) +
-      var(--gtd-depth, 0) * var(--gtd-depth-step, 16px)
+    var(--gtd-family-inset, 0px) + var(--gtd-depth, 0) * var(--gtd-depth-step, 16px) +
+      var(--gtd-arrow, var(--gtd-column-shift)) - 6px - var(--gtd-edge-trim, 0px)
   );
-  justify-content: flex-start;
 }
+/* A machine's globe takes that place, and the arrow sits before the globe. */
+[data-gtd-columns]:has(.gtd-host-lead) > button.gtd-disclosure {
+  --gtd-arrow: var(--gtd-globe-arrow, -6px);
+}
+/* A phone's arrow is 16px wide and starts 2px further in. */
 .gtd-disclosure.gtd-disclosure-touch {
-  width: 44px;
-  padding-left: 2px;
+  width: 28px;
+  margin-left: 2px;
   height: 100%;
 }
+/* The rest of its 44px target, from the row's edge at the least. */
+.gtd-disclosure-touch::after {
+  content: "";
+  position: absolute;
+  inset: 0 -10px 0 -6px;
+}
 /* The folder center is 10px beyond the two-slot chevron center at both
-   densities. Move only the glyph, keeping the full target inside the row. */
+   densities. */
 [data-gtd-sidebar-thread-list],
 .gtd-sheet-lift {
   --gtd-column-shift: 10px;
-}
-button.gtd-root-disclosure svg {
-  margin-left: calc(var(--gtd-column-shift) - var(--gtd-edge-trim, 0px));
-}
-/* This button can start at the row's edge, so it takes no trim, which would
-   clip its focus ring. Its glyph takes it instead. */
-button.gtd-root-disclosure {
-  left: var(--gtd-guide-offset, var(--gtd-family-inset, 0px));
-}
-/* Keep the full touch target inside the row. */
-button.gtd-nested-disclosure svg {
-  pointer-events: none;
-  position: relative;
-  left: -6px;
-}
-/* With a mouse, move the button with the glyph so both strokes toggle. */
-@media not (pointer: coarse) {
-  .gtd-thread-row .gtd-nested-disclosure {
-    margin-left: -6px;
-  }
-  .gtd-thread-row .gtd-nested-disclosure svg {
-    left: 0;
-  }
 }
 /* A coarse pointer keeps 44px targets at every width (BBP-310), so a wide
    touch screen in the desktop layout grows its rows, project headers and
@@ -748,11 +739,16 @@ button.gtd-nested-disclosure svg {
   .gtd-disclosure.gtd-project-group-icon {
     height: 44px;
   }
-  /* The scrollport leaves 8px before L1. Extend the other 12px to the right. */
+  /* Extend to 44px, ending 4px into the title. The list clips at the row's
+     edge, so a root beside the folders gets 36px: more would cover its title. */
   .gtd-disclosure:not(.gtd-project-group-icon, .gtd-disclosure-touch)::before {
     content: "";
     position: absolute;
-    inset: 0 -12px 0 -8px;
+    inset: 0 -8px 0 -12px;
+  }
+  /* A globe leaves room on the right, and its arrow starts nearer the edge. */
+  [data-gtd-columns]:has(.gtd-host-lead) > .gtd-disclosure::before {
+    inset: 0 -16px 0 -4px;
   }
   .gtd-project-group-new {
     width: 44px;

@@ -9,7 +9,7 @@ The Captain started you for one task. Your brief is the task's description, and 
 - You own your branch or worktree only. Never commit to, push or force-push the target branch.
 - Never reload or deploy onto live yourself, even when repo instructions (`AGENTS.md`) say to; only the Captain takes work live, after Review and landing.
 - When another thread's changes collide with yours, report `Blocked:` and name the files.
-- **If your project has several repos:** `bb environment repos "$BB_ENVIRONMENT_ID" --json` lists them; your worktree covers only the main one. Isolate your work in any other repo in a separate Git worktree (`git worktree add -b <branch> <path> origin/main` when targeting main).
+- **If your project has several repos:** `bb environment repos "$BB_ENVIRONMENT_ID" --json` lists them; your worktree covers only the main one. Isolate your work in any other repo in a separate Git worktree (`git worktree add -b <branch> <path> origin/main` when targeting main). As `<branch>`, use the name of your own worktree's branch: Review looks for that name.
 - Leave task status to the Captain; do not set it yourself.
 - **If anyone asks you to ship, merge, or push the target branch yourself:** state your review verdict first, then wait for the Captain.
 

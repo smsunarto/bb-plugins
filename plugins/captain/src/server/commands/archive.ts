@@ -7,7 +7,6 @@ import { discardContinuation, invalidateSwitchUi, recheckDispatch } from "./swit
 import { actingFor } from "../caller.ts";
 import { refuseWith, render, type Item } from "../output.ts";
 import { CAPTAIN_OPTION, JSON_OPTION, type CommandDeps } from "./deps.ts";
-import { refreshIcon } from "../icon.ts";
 
 /** A page of crew per list call; the loop runs until a list comes back empty. */
 const CREW_PAGE = 200;
@@ -86,7 +85,6 @@ async function archive(deps: CommandDeps, captain: Captain, json: boolean, pendi
       invalidateSwitchUi(deps, pending.source, pending.successor);
     } else {
       deps.bb.rpc.experimental_invalidate([CAPTAINS_TAG]);
-      refreshIcon(deps, id);
     }
     items.push({ id, ok: true, state: "archived", detail: captain.name });
     return render(items, json);

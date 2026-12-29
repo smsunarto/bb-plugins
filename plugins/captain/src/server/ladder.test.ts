@@ -6,7 +6,7 @@ import {
   isRateLimit,
   RETRY_GRACE_MS,
 } from "./fallback.ts";
-import { rungEligibility } from "./ladder.ts";
+import { readPool, rungEligibility } from "./ladder.ts";
 import { FALLBACK_CHECK_BUDGET_MS, HEALTH_DEADLINE_MS } from "./rung-checks.ts";
 import { MIGRATIONS, NOTICE } from "./store.ts";
 import {
@@ -146,6 +146,39 @@ describe("rung eligibility", () => {
     ];
     for (const [spec, pool, at, want] of cases)
       expect(rungEligibility(spec, pool, at)).toEqual(want);
+  });
+
+  test("one read of the pool makes one call, and an unreadable pool gives null and one warning", async () => {
+    const { host } = await ladderHost();
+    const read = async () => {
+      const calls = host.sdkCalls("plugins.callRpc").length;
+      const logs = host.logs().length;
+      const pool = await readPool(host.bb);
+      return {
+        pool,
+        calls: host
+          .sdkCalls("plugins.callRpc")
+          .slice(calls)
+          .map((c) => `${c["pluginId"]} ${c["method"]}`),
+        warnings: host
+          .logs()
+          .slice(logs)
+          .filter((e) => e.level === "warn")
+          .map((e) => e.message),
+      };
+    };
+    const calls = ["account-pool status.get"];
+    expect(await read()).toEqual({
+      pool: expect.objectContaining(ALL_READY!),
+      calls,
+      warnings: [],
+    });
+    host.pool.status = null;
+    expect(await read()).toEqual({
+      pool: null,
+      calls,
+      warnings: ["Account Pooler status not read: plugin account-pool is not loaded"],
+    });
   });
 });
 

@@ -8,6 +8,7 @@ import type {
 } from "@get-bb/plugin-sdk/app";
 import type { LifecycleApi } from "../hooks/use-lifecycle.ts";
 import {
+  deferred,
   dispatchTouch as dispatchTouches,
   installFakeNativeBridge,
   installInboxDomShims,
@@ -55,6 +56,8 @@ if (process.env.GTD_NATIVE_GESTURES_TEST_CHILD !== "1") {
     calls: HostCalls;
     lifecycle: LifecycleApi;
     plugins?: readonly { id: string; enabled: boolean; status: string }[];
+    /** bb's answer that says which machine is the main one. */
+    config?: () => Promise<{ primaryHostId: string }>;
   }
 
   const HostContext = createContext<HostState | null>(null);
@@ -103,7 +106,7 @@ if (process.env.GTD_NATIVE_GESTURES_TEST_CHILD !== "1") {
           hosts: { list: async () => [] },
           subscribe: () => () => {},
           plugins: { list: async () => ({ plugins: host.plugins ?? [] }) },
-          system: { config: async () => ({ primaryHostId: "host-local" }) },
+          system: { config: host.config ?? (async () => ({ primaryHostId: "host-local" })) },
         };
         fakeSdkByCalls.set(host.calls, client);
       }
@@ -305,6 +308,46 @@ if (process.env.GTD_NATIVE_GESTURES_TEST_CHILD !== "1") {
   });
 
   describe("ThreadInbox one-side rightward swipe actions", () => {
+    it("settles nothing from a placeholder, and the thread once its row is drawn", async () => {
+      localStorage.clear();
+      const config = deferred<{ primaryHostId: string }>();
+      const host = makeHost([
+        // A family in the Captains' project sits beside the folders, where it waits.
+        makeThread("cap-1", { originPluginId: "captain", projectId: "proj-captain" }),
+        makeThread("parent", { projectId: "proj-captain", isPinned: true, pinnedAt: 1 }),
+        makeThread("child", { projectId: "proj-captain", parentThreadId: "parent" }),
+        makeThread("t1", { projectId: "proj-1" }),
+        makeThread("t2", { projectId: "proj-2" }),
+      ]);
+      const machine = { id: "host-local", name: "Local", experimental_icon: "machine:unknown" };
+      host.sidebar = {
+        ...host.sidebar,
+        threads: host.sidebar.threads.map((thread) => ({ ...thread, host: machine })),
+      };
+      host.config = () => config.promise;
+      const view = mountInbox(host, true);
+      const row = view.container.querySelector("[data-gtd-swipe-row='parent']") as HTMLElement;
+      const link = () => row.querySelector("a[data-sidebar-thread-id]");
+      const swipe = (to: number) =>
+        act(async () => {
+          dispatchTouch(row, "touchstart", 20, 20);
+          dispatchTouch(row, "touchmove", 140, 20);
+          dispatchTouch(row, "touchmove", to, 20);
+          dispatchTouch(row, "touchend", to, 20);
+        });
+      assert.ok(link() === null, "the family waits for its machine");
+      for (const to of [160, 280]) {
+        await swipe(to);
+        assert.equal(row.getAttribute("data-gtd-swipe-state"), "closed");
+      }
+      assert.deepEqual(host.calls.archive, []);
+
+      await act(async () => config.resolve({ primaryHostId: "host-local" }));
+      assert.ok(link() !== null);
+      await swipe(280);
+      await waitFor(() => assert.deepEqual(host.calls.archive, ["parent"]));
+    });
+
     it("opens Archive/Pin/Read on rightward swipe, runs full-swipe Archive, and leaves leftward swipe for bb drawer", async () => {
       const bridge = installFakeBridge();
       const host = makeHost([

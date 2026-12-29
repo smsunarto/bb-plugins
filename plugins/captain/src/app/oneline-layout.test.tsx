@@ -58,7 +58,6 @@ const {
   banner,
   overview: tab,
   crewModels,
-  captainIcons,
   adoptOverlay: overlay,
 } = await A.loadCaptainSlots();
 
@@ -266,25 +265,6 @@ const ovSurf = (
   width: PANEL,
   clips,
   html: () => (before?.(), capture(renderOverview(queue, ov), ready)),
-});
-const setSurf = (
-  name: string,
-  comp: unknown,
-  rpc: Record<string, unknown>,
-  text: string,
-  clips: string[] = [],
-): Surface => ({
-  name,
-  width: BANNER,
-  clips,
-  html: () =>
-    capture(renderIn(comp, {}, rpc), async (s) => {
-      await shows(text);
-      if (comp === crewModels) {
-        await U.clickFound(s, "Reset to default");
-        await shows("Affected Captains");
-      }
-    }),
 });
 
 const clickRoutineAction = async (slot: Slot, buttonName: string) => {
@@ -541,7 +521,7 @@ const strip = (): Slot =>
     rpc: {
       crewOf: () => ({ thr_crew: F.CAPTAIN }),
       crewRoster: () => ({
-        captain: { threadId: F.CAPTAIN, name: TASK_TITLE, icon: { kind: "default" } },
+        captain: { threadId: F.CAPTAIN, name: TASK_TITLE },
         members: [
           {
             threadId: "thr_crew",
@@ -973,52 +953,47 @@ const SURFACES: Surface[] = [
     await clickRoutineAction(s, "Edit");
     await U.findId(s, "captain-routine-form");
   }),
-  setSurf(
-    "Settings: Crew models",
-    crewModels,
-    {
-      ladders: () => ({
-        affectedCaptains: [
-          { name: TASK_TITLE, threadId: F.CAPTAIN },
-          { name: "Operations", threadId: "thr_ops" },
-        ],
-        roles: [
+  {
+    name: "Settings: Crew models",
+    width: BANNER,
+    clips: [],
+    html: () =>
+      capture(
+        renderIn(
+          crewModels,
+          {},
           {
-            role: "implement",
-            label: "Implement",
-            rungs: RUNG_DEFAULTS,
-            custom: true,
-            defaults: RUNG_DEFAULTS,
+            ladders: () => ({
+              affectedCaptains: [
+                { name: TASK_TITLE, threadId: F.CAPTAIN },
+                { name: "Operations", threadId: "thr_ops" },
+              ],
+              roles: [
+                {
+                  role: "implement",
+                  label: "Implement",
+                  rungs: RUNG_DEFAULTS,
+                  custom: true,
+                  defaults: RUNG_DEFAULTS,
+                },
+                {
+                  role: "review",
+                  label: "Review",
+                  rungs: RUNG_DEFAULTS,
+                  custom: false,
+                  defaults: RUNG_DEFAULTS,
+                },
+              ],
+            }),
           },
-          {
-            role: "review",
-            label: "Review",
-            rungs: RUNG_DEFAULTS,
-            custom: false,
-            defaults: RUNG_DEFAULTS,
-          },
-        ],
-      }),
-    },
-    "Implement",
-  ),
-  setSurf(
-    "Settings: Captain icons",
-    captainIcons,
-    {
-      captainIcons: () => ({
-        captains: [
-          {
-            threadId: F.CAPTAIN,
-            name: "Game studio production Captain for every studio repo and the shared runners",
-            icon: { kind: "icon", name: "Star" },
-          },
-        ],
-      }),
-    },
-    "Game studio production",
-    ["Game studio production Captain"],
-  ),
+        ),
+        async (s) => {
+          await shows("Implement");
+          await U.clickFound(s, "Reset to default");
+          await shows("Affected Captains");
+        },
+      ),
+  },
   {
     name: "Adopt dialog",
     width: PHONE_WIDTH,

@@ -789,7 +789,7 @@ describe("fail-closed verdict --ship classification", () => {
       r("9a. BBP-37 missing Repo", "37", "has no Repo: <owner>/<repo> line", {
         repoFile: null,
       }),
-      r("9b. BBP-38 multiple Repo", "38", "has 2 Repo: lines", {
+      r("9b. BBP-38 two listed repos, none in the brief", "38", "brief names none", {
         repoFile: "Repo: smsunarto/a\nRepo: smsunarto/b\n",
       }),
       r("9c. BBP-39 gh repo view fail", "39", "gh repo view", {

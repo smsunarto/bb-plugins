@@ -227,7 +227,8 @@ test("dry run, transactional rollback and retry across a failed archive", async 
     expect(all, table).toEqual(all.map(() => ({ captain_id: next })));
   }
   expect(db.prepare("SELECT key FROM notices WHERE key=?").get(`health:${next}:123`)).toBeTruthy();
-  expect(db.prepare("SELECT thread_id FROM captain_icons").get()).toEqual({ thread_id: next });
+  // A leftover row of the removed table stays as it is.
+  expect(db.prepare("SELECT thread_id FROM captain_icons").all()).toEqual([{ thread_id: id }]);
   const file = join(host.storageRoot, next, "binary");
   expect(readFileSync(file)).toEqual(bytes);
   writeFileSync(file, "new");

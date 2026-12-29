@@ -17,7 +17,6 @@ bb captain repo bind rampage --team RAMP
 bb captain repo remove rampage
 bb captain drive read CREW.md
 bb captain drive write NOTES.md --file ./notes.md
-bb captain icon Star                 # or --clear, or no argument to show it
 bb captain archive
 
 bb captain create --project PLUG --title "Fix the thing" --description-file brief.md [--status todo] [--priority low]
@@ -279,7 +278,7 @@ Only the user can dismiss, and only on a running Captain. The server refuses a D
 These checks stop cooperative clients' mistakes, not a hostile caller. bb gives a plugin no authenticated caller:
 
 - The calling thread is request metadata the CLI reports. A call that drops `BB_THREAD_ID` reads as the user's terminal.
-- An RPC handler sees only `client` or `plugin`, and the bb app, the `bb` CLI and every agent shell are all `client`. These RPC methods act for any client: `resolveAsk`, `shipReady`, `continueCrew`, `dismiss`, `setLadder`, `defer`, `adopt`, `newCaptain`, `setIcon`, `routineAction` and `saveRoutine`. Any agent can reach them with `bb plugin rpc call captain <method>`.
+- An RPC handler sees only `client` or `plugin`, and the bb app, the `bb` CLI and every agent shell are all `client`. These RPC methods act for any client: `resolveAsk`, `shipReady`, `continueCrew`, `dismiss`, `setLadder`, `defer`, `adopt`, `newCaptain`, `routineAction` and `saveRoutine`. Any agent can reach them with `bb plugin rpc call captain <method>`.
 - So an ask's `answeredBy` of `user` means the answer did not come from the CLI in a thread: the banner, the user's terminal, or any client that calls `resolveAsk` or `shipReady`. It does not prove the user clicked.
 - `ask bind` trusts the same thread context: the request it binds is the calling thread's, or the `--thread` the Captain names. A call that claims another thread could bind that thread's request; the secret step shows the bound request's host and full dotenv path beside the box, so the user sees a wrong destination before typing.
 - The `crew/` limit binds only `drive write`. Since bb 0.51.0 (#7994), bb's sandbox lets a workspace-write agent session write only its workspace and its own thread storage, so sandboxed crew cannot write the Drive by path. A process bb does not sandbox, such as a full-access session or the user's terminal, still can.
@@ -324,20 +323,12 @@ Crew still start in each repo's own bb project, with its worktrees, scripts and 
 
 `bb captain switch-model --captain <name> --shared-project` moves it. bb cannot move a thread between projects, so this starts a new thread in the shared project, on the same model unless you name another, under the rules of any `switch-model`.
 
-- **Comes along:** the Drive, crew, asks, notes, review rounds, icon, pin, section, hidden state, repos and routines with their schedule and paused state.
+- **Comes along:** the Drive, crew, asks, notes, review rounds, pin, section, hidden state, repos and routines with their schedule and paused state.
 - **Stays behind:** the chat, in the archived thread; the bb Automations run history of its routines; and the files in its old working folder, which the new thread is told about. Scripts and automations of its own that name the old thread need the new id.
 - **Routines** get new automations in the shared project, and the old ones are deleted. The move does not start while a routine runs, or while an enabled one is due within two minutes. A run that still comes due during the move is not fired; the result names it.
 - **If it fails or Captain reloads midway,** the move stays pending and the Captain's commands wait: run the same command to finish it, or `--abort` to go back. Nothing finishes it by itself. An abort that cannot restore the routines stays pending too; repeat it.
 - **If bb's answer to starting the new thread is lost,** a thread named after the Captain may be left in the Captains project. Archive it there.
 - **The old project** is left alone. The command says whether you can delete it: not while it holds a live thread or an automation that is not Captain's. Deleting it deletes its archived chats too.
-
-## Captain icon
-
-The thread is titled with the Captain's name alone. Its icon shows in the `Back to <Captain>` link under each of its crew threads' headers, and in Captain settings; the sidebar draws none. A Captain shows the declared `captain/captain` glyph until it gets its own icon: a name from bb's built-in icon set (Hugeicons-style names such as `Star`, `Target` or `Brain`), or a picture. Set a name with `bb captain icon` or in Captain settings (Captain icons); set a picture only in settings. `--clear`, or Use default, goes back to the glyph. It is stored in `data.db`, so it survives a reload and a restart; archiving a Captain deletes it.
-
-- **Names:** bb gives plugins no list of its icons. Settings draws the typed name and refuses one bb has no icon for ("Unknown icon"). The CLI stores a name unchecked and says so; a name bb lacks draws the default glyph.
-- **Pictures:** settings decodes the upload in the browser (PNG, JPEG, GIF, WebP or SVG), crops it to its centre square and re-encodes it as a PNG of at most 96x96 px and 16 KB, stepping down to 80, 64, 48 or 32 px when a detailed picture is too big. An SVG is first sized from its viewBox, so the whole drawing is kept. `setIcon` stores only such a PNG: it checks the signature, a header of at most 96x96 and the closing IEND chunk, and refuses anything else. The CLI sets names only and refuses a value that looks like a file.
-- **Bad rows:** a stored icon that fails the contract reads as the default glyph, never a failed read.
 
 ## Instructions
 
@@ -346,13 +337,22 @@ The thread is titled with the Captain's name alone. Its icon shows in the `Back 
 | Thread                                               | Gets                                                                                                                                              |
 | ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
 | A Captain, by its metadata                           | `captain.md`, its Drive's skills index and `CAPTAIN.md`; the `captain-brief`, `captain-review-loop`, `captain-routines` and `captain-ship` skills |
-| A child of a Captain                                 | `crew.md`, its role's contract, the Drive's `CREW.md` and `repos/<KEY>.md`; Review also gets the `captain-review-lenses` skill                    |
+| A child of a Captain                                 | `crew.md`, its role's contract, the Drive's `CREW.md` and its project's `repos/` file; Review also gets the `captain-review-lenses` skill         |
 | A Ship or Dream thread, by `pluginMetadata { role }` | `crew.md` and `CREW.md`                                                                                                                           |
 | Anything else                                        | Nothing                                                                                                                                           |
 
 The output stays within bb's 32,768-character limit. Only Drive text is ever cut, and the cut ends with a marker.
 
-In a project with several repos, crew list them with `bb environment repos "$BB_ENVIRONMENT_ID" --json` and isolate work in any repo besides the main one in a separate Git worktree. Implement reports the branch, PR and head of each repo it changed, and Review checks every one. Dispatch and shipping are unchanged: Captain gives crew a worktree of the main repo and ships one GitHub repo per Linear team.
+In a project with several repos, crew list them with `bb environment repos "$BB_ENVIRONMENT_ID" --json` and isolate work in any repo besides the main one in a separate Git worktree. Implement reports the branch, PR and head of each repo it changed, and Review checks every one.
+
+To review and ship tasks of several repos in one bb project:
+
+1. In `repos/<bbProjectId>.md`, list each repo on its own `Repo: <owner>/<repo>` line, with nothing around it. The file's other rules hold for all of them.
+2. In each task's brief, write the same kind of line for the one repo it is in. Captain never guesses: without that line, dispatch, verdict and ship refuse and say what to write.
+
+- **Another repo later:** the first review round fixes the repo. When the brief then names another one, Captain refuses and gives the command for a new round there, which starts from nothing but keeps counting. After a final round it also needs `--after-ask <id>`, a decision the user answered `Fix & check`; or make a new task.
+- **`Remote: none`:** only for a project with one repo.
+- **A deleted bb project:** dispatch gives the command that starts its task in the project that holds the repo now. A Captain without the task's team gets the `bb captain repo add <deleted project> --team <KEY>` that binds it.
 
 ## Requirements
 

@@ -1,6 +1,6 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import type { LadderRole } from "../contract/ladder.ts";
-import { withDeadline } from "./deadline.ts";
+import { httpStatus, withDeadline } from "./deadline.ts";
 import {
   permissionModeSchema,
   type RoleSource,
@@ -228,8 +228,14 @@ export function createCheckReader(
     (hosts ??= read("machine list", (signal) => bb.sdk.hosts.list({ signal })));
   const catalog = () =>
     (catalogPromise ??= read("provider catalog", () => fetchProviderCatalog(bb)));
+  const deleted = new Set<string>();
   const project = memoMap((projectId) =>
-    read(`project ${projectId}`, (signal) => bb.sdk.projects.get({ projectId, signal })),
+    read(`project ${projectId}`, (signal) =>
+      bb.sdk.projects.get({ projectId, signal }).catch((error: unknown) => {
+        if (httpStatus(error) === 404) deleted.add(projectId);
+        throw error;
+      }),
+    ),
   );
   const providers = memoMap((hostId) =>
     read(`provider list on ${hostId}`, async (signal) => {
@@ -270,6 +276,8 @@ export function createCheckReader(
   return {
     hostList,
     project,
+    /** Whether bb answers that the project is gone; false when it could not be read. */
+    projectDeleted: async (projectId: string) => (await project(projectId), deleted.has(projectId)),
     /** One rung's check, using the same `resolveRoleDefaults` as `spawnCrew`. */
     async rungCheck(input: RungCheckInput): Promise<RungCheck> {
       const defaults = resolveRoleDefaults(input.role, input.settings);

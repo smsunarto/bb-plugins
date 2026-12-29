@@ -8,7 +8,7 @@ import type { NoteItem, QueueItem } from "../contract/queue.ts";
 import * as A from "../../test/app-fixtures.ts";
 
 const { CAPTAIN, EMPTY_TASKS, deferred, ui: U } = A;
-const { banner, crewModels, captainIcons } = await A.loadCaptainSlots();
+const { banner, crewModels } = await A.loadCaptainSlots();
 const NOW = Date.now();
 /** Where the row left open is kept across a reload. */
 const SELECTED = `captain.banner.selected.${CAPTAIN}`;
@@ -167,22 +167,16 @@ test("makes zero localStorage reads on a non-Captain thread even when storage ha
 });
 
 test("rendered Captain loaders and every JSX animate-pulse/Skeleton honour prefers-reduced-motion", () => {
-  const checkPulses = (container: HTMLElement) => {
-    const pulses = [...container.querySelectorAll(".animate-pulse")];
-    expect(pulses.length).toBeGreaterThan(0);
-    for (const el of pulses) expect(el.className).toContain("motion-reduce:animate-none");
-    cleanup();
-  };
   const never = new Promise<never>(() => undefined);
-  for (const [slotDef, method] of [
-    [crewModels, "ladders"],
-    [captainIcons, "captainIcons"],
-  ] as const) {
-    checkPulses(
-      A.renderCaptainSlot(slotDef, {}, { pluginId: "captain", rpc: { [method]: () => never } })
-        .container,
-    );
-  }
+  const { container } = A.renderCaptainSlot(
+    crewModels,
+    {},
+    { pluginId: "captain", rpc: { ladders: () => never } },
+  );
+  const pulses = [...container.querySelectorAll(".animate-pulse")];
+  expect(pulses.length).toBeGreaterThan(0);
+  for (const el of pulses) expect(el.className).toContain("motion-reduce:animate-none");
+  cleanup();
 
   const appDir = join(import.meta.dirname);
   const violations: string[] = [];

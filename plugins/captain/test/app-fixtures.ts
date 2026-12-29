@@ -284,7 +284,6 @@ export async function loadCaptainSlots() {
     adoptAction: byId(app.threadActions, "adopt"),
     hideAction: byId(app.threadActions, "hide"),
     crewModels: byId(app.settingsSections, "crew-models"),
-    captainIcons: byId(app.settingsSections, "captain-icons"),
   };
 }
 
