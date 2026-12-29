@@ -247,75 +247,103 @@ function outsideFences(text: string | null | undefined) {
   return lines;
 }
 
-/** Returns all `Repo: <owner>/<repo>` lines found in `repos/<KEY>.md`. */
-export const parseRepoLinesFromDrive = (markdown: string | null): string[] =>
-  outsideFences(markdown).flatMap((line) => {
-    const repo = /^Repo:\s*([^\s]+)\s*$/iu.exec(line.trim())?.[1];
-    return repo && isSafeRepo(repo) ? [repo] : [];
-  });
-
 const sameRepo = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
-/** The repos a Drive file or brief names, each once. */
-export const reposNamedIn = (markdown: string | null | undefined): string[] =>
-  parseRepoLinesFromDrive(markdown ?? null).filter(
-    (repo, i, all) => all.findIndex((other) => sameRepo(other, repo)) === i,
-  );
+/** Lines a reader sees: outside fenced code, HTML comments and preformatted blocks. */
+function visibleLines(markdown: string | null | undefined) {
+  let end: RegExp | null = null;
+  return outsideFences(markdown).filter((line) => {
+    if (end !== null) {
+      if (end.test(line)) end = null;
+      return false;
+    }
+    const block = /<!--(?!.*-->)|^ {0,3}<(pre|script|style|textarea)\b/iu.exec(line);
+    if (block === null) return true;
+    end = block[1] === undefined ? /-->/u : new RegExp(`</${block[1]}>`, "iu");
+    if (end.test(line)) end = null;
+    return false;
+  });
+}
+
+/** A line written as a `Repo:` line, whatever its list mark, emphasis or value. */
+const REPO_LIKE_RE = /^(?:(?:[-*+>]|#{1,6}|\d+[.)])\s*)*[*_`]*repo[*_`]*\s*:/iu;
 
 /**
- * The GitHub repo of a task. One `Repo:` line in its project's Drive file is the repo. Several
- * lines are the repos the project holds: the task's round or its brief says which, else the only
- * one that has its branch or commit. A task that none or several of them fit is refused.
+ * The repos that `Repo: <owner>/<repo>` lines name, each once, and the `Repo:` lines that cannot
+ * be read. A brief quotes and shows other text, so there indented and quoted lines do not count.
  */
-export async function resolveTaskRepo(input: {
+export function readRepoLines(markdown: string | null | undefined, from: "drive" | "brief") {
+  const repos: string[] = [];
+  const unreadable: string[] = [];
+  for (const raw of visibleLines(markdown)) {
+    if (from === "brief" && /^(?: {4}| *\t| {0,3}>)/u.test(raw)) continue;
+    if (!REPO_LIKE_RE.test(raw.trim())) continue;
+    const line = from === "drive" ? raw.trim() : raw.trimEnd();
+    const repo = /^Repo:\s*(\S+)$/iu.exec(line)?.[1];
+    if (repo === undefined || !isSafeRepo(repo)) unreadable.push(raw.trim());
+    else if (!repos.some((other) => sameRepo(other, repo))) repos.push(repo);
+  }
+  return { repos, unreadable };
+}
+
+/**
+ * The GitHub repo of a task: the one its brief names, else the one its review round is on, else
+ * the only one its project's Drive file lists. It is always one the file lists. Everything else
+ * is refused: a branch or a commit in a repo does not show that the task belongs there.
+ */
+export function resolveTaskRepo(input: {
   task: Pick<TasksTask, "key" | "description">;
   driveFile: string;
   policy: string | null;
-  /** The repo of the task's review round, which stays the task's repo. */
+  /** The repo of the task's review round, if it has one. */
   saved: string | null | undefined;
-  /** What the task's work is called, and whether a repo has it. */
-  work: { name: string; isIn: (repo: string) => Promise<boolean> };
-}): Promise<string> {
-  const { task, driveFile, saved, work } = input;
-  const repos = reposNamedIn(input.policy);
-  const [only] = repos;
-  if (only === undefined)
+  /** Whether the brief may move the round to another repo, as `round rescope` does. */
+  moves?: boolean;
+}): string {
+  const { task, driveFile, saved, moves = false } = input;
+  const listed = readRepoLines(input.policy, "drive");
+  const brief = readRepoLines(task.description, "brief");
+  const find = (repo: string) => listed.repos.find((other) => sameRepo(other, repo));
+  const plain = 'as a line of its own, "Repo: <owner>/<repo>", with nothing around it';
+  if (listed.unreadable.length > 0)
+    refuseWith(`cannot read "${listed.unreadable[0]}" in ${driveFile}`, `write it ${plain}`);
+  if (listed.repos.length === 0)
     refuseWith(
       `${driveFile} has no Repo: <owner>/<repo> line`,
       `write one "Repo: <owner>/<repo>" line to ${driveFile} in the Captain's Drive`,
     );
-  if (repos.length === 1) return only;
-  const listed = `one of ${repos.join(", ")} from ${driveFile}`;
-  const inBrief = `write one "Repo: <owner>/<repo>" line in ${task.key}'s brief, with ${listed}`;
-  const known = saved ? repos.find((repo) => sameRepo(repo, saved)) : undefined;
-  const named = reposNamedIn(task.description);
-  if (named.length > 1) refuseWith(`${task.key}'s brief names ${named.length} repos`, inBrief);
-  if (named[0] !== undefined) {
-    const stated = repos.find((repo) => sameRepo(repo, named[0]!));
-    if (stated === undefined)
+  const inBrief = `write one "Repo: <owner>/<repo>" line in ${task.key}'s brief, with ${listed.repos.join(" or ")}`;
+  if (brief.unreadable.length > 0)
+    refuseWith(`cannot read "${brief.unreadable[0]}" in ${task.key}'s brief`, `write it ${plain}`);
+  if (brief.repos.length > 1)
+    refuseWith(`${task.key}'s brief names ${brief.repos.length} repos`, inBrief);
+  const [stated] = brief.repos;
+  const named = stated && find(stated);
+  if (stated && !named)
+    refuseWith(
+      `${task.key}'s brief names ${stated}, which ${driveFile} does not list`,
+      `${inBrief}, or list ${stated} there too`,
+    );
+  // A local round is on a folder until its first pass, which moves it to the task's repo.
+  const round = saved && !saved.startsWith("local:") ? saved : null;
+  if (round !== null && !(moves && named)) {
+    const move = `bb captain round rescope ${task.key} --reason "<why>"`;
+    if (!find(round))
       refuseWith(
-        `${task.key}'s brief names ${named[0]}, which ${driveFile} does not list`,
-        inBrief,
+        `${task.key}'s review round is on ${round}, which ${driveFile} does not list`,
+        `list ${round} there again; or, to move the round, ${named ? "" : inBrief + ", then "}run ${move}`,
       );
-    if (known !== undefined && known !== stated)
+    if (named && !sameRepo(named, round))
       refuseWith(
-        `${task.key}'s brief names ${stated}, but its review round is on ${known}`,
-        `correct the Repo: line in ${task.key}'s brief, or use a new task for ${stated}`,
+        `${task.key}'s brief names ${named}, but its review round is on ${round}`,
+        `correct the brief, or run ${move} to move the round to ${named}`,
       );
-    return stated;
   }
-  if (known !== undefined) return known;
-  const holds = await orRefuse(
-    () => Promise.all(repos.map(work.isIn)),
-    (msg) => `cannot tell which repo ${task.key} is in: could not look for ${work.name} (${msg})`,
-    `check gh auth and retry, or ${inBrief}`,
-  );
-  const found = repos.filter((_, i) => holds[i]);
-  if (found.length === 1) return found[0]!;
-  return refuseWith(
-    `cannot tell which repo ${task.key} is in: ${work.name} is in ${found.join(" and ") || "none of " + repos.join(", ")}`,
-    found.length ? inBrief : `push it, or ${inBrief}`,
-  );
+  const repo = named ?? (round === null ? undefined : find(round));
+  if (repo) return repo;
+  if (listed.repos.length > 1)
+    refuseWith(`${driveFile} lists several repos, and ${task.key}'s brief names none`, inBrief);
+  return listed.repos[0]!;
 }
 
 /** The `<owner>/<repo>` of a bb project's main folder, null when its remote is not on GitHub. */
@@ -628,14 +656,8 @@ export function createShipDataProvider(): ShipDataProvider {
   return {
     async hasCommit(repo, head, signal) {
       assertSha(head);
-      try {
-        const { sha } = await api(repo, `commits/${head}`, z.object({ sha: z.string() }), signal);
-        return sha.toLowerCase() === head;
-      } catch (error) {
-        // GitHub's answer for a commit the repo does not have.
-        if (/\bHTTP 422\b/u.test(errorMessage(error))) return false;
-        throw error;
-      }
+      const { sha } = await api(repo, `commits/${head}`, z.object({ sha: z.string() }), signal);
+      return sha.toLowerCase() === head;
     },
     async readRepoInfo(repo, signal) {
       assertRepo(repo);
@@ -1055,15 +1077,11 @@ export function createShipService(provider: ShipDataProvider) {
     bbProjectId?: string,
   ): Promise<ClassifiedShip> {
     const { repoPath, policy, crew } = await shipPolicy(deps, captain, task, signal, bbProjectId);
-    const configuredRepo = await resolveTaskRepo({
+    const configuredRepo = resolveTaskRepo({
       task,
       driveFile: repoPath,
       policy,
       saved: knownRepo?.nameWithOwner ?? deps.store.reviewRound(captain.threadId, task.id)?.repo,
-      work: {
-        name: `commit ${head}`,
-        isIn: async (repo) => (await provider.hasCommit?.(repo, head, signal)) === true,
-      },
     });
     if (knownRepo && knownRepo.nameWithOwner.toLowerCase() !== configuredRepo.toLowerCase())
       refuseClassify("mismatched repo", "check Drive");
@@ -1421,10 +1439,7 @@ export function verifyNativePolicy(
       "reconcile the brief, Drive and PR before shipping",
     );
   if (repo.toLowerCase() !== info.nameWithOwner.toLowerCase()) reject("Repo");
-  if (
-    parseRepoLinesFromDrive(brief ?? null).some((name) => name.toLowerCase() !== repo.toLowerCase())
-  )
-    reject("Repo");
+  if (readRepoLines(brief, "brief").repos.some((name) => !sameRepo(name, repo))) reject("Repo");
   if (
     classified.pr &&
     parseRepoFromPrUrl(classified.pr.url)?.repo.toLowerCase() !== classified.repo.toLowerCase()

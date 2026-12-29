@@ -70,7 +70,11 @@ function validateVerdictArgs(
   return blockers;
 }
 
-type ShipPlan = { existing: Ask | null; prepared: Extract<ShipPrepared, { ok: true }> | null };
+type ShipPlan = {
+  repo: string | null;
+  existing: Ask | null;
+  prepared: Extract<ShipPrepared, { ok: true }> | null;
+};
 
 async function prepareShipAsk(
   deps: CommandDeps,
@@ -81,7 +85,6 @@ async function prepareShipAsk(
   reason: string | null,
   classified?: Extract<ShipPrepared, { ok: true }>["classified"],
 ): Promise<ShipPlan> {
-  const existing = deps.store.findShipAskForHead(captain.threadId, task.id, head, verdict);
   if (verdict === "skipped") {
     const target = await deps.ship.verifyTarget(deps, captain, task, head);
     classified = target;
@@ -98,7 +101,9 @@ async function prepareShipAsk(
         { reason: "missing or moved ship head", fix: "verify the current commit" },
       ]);
   }
-  if (existing !== null) return { existing, prepared: null };
+  const repo = classified?.repo ?? null;
+  const existing = deps.store.findShipAskForHead(captain.threadId, task.id, head, verdict, repo);
+  if (existing !== null) return { repo, existing, prepared: null };
   const prepared = await deps.ship.prepare(deps, captain, {
     task,
     head,
@@ -110,7 +115,7 @@ async function prepareShipAsk(
   if (verdict === "skipped" && prepared.summary.headMoved)
     throw new Refusal([{ reason: "ship head moved", fix: "verify the current commit" }]);
   if (verdict === "skipped") await verifySkippedTip(deps.ship.provider, prepared.classified, head);
-  return { existing: null, prepared };
+  return { repo: prepared.classified.repo, existing: null, prepared };
 }
 
 async function maybeAdvanceToReview(
@@ -172,7 +177,13 @@ async function applyVerdict(
     },
   ];
   if (field === "review")
-    notes.push(...(await supersedeShipAsks(deps, captain, task, { value, head })));
+    notes.push(
+      ...(await supersedeShipAsks(deps, captain, task, {
+        value,
+        head,
+        repo: shipPlan?.repo ?? null,
+      })),
+    );
   if (shipPlan !== null && head !== null && isShipVerdict(value)) {
     const { existing, prepared } = shipPlan;
     const rawText = `Ship ${task.key}: ${task.title.replace(/\s+/gu, " ").trim()}`;
@@ -183,6 +194,7 @@ async function applyVerdict(
       verdict: value,
       shipPath: prepared?.classified.path ?? existing?.shipPath ?? null,
       shipData: prepared === null ? null : JSON.stringify(prepared.summary),
+      shipRepo: shipPlan.repo,
       text:
         rawText.length <= ASK_TEXT_MAX
           ? rawText

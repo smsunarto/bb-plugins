@@ -512,6 +512,21 @@ export function ownerRoute(owner: Pick<Captain, "name" | "threadId">): Blocker {
     fix: `bb thread tell ${owner.threadId} --mode steer --message "<handoff>"`,
   };
 }
+/** The refusal for a team none of a Captain's repos is bound to, with the command that binds it. */
+export function unboundTeam(
+  store: Pick<CommandDeps["store"], "projectsOfTeam">,
+  captain: Pick<Captain, "name" | "threadId" | "repos">,
+  team: string,
+): Blocker {
+  const known = store.projectsOfTeam(team);
+  const id = known.length === 1 ? known[0]! : "<project>";
+  const add = captain.repos.some((repo) => repo.bbProjectId === id) ? "bind" : "add";
+  return {
+    reason: `no repo of the ${captain.name} Captain is bound to Linear team ${team}`,
+    fix: `bb captain repo ${add} ${id} --team ${team} --captain ${captain.threadId}`,
+  };
+}
+
 export async function resolveTask(
   deps: Pick<CommandDeps, "tasks" | "store">,
   captain: Captain,
@@ -526,7 +541,16 @@ export async function resolveTask(
     return fail("invalid --issue UUID", "use the canonical issue UUID");
   if (!key && issue === undefined)
     return fail("missing task", "provide a task key or --issue <uuid>");
-  const task = await (issue !== undefined ? client.getTask(issue) : client.getTaskByKey(key));
+  const team = taskPrefix(key);
+  const read = issue !== undefined ? client.getTask(issue) : client.getTaskByKey(key);
+  const task = await read.catch((error: unknown) => {
+    // Read after the failure: the lookup itself may have learned a renamed team's key.
+    const isBound = captain.repos.some((repo) => repo.linearTeamKey === team);
+    if (error instanceof TasksError && problem(error) === "unbound" && CREW_TASK_KEY.test(key))
+      if (!isBound) return unboundTeam(deps.store, captain, team);
+    throw error;
+  });
+  if (task !== null && "fix" in task) return { blocker: task };
   if (issue !== undefined && (!task || task.id !== issue || (key && task.key !== key)))
     return fail("key and --issue do not match", "use the current identifier");
   if (task === null)

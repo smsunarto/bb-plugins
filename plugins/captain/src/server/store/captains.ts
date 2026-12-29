@@ -118,6 +118,12 @@ export function captainsTables(db: Database) {
       })();
     },
     putRepo,
+    /** The bb projects any Captain, archived ones too, has bound to a team, by its key or UUID. */
+    projectsOfTeam: (team: string): string[] =>
+      all<{ id: string }>(
+        "SELECT DISTINCT bb_project_id AS id FROM captain_repos WHERE linear_team_key = ? OR linear_team_id = ?",
+        [team, team],
+      ).map((row) => row.id),
     /** The folder `repo add` put on the Captain's project for a repo, and its source; null when none. */
     repoFolder(captainId: string, bbProjectId: string): RepoFolder | null {
       const row = get<{ folder_path: string | null; folder_source_id: string | null }>(

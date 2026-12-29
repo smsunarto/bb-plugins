@@ -93,6 +93,8 @@ export type AskDraft = {
   verdict?: ShipVerdict | null;
   shipPath?: ShipPath | null;
   shipData?: string | null;
+  /** The repo a ship ask is on: an ask on another repo is not this one. */
+  shipRepo?: string | null;
   text: string;
   detail: string | Refusal;
   /** Bare labels, as `splitOptions` reads them. */
@@ -334,7 +336,7 @@ export function supersedeShipAsks(
   deps: CommandDeps,
   captain: Captain,
   task: TasksTask,
-  verdict: { value: string; head: string | null },
+  verdict: { value: string; head: string | null; repo: string | null },
 ): Promise<string[]> {
   const head = verdict.head?.toLowerCase() ?? null;
   const keepVerdict = isShipVerdict(verdict.value) && head !== null ? verdict.value : null;
@@ -342,10 +344,27 @@ export function supersedeShipAsks(
     deps,
     captain,
     task,
-    `review ${verdict.value}${head === null ? "" : ` at ${head}`}`,
-    (ask) => keepVerdict !== null && ask.head === head && ask.verdict === keepVerdict,
+    `review ${verdict.value}${head === null ? "" : ` at ${head}`}${verdict.repo === null ? "" : ` on ${verdict.repo}`}`,
+    (ask) =>
+      keepVerdict !== null &&
+      ask.head === head &&
+      ask.verdict === keepVerdict &&
+      (verdict.repo === null || isAskOnRepo(ask, verdict.repo)),
   );
 }
+
+/** Whether a ship ask is on this repo; one stored without its repo counts as on it. */
+const isAskOnRepo = (ask: Ask, repo: string) =>
+  (parseStoredShipSummary(ask.shipData, ask.head)?.repo ?? repo).toLowerCase() ===
+  repo.toLowerCase();
+
+/** Supersede the open ship asks on a task whose review round moved to another repo. */
+export const supersedeShipAsksOnMove = (
+  deps: CommandDeps,
+  captain: Captain,
+  task: TasksTask,
+  repo: string,
+): Promise<string[]> => supersedeMatchingShipAsks(deps, captain, task, `review round on ${repo}`);
 
 /** Supersede every open ship ask on a task closed as `status`: there is nothing left to ship. */
 export const supersedeShipAsksOnClose = (
@@ -397,7 +416,7 @@ function findOpenAsk(
   text: string,
 ) {
   return draft.kind === "ship" && ref !== null && draft.head != null && draft.verdict != null
-    ? store.findShipAskForHead(captainId, ref, draft.head, draft.verdict)
+    ? store.findShipAskForHead(captainId, ref, draft.head, draft.verdict, draft.shipRepo)
     : store.findOpenAsk(captainId, draft.kind, ref, text);
 }
 

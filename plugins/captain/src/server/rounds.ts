@@ -19,7 +19,7 @@ import {
   parseBriefTargetBranch,
   isProjectDeleted,
   repoOfRemote,
-  reposNamedIn,
+  readRepoLines,
   resolveTaskRepo,
   parseRepoFromPrUrl,
   type ShipPrepared,
@@ -83,13 +83,14 @@ async function checkLocalRepo(
   task: TasksTask,
   { body, driveFile }: ReturnType<typeof repoPolicy>,
 ) {
-  if (reposNamedIn(body).length < 2) return;
+  const { repos, unreadable } = readRepoLines(body, "drive");
+  if (repos.length + unreadable.length < 2) return;
+  const repo = resolveTaskRepo({ task, driveFile, policy: body, saved: null });
   const main = await mainRepo(deps, projectId);
-  const named = reposNamedIn(task.description);
-  if (named.length !== 1 || named[0]!.toLowerCase() !== main?.toLowerCase())
+  if (repo.toLowerCase() !== main?.toLowerCase())
     refuseWith(
-      `Remote: none reviews only the project's main repo, and ${driveFile} lists several`,
-      `write "Repo: ${main ?? "<owner>/<repo>"}" in ${task.key}'s brief if it is there, else push the work and change Remote:`,
+      `Remote: none reviews only the project's main folder, which is ${main ?? "on no GitHub repo"}, not ${repo}`,
+      `push the work and change the Remote: line in ${task.key}'s brief`,
     );
 }
 
@@ -106,7 +107,7 @@ export async function isOutsideMainRepo(
   const project = captain.repos.find((r) => r.bbProjectId === bbProjectId);
   if (!project || round.repo.startsWith("local:")) return false;
   const { body } = repoPolicy(deps.drive, deps.registry.driveDir(captain.threadId), project);
-  if (reposNamedIn(body).length < 2) return false;
+  if (readRepoLines(body, "drive").repos.length < 2) return false;
   const main = await mainRepo(deps, bbProjectId);
   return main !== null && main.toLowerCase() !== round.repo.toLowerCase();
 }
@@ -198,7 +199,7 @@ async function resolveScope(
   hostId: string | null,
   bbProjectId: string | null,
   saved: Round | null,
-  reads = scopeReads(deps, captain),
+  { reads = scopeReads(deps, captain), moves = false } = {},
 ) {
   const project =
     bbProjectId !== null
@@ -221,20 +222,7 @@ async function resolveScope(
   const { body, driveFile } = policy;
   const provider = deps.ship.provider;
   const signal = AbortSignal.timeout(20000);
-  const repo = await resolveTaskRepo({
-    task,
-    driveFile,
-    policy: body,
-    saved: saved?.repo,
-    work: {
-      name: `branch ${branch}`,
-      isIn: async (name) => {
-        // A repo that cannot be read has no branches either. It must fail, not count as a no.
-        await reads.repo(name, signal);
-        return (await provider.readBranchHead(name, branch, signal)) !== null;
-      },
-    },
-  });
+  const repo = resolveTaskRepo({ task, driveFile, policy: body, saved: saved?.repo, moves });
   const info = await reads.repo(repo, signal);
   if (info.nameWithOwner.toLowerCase() !== repo.toLowerCase()) return fail("mismatched repo");
   const baseRef = target ?? info.defaultBranch;
@@ -245,7 +233,7 @@ async function resolveScope(
   if (head === null)
     refuseWith(
       `missing or unpushed ${branch} on ${repo}`,
-      `push it to ${repo}, or list every repo the project holds as a Repo: line in ${driveFile}`,
+      `push it to ${repo}; if ${task.key} is in another repo, list that one in ${driveFile} and name it in the brief`,
     );
   const currentSha = commit(head, branch);
   return {
@@ -505,6 +493,7 @@ function priorRange(round: Round, reports: readonly Report[]) {
 
 function sameScope(round: Round, scope: Scope) {
   return (
+    round.repo === scope.repo &&
     round.currentSha === scope.currentSha &&
     round.baseRef === scope.baseRef &&
     round.baseSha === scope.baseSha
@@ -557,6 +546,7 @@ async function advanceFinalRound(
 ): Promise<Round> {
   const refuse = (why: string) =>
     refuseWith("final round cannot advance: " + why, freshApproval(task.key));
+  if (scope.repo !== round.repo) refuse("the repo changed");
   if (scope.currentSha !== round.currentSha) refuse("the review head changed");
   if (scope.baseRef !== round.baseRef) refuse("the base ref changed");
   const moved = scope.baseSha !== round.baseSha;
@@ -616,10 +606,12 @@ export async function advanceRound(
     round.hostId,
     round.bbProjectId,
     round,
-    reads,
+    { reads, moves: reason !== null },
   );
   const { scope } = resolved;
-  if (scope.repo !== round.repo || scope.targetRepo !== round.targetRepo) fail("mismatched repo");
+  const moved = scope.repo !== round.repo;
+  if (!(moved && reason) && (moved || scope.targetRepo !== round.targetRepo))
+    fail("mismatched repo");
   const reports = newReports(deps, round);
   // An explicit approval starts a new review even if the head and base stayed put.
   const approved = rescope?.afterAsk !== undefined;
@@ -637,7 +629,8 @@ export async function advanceRound(
     finalRound: final,
     round: round.round + 1,
     standaloneBaseline,
-    ...priorRange(round, reports),
+    // Another repo has none of the commits reviewed so far.
+    ...(moved ? { priorSha: null, priorBase: null } : priorRange(round, reports)),
     checkEvidence: [],
     sourceReportToken: null,
     sourceReportCommentId: null,

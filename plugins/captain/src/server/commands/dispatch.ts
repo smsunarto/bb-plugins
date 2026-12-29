@@ -9,7 +9,7 @@ import {
 
 import { attachReviewer, dispatchRound } from "../rounds.ts";
 import { repoPolicy } from "../repos.ts";
-import { reposNamedIn } from "../ship-data.ts";
+import { readRepoLines } from "../ship-data.ts";
 import { roleSources } from "../role-settings.ts";
 import { cliCommand } from "@get-bb/plugin-sdk";
 import { adoptThread, crewResultItem, pendingPart, runningItem } from "../adopt.ts";
@@ -289,8 +289,14 @@ async function checkProjectExists({ deps, captain, reader }: RungCtx, unit: Unit
   if (id === null || !(await reader.projectDeleted(id))) return;
   const dir = deps.registry.driveDir(captain.threadId);
   const reposOf = (repo: Captain["repos"][number]) =>
-    reposNamedIn(repoPolicy(deps.drive, dir, repo).body).map((name) => name.toLowerCase());
-  const [wanted, ...others] = captain.repos.filter((r) => r.bbProjectId === id).flatMap(reposOf);
+    readRepoLines(repoPolicy(deps.drive, dir, repo).body, "drive").repos.map((name) =>
+      name.toLowerCase(),
+    );
+  const brief = readRepoLines(unit.task.description, "brief").repos;
+  const known = brief.length
+    ? brief.map((name) => name.toLowerCase())
+    : captain.repos.filter((r) => r.bbProjectId === id).flatMap(reposOf);
+  const [wanted, ...others] = known;
   const holders = captain.repos.filter(
     (r) => r.bbProjectId !== id && wanted && !others.length && reposOf(r).includes(wanted),
   );
@@ -299,7 +305,9 @@ async function checkProjectExists({ deps, captain, reader }: RungCtx, unit: Unit
     reason: `bb project ${id} of ${unit.task.key} is deleted`,
     fix:
       dispatchHint(unit.task, unit.role, target ?? "<project>") +
-      (target ? "" : ", with the project from bb captain repo list that holds its repo now"),
+      (target
+        ? ""
+        : ", with the project from bb captain repo list that holds its repo now and lists it in its Drive file"),
   });
 }
 

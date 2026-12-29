@@ -343,9 +343,11 @@ In a project with several repos, crew list them with `bb environment repos "$BB_
 
 To review and ship tasks of several repos in one bb project, list each repo once, on its own `Repo: <owner>/<repo>` line, in `repos/<bbProjectId>.md`. That file's other rules, such as `Target branch:`, then hold for all of them; a task's own go in its brief.
 
-- **Which repo a task is in:** the one its review round is on, else the one a `Repo:` line in its brief names, else the only listed one that has its branch (for Review) or its commit (for a skipped review). When none or several fit, Captain refuses and says what to write.
+- **Which repo a task is in:** the one a `Repo: <owner>/<repo>` line in its brief names. Its review round remembers it. With neither, Captain refuses and says what to write.
+- **How to write the line:** on its own, with nothing around it. Captain refuses a `Repo:` line it cannot read, and a repo the project's file does not list. In a brief, quotes, code and comments do not count.
+- **When a round is on the wrong repo:** correct the brief, then run `bb captain round rescope <task> --reason "<why>"`. The round moves with its findings, and an open ship question on the old repo closes.
 - **One task, one repo:** a task that changes two repos ships only the one its brief names.
-- **When a team's bb project was deleted:** dispatch refuses and gives the command that starts the task in the project that holds the repo now.
+- **When a team's bb project was deleted:** dispatch refuses and gives the command that starts the task in the project that holds the repo now. A Captain without that team takes it on with `bb captain repo add <deleted project's id> --team <KEY>`, which works when another Captain had it, archived or not.
 
 ## Requirements
 

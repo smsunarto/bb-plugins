@@ -5,7 +5,7 @@ import {
   nativeRounds,
   parseBriefRemoteLine,
   parseBriefTargetBranch,
-  parseRepoLinesFromDrive,
+  readRepoLines,
   verifyNativeOwners,
   verifyNativePolicy,
   verifyReviewedHead,
@@ -41,7 +41,7 @@ const expectShipFields = (text: string) =>
   expect([
     parseBriefRemoteLine(text),
     parseBriefTargetBranch(text),
-    parseRepoLinesFromDrive(text),
+    readRepoLines(text, "brief").repos,
   ]).toEqual(["yes", "main", ["good/repo"]]);
 
 test("offline submission persists the UUID, rerun checks absence and later distinct creates work", async () => {
