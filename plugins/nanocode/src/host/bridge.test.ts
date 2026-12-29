@@ -1,8 +1,18 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { onTestFinished, test } from "bun:test";
+import { text as body } from "node:stream/consumers";
 import { setTimeout as wait } from "node:timers/promises";
 import {
   experimental_assembleCapturedThreadEvents as assemble,
@@ -36,6 +46,17 @@ async function until<T>(read: () => T | undefined) {
   throw new Error("Timed out waiting for bridge output");
 }
 
+const attached = z.object({
+  mcpServers: z.record(
+    z.string(),
+    z.looseObject({
+      url: z.string().optional(),
+      headers: z.record(z.string(), z.string()).default({}),
+    }),
+  ),
+  leaked: z.string().optional(),
+});
+
 function fixture() {
   const cwd = mkdtempSync(join(tmpdir(), "nanocode-"));
   onTestFinished(() => rmSync(cwd, { recursive: true, force: true }));
@@ -44,6 +65,10 @@ function fixture() {
     NANOCODE_HOME: join(cwd, ".nanocode"),
     BB_NANOCODE_EXECUTABLE: executable,
   };
+  // What the CLI read from mcp.json. Kept apart from the bridge's own files.
+  const probes = mkdtempSync(join(tmpdir(), "nanocode-servers-"));
+  onTestFinished(() => rmSync(probes, { recursive: true, force: true }));
+  const serversFile = join(probes, "servers.json");
   const options: BridgeExecutionOptions = {
     model: "gpt-6-luna",
     permissionMode: "full",
@@ -98,6 +123,16 @@ function fixture() {
     reboot() {
       bridge.onClose?.();
       bridge = boot();
+    },
+    serversFile,
+    servers() {
+      return until(() => {
+        try {
+          return attached.parse(JSON.parse(readFileSync(serversFile, "utf8")));
+        } catch {
+          return undefined;
+        }
+      });
     },
     async completed(n = 1) {
       return until(() => events().filter((e) => e.type === "turn/completed")[n - 1]);
@@ -482,15 +517,16 @@ test("BB tools are scoped to the bound thread and pending calls close on interru
   await f.call("turn/start", {
     ...ref,
     clientRequestId: first,
-    options: f.options,
+    options: { ...f.options, envVars: { ...f.envVars, TEST_SERVERS_FILE: f.serversFile } },
     input: text("hold"),
   });
   const path = join(home, "mcp.json");
-  await until(() => (existsSync(path) ? true : undefined));
-  const { bb, external } = JSON.parse(readFileSync(path, "utf8")).mcpServers;
+  const { bb, external } = (await f.servers()).mcpServers;
+  assert.ok(bb?.url);
   assert.deepEqual(external, { type: "http", url: remote.url, headers: remote.headers });
+  const url = bb.url;
   const post = (method: string, params: object, headers = bb.headers) =>
-    fetch(bb.url, {
+    fetch(url, {
       method: "POST",
       headers,
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
@@ -531,5 +567,145 @@ test("BB tools are scoped to the bound thread and pending calls close on interru
   );
   assert.equal(existsSync(path), false);
   assert.equal(existsSync(join(f.cwd, ref.providerThreadId + ".json")), false);
+  assert.ok(bb.headers.Authorization);
   assert.ok(!JSON.stringify(f.messages).includes(bb.headers.Authorization));
+});
+
+const lookup = { name: "lookup_paint", description: "Look up paint", inputSchema: {} };
+const gatewayPath = "/api/v1/plugins/bb--mcp-gateway/http/mcp";
+
+// Stands in for bb's MCP gateway route, which wants the thread's token and,
+// from 0.52.1, bb's own key for calls from this machine.
+async function gateway(authorization?: string) {
+  const server = createServer(async (req, res) => {
+    const signed =
+      req.headers["x-bb-mcp-token"] === "thread-secret" &&
+      req.headers.authorization === authorization;
+    if (!signed || req.url !== gatewayPath) return res.writeHead(401).end();
+    const { id, method, params } = JSON.parse(await body(req));
+    // The gateway checks a modern request's headers against its body.
+    assert.equal(req.headers["mcp-method"], method);
+    assert.equal(req.headers["mcp-name"], params.name);
+    assert.equal(params._meta["io.modelcontextprotocol/protocolVersion"], "2026-07-28");
+    const result =
+      method === "tools/list"
+        ? { tools: [{ name: "crates__count_crates", inputSchema: { type: "object" } }] }
+        : { content: [{ type: "text", text: params.name + " answered" }] };
+    res.writeHead(200, { "content-type": "application/json" });
+    return res.end(JSON.stringify({ jsonrpc: "2.0", id, result }));
+  });
+  onTestFinished(() => {
+    server.close();
+    server.closeAllConnections();
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  return "http://127.0.0.1:" + address.port;
+}
+
+function rpc(server: { url?: string; headers: Record<string, string> } | undefined) {
+  assert.ok(server?.url);
+  const { url, headers } = server;
+  return async (method: string, params: object = {}) => {
+    const message = JSON.stringify({ jsonrpc: "2.0", id: 1, method, params });
+    const reply = await fetch(url, { method: "POST", headers, body: message });
+    return { status: reply.status, body: reply.ok ? await reply.json() : null };
+  };
+}
+
+function stored(directory: string) {
+  return readdirSync(directory, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => readFileSync(join(entry.parentPath, entry.name), "utf8"))
+    .join("\n");
+}
+
+test("bb 0.52.1: a thread reaches each connection's tools beside its own, and no key is stored", async () => {
+  const f = fixture();
+  const key = "bbl_local-secret";
+  const origin = await gateway("Bearer " + key);
+  const native = { command: "paint" };
+  mkdirSync(f.envVars.NANOCODE_HOME);
+  writeFileSync(
+    join(f.envVars.NANOCODE_HOME, "mcp.json"),
+    JSON.stringify({ mcpServers: { native } }),
+  );
+  const reference = "Bearer ${BB_LOCAL_ACCESS_TOKEN}";
+  // Another plugin's server goes to the CLI as it came, so its key stays a reference.
+  const docs = { type: "http", url: origin + "/docs", headers: { Authorization: reference } };
+  const ref = await f.open({
+    dynamicTools: [lookup],
+    mcpServers: [
+      {
+        type: "http",
+        name: "bb",
+        url: origin + gatewayPath,
+        headers: { "x-bb-mcp-token": "thread-secret", Authorization: reference },
+      },
+      { ...docs, name: "docs" },
+    ],
+  });
+  const envVars = {
+    ...f.envVars,
+    TEST_SERVERS_FILE: f.serversFile,
+    BB_SERVER_URL: origin,
+    BB_LOCAL_ACCESS_TOKEN: key,
+  };
+  await f.call("turn/start", {
+    ...ref,
+    clientRequestId: first,
+    options: { ...f.options, envVars },
+    input: text("hold"),
+  });
+  const { mcpServers, leaked } = await f.servers();
+  assert.equal(leaked, undefined);
+  assert.deepEqual(Object.keys(mcpServers).sort(), ["bb", "bb_connections", "docs", "native"]);
+  assert.deepEqual(mcpServers.native, { ...native, headers: {} });
+  assert.deepEqual(mcpServers.docs, docs);
+  const connections = rpc(mcpServers.bb_connections);
+  assert.partialDeepStrictEqual((await connections("tools/list")).body, {
+    result: { tools: [{ name: "crates__count_crates" }] },
+  });
+  assert.partialDeepStrictEqual(
+    (await connections("tools/call", { name: "crates__count_crates" })).body,
+    { result: { content: [{ text: "crates__count_crates answered" }] } },
+  );
+  assert.deepEqual((await rpc(mcpServers.bb)("tools/list")).body.result, { tools: [lookup] });
+
+  // The CLI is still running, so this includes the file that holds its servers.
+  const written = stored(f.cwd) + JSON.stringify([f.messages, mcpServers]);
+  assert.ok(written.includes("bb_connections"));
+  for (const secret of [key, "thread-secret"]) assert.ok(!written.includes(secret));
+  await f.call("thread/stop", { ...ref, intent: "interrupt", activeTurnId: first });
+});
+
+test("bb 0.52.0: the gateway gets the headers bb sent, and a refusal leaves the thread's tools", async () => {
+  for (const refuses of [false, true]) {
+    const f = fixture();
+    const origin = await gateway(refuses ? "Bearer unknown" : undefined);
+    const headers = { "x-bb-mcp-token": "thread-secret" };
+    const remote = { type: "http", name: "bb", url: origin + gatewayPath, headers };
+    // The alias gives way to a server that already has its name.
+    const other = { ...remote, name: "bb_connections", url: "https://example.com/mcp" };
+    const ref = await f.open({ dynamicTools: [lookup], mcpServers: [remote, other] });
+    const envVars = {
+      ...f.envVars,
+      TEST_SERVERS_FILE: f.serversFile,
+      BB_SERVER_URL: origin,
+    };
+    await f.call("turn/start", {
+      ...ref,
+      clientRequestId: first,
+      options: { ...f.options, envVars },
+      input: text("hold"),
+    });
+    const { mcpServers } = await f.servers();
+    assert.equal(mcpServers.bb_connections?.url, other.url);
+    const listed = (await rpc(mcpServers.bb_connections_)("tools/list")).body;
+    if (refuses) assert.match(listed.error.message, /HTTP 401/);
+    else assert.equal(listed.result.tools[0].name, "crates__count_crates");
+    assert.deepEqual((await rpc(mcpServers.bb)("tools/list")).body.result, { tools: [lookup] });
+    await f.call("thread/stop", { ...ref, intent: "interrupt", activeTurnId: first });
+  }
 });
