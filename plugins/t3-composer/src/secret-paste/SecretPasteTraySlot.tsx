@@ -1,9 +1,9 @@
 import { Button } from "@bb-plugins/ui/button";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
-import { useCallback, useEffect, useState } from "react";
+import { useChunk } from "../useChunk";
 import type { SecretPasteController } from "./useSecretPaste";
 
-type Tray = typeof import("./SecretPasteTray").SecretPasteTray;
+const loadTray = () => import("./SecretPasteTray");
 
 const TOUCH_HEIGHT = "max-md:h-11 pointer-coarse:h-11";
 
@@ -12,21 +12,10 @@ const TOUCH_HEIGHT = "max-md:h-11 pointer-coarse:h-11";
  * startup bundle lean. Its frame and size stand in until then.
  */
 export function SecretPasteTraySlot({ state }: { state: SecretPasteController }) {
-  const [LoadedTray, setTray] = useState<Tray | null>(null);
-  const [isFailed, setIsFailed] = useState(false);
-  const isNeeded = state.hasPendingSecrets && !LoadedTray;
-  const load = useCallback(() => {
-    import("./SecretPasteTray").then(
-      ({ SecretPasteTray }) => setTray(() => SecretPasteTray),
-      () => setIsFailed(true),
-    );
-  }, []);
-  useEffect(() => {
-    if (isNeeded) load();
-  }, [isNeeded, load]);
+  const { chunk, isFailed, retry } = useChunk(loadTray, state.hasPendingSecrets);
 
   if (!state.hasPendingSecrets) return null;
-  if (LoadedTray) return <LoadedTray state={state} />;
+  if (chunk) return <chunk.SecretPasteTray state={state} />;
   return (
     <section
       aria-label="Intercepted secrets"
@@ -40,10 +29,7 @@ export function SecretPasteTraySlot({ state }: { state: SecretPasteController })
             size="xs"
             variant="secondary"
             className={TOUCH_HEIGHT}
-            onClick={() => {
-              setIsFailed(false);
-              load();
-            }}
+            onClick={retry}
           >
             Retry
           </Button>

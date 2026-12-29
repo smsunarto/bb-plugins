@@ -44,6 +44,13 @@ vi.mock("@get-bb/plugin-sdk/app", async (importOriginal) => {
   };
 });
 
+const antigravityChunk = vi.hoisted(() => ({ loads: 0, arrives: Promise.resolve() }));
+vi.mock("./antigravity-commands", async (original) => {
+  antigravityChunk.loads += 1;
+  await antigravityChunk.arrives;
+  return original();
+});
+
 function searchState<Group>(groups: readonly Group[]): SearchState<Group> {
   return { status: "ready", refreshing: false, groups, search: () => {} };
 }
@@ -188,6 +195,48 @@ async function mountComposer(
 beforeEach(() => {
   search.mention = searchState([]);
   search.command = searchState([]);
+});
+
+// These come first: once Antigravity's code has loaded, it stays loaded.
+describe("the code behind Antigravity's / menu", () => {
+  const menuOf = (slot: { container: Element }) =>
+    slot.container.querySelector("[data-t3-typeahead-list]")!;
+
+  it("is not loaded for another provider", async () => {
+    search.command = searchState([
+      { key: "skill", label: "Skills", suggestions: [command("example", "user")] },
+    ]);
+    const { slot, type } = await mountComposer("thread", "codex");
+    type("/");
+    await waitFor(() => slot.getByTitle("example"));
+    expect(antigravityChunk.loads).toBe(0);
+    slot.lifecycle.unmount();
+  });
+
+  it("shimmers until it is there, says when it failed, and loads again on Retry", async () => {
+    let fail!: (error: Error) => void;
+    antigravityChunk.arrives = new Promise((_resolve, reject) => (fail = reject));
+    const { slot, type } = await mountComposer("thread", "acp-antigravity");
+    type("/");
+    await waitFor(() => expect(menuOf(slot).querySelector(".animate-pulse")).not.toBeNull());
+    expect(slot.queryAllByRole("option")).toHaveLength(0);
+
+    await act(async () => fail(new Error("offline")));
+    await waitFor(() => expect(menuOf(slot).textContent).toContain("Failed to load commands"));
+    expect(menuOf(slot).querySelector(".animate-pulse")).toBeNull();
+
+    let arrive!: () => void;
+    antigravityChunk.arrives = new Promise((resolve) => (arrive = resolve));
+    act(() => slot.getByRole("button", { name: "Retry" }).click());
+    await waitFor(() => expect(menuOf(slot).querySelector(".animate-pulse")).not.toBeNull());
+    expect(slot.queryByText("Failed to load commands")).toBeNull();
+
+    await act(async () => arrive());
+    await waitFor(() => slot.getByText("goal"));
+    expect(menuOf(slot).querySelector(".animate-pulse")).toBeNull();
+    expect(antigravityChunk.loads).toBe(2);
+    slot.lifecycle.unmount();
+  });
 });
 
 describe("@ mention menu", () => {

@@ -1721,6 +1721,64 @@ describe("setting keywords", () => {
     }
   });
 
+  // A phone's keyboard edits the page itself, and ProseMirror reads the change back from it.
+  describe("words a phone's keyboard writes", () => {
+    async function onPhone() {
+      const mounted = await mountComposer({}, undefined, { ...pickerOptions(OPUS_HIGH), text: "" });
+      await listsLoad();
+      const editor = editorIn(mounted.slot.container);
+      const { dom } = editor.view;
+      act(() => void editor.commands.focus("end"));
+      /** The keyboard leaves the paragraph reading `text`, with the caret at its end. */
+      const write = (text: string) =>
+        act(async () => {
+          const paragraph = dom.querySelector("p")!;
+          const node = paragraph.firstChild;
+          if (node instanceof Text) node.data = text;
+          else paragraph.replaceChildren(text);
+          getSelection()!.collapse(paragraph.firstChild, text.length);
+          await new Promise((resolve) => setTimeout(resolve, 40));
+        });
+      return { ...mounted, dom, write };
+    }
+    const isSetTo = (slot: { composer: { selections: unknown } }, permissionMode: string) =>
+      waitFor(() => expect(slot.composer.selections).toMatchObject([{ permissionMode }]));
+
+    it("counts a word that ends a composition", async () => {
+      const { slot, dom, write } = await onPhone();
+      await write("Fix ");
+      fireEvent.compositionStart(dom);
+      for (const text of ["Fix #", "Fix #fu", "Fix #full"]) await write(text);
+      expect(editorIn(slot.container).view.composing).toBe(true);
+      fireEvent.compositionEnd(dom);
+      await write("Fix #full ");
+      await isSetTo(slot, "full");
+      expect(slot.composer.draft.text).toBe("Fix ");
+      slot.lifecycle.unmount();
+    });
+
+    it("counts a word that autocorrect or a tapped suggestion replaced", async () => {
+      const { slot, write } = await onPhone();
+      await write("Fix #fukk");
+      // The correction and the space after it come as one change.
+      await write("Fix #full ");
+      await isSetTo(slot, "full");
+      slot.lifecycle.unmount();
+    });
+
+    it("keeps a pasted word that a composition only ends with a space", async () => {
+      const { slot, dom, write } = await onPhone();
+      await act(async () => void (await paste(slot, "Fix #full")));
+      fireEvent.compositionStart(dom);
+      await write("Fix #full ");
+      fireEvent.compositionEnd(dom);
+      await listsLoad();
+      expect(slot.composer.draft.text).toBe("Fix #full ");
+      expect(slot.composer.selections).toEqual([]);
+      slot.lifecycle.unmount();
+    });
+  });
+
   it("keeps a half-typed word typed while the one before it is taken out", async () => {
     const { slot } = await mountComposer({}, undefined, { ...pickerOptions(OPUS_HIGH), text: "" });
     try {

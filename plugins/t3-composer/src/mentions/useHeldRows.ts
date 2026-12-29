@@ -31,8 +31,9 @@ function inOrder<Group extends RowGroup>(groups: readonly Group[], order: Readon
 /**
  * Keeps an open menu still while its search goes on. The highlight stays on its row until the
  * person moves it or types, and a row that leaves takes the highlight with it. Only the highlight
- * the menu itself put on a row left over from the previous query goes to the first row again. With `holdOrder`, rows that arrive late go after the ones on show.
- * `view` names the menu's trigger and query.
+ * the menu itself put on a row left over from the previous query goes to the first row again.
+ * With `holdOrder`, rows that arrive late go after the ones on show. `view` names the menu's
+ * trigger and query.
  */
 export function useHeldRows<Group extends RowGroup>(
   view: string,

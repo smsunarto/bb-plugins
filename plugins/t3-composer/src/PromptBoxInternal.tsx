@@ -53,7 +53,7 @@ import {
 import { ComposerPopupHost } from "./ComposerPopupHost";
 import { markComposerHost } from "./composer-host";
 import { isInOpenedSideChat, isSideChatComposer } from "./side-chat-composer";
-import { antigravityCommands } from "./antigravity-commands";
+import { useChunk } from "./useChunk";
 import { useComposerHandle } from "./composer-handle";
 import { useIsCompactViewport } from "@bb-plugins/ui/hooks/use-compact-viewport";
 import { usePointerCoarse } from "@bb-plugins/ui/hooks/use-pointer-coarse";
@@ -388,6 +388,7 @@ function isIPadHardwareEnterCandidate(event: KeyboardEvent): boolean {
   return isNonImeKey(event, "Enter") && (event.code === "Enter" || event.code === "NumpadEnter");
 }
 
+const loadAntigravityCommands = () => import("./antigravity-commands");
 const NO_ATTACHMENT_CONFIG: NonNullable<ExperimentalComposerInput["attachments"]> = {};
 
 // oxlint-disable-next-line complexity/complexity -- upstream composer code kept as forked so later syncs merge cleanly.
@@ -569,6 +570,7 @@ export function PromptBoxInternal({
   );
   const activeTrigger = composerMenu?.kind === "suggestions" ? composerMenu.trigger : null;
   const mentionGroups = mentionSearch.groups;
+  const antigravity = useChunk(loadAntigravityCommands, isAntigravity);
   const agyQuery =
     isAntigravity && activeTrigger?.kind === "command" && activeTrigger.char === "/"
       ? activeTrigger.query
@@ -603,8 +605,12 @@ export function PromptBoxInternal({
     () =>
       agyQuery === null
         ? commandSearch.groups
-        : antigravityCommands(commandSearch.groups, agyQuery, isCommandReadOver),
-    [agyQuery, commandSearch.groups, isCommandReadOver],
+        : (antigravity.chunk?.antigravityCommands(
+            commandSearch.groups,
+            agyQuery,
+            isCommandReadOver,
+          ) ?? []),
+    [agyQuery, antigravity.chunk, commandSearch.groups, isCommandReadOver],
   );
   const [expandedImageIndex, setExpandedImageIndex] = useState<number | null>(null);
   const [historySession, setHistorySession] = useState<PromptHistorySession | null>(null);
@@ -1320,7 +1326,10 @@ export function PromptBoxInternal({
   const menuView = activeTrigger
     ? JSON.stringify([activeTrigger.char, activeTrigger.from, activeTrigger.query])
     : "";
-  const isCommandLoading = commandSearch.refreshing && !isCommandsAnswered;
+  const isChunkFailed = agyQuery !== null && antigravity.isFailed;
+  const isCommandLoading =
+    (commandSearch.refreshing && !isCommandsAnswered) ||
+    (agyQuery !== null && !antigravity.chunk && !isChunkFailed);
   const heldCommands = useHeldRows(
     activeTrigger?.kind === "command" ? menuView : "",
     commandGroups,
@@ -1352,20 +1361,22 @@ export function PromptBoxInternal({
       mentionStatus: mentionSearch.status,
       mentionRefreshing: mentionSearch.refreshing,
       commandGroups: heldCommands.groups,
-      commandStatus: commandSearch.status,
+      commandStatus: isChunkFailed && !isCommandLoading ? "error" : commandSearch.status,
       commandLoading: isCommandLoading,
       commandRefreshing:
         commandSearch.refreshing || (isHoldingPick && commandSearch.status === "ready"),
       showVoiceActionGroup,
     });
   // bb reads again when a search starts over, which takes a render without one.
+  const retryChunk = antigravity.retry;
   const retrySearch = useCallback(() => {
+    retryChunk();
     flushSync(() => {
       searchRef.current.mention(null);
       searchRef.current.command(null);
     });
     setComposerMenu(composerMenuRef.current);
-  }, [setComposerMenu]);
+  }, [retryChunk, setComposerMenu]);
 
   useEffect(() => {
     if (isUnmatchedMultiwordMention) dismissUnmatchedMention();
