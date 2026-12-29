@@ -157,7 +157,7 @@ const failure = (error: Read<unknown>["error"]): string | null =>
     ? null
     : error.message;
 
-/** How long questions wait for the tasks, so that the lists come up together. */
+/** How long the other lists wait for the tasks, so that the lists come up together. */
 const TASKS_GRACE_MS = 500;
 
 /** True once `waiting` has lasted that long. */
@@ -218,7 +218,7 @@ function Banner({ captainId }: { captainId: string }) {
         captainId={captainId}
         prepared={prepared}
         tasks={listed === undefined && failure(tasks.error) === tasks.error ? undefined : active}
-        tasksRead={unread(tasks) ? "waiting" : listed === undefined ? "missing" : "read"}
+        tasksRead={listed !== undefined}
         problems={[
           ...problem(asks, "questions"),
           ...problem(crew, "crew"),

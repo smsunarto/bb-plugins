@@ -87,8 +87,8 @@ export type BannerListProps = {
   prepared: ReturnType<typeof prepareQueue>;
   /** The active tasks, or undefined until their first read. */
   tasks: readonly CaptainTaskItem[] | undefined;
-  /** `waiting` for the first answer, or `missing`: it failed, or Tasks still loads them. */
-  tasksRead: "waiting" | "missing" | "read";
+  /** False while the tasks are not read, failed to, or are still loading in Tasks. */
+  tasksRead: boolean;
   problems: readonly ReadProblem[];
   refetch: (read: ItemRead) => void;
   snoozed: number;
@@ -316,24 +316,14 @@ const FRAME = cn(
  * The list on show: the one the user picked, else Updates while one is open there (`reading`),
  * else the first that has anything in it.
  */
-function useTab(
-  lists: Record<TabId, readonly unknown[]>,
-  reading: boolean,
-  tasksRead: BannerListProps["tasksRead"],
-) {
+function useTab(lists: Record<TabId, readonly unknown[]>, reading: boolean, tasksRead: boolean) {
+  const tabs = (["needs", "running", "updates"] as const).filter((id) => lists[id].length > 0);
   const [picked, pick] = useState<TabId | null>(null);
-  const [begun, begin] = useState(false);
-  // Which list comes first is not known before the tasks are, unless something needs the user.
-  const held = !begun && tasksRead === "waiting" && lists.needs.length === 0;
-  const tabs = (["needs", "running", "updates"] as const).filter(
-    (id) => !held && lists[id].length > 0,
-  );
-  if (!begun && tabs.length > 0) begin(true);
   // Tasks that come in late leave the list on show where it is.
-  const [late, setLate] = useState(false);
-  if (late !== (tasksRead !== "read")) {
-    setLate(!late);
-    if (late && begun && lists.needs.length === 0 && lists.updates.length > 0) pick("updates");
+  const [read, setRead] = useState(tasksRead);
+  if (read !== tasksRead) {
+    setRead(tasksRead);
+    if (tasksRead && lists.needs.length === 0 && lists.updates.length > 0) pick("updates");
   }
   /** How often the user chose a list; one also comes forward on its own. */
   const [picks, setPicks] = useState(0);

@@ -76,16 +76,25 @@ test("captain-3: tasks the Tasks plugin is still loading are no problem and no e
   U.noText(failed.slot.container, "All clear");
 });
 
-test("captain-11: Updates waits for the tasks, so Running never takes its place", async () => {
-  const tasks = A.deferred<unknown>();
-  const { slot, of } = overTasks(() => tasks.promise, { notes: [note] });
-  await waitFor(() => expect(of("activeTasks")).toHaveLength(1));
-  await U.settle(700);
-  U.noText(slot.container, "Told you", "Updates");
-  tasks.resolve(listing(running));
-  await slot.findByText("Under way");
+test("captain-11: Updates waits a moment for the tasks, and Running that comes later leaves it on show", async () => {
+  const soon = A.deferred<unknown>();
+  const first = overTasks(() => soon.promise, { notes: [note] });
+  await waitFor(() => expect(first.of("activeTasks")).toHaveLength(1));
+  await U.settle(50);
+  U.noText(first.slot.container, "Told you", "Updates");
+  soon.resolve(listing(running));
+  await first.slot.findByText("Under way");
   expect(U.selectedTab()).toBe("Running1");
-  expect(tabs(slot)).toEqual(["Running1", "Updates1"]);
+  expect(tabs(first.slot)).toEqual(["Running1", "Updates1"]);
+  cleanup();
+
+  const late = A.deferred<unknown>();
+  const { slot } = overTasks(() => late.promise, { notes: [note] });
+  await slot.findByText("Told you");
+  late.resolve(listing(running));
+  await waitFor(() => expect(tabs(slot)).toEqual(["Running1", "Updates1"]));
+  expect(U.selectedTab()).toBe("Updates1");
+  U.hasText(slot.container, "Told you");
 });
 
 test.each([
@@ -232,6 +241,19 @@ test("captain-5: a review that fails offers Ship with the reason, and Retry keep
   U.hasText(slot.container, "gh is not signed in", "Checking…");
   U.btn(slot, "Ship");
   U.focused(retry);
+});
+
+test("captain-5: Retry after a review that failed shimmers again in the Overview", async () => {
+  const { slot, root, reviews } = await openShip("Overview", A.makeShipSummary());
+  reviews.at(-1)!.reject(new Error("gh is not signed in"));
+  await slot.findByText("gh is not signed in");
+  U.btn(slot, "Ship");
+  const asked = reviews.length;
+  U.clickBtn(slot, "Retry checks");
+  await waitFor(() => expect(reviews.length).toBe(asked + 1));
+  await waitFor(() => expect(shimmers(root())).toBe(3));
+  U.noText(root(), "gh is not signed in");
+  U.noBtns(slot, SHIP, "View diff");
 });
 
 test("captain-20: a refresh keeps what is known of the head", async () => {

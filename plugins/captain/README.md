@@ -95,7 +95,7 @@ In Needs you the button names the next step:
 
 **While it loads** the banner draws nothing it has not read, and no shimmer.
 
-- **The lists** come up together. Questions wait for the tasks half a second at most; Updates waits for their first answer. Tasks the Tasks plugin is still loading, for up to a minute after bb starts, are left out, and the banner reads them again by itself.
+- **The lists** come up together. The others wait for the tasks half a second at most, and tasks that come later leave the list on show where it is. Tasks the Tasks plugin is still loading, for up to a minute after bb starts, are left out, and the banner reads them again by itself.
 - **A change's row** has no button until its live review says Ship or Review. Opened, it shows its size, its path and its review; the checks, Ship and View diff come with the live review, or with the reason it could not be read. The Overview shimmers in their places.
 
 In Running the lit bar and the word say what the task waits for:
