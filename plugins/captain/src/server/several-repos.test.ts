@@ -373,7 +373,7 @@ test("a brief that names another repo needs a new round, which starts from nothi
   s.pushed[ENGINE]!["work"] = ENGINE_HEAD;
   const first = await s.review("WORLD-1", s.world.id, MONO_HEAD, BASES[MONO]!);
   const finding = { id: "F1", severity: "low", blocker: false, detail: "typo" };
-  const data = JSON.stringify({ findings: [finding], acceptedDecisions: ["x"], finalRound: true });
+  const data = JSON.stringify({ findings: [finding], acceptedDecisions: ["x"] });
   await s.ok(["round", "update", "WORLD-1", "--head", MONO_HEAD, "--data", data]);
   await s.ok(s.pass("WORLD-1", MONO_HEAD, first.token));
   const old = s.round(s.world.id)!;
@@ -391,7 +391,7 @@ test("a brief that names another repo needs a new round, which starts from nothi
   await s.runFix(refused[0]!);
   const moved = s.round(s.world.id)!;
   expect(moved).toMatchObject({
-    round: 1,
+    round: 2,
     repo: ENGINE,
     targetRepo: ENGINE,
     baseRef: "develop",
@@ -411,6 +411,42 @@ test("a brief that names another repo needs a new round, which starts from nothi
   // The question on the old repo grants nothing any more, and the old report passes nothing.
   expect(s.store.asksOf(s.captainId)).toMatchObject([{ answer: "Superseded" }]);
   expect((await s.fail(s.pass("WORLD-1", ENGINE_HEAD, first.token))).stderr).toContain("stale");
+});
+
+test("a final round moves to another repo only with the user's Fix & check, once", async () => {
+  const s = await setup();
+  s.world.description = `${PLAIN}\nRepo: ${MONO}`;
+  await s.implement("WORLD-1", "work");
+  s.pushed[MONO]!["work"] = MONO_HEAD;
+  s.pushed[ENGINE]!["work"] = ENGINE_HEAD;
+  await s.dispatch("WORLD-1", "Review");
+  const makeFinal = (head: string) =>
+    s.ok(["round", "update", "WORLD-1", "--head", head, "--data", '{"finalRound":true}']);
+  await makeFinal(MONO_HEAD);
+  const old = s.round(s.world.id)!;
+  s.world.description = `${PLAIN}\nRepo: ${ENGINE}`;
+  const move = `dispatch WORLD-1 --role Review --again --repo ${ARGUS} --base-branch work`;
+  const refused = await s.fail(move);
+  expect(refused.stdout).toContain(
+    `WORLD-1 is in ${ENGINE}, but its final review round is on ${MONO}`,
+  );
+  expect(refused.stdout).toContain("make a new task");
+  expect(refused.stdout).toContain(
+    `once they answer Fix & check, start a new round there from nothing with bb captain ${move}`,
+  );
+  const ask = /bb captain (ask .+?);/u.exec(refused.stdout)![1]!;
+  await s.ok(ask.match(/"[^"]*"|\S+/gu)!.map((word) => word.replaceAll('"', "")));
+  await s.fail(move);
+  expect(s.round(s.world.id)).toEqual(old);
+  const { id } = s.store.asksOf(s.captainId)[0]!;
+  s.host.setNow(old.updatedAt + 1000);
+  s.store.answerAsk(id, "Fix & check", "user", old.updatedAt + 500);
+  await s.ok(move);
+  expect(s.round(s.world.id)).toMatchObject({ round: 2, repo: ENGINE, finalRound: false });
+  // Back again, that answer is used up.
+  await makeFinal(ENGINE_HEAD);
+  s.world.description = `${PLAIN}\nRepo: ${MONO}`;
+  expect((await s.fail(move)).stdout).toContain(`its final review round is on ${ENGINE}`);
 });
 
 test("a final round on the same repo still needs the user", async () => {
@@ -624,5 +660,5 @@ test("a local round does not pass for a repo the project gained since", async ()
   const refused = await s.fail(s.pass("WORLD-1", ENGINE_HEAD, token));
   expect(refused.stderr).toContain(`its review round is on ${local}`);
   await s.runFix(refused);
-  expect(s.round(s.world.id)).toMatchObject({ round: 1, repo: ENGINE, checkEvidence: [] });
+  expect(s.round(s.world.id)).toMatchObject({ round: 2, repo: ENGINE, checkEvidence: [] });
 });

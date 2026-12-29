@@ -96,7 +96,7 @@ export function holdsSeveralRepos(
 
 /** Refuse a task whose repo is not clear. Only Review and shipping need the file to list one. */
 export function checkTaskRepo(
-  deps: Pick<Deps, "drive" | "registry">,
+  deps: Pick<Deps, "drive" | "registry" | "store">,
   captain: Captain,
   bbProjectId: string | null,
   task: TasksTask,
@@ -106,7 +106,8 @@ export function checkTaskRepo(
   const project = captain.repos.find((r) => r.bbProjectId === bbProjectId);
   if (!project) return;
   const { rules, several, listed } = repoRules(deps, captain, project);
-  if (several || listed > 0) resolveTaskRepo({ ...rules, task, round, again });
+  if (several || listed > 0)
+    resolveTaskRepo({ ...rules, task, round, again, approved: hasApproval(deps, round) });
 }
 
 async function localScope(
@@ -218,7 +219,8 @@ async function resolveScope(
   const provider = deps.ship.provider;
   const signal = AbortSignal.timeout(20000);
   const { rules } = repoRules(deps, captain, project);
-  const { repo, moved } = resolveTaskRepo({ ...rules, task, round: saved, again });
+  const approved = hasApproval(deps, saved);
+  const { repo, moved } = resolveTaskRepo({ ...rules, task, round: saved, again, approved });
   const info = await reads.repo(repo, signal);
   if (info.nameWithOwner.toLowerCase() !== repo.toLowerCase()) return fail("mismatched repo");
   const baseRef = target ?? info.defaultBranch;
@@ -345,7 +347,7 @@ export async function dispatchRound(
     old,
     { again },
   );
-  // On another repo nothing of the old round counts, not even that it was the final one.
+  // On another repo nothing of the old round counts but its number.
   if (old && !moved) {
     if (old.finalRound) refuseWith("final round cannot advance", "bb captain ask");
     checkBase(old, scope, task.key);
@@ -359,7 +361,7 @@ export async function dispatchRound(
     hostId,
     captainId: captain.threadId,
     taskId: task.id,
-    round: 1,
+    round: (old?.round ?? 0) + 1,
     version: old?.version ?? 0,
     priorSha: null,
     priorBase: null,
@@ -462,23 +464,28 @@ function answerHolds(deps: Pick<Deps, "store">, round: Round, askedAt: number, a
   );
 }
 
+/** Whether the user answered this decision with one more round after the final one. */
+const approves = (deps: Pick<Deps, "store">, round: Round, ask: ReturnType<Deps["store"]["ask"]>) =>
+  ask !== null &&
+  ask.captainId === round.captainId &&
+  ask.issueId === round.taskId &&
+  ask.kind === "decision" &&
+  ask.answeredBy === "user" &&
+  ask.dismissedAt === null &&
+  ask.answer === "Fix & check" &&
+  ask.answeredAt !== null &&
+  answerHolds(deps, round, ask.askedAt, ask.answeredAt);
+
+const hasApproval = (deps: Pick<Deps, "store">, round: Round | null) =>
+  !!round?.finalRound &&
+  deps.store.asksOf(round.captainId).some((ask) => approves(deps, round, ask));
+
 type Rescope = { baseline: string | undefined; reason: string; afterAsk: string | undefined };
 
 function rescopeReason(deps: Deps, task: TasksTask, round: Round, { reason, afterAsk }: Rescope) {
   if (afterAsk === undefined) return reason;
   if (!round.finalRound) fail("--after-ask requires a final round");
-  const ask = deps.store.ask(afterAsk);
-  if (
-    !ask ||
-    ask.captainId !== round.captainId ||
-    ask.issueId !== task.id ||
-    ask.kind !== "decision" ||
-    ask.answeredBy !== "user" ||
-    ask.dismissedAt !== null ||
-    ask.answer !== "Fix & check" ||
-    ask.answeredAt === null ||
-    !answerHolds(deps, round, ask.askedAt, ask.answeredAt)
-  )
+  if (!approves(deps, round, deps.store.ask(afterAsk)))
     refuseWith("invalid final round approval", freshApproval(task.key));
   return `After ${afterAsk}: ${reason}`;
 }

@@ -346,7 +346,7 @@ To review and ship tasks of several repos in one bb project:
 1. In `repos/<bbProjectId>.md`, list each repo on its own `Repo: <owner>/<repo>` line. The file's other rules hold for all of them.
 2. In each task's brief, write the `Repo:` line of the one repo it is in. Captain never guesses: without that line, dispatch, verdict and ship refuse and say what to write.
 
-- **Another repo later:** the first review round fixes the repo. When the brief then names another one, Captain refuses and gives the command for a new round there, which starts from nothing.
+- **Another repo later:** the first review round fixes the repo. When the brief then names another one, Captain refuses and gives the command for a new round there, which starts from nothing but keeps counting. After a final round it needs the user's `Fix & check`, or a new task.
 - **`Remote: none`:** only for a project with one repo.
 - **A deleted bb project:** dispatch gives the command that starts its task in the project that holds the repo now. A Captain without the task's team gets the `bb captain repo add <deleted project> --team <KEY>` that binds it.
 

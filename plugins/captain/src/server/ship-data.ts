@@ -287,15 +287,16 @@ export function readRepoLines(markdown: string | null | undefined, from: "drive"
 /**
  * The GitHub repo of a task: the only one its project's Drive file lists, or with several the one
  * its brief names. Its first review round fixes it: on another repo, only `again` goes on, with a
- * round that starts from nothing (`moved`).
+ * round that starts from nothing (`moved`). A final round also needs the user's approval.
  */
 export function resolveTaskRepo(input: {
   task: Pick<TasksTask, "key" | "description">;
   bbProjectId: string;
   driveFile: string;
   policy: string | null;
-  round: { repo: string; branch: string } | null;
+  round: { repo: string; branch: string; finalRound: boolean } | null;
   again?: boolean;
+  approved?: boolean;
 }): { repo: string; moved: boolean } {
   const { task, driveFile, round } = input;
   const { repos, unreadable } = readRepoLines(input.policy, "drive");
@@ -330,10 +331,15 @@ export function resolveTaskRepo(input: {
   // The first pass of a local round moves it to the one repo of its project.
   const promotes = !several && round?.repo.startsWith("local:");
   const moved = round !== null && !promotes && !sameRepo(round.repo, repo);
-  if (moved && !input.again)
+  if (!moved) return { repo, moved };
+  const gated = round.finalRound && !input.approved;
+  const start = `start a new round there from nothing with bb captain dispatch ${task.key} --role Review --again --repo ${input.bbProjectId} --base-branch ${round.branch}`;
+  if (!input.again || gated)
     refuseWith(
-      `${task.key} is in ${repo}, but its review round is on ${round.repo}`,
-      `if ${repo} is right, start a new round there from nothing with bb captain dispatch ${task.key} --role Review --again --repo ${input.bbProjectId} --base-branch ${round.branch}`,
+      `${task.key} is in ${repo}, but its ${gated ? "final " : ""}review round is on ${round.repo}`,
+      gated
+        ? `if ${repo} is right, make a new task for it, or ask the user with bb captain ask "Review ${task.key} again, in ${repo}?" --task ${task.key} --kind decision --option "Fix & check" --option Hold --detail "<why>"; once they answer Fix & check, ${start}`
+        : `if ${repo} is right, ${start}`,
     );
   return { repo, moved };
 }
