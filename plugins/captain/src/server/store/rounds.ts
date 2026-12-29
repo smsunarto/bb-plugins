@@ -68,7 +68,7 @@ export function roundsTables(db: Database) {
  'reportFloor',${floor},'findings',json(findings_json),'dispositions',json(dispositions_json),
  'acceptedDecisions',json(accepted_decisions_json),'fixtureRefs',json(fixture_refs_json),'checkEvidence',json(check_evidence_json),
  'finalRound',json(iif(final_round,'true','false')),'rescopeReason',rescope_reason,'standaloneBaseline',standalone_baseline,
- 'updatedAt',updated_at) data FROM review_rounds r WHERE captain_id=? AND linear_issue_id=? AND (? IS NULL OR repo=?) ORDER BY rowid DESC LIMIT ?`,
+ 'updatedAt',updated_at) data FROM review_rounds r WHERE captain_id=? AND linear_issue_id=? AND (? IS NULL OR LOWER(repo)=LOWER(?)) ORDER BY rowid DESC LIMIT ?`,
       [captainId, taskId, repo ?? null, repo ?? null, limit],
     ).map((row) => Object.assign(JSON.parse(row.data), { captainId, taskId }));
   }

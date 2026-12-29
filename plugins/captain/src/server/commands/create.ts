@@ -9,9 +9,9 @@ import { projectId } from "../native-bindings.ts";
 import { cliCommand } from "@get-bb/plugin-sdk";
 import { crewTag } from "../../contract/rpc.ts";
 import { readCallerFile } from "../caller.ts";
-import { resolveTask, tasksOrRefuse } from "../crew.ts";
+import { resolveTask, tasksOrRefuse, unboundTeam } from "../crew.ts";
 import { refuse, Refusal, render, type Blocker, type Item, refuseWith } from "../output.ts";
-import type { Repo } from "../store.ts";
+import type { Captain } from "../registry.ts";
 import { delegateTask, tasksFor } from "../tasks-client.ts";
 
 /** Statuses a new task may start in; dispatch moves it on from either. */
@@ -26,10 +26,7 @@ export function oneLine(text: string): string {
 }
 
 /** The project of the one bound repo `address` names, by its team key or bb project id. */
-function createProjectId(
-  captain: { threadId: string; repos: readonly Repo[] },
-  address: string,
-): string {
+function createProjectId(store: CommandDeps["store"], captain: Captain, address: string): string {
   const matches = captain.repos.filter(
     (r) => r.bbProjectId === address || r.linearTeamKey === address,
   );
@@ -39,6 +36,8 @@ function createProjectId(
       `${repo.bbProjectId} is unbound`,
       `bb captain repo bind ${repo.bbProjectId} --team <KEY-or-UUID> --captain ${captain.threadId}`,
     );
+  const unbound = repo ? null : unboundTeam(store, captain, address);
+  if (unbound) throw new Refusal([unbound]);
   if (matches.length !== 1 || !repo)
     refuseWith(`unknown or ambiguous repo ${address}`, "bb captain repo list");
   return projectId({ captainId: captain.threadId, repo });
@@ -93,7 +92,7 @@ export function createCommand(deps: CommandDeps) {
           const address = options.project.trim();
           const blockers: Blocker[] =
             title === "" ? [{ reason: "the title is empty", fix: 'pass --title "<title>"' }] : [];
-          const project = createProjectId(captain, address);
+          const project = createProjectId(deps.store, captain, address);
           if (blockers.length > 0) return refuse("captain create", blockers, options.json);
           // Read --description-file before calling Tasks so missing-file errors surface ahead of Tasks lookups.
           const description =

@@ -1,6 +1,6 @@
 # Direct ship
 
-After `bb captain dispatch <task> --role Implement --repo <project>`, verify the destination against that project’s `repos/<bbProjectId>.md`. Only bound repos can fall back to `repos/<KEY>.md`.
+After `bb captain dispatch <task> --role Implement --repo <project>`, verify the destination against that project’s `repos/<bbProjectId>.md`. Only bound repos can fall back to `repos/<KEY>.md`. If the file lists several repos, the destination is the ask's `shipRepo`.
 
 A direct-ship repo lands approved work on its target branch by a fast-forward push of the reviewed head, with no PR. Direct ship gives up PR CI before landing: CI often runs only on PRs and the target branch, so the first CI run at the head comes after it lands.
 

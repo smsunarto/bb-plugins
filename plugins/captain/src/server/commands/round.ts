@@ -11,7 +11,7 @@ import type { Round } from "../store/rounds.ts";
 import { cliCommand } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { isSafeRef } from "../ship-data.ts";
-import { advanceRound } from "../rounds.ts";
+import { advanceRound, saveRound } from "../rounds.ts";
 import { refuseWith, render } from "../output.ts";
 
 const text = z.string().trim().min(1);
@@ -141,7 +141,7 @@ export function roundCommand(deps: CommandDeps, action: "show" | "update" | "res
             applyPatch(deps, r, options.data ?? "");
           }
           if (action !== "show" && original !== JSON.stringify(r)) {
-            r = deps.store.saveRound(r, deps.now());
+            r = saveRound(deps, r, deps.now());
             await recordOutcome(deps, captain.threadId, "round " + action, deps.now(), t.id);
           }
           return render(

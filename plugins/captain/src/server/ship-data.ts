@@ -31,7 +31,7 @@ import { readRemoteBaseMove, type BaseMove, type BaseMoveResult } from "./base-m
 import { ensureStorageRoot, type CommandDeps } from "./commands/deps.ts";
 import { repoPolicy } from "./repos.ts";
 import { crewOnTask, readCrew, findCaptainRepo, type CrewThread } from "./crew.ts";
-import { errorMessage } from "./deadline.ts";
+import { errorMessage, httpStatus, withDeadline } from "./deadline.ts";
 import { Refusal, type Blocker, refuseWith } from "./output.ts";
 import type { Captain } from "./registry.ts";
 import { type ShipVerdict } from "./roles.ts";
@@ -76,7 +76,9 @@ export type CompareData = {
   totalDeletions: number;
 };
 
-type ShipBase = { repo: string; targetBranch: string; reviewThreadIds: ReadonlySet<string> };
+/** The repo a task ships to, and whether its project holds several. */
+export type ShipRepo = { repo: string; several: boolean };
+type ShipBase = ShipRepo & { targetBranch: string; reviewThreadIds: ReadonlySet<string> };
 
 export type ShipClassification =
   | (ShipBase & { ok: true; path: "pr"; pr: ShipPullRequest; crewBranch: string | null })
@@ -247,12 +249,88 @@ function outsideFences(text: string | null | undefined) {
   return lines;
 }
 
-/** Returns all `Repo: <owner>/<repo>` lines found in `repos/<KEY>.md`. */
-export const parseRepoLinesFromDrive = (markdown: string | null): string[] =>
-  outsideFences(markdown).flatMap((line) => {
-    const repo = /^Repo:\s*([^\s]+)\s*$/iu.exec(line.trim())?.[1];
-    return repo && isSafeRepo(repo) ? [repo] : [];
-  });
+export const sameRepo = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+
+/**
+ * The repos that `Repo: <owner>/<repo>` lines outside fenced code name, each once, and the lines
+ * that begin with `Repo:` but are not exactly that.
+ */
+export function readRepoLines(markdown: string | null | undefined) {
+  const repos: string[] = [];
+  const unreadable: string[] = [];
+  for (const line of outsideFences(markdown)) {
+    if (!/^ {0,3}Repo:/iu.test(line)) continue;
+    const value = /^Repo: (\S+)$/u.exec(line.trim())?.[1];
+    if (!value || !isSafeRepo(value)) unreadable.push(line.trim());
+    else if (!repos.some((other) => sameRepo(other, value))) repos.push(value);
+  }
+  return { repos, unreadable };
+}
+
+/**
+ * The GitHub repo of a task: the only one its project's Drive file lists, or with several the one
+ * its brief names. Its first review round fixes it: on another repo, only `again` goes on, with a
+ * round that starts from nothing (`moved`). A final round also needs the user's `approved`.
+ */
+export function resolveTaskRepo(input: {
+  task: Pick<TasksTask, "key" | "description">;
+  bbProjectId: string;
+  driveFile: string;
+  policy: string | null;
+  round: { repo: string; branch: string; finalRound: boolean } | null;
+  again?: boolean;
+  approved?: boolean;
+}): { repo: string; several: boolean; moved: boolean } {
+  const { task, driveFile, round } = input;
+  const { repos, unreadable } = readRepoLines(input.policy);
+  const named = readRepoLines(task.description).repos;
+  const several = repos.length > 1;
+  if (unreadable.length > 0 || repos.length === 0)
+    refuseWith(
+      unreadable.length > 0
+        ? `cannot read "${unreadable[0]}" in ${driveFile}`
+        : `${driveFile} has no Repo: <owner>/<repo> line`,
+      `write one "Repo: <owner>/<repo>" line to ${driveFile} in the Captain's Drive, with nothing around it`,
+    );
+  if (several && isLocalReview(task))
+    refuseWith(
+      `${driveFile} lists several repos, and Remote: none is only for a project with one`,
+      `push the work and change the Remote: line in ${task.key}'s brief`,
+    );
+  const fix = `write ${repos.map((name) => `"Repo: ${name}"`).join(" or ")} in ${task.key}'s brief, on a line of its own with nothing around it`;
+  if (named.length > 1) refuseWith(`${task.key}'s brief names ${named.length} repos`, fix);
+  if (several && !named.length)
+    refuseWith(`${driveFile} lists several repos, and ${task.key}'s brief names none`, fix);
+  const repo = named[0] ? repos.find((name) => sameRepo(name, named[0]!)) : repos[0];
+  if (!repo)
+    refuseWith(`${task.key}'s brief names ${named[0]}, which ${driveFile} does not list`, fix);
+  // The first pass of a local round moves it to the one repo of its project.
+  const promotes = !several && round?.repo.startsWith("local:");
+  const moved = round !== null && !promotes && !sameRepo(round.repo, repo);
+  if (!moved) return { repo, several, moved };
+  const gated = round.finalRound && !input.approved;
+  const start = `start a new round there from nothing with bb captain dispatch ${task.key} --role Review --again --repo ${input.bbProjectId} --base-branch ${round.branch}`;
+  if (!input.again || gated)
+    refuseWith(
+      `${task.key} is in ${repo}, but its ${gated ? "final " : ""}review round is on ${round.repo}`,
+      gated
+        ? `if ${repo} is right, make a new task for it, or ask the user with bb captain ask "Review ${task.key} again, in ${repo}?" --task ${task.key} --kind decision --option "Fix & check" --option Hold --detail "<why>"; once they answer Fix & check, ${start} --after-ask <id>, with that question's ID`
+        : `if ${repo} is right, ${start}`,
+    );
+  return { repo, several, moved };
+}
+
+/** Whether bb no longer has a project. A read that fails for another reason throws. */
+export async function isProjectDeleted({ bb }: ShipDeps, projectId: string, outer?: AbortSignal) {
+  const read = (signal: AbortSignal) => bb.sdk.projects.get({ projectId, signal });
+  try {
+    await withDeadline(read, CAPTURE_DEADLINE_MS, outer);
+    return false;
+  } catch (error) {
+    if (httpStatus(error) === 404) return true;
+    throw error;
+  }
+}
 
 /** Extracts a standalone `<label>: <value>` line from a task brief, ignoring fenced code blocks. */
 function parseBriefFieldLine(description: string | null | undefined, label: string): string | null {
@@ -267,6 +345,10 @@ function parseBriefFieldLine(description: string | null | undefined, label: stri
 /** Extracts the `Remote:` line from a task brief. */
 export const parseBriefRemoteLine = (description: string | null | undefined): string | null =>
   parseBriefFieldLine(description, "Remote");
+
+/** Whether a brief's `Remote:` line says `none`: its commits are reviewed in the local checkout. */
+export const isLocalReview = (task: Pick<TasksTask, "description">) =>
+  /^`?none`?(?:$|[.;:]|\s*\()/iu.test(parseBriefRemoteLine(task.description) ?? "");
 
 /**
  * Matches `direct ship` (or `direct-ship`, optionally backticked) followed by
@@ -742,7 +824,7 @@ async function resolveAttachedOpenPrs(
     if (parsed.repo.toLowerCase() !== prRepo.toLowerCase())
       refuseClassify(
         `${taskKey} PR #${attached.number} belongs to ${parsed.repo}, not ${prRepo}`,
-        `detach the mismatched PR or fix Repo: in ${repoPath}`,
+        `detach the mismatched PR or fix Repo: in ${repoPath} or the brief`,
       );
     const normalized = attached.state.trim().toLowerCase();
     if (normalized === "merged" || normalized === "closed") continue;
@@ -790,8 +872,9 @@ function pickDirectOrPrPath(input: {
   crewBranch: string | null;
   reviewThreadIds: ReadonlySet<string>;
   openPrs: readonly ShipPullRequest[];
+  several: boolean;
 }): ClassifiedShip {
-  const { taskKey, repoInfo, prRepo, openPrs, crewBranch, reviewThreadIds } = input;
+  const { several, taskKey, repoInfo, prRepo, openPrs, crewBranch, reviewThreadIds } = input;
   const repoAllowsDirect = isDirectShipRepo(repoInfo);
   if (repoAllowsDirect && input.briefDirect && openPrs.length === 0) {
     if (input.fallbackTarget === null)
@@ -812,6 +895,7 @@ function pickDirectOrPrPath(input: {
       pr: null,
       crewBranch,
       reviewThreadIds,
+      several,
     };
   }
   if (openPrs.length === 0) {
@@ -843,6 +927,7 @@ function pickDirectOrPrPath(input: {
     pr: chosen,
     crewBranch,
     reviewThreadIds,
+    several,
   };
 }
 
@@ -886,12 +971,23 @@ async function shipPolicy(
     "could not read crew threads for " + task.key,
     "retry once Tasks and bb threads are reachable",
   );
-  let id = bbProjectId ?? deps.store.reviewRound(captain.threadId, task.id)?.bbProjectId;
+  const round = deps.store.reviewRound(captain.threadId, task.id);
+  let id = bbProjectId ?? round?.bbProjectId;
   if (id == null) {
     const ids = new Set<string>();
     for (const row of deps.store.threadsOnIssue(task.id))
       if (row.captainId === captain.threadId && row.bbProjectId) ids.add(row.bbProjectId);
     for (const member of crewOnTask(crew, task, "implement")) ids.add(member.thread.projectId);
+    // Crew of a project deleted since say nothing about where the task is now.
+    for (const each of ids.size > 1 ? ids : [])
+      if (
+        await orClassify(
+          () => isProjectDeleted(deps, each, signal),
+          "could not read the checkout projects of " + task.key,
+          "retry once bb is reachable",
+        )
+      )
+        ids.delete(each);
     if (ids.size > 1)
       return refuseClassify(
         "multiple checkout projects for " + task.key,
@@ -914,7 +1010,8 @@ async function shipPolicy(
     storageRoot ? join(storageRoot, captain.threadId) : null,
     project,
   );
-  return { repoPath, policy, crew };
+  const found = resolveTaskRepo({ ...project, task, driveFile: repoPath, policy, round });
+  return { ...found, repoPath, policy, crew };
 }
 export function createShipService(provider: ShipDataProvider) {
   const reviewCache = new Map<string, { at: number; result: ShipReviewResult }>();
@@ -947,19 +1044,8 @@ export function createShipService(provider: ShipDataProvider) {
     knownRepo?: ShipRepoInfo,
     bbProjectId?: string,
   ): Promise<ClassifiedShip> {
-    const { repoPath, policy, crew } = await shipPolicy(deps, captain, task, signal, bbProjectId);
-    const lines = parseRepoLinesFromDrive(policy);
-    if (lines.length === 0)
-      refuseClassify(
-        `${repoPath} has no Repo: <owner>/<repo> line`,
-        `write one "Repo: <owner>/<repo>" line to ${repoPath} in the Captain's Drive`,
-      );
-    if (lines.length > 1)
-      refuseClassify(
-        `${repoPath} has ${lines.length} Repo: lines`,
-        `keep a single "Repo: <owner>/<repo>" line in ${repoPath}`,
-      );
-    const configuredRepo = lines[0]!;
+    const ship = await shipPolicy(deps, captain, task, signal, bbProjectId);
+    const { repo: configuredRepo, several, repoPath, policy, crew } = ship;
     if (knownRepo && knownRepo.nameWithOwner.toLowerCase() !== configuredRepo.toLowerCase())
       refuseClassify("mismatched repo", "check Drive");
     const repoInfo =
@@ -1008,6 +1094,7 @@ export function createShipService(provider: ShipDataProvider) {
       ...shipBranches(task, head, round, crewInfo, repoInfo),
       reviewThreadIds: crewInfo.reviewThreadIds,
       openPrs,
+      several,
     });
     verifyNativePolicy(task.description, policy, configuredRepo, repoInfo, classified);
     await verifyReviewedHead(provider, configuredRepo, head, signal);
@@ -1316,10 +1403,7 @@ export function verifyNativePolicy(
       "reconcile the brief, Drive and PR before shipping",
     );
   if (repo.toLowerCase() !== info.nameWithOwner.toLowerCase()) reject("Repo");
-  if (
-    parseRepoLinesFromDrive(brief ?? null).some((name) => name.toLowerCase() !== repo.toLowerCase())
-  )
-    reject("Repo");
+  if (readRepoLines(brief).repos.some((name) => !sameRepo(name, repo))) reject("Repo");
   if (
     classified.pr &&
     parseRepoFromPrUrl(classified.pr.url)?.repo.toLowerCase() !== classified.repo.toLowerCase()

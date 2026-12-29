@@ -246,11 +246,12 @@ export function asksTables(db: Database) {
       taskKey: string,
       head: string,
       verdict: ShipVerdict,
+      matches: (ask: Ask) => boolean = () => true,
     ): Ask | null =>
-      oneAsk(
-        `${from} AND captain_id = ? AND kind = 'ship' AND linear_issue_id = ? AND head = ? AND verdict = ? AND (answer IS NULL OR TRIM(answer, ${ANSWER_TRIM_SQL}) IN ('Ship', 'Merge')) ORDER BY CASE WHEN answer IS NULL THEN 0 ELSE 1 END, rowid LIMIT 1`,
+      listAsks(
+        `${from} AND captain_id = ? AND kind = 'ship' AND linear_issue_id = ? AND head = ? AND verdict = ? AND (answer IS NULL OR TRIM(answer, ${ANSWER_TRIM_SQL}) IN ('Ship', 'Merge')) ORDER BY CASE WHEN answer IS NULL THEN 0 ELSE 1 END, rowid`,
         [captainId, taskKey, head, verdict],
-      ),
+      ).find(matches) ?? null,
     shipSnapshotsAt(
       captainId: string,
       heads: ReadonlyMap<string, string>,
