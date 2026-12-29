@@ -74,6 +74,18 @@ const UI_ID = /^[a-z0-9]{10}$/;
 /** Bound the person-thread repair allowlist. */
 const MAX_PERSON_THREADS = 10_000;
 
+/**
+ * Origin plugins whose root threads a person reads: none is bb's own New
+ * thread page, `side-chat` is bb's side chats, and `t3-composer` is T3
+ * Composer's New thread popup. bb records which plugin started a thread, not
+ * whether a person asked for it.
+ */
+const PERSON_ORIGIN_PLUGIN_IDS: ReadonlySet<string | null> = new Set([
+  null,
+  "side-chat",
+  "t3-composer",
+]);
+
 /** Local (bb-plugins): a repair asked about reply `asked`, or answered by reply `answered`. */
 type RepairState =
   | { readonly asked: string; readonly answered?: undefined }
@@ -388,12 +400,13 @@ export default async function plugin(bb: BbPluginApi) {
   bb.agents.configure((context) => {
     // Only sessions whose replies a person reads in chat: not threads another
     // agent spawned (their reply goes back to that agent) and not threads a
-    // plugin runs (workflows, automations), except the user's side chats and
-    // the subthreads `bb genui ask` opens to try a prompt.
+    // plugin runs (workflows, automations). A thread whose metadata names a
+    // person as its audience always counts: Captain marks its Captains, and
+    // `bb genui ask` the subthreads it opens to try a prompt.
     const forPerson =
       context.pluginMetadata.audience === "person" ||
       (context.thread.parentThreadId === null &&
-        (context.origin.pluginId === null || context.origin.pluginId === "side-chat"));
+        PERSON_ORIGIN_PLUGIN_IDS.has(context.origin.pluginId));
     repairThreads.delete(context.thread.id);
     if (!forPerson) return { tools: [], skills: [] };
     // A `bb genui ask` trial keeps its reply as written: a repair would skew what it measures.
