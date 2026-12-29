@@ -448,6 +448,15 @@ test(
     const now = await middleOf(button(page, "Approve BBP-2"));
     expect(now.y, size).toBe(y + 4);
     await dropped(page, now, size);
+
+    // And in the middle of the user's scroll.
+    await mount(page, { plans: 12 }, "Approve BBP-2");
+    await button(page, "Approve BBP-4").evaluate((each: HTMLElement) => {
+      each.style.position = "relative";
+      each.style.top = "4px";
+      document.querySelector("[data-captain-body]")!.scrollTop = 60;
+    });
+    await dropped(page, await middleOf(button(page, "Approve BBP-4")), `scrolled, ${size}`);
   }),
 );
 

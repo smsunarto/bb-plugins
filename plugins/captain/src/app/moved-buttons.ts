@@ -10,20 +10,16 @@ const LEADS = "[data-captain-toggle], [data-captain-opens], [data-captain-steps]
 const LOOK_MS = 100;
 const NONE_MS = 250;
 
-/** Where a button stands, where its row does in the list, scrolled or not, and since when. */
-type Stand = { box: DOMRect; row: { top: number; height: number }; at: number };
+/** Where a button stands, on the screen and `inList`, scrolled or not, and since when. */
+type Stand = { box: DOMRect; inList: number; at: number };
 
 const near = (a: number, b: number) => Math.abs(a - b) < 0.6;
-/**
- * Whether a button is where it was. `scrolled`: the user did, so that alone can have moved it, if
- * its row kept its place in the list. An open row's answers then go along, or stick to the list's end.
- */
-const hasStayed = (was: Stand, { box, row }: Stand, scrolled: boolean): boolean =>
+/** Whether a button is where it was, or `scrolled` along with the list as the user did that. */
+const hasStayed = (was: Stand, { box, inList }: Stand, scrolled: boolean): boolean =>
   near(box.left, was.box.left) &&
   near(box.width, was.box.width) &&
   near(box.height, was.box.height) &&
-  (near(box.top, was.box.top) ||
-    (scrolled && near(row.top, was.row.top) && near(row.height, was.row.height)));
+  (near(box.top, was.box.top) || (scrolled && near(inList, was.inList)));
 
 /**
  * Drops a press on a button that answers or dismisses, when it was made within half a second of
@@ -62,11 +58,13 @@ export function useMovedButtons(root: HTMLElement | null, on: boolean) {
       const box = button.getBoundingClientRect();
       // In a folded row: it is new when it shows again.
       if (box.width === 0) continue;
-      const row = button.closest(ROW)?.getBoundingClientRect();
-      const { top, height } = row ?? box;
-      const stand = { box, row: { top: top + scroll, height }, at: now };
+      const row = button.closest(ROW);
+      // An open row's answers stick to the list's end for a part of the way, so they go by the row.
+      const sticks = button.closest("[data-captain-answers]") !== null;
+      const { top } = sticks && row ? row.getBoundingClientRect() : box;
+      const stand = { box, inList: top + scroll, at: now };
       const was = last.get(button);
-      if (was && hasStayed(was, stand, scrolled && row !== undefined)) stand.at = was.at;
+      if (was && hasStayed(was, stand, scrolled && row !== null)) stand.at = was.at;
       else if (first.current || (was === undefined && isAwaited(button))) stand.at = -Infinity;
       seen.current.set(button, stand);
     }
