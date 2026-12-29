@@ -1,11 +1,13 @@
-import { useCallback, useContext } from "react";
+import { useCallback, useContext, useLayoutEffect, useRef } from "react";
 import {
   experimental_useRpcMutation as useRpcMutation,
   useBbNavigate,
   type ExperimentalComposerInput,
   type ExperimentalShortcutPresentation,
+  type NewThreadRequest,
   type PluginComposerApi,
 } from "@get-bb/plugin-sdk/app";
+import { isDraftEmpty } from "../composer-draft";
 import { newThreadContract } from "../new-thread/contract";
 import { isSideChatComposer } from "../side-chat-composer";
 import {
@@ -14,6 +16,7 @@ import {
   useFanoutScopeKey,
 } from "../multi-model-fanout/store";
 import { reportBatchResultToast, summarizeBatchResult } from "../multi-model-fanout/report-batch";
+import { isPopupOpen, offerFailedSend } from "../new-thread/overlay";
 import { hands, takePicks } from "../new-thread/pick-by-hand";
 import { buildNewThreadRequestFromComposer } from "./build-request";
 import { NewThreadPopupDispatchContext } from "./context";
@@ -27,6 +30,8 @@ function errorMessage(cause: unknown, fallback: string): string {
 
 export interface UseComposerDispatchArgs {
   surface: ExperimentalComposerInput["surface"];
+  /** Whether this is the New thread popup's composer or the one on bb's New thread page. */
+  startsNewThread: boolean;
   composer: PluginComposerApi;
   isRunning: boolean;
   hasModifierSubmit: boolean;
@@ -47,12 +52,15 @@ export interface UseComposerDispatchArgs {
  *    navigating away, clearing the draft while keeping all selections intact.
  * 2. The same shortcut in an existing idle thread to submit and immediately
  *    advance to the next Next Action thread (falling back to a fresh New Thread).
- * 3. Multi-model fan-out submission on the full-page new-thread composer.
+ * 3. Shift+Enter in the same composers: the popup closes and leaves the page as it is, and the
+ *    full page behaves as for the background fire.
+ * 4. Multi-model fan-out submission on the full-page new-thread composer.
  *
  * Mid-turn Queue/Steer shortcuts on running threads are left untouched.
  */
 export function useComposerDispatch({
   surface,
+  startsNewThread,
   composer,
   isRunning,
   hasModifierSubmit,
@@ -72,6 +80,14 @@ export function useComposerDispatch({
   const startThreads = useRpcMutation({ contract: newThreadContract, method: "startThreads" });
   const isSideChat = isSideChatComposer(composer);
   const primaryRequiresModifier = doesPrimarySubmitRequireModifier(primaryShortcut);
+  /** The composer on screen: null once this one has left, even if its page has come back. */
+  const shown = useRef<PluginComposerApi>(null);
+  useLayoutEffect(() => {
+    shown.current = composer;
+    return () => {
+      shown.current = null;
+    };
+  }, [composer]);
 
   const fireStandaloneNewThread = useCallback(
     (background: boolean): boolean => {
@@ -82,70 +98,57 @@ export function useComposerDispatch({
       if (!background && !isFanout) return false;
 
       const previousDraft = composer.draft;
-      const request = buildNewThreadRequestFromComposer(composer.selection, previousDraft);
-      if (!request) return false;
+      const { selection } = composer;
+      const request = buildNewThreadRequestFromComposer(selection, previousDraft);
+      if (!selection || !request) return false;
 
       // Clear draft immediately while preserving project, environment, branch, provider, and model.
       composer.replace({ text: "", mentions: [], attachments: [] });
       const hand = hands.get(composer);
-      const picked = hand && takePicks(hand);
-      /** A send that stays on the page and started nothing gives its prompt and picks back. */
-      const putBack = () => {
-        if (background) return;
-        composer.replace(previousDraft);
-        if (picked) hand.picked = { ...picked, ...hand.picked };
-      };
+      const picked = hand ? takePicks(hand) : {};
+      const targets = [...fanoutTargets];
+      const sentFrom = location.pathname;
+      /** Whether the person is still where they sent from, and has started nothing else there. */
+      const isWaiting = () =>
+        shown.current === composer &&
+        location.pathname === sentFrom &&
+        composer.selection?.projectId === selection.projectId &&
+        isDraftEmpty(composer.draft) &&
+        !isPopupOpen();
 
-      if (isFanout) {
-        const targetsSnapshot = [...fanoutTargets];
-        void (async () => {
-          try {
-            const result = await startThreads.mutate({
-              request,
-              targets: targetsSnapshot.map(({ providerId, model, reasoningLevel }) => ({
-                providerId,
-                model,
-                reasoningLevel,
-              })),
-            });
-            const summary = summarizeBatchResult(result, targetsSnapshot);
-            if (summary.launched.length === 0) {
-              putBack();
-              pushDispatchToast({
-                kind: "error",
-                message: summary.errorSummary ?? "Could not start threads.",
-              });
-              return;
-            }
-            reportBatchResultToast(summary, { background });
-            if (!background) {
-              clearFanoutTargets(scopeKey);
-              navigate.toThread(summary.launched[0]!.threadId);
-            }
-          } catch (cause) {
-            putBack();
-            pushDispatchToast({
-              kind: "error",
-              message: errorMessage(cause, "Could not start threads."),
-            });
-          }
-        })();
-      } else {
-        void (async () => {
-          try {
-            const result = await start.mutate(request);
-            pushDispatchToast({
-              kind: "single-success",
-              threadId: result.threadId,
-            });
-          } catch (cause) {
-            pushDispatchToast({
-              kind: "error",
-              message: errorMessage(cause, "Could not start the thread in background."),
-            });
-          }
-        })();
+      async function launch(request: NewThreadRequest) {
+        if (!isFanout) {
+          const { threadId } = await start.mutate(request);
+          pushDispatchToast({ kind: "single-success", threadId });
+          return;
+        }
+        const result = await startThreads.mutate({
+          request,
+          targets: targets.map(({ providerId, model, reasoningLevel }) => ({
+            providerId,
+            model,
+            reasoningLevel,
+          })),
+        });
+        const summary = summarizeBatchResult(result, targets);
+        if (summary.launched.length === 0) throw new Error(summary.errorSummary ?? "");
+        reportBatchResultToast(summary, { background });
+        if (background) return;
+        // A next prompt written meanwhile keeps the models it shows.
+        if (isDraftEmpty(composer.draft)) clearFanoutTargets(scopeKey);
+        // Someone who has moved on has the toast.
+        if (isWaiting()) navigate.toThread(summary.launched[0]!.threadId);
       }
+      launch(request).catch((cause: unknown) => {
+        const error = errorMessage(cause, "Could not start the thread.");
+        if (!isWaiting()) {
+          offerFailedSend({ prompt: previousDraft, selection, targets, picked, error });
+          return;
+        }
+        composer.replace(previousDraft);
+        if (hand) hand.picked = { ...picked, ...hand.picked };
+        pushDispatchToast({ kind: "error", message: error });
+      });
 
       if (background) {
         requestAnimationFrame(focusEditor);
@@ -178,7 +181,7 @@ export function useComposerDispatch({
 
       if (surface === "new-thread") {
         if (popupDispatch) {
-          popupDispatch.armBackgroundFire();
+          popupDispatch.armSend("popup");
           submitPrompt();
           return true;
         }
@@ -221,13 +224,23 @@ export function useComposerDispatch({
     ],
   );
 
-  const submitFanoutIfActive = useCallback((): boolean => {
-    if (surface !== "new-thread" || popupDispatch !== null) return false;
-    return fireStandaloneNewThread(false);
-  }, [fireStandaloneNewThread, popupDispatch, surface]);
+  /** Sends in bb's place where bb cannot. `stay` keeps the person on the page they are on. */
+  const submitNewThread = useCallback(
+    (stay: boolean): boolean => {
+      if (surface !== "new-thread") return false;
+      const staysHere = stay && startsNewThread;
+      if (popupDispatch) {
+        if (staysHere) popupDispatch.armSend("page");
+        return false;
+      }
+      // bb's own submit would open the thread.
+      return fireStandaloneNewThread(staysHere) || staysHere;
+    },
+    [fireStandaloneNewThread, popupDispatch, startsNewThread, surface],
+  );
 
   return {
     handleDispatchKeyDown,
-    submitFanoutIfActive,
+    submitNewThread,
   };
 }

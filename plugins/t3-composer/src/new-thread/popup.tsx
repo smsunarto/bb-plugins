@@ -49,6 +49,7 @@ export default function PopupHost({
   onClose,
   onCancel,
   onSent,
+  onStarted,
   onFailed,
 }: {
   request: PopupRequest;
@@ -59,6 +60,7 @@ export default function PopupHost({
   /** Closes the popup and keeps nothing of it. */
   onCancel: () => void;
   onSent: () => void;
+  onStarted: (threadId: string, sentFrom: string) => boolean;
   onFailed: (send: FailedSend) => void;
 }) {
   const editorRef = useRef<HTMLElement>(null);
@@ -139,6 +141,7 @@ export default function PopupHost({
             following={following}
             close={onClose}
             onSent={onSent}
+            onStarted={onStarted}
             onFailed={onFailed}
           />
         </CompactViewportOverrideProvider>
@@ -159,6 +162,7 @@ function Popup({
   dismiss: beginExit,
   close,
   onSent,
+  onStarted,
   onFailed,
 }: {
   sheet: boolean;
@@ -173,6 +177,7 @@ function Popup({
   dismiss: () => void;
   close: () => void;
   onSent: () => void;
+  onStarted: (threadId: string, sentFrom: string) => boolean;
   onFailed: (send: FailedSend) => void;
 }) {
   const scope = usePortalScopeProps();
@@ -181,6 +186,7 @@ function Popup({
     draft,
     editorRef,
     onSent,
+    onStarted,
     onFailed,
   });
   // Putting a prompt back leaves the caret at its start.

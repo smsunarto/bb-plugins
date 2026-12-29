@@ -4,7 +4,7 @@ import type { ExperimentalComposerInput } from "@get-bb/plugin-sdk/app";
 export function useUploadSend(
   attachments: NonNullable<ExperimentalComposerInput["attachments"]>,
   draft: () => string,
-  submit: (blur: boolean) => void,
+  submit: (blur: boolean, stay: boolean) => void,
 ) {
   const { items = [], pendingUploads = [], error, isAttaching } = attachments;
   const [intent, setIntent] = useState<{
@@ -13,16 +13,18 @@ export function useUploadSend(
     originalPaths: string[];
     uploads: Map<string, File>;
     blur: boolean;
+    stay: boolean;
     drained?: string;
   } | null>(null);
   const cancel = useCallback(() => setIntent(null), []);
   const count = items.length + pendingUploads.length;
   const queue = useCallback(
-    (blur: boolean) =>
+    (blur: boolean, stay = false) =>
       setIntent({
         draft: draft(),
         count,
         blur,
+        stay,
         originalPaths: items.map((item) => item.path),
         uploads: new Map(pendingUploads.map(({ id, file }) => [id, file])),
       }),
@@ -52,7 +54,7 @@ export function useUploadSend(
     // oxlint-disable-next-line react/set-state-in-effect
     cancel();
     if (valid && !pending && intent.count === items.length && intent.drained === snapshot)
-      submit(intent.blur);
+      submit(intent.blur, intent.stay);
   });
   return { queued: intent !== null, queue, cancel };
 }

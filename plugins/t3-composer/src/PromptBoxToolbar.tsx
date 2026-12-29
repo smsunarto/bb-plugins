@@ -54,6 +54,8 @@ interface PromptSubmitButtonProps {
   canSubmit: boolean;
   className: string;
   disabledReason: string | undefined;
+  /** What the send keys do, shown while there is no reason to show. */
+  keys: string | undefined;
   icon: string | undefined;
   isBusy: boolean;
   label: string | undefined;
@@ -67,6 +69,7 @@ function PromptSubmitButton({
   canSubmit,
   className,
   disabledReason,
+  keys,
   icon,
   isBusy,
   label,
@@ -162,12 +165,21 @@ function PromptSubmitButton({
     </Button>
   );
 
-  if (!disabledReason) return button;
+  const tooltip = disabledReason ?? keys;
+  if (!tooltip) return button;
 
   return (
     <TooltipProvider delayDuration={300}>
-      <TooltipHint label={disabledReason}>
-        <span data-promptbox-submit-disabled-reason="" className="inline-flex shrink-0">
+      <TooltipHint
+        label={tooltip}
+        // The keys stay on one line, cut only where the window ends. A reason is a sentence to read.
+        tooltipClassName={
+          disabledReason
+            ? undefined
+            : "block max-w-(--radix-tooltip-content-available-width) truncate"
+        }
+      >
+        <span data-promptbox-submit-tooltip="" className="inline-flex shrink-0">
           {button}
         </span>
       </TooltipHint>
@@ -205,6 +217,7 @@ export interface PromptBoxActionRowProps {
   submitIcon: string | undefined;
   submitLabel: string | undefined;
   submitDisabledReason: string | undefined;
+  submitKeys: string | undefined;
   isBusy: boolean;
   submitTitle: string;
   onSubmitPointerDown: (event: ReactPointerEvent<HTMLButtonElement>) => void;
@@ -242,6 +255,7 @@ export function PromptBoxActionRow({
   submitIcon,
   submitLabel,
   submitDisabledReason,
+  submitKeys,
   isBusy,
   submitTitle,
   onSubmitPointerDown,
@@ -331,6 +345,7 @@ export function PromptBoxActionRow({
             submitIcon={submitIcon}
             submitLabel={submitLabel}
             submitDisabledReason={submitDisabledReason}
+            submitKeys={submitKeys}
             isBusy={isBusy}
             submitTitle={submitTitle}
             onSubmitPointerDown={onSubmitPointerDown}
@@ -433,6 +448,7 @@ function PrimarySubmitControl({
   submitIcon,
   submitLabel,
   submitDisabledReason,
+  submitKeys,
   isBusy,
   submitTitle,
   onSubmitPointerDown,
@@ -449,6 +465,7 @@ function PrimarySubmitControl({
   submitIcon: string | undefined;
   submitLabel: string | undefined;
   submitDisabledReason: string | undefined;
+  submitKeys: string | undefined;
   isBusy: boolean;
   submitTitle: string;
   onSubmitPointerDown: (event: ReactPointerEvent<HTMLButtonElement>) => void;
@@ -498,6 +515,7 @@ function PrimarySubmitControl({
       label={submitLabel}
       className={cn("ml-1", COARSE_POINTER_PROMPT_ACTION_BUTTON_CLASS, "transition-colors")}
       disabledReason={submitDisabledReason}
+      keys={submitKeys}
       isBusy={isBusy}
       onPointerDown={onSubmitPointerDown}
       onClick={onSubmitClick}
