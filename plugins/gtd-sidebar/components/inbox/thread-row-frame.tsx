@@ -139,17 +139,27 @@ export function familyPanelId(threadId: string): string {
   return `gtd-family-${threadId}`;
 }
 
-// Shelf roots use a single icon column, including the nested Captains shelf.
-export const FamilyColumns = createContext<
-  "flat" | "shelf" | "shared" | "project" | "shelved" | "flat-shelved" | "waiting"
->("flat");
+/**
+ * Where a row's chevron, machine and title start; app.css gives each its inset.
+ * `flat` and `project` are the thread column with projects ungrouped and
+ * grouped. A row beside the folders on another shelf starts at theirs: `shelf`,
+ * or `shared` when a family needs room for both a chevron and a machine.
+ */
+export type RowColumns = "flat" | "project" | "shelf" | "shared";
 
-/** True inside the Shelved group, whose Captains the user hid. */
+export function threadColumns(grouped: boolean): RowColumns {
+  return grouped ? "project" : "flat";
+}
+
+/** `waiting` is a family whose columns hang on a machine not known yet. */
+export const FamilyColumns = createContext<RowColumns | "waiting">("flat");
+
+/** True inside the Shelved group, whose Captains the user hid: one step further in. */
 export const ShelvedRows = createContext(false);
 
 function useDisclosureColumn(depth: number) {
   const columns = useContext(FamilyColumns);
-  if (columns === "flat" || (columns === "flat-shelved" && depth > 0)) return undefined;
+  if (columns === "flat") return undefined;
   return depth === 0 && columns !== "project" ? "gtd-root-disclosure" : "gtd-nested-disclosure";
 }
 
@@ -310,8 +320,9 @@ export function ThreadRowFrame({
 }: ThreadRowFrameProps) {
   const { title, rename, shortcut, unreadId, describedBy } = rowState;
   const columns = useContext(FamilyColumns);
+  const isShelved = useContext(ShelvedRows);
   if (columns === "waiting") {
-    return <RowShimmer className="w-2/3" isCompactViewport={isCompactViewport} />;
+    return <RowShimmer columns="shelf" className="w-2/3" isCompactViewport={isCompactViewport} />;
   }
   return (
     <div
@@ -320,6 +331,7 @@ export function ThreadRowFrame({
       {...{ [ROW_MENU_ATTRIBUTE]: thread.id }}
       data-sidebar-rename-row=""
       data-gtd-columns={columns}
+      data-gtd-shelved={isShelved ? "" : undefined}
       data-action-count={actionCount}
       className={className}
       style={threadRowStyle(depth, isCompactViewport)}
