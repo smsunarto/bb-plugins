@@ -54,6 +54,8 @@ import { createWatch } from "./watch.ts";
 
 /** A row read from another surface is read again once it is this old. */
 export const GLANCE_MS = 5 * 60_000;
+/** A checkout's problem is news while its last read is no older than this. */
+const NEWS_MS = 60_000;
 
 export type ThreadChangesDeps = {
   bb: BbPluginApi;
@@ -403,7 +405,7 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
     if (!where) return { state: "pending" };
     if (where.state === "none") {
       setThreadKey(threadId, null);
-      return where;
+      return { state: "none", reason: where.reason };
     }
     const { placement } = where;
     const gone = local.gone(placement);
@@ -448,6 +450,37 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
       ...(stackForges ? { stackForges } : {}),
     };
   }
+
+  /** Whether this lifetime read the checkout lately, well or not: its problem is not an old one. */
+  const readLately = (placement: Placement) =>
+    now() - (local.readAt(placement) ?? Number.NEGATIVE_INFINITY) < NEWS_MS;
+
+  /**
+   * The row as a surface draws it: pending while the environment is being set
+   * up, or while the branch out in the checkout bb made for the thread is not
+   * recorded yet, and without a problem from before the read now starting.
+   * Drawing it starts the watch that settles each of these.
+   */
+  function drawn(threadId: string): ThreadChange {
+    const where = store.placement(threadId);
+    if (where?.state === "none" && where.preparing) return { state: "pending" };
+    const current = row(threadId);
+    if (current.state !== "checkout") return current;
+    const { local: facet, placement } = current;
+    const workspace = facet.read?.value;
+    if (current.branch === null && workspace && findBranch(workspace, workspace.checkedOut))
+      return { state: "pending" };
+    return !facet.problem || watch.settled(threadId) || readLately(placement)
+      ? current
+      : { ...current, local: { ...facet, problem: null } };
+  }
+
+  /** A watched thread's first read ended: a problem it left as it was is told now. */
+  const tellProblem = (threadId: string) => {
+    const where = store.placement(threadId);
+    if (where?.state !== "checkout" || !watch.watched(threadId)) return;
+    if (store.local(where.placement.hostId, where.placement.path).problem) announce([threadId]);
+  };
 
   const keyOf = (threadId: string): ChangeKey | null => {
     const current = row(threadId);
@@ -506,7 +539,8 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
     if (changed) announce([threadId]);
     if (where.state === "none")
       return yield* remembered.read(threadId, environment, {
-        force: options?.forceRemembered ?? true,
+        // One being set up is asked about often: its last pull request waits until it is due.
+        force: options?.forceRemembered ?? !(where.preparing && !changed),
       });
     const { placement } = where;
     // GitHub's answer does not wait for a slow or sleeping host. A checkout last found
@@ -517,6 +551,7 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
         : Effect.succeed(null),
     );
     yield* local.readCheckout(placement);
+    if (!watch.settled(threadId)) tellProblem(threadId);
     yield* local.settleBranch(threadId, placement);
     const keyBefore = yield* Fiber.join(forgeFirst);
     if (local.gone(placement) !== null || shownOf(store, threadId) === "nothing")
@@ -582,6 +617,7 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
     refresh,
     keyOf,
     isHostWatched: review.isHostWatched,
+    settledUnread: tellProblem,
     now,
     deadlineMs: hostDeadlineMs,
   });
@@ -601,6 +637,7 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
     local,
     readForge: review.readForge,
     forgeDue: review.forgeDue,
+    readLately,
     invalidate,
   });
   bindCheckoutNews({
@@ -625,7 +662,7 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
     paths,
     /** Stored rows only: serving a read never calls a host. */
     read(keys: readonly string[]): Record<string, ThreadChange> {
-      return Object.fromEntries(keys.map((threadId) => [threadId, row(threadId)]));
+      return Object.fromEntries(keys.map((threadId) => [threadId, drawn(threadId)]));
     },
     /** Each thread's compact status, from the store only. */
     status(keys: readonly string[]): Record<string, ThreadStatus> {

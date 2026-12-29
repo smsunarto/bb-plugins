@@ -211,6 +211,8 @@ type World = {
       environmentId?: string;
       /** bb removed the worktree: the environment keeps its branch and loses its path. */
       removed?: boolean;
+      /** What bb says of the environment's setup; `ready` when unset. */
+      status?: string;
       /** The branch bb recorded for the environment. */
       branchName?: string;
       /** The environment's project; `proj-1` when unset. */
@@ -639,8 +641,8 @@ function fakeSdk(world: World) {
           environment: {
             id: where.environmentId ?? `env-${threadId}`,
             hostId: where.hostId,
-            path: where.removed ? null : where.path,
-            status: where.removed ? "destroyed" : "ready",
+            path: where.removed || where.status === "creating" ? null : where.path,
+            status: where.status ?? (where.removed ? "destroyed" : "ready"),
             branchName: where.branchName ?? null,
             projectId: where.projectId ?? "proj-1",
           },
@@ -1500,7 +1502,7 @@ describe("a slow host: Retries and lease renewals", () => {
 
   test("Retry reads a host's troubled checkouts at once, within the shared permits", async () => {
     vi.useFakeTimers();
-    const { world, host, threadIds, harness, checkout } = await troubledCheckouts([
+    const { world, host, harness } = await troubledCheckouts([
       "/w/one",
       "/w/two",
       "/w/three",
@@ -1513,7 +1515,7 @@ describe("a slow host: Retries and lease renewals", () => {
     await vi.advanceTimersByTimeAsync(2_100);
     await retry;
     expect(world.maxInFlight).toBe(3);
-    for (const id of threadIds) expect((await checkout(id)).local.problem).toBeNull();
+    expect((await hostRowsOf(harness, "host-a")).checkouts).toEqual([]);
   });
 
   test("a watch tick reads the pull request while its lease renewal hangs", async () => {
@@ -1560,8 +1562,7 @@ describe("a slow host: Retries and lease renewals", () => {
     const second = harness.behavior.callRpc("retryHost", { hostId: "host-a" });
     await vi.advanceTimersByTimeAsync(1_300);
     await Promise.all([first, second]);
-    expect((await checkout("tb")).local.problem).toBeNull();
-    expect((await checkout("ta")).local.problem).toBeNull();
+    expect((await hostRowsOf(harness, "host-a")).checkouts).toEqual([]);
     // /w/a's Retry was still running: the second press joined it.
     expect(workspaceReadCount(harness, "/w/a")).toBe(aBefore);
   });
@@ -1601,11 +1602,7 @@ describe("a slow host: Retries and lease renewals", () => {
 
   test("a Retry pressed while the host's Retry runs joins it: each checkout is read once", async () => {
     vi.useFakeTimers();
-    const { host, threadIds, harness, checkout, hostCalls } = await troubledCheckouts([
-      "/w/one",
-      "/w/two",
-      "/w/three",
-    ]);
+    const { host, harness, hostCalls } = await troubledCheckouts(["/w/one", "/w/two", "/w/three"]);
     host.delayMs = 1_000;
     const before = hostCalls("workspace").length;
     const retry = harness.behavior.callRpc("retryHost", { hostId: "host-a" });
@@ -1614,7 +1611,7 @@ describe("a slow host: Retries and lease renewals", () => {
     await vi.advanceTimersByTimeAsync(2_000);
     await Promise.all([retry, again]);
     expect(hostCalls("workspace").length - before).toBe(3);
-    for (const id of threadIds) expect((await checkout(id)).local.problem).toBeNull();
+    expect((await hostRowsOf(harness, "host-a")).checkouts).toEqual([]);
   });
 });
 
@@ -1812,7 +1809,7 @@ describe("host calls", () => {
           key: "thread-a2",
         });
         await vi.advanceTimersByTimeAsync(10);
-        expect((await read("thread-a2")).state).toBe("checkout");
+        expect((await read("thread-a2")).state).toBe("pending");
         const published = invalidations().length;
         // The shared read lands 40 ms after it began.
         await vi.advanceTimersByTimeAsync(25);
@@ -1898,7 +1895,7 @@ describe("host calls", () => {
       expect(await read("thread-a2")).toMatchObject({ branch: "scott/route-gh" });
       host.workspace = onBranch("scott/next");
       await run("thread-a");
-      expect(await read("thread-a2")).toMatchObject({ branch: null });
+      expect(await read("thread-a2")).toEqual({ state: "pending" });
       await vi.advanceTimersByTimeAsync(21_000);
       expect(await read("thread-a2")).toMatchObject({ branch: "scott/next" });
       stop();
@@ -1927,12 +1924,12 @@ describe("host calls", () => {
       await run("thread-a2");
       host.workspace = onBranch("scott/next");
       await run("thread-a");
-      expect(await read("thread-a2")).toMatchObject({ branch: null });
+      expect(await read("thread-a2")).toEqual({ state: "pending" });
       world.failThreadLookups = 1;
       const stop = harness.behavior.experimental_watchRpc("changeForThread", { key: "thread-a2" });
       await vi.advanceTimersByTimeAsync(1_000);
       expect(world.failThreadLookups).toBe(0);
-      expect(await read("thread-a2")).toMatchObject({ branch: null });
+      expect(await read("thread-a2")).toEqual({ state: "pending" });
       await vi.advanceTimersByTimeAsync(21_000);
       expect(await read("thread-a2")).toMatchObject({ branch: "scott/next" });
       stop();
@@ -4706,6 +4703,207 @@ describe("work a card names by checkout", () => {
       row: { branch: "scott/route-gh", placement: { path: "/Users/scott/bb-plugins" } },
     });
     own.stop();
+  });
+});
+
+describe("before a surface's first read has ended", () => {
+  const HOME = "/Users/scott/bb-plugins";
+  const tickRefresh = async (harness: Harness, threadId: string) => {
+    const done = refresh(harness, threadId);
+    await vi.advanceTimersByTimeAsync(50);
+    await done;
+  };
+  const watchThread = (harness: Harness, key = "thread-a") =>
+    harness.behavior.experimental_watchRpc("changeForThread", { key });
+
+  test("opening a thread asks its machine once, and GitHub no more than one read takes", async () => {
+    vi.useFakeTimers();
+    const world = twoHosts();
+    world.pullRequests["scott/route-gh"] = [PR];
+    const { harness, read, hostCalls } = await start(world);
+    expect(await read("thread-a")).toEqual({ state: "pending" });
+    const stop = watchThread(harness);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(await read("thread-a")).toMatchObject({ forge: { read: { value: { number: 482 } } } });
+    expect(hostCalls("workspace")).toHaveLength(1);
+    // One read: the branch looked up, then its pull request by number.
+    expect(world.ghCalls).toHaveLength(2);
+    stop();
+  });
+
+  test.each(["creating", "provisioning"])(
+    "an environment still %s is pending, and shows its checkout within seconds of being ready",
+    async (status) => {
+      vi.useFakeTimers();
+      const world = twoHosts();
+      world.threads["thread-a"]!.status = status;
+      const card = at(null, "scott/route-gh");
+      const { harness, read, hostCalls } = await start(world);
+      const stop = watchThread(harness);
+      const stopCard = harness.behavior.experimental_watchRpc("workAtCheckout", { key: card });
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(await read("thread-a")).toEqual({ state: "pending" });
+      expect(await harness.behavior.callRpc("workAtCheckout", { keys: [card] })).toEqual({
+        [card]: { row: { state: "pending" }, reviewable: false },
+      });
+      // Only bb is asked meanwhile.
+      expect(hostCalls()).toHaveLength(0);
+      expect(world.ghCalls).toHaveLength(0);
+      delete world.threads["thread-a"]!.status;
+      await vi.advanceTimersByTimeAsync(2_500);
+      expect((await read("thread-a")).state).toBe("checkout");
+      stop();
+      stopCard();
+    },
+  );
+
+  test("an environment whose setup failed says so", async () => {
+    const world = twoHosts();
+    world.threads["thread-a"]!.status = "error";
+    const { harness, read } = await start(world);
+    await refresh(harness, "thread-a");
+    expect(await read("thread-a")).toEqual({
+      state: "none",
+      reason: "This thread's environment is error.",
+    });
+  });
+
+  test("a problem from an earlier visit is left out until the new read ends, and is told if it still stands", async () => {
+    vi.useFakeTimers();
+    const world = twoHosts();
+    const host = world.hosts["host-a"]!;
+    const { bb, harness, checkout, invalidations } = await start(world);
+    host.failure = { code: "failed", message: "git crashed" };
+    await tickRefresh(harness, "thread-a");
+    expect((await checkout("thread-a")).local.problem).toMatchObject({ kind: "failed" });
+    // Read again over a minute later: until the machine answers, that is all bb knows.
+    await vi.advanceTimersByTimeAsync(61_000);
+    host.delayMs = 1_000;
+    const stop = watchThread(harness);
+    await vi.advanceTimersByTimeAsync(100);
+    expect((await checkout("thread-a")).local).toEqual({ read: null, problem: null });
+    // Other surfaces, which start no read, keep what is stored.
+    expect(openStore(bb).local("host-a", HOME).problem).toMatchObject({ kind: "failed" });
+    const before = invalidations().length;
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect((await checkout("thread-a")).local.problem).toMatchObject({ kind: "failed" });
+    expect(invalidations().slice(before)).toContain("thread:thread-a");
+    // While it is watched, a read again in the background never takes the problem off the screen.
+    for (let tick = 0; tick < 30; tick += 1) {
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect((await checkout("thread-a")).local.problem).toMatchObject({ kind: "failed" });
+    }
+    stop();
+  });
+
+  test("a problem still stands when bb can't say where the thread is", async () => {
+    vi.useFakeTimers();
+    const world = twoHosts();
+    const { harness, checkout, invalidations } = await start(world);
+    world.hosts["host-a"]!.failure = { code: "failed", message: "git crashed" };
+    await tickRefresh(harness, "thread-a");
+    await vi.advanceTimersByTimeAsync(61_000);
+    world.failThreadLookups = 1;
+    const before = invalidations().length;
+    const stop = watchThread(harness);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect((await checkout("thread-a")).local.problem).toMatchObject({ kind: "failed" });
+    expect(invalidations().slice(before)).toContain("thread:thread-a");
+    stop();
+  });
+
+  test("a thread nobody watches keeps its list row while its new branch is not recorded", async () => {
+    vi.useFakeTimers();
+    const world = twoHosts();
+    world.threads["thread-a2"] = { hostId: "host-a", path: HOME };
+    const { harness, read } = await start(world);
+    await tickRefresh(harness, "thread-a2");
+    const next = branch({ name: "scott/next" });
+    world.hosts["host-a"]!.workspace = workspace(HOME, {
+      checkedOut: next.name,
+      stacks: [{ key: next.name, branches: [next] }],
+    });
+    await tickRefresh(harness, "thread-a");
+    expect(await read("thread-a2")).toEqual({ state: "pending" });
+    expect(
+      await harness.behavior.callRpc("statusForThread", { keys: ["thread-a2"] }),
+    ).toMatchObject({ "thread-a2": { state: "change" } });
+    const stop = watchThread(harness, "thread-a2");
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(await read("thread-a2")).toMatchObject({ branch: "scott/next" });
+    stop();
+  });
+
+  test("a branch an older read lacks is not called missing until the card's own read ends", async () => {
+    vi.useFakeTimers();
+    const world = elsewhere();
+    const host = world.hosts["host-a"]!;
+    const zsh = at(DOTFILES, "scott/zsh");
+    const git = at(DOTFILES, "scott/git");
+    const { harness, stop, invalidations } = await shown(world, zsh);
+    stop();
+    await vi.advanceTimersByTimeAsync(61_000);
+    const work = async (key: string) =>
+      ((await harness.behavior.callRpc("workAtCheckout", { keys: [key] })) as Record<string, any>)[
+        key
+      ].row;
+    const open = (key: string) => harness.behavior.experimental_watchRpc("workAtCheckout", { key });
+    host.delayMs = 1_000;
+    const missing = { state: "none", reason: `scott/git is not a branch in ${DOTFILES}.` };
+    // Twice: a card back on screen is told again, though it hears what it heard before.
+    for (let visit = 0; visit < 2; visit += 1) {
+      const close = open(git);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(await work(git)).toEqual({ state: "pending" });
+      const before = invalidations().length;
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(await work(git)).toEqual(missing);
+      expect(invalidations().slice(before)).toContain(checkoutWorkTag(git));
+      close();
+      await vi.advanceTimersByTimeAsync(61_000);
+    }
+    addGitBranch(world);
+    const close = open(git);
+    await vi.advanceTimersByTimeAsync(1_100);
+    expect(await work(git)).toMatchObject({ state: "checkout", branch: "scott/git" });
+    close();
+  });
+
+  test("a card's Try again reads the checkout it names now", async () => {
+    vi.useFakeTimers();
+    const world = elsewhere();
+    const host = world.hosts["host-a"]!;
+    host.failure = { code: "failed", message: "git crashed" };
+    const key = at(DOTFILES);
+    const { harness, read, stop } = await shown(world, key);
+    expect((await read()).row.local).toMatchObject({ read: null, problem: { kind: "failed" } });
+    host.failure = undefined;
+    const retry = harness.behavior.callRpc("refreshThread", {
+      threadId: "thread-a",
+      reprobe: true,
+      at: key,
+    });
+    await vi.advanceTimersByTimeAsync(100);
+    await retry;
+    expect((await read()).row).toMatchObject({ branch: "scott/zsh", local: { problem: null } });
+    stop();
+  });
+
+  test("the other machines' list says which checkouts bb has not read, and hears when it has", async () => {
+    vi.useFakeTimers();
+    const world = twoHosts();
+    const host = world.hosts["host-a"]!;
+    host.failure = { code: "failed", message: "git crashed" };
+    const { harness, invalidations } = await start(world);
+    await tickRefresh(harness, "thread-a");
+    const listed = async () =>
+      ((await harness.behavior.callRpc("checkoutHosts", {})) as any).hosts[0].checkouts;
+    expect(await listed()).toEqual([{ path: HOME, repo: null, unread: true }]);
+    host.failure = undefined;
+    const before = invalidations().length;
+    await tickRefresh(harness, "thread-a");
+    expect(await listed()).toEqual([{ path: HOME, repo: "smsunarto/bb-plugins" }]);
+    expect(invalidations().slice(before)).toContain(PAGE_SOURCES_TAG);
   });
 });
 

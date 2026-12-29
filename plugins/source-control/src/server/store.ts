@@ -47,7 +47,12 @@ import { DID_NOTHING, didSchema } from "./thread-did.ts";
 
 /** Where a thread's Change comes from, or why it has none. */
 export type ThreadPlacement =
-  | { state: "none"; reason: string }
+  | {
+      state: "none";
+      reason: string;
+      /** bb is still setting the environment up: it will have a checkout. */
+      preparing?: true | undefined;
+    }
   | {
       state: "checkout";
       placement: Placement;
@@ -74,7 +79,13 @@ const threadWorkSchema = z.object({
 export type ThreadWork = z.infer<typeof threadWorkSchema> & { seq: number | null };
 
 const threadPlacementSchema = z.discriminatedUnion("state", [
-  z.object({ state: z.literal("none"), reason: z.string() }).strict(),
+  z
+    .object({
+      state: z.literal("none"),
+      reason: z.string(),
+      preparing: z.literal(true).optional(),
+    })
+    .strict(),
   z
     .object({
       state: z.literal("checkout"),

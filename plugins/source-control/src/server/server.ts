@@ -316,10 +316,14 @@ function registerRpc(
       changeForThread: ({ keys }) => changes.read(keys),
       statusForThread: ({ keys }) => changes.status(keys),
       // A caller that stops waiting stops only its wait; the shared read still lands in the store.
-      refreshThread: ({ threadId, reprobe }, context) =>
+      refreshThread: ({ threadId, reprobe, at }, context) =>
         runFireAndObserve(
           runtime,
-          reprobe ? changes.retry(threadId) : changes.refresh(threadId),
+          at !== undefined
+            ? changes.checkoutWork.retry(at)
+            : reprobe
+              ? changes.retry(threadId)
+              : changes.refresh(threadId),
           context.experimental_signal,
           disposed,
         ),

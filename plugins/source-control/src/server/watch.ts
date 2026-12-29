@@ -16,6 +16,8 @@ import type { Store } from "./store.ts";
 
 /** How often a watched thread is looked at; most looks make no call. */
 export const WATCH_TICK_MS = FORGE_ACTIVE_MS;
+/** How often bb is asked again about an environment it is still setting up. No host is asked. */
+export const PREPARING_TICK_MS = 2_000;
 /** How long after a read or renewal the host's watch lease is renewed (it lasts 150 s). */
 export const LEASE_RENEW_MS = 60_000;
 const RENEWED_MAX = 1_024;
@@ -28,6 +30,8 @@ export function createWatch(deps: {
   forge: ForgeReads;
   refresh: (threadId: string) => Effect.Effect<void>;
   keyOf: (threadId: string) => ChangeKey | null;
+  /** The thread's first watched read ended without reading its checkout. */
+  settledUnread: (threadId: string) => void;
   /** Whether the Review page is currently watching `hostId`'s list. */
   isHostWatched?: (hostId: string) => boolean;
   now: () => number;
@@ -38,6 +42,18 @@ export function createWatch(deps: {
   /** When each checkout's lease renewal was last tried, by `checkoutId`. */
   const renewed = boundedCache<string, number>(RENEWED_MAX);
   const watched = (threadId: string) => watchers.has(threadId);
+  /** Watched threads whose first read has ended, well or not. */
+  const settled = new Set<string>();
+  const settle = (threadId: string, startedAt: number) => {
+    settled.add(threadId);
+    const where = store.placement(threadId);
+    if (where?.state === "checkout" && (local.readAt(where.placement) ?? 0) < startedAt)
+      deps.settledUnread(threadId);
+  };
+  const tickMs = (threadId: string) => {
+    const where = store.placement(threadId);
+    return where?.state === "none" && where.preparing ? PREPARING_TICK_MS : WATCH_TICK_MS;
+  };
 
   /** Keep the host's watch on the checkout: a read renews it too. */
   const renewLease = (placement: Placement) =>
@@ -102,18 +118,23 @@ export function createWatch(deps: {
 
   return {
     watched,
+    /** Whether the thread is watched and its first read has ended. */
+    settled: (threadId: string) => settled.has(threadId),
     /** While a surface watches a thread: read it now, then look at it every tick until interrupted. */
     watch: (threadId: string) =>
       Effect.acquireUseRelease(
-        Effect.sync(() => watchers.set(threadId, (watchers.get(threadId) ?? 0) + 1)),
-        () =>
+        Effect.sync(() => {
+          watchers.set(threadId, (watchers.get(threadId) ?? 0) + 1);
+          return deps.now();
+        }),
+        (startedAt) =>
           deps
             .refresh(threadId)
             .pipe(
+              Effect.andThen(Effect.sync(() => settle(threadId, startedAt))),
               Effect.andThen(
-                tick(threadId).pipe(
+                Effect.suspend(() => Effect.delay(tick(threadId), tickMs(threadId))).pipe(
                   Effect.ignore,
-                  Effect.delay(WATCH_TICK_MS),
                   Effect.repeat(Schedule.forever),
                 ),
               ),
@@ -122,7 +143,10 @@ export function createWatch(deps: {
           Effect.sync(() => {
             const left = (watchers.get(threadId) ?? 1) - 1;
             if (left > 0) watchers.set(threadId, left);
-            else watchers.delete(threadId);
+            else {
+              watchers.delete(threadId);
+              settled.delete(threadId);
+            }
           }),
       ),
     /** The host saw a checkout change: read it again for watched threads or a watched host list. */

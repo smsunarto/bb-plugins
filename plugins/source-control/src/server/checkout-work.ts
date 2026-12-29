@@ -3,8 +3,11 @@ import {
   changeKeyForBranch,
   EMPTY_FACET,
   findBranch,
+  type Branch,
+  type Facet,
   type Placement,
   type ThreadChange,
+  type WorkspaceValue,
 } from "../core/change.ts";
 /**
  * Work an agent names by path or branch (`::source-control{path branch}`):
@@ -46,7 +49,9 @@ export function createCheckoutWork(deps: {
   store: Store;
   placements: Pick<Placements, "settle">;
   /** Reads the named checkout; every other reader of it is told through `checkoutRead`. */
-  local: Pick<LocalReads, "readWhenDue" | "gone">;
+  local: Pick<LocalReads, "readWhenDue" | "readCheckout" | "invalidateHost" | "gone">;
+  /** Whether this lifetime read the checkout lately, well or not. */
+  readLately: (placement: Placement) => boolean;
   /** Read the Change's pull request now. */
   readForge: (key: ChangeKey) => Effect.Effect<void>;
   /** Whether the Change's pull request is due another read. */
@@ -62,6 +67,8 @@ export function createCheckoutWork(deps: {
    * moved, and a card shown again compares with what it was told.
    */
   const announced = boundedCache<string, string>(ANNOUNCED_MAX);
+  /** Cards on screen whose first read has ended, well or not. */
+  const settled = new Set<string>();
 
   const placementOf = (target: CheckoutTarget): Placement | null => {
     const where = store.placement(target.threadId);
@@ -75,21 +82,37 @@ export function createCheckoutWork(deps: {
       ? deps.local.gone(placement)
       : goneReason(store.gone(placement.hostId, placement.path), placement);
 
-  /** The named work from the store alone. */
-  function work(target: CheckoutTarget): CheckoutWork {
+  /**
+   * The named work from the store alone. Until the card's own read has ended,
+   * or while no other is recent, an older one does not say that the branch is
+   * missing or the checkout can't be read.
+   */
+  function work(key: string, target: CheckoutTarget, said = settled.has(key)): CheckoutWork {
     const where = store.placement(target.threadId);
     if (!where) return NOT_READ;
-    if (where.state === "none") return { row: where, reviewable: false };
+    if (where.state === "none") return where.preparing ? NOT_READ : none(where.reason);
     const placement = placementOf(target)!;
     const gone = goneAt(placement, where.placement.path);
     if (gone) return none(gone);
-    const local = store.local(placement.hostId, placement.path);
+    const facet = store.local(placement.hostId, placement.path);
+    const current = said || deps.readLately(placement);
+    const local = current ? facet : { ...facet, problem: null };
     const workspace = local.read?.value ?? null;
     const name = target.branch ?? workspace?.checkedOut ?? null;
     if (workspace && name === null)
       return none(`${placement.path} has several branches applied. Name one with branch="…".`);
     const branch = workspace ? findBranch(workspace, name) : null;
-    if (workspace && !branch) return none(`${name} is not a branch in ${placement.path}.`);
+    if (workspace && !branch)
+      return current ? none(`${name} is not a branch in ${placement.path}.`) : NOT_READ;
+    return branchWork(placement, local, branch);
+  }
+
+  function branchWork(
+    placement: Placement,
+    local: Facet<WorkspaceValue>,
+    branch: Branch | null,
+  ): CheckoutWork {
+    const workspace = local.read?.value ?? null;
     const key =
       workspace && branch ? changeKeyForBranch(placement.hostId, workspace, branch) : null;
     const forge = key ? store.forge(key) : EMPTY_FACET;
@@ -97,7 +120,7 @@ export function createCheckoutWork(deps: {
       state: "checkout",
       placement,
       readOnly: isInternalBranch(workspace?.checkedOut),
-      branch: branch ? name : null,
+      branch: branch?.name ?? null,
       key,
       local,
       forge,
@@ -109,8 +132,8 @@ export function createCheckoutWork(deps: {
   }
 
   /** What a reader would see, without the times of the reads behind it. */
-  const seen = (target: CheckoutTarget): string => {
-    const { row, reviewable } = work(target);
+  const seen = (key: string, target: CheckoutTarget, said?: boolean): string => {
+    const { row, reviewable } = work(key, target, said);
     return row.state === "checkout"
       ? JSON.stringify([
           row.branch,
@@ -132,14 +155,24 @@ export function createCheckoutWork(deps: {
    * the checkout may have stored it first.
    */
   const announce = (key: string, target: CheckoutTarget) => {
-    const now = seen(target);
+    const now = seen(key, target);
     if (announced.get(key) === now) return;
     announced.set(key, now);
     deps.invalidate([checkoutWorkTag(key)]);
   };
 
+  /** The card's read ended: what it was not told while that ran, it is told now. */
+  const readEnded = (key: string, target: CheckoutTarget) => {
+    if (!watching.has(key) || settled.has(key)) return;
+    settled.add(key);
+    announce(key, target);
+  };
+
   /** Read the checkout and its branch's pull request (when due, or immediately on `force`); announce if moved. */
-  const settle = Effect.fn("settleCheckoutWork")(function* (key: string, force = false) {
+  const settle = Effect.fn("settleCheckoutWork")(function* (
+    key: string,
+    { force = false, retry = false } = {},
+  ) {
     const target = parseCheckoutWorkKey(key);
     if (!target) return;
     if (!store.placement(target.threadId))
@@ -147,8 +180,11 @@ export function createCheckoutWork(deps: {
     const placement = placementOf(target);
     if (placement) {
       // Once a minute while the card shows; a checkout that stays slow waits out its back-off.
-      yield* deps.local.readWhenDue(placement);
-      const { row } = work(target);
+      yield* retry
+        ? deps.local.readCheckout(placement, { retry })
+        : deps.local.readWhenDue(placement);
+      readEnded(key, target);
+      const { row } = work(key, target);
       if (row.state === "checkout" && row.key && (force || deps.forgeDue(row.key)))
         yield* Effect.ignore(deps.readForge(row.key));
     }
@@ -160,7 +196,7 @@ export function createCheckoutWork(deps: {
     Object.fromEntries(
       keys.map((key) => {
         const target = parseCheckoutWorkKey(key);
-        return [key, target ? work(target) : none("This card names no checkout bb can read.")];
+        return [key, target ? work(key, target) : none("This card names no checkout bb can read.")];
       }),
     );
 
@@ -173,7 +209,11 @@ export function createCheckoutWork(deps: {
         watching.set(key, (watching.get(key) ?? 0) + 1);
         // What the card read as it mounted: the first read tells it only what moved since.
         const target = parseCheckoutWorkKey(key);
-        if (target && !announced.has(key)) announced.set(key, seen(target));
+        // An answer held back is what it reads now, whatever it was told before.
+        if (target) {
+          const now = seen(key, target);
+          if (!announced.has(key) || now !== seen(key, target, true)) announced.set(key, now);
+        }
         while (true) {
           yield* settle(key);
           yield* Effect.sleep(CHECKOUT_WORK_MS);
@@ -183,10 +223,21 @@ export function createCheckoutWork(deps: {
           Effect.sync(() => {
             const left = (watching.get(key) ?? 1) - 1;
             if (left > 0) watching.set(key, left);
-            else watching.delete(key);
+            else {
+              watching.delete(key);
+              settled.delete(key);
+            }
           }),
         ),
       ),
+    /** A card's Try again: read what it names now, its host's connection asked for again. */
+    retry: (key: string) =>
+      Effect.suspend(() => {
+        const target = parseCheckoutWorkKey(key);
+        const placement = target && placementOf(target);
+        if (placement) deps.local.invalidateHost(placement.hostId);
+        return settle(key, { force: true, retry: true });
+      }),
     /** Another reader found the checkout changed: the cards naming it are told, on screen or not. */
     checkoutRead(hostId: string, path: string) {
       for (const key of announced.keys()) {
@@ -207,7 +258,7 @@ export function createCheckoutWork(deps: {
     turnEnded: (threadId: string) =>
       Effect.forEach(
         [...watching.keys()].filter((key) => parseCheckoutWorkKey(key)?.threadId === threadId),
-        (key) => settle(key, true),
+        (key) => settle(key, { force: true }),
         { concurrency: 3, discard: true },
       ),
   };

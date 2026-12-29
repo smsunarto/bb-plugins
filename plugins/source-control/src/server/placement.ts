@@ -42,6 +42,8 @@ export type ThreadMove = {
 };
 
 const GONE = Symbol("host gone");
+/** An environment bb is still setting up. */
+const PREPARING: ReadonlySet<string> = new Set(["creating", "provisioning"]);
 
 /** The SDK's `BbHttpError` carries the HTTP status: 404 is bb's not-found error. */
 export function isNotFound(error: unknown): boolean {
@@ -176,6 +178,12 @@ export function createPlacements(deps: {
     managed: boolean;
     environmentProviderId: string | null;
   }) {
+    if (PREPARING.has(environment.status))
+      return {
+        state: "none",
+        reason: `This thread's environment is ${environment.status}.`,
+        preparing: true,
+      } as const;
     if (!environment.path)
       return {
         state: "none",
