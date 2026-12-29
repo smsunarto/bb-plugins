@@ -9,10 +9,19 @@ interface NamingSettings {
 }
 
 /**
+ * Origin plugins whose root threads the person started: none is bb's own New
+ * thread page, and T3 Composer's New thread popup only passes on what the
+ * person sent. bb records which plugin started a thread but not whether a
+ * person asked for it: a popup thread's record differs from a SlopCop review's
+ * only in this id. A plugin left out writes its thread's prompt and title.
+ */
+const PERSON_ORIGIN_PLUGIN_IDS: ReadonlySet<string | null> = new Set([null, "t3-composer"]);
+
+/**
  * Thread naming end to end: the thread's agent titles it on the first request
  * and renames it when the work changes direction, through
  * `bb gtd-sidebar rename --title`, guided by instructions this registers for
- * root threads.
+ * root threads a person started.
  */
 export function registerThreadNaming(
   bb: BbPluginApi,
@@ -38,11 +47,11 @@ export function registerThreadNaming(
   // Selecting nothing would drop the manifest skill from every thread.
   const agentSelection = { tools: [], skills: ["configure-gtd-naming"] };
   bb.agents.configure((session) => {
-    // Child threads are named by their parent; side chats are plugin-owned forks.
+    // A child thread is named by its parent, a plugin's own thread by that plugin.
     if (
       !namingEnabled ||
       session.thread.parentThreadId !== null ||
-      session.origin.pluginId !== null
+      !PERSON_ORIGIN_PLUGIN_IDS.has(session.origin.pluginId)
     ) {
       return agentSelection;
     }

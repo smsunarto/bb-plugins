@@ -101,6 +101,9 @@
   answer is checked against bb, and the row shows what bb reports. "Thread
   archived" offers Undo only when this window's request archived the
   thread, and Undo restores every thread bb archived with it.
+- Threads started from T3 Composer's New thread popup are now named by their
+  agent too, as those from bb's New thread page are. Threads that plugins start
+  for themselves still keep their titles.
 - Background agents no longer rename threads. Codex's memory-consolidation
   agent renamed threads to "Consolidate agent memories" after their turn
   ended. A thread's agent now renames it only while a turn runs, once per
