@@ -523,6 +523,33 @@ test(
   }),
 );
 
+/** Shows or hides all there is, as bb does with a pane it keeps. */
+const paneShows = (page: Page, shown: boolean) =>
+  page.evaluate((value) => {
+    document.body.style.display = value ? "" : "none";
+  }, shown);
+test(
+  "a pane that is shown again, or for the first time",
+  everywhere(async (page, size) => {
+    for (const shown of [0, 100]) {
+      await mount(page, PLANS, "Approve BBP-1");
+      await paneShows(page, false);
+      await pass(page, 1300);
+      await paneShows(page, true);
+      await pass(page, shown);
+      const what = `${shown} ms, ${size}`;
+      await counts(page, await middleOf(button(page, "Approve BBP-1")), `again, ${what}`);
+
+      await paneShows(page, false);
+      await drawBanner(page, { ...PLANS, few: true });
+      await pass(page, 50);
+      await paneShows(page, true);
+      await pass(page, shown);
+      await counts(page, await middleOf(button(page, "Approve BBP-1")), `first, ${what}`);
+    }
+  }),
+);
+
 test(
   "Dismiss of an open row that grows, as when its review lands",
   everywhere(async (page, size) => {
@@ -593,7 +620,7 @@ test(
   "the buttons are looked at only while there are some to press",
   everywhere(async (page, size) => {
     await mount(page, PLANS, "Approve BBP-1");
-    /** How often it asks for a timer in a second, and it never asks for a frame. */
+    /** How often it asks for a timer in a second. It never asks for a frame. */
     const looks = async () => {
       await page.evaluate(() => {
         const { requestAnimationFrame: ask, setTimeout: wait } = window;
@@ -613,15 +640,11 @@ test(
       expect(frames, size).toBe(0);
       return timers;
     };
-    expect(await looks(), size).toBeGreaterThan(5);
-    const paneShows = (shown: boolean) =>
-      page.evaluate((value) => {
-        document.querySelector<HTMLElement>("body > div")!.style.display = value ? "" : "none";
-      }, shown);
-    await paneShows(false);
+    expect(await looks(), size).toBeLessThanOrEqual(10);
+    await paneShows(page, false);
     await pass(page, 300);
-    expect(await looks(), `a hidden pane, ${size}`).toBeLessThan(5);
-    await paneShows(true);
+    expect(await looks(), `a hidden pane, ${size}`).toBeLessThanOrEqual(1);
+    await paneShows(page, true);
     await hide(page, true);
     expect(await looks(), `hidden, ${size}`).toBe(0);
     await hide(page, false);
@@ -633,7 +656,7 @@ test(
     expect(await looks(), `all sent, ${size}`).toBe(0);
     await page.evaluate(() => window.captain.replace());
     await shows(page, '[data-captain-item="ask:a5"]');
-    expect(await looks(), `one more, ${size}`).toBeGreaterThan(2);
+    expect(await looks(), `one more, ${size}`).toBeLessThanOrEqual(10);
     await mount(page, { ...PLANS, few: true }, "Approve BBP-1");
     if (page.viewportSize()!.width < 768) {
       for (const n of [1, 2])
@@ -658,17 +681,22 @@ test(
   everywhere(async (page, size) => {
     // Short enough that the list scrolls, so what grows moves what is under it.
     await page.setViewportSize({ width: page.viewportSize()!.width, height: 560 });
-    /** Presses a button of a row at once, after the scroll it may take to see it. */
+    let atOnce = 0;
+    /** Presses a button of a row at once, or half a second after the scroll it takes to see it. */
     const answer = async (key: string, name: string) => {
       const target = page
         .locator(`[data-captain-item="${key}"] [data-captain-answer]:has-text("${name}")`)
         .first();
-      if ((await under(page, await middleOf(target))) !== name)
+      if ((await under(page, await middleOf(target))) === name) atOnce++;
+      else {
+        // So soon after a press that leads on, a scroll may be the banner's own.
         await target.evaluate((each) => {
           const list = each.closest("[data-captain-body]")!;
           list.scrollTop +=
             each.getBoundingClientRect().top - list.getBoundingClientRect().top - 60;
         });
+        await pass(page, 700);
+      }
       const { x, y } = await middleOf(target);
       expect(await under(page, { x, y }), size).toBe(name);
       await page.mouse.click(x, y);
@@ -702,6 +730,7 @@ test(
       "moveSteps",
       "finishSteps",
     ]);
+    expect(atOnce, size).toBeGreaterThan(0);
   }),
 );
 
@@ -732,7 +761,8 @@ async function scroll(page: Page, down: boolean) {
   }
   // It slides by the browser's own clock.
   let last = before;
-  for (let still = 0; still < 5;) {
+  for (let still = 0, tries = 0; still < 5; tries++) {
+    if (tries > 100) throw new Error(`The list did not scroll from ${before}`);
     await Bun.sleep(30);
     await pass(page, 20);
     const now = await top();
@@ -803,6 +833,37 @@ test(
       const at = await middleOf(approve);
       expect([stuck - top < 90, went > 0, at.y < stuck]).toEqual([true, true, true]);
       await counts(page, at, "at once");
+    },
+    [[1280, 600, 728]],
+  ),
+);
+
+test(
+  "rows that the banner scrolls, as one opens and another as tall closes",
+  everywhere(
+    async (page) => {
+      const list = () =>
+        page
+          .locator("[data-captain-body]")
+          .evaluate(({ scrollTop, scrollHeight }) => ({ scrollTop, scrollHeight }));
+      await mount(page, { plans: 12 }, "Approve BBP-1");
+      await toggle(page, "ask:a10");
+      await pass(page, 1000);
+      await page.locator("[data-captain-body]").evaluate((each) => void (each.scrollTop = 0));
+      await pass(page, 1000);
+      const [before, { y }] = [await list(), await middleOf(button(page, "Approve BBP-8"))];
+      await toggle(page, "ask:a9");
+      await until(
+        page,
+        () => document.querySelector('[data-captain-item="ask:a9"]')!.hasAttribute("data-open"),
+        null,
+        "it opens",
+      );
+      const [after, at] = [await list(), await middleOf(button(page, "Approve BBP-8"))];
+      expect(after.scrollHeight).toBe(before.scrollHeight);
+      expect(after.scrollTop).toBeGreaterThan(0);
+      expect(at.y).toBeLessThan(y);
+      await dropped(page, at, "Approve BBP-8");
     },
     [[1280, 600, 728]],
   ),
