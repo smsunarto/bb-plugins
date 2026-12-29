@@ -20,7 +20,7 @@ function render(over: { crewOf?: string | null; reply?: () => unknown } = {}) {
     rpc: {
       crewOf: () => ({ [CREW]: over.crewOf === undefined ? CAPTAIN : over.crewOf }),
       crewRoster: () => ({
-        captain: { threadId: CAPTAIN, name: "Kitchen", icon: { kind: "default" } },
+        captain: { threadId: CAPTAIN, name: "Kitchen" },
         members: [
           {
             threadId: CREW,

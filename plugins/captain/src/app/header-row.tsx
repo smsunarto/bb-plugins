@@ -22,7 +22,6 @@ import {
 } from "@get-bb/plugin-sdk/app";
 import { useHeaderHint, useIsCaptain } from "./header-hints.ts";
 import { useMemo } from "react";
-import { DEFAULT_ICON_GLYPH, type CaptainIcon } from "../contract/icon.ts";
 import type { CrewRosterMember, CrewState } from "../contract/rpc.ts";
 import { OVERVIEW_TAB } from "./overview-default.ts";
 import { NO_INPUT } from "./collapsed-storage.ts";
@@ -193,7 +192,6 @@ function degradedSegments(
         ? {
             slot: "lineage",
             prefixIcon: "ArrowLeft",
-            glyph: { kind: "icon", name: DEFAULT_ICON_GLYPH, tone: "default" },
             label: "Captain",
             tone: "default",
             ariaLabel: "Back to Captain",
@@ -220,15 +218,6 @@ function degradedSegments(
     }),
   ];
 }
-
-const captainGlyph = (icon: CaptainIcon): HeaderBarGlyph =>
-  icon.kind === "image"
-    ? { kind: "image", src: icon.src }
-    : {
-        kind: "icon",
-        name: icon.kind === "icon" ? icon.name : DEFAULT_ICON_GLYPH,
-        tone: "default",
-      };
 
 function ResolvedHeaderPublisher(props: {
   mode: "captain" | "crew";
@@ -274,7 +263,6 @@ function ResolvedHeaderPublisher(props: {
         captainSeg({
           slot: "lineage",
           prefixIcon: "ArrowLeft",
-          glyph: captainGlyph(captain.icon),
           label: captain.name,
           tag: role,
           tone: "default",
