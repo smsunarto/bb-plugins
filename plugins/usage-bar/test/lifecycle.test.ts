@@ -23,8 +23,10 @@ import { usageBarPlugin } from "../src/server/server.ts";
 async function startMenu(
   options: CreateFakePluginHostOptions,
   readAntigravity: AntigravityReader = async () => null,
+  prepare: (bb: ReturnType<typeof createFakePluginHost>["bb"]) => void = () => {},
 ) {
   const { bb, harness } = createFakePluginHost({ pluginId: "usage-bar", ...options });
+  prepare(bb);
   await usageBarPlugin({ readAntigravity })(bb);
   const service = harness.behavior.runService("menu-bar");
   return {
@@ -259,17 +261,26 @@ test("the menu goes to each connected host until it answers that it cannot draw 
       refreshing: (input as { refreshing: boolean }).refreshing,
     }));
   try {
-    await waitFor(() => calls().length >= 3);
-    // The unread menu, then the first reading, which only the Mac still gets.
-    expect(calls()).toEqual([
-      { method: "render", hostId: "mac", refreshing: false },
-      { method: "render", hostId: "linux", refreshing: false },
-      { method: "render", hostId: "mac", refreshing: false },
-    ]);
+    // The unread menu goes to both. Later ones go only to the Mac.
+    await waitFor(() => calls().length >= 4);
+    await sleep(20);
+    const before = calls().length;
+    expect(
+      calls()
+        .slice(0, 2)
+        .map(({ hostId }) => hostId),
+    ).toEqual(["mac", "linux"]);
+    expect(
+      new Set(
+        calls()
+          .slice(2)
+          .map(({ hostId }) => hostId),
+      ),
+    ).toEqual(new Set(["mac"]));
     await harness.behavior.experimental_emitHostSignal("mac", "menu", { type: "refresh" });
-    await waitFor(() => calls().length >= 5 && calls().at(-1)?.refreshing === false);
+    await waitFor(() => calls().length >= before + 2 && calls().at(-1)?.refreshing === false);
     // Menu-state changes during the refresh may add renders; only the shape matters.
-    const refresh = calls().slice(3);
+    const refresh = calls().slice(before);
     expect(new Set(refresh.map(({ hostId }) => hostId))).toEqual(new Set(["mac"]));
     expect(refresh[0]?.refreshing).toBe(true);
     expect(refresh.at(-1)?.refreshing).toBe(false);
@@ -749,7 +760,7 @@ test("unchanged reads only redraw on the heartbeat and Refresh boundaries", asyn
 });
 
 test("a duplicate publication retries a failed host without redrawing its healthy peer", async () => {
-  let attempts = 0;
+  let failing = true;
   const { harness, stop } = await startMenu({
     dataDir: "/srv/bb",
     sdk: {
@@ -758,19 +769,22 @@ test("a duplicate publication retries a failed host without redrawing its health
       system: { config: async () => ({ primaryHostId: null }) },
     },
     experimental_callHostRpc: ({ hostId }) => {
-      if (hostId === "mini" && ++attempts === 1) throw new Error("temporary failure");
+      if (hostId === "mini" && failing) throw new Error("temporary failure");
       return { status: "ok" };
     },
   });
   try {
-    // The initial quota and empty extras publish the same menu twice, after the unread one.
+    // Every menu so far failed on the mini, the current one included.
     await settle();
-    expect(attempts).toBe(2);
-    expect(renders(harness, "mac")).toHaveLength(2);
-    await harness.behavior.experimental_emitHostSignal("mini", "menu", { type: "menuOpened" });
-    await settle();
-    expect(attempts).toBe(2);
-    expect(renders(harness, "mac")).toHaveLength(2);
+    const [healthy, failed] = [renders(harness, "mac").length, renders(harness, "mini").length];
+    failing = false;
+    // Neither read below changes the menu. The first retries it on the mini alone.
+    for (let read = 0; read < 2; read += 1) {
+      await harness.behavior.experimental_emitHostSignal("mini", "menu", { type: "menuOpened" });
+      await settle();
+      expect(renders(harness, "mini")).toHaveLength(failed + 1);
+      expect(renders(harness, "mac")).toHaveLength(healthy);
+    }
   } finally {
     await stop();
   }
@@ -805,7 +819,7 @@ test("a late render drops queued work after disconnect and reconnect gets the cu
     release();
     await settle();
     expect(renders(harness, "mini")).toHaveLength(1);
-    expect(renders(harness, "mac")).toHaveLength(5);
+    expect(renders(harness, "mac")).toHaveLength(6);
     connected = [mac, mini];
     await advance(15_000);
     expect(renders(harness, "mini")).toHaveLength(2);
@@ -926,7 +940,9 @@ const antigravityProvider: MenuProvider = {
 };
 const drawsAntigravity = (harness: Awaited<ReturnType<typeof startMenu>>["harness"]) =>
   harness.inspection.experimental_hostRpcCalls.some(({ input }) =>
-    (input as RenderInput).snapshot.providers.some((provider) => provider.id === "antigravity"),
+    (input as RenderInput).snapshot.providers.some(
+      ({ id, accounts }) => id === "antigravity" && accounts.length > 0,
+    ),
   );
 
 test("polls read Antigravity from cache and Refresh asks for a fresh read", async () => {
@@ -1024,6 +1040,8 @@ test("a background Antigravity read is drawn as soon as it lands", async () => {
   try {
     await waitFor(() => renders(harness, "mac").length > 0);
     expect(drawsAntigravity(harness)).toBe(false);
+    // The poll's own answer lands first.
+    await sleep(20);
     land(antigravityProvider);
     // Well before the next 15 s poll.
     await waitFor(() => drawsAntigravity(harness));
@@ -1130,9 +1148,10 @@ test("a restart draws no item for a provider last known absent, even when its fi
     ) === true;
   let run = service;
   try {
-    // The first start knows nothing, so Claude is drawn until the pool says it has none.
+    // The first start knows nothing, so each is drawn until its source says it has none.
     await waitFor(hasReading);
-    expect(sent()[0]).toEqual(["codex", "claude"]);
+    expect(sent()[0]).toEqual(["codex", "claude", "antigravity"]);
+    await waitFor(() => sent().at(-1)?.length === 1);
     run.controller.abort();
     await run.done;
 
@@ -1151,11 +1170,68 @@ test("a restart draws no item for a provider last known absent, even when its fi
     await run.done;
     from = calls.length;
     run = harness.behavior.runService("menu-bar");
-    await waitFor(() => sent().at(-1)?.includes("antigravity") === true);
-    expect(new Set(sent().flat())).toEqual(new Set(["codex", "antigravity"]));
+    await waitFor(() => sent().length > 0);
+    expect(sent()[0]).toEqual(["codex", "antigravity"]);
   } finally {
     run.controller.abort();
     await run.done;
     await stop();
+  }
+});
+
+test("a Mac that connects late first gets every provider that may have an account", async () => {
+  jest.useFakeTimers();
+  let connected: (typeof mac)[] = [];
+  const menu = await startMenu(
+    {
+      dataDir: "/srv/bb",
+      sdk: { hosts: { list: async () => connected }, plugins: pool(async () => null) },
+      experimental_callHostRpc: () => ({ status: "ok" }),
+    },
+    () => new Promise(() => {}),
+  );
+  try {
+    await advance(15_000);
+    connected = [mac];
+    await advance(15_000);
+    const first = menu.harness.inspection.experimental_hostRpcCalls[0]!;
+    expect(
+      (first.input as RenderInput).snapshot.providers.map(({ id, reading }) => [id, reading]),
+    ).toEqual([
+      ["codex", undefined],
+      ["antigravity", true],
+    ]);
+  } finally {
+    await menu.stop();
+    jest.useRealTimers();
+  }
+});
+
+test("a stored value that never answers neither holds back the menu nor the shutdown", async () => {
+  jest.useFakeTimers();
+  let writes = 0;
+  const menu = await startMenu(
+    {
+      dataDir: "/srv/bb",
+      sdk: { hosts: { list: async () => [mac] }, plugins: pool(async () => null) },
+      experimental_callHostRpc: () => ({ status: "ok" }),
+    },
+    undefined,
+    (bb) => {
+      bb.storage.kv.get = () => new Promise(() => {});
+      bb.storage.kv.set = () => {
+        writes += 1;
+        return new Promise(() => {});
+      };
+    },
+  );
+  try {
+    await advance(2_000);
+    expect(renders(menu.harness, "mac").length).toBeGreaterThan(0);
+    expect(writes).toBeGreaterThan(0);
+  } finally {
+    // Stopping waits for every fiber, the hung writes included.
+    await menu.stop();
+    jest.useRealTimers();
   }
 });

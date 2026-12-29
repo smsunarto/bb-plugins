@@ -503,6 +503,8 @@ export async function probeAntigravity(
 const ANTIGRAVITY_ACCOUNT_ID = "antigravity";
 const STALE = "Couldn't refresh Antigravity. Showing the last reading.";
 const UNREAD: MenuProvider = { id: "antigravity", name: "Antigravity", accounts: [] };
+/** Before agy first answers. */
+export const READING_ANTIGRAVITY: MenuProvider = { ...UNREAD, reading: true };
 
 function provider(
   windows: MenuWindow[],
@@ -557,7 +559,7 @@ export function createAntigravityReader(
   log: Pick<Console, "warn" | "debug"> = { warn: () => {}, debug: () => {} },
   readIdentity: (signal: AbortSignal) => Promise<string | null> = readAntigravityIdentity,
 ): AntigravityReader {
-  let current: MenuProvider | null = { ...UNREAD, reading: true };
+  let current: MenuProvider | null = READING_ANTIGRAVITY;
   let at: number | null = null;
   let pending: Promise<void> | null = null;
   let disabled = false;

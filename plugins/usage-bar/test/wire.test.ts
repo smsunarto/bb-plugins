@@ -522,28 +522,73 @@ test.skipIf(process.platform !== "darwin")(
     expect(await items()).toEqual([
       ["–", "Codex\nReading usage…"],
       ["–", "Claude\nReading usage…"],
+      ["–", "Antigravity\nReading usage…"],
     ]);
     state.failed();
     expect(await items()).toEqual([
       ["–", "Codex\nNo usage reading\nThe last read failed."],
       ["–", "Claude\nNo usage reading\nThe last read failed."],
+      ["–", "Antigravity\nReading usage…"],
     ]);
   },
   120_000,
 );
 
 test.skipIf(process.platform !== "darwin")(
-  "the helper decodes a snapshot from a server without the reading fields",
+  "the helper reads each optional loading field, and works without them",
   async () => {
-    const snapshot = await liveSnapshot();
-    const accounts = snapshot.providers.flatMap((provider) => provider.accounts);
-    expect(accounts.some((account) => account.extrasReading === true)).toBe(true);
+    const state = createMenuState(new AbortController().signal, () => {});
+    const codex = { id: "codex" as const, name: "Codex" };
+    const providers = poolProviders(accountListSchema.parse(livePool), LIVE_AT).map((provider) =>
+      Object.assign({}, codex, { accounts: provider.accounts.slice(0, 2) }),
+    );
+    providers.splice(1);
+    const [failed] = providers[0]!.accounts;
+    state.setSource({
+      kind: "pool",
+      providers,
+      extras: () => async (_provider, id) =>
+        id === failed!.id ? {} : new Promise<ExtrasUpdate>(() => {}),
+    });
+    void state.refresh();
+    await new Promise((resolve) => setImmediate(resolve));
+    const snapshot = state.snapshot();
+    // One of each: failed extras, unread extras, and the unread Antigravity.
+    expect(snapshot).toMatchObject({
+      providers: [
+        {
+          accounts: [
+            { extrasError: "Couldn't read limit resets or extra usage" },
+            { extrasReading: true },
+          ],
+        },
+        { reading: true },
+      ],
+    });
+    expect(await decode(snapshot)).toEqual({ status: 0, stderr: "" });
+
+    // The helper ignores keys it does not know, so a wrong type must fail to prove it reads these.
+    const wire = JSON.stringify(snapshot);
+    for (const [field, wrong] of [
+      [/"extrasError":"[^"]*"/, '"extrasError":1'],
+      [/"extrasReading":true/, '"extrasReading":"yes"'],
+      [/"reading":true/, '"reading":"yes"'],
+    ] as const) {
+      expect(wire).toMatch(field);
+      const { status } = await decode(JSON.parse(wire.replace(field, wrong)) as MenuSnapshot);
+      expect(status).toBe(1);
+    }
+
+    // An older server sends none of them.
     const older = structuredClone(snapshot);
     for (const provider of older.providers) {
       delete provider.reading;
-      for (const account of provider.accounts) delete account.extrasReading;
+      for (const account of provider.accounts) {
+        delete account.extrasReading;
+        delete account.extrasError;
+      }
     }
-    expect(await menuBar(older, LIVE_AT)).toEqual(await menuBar(snapshot, LIVE_AT));
+    expect((await menuBar(older, LIVE_AT))[0]).toEqual((await menuBar(snapshot, LIVE_AT))[0]!);
   },
   120_000,
 );

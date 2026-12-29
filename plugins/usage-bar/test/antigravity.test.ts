@@ -653,6 +653,7 @@ test("without Antigravity, the Codex and Claude snapshot is unchanged", async ()
   state.setSource(codexSource([]));
   await state.refresh(true);
   const before = state.snapshot();
+  before.providers = before.providers.filter(({ id }) => id !== "antigravity");
   for (const status of ["absent", "signed-out"] as const) {
     const read = createAntigravityReader(
       async () => ({ status }),

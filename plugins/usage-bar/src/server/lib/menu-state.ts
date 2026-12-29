@@ -1,10 +1,39 @@
-import { type AccountExtras, type ExtrasUpdate, NO_EXTRAS, REFUSED_EXTRAS } from "./extras.ts";
+import { READING_ANTIGRAVITY } from "./antigravity.ts";
+import {
+  type AccountExtras,
+  ENDPOINT_FIELDS,
+  type ExtrasUpdate,
+  NO_EXTRAS,
+  REFUSED_EXTRAS,
+} from "./extras.ts";
 import type { MenuAccount, MenuProvider, MenuSnapshot } from "./pool.ts";
 import { menuBarPick } from "./smallest-scope.ts";
 import type { Source } from "./sources.ts";
 
-/** Kept extras expire after six 5-minute passes in a row that learned nothing. */
+/** A kept field expires after six 5-minute passes in a row that did not answer it. */
 const KEPT_MS = 30 * 60_000;
+
+/** One account's extras. `readAt` is when an endpoint last answered each field. */
+interface Observed {
+  value: Partial<AccountExtras>;
+  readAt: Partial<Record<(typeof ENDPOINT_FIELDS)[number], number>>;
+}
+
+/** Keeps each field the update left unread until it is refused or expires. */
+function observe(kept: Observed | undefined, update: ExtrasUpdate, now: number): Observed {
+  const { refused = [], ...fields } = update;
+  const value = { ...kept?.value, ...fields };
+  const readAt = { ...kept?.readAt };
+  for (const field of ENDPOINT_FIELDS) {
+    if (fields[field] !== undefined) readAt[field] = now;
+    else if (refused.includes(field) || now - (readAt[field] ?? now) >= KEPT_MS) {
+      delete value[field];
+      // The notice came with the reset credits.
+      if (field === "resetCredits") value.resetNotice = fields.resetNotice ?? null;
+    }
+  }
+  return { value, readAt };
+}
 
 /** The providers a source covers, before the first one answers which have accounts. */
 const UNREAD: MenuProvider[] = [
@@ -16,10 +45,10 @@ const UNREAD: MenuProvider[] = [
 export type LastHad = Partial<Record<MenuProvider["id"], boolean>>;
 
 /** Names what an ended read left unknown. Web resets stand in for Claude's own. */
-function extrasError(value: Partial<AccountExtras> | undefined): string | null {
+function extrasError(value: Partial<AccountExtras>): string | null {
   const unread = [
-    ...(value?.resetCredits === undefined && !value?.webResetCredits ? ["limit resets"] : []),
-    ...(value?.extraUsage === undefined ? ["extra usage"] : []),
+    ...(value.resetCredits === undefined && !value.webResetCredits ? ["limit resets"] : []),
+    ...(value.extraUsage === undefined ? ["extra usage"] : []),
   ];
   return unread.length > 0 ? `Couldn't read ${unread.join(" or ")}` : null;
 }
@@ -37,7 +66,7 @@ export function createMenuState(
 ) {
   let source: Source | null = null;
   /** Read from its own CLI, so a Codex or Claude failure never hides or resets it. */
-  let antigravity: MenuProvider | null = null;
+  let antigravity: MenuProvider | null = READING_ANTIGRAVITY;
   let identity = "";
   let generation = 0;
   let error: string | null = null;
@@ -46,10 +75,18 @@ export function createMenuState(
   let queued = false;
   let publication = 0;
   let forcedPublication: Promise<void> | null = null;
-  /** `knownAt` is the last update with at least one known field. */
-  const extras = new Map<string, { value: Partial<AccountExtras>; knownAt: number }>();
   /** Accounts whose extras read has ended at least once, even if it learned nothing. */
-  const extrasRead = new Set<string>();
+  const extras = new Map<string, Observed>();
+  let announcing = false;
+  /** Extras that land in the same turn go out in one menu. */
+  const announce = () => {
+    if (announcing) return;
+    announcing = true;
+    queueMicrotask(() => {
+      announcing = false;
+      if (!signal.aborted) changed();
+    });
+  };
   /** A provider sent without accounts has not answered, so it changes nothing. */
   const learn = (ids: MenuProvider["id"][], providers: MenuProvider[]) => {
     const next = { ...lastHad };
@@ -63,8 +100,8 @@ export function createMenuState(
   };
   const accountExtras = (account: MenuAccount) => {
     if (account.status === "disabled") return NO_EXTRAS;
-    if (!extrasRead.has(account.id)) return { ...NO_EXTRAS, extrasReading: true as const };
     const value = extras.get(account.id)?.value;
+    if (!value) return { ...NO_EXTRAS, extrasReading: true as const };
     const failure = extrasError(value);
     return { ...NO_EXTRAS, ...value, ...(failure !== null && { extrasError: failure }) };
   };
@@ -127,20 +164,22 @@ export function createMenuState(
     setSource(next: Source) {
       const key = JSON.stringify([
         next.kind,
-        next.providers.map((provider) => [
-          provider.id,
-          provider.accounts.map((account) => [
-            account.id,
-            account.identity,
-            account.status === "disabled",
+        // A provider that could not be read has no accounts, so it changes no other's extras.
+        next.providers
+          .filter((provider) => provider.accounts.length > 0)
+          .map((provider) => [
+            provider.id,
+            provider.accounts.map((account) => [
+              account.id,
+              account.identity,
+              account.status === "disabled",
+            ]),
           ]),
-        ]),
       ]);
       if (key !== identity) {
         identity = key;
         generation++;
         extras.clear();
-        extrasRead.clear();
         at = null;
         if (running) queued = true;
       }
@@ -185,28 +224,15 @@ export function createMenuState(
                       result = REFUSED_EXTRAS;
                     }
                     if (signal.aborted || version !== generation) return;
-                    // A missing field is unknown, so it keeps the last observation.
-                    const { refused = [], ...fields } = result;
-                    const known = Object.fromEntries(
-                      Object.entries(fields).filter(([, value]) => value !== undefined),
-                    );
-                    const kept = extras.get(account.id);
-                    if (Object.keys(known).length > 0) {
-                      const value: Partial<AccountExtras> = { ...kept?.value, ...known };
-                      for (const field of refused) delete value[field];
-                      extras.set(account.id, { value, knownAt: now() });
-                    } else if (kept && now() - kept.knownAt >= KEPT_MS) {
-                      extras.delete(account.id);
-                    }
-                    extrasRead.add(account.id);
+                    const before = JSON.stringify(accountExtras(account));
+                    extras.set(account.id, observe(extras.get(account.id), result, now()));
                     // A slow account must not hold back this one.
-                    changed();
+                    if (JSON.stringify(accountExtras(account)) !== before) announce();
                   }),
               ),
             );
             // Align with the reader caches, which start when observations finish.
             at = now();
-            if (!signal.aborted) changed();
             fresh = queued;
           } while (queued && !signal.aborted);
         } finally {

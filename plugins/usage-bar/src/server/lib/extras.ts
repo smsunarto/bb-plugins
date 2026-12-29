@@ -28,7 +28,8 @@ export interface AccountExtras {
 }
 
 /** The fields an endpoint reports, which the card names when they could not be read. */
-type EndpointField = "resetCredits" | "extraUsage";
+export const ENDPOINT_FIELDS = ["resetCredits", "extraUsage"] as const;
+type EndpointField = (typeof ENDPOINT_FIELDS)[number];
 
 /**
  * A missing field was not read and keeps the last observation. A `refused` one was not

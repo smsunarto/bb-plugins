@@ -811,7 +811,7 @@ struct MenuBarText {
     /// A used-up window is shown, styled like the cards' exhausted state.
     let exhausted: Bool
 
-    init(provider: Provider?, providerId: String, now: Date) {
+    init(provider: Provider?, providerId: String, now: Date, refreshing: Bool = false) {
         let account = provider?.accounts.first { $0.current } ?? provider?.accounts.first
         let shown = account?.menuBarWindow(at: now)
         // A used-up window stops the account, so it reads 0% even when the pool blocks it a little early.
@@ -830,7 +830,9 @@ struct MenuBarText {
             title = "–"
             detail = provider?.reading == true ? "Reading usage…" : "No usage reading"
         }
-        let stale = provider?.error != nil || account?.error != nil
+        // Refresh reads a provider without a reading anew, so its old failure says nothing.
+        let pending = shown == nil && refreshing
+        let stale = !pending && (provider?.error != nil || account?.error != nil)
         // The fallback line explains a missing smallest scope, which a used-up window overrides.
         let fallback = [shown?.exhausted == false ? account?.menuBar.fallback : nil].compactMap { $0 }
         self.title = title
@@ -840,8 +842,9 @@ struct MenuBarText {
         let staleNote = !stale ? [] : shown == nil
             ? ["The last read failed."]
             : ["Not up to date: the last refresh failed. Showing the last reading."]
-        tooltip = ([account.map { "\(name) · \($0.identity)" } ?? name, detail] + fallback + staleNote).joined(separator: "\n")
-        accessibilityLabel = ([name, detail] + fallback + (stale ? ["not up to date"] : [])).joined(separator: ", ")
+        let details = pending ? [] : [detail] + fallback
+        tooltip = ([account.map { "\(name) · \($0.identity)" } ?? name] + details + staleNote).joined(separator: "\n")
+        accessibilityLabel = ([name] + details + (stale ? ["not up to date"] : [])).joined(separator: ", ")
     }
 }
 
@@ -878,7 +881,8 @@ final class ProviderItem: NSObject, NSMenuDelegate {
     /// or a used-up window, chosen as src/server/lib/smallest-scope.ts `menuBarShown` states.
     func render() {
         guard let button = statusItem.button else { return }
-        let text = MenuBarText(provider: store.provider(providerId), providerId: providerId, now: store.now)
+        let text = MenuBarText(
+            provider: store.provider(providerId), providerId: providerId, now: store.now, refreshing: store.refreshing)
         var attributes: [NSAttributedString.Key: Any] = [
             .font: NSFont.monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular),
         ]

@@ -4,7 +4,7 @@ import { Data, Effect, FiberSet, Schedule } from "effect";
 import { z } from "zod";
 import { menuHostContract, menuHostSignals } from "../../shared/host-contract.ts";
 import { type AntigravityReader, createAntigravityReader } from "./antigravity.ts";
-import { createMenuState, type LastHad } from "./menu-state.ts";
+import { createMenuState } from "./menu-state.ts";
 import type { MenuProvider, MenuSnapshot } from "./pool.ts";
 import { POOL_PLUGIN_ID, createSourceReader } from "./sources.ts";
 
@@ -19,21 +19,8 @@ const lastHadSchema = z.object({
   claude: z.boolean().optional(),
   antigravity: z.boolean().optional(),
 });
-/** What an earlier run learned, and a writer that keeps the changes in order. */
-async function providerMemory(bb: BbPluginApi) {
-  const stored: unknown = await bb.storage.kv.get(LAST_HAD_KEY).catch(() => null);
-  let saving = Promise.resolve();
-  return {
-    lastHad: lastHadSchema.safeParse(stored).data,
-    remember(next: LastHad) {
-      saving = saving
-        .then(() => bb.storage.kv.set(LAST_HAD_KEY, next))
-        .catch((error) =>
-          bb.log.debug(`usage-bar: remembering providers failed: ${String(error)}`),
-        );
-    },
-  };
-}
+/** The stored value is a local read. Past this, the menu draws without it. */
+const LAST_HAD_TIMEOUT_MS = 1_000;
 /** Refresh asks Account Pooler about a few accounts at a time. */
 const REFRESH_CONCURRENCY = 4;
 
@@ -42,6 +29,15 @@ class SdkError extends Data.TaggedError("SdkError")<{ readonly cause: unknown }>
 
 const sdkCall = <A>(call: (signal: AbortSignal) => Promise<A>) =>
   Effect.tryPromise({ try: call, catch: (cause) => new SdkError({ cause }) });
+
+const readLastHad = (bb: BbPluginApi) =>
+  sdkCall(() => bb.storage.kv.get(LAST_HAD_KEY)).pipe(
+    Effect.timeout(LAST_HAD_TIMEOUT_MS),
+    Effect.match({
+      onSuccess: (stored) => lastHadSchema.safeParse(stored).data,
+      onFailure: () => undefined,
+    }),
+  );
 
 /**
  * Share one read until it settles, and wait at most one poll for it. An SDK read
@@ -210,8 +206,10 @@ export const menuBar = Effect.fn("menuBar")(function* (
     }),
   );
 
-  const { lastHad, remember } = yield* Effect.promise(() => providerMemory(bb));
-  const state = createMenuState(signal, render, undefined, lastHad, remember);
+  const lastHad = yield* readLastHad(bb);
+  const state = createMenuState(signal, render, undefined, lastHad, (next) =>
+    run(sdkCall(() => bb.storage.kv.set(LAST_HAD_KEY, next)).pipe(Effect.ignore)),
+  );
   const readSource = createSourceReader(bb);
   const pollRead = singleFlight(() => readSource(signal, false));
   const refreshRead = singleFlight(() => readSource(signal, true));
