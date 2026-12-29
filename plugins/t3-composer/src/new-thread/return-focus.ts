@@ -36,10 +36,14 @@ export function ignoreHeldKey() {
     event.preventDefault();
     event.stopImmediatePropagation();
   }
+  // Letting go of Shift first leaves Enter repeating.
+  function released(event: KeyboardEvent) {
+    if (event.key === "Enter") stop();
+  }
   function stop() {
     window.removeEventListener("keydown", repeated, true);
-    window.removeEventListener("keyup", stop, true);
+    window.removeEventListener("keyup", released, true);
   }
   window.addEventListener("keydown", repeated, true);
-  window.addEventListener("keyup", stop, true);
+  window.addEventListener("keyup", released, true);
 }
