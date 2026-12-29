@@ -115,8 +115,10 @@ interface Options {
   grouped: boolean;
   phone: boolean;
   status?: "loading" | "ready";
-  /** False holds the answers that say which machine is the main one. */
-  machineKnown?: boolean;
+  /** Whether the answers that say which machine is the main one come, fail or hang. */
+  machine?: "known" | "fails" | "held";
+  /** A touch screen, also at desktop width. */
+  touch?: boolean;
   /** False holds the answers that say which Captains are shelved. */
   captainsPlaced?: boolean;
   /** False holds the answer that says whose a settled child is. */
@@ -129,7 +131,7 @@ function mount({
   grouped,
   phone,
   status = "ready",
-  machineKnown = true,
+  machine = "known",
   captainsPlaced = true,
   settledKnown = true,
 }: Options) {
@@ -187,7 +189,12 @@ function mount({
         },
         hosts: { list: async () => [] },
         plugins: { list: async () => ({ plugins: CAPTAIN_RUNNING_PLUGINS }) },
-        system: { config: () => (machineKnown ? { primaryHostId: "local" } : held()) },
+        system: {
+          config: () => {
+            if (machine === "fails") throw new Error("The read failed.");
+            return machine === "known" ? { primaryHostId: "local" } : held();
+          },
+        },
       },
     } as never,
   );
@@ -240,7 +247,9 @@ interface Edges {
   gap: number | null;
   /** From the chevron's middle to the guide line its children draw, on a pointer's list. */
   guide: number | null;
-  /** The chevron's button. */
+  /** From the button's edges to the chevron's, which the focus ring shows. */
+  ring: { left: number; right: number } | null;
+  /** The chevron's hit area, with what a touch screen adds around the button. */
   target: { left: number; right: number; height: number } | null;
   globe: number | null;
   title: number | null;
@@ -265,7 +274,8 @@ async function measure(options: Options): Promise<Measured> {
   const html = await drawn(options);
   const context = await browser.newContext({
     viewport: options.phone ? { width: 390, height: 2400 } : { width: 1440, height: 2400 },
-    ...(options.phone ? { hasTouch: true, isMobile: true } : {}),
+    hasTouch: options.phone || options.touch === true,
+    isMobile: options.phone,
   });
   try {
     const page = await context.newPage();
@@ -284,6 +294,11 @@ async function measure(options: Options): Promise<Measured> {
         const button = row.querySelector("button.gtd-disclosure");
         const chevron = button?.querySelector("svg")?.getBoundingClientRect();
         const target = button?.getBoundingClientRect();
+        const added = (side: "left" | "right") =>
+          ["::before", "::after"].reduce((sum, pseudo) => {
+            const style = getComputedStyle(button!, pseudo);
+            return style.content === "none" ? sum : sum - parseFloat(style[side]);
+          }, 0);
         const globe = left(row.querySelector(".gtd-host-lead svg"));
         const title = left(row.querySelector(".gtd-fading-text"));
         const guide = left(
@@ -296,8 +311,16 @@ async function measure(options: Options): Promise<Measured> {
           gap: chevron ? (globe ?? title)! - (chevron.right - edge) : null,
           guide:
             chevron && guide !== null ? guide - (chevron.left + chevron.width / 2 - edge) : null,
+          ring:
+            target && chevron
+              ? { left: chevron.left - target.left, right: target.right - chevron.right }
+              : null,
           target: target
-            ? { left: target.left - edge, right: target.right - edge, height: target.height }
+            ? {
+                left: target.left - edge - added("left"),
+                right: target.right - edge + added("right"),
+                height: target.height,
+              }
             : null,
           globe,
           title,
@@ -455,13 +478,9 @@ describe.each(LAYOUTS)(
       for (const [id, row] of parents) {
         // Narrower than the 16px slot a globe takes.
         assert.ok(row.gap! >= 0 && row.gap! <= 12, `${id}: ${row.gap}px after the chevron`);
-        const { left, right, height } = row.target!;
-        assert.ok(left >= 0, `${id}'s button starts in the row`);
-        assert.ok(left <= row.chevron! && right >= row.chevron! + (phone ? 16 : 12), id);
-        if (phone) {
-          assert.ok(right - left >= 44 && height >= 44, `${id}'s touch target`);
-          assert.ok(right - row.title! <= 4, `${id}'s button leaves the title to the row`);
-        }
+        assert.deepEqual(row.ring, { left: 6, right: 6 }, `${id}'s chevron in its button`);
+        // The button starts in the row, so nothing clips its ring.
+        assert.ok(row.chevron! - 6 >= 0, `${id}'s button`);
         // Without a globe, the children's guide line starts under the chevron. A loose
         // family with a machine keeps the folders' guides, 10px left of its titles.
         if (phone || row.globe !== null) continue;
@@ -485,24 +504,43 @@ describe.each(LAYOUTS)(
       assert.equal(rows["settled"]!.title, folders);
     }, 30_000);
 
-    it("holds a parent's row until the main machine says whether it has a globe", async () => {
+    it("gives a finger 44px on each chevron and leaves the title to the row", async () => {
+      const { rows } = await measure({ phone, grouped, touch: true });
+      for (const [id, { target, title: start }] of Object.entries(rows)) {
+        if (target === null) continue;
+        assert.ok(target.right - target.left >= 44 && target.height >= 44, id);
+        assert.ok(target.right - start! <= 4, `${id}: ${target.right - start!}px of the title`);
+        // The scrollport leaves 8px before a row at desktop width.
+        assert.ok(target.left >= (phone ? 0 : -8), `${id} starts at ${target.left}`);
+      }
+    }, 30_000);
+
+    it("draws parents at once, without a globe, while the main machine is unknown", async () => {
       const loaded = await measure({ phone, grouped });
-      cleanup();
-      localStorage.clear();
-      const { rows, waiting } = await measure({ phone, grouped, machineKnown: false });
-      // Beside the folders a loose family's titles hang on its machine too, so all its
-      // rows wait. Everywhere else only parents do, and a Captain never has a globe.
-      const loose = (id: string) => id.startsWith("pinned-loose-");
-      const parents = new Set(PARENTS.map((id) => id.replace("thr_", "")));
-      const waits = Object.keys(rows).filter((id) =>
-        grouped && loose(id) ? true : parents.has(id) && !CAPTAINS.includes(`thr_${id}`),
-      );
-      assert.deepEqual(Object.keys(waiting).sort(), waits.sort());
-      for (const [id, { title: left, chevron: drawn }] of Object.entries(loaded.rows)) {
-        // Guessed local, a loose family beside the folders takes 10px more once it is not.
-        const moves = grouped && loose(id) && !id.includes("local") ? 10 : 0;
-        assert.equal(waiting[id] ?? rows[id]!.title, left! - moves, id);
-        if (!(id in waiting)) assert.equal(rows[id]!.chevron, drawn, `${id}'s chevron`);
+      const beside = phone ? 28 : 22;
+      // Beside the folders, a loose family with children is `shelf` or `shared`.
+      const loose = (id: string) => grouped && id.startsWith("pinned-loose-");
+      for (const machine of ["held", "fails"] as const) {
+        cleanup();
+        localStorage.clear();
+        const { rows, waiting } = await measure({ phone, grouped, machine });
+        // Its titles hang on the machine, so it waits, until the read has failed.
+        assert.deepEqual(
+          Object.keys(waiting).sort(),
+          machine === "held" ? Object.keys(rows).filter(loose).sort() : [],
+        );
+        for (const [id, known] of Object.entries(loaded.rows)) {
+          if (id in waiting) continue;
+          const row = rows[id]!;
+          // It keeps the folders' column until a globe needs the 10px.
+          const moves = loose(id) && !id.includes("local") ? 10 : 0;
+          assert.equal(row.title, known.title! - moves, `${id}'s title, ${machine}`);
+          assert.equal(row.globe, null, `${id}'s globe, ${machine}`);
+          assert.equal(row.chevron === null, known.chevron === null, id);
+          if (row.chevron === null) continue;
+          assert.equal(row.chevron, row.title! - beside, `${id}'s chevron, ${machine}`);
+          if (!phone) assert.equal(row.guide, 0, `${id}'s guide, ${machine}`);
+        }
       }
     }, 30_000);
   },

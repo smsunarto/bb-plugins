@@ -120,7 +120,6 @@ const SlimRowBody = memo(function SlimRowBody({
   return (
     <ThreadRowFrame
       thread={thread}
-      host={host}
       rowState={rowState}
       isUnread={isUnread}
       isActive={isActive}

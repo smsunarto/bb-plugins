@@ -21,7 +21,6 @@ import { cn } from "@bb-plugins/ui/utils";
 import { useCommittedEvent } from "../../hooks/use-committed-event";
 import { compactShelfInset, depthStep } from "../../lib/inbox-window";
 import { useThreadRename, type ThreadRename } from "./inline-rename";
-import { useRemoteMachine } from "./machine-appearance";
 import { openMenuFromKeyboard } from "./menu-surface";
 import { LIST_HOVER_TRANSITION, ROW_HOVER, ROW_HOVER_FILL } from "./row-motion";
 import { ROW_MENU_ATTRIBUTE, useRowMenuState, type RowMenuState } from "./row-menu";
@@ -265,8 +264,6 @@ function handleTreeKeyDown(
 
 export interface ThreadRowFrameProps {
   thread: PluginSidebarThread;
-  /** The machine the row marks when it is not the main one, as `HostLead` takes it. */
-  host: PluginSidebarThread["host"];
   rowState: ThreadRowState;
   isUnread: boolean;
   isActive: boolean;
@@ -295,7 +292,6 @@ export interface ThreadRowFrameProps {
  */
 export function ThreadRowFrame({
   thread,
-  host,
   rowState,
   isUnread,
   isActive,
@@ -319,18 +315,8 @@ export function ThreadRowFrame({
   const { title, rename, shortcut, unreadId, describedBy } = rowState;
   const columns = useContext(FamilyColumns);
   const isShelved = useContext(ShelvedRows);
-  // A parent's arrow makes room for its globe, so the row waits to know whether it has one.
-  const waitsForMachine = useRemoteMachine(host) === null && childCount > 0;
-  if (columns === "waiting" || waitsForMachine) {
-    return (
-      <RowShimmer
-        columns={columns === "waiting" ? "shelf" : columns}
-        depth={depth}
-        isShelved={isShelved}
-        className="w-2/3"
-        isCompactViewport={isCompactViewport}
-      />
-    );
+  if (columns === "waiting") {
+    return <RowShimmer columns="shelf" className="w-2/3" isCompactViewport={isCompactViewport} />;
   }
   return (
     <div

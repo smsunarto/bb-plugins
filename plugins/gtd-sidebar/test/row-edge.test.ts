@@ -79,12 +79,12 @@ function columns({ gutter, frame, inset }: { gutter: number; frame: number; inse
   const title = declared(appCss, ".gtd-thread-row", "padding").replace(/^0 \S+ 0\s+/, "");
   return {
     row,
-    // A family beside the folders has no inset, so its chevron's button starts at the edge.
+    // A family beside the folders has no inset, so its chevron's button starts furthest left.
     button,
     label: row + at(".gtd-shelf-header", "padding-left"),
     title: row + px(title, vars),
     folder: row + at(".gtd-disclosure", "left"),
-    chevron: button + at("button.gtd-disclosure svg", "margin-left"),
+    chevron: button + 6,
     guides: row + px(guides, vars),
   };
 }

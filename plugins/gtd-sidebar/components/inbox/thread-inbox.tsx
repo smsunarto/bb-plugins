@@ -1382,9 +1382,10 @@ function Family({
   const remote = useRemoteMachine(markedHost(root.thread, layout.captainIds));
   const columns = () => {
     if (!layout.grouped || !layout.besideFolders) return threadColumns(layout.grouped);
-    if (remote === false || root.children.length === 0) return "shelf";
+    if (root.children.length === 0) return "shelf";
     // This title's column hangs on the machine, so the family's rows wait for it.
-    return remote === null ? "waiting" : "shared";
+    if (remote === null) return "waiting";
+    return remote ? "shared" : "shelf";
   };
   return <FamilyColumns value={columns()}>{children}</FamilyColumns>;
 }

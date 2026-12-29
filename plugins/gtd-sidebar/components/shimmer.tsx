@@ -1,4 +1,3 @@
-import type { CSSProperties } from "react";
 import { CompactButton } from "@bb-plugins/ui/button";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { cn } from "@bb-plugins/ui/utils";
@@ -15,14 +14,10 @@ export function Shimmer({ className }: { className: string }) {
 /** A thread row still loading, sized and inset like a loaded one, so rows land where it stood. */
 export function RowShimmer({
   columns,
-  depth = 0,
-  isShelved = false,
   className,
   isCompactViewport,
 }: {
   columns: RowColumns;
-  depth?: number;
-  isShelved?: boolean;
   className: string;
   isCompactViewport: boolean;
 }) {
@@ -30,8 +25,6 @@ export function RowShimmer({
     <div
       aria-hidden
       data-gtd-columns={columns}
-      data-gtd-shelved={isShelved ? "" : undefined}
-      style={{ "--gtd-depth": depth } as CSSProperties}
       className={cn("gtd-shimmer-row", isCompactViewport ? "h-11" : "gtd-placeholder-row")}
     >
       <Shimmer className={cn("h-3", className)} />

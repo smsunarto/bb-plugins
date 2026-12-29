@@ -34,6 +34,7 @@ import { useNestRow, type SidebarDragApi } from "../../hooks/use-nest-drag";
 import type { DragBatchActionKind } from "../../lib/drag-batch-action";
 import { isLongLivedThread } from "../../lib/long-lived";
 import {
+  FamilyColumns,
   ShelvedRows,
   ThreadRowFrame,
   threadRowBaseClass,
@@ -188,7 +189,9 @@ const ThreadCardBody = memo(function ThreadCardBody({
     </>
   );
   const metadata = <RowMetadata thread={thread} hidden={rename.isEditing} />;
-  const swipeDisabled = rename.isEditing || menuState === "open";
+  // A placeholder names no thread, so a swipe on it must not settle one.
+  const isWaiting = useContext(FamilyColumns) === "waiting";
+  const swipeDisabled = rename.isEditing || menuState === "open" || isWaiting;
   const threadIsUnread = thread.isUnread;
   const threadIsPinned = thread.pinnedAt !== null;
   const canArchive = canSwipeArchive(thread, settleWait);
@@ -228,7 +231,6 @@ const ThreadCardBody = memo(function ThreadCardBody({
   const row = (
     <ThreadRowFrame
       thread={thread}
-      host={host}
       rowState={rowState}
       isUnread={isUnread}
       isActive={isActive}
