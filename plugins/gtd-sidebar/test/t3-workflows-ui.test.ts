@@ -13,6 +13,7 @@ import {
   makeSidebarProjects,
   makeSidebarThread,
   runIsolatedBunSuite,
+  withOpenGate,
 } from "./helpers.ts";
 
 if (process.env.GTD_T3_WORKFLOWS_UI_CHILD !== "1") {
@@ -132,7 +133,7 @@ if (process.env.GTD_T3_WORKFLOWS_UI_CHILD !== "1") {
       if (method === "listGroups") {
         return { data: groupsData, isLoading: false, refetch: NOOP_REFETCH };
       }
-      if (method === "listCollapsedThreads" || method === "listAutomationThreads") {
+      if (method === "listExpandedThreads" || method === "listAutomationThreads") {
         return { data: EMPTY_THREAD_IDS_DATA, isLoading: false, refetch: NOOP_REFETCH };
       }
       return { data: undefined, isLoading: false, refetch: NOOP_REFETCH };
@@ -166,6 +167,8 @@ if (process.env.GTD_T3_WORKFLOWS_UI_CHILD !== "1") {
     }),
   }));
 
+  const openGate = await withOpenGate();
+  mock.module("../hooks/use-list-gate.ts", () => openGate);
   mock.module("../hooks/use-lifecycle", () => ({
     useLifecycle: () => lifecycle,
   }));

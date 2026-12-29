@@ -22,7 +22,7 @@ import {
   GROW_STAGGER_STEPS,
   Marker,
   mouseLeave,
-  NO_DATA,
+  NoData,
   readSeries,
   SeriesLegend,
   sliceColor,
@@ -142,7 +142,7 @@ function XYChart({
       ? series.flatMap((entry) => entry.values).filter((value) => value !== null)
       : segments.flat().flatMap((segment) => (segment === null ? [] : [segment.to]));
 
-  if (count === 0 || values.length === 0) return NO_DATA;
+  if (count === 0 || values.length === 0) return <NoData />;
 
   // Bars and areas always stand on zero; a line keeps zero unless its data sits far above it.
   const dataHigh = Math.max(...values);
@@ -416,7 +416,7 @@ function Donut({ labels, values, unit }: { labels: string[]; values: (number | n
   const maskId = useId();
   const [hover, setHover] = useState<number | null>(null);
   const slices = pieSlices(labels, values);
-  if (slices.length === 0) return NO_DATA;
+  if (slices.length === 0) return <NoData />;
 
   const total = slices.reduce((sum, slice) => sum + slice.value, 0);
   const shares = percentages(slices.map((slice) => slice.value));

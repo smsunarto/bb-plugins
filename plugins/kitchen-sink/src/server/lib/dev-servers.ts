@@ -72,7 +72,7 @@ async function readThreadTargetIdentity(
 async function readEnvironmentHostPath(
   sdk: BbPluginApi["sdk"],
   environmentId: string | null,
-): Promise<{ hostId: string | null; path: string | null }> {
+): Promise<{ hostId: string | null; path: string | null; unread?: true }> {
   if (!environmentId || !sdk.environments?.get) return { hostId: null, path: null };
   try {
     const env = await sdk.environments.get({
@@ -82,7 +82,7 @@ async function readEnvironmentHostPath(
     if (env.status === "destroyed" || !env.hostId) return { hostId: null, path: null };
     return { hostId: env.hostId, path: env.path };
   } catch {
-    return { hostId: null, path: null };
+    return { hostId: null, path: null, unread: true };
   }
 }
 
@@ -110,15 +110,18 @@ async function readActiveTerminalCwds(
   return { hostId, cwds };
 }
 
+/** Where to look for a thread's servers: null when it has no checkout, "unread" when bb could not say. */
 async function resolveThreadCheckoutTarget(
   bb: BbPluginApi,
   args: { threadId: string; environmentId?: string },
-): Promise<ThreadCheckoutTarget | null> {
+): Promise<ThreadCheckoutTarget | "unread" | null> {
   const sdk = safeSdk(bb);
   if (!sdk) return null;
 
   const { projectId, environmentId } = await readThreadTargetIdentity(sdk, args);
   const envTarget = await readEnvironmentHostPath(sdk, environmentId);
+  // The terminals below cannot stand in for it: they would list only part of the servers.
+  if (envTarget.unread) return "unread";
   const terminalTarget = await readActiveTerminalCwds(sdk, args.threadId, envTarget.hostId);
   const hostId = terminalTarget.hostId;
 
@@ -157,7 +160,8 @@ function previewUrlByPort(scripts: readonly ProjectScript[]): Map<number, string
 
 /**
  * Probe listening localhost dev servers for a thread's checkout host and terminals.
- * Returns `{ servers: [], hostOffline: true }` instead of failing when the host is offline.
+ * Returns `{ servers: [], hostOffline: true }` instead of failing when the checkout
+ * could not be read or its host is offline, so that callers keep the servers they know.
  */
 export async function listThreadDevServers(
   bb: BbPluginApi,
@@ -167,6 +171,7 @@ export async function listThreadDevServers(
   if (!hostClient) return { servers: [] };
 
   const target = await resolveThreadCheckoutTarget(bb, input);
+  if (target === "unread") return { servers: [], hostOffline: true };
   if (!target) return { servers: [] };
 
   let probed: DevServer[];
@@ -219,6 +224,7 @@ export async function stopThreadDevServer(
   }
 
   const target = await resolveThreadCheckoutTarget(bb, input);
+  if (target === "unread") throw new Error("Could not read the thread's checkout.");
   if (!target) {
     return { stopped: false, port: input.port };
   }

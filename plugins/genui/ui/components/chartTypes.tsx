@@ -20,7 +20,7 @@ import {
   GROW,
   GROW_STAGGER_STEPS,
   InteractivePlot,
-  NO_DATA,
+  NoData,
   SeriesLegend,
   SweepMask,
   TooltipRow,
@@ -92,7 +92,7 @@ export function ScatterChart({ labels, series, unit }: { labels: string[]; serie
     return labels.length > 0 && xs.every((x) => x === null) ? (
       <ErrorLine message="A scatter chart's labels must be numbers: they are the x values" />
     ) : (
-      NO_DATA
+      <NoData />
     );
   }
 
@@ -261,7 +261,7 @@ export function RadarChart({ labels, series, unit }: { labels: string[]; series:
   const axes = labels.length;
   if (axes < 3) return <ErrorLine message="A radar chart needs at least 3 labels, one per axis" />;
   const range = valueRange(series.flatMap((entry) => entry.values.slice(0, axes)));
-  if (range === null) return NO_DATA;
+  if (range === null) return <NoData />;
 
   const scale = niceScale(range.min, range.max, 4, true);
   const longest = Math.max(...labels.map((label) => label.length));
@@ -477,7 +477,7 @@ function FunnelNeck({ from, to, share, index }: { from: number; to: number; shar
 /** Labels are the stages, the first series their counts: bars narrowing by stage, conversion between them. */
 export function FunnelChart({ labels, values, unit }: { labels: string[]; values: (number | null)[]; unit: string | null }) {
   const stages = funnelStages(labels, values);
-  if (stages.length === 0) return NO_DATA;
+  if (stages.length === 0) return <NoData />;
   const last = stages.length - 1;
   // Deeper stages fade a little toward the background: the eye follows the drop. Mixed in
   // oklab, which keeps the hue; oklch would swing a blue toward violet on the way to white.
@@ -549,7 +549,7 @@ export function HeatmapChart({ labels, series, unit }: { labels: string[]; serie
   const [active, setActive] = useState<readonly [number, number] | null>(null);
   const cols = Math.max(labels.length, ...series.map((entry) => entry.values.length));
   const range = valueRange(series.flatMap((entry) => entry.values));
-  if (series.length === 0 || cols === 0 || range === null) return NO_DATA;
+  if (series.length === 0 || cols === 0 || range === null) return <NoData />;
 
   const rows = series.length;
   const rowNames = series.map((entry, index) => entry.name || (rows > 1 ? `Row ${index + 1}` : ""));
@@ -746,7 +746,7 @@ export function HistogramChart({ labels, series, unit }: { labels: string[]; ser
   if (bins < 1 || total === 0) {
     return (
       <div className="flex min-w-0 flex-col gap-1">
-        {NO_DATA}
+        <NoData />
         <LeftOut note={note} />
       </div>
     );
@@ -920,7 +920,7 @@ export function BoxChart({ labels, series, unit }: { labels: string[]; series: S
   if (present.length === 0) {
     return (
       <div className="flex min-w-0 flex-col gap-1">
-        {NO_DATA}
+        <NoData />
         <LeftOut note={note} />
       </div>
     );

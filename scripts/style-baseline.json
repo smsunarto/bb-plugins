@@ -775,11 +775,6 @@
     "source": "<div className=\"relative border-b border-border/70 pb-1 transition-colors focus-within:border-ring\">"
   },
   {
-    "file": "plugins/t3-composer/src/model-picker/ModelPicker.tsx",
-    "rule": "edge-opacity",
-    "source": "<div className=\"shrink-0 border-t border-border/70 px-3 py-2 text-xs leading-snug text-muted-foreground\">"
-  },
-  {
     "file": "plugins/vimium/src/app/app.css",
     "rule": "raw-color",
     "source": "background: linear-gradient(to bottom, #fff785, #ffc542);"

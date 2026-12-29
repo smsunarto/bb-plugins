@@ -6,6 +6,7 @@ import { Card } from "@bb-plugins/ui/card";
 import { EmptyState } from "@bb-plugins/ui/empty-state";
 import { Badge } from "@bb-plugins/ui/badge";
 import { Kbd } from "@bb-plugins/ui/kbd";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { Input } from "@bb-plugins/ui/input";
 import { readMoves, writeMoves, undoMoves, editPrefix, refreshEdits, type Undo } from "./storage";
 import {
@@ -65,7 +66,21 @@ function useMoves() {
 // The badge owns background refresh. Both surfaces observe the same revisioned rows.
 function useInbox(pane = true) {
   const rpc = useRpc<typeof contract>();
-  const { threads } = experimental_useSidebarThreads({ experimental_lifecycles: ["active"] });
+  // workaround:inbox/reread-threads
+  // workaround:inbox/reread-threads begin
+  // Turning bb's list off and on again is the one way to read it again after it failed.
+  const [rereading, reread] = useState(false);
+  useEffect(() => {
+    // oxlint-disable-next-line react/set-state-in-effect -- bb has to see the list turned off first.
+    if (rereading) reread(false);
+  }, [rereading]);
+  // workaround:inbox/reread-threads end
+  const { threads, status: listed } = experimental_useSidebarThreads({
+    experimental_lifecycles: ["active"],
+    // workaround:inbox/reread-threads begin
+    experimental_enabled: !rereading,
+    // workaround:inbox/reread-threads end
+  });
   const prior = priorPending(client);
   const agents = useQueries(
     {
@@ -83,8 +98,25 @@ function useInbox(pane = true) {
     },
     client,
   );
-  const { subscriptions, asks, status, ids } = useCaptainSource(client, threads, pane);
-  const queries = [agents, status];
+  const { subscriptions, asks, status, ids } = useCaptainSource(
+    client,
+    threads,
+    listed === "loading",
+    pane,
+  );
+  const queries = [
+    listed === "ready"
+      ? agents
+      : {
+          isPending: listed !== "error",
+          isSuccess: false,
+          isError: listed === "error",
+          // workaround:inbox/reread-threads begin
+          refetch: async () => reread(true),
+          // workaround:inbox/reread-threads end
+        },
+    status,
+  ];
   const state = useMoves();
   const now = useSyncExternalStore(subscribeClock, clockSnapshot);
   const all = useMemo(
@@ -126,7 +158,7 @@ function Glyph({ name }: { name: string }) {
 const loadHistory = limit(2);
 function History({ row }: { row: Row }) {
   const rpc = useRpc<typeof contract>();
-  const { data, isError } = useQuery(
+  const { data, isError, refetch } = useQuery(
     {
       queryKey: ["history", row.key],
       queryFn: async ({ signal }) => {
@@ -147,9 +179,17 @@ function History({ row }: { row: Row }) {
     },
     client,
   );
+  if (!data && !isError) return <Skeleton className="h-24" />;
   return (
     <>
-      {isError && <p>Couldn’t load the conversation. Open in bb to read it.</p>}
+      {!data && (
+        <p>
+          Couldn’t load the conversation.{" "}
+          <Button variant="ghost" onClick={() => void refetch()}>
+            Retry
+          </Button>
+        </p>
+      )}
       {(data?.length ? data : [row]).map((m) => (
         <article key={m.sender + m.time + m.body.slice(0, 30)}>
           <Card size="sm" className="px-4">
@@ -195,6 +235,9 @@ function SourceGlyph({ source }: { source: string }) {
     </span>
   );
 }
+
+/** A Captain's name, until bb's thread list has it. */
+const unnamed = <Skeleton className="inline-block h-3.5 w-24 align-middle" />;
 
 const Mail = memo(function Mail({
   r,
@@ -249,13 +292,16 @@ const Mail = memo(function Mail({
       </Button>
       <button
         className="grid min-h-11 min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-2 rounded-md py-2 pr-2 text-left focus-visible:ring-2 focus-visible:ring-ring @2xl:flex @2xl:gap-4 @2xl:pr-3"
-        title={[r.sender, r.place, r.title, r.body].join(" · ")}
+        title={[r.sender, r.place, r.title, r.body].filter(Boolean).join(" · ")}
         onClick={() => {
           show(r.key);
         }}
       >
-        <span className="truncate @2xl:basis-1/5 @2xl:shrink-0" title={r.sender + " · " + r.place}>
-          <span className="font-medium text-foreground">{r.sender}</span> {r.place}
+        <span
+          className="truncate @2xl:basis-1/5 @2xl:shrink-0"
+          title={[r.sender, r.place].filter(Boolean).join(" · ")}
+        >
+          <span className="font-medium text-foreground">{r.sender}</span> {r.place ?? unnamed}
         </span>
         <span className="col-span-3 row-start-2 truncate @2xl:flex-1">
           <span className="mr-2 font-medium text-foreground" title={r.title}>
@@ -306,6 +352,9 @@ function focusedActions() {
 
 function useView() {
   const { subscriptions, queries, all, now } = useInbox();
+  // The first count waits for every source; later ones follow each row.
+  const [counted, setCounted] = useState(false);
+  if (!counted && !queries.some((q) => q.isPending)) setCounted(true);
   const navigate = useBbNavigate();
   const [tab, setTab] = useState<Tab>("Needs you");
   const [source, setSource] = useState("All");
@@ -366,6 +415,7 @@ function useView() {
   return {
     subscriptions,
     queries,
+    counted,
     all,
     navigate,
     tab,
@@ -850,6 +900,7 @@ function ThreadDetail({
 }) {
   const { index, tab, list, open } = view;
   const { step, original } = actions;
+  const name = !current.ask ? current.title : current.place === "" ? "Captain" : current.place;
   return (
     <>
       <header className="flex min-h-14 items-center gap-1 border-b border-border">
@@ -857,11 +908,8 @@ function ThreadDetail({
           <Glyph name="ChevronLeft" />
           Inbox
         </Button>
-        <span
-          className="flex-1 truncate text-muted-foreground"
-          title={current.ask ? current.place : current.title}
-        >
-          {current.ask ? current.place : current.title}
+        <span className="flex-1 truncate text-muted-foreground" title={name}>
+          {name ?? unnamed}
         </span>
         <Button
           variant="ghost"
@@ -971,7 +1019,7 @@ function Threads({ view, actions, popup }: { view: View; actions: Actions; popup
                   className="pointer-events-none absolute inset-x-1 bottom-0 h-px bg-foreground"
                 />
               )}
-              <TabCount count={all.filter((r) => r.tab === t).length} />
+              <TabCount count={view.counted ? all.filter((r) => r.tab === t).length : 0} />
             </Button>
           ))}
         </header>
@@ -1017,7 +1065,7 @@ function Threads({ view, actions, popup }: { view: View; actions: Actions; popup
         className="min-h-0 flex-1 overflow-y-auto overscroll-contain py-1"
         aria-busy={waiting}
       >
-        {!waiting && tab === "In progress" && (
+        {tab === "In progress" && (
           <Button
             variant="ghost"
             onClick={() => {
@@ -1025,9 +1073,27 @@ function Threads({ view, actions, popup }: { view: View; actions: Actions; popup
               collapse(!collapsed);
             }}
           >
-            {collapsed ? "›" : "⌄"} Waiting for a reply {list.length} · Sent
+            {collapsed ? "›" : "⌄"} Waiting for a reply {waiting ? "–" : list.length} · Sent
           </Button>
         )}
+        {waiting &&
+          !collapsed &&
+          ["w-3/5", "w-4/5", "w-2/5", "w-1/2"].map((width) => (
+            <div key={width} className="flex items-center gap-5 px-2.5 py-2 @2xl:h-11">
+              <Skeleton className="size-6 shrink-0" />
+              {/* A narrow row has two lines, and one more where it says its status. */}
+              <div className="flex-1">
+                <div className="flex h-[2lh] items-center">
+                  <Skeleton className={"h-4 " + width} />
+                </div>
+                {(tab === "In progress" || tab === "Closed") && (
+                  <div className="flex h-[1lh] items-center text-xs @2xl:hidden">
+                    <Skeleton className="h-3 w-1/4" />
+                  </div>
+                )}
+              </div>
+            </div>
+          ))}
         {!list.length && relevant.every((q) => q.isSuccess) && (
           <EmptyState
             icon="Inbox"
@@ -1080,13 +1146,24 @@ function Threads({ view, actions, popup }: { view: View; actions: Actions; popup
       {queries.map(
         (q, i) =>
           (source === "All" || sources[i] === source) &&
-          q.isError && (
-            <Button key={sources[i]} variant="ghost" onClick={() => void q.refetch()}>
-              {sources[i]} unavailable · Retry
-            </Button>
-          ),
+          q.isError && <Unavailable key={sources[i]} source={sources[i]!} retry={q.refetch} />,
       )}
     </>
+  );
+}
+function Unavailable({ source, retry }: { source: string; retry: () => Promise<unknown> }) {
+  const [busy, setBusy] = useState(false);
+  return (
+    <Button
+      variant="ghost"
+      disabled={busy}
+      onClick={() => {
+        setBusy(true);
+        void retry().finally(() => setBusy(false));
+      }}
+    >
+      {source} unavailable · {busy ? "Retrying…" : "Retry"}
+    </Button>
   );
 }
 function Inbox() {

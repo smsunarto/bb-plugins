@@ -10,7 +10,7 @@ export const CAPTAIN_PLUGIN_ID = "captain";
 /** A Captain's name is one line of at most this many characters. */
 export const CAPTAIN_NAME_MAX = 80;
 
-const threadId = z.string().regex(/^thr_[A-Za-z0-9_-]+$/u);
+export const threadId = z.string().regex(/^thr_[A-Za-z0-9_-]+$/u);
 
 export const captainContract = defineRpcContract({
   captains: {

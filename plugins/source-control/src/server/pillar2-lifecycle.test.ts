@@ -155,6 +155,7 @@ test("local.unreachable is gated by monotonic order so slow range failure cannot
       workspace: async () => ({ ok: true, value: { state: "workspace", value: ws } }),
     } as never,
     placements,
+    ownWork: { keepOwn: () => {}, catchUp: () => Effect.succeed(undefined) },
     share: (_k, work) => work,
     announce: () => {},
     now: () => 1_000,
@@ -468,7 +469,7 @@ test("publish: prunes dead KV entries while tolerating transient errors and re-c
   });
   onTestFinished(() => harness.lifecycle.dispose());
   const store = openStore(bb);
-  store.setPlacement("thr-a", { state: "checkout", placement: PLACEMENT }, 100);
+  store.setPlacement("thr-a", { state: "checkout", placement: PLACEMENT, shared: false }, 100);
   await bb.storage.kv.set(`publish:${PLACEMENT.hostId}:${PLACEMENT.path}`, [
     { branch: "b-dead", threadId: "dead-1" },
     { branch: "b-err", threadId: "err-1" },
@@ -503,7 +504,7 @@ test("fix-checks, checkout-chat, and actions return clean error unions and bound
   });
   onTestFinished(() => harness.lifecycle.dispose());
   const store = openStore(bb);
-  store.setPlacement("thr-a", { state: "checkout", placement: PLACEMENT }, 100);
+  store.setPlacement("thr-a", { state: "checkout", placement: PLACEMENT, shared: false }, 100);
   store.setForgeFacets(KEY, {
     forge: {
       read: {

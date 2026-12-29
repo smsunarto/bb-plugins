@@ -7,6 +7,7 @@ import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { Effect } from "effect";
 import type { Placement } from "../core/change.ts";
 import { githubRepo, type Repo } from "../core/ids.ts";
+import { isSharedCheckout } from "../core/shared-checkout.ts";
 import { boundedCache } from "./bounded-cache.ts";
 import type { ForgeHost } from "./forge-sites.ts";
 import { HOST_REMOVED, type Store, type ThreadPlacement } from "./store.ts";
@@ -172,6 +173,8 @@ export function createPlacements(deps: {
     hostId: string;
     path: string | null;
     status: string;
+    managed: boolean;
+    environmentProviderId: string | null;
   }) {
     if (!environment.path)
       return {
@@ -193,7 +196,7 @@ export function createPlacements(deps: {
       path: environment.path,
       environmentId: environment.id,
     };
-    return { state: "checkout", placement } as const;
+    return { state: "checkout", placement, shared: isSharedCheckout(environment) } as const;
   });
 
   const threadEnvironment = (threadId: string) =>

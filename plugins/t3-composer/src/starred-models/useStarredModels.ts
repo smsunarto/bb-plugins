@@ -99,6 +99,8 @@ export interface StarredModels {
    * stars may be out of date, so this is false until it returns.
    */
   current: boolean;
+  /** Whether the stars are known: the server answered, or this device remembers some. */
+  loaded: boolean;
   /** Whether the last read of the server's stars failed. */
   failed: boolean;
   /**
@@ -212,13 +214,14 @@ export function useStarredModels(options: { enabled?: boolean } = {}): StarredMo
     keys: stars.keys,
     models: stars.models,
     current: serverKeys !== undefined && !query.isFetching && query.error === null,
+    loaded: serverKeys !== undefined || local.keys.length > 0,
     failed: query.error !== null,
     refetch: query.refetch,
     toggle,
     notice: change.error
       ? `Could not save that star: ${change.error.message}`
       : query.error && !serverKeys
-        ? "Showing this device's stars. BB could not be reached."
+        ? `${local.keys.length ? "Showing this device's stars. " : ""}BB could not be reached.`
         : null,
   };
 }

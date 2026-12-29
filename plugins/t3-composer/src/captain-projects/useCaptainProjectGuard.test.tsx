@@ -14,6 +14,18 @@ import { moveOffHiddenProject, useCaptainProjectGuard } from "./useCaptainProjec
 
 const CAPTAINS = "proj_captains";
 
+/** Holds each project change until the test lets it land or be refused. */
+const bb = vi.hoisted(() => ({ held: null as null | ((land: boolean) => void)[] }));
+vi.mock("../composer-settings/apply-selection", async (original) => {
+  const real = await original<typeof import("../composer-settings/apply-selection")>();
+  const applySelection: typeof real.applySelection = async (composer, requested) => {
+    const land = !bb.held || (await new Promise<boolean>((resolve) => bb.held!.push(resolve)));
+    if (land) return real.applySelection(composer, requested);
+    return { applied: { projectId: "proj_captains" }, error: "BB kept the current project." };
+  };
+  return { ...real, applySelection };
+});
+
 function Guarded() {
   useCaptainProjectGuard();
   const composer = usePickerComposer();
@@ -22,6 +34,15 @@ function Guarded() {
       <output data-testid="project">{composer.selection?.projectId ?? "none"}</output>
       <button type="button" onClick={() => void composer.setSelection({ projectId: CAPTAINS })}>
         Pick Captains
+      </button>
+      <button type="button" onClick={() => void composer.setSelection({ projectId: "proj_b" })}>
+        Pick another
+      </button>
+      <button
+        type="button"
+        onClick={() => void composer.setSelection({ projectId: PERSONAL_PROJECT_ID })}
+      >
+        Pick personal
       </button>
     </>
   );
@@ -80,6 +101,70 @@ describe("useCaptainProjectGuard", () => {
     try {
       await waitFor(() => expect(project(slot)).toBe(PERSONAL_PROJECT_ID));
     } finally {
+      slot.lifecycle.unmount();
+    }
+  });
+
+  it("moves back once the answer says the project it left is no Captain's home", async () => {
+    publishHiddenProjectIds([CAPTAINS]);
+    resetHiddenProjects();
+    let answer!: (value: { projectIds: string[] }) => void;
+    const slot = render(CAPTAINS, () => new Promise((resolve) => (answer = resolve)));
+    try {
+      await waitFor(() => expect(project(slot)).toBe(PERSONAL_PROJECT_ID));
+      await act(async () => answer({ projectIds: [] }));
+      await waitFor(() => expect(project(slot)).toBe(CAPTAINS));
+      // It moves back once: the project it had moved to can still be picked by hand.
+      fireEvent.click(slot.getByRole("button", { name: "Pick personal" }));
+      await waitFor(() => expect(project(slot)).toBe(PERSONAL_PROJECT_ID));
+      await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
+      expect(project(slot)).toBe(PERSONAL_PROJECT_ID);
+    } finally {
+      slot.lifecycle.unmount();
+    }
+  });
+
+  it("stays on a project picked by hand before that answer", async () => {
+    publishHiddenProjectIds([CAPTAINS]);
+    resetHiddenProjects();
+    let answer!: (value: { projectIds: string[] }) => void;
+    const slot = render(CAPTAINS, () => new Promise((resolve) => (answer = resolve)));
+    try {
+      await waitFor(() => expect(project(slot)).toBe(PERSONAL_PROJECT_ID));
+      fireEvent.click(slot.getByRole("button", { name: "Pick another" }));
+      await waitFor(() => expect(project(slot)).toBe("proj_b"));
+      await act(async () => answer({ projectIds: [] }));
+      await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
+      expect(project(slot)).toBe("proj_b");
+    } finally {
+      slot.lifecycle.unmount();
+    }
+  });
+
+  it.each([
+    ["lands", true],
+    ["is refused", false],
+  ])("ends where it was when the answer comes first and the cached move %s", async (_, lands) => {
+    publishHiddenProjectIds([CAPTAINS]);
+    resetHiddenProjects();
+    bb.held = [];
+    const slot = render(CAPTAINS, () => ({ projectIds: [] }));
+    try {
+      await waitFor(() => expect(hiddenProjectIds()).toEqual([]));
+      expect(project(slot)).toBe(CAPTAINS);
+      const [move] = bb.held;
+      bb.held = null;
+      await act(async () => move!(lands));
+      await waitFor(() => expect(project(slot)).toBe(CAPTAINS));
+      await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
+      expect(project(slot)).toBe(CAPTAINS);
+      // Picked by hand from here on, so it stays.
+      fireEvent.click(slot.getByRole("button", { name: "Pick personal" }));
+      await waitFor(() => expect(project(slot)).toBe(PERSONAL_PROJECT_ID));
+      await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
+      expect(project(slot)).toBe(PERSONAL_PROJECT_ID);
+    } finally {
+      bb.held = null;
       slot.lifecycle.unmount();
     }
   });

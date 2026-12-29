@@ -20,17 +20,16 @@ export const projectScriptSchema = z.strictObject({
 });
 export type ProjectScript = z.output<typeof projectScriptSchema>;
 
-/** `runOnWorktreeCreate` scripts default to async execution unless `async: false` is explicit. */
-export function isAsyncWorktreeCreate(script: Pick<ProjectScript, "async">): boolean {
-  return script.async ?? true;
-}
-
 export const projectScriptsInputSchema = z.strictObject({
   projectId: z.string().min(1).max(200),
   environmentId: z.string().min(1).max(200).optional(),
 });
 export const projectScriptsOutputSchema = z.strictObject({
   scripts: z.array(projectScriptSchema).max(MAX_PROJECT_SCRIPTS),
+});
+export const saveProjectScriptOutputSchema = projectScriptsOutputSchema.extend({
+  /** Nothing is saved any more and t3.json could not be read, so there may be scripts after all. */
+  unread: z.literal(true).optional(),
 });
 /** One change to a project's scripts; the server applies it to the stored list. */
 export const projectScriptEditSchema = z.discriminatedUnion("kind", [

@@ -120,13 +120,15 @@ export function applyPick(...args: Parameters<typeof applyAndSave>) {
 
 /**
  * Applies a pick or a preset. In the popup it also does what bb's page does: a provider switch
- * brings back that provider's saved model, effort and speed, and the result is saved.
+ * brings back that provider's saved model, effort and speed, and the result is saved unless
+ * the caller, which `stands` asks, is about to put things back.
  */
 export async function applyAndSave(
   composer: Settable,
   popup: PopupPicks | null,
   before: ComposerSelection | null,
   requested: ComposerSelection,
+  stands: (applied: ComposerSelection) => boolean = () => true,
 ): ReturnType<typeof applySelection> {
   if (!popup) return applySelection(composer, requested);
   const { providerId } = requested;
@@ -144,12 +146,13 @@ export async function applyAndSave(
   }
   if (!applied) return { applied, error };
   error = refusedSettingMessage(requested, applied);
+  if (!stands(applied)) return { applied, error };
   if (!error) savePicks(before ?? {}, applied, requested);
   return { applied: await follow(composer, popup, applied), error };
 }
 
-function withoutUnset(selection: ComposerSelection): ComposerSelection {
-  return Object.fromEntries(Object.entries(selection).filter(([, value]) => value !== undefined));
+export function withoutUnset<T extends object>(values: T): T {
+  return Object.fromEntries(Object.entries(values).filter(([, value]) => value !== undefined)) as T;
 }
 
 /**

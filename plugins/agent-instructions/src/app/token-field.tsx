@@ -1,4 +1,5 @@
 import { experimental_Icon as Icon } from "@get-bb/plugin-sdk/app";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { cn } from "../../lib/utils.ts";
 
@@ -8,6 +9,8 @@ export interface Token {
   icon?: ReactNode;
   /** Quieter text at the row's end, such as "Every version". */
   note?: string;
+  /** The label is not known yet. */
+  loading?: boolean;
 }
 
 const MAX_SHOWN = 8;
@@ -137,7 +140,11 @@ export function TokenField({
               className="flex h-6 min-w-0 max-w-full items-center gap-1.5 rounded-md border border-border bg-background pl-2 text-[13px] max-md:h-9 max-md:text-sm"
             >
               {token.icon}
-              <span className="truncate">{token.label}</span>
+              {token.loading ? (
+                <Skeleton className="h-3 w-14" />
+              ) : (
+                <span className="truncate">{token.label}</span>
+              )}
               <button
                 type="button"
                 disabled={disabled}

@@ -338,6 +338,24 @@ test("localMatch prefers direct branch owner over a stacked review worktree hold
   expect(localMatch(store, lowerKey)?.placement.path).toBe("/z-owner");
 });
 
+test("store caches what a thread did, and writes it only when it changed", () => {
+  const { store, counts, resetCounts } = openInstrumentedStore();
+  const did = { files: ["/repo/a.ts"], commits: [], branches: [] };
+  expect(store.threadWork("thr-1")).toBeNull();
+  store.updateThreadWork("thr-1", { did, seq: 4 });
+  resetCounts();
+  const first = store.threadWork("thr-1");
+  expect(first).toMatchObject({ did, seq: 4 });
+  store.updateThreadWork("thr-1", { did, seq: 4 });
+  // The same record, so an answer worked out from it still holds.
+  expect(store.threadWork("thr-1")).toBe(first!);
+  expect(store.threadWork("thr-2")).toBeNull();
+  expect(store.threadWork("thr-2")).toBeNull();
+  expect(counts).toEqual({ thread_work: 1 });
+  store.forgetThread("thr-1");
+  expect(store.threadWork("thr-1")).toBeNull();
+});
+
 test("threadChanges exposes cached stackForges for lower branches without calling forge sites", () => {
   const { bb, harness } = createFakePluginHost({ pluginId: "source-control" });
   onTestFinished(() => harness.lifecycle.dispose());
@@ -369,7 +387,7 @@ test("threadChanges exposes cached stackForges for lower branches without callin
     path: "/wt/review",
     environmentId: "env-r",
   };
-  store.setPlacement("thr-stack", { state: "checkout", placement }, 100);
+  store.setPlacement("thr-stack", { state: "checkout", placement, shared: false }, 100);
   store.setLocal("host-a", "/wt/review", { read: { value: reviewWs, at: 100 }, problem: null });
   store.setBranch("thr-stack", "feat/review");
 

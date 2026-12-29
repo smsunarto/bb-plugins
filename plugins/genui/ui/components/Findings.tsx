@@ -38,7 +38,7 @@ import {
   type SeverityScale,
   type VerdictTone,
 } from "../../core/findings";
-import { commonDirectory, displayPath } from "../../core/test-results";
+import { commonDirectory } from "../../core/test-results";
 import { CardDepthContext, NodeKeyContext, sentFor, useAnswers, useUiRuntime } from "../runtime";
 import { propsKey, usePersistedState } from "../usePersistedState";
 import { formatNumber, optionalText, TONE_BADGE, TONE_DOT, TONE_TEXT, type Props, type Tone } from "../values";
@@ -52,6 +52,8 @@ import {
   ReportFrame,
   ReportPathsContext,
   Segmented,
+  ShownPath,
+  shownPath as pathShown,
   useFileOpener,
   useFileText,
   useShownPath,
@@ -59,7 +61,7 @@ import {
   type MarkTone,
 } from "./kit";
 import { Code, Diff } from "./code";
-import { ErrorLine } from "./display";
+import { EmptyState, ErrorLine } from "./display";
 import { ActionGlyph, ActionHint, FOCUS_RING } from "./inputs";
 import { FADE, GROW_X, RISE, useEntrance } from "./motion";
 import { keepTyping } from "../keepTyping";
@@ -296,7 +298,7 @@ function FindingBody({ finding, scale }: { finding: Finding; scale: SeverityScal
           )}
           {location === null ? null : (
             <span className="min-w-0 truncate font-mono text-[11px]" title={finding.file ?? undefined}>
-              {location}
+              <ShownPath path={finding.file!} suffix={location.slice(shown!.length)} />
             </span>
           )}
         </span>
@@ -384,14 +386,8 @@ function FindingRow({
 }) {
   const rise = useEntrance<HTMLLIElement>(RISE);
   const shownPath = useShownPath();
-  const where =
-    mode === "file"
-      ? finding.line === null
-        ? null
-        : `${finding.line}${finding.column === null ? "" : `:${finding.column}`}`
-      : finding.file === null
-        ? null
-        : `${shownPath(finding.file)}${finding.line === null ? "" : `:${finding.line}`}`;
+  const line = finding.line === null ? "" : `:${finding.line}`;
+  const inFile = finding.line === null ? null : `${finding.line}${finding.column === null ? "" : `:${finding.column}`}`;
   return (
     <li ref={rise} className="min-w-0">
       <Disclosure
@@ -408,8 +404,10 @@ function FindingRow({
               <span className={cn("min-w-0 truncate text-[13px] leading-5", isResolved(finding) ? "text-muted-foreground" : "text-foreground")} title={finding.title}>
                 <ToolText text={finding.title} />
               </span>
-              {mode !== "file" && where !== null ? (
-                <span className="truncate font-mono text-[11px] leading-4 text-muted-foreground" title={where}>{where}</span>
+              {mode !== "file" && finding.file !== null ? (
+                <span className="truncate font-mono text-[11px] leading-4 text-muted-foreground" title={`${shownPath(finding.file)}${line}`}>
+                  <ShownPath path={finding.file} suffix={line} />
+                </span>
               ) : null}
             </span>
             {finding.rule === null || mode === "area" ? null : (
@@ -421,8 +419,8 @@ function FindingRow({
                 {finding.rule.replace(/^@?[\w-]+\/(?=[\w-]+$)/, "")}
               </span>
             )}
-            {mode === "file" && where !== null ? (
-              <span className="mt-px shrink-0 font-mono text-[11px] leading-5 tabular-nums text-muted-foreground">{where}</span>
+            {mode === "file" && inFile !== null ? (
+              <span className="mt-px shrink-0 font-mono text-[11px] leading-5 tabular-nums text-muted-foreground">{inFile}</span>
             ) : null}
             {lifecycle ? <StatusPill status={finding.status ?? "open"} /> : null}
           </span>
@@ -438,7 +436,6 @@ function FindingRow({
 // Groups
 
 function GroupHeader({ group, scale, mode }: { group: FindingGroup; scale: SeverityScale; mode: Mode }) {
-  const shownPath = useShownPath();
   if (group.severity !== null) {
     const count = group.findings.length;
     return (
@@ -468,16 +465,17 @@ function GroupHeader({ group, scale, mode }: { group: FindingGroup; scale: Sever
           <span className="truncate font-mono text-[12px] text-foreground">No file</span>
         </span>
       ) : (
-        <FileLink path={group.file} shown={shownPath(group.file)} className="text-[12px]" />
+        <FileLink path={group.file} className="text-[12px]" />
       )}
       <Counts counts={group.counts} scale={scale} />
     </h4>
   );
 }
 
-/** A file's icon and path as one control that opens it in BB; plain where BB can't open it. */
-function FileLink({ path, shown, className }: { path: string; shown: string; className?: string }) {
+/** A file's icon and path as one control that opens it in BB; plain where BB can't open it. `whole` shows the path as given. */
+function FileLink({ path, whole = false, className }: { path: string; whole?: boolean; className?: string }) {
   const file = useFileOpener(path);
+  const shownPath = useShownPath();
   const content = (
     <>
       <Icon
@@ -485,7 +483,9 @@ function FileLink({ path, shown, className }: { path: string; shown: string; cla
         aria-hidden
         className="size-3.5 shrink-0 text-muted-foreground transition-colors duration-150 group-hover/file:text-foreground"
       />
-      <span className="truncate underline-offset-2 group-hover/file:underline" title={shown}>{shown}</span>
+      <span className="truncate underline-offset-2 group-hover/file:underline" title={whole ? path : shownPath(path)}>
+        {whole ? path : <ShownPath path={path} />}
+      </span>
     </>
   );
   const shape = cn("flex min-w-0 items-center gap-2 font-mono text-foreground", className);
@@ -553,7 +553,7 @@ function ReviewEvidence({ review, open, onToggle }: { review: Review; open: bool
                         <Icon name="ExternalLink" aria-hidden className="size-3 shrink-0" />
                       </UrlLink>
                     ) : (
-                      <FileLink path={path} shown={path} className="text-[11.5px]" />
+                      <FileLink path={path} whole className="text-[11.5px]" />
                     )}
                   </li>
                 ))}
@@ -595,8 +595,8 @@ export function Findings({ props }: { props: Props }) {
   const [mode, setMode] = usePersistedState<Mode>(`${id}:findings-mode`, files === 0 && areas ? "severity" : "file", (stored) =>
     stored === "file" || stored === "area" || stored === "severity" ? stored : null,
   );
-  const { root, resolver } = useWorkspaceRoot(absolute);
-  const paths = useMemo(() => ({ root, common }), [root, common]);
+  const { root, pending, resolver } = useWorkspaceRoot(absolute);
+  const paths = useMemo(() => ({ root, pending, common }), [root, pending, common]);
   const placeMode: Mode = files === 0 && areas ? "area" : "file";
   const groupMode: Mode = mode === "severity" ? "severity" : placeMode;
   const filter: Show = lifecycle ? show : "all";
@@ -618,13 +618,15 @@ export function Findings({ props }: { props: Props }) {
     return (
       <ReportFrame label={title ?? subjectHeading ?? "Findings"}>
         <CardDepthContext value={depth + 1}>
-          <div className="flex min-w-0 flex-col gap-1">
-            <h3 className="m-0 text-[17px] font-semibold leading-6 text-foreground">{title ?? subjectHeading ?? "No findings"}</h3>
-            <p className="m-0 flex items-center gap-1 text-xs leading-5 text-muted-foreground">
-              <Icon name="CircleCheck" aria-hidden className="size-3.5 text-success" />
-              {verdict !== null ? `${verdict.text.replace(/: nothing open$/, "")}: no findings.` : "Nothing to fix."}
-            </p>
-          </div>
+          <EmptyState className="h-12 w-2/3">
+            <div className="flex min-w-0 flex-col gap-1">
+              <h3 className="m-0 text-[17px] font-semibold leading-6 text-foreground">{title ?? subjectHeading ?? "No findings"}</h3>
+              <p className="m-0 flex items-center gap-1 text-xs leading-5 text-muted-foreground">
+                <Icon name="CircleCheck" aria-hidden className="size-3.5 text-success" />
+                {verdict !== null ? `${verdict.text.replace(/: nothing open$/, "")}: no findings.` : "Nothing to fix."}
+              </p>
+            </div>
+          </EmptyState>
         </CardDepthContext>
       </ReportFrame>
     );
@@ -644,7 +646,7 @@ export function Findings({ props }: { props: Props }) {
   }
   const rest = listed.length - Math.min(shown, listed.length);
   const toggle = (key: string) => setOpened((list) => (list.includes(key) ? list.filter((item) => item !== key) : [...list, key]));
-  const display = (item: Finding) => (item.file === null ? null : displayPath(item.file, paths.root, paths.common));
+  const display = (item: Finding) => (item.file === null ? null : pathShown(item.file, paths));
   // "Fix" acts on what still needs a fix: not on fixes awaiting confirmation, nor on settled findings.
   const fixable = lifecycle ? findings.filter(needsFix) : findings;
   const unresolved = findings.filter((item) => !isResolved(item)).length;

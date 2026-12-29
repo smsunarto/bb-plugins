@@ -43,15 +43,45 @@ import { parseChangeKey, sourceRowsSchema, type SourceRows } from "../core/revie
 import { revisionSummarySchema, type RevisionSummary } from "../core/stack-summary.ts";
 import type { ForgeHost } from "./forge-sites.ts";
 import { boundedCache } from "./bounded-cache.ts";
+import { DID_NOTHING, didSchema } from "./thread-did.ts";
 
 /** Where a thread's Change comes from, or why it has none. */
 export type ThreadPlacement =
   | { state: "none"; reason: string }
-  | { state: "checkout"; placement: Placement };
+  | {
+      state: "checkout";
+      placement: Placement;
+      /**
+       * Whether other threads can work in this checkout, as bb did not make
+       * it for one of them. Absent until bb is asked again on rows from
+       * before this was kept.
+       */
+      shared?: boolean | undefined;
+    };
+
+const ownBranchSchema = z.object({ hostId: z.string(), path: z.string(), branch: z.string() });
+const threadWorkSchema = z.object({
+  /** What it did, as far as its log was read. */
+  did: didSchema.default(DID_NOTHING),
+  /** Its log holds more than was read so far. */
+  behind: z.boolean().default(false),
+  /** Branches of shared checkouts once matched to what it did: they stay its own. */
+  own: z.array(ownBranchSchema).default([]),
+  /** It showed a shared checkout before bb asked whose work was there, so a Change it remembers may be another's. */
+  early: z.boolean().default(false),
+});
+/** What a thread did, and `seq`, the last event of its log that says so: null before the first read. */
+export type ThreadWork = z.infer<typeof threadWorkSchema> & { seq: number | null };
 
 const threadPlacementSchema = z.discriminatedUnion("state", [
   z.object({ state: z.literal("none"), reason: z.string() }).strict(),
-  z.object({ state: z.literal("checkout"), placement: placementSchema }).strict(),
+  z
+    .object({
+      state: z.literal("checkout"),
+      placement: placementSchema,
+      shared: z.boolean().optional(),
+    })
+    .strict(),
 ]);
 const localFacetSchema = facetSchema(workspaceValueSchema);
 const forgeFacetSchema = facetSchema(forgeValueSchema);
@@ -152,6 +182,12 @@ export const MIGRATIONS = [
   // Reads stored on a leftover GitButler branch say so too. JSON escapes quotes inside strings, so only the key matches.
   `UPDATE local_facet SET gone = 'gitbutler', json = '{"read":null,"problem":null}'
    WHERE instr(json, '"checkedOut":"gitbutler/') > 0`,
+  // Whose work a shared checkout holds. bb's own worktrees are never shared; bb is asked about the rest.
+  `CREATE TABLE thread_work (thread_id TEXT PRIMARY KEY, seq INTEGER, json TEXT NOT NULL)`,
+  `UPDATE thread_placement SET json = json_set(json, '$.shared', json('false'))
+   WHERE instr(json_extract(json, '$.placement.path'), '/plugins/environment-git-worktree/host-data/worktrees/') > 0`,
+  `INSERT INTO thread_work (thread_id, json) SELECT thread_id, '{"early":true}' FROM thread_placement
+   WHERE json_extract(json, '$.state') = 'checkout' AND json_extract(json, '$.shared') IS NULL`,
 ];
 
 export type Store = ReturnType<typeof openStore>;
@@ -477,7 +513,7 @@ function askTables(db: Database) {
 }
 
 /** The last Change each thread was read on, and the host it was read from, kept after its checkout goes. */
-function threadChangeTables(db: Database) {
+function threadChangeTables(db: Database, forgetWork: (threadId: string) => void) {
   const getLastChange = db.prepare<
     [string],
     { change_key: string; host_id: string; host_name: string; inferred: number }
@@ -522,11 +558,61 @@ function threadChangeTables(db: Database) {
       return false;
     },
     forgetInference: (threadId: string): boolean => forgetInference.run(threadId).changes > 0,
-    /** Removes per-thread remembered Change and branch rows when bb deletes the thread. */
+    forgetChange: (threadId: string): boolean => dropThreadChange.run(threadId).changes > 0,
+    /** Removes what is remembered of a thread bb deleted: its Change, its branch and what it did. */
     forgetThread: db.transaction((threadId: string) => {
       dropThreadChange.run(threadId);
       dropThreadBranch.run(threadId);
+      forgetWork(threadId);
     }),
+  };
+}
+
+/** What each thread did, for the ones whose checkout other threads share. */
+function threadWorkTables(db: Database) {
+  const getWork = db.prepare<[string], { seq: number | null; json: string }>(
+    `SELECT seq, json FROM thread_work WHERE thread_id = ?`,
+  );
+  const putWork = db.prepare(
+    `INSERT INTO thread_work (thread_id, seq, json) VALUES (?, ?, ?)
+     ON CONFLICT (thread_id) DO UPDATE SET seq = excluded.seq, json = excluded.json`,
+  );
+  const putSeq = db.prepare(`UPDATE thread_work SET seq = ? WHERE thread_id = ?`);
+  const dropWork = db.prepare(`DELETE FROM thread_work WHERE thread_id = ?`);
+  const cache = boundedCache<string, ThreadWork | null>(FACET_CACHE_MAX);
+  const threadWork = (threadId: string): ThreadWork | null => {
+    const cached = cache.get(threadId);
+    if (cached !== undefined) return cached;
+    const row = getWork.get(threadId);
+    const stored = row ? parsed(threadWorkSchema, row.json) : null;
+    const work = row && stored ? { ...stored, seq: row.seq } : null;
+    cache.set(threadId, work);
+    return work;
+  };
+  return {
+    /** What the thread did; null for one whose log was never needed. */
+    threadWork,
+    /** Writes only what `change` replaces. */
+    updateThreadWork(threadId: string, change: Partial<ThreadWork>): void {
+      const before = threadWork(threadId);
+      const work: ThreadWork = {
+        ...(before ?? { did: DID_NOTHING, behind: false, own: [], early: false, seq: null }),
+        ...change,
+      };
+      const { seq, ...rest } = work;
+      if (
+        before &&
+        (Object.keys(rest) as (keyof typeof rest)[]).every((key) => rest[key] === before[key])
+      ) {
+        if (seq === before.seq) return;
+        putSeq.run(seq, threadId);
+      } else putWork.run(threadId, seq, JSON.stringify(rest));
+      cache.set(threadId, work);
+    },
+    forgetWork(threadId: string): void {
+      dropWork.run(threadId);
+      cache.delete(threadId);
+    },
   };
 }
 
@@ -1200,6 +1286,7 @@ export function openStore(bb: BbPluginApi) {
   bb.storage.migrate(db, MIGRATIONS);
 
   const review = reviewTables(db);
+  const { forgetWork, ...threadWork } = threadWorkTables(db);
   const forgeFacets = forgeFacetTables(db, review);
   const hostForgottenListeners = new Set<(hostId: string) => void>();
   const notifyHostForgotten = (hostId: string) => {
@@ -1212,7 +1299,8 @@ export function openStore(bb: BbPluginApi) {
     ...guideTables(db),
     ...askTables(db),
     ...cutoverTables(db),
-    ...threadChangeTables(db),
+    ...threadChangeTables(db, forgetWork),
+    ...threadWork,
     ...inboxTables(db),
     ...placementTables(db, notifyHostForgotten),
     ...forgeFacets,

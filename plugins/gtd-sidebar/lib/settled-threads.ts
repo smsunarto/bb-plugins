@@ -13,6 +13,9 @@ import { unattendedShelf } from "./inbox-tree.ts";
 import { lineageOf, type LineageLookup } from "./lineage.ts";
 import { hasLongLivedOrigin } from "./long-lived.ts";
 
+/** The threads the sidebar asks bb for: the open ones and its archive. */
+export const SIDEBAR_LIFECYCLES = ["active", "archived"] as const;
+
 /** The plugin id bb stamps on the threads its own automations start on a schedule. */
 const AUTOMATIONS_PLUGIN_ID = "automations";
 

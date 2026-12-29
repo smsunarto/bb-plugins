@@ -24,10 +24,16 @@ vi.mock("@get-bb/plugin-sdk/app", () => ({
   experimental_ImageLightbox: ({
     imageAlt,
     imageSrc,
+    navigationStatus,
   }: {
     imageAlt: string;
     imageSrc: string | null;
-  }) => <output data-url={imageSrc}>{imageAlt}</output>,
+    navigationStatus?: string;
+  }) => (
+    <output data-url={imageSrc} data-at={navigationStatus}>
+      {imageAlt}
+    </output>
+  ),
   experimental_Icon: "span",
   experimental_usePluginId: () => "genui",
   useSettings: () => ({ values: { animations: false } }),
@@ -83,6 +89,26 @@ it.each([true, false])("Gallery late caption %s", (late) => {
   page.rerender(gallery("After"));
   fireEvent.click(page.getByRole("button", { name: "After. View full size" }));
   expect(page.getByRole("status").textContent).toBe("After");
+});
+
+it("Gallery counts pictures still loading in the viewer, and leaves out one that failed", () => {
+  const answers: Record<string, ReturnType<typeof useImageUrl>> = {
+    "a.png": { status: "ready", url: "blob:a" },
+    "b.png": { status: "loading" },
+    "c.png": { status: "loading" },
+  };
+  vi.mocked(useImageSearch).mockReturnValue(null);
+  vi.mocked(useImageUrl).mockImplementation((src) => answers[src ?? ""] ?? { status: "loading" });
+  const props = () => ({
+    images: ["a", "b", "c"].map((name) => ({ src: `${name}.png`, caption: name })),
+  });
+  const page = render(<Gallery props={props()} />);
+  fireEvent.click(page.getByRole("button", { name: "a. View full size" }));
+  const at = () => page.container.ownerDocument.querySelector("[data-at]")?.getAttribute("data-at");
+  expect(at()).toBe("1 / 3");
+  answers["c.png"] = { status: "failed", error: "gone", off: false };
+  page.rerender(<Gallery props={props()} />);
+  expect(at()).toBe("1 / 2");
 });
 
 it.each([

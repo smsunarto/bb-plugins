@@ -1,5 +1,6 @@
 import type { ComposerSelection, PluginComposerApi } from "@get-bb/plugin-sdk/app";
 import { placementOf } from "../machine-picker/machine-options";
+import { withoutUnset } from "./saved-picks";
 import { hands, type HandPicks, type Picked } from "./pick-by-hand";
 
 /** Has the picks made in this composer recorded in `hand`. */
@@ -45,11 +46,12 @@ export function adopt(hand: HandPicks, pick: Picked, now: ComposerSelection, set
   const adopted = held(pick);
   if (!Object.keys(adopted).length) return;
   const { machine, workspace, environment, ...rest } = hand.picked;
-  hand.picked = {
+  // No key without a value: a failed send merges these over the picks it puts back.
+  hand.picked = withoutUnset({
     ...(adopted.machine
       ? held({ workspace })
       : !adopted.environment && { machine, workspace, environment }),
     ...(settled ? held(rest) : rest),
     ...adopted,
-  };
+  });
 }

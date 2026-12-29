@@ -1,5 +1,9 @@
-import { useId, useState, type FormEvent } from "react";
-import { experimental_useRpcMutation as useRpcMutation } from "@get-bb/plugin-sdk/app";
+import { useEffect, useId, useState, type FormEvent } from "react";
+import {
+  experimental_useRpcMutation as useRpcMutation,
+  experimental_useSidebarThreads as useSidebarThreads,
+  type PluginSidebarThreadsState,
+} from "@get-bb/plugin-sdk/app";
 import { CompactButton as Button } from "@bb-plugins/ui/button";
 import { Checkbox } from "@bb-plugins/ui/checkbox";
 import {
@@ -15,8 +19,11 @@ import { EmptyState } from "@bb-plugins/ui/empty-state";
 import { Field, FieldError, FieldLabel, FieldLegend, FieldSet } from "@bb-plugins/ui/field";
 import { Input } from "@bb-plugins/ui/input";
 import { cn } from "@bb-plugins/ui/utils";
+import { FailedRead, MenuShimmer } from "../shimmer";
+import { useTimedRead } from "../../hooks/use-list-gate";
 import { CAPTAIN_PLUGIN_ID, captainContract } from "../../lib/captain-contract";
 import { newCaptainProblems, type RepoChoice } from "../../lib/new-captain";
+import { SIDEBAR_LIFECYCLES } from "../../lib/settled-threads";
 
 /** Which form is open: the project it was opened from, if any, starts picked. */
 export interface NewCaptainRequest {
@@ -33,11 +40,14 @@ export interface NewCaptainRequest {
 export function NewCaptainDialog({
   request,
   repos,
+  reposStatus,
   onClose,
   onStarted,
 }: {
   request: NewCaptainRequest | null;
   repos: readonly RepoChoice[];
+  /** bb's thread list, which brings the projects. */
+  reposStatus: PluginSidebarThreadsState["status"];
   onClose: () => void;
   onStarted: (threadId: string) => void;
 }) {
@@ -54,6 +64,7 @@ export function NewCaptainDialog({
             key={request.seq}
             initialProjectId={request.projectId}
             repos={repos}
+            reposStatus={reposStatus}
             onCancel={onClose}
             onStarted={onStarted}
           />
@@ -68,11 +79,14 @@ type Shown = "none" | "problems";
 export function NewCaptainForm({
   initialProjectId,
   repos,
+  reposStatus,
   onCancel,
   onStarted,
 }: {
   initialProjectId: string | null;
   repos: readonly RepoChoice[];
+  /** bb's thread list, which brings the projects. */
+  reposStatus: PluginSidebarThreadsState["status"];
   onCancel: () => void;
   onStarted: (threadId: string) => void;
 }) {
@@ -81,11 +95,21 @@ export function NewCaptainForm({
   const reposId = useId();
   const reposErrorId = useId();
   const [name, setName] = useState("");
-  const [picked, setPicked] = useState<readonly string[]>(() =>
-    initialProjectId !== null && repos.some((repo) => repo.id === initialProjectId)
+  /** Ends the Retry that is out. */
+  const [endRetry, setEndRetry] = useState(() => () => {});
+  const read = useTimedRead({
+    name: "projects",
+    state: reposStatus === "error" ? "failed" : reposStatus,
+    retry: () => new Promise<void>((end) => setEndRetry(() => end)),
+  });
+  // Undefined until the person changes a tick; the project the form was
+  // opened from starts ticked once the projects are in.
+  const [ticked, setPicked] = useState<readonly string[]>();
+  const picked =
+    ticked ??
+    (initialProjectId !== null && repos.some((repo) => repo.id === initialProjectId)
       ? [initialProjectId]
-      : [],
-  );
+      : []);
   // Field problems show once a submit has tried, then follow the edits.
   const [shown, setShown] = useState<Shown>("none");
   const [refusal, setRefusal] = useState<readonly string[]>([]);
@@ -94,18 +118,14 @@ export function NewCaptainForm({
     pluginId: CAPTAIN_PLUGIN_ID,
     method: "newCaptain",
   });
+  const blocked = start.isPending || read.state !== "ready";
   const problems = newCaptainProblems(name, picked);
   const nameProblem = shown === "problems" ? problems.name : null;
   const reposProblem = shown === "problems" ? problems.repos : null;
 
   const toggle = (projectId: string, on: boolean) => {
-    setPicked((current) =>
-      on
-        ? current.includes(projectId)
-          ? current
-          : [...current, projectId]
-        : current.filter((id) => id !== projectId),
-    );
+    const others = picked.filter((id) => id !== projectId);
+    setPicked(on ? [...others, projectId] : others);
   };
 
   const send = async (input: { name: string; repos: string[] }) => {
@@ -120,7 +140,7 @@ export function NewCaptainForm({
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    if (start.isPending) return;
+    if (blocked) return;
     setShown("problems");
     setRefusal([]);
     if (problems.name !== null || problems.repos !== null) return;
@@ -155,7 +175,14 @@ export function NewCaptainForm({
         <FieldLegend id={reposId} variant="label" className="mb-1.5">
           Repos
         </FieldLegend>
-        {repos.length === 0 ? (
+        {read.retrying ? <ProjectsReader shown={reposStatus} onEnd={endRetry} /> : null}
+        {read.state === "loading" || read.retrying ? (
+          <div className="flex flex-col rounded-md border">
+            <MenuShimmer inset="h-9 border-t px-3 first:border-t-0" />
+          </div>
+        ) : read.state === "failed" ? (
+          <FailedRead name={read.name} onRetry={read.retry} />
+        ) : repos.length === 0 ? (
           <EmptyState message="No bb projects to pick yet." />
         ) : (
           <ul
@@ -195,7 +222,7 @@ export function NewCaptainForm({
         </Button>
         <Button
           type="submit"
-          disabled={start.isPending}
+          disabled={blocked}
           aria-busy={start.isPending || undefined}
           className="max-md:pointer-coarse:min-h-11"
         >
@@ -204,6 +231,25 @@ export function NewCaptainForm({
       </DialogFooter>
     </form>
   );
+}
+
+/**
+ * bb reads its thread list again when a reader mounts on the failed read, so
+ * each Retry mounts one. When bb kept a copy of the list, this reader has it at
+ * once and the list a moment later, so the Retry ends when the two agree.
+ */
+function ProjectsReader({
+  shown,
+  onEnd,
+}: {
+  shown: PluginSidebarThreadsState["status"];
+  onEnd: () => void;
+}) {
+  const { status } = useSidebarThreads({ experimental_lifecycles: SIDEBAR_LIFECYCLES });
+  useEffect(() => {
+    if (status !== "loading" && status === shown) onEnd();
+  });
+  return null;
 }
 
 function RepoRow({

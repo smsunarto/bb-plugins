@@ -1,13 +1,4 @@
-import {
-  memo,
-  useCallback,
-  useEffect,
-  useId,
-  useLayoutEffect,
-  useRef,
-  useState,
-  type RefObject,
-} from "react";
+import { memo, useCallback, useId, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { useSdk, type PluginComposerApi } from "@get-bb/plugin-sdk/app";
 import { Button } from "@bb-plugins/ui/button";
 import {
@@ -18,6 +9,7 @@ import {
 } from "@bb-plugins/ui/dropdown-menu";
 import { useIsCompactViewport } from "@bb-plugins/ui/hooks/use-compact-viewport";
 import { Icon } from "@bb-plugins/ui/icon";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { isAnchorInteractive } from "@bb-plugins/ui/overlay-anchor";
 import { cn } from "@/lib/utils";
 import { applySelection } from "./composer-settings/apply-selection";
@@ -56,19 +48,17 @@ export const ComposerPermissionControl = memo(function ComposerPermissionControl
   const composer = usePickerComposer();
   const editable = hasEditablePickers(composer);
   const routing = useCatalogRouting(composer, editable);
-  const providerId = composer.selection?.providerId ?? null;
-  const value = composer.selection?.permissionMode ?? null;
+  const { providerId = null, permissionMode: value = null } = composer.selection ?? {};
   const info = usePermissionInfo(editable ? routing : null, providerId);
-  const provider = info?.provider ?? null;
-  const options = info && provider ? permissionModeOptions(provider.modes, info.ceiling) : null;
+  const options = info && offeredModes(info);
   const controlRef = useRef<HTMLSpanElement>(null);
   const sdk = useSdk();
   const onRefused = (requested: PermissionMode, applied: PermissionMode | null) => {
     if (providerId) notePermissionRefused(sdk, routing, providerId, requested, applied);
   };
-  const { error, pick } = usePermissionMode(
+  const { error, settling, pick } = usePermissionMode(
     composer,
-    editable ? info : undefined,
+    (editable && info) || undefined,
     controlRef,
     onRefused,
   );
@@ -76,9 +66,12 @@ export const ComposerPermissionControl = memo(function ComposerPermissionControl
   useKeptPermissionMode(composer, editable, info);
   // workaround:t3-composer/thread-permission-reset end
 
-  const shown = Boolean(
-    editable && providerId && value && (!info || (provider && options?.length)),
-  );
+  // A new thread's mode is not known to be allowed until the machine answers for this provider,
+  // nor what will be used while it settles lower. A thread shows the mode bb opened it with.
+  // After a failed read BB's own copy shows, as its model picker does.
+  const newThread = composer.scope.kind === "new-thread";
+  const usable = info ? Boolean(options?.length) : !newThread || info === undefined;
+  const shown = editable && providerId !== null && value !== null && usable;
   // While this picker shows, the stylesheet hides BB's copy in the tray (see app.css).
   useLayoutEffect(
     () => (shown ? markComposerHost(controlRef.current, "data-t3-permission-host") : undefined),
@@ -88,25 +81,38 @@ export const ComposerPermissionControl = memo(function ComposerPermissionControl
 
   return (
     <span ref={controlRef} data-t3-permission="" className="flex min-w-0 items-center">
-      <PermissionPicker
-        value={value}
-        providerName={provider?.name ?? null}
-        // Read-only until the machine answers, like BB's picker.
-        options={options}
-        onChange={pick}
-      />
-      {error ? (
-        <span
-          role="alert"
-          className="ml-1 max-w-48 truncate text-xs text-destructive"
-          title={error.text}
-        >
-          {error.text}
-        </span>
-      ) : null}
+      {newThread && (info === undefined || settling) ? (
+        <Skeleton className="h-7 w-20" />
+      ) : (
+        <PermissionPicker
+          value={value}
+          providerName={info?.provider?.name ?? null}
+          // Read-only until the machine answers, like BB's picker.
+          options={options ?? null}
+          onChange={pick}
+        />
+      )}
+      <PickAlert error={error} />
     </span>
   );
 });
+
+function PickAlert({ error }: { error: PickError | null }) {
+  if (!error) return null;
+  return (
+    <span
+      role="alert"
+      className="ml-1 max-w-48 truncate text-xs text-destructive"
+      title={error.text}
+    >
+      {error.text}
+    </span>
+  );
+}
+
+function offeredModes({ provider, ceiling }: PermissionInfo) {
+  return provider && permissionModeOptions(provider.modes, ceiling);
+}
 
 /** A mode BB applied something else for, in the composer and at the mode it was asked from. */
 interface Refusal {
@@ -124,22 +130,24 @@ interface PickError {
 
 /**
  * The composer's pick, and why the last one did not apply. A mode the machine's limit does not
- * allow settles as BB's picker settles it, and a mode BB refused, such as on a permission
- * snapshot, is not retried until the mode changes. `onRefused` hears each pick BB did not apply,
- * for the machine the pick was made on.
+ * allow settles as BB's picker settles it, and a settle BB refused, such as on a permission
+ * snapshot, is not retried until the mode changes. `settling` is true while a settle for this
+ * composer and mode is in flight. `onRefused` hears each pick BB did not apply, for the machine
+ * the pick was made on.
  */
 function usePermissionMode(
   composer: PluginComposerApi,
   info: PermissionInfo | undefined,
   controlRef: RefObject<HTMLElement | null>,
   onRefused: (requested: PermissionMode, applied: PermissionMode | null) => void,
-): { error: PickError | null; pick(mode: PermissionMode): void } {
+): { error: PickError | null; settling: boolean; pick(mode: PermissionMode): void } {
   const { key } = composer;
   const value = composer.selection?.permissionMode ?? null;
   const [error, setError] = useState<PickError | null>(null);
   // A message speaks for the mode it was raised against, in the composer it was raised in.
   if (error && (error.key !== key || error.mode !== value)) setError(null);
   const latestPick = useRef(0);
+  const [settling, setSettling] = useState(false);
   const refused = useRef<Refusal | null>(null);
   const composerRef = useRef(composer);
   const onRefusedRef = useRef(onRefused);
@@ -151,7 +159,7 @@ function usePermissionMode(
 
   // Stable, so the effect below does not re-run for a new callback.
   const apply = useCallback(
-    (permissionMode: PermissionMode, byHand?: boolean) => {
+    async (permissionMode: PermissionMode, byHand?: boolean) => {
       const target = composerRef.current;
       const pickKey = target.key;
       const current = target.selection?.permissionMode ?? null;
@@ -163,19 +171,17 @@ function usePermissionMode(
         return;
       }
       const run = () => applySelection(target, { permissionMode });
-      void (byHand ? pickByHand(target, { permissionMode }, run) : run()).then(
-        ({ applied, error }) => {
-          const appliedMode = applied?.permissionMode ?? null;
-          if (applied && appliedMode !== permissionMode) {
-            refused.current = { key: pickKey, mode: permissionMode, seen: appliedMode };
-          }
-          if (appliedMode !== permissionMode) refusedOn(permissionMode, appliedMode);
-          if (error && pick === latestPick.current) {
-            setError({ key: pickKey, mode: applied ? appliedMode : current, text: error });
-          }
-          return applied;
-        },
-      );
+      const { applied, error } = await (byHand
+        ? pickByHand(target, { permissionMode }, run)
+        : run());
+      const appliedMode = applied?.permissionMode ?? null;
+      if (applied && appliedMode !== permissionMode && !byHand) {
+        refused.current = { key: pickKey, mode: permissionMode, seen: appliedMode };
+      }
+      if (appliedMode !== permissionMode) refusedOn(permissionMode, appliedMode);
+      if (error && pick === latestPick.current) {
+        setError({ key: pickKey, mode: applied ? appliedMode : current, text: error });
+      }
     },
     [controlRef],
   );
@@ -184,15 +190,22 @@ function usePermissionMode(
   // Once the machine answers, a value it does not allow settles as BB's picker settles it.
   const settled =
     info && provider && value ? resolvePermissionMode(value, provider.modes, info.ceiling) : null;
-  useEffect(() => {
+  // Before paint, so a mode about to change never shows. Only the latest run ends the wait.
+  useLayoutEffect(() => {
     if (!settled || settled === value) return;
     // A refusal holds only for the composer and mode it came from.
     const last = refused.current;
     if (last?.key === key && last.mode === settled && last.seen === value) return;
-    apply(settled);
+    let stale = false;
+    setSettling(true);
+    void apply(settled).then(() => stale || setSettling(false));
+    return () => {
+      stale = true;
+      setSettling(false);
+    };
   }, [apply, key, settled, value]);
 
-  return { error, pick: (mode) => apply(mode, true) };
+  return { error, settling, pick: (mode) => void apply(mode, true) };
 }
 
 const WARNING_TEXT = "text-warning-text";

@@ -41,6 +41,8 @@ export interface EnvironmentChoice {
   disabledReason: string | null;
   /** What setup the provider still needs on this machine, or null. */
   note: string | null;
+  /** Whether bb has yet to finish checking the provider on this machine. */
+  checking: boolean;
 }
 
 /**
@@ -69,11 +71,12 @@ export function environmentChoices(
         (!provider.requires.gitRemote || project.gitRemoteUrl != null),
     )
     .map((provider) => {
-      const availability = provider.machineAvailability[hostId] ?? null;
+      const availability = provider.machineAvailability[hostId];
       return {
         provider,
         disabledReason: availability?.status === "unavailable" ? availability.message : null,
         note: availability?.status === "setup-required" ? availability.message : null,
+        checking: availability === null,
       };
     });
 }

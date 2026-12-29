@@ -36,6 +36,7 @@ import {
   EXACT_TIME,
   FailureLine,
   Freshness,
+  FreshnessPlaceholder,
   LoadingRows,
   NeedsThread,
   Panel,
@@ -77,7 +78,7 @@ export function Threads({ props }: { props: Props }) {
 function ThreadsPanel({ threadId, ids }: { threadId: string; ids: readonly string[] | null }) {
   const rpc = useRpc<typeof rpcContract>();
   const [ref, visible] = useVisible<HTMLDivElement>();
-  const { query, refresh } = useProjectQuery<ThreadsResult>(
+  const { query, refresh, retry } = useProjectQuery<ThreadsResult>(
     `threads\0${threadId}\0${JSON.stringify(ids)}`,
     () => rpc.call("project_threads", { threadId, ids: ids === null ? null : [...ids] }),
     {
@@ -108,16 +109,16 @@ function ThreadsPanel({ threadId, ids }: { threadId: string; ids: readonly strin
               </span>
             ) : null}
             {waiting > 0 ? <span className={cn("tabular-nums", TONE_TEXT.warn)}>{waiting} need input</span> : null}
-            {view === null ? null : (
-              <Freshness at={view.fetchedAt} stored={false} refreshing={query.status === "ready" && query.refreshing} onRefresh={refresh} now={now} />
+            {query.status === "loading" ? <FreshnessPlaceholder settingUp={query.settingUp} /> : view === null ? null : (
+              <Freshness at={view.fetchedAt} stored={false} refreshing={query.refreshing} onRefresh={refresh} now={now} />
             )}
           </>
         }
       >
         {answer === null ? (
-          <LoadingRows label="Loading threads" />
+          <LoadingRows label="Loading threads" row="item" rows={ids === null ? undefined : ids.length >= COLLAPSE_FROM ? COLLAPSED_THREADS : Math.max(1, ids.length)} />
         ) : !answer.ok ? (
-          <FailureLine failure={answer} />
+          <FailureLine failure={answer} onRetry={retry} />
         ) : (
           <ThreadList view={answer} now={now} />
         )}
