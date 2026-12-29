@@ -251,14 +251,18 @@ function BrowserSession(props: {
   const compact = useMediaQuery("(max-width: 639px), (pointer: coarse)");
   return (
     <>
+      {/* Above the view, as the answers can stay in front of what is under it. */}
+      {unchecked ? (
+        <output className="block text-xs text-muted-foreground">
+          bb is reconnecting, so it is not known if the browser session is still open.
+        </output>
+      ) : null}
       {browser.backend === "local" ? (
         <BrowserPreview key={browser.sessionId} session={browser} ended={ended} compact={compact} />
       ) : null}
-      {ended || unchecked ? (
+      {ended ? (
         <output className="block text-xs text-muted-foreground">
-          {unchecked
-            ? "bb is reconnecting, so it is not known if the browser session is still open."
-            : `The browser session ended${own ? "." : "; ask the crew to reopen it."}`}
+          The browser session ended{own ? "." : "; ask the crew to reopen it."}
         </output>
       ) : null}
     </>

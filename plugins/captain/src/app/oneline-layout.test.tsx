@@ -3000,6 +3000,58 @@ test("the banner’s rows hold still when failed checks come in, and an open que
   }
 }, 30_000);
 
+test("the reason a browser session is not known shows as its question opens, over the live view", async () => {
+  const signIn = A.makeAsk({
+    askKind: "access",
+    text: "Sign in to Expo",
+    detail: "Sign in with the team account, then press Done.",
+    options: ["Done", "Can’t now"],
+    browser: {
+      sessionId: "0f8e1c2d-3b4a-4c5d-8e6f-7a8b9c0d1e2f",
+      threadId: "thr_crew",
+      hostId: "host_dev",
+      backend: "local",
+    },
+  });
+  const slot = A.renderCaptainSlot(
+    banner,
+    {},
+    {
+      ...sdk,
+      realtimeConnectionState: "reconnecting",
+      sdk: { plugins: { callRpc: () => new Promise(() => {}) } } as never,
+      rpc: F.rpcFor({ asks: [signIn, decision] }) as never,
+    },
+  );
+  const body = await capture(slot, async (s) => {
+    await open(signIn.key)(s);
+    await shows("bb is reconnecting");
+    fireEvent.click(await s.findByRole("button", { name: /^Show live view/u }));
+  });
+  const style = (await compileCss(body)) + CONTROLS_CSS + TOUCH_TYPE;
+  for (const size of [
+    [393, 852],
+    [1280, 900],
+  ] as const)
+    await inThread(body, style, size, async (page) => {
+      await scrollItem(page, "nearest");
+      const [reason, view, answers] = await page.evaluate(() =>
+        [
+          [...document.querySelectorAll("output")].find((el) =>
+            el.textContent.includes("reconnecting"),
+          )!,
+          document.querySelector("[data-captain-body]")!,
+          document.querySelector("[data-captain-answers]")!,
+        ].map((el) => {
+          const { top, bottom } = el.getBoundingClientRect();
+          return { top, bottom };
+        }),
+      );
+      expect(reason!.top, `${size}`).toBeGreaterThanOrEqual(view!.top);
+      expect(reason!.bottom, `${size}`).toBeLessThanOrEqual(answers!.top);
+    });
+}, 30_000);
+
 test.each([390, 1280])(
   "maintenance decision headings and controls stay on one line at %ipx",
   async (width) => {
