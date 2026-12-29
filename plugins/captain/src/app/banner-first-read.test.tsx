@@ -210,10 +210,11 @@ test("captain-12: a change's row has no button until it is known which, and none
 
   const held = A.renderCaptainBanner(banner, {
     asks: [A.makeShipAsk(summary), A.makeAsk({ id: "a2" })],
-    rpc: { shipReview: () => answerOf({ ...summary, checks: FAILED }) },
+    rpc: { shipReview: () => answerOf({ ...summary, checks: FAILED }), resolveAsk: () => ({}) },
   });
-  await U.findBtn(held.slot, "Review BBP-282");
-  U.noBtns(held.slot, "Ship BBP-282");
+  U.mouse(await U.findBtn(held.slot, "Ship BBP-282"));
+  await U.settle(20);
+  expect(held.of("resolveAsk")).toHaveLength(0);
 });
 
 /** Opens a row of the Overview, which remembers the one left open. */

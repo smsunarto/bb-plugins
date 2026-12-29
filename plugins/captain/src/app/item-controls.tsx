@@ -34,6 +34,7 @@ import {
   type QueueItem,
 } from "../contract/queue.ts";
 import {
+  cannotShip,
   HOLD_ANSWER,
   isShipApproval,
   isShipCaution,
@@ -149,11 +150,12 @@ export const hasBlocker = (item: QueueItem): boolean =>
   item.related?.some((note) => note.noteKind === "blocker") === true;
 
 /**
- * Whether one click may ship this. `hold` is why it needs a look first, null when it does not,
- * and undefined while its live review loads. A blocker on the same task always needs a look.
+ * How a ship question stands. `hold` is why it needs a look first, null when it does not, and
+ * undefined while its live review loads; a blocker on the same task always needs one. `over` is
+ * whether Ship can lead nowhere, whatever `hold` says.
  */
 export function useShipHold(captainId: string, item: QueueItem | undefined) {
-  const { review } = useShipAskReview(captainId, item);
+  const { review, ship } = useShipAskReview(captainId, item);
   const { data, error, refetch } = review;
   const pending = data?.summary?.checks.status === "pending";
   const visible = usePageVisible();
@@ -170,7 +172,8 @@ export function useShipHold(captainId: string, item: QueueItem | undefined) {
   if (item !== undefined && hasBlocker(item)) hold = { reason: "Blocker", failed: false };
   else if (data !== undefined) hold = shipHold(data);
   else if (error !== null) hold = { reason: "Couldn’t load", failed: false };
-  return { hold, preview: data?.summary ?? (item?.kind === "ask" ? item.ship : null) ?? null };
+  const preview = data?.summary ?? (item?.kind === "ask" ? item.ship : null) ?? null;
+  return { hold, preview, ship, over: data !== undefined && cannotShip(data) };
 }
 
 type RelatedNotesProps = {
@@ -761,11 +764,18 @@ function healthActions(item: Extract<QueueItem, { kind: "health" }>, ctx: Action
 }
 
 export function itemActions(item: QueueItem, ctx: ActionContext): Action[] {
-  // A link, browser session or secret form comes first and is the primary
-  // button; an item without one keeps exactly its old buttons.
+  // A link, browser session or secret form comes first. It is the one primary button where it is
+  // the step to take; beside a question it is something to read, and the answer is.
   const direct: Action[] = directActions(item, ctx);
   const leads = direct.length > 0;
-  if (item.kind === "ask") return [...direct, ...askActions(item, ctx, leads)];
+  if (item.kind === "ask") {
+    if (leads && (item.askKind === "access" || item.options.length === 0))
+      return [...direct, ...askActions(item, ctx, true)];
+    return [
+      ...direct.map((action) => ({ ...action, primary: false })),
+      ...askActions(item, ctx, false),
+    ];
+  }
   if (item.kind === "health") return healthActions(item, ctx);
   // A secret or sudo form's own jump replaces Open thread.
   if (item.kind === "note" || item.secret || item.sudo) return direct;

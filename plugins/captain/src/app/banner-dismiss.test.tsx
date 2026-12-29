@@ -199,7 +199,7 @@ describe("every item can be dismissed", () => {
   });
 });
 
-/** Each kind's closed row, and the word on its button. A crew's form and a problem keep theirs. */
+/** Each kind's closed row that its button opens, and the word on it. */
 const LABELS: [string, QueueItem, string][] = [
   ["a question", decision, "Answer"],
   ["an improvement", KINDS.improve, "Answer"],
@@ -215,13 +215,14 @@ const LABELS: [string, QueueItem, string][] = [
     }),
     "Resume",
   ],
-  ["a plan", KINDS.plan, "Review"],
-  // Nothing answers its review here, so why it is on hold is that it could not be read.
-  ["a change on hold", KINDS.ship, "Review"],
   ["a blocker", KINDS.blocker, "View"],
   ["a problem with nothing to press", { ...KINDS.health, action: null }, "View"],
 ];
+/** The rows whose button acts, and what it is named by. */
 const RUNS: [string, QueueItem, string][] = [
+  ["a plan", KINDS.plan, "Approve"],
+  // Nothing answers its review here: it could not be read, and the row says so.
+  ["a change on hold", KINDS.ship, "Ship"],
   ["a crew's approval", KINDS["blocked approval"], "Open"],
   ["a crew's secret", KINDS["blocked secret"], "Open"],
   ["a crew's password", KINDS["blocked sudo"], "Open"],
@@ -235,7 +236,7 @@ const buttonsOf = (item: QueueItem) => [
 const filled = (button: Element) => button.classList.contains("bg-(--foreground)");
 
 describe("every closed row ends in a labelled button, then Dismiss", () => {
-  /** The row, its own button and Dismiss, in that order, and no chevron or fill. */
+  /** The row, its own button and Dismiss, in that order, and no chevron. Of the three it alone is white. */
   async function closedRow(item: QueueItem, label: string) {
     const view = await render([item, TWIN]);
     await waitFor(() => expect(buttonsOf(item)[1]!.textContent).toBe(label));
@@ -244,7 +245,8 @@ describe("every closed row ends in a labelled button, then Dismiss", () => {
     expect([U.expanded(toggle!), U.expanded(button!)]).toEqual(["false", null]);
     expect(cross).toBe(U.dismissBtn(item.key));
     expect(U.row(item.key).querySelector('[data-icon^="Chevron"]')).toBeNull();
-    expect([button!.disabled, filled(button!)]).toEqual([false, false]);
+    expect(button!.disabled).toBe(false);
+    expect([toggle, button, cross].map((each) => filled(each!))).toEqual([false, true, false]);
     return { view, button: button! };
   }
 
@@ -266,7 +268,7 @@ describe("every closed row ends in a labelled button, then Dismiss", () => {
   test.each(RUNS)("%s, which acts from the row", async (_, item, label) => {
     const { button } = await closedRow(item, label);
     const title = U.row(item.key).querySelector("[data-captain-title]")!.textContent!;
-    expect(button.getAttribute("aria-label")).toContain(title);
+    expect(button.getAttribute("aria-label")).toContain(item.kind === "ask" ? item.task : title);
     expect(button.hasAttribute("data-captain-opens")).toBe(false);
   });
 
@@ -284,7 +286,7 @@ describe("every closed row ends in a labelled button, then Dismiss", () => {
     expect(view.inputsOf("dismiss")).toEqual([]);
   });
 
-  test("a change: no button while its review loads, then Ship, the one filled button", async () => {
+  test("a change: no button while its review loads, then Ship", async () => {
     const reply = A.deferred<unknown>();
     const view = await render([KINDS.ship, TWIN], { rpc: { shipReview: () => reply.promise } });
     const button = () => buttonsOf(KINDS.ship)[1]!;
@@ -292,8 +294,39 @@ describe("every closed row ends in a labelled button, then Dismiss", () => {
     expect(buttonsOf(KINDS.ship)).toHaveLength(2);
     await act(async () => reply.resolve(await passed["shipReview"]!()));
     await waitFor(() => expect(button().textContent).toBe("Ship"));
-    expect(filled(button())).toBe(true);
-    expect([...view.card.querySelectorAll("li button")].filter(filled)).toEqual([button()]);
+    expect([...view.card.querySelectorAll("li button")].filter(filled)).toEqual([
+      button(),
+      buttonsOf(TWIN)[1]!,
+    ]);
+  });
+
+  const link = { url: "https://example.com/spec", label: "Read the spec", bbBrowser: false };
+  test.each<[string, QueueItem, string]>([
+    ["a question", KINDS.decision, "Redis"],
+    ["an improvement", KINDS.improve, "Redis"],
+    ["a plan", KINDS.plan, "Approve"],
+    ["a change", KINDS.ship, "Ship"],
+    ["a question with a link", { ...(decision as AskItem), link }, "Redis"],
+    ["a plan with a link", { ...(KINDS.plan as AskItem), link }, "Approve"],
+    ["a change with a link", { ...(KINDS.ship as AskItem), link }, "Ship"],
+    ["a sign-in, whose link is the step to take", KINDS.access, "Sign in to Linear"],
+    [
+      "an improvement with only a link",
+      { ...(KINDS.improve as AskItem), options: [], link },
+      "Read the spec",
+    ],
+    ["a crew's secret", KINDS["blocked secret"], "Go to secret form"],
+    ["a crew's plan", KINDS["blocked plan"], "Review in thread"],
+  ])("opened, %s has one white button: %s", async (_, item, label) => {
+    const view = await render([item], { rpc: passed });
+    if (U.openKey() !== item.key) {
+      await waitFor(() => expect(buttonsOf(item)).toHaveLength(3));
+      openItem(item.key);
+    }
+    await waitFor(() => {
+      const white = [...view.card.querySelectorAll("button")].filter(filled);
+      expect(white.map((each) => each.textContent!.startsWith(label))).toEqual([true]);
+    });
   });
 });
 

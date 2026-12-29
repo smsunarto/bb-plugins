@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import { makeShipChecks, makeShipSummary } from "../../test/app-fixtures.ts";
-import { shipHold, type ShipReviewResult, type ShipSummary } from "./ship.ts";
+import { cannotShip, shipHold, type ShipReviewResult, type ShipSummary } from "./ship.ts";
 
 const OPEN_PR = makeShipSummary().pr!;
 const NO_CHECKS = makeShipChecks({ status: "none", passed: 0, items: [] });
@@ -58,4 +58,24 @@ test.each([
 ])("%i failed says so, in the color of a failure", (failed, reason) => {
   const checks = makeShipChecks({ status: "failed", failed });
   expect(shipHold(review({ checks }))).toEqual({ reason, failed: true });
+});
+
+test.each<[string, boolean, ShipReviewResult]>([
+  ["a change that passed", false, review()],
+  ["failed checks", false, review({ checks: makeShipChecks({ status: "failed", failed: 1 }) })],
+  ["no snapshot", false, review({}, { summary: null })],
+  ["a new commit with no snapshot", true, review({}, { summary: null, liveHead: "moved" })],
+  ["a closed pull request", true, review({ pr: { ...OPEN_PR, state: "closed" } })],
+  [
+    "a merged one nobody reviewed",
+    true,
+    review({ verdict: null, pr: { ...OPEN_PR, state: "merged" } }),
+  ],
+  [
+    "a direct ship, whatever a pull request says",
+    false,
+    review({ path: "direct", pr: { ...OPEN_PR, state: "closed" } }),
+  ],
+])("whether Ship can lead nowhere, for %s: %s", (_name, nowhere, input) => {
+  expect(cannotShip(input)).toBe(nowhere);
 });

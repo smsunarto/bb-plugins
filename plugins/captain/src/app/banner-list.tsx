@@ -1,7 +1,7 @@
 /**
  * The banner on a Captain's thread: what needs the user, what is running, and what is news, as
- * lists you answer on. One row opens at a time, in place. A change that passed everything ships
- * from its row; anything else opens first. On a phone a list shows two rows until the user asks for
+ * lists you answer on. One row opens at a time, in place. A plan is approved and a change shipped
+ * from its row; a question opens first. On a phone a list shows two rows until the user asks for
  * all of them.
  */
 import {
@@ -42,6 +42,7 @@ import {
   type prepareQueue,
   type QueueItem,
 } from "../contract/queue.ts";
+import { PLAN_APPROVE } from "../contract/ask-answer.ts";
 import { type CaptainTaskItem, isAtMerge } from "../contract/rpc.ts";
 import { SHIP_ANSWER, type ShipHold } from "../contract/ship.ts";
 import { useFormPollOwner, useSplitLayoutReader } from "./banner-actions.tsx";
@@ -70,6 +71,7 @@ import {
   useItemCommands,
   useShipHold,
   type BannerKind,
+  type ShipLive,
 } from "./item-controls.tsx";
 import { OpenItem, OpenMeta, useItemUi, type OpenItemProps } from "./open-item.tsx";
 import { OVERVIEW_TAB } from "./overview-default.ts";
@@ -908,7 +910,9 @@ function Row(props: RowProps) {
     toggled.current = true;
     props.onToggle();
   };
-  const shown = { ...props, onToggle, body };
+  // A refused answer brings its button back under the pointer.
+  const settled = useMeant(String(sent));
+  const shown = { ...props, onToggle, body, settled };
   const ref = useCallback(
     (each: HTMLLIElement | null) => {
       node.current = each;
@@ -940,9 +944,14 @@ function Row(props: RowProps) {
     </li>
   );
 }
-type ShownRow = RowProps & { body: string };
+type ShownRow = RowProps & {
+  body: string;
+  /** Whether a press is meant for the row as it is, rather than for what stood there before. */
+  settled: (press: Press) => boolean;
+};
 
-/** A row by what can be done from it: ship the change, take the one way forward, or just open it. */
+/** A row by what can be done from it: ship the change, approve the plan, take the one way forward,
+ * or just open it. */
 function ClosedRow(props: ShownRow) {
   const { item } = props;
   if (item.kind === "ask" && isShipAsk(item)) return <ShipRow {...props} item={item} />;
@@ -1047,8 +1056,10 @@ type RowAction = {
   /** What a screen reader hears; the label and the item, if not told. */
   name?: string;
   title?: string;
-  /** The one filled button: it ships. */
-  primary?: boolean;
+  /** It answers for the user, so Enter does not press it. */
+  answers?: boolean;
+  /** What the row says beside it: a press just after that changed was not meant for this. */
+  settles?: string | undefined;
   run?: (press: Press) => void;
 };
 
@@ -1078,13 +1089,13 @@ function OpeningRow(
     action?: RowAction | null;
   },
 ) {
-  const { item, body, onToggle, icon, fact, dim, onDismiss } = props;
+  const { item, body, onToggle, icon, fact, dim, onDismiss, settled } = props;
   const { action = { label: nextStep(item) } } = props;
   const label = action?.label ?? "";
   const [toggle, setToggle] = useState<HTMLButtonElement | null>(null);
   // A refresh can put another button in the place of one, as when a change no longer passes.
   const endRef = useFocusReturn(toggle);
-  const meant = useMeant(label);
+  const meant = useMeant(`${label} ${action?.settles}`);
   // An update has nothing to answer, so Dismiss is its one button.
   const asks = needsUser(item);
   const dismiss = (
@@ -1139,15 +1150,15 @@ function OpeningRow(
         ) : action === null ? null : (
           <BannerButton
             size="xs"
-            variant={action.primary ? "default" : "outline"}
-            className={cn(action.primary && BANNER_PRIMARY, END_BUTTON)}
+            variant="default"
+            className={cn(BANNER_PRIMARY, END_BUTTON)}
             title={action.title}
             aria-label={action.name ?? `${label} ${nameOf(item)}`}
             data-captain-opens={action.run === undefined ? "" : undefined}
-            onKeyDown={action.primary ? noEnter : undefined}
+            onKeyDown={action.answers ? noEnter : undefined}
             onClick={(press) => {
               if (action.run === undefined) onToggle();
-              else if (meant(press)) action.run(press);
+              else if (settled(press) && meant(press)) action.run(press);
             }}
           >
             {label}
@@ -1159,7 +1170,7 @@ function OpeningRow(
   );
 }
 
-/** Enter on a row just reached by keyboard must not ship or dismiss it; Space and a click do. */
+/** Enter on a row just reached by keyboard must not answer or dismiss it; Space and a click do. */
 const noEnter = (event: KeyboardEvent) => {
   if (event.key === "Enter") event.preventDefault();
 };
@@ -1173,8 +1184,9 @@ const ROW_BUTTON = cn(
 const END_BUTTON = cn(ROW_BUTTON, "w-full px-0 max-md:px-0");
 
 function ShipRow(props: ShownRow & { item: AskItem }) {
-  const { captainId, item, stop, onReady, onShip } = props;
-  const { hold: read, preview } = useShipHold(captainId, item);
+  const { captainId, item, stop, onReady, onShip, onHurry } = props;
+  const { hold: read, preview, ship, over } = useShipHold(captainId, item);
+  const answer = useRowActions(props, ship).find((each) => each.label === SHIP_ANSWER);
   const hold: ShipHold | null | undefined =
     stop === undefined ? read : (read ?? { reason: stop, failed: false });
   const ready = hold === null;
@@ -1198,11 +1210,18 @@ function ShipRow(props: ShownRow & { item: AskItem }) {
         )
       }
       action={
-        hold === undefined
+        ship.caution === "unread"
           ? null
-          : hold
+          : over || answer === undefined
             ? undefined
-            : { label: "Ship", primary: true, run: (press) => onShip(id, press) }
+            : {
+                label: SHIP_ANSWER,
+                title: answer.tooltip,
+                answers: true,
+                settles: hold?.reason,
+                // What the row does not speak against is read once more before it ships.
+                run: (press) => (read === null ? onShip(id, press) : onHurry(press, answer.run)),
+              }
       }
     />
   );
@@ -1222,14 +1241,19 @@ function blockedFact(item: BlockedItem): string {
   return known ? BLOCKED_FACT[known] : "Form";
 }
 
-/** A paused crew thread, or a Captain problem: its one way forward is on the row. */
-function ActionRow(props: ShownRow & { item: BlockedItem | HealthItem }) {
-  const { captainId, item, root, onNotice, onHurry } = props;
+/** What the opened item offers, for a row that offers one of them itself. */
+function useRowActions({ captainId, item, root, onNotice }: ShownRow, ship?: ShipLive) {
   const navigate = useBbNavigate();
   const sdk = useSdk();
   const layout = useSplitLayoutReader();
   const commands = useItemCommands(captainId, item.key, root, onNotice);
-  const actions = itemActions(item, { ...commands, navigate, sdk, layout, captainId, root });
+  return itemActions(item, { ...commands, navigate, sdk, layout, captainId, root, ship });
+}
+
+/** A paused crew thread, or a Captain problem: its one way forward is on the row. */
+function ActionRow(props: ShownRow & { item: BlockedItem | HealthItem }) {
+  const { item, onHurry } = props;
+  const actions = useRowActions(props);
   // A crew thread's form, rather than a browser it also holds open.
   const action = actions.find((each) => !each.direct) ?? actions[0];
   const label = item.kind === "health" && action?.label.startsWith("Retry") ? "Retry" : "Open";
@@ -1271,13 +1295,25 @@ function plainFact(item: QueueItem, now: number): string {
 }
 
 function PlainRow(props: ShownRow) {
-  const { item, now } = props;
+  const { item, now, onHurry } = props;
+  const actions = useRowActions(props);
+  const approve =
+    bannerKind(item) === "plan" ? actions.find((each) => each.label === PLAN_APPROVE) : undefined;
   return (
     <OpeningRow
       {...props}
       icon={glyph(item)}
       fact={<RowFact item={item}>{plainFact(item, now)}</RowFact>}
       dim={isNote(item) && item.seenAt !== null}
+      action={
+        approve && {
+          label: approve.label,
+          title: approve.tooltip,
+          answers: true,
+          settles: String(hasBlocker(item)),
+          run: (press) => onHurry(press, approve.run),
+        }
+      }
     />
   );
 }
