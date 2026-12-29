@@ -774,6 +774,8 @@ export async function spawnCrew(
     known: ReadonlySet<string>;
     /** Start even while bb may still create an earlier thread for this task and role. */
     again?: boolean;
+    /** The user's answer that lets a final round move to another repo. */
+    afterAsk?: string;
     /** Failed thread id this spawn restarts, when launched by rate-limit fallback. */
     restarts?: string;
     /** Optional memoized host/project reader shared with rung checks. */
@@ -827,7 +829,7 @@ export async function spawnCrew(
             environment.type === "host" ? (environment.hostId ?? null) : null,
             start.restarts,
             bbProjectId,
-            start.again,
+            { again: start.again, afterAsk: start.afterAsk },
           )
         : null;
     signal?.throwIfAborted();

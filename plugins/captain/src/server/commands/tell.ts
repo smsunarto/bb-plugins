@@ -9,7 +9,7 @@ import {
   textOption,
   type CommandDeps,
 } from "./deps.ts";
-import { advanceRound, roundSeed, scopeReads } from "../rounds.ts";
+import { advanceRound, roundSeed, saveRound, scopeReads } from "../rounds.ts";
 import { cliCommand } from "@get-bb/plugin-sdk";
 import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -427,7 +427,7 @@ async function tellMember(
       detail: `${taskKey}  ${label}  ${(error as Error).message}`,
     };
   }
-  if (review?.next) deps.store.saveRound(review.next, deps.now());
+  if (review?.next) saveRound(deps, review.next, deps.now());
   const { owed, pending } = contract;
   if (pending) deps.store.setContractSent(member.thread.id);
   // A rule broadcast owes no report; any other tell does, from now.

@@ -9,7 +9,9 @@ import {
   newCaptain,
 } from "../../test/test-host.ts";
 import { checks } from "../../test/review-round.ts";
-import { sameRepo } from "./ship-data.ts";
+import { asksTag } from "../contract/rpc.ts";
+import { saveRound } from "./rounds.ts";
+import { readRepoLines, sameRepo } from "./ship-data.ts";
 
 /** Argus: one bb project whose main folder is the monorepo and which also holds the engine. */
 const ARGUS = "proj_argus";
@@ -118,28 +120,10 @@ async function setup(policy = BOTH, spawnDeadlineMs?: number) {
     return { id, token: s.store.latestReviewReport(captainId, issue, id)!.token! };
   };
   const round = (issue: string) => s.store.reviewRound(captainId, issue);
-  const pass = (key: string, head: string, token: string) => [
-    "verdict",
-    key,
-    "review",
-    "passed",
-    "--head",
-    head,
-    "--report",
-    token,
-    "--ship",
-  ];
-  const skip = (key: string, head: string) => [
-    "verdict",
-    key,
-    "review",
-    "skipped",
-    "--reason",
-    "docs",
-    "--ship",
-    "--head",
-    head,
-  ];
+  const pass = (key: string, head: string, token: string) =>
+    `verdict ${key} review passed --head ${head} --report ${token} --ship`;
+  const skip = (key: string, head: string, ship = " --ship") =>
+    `verdict ${key} review skipped --reason docs --head ${head}${ship}`;
   return {
     ...s,
     mono,
@@ -273,58 +257,46 @@ test("a branch and commit in one listed repo do not choose it: the brief must na
 const NAMES_ANOTHER = [
   ["a repo the file does not list", "Repo: Argus-Labs/other", "names Argus-Labs/other, which"],
   ["two repos", BOTH, "brief names 2 repos"],
-] as const;
-const UNREADABLE = [
-  ["backticks", `Repo: \`${ENGINE}\``],
-  ["a list mark", `- Repo: ${ENGINE}`],
-  ["bold", `**Repo:** ${ENGINE}`],
-  ["a URL", `Repo: https://github.com/${ENGINE}`],
-  ["text after it", `Repo: ${ENGINE} (its cli folder)`],
+  ["two repos, one after an open comment", BOTH.replace("\n", "\nA `<!--`\n"), "names 2 repos"],
 ] as const;
 
-test.each([
-  ...NAMES_ANOTHER,
-  ...UNREADABLE.map(([name, line]) => [name, line, `cannot read "${line}"`] as const),
-])("with several repos listed, a brief's Repo: line with %s is refused", async (_, line, text) => {
+test.each(NAMES_ANOTHER)("a brief that names %s is refused", async (_, line, text) => {
   await (await strayWork(`${PLAIN}\n${line}`)).refused(text, WRITE);
+  const one = await strayWork(`${PLAIN}\n> Fix \`<!--\`\n\n${line}`, `Repo: ${MONO}`);
+  await one.refused(text, `write "Repo: ${MONO}" in WORLD-1's brief`);
 });
 
 test.each([
-  ...NAMES_ANOTHER,
-  ...UNREADABLE.map(([name, line]) => [name, line, `names ${ENGINE}, which`] as const),
-  ["a .git URL", `Repo: https://github.com/${ENGINE}.git`, `names ${ENGINE}, which`] as const,
-  ["a sentence", `Repo: ${ENGINE}. Target branch: main.`, `names ${ENGINE}, which`] as const,
-])("with one repo listed, a brief naming another with %s is refused", async (_, line, text) => {
-  const s = await strayWork(`${PLAIN}\n${line}`, `Repo: ${MONO}`);
-  await s.refused(text, `write "Repo: ${MONO}" in WORLD-1's brief`);
+  `Repo: \`${ENGINE}\``,
+  `- Repo: ${ENGINE}`,
+  `**Repo:** ${ENGINE}`,
+  `Repo: https://github.com/${ENGINE}`,
+  `Repo: ${ENGINE} (its cli folder)`,
+  `> Repo: ${ENGINE}`,
+  `    Repo: ${ENGINE}`,
+  `\`\`\`\nRepo: ${ENGINE}\n\`\`\``,
+])("a brief's line that is not exactly Repo: owner/name names no repo: %s", async (line) => {
+  await (await strayWork(`${PLAIN}\n\n${line}`)).refused("brief names none", WRITE);
+  const one = await strayWork(`${PLAIN}\n\n${line}`, `Repo: ${MONO}`);
+  await one.dispatch("WORLD-1", "Review");
+  expect(one.round(one.world.id)).toMatchObject({ repo: MONO, currentSha: MONO_HEAD });
 });
 
-test.each([
-  "",
-  `- Repo: \`${MONO}\` (its cli folder)`,
-  `Repo: https://github.com/${MONO.toLowerCase()}/tree/main`,
-  "Repo: monorepo. Target branch: main.",
-  "Repo: packages/cli/src of the monorepo",
-])("with one repo listed, a Repo: line that names no other works as before: %s", async (line) => {
-  const s = await strayWork(`${PLAIN}\n${line}`, `Repo: ${MONO}`);
-  await s.dispatch("WORLD-1", "Review");
-  expect(s.round(s.world.id)).toMatchObject({ repo: MONO, currentSha: MONO_HEAD });
+test("spaces around a Repo: line do not matter, up to three in front", () => {
+  expect(readRepoLines(`   Repo: ${ENGINE}  \r\n`)).toEqual({ repos: [ENGINE], unreadable: [] });
 });
 
-test.each([
-  ["fenced code", `\`\`\`\nRepo: ${MONO}\n\`\`\``],
-  ["indented code", `Example:\n\n    Repo: ${MONO}`],
-  ["a pre block", `<pre>\nRepo: ${MONO}\n</pre>`],
-  ["an HTML comment", `<!--\nRepo: ${MONO}\n-->`],
-  ["a quote", `> Repo: ${MONO}`],
-])("a Repo: line in %s of a brief names no repo", async (_, block) => {
-  await (await strayWork(`${PLAIN}\n\n${block}`)).refused("brief names none");
+test("a long line of marks is read at once", () => {
+  const start = performance.now();
+  readRepoLines(`${"#".repeat(30)} heading\nRepo: ${"a.".repeat(20000)}`);
+  expect(performance.now() - start).toBeLessThan(500);
 });
 
-test.each([`- Repo: ${ENGINE}`, `Repo: \`${ENGINE}\``, `Repo: https://github.com/${ENGINE}`])(
-  "a project's file with a line it cannot read, %s, does not count as one repo",
+test.each([`Repo: \`${ENGINE}\``, `Repo: https://github.com/${ENGINE}`])(
+  "a project's file with a Repo: line it cannot read is refused, also when it is the only one: %s",
   async (line) => {
-    await (await strayWork(PLAIN, `Repo: ${MONO}\n${line}`)).refused(`cannot read "${line}"`);
+    for (const file of [`Repo: ${MONO}\n${line}`, line])
+      await (await strayWork(PLAIN, file)).refused(`cannot read "${line}"`);
   },
 );
 
@@ -411,7 +383,7 @@ test("a brief that names another repo needs a new round, which starts from nothi
     acceptedDecisions: [],
     checkEvidence: [],
     sourceReportToken: null,
-    rescopeReason: null,
+    rescopeReason: `moved from ${MONO}`,
   });
   expect(moved.reviewerThreadId).not.toBe(first.id);
   // The question on the old repo grants nothing any more, and the old report passes nothing.
@@ -441,6 +413,60 @@ test("a first round on another repo closes the open ship question, and its Capta
   expect(s.question()).toMatchObject({ answer: "Superseded", answeredBy: "captain" });
   await s.passes();
   expect(s.question().answerDeliveredAt).not.toBeNull();
+});
+
+test("a verdict without --ship closes the question on another repo, and keeps one on its own", async () => {
+  const s = await movedBrief();
+  const skip = s.skip("WORLD-1", MONO_HEAD, "");
+  s.world.description = `${PLAIN}\nRepo: ${MONO}`;
+  await s.ok(skip);
+  expect(s.question()).toMatchObject({ answer: null });
+  s.world.description = PLAIN;
+  expect((await s.fail(skip)).stderr).toContain(WRITE);
+  s.world.description = `${PLAIN}\nRepo: ${ENGINE}`;
+  s.pushed[ENGINE]!["work"] = MONO_HEAD;
+  await s.ok(skip);
+  expect(s.question()).toMatchObject({ answer: "Superseded" });
+});
+
+test("a question stored without its repo counts only in a project with one repo", async () => {
+  const s = await movedBrief();
+  s.pushed[ENGINE]!["work"] = MONO_HEAD;
+  const forget = () =>
+    s.host.database().exec("UPDATE asks SET ship_data=NULL WHERE answer IS NULL");
+  const open = () => s.store.asksOf(s.captainId).filter((ask) => ask.answer === null);
+  forget();
+  const { id } = s.question();
+  s.write(FILE, `Repo: ${ENGINE}`);
+  await s.ok(s.skip("WORLD-1", MONO_HEAD));
+  expect(open()).toMatchObject([{ id }]);
+  s.write(FILE, BOTH);
+  await s.ok(s.skip("WORLD-1", MONO_HEAD));
+  expect(s.question()).toMatchObject({ id, answer: "Superseded" });
+  expect(open()).toHaveLength(1);
+  // The round closes one as well.
+  forget();
+  await s.dispatch("WORLD-1", "Review");
+  expect(open()).toEqual([]);
+});
+
+test("a saved round and the questions it closes are one change, and the banner is refreshed", async () => {
+  const s = await movedBrief();
+  const evict = vi.spyOn(s.host.server.ship, "evict");
+  const seen = s.invalidations().length;
+  await s.dispatch("WORLD-1", "Review");
+  expect(evict).toHaveBeenCalledWith(s.question().id);
+  expect(s.invalidations().slice(seen)).toContain(asksTag(s.captainId));
+  // A round that cannot be saved closes nothing.
+  const round = s.round(s.world.id)!;
+  s.host.database().exec("UPDATE asks SET answer=NULL, answered_by=NULL, answered_at=NULL");
+  const deps = { ...s.host.server, bb: s.host.bb, now: s.host.now, wakeCheck: vi.fn() };
+  expect(() => saveRound(deps, { ...round, version: round.version - 1 }, 1)).toThrow(/UNIQUE/u);
+  expect(s.question()).toMatchObject({ answer: null });
+  expect(deps.wakeCheck).not.toHaveBeenCalled();
+  saveRound(deps, round, 1);
+  expect(s.question()).toMatchObject({ answer: "Superseded" });
+  expect(deps.wakeCheck).toHaveBeenCalled();
 });
 
 test("another Captain's round on another repo closes the open ship question too", async () => {
@@ -494,7 +520,7 @@ test("a final round moves to another repo only with the user's Fix & check, once
   s.pushed[ENGINE]!["work"] = ENGINE_HEAD;
   await s.dispatch("WORLD-1", "Review");
   const makeFinal = (head: string) =>
-    s.ok(["round", "update", "WORLD-1", "--head", head, "--data", '{"finalRound":true}']);
+    s.ok(`round update WORLD-1 --head ${head} --data {"finalRound":true}`);
   await makeFinal(MONO_HEAD);
   const old = s.round(s.world.id)!;
   s.world.description = `${PLAIN}\nRepo: ${ENGINE}`;
@@ -509,17 +535,33 @@ test("a final round moves to another repo only with the user's Fix & check, once
   );
   const ask = /bb captain (ask .+?);/u.exec(refused.stdout)![1]!;
   await s.ok(ask.match(/"[^"]*"|\S+/gu)!.map((word) => word.replaceAll('"', "")));
-  await s.fail(move);
-  expect(s.round(s.world.id)).toEqual(old);
   const { id } = s.store.asksOf(s.captainId)[0]!;
+  const approved = `${move} --after-ask ${id}`;
+  expect((await s.fail(approved)).stdout).toContain("invalid final round approval");
   s.host.setNow(old.updatedAt + 1000);
   s.store.answerAsk(id, "Fix & check", "user", old.updatedAt + 500);
-  await s.ok(move);
-  expect(s.round(s.world.id)).toMatchObject({ round: 2, repo: ENGINE, finalRound: false });
-  // Back again, that answer is used up.
+  // The answer counts only when it is named.
+  expect((await s.fail(move)).stdout).toContain("--after-ask <id>");
+  expect(s.round(s.world.id)).toEqual(old);
+  // It is used up before the thread starts, so a failed start needs no second answer.
+  s.host.spawn.beforeCreate = () => {
+    s.host.spawn.beforeCreate = undefined;
+    throw Object.assign(new Error("no such model"), { status: 422 });
+  };
+  const failed = await s.fail(approved);
+  expect(s.round(s.world.id)).toMatchObject({
+    round: 2,
+    repo: ENGINE,
+    finalRound: false,
+    reviewerThreadId: "",
+    rescopeReason: `After ${id}: moved from ${MONO}`,
+  });
+  expect((await s.fail(approved)).stdout).toContain("--after-ask requires a final round");
+  await s.runFix(failed);
+  expect(s.round(s.world.id)!.reviewerThreadId).not.toBe("");
   await makeFinal(ENGINE_HEAD);
   s.world.description = `${PLAIN}\nRepo: ${MONO}`;
-  expect((await s.fail(move)).stdout).toContain(`its final review round is on ${ENGINE}`);
+  expect((await s.fail(approved)).stdout).toContain("invalid final round approval");
 });
 
 test("a final round on the same repo still needs the user", async () => {
@@ -527,15 +569,7 @@ test("a final round on the same repo still needs the user", async () => {
   await s.implement("WORLD-1", "work");
   s.pushed[ENGINE]!["work"] = ENGINE_HEAD;
   await s.dispatch("WORLD-1", "Review");
-  await s.ok([
-    "round",
-    "update",
-    "WORLD-1",
-    "--head",
-    ENGINE_HEAD,
-    "--data",
-    '{"finalRound":true}',
-  ]);
+  await s.ok(`round update WORLD-1 --head ${ENGINE_HEAD} --data {"finalRound":true}`);
   expect((await s.fail("dispatch WORLD-1 --role Review --again")).stdout).toContain(
     "final round cannot advance",
   );
@@ -619,8 +653,21 @@ test("a task of a deleted project is refused with the command that starts it", a
   s.write(FILE, `Repo: ${MONO}`);
   s.host.updateThread(s.store.threadsOnIssue(s.world.id)[0]!.threadId, { archivedAt: 1 });
   expect((await s.fail("dispatch WORLD-1 --role Implement")).stdout).toContain(
-    `write "Repo: ${ENGINE}" in the Drive file of the bb project that holds the repo now (bb captain repo list shows both), then dispatch again with --repo and that project's ID`,
+    `dispatch again with --repo and the ID of the live bb project that holds the repo now, whose Drive file needs the line "Repo: ${ENGINE}"`,
   );
+});
+
+test("only a branch name is taken as one, and other values are printed quoted", async () => {
+  const s = await setup();
+  s.deleteProject();
+  const dispatch = ["dispatch", "WORLD-1", "--role", "Implement"];
+  for (const flag of ["--base-branch", "--baseline"]) {
+    const { stdout, stderr } = await s.fail([...dispatch, flag, "feat;$(id)"]);
+    expect(stdout + stderr).toContain(`${flag} is not a branch name`);
+    expect(stdout + stderr).not.toContain("$(id)");
+  }
+  const { stdout } = await s.fail([...dispatch, "--neutral-attachment", "a;$(id)"]);
+  expect(stdout).toContain("--neutral-attachment 'a;$(id)'");
 });
 
 test("the command for a standalone Review of a deleted project keeps its branch and baseline", async () => {

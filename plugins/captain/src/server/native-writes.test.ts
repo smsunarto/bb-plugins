@@ -41,7 +41,7 @@ const expectShipFields = (text: string) =>
   expect([
     parseBriefRemoteLine(text),
     parseBriefTargetBranch(text),
-    readRepoLines(text, "brief").repos,
+    readRepoLines(text).repos,
   ]).toEqual(["yes", "main", ["good/repo"]]);
 
 test("offline submission persists the UUID, rerun checks absence and later distinct creates work", async () => {
@@ -280,7 +280,13 @@ test("mixed fences, long fences and trailing text cannot inject ship fields", ()
   );
   const info = { nameWithOwner: "good/repo", defaultBranch: "main", isFork: false, parent: null };
   const path: Extract<ShipClassification, { path: "direct" }> = Object.assign(
-    { ok: true as const, path: "direct" as const, repo: "good/repo", targetBranch: "main" },
+    {
+      ok: true as const,
+      path: "direct" as const,
+      repo: "good/repo",
+      targetBranch: "main",
+      several: false,
+    },
     { crewBranch: "feature", reviewThreadIds: new Set<string>(), pr: null },
   );
   const policy = "Repo: good/repo\nRemote: direct ship\nTarget branch: main";

@@ -1,4 +1,3 @@
-import { SUPERSEDED_ANSWER } from "../../contract/ship.ts";
 import { ensureColumns, type Database } from "./migrations.ts";
 import { sqlOps } from "./references.ts";
 
@@ -77,7 +76,6 @@ export function roundsTables(db: Database) {
     roundHistory,
     reviewRound: (captainId: string, taskId: string, repo?: string): Round | null =>
       roundHistory(captainId, taskId, repo, 1)[0] ?? null,
-    /** Saves a round, and closes every Captain's open ship question on the task in another repo. */
     saveRound(r: Round, now: number): Round {
       const next = { ...r, version: r.version + 1, updatedAt: now };
       // Append only. The unique version rejects concurrent edits based on the same snapshot.
@@ -116,13 +114,6 @@ export function roundsTables(db: Database) {
           now,
         ],
       );
-      // Left undelivered, so the background check tells each Captain.
-      if (!r.repo.startsWith("local:"))
-        run(
-          `UPDATE asks SET answer=?,answered_by='captain',answered_at=? WHERE kind='ship' AND answer IS NULL AND linear_issue_id=?
- AND LOWER(CASE WHEN json_valid(ship_data) THEN json_extract(ship_data,'$.repo') END)<>LOWER(?)`,
-          [SUPERSEDED_ANSWER, now, r.taskId, r.targetRepo],
-        );
       return next;
     },
   };

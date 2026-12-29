@@ -549,14 +549,10 @@ export async function resolveTask(
   const task = await read.catch((error: unknown) => {
     // Read after the failure: the lookup itself may have learned a renamed team's key.
     const isBound = captain.repos.some((repo) => repo.linearTeamKey === team);
-    const blocker =
-      error instanceof TasksError && problem(error) === "unbound" && !isBound
-        ? unboundTeam(deps.store, captain, team)
-        : null;
-    if (blocker) return blocker;
-    throw error;
+    const unbound = error instanceof TasksError && problem(error) === "unbound" && !isBound;
+    const blocker = unbound && unboundTeam(deps.store, captain, team);
+    throw blocker ? new Refusal([blocker]) : error;
   });
-  if (task !== null && "fix" in task) return { blocker: task };
   if (issue !== undefined && (!task || task.id !== issue || (key && task.key !== key)))
     return fail("key and --issue do not match", "use the current identifier");
   if (task === null)

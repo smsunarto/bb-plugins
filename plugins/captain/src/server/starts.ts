@@ -11,7 +11,7 @@ import {
 import { errorMessage, httpStatus, withDeadline } from "./deadline.ts";
 import { rungPresetName } from "./ladder.ts";
 import { ROLE_SPECS, type Role } from "./roles.ts";
-import { attachReviewer } from "./rounds.ts";
+import { attachReviewer, type SaveDeps } from "./rounds.ts";
 import { servedCrewContract } from "./served.ts";
 import { NOTICE } from "./store.ts";
 import { START_EXPIRY_MS, type CrewStart } from "./store/starts.ts";
@@ -28,10 +28,7 @@ import type { TasksTask } from "./tasks-client.ts";
 const SPAWN_THREAD_DEADLINE_MS = 30_000;
 const WAKE_DEADLINE_MS = 10_000;
 
-type StartDeps = Pick<
-  CommandDeps,
-  "bb" | "store" | "issues" | "files" | "now" | "taskGuard" | "wakeCheck" | "spawnDeadlineMs"
->;
+type StartDeps = SaveDeps & Pick<CommandDeps, "issues" | "files" | "taskGuard" | "spawnDeadlineMs">;
 type Spawned = Pick<ListedThread, "id" | "projectId" | "createdAt">;
 type Listing = () => Promise<ListedThread[]>;
 

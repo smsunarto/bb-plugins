@@ -31,7 +31,7 @@ import type { Captain } from "./registry.ts";
 import { isShipVerdict, SHIP_READY_REVIEWS, type ShipVerdict } from "./roles.ts";
 import { actionFields, mergeAction, sameAction } from "./store/action.ts";
 import { NOTICE, visibleMessageSeq, type Answerer, type Ask, type AskKind } from "./store.ts";
-import { parseStoredShipSummary, sameRepo } from "./ship-data.ts";
+import { parseStoredShipSummary, sameRepo, type ShipRepo } from "./ship-data.ts";
 import { tasksFor, TasksError, type Evidence, type TasksTask } from "./tasks-client.ts";
 import { clip, displayWidth } from "./width.ts";
 
@@ -93,8 +93,8 @@ export type AskDraft = {
   verdict?: ShipVerdict | null;
   shipPath?: ShipPath | null;
   shipData?: string | null;
-  /** The repo a ship ask is on: an ask on another repo is not this one. */
-  shipRepo?: string | null;
+  /** Where a ship ask ships to: an ask on another repo is not this one. */
+  target?: ShipRepo | null;
   text: string;
   detail: string | Refusal;
   /** Bare labels, as `splitOptions` reads them. */
@@ -336,11 +336,11 @@ export function supersedeShipAsks(
   deps: CommandDeps,
   captain: Captain,
   task: TasksTask,
-  verdict: { value: string; head: string | null; repo: string | null },
+  verdict: { value: string; head: string | null; target: ShipRepo | null },
 ): Promise<string[]> {
   const head = verdict.head?.toLowerCase() ?? null;
   const keepVerdict = isShipVerdict(verdict.value) && head !== null ? verdict.value : null;
-  const { repo } = verdict;
+  const { target } = verdict;
   return supersedeMatchingShipAsks(
     deps,
     captain,
@@ -350,13 +350,15 @@ export function supersedeShipAsks(
       keepVerdict !== null &&
       ask.head === head &&
       ask.verdict === keepVerdict &&
-      (repo === null || isAskOnRepo(ask, repo)),
+      isAskOn(target)(ask),
   );
 }
 
-/** Whether a ship ask is on this repo; one stored without its repo counts as on it. */
-const isAskOnRepo = (ask: Ask, repo: string) =>
-  sameRepo(parseStoredShipSummary(ask.shipData, ask.head)?.repo ?? repo, repo);
+/** Whether a ship ask is on `target`. One stored without its repo is, unless there are several. */
+export const isAskOn = (target: ShipRepo | null | undefined) => (ask: Ask) => {
+  const own = parseStoredShipSummary(ask.shipData, ask.head)?.repo;
+  return !target || (own ? sameRepo(own, target.repo) : !target.several);
+};
 
 /** Supersede every open ship ask on a task closed as `status`: there is nothing left to ship. */
 export const supersedeShipAsksOnClose = (
@@ -408,7 +410,7 @@ function findOpenAsk(
   text: string,
 ) {
   return draft.kind === "ship" && ref !== null && draft.head != null && draft.verdict != null
-    ? store.findShipAskForHead(captainId, ref, draft.head, draft.verdict, draft.shipRepo)
+    ? store.findShipAskForHead(captainId, ref, draft.head, draft.verdict, isAskOn(draft.target))
     : store.findOpenAsk(captainId, draft.kind, ref, text);
 }
 
@@ -613,7 +615,7 @@ function askedComment(ask: Ask, options: readonly string[]): string {
 }
 
 /** The reads an ask refreshes when it opens or is answered. */
-function askTags(captainId: string, ask: Ask): string[] {
+export function askTags(captainId: string, ask: Ask): string[] {
   const tags = [asksTag(captainId)];
   // A ship ask carries the link the banner's waiting-on-ship row opens, so its
   // active tasks read refreshes too: the verdict refreshed it before the ask existed.

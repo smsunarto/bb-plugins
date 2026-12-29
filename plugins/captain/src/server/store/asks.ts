@@ -246,13 +246,12 @@ export function asksTables(db: Database) {
       taskKey: string,
       head: string,
       verdict: ShipVerdict,
-      /** Leaves out a question on another repo. One stored without its repo still matches. */
-      repo: string | null = null,
+      matches: (ask: Ask) => boolean = () => true,
     ): Ask | null =>
-      oneAsk(
-        `${from} AND captain_id = ? AND kind = 'ship' AND linear_issue_id = ? AND head = ? AND verdict = ? AND (? IS NULL OR lower(COALESCE(CASE WHEN json_valid(ship_data) THEN json_extract(ship_data, '$.repo') END, ?)) = lower(?)) AND (answer IS NULL OR TRIM(answer, ${ANSWER_TRIM_SQL}) IN ('Ship', 'Merge')) ORDER BY CASE WHEN answer IS NULL THEN 0 ELSE 1 END, rowid LIMIT 1`,
-        [captainId, taskKey, head, verdict, repo, repo, repo],
-      ),
+      listAsks(
+        `${from} AND captain_id = ? AND kind = 'ship' AND linear_issue_id = ? AND head = ? AND verdict = ? AND (answer IS NULL OR TRIM(answer, ${ANSWER_TRIM_SQL}) IN ('Ship', 'Merge')) ORDER BY CASE WHEN answer IS NULL THEN 0 ELSE 1 END, rowid`,
+        [captainId, taskKey, head, verdict],
+      ).find(matches) ?? null,
     shipSnapshotsAt(
       captainId: string,
       heads: ReadonlyMap<string, string>,
