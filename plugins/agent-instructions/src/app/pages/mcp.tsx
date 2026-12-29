@@ -281,7 +281,7 @@ function Server({
   const signOut = useRpcMutation("mcpSignOut", { onSettled: () => refreshMcp(client) });
   const remove = useRemoveCopies();
   const signIn = useSignIn(server.id);
-  useFreshHealth(server.id, health?.state);
+  useFreshHealth(server, health?.state);
   const command = server.command !== undefined;
   const target = server.command ?? server.address ?? "";
   const project = sources.isPending

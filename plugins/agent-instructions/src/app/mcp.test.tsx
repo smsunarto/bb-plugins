@@ -271,6 +271,14 @@ test("an approval taken back shows, whatever the last check of the command found
   state.servers = [COMMAND];
   await slot.emitRealtime("mcpChanged", null);
   await slot.findByText("Answers");
+  slot.unmount();
+
+  // Taken back in bb's settings, which tell this plugin nothing. The page asks as it opens again.
+  const back = await open("mcp/con_blender", {
+    servers: [{ ...COMMAND, needsApproval: true }],
+    health: { state: "ok", message: null },
+  });
+  await back.slot.findByText("Needs approval");
 });
 
 test("Needs attention names a command that waits for approval", async () => {

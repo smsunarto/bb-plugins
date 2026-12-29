@@ -207,12 +207,17 @@ export function useFreshScan(): void {
 }
 
 /**
- * Checks a server again as its page opens, when the last answer was one a person settles elsewhere,
- * such as in bb's MCP settings.
+ * Asks again as a server's page opens for what a person changes elsewhere, such as in bb's MCP
+ * settings: a command's approval, and a check that was waiting for one or for a sign-in.
  */
-export function useFreshHealth(connection: string, state: McpHealth["state"] | undefined): void {
+export function useFreshHealth(server: McpServer, state: McpHealth["state"] | undefined): void {
   const client = useQueryClient();
+  const connection = server.id;
+  const runsCommand = server.command !== undefined;
   const waits = state === "sign-in" || state === "approval";
+  useEffect(() => {
+    if (runsCommand) void client.invalidateQueries({ queryKey: queryKey("mcpServers") });
+  }, [client, runsCommand]);
   useEffect(() => {
     if (!waits) return;
     const check = async () => {
