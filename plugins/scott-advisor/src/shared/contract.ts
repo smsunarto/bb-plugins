@@ -26,7 +26,12 @@ export const outcomeSchema = z.discriminatedUnion("state", [
     finishedAt: z.number(),
     summary: z.string().nullable(),
   }),
-  z.strictObject({ state: z.literal("failed"), finishedAt: z.number(), reason: z.string() }),
+  z.strictObject({
+    state: z.literal("failed"),
+    finishedAt: z.number(),
+    reason: z.string(),
+    retryAt: z.number().optional(),
+  }),
 ]);
 export type Outcome = z.infer<typeof outcomeSchema>;
 

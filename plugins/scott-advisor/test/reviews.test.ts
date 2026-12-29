@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, onTestFinished, test, vi } from "vitest";
 import { start } from "./fake-bb.ts";
 
 /** Lets work the plugin does not wait for, such as a summary, finish. */
@@ -357,17 +357,24 @@ test("a thread that never consulted an advisor has none", async () => {
   expect(await bb.view(bb.add().id)).toBeNull();
 });
 
-test("a summary that arrives late does not replace a newer outcome", async () => {
-  const { promise: route, resolve: answer } = Promise.withResolvers<unknown>();
-  const bb = await start({ plugins: { callRpc: () => route } });
-  const caller = bb.add();
-  await bb.consult(caller.id);
-  const [advisor] = bb.advisorsOf(caller.id);
-  await bb.finish(advisor!.id, { text: "First advice." });
-  expect((await bb.view(caller.id))?.status).toMatchObject({ state: "advised", summary: null });
-  vi.spyOn(Date, "now").mockReturnValueOnce(Date.now() + 1000);
-  await bb.finish(advisor!.id, { text: "Approved" });
-  answer({ kind: "unavailable" });
-  await settled();
-  expect((await bb.view(caller.id))?.status).toMatchObject({ state: "approved" });
-});
+test.each([
+  ["Approved", "approved"],
+  ["⚠ Individual quota reached. Resets in 1m.", "failed"],
+] as const)(
+  "a summary that arrives late does not replace a newer %s outcome",
+  async (text, state) => {
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now());
+    onTestFinished(() => clock.mockRestore());
+    const { promise: route, resolve: answer } = Promise.withResolvers<unknown>();
+    const bb = await start({ plugins: { callRpc: () => route } });
+    const caller = bb.add();
+    await bb.consult(caller.id);
+    const [advisor] = bb.advisorsOf(caller.id);
+    await bb.finish(advisor!.id, { text: "First advice." });
+    expect((await bb.view(caller.id))?.status).toMatchObject({ state: "advised", summary: null });
+    await bb.finish(advisor!.id, { text });
+    answer({ kind: "unavailable" });
+    await settled();
+    expect((await bb.view(caller.id))?.status).toMatchObject({ state });
+  },
+);

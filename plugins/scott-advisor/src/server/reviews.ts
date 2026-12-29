@@ -1,7 +1,6 @@
 /**
  * Advisor threads. A thread has one advisor: its newest hidden child of this plugin, found through
- * bb rather than kept in a table here. Only how the advisor's last turn ended is stored, on the
- * advisor itself.
+ * bb rather than kept in a table here. The advisor stores its last requested model and outcome.
  */
 import type { BbPluginApi, PluginThreadEventPayloads } from "@get-bb/plugin-sdk";
 import type { InstructionFiles } from "@bb-plugins/instructions";
@@ -13,13 +12,18 @@ import {
   type AdvisorModel,
   type Outcome,
 } from "../shared/contract.ts";
+import { quotaFailure } from "./quota.ts";
 import { isApproval } from "./summary.ts";
 
 type SettledEvent = PluginThreadEventPayloads["experimental_thread.settled"];
 export type Thread = SettledEvent["thread"];
 
 /** Marks a thread as an advisor. `outcome` is null from a request until its reply is stored. */
-const metadataSchema = z.object({ role: z.literal("advisor"), outcome: outcomeSchema.nullable() });
+const metadataSchema = z.object({
+  role: z.literal("advisor"),
+  model: z.string().optional(), // Older advisors have only the outcome.
+  outcome: outcomeSchema.nullable(),
+});
 export const isAdvisor = (metadata: Readonly<Record<string, unknown>>) =>
   metadata.role === "advisor";
 
@@ -37,7 +41,7 @@ export const pauses = (caller: Pick<Thread, "parentThreadId" | "originPluginId">
   caller.parentThreadId === null && COMPOSERS.has(caller.originPluginId);
 
 /** What the caller gets: the advice, or why there is none. */
-export type Reply = { advice: string } | { failure: string };
+export type Reply = { advice: string } | { reason: string; retryAt?: number };
 
 /** A review some caller waits for. */
 export interface Review {
@@ -89,12 +93,12 @@ export function createReviews(
     return advisors.toSorted((a, b) => b.createdAt - a.createdAt)[0] ?? null;
   }
 
-  async function outcomeOf(threadId: string): Promise<Outcome | null> {
+  async function metadataOf(threadId: string) {
     const metadata = metadataSchema.safeParse(await bb.sdk.threads.getPluginMetadata({ threadId }));
-    return metadata.success ? metadata.data.outcome : null;
+    return metadata.data;
   }
 
-  const store = (threadId: string, outcome: Outcome | null) =>
+  const store = (threadId: string, outcome: Outcome) =>
     bb.sdk.threads.updatePluginMetadata({ threadId, set: { outcome } });
 
   /**
@@ -128,6 +132,7 @@ export function createReviews(
   async function ask(caller: Thread, { serviceTier, ...model }: AdvisorModel): Promise<string> {
     const tier = serviceTier === undefined ? {} : { serviceTier };
     const parentNotifications = pauses(caller) ? "auto" : "off";
+    const pending = { role: "advisor", model: model.model, outcome: null };
     const advisor = await find(caller.id);
     const text =
       advisor?.providerId === model.providerId ? await askingAgain(caller, advisor) : null;
@@ -146,14 +151,26 @@ export function createReviews(
         parentNotifications,
         visibility: "hidden",
         title: "Advisor",
-        pluginMetadata: { role: "advisor", outcome: null },
+        pluginMetadata: pending,
         prompt: files.read("consult", { threadId: caller.id }),
       });
       return id;
     }
     // A review from before this plugin reloaded goes on without a second request.
-    if (RUNNING.has(advisor.status) && (await outcomeOf(advisor.id)) === null) return advisor.id;
-    await store(advisor.id, null);
+    const previous = await metadataOf(advisor.id);
+    if (RUNNING.has(advisor.status) && !previous?.outcome) return advisor.id;
+    // The provider doesn't identify the account. Keep a reset local to this
+    // advisor and the model that actually ran, even if settings changed meanwhile.
+    if (previous?.model === model.model) {
+      const outcome = previous.outcome ?? (await recover(advisor.id, caller.id));
+      if (
+        outcome.state === "failed" &&
+        outcome.retryAt !== undefined &&
+        Date.now() < outcome.retryAt
+      )
+        throw new Error(outcome.reason);
+    }
+    await bb.sdk.threads.updatePluginMetadata({ threadId: advisor.id, set: pending });
     await bb.sdk.threads.update({ threadId: advisor.id, parentNotifications });
     await bb.sdk.threads.send({
       threadId: advisor.id,
@@ -173,8 +190,9 @@ export function createReviews(
     finishedAt: number,
   ) {
     const summary = await summarize(advice);
-    // A newer turn may have ended, or a new review begun, while the summary was written.
-    if ((await outcomeOf(threadId))?.finishedAt !== finishedAt) return;
+    // A newer failure or approval can share the same millisecond.
+    const current = (await metadataOf(threadId))?.outcome;
+    if (current?.state !== "advised" || current.finishedAt !== finishedAt) return;
     await store(
       threadId,
       summary === null
@@ -187,10 +205,10 @@ export function createReviews(
   /** Stores how an advisor's turn ended, and sums up its advice for the banner. */
   async function settle(threadId: string, callerThreadId: string, reply: Reply): Promise<Outcome> {
     const finishedAt = Date.now();
-    if ("failure" in reply || isApproval(reply.advice)) {
+    if ("reason" in reply || isApproval(reply.advice)) {
       const outcome: Outcome =
-        "failure" in reply
-          ? { state: "failed", finishedAt, reason: reply.failure }
+        "reason" in reply
+          ? { state: "failed", finishedAt, ...reply }
           : { state: "approved", finishedAt };
       await store(threadId, outcome);
       return outcome;
@@ -222,13 +240,19 @@ export function createReviews(
       const stopped = events.some(
         ({ type, data }) => type === "system/thread/interrupted" && data.reason === "manual-stop",
       );
-      return { reply: { failure: stopped ? "it was stopped" : "it was interrupted" }, stopped };
+      return { reply: { reason: stopped ? "it was stopped" : "it was interrupted" }, stopped };
     }
     const advice = text?.trim() ?? "";
-    return {
-      reply: advice === "" ? { failure: "it gave no answer" } : { advice },
-      stopped: false,
-    };
+    if (!advice) return { reply: { reason: "it gave no answer" }, stopped: false };
+    const reply = quotaFailure(advice, end?.createdAt ?? Date.now()) ?? { advice };
+    return { reply, stopped: false };
+  }
+
+  /** A turn that ended during a plugin reload never sent us its settled event. */
+  async function recover(threadId: string, callerThreadId: string) {
+    const { output } = await bb.sdk.threads.output({ threadId });
+    const { reply } = await lastTurn(threadId, output);
+    return settle(threadId, callerThreadId, reply);
   }
 
   /** The review `threadId` is working on, while its caller waits for one. */
@@ -242,12 +266,15 @@ export function createReviews(
     if (event.outcome === "cancelled") return;
     const { thread } = event;
     const review = await reviewBy(thread.id, callerThreadId);
-    let reply: Reply = { failure: "its thread was removed" };
+    let reply: Reply = { reason: "its thread was removed" };
     let stopped = false;
     try {
       if (event.outcome === "completed")
         ({ reply, stopped } = await lastTurn(thread.id, event.lastAssistantText));
-      if (event.outcome === "failed") reply = { failure: event.error ?? "its turn failed" };
+      if (event.outcome === "failed") {
+        const reason = event.error ?? "its turn failed";
+        reply = quotaFailure(reason, Date.now()) ?? { reason };
+      }
       if (event.outcome === "completed" || event.outcome === "failed")
         await settle(thread.id, callerThreadId, reply);
     } finally {
@@ -355,12 +382,8 @@ export function createReviews(
         else blocked.delete(threadId);
         return { threadId, status: { state: waits ? "needs-approval" : "reviewing" } };
       }
-      const stored = await outcomeOf(threadId);
-      if (stored !== null) return { threadId, status: stored };
-      // The turn ended while this plugin was reloading, so its event never came.
-      const { output } = await bb.sdk.threads.output({ threadId });
-      const { reply } = await lastTurn(threadId, output);
-      return { threadId, status: await settle(threadId, callerThreadId, reply) };
+      const stored = (await metadataOf(threadId))?.outcome;
+      return { threadId, status: stored ?? (await recover(threadId, callerThreadId)) };
     },
   };
 }
