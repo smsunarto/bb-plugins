@@ -363,7 +363,7 @@ const captainTasksOutput = z
     crewError: z.string().nullable(),
     /** Repos whose tasks could not be read, by Tasks project name; the others are listed. */
     unavailable: z.array(z.string()),
-    /** Tasks is still loading a repo's tasks: the rows are not all of them yet. Only in `tasks`. */
+    /** Tasks is still loading a repo's tasks: the rows are not all of them yet. */
     loading: z.literal(true).optional(),
   })
   .strict();

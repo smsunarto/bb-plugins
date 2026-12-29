@@ -3,8 +3,10 @@
  * screen reader hears once for the whole surface, and the rule that a later reload keeps what shows.
  * The banner above the message box is not one of them: it draws nothing until it has content.
  */
-import { useEffect, useState } from "react";
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { cn } from "@bb-plugins/ui/utils";
 import { NO_INPUT } from "./collapsed-storage.ts";
+import { LoadingShimmer } from "./item-text.tsx";
 import { useCaptainQuery } from "./rpc-hooks.ts";
 
 /**
@@ -21,6 +23,55 @@ export function LoadingStatus({ busy, label }: { busy: boolean; label: string })
       {said}
     </output>
   );
+}
+
+/**
+ * What keeps the place of a control that is not known to be right yet, spread on the control
+ * itself so that its size cannot differ: `HELD` hides it, and `HeldFill` inside it shimmers in a
+ * page and draws nothing in the banner. Make the control `disabled` too.
+ */
+export const HELD = "relative invisible disabled:opacity-100";
+export const HeldFill = (props: { held?: boolean | undefined; className?: string }) =>
+  useContext(LoadingShimmer) && props.held ? (
+    // The kit's skeleton is a `div`, which a button or a line of text may not hold.
+    <span
+      className={cn(
+        "visible absolute inset-0 animate-pulse rounded-md bg-surface-selected motion-reduce:animate-none",
+        props.className,
+      )}
+    />
+  ) : null;
+
+/** A press this soon after a control changed or moved was aimed at what stood there before. */
+export const SETTLE_MS = 500;
+/** Whether a press is meant for a control that goes by `value`. One from the keyboard always is. */
+export function useMeant(value: string): (press: { detail: number }) => boolean {
+  const seen = useRef({ value, at: Number.NEGATIVE_INFINITY });
+  useLayoutEffect(() => {
+    if (seen.current.value !== value) seen.current = { value, at: performance.now() };
+  }, [value]);
+  return ({ detail }) => detail === 0 || performance.now() - seen.current.at >= SETTLE_MS;
+}
+
+type Failure = { code: string; message: string } | null;
+export type Read<T> = {
+  data: T | undefined;
+  error: Failure;
+  isFetching: boolean;
+  refetch: () => unknown;
+};
+
+/**
+ * A read that has never succeeded drops its error while it is tried again. Keep it until the read
+ * settles, so that Retry, or a refresh, doesn't take away what the failure left on show.
+ * `id` is what is read.
+ */
+export function useSteadyRead<T>({ data, error, isFetching, refetch }: Read<T>, id = ""): Read<T> {
+  const [last, setLast] = useState<{ id: string; error: Failure }>({ id, error: null });
+  if (error !== null && (error.message !== last.error?.message || last.id !== id))
+    setLast({ id, error });
+  const kept = data === undefined && isFetching && last.id === id ? last.error : null;
+  return { data, error: error ?? kept, isFetching, refetch };
 }
 
 /** While an answer says its server still loads the rest, reads it again every 2 s, on a page that shows. */

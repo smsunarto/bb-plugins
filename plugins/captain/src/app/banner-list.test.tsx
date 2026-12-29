@@ -252,10 +252,10 @@ describe("shipping from a row", () => {
       shipReview: ({ askId }: { askId: string }) =>
         askId === "a1" ? reply.promise : ship(2).review,
     });
-    expect((await U.findBtn(view.slot, "Ship BBP-1")).disabled).toBe(true);
-    U.noBtns(view.slot, /^Ship \d+ ?ready$/u);
+    await U.findBtn(view.slot, "Ship BBP-2");
+    U.noBtns(view.slot, "Ship BBP-1", "Review BBP-1", /^Ship \d+ ?ready$/u);
     reply.resolve(one.review);
-    await waitFor(() => expect(U.btn(view.slot, "Ship BBP-1").disabled).toBe(false));
+    await U.findBtn(view.slot, "Ship BBP-1");
     U.btn(view.slot, /^Ship 2 ?ready$/u);
   });
 

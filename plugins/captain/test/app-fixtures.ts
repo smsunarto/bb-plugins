@@ -303,6 +303,7 @@ export function cleanupBannerTest(): void {
 
 type ListOf<T> = T[] | (() => T[]);
 type RenderBannerOptions = {
+  connection?: "connecting" | "connected" | "reconnecting";
   /** Skips the contract check of each reply, as the client does. */
   unchecked?: boolean;
   threadId?: string;
@@ -378,6 +379,7 @@ export function renderCaptainBanner(banner: CaptainSlots["banner"], o: RenderBan
       ...(o.unchecked && { experimental_rpcContract: undefined }),
       ...(o.pluginId !== undefined && { pluginId: o.pluginId }),
       ...(o.context !== undefined && { context: o.context }),
+      ...(o.connection !== undefined && { realtimeConnectionState: o.connection }),
       ...(o.sdk !== undefined && { sdk: o.sdk as never }),
       ...(o.panelTabs !== undefined && { experimental_panelTabs: o.panelTabs as never }),
       ...(o.sidebarSplitLayout !== undefined && {

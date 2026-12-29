@@ -457,8 +457,9 @@ test("an opened ship ask offers no Other…, shows its reviewable work, and open
   const { slot, card } = await renderCard([shipItem], { shipReview: () => review.promise });
   await openItem(slot);
   U.noBtns(slot, "Other…");
-  // What was stored with the ask shows before its live review arrives.
-  U.hasText(card, "Review passed · 1 round", "4 checks passed", "2 files", "+135", "−42");
+  // What cannot change since the question was asked shows before its live review arrives.
+  U.hasText(card, "Review passed · 1 round", "2 files", "+135", "−42");
+  U.noText(card, /check/iu);
   const prLink = U.link(slot, "Open PR #285 on GitHub");
   // The same GitHub PR link the Running rows use: browser-owned, so bb opens github.com outside bb.
   expect(U.attr(prLink, "data-testid")).toBe("ship-pr-link");
@@ -472,6 +473,7 @@ test("an opened ship ask offers no Other…, shows its reviewable work, and open
 
   review.resolve({ summary, unavailableReason: null, liveHead: "matched" });
   await waitFor(() => expect(liveHead()).toBe("matched"));
+  U.hasText(card, "4 checks passed");
 
   // View diff asks Source Control to open the PR's Review tab beside the Captain thread once live head matches.
   await withSourceControl(async (taken) => {
@@ -485,7 +487,7 @@ test("an opened ship ask offers no Other…, shows its reviewable work, and open
   U.openUrls(slot, PR_285_URL);
 });
 
-test("View diff on a PR opens Source Control only when live head matches; pending, failed, and moved open pinned compare", async () => {
+test("View diff on a PR opens Source Control only when live head matches; failed and moved open pinned compare", async () => {
   const [reviewedHead, movedHead, mergeBase] = ["a".repeat(40), "b".repeat(40), "0".repeat(40)];
   const pinnedCompareUrl = `https://github.com/smsunarto/bb-plugins/compare/${mergeBase}...${reviewedHead}`;
   const baseSummary = A.makeShipSummary({
@@ -504,23 +506,21 @@ test("View diff on a PR opens Source Control only when live head matches; pendin
   const expectSc = (taken: PullRequestReviewRequest[]) =>
     expect(taken).toEqual([{ url: PR_285_URL, threadId: CAPTAIN, navigating: false }]);
 
-  // 1. Lookup pending -> opens pinned compare, then switches to Source Control once live head matches.
+  // 1. Lookup pending -> not offered, then opens Source Control once live head matches.
   await withSourceControl(async (taken) => {
     const liveHead = watchLiveHead();
     const pendingReview = A.deferred<ShipReviewResult>();
     const { slot, of } = renderShip(baseSummary, () => pendingReview.promise);
     await openItem(slot);
     await waitFor(() => expect(of("shipReview").length).toBe(1));
-    U.clickBtn(slot, "View diff");
-    expect(taken).toEqual([]);
-    U.openUrls(slot, pinnedCompareUrl);
+    U.noBtns(slot, "View diff");
 
     // 4. Head matched -> opens Source Control for the live PR.
     pendingReview.resolve(reviewOf(baseSummary, "matched"));
     await waitFor(() => expect(liveHead()).toBe("matched"));
     U.clickBtn(slot, "View diff");
     expectSc(taken);
-    expect(slot.inspection.navigateCalls).toHaveLength(1);
+    expect(slot.inspection.navigateCalls).toEqual([]);
     sdkHooks.onRpcQuery(null);
   });
 
@@ -560,7 +560,7 @@ test("View diff on a PR opens Source Control only when live head matches; pendin
     });
   }
 
-  // 5. Warm Retry after a matched head -> pinned compare while refetch is in flight, never stale Source Control match.
+  // 5. Warm Retry after a matched head -> keeps where it opens until the new answer says otherwise.
   await withSourceControl(async (taken) => {
     let reads = 0;
     const slowRefresh = A.deferred<ShipReviewResult>();
@@ -577,14 +577,13 @@ test("View diff on a PR opens Source Control only when live head matches; pendin
     fireEvent.click(retry);
     await waitFor(() => expect(reads).toBe(2));
     U.clickBtn(slot, "View diff");
-    expect(taken).toHaveLength(1);
-    U.openUrls(slot, pinnedCompareUrl);
+    expect(taken).toHaveLength(2);
 
     slowRefresh.resolve(reviewOf({ ...staleChecks, headMoved: moved }, "moved"));
     await U.findId(slot, "ship-head-moved");
     U.clickBtn(slot, "View diff");
-    expect(taken).toHaveLength(1);
-    U.openUrls(slot, pinnedCompareUrl, pinnedCompareUrl);
+    expect(taken).toHaveLength(2);
+    U.openUrls(slot, pinnedCompareUrl);
   });
 
   // Single-commit moved PR without mergeBase opens that reviewed commit on the PR, never the live PR.
@@ -943,7 +942,7 @@ test("an opened ship ask ignores implicit Enter, answers Hold on Don’t ship, a
   act(() => card.focus());
   U.key(card, "Enter");
   expect(inputsOf("resolveAsk")).toEqual([]);
-  const ship = U.btn(slot, /^Ship ?Recommended$/u);
+  const ship = await U.findBtn(slot, /^Ship ?Recommended$/u);
   expect(ship.title).toBe("Ship — ships PR #402 into main");
   act(() => ship.focus());
   expect(fireEvent.keyDown(ship, { key: "Enter" })).toBe(false);
@@ -957,7 +956,7 @@ test("an opened ship ask ignores implicit Enter, answers Hold on Don’t ship, a
   // Compatibility: a pre-rename ship ask with legacy option renders Ship and submits Ship.
   const legacy = A.renderShipBanner(banner, { ask: { options: ["Merge", "Hold"] } });
   await openItem(legacy.slot);
-  U.clickBtn(legacy.slot, /^Ship ?Recommended$/u);
+  await U.clickFound(legacy.slot, /^Ship ?Recommended$/u);
   await expectResolve(legacy.inputsOf, { askId: "a1", answer: "Ship" });
 });
 
@@ -1007,13 +1006,7 @@ test.each([
   },
 );
 
-test("Ship stays primary while its preview loads, when it is unavailable, and beside a leading link", async () => {
-  const loading = A.renderShipBanner(banner, { preview: null, pendingReview: true }).slot;
-  await openItem(loading);
-  expect(U.attr(U.byId(loading, "captain-ship-ask"), "aria-busy")).toBe("true");
-  expectShipPrimary(U.btn(loading, /^Ship ?Recommended$/u));
-  cleanup();
-
+test("Ship is primary when its review is unavailable, and beside a leading link", async () => {
   const missing = A.renderShipBanner(banner, { summary: null }).slot;
   await U.findId(missing, "ship-error-reason");
   expectShipCautioned(missing);
@@ -1022,7 +1015,7 @@ test("Ship stays primary while its preview loads, when it is unavailable, and be
   const link = { url: "https://example.com/preview", label: "Open preview", bbBrowser: false };
   const { slot } = A.renderShipBanner(banner, { ask: { link } });
   await openItem(slot);
-  const ship = U.btn(slot, /^Ship ?Recommended$/u);
+  const ship = await U.findBtn(slot, /^Ship ?Recommended$/u);
   expectShipPrimary(ship);
   // The link comes first, outside the answers' own row.
   U.follows(U.btn(slot, /Open preview/u), ship.parentElement!);
@@ -1759,9 +1752,9 @@ test("loading, failed, and incomplete activeTasks states never falsely report Al
   await waitFor(() => expect(read).toHaveBeenCalled());
   await U.settle();
   // An empty frame, which takes no room.
-  const frame = loadingSlot.container.querySelector("[data-captain-empty]");
-  expect(frame?.childNodes).toHaveLength(0);
-  expect(frame?.classList.contains("empty:hidden")).toBe(true);
+  const frame = () => loadingSlot.container.querySelector("[data-captain-empty]");
+  expect(frame()!.childNodes).toHaveLength(0);
+  expect(frame()!.classList.contains("empty:hidden")).toBe(true);
   pendingTasks.resolve(activeListing());
   await loadingSlot.findByText("All clear");
   cleanup();

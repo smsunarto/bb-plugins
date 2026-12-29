@@ -58,6 +58,7 @@ import {
   itemActions,
   RelatedNotes,
   useShipAskReview,
+  type ShipLive,
   sendingText,
   useItemCommands,
   useNow,
@@ -82,7 +83,7 @@ import { TASK_GROUPS, taskGroup, TaskRow, type TaskGroup } from "./task-status.t
 import { SurfaceLive } from "./elapsed.tsx";
 import { useIsCaptain } from "./header-hints.ts";
 import { ItemText, LoadingShimmer } from "./item-text.tsx";
-import { LoadingStatus, useLastLoaded, useSettled } from "./loading.tsx";
+import { LoadingStatus, useLastLoaded, useMeant, useSettled, useSteadyRead } from "./loading.tsx";
 
 /**
  * Shown only on a live Captain's thread: one shared, cached read of the Captain ids. bb closes a
@@ -290,7 +291,8 @@ function useNeedsYou(threadId: string, input: { captainId: string }, visible: bo
     () => snoozedItems([...(asks.data?.items ?? []), ...(crew.data?.items ?? [])], now),
     [asks.data, crew.data, now],
   );
-  const stepRequests = useStepRequests(crew, asks);
+  // Steady, as a step whose first read failed tries it again by itself, and waits longer each time.
+  const stepRequests = useStepRequests(useSteadyRead(crew, threadId), asks);
   return { grouped, snoozed, dismissal, now, stepRequests, needs: [asks, crew, notes] };
 }
 
@@ -899,7 +901,7 @@ const OverviewOtherButton = ({ hasDraft, onClick }: { hasDraft: boolean; onClick
 
 function StandardAnswer(p: {
   dismiss: () => void;
-  caution: boolean;
+  ship: ShipLive;
   captainId: string;
   item: QueueItem;
   root: HTMLDivElement | null;
@@ -919,11 +921,12 @@ function StandardAnswer(p: {
     setEditing(value !== null);
   };
   const dismiss = p.dismiss;
+  const meant = useMeant(p.ship.lines);
   const openOther = (text?: string) => setOther(text ?? draft ?? "");
   const actions = sending
     ? []
     : itemActions(item, {
-        shipCaution: p.caution,
+        ship: p.ship,
         answer: commands.answer,
         retryWake: commands.retryWake,
         navigate,
@@ -984,7 +987,10 @@ function StandardAnswer(p: {
           <OverviewOtherButton hasDraft={draft !== null} onClick={() => openOther()} />
         ) : null}
         {item.kind !== "note" && !sending ? (
-          <TapButton className="gap-1.5 text-muted-foreground" onClick={() => p.onLater()}>
+          <TapButton
+            className="gap-1.5 text-muted-foreground"
+            onClick={(press) => meant(press) && p.onLater()}
+          >
             <Icon name="Clock" aria-hidden className="size-3.5" />
             Remind me later
           </TapButton>
@@ -1008,7 +1014,9 @@ function Answer({
   const [root, setRoot] = useState<HTMLDivElement | null>(null);
   const [error, setError] = useState<string | null>(null);
   const commands = useItemCommands(captainId, item.key, root, setError);
-  const { review, caution } = useShipAskReview(captainId, item);
+  const { review, ship } = useShipAskReview(captainId, item);
+  // A line that goes away over the answers brings Dismiss up to where Ship was.
+  const meant = useMeant(ship.lines);
   const sending = isSending(item);
   const detail = item.kind === "blocked" ? (item.plan ?? null) : item.detail;
   const closeLater = (until?: number) => {
@@ -1049,7 +1057,7 @@ function Answer({
       ) : (
         <StandardAnswer
           dismiss={dismiss}
-          caution={caution}
+          ship={ship}
           captainId={captainId}
           item={item}
           root={root}
@@ -1060,7 +1068,7 @@ function Answer({
         />
       )}
       {item.kind !== "note" && !sending ? (
-        <TapButton className="self-start" onClick={dismiss}>
+        <TapButton className="self-start" onClick={(press) => meant(press) && dismiss()}>
           Dismiss
         </TapButton>
       ) : null}

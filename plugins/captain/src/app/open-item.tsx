@@ -114,7 +114,7 @@ function useOpenItem(props: Omit<OpenItemProps, "onDismiss">) {
   const [draft, setDraft] = useOtherDraft(captainId, item.key);
   const setError = (error: string | null) => patch({ error });
   const commands = useItemCommands(captainId, item.key, root, setError, onNotice);
-  const { review, caution } = useShipAskReview(captainId, item);
+  const { review, ship } = useShipAskReview(captainId, item);
   const browser = itemBrowser(item);
   const session = useSessionState(browser);
   const tell = (note: string) => patch({ note, error: null });
@@ -156,7 +156,7 @@ function useOpenItem(props: Omit<OpenItemProps, "onDismiss">) {
       ...commands,
       navigate,
       sdk,
-      shipCaution: caution,
+      ship,
       requestChanges: () => write(),
       captainId,
       root,
@@ -217,6 +217,7 @@ function OpenAny(props: BodyProps) {
         <BrowserSession
           browser={browser}
           ended={session.state === "ended"}
+          unchecked={session.unchecked}
           own={browser.threadId === captainId}
         />
       ) : null}
@@ -240,19 +241,27 @@ function OpenAny(props: BodyProps) {
 function BrowserSession(props: {
   browser: NonNullable<ReturnType<typeof itemBrowser>>;
   ended: boolean;
+  /** Not known to be open, because bb reconnects. */
+  unchecked: boolean;
   /** The Captain's own, rather than its crew's. */
   own: boolean;
 }) {
-  const { browser, ended, own } = props;
+  const { browser, ended, unchecked, own } = props;
   // A phone starts with the live view folded, so the answers stay in view.
   const compact = useMediaQuery("(max-width: 639px), (pointer: coarse)");
   return (
     <>
+      {/* Above the view, as the answers can stay in front of what is under it. */}
+      {unchecked ? (
+        <output data-captain-prose="" className="block text-xs text-muted-foreground">
+          bb is reconnecting, so it is not known if the browser session is still open.
+        </output>
+      ) : null}
       {browser.backend === "local" ? (
         <BrowserPreview key={browser.sessionId} session={browser} ended={ended} compact={compact} />
       ) : null}
       {ended ? (
-        <output className="block text-xs text-muted-foreground">
+        <output data-captain-prose="" className="block text-xs text-muted-foreground">
           The browser session ended{own ? "." : "; ask the crew to reopen it."}
         </output>
       ) : null}

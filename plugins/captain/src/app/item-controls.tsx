@@ -11,6 +11,7 @@ import {
   useRef,
   useState,
   type KeyboardEvent,
+  type MouseEvent,
   type ReactNode,
 } from "react";
 import {
@@ -52,9 +53,10 @@ import { BANNER_ACTION, BANNER_CONTROL, type Press } from "./banner-dismiss.tsx"
 import { NoteFooter, useSeeNote } from "./banner-notes.tsx";
 import { BANNER_PRIMARY, TAP } from "./banner-tokens.ts";
 import { ItemText } from "./item-text.tsx";
+import { HELD, HeldFill, useMeant, useSteadyRead } from "./loading.tsx";
 import { prefillText } from "./other-drafts.ts";
 import { useCaptainMutation, useCaptainQuery } from "./rpc-hooks.ts";
-import { isShipAsk, shipAskTitle } from "./ship-ask.tsx";
+import { isShipAsk, isUnread, shipAskTitle, shipLines } from "./ship-ask.tsx";
 import { itemTitle, useDefer } from "./snooze.tsx";
 import { Button, CompactButton } from "@bb-plugins/ui/button";
 import { useMediaQuery } from "@bb-plugins/ui/hooks/use-media-query";
@@ -87,6 +89,13 @@ export type Action = {
   icon?: string;
   /** Shown but not clickable, such as a request already sent. */
   disabled?: boolean;
+  /** Not known to be right yet: its place is kept, and nothing is offered. */
+  held?: boolean;
+  /**
+   * What it goes by. When that changes the buttons may move, as under the checks that failed, so a
+   * press just after is not meant for this one.
+   */
+  settles?: string;
   /**
    * An answer Alt- or Shift-click puts in Other… instead of sending, so the
    * user can add a caveat; absent where a click must stay the only way, as on Ship.
@@ -100,13 +109,36 @@ export type Action = {
   shipAnswer?: boolean;
 };
 
+/** What a ship question's live review says of its answers. */
+export type ShipLive = {
+  /**
+   * Whether something speaks against shipping: `unread` until the review first answers or fails, as
+   * what was stored with the question may no longer hold.
+   */
+  caution: boolean | "unread";
+  /** The lines above the answers, which move them as they come and go. */
+  lines: string;
+};
+const UNREAD: ShipLive = { caution: "unread", lines: "" };
+
+/** A ship question's live review; for any other item, one that is never read. */
 export function useShipAskReview(captainId: string, item: QueueItem | undefined) {
-  const shipAskId = item?.kind === "ask" && item.askKind === "ship" ? item.id : null;
-  const input = useMemo(() => ({ captainId, askId: shipAskId ?? "a0" }), [captainId, shipAskId]);
-  const review = useCaptainQuery("shipReview", input, shipAskId !== null);
-  const preview = review.data?.summary ?? (item?.kind === "ask" ? item.ship : null);
+  const ask = item?.kind === "ask" && item.askKind === "ship" ? item : null;
+  const askId = ask?.id ?? "a0";
+  const input = useMemo(() => ({ captainId, askId }), [captainId, askId]);
+  const read = useCaptainQuery("shipReview", input, ask !== null);
+  const review = useSteadyRead(read, askId);
   const errorReason = review.error?.message ?? review.data?.unavailableReason ?? null;
-  return { review, caution: shipAskId !== null && isShipCaution(preview, errorReason) };
+  const ship: ShipLive =
+    ask === null
+      ? UNREAD
+      : {
+          caution: isUnread(review)
+            ? "unread"
+            : isShipCaution(review.data?.summary ?? ask.ship, errorReason),
+          lines: shipLines(ask, review),
+        };
+  return { review, ship };
 }
 
 /** How often a ship question whose checks still run is read again while it shows. */
@@ -527,13 +559,19 @@ function actionButtonMeta(
     action.tooltip && prefill !== undefined
       ? `${action.tooltip} · ${PREFILL_HINT}`
       : action.tooltip;
+  const own = cn(
+    className,
+    // As wide with the recommended mark as without it.
+    action.shipAnswer && action.primary && "min-w-19!",
+    action.held && HELD,
+  );
   return {
     classes: bannerKind
       ? cn(
           BANNER_CONTROL,
           action.primary && BANNER_PRIMARY,
           action.host !== undefined && "max-w-full min-w-0 @2xl:max-w-80 @2xl:shrink-0",
-          className,
+          own,
         )
       : cn(
           TAP,
@@ -541,7 +579,7 @@ function actionButtonMeta(
           action.shipAnswer && "min-w-0",
           // The theme greys a plain primary button; Ship keeps the banner's white fill.
           action.shipAnswer && action.primary && [surface.bannerHover, BANNER_PRIMARY],
-          className,
+          own,
         ),
     title: bannerKind ? tooltip : undefined,
     labelTitle: bannerKind && tooltip !== undefined ? undefined : action.label,
@@ -549,6 +587,19 @@ function actionButtonMeta(
       [action.host && `Opens ${action.host}`, action.detail, prefill !== undefined && PREFILL_HINT]
         .filter(Boolean)
         .join(". ") || undefined,
+  };
+}
+
+function usePress(
+  action: Action,
+  prefill: string | undefined,
+  onPrefill: ((text: string) => void) | undefined,
+) {
+  const meant = useMeant(action.settles ?? "");
+  return (event: MouseEvent) => {
+    if (prefill !== undefined && (event.altKey || event.shiftKey))
+      onPrefill?.(prefillText(prefill));
+    else if (meant(event)) action.run();
   };
 }
 
@@ -563,6 +614,7 @@ export function ActionButton(props: {
   const Control = bannerKind ? CompactButton : Button;
   const prefill = onPrefill === undefined ? undefined : action.prefill;
   const meta = actionButtonMeta(action, bannerKind, prefill, className);
+  const onClick = usePress(action, prefill, onPrefill);
   // The banner writes the detail beside the button.
   const showDetail = action.detail !== undefined && bannerKind === undefined;
   const label = (
@@ -589,13 +641,11 @@ export function ActionButton(props: {
       }}
       title={meta.title}
       aria-description={meta.description}
-      disabled={action.disabled}
-      onClick={(event) =>
-        prefill !== undefined && (event.altKey || event.shiftKey)
-          ? onPrefill?.(prefillText(prefill))
-          : action.run()
-      }
+      aria-hidden={action.held}
+      disabled={action.disabled || action.held}
+      onClick={onClick}
     >
+      <HeldFill held={action.held} />
       {action.icon !== undefined ? (
         <Icon
           name={action.icon}
@@ -672,7 +722,8 @@ type ActionContext = {
   navigate: ReturnType<typeof useBbNavigate>;
   sdk: ReturnType<typeof useSdk>;
   fail: (error: unknown) => void;
-  shipCaution?: boolean;
+  /** What the live review of a ship question says. */
+  ship?: ShipLive;
   /** Open a plan ask's feedback box; without it the ask offers no Request changes. */
   requestChanges?: () => void;
 } & Omit<DirectContext, "navigate" | "sdk">;
@@ -768,16 +819,16 @@ function askActions(
       },
     ];
   }
+  const { caution, lines } = ctx.ship ?? UNREAD;
   return item.options.map((option, index) => {
     const first = index === 0;
     const base = {
       run: () => ctx.answer(item.id, option),
       primary: first && !leads,
       recommended: first,
-      ...(item.askKind === "ship" ? { shipAnswer: true } : {}),
+      ...(item.askKind === "ship" ? { shipAnswer: true, settles: lines } : {}),
     };
     if (item.askKind === "ship" && isShipApproval(option)) {
-      const caution = ctx.shipCaution ?? isShipCaution(item.ship);
       const hint =
         item.ship?.path === "direct" || item.shipPath === "direct"
           ? `ships directly to ${item.ship?.targetBranch ?? "target"}, no PR`
@@ -791,6 +842,9 @@ function askActions(
         // Always the filled button: caution only drops the recommendation.
         primary: true,
         recommended: first && !caution,
+        held: caution === "unread",
+        // It also comes up in a place that was empty.
+        settles: caution === "unread" ? "" : `ship ${lines}`,
         tooltip: `Ship — ${hint}`,
       };
     }

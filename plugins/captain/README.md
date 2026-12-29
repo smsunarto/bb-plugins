@@ -83,15 +83,20 @@ Every row reads in one order: its icon and title, its task, how it stands, its b
 
 In Needs you the button names the next step:
 
-| Button     | On                                                                        | What it does        |
-| ---------- | ------------------------------------------------------------------------- | ------------------- |
-| **Ship**   | a change that is ready; the one filled button, off while its review loads | ships it            |
-| **Review** | any other change, and a plan                                              | opens the row       |
-| **Answer** | a question or a suggestion                                                | opens the row       |
-| **Start**  | an access request or guided steps; **Resume** once a step is behind you   | opens the row       |
-| **View**   | a blocker, or a problem with nothing to retry                             | opens the row       |
-| **Open**   | paused crew, or a problem in a thread                                     | goes to that thread |
-| **Retry**  | a problem that can be tried again                                         | tries it again      |
+| Button     | On                                                                      | What it does        |
+| ---------- | ----------------------------------------------------------------------- | ------------------- |
+| **Ship**   | a change that is ready; the one filled button                           | ships it            |
+| **Review** | any other change, and a plan                                            | opens the row       |
+| **Answer** | a question or a suggestion                                              | opens the row       |
+| **Start**  | an access request or guided steps; **Resume** once a step is behind you | opens the row       |
+| **View**   | a blocker, or a problem with nothing to retry                           | opens the row       |
+| **Open**   | paused crew, or a problem in a thread                                   | goes to that thread |
+| **Retry**  | a problem that can be tried again                                       | tries it again      |
+
+**While it loads** the banner draws nothing it has not read, and no shimmer.
+
+- **The lists** come up as soon as the questions, the crew and the updates are read. Tasks that come later leave the list on show where it is. While the Tasks plugin still loads some, for up to a minute after bb starts, Running shows those it has, and the banner reads the rest again by itself.
+- **A change's row** has no button until its live review says Ship or Review. Opened, it shows its size, its path and its review; the checks, Ship and View diff come with the live review, or with the reason it could not be read. The Overview shimmers in their places.
 
 In Running the lit bar and the word say what the task waits for:
 
@@ -222,7 +227,7 @@ Every item in the banner has a **Dismiss** button, apart from its answers and qu
 
 Nothing on a row appears or moves for Dismiss when the pointer comes, so a click or tap anywhere else on a closed row opens it. On a closed row, Space dismisses and Enter does not, so a row just reached by keyboard is not lost. An item whose answer is being sent has no Dismiss.
 
-In Needs you, two clicks are dropped because they were meant for another row: the second click of a double click, and one within half a second of the rows moving on their own. The same holds for Ship and the other buttons on a closed row. A key press always counts, and so does any click on an update's Dismiss.
+In Needs you, two clicks are dropped because they were meant for another row: the second click of a double click, and one within half a second of the rows moving on their own. The same holds for Ship and the other buttons on a closed row. On an opened ship question it holds for Ship and Don’t ship, and in the Overview for Remind me later and Dismiss, when the live review adds or takes away a line above them. A key press always counts, and so does any click on an update's Dismiss.
 
 Where a plan's tab stays open after a Dismiss, it reads "Dismissed". A plan closed from another device reads "No longer waiting", since the tab cannot tell how.
 

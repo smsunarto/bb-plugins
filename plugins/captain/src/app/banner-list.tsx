@@ -51,7 +51,6 @@ import {
   DismissButton,
   DismissRefusalBar,
   FOOT_BAR,
-  StillSkeleton,
   useDismiss,
   type Press,
   type ItemRead,
@@ -75,6 +74,7 @@ import {
 import { OpenItem, OpenMeta, useItemUi, type OpenItemProps } from "./open-item.tsx";
 import { OVERVIEW_TAB } from "./overview-default.ts";
 import { plural, useCaptainMutation } from "./rpc-hooks.ts";
+import { SETTLE_MS, useMeant } from "./loading.tsx";
 import { isShipAsk } from "./ship-ask.tsx";
 import { revealSnoozed } from "./snooze.tsx";
 import { RunningRow } from "./task-status.tsx";
@@ -88,6 +88,8 @@ export type BannerListProps = {
   prepared: ReturnType<typeof prepareQueue>;
   /** The active tasks, or undefined until their first read. */
   tasks: readonly CaptainTaskItem[] | undefined;
+  /** False while the tasks are not read, failed to, or are still loading in Tasks. */
+  tasksRead: boolean;
   problems: readonly ReadProblem[];
   refetch: (read: ItemRead) => void;
   snoozed: number;
@@ -96,8 +98,6 @@ export type BannerListProps = {
 
 /** How long a refusal stays: long enough to read, and past the refresh that shows the new facts. */
 const BRIEFLY_MS = 10_000;
-/** A click this soon after rows moved was aimed at the row that stood there before. */
-const SETTLE_MS = 500;
 /** About a finger's width: two presses this near each other are aimed at one place. */
 const FINGER_PX = 44;
 const keyOf = ({ key }: QueueItem) => key;
@@ -315,9 +315,16 @@ const FRAME = cn(
  * The list on show: the one the user picked, else Updates while one is open there (`reading`),
  * else the first that has anything in it.
  */
-function useTab(lists: Record<TabId, readonly unknown[]>, reading: boolean) {
+function useTab(lists: Record<TabId, readonly unknown[]>, reading: boolean, tasksRead: boolean) {
   const tabs = (["needs", "running", "updates"] as const).filter((id) => lists[id].length > 0);
   const [picked, pick] = useState<TabId | null>(null);
+  // Tasks that come in late leave Updates on show, for as long as it has any.
+  const [read, setRead] = useState(tasksRead);
+  if (read !== tasksRead) {
+    setRead(tasksRead);
+    if (tasksRead && tabs[0] === "running" && tabs[1] === "updates") pick("updates");
+  }
+  if (picked === "updates" && lists.updates.length === 0) pick(null);
   /** How often the user chose a list; one also comes forward on its own. */
   const [picks, setPicks] = useState(0);
   const onPick = (id: TabId) => {
@@ -497,7 +504,7 @@ export function BannerList(props: BannerListProps) {
   const phone = useIsCompactViewport();
   const chosen = useSelectedKey(captainId, phone);
   const [selected, select] = chosen;
-  const { tabs, tab, picks, onPick } = useTab(lists, holds(updates, selected));
+  const { tabs, tab, picks, onPick } = useTab(lists, holds(updates, selected), props.tasksRead);
   const { ready, onReady } = useReady();
   const see = useSeeNote(captainId);
   const focusReturnRef = useFocusReturn(root);
@@ -1042,7 +1049,6 @@ type RowAction = {
   title?: string;
   /** The one filled button: it ships. */
   primary?: boolean;
-  disabled?: boolean;
   run?: (press: Press) => void;
 };
 
@@ -1062,26 +1068,23 @@ const NEXT_STEP: Record<BannerKind, string> = {
 const nextStep = (item: QueueItem): string =>
   stepsDone(item) > 0 ? "Resume" : NEXT_STEP[bannerKind(item)];
 
-/** When a button last changed what it does: a press just after was aimed at what it did before. */
-function useChangedAt(value: string) {
-  const seen = useRef({ value, at: Number.NEGATIVE_INFINITY });
-  useLayoutEffect(() => {
-    if (seen.current.value !== value) seen.current = { value, at: performance.now() };
-  }, [value]);
-  return seen;
-}
-
 /** A row that opens wherever it is pressed, but for its own button and Dismiss. */
 function OpeningRow(
-  props: ShownRow & { icon: ReactNode; fact: ReactNode; dim?: boolean; action?: RowAction },
+  props: ShownRow & {
+    icon: ReactNode;
+    fact: ReactNode;
+    dim?: boolean;
+    /** Null while it is not known what the button does: its place stays empty. */
+    action?: RowAction | null;
+  },
 ) {
   const { item, body, onToggle, icon, fact, dim, onDismiss } = props;
   const { action = { label: nextStep(item) } } = props;
-  const { label, run } = action;
+  const label = action?.label ?? "";
   const [toggle, setToggle] = useState<HTMLButtonElement | null>(null);
   // A refresh can put another button in the place of one, as when a change no longer passes.
   const endRef = useFocusReturn(toggle);
-  const changed = useChangedAt(label);
+  const meant = useMeant(label);
   // An update has nothing to answer, so Dismiss is its one button.
   const asks = needsUser(item);
   const dismiss = (
@@ -1131,26 +1134,24 @@ function OpeningRow(
       </button>
       {/* A button that does something else is another button, so none keeps the focus of the last. */}
       <span key={label} ref={endRef} className={cn(ROW_END, lane, "col-start-2")}>
-        {asks ? (
+        {!asks ? (
+          dismiss
+        ) : action === null ? null : (
           <BannerButton
             size="xs"
             variant={action.primary ? "default" : "outline"}
             className={cn(action.primary && BANNER_PRIMARY, END_BUTTON)}
-            disabled={action.disabled}
             title={action.title}
             aria-label={action.name ?? `${label} ${nameOf(item)}`}
-            data-captain-opens={run === undefined ? "" : undefined}
+            data-captain-opens={action.run === undefined ? "" : undefined}
             onKeyDown={action.primary ? noEnter : undefined}
             onClick={(press) => {
-              if (run === undefined) onToggle();
-              else if (press.detail === 0 || performance.now() - changed.current.at >= SETTLE_MS)
-                run(press);
+              if (action.run === undefined) onToggle();
+              else if (meant(press)) action.run(press);
             }}
           >
             {label}
           </BannerButton>
-        ) : (
-          dismiss
         )}
       </span>
       {asks ? <span className={cn(ROW_EDGE, lane, "col-start-3")}>{dismiss}</span> : null}
@@ -1189,9 +1190,7 @@ function ShipRow(props: ShownRow & { item: AskItem }) {
       fact={
         hold ? (
           <Fact tone={hold.failed ? "bad" : "warn"}>{hold.reason}</Fact>
-        ) : preview === null ? (
-          <StillSkeleton className="h-2 w-16" />
-        ) : (
+        ) : preview === null ? null : (
           <span className="flex shrink-0 items-center gap-1.5 font-mono text-2xs tabular-nums">
             <span className="text-success-foreground">+{preview.totalAdditions}</span>
             <span className="text-destructive-text">−{preview.totalDeletions}</span>
@@ -1199,15 +1198,11 @@ function ShipRow(props: ShownRow & { item: AskItem }) {
         )
       }
       action={
-        hold
-          ? undefined
-          : {
-              label: "Ship",
-              title: ready ? undefined : "Checking the change",
-              primary: true,
-              disabled: !ready,
-              run: (press) => onShip(id, press),
-            }
+        hold === undefined
+          ? null
+          : hold
+            ? undefined
+            : { label: "Ship", primary: true, run: (press) => onShip(id, press) }
       }
     />
   );

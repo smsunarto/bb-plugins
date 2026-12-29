@@ -140,22 +140,22 @@ test("a Tasks restart behind open viewers tells them once when rows go stale and
   }
 });
 
-test("Overview tasks answer loading while Tasks loads them or their crew, and any other failure still fails", async () => {
+test("tasks answer loading while Tasks loads them or their crew, and any other failure still fails", async () => {
   const { v2, capRpc, dispatch, captainId, invalidations } = await setup();
   await dispatch("BBP-4");
   const loading = { tasks: [], crewError: null, unavailable: [], loading: true };
   v2.fail("v2ListTasks", "warming");
   v2.fail("v2CrewSnapshot", "warming");
   expect(await capRpc()).toMatchObject(loading);
-  // The banner has its own rule for this and still gets the refusal.
-  await expect(capRpc("activeTasks")).rejects.toThrow(/warming/u);
+  expect(await capRpc("activeTasks")).toMatchObject(loading);
   v2.fail("v2ListTasks", "offline");
   await expect(capRpc()).rejects.toThrow(/offline/u);
+  await expect(capRpc("activeTasks")).rejects.toThrow(/offline/u);
 
   // The tasks are in, the crew on them not yet.
   v2.overrides.delete("v2ListTasks");
   expect(await capRpc()).toMatchObject(loading);
-  expect(await capRpc("activeTasks")).toMatchObject({ crewError: expect.any(String) });
+  expect(await capRpc("activeTasks")).toMatchObject(loading);
   const before = invalidations().length;
   v2.overrides.delete("v2CrewSnapshot");
   await vi.waitFor(() => expect(invalidations().slice(before)).toContain("crew:" + captainId), {
@@ -164,6 +164,9 @@ test("Overview tasks answer loading while Tasks loads them or their crew, and an
   const loaded = await capRpc();
   expect(loaded).toMatchObject({ total: 1, tasks: [{ key: "BBP-4", crew: {} }], crewError: null });
   expect(loaded).not.toHaveProperty("loading");
+  const active = await capRpc("activeTasks");
+  expect(active).toMatchObject({ total: 1, tasks: [{ key: "BBP-4", crew: {} }], crewError: null });
+  expect(active).not.toHaveProperty("loading");
 }, 15_000);
 
 test("a crew still loading after a minute counts as failed, and the page is told", async () => {
@@ -936,3 +939,46 @@ test("a failed cold retry notifies viewers exactly once per failure", async () =
     vi.useRealTimers();
   }
 });
+
+test("captain-3: the banner's tasks load again by themselves, told once, with no other call", async () => {
+  const { v2, capRpc, bindRam, own, invalidations, captainId, host } = await setup();
+  v2.tasks[0]!.status = "in_progress";
+  own(uuid(3), "BBP-3");
+  const other = await bindRam();
+  await host.reload();
+  const { behavior } = host.currentHarness();
+  // One repo is in and the other still loads, until `ready`.
+  let ready = false;
+  let probes = 0;
+  const restore = v2.intercept((method, input, next) => {
+    const { teamId } = input as { teamId?: string };
+    if (method !== "v2ListTasks" || ready || teamId !== other.teamId) return next();
+    probes += 1;
+    return refusal("warming");
+  });
+  const stop = behavior.experimental_watchRpc("activeTasks", { input: { captainId } });
+  try {
+    await vi.waitFor(async () =>
+      expect(await capRpc("activeTasks")).toMatchObject({
+        loading: true,
+        unavailable: [],
+        tasks: [{ key: "BBP-3" }],
+      }),
+    );
+    await sleep(100);
+    const told = () => invalidations().filter((tag) => tag === "active-tasks:" + captainId).length;
+    const before = told();
+    v2.calls = [];
+    probes = 0;
+    // Tasks is asked again, and beside that there is only the watch on the team already in.
+    await vi.waitFor(() => expect(probes).toBeGreaterThan(0), { timeout: 10_000 });
+    expect(told()).toBe(before);
+    expect(v2.calls.filter((method) => method !== "v2WatchChanges")).toEqual([]);
+    ready = true;
+    await vi.waitFor(() => expect(told()).toBe(before + 1), { timeout: 10_000 });
+    expect(await capRpc("activeTasks")).not.toHaveProperty("loading");
+  } finally {
+    stop();
+    restore();
+  }
+}, 30_000);
