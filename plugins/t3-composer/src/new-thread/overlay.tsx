@@ -5,10 +5,11 @@ import { usePublishNewThreadShortcut } from "./shortcut";
 import { COMPACT_VIEWPORT_QUERY } from "@bb-plugins/ui/hooks/use-compact-viewport";
 import { getMediaQuerySnapshot } from "@bb-plugins/ui/hooks/use-media-query";
 import { POINTER_COARSE_QUERY } from "@bb-plugins/ui/hooks/use-pointer-coarse";
-import type {
-  ComposerSelection,
-  PluginComposerApi,
-  PluginCommandContext,
+import {
+  useBbNavigate,
+  type ComposerSelection,
+  type PluginComposerApi,
+  type PluginCommandContext,
 } from "@get-bb/plugin-sdk/app";
 import { createContext, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { flushSync } from "react-dom";
@@ -57,6 +58,7 @@ function isPutAway({ toastId }: PopupDraft) {
 
 export function NewThreadOverlay() {
   usePublishNewThreadShortcut();
+  const navigate = useBbNavigate();
   const composer = useRef<PluginComposerApi>(null);
   const [phase, setPhase] = useState<PopupPhase>("passive");
   const [request, setRequest] = useState<OpenPopup | null>(null);
@@ -238,6 +240,13 @@ export function NewThreadOverlay() {
             clearFanoutTargets(request.draft.key);
             ignoreHeldKey();
             close();
+          }}
+          onStarted={(threadId, sentFrom) => {
+            // On another page, or writing the next prompt, they get the toast instead.
+            const open = current.current;
+            if (location.pathname !== sentFrom || (open && open !== request)) return false;
+            navigate.toThread(threadId);
+            return true;
           }}
           onFailed={(send) => keepFailed(request, send)}
         />

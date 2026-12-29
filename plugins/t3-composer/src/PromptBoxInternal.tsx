@@ -1,5 +1,6 @@
 import { forgetTyped, noteEdit } from "./composer-settings/useSettingKeywords";
 import type { TypedInput } from "./composer-settings/setting-keywords";
+import { NewThreadPopupDispatchContext } from "./background-fire/context";
 import { PopupEditor } from "./new-thread/overlay";
 import {
   experimental_ComposerRoot as ComposerRoot,
@@ -420,6 +421,9 @@ export function PromptBoxInternal({
   rendererRef.current = renderer;
   const composer = useComposerHandle();
   const isSideChat = isSideChatComposer(composer);
+  const isPopup = useContext(NewThreadPopupDispatchContext) !== null;
+  /** The New thread popup or page: not a side chat, nor another plugin's new-thread composer. */
+  const startsNewThread = isPopup || (id === "root-compose-prompt" && !isSideChat);
   const scopeKind = composer.scope.kind;
   /** A side chat's first composer has the shape of the thread composer that takes its place. */
   const isThreadLayout = surface === "thread" || isSideChat;
@@ -652,7 +656,7 @@ export function PromptBoxInternal({
       JSON.stringify([composerScopeKey, composerKey, attachmentProjectId, value, mentionRanges]),
     [composerScopeKey, composerKey, attachmentProjectId, value, mentionRanges],
   );
-  const { queued, queue, cancel } = useUploadSend(attachmentConfig, uploadDraft, (blur) => {
+  const { queued, queue, cancel } = useUploadSend(attachmentConfig, uploadDraft, (blur, stay) => {
     // A dismissed popup remains mounted through its exit transition.
     if (
       !composerInputLocked &&
@@ -660,7 +664,7 @@ export function PromptBoxInternal({
         '[data-t3-new-thread][data-exiting="true"], [data-state="closed"] [data-t3-new-thread]',
       )
     )
-      submitNow(blur);
+      submitNow(blur, stay);
   });
   const decorationSources = renderer.decorationSources;
   const decorationSourcesRef = useRef(decorationSources);
@@ -1985,11 +1989,11 @@ export function PromptBoxInternal({
     };
   }, [composer, destination, surface]);
 
-  const submitFanoutIfActiveRef = useRef<() => boolean>(() => false);
+  const submitNewThreadRef = useRef<(stay: boolean) => boolean>(() => false);
   const submitNow = useCallback(
-    (shouldBlurAfterSubmit = false) => {
+    (shouldBlurAfterSubmit = false, stay = false) => {
       if (!canPrimarySubmit) return;
-      if (submitFanoutIfActiveRef.current()) {
+      if (submitNewThreadRef.current(stay)) {
         if (shouldBlurAfterSubmit) {
           blurPromptEditor(editorRef.current);
         }
@@ -2019,20 +2023,24 @@ export function PromptBoxInternal({
           ? effectiveSubmitDisabledReason
           : submitTitle;
 
-  const submitPrompt = useCallback(() => {
-    if (secretPaste.hasPendingSecrets) {
-      secretPaste.warnPendingSubmit();
-      return;
-    }
-    const blur = blurAfterPointerSubmitRef.current;
-    blurAfterPointerSubmitRef.current = false;
-    if (queued) cancel();
-    else if (canQueue) queue(blur);
-    else submitNow(blur);
-  }, [secretPaste, queued, cancel, canQueue, queue, submitNow]);
+  const submitPrompt = useCallback(
+    (stay = false) => {
+      if (secretPaste.hasPendingSecrets) {
+        secretPaste.warnPendingSubmit();
+        return;
+      }
+      const blur = blurAfterPointerSubmitRef.current;
+      blurAfterPointerSubmitRef.current = false;
+      if (queued) cancel();
+      else if (canQueue) queue(blur, stay);
+      else submitNow(blur, stay);
+    },
+    [secretPaste, queued, cancel, canQueue, queue, submitNow],
+  );
 
   const composerDispatch = useComposerDispatch({
     surface,
+    startsNewThread,
     composer,
     isRunning,
     hasModifierSubmit: Boolean(onModifierSubmit),
@@ -2045,7 +2053,7 @@ export function PromptBoxInternal({
     submitPrompt,
     focusEditor: focusEnd,
   });
-  submitFanoutIfActiveRef.current = composerDispatch.submitFanoutIfActive;
+  submitNewThreadRef.current = composerDispatch.submitNewThread;
 
   useLayoutEffect(() => {
     const baseline = voiceSubmitBaselineRef.current;
@@ -2237,6 +2245,7 @@ export function PromptBoxInternal({
           hasModifierSubmit: Boolean(onModifierSubmit),
           onDispatchShortcut: composerDispatch.handleDispatchKeyDown,
           submitModifierPrompt,
+          startsNewThread,
           submitPrompt,
         },
         event,
@@ -2263,6 +2272,7 @@ export function PromptBoxInternal({
       selectedIndex,
       setHighlight,
       showTypeaheadMenu,
+      startsNewThread,
       submitModifierPrompt,
       submitPrompt,
     ],
@@ -2281,6 +2291,10 @@ export function PromptBoxInternal({
       ? isAttaching
         ? attachmentUploadTitle
         : effectiveSubmitDisabledReason
+      : undefined;
+  const keysTooltip =
+    startsNewThread && !isPointerCoarse
+      ? "Enter opens the thread, Shift+Enter stays here"
       : undefined;
 
   return (
@@ -2455,7 +2469,7 @@ export function PromptBoxInternal({
             canSubmit={canSubmit}
             submitIcon={queued ? "Clock" : submitIcon}
             submitLabel={submitLabel}
-            submitDisabledReason={submitDisabledTooltip}
+            submitTooltip={submitDisabledTooltip ?? keysTooltip}
             isBusy={isSubmitting || (isAttaching && !canQueue)}
             submitTitle={effectiveSubmitTitle}
             onSubmitPointerDown={handleSubmitPointerDown}

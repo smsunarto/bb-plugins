@@ -12,7 +12,7 @@ import type { PopupDraft } from "../new-thread/popup-draft";
 import { getFanoutTargets } from "../multi-model-fanout/store";
 import type { FanoutModelTarget } from "../multi-model-fanout/types";
 import { reportBatchResultToast, summarizeBatchResult } from "../multi-model-fanout/report-batch";
-import type { NewThreadPopupDispatchApi } from "./context";
+import type { AfterSend, NewThreadPopupDispatchApi } from "./context";
 import { pushDispatchToast } from "./toast-store";
 
 /** What a send that did not start any thread had in it. */
@@ -26,46 +26,52 @@ export interface FailedSend {
 }
 
 /**
- * Sends from the New thread popup. Enter closes it through `onSent`; Cmd/Ctrl+Enter keeps it
- * open for the next prompt. Neither waits for the thread: a toast reports it, and `onFailed`
- * gets the prompt back when no thread started, even after the popup unmounts.
+ * Sends from the New thread popup. Enter and Shift+Enter close it through `onSent`; Cmd/Ctrl+Enter
+ * keeps it open for the next prompt. None waits for the thread. After Enter, `onStarted` opens it;
+ * otherwise a toast reports it. `onFailed` gets the prompt back when no thread started. Both are
+ * called after the popup has unmounted.
  */
 export function useNewThreadDispatch({
   draft,
   editorRef,
   onSent,
+  onStarted,
   onFailed,
 }: {
   draft: PopupDraft;
   editorRef: RefObject<HTMLElement | null>;
   onSent: () => void;
+  /** Opens a started thread. False says the user has left `sentFrom`, so nothing opened. */
+  onStarted: (threadId: string, sentFrom: string) => boolean;
   onFailed: (send: FailedSend) => void;
 }) {
   const start = useRpcMutation({ contract: newThreadContract, method: "startThread" });
   const startThreads = useRpcMutation({ contract: newThreadContract, method: "startThreads" });
   const composer = useContext(PopupComposer);
   const [error, setError] = useState(draft.error);
-  const backgroundArmedRef = useRef(false);
+  const afterSendRef = useRef<AfterSend>("thread");
 
-  const armBackgroundFire = useCallback(() => {
-    backgroundArmedRef.current = true;
+  const armSend = useCallback((after: AfterSend) => {
+    afterSendRef.current = after;
     // Clear on the next macrotask if BB aborts submit before calling `onSubmit`.
     setTimeout(() => {
-      backgroundArmedRef.current = false;
+      afterSendRef.current = "thread";
     }, 0);
   }, []);
 
   const dispatchContextValue = useMemo<NewThreadPopupDispatchApi>(
     () => ({
       fanoutScopeKey: draft.key,
-      armBackgroundFire,
+      armSend,
     }),
-    [armBackgroundFire, draft],
+    [armSend, draft],
   );
 
   function submit(request: NewThreadRequest) {
-    const background = backgroundArmedRef.current;
-    backgroundArmedRef.current = false;
+    const after = afterSendRef.current;
+    afterSendRef.current = "thread";
+    const background = after === "popup";
+    const sentFrom = location.pathname;
     const prompt = draft.latest;
     const selection = composer?.current?.selection ?? {
       projectId: request.projectId,
@@ -83,6 +89,7 @@ export function useNewThreadDispatch({
     async function launch() {
       if (targets.length < 2) {
         const { threadId } = await start.mutate(request);
+        if (after === "thread" && onStarted(threadId, sentFrom)) return;
         pushDispatchToast({
           kind: "single-success",
           threadId,
@@ -107,6 +114,7 @@ export function useNewThreadDispatch({
       if (summary.launched.length === 0)
         throw new Error(summary.errorSummary ?? "Could not start threads.");
       reportBatchResultToast(summary, { background });
+      if (after === "thread") onStarted(summary.launched[0]!.threadId, sentFrom);
     }
     const settled = launch().catch((cause: unknown) => {
       const message = cause instanceof Error ? cause.message.trim() : "";

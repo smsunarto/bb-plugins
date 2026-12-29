@@ -53,7 +53,7 @@ function suppressTouchCompatibilityClick(ownerDocument: Document) {
 interface PromptSubmitButtonProps {
   canSubmit: boolean;
   className: string;
-  disabledReason: string | undefined;
+  tooltip: string | undefined;
   icon: string | undefined;
   isBusy: boolean;
   label: string | undefined;
@@ -66,7 +66,7 @@ interface PromptSubmitButtonProps {
 function PromptSubmitButton({
   canSubmit,
   className,
-  disabledReason,
+  tooltip,
   icon,
   isBusy,
   label,
@@ -162,12 +162,12 @@ function PromptSubmitButton({
     </Button>
   );
 
-  if (!disabledReason) return button;
+  if (!tooltip) return button;
 
   return (
     <TooltipProvider delayDuration={300}>
-      <TooltipHint label={disabledReason}>
-        <span data-promptbox-submit-disabled-reason="" className="inline-flex shrink-0">
+      <TooltipHint label={tooltip}>
+        <span data-promptbox-submit-tooltip="" className="inline-flex shrink-0">
           {button}
         </span>
       </TooltipHint>
@@ -204,7 +204,7 @@ export interface PromptBoxActionRowProps {
   canSubmit: boolean;
   submitIcon: string | undefined;
   submitLabel: string | undefined;
-  submitDisabledReason: string | undefined;
+  submitTooltip: string | undefined;
   isBusy: boolean;
   submitTitle: string;
   onSubmitPointerDown: (event: ReactPointerEvent<HTMLButtonElement>) => void;
@@ -241,7 +241,7 @@ export function PromptBoxActionRow({
   canSubmit,
   submitIcon,
   submitLabel,
-  submitDisabledReason,
+  submitTooltip,
   isBusy,
   submitTitle,
   onSubmitPointerDown,
@@ -330,7 +330,7 @@ export function PromptBoxActionRow({
             canSubmit={canSubmit}
             submitIcon={submitIcon}
             submitLabel={submitLabel}
-            submitDisabledReason={submitDisabledReason}
+            submitTooltip={submitTooltip}
             isBusy={isBusy}
             submitTitle={submitTitle}
             onSubmitPointerDown={onSubmitPointerDown}
@@ -432,7 +432,7 @@ function PrimarySubmitControl({
   canSubmit,
   submitIcon,
   submitLabel,
-  submitDisabledReason,
+  submitTooltip,
   isBusy,
   submitTitle,
   onSubmitPointerDown,
@@ -448,7 +448,7 @@ function PrimarySubmitControl({
   canSubmit: boolean;
   submitIcon: string | undefined;
   submitLabel: string | undefined;
-  submitDisabledReason: string | undefined;
+  submitTooltip: string | undefined;
   isBusy: boolean;
   submitTitle: string;
   onSubmitPointerDown: (event: ReactPointerEvent<HTMLButtonElement>) => void;
@@ -497,7 +497,7 @@ function PrimarySubmitControl({
       icon={submitIcon}
       label={submitLabel}
       className={cn("ml-1", COARSE_POINTER_PROMPT_ACTION_BUTTON_CLASS, "transition-colors")}
-      disabledReason={submitDisabledReason}
+      tooltip={submitTooltip}
       isBusy={isBusy}
       onPointerDown={onSubmitPointerDown}
       onClick={onSubmitClick}

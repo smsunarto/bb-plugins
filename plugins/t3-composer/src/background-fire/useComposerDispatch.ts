@@ -27,6 +27,8 @@ function errorMessage(cause: unknown, fallback: string): string {
 
 export interface UseComposerDispatchArgs {
   surface: ExperimentalComposerInput["surface"];
+  /** Whether this is the New thread popup's composer or the one on bb's New thread page. */
+  startsNewThread: boolean;
   composer: PluginComposerApi;
   isRunning: boolean;
   hasModifierSubmit: boolean;
@@ -47,12 +49,15 @@ export interface UseComposerDispatchArgs {
  *    navigating away, clearing the draft while keeping all selections intact.
  * 2. The same shortcut in an existing idle thread to submit and immediately
  *    advance to the next Next Action thread (falling back to a fresh New Thread).
- * 3. Multi-model fan-out submission on the full-page new-thread composer.
+ * 3. Shift+Enter in the same composers: the popup closes and leaves the page as it is, and the
+ *    full page behaves as for the background fire.
+ * 4. Multi-model fan-out submission on the full-page new-thread composer.
  *
  * Mid-turn Queue/Steer shortcuts on running threads are left untouched.
  */
 export function useComposerDispatch({
   surface,
+  startsNewThread,
   composer,
   isRunning,
   hasModifierSubmit,
@@ -96,6 +101,7 @@ export function useComposerDispatch({
         if (picked) hand.picked = { ...picked, ...hand.picked };
       };
 
+      const sentFrom = location.pathname;
       if (isFanout) {
         const targetsSnapshot = [...fanoutTargets];
         void (async () => {
@@ -120,7 +126,8 @@ export function useComposerDispatch({
             reportBatchResultToast(summary, { background });
             if (!background) {
               clearFanoutTargets(scopeKey);
-              navigate.toThread(summary.launched[0]!.threadId);
+              // Someone who has gone elsewhere since has the toast.
+              if (location.pathname === sentFrom) navigate.toThread(summary.launched[0]!.threadId);
             }
           } catch (cause) {
             putBack();
@@ -178,7 +185,7 @@ export function useComposerDispatch({
 
       if (surface === "new-thread") {
         if (popupDispatch) {
-          popupDispatch.armBackgroundFire();
+          popupDispatch.armSend("popup");
           submitPrompt();
           return true;
         }
@@ -221,13 +228,23 @@ export function useComposerDispatch({
     ],
   );
 
-  const submitFanoutIfActive = useCallback((): boolean => {
-    if (surface !== "new-thread" || popupDispatch !== null) return false;
-    return fireStandaloneNewThread(false);
-  }, [fireStandaloneNewThread, popupDispatch, surface]);
+  /** Sends in bb's place where bb cannot. `stay` keeps the person on the page they are on. */
+  const submitNewThread = useCallback(
+    (stay: boolean): boolean => {
+      if (surface !== "new-thread") return false;
+      const staysHere = stay && startsNewThread;
+      if (popupDispatch) {
+        if (staysHere) popupDispatch.armSend("page");
+        return false;
+      }
+      // bb's own submit would open the thread.
+      return fireStandaloneNewThread(staysHere) || staysHere;
+    },
+    [fireStandaloneNewThread, popupDispatch, startsNewThread, surface],
+  );
 
   return {
     handleDispatchKeyDown,
-    submitFanoutIfActive,
+    submitNewThread,
   };
 }

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { clearAllDispatchToasts } from "../background-fire/toast-store";
+import { clearAllDispatchToasts, getDispatchToastsSnapshot } from "../background-fire/toast-store";
 import {
   clearAllFanoutTargets,
   getFanoutTargets,
@@ -31,7 +31,7 @@ import { afterEach, expect, it, vi, onTestFinished } from "vitest";
 import plugin from "../../server";
 import { stubMatchMedia } from "../../test-setup";
 import { savedPicks, savePicks } from "./saved-picks";
-import { NewThreadPopupDispatchContext } from "../background-fire/context";
+import { NewThreadPopupDispatchContext, type AfterSend } from "../background-fire/context";
 import { PopupEditor } from "./overlay";
 import { defaults } from "./presets";
 import { ComposerModelControls } from "../model-picker/ComposerModelControls";
@@ -236,8 +236,8 @@ function TestComposer(props: NewThreadComposerProps) {
     if (typeof initialPrompt === "string") putIn(initialPrompt);
   }, [initialPrompt]);
   const popup = useContext(NewThreadPopupDispatchContext);
-  const handleSubmit = async (background: boolean) => {
-    if (background) popup?.armBackgroundFire();
+  const handleSubmit = async (after?: AfterSend) => {
+    if (after) popup?.armSend(after);
     if (!selection.environment) throw new Error("Missing environment");
     const request: NewThreadRequest = {
       ...selection,
@@ -295,10 +295,13 @@ function TestComposer(props: NewThreadComposerProps) {
           .map((item) => ("label" in item ? item.label : item.name))
           .join()}
       </span>
-      <button disabled={busy} onClick={() => handleSubmit(false)}>
+      <button disabled={busy} onClick={() => handleSubmit()}>
         Send
       </button>
-      <button disabled={busy} onClick={() => handleSubmit(true)}>
+      <button disabled={busy} onClick={() => handleSubmit("page")}>
+        Send and stay here
+      </button>
+      <button disabled={busy} onClick={() => handleSubmit("popup")}>
         Send and stay open
       </button>
     </>
@@ -410,8 +413,7 @@ it("restores the typed draft and destination after unmount and forwards the requ
   await screen.findByText("Machine offline");
   fireEvent.click(screen.getByText("Reopen"));
   fireEvent.click(screen.getByText("Send"));
-  await screen.findByText("Thread started");
-  expect(toThread).not.toHaveBeenCalled();
+  await waitFor(() => expect(toThread).toHaveBeenCalledWith("thr_new"));
   expect(spawn).toHaveBeenLastCalledWith({
     ...options,
     input: [{ type: "text", text: "Review onboarding", mentions: [] }],
@@ -472,7 +474,7 @@ it.each([
   { models: "several models", pointer: "fine" },
   { models: "one model", pointer: "coarse" },
 ])(
-  "closes on send and stays where the user was ($models, $pointer pointer)",
+  "closes on Shift+Enter and stays where the user was ($models, $pointer pointer)",
   async ({ models: count, pointer }) => {
     if (pointer === "coarse") stubMatchMedia((query) => query.includes("pointer: coarse"));
     const several = count === "several models";
@@ -487,7 +489,7 @@ it.each([
     const prompt = await write("Draft the changelog");
     if (several) act(() => setFanoutTargets(prompt.dataset.draftKey!, models));
     const start = deferred();
-    fireEvent.click(screen.getByText("Send"));
+    fireEvent.click(screen.getByText("Send and stay here"));
     // The thread is still being created.
     expect(screen.queryByRole("dialog", { hidden: true })).toBeNull();
     expect(document.querySelector("[data-t3-scrim],[data-persistent-drawer-backdrop]")).toBeNull();
@@ -504,6 +506,80 @@ it.each([
     expect(document.activeElement).toBe(reply);
     fireEvent.click(screen.getByRole("button", { name: several ? "Open Opus" : "Open" }));
     expect(toThread).toHaveBeenCalledWith("thr_0");
+  },
+);
+
+it("closes on Enter and opens the thread as soon as it has started, without a toast", async () => {
+  const reply = halfWrittenReply();
+  const open = await mount();
+  await open();
+  fireEvent.click(await screen.findByText("proj_a"));
+  await write("Draft the changelog");
+  const start = deferred();
+  fireEvent.click(screen.getByText("Send"));
+  expect(screen.queryByRole("dialog", { hidden: true })).toBeNull();
+  expect(document.activeElement).toBe(reply);
+  expect(toThread).not.toHaveBeenCalled();
+  await start.settle({ threadId: "thr_0" });
+  expect(toThread.mock.calls).toEqual([["thr_0"]]);
+  expect(getDispatchToastsSnapshot()).toEqual([]);
+});
+
+it("opens the first of several threads that started, and reports the rest", async () => {
+  const open = await mount();
+  await open();
+  fireEvent.click(await screen.findByText("proj_a"));
+  const prompt = await write("Both ways");
+  act(() => setFanoutTargets(prompt.dataset.draftKey!, models));
+  const start = deferred();
+  fireEvent.click(screen.getByText("Send"));
+  const [failed, second] = started();
+  await start.settle({
+    results: [{ ...failed, threadId: undefined, error: "No quota" }, second],
+  });
+  expect(toThread.mock.calls).toEqual([["thr_1"]]);
+  expect(await screen.findByText("Started 1 of 2 threads")).toBeTruthy();
+  expect(screen.getByText("No quota")).toBeTruthy();
+});
+
+it.each([
+  { where: "another page", several: false },
+  { where: "another page", several: true },
+  { where: "the next prompt", several: false },
+])("shows the toast to someone who went on to $where (several: $several)", async (row) => {
+  const open = await mount();
+  await open();
+  fireEvent.click(await screen.findByText("proj_a"));
+  const prompt = await write("Slow to start");
+  if (row.several) act(() => setFanoutTargets(prompt.dataset.draftKey!, models));
+  const start = deferred();
+  fireEvent.click(screen.getByText("Send"));
+  if (row.where === "another page") {
+    const page = { href: location.href, state: history.state };
+    onTestFinished(() => history.replaceState(page.state, "", page.href));
+    history.pushState(null, "", "/settings/appearance");
+  } else {
+    await open();
+    await write("Next");
+  }
+  await start.settle(row.several ? { results: started() } : { threadId: "thr_0" });
+  await screen.findByText(row.several ? "Started 2 threads" : "Thread started");
+  expect(toThread).not.toHaveBeenCalled();
+});
+
+it.each(["Send", "Send and stay here"])(
+  "keeps the person where they are when no thread started (%s)",
+  async (send) => {
+    const open = await mount();
+    await open();
+    fireEvent.click(await screen.findByText("proj_a"));
+    await write("Not sent");
+    mutate.mockRejectedValueOnce(new Error("Machine offline"));
+    fireEvent.click(screen.getByText(send));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    fireEvent.click(await screen.findByText("Reopen"));
+    expect(await screen.findByDisplayValue("Not sent")).toBeTruthy();
+    expect(toThread).not.toHaveBeenCalled();
   },
 );
 
@@ -530,7 +606,7 @@ it("returns to the half-written message when a button press opened the popup", a
   fireEvent.click(await screen.findByText("proj_a"));
   await write("From the sidebar");
   mutate.mockResolvedValueOnce({ threadId: "thr_new" });
-  fireEvent.click(screen.getByText("Send"));
+  fireEvent.click(screen.getByText("Send and stay here"));
   expect(document.activeElement).toBe(reply);
   await screen.findByText("Thread started");
 });
@@ -544,7 +620,10 @@ it("does not repeat a held Enter into the half-written message", async () => {
   fireEvent.click(await screen.findByText("proj_a"));
   await write("Held");
   mutate.mockResolvedValueOnce({ threadId: "thr_new" });
-  fireEvent.click(screen.getByText("Send"));
+  fireEvent.click(screen.getByText("Send and stay here"));
+  expect(fireEvent.keyDown(reply, { key: "Enter", shiftKey: true, repeat: true })).toBe(false);
+  // Shift is often let go of first.
+  fireEvent.keyUp(reply, { key: "Shift" });
   expect(fireEvent.keyDown(reply, { key: "Enter", repeat: true })).toBe(false);
   expect(keydown).not.toHaveBeenCalled();
   fireEvent.keyUp(reply, { key: "Enter" });
@@ -1179,7 +1258,7 @@ it("submits a real effort pick and restores it after the submitted popup unmount
   fireEvent.keyDown(slider, { key: "Escape" });
   fireEvent.change(screen.getByLabelText("Prompt"), { target: { value: "Check effort" } });
   fireEvent.click(screen.getByText("Send"));
-  await screen.findByText("Thread started");
+  await waitFor(() => expect(toThread).toHaveBeenCalledWith("thr_effort"));
   expect(mutate).toHaveBeenCalledWith(
     "startThread",
     expect.objectContaining({ reasoningLevel: "high" }),
