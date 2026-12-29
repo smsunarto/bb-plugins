@@ -512,14 +512,18 @@ export function ownerRoute(owner: Pick<Captain, "name" | "threadId">): Blocker {
     fix: `bb thread tell ${owner.threadId} --mode steer --message "<handoff>"`,
   };
 }
-/** The refusal for a team none of a Captain's repos is bound to, with the command that binds it. */
+/**
+ * The refusal for a team none of a Captain's repos is bound to, with the command that binds it.
+ * Null when no Captain ever had the team, so the project is not known.
+ */
 export function unboundTeam(
   store: Pick<CommandDeps["store"], "projectsOfTeam">,
   captain: Pick<Captain, "name" | "threadId" | "repos">,
   team: string,
-): Blocker {
+): Blocker | null {
   const known = store.projectsOfTeam(team);
-  const id = known.length === 1 ? known[0]! : "<project>";
+  if (known.length === 0) return null;
+  const id = known.length === 1 ? known[0]! : `<${known.join("|")}>`;
   const add = captain.repos.some((repo) => repo.bbProjectId === id) ? "bind" : "add";
   return {
     reason: `no repo of the ${captain.name} Captain is bound to Linear team ${team}`,
@@ -546,8 +550,11 @@ export async function resolveTask(
   const task = await read.catch((error: unknown) => {
     // Read after the failure: the lookup itself may have learned a renamed team's key.
     const isBound = captain.repos.some((repo) => repo.linearTeamKey === team);
-    if (error instanceof TasksError && problem(error) === "unbound" && CREW_TASK_KEY.test(key))
-      if (!isBound) return unboundTeam(deps.store, captain, team);
+    const blocker =
+      error instanceof TasksError && problem(error) === "unbound" && !isBound
+        ? unboundTeam(deps.store, captain, team)
+        : null;
+    if (blocker) return blocker;
     throw error;
   });
   if (task !== null && "fix" in task) return { blocker: task };

@@ -36,8 +36,8 @@ function createProjectId(store: CommandDeps["store"], captain: Captain, address:
       `${repo.bbProjectId} is unbound`,
       `bb captain repo bind ${repo.bbProjectId} --team <KEY-or-UUID> --captain ${captain.threadId}`,
     );
-  if (!repo && store.projectsOfTeam(address).length > 0)
-    throw new Refusal([unboundTeam(store, captain, address)]);
+  const unbound = repo ? null : unboundTeam(store, captain, address);
+  if (unbound) throw new Refusal([unbound]);
   if (matches.length !== 1 || !repo)
     refuseWith(`unknown or ambiguous repo ${address}`, "bb captain repo list");
   return projectId({ captainId: captain.threadId, repo });

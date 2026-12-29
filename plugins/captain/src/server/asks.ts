@@ -319,14 +319,15 @@ async function supersedeMatchingShipAsks(
   deps: CommandDeps,
   captain: Captain,
   task: TasksTask,
-  recorded: string,
+  recorded: string | ((ask: Ask) => string),
   keep?: (ask: Ask) => boolean,
 ): Promise<string[]> {
   const notes: string[] = [];
   const owners = new Set<string>();
   for (const ask of deps.store.openAsksOnTask(task.id)) {
     if (ask.kind !== "ship" || keep?.(ask) === true) continue;
-    if (await supersedeOne(deps, captain, task.id, ask, recorded, notes)) owners.add(ask.captainId);
+    const against = typeof recorded === "string" ? recorded : recorded(ask);
+    if (await supersedeOne(deps, captain, task.id, ask, against, notes)) owners.add(ask.captainId);
   }
   if (owners.size > 0) deps.bb.rpc.experimental_invalidate([...owners].map(asksTag));
   return notes;
@@ -340,16 +341,16 @@ export function supersedeShipAsks(
 ): Promise<string[]> {
   const head = verdict.head?.toLowerCase() ?? null;
   const keepVerdict = isShipVerdict(verdict.value) && head !== null ? verdict.value : null;
+  const { repo } = verdict;
+  const sameRepo = (ask: Ask) => repo === null || isAskOnRepo(ask, repo);
   return supersedeMatchingShipAsks(
     deps,
     captain,
     task,
-    `review ${verdict.value}${head === null ? "" : ` at ${head}`}${verdict.repo === null ? "" : ` on ${verdict.repo}`}`,
     (ask) =>
-      keepVerdict !== null &&
-      ask.head === head &&
-      ask.verdict === keepVerdict &&
-      (verdict.repo === null || isAskOnRepo(ask, verdict.repo)),
+      `review ${verdict.value}${head === null ? "" : ` at ${head}`}${sameRepo(ask) ? "" : ` on ${repo}`}`,
+    (ask) =>
+      keepVerdict !== null && ask.head === head && ask.verdict === keepVerdict && sameRepo(ask),
   );
 }
 
