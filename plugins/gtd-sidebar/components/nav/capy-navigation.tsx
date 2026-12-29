@@ -26,6 +26,7 @@ import {
   DropdownMenuTrigger,
 } from "@bb-plugins/ui/dropdown-menu";
 import { Icon } from "../hugeicon";
+import { Shimmer } from "../shimmer";
 import { MenuSurface } from "../inbox/menu-surface";
 import { useCaptainAvailability } from "../../hooks/use-captain";
 import { openNewCaptain, useHasSidebarActions } from "../../lib/sidebar-actions-bridge";
@@ -58,7 +59,7 @@ export const NEW_CAPTAIN_NAV_ITEM_ID = "gtd-sidebar/new-captain";
 export function CapyNavigation({ isCompactViewport }: ExperimentalSidebarNavigationProps) {
   const navigation = useSidebarNavigation();
   const { items, activeItemId, isShortcutModifierHeld, actions } = navigation;
-  const { available, reserveRow: captainExpected } = useCaptainAvailability();
+  const { available, state, reserveRow: captainExpected } = useCaptainAvailability();
   const hasActions = useHasSidebarActions();
   // Only the active GTD inbox publishes actions, in a layout effect before paint.
   const reserveRow = hasActions && captainExpected;
@@ -97,7 +98,10 @@ export function CapyNavigation({ isCompactViewport }: ExperimentalSidebarNavigat
             {showNewCaptain ? (
               <NewCaptainRow />
             ) : reserveRow ? (
-              <div aria-hidden className={cn(ROW_CLASS, "invisible")} />
+              <div aria-hidden className={cn(ROW_CLASS, "pointer-events-none")}>
+                <span className="size-4 shrink-0" />
+                {state === "loading" ? <Shimmer className="h-3 w-20" /> : null}
+              </div>
             ) : null}
           </div>
           {hidden.length > 0 ? <MoreRow hidden={hidden} actions={actions} /> : null}

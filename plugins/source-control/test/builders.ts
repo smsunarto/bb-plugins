@@ -184,6 +184,7 @@ export function makeChangeDetail(overrides: Partial<ReadyChangeDetail> = {}): Re
       number: row.number,
       noPullRequest: row.number === null,
     },
+    forge: { state: "read", at: Date.now() },
     problem: null,
     at: Date.now(),
     ...overrides,
@@ -259,6 +260,7 @@ export function makeDraft(overrides: Partial<Draft> = {}): Draft {
 export function makeChangeReview(overrides: Partial<ChangeReview> = {}): ChangeReview {
   return {
     ...structuredClone(EMPTY_REVIEW),
+    forge: { at: Date.now(), problem: null },
     ...overrides,
   };
 }

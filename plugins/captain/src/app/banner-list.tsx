@@ -1,8 +1,8 @@
 /**
  * The banner on a Captain's thread: what needs the user, what is running, and what is news, as
  * lists you answer on. One row opens at a time, in place. A change that passed everything ships
- * from its row; anything else opens first. On a phone the lists stay closed behind one line until
- * one is tapped.
+ * from its row; anything else opens first. On a phone a list shows two rows until the user asks for
+ * all of them.
  */
 import {
   experimental_useAppPanel as useAppPanel,
@@ -28,6 +28,7 @@ import {
   type ReactNode,
   type RefCallback,
 } from "react";
+import { flushSync } from "react-dom";
 import {
   age,
   deliveryLabel,
@@ -50,14 +51,13 @@ import {
   DismissButton,
   DismissRefusalBar,
   FOOT_BAR,
-  StillSkeleton,
   useDismiss,
   type Press,
   type ItemRead,
 } from "./banner-dismiss.tsx";
 import { useSeeNote } from "./banner-notes.tsx";
 import { createKeyedStore } from "./collapsed-storage.ts";
-import { Fact, ROW_EDGE, ROW_END, ROW_GRID, RowLine } from "./banner-row.tsx";
+import { Fact, FOLDED_ROW, ROW_EDGE, ROW_END, ROW_GRID, RowLine } from "./banner-row.tsx";
 import { isStepsAsk } from "./banner-steps.tsx";
 import { BANNER_PRIMARY, FOCUS_OUTLINE, SMALL_BOX, TOUCH_ROW } from "./banner-tokens.ts";
 import {
@@ -74,6 +74,7 @@ import {
 import { OpenItem, OpenMeta, useItemUi, type OpenItemProps } from "./open-item.tsx";
 import { OVERVIEW_TAB } from "./overview-default.ts";
 import { plural, useCaptainMutation } from "./rpc-hooks.ts";
+import { SETTLE_MS, useMeant } from "./loading.tsx";
 import { isShipAsk } from "./ship-ask.tsx";
 import { revealSnoozed } from "./snooze.tsx";
 import { RunningRow } from "./task-status.tsx";
@@ -87,9 +88,9 @@ export type BannerListProps = {
   prepared: ReturnType<typeof prepareQueue>;
   /** The active tasks, or undefined until their first read. */
   tasks: readonly CaptainTaskItem[] | undefined;
+  /** False while the tasks are not read, failed to, or are still loading in Tasks. */
+  tasksRead: boolean;
   problems: readonly ReadProblem[];
-  /** Whether what fills each list has been read in full, so an empty one is empty. */
-  known: Record<TabId, boolean>;
   refetch: (read: ItemRead) => void;
   snoozed: number;
   now: number;
@@ -97,8 +98,6 @@ export type BannerListProps = {
 
 /** How long a refusal stays: long enough to read, and past the refresh that shows the new facts. */
 const BRIEFLY_MS = 10_000;
-/** A click this soon after rows moved was aimed at the row that stood there before. */
-const SETTLE_MS = 500;
 /** About a finger's width: two presses this near each other are aimed at one place. */
 const FINGER_PX = 44;
 const keyOf = ({ key }: QueueItem) => key;
@@ -116,11 +115,20 @@ function useBriefly<T>(rest: T): [T, (value: T) => void] {
   return [value, setValue];
 }
 
+/**
+ * What a phone's banner holds for each Captain as long as bb stays loaded, across a visit to
+ * another thread: whether its lists show all their rows, and whether a row was opened or closed
+ * since, without which one left open earlier stays closed. bb opened again starts with two rows.
+ */
+export const phoneExpanded = createKeyedStore(false);
+export const phoneChose = createKeyedStore(false);
+
 /** Which row is open, kept across a remount of the pane. */
 type Chosen = [string | null, (key: string | null) => void];
-function useSelectedKey(captainId: string): Chosen {
+function useSelectedKey(captainId: string, phone: boolean): Chosen {
   const storageKey = `captain.banner.selected.${captainId}`;
   const [selected, setSelected] = useState(() => {
+    if (phone && !phoneChose.get(captainId)) return null;
     try {
       return window.sessionStorage.getItem(storageKey);
     } catch {
@@ -130,6 +138,7 @@ function useSelectedKey(captainId: string): Chosen {
   const select = useCallback(
     (key: string | null) => {
       setSelected(key);
+      phoneChose.set(captainId, true);
       try {
         if (key === null) window.sessionStorage.removeItem(storageKey);
         else window.sessionStorage.setItem(storageKey, key);
@@ -137,19 +146,21 @@ function useSelectedKey(captainId: string): Chosen {
         // Storage off or full: the row stays open as long as this pane.
       }
     },
-    [storageKey],
+    [captainId, storageKey],
   );
   return [selected, select];
 }
 
-/** Focus goes to `home` when a part of the banner that holds it leaves the page. */
+/** Focus goes to `home` when a part of the banner that holds it leaves the page, or folds. */
 function useFocusReturn(home: HTMLElement | null): RefCallback<HTMLElement> {
   const lost = useRef(false);
   useLayoutEffect(() => {
-    if (!lost.current) return;
+    const focused = document.activeElement;
+    // Something else may have taken the focus of a part that left.
+    const gone = lost.current && focused === document.body;
+    const folded = home?.contains(focused) && focused?.closest("li[hidden]");
     lost.current = false;
-    // Something else may have taken focus already.
-    if (document.activeElement === document.body) home?.focus({ preventScroll: true });
+    if (gone || folded) home?.focus({ preventScroll: true });
   });
   return useCallback(
     (node: HTMLElement | null) =>
@@ -301,39 +312,25 @@ const FRAME = cn(
 );
 
 /**
- * The list each Captain has open on a phone, for as long as bb stays loaded: it outlasts a visit to
- * another thread, and bb opened again starts closed.
- */
-export const phoneLists = createKeyedStore<TabId | null>(null);
-
-/**
- * The list on show, or undefined for none. On a phone it is the one the user tapped open, and
- * nothing else opens, switches or replaces it: it closes with a tap, or with its last item. On a
- * wider screen it is the one the user picked, else Updates while one is open there (`reading`),
+ * The list on show: the one the user picked, else Updates while one is open there (`reading`),
  * else the first that has anything in it.
  */
-function useTab(
-  captainId: string,
-  lists: Record<TabId, readonly unknown[]>,
-  { phone, reading, known }: { phone: boolean; reading: boolean; known: BannerListProps["known"] },
-) {
+function useTab(lists: Record<TabId, readonly unknown[]>, reading: boolean, tasksRead: boolean) {
   const tabs = (["needs", "running", "updates"] as const).filter((id) => lists[id].length > 0);
   const [picked, pick] = useState<TabId | null>(null);
+  // Tasks that come in late leave Updates on show, for as long as it has any.
+  const [read, setRead] = useState(tasksRead);
+  if (read !== tasksRead) {
+    setRead(tasksRead);
+    if (tasksRead && tabs[0] === "running" && tabs[1] === "updates") pick("updates");
+  }
+  if (picked === "updates" && lists.updates.length === 0) pick(null);
   /** How often the user chose a list; one also comes forward on its own. */
   const [picks, setPicks] = useState(0);
-  const tapped = phoneLists.use(captainId);
-  const open = tapped !== null && tabs.includes(tapped) ? tapped : undefined;
   const onPick = (id: TabId) => {
-    if (phone) phoneLists.set(captainId, id === open ? null : id);
-    else pick(id);
+    pick(id);
     setPicks((n) => n + 1);
   };
-  // Forgotten once it is empty, so the next thing to arrive does not open it. One that is only
-  // unread, or whose read failed, may still have what it had.
-  const emptied = phone && tapped !== null && open === undefined && known[tapped];
-  useLayoutEffect(() => {
-    if (emptied) phoneLists.set(captainId, null);
-  }, [emptied, captainId]);
   // The first thing to need the user brings its list forward, unless something is being read.
   const waiting = lists.needs.length > 0;
   const [waited, setWaited] = useState(waiting);
@@ -342,37 +339,61 @@ function useTab(
     if (waiting) pick(picked === "running" ? "needs" : null);
   }
   const wanted = picked ?? (reading ? "updates" : null);
-  const shown = wanted !== null && tabs.includes(wanted) ? wanted : tabs[0];
-  return { tabs, tab: phone ? open : shown, picks, onPick };
+  return { tabs, tab: wanted !== null && tabs.includes(wanted) ? wanted : tabs[0], picks, onPick };
 }
 
-/** bb's own motion for a card above the composer that opens: its `AnimatedBody`. */
-const SLIDE_MS = 200;
-const SLIDE =
-  "grid min-h-0 min-w-0 transition-[grid-template-rows,opacity] duration-200 ease-out motion-reduce:transition-none";
+/** How many rows of a list a phone shows until the user asks for all of them. */
+const FEW = 2;
 
 /**
- * The list to draw: a closed one stays until it has slid shut, and then its rows leave the page.
- * One that closed because it is empty has nothing to slide, and nothing does off the phone or with
- * reduced motion.
+ * Slides a phone's list between its first rows and all of them, as bb slides a card above the
+ * composer. `change` folds or shows the rest at once.
  */
-function useSlidingShut(
-  tab: TabId | undefined,
-  tabs: readonly TabId[],
-  phone: boolean,
-): TabId | undefined {
-  const still = usePrefersReducedMotion() || !phone;
-  const [last, setLast] = useState(still ? undefined : tab);
-  const sliding = last !== undefined && tabs.includes(last) ? last : undefined;
-  const kept = still ? undefined : (tab ?? sliding);
-  if (last !== kept) setLast(kept);
-  useEffect(() => {
-    if (tab !== undefined || last === undefined) return;
-    const timer = setTimeout(() => setLast(undefined), SLIDE_MS);
-    return () => clearTimeout(timer);
-  }, [tab, last]);
-  return tab ?? kept;
+function slideRows(body: HTMLElement | null | undefined, still: boolean, change: () => void) {
+  if (still || !body?.animate) return change();
+  const from = body.offsetHeight;
+  // Rows that fold are drawn until the list has slid over them: see `FOLDED_ROW`.
+  body.dataset["captainSliding"] = "";
+  flushSync(change);
+  for (const running of body.getAnimations()) running.cancel();
+  const rows = [...body.querySelectorAll<HTMLElement>("[data-captain-rows] > li")];
+  const last = rows.findLast((row) => !row.hidden);
+  if (last !== rows.at(-1)) body.scrollTop = 0;
+  const shown = last!.getBoundingClientRect().bottom - rows[0]!.getBoundingClientRect().top;
+  const to = Math.min(body.offsetHeight, shown);
+  body.animate(
+    { height: [`${from}px`, `${to}px`] },
+    { duration: 200, easing: "ease-out" },
+  ).onfinish = () => delete body.dataset["captainSliding"];
 }
+
+/** Which rows a phone leaves out, and the press that shows them all or goes back. */
+function useFold(
+  captainId: string,
+  root: HTMLElement | null,
+  /** `openAt`: the place of the row that is open, or -1. */
+  { phone, openAt, select }: { phone: boolean; openAt: number; select: Chosen[1] },
+) {
+  const few = !phoneExpanded.use(captainId) && phone;
+  const still = usePrefersReducedMotion();
+  return {
+    few,
+    // An open row is never left out: past the second place, it shows in the second's stead.
+    isFolded: (index: number) =>
+      few && index > 0 && index !== openAt && (index >= FEW || openAt >= FEW),
+    onFold: () =>
+      slideRows(root?.querySelector<HTMLElement>("[data-captain-body]"), still, () => {
+        if (!few && openAt >= FEW) select(null);
+        phoneExpanded.set(captainId, few);
+      }),
+  };
+}
+
+/**
+ * A phone's list also leaves room for one more card above the composer: without it, all rows push
+ * the line with Less on it under bb's header. An open row needs that room for its answers.
+ */
+const LIST_ROOM = "max-md:[--room:max(8.25rem,100cqh_-_19.25rem)]";
 
 /** The items on show: none in Running, so a list that takes its place by itself counts as moved. */
 const itemsOf = (
@@ -423,28 +444,31 @@ function useSettled(picks: number, items: readonly QueueItem[]): Settled {
 /**
  * Opening or closing a row slides the list, so the second press of a double tap lands on whatever
  * has come under the finger: same place, moments later. That one is dropped. A press meant for
- * another control lands somewhere else, and one from the keyboard is always meant.
+ * another control lands somewhere else, and one from the keyboard is always meant. A phone's tabs
+ * switch as the press starts, so there it is dropped from its start.
  */
 function useDropSecondPress() {
   const toggled = useRef({ x: 0, y: 0, at: Number.NEGATIVE_INFINITY });
-  return useCallback((event: MouseEvent) => {
-    const { detail, clientX: x, clientY: y, timeStamp: at } = event;
-    if (detail === 0) return;
+  const onPress = useCallback((event: MouseEvent) => {
+    const { type, detail, clientX: x, clientY: y, timeStamp: at } = event;
+    const pressed = event.target as Element;
+    const starts = type === "mousedown";
+    if (detail === 0 || (starts && !pressed.closest("[data-captain-switches]"))) return;
     const last = toggled.current;
     if (at - last.at < SETTLE_MS && Math.hypot(x - last.x, y - last.y) < FINGER_PX) {
       event.preventDefault();
       event.stopPropagation();
-    } else if (
-      (event.target as Element).closest("button[data-captain-toggle], [data-captain-opens]")
-    ) {
+    } else if (starts || pressed.closest("button[data-captain-toggle], [data-captain-opens]")) {
       toggled.current = { x, y, at };
     }
   }, []);
+  return { onClickCapture: onPress, onMouseDownCapture: onPress };
 }
 
 /**
- * The row that is open. A lone item that has to be read opens by itself, and stays open when
- * others join it; a change that passed stays one row. `auto` is the lone one, which cannot close.
+ * The row that is open. Where there is room, a lone item that has to be read opens by itself, and
+ * stays open when others join it; a change that passed stays one row. `auto` is the lone one,
+ * which cannot close.
  */
 function useOpenRow(
   captainId: string,
@@ -453,8 +477,7 @@ function useOpenRow(
   chosen: Chosen,
 ) {
   const [selected, select] = chosen;
-  // A phone's list is closed until it is tapped, and what it does not show it does not check.
-  const lone = needs.length === 1 && (shown || !phone) ? needs[0] : undefined;
+  const lone = needs.length === 1 && !phone ? needs[0] : undefined;
   const { hold } = useShipHold(captainId, lone);
   let auto: string | null = null;
   if (shown && lone !== undefined && !isSending(lone)) {
@@ -470,7 +493,7 @@ function useOpenRow(
 }
 
 export function BannerList(props: BannerListProps) {
-  const { captainId, tasks, problems, known, snoozed, now } = props;
+  const { captainId, tasks, problems, snoozed, now } = props;
   const [root, setRoot] = useState<HTMLElement | null>(null);
   const lists = useLists(props);
   const { needs, updates, running, dismissal, recorded, onAnswered } = lists;
@@ -478,26 +501,22 @@ export function BannerList(props: BannerListProps) {
   useFormPollOwner();
   const [notice, setNotice] = useBriefly<string | null>(null);
   const oneClick = useOneClickShip(captainId, root, onAnswered, setNotice);
-  const chosen = useSelectedKey(captainId);
-  const [selected, select] = chosen;
   const phone = useIsCompactViewport();
-  const { tabs, tab, picks, onPick } = useTab(captainId, lists, {
-    phone,
-    reading: holds(updates, selected),
-    known,
-  });
-  const drawn = useSlidingShut(tab, tabs, phone);
+  const chosen = useSelectedKey(captainId, phone);
+  const [selected, select] = chosen;
+  const { tabs, tab, picks, onPick } = useTab(lists, holds(updates, selected), props.tasksRead);
   const { ready, onReady } = useReady();
   const see = useSeeNote(captainId);
   const focusReturnRef = useFocusReturn(root);
-  const { open, auto } = useOpenRow(captainId, needs, { shown: drawn === "needs", phone }, chosen);
-  const items = itemsOf(drawn, lists);
-  const onShow = itemsOf(tab, lists);
-  const state = useItemUi(open, setNotice, !phone || holds(onShow, open));
-  // Of the list on show: the end of its slide moves nothing under the finger.
-  const settled = useSettled(picks, onShow);
+  const { open, auto } = useOpenRow(captainId, needs, { shown: tab === "needs", phone }, chosen);
+  const items = itemsOf(tab, lists);
+  const state = useItemUi(open, setNotice, holds(items, open));
+  const settled = useSettled(picks, items);
   const moveFocus = useFocusMove(root);
   const dropSecondPress = useDropSecondPress();
+  const openAt = items.findIndex(({ key }) => key === open);
+  const { few, isFolded, onFold } = useFold(captainId, root, { phone, openAt, select });
+  const listId = useId();
 
   const taskUrlOf = (key: string) => tasks?.find((task) => task.key === key)?.taskUrl;
   const sentState = (item: QueueItem) => {
@@ -512,6 +531,7 @@ export function BannerList(props: BannerListProps) {
         key={item.key}
         {...{ captainId, item, now, root, state, taskUrlOf, onAnswered, onReady, focusReturnRef }}
         first={index === 0}
+        folded={isFolded(index)}
         open={open === item.key && sent === null}
         closable={item.key !== auto}
         sent={sent}
@@ -547,12 +567,12 @@ export function BannerList(props: BannerListProps) {
   };
   const strips = (
     <>
-      <ProblemStrip problems={problems} alone={tabs.length === 0} stripRef={focusReturnRef} />
+      <ProblemStrip problems={problems} alone={tab === undefined} stripRef={focusReturnRef} />
       <DismissRefusalBar refused={dismissal.refused} />
       {notice === null ? null : <Notice>{notice}</Notice>}
     </>
   );
-  if (tabs.length === 0) {
+  if (tab === undefined) {
     return (
       // The same element as with items, so focus on the banner outlasts its last one.
       <section {...frame} data-captain-empty={captainId} className={cn(FRAME, "empty:hidden")}>
@@ -571,223 +591,154 @@ export function BannerList(props: BannerListProps) {
     running: running.filter((task) => !isStopped(task)).length,
     updates: updates.length,
   };
-  const extras = (
-    <>
-      <SnoozedChip
-        captainId={captainId}
-        count={snoozed}
-        // It makes room for what is done with the whole list.
-        className={cn({
-          "@max-lg:hidden": shipIds.length > 1,
-          "max-md:@max-lg:hidden": oneClick.shipping.size > 1,
-        })}
-      />
-      <OverviewIcon className="@max-lg:hidden" />
-    </>
-  );
-  const head = {
-    tabs,
-    counts,
-    tab,
-    onPick,
-    extras,
-    action:
-      tab === "needs" ? (
-        <ShipReadyButton
-          ready={shipIds.length}
-          shipping={oneClick.shipping.size}
-          late={phone}
-          onShip={(press) => settled(press, () => void oneClick.ship(shipIds))}
-        />
-      ) : null,
-  };
-  const rows =
-    drawn === "running" ? (
-      <Rows
-        count={running.length}
-        opened={false}
-        className="flex flex-col @2xl:grid @2xl:grid-cols-[minmax(0,1fr)_auto]"
-      >
-        {running.map((task, index) => (
-          <RunningRow key={task.key} task={task} divider={index > 0} rowRef={focusReturnRef} />
-        ))}
-      </Rows>
-    ) : (
-      <Rows key={drawn} count={items.length} opened={holds(items, open)}>
-        {items.map(row)}
-      </Rows>
-    );
+  const count = lists[tab].length;
   return (
     <section
       {...frame}
       aria-label={`Captain: ${tabs.map((id) => `${counts[id]} ${TAB_LABEL[id].toLowerCase()}`).join(", ")}`}
       data-testid="captain-needs-you"
       data-captain-review={captainId}
-      className={FRAME}
-      onClickCapture={dropSecondPress}
+      className={cn(FRAME, openAt < 0 && LIST_ROOM)}
+      {...dropSecondPress}
     >
-      {phone ? (
-        <PhoneLists {...head} drawn={drawn} next={unsent[0]}>
-          {rows}
-        </PhoneLists>
-      ) : (
-        <WideLists {...head}>{rows}</WideLists>
-      )}
+      <Tabs
+        value={tab}
+        onValueChange={(next) => onPick(next as TabId)}
+        className="flex min-h-0 min-w-0 flex-col"
+      >
+        <div className="flex h-9 min-w-0 shrink-0 items-center justify-between gap-1.5 px-1.5 max-md:h-11 max-md:gap-0.5 pointer-coarse:h-11">
+          <ListTabs tabs={tabs} counts={counts} phone={phone} />
+          <div className="flex shrink-0 items-center gap-0.5">
+            {tab === "needs" ? (
+              <ShipReadyButton
+                ready={shipIds.length}
+                shipping={oneClick.shipping.size}
+                late={phone}
+                onShip={(press) => settled(press, () => void oneClick.ship(shipIds))}
+              />
+            ) : null}
+            <SnoozedChip
+              captainId={captainId}
+              count={snoozed}
+              // It makes room for what is done with the whole list.
+              className={cn({
+                "@max-lg:hidden": shipIds.length > 1,
+                "max-md:@max-lg:hidden": oneClick.shipping.size > 1,
+              })}
+            />
+            <OverviewIcon className="@max-lg:hidden" />
+            {/* Last, so that nothing that comes late moves it. */}
+            <FoldButton
+              {...{ phone, count, few, listId }}
+              buttonRef={focusReturnRef}
+              onClick={onFold}
+            />
+          </div>
+        </div>
+        <TabsContent
+          value={tab}
+          className={cn(surface.divider, "mt-0 flex min-h-0 min-w-0 flex-col bg-popover")}
+        >
+          {tab === "running" ? (
+            <Rows
+              id={listId}
+              count={count}
+              opened={false}
+              phone={phone}
+              className="flex flex-col @2xl:grid @2xl:grid-cols-[minmax(0,1fr)_auto]"
+            >
+              {running.map((task, index) => (
+                <RunningRow
+                  key={task.key}
+                  task={task}
+                  divider={index > 0}
+                  folded={isFolded(index)}
+                  rowRef={focusReturnRef}
+                />
+              ))}
+            </Rows>
+          ) : (
+            <Rows key={tab} id={listId} count={count} opened={openAt >= 0} phone={phone}>
+              {items.map(row)}
+            </Rows>
+          )}
+        </TabsContent>
+      </Tabs>
       {strips}
       <output className="sr-only">{oneClick.said}</output>
     </section>
   );
 }
 
-function ListTabs(props: { tabs: readonly TabId[]; counts: Record<TabId, number> }) {
-  const { tabs, counts } = props;
+function ListTabs(props: {
+  tabs: readonly TabId[];
+  counts: Record<TabId, number>;
+  phone: boolean;
+}) {
+  const { tabs, counts, phone } = props;
   return (
     <TabsList className="h-auto min-w-0 gap-0.5 rounded-none bg-transparent p-0">
       {tabs.map((id) => (
         <TabsTrigger
           key={id}
           value={id}
-          className="group/tab h-6 min-w-0 flex-none shrink px-2 text-xs @max-lg:gap-1 @max-lg:px-1.5 data-[state=active]:bg-(--surface-selected) data-[state=active]:shadow-none pointer-coarse:h-8"
+          // A phone's line moves from under the finger when the next list is taller or shorter.
+          data-captain-switches={phone ? "" : undefined}
+          className={cn(
+            "group/tab h-6 min-w-0 flex-none shrink px-2 text-xs @max-lg:gap-1 @max-lg:px-1.5 data-[state=active]:bg-(--surface-selected) data-[state=active]:shadow-none max-md:h-8 pointer-coarse:h-8",
+            // As tall to the finger as the line it is on.
+            "max-md:relative max-md:after:absolute max-md:after:-inset-x-px max-md:after:-inset-y-1.75",
+            // Where a phone's line is short, the others give up their counts and then letters, and
+            // last of all Needs you its count, but never its name.
+            id === "needs" ? "max-md:min-w-min" : "max-md:min-w-11 max-md:shrink-999",
+          )}
         >
-          <span className="min-w-0 truncate">{TAB_LABEL[id]}</span>
-          {counts[id] > 0 ? (
-            // On the narrowest phones the words come first; the tab's name keeps its count.
-            <span className="shrink-0 font-normal text-muted-foreground tabular-nums @max-[19.5rem]:group-data-[state=inactive]/tab:sr-only">
-              {counts[id]}
-            </span>
-          ) : null}
+          {/* A count that does not fit wraps out of sight there, and is still read out. */}
+          <span className="contents max-md:flex max-md:h-7.5 max-md:min-w-0 max-md:flex-wrap max-md:content-start max-md:gap-x-1 max-md:overflow-hidden max-md:leading-7.5">
+            <span className="min-w-0 truncate">{TAB_LABEL[id]}</span>
+            {counts[id] > 0 ? (
+              // On the narrowest phones the words come first; the tab's name keeps its count.
+              <span className="shrink-0 font-normal text-muted-foreground tabular-nums @max-[19.5rem]:group-data-[state=inactive]/tab:sr-only">
+                {counts[id]}
+              </span>
+            ) : null}
+          </span>
         </TabsTrigger>
       ))}
     </TabsList>
   );
 }
 
-/** The lists by name, over the rows of the one on show. */
-type ListsProps = {
-  tabs: readonly TabId[];
-  counts: Record<TabId, number>;
-  /** The list on show. */
-  tab: TabId | undefined;
-  onPick: (id: TabId) => void;
-  /** What can be done with the whole list on show. */
-  action: ReactNode;
-  extras: ReactNode;
-  children: ReactNode;
-};
-
-function WideLists({ tabs, counts, tab, onPick, action, extras, children }: ListsProps) {
+/** A phone's one control over how much of the list shows: all of it, or its first rows. */
+function FoldButton(props: {
+  phone: boolean;
+  count: number;
+  few: boolean;
+  listId: string;
+  buttonRef: RefCallback<HTMLElement>;
+  onClick: () => void;
+}) {
+  const { phone, count, few, listId, buttonRef, onClick } = props;
+  if (!phone || count <= FEW) return null;
+  const [word, does] = few ? ["More", `show all ${count}`] : ["Less", `show ${FEW}`];
   return (
-    <Tabs
-      value={tab}
-      onValueChange={(next) => onPick(next as TabId)}
-      className="flex min-h-0 min-w-0 flex-col"
+    <BannerButton
+      ref={buttonRef}
+      action
+      // Its word says that the list is open; the fill of an open ghost button would say it twice.
+      variant="plain"
+      aria-label={`${word}, ${does}`}
+      aria-expanded={!few}
+      aria-controls={listId}
+      data-captain-fold=""
+      // The line moves from under the finger, and a row takes its place. In a short window it does
+      // not, and the next press would undo this one.
+      data-captain-opens=""
+      className="h-11 min-w-11 px-1.5 font-normal"
+      onClick={onClick}
     >
-      <div className="flex h-9 min-w-0 shrink-0 items-center justify-between gap-1.5 px-1.5 pointer-coarse:h-11">
-        <ListTabs tabs={tabs} counts={counts} />
-        <div className="flex shrink-0 items-center gap-0.5">
-          {action}
-          {extras}
-        </div>
-      </div>
-      <TabsContent
-        value={tab ?? ""}
-        className={cn(surface.divider, "mt-0 flex min-h-0 min-w-0 flex-col bg-popover")}
-      >
-        {children}
-      </TabsContent>
-    </Tabs>
-  );
-}
-
-/**
- * On a phone the lists are one line until one is tapped. Their names are buttons that open and
- * close, as in bb's own one-line banner, and they share the whole line, so all of it can be
- * tapped. While Needs you is not open, its button also says what waits, where there is room.
- */
-function PhoneLists(
-  props: ListsProps & {
-    /** The list whose rows are drawn: the one on show, or the one sliding shut. */
-    drawn: TabId | undefined;
-    /** The first item that needs the user. */
-    next: QueueItem | undefined;
-  },
-) {
-  const { tabs, counts, tab, onPick, action, extras, drawn, next, children } = props;
-  const body = useId();
-  const widest = tabs.includes("needs") ? "needs" : tabs.at(-1);
-  return (
-    <div className="flex min-h-0 min-w-0 flex-col">
-      <div data-captain-line="" className="flex h-11 min-w-0 shrink-0 items-center gap-0.5 px-1.5">
-        {tabs.map((id) => (
-          <button
-            key={id}
-            type="button"
-            aria-expanded={tab === id}
-            aria-controls={body}
-            // It moves away from the finger as its list opens, and a row takes its place.
-            data-captain-opens={tab === id ? undefined : ""}
-            className={cn(
-              FOCUS_OUTLINE,
-              "flex h-11 items-center text-start text-xs transition-colors hover:text-foreground motion-reduce:transition-none",
-              "touch-manipulation select-none [-webkit-touch-callout:none]",
-              // Needs you gives up its title, then the others their counts, and never its own name.
-              id === "needs" ? "min-w-min" : "min-w-11",
-              id === widest && "flex-1",
-              id === "needs" || tab === id ? "text-foreground" : "text-muted-foreground",
-            )}
-            onClick={() => onPick(id)}
-          >
-            <span
-              className={cn(
-                // Where the count does not fit it wraps out of sight, and is still read out.
-                "flex h-8 flex-wrap content-start gap-x-1 overflow-hidden rounded-md px-1.5 leading-8 font-medium",
-                id === "needs" ? "shrink-0 flex-nowrap" : "min-w-0",
-                tab === id && "bg-(--surface-selected)",
-              )}
-            >
-              <span className="min-w-0 truncate">{TAB_LABEL[id]}</span>
-              {counts[id] > 0 ? (
-                <span className="shrink-0 font-normal text-muted-foreground tabular-nums">
-                  {counts[id]}
-                </span>
-              ) : null}
-            </span>
-            {id === "needs" && tab !== id && next !== undefined ? (
-              // Under about six letters it would say nothing, so it leaves.
-              <span className="@container/next w-0 flex-1 px-1.5">
-                <span
-                  data-captain-next=""
-                  title={bannerTitle(next)}
-                  className="block truncate text-muted-foreground [unicode-bidi:plaintext] @max-[4rem]/next:hidden"
-                >
-                  {bannerTitle(next)}
-                </span>
-              </span>
-            ) : null}
-          </button>
-        ))}
-        {action}
-        {extras}
-      </div>
-      <section
-        id={body}
-        aria-label={drawn && TAB_LABEL[drawn]}
-        inert={tab === undefined}
-        className={cn(
-          SLIDE,
-          tab === undefined ? "grid-rows-[0fr] opacity-0" : "grid-rows-[1fr] opacity-100",
-        )}
-      >
-        {/* Clipped, not hidden: a row that scrolls itself into view cannot move it. */}
-        <div className="flex min-h-0 min-w-0 flex-col overflow-clip">
-          {drawn === undefined ? null : (
-            <div className={cn(surface.divider, "flex min-h-0 min-w-0 flex-col bg-popover")}>
-              {children}
-            </div>
-          )}
-        </div>
-      </section>
-    </div>
+      {word}
+    </BannerButton>
   );
 }
 
@@ -834,7 +785,10 @@ function ShipReadyButton(props: {
     >
       {shipping > 0 ? (
         <span>
-          Sending<span className="max-md:@max-sm:sr-only"> {shipping}</span>…
+          <span className="max-md:@max-xs:sr-only">
+            Sending<span className="max-md:@max-sm:sr-only"> {shipping}</span>
+          </span>
+          …
         </span>
       ) : (
         // One text run, so the button's gap does not split it.
@@ -854,18 +808,22 @@ const HEAD_BUTTON = cn(SMALL_BOX, "h-6 text-xs max-md:h-8 pointer-coarse:h-8");
 const WIDE_ROWS = 7;
 const NARROW_ROWS = 5;
 
-/** The list's scroller. A long list shows its first rows and a chevron for the rest. */
+/**
+ * The list's scroller. A long list shows its first rows and a chevron for the rest, but for a
+ * phone's, whose `FoldButton` is on the line of tabs.
+ */
 function Rows(props: {
+  id: string;
+  phone: boolean;
   count: number;
   opened: boolean;
   /** The list's own layout. */
   className?: string;
   children: ReactNode;
 }) {
-  const { count, opened, className = "flex flex-col", children } = props;
+  const { id, phone, count, opened, className = "flex flex-col", children } = props;
   const [expanded, setExpanded] = useState(false);
-  const id = useId();
-  const long = count > NARROW_ROWS;
+  const long = !phone && count > NARROW_ROWS;
   const folded = long && !expanded && !opened;
   const wideToo = count > WIDE_ROWS;
   const handle = (
@@ -877,7 +835,7 @@ function Rows(props: {
       title={folded ? `Show all ${count}` : "Show fewer"}
       className={cn(
         FOCUS_OUTLINE,
-        "flex h-9 w-full items-end justify-center text-muted-foreground hover:text-foreground max-md:h-11 pointer-coarse:h-11",
+        "flex h-9 w-full items-end justify-center text-muted-foreground hover:text-foreground pointer-coarse:h-11",
         !wideToo && "@2xl:hidden",
         folded
           ? "absolute inset-x-0 bottom-0 bg-linear-to-b from-popover/0 to-popover to-80%"
@@ -900,7 +858,7 @@ function Rows(props: {
         )}
       >
         <div>
-          <ul id={id} className={cn("m-0 list-none p-0", className)}>
+          <ul id={id} data-captain-rows="" className={cn("m-0 list-none p-0", className)}>
             {children}
           </ul>
           {long && expanded && !opened ? handle : null}
@@ -914,6 +872,8 @@ function Rows(props: {
 type RowProps = Omit<OpenItemProps, "item"> & {
   item: QueueItem;
   first: boolean;
+  /** A phone leaves it out until the user asks for all rows. */
+  folded: boolean;
   open: boolean;
   /** False for a lone item, which stays open. */
   closable: boolean;
@@ -930,7 +890,7 @@ type RowProps = Omit<OpenItemProps, "item"> & {
 
 /** One item: its row, or, opened, everything about it. */
 function Row(props: RowProps) {
-  const { item, first, open, sent, focusReturnRef, captainId, now, taskUrlOf } = props;
+  const { item, first, folded, open, sent, focusReturnRef, captainId, now, taskUrlOf } = props;
   const body = useId();
   const node = useRef<HTMLLIElement>(null);
   const toggled = useRef(false);
@@ -961,7 +921,8 @@ function Row(props: RowProps) {
       ref={ref}
       data-captain-item={item.key}
       data-open={open ? "" : undefined}
-      className={cn("min-w-0", !first && surface.divider)}
+      hidden={folded}
+      className={cn("min-w-0", !first && surface.divider, folded && FOLDED_ROW)}
     >
       {sent !== null ? (
         <SentRow item={item} sent={sent} />
@@ -971,7 +932,7 @@ function Row(props: RowProps) {
         <ClosedRow {...shown} />
       )}
       {open ? (
-        <div id={body} className="flex min-w-0 flex-col gap-3">
+        <div id={body} ref={focusReturnRef} className="flex min-w-0 flex-col gap-3">
           <OpenMeta {...{ captainId, item, now, taskUrlOf }} />
           <OpenItem {...props} />
         </div>
@@ -1012,9 +973,11 @@ const nameOf = (item: QueueItem) => item.task ?? bannerTitle(item);
  * any of the text, and at the far end from the answers. Where a closed row has its X at the edge,
  * so has this one its Dismiss. The chevron then follows the title, never within 13.5rem of the edge:
  * closing slides the closed row's button, which can be Ship, or the list's Ship N ready to there,
- * and whoever presses once more where the chevron was must not ship.
+ * and whoever presses once more where the chevron was must not ship. A small window's list has
+ * its More there too, so the chevron is a rem further in.
  */
-function OpenHead({ captainId, item, closable, onToggle, onDismiss, body }: ShownRow) {
+function OpenHead(props: ShownRow) {
+  const { captainId, item, closable, onToggle, onDismiss, body, focusReturnRef } = props;
   const title = bannerTitle(item);
   const className = cn(
     FOCUS_OUTLINE,
@@ -1034,10 +997,11 @@ function OpenHead({ captainId, item, closable, onToggle, onDismiss, body }: Show
   );
   return (
     <div
+      ref={focusReturnRef}
       className={cn(
         "grid min-w-0 gap-x-1.5",
         closable
-          ? "grid-cols-[minmax(0,1fr)_auto_auto] @lg:grid-cols-[fit-content(calc(100%-15rem))_auto_minmax(0,1fr)_auto] @lg:pe-2"
+          ? "grid-cols-[minmax(0,1fr)_auto_auto] @lg:grid-cols-[fit-content(calc(100%-15rem))_auto_minmax(0,1fr)_auto] max-md:@lg:grid-cols-[fit-content(calc(100%-16rem))_auto_minmax(0,1fr)_auto] @lg:pe-2"
           : "grid-cols-[minmax(0,1fr)_auto] pe-1",
       )}
     >
@@ -1085,7 +1049,6 @@ type RowAction = {
   title?: string;
   /** The one filled button: it ships. */
   primary?: boolean;
-  disabled?: boolean;
   run?: (press: Press) => void;
 };
 
@@ -1105,26 +1068,23 @@ const NEXT_STEP: Record<BannerKind, string> = {
 const nextStep = (item: QueueItem): string =>
   stepsDone(item) > 0 ? "Resume" : NEXT_STEP[bannerKind(item)];
 
-/** When a button last changed what it does: a press just after was aimed at what it did before. */
-function useChangedAt(value: string) {
-  const seen = useRef({ value, at: Number.NEGATIVE_INFINITY });
-  useLayoutEffect(() => {
-    if (seen.current.value !== value) seen.current = { value, at: performance.now() };
-  }, [value]);
-  return seen;
-}
-
 /** A row that opens wherever it is pressed, but for its own button and Dismiss. */
 function OpeningRow(
-  props: ShownRow & { icon: ReactNode; fact: ReactNode; dim?: boolean; action?: RowAction },
+  props: ShownRow & {
+    icon: ReactNode;
+    fact: ReactNode;
+    dim?: boolean;
+    /** Null while it is not known what the button does: its place stays empty. */
+    action?: RowAction | null;
+  },
 ) {
   const { item, body, onToggle, icon, fact, dim, onDismiss } = props;
   const { action = { label: nextStep(item) } } = props;
-  const { label, run } = action;
+  const label = action?.label ?? "";
   const [toggle, setToggle] = useState<HTMLButtonElement | null>(null);
   // A refresh can put another button in the place of one, as when a change no longer passes.
   const endRef = useFocusReturn(toggle);
-  const changed = useChangedAt(label);
+  const meant = useMeant(label);
   // An update has nothing to answer, so Dismiss is its one button.
   const asks = needsUser(item);
   const dismiss = (
@@ -1174,26 +1134,24 @@ function OpeningRow(
       </button>
       {/* A button that does something else is another button, so none keeps the focus of the last. */}
       <span key={label} ref={endRef} className={cn(ROW_END, lane, "col-start-2")}>
-        {asks ? (
+        {!asks ? (
+          dismiss
+        ) : action === null ? null : (
           <BannerButton
             size="xs"
             variant={action.primary ? "default" : "outline"}
             className={cn(action.primary && BANNER_PRIMARY, END_BUTTON)}
-            disabled={action.disabled}
             title={action.title}
             aria-label={action.name ?? `${label} ${nameOf(item)}`}
-            data-captain-opens={run === undefined ? "" : undefined}
+            data-captain-opens={action.run === undefined ? "" : undefined}
             onKeyDown={action.primary ? noEnter : undefined}
             onClick={(press) => {
-              if (run === undefined) onToggle();
-              else if (press.detail === 0 || performance.now() - changed.current.at >= SETTLE_MS)
-                run(press);
+              if (action.run === undefined) onToggle();
+              else if (meant(press)) action.run(press);
             }}
           >
             {label}
           </BannerButton>
-        ) : (
-          dismiss
         )}
       </span>
       {asks ? <span className={cn(ROW_EDGE, lane, "col-start-3")}>{dismiss}</span> : null}
@@ -1232,9 +1190,7 @@ function ShipRow(props: ShownRow & { item: AskItem }) {
       fact={
         hold ? (
           <Fact tone={hold.failed ? "bad" : "warn"}>{hold.reason}</Fact>
-        ) : preview === null ? (
-          <StillSkeleton className="h-2 w-16" />
-        ) : (
+        ) : preview === null ? null : (
           <span className="flex shrink-0 items-center gap-1.5 font-mono text-2xs tabular-nums">
             <span className="text-success-foreground">+{preview.totalAdditions}</span>
             <span className="text-destructive-text">−{preview.totalDeletions}</span>
@@ -1242,15 +1198,11 @@ function ShipRow(props: ShownRow & { item: AskItem }) {
         )
       }
       action={
-        hold
-          ? undefined
-          : {
-              label: "Ship",
-              title: ready ? undefined : "Checking the change",
-              primary: true,
-              disabled: !ready,
-              run: (press) => onShip(id, press),
-            }
+        hold === undefined
+          ? null
+          : hold
+            ? undefined
+            : { label: "Ship", primary: true, run: (press) => onShip(id, press) }
       }
     />
   );

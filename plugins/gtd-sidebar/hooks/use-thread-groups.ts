@@ -1,13 +1,13 @@
 import { useMemo } from "react";
 import {
   experimental_useRpcMutation as useRpcMutation,
-  experimental_useRpcQuery as useRpcQuery,
   type ExperimentalRpcOptimisticCache,
 } from "@get-bb/plugin-sdk/app";
 import { toast } from "sonner";
 import { gtdSidebarRpcContract, type ThreadGroupRecord } from "../lib/rpc-contract";
 import { normalizeGroupIcon } from "../lib/thread-groups";
 import { useCommittedEvent } from "./use-committed-event";
+import { useListRead, type ListRead } from "./use-list-gate";
 
 const EMPTY_INPUT = {};
 const NO_GROUPS: readonly ThreadGroupRecord[] = [];
@@ -15,6 +15,7 @@ type Cache = ExperimentalRpcOptimisticCache<typeof gtdSidebarRpcContract>;
 
 export interface ThreadGroupsApi {
   enabled: boolean;
+  read: ListRead;
   groups: readonly ThreadGroupRecord[];
   groupForThread(threadId: string): ThreadGroupRecord | undefined;
   createGroup(input: { name: string; icon?: string; threadIds?: string[] }): Promise<void>;
@@ -42,12 +43,7 @@ async function runOrToast(work: Promise<unknown>, fallback: string, rethrow = fa
 }
 
 export function useThreadGroups(enabled: boolean): ThreadGroupsApi {
-  const { data } = useRpcQuery({
-    contract: gtdSidebarRpcContract,
-    method: "listGroups",
-    input: EMPTY_INPUT,
-    enabled,
-  });
+  const { data, read } = useListRead("listGroups", "groups", enabled);
   const groups = enabled ? (data?.groups ?? NO_GROUPS) : NO_GROUPS;
 
   const groupByThreadId = useMemo(() => {
@@ -134,6 +130,7 @@ export function useThreadGroups(enabled: boolean): ThreadGroupsApi {
   return useMemo<ThreadGroupsApi>(
     () => ({
       enabled,
+      read,
       groups,
       groupForThread: (threadId) => groupByThreadId.get(threadId),
       createGroup,
@@ -144,6 +141,7 @@ export function useThreadGroups(enabled: boolean): ThreadGroupsApi {
     }),
     [
       enabled,
+      read,
       groups,
       groupByThreadId,
       createGroup,

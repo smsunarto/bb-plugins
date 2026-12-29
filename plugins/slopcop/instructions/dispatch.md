@@ -12,6 +12,8 @@ in `{{repo}}`.
 
 {{reviewEvidenceInstructions}}
 
+{{runCodeInstructions}}
+
 {{postingInstructions}}
 
 {{bodyFormat}}

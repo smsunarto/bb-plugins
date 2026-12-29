@@ -28,6 +28,7 @@ import { toast } from "sonner";
 import type { GuideView, Viewed } from "../core/guide.ts";
 import type { ChangeKey } from "../core/ids.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
+import { useKeyedFailure, useSettled } from "./page/hooks.ts";
 
 const NO_KEYS: readonly string[] = [];
 const PENDING_MS = 5_000;
@@ -192,6 +193,8 @@ export type GuideRead = {
   /** Undefined until the first read answers. */
   view: GuideView | undefined;
   error: string | null;
+  /** The first read answered or failed, and a Retry after that does not take back what was drawn. */
+  settled: boolean;
   /** Reads the guide again; resolves once the read settles, failed or not. */
   refetch(): Promise<void>;
 };
@@ -230,15 +233,17 @@ export function useGuide(key: ChangeKey | null, enabled = true): GuideRead {
     [ownKey, read, pending],
   );
   const { refetch } = query;
-  const retry = useCallback(() => refetch(), [refetch]);
-  const error = view === undefined && query.error ? query.error.message : null;
+  const failure = useKeyedFailure(query, ownKey);
+  const error = view === undefined ? failure : null;
+  const settled = useSettled(ownKey, view !== undefined || error !== null);
   const own = useMemo(
     () => ({
       view,
       error,
-      refetch: retry,
+      settled,
+      refetch,
     }),
-    [view, error, retry],
+    [view, error, settled, refetch],
   );
   return fromContext ? shared.read : own;
 }

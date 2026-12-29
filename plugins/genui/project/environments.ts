@@ -327,6 +327,8 @@ export function createEnvironmentsSource(sdk: Sdk): EnvironmentsSource {
     const life = environmentLife(environment);
     if (life === "destroyed") return { checkout: unread("gone", "This environment was destroyed"), branch: null };
     if (life === "host-gone") return { checkout: unread("unavailable", "The machine it was on was removed"), branch: null };
+    // bb says whether it is a git checkout only once it is ready.
+    if (life === "creating") return { checkout: unread("unavailable", "BB is still creating this environment"), branch: null };
     if (!environment.isGitRepo) return { checkout: unread("not-git", "Not a git checkout"), branch: null };
     const answer = await readCheckoutStatus(sdk, environment.id, environment.mergeBaseBranch ?? environment.defaultBranch);
     if (!answer.ok) return { checkout: checkoutFailure(answer.problem, environment.path), branch: null };

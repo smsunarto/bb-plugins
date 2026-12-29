@@ -27,6 +27,7 @@ import { RISE, useEntrance } from "./motion";
 import {
   FailureLine,
   Freshness,
+  FreshnessPlaceholder,
   LoadingRows,
   Panel,
   useNow,
@@ -46,7 +47,7 @@ function PluginsPanel({ claims }: { claims: readonly PluginClaim[] }) {
   const rpc = useRpc<typeof rpcContract>();
   const [ref, visible] = useVisible<HTMLDivElement>();
   const ids = useMemo(() => claims.map((claim) => claim.id), [claims]);
-  const { query, refresh } = useProjectQuery<PluginsResult>(
+  const { query, refresh, retry } = useProjectQuery<PluginsResult>(
     `plugins\0${ids.join("\0")}`,
     () => rpc.call("project_plugins", { ids }),
     { visible, live: (answer) => answer.ok && answer.plugins.some(pluginSettling) },
@@ -76,11 +77,13 @@ function PluginsPanel({ claims }: { claims: readonly PluginClaim[] }) {
                 {problems.length} {problems.length === 1 ? "needs" : "need"} attention
               </span>
             ) : null}
-            {view === null ? null : (
+            {query.status === "loading" ? (
+              <FreshnessPlaceholder settingUp={query.settingUp} />
+            ) : view === null ? null : (
               <Freshness
                 at={view.fetchedAt}
                 stored={false}
-                refreshing={query.status === "ready" && query.refreshing}
+                refreshing={query.refreshing}
                 onRefresh={refresh}
                 now={now}
               />
@@ -89,9 +92,9 @@ function PluginsPanel({ claims }: { claims: readonly PluginClaim[] }) {
         }
       >
         {answer === null ? (
-          <LoadingRows label="Loading plugins" rows={Math.min(claims.length, 4)} />
+          <LoadingRows label="Loading plugins" row="item" rows={claims.length} />
         ) : !answer.ok ? (
-          <FailureLine failure={answer} />
+          <FailureLine failure={answer} onRetry={retry} />
         ) : (
           <ul className="m-0 flex min-w-0 list-none flex-col p-0">
             {rows.map((row) => (

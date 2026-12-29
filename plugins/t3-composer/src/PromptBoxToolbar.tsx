@@ -23,7 +23,7 @@ import { TooltipProvider } from "@bb-plugins/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { ComposerPermissionControl } from "./ComposerPermissionControl";
 import { TooltipHint } from "./LongPressHint";
-import { NewThreadMachineSheet } from "./machine-picker/MachineSheet";
+import { NewThreadMachineSheet } from "./machine-picker/NewThreadMachineSheet";
 import { ComposerModelControls } from "./model-picker/ComposerModelControls";
 import { ComposerPlusMenuSlot } from "./PromptBoxActionsMenu";
 import { PromptSuggestionAcceptButton } from "./prompt-suggestion/PromptSuggestionOverlay";

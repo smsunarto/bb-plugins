@@ -1,5 +1,6 @@
 import { experimental_Icon as Icon, Markdown } from "@get-bb/plugin-sdk/app";
 import { useIsCompactViewport } from "@bb-plugins/ui/hooks/use-compact-viewport";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { cn } from "../../../lib/utils.ts";
 import type { DocumentMetadata } from "../../documents/model.ts";
@@ -124,16 +125,24 @@ export function PreviewPage() {
           : documentSource(project.id, checkout),
     },
     // Changing one picker keeps the last text until the new one is ready.
-    { enabled: chosen !== null && !sources.isPending, placeholderData: (last) => last },
+    { enabled: chosen !== null && sources.data !== undefined, placeholderData: (last) => last },
   );
-  const error = targets.error ?? sources.error ?? preview.error;
+  // One that is being read again is not a failure any more.
+  const failed = [targets, sources, preview].filter(
+    ({ isError, isFetching }) => isError && !isFetching,
+  );
+  const error = failed[0]?.error ?? null;
   const shown = useMemo(() => named(preview.data, project?.name), [preview.data, project?.name]);
 
   return (
     <>
       <Toolbar>
         {chosen === null || targets.data === undefined ? (
-          <div className="h-8 max-md:h-11" />
+          // Four pickers, as below, unless what they list could not be read.
+          !targets.isError &&
+          ["agent", "machine", "project", "model"].map((picker) => (
+            <Skeleton key={picker} className="h-8 w-36 max-md:h-11" />
+          ))
         ) : (
           <>
             <Pick
@@ -157,22 +166,26 @@ export function PreviewPage() {
                 ...(host.connected ? {} : { note: "Offline" }),
               }))}
             />
-            <Pick
-              label="Project"
-              value={chosen.projectId ?? NONE}
-              quiet={chosen.projectId === null}
-              onChange={(next) => setChoice({ projectId: next === NONE ? null : next })}
-              options={[
-                { value: NONE, label: "No project" },
-                ...projects
-                  .filter((entry) => entry.sources.some(({ hostId }) => hostId === chosen.hostId))
-                  .map(({ id, name }) => ({
-                    value: id,
-                    label: name,
-                    icon: <Icon name={ICON.project} className="size-3.5" aria-hidden />,
-                  })),
-              ]}
-            />
+            {sources.data === undefined ? (
+              sources.isPending && <Skeleton className="h-8 w-36 max-md:h-11" />
+            ) : (
+              <Pick
+                label="Project"
+                value={chosen.projectId ?? NONE}
+                quiet={chosen.projectId === null}
+                onChange={(next) => setChoice({ projectId: next === NONE ? null : next })}
+                options={[
+                  { value: NONE, label: "No project" },
+                  ...projects
+                    .filter((entry) => entry.sources.some(({ hostId }) => hostId === chosen.hostId))
+                    .map(({ id, name }) => ({
+                      value: id,
+                      label: name,
+                      icon: <Icon name={ICON.project} className="size-3.5" aria-hidden />,
+                    })),
+                ]}
+              />
+            )}
             <Pick
               label="Model"
               value={model ?? NONE}
@@ -191,7 +204,10 @@ export function PreviewPage() {
       </Toolbar>
       {error !== null && (
         <div className="px-5 pb-3 max-md:px-4">
-          <Failed error={messageOf(error)} retry={() => void preview.refetch()} />
+          <Failed
+            error={messageOf(error)}
+            retry={() => failed.forEach((read) => void read.refetch())}
+          />
         </div>
       )}
       {shown === undefined ? (

@@ -91,12 +91,16 @@ export function createKeepFresh(deps: {
   connected: (hostId: string) => Effect.Effect<boolean>;
   /** Ask which accounts are signed in, on the server and each connected host with a checkout. */
   probe: Effect.Effect<unknown, unknown>;
+  /** Ask the hosts that were away once they are back; asks bb about them, never one still away or failing. */
+  probeAway: Effect.Effect<unknown, unknown>;
   /** Forget the machines bb removed, when they are due a look. */
   prune: Effect.Effect<unknown, unknown>;
   /** Read the account's inbox now; with `offline`, only record that its host is away. */
   readInbox: (login: string, offline: string | null) => Effect.Effect<InboxOutcome, unknown>;
   /** Read the checkout under the shared permits, unless it is slow and backing off. */
   readCheckout: (placement: Placement) => Effect.Effect<unknown, unknown>;
+  /** When this lifetime last read the checkout, whatever it found: one with no branch stores no read. */
+  readAt: (placement: Placement) => number | null;
   /** Place a thread bb has not placed yet. */
   place: (threadId: string) => Effect.Effect<unknown, unknown>;
 }) {
@@ -190,6 +194,14 @@ export function createKeepFresh(deps: {
       }),
     );
 
+  /** On its own, so a machine that is slow to answer holds up no account's read. */
+  const awayLoop = Effect.forever(
+    Effect.andThen(
+      Effect.sleep(OFFLINE_MS),
+      logged("Asking a machine that was away who is signed in", deps.probeAway),
+    ),
+  );
+
   const accountLoop = loop<Account>({
     before: probeWhenDue,
     sources: () => deps.accounts().map((item) => ({ item, due: dueAt(inboxAttempt(item.login)) })),
@@ -202,16 +214,21 @@ export function createKeepFresh(deps: {
   /** When each checkout was last tried here, by `checkoutId`. */
   const tried = new Map<string, number>();
   /** The checkout's next read counts from its last read by anyone, or its last try here. */
-  const checkoutDue = (placement: Placement) =>
-    dueAt({
+  const checkoutDue = (placement: Placement) => {
+    const { read, problem } = store.local(placement.hostId, placement.path);
+    // One with no branch keeps no read, so its answer counts by when it came. A read that failed,
+    // as on a sleeping host, was no answer: the checkout stays due.
+    const at = read?.at ?? (problem ? null : deps.readAt(placement));
+    return dueAt({
       at: Math.max(
         tried.get(checkoutId(placement)) ?? Number.NEGATIVE_INFINITY,
-        store.local(placement.hostId, placement.path).read?.at ?? Number.NEGATIVE_INFINITY,
+        at ?? Number.NEGATIVE_INFINITY,
       ),
       idle: CHECKOUT_IDLE_MS,
       open: CHECKOUT_OPEN_MS,
       notBefore: 0,
     });
+  };
   const readCheckout = (placement: Placement) =>
     Effect.suspend(() => {
       tried.set(checkoutId(placement), now());
@@ -255,7 +272,10 @@ export function createKeepFresh(deps: {
     /** The service: runs until the plugin stops it. */
     run: Effect.suspend(() => {
       startedAt = now();
-      return Effect.all([accountLoop, hostLoops], { concurrency: "unbounded", discard: true });
+      return Effect.all([accountLoop, awayLoop, hostLoops], {
+        concurrency: "unbounded",
+        discard: true,
+      });
     }),
     /** While a Review page is open. */
     watchPage: Effect.acquireUseRelease(

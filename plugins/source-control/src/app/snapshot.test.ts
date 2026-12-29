@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { ThreadChange } from "../core/change.ts";
 import { readSnapshot, writeSnapshot } from "./snapshot.ts";
 
-const KEY = "source-control:snapshot:v1";
+const KEY = "source-control:snapshot:v2";
 
 function row(branch: string, state: ThreadChange["state"] = "none"): ThreadChange {
   if (state === "pending") return { state: "pending" };

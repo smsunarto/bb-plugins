@@ -4,11 +4,11 @@
 {{requestLink}}
 This is a follow-up in the same thread, not a fresh review. Your role, the rule
 instructions and the evidence boundaries from the first message still apply,
-except where this message widens them.
+except where this message changes them.
 
-- You last reviewed head `{{previousHeadSha}}`. SlopCop has moved this thread's
-  worktree to the PR's current head, `{{headSha}}`. Verify it with
-  `git rev-parse HEAD` before reading source, and stop with the mismatch if it differs.
+- You last reviewed head `{{previousHeadSha}}`. SlopCop has fetched the base branch
+  and moved this thread's worktree to the PR's current head, `{{headSha}}`. Verify it
+  with `git rev-parse HEAD` before reading source, and stop with the mismatch if it differs.
 
 {{targetDetails}}
 
@@ -25,18 +25,31 @@ except where this message widens them.
 
 ## REVIEW WHAT CHANGED
 
-- Read the new commits with `git diff {{previousHeadSha}} {{headSha}}`. If
-  `{{previousHeadSha}}` is no longer an ancestor of the head (a force-push or
-  rebase), review `git diff <base> {{headSha}}` instead and say so.
+- Get the `git diff` command for the author's new changes from:
+
+  ```sh
+  python3 "{{skillDir}}/scripts/review_range.py" \
+    --since {{previousHeadSha}} --head {{headSha}} --base origin/{{baseBranch}}
+  ```
+
+  It leaves out work merged or rebased in from `{{baseBranch}}`. Conflict markers on the
+  old side show where the author resolved a merge conflict; check those resolutions.
+
+- If it reports that the old head is unavailable, review the whole PR from
+  `git merge-base {{headSha}} origin/{{baseBranch}}` and say so in the review.
+- If this machine has no `{{skillDir}}`, use the directory of your installed SlopCop skill.
 - For each earlier finding, decide whether it is resolved (cite the fix), still
-  open, or answered by a reply (accept it, or push back briefly with evidence).
-- Rerun the premise pass only when the new commits change the PR's approach.
-- Launch the lens subagents over the new commits only: pass
-  `--since {{previousHeadSha}}` to the lens prompt helper. Skip lenses when the
-  new commits change no code.
+  open, or answered by a reply. Accept an answer you verified in the code, or push
+  back briefly with evidence. Leave product, scope and rollout decisions to the
+  maintainers: say what the author decided, and do not approve it yourself.
 - In the new review, lead with what is still open, then new findings. Do not
-  repeat resolved findings or restate comments that still stand unchanged;
-  reply in the existing comment thread only when you have something new to say.
+  repeat resolved findings or restate comments that still stand unchanged.
+
+{{fullReviewFollowUp}}
+
+{{replyInstructions}}
+
+{{runCodeInstructions}}
 
 {{postingInstructions}}
 

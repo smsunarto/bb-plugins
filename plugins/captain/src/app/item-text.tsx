@@ -8,6 +8,7 @@
 import { cn } from "@bb-plugins/ui/utils";
 import { experimental_ImageLightbox as ImageLightbox, Markdown } from "@get-bb/plugin-sdk/app";
 import {
+  createContext,
   Fragment,
   useContext,
   useEffect,
@@ -15,11 +16,11 @@ import {
   useRef,
   useState,
   type CSSProperties,
-  type ReactNode,
 } from "react";
 import { itemPieces, type ItemImage } from "../contract/item-images.ts";
 import { notAboutFile, type PreviewFailure } from "../contract/preview.ts";
 import { usePageVisible } from "./banner-actions.tsx";
+import { StillSkeleton } from "./banner-dismiss.tsx";
 import { FOCUS_OUTLINE } from "./banner-tokens.ts";
 import { SurfaceLive } from "./elapsed.tsx";
 import { useCaptainMutation } from "./rpc-hooks.ts";
@@ -155,6 +156,12 @@ function boxOf({ width, height }: ItemImage): CSSProperties {
   };
 }
 
+/**
+ * True in a page or a side panel tab, where text and images still loading shimmer. False in the
+ * banner above the message box, which keeps their space and stays still.
+ */
+export const LoadingShimmer = createContext(false);
+
 /** A failed image drops the muted fill, on which amber is under 4.5:1 in bb's light theme. */
 function InlineImage(props: {
   captainId: string;
@@ -165,6 +172,7 @@ function InlineImage(props: {
   const { captainId, image, open, onReady } = props;
   const { placed, ready, whole, failed, retry, onLoad, onError } = useImage(captainId, image);
   const caption = image.caption || "Image";
+  const shimmers = useContext(LoadingShimmer);
   return (
     <span
       data-captain-image=""
@@ -175,6 +183,9 @@ function InlineImage(props: {
         failed ? "items-center justify-center text-warning-text" : "bg-muted",
       )}
     >
+      {shimmers && !whole && !failed ? (
+        <StillSkeleton aria-hidden className="absolute inset-0 rounded-none" />
+      ) : null}
       {placed && (
         <img
           className={cn("m-0! block size-full max-w-none object-contain", !whole && "invisible")}
@@ -213,14 +224,77 @@ function InlineImage(props: {
   );
 }
 
-export function ItemText(props: {
-  captainId: string;
-  content: string;
-  className?: string;
-  /** What holds a text's height until bb's Markdown has drawn it. */
-  reserve?: (text: string) => ReactNode;
-}) {
-  const { captainId, content, className, reserve } = props;
+/** The most of a text the loading reserve reads: more than its box can show at any width. */
+const RESERVE_CHARS = 4000;
+const RESERVE_LINES = 12;
+
+/** One line of a text's loading reserve: where it starts, its words, and whether it is a heading. */
+type ReserveLine = { at: number; text: string; heading: boolean };
+
+/**
+ * The lines that hold a text's height while bb's Markdown loads (it renders an empty
+ * `aria-busy` box first), so the banner does not shrink and grow back as the text arrives: its
+ * first `lines` non-empty source lines, one block each as bb's Markdown sets them, wrapped by
+ * the browser at the real width. It reads at most `RESERVE_CHARS`, however long the text is.
+ */
+export function planReserve(content: string, lines: number): ReserveLine[] {
+  const shown: ReserveLine[] = [];
+  for (
+    let start = 0, budget = RESERVE_CHARS;
+    shown.length < lines && start < content.length && budget > 0;
+  ) {
+    const nl = content.indexOf("\n", start);
+    const end = nl === -1 || nl - start > budget ? Math.min(content.length, start + budget) : nl;
+    const text = content.slice(start, end).trim();
+    const at = start;
+    budget -= end - start + 1;
+    start = end + 1;
+    if (!text) continue;
+    const marker = /^#{1,6}\s+/u.exec(text);
+    shown.push({
+      at,
+      text: marker ? text.slice(marker[0].length) : text,
+      heading: marker !== null,
+    });
+  }
+  return shown;
+}
+
+/** Holds a text's place until bb's Markdown has drawn it; a shimmer over each line, or nothing. */
+function TextReserve(props: { text: string; className: string | undefined; shimmers: boolean }) {
+  const { text, className, shimmers } = props;
+  const Line = shimmers ? StillSkeleton : "span";
+  return (
+    <div
+      aria-hidden
+      data-plan-reserve=""
+      className={cn("hidden select-none [[aria-busy=true]+&]:block", !shimmers && "invisible")}
+    >
+      <div className={cn(className, "break-words whitespace-pre-wrap")}>
+        {planReserve(text, RESERVE_LINES).map((line) => (
+          <div
+            key={line.at}
+            // bb's Markdown gives a heading these margins; other blocks have none collapsed.
+            className={line.heading ? "mt-4 mb-2 font-semibold first:mt-0" : undefined}
+          >
+            {/* The words size the line but stay out of the page's text. */}
+            <Line
+              data-text={line.text}
+              className={cn(
+                "before:content-[attr(data-text)]",
+                shimmers && "inline box-decoration-clone text-transparent",
+              )}
+            />
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+export function ItemText(props: { captainId: string; content: string; className?: string }) {
+  const { captainId, content, className } = props;
+  const shimmers = useContext(LoadingShimmer);
   const pieces = useMemo(() => itemPieces(content, captainId), [content, captainId]);
   /** The `key` of the image in the lightbox. */
   const [active, select] = useState<string | null>(null);
@@ -234,8 +308,9 @@ export function ItemText(props: {
         "text" in piece ? (
           // oxlint-disable-next-line react/no-array-index-key -- a text's pieces have no other name
           <Fragment key={index}>
-            <Markdown content={piece.text} className={className} />
-            {reserve?.(piece.text)}
+            {/* Hidden while empty, so the reserve alone holds the space. */}
+            <Markdown content={piece.text} className={cn(className, "aria-busy:hidden")} />
+            <TextReserve text={piece.text} className={className} shimmers={shimmers} />
           </Fragment>
         ) : (
           <div
@@ -259,7 +334,7 @@ export function ItemText(props: {
           </div>
         ),
       ),
-    [pieces, captainId, className, reserve],
+    [pieces, captainId, className, shimmers],
   );
   const steps =
     active === null

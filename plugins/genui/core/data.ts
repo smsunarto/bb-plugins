@@ -7,7 +7,14 @@ import type { Pos } from "./diagnostics";
 import { JUnitError, readJUnit } from "./junit";
 import type { Value } from "./types";
 
-export type LoadedData = { readonly ok: true; readonly value: Value } | { readonly ok: false; readonly error: string };
+export type LoadedData = { readonly ok: true; readonly value: Value } | LoadFailure;
+
+/** Why a file couldn't be read. `pending`: its checkout is still being created, so asking again later may succeed. */
+export interface LoadFailure {
+  readonly ok: false;
+  readonly error: string;
+  readonly pending?: true;
+}
 
 /** One file the host fetches before evaluation: parsed by extension for Load, raw text for Snippet. */
 export interface DataRequest {

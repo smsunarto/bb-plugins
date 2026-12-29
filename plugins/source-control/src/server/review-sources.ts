@@ -21,6 +21,7 @@ import {
   type PageSources,
   type SourceRows,
 } from "../core/review.ts";
+import { CONNECTED_LOOKUP_MS } from "../core/deadlines.ts";
 import type { ForgeSites } from "./forge-sites.ts";
 import { CHECKOUT_CONCURRENCY, type LocalReads } from "./local-read.ts";
 import { checkoutId } from "./placement.ts";
@@ -95,8 +96,6 @@ function hostRows(store: Store, hostId: string, connected: boolean): HostRows {
   };
 }
 
-/** How long the list waits for bb to say whether a host is connected; past it, or on a failed answer, it counts as connected. */
-const CONNECTED_LOOKUP_MS = 2_000;
 /** How long a read of bb's machine icons may take before it is given up. */
 const MACHINE_ICON_MS = 10_000;
 /** How long bb's machine icons are kept before the list reads them again; a machine's kind and OS rarely change. */
@@ -146,19 +145,46 @@ export function createReviewSources(deps: {
       return { entries, gone, problem: null, pausedUntil };
     });
 
-  /** Ask which accounts are signed in where it was not asked lately, and tell the page when that moved. */
+  const accountsNow = () => {
+    const checkouts = store.checkouts();
+    return {
+      accounts: deps.sites
+        .cachedAccounts(checkouts)
+        .map(({ login, active }) => ({ login, active })),
+      accountsPending: deps.sites.accountsPending(checkouts),
+      accountFailures: deps.sites.accountFailures(checkouts),
+    };
+  };
+  /** The accounts as the page was last told, so it hears of a move whoever's read found it, and only then. */
+  let told: string | null = null;
+  const tellAccounts = () => {
+    const now = JSON.stringify(accountsNow());
+    if (told !== null && told !== now) deps.invalidate([PAGE_SOURCES_TAG]);
+    told = now;
+  };
+
+  /** Ask which accounts are signed in where it was not asked lately, telling the page as each answers. */
   const probe = Effect.suspend(() =>
     deps.share(
       "probe-hosts",
-      deps.sites.probeSites(store.checkouts()).pipe(
-        Effect.tap((changed) =>
-          Effect.sync(() => {
-            if (changed) deps.invalidate([PAGE_SOURCES_TAG]);
-          }),
-        ),
-        Effect.asVoid,
-      ),
+      Effect.gen(function* () {
+        const tell = Effect.sync(tellAccounts);
+        // Again for a machine whose first checkout came meanwhile: its accounts are awaited too.
+        do yield* deps.sites.probeSites(store.checkouts(), tell);
+        while (deps.sites.accountsPending(store.checkouts()));
+        yield* tell;
+      }),
     ),
+  );
+
+  /** The list's Retry on a failed read of who is signed in. */
+  const retrySignIns = Effect.suspend(() =>
+    deps.sites.retryFailed(store.checkouts(), Effect.sync(tellAccounts)),
+  );
+
+  /** Ask the machines that were away or failed when last asked, telling the page what changed. */
+  const probeAway = Effect.suspend(() =>
+    deps.sites.probeAway(store.checkouts(), Effect.sync(tellAccounts)),
   );
 
   /** Forgets a machine bb removed, so it is no longer listed or asked. */
@@ -262,14 +288,15 @@ export function createReviewSources(deps: {
     pageSources: () =>
       Effect.gen(function* () {
         const checkouts = store.checkouts();
-        const accounts = deps.sites.cachedAccounts(checkouts);
+        tellAccounts();
+        const signedIn = accountsNow();
         yield* Effect.forkDetach(probe);
         yield* Effect.forkDetach(pruneWhenDue);
         const names = new Map<string, string>();
         for (const each of listed(store, checkouts)) names.set(each.hostId, each.hostName);
         return {
           hosts: [...names].map(([hostId, name]) => ({ hostId, name })),
-          accounts: accounts.map(({ login, active }) => ({ login, active })),
+          ...signedIn,
         } satisfies PageSources;
       }),
     inbox(keys: readonly string[]): Record<string, SourceRows> {
@@ -278,6 +305,8 @@ export function createReviewSources(deps: {
     },
     readInbox,
     probe,
+    probeAway,
+    retrySignIns,
     /** The accounts known to be signed in, and where. */
     accounts: () => deps.sites.cachedAccounts(store.checkouts()),
     /**
@@ -313,7 +342,7 @@ export function createReviewSources(deps: {
       Effect.suspend(() => {
         deps.local.invalidateHost?.(hostId);
         return Effect.forEach(
-          checkoutsOn(store, hostId).filter(
+          listed(store, checkoutsOn(store, hostId)).filter(
             (each) => store.local(each.hostId, each.path).problem !== null,
           ),
           (each) =>

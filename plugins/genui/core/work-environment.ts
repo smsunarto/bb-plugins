@@ -21,12 +21,22 @@ export interface EnvironmentReader<Environment extends { readonly status: string
 /** What a thread with no environment of its own works in. */
 export type WorkEnvironment<Environment> =
   | { readonly status: "found"; readonly environment: Environment }
-  /** The thread runs in its own environment, works in none, or none of them is ready yet. */
+  /** bb is still creating the first one: its checkout will be there. */
+  | { readonly status: "pending" }
+  /** The thread runs in its own environment, works in none, or none of them can be used. */
   | { readonly status: "none" }
   /** bb could not say: the read of the work environment failed. */
   | { readonly status: "failed"; readonly message: string };
 
 const READY = "ready";
+
+/** Whether bb is still creating an environment with this status. Its path and git state mean nothing until it is done. */
+export function isSettingUp(status: unknown): boolean {
+  return status === "creating" || status === "provisioning";
+}
+
+/** Said in words where a reader can't see the loading state (markdown, the agent's checks). */
+export const SETTING_UP = "BB is still setting up this thread's checkout";
 
 /**
  * The checkout path `environment` gives `thread`, or null: the thread's own
@@ -62,5 +72,6 @@ export async function workEnvironment<Environment extends { readonly status: str
   } catch (cause) {
     return { status: "failed", message: cause instanceof Error ? cause.message : String(cause) };
   }
-  return environment.status === READY ? { status: "found", environment } : { status: "none" };
+  if (environment.status === READY) return { status: "found", environment };
+  return { status: isSettingUp(environment.status) ? "pending" : "none" };
 }

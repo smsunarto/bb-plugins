@@ -44,7 +44,8 @@ import {
   SelectValue,
 } from "@bb-plugins/ui/select";
 import { ErrorAlert, StillSkeleton } from "./banner-dismiss.tsx";
-import { pruneHeaders, useHeaderHintsKey } from "./header-hints.ts";
+import { reconcileHeaders, useHeaderHintsKey } from "./header-hints.ts";
+import { LoadingStatus, useLastLoaded, useReadAgain } from "./loading.tsx";
 import { createValueStore, NO_INPUT } from "./collapsed-storage.ts";
 import {
   useCaptainKeyedQuery,
@@ -73,6 +74,8 @@ export type AdoptData = {
   captains: ReadonlySet<string>;
   /** Thread id → the Captain it is crew of on a task; null, or absent while unread, otherwise. */
   crewOf: Readonly<Record<string, string | null>>;
+  /** The `crewOf` read failed, so a missing thread is not one still being read. */
+  crewFailed: boolean;
 };
 
 const NO_CREW: Readonly<Record<string, string | null>> = {};
@@ -84,9 +87,13 @@ export function useAdoptData({ threadIds }: PluginThreadActionDataInput): AdoptD
   const crewOf = crew.data ?? NO_CREW;
   const key = useHeaderHintsKey();
   useLayoutEffect(() => {
-    if (captains) pruneHeaders(key, captains, crewOf);
+    if (captains) reconcileHeaders(key, captains, crewOf);
   }, [key, captains, crewOf]);
-  return useMemo(() => (captains === null ? null : { captains, crewOf }), [captains, crewOf]);
+  const crewFailed = crew.error !== null;
+  return useMemo(
+    () => (captains === null ? null : { captains, crewOf, crewFailed }),
+    [captains, crewOf, crewFailed],
+  );
 }
 
 const disabledItem = (detail: string): PluginThreadAction => ({
@@ -102,7 +109,8 @@ const disabledItem = (detail: string): PluginThreadAction => ({
  * an archived thread, and for its parent Captain's crew on a task unless
  * another Captain is live to move it to. A Captain's child on no task, such as
  * one whose adopt stopped before the attach, stays enabled so the dialog can
- * finish it.
+ * finish it. Until a Captain's child is read, its item waits in place: a menu
+ * item takes only text, so it says Loading rather than shimmers.
  */
 export function adoptItem({
   thread,
@@ -113,8 +121,10 @@ export function adoptItem({
 >): PluginThreadAction | null {
   if (!data || data.captains.size === 0 || data.captains.has(thread.id)) return null;
   const parent = thread.parentThreadId;
-  const crewOfParent =
-    parent !== null && data.captains.has(parent) && data.crewOf[thread.id] === parent;
+  const ofCaptain = parent !== null && data.captains.has(parent);
+  if (ofCaptain && data.crewOf[thread.id] === undefined && !data.crewFailed)
+    return disabledItem("Loading…");
+  const crewOfParent = ofCaptain && data.crewOf[thread.id] === parent;
   if (crewOfParent && data.captains.size === 1) return disabledItem("Already a Captain's crew");
   if (thread.archivedAt !== null) return disabledItem("Archived");
   return {
@@ -152,7 +162,14 @@ export function AdoptOverlay() {
 function AdoptDialog({ threadId, open }: { threadId: string; open: number }) {
   // Keyed by the open, so the form always seeds from a read made for this open.
   const options = useCaptainQuery("adoptOptions", { threadId, open });
-  const { data, error } = options;
+  // An answer that says tasks still load is data to bb, which then keeps the error while it retries.
+  const error = options.isFetching ? null : options.error;
+  // A form in use stays, even if Tasks starts again behind it.
+  const read = useLastLoaded(options.data, `${open}`);
+  const data = read?.loading ? undefined : read;
+  useReadAgain(options, read?.loading === true && !error);
+  // Already read for the menu that opened this; more than one adds the Captain picker.
+  const captains = useCaptainQuery("captains", NO_INPUT).data?.ids.length ?? 1;
   // With one Captain there is no picker, so the description names it.
   const only = data?.captains.length === 1 ? data.captains[0]?.name : undefined;
   return (
@@ -165,6 +182,7 @@ function AdoptDialog({ threadId, open }: { threadId: string; open: number }) {
             turn.
           </DialogDescription>
         </DialogHeader>
+        <LoadingStatus busy={data === undefined && !error} label="Loading…" />
         {data ? (
           <AdoptForm options={data} />
         ) : error ? (
@@ -179,19 +197,30 @@ function AdoptDialog({ threadId, open }: { threadId: string; open: number }) {
             </DialogFooter>
           </>
         ) : (
-          // The form's own shape (Task, Title, Role, buttons), so the dialog keeps its height when it loads.
-          <div className="flex flex-col gap-4" aria-busy aria-label="Loading">
-            {[0, 1, 2].map((i) => (
-              <div key={i} className="flex flex-col gap-1.5">
-                <StillSkeleton className="h-[1lh] w-16 rounded text-sm leading-snug" />
-                <StillSkeleton className={`h-9 rounded-md ${TOUCH}`} />
-              </div>
-            ))}
-            <div className="flex justify-end gap-2">
+          // The form's own shape (Task, Title, Role, what to do, buttons), so the dialog keeps its
+          // height when it loads.
+          <div className="flex flex-col gap-4" aria-busy data-testid="captain-adopt-loading">
+            {[...(captains > 1 ? ["captain"] : []), "task", "title", "role", "goal"].map(
+              (field) => (
+                <div key={field} className="flex flex-col gap-1.5">
+                  <StillSkeleton
+                    className={`h-[1lh] rounded text-sm leading-snug ${field === "goal" ? "w-56" : "w-16"}`}
+                  />
+                  <StillSkeleton className={`h-9 rounded-md ${TOUCH}`} />
+                  {field === "goal" ? (
+                    // Its own words unseen, which take two lines on a phone.
+                    <StillSkeleton className="w-fit rounded text-sm leading-normal">
+                      <span className="invisible">{GOAL_HINT}</span>
+                    </StillSkeleton>
+                  ) : null}
+                </div>
+              ),
+            )}
+            <DialogFooter>
               {[0, 1].map((i) => (
-                <StillSkeleton key={i} className={`h-9 w-20 rounded-md ${TOUCH}`} />
+                <StillSkeleton key={i} className={`h-9 rounded-md sm:w-20 ${TOUCH}`} />
               ))}
-            </div>
+            </DialogFooter>
           </div>
         )}
       </DialogContent>
@@ -424,9 +453,7 @@ function AdoptForm({ options }: { options: AdoptOptions }) {
             className={TOUCH}
             onChange={(event) => patch({ goal: event.target.value.replace(/[\r\n]+/gu, " ") })}
           />
-          <FieldDescription data-captain-prose="">
-            The Captain gets this as soon as the thread is its crew.
-          </FieldDescription>
+          <FieldDescription data-captain-prose="">{GOAL_HINT}</FieldDescription>
         </KitField>
       </fieldset>
       {moving ? (
@@ -526,6 +553,8 @@ function Problems(p: {
     </Alert>
   );
 }
+
+const GOAL_HINT = "The Captain gets this as soon as the thread is its crew.";
 
 type SelectRow = { value: string; label: string; note?: string; disabled?: boolean };
 

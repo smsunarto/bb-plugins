@@ -348,7 +348,8 @@ test("ReviewSection shows empty state without a Review with bb run row", async (
       changeDetail: ({ keys }) => mapKeys(keys, makeDetail()),
       checksForChange: ({ keys }) => mapKeys(keys, { read: null, problem: null }),
       changeFiles: () => ({ ok: true as const, files: [], more: false }),
-      reviewForChange: ({ keys }) => mapKeys(keys, () => structuredClone(EMPTY_REVIEW)),
+      reviewForChange: ({ keys }) =>
+        mapKeys(keys, () => ({ ...EMPTY_REVIEW, forge: { at: 1, problem: null } })),
     },
   );
   const rail = await slot.findByTestId("sc-rail-review");

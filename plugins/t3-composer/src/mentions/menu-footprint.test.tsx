@@ -33,6 +33,7 @@ function renderMenu(state: MentionMenuState) {
       selectedIndex={0}
       listboxId="menu"
       onApply={() => {}}
+      onRetry={() => {}}
     />,
   );
 }
@@ -55,10 +56,10 @@ describe("the typeahead menu's footprint", () => {
     for (const [, size] of sizes) expect(size).toBe("h-48 pointer-coarse:h-80");
   });
 
-  it("shows the search, not an older query's rows or answer, while a query loads", () => {
-    renderMenu(STATES.loading!);
+  it("shimmers in the rows' place, not an older query's rows or answer, while a query loads", () => {
+    const { container } = renderMenu(STATES.loading!);
 
-    expect(screen.getByText("Searching mentions…")).toBeTruthy();
+    expect(container.querySelectorAll(".animate-pulse")).toHaveLength(11);
     expect(screen.queryByRole("option")).toBeNull();
     expect(screen.queryByText("No matching mentions")).toBeNull();
   });

@@ -11,10 +11,13 @@ const cache = new QueryClient();
 
 export function AppLibraries({
   names,
+  height,
   onError,
   children,
 }: {
   names: readonly AppLibrary[];
+  /** The height the app opens at, held while they load. */
+  height: number;
   onError: () => void;
   children: (scripts: readonly string[]) => ReactNode;
 }) {
@@ -33,15 +36,10 @@ export function AppLibraries({
     cache,
   );
   const failed = results.find((result) => result.isError);
-  const unavailable = !connected && results.some((result) => result.data === undefined);
-  const hasError = failed !== undefined || unavailable;
+  const hasError = failed !== undefined;
   useEffect(() => {
     if (hasError) onError();
   }, [hasError, onError]);
-  if (unavailable)
-    return (
-      <p className="text-sm text-muted-foreground">Waiting for the server to load app libraries.</p>
-    );
   if (failed) {
     return (
       <div className="flex min-w-0 items-center gap-2 py-2">
@@ -63,6 +61,17 @@ export function AppLibraries({
   }
   const scripts = results.flatMap(({ data }) => (data === undefined ? [] : [data]));
   if (scripts.length < names.length)
-    return <Skeleton className="h-40 w-full" aria-label="Loading app libraries" />;
+    return (
+      // The app's toolbar has its own 58px row on a phone (AppToolbar).
+      <div className="max-md:pb-[58px] pointer-coarse:pb-[58px]">
+        <Skeleton
+          // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- Skeleton is a div.
+          role="status"
+          aria-label="Loading app libraries"
+          className="w-full"
+          style={{ height }}
+        />
+      </div>
+    );
   return children(scripts);
 }

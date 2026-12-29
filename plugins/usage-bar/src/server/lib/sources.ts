@@ -46,13 +46,13 @@ type Collected = {
 };
 
 function collectedAccount(
-  id: string,
-  resource: Parameters<typeof builtinAccount>[1],
+  { key, provider, resource }: UsageEntry,
   measurement: Measurement,
-  provider: SourceProviderId,
+  failed: boolean,
 ): Collected | null {
-  const account = builtinAccount(id, resource, measurement, 1);
+  const account = builtinAccount(key, resource, measurement, 1);
   if (account === null) return null;
+  if (failed) account.error ??= "Couldn't refresh usage";
   const accountKey = measurement.usage.status === "ok" ? measurement.accountKey : null;
   const email = measurement.usage.status === "ok" ? measurement.usage.accountEmail : null;
   return { provider, account, accountKey, email: accountKey ? (email ?? null) : null };
@@ -89,10 +89,18 @@ function webFallback(
 }
 
 const BUILTIN_MS = 5 * 60_000;
-type UsageCache = Map<
-  string,
-  { at: number; measurement: Promise<import("./builtin.ts").Measurement> }
->;
+type Resource = Parameters<typeof builtinAccount>[1];
+type UsageEntry = {
+  key: string;
+  pluginId: string;
+  provider: SourceProviderId;
+  resource: Resource;
+  at: number;
+  measurement: Promise<Measurement>;
+  /** The last measurement that answered, which stands in when a later one fails. */
+  last: Measurement | null;
+};
+type UsageCache = Map<string, UsageEntry>;
 
 type PluginSources = Awaited<ReturnType<BbPluginApi["sdk"]["plugins"]["experimental_discoverRpc"]>>;
 
@@ -132,7 +140,40 @@ async function poolSource(
   );
 }
 
-/** One built-in source's accounts on this Mac. */
+/** The resource's cached read, or a new one once that is stale or on Refresh. */
+function usageEntry(
+  bb: BbPluginApi,
+  cache: UsageCache,
+  source: Pick<UsageEntry, "pluginId" | "provider" | "resource">,
+  signal: AbortSignal,
+  refresh: boolean,
+): UsageEntry {
+  const { pluginId, resource } = source;
+  const key = `${pluginId}:${resource.id}`;
+  const cached = cache.get(key);
+  if (cached && !refresh && Date.now() - cached.at < BUILTIN_MS) return cached;
+  const entry: UsageEntry = {
+    ...source,
+    key,
+    last: cached?.last ?? null,
+    at: Date.now(),
+    measurement: bb.sdk.plugins.callRpc({
+      pluginId,
+      method: USAGE_FETCH_METHOD,
+      input: { resourceId: resource.id, refresh },
+      outputSchema: measurementSchema,
+      signal,
+    }),
+  };
+  cache.set(key, entry);
+  return entry;
+}
+
+/**
+ * One built-in source's accounts on this Mac. A failed read keeps the account with its
+ * last reading, if there is one. `answered` learns which providers have had an answer, and
+ * `failed` which had a read fail.
+ */
 async function collect(
   bb: BbPluginApi,
   pluginId: string,
@@ -140,47 +181,49 @@ async function collect(
   signal: AbortSignal,
   refresh: boolean,
   cache: UsageCache,
+  answered: Set<SourceProviderId>,
+  failed: Set<SourceProviderId>,
 ): Promise<Collected[]> {
-  const { resources } = await bb.sdk.plugins.callRpc({
-    pluginId,
-    method: USAGE_LIST_METHOD,
-    input: {},
-    outputSchema: resourceListSchema,
-    signal,
-  });
   const collected: Collected[] = [];
-  let failures = 0;
+  const add = (entry: UsageEntry, stale: boolean) => {
+    if (stale) failed.add(entry.provider);
+    if (entry.last === null) return;
+    answered.add(entry.provider);
+    const account = collectedAccount(entry, entry.last, stale);
+    if (account !== null) collected.push(account);
+  };
+  const known = [...cache.values()].filter((entry) => entry.pluginId === pluginId);
+  let resources: Resource[];
+  try {
+    ({ resources } = await bb.sdk.plugins.callRpc({
+      pluginId,
+      method: USAGE_LIST_METHOD,
+      input: {},
+      outputSchema: resourceListSchema,
+      signal,
+    }));
+  } catch (error) {
+    if (signal.aborted || known.length === 0) throw error;
+    bb.log.warn(`usage-bar: usage source ${pluginId} unavailable.`);
+    for (const entry of known) add(entry, true);
+    return collected;
+  }
+  const ids = new Set(resources.map(({ id }) => id));
+  for (const { key } of known.filter(({ resource }) => !ids.has(resource.id))) cache.delete(key);
   for (const resource of resources) {
     const provider = builtinProvider(resource);
     if (provider === null || !onHost(resource, hostId)) continue;
-    const key = `${pluginId}:${resource.id}`;
-    let entry = cache.get(key);
-    if (!entry || refresh || Date.now() - entry.at >= BUILTIN_MS) {
-      entry = {
-        at: Date.now(),
-        measurement: bb.sdk.plugins.callRpc({
-          pluginId,
-          method: USAGE_FETCH_METHOD,
-          input: { resourceId: resource.id, refresh },
-          outputSchema: measurementSchema,
-          signal,
-        }),
-      };
-      cache.set(key, entry);
-    }
-    let measurement: import("./builtin.ts").Measurement;
+    const entry = usageEntry(bb, cache, { pluginId, provider, resource }, signal, refresh);
+    let stale = false;
     try {
-      measurement = await entry.measurement;
+      entry.last = await entry.measurement;
     } catch (error) {
       if (signal.aborted) throw error;
-      failures++;
+      stale = true;
       bb.log.warn(`usage-bar: one ${pluginId} usage resource unavailable.`);
-      continue;
     }
-    const account = collectedAccount(key, resource, measurement, provider);
-    if (account !== null) collected.push(account);
+    add(entry, stale);
   }
-  if (!collected.length && failures) throw new Error("Usage resources unavailable");
   return collected;
 }
 
@@ -210,26 +253,34 @@ async function builtinSource(
 ): Promise<Source> {
   const { primaryHostId } = await bb.sdk.system.config({ signal });
   const collected: Collected[] = [];
-  let failures = 0;
+  const answered = new Set<SourceProviderId>();
+  const failed = new Set<SourceProviderId>();
   for (const { pluginId } of sources) {
     if (pluginId === POOL_PLUGIN_ID) continue;
     try {
-      collected.push(...(await collect(bb, pluginId, primaryHostId, signal, refresh, cache)));
+      collected.push(
+        ...(await collect(bb, pluginId, primaryHostId, signal, refresh, cache, answered, failed)),
+      );
     } catch (error) {
       if (signal.aborted) throw error;
-      failures++;
+      // It may be the one that lists either provider.
+      failed.add("codex").add("claude");
       bb.log.warn(`usage-bar: usage source ${pluginId} unavailable.`);
     }
   }
-  if (!collected.length && failures) throw new Error("Usage sources unavailable");
-  const providers = (["codex", "claude"] as const).flatMap((id) => {
+  if (answered.size === 0 && failed.size > 0) throw new Error("Usage sources unavailable");
+  const providers = (["codex", "claude"] as const).flatMap((id): Source["providers"] => {
+    const name = id === "codex" ? "Codex" : "Claude";
     const accounts = collected
       .filter((entry) => entry.provider === id)
       .map(({ account }) => account);
     accounts.forEach((account, index) => {
       account.current = index === 0;
     });
-    return accounts.length > 0 ? [{ id, name: id === "codex" ? "Codex" : "Claude", accounts }] : [];
+    if (accounts.length > 0) return [{ id, name, accounts }];
+    return failed.has(id) && !answered.has(id)
+      ? [{ id, name, accounts, error: "Couldn't read usage." }]
+      : [];
   });
   const identities = new Map(
     collected.map(({ account, accountKey }) => [account.id, accountKey] as const),

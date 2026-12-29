@@ -203,6 +203,8 @@ class Interpreter {
     private readonly program: Program,
     private readonly state: UiState,
     private readonly data: ReadonlyMap<string, LoadedData>,
+    /** States whose file is still being read: absent from `state` (initialState), with the wait to raise when one is read. */
+    private waiting?: ReadonlyMap<string, LoadPending>,
   ) {}
 
   /** Local (bb-plugins): states whose initial value is a number, read once per evaluation. */
@@ -216,6 +218,15 @@ class Interpreter {
         .map(([state]) => state),
     );
     return this.numberStates.has(name);
+  }
+
+  /** A state's value. One whose file is still being read makes whatever reads it wait too, never null. */
+  private stateValue(name: string): Value {
+    if (Object.hasOwn(this.state, name)) return this.state[name];
+    this.waiting ??= readStates(this.program, this.data).waiting;
+    const wait = this.waiting.get(name);
+    if (wait !== undefined) throw wait;
+    return null;
   }
 
   /** Reports a failure (a load still in flight is none) and restores the evaluation context saved before it; rethrows anything else. */
@@ -301,7 +312,7 @@ class Interpreter {
         return checkString(text, expr.pos);
       }
       case "state":
-        return Object.hasOwn(this.state, expr.name) ? this.state[expr.name] : null;
+        return this.stateValue(expr.name);
       case "ident":
         for (let current = scope; current !== null; current = current.parent) {
           if (current.name === expr.name) return current.value;
@@ -626,7 +637,7 @@ class Interpreter {
   private param(param: ParamSpec, arg: Expr, scope: Scope | null, label: string, key: string): Value | undefined {
     if (param.kind === "binding") {
       if (arg.type !== "state") throw new RuntimeError(arg.pos, `${label} must be a state variable written as \`$name\``);
-      const value = Object.hasOwn(this.state, arg.name) ? this.state[arg.name] : null;
+      const value = this.stateValue(arg.name);
       // Set() or a computed initial value can still give the state the wrong
       // type; a lossless reading keeps the input working, anything else fails.
       const mismatch = stateMismatch(label, param, arg.name, kindOf(value), "holds");
@@ -935,19 +946,30 @@ class Interpreter {
   }
 }
 
-/** `$state` initial values in declaration order; an initializer that fails yields null. */
+/**
+ * `$state` initial values in declaration order; an initializer that fails
+ * yields null. One whose file is still being read is left out, so nothing can
+ * set it and a component that reads it waits for the file (stateValue).
+ */
 export function initialState(program: Program, data = NO_DATA): Record<string, Value> {
+  return readStates(program, data).values;
+}
+
+function readStates(program: Program, data: ReadonlyMap<string, LoadedData>) {
   const values: Record<string, Value> = {};
-  const interpreter = new Interpreter(program, values, data);
+  const waiting = new Map<string, LoadPending>();
+  // Shared with the interpreter, so an initializer reading an earlier state waits with it.
+  const interpreter = new Interpreter(program, values, data, waiting);
   for (const decl of program.states) {
     try {
       values[decl.name] = interpreter.expr(decl.value, null);
     } catch (error) {
-      interpreter.recover(error, 0, "");
-      values[decl.name] = null;
+      const failure = interpreter.recover(error, 0, "");
+      if (failure instanceof LoadPending) waiting.set(decl.name, failure);
+      else values[decl.name] = null;
     }
   }
-  return values;
+  return { values, waiting };
 }
 
 /** Cycle guard for small graphs. Every newly reached rule also gets a pass. */

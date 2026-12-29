@@ -289,3 +289,25 @@ test("backgroundRead formats no-site problems with describeProblem instead of ra
     message: "No signed-in GitHub CLI on the bb server, so pull request state is unknown.",
   });
 });
+
+test("a read given up on while the first sign-in check runs does not count as its answer", async () => {
+  let answer: (status: ReturnType<typeof authStatus>) => void = () => {};
+  const sites = createForgeSites({
+    serverExec: () => new Promise((resolve) => (answer = resolve)),
+    host: NO_HOST_FORGE,
+    connected: () => Effect.succeed(true),
+    now: () => 1_000,
+  });
+  const leaving = new AbortController();
+  const read = Effect.runPromiseExit(
+    sites.pullRequestVia({ repo: REPO, headOwner: "smsunarto", branch: "feat/x" }, []),
+    { signal: leaving.signal },
+  );
+  leaving.abort();
+  await read;
+  expect(sites.accountsPending([])).toBe(true);
+  answer(authStatus(["mira"]));
+  await new Promise((resolve) => setTimeout(resolve));
+  expect(sites.accountsPending([])).toBe(false);
+  expect(sites.cachedAccounts([]).map((each) => each.login)).toEqual(["mira"]);
+});

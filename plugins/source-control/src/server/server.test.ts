@@ -172,6 +172,8 @@ type Host = {
   delayMs?: number;
   /** Never answers a range read, while its workspace reads still answer. */
   rangeHung?: boolean;
+  /** Fails every range read at once. */
+  rangeFails?: boolean;
   /** Never answers a watch-lease renewal. */
   renewHung?: boolean;
   /** Never answers a workspace read of these paths, while the rest of the host answers. */
@@ -618,6 +620,12 @@ function fakeRange(
   };
 }
 
+function hostRange(host: Host, input: Parameters<typeof fakeRange>[0]) {
+  if (host.rangeFails) throw new Error("git could not read the range");
+  if (host.rangeHung) return new Promise(() => undefined);
+  return fakeRange(input, host.patches, host.files, host.commits);
+}
+
 function fakeSdk(world: World) {
   return {
     threads: {
@@ -770,15 +778,7 @@ async function start(
       if (host.hung) return new Promise(() => undefined);
       if (method === "workspace")
         return fakeWorkspace(world, host, (input as { path?: string }).path);
-      if (method === "range")
-        return host.rangeHung
-          ? new Promise(() => undefined)
-          : fakeRange(
-              input as { read: { kind: string; paths?: string[] } },
-              host.patches,
-              host.files,
-              host.commits,
-            );
+      if (method === "range") return hostRange(host, input as Parameters<typeof fakeRange>[0]);
       if (method === "renewWatch")
         return host.renewHung ? new Promise(() => undefined) : { watching: true };
       if (method === "forgeAccounts") return { ok: true, value: { accounts: host.ghAccounts } };
@@ -4879,6 +4879,33 @@ describe("a branch review once a thread works in its checkout", () => {
     ]);
   });
 
+  test("a stack's Retry reads its failed branches at once, however soon it is pressed again; a plain read waits", async () => {
+    const world = elsewhere();
+    const checkout = world.hosts["host-a"]!.checkouts![DOTFILES]!;
+    const [bottom] = checkout.stacks[0]!.branches;
+    const { harness, hostCalls } = await namedOnce(world);
+    checkout.stacks[0]!.branches = [{ ...bottom!, name: "scott/top", head: "abc777" }, bottom!];
+    await harness.behavior.callRpc("refreshChange", { key: PATH_KEY });
+    world.hosts["host-a"]!.rangeFails = true;
+    const read = async () => {
+      const summary = (await harness.behavior.callRpc("stackSummary", { key: PATH_KEY })) as any;
+      await vi.advanceTimersByTimeAsync(100);
+      return summary.loading;
+    };
+    const ranges = () => hostCalls("range").length;
+    expect(await read()).toBe(true);
+    const first = ranges();
+    expect(first).toBeGreaterThan(0);
+    expect(await read()).toBe(false);
+    expect(ranges()).toBe(first);
+    for (const press of [2, 3]) {
+      await harness.behavior.callRpc("refreshChange", { key: PATH_KEY });
+      expect(await read()).toBe(true);
+      expect(ranges()).toBe(first * press);
+      expect(await read()).toBe(false);
+    }
+  });
+
   test("a range read that times out backs the checkout's settle off rather than reading every minute", async () => {
     const { world, harness, hostCalls } = await namedOnce();
     const review = harness.behavior.experimental_watchRpc("changeDetail", { key: PATH_KEY });
@@ -8253,7 +8280,8 @@ describe("a thread whose checkout is on a leftover GitButler branch", () => {
         expect(row).toMatchObject({
           state: "checkout",
           branch: "scott/route-gh",
-          local: { problem: { kind: "failed" } },
+          // Not on the list when Retry was pressed, so Retry read nothing of it.
+          local: { problem: null },
         });
     },
   );
@@ -8414,9 +8442,9 @@ describe("a thread whose checkout is on a leftover GitButler branch", () => {
     );
     expect(refused).toMatchObject([
       { ok: false, message: REASON },
-      { ok: false, message: "gitbutler/workspace is not in this checkout any more." },
+      { ok: false, message: "This checkout is on an old GitButler branch." },
       { ok: false, message: REASON },
-      { status: "failed", problem: { kind: "moved" } },
+      { status: "failed", problem: { kind: "unavailable" } },
     ]);
     expect(world.writes ?? []).toEqual([]);
   });

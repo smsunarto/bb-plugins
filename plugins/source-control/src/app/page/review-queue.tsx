@@ -26,6 +26,7 @@ import { DisclosureChevron, RETRY_ROW_CLASS, RetryButton } from "../ui.tsx";
 import { useGo, type Go } from "./hooks.ts";
 import { StateIcon } from "./icons.tsx";
 import {
+  accountsTrouble,
   chooseFilter,
   searchChanges,
   useAccountChoice,
@@ -238,10 +239,10 @@ function Rest({
 
 // ── Loading, trouble and nothing ───────────────────────────────────────
 
-function QueueSkeleton() {
+function QueueSkeleton({ lines = 4 }: { lines?: number }) {
   return (
     <div aria-label="Loading changes" aria-busy="true" className="flex flex-col">
-      {["w-32", "w-2/3", "w-1/2", "w-3/5"].map((width, index) => (
+      {["w-32", "w-2/3", "w-1/2", "w-3/5"].slice(0, lines).map((width, index) => (
         <div className={STILL} key={width}>
           <span className={LEAD}>
             {index === 0 ? <Skeleton className="size-4 rounded-full" /> : null}
@@ -281,21 +282,22 @@ function readState(sources: ChangeSources) {
   else if (troubled.length === 1) {
     const [only] = troubled;
     const name = only!.kind === "account" ? "GitHub" : only!.name;
-    trouble = only!.status === "failed" ? `Couldn’t read ${name}` : `${name} couldn’t refresh`;
+    if (only!.kind === "accounts") trouble = accountsTrouble(only!);
+    else trouble = only!.status === "failed" ? `Couldn’t read ${name}` : `${name} couldn’t refresh`;
   } else if (troubled.length > 1) trouble = `${troubled.length} sources couldn’t refresh`;
   return {
-    pending:
-      (!sources.sources && !sources.sourcesError) ||
-      sources.states.some((state) => state.status === "pending"),
     trouble,
     /** Whether any source was ever read, so its rows are known. */
     read: sources.states.some((state) => state.at !== null),
-    retrying: troubled.some((state) => sources.retrying.has(state.id)),
+    retrying:
+      (sources.sourcesError !== null && sources.sourcesFetching) ||
+      troubled.some((state) => sources.retrying.has(state.id)),
     retry: () => {
       if (sources.sourcesError) sources.retrySources();
-      for (const state of troubled)
-        if (state.kind === "host") sources.refetchHost(state.id);
-        else sources.refetchAccount(state.id);
+      const signIns = troubled.find((state) => state.kind === "accounts");
+      // One ask covers every place that failed.
+      if (signIns) sources.refetch(signIns);
+      for (const state of troubled) if (state.kind !== "accounts") sources.refetch(state);
     },
   };
 }
@@ -307,7 +309,6 @@ function readState(sources: ChangeSources) {
 function nothingText(list: {
   hasRows: boolean;
   read: boolean;
-  pending: boolean;
   trouble: string | null;
   searching: boolean;
   filtering: boolean;
@@ -315,15 +316,14 @@ function nothingText(list: {
   if (!list.hasRows && list.filtering && list.read) return "No changes match";
   if (list.trouble) return null;
   if (!list.hasRows) return "No open changes";
-  if (list.pending) return "Still reading changes…";
   // The matches are listed right below.
   return list.searching ? null : "Nothing needs you";
 }
 
 /** The place of the groups while there are none: a placeholder, or why there are none. */
-function NoNeeds(props: Parameters<typeof nothingText>[0]) {
-  if (!props.hasRows && props.pending) return <QueueSkeleton />;
-  const text = nothingText(props);
+function NoNeeds({ pending, ...list }: Parameters<typeof nothingText>[0] & { pending: boolean }) {
+  if (pending) return list.hasRows ? <QueueSkeleton lines={1} /> : <QueueSkeleton />;
+  const text = nothingText(list);
   return text ? <Line>{text}</Line> : null;
 }
 
@@ -392,7 +392,7 @@ export function ReviewQueue({ place }: { place: QueuePlace }) {
   useLayoutEffect(() => restore(list.current, scope, hasRows), [hasRows, scope, restore]);
   const { needs, rest } = useMemo(() => attention(order), [order]);
   const showRepo = useMemo(() => new Set(order.map((row) => row.repo)).size > 1, [order]);
-  const { pending, read, trouble, retry, retrying } = readState(sources);
+  const { read, trouble, retry, retrying } = readState(sources);
   const searching = Boolean(query.trim());
   const filtering = searching || filter !== "all";
 
@@ -429,7 +429,7 @@ export function ReviewQueue({ place }: { place: QueuePlace }) {
           <NoNeeds
             hasRows={hasRows}
             read={read}
-            pending={pending}
+            pending={sources.pending}
             trouble={trouble}
             searching={searching}
             filtering={filtering}
@@ -447,6 +447,8 @@ export function ReviewQueue({ place }: { place: QueuePlace }) {
             go={go}
           />
         ) : null}
+        {/* More may come. Last, so nothing sits below it to move when it goes. */}
+        {sources.pending && needs.length > 0 ? <QueueSkeleton lines={1} /> : null}
       </div>
     </div>
   );

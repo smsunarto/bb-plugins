@@ -1,4 +1,4 @@
-import { useLayoutEffect } from "react";
+import { useLayoutEffect, useMemo } from "react";
 import { experimental_usePluginId as usePluginId } from "@get-bb/plugin-sdk/app";
 import { readStoredJson, removeStoredKey, writeStoredJson } from "./collapsed-storage.ts";
 
@@ -48,6 +48,20 @@ export function useHeaderHint(
   return owner !== undefined && !lostOwner;
 }
 
+/** Whether the thread is a live Captain, or was when this browser last knew, until the list is read. */
+export function useIsCaptain(
+  threadId: string | null,
+  captains: readonly string[] | undefined,
+): boolean {
+  const key = useHeaderHintsKey();
+  const missing = captains === undefined;
+  const remembered = useMemo(
+    () => missing && hints(key).some(([, owner]) => owner === threadId),
+    [key, missing, threadId],
+  );
+  return threadId !== null && (captains?.includes(threadId) ?? remembered);
+}
+
 function rememberHeader(key: string, threadId: string, captainId: string | null) {
   const current = hints(key);
   if ((current.find(([id]) => id === threadId)?.[1] ?? null) === captainId) return;
@@ -56,8 +70,11 @@ function rememberHeader(key: string, threadId: string, captainId: string | null)
   save(key, next);
 }
 
-/** Reconcile closed threads from the sidebar's existing membership reads. Missing keys are pending. */
-export function pruneHeaders(
+/**
+ * Reconcile the hints with the sidebar's existing membership reads: each live Captain is
+ * remembered, opened here before or not, and threads that left are dropped. Missing keys are pending.
+ */
+export function reconcileHeaders(
   key: string,
   captains: ReadonlySet<string>,
   crewOf: Readonly<Record<string, string | null>>,
@@ -67,6 +84,8 @@ export function pruneHeaders(
     ([threadId, owner]) =>
       captains.has(threadId) || (captains.has(owner) && crewOf[threadId] !== null),
   );
-  if (next.length === current.length) return;
-  save(key, next);
+  const known = new Set(next.map(([threadId]) => threadId));
+  const added = [...captains].filter((id) => !known.has(id));
+  if (next.length === current.length && added.length === 0) return;
+  save(key, [...next, ...added.map((id): Hint => [id, id])]);
 }

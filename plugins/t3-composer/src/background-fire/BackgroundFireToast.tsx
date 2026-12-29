@@ -8,6 +8,7 @@ import {
 } from "@get-bb/plugin-sdk/app";
 import { Button } from "@bb-plugins/ui/button";
 import { Icon } from "@bb-plugins/ui/icon";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { usePortalScopeProps } from "@bb-plugins/ui/lib/portal-scope";
 import {
   dismissDispatchToast,
@@ -80,9 +81,15 @@ function Subject({ children }: { children: string }) {
 
 /** The new thread's name, which bb replaces once it has written a better one. */
 function ThreadName({ threadId }: { threadId: string }) {
-  const { thread } = useThread(threadId);
+  const { status, thread } = useThread(threadId);
   const name = useThreadTitleDisplayText(thread ? threadDisplayTitle(thread) : "");
-  return <Subject>{name}</Subject>;
+  if (thread) return <Subject>{name}</Subject>;
+  if (status !== "loading") return null;
+  return (
+    <div className="flex h-4 items-center">
+      <Skeleton className="h-3 w-32" />
+    </div>
+  );
 }
 
 function BatchToastBody({

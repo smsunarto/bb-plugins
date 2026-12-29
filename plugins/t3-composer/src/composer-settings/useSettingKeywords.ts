@@ -29,11 +29,13 @@ import {
   completedKeywords,
   followEdit,
   keywordSelection,
+  spliceTyped,
   standsAt,
   cutKeywords,
   type KeywordMatch,
   type KeywordRequest,
   type KeywordSources,
+  type TypedInput,
 } from "./setting-keywords";
 
 type Removal = ReturnType<typeof cutKeywords>;
@@ -53,9 +55,21 @@ function intactKeywords(
 
 type Providers = readonly CatalogProvider[];
 
-/** The drafts the user's own edits left, until a scan reaches them. */
-const typed: string[] = [];
-export const noteTyped = (text: string) => void typed.push(text);
+/** By composer key: the text its editor last reported, and which characters the person typed. */
+const edited = new Map<string, { text: string; typed: string }>();
+/**
+ * Hears each edit a composer's editor makes. `input` is null for one the person did not type, such
+ * as a paste.
+ */
+export function noteEdit(key: string, previous: string, text: string, input: TypedInput | null) {
+  const last = edited.get(key);
+  const before = last?.text === previous ? last.typed : "0".repeat(previous.length);
+  edited.set(key, { text, typed: spliceTyped(before, previous, text, input) });
+}
+/** Code put `text` in the draft. Only this hook's own removal of words leaves the rest typed. */
+export function forgetTyped(key: string, text: string) {
+  if (edited.get(key)?.text !== text) edited.delete(key);
+}
 
 /** How long after a failed read of the stars the first retry waits; each later one waits twice as long. */
 const STAR_RETRY_MS = 5_000;
@@ -67,9 +81,9 @@ const STAR_RETRIES = 5;
  * which are read when the composer mounts and kept current. A model, reasoning or permission
  * keyword is removed at once; a project or machine keyword stays in the draft until BB has
  * applied it, so a message sent before then names it rather than switching unseen. A word no
- * loaded list claims stays as typed, and so does a word in text that code put in the draft, such
- * as a prompt link or a reopened prompt: only what `noteTyped` hears is typed. Only a newly opened popup, or a phone's New thread page,
- * waits briefly for missing lists.
+ * loaded list claims stays as typed, and so does a word the person did not type whole, such as one
+ * in a prompt link, a paste or a voice transcript: `noteEdit` hears which characters were typed.
+ * Only a newly opened popup, or a phone's New thread page, waits briefly for missing lists.
  */
 export function useSettingKeywords() {
   const composer = useComposerHandle();
@@ -112,7 +126,7 @@ export function useSettingKeywords() {
     ...placeSources(currentPlaces(), picksPlace),
   }));
 
-  function trackEdits(previous: string, byHand: boolean) {
+  function trackEdits(previous: string) {
     const cuts = removal.current;
     removal.current = null;
     // Our own deletion may span several separate ranges. A single diff
@@ -128,24 +142,26 @@ export function useSettingKeywords() {
     for (const entry of waiting.current) {
       entry.at = entry.at && followEdit(entry.at, previous, text);
     }
-    if (!byHand && previous !== text) {
+    const last = edited.get(composer.key);
+    // Code replaced the draft.
+    if (last?.text !== text && previous !== text) {
       unresolved.current = [];
       return [];
     }
     // A cold popup can be the first composer mounted. Follow only new tokens
     // through edits, never reinterpret old drafts or act on a late reconnect.
     unresolved.current = intactKeywords(unresolved.current, previous, composer.draft);
-    return completedKeywords(previous, composer.draft);
+    return completedKeywords(previous, composer.draft).filter(
+      ({ from, to }) => last && !last.typed.slice(from, to).includes("0"),
+    );
   }
 
   const scan = useEffectEvent(() => {
     const previous = seen.current;
     seen.current = text;
-    const at = typed.lastIndexOf(text);
-    typed.splice(0, at + 1);
     // A draft the composer opens with was typed before it; its words are not decided again.
     if (previous === null || (previous === text && !unresolved.current.length)) return;
-    const finished = trackEdits(previous, at >= 0);
+    const finished = trackEdits(previous);
     const pending = unresolved.current;
     // A composer with no pickers (bb 0.52's Bulk reply, the "threads" scope) has nothing a
     // word could set, so every word stays as typed.
@@ -218,6 +234,16 @@ export function useSettingKeywords() {
       mounted.current = false;
     };
   }, []);
+  useEffect(() => () => void edited.delete(composer.key), [composer.key]);
+}
+
+/** This hook's own removal of words, which leaves the rest as typed as it was. */
+function cutTyped(composer: PluginComposerApi, text: string, cuts: Removal) {
+  const last = edited.get(composer.key);
+  if (last?.text === text) {
+    edited.set(composer.key, { text: cuts.next.text, typed: cuts.cut(last.typed) });
+  }
+  return cuts;
 }
 
 /** Removes words just decided, where they were found, and notes the text that leaves. */
@@ -230,7 +256,7 @@ function removeKeywords(
   composer.replace((current) => {
     const present = matches.filter((match) => standsAt(current, match));
     if (present.length === 0) return current;
-    removal.current = cutKeywords(current, present);
+    removal.current = cutTyped(composer, current.text, cutKeywords(current, present));
     return removal.current.next;
   });
 }
@@ -254,7 +280,7 @@ function removeLanded(
     const at =
       entry.at && scanned !== null ? followEdit(entry.at, scanned, current.text) : entry.at;
     if (!at || !standsAt(current, at)) return current;
-    removal.current = cutKeywords(current, [at]);
+    removal.current = cutTyped(composer, current.text, cutKeywords(current, [at]));
     return removal.current.next;
   });
 }

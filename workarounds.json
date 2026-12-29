@@ -15,15 +15,15 @@
     },
     {
       "id": "genui/lazy-markdown-height",
-      "defect": "The SDK Markdown renderer returns a zero-height aria-busy div while its chunk loads. GenUI controls below a Text paragraph jump when that chunk arrives.",
+      "defect": "The SDK Markdown renderer returns a zero-height aria-busy div while its chunk loads. GenUI text such as a Plan's step details, Quiz options and Flashcards is blank, and what is below it jumps when that chunk arrives.",
       "verifiedOn": "0.52.0",
-      "files": [],
+      "files": ["plugins/genui/ui/markdown-import.test.ts"],
       "probe": {
         "needed": null,
         "fixed": null
       },
       "afterRemoval": ["cd plugins/genui && bun run typecheck && bun run test"],
-      "verify": "Load the Entity and Sources gallery examples at 390px and 1440px with a cold cache and slow 4G. Compare the top of the grid or links before and after BB renders the text."
+      "verify": "Load the Entity, Sources, Plan, Quiz, Flashcards and Diagram gallery examples at 390px and 1440px with a cold cache and slow 4G. Compare each block's height, and the top of the grid or links, before and after BB renders the text."
     },
     {
       "id": "genui/show-all-at-end",
@@ -130,6 +130,20 @@
       "manual": "Use the host's selection intent or default-tab support in overview-default.ts. Replace the removed pending calculation, remove the hidden pane anchor from banner.tsx, and update the New Tab tests.",
       "afterRemoval": ["cd plugins/captain && bun run typecheck && bun run test"],
       "verify": "Press + as soon as a Captain's Overview appears and while the Captain lookup is held. New Tab stays selected after the lookup. A delayed automatic click on + and a click on another pane's + both leave the Captain's generic open on Overview."
+    },
+    {
+      "id": "source-control/keyed-query-error",
+      "defect": "bb's keyed RPC query is one query for every key of a method. It keeps one error for all of them, and keeps it while it reads again, so one Change's failed read shows as the failure of the next one, and a Retry shows no sign that it runs.",
+      "verifiedOn": "0.52.1",
+      "manual": "In plugins/source-control/src/app/page/hooks.ts, delete the fenced useKeyedFailure. In its callers (guide-data.ts, review-data.ts, page/ask-panel.tsx and page/bulk-bar.tsx), read the key's own error from the query instead, and none while it is fetching.",
+      "probe": {
+        "needed": null,
+        "fixed": null
+      },
+      "afterRemoval": [
+        "cd plugins/source-control && bun run typecheck && bun run test src/app/page/unanswered-files.test.tsx src/app/page/ask-panel.test.tsx src/app/page/bulk-bar.test.tsx"
+      ],
+      "verify": "On a review's Files tab, make guideForChange fail for one Change, then open another while its own read is held: the second shimmers and never says that its viewed files couldn't be read. Try again on the first shows a shimmer until it answers."
     },
     {
       "id": "source-control/keyed-prediction-drop",
@@ -329,11 +343,35 @@
         "scripts/fixtures/bb-0.52-thread-context-card/card-open.html"
       ],
       "probe": {
-        "needed": "^(?=[\\s\\S]*\\\"data-thread-context-card\\\":``,hidden:)(?=[\\s\\S]*\\\"data-thread-context-card-section\\\":``)(?=[\\s\\S]*\\\"data-bb-plugin-root\\\":``,\\\"data-bb-plugin\\\":)[\\s\\S]*\\(`h3`,\\{className:\\w+,children:\\(0,\\w+\\.jsxs\\)\\(`button`,\\{type:`button`,\\\"aria-expanded\\\":!(\\w+)\\.collapsed,\\\"aria-controls\\\":\\w+,onClick:\\(\\)=>\\1\\.setCollapsed\\(!\\1\\.collapsed\\)",
+        "needed": "^(?=[\\s\\S]*\\\"data-thread-context-card\\\":``,hidden:)(?=[\\s\\S]*\\\"data-thread-context-card-section\\\":``)(?=[\\s\\S]*\\\"data-bb-plugin-root\\\":``,\\\"data-bb-plugin\\\":)[\\s\\S]*\\(`h3`,\\{className:[\\w$]+,children:\\(0,[\\w$]+\\.jsxs\\)\\(`button`,\\{type:`button`,\\\"aria-expanded\\\":!([\\w$]+)\\.collapsed,\\\"aria-controls\\\":[\\w$]+,onClick:\\(\\)=>\\1\\.setCollapsed\\(!\\1\\.collapsed\\)",
         "fixed": null
       },
       "afterRemoval": ["cd plugins/kitchen-sink && bun run typecheck && bun run test"],
       "verify": "Remove it once bb itself starts this section closed in every thread. To check whether it still works, connect an MCP server and open a thread in a wide pane: MCP connections is one line with its count and a chevron. Open it, switch threads, reload, and unpin and pin the card: it is closed each time and never drawn open first. The switches and Manage work while it is open. If the heading no longer matches, recapture scripts/fixtures/bb-0.52-thread-context-card and update fold.ts and the probe. After removing the workaround, delete its lines from Kitchen Sink's README and the kitchen-sink-thread-details feature file, and run `bb settings ui reset threadContextCard.collapsedSections`, or bb keeps the section closed as last saved."
+    },
+    {
+      "id": "inbox/reread-threads",
+      "defect": "experimental_useSidebarThreads reports a failed thread list as status error but has no refetch, so a plugin cannot offer Retry. Inbox turns the hook off for one render with experimental_enabled and on again, which makes bb read the list again.",
+      "verifiedOn": "0.52.0",
+      "manual": "In plugins/inbox/src/app.tsx, delete the rereading state, its effect and experimental_enabled, and make the thread list entry's refetch call the one bb's hook returns.",
+      "probe": {
+        "needed": null,
+        "fixed": null
+      },
+      "afterRemoval": ["cd plugins/inbox && bun run typecheck && bun run test"],
+      "verify": "Fail bb's thread list request, open Inbox and let the request work again. Agents unavailable · Retry reads the list once: the rows shimmer, then load, and Nothing needs you never shows in between."
+    },
+    {
+      "id": "kitchen-sink/machines-loading",
+      "defect": "bb's sidebar threads and environments arrive before its machine list. Until that answers, a machine is named by its id and a linked checkout reads as offline, and neither hook says that the list is loading or failed. Kitchen Sink asks for the hosts itself to tell loading from no answer.",
+      "verifiedOn": "0.52.0",
+      "manual": "In plugins/kitchen-sink/src/app/thread-details/workplace.tsx, delete useMachinesLoading and take machinesLoading from the status bb reports for its machine list.",
+      "probe": {
+        "needed": null,
+        "fixed": null
+      },
+      "afterRemoval": ["cd plugins/kitchen-sink && bun run typecheck && bun run test"],
+      "verify": "Hold bb's machine list request and reload a thread. The thread card's machine row shimmers instead of showing a host id, and a thread in a linked checkout holds its rows. Fail the request: the row falls back to the id."
     }
   ]
 }

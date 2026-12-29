@@ -526,7 +526,9 @@ test("a closed plan ends before its first image and says how many come", async (
   });
   expect(await slot.findByText("The plan goes on with 2 images")).toBeTruthy();
   const reserves = () =>
-    [...document.querySelectorAll("[data-plan-reserve]")].map((node) => node.textContent);
+    [...document.querySelectorAll("[data-plan-reserve] [data-text]")].map((node) =>
+      node.getAttribute("data-text"),
+    );
   expect(reserves()).toEqual(["Plan"]);
   expect(slot.queryByAltText("one")).toBeNull();
   fireEvent.click(slot.getByRole("button", { name: "Read plan" }));

@@ -153,8 +153,9 @@ describe("rail pins", () => {
         assert.equal(checked(t.pin("Docs")), "true");
         const failure = await t.slot.findByText(/Could not save/);
         // The last line of the menu, after Server.
-        assert.equal(failure.nextElementSibling === null, true);
-        assert.equal(failure.previousElementSibling === t.row("Server"), true);
+        const footer = failure.parentElement!;
+        assert.equal(footer.nextElementSibling === null, true);
+        assert.equal(footer.previousElementSibling === t.row("Server"), true);
         assert.equal(checked(t.pin("Docs")), "false");
         assert.deepEqual(t.rail(), [SOURCE_CONTROL, SEARCH]);
         assert.equal(t.more().textContent, "!");

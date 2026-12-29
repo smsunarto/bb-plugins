@@ -5,7 +5,6 @@
 // Wide and narrow layouts switch on the frame's own width (container
 // queries), so a row opens at its final height without measuring first.
 import { useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { Markdown } from "@get-bb/plugin-sdk/app";
 import { Icon } from "@bb-plugins/ui/icon";
 import { cn } from "@/lib/utils";
 import { relativeTime } from "../../core/project";
@@ -41,7 +40,7 @@ import { usePersistedState, propsKey } from "../usePersistedState";
 import { formatNumber, TONE_BADGE, TONE_DOT, TONE_TEXT, type Props, type Tone } from "../values";
 import { actionIntent } from "./action-logic";
 import { CHAR_WIDTH, useWidth } from "./chartKit";
-import { ErrorLine } from "./display";
+import { EmptyState, ErrorLine, Prose } from "./display";
 import { ActionHint, FOCUS_RING } from "./inputs";
 import { EASE_OUT_EXPO, GROW_X, RISE, useEntrance } from "./motion";
 import { Frame, QuietLine, ShowAll, useOpenUrl } from "./kit";
@@ -338,7 +337,7 @@ function Card({ card, today, open, onToggle }: { card: BoardCard; today: number;
             id={detailId}
             className="max-h-60 min-w-0 overflow-y-auto rounded-b-lg border border-t-0 border-border bg-surface-recessed px-3 py-2 text-xs"
           >
-            <Markdown content={card.detail} className={SMALL_PROSE} />
+            <Prose content={card.detail} className={SMALL_PROSE} />
           </div>
         ) : null}
       </div>
@@ -483,7 +482,7 @@ export function Board({ props }: { props: Props }) {
     return (
       <Frame label={SOURCE_TITLE[board.source]}>
         <Heading title={SOURCE_TITLE[board.source]} meta={null} />
-        <QuietLine>{board.skipped > 0 ? `No item has a title (${formatNumber(board.skipped)} left out).` : `No ${many}.`}</QuietLine>
+        <EmptyState><QuietLine>{board.skipped > 0 ? `No item has a title (${formatNumber(board.skipped)} left out).` : `No ${many}.`}</QuietLine></EmptyState>
       </Frame>
     );
   }
@@ -703,7 +702,7 @@ function ItemDetail({ item, roadmap, onClose }: { item: RoadmapItem; roadmap: Ro
               : `After ${before.title} (${before.milestone ? "" : "ends "}${formatDay(before.end, today)})`}
         </p>
       ) : null}
-      {item.detail === null ? null : <Markdown content={item.detail} className={SMALL_PROSE} />}
+      {item.detail === null ? null : <Prose content={item.detail} className={SMALL_PROSE} />}
     </div>
   );
 }
@@ -1013,7 +1012,7 @@ export function Roadmap({ props }: { props: Props }) {
     return (
       <Frame label="Roadmap">
         <Heading title="Roadmap" meta={null} />
-        <QuietLine>No roadmap items.</QuietLine>
+        <EmptyState><QuietLine>No roadmap items.</QuietLine></EmptyState>
       </Frame>
     );
   }
@@ -1101,7 +1100,7 @@ function HealthRow({ item, today }: { item: HealthItem; today: number }) {
           <span className="min-w-0 truncate text-[13px] font-medium leading-5 text-foreground" title={item.name}>
             {item.name}
           </span>
-          {item.note === null ? null : <Markdown content={item.note} className={cn(SMALL_PROSE, "text-muted-foreground")} />}
+          {item.note === null ? null : <Prose content={item.note} className={cn(SMALL_PROSE, "text-muted-foreground")} />}
         </div>
         <Pill tone={tone} className="col-start-2 row-start-1 justify-self-end @xl:justify-self-start">
           <span aria-hidden className={cn("size-1.5 rounded-full", TONE_DOT[tone])} />
@@ -1145,7 +1144,7 @@ export function Status({ props }: { props: Props }) {
     return (
       <Frame label="Status">
         <Heading title="Status" meta={null} />
-        <QuietLine>{report.skipped > 0 ? `No item has a name (${formatNumber(report.skipped)} left out).` : "Nothing to report."}</QuietLine>
+        <EmptyState><QuietLine>{report.skipped > 0 ? `No item has a name (${formatNumber(report.skipped)} left out).` : "Nothing to report."}</QuietLine></EmptyState>
       </Frame>
     );
   }

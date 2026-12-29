@@ -432,6 +432,79 @@ describe("watching", () => {
 });
 
 describe("the sidebar's Needs you count", () => {
+  test("a crew never listed is read again within seconds, past a change that drops the read", async () => {
+    const { host, captainId, blockCrew, needsYou, invalidations } = await bannerHost();
+    await blockCrew(T2, "int_1");
+    host.unlisted.add(captainId);
+    // The ask is known, the crew's question not yet.
+    expect(await needsYou()).toEqual({ [captainId]: 1 });
+    const lists = () => host.sdkCalls("threads.list").length;
+    const hold = deferred();
+    const before = lists();
+    host.threadHolds.list = hold.promise;
+    await vi.waitFor(() => expect(lists()).toBe(before + 1), { timeout: 4_000 });
+    await host.emitThread("thread.active", { id: captainId, status: "active" });
+    host.threadHolds.list = null;
+    hold.resolve();
+    host.unlisted.delete(captainId);
+    await expectInvalidated(
+      invalidations,
+      crewTag(captainId),
+      () => vi.waitFor(() => expect(lists()).toBe(before + 2), { timeout: 4_000 }),
+      true,
+    );
+    expect(await needsYou()).toEqual({ [captainId]: 2 });
+    const known = lists();
+    await sleep(2_300);
+    expect(lists()).toBe(known);
+  }, 15_000);
+
+  test("a crew bb never lists is not read for more than a minute with nobody watching", async () => {
+    const { host, captainId, needsYou, invalidations } = await bannerHost();
+    host.unlisted.add(captainId);
+    const lists = () => host.sdkCalls("threads.list").length;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      const told = invalidations().length;
+      expect(await needsYou()).toEqual({ [captainId]: 1 });
+      const first = lists();
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(lists()).toBeGreaterThanOrEqual(first + 9);
+      await vi.advanceTimersByTimeAsync(45_000);
+      const last = lists();
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(lists()).toBe(last);
+      // A later read is one read, not another minute of them.
+      expect(await needsYou()).toEqual({ [captainId]: 1 });
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(lists()).toBe(last + 1);
+      expect(invalidations()).toHaveLength(told);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("a failed crew read keeps the crew last counted, and still counts a new ask", async () => {
+    const { host, captainId, openAsk, blockCrew, needsYou } = await bannerHost();
+    await blockCrew(T2, "int_1");
+    expect(await needsYou()).toEqual({ [captainId]: 2 });
+    host.unlisted.add(captainId);
+    await host.emitThread("thread.active", { id: captainId, status: "active" });
+    expect(await needsYou()).toEqual({ [captainId]: 2 });
+    await openAsk("Pick a name", ["A", "B"], "Two names.");
+    expect(await needsYou()).toEqual({ [captainId]: 3 });
+  });
+
+  test("a Captain thread that errored and recovered while Tasks is down no longer counts", async () => {
+    const { host, captainId, dispatch, needsYou } = await bannerHost();
+    await dispatch(T2);
+    host.updateThread(captainId, { status: "error", updatedAt: 7_000 });
+    expect(await needsYou()).toEqual({ [captainId]: 2 });
+    host.tasks.down = true;
+    host.updateThread(captainId, { status: "idle" });
+    expect(await needsYou()).toEqual({ [captainId]: 1 });
+  });
+
   test("needsYou counts banner items, health rows (even while Tasks is down), sending answers, and interaction events refresh crew", async () => {
     const { host, captainId, resolve, blockCrew, needsYou, invalidations } = await bannerHost();
     host.updateThread(captainId, { status: "error", updatedAt: 7_000 });

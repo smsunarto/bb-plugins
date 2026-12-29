@@ -2,12 +2,11 @@
 // to `$state`. The pure parts (clock math, quiz parsing and scoring, card
 // order) live in widget-logic.ts.
 import { useContext, useEffect, useRef, useState, type KeyboardEvent } from "react";
-import { Markdown } from "@get-bb/plugin-sdk/app";
 import { Button } from "@bb-plugins/ui/button";
 import { cn } from "@/lib/utils";
 import { CardDepthContext } from "../runtime";
 import { finiteNumber, optionalText, type Props } from "../values";
-import { CheckMark, ErrorLine, Prose } from "./display";
+import { CheckMark, EmptyState, ErrorLine, Prose } from "./display";
 import { EASE_OUT_EXPO, FADE, useEntrance } from "./motion";
 import {
   countdownSeconds,
@@ -207,7 +206,7 @@ function QuizOption({
         locked && !correct && !wrong && "cursor-default border-border bg-background text-muted-foreground",
       )}
     >
-      <Markdown content={option} className={cn(INLINE_MD, "flex-1 text-sm")} />
+      <Prose content={option} className={cn(INLINE_MD, "flex-1 text-sm")} />
       {correct ? <CheckMark className="mt-0.5 size-4 shrink-0 text-success" /> : null}
       {wrong ? <XMark className="mt-0.5 size-4 shrink-0 text-destructive" /> : null}
     </button>
@@ -232,9 +231,11 @@ export function Quiz({ props }: { props: Props }) {
 
   if (count === 0) {
     return (
-      <p className="text-xs text-muted-foreground">
-        {skipped === 0 ? "No questions" : "No valid questions to show"}
-      </p>
+      <EmptyState className="h-24 w-full rounded-lg">
+        <p className="text-xs text-muted-foreground">
+          {skipped === 0 ? "No questions" : "No valid questions to show"}
+        </p>
+      </EmptyState>
     );
   }
 
@@ -342,7 +343,7 @@ export function Quiz({ props }: { props: Props }) {
             </span>
           )}
           {question.why === null ? null : (
-            <Markdown content={question.why} className={cn(INLINE_MD, "text-sm text-muted-foreground")} />
+            <Prose content={question.why} className={cn(INLINE_MD, "text-sm text-muted-foreground")} />
           )}
         </div>
       )}
@@ -412,7 +413,7 @@ function FlipCard({
           hidden && "motion-reduce:opacity-0",
         )}
       >
-        <Markdown
+        <Prose
           content={side === "front" ? card.front : card.back}
           className={cn(
             INLINE_MD,
@@ -462,7 +463,7 @@ export function Flashcards({ props }: { props: Props }) {
   const [deal, setDeal] = useState(0);
   const [from, setFrom] = useState(0);
 
-  if (cards.length === 0) return <p className="text-xs text-muted-foreground">No cards</p>;
+  if (cards.length === 0) return <EmptyState className="h-24 w-full rounded-lg"><p className="text-xs text-muted-foreground">No cards</p></EmptyState>;
 
   // Cards may still be streaming in: the order follows the list as it grows.
   const sequence = reconcileOrder(order, cards.length);

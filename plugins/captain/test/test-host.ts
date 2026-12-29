@@ -49,7 +49,8 @@ type SpawnArgs = Parameters<BbPluginApi["sdk"]["threads"]["spawn"]>[0] & {
   originPluginId?: string | null;
 };
 
-const SKILLS_DIR = fileURLToPath(new URL("../skills", import.meta.url));
+// jsdom has a URL of its own, which node refuses.
+const SKILLS_DIR = join(dirname(fileURLToPath(import.meta.url)), "../skills");
 const BB_PROJECTS = [
   { id: "proj_plugins", name: "bb-plugins" },
   { id: "proj_rampage", name: "rampage" },
@@ -501,6 +502,8 @@ function createFakeHostState(opt: FakeOptions, root: string) {
     queued: new Map<string, QueuedRow[]>(),
     busy: new Set<string>(),
     threadHolds: { get: null as Hold, send: null as Hold, list: null as Hold },
+    /** Captains whose crew bb fails to list. */
+    unlisted: new Set<string>(),
     threadFaults: { list: null as unknown, send: null as unknown, get: null as unknown },
     automations: fakeAutomations(() => clock),
     released: [] as { threadId: string; marked: boolean; registered: boolean }[],
@@ -1176,6 +1179,8 @@ const createThreadsInspectSdk = (s: FakeHostState): FakeSdk["threads"] => ({
   ) => {
     await s.threadHolds.list;
     if (s.threadFaults.list !== null) throw s.threadFaults.list;
+    if (parentThreadId && s.unlisted.has(parentThreadId))
+      throw new Error("bb did not list the crew");
     return [...s.threads.values()]
       .filter(
         (t) =>

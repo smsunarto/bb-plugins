@@ -5,6 +5,7 @@
  * with bounded concurrency.
  */
 import { Effect } from "effect";
+import { forgeState, unansweredBy } from "../core/status.ts";
 import { findBranch, type Problem } from "../core/change.ts";
 import type { GuidePhase } from "../core/guide.ts";
 import { stackSummaryTag, type ChangeKey } from "../core/ids.ts";
@@ -78,7 +79,8 @@ export function createStackSummary(deps: {
 }) {
   const { store } = deps;
   const inFlight = new Set<string>();
-  const failedAt = new Map<string, number>();
+  /** Each branch's last read that failed: for which revision, and when. */
+  const failures = new Map<ChangeKey, { id: string; at: number }>();
 
   function resolveMatch(key: ChangeKey): LocalMatch | null {
     const listed = localMatch(store, key);
@@ -90,6 +92,13 @@ export function createStackSummary(deps: {
   function invalidateForKey(key: ChangeKey): void {
     const tags = stackSummaryTagsFor(store, key, resolveMatch(key));
     if (tags.length > 0) deps.invalidate(tags);
+  }
+
+  /** A person's Retry: the stack's next read, asked for now if any branch failed, tries those at once. */
+  function retry(key: ChangeKey): void {
+    let cleared = false;
+    for (const row of resolveMatch(key)?.stack ?? []) cleared = failures.delete(row.key) || cleared;
+    if (cleared) invalidateForKey(key);
   }
 
   function summary(key: ChangeKey): StackSummary | null {
@@ -104,17 +113,18 @@ export function createStackSummary(deps: {
     const branches: StackBranchSummary[] = match.stack.map((row) => {
       const branch = findBranch(match.workspace, row.branch);
       const commits = branch ? branch.commits.length + branch.moreCommits : 0;
-      const pr = store.forge(row.key).read?.value ?? null;
+      const forge = store.forge(row.key);
+      const pr = forge.read?.value ?? null;
       const rev = branchHostRevision(match.workspace, match.placement, row.branch, pr);
       const cached = rev ? store.revisionSummary(rev.base, rev.head) : null;
       if (!cached && rev && commits > 0) {
         const id = revKey(rev);
-        const lastFail = failedAt.get(id);
-        const cooling = lastFail !== undefined && now - lastFail < FAILED_RETRY_MS;
+        const failure = failures.get(row.key);
+        const cooling = failure?.id === id && now - failure.at < FAILED_RETRY_MS;
         if (inFlight.has(id)) {
           anyLoading = true;
         } else if (!cooling) {
-          failedAt.delete(id);
+          failures.delete(row.key);
           anyLoading = true;
           toWarm.push({ key: row.key, rev, id });
         }
@@ -128,6 +138,7 @@ export function createStackSummary(deps: {
         title: row.title,
         number: row.number,
         state: row.state,
+        unanswered: unansweredBy(forgeState(row.key, forge)),
         commits,
         current: row.key === key,
         files: cached?.files ?? (commits === 0 ? 0 : null),
@@ -154,7 +165,7 @@ export function createStackSummary(deps: {
             deps.warmHostSummary(item.key, item.rev).pipe(
               Effect.tapError(() =>
                 Effect.sync(() => {
-                  failedAt.set(item.id, deps.now());
+                  failures.set(item.key, { id: item.id, at: deps.now() });
                 }),
               ),
               Effect.ensuring(
@@ -173,5 +184,5 @@ export function createStackSummary(deps: {
     return { stackId, branches, loading: anyLoading };
   }
 
-  return { summary, invalidateForKey };
+  return { summary, retry, invalidateForKey };
 }

@@ -207,8 +207,8 @@ afterEach(() => {
   Object.defineProperty(window, "innerWidth", { configurable: true, value: width });
 });
 
-test("the derived order paints while the guide read hangs", async () => {
-  const slot = render(server({ guideRead: () => new Promise(() => {}) }));
+test("the derived order paints while a guide is still being written", async () => {
+  const slot = render(server());
   const cards = await slot.findByTestId("sc-guided-cards");
   await waitFor(() => expect(order(cards)).toEqual(["src/a.ts", "src/b.ts", "src/c.ts"]));
   expect(slot.queryByTestId("sc-guide-summary")).toBeNull();

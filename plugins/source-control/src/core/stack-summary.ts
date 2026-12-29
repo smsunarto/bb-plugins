@@ -13,7 +13,7 @@ import {
 } from "./file-category.ts";
 import { guidePhaseSchema, viewedBlob, type Viewed } from "./guide.ts";
 import { changeKeySchema, type ChangeKey } from "./ids.ts";
-import { rowStateSchema, type ChangeFile } from "./review.ts";
+import { rowStateSchema, unansweredSchema, type ChangeFile } from "./review.ts";
 
 export const revisionFileSummarySchema = z
   .object({
@@ -43,6 +43,7 @@ export const stackBranchSummarySchema = z
     title: z.string(),
     number: z.number().int().positive().nullable(),
     state: rowStateSchema,
+    unanswered: unansweredSchema.nullable(),
     commits: z.number().int().nonnegative(),
     current: z.boolean(),
     /** Null while this branch's revision summary is still loading or has no commits. */

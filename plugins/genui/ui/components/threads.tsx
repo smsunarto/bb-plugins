@@ -6,7 +6,7 @@
 // opens the thread in BB, in its own project. It polls, with backoff, only while visible and while
 // a thread is running or waiting on running workers.
 import { useMemo, useState } from "react";
-import { experimental_ProviderIcon as ProviderIcon, Markdown, useBbNavigate, useRpc } from "@get-bb/plugin-sdk/app";
+import { experimental_ProviderIcon as ProviderIcon, useBbNavigate, useRpc } from "@get-bb/plugin-sdk/app";
 import { Icon } from "@bb-plugins/ui/icon";
 import { cn } from "@/lib/utils";
 import {
@@ -29,13 +29,14 @@ import type { rpcContract } from "../../server";
 import { useUiRuntime } from "../runtime";
 import { usePersistedState } from "../usePersistedState";
 import { formatNumber, TONE_DOT, TONE_TEXT, type Props, type Tone } from "../values";
-import { ErrorLine } from "./display";
+import { ErrorLine, Prose } from "./display";
 import { FOCUS_RING } from "./inputs";
 import { RISE, SMOOTH_HEIGHT_CLASS, useEntrance, useSmoothHeight } from "./motion";
 import {
   EXACT_TIME,
   FailureLine,
   Freshness,
+  FreshnessPlaceholder,
   LoadingRows,
   NeedsThread,
   Panel,
@@ -77,7 +78,7 @@ export function Threads({ props }: { props: Props }) {
 function ThreadsPanel({ threadId, ids }: { threadId: string; ids: readonly string[] | null }) {
   const rpc = useRpc<typeof rpcContract>();
   const [ref, visible] = useVisible<HTMLDivElement>();
-  const { query, refresh } = useProjectQuery<ThreadsResult>(
+  const { query, refresh, retry } = useProjectQuery<ThreadsResult>(
     `threads\0${threadId}\0${JSON.stringify(ids)}`,
     () => rpc.call("project_threads", { threadId, ids: ids === null ? null : [...ids] }),
     {
@@ -108,16 +109,16 @@ function ThreadsPanel({ threadId, ids }: { threadId: string; ids: readonly strin
               </span>
             ) : null}
             {waiting > 0 ? <span className={cn("tabular-nums", TONE_TEXT.warn)}>{waiting} need input</span> : null}
-            {view === null ? null : (
-              <Freshness at={view.fetchedAt} stored={false} refreshing={query.status === "ready" && query.refreshing} onRefresh={refresh} now={now} />
+            {query.status === "loading" ? <FreshnessPlaceholder settingUp={query.settingUp} /> : view === null ? null : (
+              <Freshness at={view.fetchedAt} stored={false} refreshing={query.refreshing} onRefresh={refresh} now={now} />
             )}
           </>
         }
       >
         {answer === null ? (
-          <LoadingRows label="Loading threads" />
+          <LoadingRows label="Loading threads" row="item" rows={ids === null ? undefined : ids.length >= COLLAPSE_FROM ? COLLAPSED_THREADS : Math.max(1, ids.length)} />
         ) : !answer.ok ? (
-          <FailureLine failure={answer} />
+          <FailureLine failure={answer} onRetry={retry} />
         ) : (
           <ThreadList view={answer} now={now} />
         )}
@@ -314,7 +315,7 @@ function LatestMessage({ threadId, message, onOpen }: { threadId: string; messag
       <div ref={inner} className="min-w-0 border-l-2 border-border pl-2">
         {expanded ? (
           <>
-            <Markdown
+            <Prose
               content={message.text}
               className="max-h-80 min-w-0 overflow-y-auto overscroll-contain text-[13px] [&>:first-child]:mt-0 [&>:last-child]:mb-0"
             />

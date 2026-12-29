@@ -1,6 +1,7 @@
 import { createFakePluginHost, makeThreadResponse } from "@get-bb/plugin-sdk/testing";
 import { describe, expect, it, vi } from "vitest";
 import { createStore, MIGRATIONS } from "../lib/db";
+import { coverageCode } from "../lib/coverage";
 import { AWAITING_CHILDREN_MARKER } from "../lib/dispatch";
 import type { GhClient, GhComment } from "../lib/gh";
 import { buildHeader, buildMarker } from "../lib/marker";
@@ -19,6 +20,9 @@ const github = vi.hoisted(() => ({
   issueCommentReads: 0,
   /** Reviews submitted through `bb slopcop review`. */
   submittedReviews: [] as { repo: string; number: number; review: unknown }[],
+  /** Reviews and inline comments already on the PR. */
+  reviews: [] as GhComment[],
+  reviewComments: [] as GhComment[],
   /** Live verification waits here first, so a test can hold a run mid-verify. */
   gate: Promise.resolve(),
   /** Single-PR reads wait here, so a test can overlap two of them. */
@@ -48,8 +52,8 @@ vi.mock("../lib/gh", async () => {
           await github.gate;
           return github.issueComments;
         }),
-      listReviewComments: () => Effect.succeed([]),
-      listReviews: () => Effect.succeed([]),
+      listReviewComments: () => Effect.sync(() => github.reviewComments),
+      listReviews: () => Effect.sync(() => github.reviews),
       listRecentIssueComments: () => Effect.sync(() => github.recentIssueComments),
       listRecentReviewComments: () => Effect.succeed([]),
       submitReview: (repo: string, number: number, review: unknown) =>
@@ -271,6 +275,84 @@ it("submits one review with its verdict and inline comments, anchored to the run
       review: { event: "REQUEST_CHANGES", body: "Blocking.", comments: [] },
     });
   } finally {
+    await harness.lifecycle.dispose();
+  }
+});
+
+it("posts a full review only once every lens has reported", async () => {
+  const { bb, harness } = createFakePluginHost({ pluginId: "slopcop" });
+  github.submittedReviews = [];
+  try {
+    await plugin(bb);
+    const { rule } = rpcContract.saveRule.output.parse(
+      await harness.behavior.callRpc("saveRule", {
+        id: null,
+        rule: { name: "settle", repo: "example/example", prompt: "{{fullReview}}", enabled: false },
+      }),
+    );
+    createStore(bb.storage.database() as never).insertRun(
+      makeRun({ id: "run_live", ruleId: rule.id, threadId: "thr_live", mode: "live" }),
+    );
+    const post = (...coverage: string[]) =>
+      harness.behavior.runCli(
+        ["review", "--event", "comment", "--body", "Findings.", ...coverage],
+        { threadId: "thr_live" },
+      );
+    const early = await post();
+    expect(early.exitCode).not.toBe(0);
+    expect(early.stderr).toContain("lens_reports.py");
+    expect((await post("--coverage", "guess")).exitCode).not.toBe(0);
+    expect(github.submittedReviews).toEqual([]);
+    expect(await post("--coverage", coverageCode("abc123"))).toMatchObject({ exitCode: 0 });
+    expect(github.submittedReviews).toHaveLength(1);
+  } finally {
+    await harness.lifecycle.dispose();
+  }
+});
+
+it("posts one review per run, however often the agent asks", async () => {
+  const { bb, harness } = createFakePluginHost({ pluginId: "slopcop" });
+  github.submittedReviews = [];
+  const comment = (run: string, kind: "summary" | "inline" | "reply"): GhComment => ({
+    id: `${run}-${kind}`,
+    body: `Text\n\n<!-- slopcop:rule=settle run=${run} sha=abc123 kind=${kind} -->`,
+    url: `https://github.com/example/example/pull/7#${run}-${kind}`,
+    author: "slopcop-bot",
+    path: null,
+    line: null,
+    createdAt: 1,
+  });
+  const post = () =>
+    harness.behavior.runCli(["review", "--event", "comment", "--body", "Findings."], {
+      threadId: "thr_live",
+    });
+  try {
+    await plugin(bb);
+    createStore(bb.storage.database() as never).insertRun(
+      makeRun({ id: "run_live", threadId: "thr_live", mode: "live" }),
+    );
+
+    // An earlier run's review and this run's own thread replies do not count.
+    github.reviews = [comment("run_old", "summary")];
+    github.reviewComments = [comment("run_old", "inline"), comment("run_live", "reply")];
+    expect(await post()).toMatchObject({ exitCode: 0 });
+    expect(github.submittedReviews).toHaveLength(1);
+
+    github.reviews.push(comment("run_live", "summary"));
+    const second = await post();
+    expect(second.exitCode).not.toBe(0);
+    expect(second.stderr).toContain(
+      "run run_live already posted its review: https://github.com/example/example/pull/7#run_live-summary",
+    );
+
+    // SlopCop's own inline marker is enough when the summary lost its marker.
+    github.reviews.pop();
+    github.reviewComments.push(comment("run_live", "inline"));
+    expect((await post()).stderr).toContain("#run_live-inline");
+    expect(github.submittedReviews).toHaveLength(1);
+  } finally {
+    github.reviews = [];
+    github.reviewComments = [];
     await harness.lifecycle.dispose();
   }
 });
@@ -1503,7 +1585,7 @@ describe("follow-up reviews in the PR's review thread", () => {
       const followUp = sent()[0]!;
       expect(followUp.threadId).toBe("thr_review");
       expect(followUp.input[0]!.text).toContain(`You last reviewed head \`${SHA_A}\``);
-      expect(followUp.input[0]!.text).toContain(`git diff ${SHA_A} ${SHA_B}`);
+      expect(followUp.input[0]!.text).toContain(`--since ${SHA_A} --head ${SHA_B}`);
       const second = store.listRuns()[0]!;
       expect(second).toMatchObject({
         trigger: "comment_matches",

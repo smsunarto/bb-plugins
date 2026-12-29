@@ -4,21 +4,20 @@
 // read from its `statusForThread` row (watched, so Source Control reads it
 // again when it hasn't lately). Other refs stay plain links: Source Control
 // knows pull requests by thread, not by number.
-import { experimental_useRpcKeyedQuery as useRpcKeyedQuery, UrlLink } from "@get-bb/plugin-sdk/app";
+import { UrlLink } from "@get-bb/plugin-sdk/app";
+import { CompactButton } from "@bb-plugins/ui/button";
 import { Icon } from "@bb-plugins/ui/icon";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { cn } from "@/lib/utils";
 import { PR_STATE_LABEL } from "../../core/project";
 import {
   parsePullRequestRef,
-  parseThreadStatuses,
   samePullRequest,
-  SOURCE_CONTROL_PLUGIN_ID,
   type ThreadPullRequest,
 } from "../../core/sourceControl";
 import type { PropsOf } from "../../core/types";
-import { sourceControlContract } from "../../source-control-contract";
 import { useUiRuntime } from "../runtime";
-import { STATE_ICON, STATE_TEXT } from "./environments";
+import { STATE_ICON, STATE_TEXT, useThreadStatuses } from "./environments";
 import { CAPTION, FOCUS_RING } from "./inputs";
 
 interface Item {
@@ -30,14 +29,8 @@ interface Item {
 
 export function PullRequest({ props }: { props: PropsOf<"PullRequest"> }) {
   const { threadId } = useUiRuntime();
-  const rows = useRpcKeyedQuery({
-    pluginId: SOURCE_CONTROL_PLUGIN_ID,
-    contract: sourceControlContract,
-    method: "statusForThread",
-    keys: threadId === null ? [] : [threadId],
-    enabled: threadId !== null,
-  });
-  const row = threadId === null || rows.data === undefined ? undefined : parseThreadStatuses(rows.data)[threadId];
+  const rows = useThreadStatuses(threadId === null ? [] : [threadId]);
+  const row = threadId === null ? undefined : rows.statuses[threadId];
   const own = row?.state === "change" && row.pullRequest !== null ? { pullRequest: row.pullRequest, line: row.line } : null;
   const refs = (props.refs ?? []).filter((ref): ref is string => typeof ref === "string");
   const items: Item[] = refs.map((text) => {
@@ -47,7 +40,25 @@ export function PullRequest({ props }: { props: PropsOf<"PullRequest"> }) {
     return { text: `${ref.owner}/${ref.repo}#${ref.number}`, url: ref.url, status };
   });
   if (items.length === 0 && own !== null) items.push({ text: `#${own.pullRequest.number} ${own.pullRequest.title}`, url: own.pullRequest.url, status: own });
-  if (items.length === 0) return <p className={CAPTION}>Pull request: see this thread's Source Control card</p>;
+  if (items.length === 0 && rows.waiting) {
+    return (
+      <div role="status" aria-label="Loading the pull request" className="flex h-5 items-center">
+        <Skeleton className="h-3 w-2/3 rounded-sm motion-reduce:animate-none" />
+      </div>
+    );
+  }
+  const failure =
+    rows.failure === null ? null : (
+      <div className="flex min-w-0 items-center gap-2">
+        <span className={cn(CAPTION, "min-w-0 truncate")} title={`Source Control couldn't say: ${rows.failure}`}>
+          Couldn't read the pull request's state
+        </span>
+        <CompactButton variant="ghost" size="sm" onClick={rows.retry} className="shrink-0 max-md:min-h-11 pointer-coarse:min-h-11">
+          Retry
+        </CompactButton>
+      </div>
+    );
+  if (items.length === 0) return failure ?? <p className={CAPTION}>Pull request: see this thread's Source Control card</p>;
   return (
     <div className="flex min-w-0 flex-col gap-1">
       <span className={cn(CAPTION, "font-medium")}>{items.length === 1 ? "Pull request" : "Pull requests"}</span>
@@ -63,7 +74,9 @@ export function PullRequest({ props }: { props: PropsOf<"PullRequest"> }) {
                 {item.text}
               </UrlLink>
             )}
-            {item.status === null ? null : (
+            {item.status === null ? (
+              rows.waiting && item.url !== null ? <Skeleton aria-hidden className="h-3 w-24 rounded-sm motion-reduce:animate-none" /> : null
+            ) : (
               <span className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground" title={item.status.pullRequest.title}>
                 <Icon name={STATE_ICON[item.status.pullRequest.state]} aria-hidden className={cn("size-3.5 shrink-0", STATE_TEXT[item.status.pullRequest.state])} />
                 {PR_STATE_LABEL[item.status.pullRequest.state]} · {item.status.line}
@@ -72,6 +85,7 @@ export function PullRequest({ props }: { props: PropsOf<"PullRequest"> }) {
           </li>
         ))}
       </ul>
+      {failure}
     </div>
   );
 }

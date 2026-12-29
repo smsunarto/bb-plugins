@@ -64,6 +64,7 @@ import {
   TOUCH_ROW,
 } from "./banner-tokens.ts";
 import { markAnswered, sendAnswer } from "./item-controls.tsx";
+import { HELD, HeldFill } from "./loading.tsx";
 import { SnoozeMenu } from "./snooze.tsx";
 import { BANNER_CONTROL, BannerButton } from "./banner-dismiss.tsx";
 
@@ -657,7 +658,7 @@ function SecretBox(props: {
   onSubmitted: (hadFocus: boolean) => void;
 }) {
   const { ask, index, action, onError, onSubmitted } = props;
-  const { secretSteps, refetch } = useContext(StepRequestsContext);
+  const { secretSteps, failed, refetch } = useContext(StepRequestsContext);
   const binding = stepBinding(ask.stepProgress ?? null, index);
   const live = binding !== null && binding.cancelled !== true ? binding : null;
   const status: SecretStepStatus =
@@ -669,7 +670,10 @@ function SecretBox(props: {
         )?.status ?? "checking");
   // The request this box handed a value to; until the server reads it, the step says checking.
   const [handed, setHanded] = useState<string | null>(null);
-  const checking = live !== null && (status === "checking" || handed === live.interaction);
+  // The first read is still out: whether there is a value to ask for is not known.
+  const unread = secretSteps === undefined && !failed;
+  const checking =
+    live !== null && !unread && (status === "checking" || handed === live.interaction);
   const retry = useRecheck(checking, `${live?.interaction}:${status}:${handed}`, refetch);
   if (binding === null)
     return (
@@ -696,6 +700,7 @@ function SecretBox(props: {
       action={action}
       binding={live}
       checking={checking}
+      unread={unread}
       onRetry={retry}
       onHanded={(hadFocus) => {
         setHanded(live.interaction);
@@ -752,12 +757,14 @@ function SecretForm(props: {
   binding: StepBinding;
   /** The request's status is not known yet: the form shows, disabled, with Retry. */
   checking: boolean;
+  /** Nothing is known of the request: the form's place is kept. */
+  unread: boolean;
   onRetry: () => void;
   /** The value was handed over; `hadFocus` says the form held focus at submit. */
   onHanded: (hadFocus: boolean) => void;
   onError: (message: string | null) => void;
 }) {
-  const { action, binding, checking, onRetry, onHanded, onError } = props;
+  const { action, binding, checking, unread, onRetry, onHanded, onError } = props;
   const sdk = useSdk();
   const formId = useId();
   const [value, setValue] = useState("");
@@ -791,7 +798,9 @@ function SecretForm(props: {
       setSending(false);
     }
   };
-  const disabled = sending || checking;
+  const disabled = sending || checking || unread;
+  const fill = <HeldFill held={unread} />;
+  const place = unread && HELD;
   const where = destination(binding) || pathTail(action.env);
   return (
     <form
@@ -801,7 +810,8 @@ function SecretForm(props: {
       autoComplete="off"
     >
       <div data-captain-secret-actions="" className="flex min-w-0 items-center gap-1.5">
-        <div className="relative flex w-full max-w-88 min-w-0">
+        <div aria-hidden={unread} className={cn("relative flex w-full max-w-88 min-w-0", place)}>
+          {fill}
           <Input
             type={shown ? "text" : "password"}
             autoComplete="off"
@@ -826,6 +836,7 @@ function SecretForm(props: {
             size="sm"
             tone="muted"
             aria-pressed={shown}
+            disabled={unread}
             aria-label={shown ? "Hide value" : "Show value"}
             className="absolute inset-y-0 end-0 h-full w-8 px-0"
             onClick={() => setShown((current) => !current)}
@@ -838,10 +849,12 @@ function SecretForm(props: {
           type={checking ? "button" : "submit"}
           primary={!checking}
           variant={checking ? "outline" : "default"}
-          className="shrink-0"
-          disabled={sending}
+          className={cn("shrink-0", place)}
+          aria-hidden={unread}
+          disabled={sending || unread}
           onClick={checking ? onRetry : undefined}
         >
+          {fill}
           {sending ? "Sending…" : checking ? "Retry" : "Send"}
         </StepButton>
       </div>
@@ -855,9 +868,14 @@ function SecretForm(props: {
         )}
       >
         {problem ??
-          (checking
-            ? "Checking the secret request…"
-            : `${action.name} goes to ${where}. Captain never sees it.`)}
+          (checking ? (
+            "Checking the secret request…"
+          ) : (
+            <span aria-hidden={unread} className={cn("inline-block", place)}>
+              {fill}
+              {`${action.name} goes to ${where}. Captain never sees it.`}
+            </span>
+          ))}
       </output>
     </form>
   );

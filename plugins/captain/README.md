@@ -68,30 +68,35 @@ A crew thread whose turn the user stopped reads **Stopped** in Overview, the ban
 
 The banner on a Captain's thread is up to three lists, each a tab that exists only while it has something in it:
 
-- **Needs you:** questions, blockers, paused crew and Captain problems. A row opens in place, one at a time, with its text and every way to answer. A lone item opens by itself.
+- **Needs you:** questions, blockers, paused crew and Captain problems. A row opens in place, one at a time, with its text and every way to answer. A lone item opens by itself, but not on a phone.
 - **Running:** the Captain's active tasks, with what each waits for (the table below) beside four bars for Plan, Build, Review and Merge. Anywhere on a row opens its crew thread beside the Captain, and Ctrl- or middle-click opens it as any thread link in bb does; its pull request link opens the pull request. A row with no crew thread is text, or opens its change once it is ready. A task whose ship question is open shows there instead. Tasks whose thread the user stopped come last, marked Stopped and left out of the count.
 - **Updates:** answers and results that ask for nothing. Opening one marks it seen.
 
-**On a phone** (a window narrower than 48rem) the banner is one line: each list's name and count, then what needs you first by its title, where there is room.
+**On a phone** (a window narrower than 48rem) a list shows its first two rows.
 
-- **Opening:** a tap on a name opens that list, a tap on another switches, and a tap on the open one closes it. Nothing else opens a list: a question that arrives changes the line, not its height.
-- **What stays open:** a Captain keeps its open list while you visit other threads and while rows come and go. The list closes with its last item, and bb opened again starts closed.
-- **From a push:** bb's push names a thread, not a question, so a tap on it lands on the closed line with the question's title.
-- **Loading:** nothing shows until there is something to say, and then it is the closed line, never rows first. A read that failed adds its own line, with Retry.
+- **All rows:** with more than two, **More** at the end of the line of tabs shows them all, in as much of the screen as the banner may take, and scrolls there. **Less** goes back to two, and closes an open row that is not one of them.
+- **What stays:** a Captain keeps all rows or two while you visit other threads and while rows come and go. bb opened again starts with two rows, none of them open.
+- **Opening a row:** a tap opens it in place of its row, and the other stays. No question opens by itself, not even a lone one. An open row stays on show, as the second, when others come before it.
+- **Room:** where the line is short, Running and Updates give up their counts and then their last letters, and Needs you its count.
 
 Every row reads in one order: its icon and title, its task, how it stands, its button, and in Needs you, last at the edge, an X that dismisses it. From 42rem of banner it is one line; narrower, the task and how it stands go under the title.
 
 In Needs you the button names the next step:
 
-| Button     | On                                                                        | What it does        |
-| ---------- | ------------------------------------------------------------------------- | ------------------- |
-| **Ship**   | a change that is ready; the one filled button, off while its review loads | ships it            |
-| **Review** | any other change, and a plan                                              | opens the row       |
-| **Answer** | a question or a suggestion                                                | opens the row       |
-| **Start**  | an access request or guided steps; **Resume** once a step is behind you   | opens the row       |
-| **View**   | a blocker, or a problem with nothing to retry                             | opens the row       |
-| **Open**   | paused crew, or a problem in a thread                                     | goes to that thread |
-| **Retry**  | a problem that can be tried again                                         | tries it again      |
+| Button     | On                                                                      | What it does        |
+| ---------- | ----------------------------------------------------------------------- | ------------------- |
+| **Ship**   | a change that is ready; the one filled button                           | ships it            |
+| **Review** | any other change, and a plan                                            | opens the row       |
+| **Answer** | a question or a suggestion                                              | opens the row       |
+| **Start**  | an access request or guided steps; **Resume** once a step is behind you | opens the row       |
+| **View**   | a blocker, or a problem with nothing to retry                           | opens the row       |
+| **Open**   | paused crew, or a problem in a thread                                   | goes to that thread |
+| **Retry**  | a problem that can be tried again                                       | tries it again      |
+
+**While it loads** the banner draws nothing it has not read, and no shimmer.
+
+- **The lists** come up as soon as the questions, the crew and the updates are read. Tasks that come later leave the list on show where it is. While the Tasks plugin still loads some, for up to a minute after bb starts, Running shows those it has, and the banner reads the rest again by itself.
+- **A change's row** has no button until its live review says Ship or Review. Opened, it shows its size, its path and its review; the checks, Ship and View diff come with the live review, or with the reason it could not be read. The Overview shimmers in their places.
 
 In Running the lit bar and the word say what the task waits for:
 
@@ -201,7 +206,7 @@ Run `bb captain --help` for every option. Every command takes `--json`.
 
 ## A final review round
 
-A final round starts no new fix round without the user: a new head, another base ref, a rewritten base or a conflict needs a decision they answered `Fix & check`, passed as `bb captain round rescope <task> --after-ask <id> --reason "<why>"`.
+A final round starts no new fix round without the user: a new head, another base ref, a rewritten base or a conflict needs a decision they answered `Fix & check`, passed as `bb captain round rescope <task> --after-ask <id> --reason "<why>"`. The answer lasts until something else is saved on the round. Settling a Review report by its token keeps it, when that report was on the task before the question was opened. A finding, a disposition of a finding, a changed reason, check evidence, another Review or a new round needs a fresh answer, and so does settling a report that landed after the question: the user was not asked about it.
 
 - **When only the base moved:** `bb captain round rescope <task> --reason "<why>"` is enough. Captain checks that the head and base ref are the same, that the base only gained commits, and that the head merges into it without conflicts. It refuses when it cannot find out, when Review found a serious regression in the round, and while Review is in the middle of the round. A Review that has reported, stalled or answered `Blocked:` does not hold it back.
 - **How it checks:** with `git merge-tree` (Git 2.38 or later), in a temporary repository that fetches commits and trees, and file contents only where the merge needs them, signed in through `gh`. For a `Remote: none` task it borrows the objects of the checkout on the server host. The machine's git config, merge drivers and `GIT_*` variables are left out, so none of them can hide a conflict. A timeout ends git and deletes the repository, and the next check deletes what a killed server left. GitHub's own `mergeable` is not used, because it can describe an older base.
@@ -210,7 +215,7 @@ A final round starts no new fix round without the user: a new head, another base
 In every round, final or not:
 
 - **A Review report names what it judged** on its first line, `Final: N findings at <head> on <base>`, and `verdict` compares both full SHAs with the round. A report about another base, or from before this format, needs a recheck with `tell`, not the user.
-- **No finding is passed over.** `rescope`, `tell` and `verdict` read every `Final:` report since the last message to Review, also from a Review that was replaced, and refuse while a report counts more findings than this round has recorded or reopened under the IDs in its text, or names an ID the round does not know. A finding recorded for one report does not count for another that does not name it. `0 findings` needs nothing. For a report that has no count, that cannot be read any more (its comment is gone or changed), or that gives a recorded finding no ID, the Captain adds the report's token to `dispositions` with what it holds. That always settles the report. Whether something serious blocks a final round depends only on the recorded findings.
+- **No finding is passed over.** `rescope`, `tell` and `verdict` read every `Final:` report since the round was last sent to Review, also from a Review that was replaced, and refuse once, naming them all, while a report counts more findings than this round has recorded or reopened under the IDs in its text, or names an ID the round does not know. A finding recorded for one report does not count for another that does not name it. `0 findings` needs nothing. For a report that has no count, that cannot be read any more (its comment is gone or changed), or that gives a recorded finding no ID, the Captain adds the report's token to `dispositions` with what it holds. That always settles the report, and one update can settle several. Whether something serious blocks a final round depends only on the recorded findings.
 
 ## Dismiss
 
@@ -222,7 +227,7 @@ Every item in the banner has a **Dismiss** button, apart from its answers and qu
 
 Nothing on a row appears or moves for Dismiss when the pointer comes, so a click or tap anywhere else on a closed row opens it. On a closed row, Space dismisses and Enter does not, so a row just reached by keyboard is not lost. An item whose answer is being sent has no Dismiss.
 
-In Needs you, two clicks are dropped because they were meant for another row: the second click of a double click, and one within half a second of the rows moving on their own. The same holds for Ship and the other buttons on a closed row. A key press always counts, and so does any click on an update's Dismiss.
+In Needs you, two clicks are dropped because they were meant for another row: the second click of a double click, and one within half a second of the rows moving on their own. The same holds for Ship and the other buttons on a closed row. On an opened ship question it holds for Ship and Don’t ship, and in the Overview for Remind me later and Dismiss, when the live review adds or takes away a line above them. A key press always counts, and so does any click on an update's Dismiss.
 
 Where a plan's tab stays open after a Dismiss, it reads "Dismissed". A plan closed from another device reads "No longer waiting", since the tab cannot tell how.
 

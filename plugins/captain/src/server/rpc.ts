@@ -48,6 +48,7 @@ import { Refusal, refuseWith } from "./output.ts";
 import { StaleRoutine } from "./routines.ts";
 import { recordRecovery, maintenanceStatus, type Policy } from "./maintenance.ts";
 import { tasksFor } from "./tasks-client.ts";
+import { WARM_UP_MS, WARM_UP_PROBE_MS } from "./warm-up.ts";
 import { startCaptain } from "./commands/new.ts";
 import { setCaptainIcon } from "./icon.ts";
 import {
@@ -61,12 +62,13 @@ import {
 import {
   askItems,
   createCrewReads,
+  createNeedsYouCounts,
   crewRead,
   crewRoster,
   deferItem,
   dismissRow,
-  needsYouCount,
   type CrewReads,
+  type CrewReadState,
 } from "./queue.ts";
 
 /** How often a watched banner rechecks the crew for a new or answered interaction. */
@@ -126,13 +128,39 @@ export function registerRpc(
   // Every watch loop ends with the plugin instance, even one bb never tells to stop.
   const lifetime = new AbortController();
   bb.onDispose(() => lifetime.abort());
-  const crewUnavailable = new Set<string>();
-  const crewReads = createCrewReads(deps, (id, available) => {
+  const crewUnavailable = new Map<string, { state: CrewReadState; since: number }>();
+  const crewRetries = new Set<string>();
+  /**
+   * Whether a crew not read is worth another try soon, which costs no Linear call: Tasks is loading,
+   * which it calls a failure after a minute, or bb did not list the crew, for a minute at most.
+   */
+  const clearsSoon = (id: string) => {
+    const { state, since = 0 } = crewUnavailable.get(id) ?? {};
+    return state === "loading" || (state === "unlisted" && Date.now() - since < WARM_UP_MS);
+  };
+  const crewReads = createCrewReads(deps, (id, state) => {
     if (lifetime.signal.aborted) return;
-    if (!available) crewUnavailable.add(id);
-    else if (crewUnavailable.delete(id)) bb.rpc.experimental_invalidate([crewTag(id)]);
+    const before = crewUnavailable.get(id);
+    const since = before && before.state !== "failed" ? before.since : Date.now();
+    if (state === "read") crewUnavailable.delete(id);
+    else crewUnavailable.set(id, { state, since });
+    // Back again, or failing in another way, such as loading for too long: there is news.
+    if (before && before.state !== state) bb.rpc.experimental_invalidate([crewTag(id)]);
+    if (clearsSoon(id) && !crewRetries.has(id)) void retryCrew(id);
   });
+  /** Whoever watches. A read that a change drops reports nothing, so this goes by the last state. */
+  async function retryCrew(id: string) {
+    crewRetries.add(id);
+    while (clearsSoon(id)) {
+      await sleep(WARM_UP_PROBE_MS, lifetime.signal);
+      if (lifetime.signal.aborted) return;
+      if (deps.registry.get(id) === null) crewUnavailable.delete(id);
+      else if (clearsSoon(id)) await readCrew(id).rowsError.catch(() => undefined);
+    }
+    crewRetries.delete(id);
+  }
   const readCrew = (captainId: string) => crewReads.read(captainId);
+  const needsYouCount = createNeedsYouCounts(deps, readCrew);
   const primaryHost = createPrimaryHost(deps);
   const handlers: ExperimentalPluginRpcHandlersWithContext<typeof captainContract> = {
     ...routineHandlers(deps, live),
@@ -156,8 +184,9 @@ export function registerRpc(
     drive: ({ captainId }) => (live(captainId), driveFiles(deps, primaryHost, captainId)),
     needsYou: async ({ keys }) => {
       const ids = [...new Set(keys)];
-      const counts = await Promise.all(ids.map((id) => needsYouCount(deps, id, readCrew)));
-      return Object.fromEntries(ids.map((id, index) => [id, counts[index] ?? 0]));
+      return Object.fromEntries(
+        await Promise.all(ids.map(async (id) => [id, await needsYouCount(id)] as const)),
+      );
     },
     crewOf: ({ keys }) => crewOf(deps, keys),
     adoptOptions: ({ threadId }) => adoptOptions(deps, threadId),
@@ -397,7 +426,7 @@ type WatchOptions = {
   driveScanMs: number | undefined;
   tasksPollMs: number;
   crewReads: CrewReads;
-  crewUnavailable: ReadonlySet<string>;
+  crewUnavailable: ReadonlyMap<string, unknown>;
 };
 
 function registerWatches(deps: CommandDeps, lifetime: AbortController, opts: WatchOptions): void {

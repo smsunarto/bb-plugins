@@ -13,6 +13,12 @@ import type { ReactNode } from "react";
  */
 export const ROW_GRID =
   "grid min-w-0 flex-1 [--fact:8rem] [--task:5.375rem] max-md:[--task:4.875rem] grid-cols-[0.875rem_minmax(0,1fr)] items-center gap-x-2.5 gap-y-px py-2 ps-3.5 max-md:gap-y-0.5 max-md:py-2.5 text-start @2xl:h-10 @2xl:grid-cols-[0.875rem_minmax(0,1fr)_var(--task)_var(--fact)] @2xl:py-0";
+/**
+ * A row a phone leaves out until the user asks for all of them. It stays mounted, so that the list
+ * counts what its change says. While the list slides over it, it is still drawn.
+ */
+export const FOLDED_ROW =
+  "hidden! in-data-captain-sliding:transition-[display] in-data-captain-sliding:transition-discrete in-data-captain-sliding:duration-200";
 /** The button's lane, as wide on every row as its longest label needs. */
 export const ROW_END = "ms-2.5 flex min-w-16 shrink-0 items-center justify-end max-md:min-w-18";
 /** The X's lane, from the width that has room for one: clear of the button by more than a finger's reach. */
@@ -54,7 +60,8 @@ export function RowLine(props: {
       >
         {title}
       </span>
-      {/* On a line of their own, the task gives way so that the fact is read in full. */}
+      {/* On a line of their own, the task gives way so that the fact is read in full. It is as high
+          whatever the fact says, so a review that lands moves no row. */}
       <span className="col-start-2 flex min-w-0 items-center gap-2.5 @2xl:contents">
         {taskKey === null ? null : (
           <span
@@ -67,7 +74,7 @@ export function RowLine(props: {
         )}
         <span
           data-captain-fact=""
-          className="flex max-w-full min-w-0 shrink-0 items-center @2xl:col-start-4 @2xl:justify-end"
+          className="flex min-h-[1lh] max-w-full min-w-0 shrink-0 items-center text-xs @2xl:col-start-4 @2xl:justify-end"
         >
           {fact}
         </span>

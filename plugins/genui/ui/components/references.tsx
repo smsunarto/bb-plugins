@@ -14,7 +14,6 @@ import {
   type MouseEvent,
   type ReactNode,
 } from "react";
-import { Markdown } from "@get-bb/plugin-sdk/app";
 import { Button as BaseButton } from "@bb-plugins/ui/button";
 import {
   Dialog,
@@ -28,7 +27,7 @@ import {
 import { Icon } from "@bb-plugins/ui/icon";
 import { Item } from "@bb-plugins/ui/item";
 import { cn } from "@/lib/utils";
-import { CardDepthContext, useUiRuntime } from "../runtime";
+import { CardDepthContext, useUiRuntime, type ImageSize } from "../runtime";
 import { list, optionalText, text, type Props } from "../values";
 import { actionIntent } from "./action-logic";
 import { KeyValue } from "./content";
@@ -151,6 +150,20 @@ function KindGlyph({ kind, className }: { kind: EntityKind; className?: string }
 const CARD_FACTS = 3;
 const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
+/** The detail view's picture while it loads, at the size it had before when that is known. */
+function PicturePlaceholder({ size }: { size: ImageSize | null }) {
+  const { width, height } = size ?? { width: 4, height: 3 };
+  return (
+    <Skeleton
+      role="status"
+      aria-label="Loading the picture"
+      className="mx-auto max-w-full shrink-0 rounded-lg motion-reduce:animate-none"
+      // The picture's own limits: min(50dvh, 28rem) tall, never wider than it is.
+      style={{ aspectRatio: `${width} / ${height}`, width: `min(100%, ${size === null ? "100%" : `${width}px`}, min(50dvh, 28rem) * ${width / height})` }}
+    />
+  );
+}
+
 /**
  * A card for one thing: thumbnail, kind, name, note and its first facts.
  * At 18rem and wider (a row of its own, even on a phone) it is a list row
@@ -172,6 +185,8 @@ export function Entity({ props }: { props: Props }) {
   const rawUrl = text(props.url).trim();
   const link = parseUrl(rawUrl, ["http", "https"]);
   const reviewLinks = useReviewLinks([link?.href]);
+  const { loadImage } = useUiRuntime();
+  const pictureRef = imageRef(text(props.image));
   const picture = usePicture(text(props.image));
   const [decoded, setDecoded] = useState<{ readonly url: string; readonly ok: boolean } | null>(null);
   const [open, setOpen] = useState(false);
@@ -227,7 +242,11 @@ export function Entity({ props }: { props: Props }) {
                 alt=""
                 decoding="async"
                 referrerPolicy="no-referrer"
-                onLoad={() => settle(true)}
+                onLoad={(event) => {
+                  settle(true);
+                  const size = decodedSize(event.currentTarget);
+                  if (size !== null && pictureRef.kind === "load") loadImage?.rememberSize(pictureRef.src, size);
+                }}
                 onError={() => settle(false)}
                 // Opacity inline, never a toggled class: BB's image preview rewrites an <img>'s class from a stale copy.
                 style={{ opacity: shown ? 1 : 0 }}
@@ -335,6 +354,8 @@ export function Entity({ props }: { props: Props }) {
                     className="block max-h-[min(50dvh,28rem)] w-auto max-w-full object-contain"
                   />
                 </button>
+              ) : hasPicture ? (
+                <PicturePlaceholder size={pictureRef.kind === "load" ? (loadImage?.size(pictureRef.src) ?? null) : null} />
               ) : null}
               <DialogHeader className="min-w-0 gap-1 pr-6">
                 {KIND_LABEL[kind] === "" ? null : (
@@ -349,7 +370,7 @@ export function Entity({ props }: { props: Props }) {
                 {note === null ? null : (
                   <DialogDescription asChild>
                     <div className="min-w-0 text-foreground">
-                      <Markdown content={note} className="min-w-0 text-sm [&>:first-child]:mt-0 [&>:last-child]:mb-0" />
+                      <Prose content={note} className="min-w-0 text-sm [&>:first-child]:mt-0 [&>:last-child]:mb-0" />
                     </div>
                   </DialogDescription>
                 )}
@@ -741,7 +762,7 @@ export function Hotspots({ props }: { props: Props }) {
                     {point.text === null ? null : (
                       <div id={bodyId} hidden={!open} className={cn("min-w-0 pb-2 pl-9 pr-2 pt-1", !open && "hidden")}>
                         {open ? (
-                          <Markdown
+                          <Prose
                             content={point.text}
                             className="min-w-0 text-sm text-foreground [&>:first-child]:mt-0 [&>:last-child]:mb-0"
                           />

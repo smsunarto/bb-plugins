@@ -2,7 +2,10 @@
  * Small hooks the review page shares: where it is (from the panel's
  * subPath), how to move, how wide its container is, and the current time.
  */
-import { useBbNavigate } from "@get-bb/plugin-sdk/app";
+import {
+  experimental_useRpcMutation as useRpcMutation,
+  useBbNavigate,
+} from "@get-bb/plugin-sdk/app";
 import {
   createContext,
   useCallback,
@@ -15,8 +18,11 @@ import {
   useSyncExternalStore,
   type RefObject,
 } from "react";
+import { describeProblem, type Problem } from "../../core/change.ts";
 import type { ChangeKey } from "../../core/ids.ts";
 import { reviewPath, type ReviewLocation } from "../../core/review.ts";
+import { sourceControlContract } from "../../contract/rpc.ts";
+import { runEach } from "../bulk.ts";
 
 export const PANEL_PATH = "source-control";
 
@@ -68,6 +74,82 @@ function usePageGo(): Go {
       }),
     [],
   );
+}
+
+/**
+ * Whether `done` has been true since `key` became the key: a read that failed once has settled, and
+ * its Retry keeps it so. With no key there is nothing to wait for.
+ */
+export function useSettled(key: string | null, done: boolean): boolean {
+  const known = done || key === null;
+  const [last, setLast] = useState({ key, done: known });
+  const settled = known || (last.key === key && last.done);
+  if (last.key !== key || last.done !== settled) setLast({ key, done: settled });
+  return settled;
+}
+
+/**
+ * A person's Retry of `keys`: the checkout and pull request of each that `failed` are read now, then
+ * `read`, which brings what shows them. It is retrying until that has answered, for the Changes it
+ * was started for: another selection's Retry, running or ended, says nothing about these.
+ */
+export function useReadAgain(
+  keys: readonly ChangeKey[],
+  read: () => Promise<unknown>,
+  failed = keys,
+) {
+  const { mutate } = useRpcMutation({ contract: sourceControlContract, method: "refreshChange" });
+  const [runs, setRuns] = useState<readonly (readonly ChangeKey[])[]>([]);
+  const retry = useCallback(() => {
+    const run = [...keys];
+    setRuns((now) => [...now, run]);
+    void runEach(
+      failed.map((key) => ({ key })),
+      (target) => mutate(target).then(() => null),
+    )
+      .then(read)
+      .finally(() => setRuns((now) => now.filter((each) => each !== run)));
+  }, [keys, failed, mutate, read]);
+  return { retry, retrying: runs.some((run) => run.some((key) => keys.includes(key))) };
+}
+
+// workaround:source-control/keyed-query-error begin
+/**
+ * Why the first read of `key` failed. bb keeps one error for all of a keyed method's keys, also
+ * while it reads again, so it is this key's only once its own read, which starts as it mounts, has ended.
+ * Its callers read it as the key's own error (workaround:source-control/keyed-query-error).
+ */
+export function useKeyedFailure(
+  query: { error: { message: string } | null; isFetching: boolean },
+  key: string | null,
+): string | null {
+  const [asked, setAsked] = useState<string | null>(null);
+  // After the query's own effect, which starts the read.
+  useEffect(() => {
+    let live = true;
+    queueMicrotask(() => live && setAsked(key));
+    return () => {
+      live = false;
+    };
+  }, [key]);
+  return key !== null && asked === key && !query.isFetching ? (query.error?.message ?? null) : null;
+}
+// workaround:source-control/keyed-query-error end
+
+/** A read the server can refuse: its answer, or why there is none. Neither while it is read, a Retry included. */
+export function answerOf<Answer extends { ok: true }>(query: {
+  data: Answer | { ok: false; problem: Problem } | undefined;
+  error: { message: string } | null;
+  isFetching: boolean;
+  refetch: () => Promise<void>;
+}) {
+  const { data, error, isFetching, refetch } = query;
+  const failure = data && !data.ok ? describeProblem(data.problem) : (error?.message ?? null);
+  return {
+    answer: data?.ok ? data : null,
+    failure: isFetching || data?.ok ? null : failure,
+    retry: () => void refetch(),
+  };
 }
 
 const windowWidth = () => (typeof window === "undefined" ? 1280 : window.innerWidth);

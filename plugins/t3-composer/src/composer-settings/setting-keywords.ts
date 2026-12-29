@@ -272,6 +272,35 @@ function changedSpan(previous: string, next: string) {
   return { start, previousEnd: previous.length - tail, end: next.length - tail };
 }
 
+/** Text the keyboard put in, and where in the text before the edit. */
+export interface TypedInput {
+  text: string;
+  start: () => number;
+}
+
+/**
+ * Which characters of `next` the person typed, as `1` or `0` for each, after the edit from
+ * `previous`. `before` is the same for `previous`, and `input` is what they typed, if they did.
+ */
+export function spliceTyped(
+  before: string,
+  previous: string,
+  next: string,
+  input: TypedInput | null,
+) {
+  const { start, previousEnd, end } = changedSpan(previous, next);
+  const splice = (at: number, mark: "0" | "1") =>
+    before.slice(0, at) + mark.repeat(end - start) + before.slice(at + previousEnd - start);
+  // Text put in beside the same text may stand in several places: a `#` before a `#`, say.
+  if (input && start > 0 && start === previousEnd && next[start - 1] === next[end - 1]) {
+    const at = input.start();
+    const isThere = previous.slice(0, at) + input.text + previous.slice(at) === next;
+    return isThere ? splice(at, "1") : splice(start, "0");
+  }
+  // An edit may do more than put the text in, as when a typed `> ` turns lines into a quote.
+  return splice(start, input?.text.includes(next.slice(start, end)) ? "1" : "0");
+}
+
 /**
  * Where one occurrence of a token is after the edit from `previous` to `next`: moved along when
  * the edit was before it, unchanged when after it, and null when the edit touched it. A pure
@@ -340,13 +369,16 @@ export function cutKeywords(
   const removed = (position: number) =>
     cuts.reduce((total, cut) => total + (cut.to <= position ? cut.to - cut.from : 0), 0);
 
-  let text = "";
-  let position = 0;
-  for (const cut of cuts) {
-    text += draft.text.slice(position, cut.from);
-    position = cut.to;
+  /** The same cuts in a string as long as the draft's text. */
+  function cut(text: string) {
+    let kept = "";
+    let position = 0;
+    for (const { from, to } of cuts) {
+      kept += text.slice(position, from);
+      position = to;
+    }
+    return kept + text.slice(position);
   }
-  text += draft.text.slice(position);
   const mentions: ComposerMention[] = draft.mentions.map((mention) => {
     const shift = removed(mention.from);
     return shift === 0
@@ -357,5 +389,5 @@ export function cutKeywords(
     const by = removed(match.from);
     return { ...match, from: match.from - by, to: match.to - by };
   }
-  return { next: { text, mentions }, move };
+  return { next: { text: cut(draft.text), mentions }, move, cut };
 }

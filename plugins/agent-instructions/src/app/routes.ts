@@ -162,17 +162,22 @@ export const documentSource = (projectId: string, checkout: Checkout): DocumentS
   rootPath: checkout.rootPath,
 });
 
+/** An item's name: undefined until its list has loaded, null when the list has none for it. */
+type Name = string | null | undefined;
 export interface Names {
-  doc(id: string): string | undefined;
-  rule(id: string): string | undefined;
-  project(id: string): string | undefined;
-  plugin(id: string): string | undefined;
-  mcp(id: string): string | undefined;
+  doc(id: string): Name;
+  rule(id: string): Name;
+  project(id: string): Name;
+  plugin(id: string): Name;
+  mcp(id: string): Name;
 }
+
+const orElse = (name: Name, otherwise: string) => (name === undefined ? name : name || otherwise);
 
 /** One level of the trail; a level without a route is where you are, or only a heading. */
 export interface Crumb {
-  label: string;
+  /** Undefined while the item's name is loading. */
+  label: string | undefined;
   route?: Route;
 }
 
@@ -191,13 +196,15 @@ export function trailOf(route: Route, names: Names): Crumb[] {
     case "attention":
       return [{ label: "Needs attention" }];
     case "doc":
-      return [{ label: names.doc(route.id) ?? "Global AGENTS.md" }];
+      return [{ label: orElse(names.doc(route.id), "Global AGENTS.md") }];
     case "rules":
       return [{ label: "Rules" }];
     case "rule":
       return [
         { label: "Rules", route: { page: "rules" } },
-        { label: route.id === NEW_RULE ? "New rule" : names.rule(route.id) || "Untitled rule" },
+        {
+          label: route.id === NEW_RULE ? "New rule" : orElse(names.rule(route.id), "Untitled rule"),
+        },
       ];
     case "skills":
       return [{ label: "Skills" }];
@@ -210,13 +217,13 @@ export function trailOf(route: Route, names: Names): Crumb[] {
       ];
     }
     case "project":
-      return [{ label: "Projects" }, { label: names.project(route.projectId) ?? "Project" }];
+      return [{ label: "Projects" }, { label: orElse(names.project(route.projectId), "Project") }];
     case "project-file": {
       const skill = /^(.*\/skills\/([^/]+))\/SKILL\.md$/.exec(route.path);
       return [
         { label: "Projects" },
         {
-          label: names.project(route.projectId) ?? "Project",
+          label: orElse(names.project(route.projectId), "Project"),
           route: { page: "project", projectId: route.projectId, sourceId: route.sourceId },
         },
         { label: skill?.[2] ?? route.path },
@@ -227,14 +234,14 @@ export function trailOf(route: Route, names: Names): Crumb[] {
     case "tool":
       return [
         { label: "Plugins" },
-        { label: names.plugin(route.pluginId) ?? route.pluginId },
+        { label: orElse(names.plugin(route.pluginId), route.pluginId) },
         { label: route.tool },
       ];
     case "plugin-file": {
       const skill = /^skills\/([^/]+)\/SKILL\.md$/.exec(route.path);
       return [
         { label: "Plugins" },
-        { label: names.plugin(route.pluginId) ?? route.pluginId },
+        { label: orElse(names.plugin(route.pluginId), route.pluginId) },
         { label: skill?.[1] ?? noteTool(route.path) ?? fileName(route.path) },
       ];
     }
@@ -243,7 +250,7 @@ export function trailOf(route: Route, names: Names): Crumb[] {
     case "mcp-move":
       return [{ label: "MCP" }, { label: "Move to bb" }];
     case "mcp":
-      return [{ label: "MCP" }, { label: names.mcp(route.id) ?? "MCP server" }];
+      return [{ label: "MCP" }, { label: orElse(names.mcp(route.id), "MCP server") }];
   }
 }
 

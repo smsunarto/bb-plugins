@@ -77,8 +77,9 @@ export interface UiRuntime {
   /**
    * True once the thread has a user message after the reply holding this
    * block (typed, or sent from any UI): its choices are no longer the question.
+   * Null until BB has said: then they can't be answered, or shown as open or closed.
    */
-  superseded: boolean;
+  superseded: boolean | null;
   /**
    * The thread whose reply holds this UI: what components that read BB's own
    * state (the checkout's changes, subthreads) read it for. Null where there
@@ -154,8 +155,8 @@ export function sentFor(
  * answer before answers were staged (one closed every choice), or the thread
  * moved on.
  */
-export function questionClosed(sent: readonly SentAnswer[] | null, question: string, superseded: boolean): boolean {
-  return superseded || (sent?.some((answer) => answer.question === question || answer.question === null) ?? false);
+export function questionClosed(sent: readonly SentAnswer[] | null, question: string, superseded: boolean | null): boolean {
+  return superseded === true || (sent?.some((answer) => answer.question === question || answer.question === null) ?? false);
 }
 
 /**
@@ -179,6 +180,13 @@ export function isHalfWritten(open: ReadonlySet<string>, node: { readonly key: s
  * while later parts of the block stream.
  */
 export const HalfWrittenContext = createContext(false);
+
+/**
+ * True while the reply is still writing this block. A list the block names may
+ * be empty only because it is still arriving, even in a call that has closed,
+ * so nothing is reported empty until then.
+ */
+export const StreamingContext = createContext(false);
 
 /** True under a section heading (a Details that shows evidence), so what it titles needs no name of its own. */
 export const SectionTitleContext = createContext(false);

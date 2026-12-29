@@ -27,7 +27,16 @@ import {
   type ReviewRevision,
 } from "../core/review.ts";
 import type { RevisionSummary } from "../core/stack-summary.ts";
-import { changeState, publishedSummary, shipPath, type ChangeSummary } from "../core/status.ts";
+import {
+  changeState,
+  forgeState,
+  PR_LABEL,
+  publishedSummary,
+  shipPath,
+  unansweredBy,
+  type ChangeState,
+  type ChangeSummary,
+} from "../core/status.ts";
 import { forgeScope, FORGE_ACTIVE_MS, knownOpen, type BeginForgeRead } from "./forge-read.ts";
 import type { ForgeHost, ForgeSites } from "./forge-sites.ts";
 import { rowsOf } from "./review-sources.ts";
@@ -175,7 +184,19 @@ function rowOf(
   });
 }
 
-function stackOf(key: ChangeKey, match: LocalMatch | null) {
+/** An unread pull request an inbox lists says what the inbox read; anything else, its summary. */
+function statusOf(row: ChangeRow, summary: ChangeSummary): ChangeState {
+  const { state, number } = row;
+  return summary.pullRequest === undefined && state !== "local"
+    ? { label: PR_LABEL[state], tone: state, number, noPullRequest: false }
+    : changeState(summary);
+}
+
+function stackOf(
+  key: ChangeKey,
+  match: LocalMatch | null,
+  forgeOf: (key: ChangeKey) => Facet<ForgeValue>,
+) {
   if (!match || match.stack.length < 2) return null;
   return match.stack.map((each) => {
     const branch = findBranch(match.workspace, each.branch);
@@ -186,6 +207,7 @@ function stackOf(key: ChangeKey, match: LocalMatch | null) {
       state: each.state,
       commits: branch ? branch.commits.length + branch.moreCommits : 0,
       current: each.key === key,
+      unanswered: unansweredBy(forgeState(each.key, forgeOf(each.key))),
     };
   });
 }
@@ -216,6 +238,8 @@ export function changeDetail(
     match: LocalMatch | null;
     forge: Facet<ForgeValue>;
     fromInbox: ChangeRow | null;
+    /** What GitHub last said of another branch in its stack. */
+    forgeOf: (key: ChangeKey) => Facet<ForgeValue>;
     revisionSummary?: (base: string, head: string) => RevisionSummary | null;
   },
 ): ChangeDetail {
@@ -239,10 +263,11 @@ export function changeDetail(
     additions: stats.additions,
     deletions: stats.deletions,
     revision,
-    stack: stackOf(key, match),
+    stack: stackOf(key, match, input.forgeOf),
     canMarkReady: pr?.state === "open" && pr.isDraft,
     ship: shipPath(summary),
-    status: changeState(summary),
+    status: statusOf(row, summary),
+    forge: forgeState(key, forge),
     problem: match?.problem ?? forge.problem,
     at: Math.max(forge.read?.at ?? 0, match?.at ?? 0),
   };
@@ -307,6 +332,7 @@ export function createReviewChange(deps: {
       match: listed ?? path?.match ?? null,
       forge,
       fromInbox: deps.inboxRow(key),
+      forgeOf: store.forge,
       revisionSummary: (base, head) => store.revisionSummary(base, head),
     });
     // Once a thread works in a path Change's checkout, the branch's one review is the listed Change's.

@@ -27,8 +27,22 @@ export interface AccountExtras {
   webResetCredits: WebResetCredits | null;
 }
 
-/** A missing field is unknown and keeps the last observation. */
-export type ExtrasUpdate = Partial<AccountExtras>;
+/** The fields an endpoint reports, which the card names when they could not be read. */
+export const ENDPOINT_FIELDS = ["resetCredits", "extraUsage"] as const;
+type EndpointField = (typeof ENDPOINT_FIELDS)[number];
+
+/**
+ * A missing field was not read and keeps the last observation. A `refused` one was not
+ * read either, but the provider turned the request down, so the last observation goes.
+ */
+export type ExtrasUpdate = Partial<AccountExtras> & { refused?: EndpointField[] };
+
+/** A read that threw, whose last observation can't be trusted. */
+export const REFUSED_EXTRAS: ExtrasUpdate = {
+  resetNotice: null,
+  webResetCredits: null,
+  refused: ["resetCredits", "extraUsage"],
+};
 
 export const NO_EXTRAS: AccountExtras = {
   resetCredits: null,
@@ -44,6 +58,10 @@ const TIMEOUT_MS = 10_000;
 /** A network failure, throttling, or a server error says nothing about the account. */
 function transient(status: number): boolean {
   return status === 0 || status === 429 || status >= 500;
+}
+
+function refused(status: number): boolean {
+  return status >= 400 && !transient(status);
 }
 
 async function getJson(
@@ -187,8 +205,12 @@ export async function codexExtras(
     getJson(`${CODEX_BASE}/wham/usage`, headers, signal),
   ]);
   const extras: ExtrasUpdate = { resetNotice: null, webResetCredits: null };
-  if (!transient(credits.status)) extras.resetCredits = parseResetCredits(credits.body, Date.now());
-  if (transient(usage.status)) return extras;
+  const refuse = (field: EndpointField) => (extras.refused ??= []).push(field);
+  if (refused(credits.status)) refuse("resetCredits");
+  else if (!transient(credits.status))
+    extras.resetCredits = parseResetCredits(credits.body, Date.now());
+  if (refused(usage.status)) refuse("extraUsage");
+  if (refused(usage.status) || transient(usage.status)) return extras;
   let { balance, ask } = parseCodexBalance(usage.body);
   if (!ask) balance = purchasedCodexBalance(usage.body, balance);
   // Workspace accounts leave the balance off `wham/usage` and report it here.
@@ -198,7 +220,8 @@ export async function codexExtras(
       headers,
       signal,
     );
-    if (transient(remaining.status)) return extras;
+    if (refused(remaining.status)) refuse("extraUsage");
+    if (refused(remaining.status) || transient(remaining.status)) return extras;
     balance = toNumber(
       z.object({ balance: balanceSchema }).safeParse(remaining.body).data?.balance,
     );
@@ -293,6 +316,7 @@ export async function claudeExtras(token: string, signal?: AbortSignal): Promise
     response = await getJson(CLAUDE_USAGE_URL, headers, signal);
   }
   if (transient(response.status)) return {};
+  if (refused(response.status)) return REFUSED_EXTRAS;
   const { body } = response;
   const surface = z
     .object({ cedar_ember: z.object({ ineligible_reason: z.string().nullish() }).nullish() })

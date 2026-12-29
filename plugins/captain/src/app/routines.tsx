@@ -289,13 +289,14 @@ function rowState(routine: RoutineRow): {
   line: string;
   problem: boolean;
   enabled: boolean | null;
+  /** The live schedule is still being read: whether it runs, and when next, are not known. */
+  loading?: boolean;
 } {
   const when = whenOf(routine);
   // A one-shot's words start "Once, …"; one that ran reads "Ran once, …".
   if (routine.done)
     return { line: when.replace(/^Once/u, "Ran once"), problem: false, enabled: null };
-  if (routine.scheduleLoading)
-    return { line: `${when} · loading schedule…`, problem: false, enabled: null };
+  if (routine.scheduleLoading) return { line: when, problem: false, enabled: null, loading: true };
   if (routine.missed)
     return { line: "Missed its one run · give it a new time", problem: true, enabled: null };
   const { automation } = routine;
@@ -431,13 +432,15 @@ function PresetPicker(props: {
   });
   const read = useCaptainQuery("routinePresets", NO_INPUT, visible);
   const taken = new Set(routines.map((r) => r.name.trim().toLowerCase()));
-  const presets = (read.data?.presets ?? []).filter((p) => !taken.has(p.name.toLowerCase()));
-  if (presets.length === 0 || (onlyWhileBlank && !blank)) return null;
+  if (onlyWhileBlank && !blank) return null;
+  if (read.data === undefined) return read.error === null ? <LoadingPresets /> : null;
+  const presets = read.data.presets.filter((p) => !taken.has(p.name.toLowerCase()));
+  if (presets.length === 0) return null;
   return (
     <ul
       aria-label="Start from a preset"
       data-testid="captain-routine-presets"
-      className="m-0 grid w-full min-w-0 list-none grid-cols-[repeat(auto-fill,minmax(12rem,1fr))] gap-2 p-0 pb-2"
+      className={PRESET_GRID}
     >
       {presets.map((preset) => (
         <li key={preset.key} className="flex min-w-0">
@@ -462,6 +465,28 @@ function PresetPicker(props: {
     </ul>
   );
 }
+
+const PRESET_GRID =
+  "m-0 grid w-full min-w-0 list-none grid-cols-[repeat(auto-fill,minmax(12rem,1fr))] gap-2 p-0 pb-2";
+
+/** The preset cards before they are read: as many as Captain has, a name over two lines each. */
+const LoadingPresets = () => (
+  <div aria-busy data-testid="captain-routine-presets-loading" className={PRESET_GRID}>
+    {[0, 1, 2, 3].map((card) => (
+      <span
+        key={card}
+        className="flex min-h-11 min-w-0 flex-col gap-0.5 rounded-md border border-border px-3 py-2"
+      >
+        {["w-3/5", "w-full", "w-2/3"].map((width) => (
+          // The gap is between the name and the description only.
+          <span key={width} className="flex h-4 items-center last:-mt-0.5">
+            <StillSkeleton className={cn("h-3 rounded", width)} />
+          </span>
+        ))}
+      </span>
+    ))}
+  </div>
+);
 
 /** Pause, resume, test and delete, each updating the cached list before the server replies. */
 function useRoutineAction(captainId: string) {
@@ -533,14 +558,7 @@ function RoutineRow(props: RoutineRowProps) {
             }
           >
             <span className="mt-0.5 flex size-4 shrink-0 items-center justify-center">
-              <Icon
-                name="Clock"
-                aria-hidden
-                className={cn(
-                  "size-4",
-                  state.enabled === true ? "text-foreground" : "text-muted-foreground",
-                )}
-              />
+              <RoutineClock {...state} />
             </span>
             <span className="flex min-w-0 flex-1 flex-col">
               <span
@@ -571,7 +589,15 @@ function RoutineRow(props: RoutineRowProps) {
                   )}
                   title={sub.text}
                 >
-                  {sub.text}
+                  {sub.id === "state" && state.loading ? (
+                    // In a narrow panel the shimmer gives way first, then the words end in "…".
+                    <span className="flex min-w-0 items-center gap-1.5">
+                      <span className="truncate">{sub.text}</span>
+                      <StillSkeleton aria-hidden className="h-3 w-20 min-w-8 shrink-[99] rounded" />
+                    </span>
+                  ) : (
+                    sub.text
+                  )}
                 </span>
               ))}
             </span>
@@ -580,13 +606,17 @@ function RoutineRow(props: RoutineRowProps) {
         {/* The track sits in a 32px cell on the Overview's grid; the switch's
             ::after grows its hit area to that cell, and to 44px on a coarse pointer. */}
         <span className="me-1 inline-flex size-8 shrink-0 items-center justify-center self-center pointer-coarse:size-11">
-          <Switch
-            checked={state.enabled === true}
-            disabled={state.enabled === null || pendingAction !== undefined}
-            aria-label={`${routine.name}: ${state.enabled === true ? "active" : "paused"}`}
-            className="relative after:absolute after:-inset-x-0.5 after:-inset-y-2 pointer-coarse:after:-inset-x-2.5 pointer-coarse:after:-inset-y-4"
-            onCheckedChange={(checked) => runAction(checked ? "resume" : "pause")}
-          />
+          {state.loading ? (
+            <StillSkeleton aria-hidden className="h-4 w-7 rounded-full" />
+          ) : (
+            <Switch
+              checked={state.enabled === true}
+              disabled={state.enabled === null || pendingAction !== undefined}
+              aria-label={`${routine.name}: ${state.enabled === true ? "active" : "paused"}`}
+              className="relative after:absolute after:-inset-x-0.5 after:-inset-y-2 pointer-coarse:after:-inset-x-2.5 pointer-coarse:after:-inset-y-4"
+              onCheckedChange={(checked) => runAction(checked ? "resume" : "pause")}
+            />
+          )}
         </span>
       </div>
       {open ? (
@@ -598,7 +628,7 @@ function RoutineRow(props: RoutineRowProps) {
           {editing ? (
             <RoutineForm captainId={captainId} latest={routine} />
           ) : (
-            renderRoutineDetails(props, state.enabled, pendingAction, runAction)
+            renderRoutineDetails(props, state, pendingAction, runAction)
           )}
         </div>
       ) : null}
@@ -611,10 +641,50 @@ function RoutineRow(props: RoutineRowProps) {
   );
 }
 
+/** The row's clock, lit while the routine runs. */
+const RoutineClock = ({ loading, enabled }: ReturnType<typeof rowState>) =>
+  loading ? (
+    <StillSkeleton aria-hidden className="size-4 rounded" />
+  ) : (
+    <Icon
+      name="Clock"
+      aria-hidden
+      className={cn("size-4", enabled === true ? "text-foreground" : "text-muted-foreground")}
+    />
+  );
+
+/** Pause or Resume, or nothing where the schedule is missing. */
+function RunToggle(props: {
+  loading: boolean;
+  enabled: boolean | null;
+  disabled: boolean;
+  run: (action: RoutineAction) => void;
+}) {
+  const { loading, enabled, disabled, run } = props;
+  // Pause unseen, which most routines show, so the buttons after it wrap where they will.
+  if (loading)
+    return (
+      <StillSkeleton aria-hidden className="flex rounded-md">
+        <ActionButton variant="outline" icon="Pause" disabled className="invisible">
+          Pause
+        </ActionButton>
+      </StillSkeleton>
+    );
+  if (enabled === null) return null;
+  const [action, icon, label] = enabled
+    ? (["pause", "Pause", "Pause"] as const)
+    : (["resume", "Play", "Resume"] as const);
+  return (
+    <ActionButton variant="outline" icon={icon} disabled={disabled} onClick={() => run(action)}>
+      {label}
+    </ActionButton>
+  );
+}
+
 /** An opened routine: why its schedule is missing, its instruction, when it runs, its runs and actions. */
 function renderRoutineDetails(
   { captainId, routine, ui, visible, onRetry }: RoutineRowProps,
-  enabled: boolean | null,
+  { enabled, loading = false }: ReturnType<typeof rowState>,
   pending: { action: RoutineAction } | undefined,
   run: (action: RoutineAction) => void,
 ) {
@@ -622,9 +692,6 @@ function renderRoutineDetails(
   const zone = "timezone" in routine.schedule ? routine.schedule.timezone : null;
   const next = routine.automation?.enabled === true ? routine.automation.nextRunAt : null;
   const when = whenOf(routine);
-  const [toggleAction, toggleIcon, toggleLabel]: [RoutineAction, string, string] = enabled
-    ? ["pause", "Pause", "Pause"]
-    : ["resume", "Play", "Resume"];
   const testLabel = pending?.action === "run" ? "Running…" : "Test run · starts agent";
   const testDisabled = routine.automationId === null || pending !== undefined;
   const test = ui.tests[routine.id] ?? null;
@@ -667,7 +734,9 @@ function renderRoutineDetails(
           {when}
           {zone === null ? null : <span className="text-muted-foreground"> · {zone}</span>}
         </p>
-        {next === null ? null : (
+        {loading ? (
+          <StillSkeleton aria-hidden className="h-4 w-40 max-w-full rounded" />
+        ) : next === null ? null : (
           <p className="m-0 truncate text-muted-foreground">Next run {formatWhen(next)}</p>
         )}
       </Detail>
@@ -691,16 +760,12 @@ function renderRoutineDetails(
         </fieldset>
       ) : (
         <div className="flex min-w-0 flex-wrap items-center gap-2">
-          {enabled === null ? null : (
-            <ActionButton
-              variant="outline"
-              icon={toggleIcon}
-              disabled={pending !== undefined}
-              onClick={() => run(toggleAction)}
-            >
-              {toggleLabel}
-            </ActionButton>
-          )}
+          <RunToggle
+            loading={loading}
+            enabled={enabled}
+            disabled={pending !== undefined}
+            run={run}
+          />
           <ActionButton variant="outline" disabled={testDisabled} onClick={() => run("run")}>
             {testLabel}
           </ActionButton>

@@ -27,24 +27,24 @@ export interface MenuMentionGroup {
 
 export type TypeaheadSuggestion = MenuMentionSuggestion | ExperimentalComposerCommandSuggestion;
 
+export interface MenuResults<Group> {
+  kind: "results";
+  groups: readonly Group[];
+  refreshing: boolean;
+  /** What stands below the rows while they are not all there. */
+  rest?: "loading" | "error";
+}
+
 export type MentionMenuState =
   | { kind: "hint" }
   | { kind: "loading" }
   | { kind: "error" }
-  | {
-      kind: "results";
-      groups: readonly MenuMentionGroup[];
-      refreshing: boolean;
-    };
+  | MenuResults<MenuMentionGroup>;
 
 export type CommandMenuState =
   | { kind: "loading" }
   | { kind: "error" }
-  | {
-      kind: "results";
-      groups: readonly ExperimentalComposerCommandSuggestionGroup[];
-      refreshing: boolean;
-    };
+  | MenuResults<ExperimentalComposerCommandSuggestionGroup>;
 
 export type TypeaheadMenuState =
   | { trigger: "mention"; state: MentionMenuState }

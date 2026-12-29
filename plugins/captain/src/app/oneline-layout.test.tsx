@@ -162,24 +162,10 @@ const UPDATES = [
 ];
 
 type Step = (slot: Slot) => unknown;
-/** Opens the banner's first list, or the one named: a phone starts with all of them closed. */
-const openList =
-  (name = ""): Step =>
-  async (slot) => {
-    if (windowWidth >= 768) {
-      const tab = await slot.findByRole("tab", {
-        name: new RegExp(`^${name || "Needs you"}`, "u"),
-      });
-      return void fireEvent.mouseDown(tab, { button: 0 });
-    }
-    await waitFor(() => expect(U.lines().length).toBeGreaterThan(0));
-    if (U.openList()?.startsWith(name) !== true) U.tapList(name);
-  };
-/** Opens a row, in the list that is open or else the first. A question on its own is open already. */
+/** Opens a row. A question on its own is open already. */
 const open =
   (key: string): Step =>
-  async (slot) => {
-    if (windowWidth < 768 && U.openList() === null) await openList()(slot);
+  async () => {
     await waitFor(() => U.row(key));
     if (U.openKey() !== key) U.toggleRow(key);
     await waitFor(() => expect(U.openKey()).toBe(key));
@@ -188,26 +174,34 @@ const open =
 const openUpdate =
   (key: string): Step =>
   async (slot) => {
-    await openList("Updates")(slot);
+    await slot.findByRole("tab", { name: /^Updates/u });
+    U.pickTab(slot, /^Updates/u);
     await open(key)(slot);
   };
 
+/** Leaves a phone's list at the rows it shows by itself. */
+const few: Step = () => {};
 /**
- * A banner surface. `then` brings it to the state to measure, `text` is something that state
- * shows, and `clips` are the labels too long for a phone. Without `then` its first list is open.
+ * A banner surface with all of its rows. `then` brings it to the state to measure, `text` is
+ * something that state shows, and `clips` are the labels too long for a phone.
  */
 const bSurf = (
   label: string,
   queue: Queue,
   text: string | RegExp,
   clips: string[],
-  then: Step = openList(),
+  then?: Step,
   ov?: Overrides,
 ): Surface => ({
   name: `banner: ${label}`,
   width: BANNER,
   clips,
-  html: () => capture(renderBanner(queue, ov), async (s) => (await then(s), await shows(text))),
+  html: () =>
+    capture(renderBanner(queue, ov), async (s) => {
+      await then?.(s);
+      await shows(text);
+      if (then !== few) U.showAll();
+    }),
 });
 type Ask = NonNullable<Queue["asks"]>[number];
 /** One question, open. */
@@ -408,8 +402,8 @@ test.each([
 ])("Banner and Overview agree on $name", async ({ queue, count }) => {
   const override = count === 2 ? crewSession : undefined;
   await capture(renderBanner(queue, override), async (s) => {
-    await openList()(s);
-    await waitFor(() => expect(U.openList()).toBe(`Needs you${count}`));
+    const tab = await s.findByRole("tab", { name: /^Needs you/u });
+    await waitFor(() => expect(tab.textContent).toBe(`Needs you${count}`));
     expect(document.querySelectorAll("[data-captain-item]")).toHaveLength(count);
     if (count === 2) {
       await open("note:n31")(s);
@@ -458,13 +452,10 @@ const EVERY_KIND: Queue = {
   notes: [F.note("n3", "blocker", { task: "GAMESTUDIO-140" })],
 };
 const SNOOZED = { ...decision, id: "a73", key: "ask:a73", snoozedUntil: F.NOW + F.DAY };
-const READY_SHIPS = [
-  { ...ship, id: "a61", key: "ask:a61" },
-  { ...ship, id: "a62", key: "ask:a62" },
-  { ...ship, id: "a63", key: "ask:a63" },
-];
-const THREE_LISTS = "one line, three lists and a snoozed question";
-const BEING_SENT = "three lists and a snoozed question, changes being sent";
+const READY_SHIPS = [61, 62, 63].map((n) => A.makeAsk({ ...ship, id: `a${n}`, key: `ask:a${n}` }));
+const THREE_LISTS = "two rows, three lists and a snoozed question";
+const ALL_READY = "two rows, three lists and changes to ship at once";
+const BEING_SENT = "two rows, three lists, changes being sent";
 const TITLE_90 =
   "Count kills and damage again so matches pay out their kill rewards and every quest moves on";
 const LONG_REVIEW = { liveHead: "matched", unavailableReason: null };
@@ -475,8 +466,7 @@ const LONGEST: Queue = {
     { ...decision, task: LONG_TASK_KEY },
   ],
 };
-const closedRows: Step = async (slot) => {
-  await openList()(slot);
+const closedRows = async () => {
   await waitFor(() => expect(document.querySelectorAll("[data-captain-item]")).toHaveLength(14));
   await shows("2 checks failed");
 };
@@ -606,16 +596,39 @@ const SURFACES: Surface[] = [
     crewSession,
   ),
 
-  bSurf("one line, a question waiting", { asks: [decision] }, ASK, [ASK], () => {}),
   bSurf(
     THREE_LISTS,
-    { ...withBlocker, asks: [...EVERY_KIND.asks!, SNOOZED], notes: UPDATES },
-    "Running",
-    [],
-    () => shows("Running"),
+    {
+      asks: [
+        ...Array.from({ length: 12 }, (_, n) =>
+          A.makeAsk({ ...decision, id: `a${n}`, key: `ask:a${n}` }),
+        ),
+        SNOOZED,
+      ],
+      notes: UPDATES,
+    },
+    ASK,
+    [ASK],
+    few,
     activeTasks(IP_TASKS),
   ),
-  bSurf("one line, only running", {}, "Running", [], () => {}, activeTasks(IP_TASKS)),
+  bSurf(
+    ALL_READY,
+    { asks: [...READY_SHIPS, SNOOZED], notes: UPDATES },
+    /Ship 3/u,
+    [TASK_TITLE],
+    few,
+    activeTasks(IP_TASKS),
+  ),
+  bSurf(
+    BEING_SENT,
+    { asks: [...READY_SHIPS, SNOOZED], notes: UPDATES },
+    /Sending 3/u,
+    [TASK_TITLE],
+    (slot) => U.clickFound(slot, /^Ship 3/u),
+    { ...activeTasks(IP_TASKS), shipReady: () => new Promise(() => {}) },
+  ),
+  bSurf("two rows, only running", {}, TASK_TITLE, [TASK_TITLE], few, activeTasks(IP_TASKS)),
   bSurf("every kind, closed", EVERY_KIND, "Sending", [ASK, LONG_TASK_KEY], closedRows, reviews),
   bSurf(
     "a long title and key beside its fact, closed",
@@ -628,24 +641,21 @@ const SURFACES: Surface[] = [
   bSurf(
     "three lists, changes to ship at once and a snoozed one",
     {
-      asks: [...READY_SHIPS, { ...decision, snoozedUntil: F.NOW + F.DAY }],
+      asks: [
+        { ...ship, id: "a61", key: "ask:a61" },
+        { ...ship, id: "a62", key: "ask:a62" },
+        { ...ship, id: "a63", key: "ask:a63" },
+        { ...decision, snoozedUntil: F.NOW + F.DAY },
+      ],
       notes: [F.note("n1", "answer"), F.note("n2", "result", { seenAt: F.NOW })],
     },
     /Ship 3/u,
     [TASK_TITLE],
   ),
-  bSurf(
-    BEING_SENT,
-    { asks: [...READY_SHIPS, SNOOZED], notes: UPDATES },
-    /Sending 3/u,
-    [],
-    async (slot) => {
-      await openList()(slot);
-      await U.clickFound(slot, /^Ship 3/u);
-    },
-    { ...activeTasks(IP_TASKS), shipReady: () => new Promise(() => {}) },
-  ),
-  bSurf("updates, closed", { notes: UPDATES }, NOTE, [NOTE], openList("Updates")),
+  bSurf("updates, closed", { notes: UPDATES }, NOTE, [NOTE], async (s) => {
+    await s.findByRole("tab", { name: /^Updates/u });
+    U.pickTab(s, /^Updates/u);
+  }),
   bSurf("every task under way", {}, TASK_TITLE, [TASK_TITLE], undefined, activeTasks(IP_TASKS)),
   bSurf(
     "tasks with long keys",
@@ -660,7 +670,7 @@ const SURFACES: Surface[] = [
     { asks: [{ ...decision, snoozedUntil: F.NOW + F.DAY }] },
     "All clear",
     [],
-    () => {},
+    undefined,
     activeTasks([]),
   ),
   bSurf(
@@ -681,7 +691,6 @@ const SURFACES: Surface[] = [
     "Couldn’t ship",
     [ASK],
     async (s) => {
-      await openList()(s);
       const button = await U.findBtn(s, `Ship ${F.KEY}`);
       await waitFor(() => expect(button.disabled).toBe(false));
       fireEvent.click(button);
@@ -1220,42 +1229,94 @@ describe.each([390, 320])("on a %ipx touch phone, Captain's labels stay on one l
   );
 });
 
-test.each([390, 360, 320])(
-  "on a %ipx phone the line holds what is on it, and Needs you is whole",
-  async (phone) => {
-    for (const name of [THREE_LISTS, BEING_SENT, "one line, a question waiting"])
+describe.each([390, 360, 320])("on a %ipx phone", (phone) => {
+  test("the line of tabs holds its control whole, and Needs you", async () => {
+    for (const name of [THREE_LISTS, ALL_READY, BEING_SENT, "two rows, only running"])
       await onPhone(
         drawn(`banner: ${name}`),
         phone - (PHONE_WIDTH - BANNER),
         async (page) => {
-          const line = await page.locator("[data-captain-line]").evaluate((el) => {
-            const width = (each: Element | null) => each?.getBoundingClientRect().width ?? 0;
-            const shown = [...el.children].filter((each) => width(each) > 0);
-            const label = el.querySelector("button span span")!;
+          const line = await page.locator("[role=tablist]").evaluate((tabs) => {
+            const box = (each: Element) => each.getBoundingClientRect();
+            const el = tabs.parentElement!;
+            const more = el.querySelector("[data-captain-fold]")!;
+            const label = tabs.querySelector("[role=tab] > span > span")!;
+            const names = [...tabs.children].map((each) => box(each));
             return {
-              past: Math.ceil(
-                shown.at(-1)!.getBoundingClientRect().right -
-                  (el.getBoundingClientRect().right -
-                    Number.parseFloat(getComputedStyle(el).paddingRight)),
-              ),
+              past: Math.ceil(box(more).right - box(el).right),
+              over: Math.ceil(box(tabs).right - box(tabs.nextElementSibling!).left),
+              spills: Math.ceil(names.at(-1)!.right - box(tabs).right),
               cut: label.scrollWidth - label.clientWidth,
-              narrowest: Math.min(...[...el.querySelectorAll("[aria-expanded]")].map(width)),
-              chip: width(el.querySelector("[data-testid=captain-later-chip]")),
-              title: width(el.querySelector("[data-captain-next]")),
+              narrowest: Math.min(...names.map(({ width }) => width)),
+              control: [box(more).width, box(more).height],
             };
           });
           expect(line.past, `${name}: past the end of the line`).toBeLessThanOrEqual(0);
-          expect(line.cut, `${name}: cut from Needs you`).toBeLessThanOrEqual(0);
-          expect(line.narrowest, name).toBeGreaterThanOrEqual(44);
-          // The title says a few words, or is not there.
-          if (line.title > 0) expect(line.title, name).toBeGreaterThanOrEqual(64);
-          if (name === BEING_SENT) expect(line.chip).toBe(0);
-          if (name === THREE_LISTS) expect(line.chip).toBeGreaterThan(0);
+          expect(line.over, `${name}: tabs under the buttons`).toBeLessThanOrEqual(0);
+          expect(line.spills, `${name}: tabs past their place`).toBeLessThanOrEqual(0);
+          expect(line.cut, `${name}: cut from the first name`).toBeLessThanOrEqual(0);
+          for (const side of [...line.control, line.narrowest])
+            expect(side, name).toBeGreaterThanOrEqual(44);
         },
         phone,
       );
-  },
-  60_000,
+  });
+
+  test("two rows are all there is to see, however many the list has", () =>
+    onPhone(
+      drawn("banner: two rows, only running"),
+      phone - (PHONE_WIDTH - BANNER),
+      async (page) => {
+        const rows = page.locator("[data-captain-rows] > li");
+        expect(await rows.count()).toBeGreaterThan(2);
+        expect(await rows.filter({ visible: true }).count()).toBe(2);
+        const [banner, last] = await Promise.all([
+          page.getByTestId("captain-needs-you").boundingBox(),
+          rows.nth(1).boundingBox(),
+        ]);
+        expect(Math.abs(banner!.y + banner!.height - last!.y - last!.height)).toBeLessThan(2);
+        expect(banner!.height).toBeLessThan(180);
+      },
+      phone,
+    ));
+});
+
+test("a window under a phone's limit whose rows are one line leaves out the rest too", () =>
+  onPhone(
+    drawn("banner: two rows, only running"),
+    708,
+    async (page) => {
+      const rows = page.locator("[data-captain-rows] > li");
+      expect(await rows.filter({ visible: true }).count()).toBe(2);
+    },
+    740,
+  ));
+
+test.each([
+  [390, 844],
+  [390, 480],
+] as const)("at %i × %i all rows keep to the banner's room and scroll in it", (...size) =>
+  inThread(drawn("banner: every task under way"), css + TOUCH_TYPE, size, async (page) => {
+    const seen = await page.evaluate(() => {
+      const banner = document.querySelector("[data-testid=captain-needs-you]")!;
+      const list = banner.querySelector("[data-captain-body]")!;
+      const less = banner.querySelector("[data-captain-fold]")!.getBoundingClientRect();
+      return {
+        word: banner.querySelector("[data-captain-fold]")!.textContent,
+        height: banner.getBoundingClientRect().height,
+        past: list.scrollHeight - list.clientHeight,
+        fill: getComputedStyle(banner.querySelector("[data-captain-fold]")!).backgroundColor,
+        // The control is on the banner's first line, which does not scroll.
+        less: document
+          .elementFromPoint(less.x + less.width / 2, less.y + less.height / 2)
+          ?.hasAttribute("data-captain-fold"),
+      };
+    });
+    expect(seen).toMatchObject({ word: "Less", less: true, fill: "rgba(0, 0, 0, 0)" });
+    // A card of 60px between the banner and the composer does not push Less under the header.
+    expect(seen.height).toBeLessThanOrEqual(size[1] - 200 - 48 - 60);
+    expect(seen.past).toBeGreaterThan(0);
+  }),
 );
 
 test("a task group's heading keeps one line where it does not fit", () =>
@@ -1772,7 +1833,7 @@ test.each([
 test("what came of a Continue lies in front of its row's link, whose ring has the row's corners", () =>
   onPhone(drawn(STOPPED), BANNER, async (page) => {
     const seen = await page.evaluate(() => {
-      const note = document.querySelector("output")!;
+      const note = document.querySelector("li output")!;
       const row = note.closest("li")!;
       const box = note.getBoundingClientRect();
       const hit = document.elementFromPoint(box.x + box.width / 2, box.y + 8)!;
@@ -2577,7 +2638,7 @@ test("a ship question's facts are one line, above its reason", async () => {
 const SHIP_SURFACES = [
   ["banner: ship ask, clean", true],
   ["banner: ship ask, two checks failed", false],
-  ["banner: ship ask, preview loading", true],
+  ["banner: ship ask, preview loading", false],
   ["banner: ship ask, long names", true],
   ["banner: ship ask, a link leads", true],
   ["Overview tab: a ship ask open", true],
@@ -2671,7 +2732,8 @@ test.each([
 test("under bb Monokai Dark, Ship is filled with the foreground at rest, focused and pressed, and lightens on hover", async () => {
   // A closed row's Ship says it by its place alone.
   for (const [name, recommended] of [
-    ...SHIP_SURFACES,
+    // While it loads, Ship is only a place.
+    ...SHIP_SURFACES.filter(([name]) => !name.endsWith("loading")),
     ["banner: every kind, closed", false],
   ] as const)
     await withRenderedPage(
@@ -2799,11 +2861,10 @@ describe("a ship question holds its height while its review loads", () => {
       ] as const) {
         const heights: number[][] = [];
         for (const [rpc, ready] of [
-          [loading, () => U.row(ship.key).querySelector(".animate-pulse") !== null],
+          [loading, () => !U.row(ship.key).textContent.includes("12953")],
           [loaded, () => shows("12953")],
         ] as const) {
           const body = await capture(renderBanner(queue, rpc), async (slot) => {
-            await openList()(slot);
             await waitFor(() => U.row(ship.key));
             await then(slot);
             expect(await ready()).not.toBe(false);
@@ -2830,6 +2891,218 @@ describe("a ship question holds its height while its review loads", () => {
     30_000,
   );
 });
+
+test.each(["banner", "Overview"] as const)(
+  "Ship, Don’t ship and View diff of the %s come up in the places kept for them",
+  async (where) => {
+    const queue = { asks: [ship, decision] };
+    const loading: Overrides = { shipReview: () => new Promise(() => {}) };
+    const loaded: Overrides = {
+      shipReview: () => ({ summary: F.shipSummary, liveHead: "matched", unavailableReason: null }),
+    };
+    const row = where === "banner" ? `[data-captain-item="${ship.key}"]` : "body";
+    const places: Record<string, number[]>[][] = [];
+    for (const rpc of [loading, loaded]) {
+      const slot = where === "banner" ? renderBanner(queue, rpc) : renderOverview(queue, rpc);
+      const body = await capture(slot, async (s) => {
+        await shows("Convex P0");
+        if (where === "banner") await open(ship.key)(s);
+        else {
+          const toggle = await s.findByRole("button", { name: /Convex P0/u });
+          // The Overview remembers the row left open.
+          if (U.expanded(toggle) === "false") fireEvent.click(toggle);
+        }
+        await U.findId(s, "captain-ship-ask");
+        if (rpc === loaded) await U.findBtn(s, "View diff");
+      });
+      const style = (await compileCss(body)) + CONTROLS_CSS + TOUCH_TYPE;
+      const measured: Record<string, number[]>[] = [];
+      for (const size of [
+        [393, 852],
+        [1280, 900],
+      ] as const)
+        await inThread(body, style, size, async (page) => {
+          measured.push(
+            await page.locator(row).evaluate((root) =>
+              Object.fromEntries(
+                [...root.querySelectorAll("button")].flatMap((button) => {
+                  const name = /^(?:Ship(?=Recommended|$)|Don’t ship|View diff)/u.exec(
+                    button.textContent,
+                  );
+                  if (name === null) return [];
+                  const { x, y, width, height } = button.getBoundingClientRect();
+                  const top = root.getBoundingClientRect().y;
+                  return [[name[0], [x, y - top, width, height].map(Math.round)]];
+                }),
+              ),
+            ),
+          );
+        });
+      places.push(measured);
+    }
+    expect(Object.keys(places[0]![0]!).sort()).toEqual(["Don’t ship", "Ship", "View diff"]);
+    expect(places[0]).toEqual(places[1]!);
+  },
+  30_000,
+);
+
+test("the banner’s rows hold still when failed checks come in, and an open question when the tasks do", async () => {
+  const review = (checks: ShipSummary["checks"]): Overrides => ({
+    shipReview: () => ({
+      summary: { ...F.shipSummary, checks },
+      liveHead: "matched",
+      unavailableReason: null,
+    }),
+  });
+  const failed = A.makeShipChecks({ status: "failed", passed: 1, failed: 2, items: [] });
+  const held = () => new Promise<never>(() => {});
+  const rows: Step = async () => void (await waitFor(() => U.row(ship.key)));
+  for (const [queue, step, before, after, comes] of [
+    [{ asks: [ship, decision] }, rows, { shipReview: held }, review(failed), "checks failed"],
+    [
+      { asks: [ship, decision] },
+      open(decision.key),
+      { ...review(failed), activeTasks: held },
+      { ...review(failed), ...activeTasks(IP_TASKS) },
+      "Running",
+    ],
+  ] as [Queue, Step, Overrides, Overrides, string][]) {
+    const places: number[][][] = [];
+    for (const rpc of [before, after]) {
+      const body = await capture(renderBanner(queue, rpc), async (slot) => {
+        await step(slot);
+        if (rpc === after) await shows(comes);
+        else expect(document.body.textContent).not.toContain(comes);
+      });
+      const style = (await compileCss(body)) + CONTROLS_CSS + TOUCH_TYPE;
+      const sizes = [
+        [393, 852],
+        [1280, 900],
+      ] as const;
+      for (const size of sizes)
+        await inThread(
+          body,
+          style,
+          size,
+          async (page) =>
+            void places.push(
+              await page.locator("[data-captain-item]").evaluateAll((items) =>
+                items.map((item) => {
+                  const { y, height } = item.getBoundingClientRect();
+                  return [y, height].map(Math.round);
+                }),
+              ),
+            ),
+        );
+    }
+    expect(places[0]!.length).toBe(2);
+    expect(places.slice(0, 2), comes).toEqual(places.slice(2));
+  }
+}, 30_000);
+
+test("the Overview’s ship question keeps its lines on a phone as its review loads, fails and is read again", async () => {
+  const never = () => new Promise<never>(() => {});
+  const measured: { strip: number; shimmer: number | null }[] = [];
+  for (const state of ["loading", "failed", "again"] as const) {
+    let reads = 0;
+    const slot = renderOverview(
+      { asks: [ship, decision] },
+      {
+        shipReview: () => {
+          reads += 1;
+          return state === "loading" || reads > 1
+            ? never()
+            : Promise.reject(new Error("gh is not signed in"));
+        },
+      },
+    );
+    const body = await capture(slot, async (s) => {
+      const toggle = await s.findByRole("button", { name: /Convex P0/u });
+      if (U.expanded(toggle) === "false") fireEvent.click(toggle);
+      await U.findId(s, "captain-ship-ask");
+      if (state === "loading") return;
+      await U.findBtn(s, "Retry checks");
+      if (state === "failed") return;
+      U.clickBtn(s, "Retry checks");
+      await U.findBtn(s, "Checking…");
+    });
+    const style = (await compileCss(body)) + CONTROLS_CSS + TOUCH_TYPE;
+    await inThread(body, style, [393, 852], async (page) => {
+      measured.push(
+        await page.evaluate(() => {
+          const height = (el: Element | null | undefined) =>
+            el ? Math.round(el.getBoundingClientRect().height) : null;
+          const diff = [...document.querySelectorAll("button[aria-hidden=true]")].find((el) =>
+            el.textContent.includes("View diff"),
+          );
+          return {
+            strip: height(document.querySelector("[data-testid=ship-verification-strip]"))!,
+            shimmer: height(diff?.querySelector(".animate-pulse")),
+          };
+        }),
+      );
+    });
+  }
+  const [loading, failed, again] = measured;
+  // A line of text, in a button that is as high as a finger needs.
+  expect(loading!.shimmer).toBeGreaterThan(8);
+  expect(loading!.shimmer).toBeLessThanOrEqual(20);
+  expect([failed!.strip, again!.strip]).toEqual([loading!.strip, loading!.strip]);
+}, 30_000);
+
+test("the reason a browser session is not known shows as its question opens, over the live view", async () => {
+  const signIn = A.makeAsk({
+    askKind: "access",
+    text: "Sign in to Expo",
+    detail: "Sign in with the team account, then press Done.",
+    options: ["Done", "Can’t now"],
+    browser: {
+      sessionId: "0f8e1c2d-3b4a-4c5d-8e6f-7a8b9c0d1e2f",
+      threadId: "thr_crew",
+      hostId: "host_dev",
+      backend: "local",
+    },
+  });
+  const slot = A.renderCaptainSlot(
+    banner,
+    {},
+    {
+      ...sdk,
+      realtimeConnectionState: "reconnecting",
+      sdk: { plugins: { callRpc: () => new Promise(() => {}) } } as never,
+      rpc: F.rpcFor({ asks: [signIn, decision] }) as never,
+    },
+  );
+  const body = await capture(slot, async (s) => {
+    await open(signIn.key)(s);
+    await shows("bb is reconnecting");
+    fireEvent.click(await s.findByRole("button", { name: /^Show live view/u }));
+  });
+  const style = (await compileCss(body)) + CONTROLS_CSS + TOUCH_TYPE;
+  for (const size of [
+    [393, 852],
+    [1280, 900],
+  ] as const)
+    await inThread(body, style, size, async (page) => {
+      await scrollItem(page, "nearest");
+      const [reason, view, answers] = await page.evaluate(() =>
+        [
+          [...document.querySelectorAll("output")].find((el) =>
+            el.textContent.includes("reconnecting"),
+          )!,
+          document.querySelector("[data-captain-body]")!,
+          document.querySelector("[data-captain-answers]")!,
+        ].map((el) => {
+          const { top, bottom } = el.getBoundingClientRect();
+          return { top, bottom, prose: el.closest("[data-captain-prose]") !== null };
+        }),
+      );
+      // Two lines on a phone.
+      expect(reason!.prose).toBe(true);
+      expect(reason!.top, `${size}`).toBeGreaterThanOrEqual(view!.top);
+      expect(reason!.bottom, `${size}`).toBeLessThanOrEqual(answers!.top);
+    });
+}, 30_000);
 
 test.each([390, 1280])(
   "maintenance decision headings and controls stay on one line at %ipx",
@@ -3191,7 +3464,7 @@ test.each([
         const inner = answers.width - 28;
         const [approve, changes, hold, later, read] = await Promise.all(
           ["Approve", "Request changes", "Hold", "Remind me later", "Read plan"].map(
-            async (name) => (await page.getByRole("button", { name }).boundingBox())!,
+            async (name) => (await page.getByRole("button", { name, exact: true }).boundingBox())!,
           ),
         );
         // Approve leads on a line of its own, and so does Read plan, last.
@@ -3245,7 +3518,6 @@ test("the list fades at the edge that has more past it, and only there", async (
   const observer = A.mockResizeObserver();
   try {
     const slot = renderBanner({ asks: [playtest] });
-    await openList()(slot);
     await shows(playtest.text);
     const list = document.querySelector<HTMLElement>("[data-captain-body]")!;
     let height = 496;
@@ -3281,3 +3553,91 @@ test("the list fades at the edge that has more past it, and only there", async (
 test("the banner's styles hold no rule that shrinks every child", () => {
   expect(css).not.toMatch(/>\s*\*\s*\{\s*flex-shrink:\s*0/u);
 });
+
+/**
+ * A section loads in a placeholder of the height it last had, so nothing under it moves on the next
+ * visit. Measured on a phone and beside the thread, with short, long and empty sections.
+ */
+test("on the next visit every Overview section loads at the height it had", async () => {
+  const drive = (count: number) => () => ({
+    total: count,
+    truncated: false,
+    files: F.FILES.slice(0, count),
+    folder: null,
+  });
+  const tasks = (rows: CaptainTaskItem[]) => () => ({
+    ...A.EMPTY_TASKS,
+    tasks: rows,
+    total: rows.length,
+  });
+  const presets = () => ({ presets: [] });
+  const cases: Record<string, [Queue, Overrides]> = {
+    long: [{ asks: [decision, ship, F.plan] }, {}],
+    short: [
+      { asks: [decision], routines: ROUTINES.slice(0, 1) },
+      { drive: drive(1), tasks: tasks(F.TASKS.slice(0, 1)) },
+    ],
+    empty: [{ routines: [] }, { drive: drive(0), tasks: tasks([]), routinePresets: presets }],
+  };
+  const reads = ["asks", "notes", "crew", "tasks", "routines", "routinePresets", "drive"];
+  const held = Object.fromEntries(reads.map((read) => [read, () => new Promise<never>(() => {})]));
+  type Section = { name: string; id: string; body: number };
+  /** Each case's Overview, of a Captain of its own: loaded, or loading after a visit that `had` these. */
+  const draw = async (had?: Section[]) => {
+    const pages: string[] = [];
+    for (const [name, [queue, rpc]] of Object.entries(cases)) {
+      const heights = had?.filter((s) => s.name === name).map(({ id, body }) => [id, body]);
+      if (heights)
+        localStorage.setItem(
+          `captain:overview-heights:thr_${name}`,
+          JSON.stringify(Object.fromEntries(heights)),
+        );
+      const props = { threadId: `thr_${name}`, environment: null };
+      const slot = renderIn(tab, props, F.rpcFor(queue, had ? held : rpc));
+      const html = await capture(slot, () =>
+        waitFor(() =>
+          expect(slot.container.querySelectorAll("[data-section] [aria-busy=true]").length).toBe(
+            had ? 4 : 0,
+          ),
+        ),
+      );
+      pages.push(`<div data-case="${name}">${html}</div>`);
+    }
+    return pages.join("");
+  };
+  /** How tall what is under each section's heading is. */
+  const measure = async (html: string, touch: boolean, width: number): Promise<Section[]> => {
+    const style = (await compileCss(html)) + CONTROLS_CSS + (touch ? TOUCH_TYPE : "");
+    const viewport = { width: touch ? PHONE_WIDTH : 1200, height: 1600 };
+    const page = pageHtml(style, html, width);
+    return withRenderedPage({ viewport, touch, html: page }, (at) =>
+      at.locator("[data-section]").evaluateAll((all) =>
+        all.map((el) => ({
+          name: el.closest<HTMLElement>("[data-case]")!.dataset["case"]!,
+          id: (el as HTMLElement).dataset["section"]!,
+          body: Math.round(
+            el.querySelector(".flow-root, [aria-busy=true]")!.getBoundingClientRect().height,
+          ),
+        })),
+      ),
+    );
+  };
+  const loaded = await draw();
+  // A phone, a wide panel, and one so narrow that the Drive has one column.
+  for (const [touch, width] of [
+    [true, PHONE_WIDTH],
+    [false, 775],
+    [false, 240],
+  ] as const) {
+    const had = await measure(loaded, touch, width);
+    expect(had).toHaveLength(12);
+    const has = await measure(await draw(had), touch, width);
+    const moved = had.flatMap(({ name, id, body }, i) =>
+      // A longer section is cut to 640px.
+      Math.abs(has[i]!.body - Math.min(body, 640)) > 1
+        ? [`${name} ${id}: ${body} -> ${has[i]!.body}`]
+        : [],
+    );
+    expect(moved, `${width}px`).toEqual([]);
+  }
+}, 60_000);

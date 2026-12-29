@@ -115,8 +115,11 @@ function useGalleryListing(scope: string): { listing: Listing; version: number; 
       live = false;
     };
   }, [rpc, scope, generation]);
-  // The examples keep their sources until the new ones land, then remount with them.
-  const reload = useCallback(() => setGeneration((value) => value + 1), []);
+  // The examples keep their sources until the new ones land, then remount with them. A failure is loading again.
+  const reload = useCallback(() => {
+    setListing((previous) => (previous.status === "failed" ? { status: "loading" } : previous));
+    setGeneration((value) => value + 1);
+  }, []);
   return { listing, version, reload };
 }
 
@@ -259,6 +262,9 @@ function usePrepaintMount(body: RefObject<HTMLElement | null>, scroller: RefObje
 
 const NO_FILES: ReadonlySet<string> = new Set();
 
+/** In place of an example the server may still list, at the height one of unknown size gets. */
+const UNLISTED = <Skeleton role="status" aria-label="Loading the example" className="h-40 rounded-lg motion-reduce:animate-none" />;
+
 /** The examples `route` shows, laid out at their measured sizes whether or not their sources have arrived. */
 function GalleryBody({
   route,
@@ -296,13 +302,13 @@ function GalleryBody({
   const section = (name: ComponentName, titled: boolean) => (
     <section key={name} data-gallery-component={name} className="flex flex-col gap-1">
       {titled ? <h3 className="m-0 text-lg font-semibold text-foreground">{name}</h3> : null}
-      {examples.get(name) === undefined ? <Notice>No example yet.</Notice> : null}
+      {examples.get(name) === undefined ? (listed ? <Notice>No example yet.</Notice> : UNLISTED) : null}
       <div className="flex flex-col gap-5">{(examples.get(name) ?? []).map((file) => example(file, () => open(file)))}</div>
     </section>
   );
   if (route.file !== undefined) return example(route.file, null);
   if (route.component !== null) return section(route.component, false);
-  if (route.selected !== null) return <Notice>No component or example named {route.selected}.</Notice>;
+  if (route.selected !== null) return listed ? <Notice>No component or example named {route.selected}.</Notice> : UNLISTED;
   return GALLERY_GROUPS.map((group) => (
     <section key={group} id={groupAnchor(group)} className="flex flex-col gap-8">
       <h2 className="m-0 border-b border-border pb-2 text-sm font-semibold text-foreground">{group}</h2>

@@ -30,13 +30,14 @@ import { Json } from "./components/Json";
 import { MapView } from "./components/Map";
 import { Gauge, SegmentedBar } from "./components/meters";
 import { Video } from "./components/Video";
-import { Image } from "./components/media";
+import { Image, useHeightHold } from "./components/media";
 import { Plugins } from "./components/plugins";
 import { Entity, Hotspots, Sources } from "./components/references";
 import { SourceLine } from "./components/source";
 import { Table } from "./components/Table";
 import { Tests } from "./components/Tests";
 import { PullRequest } from "./components/pullRequest";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { Threads } from "./components/threads";
 import { Board, Roadmap, Status } from "./components/tracking";
 import { Waterfall } from "./components/Waterfall";
@@ -45,6 +46,18 @@ import { Flashcards, Quiz, Timer } from "./components/widgets";
 import { HalfWrittenContext, InTableContext, isHalfWritten, NodeKeyContext, OpenCallsContext } from "./runtime";
 
 const VideoReview = lazy(async () => ({ default: (await import("./components/VideoReview")).VideoReview }));
+
+/** A review's shape while its code loads: its title, recording and controls. */
+function VideoReviewPlaceholder() {
+  useHeightHold(true);
+  return (
+    <div role="status" aria-label="Loading the video review" className="flex min-w-0 flex-col gap-2">
+      <Skeleton className="h-7 w-48 max-w-full motion-reduce:animate-none max-md:h-11 pointer-coarse:h-11" />
+      <Skeleton className="aspect-video max-h-[32rem] w-full rounded-lg motion-reduce:animate-none" />
+      <Skeleton className="h-8 w-full motion-reduce:animate-none max-md:h-11 pointer-coarse:h-11" />
+    </div>
+  );
+}
 
 /** One renderer per catalog component; a catalog entry without one fails to typecheck. */
 const RENDERERS: { readonly [N in ComponentName]: ComponentType<{ props: PropsOf<N> }> } = {
@@ -64,7 +77,7 @@ const RENDERERS: { readonly [N in ComponentName]: ComponentType<{ props: PropsOf
   Image,
   Video,
   VideoReview: ({ props }) => (
-    <Suspense fallback={<LoadingPlaceholder path="video review" component="VideoReview" />}>
+    <Suspense fallback={<VideoReviewPlaceholder />}>
       <VideoReview props={props} />
     </Suspense>
   ),

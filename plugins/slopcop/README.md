@@ -158,6 +158,25 @@ comments. A run that claims success but posted nothing
 is reported as `no_comment`, not as a success. If the header is present but the marker
 is missing, the comment is still attributed — and flagged as prompt drift.
 
+### The full review
+
+Write `{{fullReview}}` in a rule's instructions to run SlopCop's full review: a premise
+pass, eleven lens subagents, and an architecture assessment in one thread. SlopCop
+replaces it at dispatch, so each rule holds only its repository's context and a change to
+the shared prompt reaches every rule.
+
+```sh
+bb slopcop rules edit <rule> --prompt "{{fullReview}}
+
+## Repository context
+
+- Compare .riv changes against sibling artboards."
+```
+
+SlopCop writes as an automated reviewer and leaves sign-off, product and scope decisions
+to maintainers. It runs a PR's code only when the author has write access. Checks that
+write into the checkout, such as a Unity Editor, run in a throwaway bb worktree.
+
 ### Shadow mode makes a prompt change safe to test
 
 A rule's prompt is the whole product, and prompts drift. Shadow mode runs the real

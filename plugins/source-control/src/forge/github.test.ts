@@ -4,6 +4,7 @@ import { runResult } from "./exec-gh.ts";
 import {
   accountExec,
   GhError,
+  readAccounts,
   graphql,
   graphqlError,
   readPullRequest,
@@ -13,6 +14,44 @@ import { mergeAt, readMergePolicy } from "./merge.ts";
 import { readLanded, readWatch } from "./watch.ts";
 
 const repo = { owner: "acme", name: "api" };
+
+test.each([
+  "You are not logged into any GitHub hosts. To log in, run: gh auth login",
+  "You are not logged into any accounts on github.com",
+  'Hostname "github.com" not found among authenticated GitHub hosts',
+  "github.com\n  X Failed to log in to github.com account mira (keyring)",
+])("nobody is signed in when gh says so: %s", async (stderr) => {
+  expect(await readAccounts(async () => ({ code: 1, stdout: "", stderr }))).toEqual([]);
+});
+
+test("an older gh's refused token is a failed read that says how to sign in", async () => {
+  const stderr = `github.com
+  X github.com: authentication failed
+  - The github.com token in ~/.config/gh/hosts.yml is no longer valid.
+  - To re-authenticate, run: gh auth login -h github.com`;
+  await expect(readAccounts(async () => ({ code: 1, stdout: "", stderr }))).rejects.toThrow(
+    "GitHub CLI is not signed in. Run `gh auth login`.",
+  );
+});
+
+const TIMED_OUT = "github.com\n  X Timeout trying to log in to github.com account mira (keyring)";
+const spawnFailed = Object.assign(new Error("spawn gh EACCES"), { code: "EACCES" });
+test.each([
+  ["gh could not start", runResult(spawnFailed as unknown as ExecFileException, "", "")],
+  ["it said nothing", { code: 0, stdout: "", stderr: "" }],
+  ["it broke", { code: 1, stdout: "", stderr: "failed to read configuration" }],
+  ["it could not reach an account", { code: 1, stdout: "", stderr: TIMED_OUT }],
+  [
+    "it could not reach one of two",
+    {
+      code: 1,
+      stdout: "",
+      stderr: `${TIMED_OUT}\n  X Failed to log in to github.com account work (keyring)`,
+    },
+  ],
+])("no login is a failed read, not signed out, when %s", async (_what, result) => {
+  await expect(readAccounts(async () => result)).rejects.toBeInstanceOf(GhError);
+});
 const node = (number: number, state: "OPEN" | "MERGED", headRefName = "feature") => ({
   number,
   url: `https://github.com/acme/api/pull/${number}`,

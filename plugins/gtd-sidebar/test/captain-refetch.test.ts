@@ -8,8 +8,8 @@ const { act, cleanup, waitFor } = await import("@testing-library/react");
 const { installTestPluginRuntime, renderSlot } = await import("@get-bb/plugin-sdk/testing/app");
 installTestPluginRuntime();
 const { createElement, useLayoutEffect } = await import("react");
-const { disposeCaptainAvailability, HIDDEN_CAPTAINS_CACHE_KEY, useCaptainRoster } =
-  await import("../hooks/use-captain.ts");
+const HIDDEN_CAPTAINS_CACHE_KEY = "gtd-sidebar:hidden-captains";
+const { disposeCaptainAvailability, useCaptainRoster } = await import("../hooks/use-captain.ts");
 
 beforeEach(() => {
   localStorage.clear();
@@ -205,7 +205,7 @@ describe("useCaptainRoster hidden Captains", () => {
   it("draws the cached Shelved placement before Captain answers, and Captain's answer replaces it", async () => {
     localStorage.setItem(
       HIDDEN_CAPTAINS_CACHE_KEY,
-      JSON.stringify({ ids: ["thr_a", 7, "junk"], counts: { thr_a: 0, junk: 0, thr_b: -1 } }),
+      JSON.stringify({ ids: ["thr_a"], counts: { thr_a: 0 } }),
     );
     const online = mountRoster({
       threads: [thread("thr_a", { originPluginId: "captain" })],
@@ -219,15 +219,13 @@ describe("useCaptainRoster hidden Captains", () => {
     assert.deepEqual(stored(), { ids: [], counts: {} });
   });
 
-  it("reads the first build's plain-array copy as ids with no counts", () => {
-    localStorage.setItem(HIDDEN_CAPTAINS_CACHE_KEY, JSON.stringify(["thr_a"]));
+  it("ignores a copy it can't read", () => {
+    localStorage.setItem(HIDDEN_CAPTAINS_CACHE_KEY, JSON.stringify({ ids: [7], counts: {} }));
     const view = mountRoster({
       threads: [thread("thr_a", { originPluginId: "captain" })],
       captainRunning: false,
       captainIds: [],
     });
-    assert.equal(attr(view, "data-hidden"), "thr_a");
-    // No confirmed count yet, so it stays in the main list.
-    assert.equal(attr(view, "data-shelved"), "");
+    assert.equal(attr(view, "data-hidden"), "");
   });
 });

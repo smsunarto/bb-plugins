@@ -62,9 +62,9 @@ export const gtdSidebarRpcContract = defineRpcContract({
     tags: () => [GTD_TAGS.lifecycle],
   },
   /** Family folds, kept in the `expandedThreads` preference: families start folded. */
-  listCollapsedThreads: {
-    experimental_description: "List which of the given thread families are folded.",
-    input: z.object({ familyIds: z.array(nonEmptyId).default([]) }),
+  listExpandedThreads: {
+    experimental_description: "Thread families left open.",
+    input: z.object({}),
     output: z.object({ threadIds: z.array(z.string()) }),
     tags: () => [GTD_TAGS.collapsed],
   },

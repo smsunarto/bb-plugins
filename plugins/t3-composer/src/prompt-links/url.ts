@@ -17,6 +17,8 @@ export interface PromptLinkEncodeInput {
 
 export interface ParsedPromptLink extends SanitizedPromptLink {
   targetThreadId: string | null;
+  /** Whether the link opens BB's new-thread page. */
+  opensCompose: boolean;
 }
 
 const QUERY_KEYS = [
@@ -127,6 +129,7 @@ export function parsePromptLinkUrl(href: string): ParsedPromptLink | null {
   return {
     ...sanitized,
     targetThreadId: threadIdFromPathname(url.pathname),
+    opensCompose: url.pathname === "/",
   };
 }
 

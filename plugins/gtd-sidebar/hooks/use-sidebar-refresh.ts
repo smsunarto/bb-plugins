@@ -6,7 +6,7 @@ import { useCommittedEvent } from "./use-committed-event";
 /**
  * Refreshes the sidebar's own data on every native shell `resume` event while
  * mounted:
- * - gtd-sidebar's own RPC queries (`listLifecycle`, `listCollapsedThreads`)
+ * - gtd-sidebar's own RPC queries (`listLifecycle`, `listExpandedThreads`)
  *   refresh once through the SDK.
  * - `refetchCaptain()` refreshes Captain's separate plugin scope.
  * - `refreshWorkers()` refreshes hidden Review/Arena worker counts.

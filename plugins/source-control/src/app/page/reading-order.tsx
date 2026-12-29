@@ -55,7 +55,7 @@ export function findingsByGroup(
 
 const DOT = ["bg-destructive", "bg-warning"] as const;
 
-const Step = memo(function Step({
+function Step({
   group,
   index,
   done,
@@ -122,7 +122,7 @@ const Step = memo(function Step({
       </Item>
     </li>
   );
-});
+}
 
 /** Up and Down move along the steps; Tab does too, as the steps are plain buttons. */
 function onArrow(event: KeyboardEvent<HTMLElement>) {

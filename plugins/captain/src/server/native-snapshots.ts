@@ -3,6 +3,7 @@ import { CHANGED, pause, unwrap, type Bindings, type Scope } from "./native-bind
 import { contract, type Result } from "./tasks-v2-contract.ts";
 import type { TasksClientV2 } from "./tasks-v2.ts";
 import { ALL_STATUSES } from "./tasks-client.ts";
+import { WARM_UP_PROBE_MS, warmUps, type WarmUps } from "./warm-up.ts";
 
 type Page = Extract<Result<"listTasks">, { ok: true }>;
 type View = Pick<Page, "items" | "snapshot" | "truncated">;
@@ -14,7 +15,7 @@ const READ_TRIES = 3;
 type CrewPage = Extract<Result<"crewSnapshot">, { ok: true }>;
 export type LinkBatch = { items: CrewPage["items"]; complete: boolean };
 
-const key = (scope: Scope) =>
+export const teamOf = (scope: Scope) =>
   JSON.stringify([scope.repo.linearOrganizationId, scope.repo.linearTeamId]);
 export const problem = (error: unknown) => (error as { cause?: { code?: string } })?.cause?.code;
 const bindingFaults = new Set([
@@ -73,7 +74,11 @@ async function loadPages(page: (cursor?: string) => Promise<Page>): Promise<View
   return { snapshot, items: items.slice(0, TASKS_READ_MAX), truncated };
 }
 
-export function nativeSnapshots(client: TasksClientV2, bindings: Bindings) {
+export function nativeSnapshots(
+  client: TasksClientV2,
+  bindings: Bindings,
+  warm: WarmUps = warmUps(),
+) {
   // Retain only the last token between checks. A gap or restart forces
   // validation again before reusing the workflow, even with no viewers.
   const resumes = new Map<string, View["snapshot"]>();
@@ -81,18 +86,17 @@ export function nativeSnapshots(client: TasksClientV2, bindings: Bindings) {
 
   async function readPage(scope: Scope, cursor?: string, signal?: AbortSignal, taskIds?: string[]) {
     const filter = taskIds ? { kind: "ids", taskIds, statuses } : { kind: "team", statuses };
-    const result = unwrap(
-      await client.listTasks(
-        contract.listTasks.input.parse({
-          organizationId: scope.repo.linearOrganizationId,
-          teamId: scope.repo.linearTeamId,
-          filter,
-          limit: 500,
-          cursor,
-        }),
-        signal,
-      ),
+    const answer = await client.listTasks(
+      contract.listTasks.input.parse({
+        organizationId: scope.repo.linearOrganizationId,
+        teamId: scope.repo.linearTeamId,
+        filter,
+        limit: 500,
+        cursor,
+      }),
+      signal,
     );
+    const result = unwrap(taskIds ? answer : warm.note(teamOf(scope), answer));
     signal?.throwIfAborted();
     return result;
   }
@@ -101,7 +105,8 @@ export function nativeSnapshots(client: TasksClientV2, bindings: Bindings) {
     try {
       return await loadPages(page);
     } catch (error) {
-      if (problem(error) !== "stale_cursor") throw error;
+      // Kept as the entry's failure, a change between two pages would show for 30 s before any task.
+      if (!["stale_cursor", CHANGED.code].includes(problem(error) ?? "")) throw error;
       return loadPages(page);
     }
   }
@@ -143,7 +148,7 @@ export function nativeSnapshots(client: TasksClientV2, bindings: Bindings) {
     const changed = () => {
       if (!signal.aborted) for (const viewer of viewers) viewer.notify();
     };
-    const invalidate = (dropBinding: boolean) => {
+    const invalidate = (dropBinding: boolean, tell = true) => {
       epoch++;
       pending = undefined;
       clearDetails();
@@ -152,8 +157,9 @@ export function nativeSnapshots(client: TasksClientV2, bindings: Bindings) {
       if (view && view.snapshot.freshness !== "stale") {
         view = { ...view, snapshot: { ...view.snapshot, freshness: "stale" } };
       }
-      changed();
+      if (tell) changed();
     };
+    const stillLoading = () => warm.loading(teamOf(scope), lastError);
     const failed = (error: unknown) => {
       if (signal.aborted) return;
       const denied = grantDenied(error);
@@ -162,7 +168,10 @@ export function nativeSnapshots(client: TasksClientV2, bindings: Bindings) {
         view = undefined;
         denial = { code: problem(error)! };
       }
-      invalidate(shouldInvalidateBinding(error));
+      // Viewers read their crew by id when told, which asks Linear. While the team still loads
+      // they have nothing new to read: only the end of the wait, or fresh rows going stale, is news.
+      const news = !stillLoading() || view?.snapshot.freshness === "current";
+      invalidate(shouldInvalidateBinding(error), news);
     };
     function cached<T>(
       cache: Map<string, Promise<T>>,
@@ -202,7 +211,7 @@ export function nativeSnapshots(client: TasksClientV2, bindings: Bindings) {
       return result;
     };
     async function checkResume() {
-      const id = key(scope);
+      const id = teamOf(scope);
       const prior = resumes.get(id);
       if (!prior) return;
       const change = await watchChange(prior.revision, 0);
@@ -241,8 +250,9 @@ export function nativeSnapshots(client: TasksClientV2, bindings: Bindings) {
       return refresh();
     };
     async function poll(waitMs: number) {
-      // A cold fill has no revision to probe. Polling from null would force a reset.
-      if (!view && !denial) {
+      // A cold fill has no revision to probe. Polling from null would force a reset. Nor has a team
+      // Tasks loads again: each reset would send every viewer to read its crew, from Linear.
+      if ((!view && !denial) || stillLoading()) {
         await refresh();
         changed();
         return;
@@ -282,7 +292,7 @@ export function nativeSnapshots(client: TasksClientV2, bindings: Bindings) {
         fallback = true;
       }
       while (!signal.aborted) {
-        if (fallback) await sleep(30000, signal);
+        if (fallback) await sleep(stillLoading() ? WARM_UP_PROBE_MS : 30000, signal);
         if (signal.aborted) return;
         const start = Date.now();
         const before = epoch;
@@ -334,7 +344,7 @@ export function nativeSnapshots(client: TasksClientV2, bindings: Bindings) {
   ): Promise<T> {
     for (let left = READ_TRIES - 1; ; left--) {
       try {
-        return await read(entries.get(key(scope)));
+        return await read(entries.get(teamOf(scope)));
       } catch (error) {
         if (problem(error) !== CHANGED.code || left === 0) throw error;
       }
@@ -345,7 +355,7 @@ export function nativeSnapshots(client: TasksClientV2, bindings: Bindings) {
     reread,
     watch(scope: Scope, signal: AbortSignal, notify: () => void) {
       if (signal.aborted) return;
-      const id = key(scope);
+      const id = teamOf(scope);
       const entry = entries.get(id) ?? create(scope);
       const callback = { scope, notify };
       entry.viewers.add(callback);
@@ -369,7 +379,7 @@ export function nativeSnapshots(client: TasksClientV2, bindings: Bindings) {
         void entry.run();
       }
     },
-    active: (scope: Scope) => entries.get(key(scope)),
+    active: (scope: Scope) => entries.get(teamOf(scope)),
     read: (scope: Scope) =>
       reread(scope, async (existing) => {
         if (existing) return existing.read();

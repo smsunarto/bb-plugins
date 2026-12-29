@@ -88,9 +88,14 @@ function matchTier(item: Command, query: string, nameMatches: ReadonlySet<Comman
   return 5;
 }
 
-export function antigravityCommands(groups: readonly Group[], text: string): readonly Group[] {
+/** `answered` tells whether `groups` is what the machine answered, or all there is after a failure. */
+export function antigravityCommands(
+  groups: readonly Group[],
+  text: string,
+  answered: boolean,
+): readonly Group[] {
   const commands = groups.find((group) => group.key === "agent-command");
-  const catalog = withSessionFallback(groups, commands);
+  const catalog = answered ? withSessionFallback(groups, commands) : groups;
   const query = text.trim().toLowerCase();
   if (!query) {
     const first = catalog.find((group) => group.key === "agent-command");

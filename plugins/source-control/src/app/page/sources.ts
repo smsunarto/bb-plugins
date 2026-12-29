@@ -10,8 +10,16 @@ import {
   experimental_useRpcMutation as useRpcMutation,
   experimental_useRpcQuery as useRpcQuery,
 } from "@get-bb/plugin-sdk/app";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import type { Problem } from "../../core/change.ts";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import { describeProblem, type Problem } from "../../core/change.ts";
 import type { ChangeKey } from "../../core/ids.ts";
 import {
   filterOf,
@@ -124,7 +132,8 @@ export type SourceStatus =
 
 export type SourceState = {
   id: string;
-  kind: "host" | "account";
+  /** `accounts`: a place whose read of who is signed in failed, so its accounts are unknown. */
+  kind: "host" | "account" | "accounts";
   name: string;
   status: SourceStatus;
   /** The source's own problem: an account's read, or a host bb reports disconnected. */
@@ -165,16 +174,23 @@ function useSameArray<T>(next: readonly T[]): readonly T[] {
 export type ChangeSources = {
   sources: PageSources | undefined;
   sourcesError: string | null;
+  sourcesFetching: boolean;
+  /** Something has not answered for the first time, so rows may be missing. */
+  pending: boolean;
   retrySources(): void;
   states: readonly SourceState[];
   /** Hosts the reader stopped, still known to the placement table. */
   stopped: readonly { hostId: string; name: string }[];
   rowSets: readonly (readonly ChangeRow[])[];
   /** Hosts and accounts whose Retry is still reading. */
-  retrying: ReadonlySet<string>;
-  refetchHost(hostId: string): void;
-  refetchAccount(login: string): void;
+  retrying: Pick<ReadonlySet<string>, "has">;
+  /** The source's Retry: the server reads it again, then its rows are read. */
+  refetch(state: SourceState): Promise<void>;
 };
+
+/** What the reader is told of an `accounts` source, and why. */
+export const accountsTrouble = ({ name, problem }: SourceState) =>
+  `Couldn’t read ${name}.${problem ? ` ${describeProblem(problem)}` : ""}`;
 
 const NO_STATES: readonly SourceState[] = [];
 const NO_ROW_SETS: readonly (readonly ChangeRow[])[] = [];
@@ -238,6 +254,49 @@ function useFirstRows(asked: boolean, waiting: boolean): boolean {
   return asked && waiting && !drawn;
 }
 
+/**
+ * Keeps the accounts last listed while a server that just restarted asks
+ * again who is signed in, and while a place cannot say: rows on screen stay.
+ */
+class SettledSources {
+  /** Undefined until an answer said who is signed in, nobody included. */
+  private accounts: PageSources["accounts"] | undefined;
+
+  current(next: PageSources | undefined): PageSources | undefined {
+    if (!next) return next;
+    const whole = !next.accountsPending && next.accountFailures.length === 0;
+    const kept = whole ? undefined : this.accounts;
+    const listed = new Set(kept?.map(({ login }) => login));
+    const accounts = [...(kept ?? []), ...next.accounts.filter(({ login }) => !listed.has(login))];
+    const accountsPending = next.accountsPending && kept === undefined;
+    // A failed read that lists nobody says nothing: the next one is still a first answer.
+    if (whole || (!next.accountsPending && accounts.length > 0)) this.accounts = accounts;
+    return { ...next, accounts, accountsPending };
+  }
+}
+
+function useSettledSources(data: PageSources | undefined): PageSources | undefined {
+  const [settled] = useState(() => new SettledSources());
+  return useMemo(() => settled.current(data), [settled, data]);
+}
+
+/** Whether something has not answered for the first time; what failed has. */
+const anyPending = (
+  sources: PageSources | undefined,
+  failed: boolean,
+  states: readonly SourceState[],
+) =>
+  (sources ? sources.accountsPending : !failed) ||
+  states.some((state) => state.status === "pending");
+
+/** Each source being retried, with the read to wait for once its Retry call ended. */
+type Retrying = ReadonlyMap<string, SourceState["kind"] | null>;
+const NOT_RETRYING: Retrying = new Map();
+const stillRetrying = (
+  retrying: Retrying,
+  reads: Record<SourceState["kind"], { isFetching: boolean }>,
+): Retrying => new Map([...retrying].filter(([, read]) => read === null || reads[read].isFetching));
+
 export function useChangeSources(): ChangeSources {
   // Held open for the server, which reads more often while a list is on screen.
   useRpcQuery({ contract: sourceControlContract, method: "reviewPageOpen", input: {} });
@@ -245,8 +304,10 @@ export function useChangeSources(): ChangeSources {
   const page = useRpcQuery({ contract: sourceControlContract, method: "pageSources", input: {} });
   const choice = useAccountChoice();
   const stopped = useStoppedHosts();
-  const accounts = page.data?.accounts;
-  const hosts = page.data?.hosts;
+  const sources = useSettledSources(page.data);
+  const accounts = sources?.accounts;
+  const hosts = sources?.hosts;
+  const failures = sources?.accountFailures;
   const logins = useMemo(() => {
     const all = (accounts ?? []).map((account) => account.login);
     // A chosen account that is gone falls back to all of them.
@@ -282,6 +343,17 @@ export function useChangeSources(): ChangeSources {
     const accountFailure = readFailure(inbox.error);
     const hostFailure = readFailure(local.error);
     return [
+      ...(failures ?? [])
+        .filter((each) => each.hostId === null || !stopped.has(each.hostId))
+        .map((each) => ({
+          id: `accounts:${each.hostId ?? ""}`,
+          kind: "accounts" as const,
+          name: `GitHub accounts on ${each.name}`,
+          status: "failed" as const,
+          problem: each.problem,
+          checkouts: NO_CHECKOUTS,
+          at: null,
+        })),
       ...logins.map((login) => {
         const source = inbox.data?.[login];
         const problem = source?.problem ?? accountFailure;
@@ -309,49 +381,58 @@ export function useChangeSources(): ChangeSources {
         };
       }),
     ];
-  }, [logins, hostIds, hosts, inbox.data, local.data, inbox.error, local.error]);
+  }, [failures, stopped, logins, hostIds, hosts, inbox.data, local.data, inbox.error, local.error]);
   const stoppedList = useMemo(
     () => (hosts ?? []).filter((host) => stopped.has(host.hostId)),
     [hosts, stopped],
   );
   const retryHost = useRpcMutation({ contract: sourceControlContract, method: "retryHost" });
   const retryAccount = useRpcMutation({ contract: sourceControlContract, method: "retryAccount" });
-  const current = { local, inbox, retryHost, retryAccount };
-  const latest = useRef(current);
+  const retrySignIns = useRpcMutation({ contract: sourceControlContract, method: "retrySignIns" });
+  const latest = useRef({ states, page, local, inbox, retryHost, retryAccount, retrySignIns });
   useLayoutEffect(() => {
-    latest.current = current;
+    latest.current = { states, page, local, inbox, retryHost, retryAccount, retrySignIns };
   });
-  // What a Retry is reading, from this hook's calls still waiting on the server.
-  const retrying = useMemo<ReadonlySet<string>>(() => {
-    const ids = [
-      ...retryHost.pendingInputs.map((input) => input.hostId),
-      ...retryAccount.pendingInputs.map((input) => input.login),
-    ];
-    return ids.length === 0 ? NO_HOSTS : new Set(ids);
-  }, [retryHost.pendingInputs, retryAccount.pendingInputs]);
-  const refetch = useMemo(() => {
-    // Retry has the server read the source again, then reads its rows; a failed call to bb itself only the rows.
-    const again = async (query: "local" | "inbox", id: string, retry: () => Promise<unknown>) => {
-      if (!latest.current[query].error) await retry().catch(() => undefined);
-      void latest.current[query].refetchKeys([id]);
-    };
-    return {
-      refetchHost: (hostId: string) =>
-        void again("local", hostId, () => latest.current.retryHost.mutate({ hostId })),
-      refetchAccount: (login: string) =>
-        void again("inbox", login, () => latest.current.retryAccount.mutate({ login })),
-    };
+  const [retrying, setRetrying] = useState(NOT_RETRYING);
+  const left = stillRetrying(retrying, { accounts: page, account: inbox, host: local });
+  if (left.size < retrying.size) setRetrying(left);
+  // Retry has the server read the source again, then reads what it found. It is trying until both
+  // ended, also when the server's notice of new rows started that read before the call returned.
+  // After a failed call to bb itself, it makes only that call again.
+  const refetch = useCallback(async ({ kind, id }: SourceState) => {
+    const now = () => latest.current;
+    // One ask covers every place whose accounts are unknown.
+    const ids =
+      kind === "accounts"
+        ? now().states.flatMap((state) => (state.kind === kind ? [state.id] : []))
+        : [id];
+    const mark = (read: typeof kind | null) =>
+      setRetrying((before) => new Map([...before, ...ids.map((each) => [each, read] as const)]));
+    mark(null);
+    try {
+      if (kind === "accounts") await now().retrySignIns.mutate({});
+      else if (kind === "account" && !now().inbox.error)
+        await now().retryAccount.mutate({ login: id });
+      else if (kind === "host" && !now().local.error) await now().retryHost.mutate({ hostId: id });
+    } catch {
+      // The read below shows what is known now.
+    }
+    if (kind === "accounts") await now().page.refetch();
+    else await now()[kind === "host" ? "local" : "inbox"].refetchKeys([id]);
+    mark(kind);
   }, []);
   return {
     // Unknown until its rows can be drawn with it.
-    sources: arriving ? undefined : page.data,
+    sources: arriving ? undefined : sources,
     sourcesError: page.error?.message ?? null,
+    sourcesFetching: page.isFetching,
+    pending: anyPending(sources, page.error !== null, states),
     retrySources: () => void page.refetch(),
     states: arriving ? NO_STATES : states,
     stopped: stoppedList,
     rowSets: arriving ? NO_ROW_SETS : rowSets,
     retrying,
-    ...refetch,
+    refetch,
   };
 }
 

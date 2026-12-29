@@ -2,16 +2,15 @@
  * The Overview tab (boards A and E): bb's summary, the pull request's
  * description, then the Change's files in the guide's reading order, with the
  * order floating in the margin, each group's intro, a note per file and the
- * viewed boxes. It draws the derived order at once and lays the
- * guide over it when the read lands, through the Files tab's own column and
- * cards: one virtualized diff renderer for both tabs.
+ * viewed boxes. The files wait for the stored guide to be read, never for a
+ * run: until one is written they stand in the derived order. It uses the Files
+ * tab's own column and cards: one virtualized diff renderer for both tabs.
  *
  * Cards are keyed by path and are siblings of the group intros in one list,
  * so a regroup (the guide landing, a new head) moves them without
  * remounting: open and collapsed state, an open composer's text and focus
  * stay, and the file being read keeps its place in the column.
  */
-import { experimental_useRpcQuery as useRpcQuery } from "@get-bb/plugin-sdk/app";
 import {
   Component,
   memo,
@@ -43,10 +42,9 @@ import {
 } from "../../core/guide.ts";
 import type { ChangeKey } from "../../core/ids.ts";
 import type { ChangeFile, ReviewRevision } from "../../core/review.ts";
-import { sourceControlContract } from "../../contract/rpc.ts";
-import { FileRowsSkeleton, PatchesProblem } from "../file-cards.tsx";
 import { Button } from "@bb-plugins/ui/button";
 import { Card, CardContent, CardHeader } from "@bb-plugins/ui/card";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { surface } from "@bb-plugins/ui/surface";
 import { cx } from "../format.ts";
 import { useGuide, useRewriteGuide, type GuideRead, type Rewrite } from "../guide-data.ts";
@@ -71,22 +69,26 @@ import {
   DiffColumn,
   EAGER_CARDS,
   FileCard,
+  FilesState,
   Reading,
   isOpen,
   useAttachReveal,
   useColumn,
   useFileReviews,
+  useFilesRead,
   useOpenState,
   useRevealFile,
   useViewed,
   type Column,
+  type FileReviews,
+  type FilesRead,
   type OpenDefaults,
 } from "./files-view.tsx";
 import { revisionId, usePatchStore } from "./patches.ts";
 import { DescriptionSkeleton } from "./conversation-view.tsx";
+import type { PullRequestRead } from "./pull-request-read.ts";
 import { FEWEST_STEPS, findingsByGroup, ReadingOrder } from "./reading-order.tsx";
 import { ReviewBar } from "./review-bar.tsx";
-import { EmptyState } from "@bb-plugins/ui/empty-state";
 import { FieldError } from "@bb-plugins/ui/field";
 
 // ── The order ──────────────────────────────────────────────────────────
@@ -302,6 +304,8 @@ function readMark(view: GuideView | undefined): string {
   return [view.phase, view.revision, view.threadId, why].join("\u0000");
 }
 
+const isRunning = (phase?: GuideView["phase"]) => phase === "waiting" || phase === "writing";
+
 function GuideStatus({
   read,
   resolved,
@@ -312,13 +316,13 @@ function GuideStatus({
   rewrite: Rewrite;
 }) {
   const phase = read.view?.phase;
-  const running = phase === "waiting" || phase === "writing";
+  const running = isRunning(phase);
   const found = statusOf(read.view, read.error, resolved);
   // The callout a settled guide shows now; a run keeps the last one (adjusted while rendering).
   const [held, setHeld] = useState<Held | null>(null);
   const settled = found?.title ? found : null;
   if (!running && (held?.text !== settled?.text || held?.label !== settled?.label))
-    setHeld(settled ? { text: settled.text, label: settled.label } : null);
+    setHeld(settled);
   // A rewrite stays pending past its answer until the guide's read shows another run,
   // head or failure, or the first read after the answer settles, so the button never
   // flashes back in between and never sticks when the run fails before a read.
@@ -326,7 +330,8 @@ function GuideStatus({
   const [asked, setAsked] = useState<{ id: number; mark: string } | null>(null);
   const asks = useRef(0);
   if (asked !== null && asked.mark !== mark) setAsked(null);
-  if (!found) return null;
+  // With no view, the failed read runs again, under a page already drawn.
+  if (!found) return read.settled && !read.view ? <Skeleton className="h-4 w-64" /> : null;
   const status =
     running && held !== null ? framedRun(found, phase, Boolean(read.view?.guide), held) : found;
   const pending = rewrite.pending || asked !== null;
@@ -579,12 +584,13 @@ const GroupIntro = memo(function GroupIntro({
   first: boolean;
   phone: boolean;
   register: (id: string, element: HTMLElement | null) => void;
-  onMarkViewed: (groupFiles: readonly ChangeFile[], nextViewed: boolean) => void;
+  /** Absent when the marks could not be read. */
+  onMarkViewed: ((groupFiles: readonly ChangeFile[], nextViewed: boolean) => void) | undefined;
 }) {
   const ref = useCallback((element: HTMLElement | null) => register(id, element), [register, id]);
   const { additions, deletions, markable, allViewed } = summarizeGroupFiles(files, viewed);
   const bulkAction =
-    markable > 1 ? (
+    onMarkViewed && markable > 1 ? (
       <BulkViewedButton
         files={files}
         allViewed={allViewed}
@@ -777,6 +783,11 @@ function countViewed(files: readonly ChangeFile[], viewed: ReadonlySet<string>):
   return count;
 }
 
+/** The progress's place, until the files and marks are read. */
+export function ProgressSkeleton({ compact }: { compact: boolean }) {
+  return <Skeleton className={cx("h-3 shrink-0", compact ? "w-10" : "w-37")} />;
+}
+
 export const ViewedProgress = memo(function ViewedProgress({
   changeKey,
   revision,
@@ -786,13 +797,9 @@ export const ViewedProgress = memo(function ViewedProgress({
   revision: ReviewRevision;
   compact?: boolean;
 }) {
-  const query = useRpcQuery({
-    contract: sourceControlContract,
-    method: "changeFiles",
-    input: { key: changeKey, revision },
-  });
-  const files = query.data?.ok ? query.data.files : null;
-  const { view } = useGuide(changeKey);
+  const { view, settled } = useGuide(changeKey);
+  const { answer, loading } = useFilesRead(changeKey, revision, settled);
+  const files = answer?.files;
   const marks = view?.viewed;
   const viewedSet = useMemo(
     () => (files && marks ? viewedAtHead(files, marks) : new Set<string>()),
@@ -807,10 +814,10 @@ export const ViewedProgress = memo(function ViewedProgress({
     () => (files && hasFolded ? groupByCategory(files) : []),
     [files, hasFolded],
   );
+  if (loading) return <ProgressSkeleton compact={compact} />;
   if (!totalCount || !view) return null;
   const viewedTotal = viewedSet.size;
-  const viewedReviewable = hasFolded ? countViewed(reviewable, viewedSet) : viewedTotal;
-  const numerator = hasFolded ? viewedReviewable : viewedTotal;
+  const numerator = hasFolded ? countViewed(reviewable, viewedSet) : viewedTotal;
   const denominator = hasFolded ? reviewableTotal : totalCount;
   const share = (numerator / denominator) * 100;
   const title = hasFolded
@@ -835,7 +842,7 @@ export const ViewedProgress = memo(function ViewedProgress({
           </>
         ) : hasFolded ? (
           <>
-            {viewedReviewable} of {reviewableTotal} reviewable · {viewedTotal}/{totalCount} total
+            {numerator} of {reviewableTotal} reviewable · {viewedTotal}/{totalCount} total
           </>
         ) : (
           <>
@@ -922,35 +929,24 @@ function useGroupPick(
   return { register, onPickGroup };
 }
 
-type FilesAnswer = ReturnType<
-  typeof useRpcQuery<typeof sourceControlContract, "changeFiles">
->["data"];
-
-/** Before there are cards: loading, a failed read, or a change with no files. */
-function FilesState({
-  answer,
-  error,
-  retry,
-}: {
-  answer: FilesAnswer;
-  error: string | null;
-  retry: () => void;
-}) {
-  if (answer === undefined)
-    return error ? (
-      <PatchesProblem text={error} onRetry={retry} />
-    ) : (
-      <FileRowsSkeleton rows={6} label="Loading files…" />
-    );
-  if (!answer.ok) return <PatchesProblem text={describeProblem(answer.problem)} onRetry={retry} />;
-  return (
-    <EmptyState
-      className="my-6"
-      messageClassName="m-0"
-      message="This change has no file changes."
-    />
-  );
-}
+type GuidedCardsProps = {
+  changeKey: ChangeKey;
+  rows: readonly Row[];
+  resolved: ResolvedGuide;
+  openState: Readonly<Record<string, boolean>>;
+  viewed: ReturnType<typeof useViewed>;
+  hasDraft: (filePath: string) => boolean;
+  store: ReturnType<typeof usePatchStore>;
+  path: string | null;
+  line: number | null;
+  toggle: (path: string) => void;
+  reviews: FileReviews;
+  head: string;
+  firstUnread: string | null;
+  phone: boolean;
+  register: (id: string, element: HTMLElement | null) => void;
+  more: boolean;
+};
 
 function GuidedCards({
   changeKey,
@@ -963,32 +959,13 @@ function GuidedCards({
   path,
   line,
   toggle,
-  byPath,
-  actions,
+  reviews,
   head,
   firstUnread,
   phone,
   register,
   more,
-}: {
-  changeKey: ChangeKey;
-  rows: readonly Row[];
-  resolved: ResolvedGuide;
-  openState: Readonly<Record<string, boolean>>;
-  viewed: ReturnType<typeof useViewed>;
-  hasDraft: (filePath: string) => boolean;
-  store: ReturnType<typeof usePatchStore>;
-  path: string | null;
-  line: number | null;
-  toggle: (path: string) => void;
-  byPath: ReturnType<typeof useFileReviews>["byPath"];
-  actions: ReturnType<typeof useFileReviews>["actions"];
-  head: string;
-  firstUnread: string | null;
-  phone: boolean;
-  register: (id: string, element: HTMLElement | null) => void;
-  more: boolean;
-}) {
+}: GuidedCardsProps) {
   return (
     <div className="flex min-w-0 flex-col gap-2" data-testid="sc-guided-cards">
       {rows.map((row) =>
@@ -1005,7 +982,7 @@ function GuidedCards({
             first={phone && row.id === firstUnread}
             phone={phone}
             register={register}
-            onMarkViewed={viewed.onViewedGroup}
+            onMarkViewed={viewed.known ? viewed.onViewedGroup : undefined}
           />
         ) : (
           <FileCard
@@ -1023,8 +1000,9 @@ function GuidedCards({
             store={store}
             line={row.file.path === path ? line : null}
             onToggle={toggle}
-            review={byPath?.get(row.file.path)}
-            actions={actions}
+            review={reviews.byPath?.get(row.file.path)}
+            commentsUnread={reviews.unread}
+            actions={reviews.actions}
             head={head}
             viewed={viewed.of(row.file)}
             onViewed={viewed.onViewed}
@@ -1047,101 +1025,17 @@ function firstUnreadGroupId(resolved: ResolvedGuide, viewed: ReadonlySet<string>
 }
 
 function GuidedColumnBody({
-  hasFiles,
   onReset,
-  rows,
-  order,
-  resolved,
-  reading,
-  column,
-  scroller,
-  changeKey,
-  openState,
-  viewed,
-  hasDraft,
-  store,
-  path,
-  line,
-  toggle,
-  byPath,
-  actions,
-  head,
-  firstUnread,
-  phone,
-  register,
-  answer,
-  error,
-  onRetry,
-  settled,
-  rest,
+  read,
+  ...cards
 }: {
-  settled: boolean;
-  rest: RefObject<HTMLElement | null>;
-  hasFiles: boolean;
   onReset: () => void;
-  rows: readonly Row[];
-  order: string;
-  resolved: ResolvedGuide;
-  reading: Reading;
-  column: Column;
-  scroller: RefObject<HTMLDivElement | null>;
-  changeKey: ChangeKey;
-  openState: Readonly<Record<string, boolean>>;
-  viewed: ReturnType<typeof useViewed>;
-  hasDraft: (filePath: string) => boolean;
-  store: ReturnType<typeof usePatchStore>;
-  path: string | null;
-  line: number | null;
-  toggle: (path: string) => void;
-  byPath: ReturnType<typeof useFileReviews>["byPath"];
-  actions: ReturnType<typeof useFileReviews>["actions"];
-  head: string;
-  firstUnread: string | null;
-  phone: boolean;
-  register: (id: string, element: HTMLElement | null) => void;
-  answer: FilesAnswer;
-  error: string | null;
-  onRetry: () => void;
-}) {
-  // Around every state: a summary can arrive while the files load or a filter hides them all.
-  return (
-    <KeepReading
-      order={order}
-      summaryKey={resolved.summary ?? ""}
-      settled={settled}
-      rest={rest}
-      reading={reading}
-      column={column}
-      scroller={scroller}
-    >
-      {!hasFiles ? (
-        <FilesState answer={answer} error={error} retry={onRetry} />
-      ) : rows.length === 0 ? (
-        <FilteredOut onReset={onReset} />
-      ) : (
-        // Intros and cards are siblings, so a regroup moves cards instead of remounting them.
-        <GuidedCards
-          changeKey={changeKey}
-          rows={rows}
-          resolved={resolved}
-          openState={openState}
-          viewed={viewed}
-          hasDraft={hasDraft}
-          store={store}
-          path={path}
-          line={line}
-          toggle={toggle}
-          byPath={byPath}
-          actions={actions}
-          head={head}
-          firstUnread={firstUnread}
-          phone={phone}
-          register={register}
-          more={Boolean(answer?.ok && answer.more)}
-        />
-      )}
-    </KeepReading>
-  );
+  read: FilesRead;
+} & Omit<GuidedCardsProps, "more">) {
+  if (!read.answer?.files.length) return <FilesState {...read} />;
+  if (cards.rows.length === 0) return <FilteredOut onReset={onReset} />;
+  // Intros and cards are siblings, so a regroup moves cards instead of remounting them.
+  return <GuidedCards {...cards} more={read.answer.more} />;
 }
 
 export function GuidedView({
@@ -1153,6 +1047,7 @@ export function GuidedView({
   description,
   phone,
   bar,
+  pr,
 }: {
   changeKey: ChangeKey;
   revision: ReviewRevision;
@@ -1165,28 +1060,21 @@ export function GuidedView({
   phone: boolean;
   /** The send controls, for the phone's review bar. */
   bar?: ReactNode;
+  pr?: PullRequestRead;
 }) {
-  const {
-    data: answer,
-    error: queryError,
-    refetch,
-  } = useRpcQuery({
-    contract: sourceControlContract,
-    method: "changeFiles",
-    input: { key: changeKey, revision },
-  });
-  const files = answer?.ok ? answer.files : null;
+  // The files wait for the guide's stored read, never for a run that writes one.
+  const read = useGuide(changeKey);
+  const filesRead = useFilesRead(changeKey, revision, read.settled);
+  const files = filesRead.answer?.files ?? null;
   const defaultsRef = useRef<OpenDefaults>({});
   const { openState, toggle, setOpen, setManyOpen } = useOpenState(defaultsRef);
-  const viewed = useViewed(changeKey, files, setOpen, setManyOpen);
+  const viewed = useViewed(changeKey, read, files, setOpen, setManyOpen);
   const {
     filters,
     fileByPath,
     visibleFiles: filteredFiles,
     ensureVisible,
-  } = useCategoryFilterState(files, viewed.set);
-  // The derived order draws as soon as the files are known; the guide never holds it back.
-  const read = useGuide(changeKey);
+  } = useCategoryFilterState(files, viewed.known ? viewed.set : null);
   const { resolved, rows, order, groupOf, place, ordered } = useGuideOrder(
     read.view?.guide ?? null,
     filteredFiles,
@@ -1214,7 +1102,7 @@ export function GuidedView({
   useLayoutEffect(() => {
     defaultsRef.current = { viewed: viewed.set, hasDraft, fileByPath };
   });
-  const { byPath, actions, viewer } = useFileReviews(true, changeKey, revision.head);
+  const reviews = useFileReviews(true, changeKey, revision.head, pr);
   useAttachReveal({ annotate: true, files, pick, column, scroller, store });
   const rewrite = useRewriteGuide(changeKey);
 
@@ -1231,11 +1119,8 @@ export function GuidedView({
   const showStatus = files?.length !== 0;
   // Until the guide's first read says whether there is a summary, nothing it would push down
   // is drawn: a description that arrives first would jump.
-  const settled = read.view !== undefined || read.error !== null || !showStatus;
+  const { settled } = read;
   const rest = useRef<HTMLDivElement>(null);
-  const retry = useCallback(() => {
-    void refetch();
-  }, [refetch]);
 
   return (
     <ColumnContext.Provider value={column}>
@@ -1264,7 +1149,7 @@ export function GuidedView({
                     setOpen: setManyOpen,
                     guide: { groups: resolved.groups, onPick: onPickGroup },
                   }
-                : null
+                : filesRead.noFiles
             }
             bar={
               phone ? (
@@ -1283,43 +1168,50 @@ export function GuidedView({
                 hasOrder && !phone && "pointer-coarse:ps-11",
               )}
             >
-              {resolved.summary ? <SummaryCard summary={resolved.summary} /> : null}
+              {resolved.summary ? (
+                <SummaryCard summary={resolved.summary} />
+              ) : settled ? null : (
+                <Skeleton className="h-[90px] max-w-3xl rounded-lg" />
+              )}
               <div ref={rest} className="flex min-w-0 flex-col gap-3">
                 {settled || !description ? description : <DescriptionSkeleton />}
                 {/* A change with no files has nothing to guide: its empty state stands alone. */}
                 {showStatus ? (
                   <GuideStatus read={read} resolved={resolved} rewrite={rewrite} />
                 ) : null}
-                <ViewerContext.Provider value={viewer}>
-                  <GuidedColumnBody
-                    hasFiles={hasFiles}
-                    onReset={filters.reset}
-                    rows={rows}
+                {hasFiles ? reviews.note : null}
+                <ViewerContext.Provider value={reviews.viewer}>
+                  {/* Around every state: a summary can arrive while the files load or a filter
+                      hides them all. */}
+                  <KeepReading
                     order={order}
-                    resolved={resolved}
+                    summaryKey={resolved.summary ?? ""}
+                    settled={settled}
+                    rest={rest}
                     reading={reading}
                     column={column}
                     scroller={scroller}
-                    changeKey={changeKey}
-                    openState={openState}
-                    viewed={viewed}
-                    hasDraft={hasDraft}
-                    store={store}
-                    path={path}
-                    line={line}
-                    toggle={toggle}
-                    byPath={byPath}
-                    actions={actions}
-                    head={revision.head}
-                    firstUnread={firstUnread}
-                    phone={phone}
-                    register={register}
-                    answer={answer}
-                    error={queryError?.message ?? null}
-                    onRetry={retry}
-                    settled={settled}
-                    rest={rest}
-                  />
+                  >
+                    <GuidedColumnBody
+                      onReset={filters.reset}
+                      rows={rows}
+                      resolved={resolved}
+                      changeKey={changeKey}
+                      openState={openState}
+                      viewed={viewed}
+                      hasDraft={hasDraft}
+                      store={store}
+                      path={path}
+                      line={line}
+                      toggle={toggle}
+                      reviews={reviews}
+                      head={revision.head}
+                      firstUnread={firstUnread}
+                      phone={phone}
+                      register={register}
+                      read={filesRead}
+                    />
+                  </KeepReading>
                 </ViewerContext.Provider>
               </div>
             </div>

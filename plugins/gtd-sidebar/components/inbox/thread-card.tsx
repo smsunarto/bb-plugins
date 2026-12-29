@@ -16,6 +16,7 @@ import {
 import { Icon, type IconName } from "../hugeicon";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@bb-plugins/ui/tooltip";
 import { cn } from "@bb-plugins/ui/utils";
+import { Shimmer } from "../shimmer";
 import { SwipeableThreadRow, type SwipeAction } from "./swipe-row";
 import {
   findThreadAction,
@@ -70,8 +71,8 @@ interface ThreadCardProps {
   drag?: SidebarDragApi;
   /** Whether the row being dragged may drop here, per the tree's cycle guard. */
   dropAllowed: boolean;
-  /** Items in this Captain's Needs you banner; 0 for every other thread. */
-  needsYou: number;
+  /** Items in this Captain's Needs you banner, undefined until read; 0 for every other thread. */
+  needsYou: number | undefined;
 }
 
 export const ThreadCard = memo(function ThreadCard(props: ThreadCardProps) {
@@ -390,7 +391,7 @@ function MobileThreadSummary({
   isUnread: boolean;
   shortcut: PluginSidebarThreadShortcut | null;
   activity: PluginSidebarThread["activity"];
-  needsYou: number;
+  needsYou: number | undefined;
   /** The slot's id, which the row's link names as its description. */
   statusId: string;
 }) {
@@ -434,7 +435,7 @@ function DesktopThreadSummary({
   showActions: boolean;
   canPark: boolean;
   activity: PluginSidebarThread["activity"];
-  needsYou: number;
+  needsYou: number | undefined;
   /** The slot's id, which the row's link names as its description. */
   statusId: string;
 }) {
@@ -561,7 +562,8 @@ function ActivityCounts({ activity }: { activity: PluginSidebarThread["activity"
  * A Captain's Needs you count: the items its banner holds, in the attention
  * color the project header uses for its own needs-you count. Nothing at 0.
  */
-export function NeedsYouCount({ count }: { count: number }) {
+export function NeedsYouCount({ count }: { count: number | undefined }) {
+  if (count === undefined) return <Shimmer className="h-4 w-5" />;
   if (count <= 0) return null;
   return (
     <span
