@@ -83,7 +83,7 @@ import { TASK_GROUPS, taskGroup, TaskRow, type TaskGroup } from "./task-status.t
 import { SurfaceLive } from "./elapsed.tsx";
 import { useIsCaptain } from "./header-hints.ts";
 import { ItemText, LoadingShimmer } from "./item-text.tsx";
-import { LoadingStatus, useLastLoaded, useSettled, useSteadyRead } from "./loading.tsx";
+import { LoadingStatus, useLastLoaded, useMeant, useSettled, useSteadyRead } from "./loading.tsx";
 
 /**
  * Shown only on a live Captain's thread: one shared, cached read of the Captain ids. bb closes a
@@ -1011,6 +1011,8 @@ function Answer({
   const [error, setError] = useState<string | null>(null);
   const commands = useItemCommands(captainId, item.key, root, setError);
   const { review, ship } = useShipAskReview(captainId, item);
+  // A line that goes away over the answers brings Dismiss up to where Ship was.
+  const meant = useMeant(ship.lines);
   const sending = isSending(item);
   const detail = item.kind === "blocked" ? (item.plan ?? null) : item.detail;
   const closeLater = (until?: number) => {
@@ -1062,7 +1064,7 @@ function Answer({
         />
       )}
       {item.kind !== "note" && !sending ? (
-        <TapButton className="self-start" onClick={dismiss}>
+        <TapButton className="self-start" onClick={(press) => meant(press) && dismiss()}>
           Dismiss
         </TapButton>
       ) : null}

@@ -317,6 +317,32 @@ const GOOD = A.makeShipChecks();
 /** How often an answer was sent. */
 const sent = (slot: Slot) =>
   slot.inspection.rpcCalls.filter(({ method }) => method === "resolveAsk").length;
+test("captain-25: Dismiss of the Overview is not pressed by mistake as checks pass, which moves it up to Ship", async () => {
+  for (const mean of [
+    async (button: HTMLElement) => void fireEvent.click(button),
+    async (button: HTMLElement) => (await U.settle(500), U.mouse(button)),
+  ]) {
+    const { slot, reviews } = await openShip("Overview", A.makeShipSummary());
+    const come = (checks: ShipSummary["checks"]) =>
+      waitFor(() => {
+        reviews.forEach((read) => read.resolve(answerOf(A.makeShipSummary({ checks }))));
+        expect(U.queryId(slot, "ship-checks-badge")?.dataset["checkStatus"]).toBe(checks.status);
+      });
+    const dismissed = () =>
+      slot.inspection.rpcCalls.filter(({ method }) => method === "dismiss").length;
+    await come(PENDING);
+    await U.settle(500);
+    void slot.behavior.experimental_invalidateRpc([asksTag(CAPTAIN)]);
+    await come(GOOD);
+    U.mouse(U.btn(slot, "Dismiss"));
+    await U.settle(20);
+    expect(dismissed()).toBe(0);
+    await mean(U.btn(slot, "Dismiss"));
+    await waitFor(() => expect(dismissed()).toBe(1));
+    A.cleanupBannerTest();
+  }
+});
+
 test.each(
   (["banner", "Overview"] as const).flatMap((where) =>
     (
