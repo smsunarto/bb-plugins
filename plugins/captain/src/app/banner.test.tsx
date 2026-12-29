@@ -1031,7 +1031,7 @@ test("Ship is primary when its review is unavailable, and beside a leading link"
 
 test.each([
   [
-    "ship ask labels stale snapshot checks and keeps Ship primary when head moved",
+    "ship ask labels stale snapshot checks, and offers Review when head moved",
     directShipSummary({
       head: "1".repeat(40),
       checks: A.makeShipChecks({ passed: 2 }),
@@ -1061,7 +1061,12 @@ test.each([
   expect(U.queryId(slot, "ship-head-moved")?.textContent ?? null).toBe(moved);
   expect(slot.getByText("Direct to main").title).toBe(where);
   expect(U.btn(slot, "Retry checks")).toBeDefined();
-  expectShipCautioned(slot);
+  if (moved === null) expectShipCautioned(slot);
+  else {
+    // A new commit leaves this Ship nothing to ship.
+    U.noBtns(slot, "Ship");
+    U.tokens(U.btn(slot, "Review"), "bg-(--foreground)");
+  }
 });
 
 test("M7/L2/M3: shipReview error marks preview checks stale with visible reason, hides free-text note, and View diff opens direct-ship compare", async () => {

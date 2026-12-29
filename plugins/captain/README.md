@@ -99,7 +99,7 @@ An opened item has one white button too: the answer the Captain recommends, or o
 **While it loads** the banner draws nothing it has not read, and no shimmer.
 
 - **The lists** come up as soon as the questions, the crew and the updates are read. Tasks that come later leave the list on show where it is. While the Tasks plugin still loads some, for up to a minute after bb starts, Running shows those it has, and the banner reads the rest again by itself.
-- **A change** has its button from the first draw: Ship, or on its row Review where the question itself knows that Ship can lead nowhere. Opened, it also shows its size, its path and its review; the checks and View diff come with the live review, or with the reason it could not be read. The Overview shimmers in their places. None of these moves Ship.
+- **A change** has its button from the first draw: Ship, or Review where the question itself knows that Ship can lead nowhere. Opened, it also shows its size, its path and its review; the checks and View diff come with the live review, or with the reason it could not be read. The Overview shimmers in their places. None of these moves Ship.
 
 In Running the lit bar and the word say what the task waits for:
 
@@ -127,12 +127,13 @@ An answered row has no button: it waits for nothing. An answer the server refuse
 
 **Approve** and **Ship** answer from the row, as they do in the opened item. Press the row anywhere else to read it first.
 
-- **Ship sends `shipReady`:** the server reads the change again from GitHub before it records Ship, and one that no longer passes stays open with the reason. This holds in the row, in the opened question and in the Overview.
-- **Pressed before the live review is in,** Ship says **Checking…** until the server answers, in the same place and size, and takes no second press, whatever the review says when it comes in meanwhile. The other answers still count at once, and the server keeps the first it gets.
-- **Whenever Ship did not ship, the question says why** until the next press: in its row, opened, and in the Overview. An answer that was recorded but did not reach the Captain says so too.
+- **Every Ship asks the server** (`shipReady`), from the row, the opened question and the Overview. It reads the change again from GitHub and records Ship when the change passes. Otherwise the question stays open with the reason.
+- **Ship again ships past a reason you have read.** A press takes along the reason that stood on screen for at least half a second (`seen`). The server ships if that is still exactly the reason: failed, running, missing or unread checks, or a blocker. Any other reason comes back for you to read. A change with a new commit, or a pull request merged or closed, never ships.
+- **While the server looks,** Ship says **Checking…** in the same place and size and takes no second press. The other answers still count: a Don’t ship, Dismiss or Remind me later pressed meanwhile wins.
+- **Whenever Ship did not ship, the question says why:** the server’s answer, or a review read after it. A press that did not reach the server says so until the next one. An answer that was recorded but did not reach the Captain says so too, also when it was the last question.
 - **A change is ready** when its live review is in, its review passed, its checks passed on the reviewed commit, and nothing blocks its task. A draft pull request counts; so does a direct ship with no CI. With two or more changes ready, **Ship N ready** ships them all.
-- **Any other change** says why to look first ("2 checks failed", "Checks running", "Blocker"). Once a reason from the live review or the server has shown for half a second, Ship is the user's own call, so it is recorded as it is. A click made before that does nothing, and a key press goes to `shipReady`. A press counts from when it began, however long it is held.
-- **Where Ship can lead nowhere** the row has **Review** instead: Ship covers the reviewed commit alone, so not a change with a new one, nor a pull request already merged or closed.
+- **Any other change** says why to look first ("2 checks failed", "Checks running", "Blocker").
+- **Where Ship can lead nowhere** the button is **Review** instead, as soon as the question, its review or a press on Ship says so: Ship covers the reviewed commit alone, so not a change with a new one, nor a pull request already merged or closed. On a row it opens the question, and in the question the change.
 
 **Read plan** opens a plan question's whole text in the side panel, in a Plan tab beside the thread.
 
@@ -239,10 +240,10 @@ In Needs you, a click meant for something else is dropped on every button that a
 
 - **The second click of a double click**, on a closed row's button, on Dismiss and on Ship N ready.
 - **One made within half a second of the button coming to where it is on the screen**, whatever moved it: another row, a line under the list, the message box, a row that opened, closed or grew, or the list itself coming up. The banner looks at where these buttons stand ten times a second and once more at each click, so this holds for causes nobody listed. Your own scroll of the list holds nothing back, except in the half second after you open a row or press a guided step, when the banner may scroll by itself. What the banner is first drawn with, or shows as you come back to it, takes a click at once, as do the answers of a row you just opened, and one step after another.
-- **One made within half a second of a change** in what the row says of the item, or of a refused answer.
+- **One made within half a second of a change** in what the row says of the item, or of a refused answer. Ship needs none of this: the server knows what you had read.
 - **One on Ship N ready within half a second of its number changing**, by key too: it sends what the button said.
 
-On an opened ship question a change of the lines beside the answers also holds back Ship and Don’t ship, and in the Overview Dismiss, which is under them. Any other key press counts, and so does any click on an update's Dismiss.
+On an opened ship question in the Overview, a change of the lines beside the answers also holds back Dismiss, which is under them. Any other key press counts, and so does any click on an update's Dismiss.
 
 Where a plan's tab stays open after a Dismiss, it reads "Dismissed". A plan closed from another device reads "No longer waiting", since the tab cannot tell how.
 

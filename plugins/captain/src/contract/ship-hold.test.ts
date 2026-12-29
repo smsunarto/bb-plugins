@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import { makeShipChecks, makeShipSummary } from "../../test/app-fixtures.ts";
-import { cannotShip, shipHold, type ShipReviewResult, type ShipSummary } from "./ship.ts";
+import { shipHold, shipOver, type ShipReviewResult, type ShipSummary } from "./ship.ts";
 
 const OPEN_PR = makeShipSummary().pr!;
 const NO_CHECKS = makeShipChecks({ status: "none", passed: 0, items: [] });
@@ -27,12 +27,6 @@ test.each<[string, string, ShipReviewResult]>([
   ["no snapshot", "Couldn’t load", review({}, { summary: null })],
   ["a read that failed", "Couldn’t load", review({}, { unavailableReason: "GitHub is down" })],
   ["a snapshot that failed", "Couldn’t load", review({ unavailableReason: "no compare" })],
-  ["a commit after the review", "New commit", review({}, { liveHead: "moved" })],
-  [
-    "a commit the snapshot saw",
-    "New commit",
-    review({ headMoved: { currentHead: "e".repeat(40), source: "pr" } }),
-  ],
   ["no review", "Not reviewed", review({ verdict: null })],
   ["a skipped review", "Review skipped", review({ verdict: "skipped" })],
   ["running checks", "Checks running", review({ checks: makeShipChecks({ status: "pending" }) })],
@@ -46,10 +40,32 @@ test.each<[string, string, ShipReviewResult]>([
   ["an older server that names no head", "Commit not checked", review({}, { liveHead: undefined })],
   ["a pull request before its checks start", "No checks yet", review({ checks: NO_CHECKS })],
   ["a pull request that is gone", "No pull request", review({ pr: null })],
-  ["a merged one", "Already merged", review({ pr: { ...OPEN_PR, state: "merged" } })],
-  ["a closed one", "Already closed", review({ pr: { ...OPEN_PR, state: "closed" } })],
 ])("needs a look first: %s", (_name, reason, input) => {
   expect(shipHold(input)).toEqual({ reason, failed: false });
+});
+
+test.each<[string, string, ShipReviewResult]>([
+  ["a commit after the review", "New commit", review({}, { liveHead: "moved" })],
+  [
+    "a commit the snapshot saw",
+    "New commit",
+    review({ headMoved: { currentHead: "e".repeat(40), source: "pr" } }),
+  ],
+  ["a merged one", "Already merged", review({ pr: { ...OPEN_PR, state: "merged" } })],
+  ["a closed one", "Already closed", review({ pr: { ...OPEN_PR, state: "closed" } })],
+])("can no longer ship, whatever else speaks against it: %s", (_name, reason, input) => {
+  const over = { reason, over: true };
+  expect(shipHold(input)).toEqual(over);
+  expect(shipHold(input, true)).toEqual(over);
+  expect(shipHold({ ...input, unavailableReason: "GitHub is down" })).toEqual(over);
+  const failed = makeShipChecks({ status: "failed", failed: 1 });
+  expect(shipHold({ ...input, summary: { ...input.summary!, checks: failed } })).toEqual(over);
+});
+
+test("a blocker speaks before what the review found", () => {
+  const failed = review({ checks: makeShipChecks({ status: "failed", failed: 1 }) });
+  for (const input of [review(), failed, review({}, { summary: null })])
+    expect(shipHold(input, true)?.reason).toBe("Blocker");
 });
 
 test.each([
@@ -77,5 +93,5 @@ test.each<[string, boolean, ShipReviewResult]>([
     review({ path: "direct", pr: { ...OPEN_PR, state: "closed" } }),
   ],
 ])("whether Ship can lead nowhere, for %s: %s", (_name, nowhere, input) => {
-  expect(cannotShip(input.summary, input.liveHead)).toBe(nowhere);
+  expect(shipOver(input.summary, input.liveHead) !== null).toBe(nowhere);
 });

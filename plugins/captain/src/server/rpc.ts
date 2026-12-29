@@ -376,11 +376,11 @@ function askHandlers(deps: CommandDeps, live: LiveCaptain) {
           ),
         "answer it in the banner",
       ),
-    shipReady: ({ captainId, askIds }, { experimental_caller: caller }) =>
+    shipReady: ({ captainId, askIds, seen }, { experimental_caller: caller }) =>
       asUser(
         caller,
         "only the user ships a change",
-        async () => ({ results: await shipReady(deps, live(captainId), askIds) }),
+        async () => ({ results: await shipReady(deps, live(captainId), askIds, seen) }),
         "ship it in the banner",
       ),
     moveSteps: ({ askId, at, mark }, { experimental_caller: caller }) =>

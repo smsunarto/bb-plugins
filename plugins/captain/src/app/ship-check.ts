@@ -1,8 +1,10 @@
-/** Ship, as the banner and the Overview share it: what a press does, and what came of it. */
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { SHIP_ANSWER, type ShipHold } from "../contract/ship.ts";
+/** Ship, as the banner and the Overview share it: what a press sends, and what came of it. */
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { QueueItem } from "../contract/queue.ts";
+import type { ShipHold } from "../contract/ship.ts";
 import { createKeyedStore } from "./collapsed-storage.ts";
-import { keepFocusIn, SETTLE_MS, startOf } from "./loading.tsx";
+import { SurfaceLive } from "./elapsed.tsx";
+import { SETTLE_MS } from "./loading.tsx";
 import { plural, useCaptainMutation } from "./rpc-hooks.ts";
 
 /** How long the banner says what became of an answer whose row may be gone. */
@@ -20,66 +22,59 @@ export function useBriefly<T>(rest: T) {
   return state;
 }
 
-/** Why a press did not ship; `looked` if the server read the change, and so found it in the change. */
-export type Refusal = { reason: string; looked: boolean };
-/**
- * `ready` and `check` have the server read the change first, where `ready` is known to pass. The
- * question then goes at once, and else stays as it is meanwhile. `own` is the user's own call.
- */
-export type ShipHow = "ready" | "check" | "own";
-export type ShipState = { step?: "checking" | "shipping" | "sent"; refusal?: Refusal | undefined };
+export type ShipState = {
+  /** `shipping` is known to pass: the question goes at once. `checking` stays until it is read. */
+  step?: "checking" | "shipping" | "sent";
+  /** Why the server did not ship it. */
+  stop?: ShipHold & { at: number };
+  /** Why the last press has no answer from the server. */
+  failed?: string;
+};
 
-/**
- * What came of Ship on each question of a Captain, by ask id. The banner and the Overview show the
- * same, and a refusal stays until the server has answered the next press.
- */
+/** What came of Ship on each question of a Captain, by ask id, for the banner and the Overview. */
 export const shipStore = createKeyedStore<ReadonlyMap<string, ShipState>>(new Map());
 
-/** Ships changes on one press. */
+/** Sends Ship: `ready` when all are known to pass, else with what the user had read against it. */
+export type SendShip = (askIds: readonly string[], ready: boolean, seen?: string) => void;
+
+/** Ships changes on one press. The server reads each again, and alone decides. */
 export function useOneClickShip(
   captainId: string,
-  /** Takes the focus of a button that goes. */
-  home: () => HTMLElement | null,
+  /** All that wait for the user: what is kept of other questions is dropped. */
+  items: readonly QueueItem[],
   /** Tells that an answer the server holds did not reach the Captain. */
   warn: (message: string) => void,
   onAnswered?: (askId: string) => void,
 ) {
-  const ready = useCaptainMutation("shipReady");
-  const resolve = useCaptainMutation("resolveAsk");
-  const ships = shipStore.use(captainId);
+  const { mutate } = useCaptainMutation("shipReady");
   const [said, say] = useState("");
-  const send = async (askIds: readonly string[], how: ShipHow) => {
-    const set = (next: (askId: string) => ShipState) =>
+  useEffect(() => {
+    const here = new Set(items.map(({ key }) => key));
+    shipStore.update(captainId, (cur) =>
+      [...cur.keys()].every((id) => here.has(`ask:${id}`))
+        ? cur
+        : new Map([...cur].filter(([id]) => here.has(`ask:${id}`))),
+    );
+  }, [captainId, items]);
+  const send = async (...[askIds, ready, seen]: Parameters<SendShip>) => {
+    const set = (next: (askId: string, cur: ShipState | undefined) => ShipState) =>
       shipStore.update(
         captainId,
-        (cur) => new Map([...cur, ...askIds.map((id) => [id, next(id)] as const)]),
+        (cur) => new Map([...cur, ...askIds.map((id) => [id, next(id, cur.get(id))] as const)]),
       );
-    const step = how === "check" ? "checking" : "shipping";
-    set((id) => ({ step, refusal: ships.get(id)?.refusal }));
-    if (how === "check") say("Checking the change…");
-    else keepFocusIn(home());
-    const ask = async () => {
-      if (how !== "own") return (await ready.mutate({ captainId, askIds: [...askIds] })).results;
-      const askId = askIds[0]!;
-      const { state, warnings } = await resolve.mutate({ askId, answer: SHIP_ANSWER });
-      return [{ askId, state, reason: warnings.join("; ") }];
-    };
+    set((_, cur) => ({ ...cur, step: ready ? "shipping" : "checking" }));
+    if (!ready) say("Checking…");
     try {
-      const results = await ask();
-      const stops = new Map(
-        results.filter(({ state }) => state === "stopped").map((each) => [each.askId, each.reason]),
-      );
+      const { results } = await mutate({ captainId, askIds: [...askIds], ...(seen && { seen }) });
+      const stops = new Map<string, ShipState>();
+      for (const { askId, state, reason, ...rest } of results)
+        if (state === "stopped") stops.set(askId, { stop: { reason: reason!, ...rest } });
+        else {
+          onAnswered?.(askId);
+          if (state === "undelivered") warn(reason!);
+        }
+      set((id) => stops.get(id) ?? { step: "sent" });
       const sent = askIds.length - stops.size;
-      if (sent > 0) keepFocusIn(home());
-      for (const { askId, state, reason } of results) {
-        if (!stops.has(askId)) onAnswered?.(askId);
-        if (state === "undelivered" && reason) warn(reason);
-      }
-      set((id) =>
-        stops.has(id)
-          ? { refusal: { reason: stops.get(id) ?? "Not shipped", looked: true } }
-          : { step: "sent" },
-      );
       say(
         [
           sent > 0 && `${plural(sent, "change")} sent to ship`,
@@ -89,32 +84,26 @@ export function useOneClickShip(
           .join(", "),
       );
     } catch (error) {
-      const reason = `Couldn’t ship: ${(error as Error).message}`;
-      set(() => ({ refusal: { reason, looked: false } }));
-      say(reason);
+      const failed = `Couldn’t ship: ${(error as Error).message}`;
+      set((_, cur) => ({ stop: cur?.stop, failed }));
+      say(failed);
     }
   };
-  return { send, ships, said };
+  return { send, said };
 }
 
-/**
- * What a press on Ship does. It is the user's own call only once what speaks against the change has
- * been on show for long enough to be read, as the press began. Any other press, from the keyboard
- * too, has the server look first. While it looks, a press does nothing.
- */
+/** What a press on Ship does: it tells the server what the user had time to read against it. */
 export function useShipPress(
-  stands: { hold: ShipHold | null | undefined; unread: boolean; ready: boolean } & ShipState,
-  ship: (how: ShipHow) => void,
+  stands: { hold: ShipHold | null | undefined; ready: boolean } & ShipState,
+  ship: (ready: boolean, seen?: string) => void,
 ): (press: { timeStamp: number }) => void {
-  const { hold, unread, ready, refusal, step } = stands;
-  const read = unread ? undefined : hold?.reason;
-  const reason = refusal ? refusal.looked && refusal.reason : read;
+  const { hold, ready, step, failed } = stands;
+  const reason = failed ? undefined : hold?.reason;
+  const live = useContext(SurfaceLive);
   const since = useRef(0);
   // oxlint-disable-next-line react/exhaustive-effect-dependencies -- each change of these counts afresh.
-  useLayoutEffect(() => void (since.current = performance.now()), [reason, step]);
-  return (press) => {
-    if (step) return;
-    if (reason && startOf(press) - since.current >= SETTLE_MS) ship("own");
-    else ship(ready ? "ready" : "check");
+  useLayoutEffect(() => void (since.current = performance.now()), [reason, live]);
+  return ({ timeStamp }) => {
+    if (!step) ship(ready, timeStamp - since.current < SETTLE_MS ? undefined : reason);
   };
 }

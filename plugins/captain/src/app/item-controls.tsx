@@ -5,6 +5,7 @@
  */
 import { useBbNavigate, useSdk } from "@get-bb/plugin-sdk/app";
 import {
+  useContext,
   useEffect,
   useId,
   useMemo,
@@ -28,12 +29,13 @@ import {
 } from "../contract/ask-answer.ts";
 import {
   deliveryLabel,
+  isSending,
   nextWake,
   type AskItem,
   type NoteItem,
   type QueueItem,
 } from "../contract/queue.ts";
-import { HOLD_ANSWER, isShipApproval, SHIP_ANSWER, shipOver } from "../contract/ship.ts";
+import { HOLD_ANSWER, isShipApproval, SHIP_ANSWER, type ShipHold } from "../contract/ship.ts";
 import {
   directActions,
   formTarget,
@@ -45,12 +47,13 @@ import {
 import { BANNER_ACTION, BANNER_CONTROL, type Press } from "./banner-dismiss.tsx";
 import { NoteFooter, useSeeNote } from "./banner-notes.tsx";
 import { BANNER_PRIMARY, TAP } from "./banner-tokens.ts";
+import { SurfaceLive } from "./elapsed.tsx";
 import { ItemText } from "./item-text.tsx";
-import { HELD, HeldFill, keepFocusIn, useMeant, useSteadyRead } from "./loading.tsx";
+import { HELD, HeldFill, useMeant, useSteadyRead } from "./loading.tsx";
 import { prefillText } from "./other-drafts.ts";
 import { useCaptainMutation, useCaptainQuery } from "./rpc-hooks.ts";
-import { isShipAsk, isUnread, readHold, shipAskTitle, shipLines } from "./ship-ask.tsx";
-import { shipStore, useShipPress, type ShipHow } from "./ship-check.ts";
+import { isShipAsk, readHold, shipAskTitle, shipOpener } from "./ship-ask.tsx";
+import { shipStore, useShipPress, type SendShip, type ShipState } from "./ship-check.ts";
 import { itemTitle, useDefer } from "./snooze.tsx";
 import { Button, CompactButton } from "@bb-plugins/ui/button";
 import { useMediaQuery } from "@bb-plugins/ui/hooks/use-media-query";
@@ -62,6 +65,11 @@ import { cn } from "@bb-plugins/ui/utils";
 
 /** Ages and Later both read the clock; a minute is fine-grained enough for either. */
 const TICK_MS = 30_000;
+
+/** Keep keyboard focus on the banner when the pressed control is about to leave it. */
+export const keepFocusIn = (root: HTMLElement | null): void => {
+  if (root?.contains(document.activeElement)) root.focus();
+};
 
 export type Action = {
   label: string;
@@ -83,11 +91,6 @@ export type Action = {
   /** Set on Ship: whether the server is looking at the change because of a press (see `ShipWord`). */
   checking?: boolean;
   /**
-   * What it goes by. When that changes the buttons may move, as under the checks that failed, so a
-   * press just after is not meant for this one.
-   */
-  settles?: string;
-  /**
    * An answer Alt- or Shift-click puts in Other… instead of sending, so the
    * user can add a caveat; absent where a click must stay the only way, as on Ship.
    */
@@ -100,68 +103,62 @@ export type Action = {
   shipAnswer?: boolean;
 };
 
+/** Ship and Review are one button, which keeps its focus as the one becomes the other. */
+export const answerKey = ({ checking, label }: Action): string =>
+  checking === undefined ? label : SHIP_ANSWER;
+
 /** What an opened ship question's answers go by. */
-export type ShipLive = {
+export type ShipLive = Pick<ShipState, "step"> & {
   /** Whether Ship has its mark: the change is known to pass. */
   ready: boolean;
-  /** The lines beside the answers, which move them as they come and go. */
-  lines: string;
-  checking: boolean;
+  hold: ShipHold | null | undefined;
   press: (press: MouseEvent) => void;
+  /** Opens the change, where that is known: all there is to do once it can no longer ship. */
+  look: (() => void) | undefined;
 };
 
 /**
- * How a ship question stands: its live review, why it needs a look first (see `readHold`), and what
- * came of the last press on Ship. For another item there is none of these.
+ * How a ship question stands: its live review, what speaks against shipping it (see `readHold`),
+ * and what came of the last press on Ship. For another item there is none of these.
  */
 export function useShipAskReview(captainId: string, item: QueueItem | undefined) {
   const ask = item?.kind === "ask" && item.askKind === "ship" ? item : null;
   const askId = ask?.id ?? "a0";
   const input = useMemo(() => ({ captainId, askId }), [captainId, askId]);
-  const read = useCaptainQuery("shipReview", input, ask !== null);
-  const review = useSteadyRead(read, askId);
-  const hold = ask === null ? undefined : readHold(ask, review);
-  const pressed = shipStore.use(captainId).get(askId);
+  const live = useContext(SurfaceLive);
+  const read = useSteadyRead(useCaptainQuery("shipReview", input, ask !== null && live), askId);
+  const pressed = shipStore.useSelect((get) => (ask ? get(captainId).get(askId) : undefined));
+  // The newer of the two stands: what the server found at the press, or a review it read after it.
+  const stop = pressed?.stop;
+  const stopped = stop && stop.at > (read.data?.readAt ?? 0) ? stop : undefined;
+  const review = stopped ? { ...read, data: undefined } : read;
+  const hold = stopped ?? (ask ? readHold(ask, review) : undefined);
+  const { step, failed } = pressed ?? {};
   return {
-    ...pressed,
-    review,
-    unread: isUnread(review),
-    hold,
-    /** What a row says of it: why it was not shipped comes first. */
-    reason: pressed?.refusal?.reason ?? hold?.reason,
-    /** It is known to pass. */
-    ready: hold === null && !pressed?.refusal,
-    preview: review.data?.summary ?? ask?.ship ?? null,
     ask,
+    review,
+    hold,
+    failed,
+    step,
+    sending: (item && isSending(item)) || step === "shipping" || step === "sent",
+    /** It is known to pass. */
+    ready: hold === null && !failed,
+    preview: review.data?.summary ?? ask?.ship ?? null,
   };
 }
 
-/** An opened ship question: its live review, and what its answers go by. */
-export function useOpenShip(
-  captainId: string,
-  item: QueueItem,
-  ship: ((askId: string, how: ShipHow) => void) | undefined,
-) {
+/** An opened ship question: how it stands, and what its answers do. */
+export function useOpenShip(captainId: string, item: QueueItem, ship: SendShip | undefined) {
+  const { openUrl } = useBbNavigate();
   const stands = useShipAskReview(captainId, item);
-  const { review, ready, ask, refusal } = stands;
-  const press = useShipPress(stands, (how) => ship?.(ask!.id, how));
-  const live: ShipLive = {
-    ready,
-    lines: ask === null ? "" : `${shipLines(ask, review)} ${refusal?.reason}`,
-    checking: stands.step === "checking",
-    press,
-  };
-  return { review, ship: live, refusal };
+  const press = useShipPress(stands, (...what) => ship?.([stands.ask!.id], ...what));
+  return { ...stands, press, look: shipOpener(captainId, stands.preview, openUrl) };
 }
 
 /** How often a ship question whose checks still run is read again while it shows. */
 const CHECKS_POLL_MS = 60_000;
 
-/**
- * How a ship question stands (see `useShipAskReview`), read again while its checks run. `over` is
- * whether Ship can lead nowhere, whatever `hold` says, by what was stored with the question until
- * its live review is read.
- */
+/** How a ship question stands (see `useShipAskReview`), read again while its checks run. */
 export function useShipHold(captainId: string, item: QueueItem | undefined) {
   const stands = useShipAskReview(captainId, item);
   const { data, refetch } = stands.review;
@@ -176,7 +173,7 @@ export function useShipHold(captainId: string, item: QueueItem | undefined) {
     const timer = setInterval(() => void reread.current(), CHECKS_POLL_MS);
     return () => clearInterval(timer);
   }, [pending, visible]);
-  return { ...stands, over: shipOver(stands.preview, data?.liveHead) !== null };
+  return stands;
 }
 
 type RelatedNotesProps = {
@@ -594,7 +591,8 @@ function usePress(
   prefill: string | undefined,
   onPrefill: ((text: string) => void) | undefined,
 ) {
-  const meant = useMeant(action.settles ?? "");
+  // Ship can take the place of Review, and must not take its press.
+  const meant = useMeant(action.label);
   return (event: MouseEvent) => {
     if (prefill !== undefined && (event.altKey || event.shiftKey))
       onPrefill?.(prefillText(prefill));
@@ -859,14 +857,15 @@ function askActions(
       },
     ];
   }
-  const { ready = false, lines = "", checking = false } = ctx.ship ?? {};
+  const { ready = false, step, hold, press, look } = ctx.ship ?? {};
+  const checking = step === "checking";
   return item.options.map((option, index) => {
     const first = index === 0;
     const base = {
       run: () => ctx.answer(item.id, option),
       primary: first && !leads,
       recommended: first,
-      ...(item.askKind === "ship" ? { shipAnswer: true, settles: lines } : {}),
+      ...(item.askKind === "ship" ? { shipAnswer: true } : {}),
     };
     if (item.askKind === "ship" && isShipApproval(option)) {
       const hint =
@@ -875,17 +874,21 @@ function askActions(
           : item.ship?.pr != null
             ? `ships PR #${item.ship.pr.number} into ${item.ship.targetBranch}`
             : "ship this reviewed head";
-      return {
+      const ship = {
         ...base,
-        label: SHIP_ANSWER,
-        run: (press) => ctx.ship?.press(press),
         // Always the filled button: what speaks against it only drops the recommendation.
         primary: true,
         recommended: first && ready,
         checking,
-        settles: `${lines} ${checking}`,
-        tooltip: `Ship — ${hint}`,
       };
+      return hold?.over && !checking
+        ? { ...ship, label: "Review", run: () => look?.(), disabled: !look, tooltip: hold.reason }
+        : {
+            ...ship,
+            label: SHIP_ANSWER,
+            run: (event) => press?.(event),
+            tooltip: `Ship — ${hint}`,
+          };
     }
     if (item.askKind === "ship" && option === HOLD_ANSWER) {
       return {

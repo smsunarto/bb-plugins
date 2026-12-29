@@ -8,12 +8,11 @@ import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { describe, expect, test, vi } from "vitest";
 import {
-  cannotShip,
-  isShipCaution,
   type ShipCheckItem,
   type ShipChecks,
   type ShipPullRequest,
   type ShipReviewResult,
+  shipOver,
   type ShipSummary,
 } from "../contract/ship.ts";
 import {
@@ -415,7 +414,7 @@ describe("snapshot-only shipReview", () => {
     expect(review.summary!.files.map((f) => f.path)).toEqual(["plugins/captain/src/a.ts"]);
 
     // M2: When live checks error after TTL expires, keep the last live result ("failed") labeled stale
-    // instead of reverting to capture-time "passed", and isShipCaution treats checksStale as caution.
+    // instead of reverting to capture-time "passed".
     checksFail = true;
     host.setNow(host.now() + 20_000);
     expect((await shipReview()).summary).toMatchObject({
@@ -423,18 +422,6 @@ describe("snapshot-only shipReview", () => {
       checksStale: true,
       checksCapturedAt: expect.any(Number),
     });
-    const okChecks = makeChecks([
-      ["Lint", "passed"],
-      ["Test", "passed"],
-    ]);
-    expect(
-      isShipCaution({
-        checks: okChecks,
-        checksStale: true,
-        headMoved: null,
-        unavailableReason: null,
-      }),
-    ).toBe(true);
   });
 
   test("direct-path reads crew branch from real SDK threads.list environmentBranchName and detects headMoved", async () => {
@@ -526,7 +513,10 @@ describe("snapshot-only shipReview", () => {
       state = now;
       host.setNow(host.now() + 20_000);
       const { summary, liveHead } = await shipReview();
-      expect([summary?.pr?.state, cannotShip(summary, liveHead)], `${now}`).toEqual([seen, over]);
+      expect([summary?.pr?.state, shipOver(summary, liveHead) !== null], `${now}`).toEqual([
+        seen,
+        over,
+      ]);
     }
   });
 

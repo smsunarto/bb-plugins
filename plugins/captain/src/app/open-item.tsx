@@ -20,7 +20,7 @@ import {
 import { beforeImages, hasImages } from "../contract/item-images.ts";
 import { age, isNote, type AskItem, type BlockedItem, type QueueItem } from "../contract/queue.ts";
 import { buildReviewLink } from "../contract/ship.ts";
-import type { ShipHow } from "./ship-check.ts";
+import type { SendShip } from "./ship-check.ts";
 import { openTitle, taskLink } from "../contract/task-url.ts";
 import {
   BrowserPreview,
@@ -46,6 +46,7 @@ import {
   ItemAnswerEditor,
   RelatedNotes,
   useItemCommands,
+  answerKey,
   useOpenShip,
   useShipAskReview,
   type Action,
@@ -106,7 +107,7 @@ export type OpenItemProps = {
   onAnswered: (askId: string, answer: string) => void;
   focusReturnRef: RefCallback<HTMLElement>;
   /** What a press on Ship does; a plan has none. */
-  onShip?: (askId: string, how: ShipHow) => void;
+  onShip?: SendShip;
 };
 
 /** Everything an opened item can do, and what came of it. */
@@ -124,7 +125,8 @@ function useOpenItem(props: Omit<OpenItemProps, "onDismiss">) {
     setDraft(null);
     patch({ editing: false });
   };
-  const { review, ship, refusal } = useOpenShip(captainId, item, props.onShip);
+  const ship = useOpenShip(captainId, item, props.onShip);
+  const { review } = ship;
   const browser = itemBrowser(item);
   const session = useSessionState(browser);
   const tell = (note: string) => patch({ note, error: null });
@@ -155,7 +157,7 @@ function useOpenItem(props: Omit<OpenItemProps, "onDismiss">) {
       setDraft(null);
       patch({ editing: false });
     },
-    refusal,
+    ship,
     send,
     actions: itemActions(item, {
       ...commands,
@@ -203,7 +205,15 @@ function OpenAny(props: BodyProps) {
       answers={isStepsAsk(item) ? null : <Answers {...props} model={model} ship={ship} />}
       links={ship ? <ShipLinks captainId={captainId} item={ship} review={review} /> : null}
     >
-      {ship ? <ShipTrouble lines item={ship} review={review} refusal={model.refusal} /> : null}
+      {ship ? (
+        <ShipTrouble
+          lines
+          item={ship}
+          review={review}
+          hold={model.ship.hold}
+          failed={model.ship.failed}
+        />
+      ) : null}
       {item.kind === "blocked" && (item.secret || item.sudo) ? <FormRequest item={item} /> : null}
       {text ? (
         <LongText
@@ -585,7 +595,7 @@ const answerButton = (
   className?: string,
 ) => (
   <ActionButton
-    key={`${action.direct ? "direct" : "answer"}:${action.label}`}
+    key={`${action.direct ? "direct" : "answer"}:${answerKey(action)}`}
     action={action}
     bannerKind={bannerKind(item)}
     onPrefill={write}

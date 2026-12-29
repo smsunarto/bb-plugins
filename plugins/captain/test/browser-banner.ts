@@ -128,7 +128,7 @@ async function mount(scene: Scene = {}): Promise<void> {
       shipReady: ({ askIds }: { askIds: string[] }) =>
         unreviewed
           ? new Promise(() => {})
-          : { results: askIds.map((askId) => ({ askId, state: "answered", reason: null })) },
+          : { results: askIds.map((askId) => ({ askId, state: "answered", reason: null, at: 1 })) },
     },
   });
   // A finger's taps are no test library's: React draws after them as it does in bb.
@@ -143,6 +143,9 @@ async function mount(scene: Scene = {}): Promise<void> {
   ]);
   window.captain.state = () => ({
     sent: calls.map(({ method }) => method).filter((method) => answers.has(method)),
+    seen: calls
+      .filter(({ method }) => method === "shipReady")
+      .map(({ input }) => (input as { seen?: string }).seen ?? null),
     open: A.ui.openKey(),
     all: A.ui.fold()?.ariaExpanded === "true",
   });
@@ -191,8 +194,16 @@ declare global {
       review: () => void;
       /** Takes the banner off the page. */
       close: () => void;
-      /** The answers the banner has sent, the row that is open, and whether a phone shows all. */
-      state: () => { sent: string[]; open: string | null; all: boolean };
+      /**
+       * The answers the banner has sent, what each Ship said the user had read, the row that is
+       * open, and whether a phone shows all.
+       */
+      state: () => {
+        sent: string[];
+        seen: (string | null)[];
+        open: string | null;
+        all: boolean;
+      };
     };
   }
 }

@@ -386,62 +386,25 @@ test(
 );
 
 test(
-  "Ship as its review comes in: it stands still, and a press ships nothing the user has not seen",
+  "Ship stands still as its review comes in, and only a reason that was on screen goes along",
   everywhere(async (page, size) => {
-    await mount(page, { unreviewed: true }, "Ship BBP-1");
-    const names = [1, 2, 3].map((n) => `Ship BBP-${n}`);
-    const places = () => Promise.all(names.map((name) => place(page, name)));
-    const before = await places();
-    await page.evaluate(() => window.captain.review());
-    await until(page, () => document.body.textContent.includes("2 checks failed"), null, "it");
-    expect(await places(), size).toEqual(before);
-    // What failed was not on show as this was made, and what passed is checked as before.
-    const failed = await middleOf(button(page, "Ship BBP-3"));
-    await page.mouse.click(failed.x, failed.y);
-    await pass(page, 20);
-    expect(await sent(page), size).toEqual([]);
-    await counts(page, await middleOf(button(page, "Ship BBP-1")), size);
-    await button(page, "Ship BBP-3").focus();
-    await page.keyboard.press("Space");
-    await pass(page, 20);
-    expect(await sent(page), size).toEqual(["shipReady", "shipReady"]);
-
-    await mount(page, { unreviewed: true }, "Ship BBP-3");
-    await page.evaluate(() => window.captain.review());
-    await until(page, () => document.body.textContent.includes("2 checks failed"), null, "it");
-    await pass(page, SETTLE_MS);
-    await counts(page, await middleOf(button(page, "Ship BBP-3")), size);
-    expect(await sent(page), size).toEqual(["resolveAsk"]);
-  }),
-);
-
-test(
-  "a press held on Ship while what speaks against it comes in: the user had not read that",
-  everywhere(async (page, size) => {
-    const cdp = await page.context().newCDPSession(page);
-    const finger = (type: "touchStart" | "touchEnd", touchPoints: Point[]) =>
-      cdp.send("Input.dispatchTouchEvent", { type, touchPoints });
-    const holds: [string, (at: Point) => Promise<unknown>, () => Promise<unknown>, string[]][] = [
-      [
-        "mouse",
-        async (at) => (await page.mouse.move(at.x, at.y), await page.mouse.down()),
-        () => page.mouse.up(),
-        [],
-      ],
-      ["Space", () => page.keyboard.down("Space"), () => page.keyboard.up("Space"), ["shipReady"]],
-      ["finger", (at) => finger("touchStart", [at]), () => finger("touchEnd", []), []],
-    ];
-    for (const [by, down, up, answers] of holds) {
-      if (by === "finger" && size === "1280 px") continue;
-      await mount(page, { unreviewed: true }, "Ship BBP-3");
-      await button(page, "Ship BBP-3").focus();
-      await down(await middleOf(button(page, "Ship BBP-3")));
+    for (const [wait, says] of [
+      [20, null],
+      [SETTLE_MS, "2 checks failed"],
+    ] as const) {
+      await mount(page, { unreviewed: true }, "Ship BBP-1");
+      const names = [1, 2, 3].map((n) => `Ship BBP-${n}`);
+      const places = () => Promise.all(names.map((name) => place(page, name)));
+      const before = await places();
       await page.evaluate(() => window.captain.review());
       await until(page, () => document.body.textContent.includes("2 checks failed"), null, "it");
-      await pass(page, 700);
-      await up();
-      await pass(page, 20);
-      expect(await sent(page), `${size}, ${by}`).toEqual(answers);
+      expect(await places(), size).toEqual(before);
+      await pass(page, wait);
+      await counts(page, await middleOf(button(page, "Ship BBP-3")), size);
+      expect(await page.evaluate(() => window.captain.state().seen), `${size}, ${wait} ms`).toEqual(
+        [says],
+      );
+      expect(await places(), size).toEqual(before);
     }
   }),
 );

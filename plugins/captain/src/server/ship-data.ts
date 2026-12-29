@@ -1207,12 +1207,15 @@ export function createShipService(provider: ShipDataProvider) {
         if (generationOf(ask.id) === gen) setLru(reviewCache, cacheKey, { at: deps.now(), result });
         return result;
       };
+      // Every reader of this one read gets when it began.
+      const readAt = now;
       const promise = (async (): Promise<ShipReviewResult> => {
         const stored = parseStoredShipSummary(ask.shipData, ask.head);
         if (stored === null) {
           return cacheResult({
             summary: null,
             unavailableReason: "ship snapshot unavailable for this ask",
+            readAt,
           });
         }
         const { summary, liveHead } = await refreshFromSnapshot(
@@ -1221,7 +1224,12 @@ export function createShipService(provider: ShipDataProvider) {
           deps.now(),
           AbortSignal.timeout(LIVE_DEADLINE_MS),
         );
-        return cacheResult({ summary, unavailableReason: summary.unavailableReason, liveHead });
+        return cacheResult({
+          summary,
+          unavailableReason: summary.unavailableReason,
+          liveHead,
+          readAt,
+        });
       })()
         .catch((error: unknown): ShipReviewResult => {
           const fallback = parseStoredShipSummary(ask.shipData, ask.head);
@@ -1229,6 +1237,7 @@ export function createShipService(provider: ShipDataProvider) {
             summary: fallback && withStaleChecks(fallback, lastLiveChecks.get(cacheKey)),
             unavailableReason: errorMessage(error),
             liveHead: fallback?.headMoved != null ? "moved" : "unknown",
+            readAt,
           };
         })
         .finally(() => {

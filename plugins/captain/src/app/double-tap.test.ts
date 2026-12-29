@@ -273,7 +273,7 @@ describe.each([
           { target: ship, gap },
           () => window.captain.state().sent.length > 0,
         );
-        expect(sent, `Ship, ${gap} ms`).toMatchObject({ sent: ["resolveAsk"], open: null });
+        expect(sent, `Ship, ${gap} ms`).toMatchObject({ sent: ["shipReady"], open: null });
       }
       // Each was there to be pressed.
       const names = [

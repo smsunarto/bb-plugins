@@ -9,13 +9,14 @@ import { parsePullRequestUrl, requestPullRequestReview } from "@bb-plugins/revie
 import { useBbNavigate } from "@get-bb/plugin-sdk/app";
 import type { ReactNode } from "react";
 import type { AskItem, QueueItem } from "../contract/queue.ts";
-import type { Refusal } from "./ship-check.ts";
 import {
   FULL_SHA_RE,
   githubCompareUrl,
+  BLOCKED,
   shipHold,
   shipOver,
   shortSha,
+  UNREADABLE,
   type ShipChecks,
   type ShipHold,
   type ShipPreview,
@@ -81,6 +82,25 @@ function reviewedPrDiffUrl(preview: ShipSummary | ShipPreview, prUrl: string): s
     : null;
 }
 
+const openExternal = (url: string, openUrl: (url: string) => boolean) =>
+  void (!openUrl(url) && window.open(url, "_blank", "noopener,noreferrer"));
+
+/** Opens the change as it is now: its pull request, or for a direct ship its diff. */
+export function shipOpener(
+  captainId: string,
+  preview: ShipSummary | ShipPreview | null,
+  openUrl: (url: string) => boolean,
+): (() => void) | undefined {
+  const url = preview && preview.path !== "direct" ? preview.pr?.url : undefined;
+  if (url !== undefined)
+    return () => {
+      if (!requestPullRequestReview({ url, threadId: captainId, navigating: false }))
+        openExternal(url, openUrl);
+    };
+  const compareHref = preview && reviewedCompareUrl(preview);
+  return compareHref ? () => openExternal(compareHref, openUrl) : undefined;
+}
+
 /** What View diff opens: null when there is nothing to open, undefined while that is not known. */
 function buildDiffOpener(
   captainId: string,
@@ -88,8 +108,6 @@ function buildDiffOpener(
   openUrl: (url: string) => boolean,
 ): (() => void) | null | undefined {
   if (preview === null) return unread ? undefined : null;
-  const openExternal = (url: string) =>
-    void (!openUrl(url) && window.open(url, "_blank", "noopener,noreferrer"));
   if (preview.path !== "direct" && preview.pr !== null) {
     if (unread) return undefined;
     const { url: prUrl, headSha } = preview.pr;
@@ -98,16 +116,12 @@ function buildDiffOpener(
       preview.headMoved === null &&
       (headSha === null || headSha.toLowerCase() === preview.head.toLowerCase())
     ) {
-      return () => {
-        if (!requestPullRequestReview({ url: prUrl, threadId: captainId, navigating: false }))
-          openExternal(prUrl);
-      };
+      return shipOpener(captainId, preview, openUrl);
     }
     const pinnedHref = reviewedPrDiffUrl(preview, prUrl);
-    return pinnedHref ? () => openExternal(pinnedHref) : null;
+    return pinnedHref ? () => openExternal(pinnedHref, openUrl) : null;
   }
-  const compareHref = reviewedCompareUrl(preview);
-  return compareHref ? () => openExternal(compareHref) : null;
+  return shipOpener(captainId, preview, openUrl) ?? null;
 }
 
 function isLiveHeadMatched(review: ShipReviewQueryState, summary: ShipSummary | null): boolean {
@@ -133,14 +147,18 @@ export const hasBlocker = (item: QueueItem): boolean =>
   item.related?.some((note) => note.noteKind === "blocker") === true;
 
 /**
- * Why a change needs a look first, null when it does not, and undefined while the review is unread
- * and the question itself knows of nothing: a blocker, or that Ship can lead nowhere.
+ * What speaks against shipping a change, null when nothing does, and undefined while its review is
+ * unread and the question itself knows of nothing: a blocker, or that Ship can lead nowhere.
  */
-export function readHold(item: AskItem, review: ShipReviewQueryState): ShipHold | null | undefined {
-  if (hasBlocker(item)) return { reason: "Blocker", failed: false };
-  if (review.data) return shipHold(review.data);
-  if (review.error) return { reason: "Couldn’t load", failed: false };
-  return shipOver(item.ship ?? null) ?? undefined;
+export function readHold(
+  item: AskItem,
+  { data, error }: Pick<ShipReviewQueryState, "data" | "error">,
+): ShipHold | null | undefined {
+  const stored = data?.summary ? null : shipOver(item.ship ?? null, data?.liveHead);
+  if (stored) return stored;
+  if (data) return shipHold(data, hasBlocker(item));
+  if (hasBlocker(item)) return BLOCKED;
+  return error ? UNREADABLE : undefined;
 }
 
 /** What is known of a ship ask: its live review, else what was stored with it, else its verdict. */
@@ -164,9 +182,6 @@ function readFacts(item: AskItem, review: ShipReviewQueryState) {
     verdict: preview?.verdict ?? item.verdict ?? null,
     headMatched: isLiveHeadMatched(review, summary),
     headUnknown: review.data?.liveHead === "unknown",
-    over: shipOver(preview, review.data?.liveHead),
-    blocked: hasBlocker(item),
-    hold: readHold(item, review),
   };
 }
 
@@ -281,27 +296,30 @@ function RetryChecks({ review, className }: { review: ShipReviewQueryState; clas
 }
 
 /**
- * Why the last press did not ship, then what speaks against shipping, with a way to read that again.
- * In the banner, `lines`: one each, above the reason to ship. In the Overview it goes under the
+ * What speaks against shipping, with a way to read it again, after a press that got no answer. In
+ * the banner, `lines`: one each, above the reason to ship. In the Overview it goes under the
  * answers: it comes with the live review, and Ship must not move for it.
  */
 export function ShipTrouble(
-  props: Omit<ShipFactsProps, "captainId"> & { refusal: Refusal | undefined; lines?: boolean },
+  props: Omit<ShipFactsProps, "captainId"> & {
+    hold: ShipHold | null | undefined;
+    failed: string | undefined;
+    lines?: boolean;
+  },
 ) {
-  const { item, review, refusal, lines = false } = props;
+  const { item, review, hold, failed, lines = false } = props;
   const facts = readFacts(item, review);
-  const { wrong, again } = readStatuses(facts);
+  const { wrong, again } = readStatuses(facts, hold);
   const { error } = facts;
-  if (refusal !== undefined)
-    wrong.unshift(
-      warning("ship-stop", refusal.looked ? `Not shipped: ${refusal.reason}` : refusal.reason),
-    );
+  if (failed) wrong.unshift(warning("ship-failed", failed));
   if (error === null && wrong.length === 0) return null;
   return (
     <div
       className={cn(
         "flex min-w-0",
-        lines ? "flex-col gap-1 text-sm" : "flex-wrap items-center gap-x-3 text-xs leading-5",
+        lines
+          ? "flex-col gap-1 text-sm"
+          : "flex-wrap items-center gap-x-3 text-xs leading-5 max-md:items-start",
       )}
       data-testid="ship-trouble"
     >
@@ -409,16 +427,10 @@ const warning = (id: string, label: string) => ({
 });
 
 /** The review, the checks and a head that moved since. */
-function readStatuses({
-  preview,
-  unread,
-  error,
-  headUnknown,
-  over,
-  blocked,
-  hold,
-  ...facts
-}: ReturnType<typeof readFacts>) {
+function readStatuses(
+  { preview, unread, error, headUnknown, ...facts }: ReturnType<typeof readFacts>,
+  hold?: ShipHold | null,
+) {
   const verdict = formatVerdict(facts.verdict);
   const rounds = verdict?.tone === "success" ? preview?.reviewRounds : null;
   const live = unread ? null : preview;
@@ -446,10 +458,12 @@ function readStatuses({
   ].filter((status) => !!status);
   const passed = statuses.filter(({ tone }) => tone === "success");
   const wrong = statuses.filter(({ tone }) => tone !== "success");
-  // What the row says, where none of these does: a blocker, or that it is already merged.
-  const told = moved || over || error !== null || (facts.verdict !== null && wrong.length > 0);
-  if ((blocked || !told) && hold) wrong.push(warning("ship-hold", hold.reason));
-  if (!moved && error === null && over) wrong.push(warning("ship-over", over.reason));
+  // What the row says, unless one of these does. What could not be read has its error under them.
+  const told =
+    moved || (live !== null && facts.verdict !== null && wrong.length > 0 && !hold?.over);
+  if (hold && hold !== UNREADABLE && (hold === BLOCKED || !told))
+    if (!wrong.some(({ label }) => label === hold.reason))
+      wrong.push(warning("ship-hold", hold.reason));
   return {
     passed,
     wrong,
@@ -458,13 +472,6 @@ function readStatuses({
       stale ||
       (live !== null && !["passed", "none"].includes(live.checks.status)),
   };
-}
-
-/** Which lines stand beside the answers: those move when one comes or goes, not when its words change. */
-export function shipLines(item: AskItem, review: ShipReviewQueryState): string {
-  const facts = readFacts(item, review);
-  const { wrong, again } = readStatuses(facts);
-  return [facts.error, again, ...wrong.map((status) => status["data-testid"])].join();
 }
 
 /** What ships and where. The branch gives way first; the row's tooltip holds it whole. */

@@ -12,7 +12,7 @@ import type { ReactNode } from "react";
  * type are larger, both lanes give up the room that leaves the title its 40%.
  */
 export const ROW_GRID =
-  "grid min-w-0 flex-1 [--fact:7.25rem] [--task:5.375rem] max-md:[--fact:6.75rem] max-md:[--task:4.375rem] grid-cols-[0.875rem_minmax(0,1fr)] items-center gap-x-2.5 gap-y-px py-2 ps-3.5 max-md:gap-y-0.5 max-md:py-2.5 text-start @2xl:h-10 @2xl:grid-cols-[0.875rem_minmax(0,1fr)_var(--task)_var(--fact)] @2xl:py-0";
+  "grid min-w-0 flex-1 [--fact:7.25rem] [--task:5.375rem] max-md:[--fact:6.625rem] max-md:[--task:4.375rem] grid-cols-[0.875rem_minmax(0,1fr)] items-center gap-x-2.5 gap-y-px py-2 ps-3.5 max-md:gap-y-0.5 max-md:py-2.5 text-start @2xl:h-10 @2xl:grid-cols-[0.875rem_minmax(0,1fr)_var(--task)_var(--fact)] @2xl:py-0";
 /**
  * A row a phone leaves out until the user asks for all of them. It stays mounted, so that the list
  * counts what its change says. While the list slides over it, it is still drawn.
@@ -22,7 +22,7 @@ export const FOLDED_ROW =
 /** The button's lane, as wide on every row as its longest label needs. */
 export const ROW_END = "ms-2.5 flex min-w-16 shrink-0 items-center justify-end max-md:min-w-18";
 /** In Needs you that is Ship's "Checking…". */
-export const ASK_END = cn(ROW_END, "min-w-21.5 max-md:min-w-25");
+export const ASK_END = cn(ROW_END, "min-w-22 max-md:min-w-25.5");
 /** The X's lane, from the width that has room for one: clear of the button by more than a finger's reach. */
 export const ROW_EDGE =
   "ms-2.5 flex w-6.5 shrink-0 items-center justify-center @max-lg:hidden max-md:ms-3.5 max-md:w-8.5 pointer-coarse:ms-3.5 pointer-coarse:w-8.5";
@@ -34,9 +34,19 @@ const FACT_TONE: Record<FactTone, string> = {
   bad: "text-destructive-text",
   quiet: "text-muted-foreground",
 };
-export const Fact = ({ tone = "quiet", children }: { tone?: FactTone; children: string }) => (
-  <span className={cn("min-w-0 truncate text-xs", FACT_TONE[tone])} title={children}>
-    {children}
+/** The most letters a fact has beside its task on a phone. */
+const FACT_MAX = 20;
+export const Fact = (props: {
+  tone?: FactTone;
+  children: string;
+  /** Said for one that is too long, which the tooltip has whole. */
+  short?: string;
+}) => (
+  <span
+    className={cn("min-w-0 truncate text-xs", FACT_TONE[props.tone ?? "quiet"])}
+    title={props.children}
+  >
+    {props.children.length > FACT_MAX ? (props.short ?? props.children) : props.children}
   </span>
 );
 

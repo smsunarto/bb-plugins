@@ -65,6 +65,7 @@ import {
   bannerKind,
   bannerTitle,
   itemActions,
+  keepFocusIn,
   ShipWord,
   useItemCommands,
   useShipHold,
@@ -73,10 +74,10 @@ import {
 import { OpenItem, OpenMeta, useItemUi, type OpenItemProps } from "./open-item.tsx";
 import { OVERVIEW_TAB } from "./overview-default.ts";
 import { plural } from "./rpc-hooks.ts";
-import { keepFocusIn, PRESS_START, SETTLE_MS, useMeant } from "./loading.tsx";
+import { SETTLE_MS, useMeant } from "./loading.tsx";
 import { ANSWERS, useMovedButtons } from "./moved-buttons.ts";
 import { hasBlocker, isShipAsk } from "./ship-ask.tsx";
-import { useBriefly, useOneClickShip, useShipPress } from "./ship-check.ts";
+import { shipStore, useBriefly, useOneClickShip, useShipPress } from "./ship-check.ts";
 import { revealSnoozed } from "./snooze.tsx";
 import { RunningRow } from "./task-status.tsx";
 import { isStopped } from "./stopped.tsx";
@@ -139,7 +140,7 @@ function useSelectedKey(captainId: string, phone: boolean): Chosen {
 }
 
 /** Focus goes to `home` when a part of the banner that holds it leaves the page, or folds. */
-function useFocusReturn(home: HTMLElement | null): RefCallback<HTMLElement> {
+export function useFocusReturn(home: HTMLElement | null): RefCallback<HTMLElement> {
   const lost = useRef(false);
   useLayoutEffect(() => {
     const focused = document.activeElement;
@@ -420,11 +421,9 @@ export function BannerList(props: BannerListProps) {
   // A closed row's own button can open a crew thread's form too.
   useFormPollOwner();
   const [notice, setNotice] = useBriefly<string | null>(null);
-  const oneClick = useOneClickShip(
-    captainId,
-    () => root,
-    setNotice,
-    (id) => onAnswered(id, SHIP_ANSWER),
+  const ships = shipStore.use(captainId);
+  const { send, said } = useOneClickShip(captainId, needs, setNotice, (id) =>
+    onAnswered(id, SHIP_ANSWER),
   );
   const commands = useItemCommands(captainId, null, root, setNotice);
   const phone = useIsCompactViewport();
@@ -446,7 +445,7 @@ export function BannerList(props: BannerListProps) {
   const taskUrlOf = (key: string) => tasks?.find((task) => task.key === key)?.taskUrl;
   const sentState = (item: QueueItem) => {
     if (item.kind !== "ask") return null;
-    const step = oneClick.ships.get(item.id)?.step;
+    const step = ships.get(item.id)?.step;
     if (recorded.has(item.id) || step === "sent") return "sent";
     return isSending(item) || step === "shipping" ? "sending" : null;
   };
@@ -480,7 +479,7 @@ export function BannerList(props: BannerListProps) {
           if (open !== item.key) see(item);
           select(open === item.key ? null : item.key);
         }}
-        onShip={(askId, how) => void oneClick.send([askId], how)}
+        onShip={send}
         onAnswer={async (askId, answer) => {
           if (await commands.answer(askId, answer)) onAnswered(askId, answer);
         }}
@@ -503,7 +502,6 @@ export function BannerList(props: BannerListProps) {
   const frame = {
     ref: setRoot,
     tabIndex: -1,
-    ...PRESS_START,
     "data-bb-plugin": "captain",
     "data-bb-plugin-scope-captain": "",
   };
@@ -525,8 +523,8 @@ export function BannerList(props: BannerListProps) {
       </section>
     );
   }
-  const shipIds = [...ready].filter((id) => !oneClick.ships.get(id)?.step);
-  const shipping = [...oneClick.ships.values()].filter(({ step }) => step === "shipping").length;
+  const shipIds = [...ready].filter((id) => !ships.get(id)?.step);
+  const shipping = [...ships.values()].filter(({ step }) => step === "shipping").length;
   const unsent = needs.filter((item) => !isSending(item));
   const counts: Record<TabId, number> = {
     needs: unsent.length,
@@ -560,7 +558,10 @@ export function BannerList(props: BannerListProps) {
               <ShipReadyButton
                 ready={shipIds}
                 shipping={shipping}
-                onShip={() => void oneClick.send(shipIds, "ready")}
+                onShip={() => {
+                  keepFocusIn(root);
+                  void send(shipIds, true);
+                }}
               />
             ) : null}
             <SnoozedChip
@@ -611,7 +612,7 @@ export function BannerList(props: BannerListProps) {
         </TabsContent>
       </Tabs>
       {strips}
-      <output className="sr-only">{oneClick.said}</output>
+      <output className="sr-only">{said}</output>
     </section>
   );
 }
@@ -709,7 +710,8 @@ function ShipReadyButton(props: {
 }) {
   const { ready, shipping, onShip } = props;
   // A press sends what the button stood for as it was read, from the keyboard too.
-  const meant = useMeant(ready.join(), true);
+  const settled = useMeant(ready.join());
+  const meant = ({ timeStamp }: MouseEvent) => settled({ detail: 1, timeStamp });
   if (ready.length < 2 && shipping < 2) return null;
   return (
     <BannerButton
@@ -909,8 +911,7 @@ const shipTone = (hold: object | null | undefined) =>
 
 /** An opened item's glyph, where its closed row has it. */
 function OpenGlyph({ captainId, item }: Pick<ShownRow, "captainId" | "item">) {
-  const { hold, refusal } = useShipHold(captainId, item);
-  return glyph(item, shipTone(refusal ?? hold));
+  return glyph(item, shipTone(useShipHold(captainId, item).hold));
 }
 
 /** The few words that tell an item's own buttons from its neighbours'. */
@@ -998,7 +999,7 @@ type RowAction = {
   /** It answers for the user, so Enter does not press it. */
   answers?: boolean;
   /** What the row says beside it: a press just after that changed was not meant for this. */
-  settles?: string | undefined;
+  settles?: string;
   /** Set on Ship: whether the server is looking at the change because of a press. */
   checking?: boolean;
   run?: (press: MouseEvent) => void;
@@ -1035,7 +1036,7 @@ function OpeningRow(
   const [toggle, setToggle] = useState<HTMLButtonElement | null>(null);
   // A refresh can put another button in the place of one, as when a change no longer passes.
   const endRef = useFocusReturn(toggle);
-  const meant = useMeant(`${label} ${action.settles} ${checking}`);
+  const meant = useMeant(`${label} ${action.settles}`);
   // An update has nothing to answer, so Dismiss is its one button.
   const asks = needsUser(item);
   const dismiss = (
@@ -1128,10 +1129,11 @@ const END_BUTTON = cn(ROW_BUTTON, "w-full");
 function ShipRow(props: ShownRow & { item: AskItem }) {
   const { captainId, item, onReady, onShip } = props;
   const stands = useShipHold(captainId, item);
-  const { hold, refusal, reason, ready, preview, over } = stands;
+  const { hold, failed, ready, preview } = stands;
+  const reason = failed ?? hold?.reason;
   const { id } = item;
   const checking = stands.step === "checking";
-  const press = useShipPress(stands, (how) => onShip?.(id, how));
+  const press = useShipPress(stands, (...what) => onShip?.([id], ...what));
   useEffect(() => {
     onReady(id, ready);
     return () => onReady(id, false);
@@ -1139,10 +1141,12 @@ function ShipRow(props: ShownRow & { item: AskItem }) {
   return (
     <OpeningRow
       {...props}
-      icon={glyph(item, shipTone(refusal ?? hold))}
+      icon={glyph(item, shipTone(hold))}
       fact={
         reason ? (
-          <Fact tone={!refusal && hold?.failed ? "bad" : "warn"}>{reason}</Fact>
+          <Fact tone={!failed && hold?.failed ? "bad" : "warn"} short="Couldn’t ship">
+            {reason}
+          </Fact>
         ) : preview === null ? null : (
           <span className="flex shrink-0 items-center gap-1.5 font-mono text-2xs tabular-nums">
             <span className="text-success-foreground">+{preview.totalAdditions}</span>
@@ -1151,9 +1155,9 @@ function ShipRow(props: ShownRow & { item: AskItem }) {
         )
       }
       action={
-        (over && !checking) || !item.options.some(isShipApproval)
+        (hold?.over && !checking) || !item.options.some(isShipApproval)
           ? undefined
-          : { label: SHIP_ANSWER, answers: true, settles: reason, checking, run: press }
+          : { label: SHIP_ANSWER, answers: true, checking, run: press }
       }
     />
   );

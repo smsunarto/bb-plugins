@@ -35,6 +35,7 @@ import {
   prepareQueue,
   deliveryLabel,
   snoozedItems,
+  type AskItem,
   type QueueItem,
 } from "../contract/queue.ts";
 import type { CaptainTaskItem, DriveFileItem } from "../contract/rpc.ts";
@@ -45,11 +46,13 @@ import {
   useDismiss,
   DismissRefusalBar,
 } from "./banner-dismiss.tsx";
-import { ShipAskBody, shipAskTitle, ShipTrouble } from "./ship-ask.tsx";
+import { useFocusReturn } from "./banner-list.tsx";
+import { isShipAsk, ShipAskBody, shipAskTitle, ShipTrouble } from "./ship-ask.tsx";
 import { NoteFooter } from "./banner-notes.tsx";
 import {
   ActionButton,
   ActionList,
+  answerKey,
   BANNER_KIND_LABEL,
   ItemAnswerEditor,
   bannerIcon,
@@ -73,7 +76,7 @@ import {
   writeStoredJson,
 } from "./collapsed-storage.ts";
 import { useCaptainQuery } from "./rpc-hooks.ts";
-import { useOneClickShip, type ShipHow } from "./ship-check.ts";
+import { useOneClickShip, type SendShip } from "./ship-check.ts";
 import { EmptyState } from "@bb-plugins/ui/empty-state";
 import { Item } from "@bb-plugins/ui/item";
 import { cn } from "@bb-plugins/ui/utils";
@@ -85,14 +88,7 @@ import { TASK_GROUPS, taskGroup, TaskRow, type TaskGroup } from "./task-status.t
 import { SurfaceLive } from "./elapsed.tsx";
 import { useIsCaptain } from "./header-hints.ts";
 import { ItemText, LoadingShimmer } from "./item-text.tsx";
-import {
-  LoadingStatus,
-  PRESS_START,
-  useLastLoaded,
-  useMeant,
-  useSettled,
-  useSteadyRead,
-} from "./loading.tsx";
+import { LoadingStatus, useLastLoaded, useMeant, useSettled, useSteadyRead } from "./loading.tsx";
 
 /**
  * Shown only on a live Captain's thread: one shared, cached read of the Captain ids. bb closes a
@@ -205,18 +201,14 @@ export function OverviewTab({ threadId }: ExperimentalThreadTabProps) {
               reads.needs.data === undefined ? undefined : grouped.length,
               <>
                 <ReadState {...place("needs")} rows={2}>
-                  {grouped.length === 0 ? (
-                    <EmptyState message="Nothing needs you." className="m-2" />
-                  ) : (
-                    <StepRequestsProvider value={stepRequests}>
-                      <NeedsYouRows
-                        captainId={threadId}
-                        items={grouped}
-                        now={now}
-                        dismiss={dismissal.dismiss}
-                      />
-                    </StepRequestsProvider>
-                  )}
+                  <StepRequestsProvider value={stepRequests}>
+                    <NeedsYouRows
+                      captainId={threadId}
+                      items={grouped}
+                      now={now}
+                      dismiss={dismissal.dismiss}
+                    />
+                  </StepRequestsProvider>
                   {more.needs ? <Placeholder rows={1} /> : null}
                 </ReadState>
                 <DismissRefusalBar refused={dismissal.refused} />
@@ -796,19 +788,20 @@ function NeedsYouRows({
     keep: openAskStore.use(captainId),
   });
   const panel = useId();
-  // What an answer that shipped left to say: its row is gone.
+  // What an answer that shipped left to say: its row is gone, and may have been the last.
   const [warning, warn] = useState<string | null>(null);
-  const { send, said } = useOneClickShip(captainId, () => document.getElementById(panel), warn);
+  const { send, said } = useOneClickShip(captainId, items, warn);
   return (
     <>
-      <ul className="m-0 flex list-none flex-col p-0" {...PRESS_START}>
+      {items.length === 0 ? <EmptyState message="Nothing needs you." className="m-2" /> : null}
+      <ul className="m-0 flex list-none flex-col p-0 empty:hidden">
         {shown.map((item) => (
           <AskRow
             key={item.key}
             {...{ dismiss, captainId, item, now, panel }}
-            onShip={(askId, how) => {
+            onShip={(...what) => {
               warn(null);
-              void send([askId], how);
+              void send(...what);
             }}
           />
         ))}
@@ -830,6 +823,26 @@ function NeedsYouRows({
   );
 }
 
+/** The line under a row's title; how it stands comes last. */
+function Says(props: { item: QueueItem; sending?: boolean; parts: (string | null | undefined)[] }) {
+  const { item, sending = isSending(item), parts } = props;
+  const text = [...parts.slice(0, -1), sending ? "Sending…" : parts.at(-1)]
+    .filter(Boolean)
+    .join(" · ");
+  return (
+    <span className="truncate text-xs leading-4 text-muted-foreground" title={text}>
+      {text}
+    </span>
+  );
+}
+
+/** A change says what its row in the banner does. */
+function ShipSays({ captainId, item }: { captainId: string; item: AskItem }) {
+  const { hold, failed, preview, sending } = useShipAskReview(captainId, item);
+  const size = preview && `+${preview.totalAdditions} −${preview.totalDeletions}`;
+  return <Says {...{ item, sending }} parts={[item.task, failed ?? hold?.reason ?? size]} />;
+}
+
 /** One ask; opening it shows the banner's answer controls in place, one ask at a time. */
 function AskRow({
   captainId,
@@ -845,20 +858,12 @@ function AskRow({
   now: number;
   /** The id of what is open under a row: there is one at most. */
   panel: string;
-  onShip: (askId: string, how: ShipHow) => void;
+  onShip: SendShip;
 }) {
   const open = openAskStore.use(captainId) === item.key;
   const [error, setError] = useState<string | null>(null);
-  const { ask, reason, preview, step } = useShipAskReview(captainId, item);
-  const sending = isSending(item) || step === "shipping" || step === "sent";
-  const title = ask ? shipAskTitle(ask.text, ask.task, ask.ship?.taskTitle) : itemTitle(item);
-  const kind = bannerKind(item);
-  // A change says what its row in the banner does.
-  const size = preview && `+${preview.totalAdditions} −${preview.totalDeletions}`;
-  const stands = kind === "ship" ? (reason ?? size) : BANNER_KIND_LABEL[kind];
-  const sub = [ask ? null : deliveryLabel(item), item.task, sending ? "Sending…" : stands]
-    .filter(Boolean)
-    .join(" · ");
+  const ship = item.kind === "ask" && isShipAsk(item) ? item : null;
+  const title = ship ? shipAskTitle(ship.text, ship.task, ship.ship?.taskTitle) : itemTitle(item);
   // The banner's glyph and tone for the item, so one ask reads the same in both places.
   const icon = bannerIcon(item);
   const row = useRef<HTMLLIElement>(null);
@@ -894,9 +899,18 @@ function AskRow({
             >
               {title}
             </span>
-            <span className="truncate text-xs leading-4 text-muted-foreground" title={sub}>
-              {sub}
-            </span>
+            {ship ? (
+              <ShipSays captainId={captainId} item={ship} />
+            ) : (
+              <Says
+                item={item}
+                parts={[
+                  deliveryLabel(item),
+                  item.task,
+                  BANNER_KIND_LABEL[bannerKind(item) as keyof typeof BANNER_KIND_LABEL],
+                ]}
+              />
+            )}
           </span>
           {item.since === null ? null : (
             <span className="shrink-0 text-xs leading-5 text-muted-foreground tabular-nums">
@@ -910,7 +924,7 @@ function AskRow({
         <Answer
           dismiss={() => dismiss(item)}
           id={panel}
-          {...{ captainId, item, sending, error, setError, onShip }}
+          {...{ captainId, item, error, setError, onShip }}
         />
       ) : null}
     </li>
@@ -968,6 +982,8 @@ function StandardAnswer(p: {
         fail: commands.fail,
         requestChanges: openOther,
       });
+  // Its answers go as one is sent, and the answer with them.
+  const focusReturnRef = useFocusReturn(root);
   const sendingLabel = sending && item.kind === "ask" ? sendingText(item.answer) : null;
   return (
     <>
@@ -1010,7 +1026,8 @@ function StandardAnswer(p: {
           actions={actions}
           render={(action) => (
             <ActionButton
-              key={action.label}
+              key={answerKey(action)}
+              controlRef={focusReturnRef}
               action={action}
               className={action.primary ? OVERVIEW_ACTION : OVERVIEW_OUTLINE_ACTION}
               onPrefill={openOther}
@@ -1036,7 +1053,6 @@ function Answer({
   captainId,
   item,
   dismiss,
-  sending,
   error,
   setError,
   onShip,
@@ -1045,17 +1061,17 @@ function Answer({
   id: string;
   captainId: string;
   item: QueueItem;
-  sending: boolean;
   /** Kept by the row, as an answer can fail after this was closed. */
   error: string | null;
   setError: (value: string | null) => void;
-  onShip: (askId: string, how: ShipHow) => void;
+  onShip: SendShip;
 }) {
   const [root, setRoot] = useState<HTMLDivElement | null>(null);
   const commands = useItemCommands(captainId, item.key, root, setError);
-  const { review, ship, refusal } = useOpenShip(captainId, item, onShip);
-  // Dismiss is under the lines that come and go.
-  const meant = useMeant(ship.lines);
+  const ship = useOpenShip(captainId, item, onShip);
+  const { ask, review, hold, failed, sending } = ship;
+  // Dismiss is under the lines that come and go with these.
+  const meant = useMeant([hold?.reason, failed, review.error, !review.data].join());
   const detail = item.kind === "blocked" ? (item.plan ?? null) : item.detail;
   const closeLater = (until?: number) => {
     openAskStore.set(captainId, null);
@@ -1069,9 +1085,7 @@ function Answer({
       className="flex min-w-0 flex-col gap-2 ps-8 pe-2 pb-2 text-xs outline-none"
       data-testid="captain-overview-answer"
     >
-      {item.kind === "ask" && item.askKind === "ship" ? (
-        <ShipAskBody item={item} captainId={captainId} review={review} />
-      ) : null}
+      {ask ? <ShipAskBody item={ask} captainId={captainId} review={review} /> : null}
       {detail ? (
         <div data-captain-prose="" className="contents">
           <ItemText
@@ -1102,9 +1116,7 @@ function Answer({
           commands={commands}
         />
       )}
-      {item.kind === "ask" && item.askKind === "ship" ? (
-        <ShipTrouble item={item} review={review} refusal={refusal} />
-      ) : null}
+      {ask ? <ShipTrouble {...ship} item={ask} /> : null}
       {item.kind !== "note" && !sending ? (
         <TapButton className="self-start" onClick={(press) => meant(press) && dismiss()}>
           Dismiss

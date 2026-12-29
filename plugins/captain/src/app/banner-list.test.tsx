@@ -6,6 +6,7 @@ import type { AskItem, QueueItem } from "../contract/queue.ts";
 import type { CaptainTaskItem } from "../contract/rpc.ts";
 import { SHIP_ANSWER, type ShipReviewResult, type ShipSummary } from "../contract/ship.ts";
 import * as A from "../../test/app-fixtures.ts";
+import { shipStore } from "./ship-check.ts";
 
 const U = A.ui;
 const { banner } = await A.loadCaptainSlots();
@@ -35,9 +36,11 @@ type ShipReply = {
   askId: string;
   state: "answered" | "stopped" | "undelivered";
   reason: string | null;
+  over?: boolean;
+  at: number;
 };
 const never = () => new Promise<never>(() => {});
-const answered = (askId: string): ShipReply => ({ askId, state: "answered", reason: null });
+const answered = (askId: string): ShipReply => ({ askId, state: "answered", reason: null, at: 1 });
 
 /** The banner over ship questions and other items; the reads follow `server`. */
 function render(ships: Ship[], others: QueueItem[] = [], rpc: Record<string, unknown> = {}) {
@@ -108,42 +111,38 @@ describe("shipping from a row", () => {
   });
 
   test.each([
-    ["a click", 1, (button: HTMLElement) => fireEvent.pointerDown(button)],
-    ["Space", 0, (button: HTMLElement) => fireEvent.keyDown(button, { key: " " })],
-    ["Enter", 0, (button: HTMLElement) => fireEvent.keyDown(button, { key: "Enter" })],
-  ])(
-    "Ship N ready sends nothing by %s as its number has only just changed",
-    async (_, detail, begin) => {
-      const pass = stopClock();
-      const view = render([ship(1), ship(2), ship(3, { checks: PENDING })]);
-      await U.findBtn(view.slot, /^Ship 2 ?ready$/u);
-      pass(550);
-      view.reviews.set("a3", ship(3).review);
-      await refresh(view);
-      const button = await U.findBtn(view.slot, /^Ship 3 ?ready$/u);
-      pass(400);
-      begin(button);
-      U.mouse(button, detail);
-      await U.settle(20);
-      expect(view.of("shipReady")).toEqual([]);
-      pass(150);
-      // Whatever began the one before, Enter begins a press of its own.
-      fireEvent.keyDown(button, { key: "Enter" });
-      U.mouse(button, 0);
-      await waitFor(() =>
-        expect(view.inputsOf("shipReady")).toEqual([
-          { captainId: A.CAPTAIN, askIds: ["a1", "a2", "a3"] },
-        ]),
-      );
-    },
-  );
+    ["a click", 1],
+    ["a key", 0],
+  ])("Ship N ready sends nothing by %s as its number has only just changed", async (_, detail) => {
+    const pass = stopClock();
+    const view = render([ship(1), ship(2), ship(3, { checks: PENDING })]);
+    await U.findBtn(view.slot, /^Ship 2 ?ready$/u);
+    pass(550);
+    view.reviews.set("a3", ship(3).review);
+    await refresh(view);
+    const button = await U.findBtn(view.slot, /^Ship 3 ?ready$/u);
+    pass(400);
+    U.mouse(button, detail);
+    await U.settle(20);
+    expect(view.of("shipReady")).toEqual([]);
+    pass(150);
+    U.mouse(button, detail);
+    // What some of them had against them once is not known here, and not said.
+    await waitFor(() =>
+      expect(view.inputsOf("shipReady")).toEqual([
+        { captainId: A.CAPTAIN, askIds: ["a1", "a2", "a3"] },
+      ]),
+    );
+  });
 
   test("a change the server leaves out stays open, with the reason", async () => {
     const pass = stopClock();
     const view = render([ship(1), ship(2)], [], {
       shipReady: ({ askIds }: { askIds: string[] }) => ({
         results: askIds.map((askId) =>
-          askId === "a2" ? { askId, state: "stopped", reason: "New commit" } : answered(askId),
+          askId === "a2"
+            ? { askId, state: "stopped", reason: "New commit", over: true, at: 1 }
+            : answered(askId),
         ),
       }),
     });
@@ -151,14 +150,11 @@ describe("shipping from a row", () => {
     pass(550);
     U.clickBtn(view.slot, /^Ship 2 ?ready$/u);
     await waitFor(() => U.hasText(row(view, "ask:a2"), "New commit"));
-    // Until that was there to be read, its Ship asks the server to check again.
-    U.clickBtn(view.slot, "Ship BBP-2");
-    await waitFor(() =>
-      expect(view.inputsOf("shipReady").at(-1)).toMatchObject({ askIds: ["a2"] }),
-    );
-    expect(view.inputsOf("resolveAsk")).toEqual([]);
+    // It can no longer ship.
+    U.btn(view.slot, "Review BBP-2");
+    expect(view.of("shipReady")).toHaveLength(1);
     U.hasText(row(view, "ask:a1"), "Sent");
-    await view.slot.findByText("1 change not shipped");
+    await view.slot.findByText("1 change sent to ship, 1 change not shipped");
   });
 
   test("a call that fails says so, and Ship is there to press again", async () => {
@@ -170,7 +166,10 @@ describe("shipping from a row", () => {
     const button = await U.findBtn(view.slot, "Ship BBP-1");
     await waitFor(() => expect(button.disabled).toBe(false));
     fireEvent.click(button);
-    await waitFor(() => U.hasText(row(view, "ask:a1"), "Couldn’t ship: no connection"));
+    await waitFor(() => U.hasText(row(view, "ask:a1"), "Couldn’t ship"));
+    // The row leaves room for the task: the tooltip has all of it.
+    U.btn(view.slot, "Ship BBP-1");
+    within(row(view, "ask:a1")).getByTitle("Couldn’t ship: no connection");
     expect(U.btn(view.slot, "Ship BBP-1").disabled).toBe(false);
   });
 
@@ -216,8 +215,7 @@ describe("shipping from a row", () => {
     await waitFor(() => expect(view.of("shipReady")).toHaveLength(1));
   });
 
-  test("a change that passes, or no longer does, keeps its Ship, but not for a press on its way", async () => {
-    const pass = stopClock();
+  test("a change that passes, or no longer does, keeps its Ship and the focus on it", async () => {
     const view = render([ship(1), ship(2)]);
     const button = await U.findBtn(view.slot, "Ship BBP-1");
     act(() => button.focus());
@@ -226,16 +224,12 @@ describe("shipping from a row", () => {
       [PENDING, "Checks running"],
       [A.makeShipChecks(), "+"],
     ] as const) {
-      pass(550);
       view.reviews.set("a1", ship(1, { checks }).review);
       await refresh(view);
       await waitFor(() => U.hasText(row(view, "ask:a1"), fact));
       expect(U.btn(view.slot, "Ship BBP-1")).toBe(button);
       U.focused(button);
-      U.mouse(button);
     }
-    await U.settle();
-    expect(["shipReady", "resolveAsk"].flatMap(view.inputsOf)).toEqual([]);
   });
 
   test("a change whose pull request closes keeps focus on its row, and Review opens it", async () => {
@@ -323,30 +317,44 @@ describe("answering from a row that says why to look first", () => {
       "2 options",
       "Approve",
     ],
-  ])("%s: one click answers as the opened row does", async (_, each, fact, answer) => {
-    const pass = stopClock();
-    const reply = A.deferred<unknown>();
-    const view = over(each, { resolveAsk: () => reply.promise });
-    const button = await U.findBtn(view.slot, `${answer} BBP-1`);
-    await waitFor(() => U.hasText(row(view, "ask:a1"), fact));
-    // Enter does nothing, on a row just reached; nor does the second click of a double one.
-    expect(U.key(button, "Enter")).toBe(false);
-    pass(550);
-    fireEvent.pointerDown(button);
-    U.mouse(button, 2);
-    expect(view.inputsOf("resolveAsk")).toEqual([]);
-    U.mouse(button);
-    U.mouse(button);
-    fireEvent.click(button);
-    await waitFor(() => U.hasText(row(view, "ask:a1"), "Sending…"));
-    await U.settle();
-    expect(view.inputsOf("resolveAsk")).toEqual([{ askId: "a1", answer }]);
-    // The server has it, while the list still has the question.
-    reply.resolve({ state: "answered", warnings: [] });
-    await waitFor(() => expect(row(view, "ask:a1").textContent).toMatch(/Sent$/u));
-    expect(view.inputsOf("shipReady")).toEqual([]);
-    expect(U.openKey()).toBeNull();
-  });
+  ])(
+    "%s: one click answers, for a change with what its user had read",
+    async (_, each, fact, answer) => {
+      const pass = stopClock();
+      const reply = A.deferred<unknown>();
+      const asked = () => reply.promise;
+      const view = over(each, { resolveAsk: asked, shipReady: asked });
+      const [method, other] =
+        answer === "Ship" ? ["shipReady", "resolveAsk"] : ["resolveAsk", "shipReady"];
+      const button = await U.findBtn(view.slot, `${answer} BBP-1`);
+      await waitFor(() => U.hasText(row(view, "ask:a1"), fact));
+      // Enter does nothing, on a row just reached; nor does the second click of a double one.
+      expect(U.key(button, "Enter")).toBe(false);
+      pass(550);
+      fireEvent.pointerDown(button);
+      U.mouse(button, 2);
+      expect(view.inputsOf(method!)).toEqual([]);
+      U.mouse(button);
+      U.mouse(button);
+      fireEvent.click(button);
+      await waitFor(() =>
+        U.hasText(row(view, "ask:a1"), answer === "Ship" ? "Checking…" : "Sending…"),
+      );
+      await U.settle();
+      expect(view.inputsOf(method!)).toEqual([
+        answer === "Ship"
+          ? { captainId: A.CAPTAIN, askIds: ["a1"], seen: fact }
+          : { askId: "a1", answer },
+      ]);
+      // The server has it, while the list still has the question.
+      reply.resolve(
+        answer === "Ship" ? { results: [answered("a1")] } : { state: "answered", warnings: [] },
+      );
+      await waitFor(() => expect(row(view, "ask:a1").textContent).toMatch(/Sent$/u));
+      expect(view.inputsOf(other!)).toEqual([]);
+      expect(U.openKey()).toBeNull();
+    },
+  );
 
   const linkTo = (label: string) => ({ url: "https://example.com/x", label, bbBrowser: false });
   test.each<[string, Row, string]>([
@@ -370,7 +378,9 @@ describe("answering from a row that says why to look first", () => {
     );
     pass(550);
     U.clickBtn(view.slot, `${answer} BBP-1`);
-    await waitFor(() => expect(view.inputsOf("resolveAsk")).toEqual([{ askId: "a1", answer }]));
+    await waitFor(() =>
+      expect(view.of(answer === "Ship" ? "shipReady" : "resolveAsk")).toHaveLength(1),
+    );
     expect(open).not.toHaveBeenCalled();
   });
 
@@ -388,13 +398,13 @@ describe("answering from a row that says why to look first", () => {
     },
   );
 
-  test.each<[string, Partial<ShipSummary>, string]>([
-    ["a new commit", moved, "Review"],
-    ["a closed pull request", CLOSED, "Review"],
-    ["neither", {}, "Ship"],
+  test.each<[string, Partial<ShipSummary>, string, string]>([
+    ["a new commit", moved, "Review", "New commit"],
+    ["a closed pull request", CLOSED, "Review", "Already closed"],
+    ["neither", {}, "Ship", "Couldn’t load"],
   ])(
     "a review that fails leaves what was stored with the question: %s",
-    async (_, summary, label) => {
+    async (_, summary, label, fact) => {
       const view = over(
         { of: ship(1, summary) },
         {
@@ -403,7 +413,9 @@ describe("answering from a row that says why to look first", () => {
           },
         },
       );
-      await waitFor(() => U.hasText(row(view, "ask:a1"), "Couldn’t load"));
+      await waitFor(() => expect(view.of("shipReview").length).toBeGreaterThan(0));
+      await U.settle(20);
+      await waitFor(() => U.hasText(row(view, "ask:a1"), fact));
       U.btn(view.slot, `${label} BBP-1`);
       U.noBtns(view.slot, `${label === "Ship" ? "Review" : "Ship"} BBP-1`);
     },
@@ -458,7 +470,7 @@ describe("answering from a row that says why to look first", () => {
 
   test.each<[string, Row, string]>([
     ["a new commit", { of: ship(1, moved) }, "New commit"],
-    ["a new commit and a blocker", { of: ship(1, moved), blocked: true }, "Blocker"],
+    ["a new commit and a blocker", { of: ship(1, moved), blocked: true }, "New commit"],
     [
       "a new commit, by its live head",
       { of: ship(1), review: { liveHead: "moved" } },
@@ -468,7 +480,7 @@ describe("answering from a row that says why to look first", () => {
     [
       "one merged with its review skipped",
       { of: ship(1, { verdict: "skipped", pr: { ...CLOSED.pr, state: "merged" } }) },
-      "Review skipped",
+      "Already merged",
     ],
   ])("%s leaves Ship nothing to ship: Review opens the row", async (_, each, fact) => {
     const view = over(each);
@@ -477,16 +489,6 @@ describe("answering from a row that says why to look first", () => {
     U.noBtns(view.slot, "Ship BBP-1");
     fireEvent.click(review);
     expect(U.openKey()).toBe("ask:a1");
-  });
-
-  test("a blocker does not make Ship the user's own call before the review is read", async () => {
-    const pass = stopClock();
-    const view = over({ of: ship(1), blocked: true }, { shipReview: never });
-    await waitFor(() => U.hasText(row(view, "ask:a1"), "Blocker"));
-    pass(550);
-    U.mouse(U.btn(view.slot, "Ship BBP-1"));
-    await waitFor(() => expect(view.of("shipReady")).toHaveLength(1));
-    expect(view.inputsOf("resolveAsk")).toEqual([]);
   });
 
   test.each<[string, Partial<ShipSummary>, string]>([
@@ -501,15 +503,21 @@ describe("answering from a row that says why to look first", () => {
   });
 });
 
-describe("Ship pressed before its live review is in", () => {
+/** A review as the server read it at `readAt`. */
+const readAs = (readAt: number, o: Partial<ShipSummary> = {}): ShipReviewResult => ({
+  ...ship(1, o).review,
+  readAt,
+});
+
+describe("Ship asks the server, which alone decides", () => {
   /** Two changes: the first one's review and the server's look at it are the test's to answer. */
   const early = async (o: { open?: boolean } = {}) => {
     const pass = stopClock();
     const review = A.deferred<ShipReviewResult>();
+    let reading = review.promise;
     const replies: ReturnType<typeof A.deferred<{ results: ShipReply[] }>>[] = [];
     const view = render([ship(1), ship(2)], [], {
-      shipReview: ({ askId }: { askId: string }) =>
-        askId === "a1" ? review.promise : ship(2).review,
+      shipReview: ({ askId }: { askId: string }) => (askId === "a1" ? reading : ship(2).review),
       shipReady: () => {
         replies.push(A.deferred<{ results: ShipReply[] }>());
         return replies.at(-1)!.promise;
@@ -518,12 +526,34 @@ describe("Ship pressed before its live review is in", () => {
     await U.findBtn(view.slot, "Ship BBP-1");
     if (o.open) U.toggleRow("ask:a1");
     const button = () => U.btn(row(view, "ask:a1"), /^(?:Ship|Checking…)/u);
-    return { ...view, pass, review, replies, button };
+    /** Presses Ship, and what it sent. */
+    const press = async () => {
+      const n = replies.length;
+      fireEvent.click(button());
+      await waitFor(() => expect(replies).toHaveLength(n + 1));
+      return view.inputsOf("shipReady").at(-1);
+    };
+    /** The server answers the last press. */
+    const stop = async (reason: string, at: number, over?: true) => {
+      replies.at(-1)!.resolve({
+        results: [{ askId: "a1", state: "stopped", reason, at, ...(over && { over }) }],
+      });
+      await waitFor(() => U.noText(row(view, "ask:a1"), "Checking…"));
+    };
+    /** The page reads the review again. */
+    const reread = async (next: ShipReviewResult) => {
+      reading = Promise.resolve(next);
+      review.resolve(next);
+      await refresh(view);
+      await U.settle(20);
+    };
+    return { ...view, pass, review, replies, button, press, stop, reread };
   };
-  const stopped = (reason: string) => ({
-    results: [{ askId: "a1", state: "stopped" as const, reason }],
-  });
-  const checks = (view: View) => view.inputsOf("shipReady").length;
+  const ASKED = { captainId: A.CAPTAIN, askIds: ["a1"] };
+  const PLACES = [
+    ["row", false],
+    ["opened question", true],
+  ] as const;
 
   test.each([
     ["row", false],
@@ -558,64 +588,110 @@ describe("Ship pressed before its live review is in", () => {
     U.focused(U.byId(view.slot, "captain-needs-you"));
   });
 
-  test.each([
-    ["row", false],
-    ["opened question", true],
-  ])("the %s stays with the reason, and Ship is then the user's own call", async (_, open) => {
-    const view = await early({ open });
-    U.mouse(view.button());
-    await waitFor(() => expect(view.replies).toHaveLength(1));
-    view.replies[0]!.resolve(stopped("2 checks failed"));
-    await waitFor(() => U.hasText(row(view, "ask:a1"), "2 checks failed"));
-    U.hasText(view.button(), "Ship");
-    // Not by a press on its way as Checking… ends, though the reason is the same as before.
-    U.mouse(view.button(), 0);
-    await waitFor(() => expect(view.replies).toHaveLength(2));
-    view.pass(550);
-    view.replies[1]!.resolve(stopped("2 checks failed"));
-    await waitFor(() => U.hasText(view.button(), "Ship"));
-    U.mouse(view.button(), 0);
-    await waitFor(() => expect(view.replies).toHaveLength(3));
-    view.replies[2]!.resolve(stopped("2 checks failed"));
-    await waitFor(() => U.hasText(view.button(), "Ship"));
-    expect(view.inputsOf("resolveAsk")).toEqual([]);
-    view.pass(550);
-    U.mouse(view.button());
-    await waitFor(() =>
-      expect(view.inputsOf("resolveAsk")).toEqual([{ askId: "a1", answer: "Ship" }]),
-    );
-    expect(checks(view)).toBe(3);
-  });
-
-  test.each([
-    ["row", false],
-    ["opened question", true],
-  ])(
-    "a key pressed on the %s just as failed checks come in ships nothing by itself",
+  test.each(PLACES)(
+    "the %s stays with the reason, and a press takes it along once it was half a second on screen",
     async (_, open) => {
       const view = await early({ open });
-      view.pass(550);
-      view.review.resolve(ship(1, { checks: FAILED }).review);
-      await waitFor(() => U.hasText(row(view, "ask:a1"), "2 checks failed"));
-      fireEvent.click(view.button());
-      await waitFor(() => expect(checks(view)).toBe(1));
+      expect(await view.press()).toEqual(ASKED);
+      await view.stop("2 checks failed", 5);
+      U.hasText(row(view, "ask:a1"), "2 checks failed");
+      U.hasText(view.button(), "Ship");
+      view.pass(450);
+      expect(await view.press()).toEqual(ASKED);
+      // It stood there all the while.
+      view.pass(100);
+      await view.stop("2 checks failed", 6);
+      expect(await view.press()).toEqual({ ...ASKED, seen: "2 checks failed" });
+      await view.stop("3 checks failed", 7);
+      expect(await view.press()).toEqual(ASKED);
       expect(view.inputsOf("resolveAsk")).toEqual([]);
     },
   );
 
-  test.each<[string, Partial<ShipReviewResult>, string]>([
-    ["a new commit", { liveHead: "moved" }, "New commit"],
-    ["a merge", ship(1, { pr: { ...CLOSED.pr, state: "merged" } }).review, "Already merged"],
+  test.each(PLACES)(
+    "the %s goes by when a click was made, not by when it is heard",
+    async (_, open) => {
+      const view = await early({ open });
+      view.review.resolve(readAs(1, { checks: FAILED }));
+      await waitFor(() => U.hasText(row(view, "ask:a1"), "2 checks failed"));
+      view.pass(550);
+      U.mouse(view.button(), 0, { at: performance.now() - 300 });
+      await waitFor(() => expect(view.inputsOf("shipReady")).toEqual([ASKED]));
+    },
+  );
+
+  test.each(PLACES)(
+    "the %s says the newest of the two: the server's answer, or a review read after it",
+    async (_, open) => {
+      const view = await early({ open });
+      await view.press();
+      await view.stop("Checks running", 5);
+      // Read before that, and only now here.
+      await view.reread(readAs(4));
+      U.hasText(row(view, "ask:a1"), "Checks running");
+      U.noBtns(view.slot, /^Ship 2 ?ready$/u);
+      view.pass(550);
+      await view.reread(readAs(6, { checks: FAILED }));
+      U.hasText(row(view, "ask:a1"), "2 checks failed");
+      U.noText(row(view, "ask:a1"), "Checks running");
+      // The user had not read that.
+      expect(await view.press()).toEqual(ASKED);
+      await view.stop("2 checks failed", 7);
+      await view.reread(readAs(8));
+      U.noText(row(view, "ask:a1"), "checks failed");
+      // An open one is not counted.
+      if (!open) await U.findBtn(view.slot, /^Ship 2 ?ready$/u);
+    },
+  );
+
+  test("a change that can no longer ship shows Review at once: the row opens, its question leads to it", async () => {
+    const view = await early();
+    const ship = view.button();
+    ship.focus();
+    await view.press();
+    await view.stop("New commit", 5, true);
+    U.hasText(row(view, "ask:a1"), "New commit");
+    U.focused(toggleOf(row(view, "ask:a1")));
+    U.clickBtn(view.slot, "Review BBP-1");
+    expect(U.openKey()).toBe("ask:a1");
+    U.noBtns(row(view, "ask:a1"), /^Ship/u);
+    view.pass(550);
+    U.clickBtn(row(view, "ask:a1"), "Review");
+    expect(view.slot.inspection.navigateCalls).toHaveLength(1);
+    expect(view.of("shipReady")).toHaveLength(1);
+  });
+
+  test("an opened question keeps the focus on its button as Ship becomes Review, which takes no press on its way", async () => {
+    const view = await early({ open: true });
+    const button = view.button();
+    button.focus();
+    await view.press();
+    await view.stop("Already merged", 5, true);
+    U.hasText(button, "Review");
+    U.focused(button);
+    U.mouse(button);
+    expect(view.slot.inspection.navigateCalls).toEqual([]);
+    // Nor does Ship, as it comes back.
+    view.pass(550);
+    await view.reread(readAs(6));
+    U.hasText(button, "Ship");
+    U.mouse(button);
+    await U.settle(20);
+    expect(view.of("shipReady")).toHaveLength(1);
+  });
+
+  test.each<[string, Partial<ShipSummary>, string]>([
+    ["a new commit", { headMoved: { currentHead: "e".repeat(40), source: "pr" } }, "New commit"],
+    ["a merge", { pr: { ...CLOSED.pr, state: "merged" } }, "Already merged"],
   ])(
     "%s that comes in meanwhile leaves Checking… until the server answers",
     async (_, now, fact) => {
       const view = await early();
       const button = view.button();
       button.focus();
-      U.mouse(button);
-      await waitFor(() => expect(view.replies).toHaveLength(1));
-      view.review.resolve({ ...ship(1).review, ...now });
-      await waitFor(() => U.hasText(row(view, "ask:a1"), fact));
+      await view.press();
+      await view.reread(readAs(4, now));
+      U.hasText(row(view, "ask:a1"), fact);
       view.pass(550);
       U.mouse(button);
       fireEvent.click(button);
@@ -623,91 +699,53 @@ describe("Ship pressed before its live review is in", () => {
       expect(view.button()).toBe(button);
       U.hasText(button, "Checking…");
       U.focused(button);
-      expect([U.openKey(), checks(view)]).toEqual([null, 1]);
-      view.replies[0]!.resolve(stopped(fact));
-      await U.findBtn(view.slot, "Review BBP-1");
-      U.hasText(row(view, "ask:a1"), fact);
-      expect(view.inputsOf("resolveAsk")).toEqual([]);
+      expect([U.openKey(), view.replies.length]).toEqual([null, 1]);
+      await view.stop(fact, 5, true);
+      U.btn(view.slot, "Review BBP-1");
     },
   );
 
-  test.each([
-    ["row", false],
-    ["opened question", true],
-  ])("the %s says what the server found, not what its older review does", async (_, open) => {
-    const view = await early({ open });
-    view.pass(550);
-    view.review.resolve(ship(1, { checks: A.makeShipChecks({ status: "pending" }) }).review);
-    await waitFor(() => U.hasText(row(view, "ask:a1"), open ? "Checks pending" : "Checks running"));
-    for (const n of [1, 2]) {
-      // The second one is made as what the server found has only just come to show.
-      fireEvent.click(view.button());
-      await waitFor(() => expect(view.replies).toHaveLength(n));
-      view.pass(550);
-      view.replies[n - 1]!.resolve(stopped("New commit"));
-      await waitFor(() => U.hasText(row(view, "ask:a1"), "New commit"));
-      await waitFor(() => U.hasText(view.button(), "Ship"));
-    }
-    expect(view.inputsOf("resolveAsk")).toEqual([]);
-    view.pass(550);
-    U.mouse(view.button());
-    await waitFor(() => expect(view.inputsOf("resolveAsk")).toHaveLength(1));
-  });
-
-  test("a key's press is judged by when it was made, not by when the page got to it", async () => {
-    const view = await early();
-    view.pass(550);
-    view.review.resolve(ship(1, { checks: FAILED }).review);
-    await waitFor(() => U.hasText(row(view, "ask:a1"), "2 checks failed"));
-    view.pass(550);
-    U.mouse(view.button(), 0, { at: performance.now() - 300 });
-    await waitFor(() => expect(checks(view)).toBe(1));
-    expect(view.inputsOf("resolveAsk")).toEqual([]);
-  });
-
-  test.each([
-    ["mouse or finger", 1, (button: HTMLElement) => fireEvent.pointerDown(button)],
-    ["Space", 0, (button: HTMLElement) => fireEvent.keyDown(button, { key: " " })],
-    ["Enter", 0, (button: HTMLElement) => fireEvent.keyDown(button, { key: "Enter" })],
-  ])(
-    "a press held by %s counts from its start: what came meanwhile was not read",
-    async (_, detail, hold) => {
+  test.each(["Don’t ship", "Remind me later"])(
+    "a Ship that ends leaves the focus of the user, who went on to another question: %s",
+    async (name) => {
       const view = await early();
-      view.pass(550);
-      hold(view.button());
-      view.review.resolve(ship(1, { checks: FAILED }).review);
-      await waitFor(() => U.hasText(row(view, "ask:a1"), "2 checks failed"));
-      view.pass(700);
-      // A key held down says so again and again.
-      if (detail === 0) fireEvent.keyDown(view.button(), { key: " ", repeat: true });
-      U.mouse(view.button(), detail);
-      await U.settle(20);
-      expect(view.inputsOf("resolveAsk")).toEqual([]);
-      // The next press is one of its own.
-      hold(view.button());
-      U.mouse(view.button(), detail);
-      if (detail === 0) await waitFor(() => expect(view.replies).toHaveLength(1));
-      else await waitFor(() => expect(view.inputsOf("resolveAsk")).toHaveLength(1));
+      await view.press();
+      U.toggleRow("ask:a2");
+      const other = U.btn(row(view, "ask:a2"), name);
+      act(() => other.focus());
+      view.replies[0]!.resolve({ results: [answered("a1")] });
+      await waitFor(() => expect(row(view, "ask:a1").textContent).toMatch(/Sent$/u));
+      U.focused(other);
     },
   );
+
+  test("what came of a question is forgotten once it is gone", async () => {
+    const view = await early();
+    await view.press();
+    await view.stop("Checks running", 5);
+    view.review.resolve(readAs(6));
+    expect([...shipStore.get(A.CAPTAIN).keys()]).toEqual(["a1"]);
+    view.server.asks.shift();
+    await refresh(view);
+    await waitFor(() => expect([...shipStore.get(A.CAPTAIN).keys()]).toEqual([]));
+  });
 
   test("an answer the server holds but could not deliver says so", async () => {
     const view = await early();
     U.mouse(view.button());
     await waitFor(() => expect(view.replies).toHaveLength(1));
     view.replies[0]!.resolve({
-      results: [{ askId: "a1", state: "undelivered", reason: "The Captain is archived" }],
+      results: [{ askId: "a1", state: "undelivered", reason: "The Captain is archived", at: 1 }],
     });
     U.hasText(await view.slot.findByRole("alert"), "The Captain is archived");
     await waitFor(() => expect(row(view, "ask:a1").textContent).toMatch(/Sent$/u));
   });
 
-  test("a press just as a clean review comes in does what the row said before", async () => {
+  test("a press just as a clean review comes in asks the server too", async () => {
     const view = await early();
     view.review.resolve(ship(1).review);
     await U.findBtn(view.slot, /^Ship 2 ?ready$/u);
-    U.mouse(view.button());
-    await waitFor(() => expect(checks(view)).toBe(1));
+    expect(await view.press()).toEqual(ASKED);
   });
 
   test("a check that fails says so, and Ship is there again", async () => {
@@ -715,13 +753,14 @@ describe("Ship pressed before its live review is in", () => {
     U.mouse(view.button());
     await waitFor(() => expect(view.replies).toHaveLength(1));
     view.replies[0]!.reject(new Error("no connection"));
-    await waitFor(() => U.hasText(row(view, "ask:a1"), "Couldn’t ship: no connection"));
+    await waitFor(() => U.hasText(row(view, "ask:a1"), "Couldn’t ship"));
+    // The row leaves room for the task: the tooltip has all of it.
+    U.btn(view.slot, "Ship BBP-1");
+    within(row(view, "ask:a1")).getByTitle("Couldn’t ship: no connection");
     U.hasText(view.button(), "Ship");
-    // Which says nothing of the change, so it is no reason to ship without the server.
+    // Which says nothing of the change, so it is nothing the user had read against it.
     view.pass(550);
-    U.mouse(view.button());
-    await waitFor(() => expect(view.replies).toHaveLength(2));
-    expect(view.inputsOf("resolveAsk")).toEqual([]);
+    expect(await view.press()).toEqual(ASKED);
   });
 
   test("two checked at once each keep their reason", async () => {
@@ -737,7 +776,7 @@ describe("Ship pressed before its live review is in", () => {
     for (const n of [1, 2]) fireEvent.click(await U.findBtn(view.slot, `Ship BBP-${n}`));
     await waitFor(() => expect(replies.size).toBe(2));
     for (const n of [1, 2]) {
-      const result = { askId: `a${n}`, state: "stopped" as const, reason: `Reason ${n}` };
+      const result = { askId: `a${n}`, state: "stopped" as const, reason: `Reason ${n}`, at: 1 };
       replies.get(`a${n}`)!.resolve({ results: [result] });
       await waitFor(() => U.hasText(row(view, `ask:a${n}`), `Reason ${n}`));
     }
@@ -806,11 +845,12 @@ describe("the second press of a double tap", () => {
     U.mouse(review, 1, FIRST);
     expect(U.openKey()).toBe("ask:a1");
     const second = { x: FIRST.x + 10, at: FIRST.at + ms };
-    for (const name of [/^Change 1/u, /^Dismiss/u, /^Ship/u, "Don’t ship"])
+    for (const name of [/^Change 1/u, /^Dismiss/u, /^Review/u, "Don’t ship"])
       U.mouse(U.btn(item, name), nth, second);
     await U.settle();
     expect(U.openKey()).toBe("ask:a1");
     nothingSent(view);
+    U.openUrls(view.slot);
   });
 
   test("after closing a row, Ship counts 600 ms on", async () => {

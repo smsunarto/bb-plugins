@@ -6,12 +6,14 @@
  * (BBP-209); `first-read.test.tsx` has the others.
  */
 import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
-import type { ComponentType } from "react";
+import { useState, type ComponentType } from "react";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import type { AskItem, QueueItem } from "../contract/queue.ts";
 import { activeTasksTag, asksTag, notesTag } from "../contract/rpc.ts";
 import type { ShipReviewResult, ShipSummary } from "../contract/ship.ts";
 import * as A from "../../test/app-fixtures.ts";
+import { SurfaceLive } from "./elapsed.tsx";
+import { useShipAskReview } from "./item-controls.tsx";
 
 const { CAPTAIN, ui: U } = A;
 const { banner, overview } = await A.loadCaptainSlots();
@@ -200,22 +202,6 @@ test("captain-12: a change's row has its Ship from the start, and nothing guesse
   // Drawn with the banner, so the first press on it counts.
   U.mouse(ship);
   await waitFor(() => expect(of("shipReady")).toHaveLength(1));
-  A.cleanupBannerTest();
-
-  const pass = A.stopClock();
-  const held = A.renderCaptainBanner(banner, {
-    asks: [A.makeShipAsk(summary), A.makeAsk({ id: "a2" })],
-    rpc: { shipReview: () => answerOf({ ...summary, checks: FAILED }) },
-  });
-  const heldShip = await U.findBtn(held.slot, "Ship BBP-282");
-  await held.slot.findByText("2 checks failed");
-  U.mouse(heldShip);
-  await U.settle(20);
-  const calls = () => ["resolveAsk", "shipReady"].map((method) => held.of(method).length);
-  expect(calls()).toEqual([0, 0]);
-  pass(550);
-  fireEvent.click(heldShip);
-  await waitFor(() => expect(calls()).toEqual([1, 0]));
 });
 
 /** Opens a row of the Overview, which remembers the one left open. */
@@ -348,15 +334,17 @@ test("captain-12: Ship pressed early in the Overview has the server look first, 
   fireEvent.click(row);
   U.hasText(button(), "Checking…");
 
-  replies[0]!.resolve({ results: [{ askId: "a1", state: "stopped", reason: "Checks not read" }] });
-  await slot.findByText("Not shipped: Checks not read");
+  replies[0]!.resolve({
+    results: [{ askId: "a1", state: "stopped", reason: "Checks not read", at: 5 }],
+  });
+  await slot.findByText("Checks not read");
   U.hasText(button(), "Ship");
   U.follows(button(), U.byId(slot, "ship-trouble"));
 
   fireEvent.click(button());
   await waitFor(() => expect(replies).toHaveLength(2));
   button().focus();
-  replies[1]!.resolve({ results: [{ askId: "a1", state: "answered", reason: null }] });
+  replies[1]!.resolve({ results: [{ askId: "a1", state: "answered", reason: null, at: 5 }] });
   await slot.findByText("Sending…");
   U.noBtns(slot, SHIP, "Don’t ship");
   U.focused(U.byId(slot, "captain-overview-answer"));
@@ -364,44 +352,62 @@ test("captain-12: Ship pressed early in the Overview has the server look first, 
   expect(reviews.length).toBeGreaterThan(0);
 });
 
-test("the Overview says what the server found, beside what its older review does", async () => {
-  const { slot, reviews } = await openShip("Overview", A.makeShipSummary(), {
-    shipReady: () => ({ results: [{ askId: "a1", state: "stopped", reason: "New commit" }] }),
-  });
-  const summary = A.makeShipSummary({ checks: A.makeShipChecks({ status: "failed", failed: 2 }) });
-  reviews.at(-1)!.resolve({ summary, unavailableReason: null, liveHead: "matched" });
-  await waitFor(() => U.hasText(U.byId(slot, "ship-trouble"), "2 checks failed"));
-  fireEvent.click(U.btn(slot, SHIP));
-  await slot.findByText("Not shipped: New commit");
-  U.hasText(U.byId(slot, "ship-trouble"), "2 checks failed");
-});
+test.each(["banner", "Overview"] as const)(
+  "the opened question in the %s: what the server found stands alone until a newer review is read",
+  async (where) => {
+    let at = 5;
+    const { slot, reviews } = await openShip(where, A.makeShipSummary(), {
+      shipReady: () => ({
+        results: [{ askId: "a1", state: "stopped", reason: "Checks running", at }],
+      }),
+    });
+    /** Answers every read there is, until the page says so. */
+    const read = (readAt: number, checks: ShipSummary["checks"], says: string) =>
+      waitFor(() => {
+        reviews.forEach((each) =>
+          each.resolve({ ...answerOf(A.makeShipSummary({ checks })), readAt }),
+        );
+        U.hasText(slot.container, says);
+      });
+    await read(4, GOOD, "3 checks passed");
+    fireEvent.click(U.btn(slot, SHIP));
+    await slot.findByText("Checks running");
+    U.noText(slot.container, "checks passed");
+    void slot.behavior.experimental_invalidateRpc([asksTag(CAPTAIN)]);
+    await read(6, FAILED, "2 checks failed");
+    U.noText(slot.container, "Checks running");
+    at = 7;
+    fireEvent.click(U.btn(slot, SHIP));
+    await slot.findByText("Checks running");
+    // Every press went there, and none past it.
+    expect(answersOf(slot)).toEqual(["shipReady", "shipReady"]);
+  },
+);
 
 test.each(
   (["banner", "Overview"] as const).flatMap((where) =>
-    (
-      [
-        ["Already merged", { pr: { ...A.makeShipSummary().pr!, state: "merged" } }],
-        ["Already closed", { pr: { ...A.makeShipSummary().pr!, state: "closed" } }],
-        ["No pull request", { pr: null }],
-      ] as [string, Partial<ShipSummary>][]
-    ).map(([reason, facts]) => [where, reason, facts] as const),
+    [true, false].map((asked) => [where, asked] as const),
   ),
 )(
-  "the opened question in the %s says %j, before and after the server does",
-  async (where, reason, facts) => {
-    const { slot, reviews } = await openShip(where, A.makeShipSummary(), {
-      shipReady: () => ({ results: [{ askId: "a1", state: "stopped", reason }] }),
+  "the opened question in the %s that can no longer ship offers Review (by a press: %j)",
+  async (where, asked) => {
+    const over = { ...A.makeShipSummary().pr!, state: "merged" as const };
+    const { slot, reviews } = await openShip(where, A.makeShipSummary(asked ? {} : { pr: over }), {
+      shipReady: () => ({
+        results: [{ askId: "a1", state: "stopped", reason: "Already merged", over: true, at: 5 }],
+      }),
     });
-    fireEvent.click(U.btn(slot, SHIP));
-    await slot.findByText(`Not shipped: ${reason}`);
-    reviews.at(-1)!.resolve({
-      summary: A.makeShipSummary(facts),
-      unavailableReason: null,
-      liveHead: "matched",
-    });
-    // Both say it: neither is left out for the other.
-    await slot.findByText(reason);
-    await slot.findByText(`Not shipped: ${reason}`);
+    if (asked) fireEvent.click(U.btn(slot, SHIP));
+    const review = await U.findBtn(slot, "Review");
+    U.hasText(U.byId(slot, "ship-trouble"), "Already merged");
+    U.noBtns(slot, SHIP);
+    U.btn(slot, "Don’t ship");
+    reviews.at(-1)!.resolve({ ...answerOf(A.makeShipSummary({ pr: over })), readAt: 5 });
+    await U.findId(slot, "ship-checks-badge");
+    expect(U.btn(slot, "Review")).toBe(review);
+    fireEvent.click(review);
+    expect(slot.inspection.navigateCalls).toHaveLength(1);
+    expect(answersOf(slot)).toEqual(asked ? ["shipReady"] : []);
   },
 );
 
@@ -413,7 +419,7 @@ const blocker = A.makeNote({
 });
 const readyReply = (reply: () => unknown) => ({ shipReady: reply });
 const refusing = (reason: string) =>
-  readyReply(() => ({ results: [{ askId: "a1", state: "stopped", reason }] }));
+  readyReply(() => ({ results: [{ askId: "a1", state: "stopped", reason, at: 5 }] }));
 /** What the user can press Ship to have sent. */
 const answersOf = (slot: Slot) =>
   slot.inspection.rpcCalls
@@ -421,25 +427,29 @@ const answersOf = (slot: Slot) =>
     .filter((method) => ["resolveAsk", "shipReady", "defer", "dismiss"].includes(method));
 
 describe.each(["banner", "Overview"] as const)("an opened question in the %s", (where) => {
-  test("a folded blocker is said, and a press it stopped says so until the next one", async () => {
+  test("a folded blocker is said, and a press takes it along once it was read", async () => {
     const pass = A.stopClock();
     const { slot, reviews } = await openShip(where, A.makeShipSummary(), {
       ...refusing("Blocker"),
       notes: () => ({ items: [blocker] }),
     });
     await slot.findByText("Blocker");
+    // The question had it as it was drawn, which is no time to read it.
     U.mouse(U.btn(slot, SHIP));
-    await slot.findByText("Not shipped: Blocker");
-    reviews.forEach((read) => read.resolve(answerOf(A.makeShipSummary())));
+    await waitFor(() => expect(answersOf(slot)).toEqual(["shipReady"]));
+    await U.findBtn(slot, SHIP);
+    reviews.forEach((read) => read.resolve({ ...answerOf(A.makeShipSummary()), readAt: 6 }));
     await U.findId(slot, "ship-checks-badge");
     U.noBtns(slot, /^Ship ?Recommended$/u);
-    // No time takes it away, and nor does a review that finds nothing.
-    pass(60_000);
-    await U.settle(20);
-    U.hasText(U.byId(slot, "ship-trouble"), "Not shipped: Blocker");
-    expect(answersOf(slot)).toEqual(["shipReady"]);
+    U.hasText(U.byId(slot, "ship-trouble"), "Blocker");
+    pass(550);
     U.mouse(U.btn(slot, SHIP));
-    await waitFor(() => expect(answersOf(slot)).toEqual(["shipReady", "resolveAsk"]));
+    await waitFor(() => expect(answersOf(slot)).toEqual(["shipReady", "shipReady"]));
+    const asked = slot.inspection.rpcCalls.filter(({ method }) => method === "shipReady");
+    expect(asked.map(({ input }) => (input as { seen?: string }).seen)).toEqual([
+      undefined,
+      "Blocker",
+    ]);
   });
 
   test("while the server looks, every other answer counts at once", async () => {
@@ -475,7 +485,9 @@ describe.each(["banner", "Overview"] as const)("an opened question in the %s", (
         read.resolve({ ...answerOf(A.makeShipSummary(facts)), liveHead: "matched" }),
       );
       await U.findId(slot, "ship-checks-badge");
-      expect(U.btn(slot, SHIP).textContent).toBe(recommended ? "ShipRecommended" : "Ship");
+      expect(U.btn(slot, /^(?:Ship ?(?:Recommended)?|Review)$/u).textContent).toBe(
+        recommended ? "ShipRecommended" : "pr" in facts ? "Review" : "Ship",
+      );
       A.cleanupBannerTest();
     }
   });
@@ -492,7 +504,7 @@ describe.each(["banner", "Overview"] as const)("an opened question in the %s", (
     const toggle = () => slot.getByRole("button", { name: /Ship ask banner layout/u });
     fireEvent.click(toggle());
     reply.reject(new Error("network down"));
-    await waitFor(() => U.hasText(toggle(), "Couldn’t ship: network down"));
+    await waitFor(() => U.hasText(toggle(), "Couldn’t ship"));
     fireEvent.click(toggle());
     U.hasText(await U.findId(slot, "ship-trouble"), "Couldn’t ship: network down");
   });
@@ -516,11 +528,90 @@ test("the Overview says which answer the server holds but could not deliver", as
     "Overview",
     A.makeShipSummary(),
     readyReply(() => ({
-      results: [{ askId: "a1", state: "undelivered", reason: "The Captain is archived" }],
+      results: [{ askId: "a1", state: "undelivered", reason: "The Captain is archived", at: 5 }],
     })),
   );
   U.mouse(U.btn(slot, SHIP));
   U.hasText(await slot.findByRole("alert"), "The Captain is archived");
+});
+
+test("the Overview still says so once that was its last question", async () => {
+  const ask = A.makeShipAsk(A.makeShipSummary());
+  let items: QueueItem[] = [ask];
+  const slot = A.renderCaptainOverview(overview, {
+    rpc: {
+      ...A.EMPTY_OVERVIEW_RPC,
+      asks: () => ({ items }),
+      shipReview: () => answerOf(A.makeShipSummary()),
+      shipReady: () => {
+        items = [];
+        return {
+          results: [
+            { askId: "a1", state: "undelivered", reason: "The Captain is archived", at: 5 },
+          ],
+        };
+      },
+    },
+  });
+  await openRow(slot, /Ship ask banner layout/u);
+  U.mouse(await U.findBtn(slot, /^Ship ?Recommended$/u));
+  await slot.findByRole("alert");
+  await act(() => slot.behavior.experimental_invalidateRpc([asksTag(CAPTAIN)]));
+  await slot.findByText("Nothing needs you.");
+  U.hasText(slot.getByRole("alert"), "The Captain is archived");
+});
+
+test("a Ship that ends in the Overview leaves the focus of the user, who went on to another question", async () => {
+  const reply = A.deferred<unknown>();
+  const asks = [A.makeShipAsk(A.makeShipSummary()), A.makeAsk({ id: "a2", text: "Which cache?" })];
+  const slot = A.renderCaptainOverview(overview, {
+    rpc: {
+      ...A.EMPTY_OVERVIEW_RPC,
+      asks: () => ({ items: asks as QueueItem[] }),
+      shipReview: () => answerOf(A.makeShipSummary({ checks: FAILED })),
+      shipReady: () => reply.promise,
+    },
+  });
+  await openRow(slot, /Ship ask banner layout/u);
+  fireEvent.click(await U.findBtn(slot, SHIP));
+  await U.findBtn(slot, "Checking…");
+  await openRow(slot, /Which cache/u);
+  const later = U.btn(slot, "Remind me later");
+  act(() => later.focus());
+  reply.resolve({ results: [{ askId: "a1", state: "answered", reason: null, at: 5 }] });
+  await slot.findByText(/Sending…/u);
+  U.focused(later);
+});
+
+test("a surface that is hidden reads no live review, as the Overview behind another tab", async () => {
+  const ask = A.makeShipAsk(A.makeShipSummary());
+  const Stands = () => <p>{useShipAskReview(CAPTAIN, ask).ready ? "passes" : "unread"}</p>;
+  const Surface = () => {
+    const [live, setLive] = useState(false);
+    return (
+      <SurfaceLive value={live}>
+        <button onClick={() => setLive(!live)}>Tab</button>
+        <Stands />
+      </SurfaceLive>
+    );
+  };
+  const slot = A.renderCaptainOverview(
+    { ...overview, component: Surface },
+    {
+      rpc: { shipReview: () => answerOf(A.makeShipSummary()) },
+    },
+  );
+  const reads = () => slot.inspection.rpcCalls.length;
+  await act(() => slot.behavior.experimental_invalidateRpc([asksTag(CAPTAIN)]));
+  await U.settle(50);
+  expect(reads()).toBe(0);
+  fireEvent.click(U.btn(slot, "Tab"));
+  await slot.findByText("passes");
+  fireEvent.click(U.btn(slot, "Tab"));
+  const before = reads();
+  await act(() => slot.behavior.experimental_invalidateRpc([asksTag(CAPTAIN)]));
+  await U.settle(50);
+  expect(reads()).toBe(before);
 });
 
 test("a closed row of the Overview says of a change what is known, as the banner's row does", async () => {
@@ -532,6 +623,7 @@ test("a closed row of the Overview says of a change what is known, as the banner
   await waitFor(() => U.hasText(toggle, "BBP-282 · 2 checks failed"));
   fireEvent.click(U.btn(slot, SHIP));
   await waitFor(() => U.hasText(toggle, "BBP-282 · New commit"));
+  expect(answersOf(slot)).toEqual(["shipReady"]);
 });
 
 const GOOD = A.makeShipChecks();
@@ -564,43 +656,6 @@ test("captain-25: Dismiss of the Overview is not pressed by mistake as checks pa
     A.cleanupBannerTest();
   }
 });
-
-test.each(
-  (["banner", "Overview"] as const).flatMap((where) =>
-    (
-      [
-        ["failed checks come in", null, FAILED],
-        ["passed checks run again", GOOD, PENDING],
-        ["checks that ran pass", PENDING, GOOD],
-      ] as const
-    ).map(([what, before, after]) => ({ where, what, before, after })),
-  ),
-)(
-  "captain-25: no answer of the $where is pressed by mistake as $what, which moves it",
-  async ({ where, before, after }) => {
-    const { slot, reviews } = await openShip(where, A.makeShipSummary());
-    /** Answers every read there is, until the checks show. */
-    const come = (checks: ShipSummary["checks"]) =>
-      waitFor(() => {
-        reviews.forEach((read) => read.resolve(answerOf(A.makeShipSummary({ checks }))));
-        expect(U.queryId(slot, "ship-checks-badge")?.dataset["checkStatus"]).toBe(checks.status);
-      });
-    if (before !== null) {
-      await come(before);
-      await U.settle(500);
-      void slot.behavior.experimental_invalidateRpc([asksTag(CAPTAIN)]);
-    }
-    await come(after);
-    const ship = U.btn(slot, SHIP);
-    U.mouse(ship);
-    U.mouse(U.btn(slot, "Don’t ship"));
-    await U.settle(20);
-    expect(sent(slot)).toBe(0);
-    await U.settle(500);
-    U.mouse(ship);
-    await waitFor(() => expect(sent(slot)).toBe(1));
-  },
-);
 
 test.each(["banner", "Overview"] as const)(
   "captain-25: where nothing moves in the %s, Don’t ship and Ship take a press at once",
