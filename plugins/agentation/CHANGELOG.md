@@ -4,6 +4,7 @@
 
 ### Patch Changes
 
+- The open toolbar no longer covers a composer's Send button or its action row. Where it would, it is drawn just above that composer, on phones, on desktop and with the on-screen keyboard open; a spot you dragged it to is kept, and used again once nothing is in the way. Its settings open on the side of it with more room, stay inside the window and scroll there.
 - With reduced motion on, the vendored toolbar's animations stop moving: its once-per-page entrance is a 150 ms fade instead of a 0.5 s spin from half size, upstream's hide animation a fade instead of a shrink, the badge, theme icon, menus and layout-mode placements fade instead of scaling or springing, marker and number rolls settle at once, and the MCP status dots stop pulsing. Opening and closing feedback mode from bb stays instant.
 - The review panel leads each card with the note's text, names the clicked element as people do (`button "Dismissed"` instead of a React component chain), and heads each group with the source thread's title or the page's label instead of a route id. An assigned card reads `sent to <thread title>`. Selector, React, source and owner fold into a closed **Details** disclosure.
 - Closed cards keep full contrast (muted text instead of 60% opacity), and metadata is 12px instead of 11px.
