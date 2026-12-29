@@ -21,6 +21,7 @@ import {
   isSideChatSignal,
   type SideChatSummary,
 } from "../../shared/side-chats-core.ts";
+import { clearHeldDeletes, holdDelete, subscribeHeldDeletes, withoutHeld } from "./held-deletes.ts";
 import { clearKeptPicks } from "./new-side-chat-composer.tsx";
 import {
   initialSideChatsState,
@@ -43,6 +44,7 @@ function writeCache<Value>(cache: Map<string, Value>, parentThreadId: string, va
   }
 }
 
+/** Every side chat the server has, those with a held delete included. */
 function readCachedSideChats(parentThreadId: string): SideChatSummary[] | undefined {
   return sideChatsCache.get(parentThreadId);
 }
@@ -55,6 +57,7 @@ function writeCachedSideChats(parentThreadId: string, list: SideChatSummary[]): 
 export function clearSideChatsCache(): void {
   sideChatsCache.clear();
   defaultsCache.clear();
+  clearHeldDeletes();
   clearKeptPicks();
 }
 
@@ -186,6 +189,47 @@ function useCreateSideChat(
   );
 }
 
+/** Deletes a side chat once its Undo runs out, and shows what became of it. */
+function useDeleteSideChat(
+  threadId: string,
+  {
+    rpcRef,
+    dispatch,
+    loadSideChats,
+  }: {
+    rpcRef: { current: SideChatRpc };
+    dispatch: (action: SideChatsAction) => void;
+    loadSideChats: () => Promise<void>;
+  },
+) {
+  useEffect(
+    () =>
+      subscribeHeldDeletes((parentThreadId, chatId, change) => {
+        if (parentThreadId !== threadId) return;
+        const cached = readCachedSideChats(threadId);
+        if (cached) dispatch({ type: "list_edited", sideChats: withoutHeld(cached) });
+        if (change === "undone") dispatch({ type: "select_chat", chatId });
+        // A read already on its way may still list the deleted chat; this one replaces it.
+        if (!cached || change === "deleted" || change === "failed") void loadSideChats();
+      }),
+    [threadId, dispatch, loadSideChats],
+  );
+
+  return useCallback(
+    (chat: SideChatSummary) =>
+      holdDelete(chat, async () => {
+        await rpcRef.current.call("sideChatDelete", { sideChatThreadId: chat.id });
+        const cached = readCachedSideChats(threadId);
+        if (!cached) return;
+        writeCachedSideChats(
+          threadId,
+          cached.filter((item) => item.id !== chat.id),
+        );
+      }),
+    [threadId, rpcRef],
+  );
+}
+
 export function useSideChatsController(threadId: string) {
   const rpc = useRpc<typeof sideChatContract>();
   const rpcRef = useRef(rpc);
@@ -198,9 +242,10 @@ export function useSideChatsController(threadId: string) {
   const tabTarget = useFixedTabTarget(SIDE_CHATS_TAB);
 
   const { defaults, defaultsError, refreshDefaults } = useSideChatDefaults(threadId, rpcRef);
-  const [state, dispatch] = useReducer(sideChatsReducer, threadId, (id) =>
-    initialSideChatsState(readCachedSideChats(id)),
-  );
+  const [state, dispatch] = useReducer(sideChatsReducer, threadId, (id) => {
+    const cached = readCachedSideChats(id);
+    return initialSideChatsState(cached && withoutHeld(cached));
+  });
   const canCompose = defaults !== null;
   const canComposeRef = useRef(canCompose);
   useEffect(() => {
@@ -235,7 +280,7 @@ export function useSideChatsController(threadId: string) {
       const result = await rpcRef.current.call("sideChatList", { parentThreadId: threadId });
       if (!mountedRef.current || loadSeqRef.current !== seq) return;
       writeCachedSideChats(threadId, result.sideChats);
-      dispatch({ type: "list_loaded", sideChats: result.sideChats });
+      dispatch({ type: "list_loaded", sideChats: withoutHeld(result.sideChats) });
     } catch (reason) {
       if (!mountedRef.current || loadSeqRef.current !== seq) return;
       dispatch({
@@ -288,28 +333,7 @@ export function useSideChatsController(threadId: string) {
     });
   }, [state.pendingCreateTarget, createSideChat]);
 
-  const deleteChat = useCallback(
-    async (chatId: string) => {
-      dispatch({ type: "delete_started", chatId });
-      try {
-        await rpcRef.current.call("sideChatDelete", { sideChatThreadId: chatId });
-        if (!mountedRef.current) return;
-        const current = readCachedSideChats(threadId) ?? [];
-        writeCachedSideChats(
-          threadId,
-          current.filter((item) => item.id !== chatId),
-        );
-        dispatch({ type: "delete_succeeded", chatId });
-      } catch (reason) {
-        if (!mountedRef.current) return;
-        dispatch({
-          type: "delete_failed",
-          message: errorMessage(reason, "Could not delete side chat."),
-        });
-      }
-    },
-    [threadId],
-  );
+  const deleteChat = useDeleteSideChat(threadId, { rpcRef, dispatch, loadSideChats });
 
   const promoteToParent = useCallback(
     async (chat: SideChatSummary) => {

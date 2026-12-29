@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, jest, spyOn, test } from "bun:test";
 import type {
   ComposerSelection,
   NewThreadComposerProps,
@@ -16,10 +16,12 @@ import {
 } from "../src/shared/side-chats-core.ts";
 
 installDom();
-const { act, cleanup, fireEvent, waitFor } = await import("@testing-library/react");
+const { act, cleanup, fireEvent, waitFor, within } = await import("@testing-library/react");
 const { installTestPluginRuntime, renderSlot } = await import("@get-bb/plugin-sdk/testing/app");
 const { SideChatsTab, clearSideChatsCache } =
   await import("../src/app/side-chats/side-chats-tab.tsx");
+const { UNDO_MS } = await import("../src/app/side-chats/held-deletes.ts");
+const { toast } = await import("sonner");
 const { initialSideChatsState, liveView, sideChatsReducer } =
   await import("../src/app/side-chats/side-chats-state.ts");
 const { SideChatSlashBanner, launchSideChatFromComposer } =
@@ -292,8 +294,13 @@ test("SideChatsTab lists chats, creates a new one, promotes answer to parent com
   expect(slot.inspection.composer.text).toBe(parentDraft);
   await slot.findByRole("button", { name: "Delete side chat" });
 
-  // Delete the newly created side chat.
+  // Delete the newly created side chat. It leaves the list at once, and the server after Undo.
+  jest.useFakeTimers();
   fireEvent.click(slot.getByRole("button", { name: "Delete side chat" }));
+  expect(slot.queryAllByText("How does caching work?")).toHaveLength(0);
+  expect(deletedInput).toBeNull();
+  await act(async () => jest.advanceTimersByTime(UNDO_MS));
+  jest.useRealTimers();
   await waitFor(() => {
     expect(deletedInput).toEqual({ sideChatThreadId: "thr_side_2" });
   });
@@ -613,6 +620,168 @@ test("deleting a chat opens the next one without moving focus", async () => {
   expect(focusRequest(slot.getByTestId("bb-thread-chat"))).toBe("0");
 });
 
+/** The tab with two chats, the first open, and a server that answers `remove`. */
+async function deleteFirstChat(remove: () => unknown = () => ({ deleted: true })) {
+  setSideComposer(null);
+  const server = [SIDE_1, SIDE_2];
+  const removed: unknown[] = [];
+  const success = spyOn(toast, "success");
+  const failure = spyOn(toast, "error");
+  const dismiss = spyOn(toast, "dismiss");
+  const mount = () =>
+    renderSlot(
+      { component: SideChatsTab },
+      { threadId: "thr_parent", environment: null },
+      {
+        composer: PARENT_COMPOSER,
+        threads: {
+          thr_side_1: { status: "error", thread: null },
+          thr_side_2: { status: "error", thread: null },
+        },
+        rpc: {
+          sideChatDefaults: () => DEFAULTS,
+          sideChatList: () => ({ sideChats: [...server] }),
+          sideChatDelete: async (input: unknown) => {
+            removed.push(input);
+            const answer = await remove();
+            server.splice(server.indexOf(SIDE_1), 1);
+            return { sideChatThreadId: "thr_side_1", ...(answer as object) };
+          },
+        },
+      },
+    );
+  const slot = mount();
+  await slot.findByRole("button", { name: "Delete side chat" });
+  const listed = (view = slot) =>
+    within(view.getByRole("navigation", { name: "Side chats list" }))
+      .queryAllByRole("button")
+      .map((button) => button.textContent);
+  jest.useFakeTimers();
+  fireEvent.click(slot.getByRole("button", { name: "Delete side chat" }));
+  const options = success.mock.calls.at(-1)![1] as {
+    duration: number;
+    action: { label: string; onClick: () => void };
+  };
+  return {
+    slot,
+    mount,
+    listed,
+    removed,
+    failure,
+    dismiss,
+    toastTitle: success.mock.calls.at(-1)![0],
+    undo: () => act(async () => options.action.onClick()),
+    wait: async (ms: number) => {
+      await act(async () => jest.advanceTimersByTime(ms));
+      await act(async () => {});
+    },
+    shown: (view = slot) => view.getByTestId("bb-thread-chat").dataset["threadId"],
+    done() {
+      jest.useRealTimers();
+      for (const spy of [success, failure, dismiss]) spy.mockRestore();
+    },
+  };
+}
+
+test("a deleted chat leaves at once, and the server deletes it when Undo runs out", async () => {
+  const view = await deleteFirstChat();
+  try {
+    expect(view.toastTitle).toBe(`Deleted ${SIDE_1.title}`);
+    expect(view.listed()).toEqual([SIDE_2.title]);
+    expect(view.shown()).toBe("thr_side_2");
+    await view.wait(UNDO_MS - 1);
+    expect(view.removed).toEqual([]);
+    await view.wait(1);
+    expect(view.dismiss).toHaveBeenCalledTimes(1);
+    expect(view.removed).toEqual([{ sideChatThreadId: "thr_side_1" }]);
+    expect(view.listed()).toEqual([SIDE_2.title]);
+    // Too late: the toast was fading out.
+    await view.undo();
+    expect(view.listed()).toEqual([SIDE_2.title]);
+  } finally {
+    view.done();
+  }
+});
+
+test("Undo brings a deleted chat back, open and in its place", async () => {
+  const view = await deleteFirstChat();
+  try {
+    await view.undo();
+    expect(view.listed()).toEqual([SIDE_1.title, SIDE_2.title]);
+    expect(view.shown()).toBe("thr_side_1");
+    await view.wait(UNDO_MS * 2);
+    expect(view.removed).toEqual([]);
+  } finally {
+    view.done();
+  }
+});
+
+test("a chat the server would not delete comes back, and says why", async () => {
+  const view = await deleteFirstChat(() => Promise.reject(new Error("Machine offline")));
+  try {
+    await view.wait(UNDO_MS);
+    expect(view.listed()).toEqual([SIDE_1.title, SIDE_2.title]);
+    // Nobody asked to go back to it.
+    expect(view.shown()).toBe("thr_side_2");
+    expect(view.failure).toHaveBeenCalledWith(`Could not delete ${SIDE_1.title}`, {
+      description: "Machine offline",
+    });
+  } finally {
+    view.done();
+  }
+});
+
+test("a list read again while Undo waits still leaves the deleted chat out", async () => {
+  const view = await deleteFirstChat();
+  try {
+    await act(async () =>
+      view.slot.behavior.emitRealtime(SIDE_CHATS_CHANNEL, {
+        parentThreadId: "thr_parent",
+        reason: "updated",
+      }),
+    );
+    expect(view.listed()).toEqual([SIDE_2.title]);
+  } finally {
+    view.done();
+  }
+});
+
+test("closing the tab while Undo waits keeps both: Undo works, and so does the delete", async () => {
+  for (const outcome of ["undo", "delete"] as const) {
+    const view = await deleteFirstChat();
+    try {
+      view.slot.unmount();
+      const again = view.mount();
+      expect(view.listed(again)).toEqual([SIDE_2.title]);
+      if (outcome === "undo") await view.undo();
+      else await view.wait(UNDO_MS);
+      expect(view.removed).toHaveLength(outcome === "undo" ? 0 : 1);
+      expect(view.listed(again)).toEqual(
+        outcome === "undo" ? [SIDE_1.title, SIDE_2.title] : [SIDE_2.title],
+      );
+      again.unmount();
+    } finally {
+      view.done();
+      clearSideChatsCache();
+    }
+  }
+});
+
+test("a reload while Undo waits leaves the chat as it was", async () => {
+  const view = await deleteFirstChat();
+  try {
+    view.slot.unmount();
+    // What a reload does to this page's memory.
+    clearSideChatsCache();
+    const again = view.mount();
+    await view.wait(UNDO_MS * 2);
+    expect(view.removed).toEqual([]);
+    expect(view.listed(again)).toEqual([SIDE_1.title, SIDE_2.title]);
+  } finally {
+    view.done();
+  }
+});
+
 test("the composer that sent stays on screen, inert, until the opened chat has one", async () => {
   setSideComposer(null);
   let creates = 0;
@@ -803,7 +972,7 @@ test("deleting the last chat during a create leaves no composer to send from", (
   let state = initialSideChatsState([SIDE_1]);
   state = sideChatsReducer(state, { type: "create_started", canCompose: true });
   state = sideChatsReducer(state, { type: "select_chat", chatId: SIDE_1.id });
-  state = sideChatsReducer(state, { type: "delete_succeeded", chatId: SIDE_1.id });
+  state = sideChatsReducer(state, { type: "list_edited", sideChats: [] });
   state = sideChatsReducer(state, { type: "view_ready", view: "new" });
   expect(state.view).toEqual({ phase: "creating", shown: "new" });
   expect(liveView(state.view)).toBeNull();
