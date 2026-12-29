@@ -1,9 +1,9 @@
 /** Ship, as the banner and the Overview share it: what a press sends, and what came of it. */
-import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { QueueItem } from "../contract/queue.ts";
 import type { ShipHold } from "../contract/ship.ts";
+import { usePageVisible } from "./banner-actions.tsx";
 import { createKeyedStore } from "./collapsed-storage.ts";
-import { SurfaceLive } from "./elapsed.tsx";
 import { SETTLE_MS } from "./loading.tsx";
 import { plural, useCaptainMutation } from "./rpc-hooks.ts";
 
@@ -50,20 +50,21 @@ export function useOneClickShip(
   const [said, say] = useState("");
   useEffect(() => {
     const here = new Set(items.map(({ key }) => key));
-    shipStore.update(captainId, (cur) =>
-      [...cur.keys()].every((id) => here.has(`ask:${id}`))
-        ? cur
-        : new Map([...cur].filter(([id]) => here.has(`ask:${id}`))),
-    );
+    shipStore.update(captainId, (cur) => {
+      const kept = [...cur].filter(([id]) => here.has(`ask:${id}`));
+      return kept.length === cur.size ? cur : new Map(kept);
+    });
   }, [captainId, items]);
   const send = async (...[askIds, ready, seen]: Parameters<SendShip>) => {
-    const set = (next: (askId: string, cur: ShipState | undefined) => ShipState) =>
+    const set = (next: (askId: string, cur?: ShipState) => ShipState, ids = askIds) =>
       shipStore.update(
         captainId,
-        (cur) => new Map([...cur, ...askIds.map((id) => [id, next(id, cur.get(id))] as const)]),
+        (cur) => new Map([...cur, ...ids.map((id) => [id, next(id, cur.get(id))] as const)]),
       );
+    /** Those of them that still wait: an answer can come once its question is gone. */
+    const here = () => askIds.filter((id) => shipStore.get(captainId).has(id));
     set((_, cur) => ({ ...cur, step: ready ? "shipping" : "checking" }));
-    if (!ready) say("Checking…");
+    say("Checking…");
     try {
       const { results } = await mutate({ captainId, askIds: [...askIds], ...(seen && { seen }) });
       const stops = new Map<string, ShipState>();
@@ -73,37 +74,44 @@ export function useOneClickShip(
           onAnswered?.(askId);
           if (state === "undelivered") warn(reason!);
         }
-      set((id) => stops.get(id) ?? { step: "sent" });
-      const sent = askIds.length - stops.size;
-      say(
-        [
-          sent > 0 && `${plural(sent, "change")} sent to ship`,
-          stops.size > 0 && `${plural(stops.size, "change")} not shipped`,
-        ]
-          .filter(Boolean)
-          .join(", "),
-      );
+      set((id) => stops.get(id) ?? { step: "sent" }, here());
+      say(`${askIds.length - stops.size} of ${plural(askIds.length, "change")} sent to ship`);
     } catch (error) {
       const failed = `Couldn’t ship: ${(error as Error).message}`;
-      set((_, cur) => ({ stop: cur?.stop, failed }));
+      set((_, cur) => ({ stop: cur?.stop, failed }), here());
       say(failed);
     }
   };
   return { send, said };
 }
 
-/** What a press on Ship does: it tells the server what the user had time to read against it. */
+/**
+ * What a press on Ship does: it tells the server what the user had time to read against the change.
+ * `readRef` goes on what says that reason: only while it is on screen is it read.
+ */
 export function useShipPress(
-  stands: { hold: ShipHold | null | undefined; ready: boolean } & ShipState,
+  { hold, ready, step, failed }: { hold: ShipHold | null | undefined; ready: boolean } & ShipState,
   ship: (ready: boolean, seen?: string) => void,
-): (press: { timeStamp: number }) => void {
-  const { hold, ready, step, failed } = stands;
+) {
   const reason = failed ? undefined : hold?.reason;
-  const live = useContext(SurfaceLive);
-  const since = useRef(0);
-  // oxlint-disable-next-line react/exhaustive-effect-dependencies -- each change of these counts afresh.
-  useLayoutEffect(() => void (since.current = performance.now()), [reason, live]);
-  return ({ timeStamp }) => {
+  const visible = usePageVisible();
+  const since = useRef(Infinity);
+  const readRef = useCallback(
+    (says: HTMLElement | null) => {
+      if (!says || !reason || !visible) return;
+      const observer = new IntersectionObserver((entries) => {
+        since.current = entries.at(-1)!.isIntersecting ? performance.now() : Infinity;
+      });
+      observer.observe(says);
+      return () => {
+        observer.disconnect();
+        since.current = Infinity;
+      };
+    },
+    [reason, visible],
+  );
+  const press = ({ timeStamp }: { timeStamp: number }) => {
     if (!step) ship(ready, timeStamp - since.current < SETTLE_MS ? undefined : reason);
   };
+  return { press, readRef };
 }

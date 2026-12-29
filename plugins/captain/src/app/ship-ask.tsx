@@ -7,7 +7,7 @@
  */
 import { parsePullRequestUrl, requestPullRequestReview } from "@bb-plugins/review-request";
 import { useBbNavigate } from "@get-bb/plugin-sdk/app";
-import type { ReactNode } from "react";
+import type { ReactNode, Ref } from "react";
 import type { AskItem, QueueItem } from "../contract/queue.ts";
 import {
   FULL_SHA_RE,
@@ -304,10 +304,11 @@ export function ShipTrouble(
   props: Omit<ShipFactsProps, "captainId"> & {
     hold: ShipHold | null | undefined;
     failed: string | undefined;
+    readRef: Ref<HTMLDivElement>;
     lines?: boolean;
   },
 ) {
-  const { item, review, hold, failed, lines = false } = props;
+  const { item, review, hold, failed, readRef, lines = false } = props;
   const facts = readFacts(item, review);
   const { wrong, again } = readStatuses(facts, hold);
   const { error } = facts;
@@ -315,6 +316,7 @@ export function ShipTrouble(
   if (error === null && wrong.length === 0) return null;
   return (
     <div
+      ref={readRef}
       className={cn(
         "flex min-w-0",
         lines
@@ -461,9 +463,13 @@ function readStatuses(
   // What the row says, unless one of these does. What could not be read has its error under them.
   const told =
     moved || (live !== null && facts.verdict !== null && wrong.length > 0 && !hold?.over);
-  if (hold && hold !== UNREADABLE && (hold === BLOCKED || !told))
-    if (!wrong.some(({ label }) => label === hold.reason))
-      wrong.push(warning("ship-hold", hold.reason));
+  const reason = hold?.reason;
+  if (
+    reason &&
+    (reason === BLOCKED.reason || !(told || (error && reason === UNREADABLE.reason))) &&
+    !wrong.some(({ label }) => label === reason)
+  )
+    wrong.push(warning("ship-hold", reason));
   return {
     passed,
     wrong,

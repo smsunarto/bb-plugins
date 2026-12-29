@@ -163,6 +163,7 @@ async function mount(scene: Scene = {}): Promise<void> {
     unread: change(() => (unread = !unread)),
     finish: change(() => (running = [])),
     review: () => reviewed.resolve(),
+    unfold: () => A.ui.fold()!.click(),
     close: () => A.cleanupBannerTest(),
   });
   if (few || !matchMedia("(max-width: 767px)").matches) return;
@@ -192,6 +193,8 @@ declare global {
       finish: () => void;
       /** The live reviews of an `unreviewed` banner come in. */
       review: () => void;
+      /** Shows the rows a phone leaves out. */
+      unfold: () => void;
       /** Takes the banner off the page. */
       close: () => void;
       /**

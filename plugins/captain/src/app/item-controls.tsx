@@ -129,9 +129,11 @@ export function useShipAskReview(captainId: string, item: QueueItem | undefined)
   const read = useSteadyRead(useCaptainQuery("shipReview", input, ask !== null && live), askId);
   const pressed = shipStore.useSelect((get) => (ask ? get(captainId).get(askId) : undefined));
   // The newer of the two stands: what the server found at the press, or a review it read after it.
+  // Of one read both can come, and then the server's word does: it knew of a blocker, too.
   const stop = pressed?.stop;
-  const stopped = stop && stop.at > (read.data?.readAt ?? 0) ? stop : undefined;
-  const review = stopped ? { ...read, data: undefined } : read;
+  const later = (stop?.at ?? 0) - (read.data?.readAt ?? 0);
+  const stopped = later >= 0 ? stop : undefined;
+  const review = later > 0 ? { ...read, data: undefined } : read;
   const hold = stopped ?? (ask ? readHold(ask, review) : undefined);
   const { step, failed } = pressed ?? {};
   return {
@@ -151,8 +153,8 @@ export function useShipAskReview(captainId: string, item: QueueItem | undefined)
 export function useOpenShip(captainId: string, item: QueueItem, ship: SendShip | undefined) {
   const { openUrl } = useBbNavigate();
   const stands = useShipAskReview(captainId, item);
-  const press = useShipPress(stands, (...what) => ship?.([stands.ask!.id], ...what));
-  return { ...stands, press, look: shipOpener(captainId, stands.preview, openUrl) };
+  const pressing = useShipPress(stands, (...what) => ship?.([stands.ask!.id], ...what));
+  return { ...stands, ...pressing, look: shipOpener(captainId, stands.preview, openUrl) };
 }
 
 /** How often a ship question whose checks still run is read again while it shows. */

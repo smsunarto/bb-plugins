@@ -107,7 +107,7 @@ describe("shipping from a row", () => {
     // The failed one says why in its row, where Ship is the user's own call.
     U.tokens(view.slot.getByTitle("2 checks failed"), "text-destructive-text");
     U.btn(row(view, "ask:a3"), "Ship BBP-3");
-    await view.slot.findByText("3 changes sent to ship");
+    await view.slot.findByText("3 of 3 changes sent to ship");
   });
 
   test.each([
@@ -154,7 +154,7 @@ describe("shipping from a row", () => {
     U.btn(view.slot, "Review BBP-2");
     expect(view.of("shipReady")).toHaveLength(1);
     U.hasText(row(view, "ask:a1"), "Sent");
-    await view.slot.findByText("1 change sent to ship, 1 change not shipped");
+    await view.slot.findByText("1 of 2 changes sent to ship");
   });
 
   test("a call that fails says so, and Ship is there to press again", async () => {
@@ -644,6 +644,24 @@ describe("Ship asks the server, which alone decides", () => {
     },
   );
 
+  test.each(PLACES)(
+    "the %s holds to the server's answer over a review from the same read, until a newer one",
+    async (_, open) => {
+      const view = await early({ open });
+      await view.press();
+      await view.stop("Blocker", 5);
+      await view.reread(readAs(5));
+      U.hasText(row(view, "ask:a1"), "Blocker");
+      U.noBtns(view.slot, /^Ship 2 ?ready$/u);
+      // What that review read is not withheld.
+      if (open) U.hasText(row(view, "ask:a1"), "checks passed");
+      await view.reread(readAs(5, { checks: FAILED }));
+      U.hasText(row(view, "ask:a1"), "Blocker");
+      await view.reread(readAs(6));
+      U.noText(row(view, "ask:a1"), "Blocker");
+    },
+  );
+
   test("a change that can no longer ship shows Review at once: the row opens, its question leads to it", async () => {
     const view = await early();
     const ship = view.button();
@@ -729,6 +747,27 @@ describe("Ship asks the server, which alone decides", () => {
     await refresh(view);
     await waitFor(() => expect([...shipStore.get(A.CAPTAIN).keys()]).toEqual([]));
   });
+
+  test.each(["an answer", "an error"])(
+    "%s that comes once its question is gone brings nothing back",
+    async (what) => {
+      const view = await early();
+      U.mouse(view.button());
+      await waitFor(() => expect(view.replies).toHaveLength(1));
+      view.review.resolve(readAs(1));
+      view.server.asks.shift();
+      await refresh(view);
+      const kept = () => [...shipStore.get(A.CAPTAIN).keys()];
+      await waitFor(() => expect(kept()).toEqual([]));
+      if (what === "an error") view.replies[0]!.reject(new Error("no connection"));
+      else
+        view.replies[0]!.resolve({
+          results: [{ askId: "a1", state: "stopped", reason: "Checks running", at: 5 }],
+        });
+      await U.settle(20);
+      expect(kept()).toEqual([]);
+    },
+  );
 
   test("an answer the server holds but could not deliver says so", async () => {
     const view = await early();

@@ -488,6 +488,31 @@ describe("snapshot-only shipReview", () => {
     }
   });
 
+  test.each(["merged", "closed"] as const)(
+    "shipReady never ships a %s pull request, whatever the user had read",
+    async (state) => {
+      const head = "1".repeat(40);
+      let now: "open" | typeof state = "open";
+      const { host, captainId, ask, expectShipOk } = await shipSession("3", {
+        pr: makePr(285, head, { title: "Live state test" }),
+        title: "Live state test",
+        description: PR_DESC,
+        provider: {
+          readPullRequest: async () => makePr(285, head, { title: "Live state test", state: now }),
+          readCompare: async () => fileCompare(head, "plugins/captain/src/a.ts"),
+        },
+      });
+      await expectShipOk(head);
+      now = state;
+      const reason = `Already ${state}`;
+      for (const seen of [{}, { seen: reason }, { seen: "Blocker" }])
+        expect(
+          await host.callRpc("shipReady", { captainId, askIds: ["a1"], ...seen }),
+        ).toMatchObject({ results: [{ askId: "a1", state: "stopped", reason, over: true }] });
+      expect(ask()!.answer).toBeNull();
+    },
+  );
+
   test("shipReview has the pull request's state of now, and the stored one when it cannot be read", async () => {
     const head = "1".repeat(40);
     let state: "open" | "draft" | "merged" | "closed" | null = "open";

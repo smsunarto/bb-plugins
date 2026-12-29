@@ -205,15 +205,7 @@ function OpenAny(props: BodyProps) {
       answers={isStepsAsk(item) ? null : <Answers {...props} model={model} ship={ship} />}
       links={ship ? <ShipLinks captainId={captainId} item={ship} review={review} /> : null}
     >
-      {ship ? (
-        <ShipTrouble
-          lines
-          item={ship}
-          review={review}
-          hold={model.ship.hold}
-          failed={model.ship.failed}
-        />
-      ) : null}
+      {ship ? <ShipTrouble lines {...model.ship} item={ship} /> : null}
       {item.kind === "blocked" && (item.secret || item.sudo) ? <FormRequest item={item} /> : null}
       {text ? (
         <LongText

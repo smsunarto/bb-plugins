@@ -63,6 +63,14 @@ const shows = (page: Page, selector: string, wanted = true) =>
     [selector, wanted] as const,
     `${selector} ${wanted ? "shown" : "gone"}`,
   );
+/** The browser has told what is on screen, which it does by its own frames. */
+const onScreen = (page: Page) =>
+  page.evaluate(
+    () =>
+      new Promise<void>((done) => {
+        new IntersectionObserver((_, own) => (own.disconnect(), done())).observe(document.body);
+      }),
+  );
 const named = (name: string) => `button[aria-label="${name}"]`;
 
 /** Draws the banner; `ready` is what shows once it has read all it needs. */
@@ -399,6 +407,7 @@ test(
       await page.evaluate(() => window.captain.review());
       await until(page, () => document.body.textContent.includes("2 checks failed"), null, "it");
       expect(await places(), size).toEqual(before);
+      await onScreen(page);
       await pass(page, wait);
       await counts(page, await middleOf(button(page, "Ship BBP-3")), size);
       expect(await page.evaluate(() => window.captain.state().seen), `${size}, ${wait} ms`).toEqual(
@@ -491,6 +500,58 @@ const paneShows = (page: Page, shown: boolean) =>
   page.evaluate((value) => {
     document.body.style.display = value ? "" : "none";
   }, shown);
+/** Hides a row's reason, by what `away` does, and shows it again. */
+const AWAY: Record<
+  string,
+  { few?: boolean; away: (page: Page, gone: boolean) => Promise<unknown> }
+> = {
+  "the page": { away: hide },
+  "the pane": { away: (page, gone) => paneShows(page, !gone) },
+  "a phone's fold": {
+    few: true,
+    away: async (page, gone) => {
+      if (!gone) await page.evaluate(() => window.captain.unfold());
+    },
+  },
+};
+test.each(Object.entries(AWAY))(
+  "%s hid the reason not to ship: it goes along once it was on screen for half a second",
+  async (_, { few = false, away }) => {
+    await everywhere(
+      async (page, size) => {
+        for (const wait of [40, SETTLE_MS]) {
+          await draw(page, { unreviewed: true, few }, "[data-captain-item]");
+          await pass(page, 1000);
+          await away(page, true);
+          await onScreen(page);
+          await page.evaluate(() => window.captain.review());
+          await until(
+            page,
+            () => document.body.textContent.includes("2 checks failed"),
+            null,
+            "it",
+          );
+          await onScreen(page);
+          await pass(page, 1200);
+          await away(page, false);
+          await shows(page, named("Ship BBP-3"));
+          await onScreen(page);
+          await pass(page, wait);
+          await button(page, "Ship BBP-3").focus();
+          await page.keyboard.press("Space");
+          await pass(page, 20);
+          const { sent: answers, seen } = await page.evaluate(() => window.captain.state());
+          expect([answers, seen], `${size}, ${wait} ms`).toEqual([
+            ["shipReady"],
+            [wait === 40 ? null : "2 checks failed"],
+          ]);
+        }
+      },
+      few ? WINDOWS.slice(1) : WINDOWS,
+    )();
+  },
+);
+
 test(
   "a pane that is shown again, or for the first time",
   everywhere(async (page, size) => {

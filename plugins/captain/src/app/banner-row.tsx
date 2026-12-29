@@ -5,7 +5,7 @@
  * line of its own over the task and the fact.
  */
 import { cn } from "@bb-plugins/ui/utils";
-import type { ReactNode } from "react";
+import type { ReactNode, Ref } from "react";
 
 /**
  * The box around a `RowLine`: a button or a link. In a small window, where a finger's targets and
@@ -37,18 +37,19 @@ const FACT_TONE: Record<FactTone, string> = {
 /** The most letters a fact has beside its task on a phone. */
 const FACT_MAX = 20;
 export const Fact = (props: {
+  ref?: Ref<HTMLElement>;
   tone?: FactTone;
   children: string;
   /** Said for one that is too long, which the tooltip has whole. */
   short?: string;
-}) => (
-  <span
-    className={cn("min-w-0 truncate text-xs", FACT_TONE[props.tone ?? "quiet"])}
-    title={props.children}
-  >
-    {props.children.length > FACT_MAX ? (props.short ?? props.children) : props.children}
-  </span>
-);
+}) => {
+  const { ref, tone = "quiet", children, short = children } = props;
+  return (
+    <span ref={ref} className={cn("min-w-0 truncate text-xs", FACT_TONE[tone])} title={children}>
+      {children.length > FACT_MAX ? short : children}
+    </span>
+  );
+};
 
 export function RowLine(props: {
   icon: ReactNode;
