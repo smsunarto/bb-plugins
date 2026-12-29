@@ -13,17 +13,18 @@ const NONE_MS = 250;
 /** Where a button stands, how far its list was scrolled then, and since when it is there. */
 type Stand = { box: DOMRect; scroll: number; at: number };
 
-/** Whether a button is where it was, or went no further than the user scrolled its list `by`. */
-function hasStayed({ box: was }: Stand, now: DOMRect, by: number): boolean {
+/** Whether a button is where it was, or went along as the user scrolled its list `by`. */
+function hasStayed(button: Element, { box: was }: Stand, now: DOMRect, by: number): boolean {
   const near = (a: number, b: number) => Math.abs(a - b) < 0.6;
   const down = now.top - was.top;
   return (
     near(now.left, was.left) &&
     near(now.width, was.width) &&
     near(now.height, was.height) &&
-    // An open row's answers keep to the list's end for a part of the way.
-    down > Math.min(0, by) - 0.6 &&
-    down < Math.max(0, by) + 0.6
+    (near(down, 0) ||
+      near(down, by) ||
+      // An open row's answers stick to the list's end for a part of the way.
+      (button.closest("[data-captain-answers]") !== null && down / by > 0 && down / by < 1))
   );
 }
 
@@ -39,7 +40,7 @@ export function useMovedButtons(root: HTMLElement | null, on: boolean) {
   const seen = useRef(new Map<Element, Stand>());
   /** The place of the list and the height of what is in it: while they stay, only the user scrolls. */
   const list = useRef("");
-  /** When a press in a row last led on. */
+  /** When a press in a row led on, unless another button of it was pressed since. */
   const led = useRef(new WeakMap<Element, number>());
   /** The next look is the first one, or the first since the page was hidden. */
   const first = useRef(true);
@@ -65,7 +66,7 @@ export function useMovedButtons(root: HTMLElement | null, on: boolean) {
       const was = last.get(button);
       const by = was && before === list.current ? was.scroll - scroll : 0;
       const free = first.current || (was === undefined && isAwaited(button));
-      const at = was && hasStayed(was, box, by) ? was.at : free ? -Infinity : now;
+      const at = was && hasStayed(button, was, box, by) ? was.at : free ? -Infinity : now;
       seen.current.set(button, { box, scroll, at });
     }
     first.current = false;
@@ -103,7 +104,9 @@ export function useMovedButtons(root: HTMLElement | null, on: boolean) {
         return;
       }
     }
-    const row = target.closest(LEADS) && target.closest(ROW);
-    if (row) led.current.set(row, performance.now());
+    const row = target.closest("button") && target.closest(ROW);
+    if (!row) return;
+    if (target.closest(LEADS)) led.current.set(row, performance.now());
+    else led.current.delete(row);
   };
 }

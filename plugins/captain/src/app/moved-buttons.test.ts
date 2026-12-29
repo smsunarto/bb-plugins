@@ -659,31 +659,63 @@ test(
   }),
 );
 
-test("a second click on Cancel, where Hold comes back", async () => {
-  // In a split pane as narrow as this, Hold stands where Cancel did.
-  const page = await pages.open(380, { viewport: { width: 1024, height: 900 } });
-  const inRow = (word: string) =>
-    page.locator(`[data-captain-item="ask:a2"] button:has-text("${word}")`);
-  await mount(page, PLANS, "Approve BBP-1");
-  await toggle(page, "ask:a2");
-  await pass(page, 1000);
-  const hold = (await inRow("Hold").boundingBox())!;
-  await inRow("Request changes").click();
-  await pass(page, 1000);
-  const cancel = (await inRow("Cancel").boundingBox())!;
-  const at = {
-    x: (hold.x + cancel.x + cancel.width) / 2,
-    y: (cancel.y + hold.y + hold.height) / 2,
-  };
-  expect(await under(page, at)).toBe("Cancel");
-  await page.mouse.click(at.x, at.y);
-  await pass(page, 150);
-  expect(await under(page, at)).toBe("Hold");
-  await page.mouse.click(at.x, at.y);
-  await pass(page, SETTLE_MS);
-  expect(await sent(page)).toEqual([]);
-  await page.mouse.click(at.x, at.y);
-  await pass(page, 20);
-  expect(await sent(page)).toEqual(["resolveAsk"]);
-  await page.context().close();
-});
+test(
+  "rows that came and went in the middle of the user's scroll",
+  everywhere(
+    async (page) => {
+      await mount(page, { plans: 12, late: true }, "Approve BBP-2");
+      // Between two looks: as much as came went, so the list stays as tall as it was.
+      const at = await page.evaluate(() => {
+        const body = document.querySelector("[data-captain-body]")!;
+        body.scrollTop = body.scrollHeight;
+        const { x, y, width, height } = document
+          .querySelector('button[aria-label="Approve BBP-8"]')!
+          .getBoundingClientRect();
+        window.captain.arrive();
+        window.captain.leave();
+        return { x: x + width / 2, y: y + height / 2 };
+      });
+      await until(
+        page,
+        () => document.querySelector('[data-captain-item="ask:a1"]') !== null,
+        null,
+        "the first",
+      );
+      expect(await under(page, at)).toBe("Approve BBP-7");
+      await dropped(page, at, "a row that took its place");
+    },
+    WINDOWS.slice(0, 1),
+  ),
+);
+
+test.each([1000, 150])(
+  "a second click on Cancel, where Hold comes back, %i ms on",
+  async (wait) => {
+    // In a split pane as narrow as this, Hold stands where Cancel did.
+    const page = await pages.open(380, { viewport: { width: 1024, height: 900 } });
+    const inRow = (word: string) =>
+      page.locator(`[data-captain-item="ask:a2"] button:has-text("${word}")`);
+    await mount(page, PLANS, "Approve BBP-1");
+    await toggle(page, "ask:a2");
+    await pass(page, wait);
+    const hold = (await inRow("Hold").boundingBox())!;
+    await inRow("Request changes").click();
+    await pass(page, wait);
+    const cancel = (await inRow("Cancel").boundingBox())!;
+    const at = {
+      x: (hold.x + cancel.x + cancel.width) / 2,
+      y: (cancel.y + hold.y + hold.height) / 2,
+    };
+    expect(await under(page, at)).toBe("Cancel");
+    await page.mouse.click(at.x, at.y);
+    await pass(page, 150);
+    expect(await under(page, at)).toBe("Hold");
+    await page.mouse.click(at.x, at.y);
+    await pass(page, SETTLE_MS);
+    expect(await sent(page)).toEqual([]);
+    await page.mouse.click(at.x, at.y);
+    await pass(page, 20);
+    expect(await sent(page)).toEqual(["resolveAsk"]);
+    await page.context().close();
+  },
+);
