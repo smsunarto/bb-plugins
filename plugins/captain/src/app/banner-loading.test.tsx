@@ -8,7 +8,7 @@ import type { NoteItem, QueueItem } from "../contract/queue.ts";
 import * as A from "../../test/app-fixtures.ts";
 
 const { CAPTAIN, EMPTY_TASKS, deferred, ui: U } = A;
-const { banner, crewModels, captainIcons } = await A.loadCaptainSlots();
+const { banner, crewModels } = await A.loadCaptainSlots();
 const NOW = Date.now();
 /** Where the row left open is kept across a reload. */
 const SELECTED = `captain.banner.selected.${CAPTAIN}`;
@@ -174,15 +174,10 @@ test("rendered Captain loaders and every JSX animate-pulse/Skeleton honour prefe
     cleanup();
   };
   const never = new Promise<never>(() => undefined);
-  for (const [slotDef, method] of [
-    [crewModels, "ladders"],
-    [captainIcons, "captainIcons"],
-  ] as const) {
-    checkPulses(
-      A.renderCaptainSlot(slotDef, {}, { pluginId: "captain", rpc: { [method]: () => never } })
-        .container,
-    );
-  }
+  checkPulses(
+    A.renderCaptainSlot(crewModels, {}, { pluginId: "captain", rpc: { ladders: () => never } })
+      .container,
+  );
 
   const appDir = join(import.meta.dirname);
   const violations: string[] = [];

@@ -58,7 +58,6 @@ const {
   banner,
   overview: tab,
   crewModels,
-  captainIcons,
   adoptOverlay: overlay,
 } = await A.loadCaptainSlots();
 
@@ -541,7 +540,7 @@ const strip = (): Slot =>
     rpc: {
       crewOf: () => ({ thr_crew: F.CAPTAIN }),
       crewRoster: () => ({
-        captain: { threadId: F.CAPTAIN, name: TASK_TITLE, icon: { kind: "default" } },
+        captain: { threadId: F.CAPTAIN, name: TASK_TITLE },
         members: [
           {
             threadId: "thr_crew",
@@ -1001,23 +1000,6 @@ const SURFACES: Surface[] = [
       }),
     },
     "Implement",
-  ),
-  setSurf(
-    "Settings: Captain icons",
-    captainIcons,
-    {
-      captainIcons: () => ({
-        captains: [
-          {
-            threadId: F.CAPTAIN,
-            name: "Game studio production Captain for every studio repo and the shared runners",
-            icon: { kind: "icon", name: "Star" },
-          },
-        ],
-      }),
-    },
-    "Game studio production",
-    ["Game studio production Captain"],
   ),
   {
     name: "Adopt dialog",

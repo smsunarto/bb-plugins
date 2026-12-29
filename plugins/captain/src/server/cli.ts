@@ -16,7 +16,6 @@ import { askBindCommand, askCommand, askResolveCommand, askShowCommand } from ".
 import { claimCommand, createCommand, releaseCommand } from "./commands/create.ts";
 import type { CommandDeps } from "./commands/deps.ts";
 import { driveReadCommand, driveWriteCommand } from "./commands/drive.ts";
-import { iconCommand } from "./commands/icon.ts";
 import { newCommand } from "./commands/new.ts";
 import { postClearCommand, postCommand } from "./commands/post.ts";
 import { dispatchCommand } from "./commands/dispatch.ts";
@@ -101,7 +100,6 @@ export function captainCli(deps: CommandDeps) {
     "routine run": routineRunCommand(deps),
     "routine remove": routineRemoveCommand(deps),
     "routine fire": routineFireCommand(deps),
-    icon: iconCommand(deps),
   };
   for (const [name, command] of Object.entries(commands)) {
     const run = command.run;
@@ -170,5 +168,4 @@ export const commandPolicies = {
   "routine run": "freeze",
   "routine remove": "freeze",
   "routine fire": "record",
-  icon: "allow",
 } satisfies Record<string, Policy>;

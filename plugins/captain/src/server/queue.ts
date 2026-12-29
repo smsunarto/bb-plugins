@@ -592,7 +592,6 @@ export async function crewRoster(
     captain: {
       threadId: captain.threadId,
       name: captain.name,
-      icon: deps.store.captainIcon(captain.threadId),
     },
     members,
   };

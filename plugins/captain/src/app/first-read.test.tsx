@@ -643,22 +643,12 @@ test("Retry after a failed first read shows the shimmer again, not the old error
   const failing = Object.fromEntries(
     ["asks", "notes", "crew", "tasks", "routines", "drive"].map((read) => [read, fail]),
   );
-  let icons: () => unknown = fail;
   let options: () => unknown = fail;
   let asks: () => unknown = fail;
   let drive: () => unknown = fail;
   const surfaces: [open: () => ReturnType<typeof planPage>, hold: () => void][] = [
     [() => planPage({ asks: () => asks() }), () => (asks = never)],
     [() => adoptDialog({ adoptOptions: () => options() }), () => (options = never)],
-    [
-      () =>
-        A.renderCaptainSlot(
-          slots.captainIcons,
-          {},
-          { pluginId: "captain", rpc: { captainIcons: () => icons() } },
-        ),
-      () => (icons = never),
-    ],
     [() => overview({ ...failing, drive: () => drive() }).slot, () => (drive = never)],
   ];
   for (const [open, hold] of surfaces) {
@@ -672,18 +662,4 @@ test("Retry after a failed first read shows the shimmer again, not the old error
     U.noText(root, /restarting|retry/iu);
     cleanup();
   }
-});
-
-test("captain-24: Captain icons shows its explanation at once and rows in place of the list", async () => {
-  const icons = A.deferred<{ captains: object[] }>();
-  const slot = A.renderCaptainSlot(
-    slots.captainIcons,
-    {},
-    { pluginId: "captain", rpc: { captainIcons: () => icons.promise } },
-  );
-  U.hasText(slot.container, /Type a name from bb's icon set/u);
-  expect(U.byId(slot, "captain-icons-loading").children).toHaveLength(3);
-  icons.resolve({ captains: [] });
-  await slot.findByText("No live Captains yet.");
-  expect(shimmers(slot.container)).toBe(0);
 });

@@ -50,7 +50,6 @@ import { recordRecovery, maintenanceStatus, type Policy } from "./maintenance.ts
 import { tasksFor } from "./tasks-client.ts";
 import { WARM_UP_MS, WARM_UP_PROBE_MS } from "./warm-up.ts";
 import { startCaptain } from "./commands/new.ts";
-import { setCaptainIcon } from "./icon.ts";
 import {
   captainActiveTasks,
   captainTasks,
@@ -282,14 +281,6 @@ function settingsHandlers(deps: CommandDeps, live: LiveCaptain) {
     homeProjects: () => ({
       projectIds: [...new Set(deps.store.liveCaptainIdentities().map((c) => c.homeProjectId))],
     }),
-    captainIcons: () => ({
-      captains: deps.store.liveCaptainIdentities().map(({ threadId, name }) => ({
-        threadId,
-        name,
-        icon: deps.store.captainIcon(threadId),
-      })),
-    }),
-    setIcon: ({ captainId, icon }) => setCaptainIcon(deps, captainId, icon),
   } satisfies CaptainHandlers;
 }
 
