@@ -53,7 +53,7 @@ import { ItemText } from "./item-text.tsx";
 import { useOtherDraft } from "./other-drafts.ts";
 import { usePlanTab } from "./plan-tab-id.ts";
 import { plural } from "./rpc-hooks.ts";
-import { isShipAsk, ShipFacts, ShipLinks, ShipProblems } from "./ship-ask.tsx";
+import { isShipAsk, ShipFacts, ShipLinks, ShipTrouble } from "./ship-ask.tsx";
 import { ReviewLinkItem } from "./ship-links-card.tsx";
 import { SnoozeMenu } from "./snooze.tsx";
 import { TaskUrlLink } from "./task-url-link.tsx";
@@ -212,7 +212,7 @@ function OpenAny(props: BodyProps) {
       answers={isStepsAsk(item) ? null : <Answers {...props} model={model} ship={ship} />}
       links={ship ? <ShipLinks captainId={captainId} item={ship} review={review} /> : null}
     >
-      {ship ? <ShipProblems item={ship} review={review} stop={props.stop} /> : null}
+      {ship ? <ShipTrouble lines item={ship} review={review} stop={props.stop} /> : null}
       {item.kind === "blocked" && (item.secret || item.sudo) ? <FormRequest item={item} /> : null}
       {text ? (
         <LongText

@@ -259,49 +259,48 @@ function RetryChecks({ review, className }: { review: ShipReviewQueryState; clas
   );
 }
 
-type ShipTroubleProps = Omit<ShipFactsProps, "captainId"> & {
-  /** Why the server just refused to ship it. */
-  stop: string | undefined;
-};
-
-/** What the server said, where nothing read since says it better. */
-const Stop = ({ reason }: { reason: string }) => (
-  <Status
-    tone="warning"
-    icon="AlertTriangle"
-    label={`Not shipped: ${reason}`}
-    data-testid="ship-stop"
-  />
-);
-
 /**
- * What is not right with the change, for the Overview. It goes under the answers: it comes with the
- * live review, and Ship must not move for it.
+ * What speaks against shipping, or why the server just refused to where nothing read since says so.
+ * In the banner, `lines`: one each, above the reason to ship, with a way to read them again. In the
+ * Overview it goes under the answers: it comes with the live review, and Ship must not move for it.
  */
-export function ShipTrouble({ item, review, stop }: ShipTroubleProps) {
+export function ShipTrouble(
+  props: Omit<ShipFactsProps, "captainId"> & { stop: string | undefined; lines?: boolean },
+) {
+  const { item, review, stop, lines = false } = props;
   const facts = readFacts(item, review);
-  const { wrong } = readStatuses(facts);
-  const told = facts.error !== null || wrong.length > 0;
+  const { wrong, again } = readStatuses(facts);
+  const { error } = facts;
+  const told = error !== null || wrong.length > 0;
   if (!told && stop === undefined) return null;
+  const refused = {
+    tone: "warning" as const,
+    icon: "AlertTriangle",
+    label: `Not shipped: ${stop}`,
+    "data-testid": "ship-stop",
+  };
   return (
     <div
-      className="flex min-w-0 flex-wrap items-center gap-x-3 text-xs leading-5"
+      className={cn(
+        "flex min-w-0",
+        lines ? "flex-col gap-1 text-sm" : "flex-wrap items-center gap-x-3 text-xs leading-5",
+      )}
       data-testid="ship-trouble"
     >
-      {told ? null : <Stop reason={stop!} />}
-      {wrong.map((status) => (
+      {(told ? wrong : [refused]).map((status) => (
         <Status key={status["data-testid"]} {...status} />
       ))}
-      {facts.error === null ? null : (
+      {error === null ? null : (
         <p
           data-captain-prose=""
           className="m-0 line-clamp-2 min-w-0 wrap-anywhere text-warning-text"
           data-testid="ship-error-reason"
-          title={facts.error}
+          title={error}
         >
-          {facts.error}
+          {error}
         </p>
       )}
+      {lines && again ? <RetryChecks review={review} className="self-start" /> : null}
     </div>
   );
 }
@@ -334,33 +333,6 @@ export function ShipFacts({ item, review }: Omit<ShipFactsProps, "captainId">) {
         ))}
       </span>
     </>
-  );
-}
-
-/** Everything that speaks against shipping, one line each, above the reason to ship. */
-export function ShipProblems({ item, review, stop }: ShipTroubleProps) {
-  const facts = readFacts(item, review);
-  const { wrong, again } = readStatuses(facts);
-  const told = facts.error !== null || wrong.length > 0;
-  if (!told && stop === undefined) return null;
-  return (
-    <div className="flex min-w-0 flex-col gap-1 text-sm" data-testid="ship-trouble">
-      {told ? null : <Stop reason={stop!} />}
-      {wrong.map((status) => (
-        <Status key={status["data-testid"]} {...status} />
-      ))}
-      {facts.error === null ? null : (
-        <p
-          data-captain-prose=""
-          className="m-0 line-clamp-2 min-w-0 wrap-anywhere text-warning-text"
-          data-testid="ship-error-reason"
-          title={facts.error}
-        >
-          {facts.error}
-        </p>
-      )}
-      {again ? <RetryChecks review={review} className="self-start" /> : null}
-    </div>
   );
 }
 
