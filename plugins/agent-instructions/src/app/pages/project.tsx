@@ -8,7 +8,7 @@ import { AgentStack, IconChip, machineIcon, Universal } from "../chips.tsx";
 import { messageOf, useSources, useTargets } from "../data.ts";
 import { EditorFrame, useEditing, type SaveOutcome, type Stored } from "../editing.tsx";
 import { ICON } from "../icons.tsx";
-import { NewSkillDialog } from "../new-dialogs.tsx";
+import { NewSkillDialog } from "../dialogs.tsx";
 import {
   Act,
   Banner,

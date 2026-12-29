@@ -22,6 +22,7 @@ const { setChoice } = await import("./pages/preview.tsx");
 await Promise.all([
   import("./prompt-editor.tsx"),
   import("./diff-card.tsx"),
+  import("./new-dialogs.tsx"),
   import("./pages/late.tsx"),
 ]);
 
