@@ -314,6 +314,17 @@ describe("the chip on a laid-out row", () => {
             const baseline = baselineOf(label);
             const middle = (element: Element) => box(element)!.top + box(element)!.height / 2;
             const at = (selector: string) => box(row.querySelector(selector));
+            // How far the chip stands clear of the nearest edge that would cut it.
+            const chipClearance = () => {
+              let room = Infinity;
+              if (!chip) return room;
+              for (let el = chip.parentElement; el; el = el.parentElement) {
+                if (getComputedStyle(el).overflowY === "visible") continue;
+                const [inner, clip] = [chip.getBoundingClientRect(), el.getBoundingClientRect()];
+                room = Math.min(room, inner.top - clip.top, clip.bottom - inner.bottom);
+              }
+              return room;
+            };
             return [
               row.getAttribute("data-gtd-row")!.replace("thr_", ""),
               {
@@ -328,7 +339,9 @@ describe("the chip on a laid-out row", () => {
                   status: at(".gtd-status-slot"),
                 },
                 text: box(label)!,
+                textCut: label.scrollWidth > label.clientWidth,
                 chip: box(chip),
+                chipClearance: chipClearance(),
                 // The scope's box is trimmed to its capitals.
                 scopeOffCentre: scope ? round(middle(scope) - middle(chip!)) : null,
                 scopeRise: scope ? round(baseline - baselineOf(scope)) : null,
@@ -356,9 +369,11 @@ describe("the chip on a laid-out row", () => {
       assert.deepEqual(new Set(Object.keys(plain)), new Set(KINDS));
       for (const kind of KINDS) {
         const row = long[kind]!;
+        assert.equal(plain[kind]!.textCut, true, `${kind}'s plain title does not fade`);
         assert.deepEqual(row.fixed, plain[kind]!.fixed, kind);
         assert.deepEqual(short[kind]!.fixed, plain[kind]!.fixed, kind);
         assert.equal(row.chip!.height, 16, kind);
+        assert.ok(row.chipClearance >= 0, `${kind}'s chip is cut by ${-row.chipClearance}px`);
         assert.ok(Math.abs(row.scopeOffCentre!) <= 0.1, kind);
         // Half of what the title's capitals stand taller than the chip's.
         assert.equal(row.scopeRise, 1, kind);
