@@ -6,10 +6,9 @@ export const ANSWERS = "[data-captain-answer], [data-captain-dismiss]";
 const ROW = "[data-captain-item]";
 /** What brings answers the user waits for: it opens a row, or goes to another guided step. */
 const LEADS = "[data-captain-toggle], [data-captain-opens], [data-captain-steps] li button";
-/** How often the buttons are looked at, how often while none shows, and how often in a hidden pane. */
+/** How often the buttons are looked at, and how often while none shows, as in a hidden pane. */
 const LOOK_MS = 100;
 const NONE_MS = 250;
-const HIDDEN_MS = 1_000;
 
 /** Where a button stands, on the screen and `inList`, scrolled or not, and since when. */
 type Stand = { box: DOMRect; inList: number; at: number };
@@ -92,8 +91,7 @@ export function useMovedButtons(root: HTMLElement | null, on: boolean) {
     let timer: ReturnType<typeof setTimeout>;
     const next = () => {
       look();
-      const shown = seen.current.size > 0 ? LOOK_MS : NONE_MS;
-      timer = setTimeout(next, first.current ? HIDDEN_MS : shown);
+      timer = setTimeout(next, seen.current.size > 0 ? LOOK_MS : NONE_MS);
     };
     // Not while the banner is being drawn.
     timer = setTimeout(next, 0);

@@ -551,6 +551,28 @@ test(
 );
 
 test(
+  "a button that a press in a pane just shown again moved, well after that",
+  everywhere(
+    async (page, size) => {
+      for (const first of [false, true]) {
+        if (!first) await mount(page, PLANS, "Approve BBP-1");
+        await paneShows(page, false);
+        if (first) await drawBanner(page, PLANS);
+        await pass(page, first ? 50 : 150);
+        await paneShows(page, true);
+        const what = `${first ? "first" : "again"}, ${size}`;
+        await counts(page, await middleOf(button(page, "Dismiss BBP-2")), `${what}, Dismiss`);
+        await pass(page, 750);
+        await counts(page, await middleOf(button(page, "Approve BBP-1")), what);
+        expect(await sent(page), what).toEqual(["dismiss", "resolveAsk"]);
+      }
+      // A phone's closed rows have no Dismiss.
+    },
+    WINDOWS.slice(0, 1),
+  ),
+);
+
+test(
   "Dismiss of an open row that grows, as when its review lands",
   everywhere(async (page, size) => {
     await mount(page, PLANS, "Approve BBP-1");
@@ -643,7 +665,7 @@ test(
     expect(await looks(), size).toBeLessThanOrEqual(10);
     await paneShows(page, false);
     await pass(page, 300);
-    expect(await looks(), `a hidden pane, ${size}`).toBeLessThanOrEqual(1);
+    expect(await looks(), `a hidden pane, ${size}`).toBeLessThanOrEqual(5);
     await paneShows(page, true);
     await hide(page, true);
     expect(await looks(), `hidden, ${size}`).toBe(0);
