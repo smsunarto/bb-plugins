@@ -6,6 +6,7 @@
  * (BBP-209); `first-read.test.tsx` has the others.
  */
 import { cleanup, fireEvent, waitFor } from "@testing-library/react";
+import type { ComponentType } from "react";
 import { afterEach, expect, test, vi } from "vitest";
 import type { AskItem, QueueItem } from "../contract/queue.ts";
 import { activeTasksTag, asksTag, notesTag } from "../contract/rpc.ts";
@@ -317,31 +318,36 @@ const GOOD = A.makeShipChecks();
 /** How often an answer was sent. */
 const sent = (slot: Slot) =>
   slot.inspection.rpcCalls.filter(({ method }) => method === "resolveAsk").length;
-test("captain-25: Dismiss of the Overview is not pressed by mistake as checks pass, which moves it up to Ship", async () => {
-  for (const mean of [
-    async (button: HTMLElement) => void fireEvent.click(button),
-    async (button: HTMLElement) => (await U.settle(500), U.mouse(button)),
-  ]) {
-    const { slot, reviews } = await openShip("Overview", A.makeShipSummary());
-    const come = (checks: ShipSummary["checks"]) =>
-      waitFor(() => {
-        reviews.forEach((read) => read.resolve(answerOf(A.makeShipSummary({ checks }))));
-        expect(U.queryId(slot, "ship-checks-badge")?.dataset["checkStatus"]).toBe(checks.status);
-      });
-    const dismissed = () =>
-      slot.inspection.rpcCalls.filter(({ method }) => method === "dismiss").length;
-    await come(PENDING);
-    await U.settle(500);
-    void slot.behavior.experimental_invalidateRpc([asksTag(CAPTAIN)]);
-    await come(GOOD);
-    U.mouse(U.btn(slot, "Dismiss"));
-    await U.settle(20);
-    expect(dismissed()).toBe(0);
-    await mean(U.btn(slot, "Dismiss"));
-    await waitFor(() => expect(dismissed()).toBe(1));
-    A.cleanupBannerTest();
-  }
-});
+test.each([
+  ["Dismiss", "dismiss"],
+  ["Remind me later", "defer"],
+])(
+  "captain-25: %s of the Overview is not pressed by mistake as checks pass, which moves it up",
+  async (name, method) => {
+    for (const mean of [
+      async (button: HTMLElement) => void fireEvent.click(button),
+      async (button: HTMLElement) => (await U.settle(500), U.mouse(button)),
+    ]) {
+      const { slot, reviews } = await openShip("Overview", A.makeShipSummary());
+      const come = (checks: ShipSummary["checks"]) =>
+        waitFor(() => {
+          reviews.forEach((read) => read.resolve(answerOf(A.makeShipSummary({ checks }))));
+          expect(U.queryId(slot, "ship-checks-badge")?.dataset["checkStatus"]).toBe(checks.status);
+        });
+      const done = () => slot.inspection.rpcCalls.filter((call) => call.method === method).length;
+      await come(PENDING);
+      await U.settle(500);
+      void slot.behavior.experimental_invalidateRpc([asksTag(CAPTAIN)]);
+      await come(GOOD);
+      U.mouse(U.btn(slot, name));
+      await U.settle(20);
+      expect(done()).toBe(0);
+      await mean(U.btn(slot, name));
+      await waitFor(() => expect(done()).toBe(1));
+      A.cleanupBannerTest();
+    }
+  },
+);
 
 test.each(
   (["banner", "Overview"] as const).flatMap((where) =>
@@ -664,4 +670,51 @@ test("captain-22: a secret step whose crew read fails waits longer before each n
   for (let each = 0; each < 24; each += 1) await U.tick(5_000);
   expect(reads() - before).toBe(4);
   U.btn(form(), "Retry");
+});
+
+test("captain-22: one Captain's failed crew read says nothing of the next one's, in an Overview that stays", async () => {
+  const other = "thr_other_captain";
+  const ask = A.makeAsk({
+    askKind: "access",
+    text: "Set up the deploy key",
+    options: [],
+    steps: [
+      { title: "Paste it", action: { kind: "secret", name: "DEPLOY_KEY", env: ".env.local" } },
+    ],
+    stepProgress: {
+      at: 0,
+      outcomes: [null],
+      bindings: [
+        { threadId: "thr_crew", interaction: "pint_key", host: "Dev PC", path: "/r/.env" },
+      ],
+    },
+  });
+  const slot = A.renderCaptainOverview(overview, {
+    rpc: {
+      ...A.EMPTY_OVERVIEW_RPC,
+      captains: () => ({ ids: [CAPTAIN, other] }),
+      asks: () => ({ items: [ask as QueueItem] }),
+      crew: ({ captainId }: { captainId: string }) =>
+        captainId === other ? never() : Promise.reject(new Error("no crew")),
+    },
+  });
+  const form = () => slot.container.querySelector<HTMLElement>("[data-captain-secret-step]")!;
+  await openRow(slot, /Set up the deploy key/u);
+  await waitFor(() => U.hasText(form(), "Checking the secret request…"));
+
+  const Overview = overview.component as ComponentType<{ threadId: string; environment: null }>;
+  slot.rerender(<Overview threadId={other} environment={null} />);
+  await waitFor(() =>
+    expect(
+      slot.inspection.rpcCalls.some(
+        ({ method, input }) =>
+          method === "crew" && (input as { captainId: string }).captainId === other,
+      ),
+    ).toBe(true),
+  );
+  await openRow(slot, /Set up the deploy key/u);
+  await waitFor(() => expect(form()).not.toBeNull());
+  expect(shimmers(form())).toBe(3);
+  U.noText(form(), "Checking the secret request");
+  U.noBtns(form(), "Retry");
 });

@@ -227,7 +227,7 @@ Every item in the banner has a **Dismiss** button, apart from its answers and qu
 
 Nothing on a row appears or moves for Dismiss when the pointer comes, so a click or tap anywhere else on a closed row opens it. On a closed row, Space dismisses and Enter does not, so a row just reached by keyboard is not lost. An item whose answer is being sent has no Dismiss.
 
-In Needs you, two clicks are dropped because they were meant for another row: the second click of a double click, and one within half a second of the rows moving on their own. The same holds for Ship and the other buttons on a closed row. On an opened ship question it holds for Ship and Don’t ship, and in the Overview for Dismiss, when the live review adds or takes away a line above them. A key press always counts, and so does any click on an update's Dismiss.
+In Needs you, two clicks are dropped because they were meant for another row: the second click of a double click, and one within half a second of the rows moving on their own. The same holds for Ship and the other buttons on a closed row. On an opened ship question it holds for Ship and Don’t ship, and in the Overview for Remind me later and Dismiss, when the live review adds or takes away a line above them. A key press always counts, and so does any click on an update's Dismiss.
 
 Where a plan's tab stays open after a Dismiss, it reads "Dismissed". A plan closed from another device reads "No longer waiting", since the tab cannot tell how.
 

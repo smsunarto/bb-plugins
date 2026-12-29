@@ -292,7 +292,7 @@ function useNeedsYou(threadId: string, input: { captainId: string }, visible: bo
     [asks.data, crew.data, now],
   );
   // Steady, as a step whose first read failed tries it again by itself, and waits longer each time.
-  const stepRequests = useStepRequests(useSteadyRead(crew), asks);
+  const stepRequests = useStepRequests(useSteadyRead(crew, threadId), asks);
   return { grouped, snoozed, dismissal, now, stepRequests, needs: [asks, crew, notes] };
 }
 
@@ -921,6 +921,7 @@ function StandardAnswer(p: {
     setEditing(value !== null);
   };
   const dismiss = p.dismiss;
+  const meant = useMeant(p.ship.lines);
   const openOther = (text?: string) => setOther(text ?? draft ?? "");
   const actions = sending
     ? []
@@ -986,7 +987,10 @@ function StandardAnswer(p: {
           <OverviewOtherButton hasDraft={draft !== null} onClick={() => openOther()} />
         ) : null}
         {item.kind !== "note" && !sending ? (
-          <TapButton className="gap-1.5 text-muted-foreground" onClick={() => p.onLater()}>
+          <TapButton
+            className="gap-1.5 text-muted-foreground"
+            onClick={(press) => meant(press) && p.onLater()}
+          >
             <Icon name="Clock" aria-hidden className="size-3.5" />
             Remind me later
           </TapButton>
