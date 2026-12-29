@@ -8417,7 +8417,7 @@ describe("a thread whose checkout is on a leftover GitButler branch", () => {
       { ok: false, message: REASON },
       { ok: false, message: "This checkout is on an old GitButler branch." },
       { ok: false, message: REASON },
-      { status: "failed", problem: { kind: "moved" } },
+      { status: "failed", problem: { kind: "unavailable" } },
     ]);
     expect(world.writes ?? []).toEqual([]);
   });

@@ -14,13 +14,11 @@ export const didSchema = z.object({
   files: names,
   /** Short ids of the commits it made, as git printed them. */
   commits: names,
-  /** Subjects of the commits it made. */
-  subjects: names,
   branches: names,
 });
 export type Did = z.infer<typeof didSchema>;
 
-export const DID_NOTHING: Did = { files: [], commits: [], subjects: [], branches: [] };
+export const DID_NOTHING: Did = { files: [], commits: [], branches: [] };
 
 /** The most of each kept for a thread: the latest say what its checkout can still hold. */
 const MAX_KEPT = 1_000;
@@ -36,8 +34,6 @@ const itemSchema = z.discriminatedUnion("type", [
     type: z.literal("commandExecution"),
     command: z.string(),
     aggregatedOutput: z.string().optional(),
-    // Left out by an agent that reports none.
-    exitCode: z.number().nullish(),
   }),
 ]);
 /** Finished, and not denied. */
@@ -73,19 +69,13 @@ function latest(kept: string[], added: ReadonlySet<string>): string[] {
 
 type Added = Record<keyof Did, Set<string>>;
 
-/** Adds what one finished item did. Of a command that did not succeed, only what git printed counts. */
+/** Adds what one finished item did. An edit counts if it succeeded, a command for what git printed. */
 function addItem(added: Added, item: Item, folder: string): void {
-  const succeeded = item.status === "completed";
   if (item.type === "commandExecution") {
-    // Some agents call a command completed whatever it exited with.
-    const made = madeByCommand(
-      item.command,
-      item.aggregatedOutput ?? "",
-      succeeded && !item.exitCode,
-    );
-    for (const kind of ["commits", "subjects", "branches"] as const)
-      for (const name of made[kind]) if (name.length <= MAX_NAME) added[kind].add(name);
-  } else if (succeeded)
+    const made = madeByCommand(item.command, item.aggregatedOutput ?? "");
+    for (const branch of made.branches) added.branches.add(branch);
+    for (const id of made.commits) added.commits.add(id);
+  } else if (item.status === "completed")
     for (const { path, movePath = "" } of item.changes)
       for (const name of [path, movePath]) {
         const full = fullPath(name, folder);
@@ -98,7 +88,6 @@ export function withEvents(did: Did, events: readonly LoggedEvent[], folder: str
   const added: Added = {
     files: new Set(),
     commits: new Set(),
-    subjects: new Set(),
     branches: new Set(),
   };
   for (const { type, data } of events) {
@@ -113,7 +102,6 @@ export function withEvents(did: Did, events: readonly LoggedEvent[], folder: str
   const next: Did = {
     files: latest(did.files, added.files),
     commits: latest(did.commits, added.commits),
-    subjects: latest(did.subjects, added.subjects),
     branches: latest(did.branches, added.branches),
   };
   const same = (Object.keys(next) as (keyof Did)[]).every((key) => next[key] === did[key]);

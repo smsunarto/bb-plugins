@@ -673,11 +673,7 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
       expected: { number: number; head: string; key?: ChangeKey | undefined },
     ) {
       const at = workingCheckout(store, threadId);
-      if (!at.ok)
-        return {
-          status: "failed",
-          problem: { kind: "moved", detail: "This thread has no checkout." },
-        } satisfies ForgeResult;
+      if (!at.ok) return { status: "failed", problem: at.problem } satisfies ForgeResult;
       if (action.kind === "merge" && (!expected.key || keyOf(threadId) !== expected.key))
         return {
           status: "conflict",

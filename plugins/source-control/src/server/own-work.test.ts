@@ -45,6 +45,9 @@ const ran = (command: string, aggregatedOutput = ""): Item => ({
   command,
   aggregatedOutput,
 });
+/** What git prints for this folder's branch and its commit. */
+const MADE = "Switched to a new branch 'scott/forge-host'";
+const COMMITTED = "[scott/forge-host c0ffee1] Move gh to the host";
 /** The folder on another thread's branch, with nothing of anyone else's there. */
 const onOther = () =>
   othersWork({
@@ -116,6 +119,61 @@ function log(world: World, threadId: string, items: Item[]) {
     events.push({ seq: events.length + 1, type: "item/completed", data: { item } });
 }
 
+/** What the machine answers. */
+const hostAnswers =
+  (world: World) =>
+  async ({ method, input }: { method: string; input?: unknown }) => {
+    if (method === "workspace")
+      return {
+        ok: true,
+        value: {
+          state: "workspace",
+          value: world.workspaces[(input as { path: string }).path],
+        },
+      };
+    if (method === "range" || method === "patches" || method === "baseHistory")
+      return {
+        ok: true,
+        value:
+          method === "range"
+            ? { kind: "patches", files: [] }
+            : method === "patches"
+              ? { files: [] }
+              : { commits: [], hasMore: false },
+      };
+    if (method === "vcsAction") return { status: "done" };
+    if (method === "renewWatch") return { watching: true };
+    if (method === "forgeAccounts") return { ok: true, value: { accounts: [] } };
+    throw new Error(`unexpected ${method}`);
+  };
+
+/** What GitHub answers `gh`. */
+const ghAnswers =
+  (world: World) => async (args: readonly string[], options?: { stdin?: string | undefined }) => {
+    const run = (stdout: string) => ({ code: 0, stdout, stderr: "" });
+    if (args[1] === "close") {
+      world.writes.push(args[2]!);
+      return run("");
+    }
+    if (args[0] === "auth")
+      return run(
+        args[1] === "token"
+          ? "tok-smsunarto\n"
+          : "github.com\n  ✓ Logged in to github.com account smsunarto (keyring)\n  - Active account: true",
+      );
+    const { query = "", variables = {} } = JSON.parse(String(options?.stdin ?? "{}"));
+    const all = Object.entries(world.pullRequests);
+    const head = variables.branch ?? all.find(([, [pr]]) => pr?.number === variables.number)?.[0];
+    world.ghCalls.push(head);
+    const nodes = (world.pullRequests[head] ?? []).map((pr) =>
+      Object.assign({ headRefName: head }, pr),
+    );
+    const repository = query.includes("pullRequest(number:")
+      ? { pullRequest: nodes[0] ?? null }
+      : { pullRequests: { nodes } };
+    return run(JSON.stringify({ data: { repository } }));
+  };
+
 async function start(world: World, seed?: (db: any, migrate: (to: string[]) => void) => void) {
   const { bb, harness } = createFakePluginHost({
     pluginId: "source-control",
@@ -177,60 +235,14 @@ async function start(world: World, seed?: (db: any, migrate: (to: string[]) => v
           } as never)) as never,
       } as never,
     },
-    experimental_callHostRpc: async ({ method, input }) => {
-      if (method === "workspace")
-        return {
-          ok: true,
-          value: {
-            state: "workspace",
-            value: world.workspaces[(input as { path: string }).path],
-          },
-        };
-      if (method === "range" || method === "patches" || method === "baseHistory")
-        return {
-          ok: true,
-          value:
-            method === "range"
-              ? { kind: "patches", files: [] }
-              : method === "patches"
-                ? { files: [] }
-                : { commits: [], hasMore: false },
-        };
-      if (method === "vcsAction") return { status: "done" };
-      if (method === "renewWatch") return { watching: true };
-      if (method === "forgeAccounts") return { ok: true, value: { accounts: [] } };
-      throw new Error(`unexpected ${method}`);
-    },
+    experimental_callHostRpc: hostAnswers(world),
   });
   if (seed) seed(bb.storage.database(), (to) => bb.storage.migrate(bb.storage.database(), to));
   let current = harness;
   onTestFinished(() => current.lifecycle.dispose());
   const plugin = createSourceControl({
     now: () => Date.now(),
-    serverExec: async (args, options) => {
-      const run = (stdout: string) => ({ code: 0, stdout, stderr: "" });
-      if (args[1] === "close") {
-        world.writes.push(args[2]!);
-        return run("");
-      }
-      if (args[0] === "auth")
-        return run(
-          args[1] === "token"
-            ? "tok-smsunarto\n"
-            : "github.com\n  ✓ Logged in to github.com account smsunarto (keyring)\n  - Active account: true",
-        );
-      const { query = "", variables = {} } = JSON.parse(String(options?.stdin ?? "{}"));
-      const all = Object.entries(world.pullRequests);
-      const head = variables.branch ?? all.find(([, [pr]]) => pr?.number === variables.number)?.[0];
-      world.ghCalls.push(head);
-      const nodes = (world.pullRequests[head] ?? []).map((pr) =>
-        Object.assign({ headRefName: head }, pr),
-      );
-      const repository = query.includes("pullRequest(number:")
-        ? { pullRequest: nodes[0] ?? null }
-        : { pullRequests: { nodes } };
-      return run(JSON.stringify({ data: { repository } }));
-    },
+    serverExec: ghAnswers(world),
   });
   await plugin(bb);
   harness.runService("activation");
@@ -308,47 +320,23 @@ describe("a thread in a folder other threads use", () => {
   });
 
   test.each<[string, Item]>([
-    ["a quoted message", ran(`git add -A && git commit -m "Move gh to the host"`)],
-    ["a message in a shell's quotes", ran(`bash -lc "git commit -qm \\"Move gh to the host\\""`)],
+    ["a commit", ran("git cherry-pick 99", "[scott/forge-host c0ffee1] Move gh to the host")],
+    ["a branch it made", ran("git switch -c scott/forge-host", MADE)],
     [
-      "a long message",
-      ran("git commit -qm \"$(cat <<'EOF'\nMove gh to the host\n\nWhy.\nEOF\n)\""),
-    ],
-    [
-      "git's own answer",
-      ran("git cherry-pick 99", "[scott/forge-host c0ffee1] Move gh to the host"),
-    ],
-    ["a branch it made", ran("git fetch -q; git switch -c scott/forge-host origin/main")],
-    ["a branch made with checkout", ran("git checkout -q -b 'scott/forge-host'")],
-    ["a branch made in full words", ran("git switch --create scott/forge-host")],
-    ["a branch made without going to it", ran("git branch scott/forge-host HEAD~1")],
-    [
-      "a commit in a line that was interrupted",
-      {
-        ...ran("git commit -F m.txt && bun test", "[scott/forge-host c0ffee1] Moved since"),
-        status: "interrupted",
-      },
+      "a branch it pushed first",
+      ran("git push", " * [new branch]      scott/forge-host -> scott/forge-host"),
     ],
     [
       "a commit in a line that failed later",
-      {
-        ...ran(
-          `git commit -m "Moved since" && bun test`,
-          "[scott/forge-host c0ffee1] Moved since\n 1 file changed\n1 fail",
-        ),
-        status: "failed",
-        exitCode: 1,
-      },
+      { ...ran("git commit && bun test", `${COMMITTED}\n1 fail`), status: "failed", exitCode: 1 },
     ],
     [
       "a branch made in a line that failed later",
-      {
-        ...ran(
-          "git switch -c scott/forge-host && bun test",
-          "Switched to a new branch 'scott/forge-host'\n1 fail",
-        ),
-        exitCode: 1,
-      },
+      { ...ran("git switch -c scott/forge-host && bun test", `${MADE}\n1 fail`), exitCode: 1 },
+    ],
+    [
+      "a commit in a line that was interrupted",
+      { ...ran("git commit && bun test", COMMITTED), status: "interrupted" },
     ],
     ["a file it edited", edited(`${FOLDER}/src/a.ts`)],
     ["a file it edited, by a path from here", edited("./src/a.ts")],
@@ -367,39 +355,31 @@ describe("a thread in a folder other threads use", () => {
   });
 
   test.each<[string, Item]>([
-    ["reads a branch's history", ran("git show-branch scott/forge-host")],
-    ["searches for a branch", ran(`git log --grep="branch scott/forge-host"`)],
-    ["reads a file that names a commit", ran("cat notes.md", "[x c0ffee1]")],
-    ["writes the words down", ran("cat > a.md <<'E'\ngit switch -c scott/forge-host\nE")],
-    ["failed", { ...ran("git switch -c scott/forge-host"), status: "failed", exitCode: 128 }],
-    ["ended badly", { ...ran(`git commit -m "Move gh to the host"`), exitCode: 1 }],
+    ["asks for a branch, and is told nothing", ran("git switch -qc scott/forge-host")],
+    ["reads a file that names a commit", ran("cat notes.md", COMMITTED)],
     [
-      "failed quietly after a commit",
-      { ...ran(`git commit -qm "Move gh to the host" && false`), status: "failed", exitCode: 1 },
+      "goes to a branch someone else pushed",
+      ran(
+        "git switch scott/forge-host",
+        `${MADE}\nbranch 'scott/forge-host' set up to track 'origin/scott/forge-host'.`,
+      ),
+    ],
+    [
+      "found the branch there",
+      ran(
+        "git switch -c scott/forge-host",
+        "fatal: a branch named 'scott/forge-host' already exists",
+      ),
     ],
     [
       "was denied",
       {
-        ...ran(
-          "git switch -c scott/forge-host && git commit -m x",
-          "Switched to a new branch 'scott/forge-host'\n[scott/forge-host c0ffee1] x",
-        ),
+        ...ran("git switch -c scott/forge-host && git commit", `${MADE}\n${COMMITTED}`),
         status: "failed",
         approvalStatus: "denied",
       },
     ],
-    ["was interrupted", { ...ran("git switch -c scott/forge-host"), status: "interrupted" }],
-    ["may not have run", ran(`git diff --cached --quiet || git commit -qm "Move gh to the host"`)],
-    ["commits nothing", ran(`git commit --short -m "Move gh to the host"`)],
-    ["is still running", { ...ran("git switch -c scott/forge-host"), status: "pending" }],
-    [
-      "found the branch there",
-      ran(
-        "git switch -c scott/forge-host; git status",
-        "fatal: a branch named 'scott/forge-host' already exists",
-      ),
-    ],
-    ["commits with another message", ran(`git commit -m "Move gh"`)],
+    ["is still running", { ...ran("git switch -c scott/forge-host", MADE), status: "pending" }],
   ])("shows nothing for a command that %s", async (_, item) => {
     const world = sharedFolder({ reader: {} });
     log(world, "reader", [item]);
@@ -407,26 +387,6 @@ describe("a thread in a folder other threads use", () => {
     await app.refresh("reader");
     // Later events were once read less strictly than a log's first ones.
     log(world, "reader", [item]);
-    await app.refresh("reader");
-    expect(await app.row("reader")).toEqual(NOTHING);
-  });
-
-  test("an empty subject or path matches nothing", async () => {
-    const world = sharedFolder(
-      { reader: {} },
-      othersWork({
-        uncommitted: [],
-        branch: makeBranch({
-          commits: [
-            { id: "c0ffee1", subject: "", createdAt: null, conflicted: false },
-            { id: "c0ffee2", subject: "\\", createdAt: null, conflicted: false },
-          ],
-        }),
-      }),
-    );
-    log(world, "reader", [ran(`git commit --allow-empty-message -m ""`), edited("")]);
-    log(world, "reader", [ran(`git commit -m "other"`)]);
-    const app = await start(world);
     await app.refresh("reader");
     expect(await app.row("reader")).toEqual(NOTHING);
   });
@@ -467,14 +427,16 @@ describe("a thread in a folder other threads use", () => {
 
   test("shows its work only while its branch is the one checked out", async () => {
     const world = sharedFolder({ worker: {}, other: {} });
-    log(world, "worker", [ran(`git commit -m "Move gh to the host"`)]);
+    log(world, "worker", [ran("git commit", COMMITTED)]);
     const app = await start(world);
     await app.refresh("worker");
     showsTheWork(await app.row("worker"));
 
     const mine = world.workspaces[FOLDER]!;
     world.workspaces[FOLDER] = onOther();
-    log(world, "other", [ran("git switch -c scott/other")]);
+    log(world, "other", [
+      ran("git switch -c scott/other", "Switched to a new branch 'scott/other'"),
+    ]);
     await app.refresh("other");
     showsTheWork(await app.row("other"), "scott/other");
     // At once, before anything asks about the thread again.
@@ -699,17 +661,18 @@ describe("one read of a thread's log at a time", () => {
     expect(await app.row("worker")).toMatchObject({ state: "checkout", branch: "main" });
   });
 
-  test("clients are told of work found, though a later page fails", async () => {
+  test("clients are told what changed, though a later page fails", async () => {
     const world = sharedFolder({ a: {} }, othersWork({ github: null }));
-    world.logsDown = true;
     const app = await start(world);
     await app.refresh("a");
-    world.logsDown = false;
-    log(world, "a", [edited("src/a.ts"), ...long(2_149)]);
-    world.failsAt = world.pages.length + 21;
+    expect(await app.row("a")).toEqual(NOTHING);
+    log(world, "a", long(150));
+    world.failsAt = world.pages.length + 2;
     const told = app.told();
     await app.glance("a");
-    expect(await app.row("a")).toMatchObject({ state: "checkout", branch: "scott/forge-host" });
+    expect(world.pages).toHaveLength(world.failsAt);
+    // Not known again, until the rest can be read.
+    expect(await app.row("a")).toEqual({ state: "pending" });
     expect(app.told()).toBeGreaterThan(told);
   });
 });
@@ -787,7 +750,7 @@ describe("work done on the default branch", () => {
 
   test("shows its own commit there, read about once the edit is gone", async () => {
     const { world, app } = await worked();
-    log(world, "worker", [ran(`git commit -qam "Move gh to the host"`)]);
+    log(world, "worker", [ran("git commit", COMMITTED)]);
     const { commits } = makeBranch({});
     world.workspaces[FOLDER] = resting({ branch: makeBranch({ name: "main", commits }) });
     await app.refresh("worker");
@@ -801,7 +764,12 @@ describe("work done while another branch is out", () => {
     log(world, "worker", [ran("ls")]);
     const app = await start(world);
     await app.refresh("worker");
-    log(world, "worker", [ran("git branch scott/forge-host")]);
+    log(world, "worker", [
+      ran(
+        "git worktree add -b scott/forge-host ../it",
+        "Preparing worktree (new branch 'scott/forge-host')",
+      ),
+    ]);
     await app.refresh("worker");
     expect(await app.row("worker")).toEqual(NOTHING);
     world.workspaces[FOLDER] = othersWork();
@@ -811,7 +779,7 @@ describe("work done while another branch is out", () => {
 
   test("a commit on a branch another thread left before anyone looked", async () => {
     const world = sharedFolder({ worker: {}, other: {} }, onOther());
-    log(world, "worker", [ran(`git commit -qm "Move gh to the host"`)]);
+    log(world, "worker", [ran("git commit", COMMITTED)]);
     const app = await start(world);
     await app.refresh("worker");
     expect(await app.row("worker")).toEqual(NOTHING);
@@ -852,8 +820,10 @@ describe("work done while another branch is out", () => {
   test("a closed tab's row has its branch and pull request as soon as the branch is back", async () => {
     const world = sharedFolder({ worker: {}, other: {} });
     world.pullRequests["scott/forge-host"] = [PR];
-    log(world, "worker", [ran(`git commit -m "Move gh to the host"`)]);
-    log(world, "other", [ran("git switch -c scott/other")]);
+    log(world, "worker", [ran("git commit", COMMITTED)]);
+    log(world, "other", [
+      ran("git switch -c scott/other", "Switched to a new branch 'scott/other'"),
+    ]);
     const app = await start(world);
     await app.refresh("worker");
     world.workspaces[FOLDER] = onOther();
@@ -884,10 +854,7 @@ describe("work done while another branch is out", () => {
 describe("while none of the thread's work is checked out", () => {
   const head = { head: "c0ffee1" };
   const expected = { head: "c0ffee1", target: null };
-  const NO_CHECKOUT = {
-    status: "failed",
-    problem: { kind: "moved", detail: "This thread has no checkout." },
-  };
+  const refused = { problem: { detail: NOTHING.reason } };
   const close = (number: number) => ({
     action: { kind: "close" },
     expected: { number, ...head },
@@ -901,7 +868,6 @@ describe("while none of the thread's work is checked out", () => {
     await app.refresh("worker");
     await app.refresh("reader");
     const threadId = "reader";
-    const refused = { problem: { detail: NOTHING.reason } };
     const branch = "scott/forge-host";
     for (const action of [
       { kind: "commit", branch, message: "Mine", paths: ["src/a.ts"] },
@@ -918,7 +884,7 @@ describe("while none of the thread's work is checked out", () => {
       ok: false,
       message: NOTHING.reason,
     });
-    expect(await app.rpc("forgeAction", { threadId, ...close(482) })).toEqual(NO_CHECKOUT);
+    expect(await app.rpc("forgeAction", { threadId, ...close(482) })).toMatchObject(refused);
     expect(app.asked()).toEqual([]);
     expect(world.writes).toEqual([]);
   });
@@ -937,7 +903,9 @@ describe("while none of the thread's work is checked out", () => {
     world.threads.mover = {};
     await app.refresh("mover");
     expect(await app.status("mover")).toMatchObject({ pullRequest: { number: 482 } });
-    expect(await app.rpc("forgeAction", { threadId: "mover", ...close(482) })).toEqual(NO_CHECKOUT);
+    expect(await app.rpc("forgeAction", { threadId: "mover", ...close(482) })).toMatchObject(
+      refused,
+    );
     expect(world.writes).toEqual([]);
   });
 
@@ -1015,7 +983,7 @@ describe("a thread from before bb asked whose work it is", () => {
 
   test("that did work there still shows it", async () => {
     const world = sharedFolder({ old: {} });
-    log(world, "old", [ran(`git commit -m "Move gh to the host"`), ran("ls")]);
+    log(world, "old", [ran("git commit", COMMITTED), ran("ls")]);
     const app = await start(world, before(["old"]));
     await app.refresh("old");
     showsTheWork(await app.row("old"));

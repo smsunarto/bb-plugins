@@ -15,7 +15,6 @@ import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { Effect, Semaphore } from "effect";
 import { findBranch, isDefaultBranch, type WorkspaceValue } from "../core/change.ts";
 import { parseChangeKey } from "../core/review.ts";
-import { plainSubject } from "./git-commands.ts";
 import type { Share } from "./shared.ts";
 import type { Store, ThreadWork } from "./store.ts";
 import { DID_NOTHING, withEvents, type Did } from "./thread-did.ts";
@@ -56,10 +55,7 @@ export function didThis(did: Did, workspace: WorkspaceValue, folder: string): bo
   const name = workspace.checkedOut;
   if (name !== null && !isDefaultBranch(workspace, name) && did.branches.includes(name))
     return true;
-  const subjects = new Set(did.subjects);
   const commits = findBranch(workspace, name)?.commits ?? [];
-  // No stored subject is empty.
-  if (commits.some(({ subject }) => subjects.has(plainSubject(subject)))) return true;
   if (did.commits.some((made) => commits.some(({ id }) => id.startsWith(made)))) return true;
   if (workspace.uncommitted.length === 0) return false;
   const files = new Set(did.files);
@@ -196,10 +192,10 @@ export function createOwnWork(deps: { bb: BbPluginApi; store: Store; share: Shar
   });
 
   const readLog = Effect.fnUntraced(function* (threadId: string) {
-    const at = folderToRead(threadId);
+    let at = folderToRead(threadId);
     if (!at) return;
     yield* readPages(threadId, at.path, 1);
-    while (store.threadWork(threadId)?.behind && folderToRead(threadId))
+    while (store.threadWork(threadId)?.behind && (at = folderToRead(threadId)))
       yield* longLogs.withPermit(readPages(threadId, at.path, PAGES_PER_READ));
   });
 
