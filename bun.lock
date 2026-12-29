@@ -450,25 +450,6 @@
         "tailwind-merge": "^3.4.0",
       },
     },
-    "plugins/inbox": {
-      "name": "@smsunarto/bb-plugin-inbox",
-      "version": "0.1.0",
-      "devDependencies": {
-        "@bb-plugins/testing": "workspace:*",
-        "@bb-plugins/ui": "workspace:*",
-        "@get-bb/plugin-sdk": "0.6.255",
-        "@radix-ui/react-slot": "^1.5.0",
-        "@tanstack/react-query": "^5.101.4",
-        "@testing-library/react": "16.3.3",
-        "@types/node": "^22.0.0",
-        "@types/react": "^19.0.0",
-        "@types/react-dom": "^19.0.0",
-        "bun-types": "1.5.0",
-        "react": "19.2.8",
-        "react-dom": "19.2.8",
-        "zod": "^4.4.3",
-      },
-    },
     "plugins/kitchen-sink": {
       "name": "@smsunarto/bb-plugin-kitchen-sink",
       "version": "0.1.0",
@@ -1253,8 +1234,6 @@
     "@smsunarto/bb-plugin-genui": ["@smsunarto/bb-plugin-genui@workspace:plugins/genui"],
 
     "@smsunarto/bb-plugin-gtd-sidebar": ["@smsunarto/bb-plugin-gtd-sidebar@workspace:plugins/gtd-sidebar"],
-
-    "@smsunarto/bb-plugin-inbox": ["@smsunarto/bb-plugin-inbox@workspace:plugins/inbox"],
 
     "@smsunarto/bb-plugin-kitchen-sink": ["@smsunarto/bb-plugin-kitchen-sink@workspace:plugins/kitchen-sink"],
 
