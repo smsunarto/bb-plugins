@@ -137,6 +137,13 @@ describe("shipReady", () => {
     expect(s.answerOf("a1")).toBe("Ship");
   });
 
+  test("takes no longer a reason than it gives", async () => {
+    const s = await threeShips();
+    await expect(s.press(["a1"], "x".repeat(65))).rejects.toThrow();
+    expect(s.answerOf("a1")).toBeNull();
+    expect(await s.press(["a1"], "x".repeat(64))).toEqual([answered("a1")]);
+  });
+
   test("a reason the user had read is no word on what came after it", async () => {
     let status: Status = "pending";
     const s = await threeShips({ readChecks: async () => checks(status) });

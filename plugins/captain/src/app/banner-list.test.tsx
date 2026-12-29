@@ -6,7 +6,6 @@ import type { AskItem, QueueItem } from "../contract/queue.ts";
 import type { CaptainTaskItem } from "../contract/rpc.ts";
 import { SHIP_ANSWER, type ShipReviewResult, type ShipSummary } from "../contract/ship.ts";
 import * as A from "../../test/app-fixtures.ts";
-import { shipStore } from "./ship-check.ts";
 
 const U = A.ui;
 const { banner } = await A.loadCaptainSlots();
@@ -511,7 +510,7 @@ const readAs = (readAt: number, o: Partial<ShipSummary> = {}): ShipReviewResult 
 
 describe("Ship asks the server, which alone decides", () => {
   /** Two changes: the first one's review and the server's look at it are the test's to answer. */
-  const early = async (o: { open?: boolean } = {}) => {
+  const early = async (o: { open?: boolean; rpc?: object } = {}) => {
     const pass = stopClock();
     const review = A.deferred<ShipReviewResult>();
     let reading = review.promise;
@@ -522,6 +521,7 @@ describe("Ship asks the server, which alone decides", () => {
         replies.push(A.deferred<{ results: ShipReply[] }>());
         return replies.at(-1)!.promise;
       },
+      ...o.rpc,
     });
     await U.findBtn(view.slot, "Ship BBP-1");
     if (o.open) U.toggleRow("ask:a1");
@@ -737,37 +737,23 @@ describe("Ship asks the server, which alone decides", () => {
     },
   );
 
-  test("what came of a question is forgotten once it is gone", async () => {
-    const view = await early();
+  test("a Ship under way is still Checking… once a Dismiss that failed brings its row back", async () => {
+    const gone = A.deferred<never>();
+    const view = await early({ rpc: { dismiss: () => gone.promise } });
     await view.press();
-    await view.stop("Checks running", 5);
-    view.review.resolve(readAs(6));
-    expect([...shipStore.get(A.CAPTAIN).keys()]).toEqual(["a1"]);
-    view.server.asks.shift();
-    await refresh(view);
-    await waitFor(() => expect([...shipStore.get(A.CAPTAIN).keys()]).toEqual([]));
+    U.toggleRow("ask:a1");
+    U.clickBtn(row(view, "ask:a1"), /^Dismiss/u);
+    await waitFor(() => expect(view.of("dismiss")).toHaveLength(1));
+    await waitFor(() => U.noBtns(view.slot, "Checking…"));
+    gone.reject(new Error("no connection"));
+    await waitFor(() => row(view, "ask:a1"));
+    const button = view.button();
+    U.hasText(button, "Checking…");
+    view.pass(550);
+    U.mouse(button);
+    await U.settle(20);
+    expect(view.of("shipReady")).toHaveLength(1);
   });
-
-  test.each(["an answer", "an error"])(
-    "%s that comes once its question is gone brings nothing back",
-    async (what) => {
-      const view = await early();
-      U.mouse(view.button());
-      await waitFor(() => expect(view.replies).toHaveLength(1));
-      view.review.resolve(readAs(1));
-      view.server.asks.shift();
-      await refresh(view);
-      const kept = () => [...shipStore.get(A.CAPTAIN).keys()];
-      await waitFor(() => expect(kept()).toEqual([]));
-      if (what === "an error") view.replies[0]!.reject(new Error("no connection"));
-      else
-        view.replies[0]!.resolve({
-          results: [{ askId: "a1", state: "stopped", reason: "Checks running", at: 5 }],
-        });
-      await U.settle(20);
-      expect(kept()).toEqual([]);
-    },
-  );
 
   test("an answer the server holds but could not deliver says so", async () => {
     const view = await early();

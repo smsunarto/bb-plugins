@@ -2411,7 +2411,8 @@ describe("Dismiss has a place of its own", () => {
           }),
         );
         expect(whole.length).toBeGreaterThan(0);
-        expect(whole.every(Boolean), "2 checks failed").toBe(true);
+        // At the narrowest it gives way to the task's key.
+        if (width > 300) expect(whole.every(Boolean), "2 checks failed").toBe(true);
       }),
     60_000,
   );
@@ -3013,35 +3014,42 @@ test.each(SHIP_PLACES)(
   60_000,
 );
 
-test("a Ship that failed to be sent leaves a phone's closed row its task key, and says all in a tooltip", async () => {
-  const why = "gh is not signed in on this machine, and bb could not reach GitHub";
-  const slot = renderBanner(
-    { asks: [{ ...ship, task: "BBP-106" }, decision] },
-    { shipReady: () => Promise.reject(new Error(why)) },
-  );
-  const body = await capture(slot, async () => {
-    await waitFor(() => U.row(ship.key));
-    fireEvent.click(U.row(ship.key).querySelector("[data-captain-answer]")!);
-    await shows("Couldn’t ship");
-  });
-  const live = "body { font-family: 'SF Pro Text', sans-serif !important }";
-  const style = (await compileCss(body)) + CONTROLS_CSS + TOUCH_TYPE + live;
-  for (const width of [390, 320])
-    await inThread(body, style, [width, 844], async (page) => {
-      const row = page.locator(`[data-captain-item="${ship.key}"]`);
-      const shown = (title: string) =>
-        row
-          .locator(`[title="${title}"]`)
-          .first()
-          .evaluate((el) => ({ says: el.textContent, whole: el.clientWidth / el.scrollWidth }));
-      const key = await shown("BBP-106");
-      expect(key.whole, `${width} px`).toBeGreaterThan(0.6);
-      expect(await shown(`Couldn’t ship: ${why}`), `${width} px`).toEqual({
-        says: "Couldn’t ship",
-        whole: 1,
-      });
+test.each(["Couldn’t ship: no connection", "Commit not checked", "2 checks failed"])(
+  "on a phone's closed row %s gives way to the task key, and is whole in a tooltip",
+  async (reason) => {
+    const slot = renderBanner(
+      { asks: [{ ...ship, task: "BBP-106" }, decision] },
+      {
+        shipReady: ({ askIds: [askId] }: { askIds: string[] }) => {
+          if (reason.startsWith("Couldn’t")) throw new Error("no connection");
+          return { results: [{ askId, state: "stopped", reason, at: 1 }] };
+        },
+      },
+    );
+    const body = await capture(slot, async () => {
+      await waitFor(() => U.row(ship.key));
+      fireEvent.click(U.row(ship.key).querySelector("[data-captain-answer]")!);
+      await shows(reason);
     });
-}, 30_000);
+    const live = "body { font-family: 'SF Pro Text', sans-serif !important }";
+    const style = (await compileCss(body)) + CONTROLS_CSS + TOUCH_TYPE + live;
+    for (const width of [390, 320])
+      await inThread(body, style, [width, 844], async (page) => {
+        const seen = await page.locator(`[data-captain-item="${ship.key}"]`).evaluate((row) => {
+          const [key, fact, button] = ["row-task", "fact", "answer"].map((each) =>
+            row.querySelector(`[data-captain-${each}]`)!,
+          );
+          return {
+            key: key!.scrollWidth <= key!.clientWidth && key!.clientWidth > 40,
+            fact: fact!.clientWidth > 20 && fact!.firstElementChild!.getAttribute("title"),
+            clear: fact!.getBoundingClientRect().right <= button!.getBoundingClientRect().left,
+          };
+        });
+        expect(seen, `${width} px`).toEqual({ key: true, fact: reason, clear: true });
+      });
+  },
+  30_000,
+);
 
 test("Checking… has the room of any other button, and nothing about it answers a pointer", async () => {
   const never = () => new Promise<never>(() => {});

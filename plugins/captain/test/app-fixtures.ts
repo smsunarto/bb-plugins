@@ -322,6 +322,12 @@ if (typeof document !== "undefined" && !("elementFromPoint" in document)) {
     return measure.call(this);
   };
   Object.assign(document, { elementFromPoint: () => last[0] ?? null });
+  // Nor does anything there change its size.
+  globalThis.ResizeObserver ??= class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  };
 }
 
 /** Stops the clock the click guards read, so a slow machine never runs it out; call to move it on. */

@@ -46,7 +46,10 @@ const words = ["plugins/captain/src/app", "packages/ui/src"].flatMap((dir) =>
 /** Lets the page's clock go on for `ms`, and what slides arrive. */
 export async function pass(page: Page, ms: number) {
   await page.clock.runFor(ms);
-  await page.evaluate(() => document.getAnimations().forEach((each) => each.finish()));
+  await page.evaluate(() => {
+    for (const each of document.getAnimations())
+      if (each.effect?.getComputedTiming().endTime !== Infinity) each.finish();
+  });
 }
 /** Lets it go on in short steps until the page is as `done` says: well within half a second. */
 export async function until<T>(page: Page, done: (arg: T) => boolean, arg: T, what: string) {

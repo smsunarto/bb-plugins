@@ -452,6 +452,45 @@ describe.each(["banner", "Overview"] as const)("an opened question in the %s", (
     ]);
   });
 
+  test("an older review nobody could read is not said beside what the server found", async () => {
+    const { slot, root, reviews } = await openShip(where, A.makeShipSummary(), {
+      ...refusing("2 checks failed"),
+    });
+    reviews.at(-1)!.reject(new Error("gh is not signed in"));
+    await slot.findByText("gh is not signed in");
+    U.hasText(root(), "3 checks passed (stale");
+    U.mouse(U.btn(slot, SHIP));
+    await slot.findByText("2 checks failed");
+    U.noText(root(), "checks passed", "stale", "gh is not signed in");
+    expect(shimmers(root())).toBe(0);
+    U.btn(slot, "Retry checks");
+  });
+
+  test("only what says the reason counts as read, whatever else speaks against the change", async () => {
+    const direct = A.makeShipSummary({
+      path: "direct",
+      pr: null,
+      checks: A.makeShipChecks({ status: "none", total: 0, items: [] }),
+    });
+    for (const [says, seen] of [
+      ["No CI checks", undefined],
+      ["Head not checked", "Commit not checked"],
+    ] as const) {
+      const pass = A.stopClock();
+      const { slot, reviews } = await openShip(where, direct, refusing("Commit not checked"));
+      reviews.at(-1)!.resolve(answerOf(direct, "unknown"));
+      const front = await slot.findByText(says);
+      vi.spyOn(document, "elementFromPoint").mockReturnValue(front);
+      pass(550);
+      U.mouse(U.btn(slot, SHIP));
+      await waitFor(() => expect(answersOf(slot)).toEqual(["shipReady"]));
+      const { input } = slot.inspection.rpcCalls.find(({ method }) => method === "shipReady")!;
+      expect((input as { seen?: string }).seen, says).toBe(seen);
+      A.cleanupBannerTest();
+      vi.restoreAllMocks();
+    }
+  });
+
   test("while the server looks, every other answer counts at once", async () => {
     for (const [name, method] of [
       ["Don’t ship", "resolveAsk"],

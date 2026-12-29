@@ -34,21 +34,12 @@ const FACT_TONE: Record<FactTone, string> = {
   bad: "text-destructive-text",
   quiet: "text-muted-foreground",
 };
-/** The most letters a fact has beside its task on a phone. */
-const FACT_MAX = 20;
-export const Fact = (props: {
-  ref?: Ref<HTMLElement>;
-  tone?: FactTone;
-  /** One that is too long says only what comes before its colon: the tooltip has it whole. */
-  children: string;
-}) => {
-  const { ref, tone = "quiet", children } = props;
-  return (
-    <span ref={ref} className={cn("min-w-0 truncate text-xs", FACT_TONE[tone])} title={children}>
-      {children.length > FACT_MAX ? children.split(":")[0] : children}
-    </span>
-  );
-};
+type FactProps = { ref?: Ref<HTMLElement>; tone?: FactTone; children: string };
+export const Fact = ({ ref, tone = "quiet", children }: FactProps) => (
+  <span ref={ref} className={cn("min-w-0 truncate text-xs", FACT_TONE[tone])} title={children}>
+    {children}
+  </span>
+);
 
 export function RowLine(props: {
   icon: ReactNode;
@@ -72,21 +63,22 @@ export function RowLine(props: {
       >
         {title}
       </span>
-      {/* On a line of their own, the task gives way so that the fact is read in full. It is as high
-          whatever the fact says, so a review that lands moves no row. */}
+      {/* On a line of their own, the task gives way so that the fact is read in full, and the other
+          way round in Needs you, whose facts can be long. It is as high whatever the fact says, so a
+          review that lands moves no row. */}
       <span className="col-start-2 flex min-w-0 items-center gap-2.5 @2xl:contents">
         {taskKey === null ? null : (
           <span
             data-captain-row-task=""
             title={taskKey}
-            className="max-w-[14ch] min-w-0 truncate font-mono text-2xs text-muted-foreground @2xl:col-start-3"
+            className="max-w-[14ch] min-w-0 truncate in-data-captain-item:shrink-0 font-mono text-2xs text-muted-foreground @2xl:col-start-3"
           >
             {taskKey}
           </span>
         )}
         <span
           data-captain-fact=""
-          className="flex min-h-[1lh] max-w-full min-w-0 shrink-0 items-center text-xs @2xl:col-start-4 @2xl:justify-end"
+          className="flex min-h-[1lh] max-w-full min-w-0 items-center text-xs not-in-data-captain-item:shrink-0 @2xl:col-start-4 @2xl:justify-end"
         >
           {fact}
         </span>

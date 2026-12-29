@@ -63,6 +63,14 @@ const shows = (page: Page, selector: string, wanted = true) =>
     [selector, wanted] as const,
     `${selector} ${wanted ? "shown" : "gone"}`,
   );
+/** The browser has told of what has a size, which it does by its own frames. */
+const sized = (page: Page) =>
+  page.evaluate(
+    () =>
+      new Promise<void>((done) => {
+        new ResizeObserver((_, own) => (own.disconnect(), done())).observe(document.body);
+      }),
+  );
 const named = (name: string) => `button[aria-label="${name}"]`;
 
 /** Draws the banner; `ready` is what shows once it has read all it needs. */
@@ -399,6 +407,7 @@ test(
       await page.evaluate(() => window.captain.review());
       await until(page, () => document.body.textContent.includes("2 checks failed"), null, "it");
       expect(await places(), size).toEqual(before);
+      await sized(page);
       await pass(page, wait);
       await counts(page, await middleOf(button(page, "Ship BBP-3")), size);
       expect(await page.evaluate(() => window.captain.state().seen), `${size}, ${wait} ms`).toEqual(
@@ -455,6 +464,7 @@ test.each(Object.entries(PLACES))(
           return badge.contains(document.elementFromPoint(x + width / 2, y + tall / 2));
         });
         expect(front, size).toBe(seen || leaves);
+        await sized(page);
         await pass(page, 900);
         await page.evaluate((left) => {
           if (left) document.querySelector("[data-captain-body]")!.scrollTop = 0;
@@ -468,6 +478,57 @@ test.each(Object.entries(PLACES))(
         expect(state.seen, size).toEqual([seen ? "2 checks failed" : null]);
       },
       [[390, height, 358]],
+    )();
+  },
+);
+
+/** A question whose Ship and whose reason are never both in view. */
+const FAR: Record<string, { scene: Scene; width: number; height: number }> = {
+  "the Overview, on a phone": { scene: { overview: true, refused: 30 }, width: 390, height: 500 },
+  "the banner, in a low window": { scene: { refused: 30 }, width: 390, height: 495 },
+  "the banner, in a taller one": { scene: { refused: 30 }, width: 390, height: 667 },
+};
+test.each(Object.entries(FAR))(
+  "what the server found is brought into view, and the press after that ships: %s",
+  async (_, { scene, width, height }) => {
+    await everywhere(
+      async (page) => {
+        await drawBanner(page, scene);
+        if (scene.overview) await page.addStyleTag({ content: "body{height:auto;display:block}" });
+        const row = scene.overview
+          ? page.getByRole("button", { name: /Change 3/u })
+          : page.locator('[data-captain-item="ask:a3"] [data-captain-toggle]');
+        await until(page, () => document.body.textContent.includes("Change 3"), null, "it");
+        if ((await row.getAttribute("aria-expanded")) === "false")
+          await row.evaluate((toggle: HTMLElement) => toggle.click());
+        const ship = page.locator("[data-captain-ship-answers] button").first();
+        await until(
+          page,
+          () => document.querySelector("[data-captain-ship-answers]") !== null,
+          null,
+          "Ship",
+        );
+        const seen: unknown[] = [];
+        for (let press = 1; press <= 3 && (await ship.count()) > 0; press++) {
+          await ship.scrollIntoViewIfNeeded();
+          await sized(page);
+          await pass(page, 700);
+          const at = await middleOf(ship);
+          await page.mouse.click(at.x, at.y);
+          await pass(page, 20);
+          await until(page, () => !document.body.textContent.includes("Checking…"), null, "an end");
+          seen.push(await page.evaluate(() => window.captain.state().seen.at(-1)));
+          if (press > 1) break;
+          const inFront = await page.evaluate(() => {
+            const reason = document.querySelector("[data-testid=ship-hold]")!;
+            const { x, y, height: tall } = reason.getBoundingClientRect();
+            return reason.contains(document.elementFromPoint(x + 1, y + tall / 2));
+          });
+          expect(inFront, "it is in view").toBe(true);
+        }
+        expect(seen).toEqual([null, "2 checks failed"]);
+      },
+      [[width, height, 358]],
     )();
   },
 );
@@ -587,6 +648,7 @@ test.each(Object.entries(AWAY))(
           await pass(page, 1200);
           await away(page, false);
           await shows(page, named("Ship BBP-3"));
+          await sized(page);
           await pass(page, wait);
           await button(page, "Ship BBP-3").focus();
           await page.keyboard.press("Space");

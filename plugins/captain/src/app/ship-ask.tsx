@@ -310,11 +310,8 @@ export function ShipTrouble(
 ) {
   const { item, review, hold, failed, readRef, lines = false } = props;
   const facts = readFacts(item, review);
-  const { wrong, again, unreadable } = readStatuses(facts, hold);
+  const { wrong, again, says } = readStatuses(facts, hold, failed);
   const { error } = facts;
-  // What the row's word stands for: the first that is not all well, or the error.
-  const told = unreadable ? undefined : wrong[0];
-  if (failed) wrong.unshift(warning("ship-failed", failed));
   if (error === null && wrong.length === 0) return null;
   return (
     <div
@@ -330,12 +327,12 @@ export function ShipTrouble(
         <Status
           key={status["data-testid"]}
           {...status}
-          ref={status === told ? readRef : undefined}
+          ref={status === says ? readRef : undefined}
         />
       ))}
-      {error === null ? null : (
+      {error ? (
         <p
-          ref={told ? undefined : readRef}
+          ref={says ? undefined : readRef}
           data-captain-prose=""
           className="m-0 line-clamp-2 min-w-0 wrap-anywhere text-warning-text"
           data-testid="ship-error-reason"
@@ -343,7 +340,7 @@ export function ShipTrouble(
         >
           {error}
         </p>
-      )}
+      ) : null}
       {again ? (
         <RetryChecks review={review} className={lines ? cn(SMALL_BOX, "self-start") : TAP} />
       ) : null}
@@ -438,10 +435,11 @@ const warning = (id: string, label: string) => ({
 function readStatuses(
   { preview, unread, error, headUnknown, ...facts }: ReturnType<typeof readFacts>,
   hold?: ShipHold | null,
+  failed?: string,
 ) {
   const verdict = formatVerdict(facts.verdict);
   const rounds = verdict?.tone === "success" ? preview?.reviewRounds : null;
-  const live = unread ? null : preview;
+  const live = unread || error === "" ? null : preview;
   const stale = live !== null && (live.checksStale || error !== null);
   const moved = live?.headMoved;
   const statuses = [
@@ -466,22 +464,21 @@ function readStatuses(
   ].filter((status) => !!status);
   const passed = statuses.filter(({ tone }) => tone === "success");
   const wrong = statuses.filter(({ tone }) => tone !== "success");
-  // What the row says, unless one of these does. What could not be read has its error under them.
-  const told =
-    moved || (live !== null && facts.verdict !== null && wrong.length > 0 && !hold?.over);
-  const reason = hold?.reason;
-  const unreadable = error !== null && reason === UNREADABLE.reason;
-  if (
-    reason &&
-    (reason === BLOCKED.reason || !(told || unreadable)) &&
-    !wrong.some(({ label }) => label === reason)
-  )
-    wrong.unshift(warning("ship-hold", reason));
+  const reason = hold?.reason ?? "";
+  const about = /review/i.test(reason)
+    ? "verdict"
+    : /\bchecks?\b/i.test(reason)
+      ? "checks"
+      : /commit/i.test(reason) && "head";
+  // What says the reason of the row: one of these, the error under them, or a line of its own.
+  let says = about ? wrong.find((status) => status["data-testid"].includes(about)) : undefined;
+  if (reason && !says && !(error && reason === UNREADABLE.reason))
+    wrong.unshift((says = warning("ship-hold", reason)));
+  if (failed) wrong.unshift((says = warning("ship-failed", failed)));
   return {
     passed,
-    /** What speaks first against shipping leads. */
     wrong,
-    unreadable,
+    says,
     again:
       error !== null ||
       stale ||

@@ -19,6 +19,8 @@ export type ShipReadyResult = Omit<ShipHold, "reason"> & {
 
 /** Live reads at once: each asks GitHub for a head and its checks. */
 const READS = 6;
+/** The longest reason the page may send back as read. */
+const SEEN_MAX = 64;
 
 export async function shipReady(
   deps: CommandDeps,
@@ -71,7 +73,7 @@ export async function shipReady(
       const reason = state === "undelivered" ? notes.join("; ") : null;
       return { askId, state, reason, at: deps.now() };
     } catch (error) {
-      return stopped({ reason: `Not recorded: ${errorMessage(error)}` });
+      return stopped({ reason: `Not recorded: ${errorMessage(error)}`.slice(0, SEEN_MAX) });
     }
   };
   // One at a time: each answer posts to its task and wakes the same Captain.

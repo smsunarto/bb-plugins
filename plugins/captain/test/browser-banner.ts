@@ -59,6 +59,13 @@ type Scene = {
   late?: boolean;
   /** No live review is in until `review`, and the server is still at every check it is asked for. */
   unreviewed?: boolean;
+  /**
+   * Nor does a review come at all: the server refuses the third change for its two failed checks,
+   * unless the press says the user had read that. Its question has so many lines of text.
+   */
+  refused?: number;
+  /** The Overview is drawn, not the banner. */
+  overview?: boolean;
   /** So does all there is: the banner is drawn with nothing. */
   empty?: boolean;
 };
@@ -78,59 +85,83 @@ async function mount(scene: Scene = {}): Promise<void> {
     unreviewed = false,
     plans: onlyPlans = 0,
     steps = false,
+    refused = 0,
+    overview = false,
   } = scene;
   A.cleanupBannerTest();
-  const { banner } = await slots;
+  const captain = await slots;
   const asks = onlyPlans
     ? plans.slice(0, onlyPlans === true ? 3 : onlyPlans)
     : [...ships.map(({ item }) => item), ...questions.slice(0, ready ? 2 : 1)];
   if (steps) asks.push(guided);
+  if (refused) {
+    const detail = Array.from({ length: refused }, (_, n) => `Line ${n} of the text.`).join("\n\n");
+    asks[2] = { ...asks[2]!, detail };
+  }
   let [refuses, unread, failing] = [false, false, false];
   const first = asks[0]!;
   if (late) asks.shift();
   if (empty) asks.length = 0;
   const reviewed = A.deferred<void>();
-  if (!unreviewed) reviewed.resolve();
+  if (!unreviewed && !refused) reviewed.resolve();
   const done: null[] = [null, null, null];
   let running = Array.from({ length: tasks }, (_, n) =>
     A.makeTaskItem({ key: `RUN-${n}`, title: `Under way ${n}` }),
   );
-  const { calls, slot } = A.renderCaptainBanner(banner, {
-    asks: () => [...asks],
-    notes: Array.from({ length: notes }, (_, n) => A.makeNote({ id: `n${n}`, text: `Told ${n}` })),
-    tasks: () => {
-      if (unread) throw new Error("no connection");
-      return running;
+  const rpc = {
+    resolveAsk: () => {
+      if (refuses) throw new Error("a1 was already answered");
+      return { state: "answered", warnings: [] };
     },
-    rpc: {
-      resolveAsk: () => {
-        if (refuses) throw new Error("a1 was already answered");
-        return { state: "answered", warnings: [] };
-      },
-      moveSteps: ({ at, mark }: { at: number; mark?: { index: number; outcome: never } }) => {
-        if (mark) done[mark.index] = mark.outcome;
-        return { progress: { at, outcomes: [...done] } };
-      },
-      finishSteps: () => ({ state: "answered", warnings: [] }),
-      shipReview: async ({ askId }: { askId: string }) => (
-        await reviewed.promise,
-        {
-          summary:
-            failing && askId === "a2"
-              ? ships[2]!.summary
-              : ready
-                ? ships[0]!.summary
-                : ships.find(({ item }) => item.id === askId)!.summary,
-          unavailableReason: null,
-          liveHead: "matched",
-        }
-      ),
-      shipReady: ({ askIds }: { askIds: string[] }) =>
-        unreviewed
+    moveSteps: ({ at, mark }: { at: number; mark?: { index: number; outcome: never } }) => {
+      if (mark) done[mark.index] = mark.outcome;
+      return { progress: { at, outcomes: [...done] } };
+    },
+    finishSteps: () => ({ state: "answered", warnings: [] }),
+    shipReview: async ({ askId }: { askId: string }) => (
+      await reviewed.promise,
+      {
+        summary:
+          failing && askId === "a2"
+            ? ships[2]!.summary
+            : ready
+              ? ships[0]!.summary
+              : ships.find(({ item }) => item.id === askId)!.summary,
+        unavailableReason: null,
+        liveHead: "matched",
+      }
+    ),
+    shipReady: ({ askIds, seen }: { askIds: string[]; seen?: string }) =>
+      refused && seen !== "2 checks failed"
+        ? {
+            results: askIds.map((askId) => {
+              return { askId, state: "stopped", reason: "2 checks failed", failed: true, at: 5 };
+            }),
+          }
+        : unreviewed
           ? new Promise(() => {})
-          : { results: askIds.map((askId) => ({ askId, state: "answered", reason: null, at: 1 })) },
-    },
-  });
+          : {
+              results: askIds.map((askId) => ({ askId, state: "answered", reason: null, at: 1 })),
+            },
+  };
+  const { slot } = overview
+    ? {
+        slot: A.renderCaptainOverview(captain.overview, {
+          rpc: { ...A.EMPTY_OVERVIEW_RPC, asks: () => ({ items: [...asks] }), ...rpc },
+        }),
+      }
+    : A.renderCaptainBanner(captain.banner, {
+        asks: () => [...asks],
+        notes: Array.from({ length: notes }, (_, n) =>
+          A.makeNote({ id: `n${n}`, text: `Told ${n}` }),
+        ),
+        tasks: () => {
+          if (unread) throw new Error("no connection");
+          return running;
+        },
+        rpc,
+      });
+  const calls = slot.inspection.rpcCalls;
   // A finger's taps are no test library's: React draws after them as it does in bb.
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: false });
   const answers = new Set([
@@ -166,7 +197,7 @@ async function mount(scene: Scene = {}): Promise<void> {
     unfold: () => A.ui.fold()!.click(),
     close: () => A.cleanupBannerTest(),
   });
-  if (few || !matchMedia("(max-width: 767px)").matches) return;
+  if (few || overview || !matchMedia("(max-width: 767px)").matches) return;
   while (A.ui.fold() === null) await A.ui.settle(10);
   A.ui.fold()!.click();
 }

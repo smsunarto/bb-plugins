@@ -567,7 +567,7 @@ export const captainContract = defineRpcContract({
         captainId: threadId,
         askIds: z.array(askId).min(1).max(50),
         /** What the user had read against the change as they pressed Ship; for one question alone. */
-        seen: z.string().optional(),
+        seen: z.string().max(64).optional(),
       })
       .strict(),
     output: z

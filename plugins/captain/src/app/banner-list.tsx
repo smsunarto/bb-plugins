@@ -400,10 +400,7 @@ function useOpenRow(
   const lone = needs.length === 1 && !phone ? needs[0] : undefined;
   const { hold } = useShipHold(captainId, lone);
   const key = shown && lone ? lone.key : null;
-  const [first, setFirst] = useState<{ key: string | null; opens: boolean }>({
-    key: null,
-    opens: false,
-  });
+  const [first, setFirst] = useState<{ key: string | null; opens?: boolean }>({ key: null });
   const opens = first.key === key ? first.opens : !!lone && (!isShipAsk(lone) || !!hold);
   if (first.key !== key) setFirst({ key, opens });
   const auto = opens && lone && !isSending(lone) ? key : null;
@@ -422,9 +419,7 @@ export function BannerList(props: BannerListProps) {
   useFormPollOwner();
   const [notice, setNotice] = useBriefly<string | null>(null);
   const ships = shipStore.use(captainId);
-  const { send, said } = useOneClickShip(captainId, needs, setNotice, (id) =>
-    onAnswered(id, SHIP_ANSWER),
-  );
+  const { send, said } = useOneClickShip(captainId, setNotice, (id) => onAnswered(id, SHIP_ANSWER));
   const commands = useItemCommands(captainId, null, root, setNotice);
   const phone = useIsCompactViewport();
   const chosen = useSelectedKey(captainId, phone);
@@ -1133,7 +1128,7 @@ function ShipRow(props: ShownRow & { item: AskItem }) {
   const reason = failed ?? hold?.reason;
   const { id } = item;
   const checking = stands.step === "checking";
-  const { press, readRef } = useShipPress(stands, (...what) => onShip?.([id], ...what));
+  const { press, readRef } = useShipPress(stands, onShip);
   useEffect(() => {
     onReady(id, ready);
     return () => onReady(id, false);

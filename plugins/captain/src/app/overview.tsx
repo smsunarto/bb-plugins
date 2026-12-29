@@ -787,16 +787,15 @@ function NeedsYouRows({
     expanded,
     keep: openAskStore.use(captainId),
   });
-  const panel = useId();
   // What an answer that shipped left to say: its row is gone, and may have been the last.
   const [warning, warn] = useState<string | null>(null);
-  const { send, said } = useOneClickShip(captainId, items, warn);
+  const { send, said } = useOneClickShip(captainId, warn);
   return (
     <>
       {items.length === 0 ? <EmptyState message="Nothing needs you." className="m-2" /> : null}
       <ul className="m-0 flex list-none flex-col p-0 empty:hidden">
         {shown.map((item) => (
-          <AskRow key={item.key} {...{ dismiss, captainId, item, now, panel }} onShip={send} />
+          <AskRow key={item.key} {...{ dismiss, captainId, item, now }} onShip={send} />
         ))}
       </ul>
       {warning ? <ErrorAlert role="alert">{warning}</ErrorAlert> : null}
@@ -816,10 +815,14 @@ function NeedsYouRows({
   );
 }
 
-/** The line under a row's title; how it stands comes last. */
-function Says(props: { item: QueueItem; sending?: boolean; parts: (string | null | undefined)[] }) {
-  const { item, sending = isSending(item), parts } = props;
-  const text = [...parts.slice(0, -1), sending ? "Sending…" : parts.at(-1)]
+/** The line under a row's title; how it `stands` comes last. */
+function Says(props: { item: QueueItem; sending?: boolean; stands: string | null }) {
+  const { item, sending = isSending(item), stands } = props;
+  const text = [
+    isShipAsk(item) ? null : deliveryLabel(item),
+    item.task,
+    sending ? "Sending…" : stands,
+  ]
     .filter(Boolean)
     .join(" · ");
   return (
@@ -833,7 +836,7 @@ function Says(props: { item: QueueItem; sending?: boolean; parts: (string | null
 function ShipSays({ captainId, item }: { captainId: string; item: AskItem }) {
   const { hold, failed, preview, sending } = useShipAskReview(captainId, item);
   const size = preview && `+${preview.totalAdditions} −${preview.totalDeletions}`;
-  return <Says {...{ item, sending }} parts={[item.task, failed ?? hold?.reason ?? size]} />;
+  return <Says {...{ item, sending }} stands={failed ?? hold?.reason ?? size} />;
 }
 
 /** One ask; opening it shows the banner's answer controls in place, one ask at a time. */
@@ -842,17 +845,15 @@ function AskRow({
   item,
   now,
   dismiss,
-  panel,
   onShip,
 }: {
   dismiss: (item: QueueItem) => void;
   captainId: string;
   item: QueueItem;
   now: number;
-  /** The id of what is open under a row: there is one at most. */
-  panel: string;
   onShip: SendShip;
 }) {
+  const panel = useId();
   const open = openAskStore.use(captainId) === item.key;
   const [error, setError] = useState<string | null>(null);
   const ship = item.kind === "ask" && isShipAsk(item) ? item : null;
@@ -897,11 +898,7 @@ function AskRow({
             ) : (
               <Says
                 item={item}
-                parts={[
-                  deliveryLabel(item),
-                  item.task,
-                  BANNER_KIND_LABEL[bannerKind(item) as keyof typeof BANNER_KIND_LABEL],
-                ]}
+                stands={BANNER_KIND_LABEL[bannerKind(item) as keyof typeof BANNER_KIND_LABEL]}
               />
             )}
           </span>
@@ -1064,7 +1061,7 @@ function Answer({
   const ship = useOpenShip(captainId, item, onShip);
   const { ask, review, hold, failed, sending } = ship;
   // Dismiss is under the lines that come and go with these.
-  const meant = useMeant([hold?.reason, failed, review.error, !review.data].join());
+  const meant = useMeant([hold?.reason, failed, review.error?.message, !review.data].join());
   const detail = item.kind === "blocked" ? (item.plan ?? null) : item.detail;
   const closeLater = (until?: number) => {
     openAskStore.set(captainId, null);

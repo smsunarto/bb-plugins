@@ -133,7 +133,9 @@ export function useShipAskReview(captainId: string, item: QueueItem | undefined)
   const stop = pressed?.stop;
   const later = (stop?.at ?? 0) - (read.data?.readAt ?? 0);
   const stopped = later >= 0 ? stop : undefined;
-  const review = later > 0 ? { ...read, data: undefined } : read;
+  // An older review is not said beside the server's word, nor in what words it could not be read.
+  const error = read.error && { ...read.error, message: "" };
+  const review = later > 0 ? { ...read, data: undefined, error } : read;
   const hold = stopped ?? (ask ? readHold(ask, review) : undefined);
   const { step, failed } = pressed ?? {};
   return {
@@ -153,7 +155,7 @@ export function useShipAskReview(captainId: string, item: QueueItem | undefined)
 export function useOpenShip(captainId: string, item: QueueItem, ship: SendShip | undefined) {
   const { openUrl } = useBbNavigate();
   const stands = useShipAskReview(captainId, item);
-  const pressing = useShipPress(stands, (...what) => ship?.([stands.ask!.id], ...what));
+  const pressing = useShipPress(stands, ship);
   return { ...stands, ...pressing, look: shipOpener(captainId, stands.preview, openUrl) };
 }
 
