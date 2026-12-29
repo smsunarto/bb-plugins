@@ -8,7 +8,7 @@
 // when it is a patch) and its rule's docs; "Fix this" and "Fix all"
 // put the work still to fix in the user's message. Long reports page in.
 import { useContext, useMemo, type ReactNode } from "react";
-import { Markdown, UrlLink } from "@get-bb/plugin-sdk/app";
+import { UrlLink } from "@get-bb/plugin-sdk/app";
 import { Button as BaseButton } from "@bb-plugins/ui/button";
 import { Icon } from "@bb-plugins/ui/icon";
 import { cn } from "@/lib/utils";
@@ -61,7 +61,7 @@ import {
   type MarkTone,
 } from "./kit";
 import { Code, Diff } from "./code";
-import { EmptyState, ErrorLine } from "./display";
+import { EmptyState, ErrorLine, Prose } from "./display";
 import { ActionGlyph, ActionHint, FOCUS_RING } from "./inputs";
 import { FADE, GROW_X, RISE, useEntrance } from "./motion";
 import { keepTyping } from "../keepTyping";
@@ -249,7 +249,7 @@ function FixView({ finding }: { finding: Finding }) {
     return (
       <div className="flex min-w-0 flex-col gap-1">
         <span className="text-xs font-medium leading-5 text-foreground">Proposed fix</span>
-        <Markdown content={fix.text} className={PROSE} />
+        <Prose content={fix.text} className={PROSE} />
       </div>
     );
   }
@@ -307,12 +307,12 @@ function FindingBody({ finding, scale }: { finding: Finding; scale: SeverityScal
           <Icon name="Copy" className="size-3.5" />
         </IconButton>
       </div>
-      {finding.detail === null ? null : <Markdown content={finding.detail} className={PROSE} />}
+      {finding.detail === null ? null : <Prose content={finding.detail} className={PROSE} />}
       {finding.status === null ? null : <LifecycleView finding={finding} />}
       {finding.evidence === null ? null : (
         <div className="flex min-w-0 flex-col gap-1">
           <span className="text-xs font-medium leading-5 text-foreground">Evidence</span>
-          <Markdown content={finding.evidence} className={PROSE} />
+          <Prose content={finding.evidence} className={PROSE} />
         </div>
       )}
       {finding.file !== null && finding.line !== null ? (

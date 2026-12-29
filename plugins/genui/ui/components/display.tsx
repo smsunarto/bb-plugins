@@ -1,5 +1,5 @@
 import { stepStatus } from "../../core/fields";
-import { useContext, type ReactNode } from "react";
+import { memo, useContext, type ReactNode } from "react";
 import { Markdown } from "@get-bb/plugin-sdk/app";
 import { toast } from "sonner";
 import { Icon } from "@bb-plugins/ui/icon";
@@ -36,8 +36,50 @@ export function Text({ props }: { props: Props }) {
   );
 }
 
-/** A paragraph that precedes interactive content in the same block. */
-export function Prose({ content, className }: { content: string; className: string }) {
+// workaround:genui/lazy-markdown-height begin
+/** Where a new line starts whatever the width: after a blank line, and at a list's next item. */
+const PROSE_BREAK = /\n\s*\n|\n(?=\s*(?:[-*+]|\d+[.)])\s)/;
+
+/** A paragraph's words, without the marks and link addresses BB's Markdown doesn't draw. */
+function proseWords(paragraph: string): string {
+  return paragraph.replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/\*\*|`/g, "");
+}
+
+/**
+ * Holds a text's place while BB's Markdown loads: the browser wraps its words at the same
+ * width and type size. Each paragraph is a `<p>` with BB's own margins, so a caller's `[&_p]`
+ * classes size it too. The words are drawn from an attribute, so the page's text has them once.
+ */
+const ProseSkeleton = memo(function ProseSkeleton({ content, className }: { content: string; className: string }) {
+  return (
+    <Skeleton aria-hidden className={cn(className, "hidden select-none text-transparent [overflow-wrap:break-word] peer-aria-busy/prose:block motion-reduce:animate-none")}>
+      {content.trim().split(PROSE_BREAK).map((paragraph, index) => (
+        // Paragraphs have no name but their place.
+        <p key={index} data-prose={proseWords(paragraph)} className="mb-2 mt-0 before:content-[attr(data-prose)] last:mb-0" />
+      ))}
+    </Skeleton>
+  );
+});
+// workaround:genui/lazy-markdown-height end
+
+/**
+ * BB's Markdown, and the only place GenUI draws it (markdown-import.test.ts): BB renders an empty
+ * busy div until its Markdown chunk loads, so every text shimmers in its own size until then.
+ */
+export function Prose({
+  content,
+  className,
+  // workaround:genui/lazy-markdown-height begin
+  placeholder,
+  // workaround:genui/lazy-markdown-height end
+}: {
+  content: string;
+  className: string;
+  // workaround:genui/lazy-markdown-height begin
+  /** Shown until the chunk loads when `content` draws something other than its words. */
+  placeholder?: ReactNode;
+  // workaround:genui/lazy-markdown-height end
+}) {
   return (
     <>
       <Markdown
@@ -50,13 +92,11 @@ export function Prose({ content, className }: { content: string; className: stri
         )}
       />
       {/* workaround:genui/lazy-markdown-height begin */}
-      {/* BB renders an empty busy div until Markdown loads. Let the browser
-          wrap the source at the same width and type size during that gap. */}
-      <Skeleton
-        aria-hidden
-        data-prose={content}
-        className={cn(className, "hidden select-none text-transparent [overflow-wrap:break-word] before:content-[attr(data-prose)] peer-aria-busy/prose:block motion-reduce:animate-none")}
-      />
+      {placeholder === undefined ? (
+        <ProseSkeleton content={content} className={className} />
+      ) : (
+        <div className="hidden peer-aria-busy/prose:block">{placeholder}</div>
+      )}
       {/* workaround:genui/lazy-markdown-height end */}
     </>
   );

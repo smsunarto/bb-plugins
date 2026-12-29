@@ -1342,15 +1342,60 @@ describe("Diagram", () => {
 });
 
 // workaround:genui/lazy-markdown-height begin
-describe("markdown in a table cell, a value and a note", () => {
+describe("a text drawn by bb's Markdown", () => {
+  /** The words an element's skeleton holds the place of. */
+  const words = (skeleton: Element | null) =>
+    [...(skeleton?.querySelectorAll("p") ?? [])].map((p) => p.getAttribute("data-prose"));
+
   it.each([
     'Table(["Note"], [["a **bold** word"]])',
     'KeyValue({Note: "a **bold** word"})',
     'Status([{name: "API", status: "ok", note: "a **bold** word"}])',
+    'Plan([{title: "Step", detail: "a **bold** word"}])',
+    'Quiz([{q: "Which?", options: ["a **bold** word", "none"], answer: 0}])',
+    'Flashcards([{front: "a **bold** word", back: "back"}])',
+    'Flashcards([{front: "front", back: "a **bold** word"}])',
+    'Findings([{title: "Leak", severity: "high", detail: "a **bold** word"}])',
   ])("keeps its space until bb's Markdown is in: %s", (code) => {
     const { container } = block(code);
-    const placeholder = container.querySelector('[data-prose="a **bold** word"]');
-    expect(placeholder?.classList).toContain("animate-pulse");
+    // A finding's detail is behind its row.
+    for (const row of container.querySelectorAll('[aria-expanded="false"]')) fireEvent.click(row);
+    const markdown = [...container.querySelectorAll('[data-testid="bb-markdown"]')].find(
+      (element) => element.textContent === "a **bold** word",
+    );
+    const skeleton = markdown?.nextElementSibling ?? null;
+    expect(markdown?.classList.contains("aria-busy:hidden")).toBe(true);
+    expect(skeleton?.classList.contains("animate-pulse")).toBe(true);
+    expect(skeleton?.classList.contains("peer-aria-busy/prose:block")).toBe(true);
+    expect(words(skeleton)).toEqual(["a bold word"]);
+    expect(skeleton?.textContent).toBe("");
+  });
+
+  it("keeps the space of each paragraph and list item, however long, and of a link without its address", () => {
+    const long = "word ".repeat(300).trim();
+    const { container } = block(
+      `Text("One\\nline.\\n\\nSee [the docs](https://example.com/a/long/address).\\n\\n- a\\n- b\\n\\n${long}")`,
+    );
+    expect(words(container.querySelector('[data-testid="bb-markdown"] + *'))).toEqual([
+      "One\nline.",
+      "See the docs.",
+      "- a",
+      "- b",
+      long,
+    ]);
+  });
+
+  it("is a drawing's shape, never its source, for a diagram", async () => {
+    vi.useFakeTimers();
+    const { container } = block('Diagram("flowchart LR\\n  a --> b")', {
+      rpc: { sketch_font: held },
+    });
+    // The wait for the drawing's font gives up.
+    await act(async () => vi.advanceTimersByTime(60_000));
+    const holder = container.querySelector(".genui-drawing + *");
+    expect(holder?.classList.contains("peer-aria-busy/prose:block")).toBe(true);
+    expect(holder && waits(holder, "Drawing diagram")).not.toBeNull();
+    expect(container.querySelector("[data-prose]")).toBeNull();
   });
 });
 // workaround:genui/lazy-markdown-height end

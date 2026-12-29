@@ -15,7 +15,7 @@
     },
     {
       "id": "genui/lazy-markdown-height",
-      "defect": "The SDK Markdown renderer returns a zero-height aria-busy div while its chunk loads. GenUI controls below a Text paragraph jump when that chunk arrives.",
+      "defect": "The SDK Markdown renderer returns a zero-height aria-busy div while its chunk loads. GenUI text such as a Plan's step details, Quiz options and Flashcards is blank, and what is below it jumps when that chunk arrives.",
       "verifiedOn": "0.52.0",
       "files": [],
       "probe": {
@@ -23,7 +23,7 @@
         "fixed": null
       },
       "afterRemoval": ["cd plugins/genui && bun run typecheck && bun run test"],
-      "verify": "Load the Entity and Sources gallery examples at 390px and 1440px with a cold cache and slow 4G. Compare the top of the grid or links before and after BB renders the text."
+      "verify": "Load the Entity, Sources, Plan, Quiz, Flashcards and Diagram gallery examples at 390px and 1440px with a cold cache and slow 4G. Compare each block's height, and the top of the grid or links, before and after BB renders the text."
     },
     {
       "id": "genui/show-all-at-end",

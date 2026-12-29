@@ -4,7 +4,6 @@
 // them and keeps what the user changes (checks, weights, edited numbers)
 // with usePersistedState, so it survives BB remounting the row.
 import { useContext, useEffect, useId, useState, type ReactNode } from "react";
-import { Markdown } from "@get-bb/plugin-sdk/app";
 import { toast } from "sonner";
 import { Button as BaseButton } from "@bb-plugins/ui/button";
 import { Progress } from "@bb-plugins/ui/progress";
@@ -47,7 +46,7 @@ import { propsKey, usePersistedState } from "../usePersistedState";
 import { formatNumber, TONE_BADGE, type Props, type Tone } from "../values";
 import { actionIntent, sendEffect } from "./action-logic";
 import { niceScale } from "./chartMath";
-import { EmptyState, ErrorLine } from "./display";
+import { EmptyState, ErrorLine, Prose } from "./display";
 import { ActionGlyph, ActionHint, AnswerControls, Button, ButtonGroup, CAPTION, FOCUS_RING, InMessageLine, SentLine } from "./inputs";
 import { RISE, useEntrance } from "./motion";
 import { Panel, QuietLine, ShowAll } from "./kit";
@@ -191,7 +190,7 @@ function PlanRow({
             </span>
           </div>
           {step.detail === null ? null : (
-            <Markdown
+            <Prose
               content={step.detail}
               className={cn("min-w-0 text-xs leading-5 text-muted-foreground [&_p]:m-0", !checked && "opacity-70")}
             />

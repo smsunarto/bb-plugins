@@ -6,7 +6,6 @@
 // toggle, theme change, streaming), so nodes are decorated with attributes
 // only and re-found by a MutationObserver; events are delegated.
 import { useEffectEvent, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
-import { Markdown } from "@get-bb/plugin-sdk/app";
 import { toast } from "sonner";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@bb-plugins/ui/collapsible";
 import { useMediaQuery } from "@bb-plugins/ui/hooks/use-media-query";
@@ -17,6 +16,7 @@ import type { Size } from "../../core/compare";
 import { RenderNodes } from "../render";
 import { useUiRuntime } from "../runtime";
 import { ACCENT } from "../values";
+import { Prose } from "./display";
 import { detailFor, mermaidNodeId, type DiagramDetail } from "./explain-logic";
 import { FOCUS_RING } from "./inputs";
 import { SMOOTH_HEIGHT_CLASS, useSmoothHeight } from "./motion";
@@ -203,7 +203,7 @@ function DetailBody({ detail }: { detail: DiagramDetail }) {
       {detail.parts.map((part, index) =>
         typeof part === "string" ? (
           // Parts are positional; text and components alternate freely.
-          <Markdown key={index} content={part} className="min-w-0 text-sm [&>:first-child]:mt-0 [&>:last-child]:mb-0" />
+          <Prose key={index} content={part} className="min-w-0 text-sm [&>:first-child]:mt-0 [&>:last-child]:mb-0" />
         ) : (
           <RenderNodes key={index} nodes={[part]} />
         ),
