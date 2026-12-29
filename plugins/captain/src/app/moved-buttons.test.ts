@@ -86,7 +86,7 @@ const WINDOWS = [
 const everywhere =
   (
     run: (page: Page, at: string) => Promise<void>,
-    windows: readonly (typeof WINDOWS)[number][] = WINDOWS,
+    windows: readonly (readonly [number, number, number])[] = WINDOWS,
   ) =>
   async () => {
     await Promise.all(
@@ -437,6 +437,21 @@ test(
 );
 
 test(
+  "a button that moves within its row",
+  everywhere(async (page, size) => {
+    await mount(page, PLANS, "Approve BBP-2");
+    const { y } = await middleOf(button(page, "Approve BBP-2"));
+    await button(page, "Approve BBP-2").evaluate((each: HTMLElement) => {
+      each.style.position = "relative";
+      each.style.top = "4px";
+    });
+    const now = await middleOf(button(page, "Approve BBP-2"));
+    expect(now.y, size).toBe(y + 4);
+    await dropped(page, now, size);
+  }),
+);
+
+test(
   "a press that a busy page handles late counts from when it was made",
   everywhere(async (page, size) => {
     for (const [made, answers] of [
@@ -660,31 +675,60 @@ test(
 );
 
 test(
+  "nor from the answers of an open row, which stick to the list's end for a part of the way",
+  everywhere(
+    async (page) => {
+      await mount(page, { plans: 12 }, "Approve BBP-2");
+      await toggle(page, "ask:a7");
+      await pass(page, 1000);
+      const approve = page.locator('[data-captain-item="ask:a7"] [data-captain-answer]').first();
+      const [top, start] = [(await middleOf(approve)).y, await scroll(page, false)];
+      await pass(page, 1000);
+      const stuck = (await middleOf(approve)).y;
+      const went = (await scroll(page, true)) - start;
+      await scroll(page, true);
+      const at = await middleOf(approve);
+      expect([stuck - top < 90, went > 0, at.y < stuck]).toEqual([true, true, true]);
+      await counts(page, at, "at once");
+    },
+    [[1280, 600, 728]],
+  ),
+);
+
+/** The user scrolls to the end, and before the next look as many rows come as go. */
+async function scrollAsRowsSwap(page: Page) {
+  await page.evaluate(() => {
+    const body = document.querySelector("[data-captain-body]")!;
+    body.scrollTop = body.scrollHeight;
+    window.captain.arrive();
+    window.captain.leave();
+  });
+  const came = () => document.querySelector('[data-captain-item="ask:a1"]') !== null;
+  await until(page, came, null, "the first");
+}
+test(
   "rows that came and went in the middle of the user's scroll",
   everywhere(
     async (page) => {
       await mount(page, { plans: 12, late: true }, "Approve BBP-2");
-      // Between two looks: as much as came went, so the list stays as tall as it was.
-      const at = await page.evaluate(() => {
-        const body = document.querySelector("[data-captain-body]")!;
-        body.scrollTop = body.scrollHeight;
-        const { x, y, width, height } = document
-          .querySelector('button[aria-label="Approve BBP-8"]')!
-          .getBoundingClientRect();
-        window.captain.arrive();
-        window.captain.leave();
-        return { x: x + width / 2, y: y + height / 2 };
-      });
-      await until(
-        page,
-        () => document.querySelector('[data-captain-item="ask:a1"]') !== null,
-        null,
-        "the first",
-      );
-      expect(await under(page, at)).toBe("Approve BBP-7");
-      await dropped(page, at, "a row that took its place");
+      await scrollAsRowsSwap(page);
+      await dropped(page, await middleOf(button(page, "Approve BBP-7")), "a closed row");
     },
     WINDOWS.slice(0, 1),
+  ),
+);
+test(
+  "the same, where the answers of an open row stick to the list's end",
+  everywhere(
+    async (page) => {
+      await mount(page, { plans: 12, late: true }, "Approve BBP-2");
+      await toggle(page, "ask:a7");
+      await pass(page, 1000);
+      await scrollAsRowsSwap(page);
+      const approve = page.locator('[data-captain-item="ask:a7"] [data-captain-answer]').first();
+      await dropped(page, await middleOf(approve), "an open row");
+    },
+    [[1280, 600, 728]],
   ),
 );
 

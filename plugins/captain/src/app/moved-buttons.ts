@@ -10,23 +10,20 @@ const LEADS = "[data-captain-toggle], [data-captain-opens], [data-captain-steps]
 const LOOK_MS = 100;
 const NONE_MS = 250;
 
-/** Where a button stands, how far its list was scrolled then, and since when it is there. */
-type Stand = { box: DOMRect; scroll: number; at: number };
+/** Where a button stands, where its row does in the list, scrolled or not, and since when. */
+type Stand = { box: DOMRect; row: { top: number; height: number }; at: number };
 
-/** Whether a button is where it was, or went along as the user scrolled its list `by`. */
-function hasStayed(button: Element, { box: was }: Stand, now: DOMRect, by: number): boolean {
-  const near = (a: number, b: number) => Math.abs(a - b) < 0.6;
-  const down = now.top - was.top;
-  return (
-    near(now.left, was.left) &&
-    near(now.width, was.width) &&
-    near(now.height, was.height) &&
-    (near(down, 0) ||
-      near(down, by) ||
-      // An open row's answers stick to the list's end for a part of the way.
-      (button.closest("[data-captain-answers]") !== null && down / by > 0 && down / by < 1))
-  );
-}
+const near = (a: number, b: number) => Math.abs(a - b) < 0.6;
+/**
+ * Whether a button is where it was. `scrolled`: the user did, so that alone can have moved it, if
+ * its row kept its place in the list. An open row's answers then go along, or stick to the list's end.
+ */
+const hasStayed = (was: Stand, { box, row }: Stand, scrolled: boolean): boolean =>
+  near(box.left, was.box.left) &&
+  near(box.width, was.box.width) &&
+  near(box.height, was.box.height) &&
+  (near(box.top, was.box.top) ||
+    (scrolled && near(row.top, was.row.top) && near(row.height, was.row.height)));
 
 /**
  * Drops a press on a button that answers or dismisses, when it was made within half a second of
@@ -38,8 +35,8 @@ function hasStayed(button: Element, { box: was }: Stand, now: DOMRect, by: numbe
  */
 export function useMovedButtons(root: HTMLElement | null, on: boolean) {
   const seen = useRef(new Map<Element, Stand>());
-  /** The place of the list and the height of what is in it: while they stay, only the user scrolls. */
-  const list = useRef("");
+  /** The list's place with the height of what is in it, and its scroll: the user's while those stay. */
+  const list = useRef({ place: "", scroll: 0 });
   /** When a press in a row led on, unless another button of it was pressed since. */
   const led = useRef(new WeakMap<Element, number>());
   /** The next look is the first one, or the first since the page was hidden. */
@@ -57,17 +54,21 @@ export function useMovedButtons(root: HTMLElement | null, on: boolean) {
     const body = root?.offsetWidth ? root.querySelector("[data-captain-body]") : null;
     const { x, y, width, height } = body?.getBoundingClientRect() ?? new DOMRect();
     const before = list.current;
-    list.current = [x, y, width, height, body?.scrollHeight].join(" ");
+    const place = [x, y, width, height, body?.scrollHeight].join(" ");
+    const scroll = body?.scrollTop ?? 0;
+    const scrolled = before.place === place && before.scroll !== scroll;
+    list.current = { place, scroll };
     for (const button of body ? root!.querySelectorAll(ANSWERS) : []) {
       const box = button.getBoundingClientRect();
       // In a folded row: it is new when it shows again.
       if (box.width === 0) continue;
-      const scroll = body!.contains(button) ? body!.scrollTop : 0;
+      const row = button.closest(ROW)?.getBoundingClientRect();
+      const { top, height } = row ?? box;
+      const stand = { box, row: { top: top + scroll, height }, at: now };
       const was = last.get(button);
-      const by = was && before === list.current ? was.scroll - scroll : 0;
-      const free = first.current || (was === undefined && isAwaited(button));
-      const at = was && hasStayed(button, was, box, by) ? was.at : free ? -Infinity : now;
-      seen.current.set(button, { box, scroll, at });
+      if (was && hasStayed(was, stand, scrolled && row !== undefined)) stand.at = was.at;
+      else if (first.current || (was === undefined && isAwaited(button))) stand.at = -Infinity;
+      seen.current.set(button, stand);
     }
     first.current = false;
   }, [root]);
