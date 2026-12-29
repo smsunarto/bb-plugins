@@ -37,6 +37,7 @@ import {
 import { isSharedCheckout } from "../core/shared-checkout.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
 import { usePullRequestLinks, useStripLink } from "./pr-links.ts";
+import { useKeyedFailure, useSettled } from "./page/hooks.ts";
 import { cx } from "./format.ts";
 import { Tooltip, TooltipTrigger, TooltipContent } from "@bb-plugins/ui/tooltip";
 import { KEEP_COMPOSER_FOCUS, Pending, SourceControlTooltips } from "./ui.tsx";
@@ -63,11 +64,14 @@ function useThreadChange(threadId: string, enabled: boolean) {
     enabled,
   });
   const row = query.data?.[threadId];
-  // A cached pending row reserves space only until a read fails. Keep usable checkouts on refresh errors.
+  // The row is held only until the thread's read fails, and not again while it is retried. A usable
+  // checkout stays through a failed refresh.
+  const failure = useKeyedFailure(query, enabled ? threadId : null);
+  const failed = useSettled(threadId, failure !== null);
   return {
     row,
     refetch: query.refetch,
-    failedWithoutData: query.error !== null && !stripSummary(row),
+    failedWithoutData: failed && !stripSummary(row),
   };
 }
 

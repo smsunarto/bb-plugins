@@ -34,6 +34,9 @@ import { localMatch } from "./review-change.ts";
 import { isPreparing, notPlacedYet, type Store } from "./store.ts";
 import { PREPARING_TICK_MS } from "./watch.ts";
 
+/** What a card shows, as text to compare, and the Change it names. */
+type Seen = { text: string; changeKey: ChangeKey | null };
+
 /** Cards whose last announcement is kept; the oldest is forgotten past it. */
 const ANNOUNCED_MAX = 256;
 
@@ -67,7 +70,7 @@ export function createCheckoutWork(deps: {
    * the card leaves the screen, so its reader's cache is still told what
    * moved, and a card shown again compares with what it was told.
    */
-  const announced = boundedCache<string, string>(ANNOUNCED_MAX);
+  const announced = boundedCache<string, Seen>(ANNOUNCED_MAX);
   /** Cards on screen whose first read has ended, well or not. */
   const settled = new Set<string>();
 
@@ -137,21 +140,21 @@ export function createCheckoutWork(deps: {
   }
 
   /** What a reader would see, without the times of the reads behind it. */
-  const seen = (key: string, target: CheckoutTarget, said?: boolean): string => {
+  const seen = (key: string, target: CheckoutTarget, said?: boolean): Seen => {
     const { row, reviewable } = work(key, target, said);
-    return row.state === "checkout"
-      ? JSON.stringify([
-          row.branch,
-          row.key,
-          row.local.read?.value ?? null,
-          row.local.problem,
-          // An unanswered lookup and a confirmed absence enable different card actions.
-          row.forge.read !== null,
-          row.forge.read?.value ?? null,
-          row.forge.problem,
-          reviewable,
-        ])
-      : JSON.stringify(row);
+    if (row.state !== "checkout") return { text: JSON.stringify(row), changeKey: null };
+    const text = JSON.stringify([
+      row.branch,
+      row.key,
+      row.local.read?.value ?? null,
+      row.local.problem,
+      // An unanswered lookup and a confirmed absence enable different card actions.
+      row.forge.read !== null,
+      row.forge.read?.value ?? null,
+      row.forge.problem,
+      reviewable,
+    ]);
+    return { text, changeKey: row.key };
   };
 
   /**
@@ -161,7 +164,7 @@ export function createCheckoutWork(deps: {
    */
   const announce = (key: string, target: CheckoutTarget) => {
     const now = seen(key, target);
-    if (announced.get(key) === now) return;
+    if (announced.get(key)?.text === now.text) return;
     announced.set(key, now);
     deps.invalidate([checkoutWorkTag(key)]);
   };
@@ -217,7 +220,8 @@ export function createCheckoutWork(deps: {
         // An answer held back is what it reads now, whatever it was told before.
         if (target) {
           const now = seen(key, target);
-          if (!announced.has(key) || now !== seen(key, target, true)) announced.set(key, now);
+          if (!announced.has(key) || now.text !== seen(key, target, true).text)
+            announced.set(key, now);
         }
         while (true) {
           yield* settle(key);
@@ -258,8 +262,7 @@ export function createCheckoutWork(deps: {
     /** Another reader's read of the Change's pull request ended: the cards showing it are told, on screen or not. */
     forgeRead(changeKey: ChangeKey) {
       for (const key of announced.keys())
-        if (announced.get(key)?.includes(JSON.stringify(changeKey)))
-          announce(key, parseCheckoutWorkKey(key)!);
+        if (announced.get(key)?.changeKey === changeKey) announce(key, parseCheckoutWorkKey(key)!);
     },
     /** The thread arrived at a checkout or left it: the cards naming it are told, on screen or not. */
     threadMoved(threadId: string) {

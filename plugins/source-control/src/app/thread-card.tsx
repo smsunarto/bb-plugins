@@ -30,7 +30,8 @@ import {
 } from "../core/status.ts";
 import type { ChangeKey } from "../core/ids.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
-import { CardSkeleton, ChangeCard, FailedNote, useCardFailure, useSeen } from "./chat-card.tsx";
+import { CardSkeleton, ChangeCard, FailedNote, useSeen } from "./chat-card.tsx";
+import { useShownFailure } from "./page/hooks.ts";
 import { cx } from "./format.ts";
 import { CompactButton } from "@bb-plugins/ui/button";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
@@ -179,7 +180,7 @@ export function OwnChangeCard({
     enabled: visible,
   });
   const row = query.data?.[threadId];
-  const failure = useCardFailure(query, threadId, visible);
+  const failure = useShownFailure(query, threadId, visible);
   const ship = useShipThread(threadId, row, () => void query.refetch());
   const summary = summarize(row);
   const own = summary !== null && summary.key === changeKey;
@@ -348,7 +349,7 @@ export function ThreadCard({ threadId }: { threadId: string }) {
     keys,
     enabled: visible,
   });
-  const error = useCardFailure(query, threadId, visible);
+  const error = useShownFailure(query, threadId, visible);
   const ship = useShipThread(threadId, query.data?.[threadId], () => void query.refetch());
   return (
     <WorkCardShell

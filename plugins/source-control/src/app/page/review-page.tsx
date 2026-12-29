@@ -79,7 +79,9 @@ import {
   WIDE,
   useGo,
   useIsPage,
+  useKeyedFailure,
   useReadAgain,
+  useRefreshFailure,
   useWidth,
   type Go,
 } from "./hooks.ts";
@@ -1063,7 +1065,7 @@ function ReadNotice({
   retry,
 }: {
   at?: number;
-  error?: string;
+  error?: string | null;
   retrying?: boolean;
   retry?: () => void;
 }) {
@@ -1115,6 +1117,8 @@ function ReviewBody({ location, width, hint }: { location: Here; width: number; 
     keys,
   });
   const detail = query.data?.[key];
+  const failure = useKeyedFailure(query, key);
+  const stalled = useRefreshFailure(query, key);
   const go = useGo();
   // One per Change (this component is keyed by it): a pick in the details, and the diff that shows
   // it. The page's tab in bb's sidebar reads the same one from outside this tree.
@@ -1132,11 +1136,11 @@ function ReviewBody({ location, width, hint }: { location: Here; width: number; 
     [focus, go, key],
   );
   if (!detail || detail.state === "pending") {
-    if (query.error)
+    if (failure)
       return (
         <Empty size="sm" role="alert">
           <EmptyHeader>
-            <EmptyDescription>Couldn't read this change. {query.error.message}</EmptyDescription>
+            <EmptyDescription>Couldn't read this change. {failure}</EmptyDescription>
           </EmptyHeader>
           <EmptyContent>
             <CompactButton
@@ -1157,7 +1161,7 @@ function ReviewBody({ location, width, hint }: { location: Here; width: number; 
     <>
       <ReadNotice
         at={detail.at}
-        error={query.error?.message}
+        error={stalled}
         retrying={query.isFetching}
         retry={() => void query.refetch()}
       />

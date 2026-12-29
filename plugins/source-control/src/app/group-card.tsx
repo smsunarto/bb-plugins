@@ -16,8 +16,9 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import type { GroupEntry } from "../core/directive.ts";
 import type { ChangeDetail } from "../core/review.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
-import { ChangeCard, useCardFailure, useSeen } from "./chat-card.tsx";
+import { ChangeCard, useSeen } from "./chat-card.tsx";
 import { useEscapeLayer } from "./escape.ts";
+import { useShownFailure } from "./page/hooks.ts";
 import { cx, plural } from "./format.ts";
 import { mergeAll, mergeAllText } from "./merge-all.ts";
 import {
@@ -120,7 +121,7 @@ function useGroupStatus(items: readonly GroupItem[], enabled: boolean): GroupSta
     keys,
     enabled: enabled && keys.length > 0,
   });
-  const failed = useCardFailure(query, keys.join(), enabled) !== null;
+  const failed = useShownFailure(query, keys.join() || null, enabled) !== null;
   const status = useMemo(() => groupStatus(items, query.data, failed), [items, query.data, failed]);
   const { refetch } = query;
   const retry = useCallback(() => void refetch(), [refetch]);

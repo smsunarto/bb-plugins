@@ -3,7 +3,7 @@
 import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/react";
 import { failedRead, mountUnanswered } from "@bb-plugins/testing/unanswered";
 import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
-import { afterEach, beforeEach, expect, test } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import {
   deferred,
   makeChangeDetail,
@@ -318,6 +318,55 @@ test("a refresh of the change that failed keeps it, and its Retry says it is try
   await waitFor(() => expect(slot.queryByTestId("sc-review-connection")).toBeNull());
 });
 
+test.each([
+  ["changeDetail", /Couldn't read this change/, "Reading this change"],
+  ["checksForChange", /Couldn’t read checks/, "Reading checks"],
+] as const)(
+  "the page takes no other change's failed %s for its own",
+  async (method, says, busy) => {
+    const at = (branch: string) => ({ subPath: reviewPath({ key: makeKey(branch) }) });
+    let answer: (keys: readonly string[]) => unknown = () => null;
+    const good: Partial<Handlers> = {
+      changeDetail: ({ keys }) =>
+        Object.fromEntries(
+          keys.map((key) => [
+            key,
+            makeChangeDetail({ row: { ...listed, key: key as typeof KEY }, revision: null }),
+          ]),
+        ),
+      checksForChange: ({ keys }) =>
+        mapKeys(keys, {
+          read: { value: { head: "c0ffee1", rows: [], more: false }, at: 1 },
+          problem: null,
+        }) as never,
+    };
+    const slot = renderSourceControl(PageWithDetails, at("scott/one"), {
+      changeFiles: () => ({ ok: true as const, files: [], more: false }),
+      reviewForChange: ({ keys }) => mapKeys(keys, makeChangeReview()),
+      ...good,
+      [method]: (input: { keys: string[] }) => answer(input.keys) ?? (good[method] as any)(input),
+    } as Partial<Handlers>);
+    const go = (branch: string) =>
+      act(async () => slot.lifecycle.rerender(<PageWithDetails {...at(branch)} />));
+    await slot.findByTestId("sc-review-title");
+    await act(async () => {});
+    answer = () => Promise.reject(new Error("bb is away"));
+    await go("scott/two");
+    await waitFor(() => expect(slot.container.textContent).toMatch(says));
+    // One already read: nothing of its own was refused, also while it is read again.
+    answer = () => new Promise(() => {});
+    await go("scott/one");
+    await slot.findByTestId("sc-review-title");
+    await act(async () => {});
+    expect(slot.container.textContent).not.toMatch(/couldn.t re(ad|fresh)/i);
+    // One being read for the first time.
+    await go("scott/three");
+    await act(async () => {});
+    expect(slot.container.textContent).not.toMatch(/couldn.t re(ad|fresh)/i);
+    expect(slot.getAllByLabelText(busy).length).toBeGreaterThan(0);
+  },
+);
+
 const stackOf = (unanswered: "unread" | "failed" | null = null) =>
   (["scott/top", "scott/route-gh"] as const).map((branch) => ({
     key: makeKey(branch),
@@ -395,6 +444,27 @@ test("Retry after the sources could not refresh says it is trying, in the list a
   await waitFor(() => expect(slot.getAllByRole("button", { name: "Retrying…" })).toHaveLength(2));
   await act(async () => held.resolve(SOURCES));
   await waitFor(() => expect(slot.queryByText("Sources couldn’t refresh")).toBeNull());
+});
+
+test("an account that signs in is being read, whatever another's inbox failed with", async () => {
+  let logins = ["one"];
+  let answer: () => Promise<never> = () => Promise.reject(new Error("bb is away"));
+  const inbox = vi.fn(() => answer());
+  const slot = list({
+    pageSources: () => ({
+      ...SOURCES,
+      accounts: logins.map((login) => ({ login, active: login === "one" })),
+    }),
+    inbox,
+  });
+  const text = () => slot.container.textContent;
+  await waitFor(() => expect(text()).toMatch(/Couldn.t read GitHub/), { timeout: 5_000 });
+  answer = () => new Promise(() => {});
+  logins = ["one", "two"];
+  inbox.mockClear();
+  await slot.experimental_invalidateRpc([PAGE_SOURCES_TAG]);
+  await waitFor(() => expect(inbox).toHaveBeenCalled());
+  expect(text()).not.toMatch(/Couldn.t read/);
 });
 
 test("rows and counts on screen stay while a restarted server asks again who is signed in", async () => {

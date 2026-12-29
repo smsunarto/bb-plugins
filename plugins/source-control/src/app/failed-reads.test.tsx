@@ -290,6 +290,178 @@ test("a hidden tab, which reads nothing yet, takes no other thread's failure for
   expect(slot.getByTestId("sc-loading")).toBeTruthy();
 });
 
+/** Puts what is inside `[data-testid=name]` on or off screen, which jsdom cannot tell. */
+function fakeScreen() {
+  const watched = new Map<Element, (on: boolean) => void>();
+  globalThis.IntersectionObserver = class {
+    private readonly tell: (entries: { isIntersecting: boolean }[]) => void;
+    constructor(tell: (entries: { isIntersecting: boolean }[]) => void) {
+      this.tell = tell;
+    }
+    observe(element: Element) {
+      watched.set(element, (on) => this.tell([{ isIntersecting: on }]));
+    }
+    disconnect() {}
+  } as never;
+  return (name: string, on: boolean) =>
+    act(async () => {
+      for (const [element, tell] of watched)
+        if (element.closest("[data-testid]")?.getAttribute("data-testid") === name) tell(on);
+    });
+}
+
+test.each([
+  ["changeDetail", "sc-card-loading", /Couldn't read this change/],
+  ["reviewForChange", "sc-card-loading", /Couldn't read the findings/],
+] as const)(
+  "a card scrolled away takes no other card's failed %s, and keeps its own",
+  async (method, loading, says) => {
+    const before = globalThis.IntersectionObserver;
+    const screen = fakeScreen();
+    try {
+      const first = deferred<never>();
+      let answer: () => Promise<never> = () => first.promise;
+      const slot = renderSourceControl(
+        () => (
+          <>
+            {(["a", "b", "c"] as const).map((which) => (
+              <div key={which} data-testid={which}>
+                {card({ key: encodeURIComponent(keyOf(which)), revision: "c0ffee1" })}
+              </div>
+            ))}
+          </>
+        ),
+        {},
+        { ...base, [method]: () => answer() } as Partial<Handlers>,
+      );
+      const at = (which: Which) => within(slot.getByTestId(which));
+      // Seen while its read ran, then scrolled away before it answered.
+      await screen("a", true);
+      await screen("a", false);
+      answer = rejected as never;
+      await screen("b", true);
+      await act(async () => first.reject(new Error("The read failed.")));
+      await waitFor(() => expect(slot.getByTestId("b").textContent).toMatch(says));
+      expect(slot.getByTestId("a").textContent).not.toMatch(says);
+      expect(at("a").getByTestId(loading)).toBeTruthy();
+      // A failed card scrolled away stays as it was drawn while another is read.
+      await screen("b", false);
+      answer = held as never;
+      await screen("c", true);
+      await act(async () => {});
+      expect(slot.getByTestId("b").textContent).toMatch(says);
+      expect(at("c").getByTestId(loading)).toBeTruthy();
+    } finally {
+      globalThis.IntersectionObserver = before;
+    }
+  },
+);
+
+test("findings that are not on screen take no other change's failure", async () => {
+  const findings = (which: Which, visible: boolean) => (
+    <div data-testid={which}>
+      <FindingsCard
+        changeKey={keyOf(which)}
+        threadId="thread-a"
+        head="c0ffee1"
+        forge="read"
+        visible={visible}
+      />
+    </div>
+  );
+  const slot = renderSourceControl(
+    () => (
+      <>
+        {findings("a", false)}
+        {findings("b", true)}
+      </>
+    ),
+    {},
+    { ...base, reviewForChange: rejected },
+  );
+  await waitFor(() => expect(slot.getByTestId("b").textContent).toMatch(/Couldn't read/));
+  expect(slot.getByTestId("a").textContent).not.toMatch(/Couldn't read/);
+  expect(pulse(slot.getByTestId("a"))).not.toBeNull();
+});
+
+test("a card with no change to read offers no Retry for another card's failure", async () => {
+  const slot = renderSourceControl(
+    () => (
+      <>
+        <ChangeGroup threadId="thread-a" items={[{ id: "n", note: "No pull request found." }]} />
+        {card({ key: encodeURIComponent(keyOf("b")), revision: "c0ffee1" })}
+      </>
+    ),
+    {},
+    { ...base, changeDetail: rejected },
+  );
+  await slot.findByTestId("sc-card-failed");
+  await act(async () => {});
+  expect(slot.queryByRole("button", { name: "Retry reading changes" })).toBeNull();
+});
+
+test("a card keeps its checks when another change's could not be read", async () => {
+  const passed = {
+    read: {
+      value: {
+        head: "c0ffee1",
+        rows: [
+          {
+            name: "lint",
+            workflow: null,
+            outcome: "passed",
+            url: null,
+            startedAt: null,
+            completedAt: null,
+          },
+        ],
+        more: false,
+      },
+      at: 1,
+    },
+    problem: null,
+  };
+  const draw = (which: Which) =>
+    card({ key: encodeURIComponent(keyOf(which)), revision: "c0ffee1" });
+  let answer: () => unknown = () => null;
+  function Two() {
+    const [which, setWhich] = useState<Which>("a");
+    return (
+      <>
+        <button type="button" onClick={() => setWhich((now) => (now === "a" ? "b" : "a"))}>
+          swap
+        </button>
+        <div key={which}>{draw(which)}</div>
+      </>
+    );
+  }
+  const slot = renderSourceControl(Two, {}, {
+    ...base,
+    changeDetail: ({ keys }: { keys: string[] }) =>
+      Object.fromEntries(
+        keys.map((key) => [
+          key,
+          makeChangeDetail({
+            row: makeChangeRow({ key: key as never, number: 482, state: "open" }),
+            head: "c0ffee1",
+          }),
+        ]),
+      ),
+    checksForChange: ({ keys }: { keys: string[] }) => answer() ?? mapKeys(keys, passed),
+  } as never);
+  const badge = () => slot.container.querySelector('[data-testid="sc-card-checks"]');
+  await waitFor(() => expect(badge()).not.toBeNull());
+  answer = rejected;
+  fireEvent.click(slot.getByText("swap"));
+  await waitFor(() =>
+    expect(slot.inspection.rpcCalls!.filter((c) => c.method === "checksForChange")).toHaveLength(2),
+  );
+  await act(async () => {});
+  answer = held;
+  fireEvent.click(slot.getByText("swap"));
+  await waitFor(() => expect(badge()).not.toBeNull());
+});
+
 test("the tab's Try again on a checkout that could not be read goes back to loading", async () => {
   const again = deferred<{ ok: true }>();
   const row = makeCheckoutChange({ local: { read: null, problem: OFFLINE } });

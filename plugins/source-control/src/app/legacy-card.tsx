@@ -14,8 +14,9 @@ import { useCallback, useMemo, useRef } from "react";
 import { parsePrReference, prKey, prLookup, prUrl } from "../core/watch.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
 import type { ChangeKey } from "../core/ids.ts";
-import { CardSkeleton, ChangeCard, useCardFailure, useSeen } from "./chat-card.tsx";
+import { CardSkeleton, ChangeCard, useSeen } from "./chat-card.tsx";
 import { ChangeGroup, type GroupItem } from "./group-card.tsx";
+import { useShownFailure } from "./page/hooks.ts";
 import { cx } from "./format.ts";
 import { RETRY_ROW_CLASS, RetryButton, SourceControlTooltips } from "./ui.tsx";
 
@@ -151,7 +152,7 @@ export function LegacyCards({ targets, threadId }: { targets: Target[]; threadId
     enabled: visible,
   });
   const data = query.data;
-  const failed = useCardFailure(query, keys.join(), visible) !== null;
+  const failed = useShownFailure(query, keys.join(), visible) !== null;
   const { refetch } = query;
   const onRetry = useCallback(() => void refetch(), [refetch]);
   const items = useMemo(

@@ -515,6 +515,35 @@ test("a failed first read releases the strip reservation, then a retry survives 
   expect(slot.getByRole("button", { name: /scott\/new/ })).toBeTruthy();
 });
 
+test("a thread's strip holds its row while its own read runs, whatever another thread's did", async () => {
+  let answer: () => Promise<Record<string, ThreadChange>> = () =>
+    Promise.reject(new Error("read failed"));
+  const slot = renderPane(
+    ({ keys }) => (keys.includes("b") ? answer() : Promise.reject(new Error("read failed"))),
+    undefined,
+    { threadId: "a" },
+  );
+  await waitFor(() => expect(slot.answers("a")).toEqual([true, false]));
+  const read = deferred<Record<string, ThreadChange>>();
+  answer = () => read.promise;
+  await slot.open("b");
+  expect(slot.getByTestId("sc-strip-loading")).toBeTruthy();
+  expect(slot.answers("b")).toEqual([true]);
+  // Its own failure releases the row, and a retry does not bring it back empty.
+  await act(async () => read.reject(new Error("read failed")));
+  await waitFor(() => expect(slot.queryByTestId("sc-strip-loading")).toBeNull());
+  const again = deferred<Record<string, ThreadChange>>();
+  const retry = vi.fn(() => again.promise);
+  answer = retry;
+  const retried = slot.experimental_invalidateRpc(null);
+  await waitFor(() => expect(retry).toHaveBeenCalled());
+  expect(slot.queryByTestId("sc-strip-loading")).toBeNull();
+  again.resolve({ b: rowFor("b") });
+  await retried;
+  await slot.findByTestId("sc-strip");
+  expect(slot.answers("b")).toEqual([true, false]);
+});
+
 test("a pending then error response clears the busy strip until a successful retry", async () => {
   const read = vi
     .fn()

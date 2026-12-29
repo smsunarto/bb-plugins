@@ -29,7 +29,7 @@ import { StateBadge } from "./page/rail.tsx";
 import { STATE_WORDS, type ChangeState } from "../core/status.ts";
 import { useChangeReview, useReviewActions, type ReviewRead } from "./review-data.ts";
 import { useConnectionLost } from "./surface-active.ts";
-import { useKeyedFailure, useSettled } from "./page/hooks.ts";
+import { useRefreshFailure, useShownFailure } from "./page/hooks.ts";
 import { MergeButton, mergeTarget, readyToMerge, useChangeMerge, useMergePhase } from "./merge.tsx";
 import { latestBatch } from "./review-model.ts";
 import { BatchLine, useFixSelected } from "./send.tsx";
@@ -78,13 +78,6 @@ export function useSeen(ref: RefObject<HTMLElement | null>): boolean {
   }, [ref]);
   return seen && onScreen;
 }
-
-/** Why a card's or tab's own read of `key` failed, once it was on screen to be read. */
-export const useCardFailure = (
-  query: Parameters<typeof useKeyedFailure>[0],
-  key: string,
-  visible: boolean,
-): string | null => useKeyedFailure(query, useSettled(key, visible) ? key : null);
 
 export const CARD =
   "flex w-full max-w-[576px] min-w-0 flex-col overflow-clip rounded-lg border border-solid border-border bg-background text-start font-sans text-foreground";
@@ -218,11 +211,12 @@ function CardHeader({
     keys: checkKeys,
     enabled: visible && row.number !== null,
   });
+  const stalled = useRefreshFailure(checks, row.key) !== null;
   const facet = checks.data?.[row.key];
   const results = facet?.read?.value;
   // A delayed checks response must never put a "Passed" badge on a new commit.
   const checkRows =
-    row.number !== null && results?.head === detail.head && !facet?.problem && !checks.error
+    row.number !== null && results?.head === detail.head && !facet?.problem && !stalled
       ? results.rows
       : [];
   const chip = statusChip(detail.status);
@@ -461,7 +455,7 @@ export function ChangeCard({
     enabled: visible,
   });
   const detail = query.data?.[changeKey];
-  const failure = useCardFailure(query, changeKey, visible);
+  const failure = useShownFailure(query, changeKey, visible);
   const review = useChangeReview(changeKey, visible && detail?.state !== "missing");
   // The card draws once, with everything that sizes it: nothing arrives later to move the messages below.
   const complete =

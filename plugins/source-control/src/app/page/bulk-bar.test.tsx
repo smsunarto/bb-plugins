@@ -794,6 +794,32 @@ test("a Retry is its own selection's: another one neither shows it nor ends with
   await waitFor(() => expect(retryText()).toBe("Couldn't read every change. Retry"));
 });
 
+test("a Retry reads only what has no answer: once that is unchecked, the rest can act", async () => {
+  const [healthy, failed] = [row("scott/one", 1), row("scott/two", 2)];
+  const again = deferred<{ ok: true }>();
+  const slot = render({
+    inbox: ({ keys }) => mapKeys(keys, makeSourceRows([healthy, failed])),
+    changeDetail: ({ keys }) =>
+      Object.fromEntries(
+        keys.map((k) => [k, k === failed.key ? unknownTo(failed) : detailOf(healthy)]),
+      ),
+    refreshChange: () => again.promise,
+  });
+  await waitFor(() => expect(slot.getAllByTestId("sc-nav-row")).toHaveLength(2));
+  fireEvent.click(checkbox(slot, healthy.key));
+  fireEvent.click(checkbox(slot, failed.key));
+  await choose(slot, "sc-bulk-retry");
+  await waitFor(() => expect(slot.getByTestId("sc-bulk-retry").textContent).toBe("Retrying…"));
+  act(() => {
+    fireEvent.keyDown(slot.getByRole("menu"), { key: "Escape" });
+  });
+  fireEvent.click(checkbox(slot, failed.key));
+  openActions(slot);
+  const copy = await slot.findByTestId("sc-bulk-copy", {}, { timeout: 4000 });
+  expect(slot.queryByTestId("sc-bulk-retry")).toBeNull();
+  expect(copy.getAttribute("aria-disabled")).not.toBe("true");
+});
+
 test("Retry reads many failed pull requests a few at a time", async () => {
   const rows = [1, 2, 3, 4, 5, 6].map((n) => row(`scott/c${n}`, n));
   let running = 0;

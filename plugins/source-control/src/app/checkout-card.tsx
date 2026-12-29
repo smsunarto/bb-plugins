@@ -12,7 +12,8 @@ import { checkoutWorkKey, pathChangeKey } from "../core/checkout-work.ts";
 import { canCreatePr, canShip, changeState, hasWork, type ChangeSummary } from "../core/status.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
 import { useConnectionLost } from "./surface-active.ts";
-import { BranchGlyph, CARD, statusChip, useCardFailure, useSeen } from "./chat-card.tsx";
+import { BranchGlyph, CARD, statusChip, useSeen } from "./chat-card.tsx";
+import { useShownFailure } from "./page/hooks.ts";
 import { plural } from "./format.ts";
 import { OpenReviewButton } from "./open-review-button.tsx";
 import { Quiet, ShipActions, useShipThread, WorkCardShell } from "./thread-card.tsx";
@@ -158,7 +159,7 @@ export function CheckoutCard({
   const ship = useShipThread(threadId, query.data?.[key]?.row, () => void query.refetch(), key);
   const work = query.data?.[key];
   const lost = useConnectionLost();
-  const error = useCardFailure(query, key, visible);
+  const error = useShownFailure(query, key, visible);
   return (
     <WorkCardShell
       root={root}
