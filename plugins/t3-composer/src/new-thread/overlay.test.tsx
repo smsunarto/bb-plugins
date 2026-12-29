@@ -923,6 +923,21 @@ it.each(["rotate", "supersede", "escape"])(
   },
 );
 
+it("takes a prompt link along when a second open overtakes the one loading for it", async () => {
+  await mount();
+  const open = (detail: object) =>
+    window.dispatchEvent(new CustomEvent("t3-composer:new-thread", { cancelable: true, detail }));
+  await act(async () => {
+    const promptLink = { text: "From the link", providerId: "codex", model: "linked" };
+    open({ projectId: "proj_a", promptLink });
+    open({ projectId: "proj_b" });
+    await import("./popup");
+  });
+  const prompt = await screen.findByLabelText("Prompt");
+  expect(prompt.getAttribute("data-model")).toBe("codex/linked");
+  screen.getByText("proj_a");
+});
+
 it("applies only on click, stays chosen through a manual edit and reopens on the current project", async () => {
   ready = false;
   const open = await mount();

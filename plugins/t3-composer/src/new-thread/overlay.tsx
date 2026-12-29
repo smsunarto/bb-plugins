@@ -70,6 +70,8 @@ export function NewThreadOverlay() {
     returnFocus.current = focus;
     let Popup: PopupComponent | undefined;
     let invocation = 0;
+    // The link of an opening still loading its chunk. A second opening takes it along.
+    let waitingLink: { projectId: string | null; promptLink: PromptLinkSeed } | undefined;
     async function loadPopup() {
       Popup = (await import("./popup")).default;
       return Popup;
@@ -91,6 +93,7 @@ export function NewThreadOverlay() {
       if (key.key !== "Escape") return;
       key.preventDefault();
       key.stopImmediatePropagation();
+      waitingLink = undefined;
       invalidatePending();
     }
     function open(event: Event) {
@@ -111,7 +114,10 @@ export function NewThreadOverlay() {
         return;
       }
       const sheet = getMediaQuerySnapshot(POINTER_COARSE_QUERY);
-      const { projectId, source, promptLink } = event.detail;
+      const { source } = event.detail;
+      const { projectId, promptLink } = event.detail.promptLink
+        ? event.detail
+        : (waitingLink ?? event.detail);
       const opener = focus.find(event.detail.opener ?? document.activeElement);
       const fresh = newDraft();
       function show(component: PopupComponent) {
@@ -137,15 +143,20 @@ export function NewThreadOverlay() {
         });
       }
       if (Popup) return show(Popup);
+      waitingLink = promptLink && { projectId, promptLink };
       window.addEventListener("keydown", escape, true);
       void loadPopup().then(
         (component) => {
           if (id !== invocation) return;
+          waitingLink = undefined;
           window.removeEventListener("keydown", escape, true);
           return show(component);
         },
         () => {
-          if (id === invocation) window.removeEventListener("keydown", escape, true);
+          if (id !== invocation) return;
+          waitingLink = undefined;
+          window.removeEventListener("keydown", escape, true);
+          promptLink?.onFailed?.();
         },
       );
     }

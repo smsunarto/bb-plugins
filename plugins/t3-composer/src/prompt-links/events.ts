@@ -9,6 +9,8 @@ export interface PromptLinkSeed {
   providerId?: string;
   model?: string;
   onApplied?: (applied: ComposerSelection | null, error: string | null) => void;
+  /** The popup could not be loaded, so the link is still unopened. */
+  onFailed?: () => void;
 }
 
 export interface PromptLinkNotice {
@@ -19,40 +21,33 @@ export interface PromptLinkNotice {
   autoDismissMs?: number;
 }
 
-let bufferedLink: ParsedPromptLink | null = null;
+// Links and notices wait here until the overlay takes them, each link once.
+let waitingLinks: readonly ParsedPromptLink[] = [];
 let bufferedNotice: PromptLinkNotice | null = null;
 
 export function emitIncomingPromptLink(link: ParsedPromptLink): void {
-  bufferedLink = link;
-  if (typeof window !== "undefined") {
-    window.dispatchEvent(
-      new CustomEvent<ParsedPromptLink>(PROMPT_LINK_RECEIVED_EVENT, { detail: link }),
-    );
-  }
+  waitingLinks = [...waitingLinks, link];
+  if (typeof window !== "undefined") window.dispatchEvent(new Event(PROMPT_LINK_RECEIVED_EVENT));
 }
 
-export function takeBufferedPromptLink(): ParsedPromptLink | null {
-  const link = bufferedLink;
-  bufferedLink = null;
-  return link;
+export function takePromptLinks(): readonly ParsedPromptLink[] {
+  const links = waitingLinks;
+  waitingLinks = [];
+  return links;
 }
 
 export function emitPromptLinkNotice(notice: PromptLinkNotice): void {
   bufferedNotice = notice;
-  if (typeof window !== "undefined") {
-    window.dispatchEvent(
-      new CustomEvent<PromptLinkNotice>(PROMPT_LINK_NOTICE_EVENT, { detail: notice }),
-    );
-  }
+  if (typeof window !== "undefined") window.dispatchEvent(new Event(PROMPT_LINK_NOTICE_EVENT));
 }
 
-export function takeBufferedPromptLinkNotice(): PromptLinkNotice | null {
+export function takePromptLinkNotice(): PromptLinkNotice | null {
   const notice = bufferedNotice;
   bufferedNotice = null;
   return notice;
 }
 
 export function resetPromptLinkBuffersForTest(): void {
-  bufferedLink = null;
+  waitingLinks = [];
   bufferedNotice = null;
 }

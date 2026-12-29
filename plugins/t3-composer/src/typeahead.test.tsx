@@ -3,7 +3,7 @@
 import { useEffect, useReducer } from "react";
 import { act, fireEvent, waitFor } from "@testing-library/react";
 import type { Editor } from "@tiptap/core";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { mountUnanswered } from "@bb-plugins/testing/unanswered";
 import { useComposer } from "@get-bb/plugin-sdk/app";
@@ -91,6 +91,7 @@ async function composerSlot(
   surface: Surface,
   providerId?: string,
   items: readonly ComposerAttachment[] = [],
+  inlinePrompts: () => unknown = () => ({ names: [] }),
 ) {
   const run = vi.fn();
   const input: ExperimentalComposerInput = {
@@ -141,7 +142,11 @@ async function composerSlot(
     },
     composerRenderer: renderer,
     sdk: { subscribe: () => () => {} },
-    rpc: { starredModels: () => ({ models: [] }), changeStarredModels: () => ({ models: [] }) },
+    rpc: {
+      starredModels: () => ({ models: [] }),
+      changeStarredModels: () => ({ models: [] }),
+      inlinePrompts,
+    },
   };
   return { Composer: composer.component, options, run };
 }
@@ -150,8 +155,9 @@ async function mountComposer(
   surface: Surface = "new-thread",
   providerId?: string,
   items?: readonly ComposerAttachment[],
+  inlinePrompts?: () => unknown,
 ) {
-  const { Composer, options, run } = await composerSlot(surface, providerId, items);
+  const { Composer, options, run } = await composerSlot(surface, providerId, items, inlinePrompts);
   let replaceDraft: ((draft: ComposerDraftReplacement) => void) | undefined;
   function ComposerWithHostDraft() {
     const { replace } = useComposer();
@@ -176,10 +182,10 @@ async function mountComposer(
       const { from } = editor.state.selection;
       editor.commands.deleteRange({ from: from - 1, to: from });
     });
-  return { slot, run, type, moveCaret, deleteBack, element, replaceDraft };
+  return { slot, run, type, moveCaret, deleteBack, element, replaceDraft, options };
 }
 
-afterEach(() => {
+beforeEach(() => {
   search.mention = searchState([]);
   search.command = searchState([]);
 });
@@ -916,5 +922,83 @@ describe("while a menu's search has not answered", () => {
     expect(rows(slot)).toEqual(["shot.txt", "short.txt"]);
     expect(highlighted(slot)).toEqual(["short.txt"]);
     slot.lifecycle.unmount();
+  });
+
+  describe("a skill picked before it is known whether it is an inline prompt", () => {
+    /** Answers every read so far, and those to come. */
+    function heldRead() {
+      const waiting: ((names: Promise<unknown>) => void)[] = [];
+      return {
+        read: () => new Promise((resolve) => waiting.push(resolve)),
+        end: (names: Promise<unknown>) =>
+          act(async () => {
+            for (const resolve of waiting.splice(0)) resolve(names);
+            await new Promise((resolve) => setTimeout(resolve, 20));
+          }),
+      };
+    }
+    const pill = (slot: { container: Element }) =>
+      slot.container
+        .querySelector("[data-test-prompt-mention]")
+        ?.getAttribute("data-test-prompt-mention");
+    async function pickReview(read: () => unknown) {
+      search.command = searchState([skills("review", "deploy")]);
+      const mounted = await mountComposer("thread", "codex", [], read);
+      act(() => mounted.element.focus());
+      mounted.type("/rev");
+      await waitFor(() => expect(rows(mounted.slot)).toContain("review"));
+      fireEvent.keyDown(mounted.element, { key: "Enter" });
+      return mounted;
+    }
+
+    it("waits, sends nothing meanwhile, and then inserts the prompt", async () => {
+      const { read, end } = heldRead();
+      const { slot, run } = await pickReview(read);
+      expect(pill(slot)).toBeUndefined();
+      slot.getByLabelText("Updating results");
+      fireEvent.submit(slot.container.querySelector("form")!);
+      expect(run).not.toHaveBeenCalled();
+
+      await end(Promise.resolve({ names: ["review"] }));
+      expect(pill(slot)).toContain('"provider":"inline-prompts"');
+      expect(slot.composer.draft.text).toBe("@review ");
+      slot.lifecycle.unmount();
+    });
+
+    it("leaves what is typed after the pick alone", async () => {
+      const { read, end } = heldRead();
+      const { slot, type } = await pickReview(read);
+      type(" the login page");
+      await end(Promise.resolve({ names: ["review"] }));
+      expect(slot.composer.draft.text).toBe("@review the login page");
+      type("!");
+      expect(slot.composer.draft.text).toBe("@review the login page!");
+      slot.lifecycle.unmount();
+    });
+
+    it("says so when the read fails, and keeps the words", async () => {
+      const { read, end } = heldRead();
+      const { slot, element, options } = await pickReview(read);
+      await end(Promise.reject(new Error("offline")));
+      expect(options.composerRenderer.showError).toHaveBeenCalledWith(
+        "Could not load your inline prompts. Pick it again to try again.",
+      );
+      expect(slot.composer.draft.text).toBe("/rev");
+
+      fireEvent.keyDown(element, { key: "Enter" });
+      await end(Promise.resolve({ names: [] }));
+      expect(slot.composer.draft.text).toBe("/review ");
+      expect(pill(slot)).toContain('"kind":"command"');
+      slot.lifecycle.unmount();
+    });
+
+    it("forgets the pick on Escape", async () => {
+      const { read, end } = heldRead();
+      const { slot, element } = await pickReview(read);
+      fireEvent.keyDown(element, { key: "Escape" });
+      await end(Promise.resolve({ names: ["review"] }));
+      expect(slot.composer.draft.text).toBe("/rev");
+      slot.lifecycle.unmount();
+    });
   });
 });

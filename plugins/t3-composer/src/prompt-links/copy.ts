@@ -12,28 +12,16 @@ export interface CopyPromptLinkOptions {
   includeContext: boolean;
 }
 
+/** What names the project in a link: null when nothing does. Rejects when it cannot be read. */
 async function resolveProjectRepo(ctx: PluginCommandContext): Promise<string | null> {
   const projectId = ctx.composer?.selection?.projectId ?? ctx.projectId;
   if (!projectId) return null;
 
-  const cached = currentPlaces().projects?.find((project) => project.id === projectId);
-  if (cached) {
-    if (cached.kind === "personal") return null;
-    return (cached.gitRemoteUrl && normalizeRepoSlug(cached.gitRemoteUrl)) || cached.name || null;
-  }
-
-  try {
-    const project = await ctx.sdk.projects.get({
-      projectId,
-      signal: AbortSignal.timeout(5_000),
-    });
-    if (project.kind === "personal") return null;
-    return (
-      (project.gitRemoteUrl && normalizeRepoSlug(project.gitRemoteUrl)) || project.name || null
-    );
-  } catch {
-    return null;
-  }
+  const project =
+    currentPlaces().projects?.find((candidate) => candidate.id === projectId) ??
+    (await ctx.sdk.projects.get({ projectId, signal: AbortSignal.timeout(5_000) }));
+  if (project.kind === "personal") return null;
+  return (project.gitRemoteUrl && normalizeRepoSlug(project.gitRemoteUrl)) || project.name || null;
 }
 
 export async function copyPromptLink(
@@ -54,11 +42,15 @@ export async function copyPromptLink(
   let provider: string | null = null;
   let model: string | null = null;
   let pr: string | null = null;
+  let isProjectUnread = false;
 
   if (includeContext) {
     provider = composer.selection?.providerId ?? null;
     model = composer.selection?.model ?? null;
-    repo = await resolveProjectRepo(ctx);
+    repo = await resolveProjectRepo(ctx).catch(() => {
+      isProjectUnread = true;
+      return null;
+    });
     pr = extractPrFromText(prompt);
   }
 
@@ -84,16 +76,21 @@ export async function copyPromptLink(
   }
 
   const messages: string[] = [];
+  if (isProjectUnread) messages.push("Could not read the project.");
   if (truncated) {
     messages.push("Prompt exceeded 8,000 characters and was truncated in the link.");
   }
 
+  const extras = [repo && "repo", model && "model"].filter(Boolean).join(" and ");
+  const isIncomplete = truncated || isProjectUnread;
   emitPromptLinkNotice({
     id: nanoid(),
-    variant: truncated ? "warning" : "success",
-    title: includeContext ? "Prompt link with repo and model copied" : "Prompt link copied",
+    variant: isIncomplete ? "warning" : "success",
+    title: isProjectUnread
+      ? "Prompt link copied without the repo"
+      : `Prompt link${extras && ` with ${extras}`} copied`,
     messages,
-    autoDismissMs: truncated ? 6_000 : 3_000,
+    autoDismissMs: isIncomplete ? 6_000 : 3_000,
   });
 
   return true;

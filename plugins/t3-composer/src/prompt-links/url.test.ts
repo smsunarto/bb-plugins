@@ -24,6 +24,7 @@ describe("prompt-links url", () => {
 
     const parsed = parsePromptLinkUrl(url);
     expect(parsed).toEqual({
+      opensCompose: true,
       prompt: "Investigate flaky test",
       repo: "smsunarto/bb-plugins",
       pr: "128",
@@ -43,6 +44,7 @@ describe("prompt-links url", () => {
       "https://bb.local/projects/proj_1/threads/thr_abc?bb_prompt=Fix+bug&repo=org/app&provider=claude&model=opus&pr=99",
     );
     expect(query).toEqual({
+      opensCompose: false,
       prompt: "Fix bug",
       repo: "org/app",
       pr: "99",
