@@ -25,6 +25,7 @@ describe("branches git said were made", () => {
       "git push -u origin a",
       "To github.com:owner/repo.git\n * [new branch]      a -> a\nbranch 'a' set up to track 'origin/a'.",
     ],
+    ["git push origin HEAD:a", "To github.com:owner/repo.git\n * [new branch]      HEAD -> a"],
   ])("%s", (command, output) => expect(new Set(branches(command, output))).toEqual(new Set(["a"])));
 
   test.each([
@@ -33,13 +34,29 @@ describe("branches git said were made", () => {
     ["git switch -C a", "Switched to and reset branch 'a'"],
     ["git switch -c a", "fatal: a branch named 'a' already exists"],
     ["git fetch", "From github.com:owner/repo\n * [new branch]      a         -> origin/a"],
-    ["git push origin HEAD:a", "To github.com:owner/repo.git\n * [new branch]      HEAD -> a"],
+    [
+      "git fetch origin scott/feature-long:scott/feature-long",
+      "From github.com:owner/repo\n * [new branch]      scott/feature-long -> scott/feature-long",
+    ],
+    [
+      "git push origin 0dbd226:refs/heads/a",
+      "To github.com:owner/repo.git\n * [new branch]      0dbd226 -> a",
+    ],
+    ["git push origin b:a", "To github.com:owner/repo.git\n * [new branch]      b -> a"],
     [
       "git push -u origin a",
       "To github.com:owner/repo.git\n   1d37fc7..0dbd226  a -> a\nbranch 'a' set up to track 'origin/a'.",
     ],
     ["cat switch.log", "Switched to a new branch 'a'"],
   ])("none: %s", (command, output) => expect(branches(command, output)).toEqual([]));
+
+  test("a push after a fetch, and one whose first line was cut off", () => {
+    const pushed = " * [new branch]      a -> a";
+    const fetched = "From github.com:owner/repo\n * [new branch]      scott/other -> scott/other";
+    const both = `${fetched}\nTo github.com:owner/repo.git\n${pushed}`;
+    expect(branches("git fetch origin; git push", both)).toEqual(["a"]);
+    expect(branches("git push 2>&1 | tail -1", pushed)).toEqual(["a"]);
+  });
 
   test.each([
     ["git switch a", "Switched to a new branch 'a'\nbranch 'a' set up to track 'origin/a'."],
@@ -97,7 +114,14 @@ test.each([
 
 test("the longest and oddest output takes milliseconds", () => {
   const fill = (text: string) => text.repeat(Math.ceil(2_000_000 / text.length));
-  const lines = ["[", "[a\n", "[a 1a2b3c4] x\n", " * [new branch] ", " * [new branch] a -> b\n"];
+  const lines = [
+    "[",
+    "[a\n",
+    "[a 1a2b3c4] x\n",
+    " * [new branch] ",
+    " * [new branch] a -> b\n",
+    "From x\n",
+  ];
   const quoted = ["branch '", "branch 'a' set up to track 'b\n", "Switched to a new branch '\n"];
   const took = [...lines, ...quoted, " ", "\n", "\x1b[32mhello\x1b[0m\r"].map((text) => {
     const output = fill(text);
