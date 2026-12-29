@@ -21,7 +21,9 @@ vi.mock("../PromptBoxInternal", () => ({ PromptBoxInternal: () => null }));
 vi.mock("../composer-settings/useSettingKeywords", () => ({ useSettingKeywords: () => {} }));
 vi.mock("../captain-projects/useCaptainProjectGuard", () => ({ useCaptainProjectGuard: () => {} }));
 vi.mock("../machine-picker/machine-data", () => ({
-  useCurrentPlaces: () => ({ projects: [], hosts: [] }),
+  usePlacesFailed: () => null,
+  useCurrentPlaces: () => ({}),
+  placesOnHand: () => ({ projects: [], hosts: [] }),
 }));
 
 function FakeOverlayComposer(props: NewThreadComposerProps) {

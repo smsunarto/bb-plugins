@@ -121,7 +121,7 @@ interface Arrival {
 export function useKeptPermissionMode(
   composer: PluginComposerApi,
   editable: boolean,
-  info: PermissionInfo | undefined,
+  info: PermissionInfo | null | undefined,
 ): void {
   const sdk = useSdk();
   const { key } = composer;

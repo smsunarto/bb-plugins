@@ -233,6 +233,38 @@ describe("ComposerPermissionControl's machine limit", () => {
     probe.renders = 0;
     probe.status = "";
   });
+
+  it("shimmers in a new thread until this machine answers, not another's mode", async () => {
+    server.held = [];
+    openThread(null);
+    const view = renderControl();
+    expect(view.container.querySelector(".animate-pulse")).not.toBeNull();
+    expect(screen.queryByRole("button", { name: /^Permission mode/ })).toBeNull();
+    await waitFor(() => expect(server.held).toHaveLength(1));
+    await releaseHeld();
+    expect(trigger().textContent).toContain("Approve for me");
+    // Another machine's answer is not this one's.
+    server.held = [];
+    reuseEnvironment("env-linux");
+    expect(view.container.querySelector(".animate-pulse")).not.toBeNull();
+    await waitFor(() => expect(server.held).toHaveLength(1));
+    await releaseHeld();
+    expect(trigger()).toBeTruthy();
+  });
+
+  it("hands a new thread's mode back to BB's own control once the read has failed", async () => {
+    server.failNext = 1;
+    openThread(null);
+    const view = renderControl();
+    await waitFor(() => expect(view.container.innerHTML).toBe(""));
+    // The next try keeps it there until it answers.
+    server.held = [];
+    await hostConnected("mac");
+    await waitFor(() => expect(server.held).toHaveLength(1));
+    expect(view.container.innerHTML).toBe("");
+    await releaseHeld();
+    expect(trigger()).toBeTruthy();
+  });
   afterEach(() => {
     cleanup();
     catalog.forgetCatalogs();
