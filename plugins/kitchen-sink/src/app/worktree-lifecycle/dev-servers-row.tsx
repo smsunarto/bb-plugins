@@ -161,18 +161,29 @@ export function DevServersCardRows({
           <CardRow
             key={server.port}
             leading={<StatusDot tone="success" size="sm" />}
-            label={<span className="truncate font-mono">{`localhost:${server.port}`}</span>}
+            // The command is part of the label because bb never shrinks `trailing`: a long one there
+            // pushed the port out. It carries bb's mark for trailing text, so it still hides under
+            // the Stop button on hover.
+            label={
+              <span className="flex items-center gap-2 font-mono">
+                <span className="shrink-0">{`localhost:${server.port}`}</span>
+                {stopping ? null : (
+                  <span
+                    data-thread-context-card-row-trailing=""
+                    className="ml-auto min-w-0 truncate text-[11px] text-muted-foreground"
+                  >
+                    {server.command}
+                  </span>
+                )}
+              </span>
+            }
             trailing={
               stopping ? (
                 <>
                   <span className="sr-only">Stopping</span>
                   <Spinner className="-mr-0.5 size-4" />
                 </>
-              ) : (
-                <span className="truncate font-mono text-[11px] text-muted-foreground">
-                  {server.command}
-                </span>
-              )
+              ) : undefined
             }
             title={`${server.url} (${server.command}, PID ${server.pid})`}
             // bb hides `action` until the row is hovered or focused, so a stopping row shows its
@@ -239,7 +250,11 @@ function DevServersInfoRowBody({
           </LoadingValue>
         ))}
         {servers.map((server) => (
-          <div key={server.port} className="flex min-w-0 items-center justify-between gap-2">
+          <div
+            key={server.port}
+            // A phone's Stop button is 44px wide around a 16px glyph, so it brings its own gap.
+            className="@container flex min-w-0 items-center justify-between gap-2 max-md:pointer-coarse:gap-0"
+          >
             <Button
               type="button"
               variant="plain"
@@ -248,12 +263,20 @@ function DevServersInfoRowBody({
               className="h-auto min-w-0 flex-1 justify-start gap-1.5 px-0 py-0 text-left text-[length:inherit] font-normal text-foreground max-md:pointer-coarse:min-h-11"
               onClick={() => openServerUrl(navigate, server.url)}
             >
-              <StatusDot tone="success" size="sm" />
+              {/* The command gives way first, then the host. The port never does, and in the narrowest
+                  rows it stands alone. */}
+              <StatusDot tone="success" size="sm" className="@max-[7.5rem]:hidden" />
               <span
-                className="truncate font-mono"
+                className="flex min-w-0 flex-1 items-baseline"
                 title={`${server.url} (${server.command}, PID ${server.pid})`}
-              >{`localhost:${server.port}`}</span>
-              <span className="truncate text-xs text-muted-foreground">{server.command}</span>
+              >
+                <span className="min-w-0 truncate font-mono @max-[7.5rem]:hidden">localhost</span>
+                <span className="shrink-0 font-mono">{`:${server.port}`}</span>
+                {/* An indent, unlike a gap, takes no room once the command has none. */}
+                <span className="min-w-0 flex-1 truncate indent-1.5 text-xs text-muted-foreground">
+                  {server.command}
+                </span>
+              </span>
             </Button>
             <StopServerButton
               port={server.port}

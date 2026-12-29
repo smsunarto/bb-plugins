@@ -170,7 +170,7 @@ test("DevServers rows show live ports in context card and mobile info row, open 
     },
   );
 
-  const portLabels = await slot.findAllByText("localhost:3000");
+  const portLabels = await slot.findAllByText(/:3000$/);
   expect(portLabels.length).toBeGreaterThanOrEqual(2);
 
   // Clicking the port opens its URL via bb navigation.
@@ -196,7 +196,7 @@ test("DevServers rows show live ports in context card and mobile info row, open 
   // Unmounting the card stops all probing.
   const callsBeforeUnmount = probeCalls;
   slot.rerender(createElement(Host, { visible: false }));
-  expect(slot.queryByText("localhost:3000")).toBeNull();
+  expect(slot.queryByText(/:3000$/)).toBeNull();
   expect(probeCalls).toBe(callsBeforeUnmount);
 
   slot.unmount();
@@ -349,7 +349,7 @@ test("a stopping server spins in the card and the Info tab until the list drops 
   const refreshed = await view.succeed(3000);
   expect([view.spinners("Card"), view.spinners("Info")]).toEqual([1, 1]);
   await refreshed();
-  await waitFor(() => expect(view.slot.queryAllByText("localhost:3000")).toHaveLength(0));
+  await waitFor(() => expect(view.slot.queryAllByText(/:3000$/)).toHaveLength(0));
   expect([view.spinners("Card"), view.spinners("Info")]).toEqual([0, 0]);
   expect(view.stopButton("Card", 8080)).toBeTruthy();
 
@@ -379,7 +379,7 @@ test("two servers stop on their own, and a failed stop offers Stop again", async
 
   const refreshed = await view.succeed(8080);
   await refreshed();
-  await waitFor(() => expect(view.slot.queryAllByText("localhost:8080")).toHaveLength(0));
+  await waitFor(() => expect(view.slot.queryAllByText(/:8080$/)).toHaveLength(0));
   expect([view.spinners("Card"), view.spinners("Info")]).toEqual([0, 0]);
 
   view.slot.unmount();
