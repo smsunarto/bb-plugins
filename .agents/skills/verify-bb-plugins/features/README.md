@@ -44,7 +44,7 @@ Appearance and navigation:
 - [bb Monokai](bb-monokai.md) (`monokai`) covers the palette, Dark rendering, and the UI font setting. Its probe is every run's visual baseline.
 - [GTD Sidebar](gtd-sidebar.md) (`gtd-sidebar`) covers the shelf inbox, project groups, snooze, settle, and thread titles.
 - [Vimium](vimium.md) (`vimium`) covers link hints, direct keys, and the cheatsheet.
-- [Usage Bar](usage-bar.md) (`usage-bar`) covers the macOS menu bar items for Codex and Claude usage.
+- [Usage Bar](usage-bar.md) (`usage-bar`) covers the macOS menu bar items for Codex and Claude usage, and the Codex reset chip in the sidebar footer.
 
 Threads and composer:
 

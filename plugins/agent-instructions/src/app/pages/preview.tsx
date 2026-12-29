@@ -1,7 +1,15 @@
 import { experimental_Icon as Icon, Markdown } from "@get-bb/plugin-sdk/app";
 import { useIsCompactViewport } from "@bb-plugins/ui/hooks/use-compact-viewport";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import {
+  Fragment,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
 import { cn } from "../../../lib/utils.ts";
 import type { DocumentMetadata } from "../../documents/model.ts";
 import type { Preview, PreviewItem, PreviewSection } from "../../preview/preview.ts";
@@ -295,45 +303,106 @@ interface View {
   models: readonly ModelEntry[];
 }
 
+/** The outline row a part belongs to. Text without a name of its own belongs to its section's row. */
 const anchor = (section: PreviewSection, item?: PreviewItem) =>
-  item === undefined ? section.id : `${section.id}\0${item.id}`;
+  item === undefined || item.name === null ? section.id : `${section.id}\0${item.id}`;
+
+/** Where a click puts the top of its part: `scroll-mt-4`, or `scroll-mt-2` for an item. */
+const TOP = 16;
+
+/**
+ * Keeps the text and the outline on the same part. That is the part a click brought to the top,
+ * until the reader scrolls, and then the first one still showing below `TOP`.
+ */
+function useOutline(preview: Preview) {
+  const outline = useRef<HTMLElement>(null);
+  const text = useRef<HTMLDivElement>(null);
+  const [active, setActive] = useState<string | null>(null);
+  /** The clicked part, with the scroll and the layout it was left at. */
+  const held = useRef<{ part: HTMLElement; scroll: number; layout: string } | null>(null);
+
+  const parts = () => [...text.current!.querySelectorAll<HTMLElement>("[data-part]")];
+  const layoutOf = (part: HTMLElement) =>
+    `${part.offsetTop} ${text.current!.clientWidth} ${text.current!.clientHeight}`;
+  const bring = (part: HTMLElement) => {
+    part.scrollIntoView({ block: "start" });
+    held.current = { part, scroll: text.current!.scrollTop, layout: layoutOf(part) };
+  };
+  const atTop = () => {
+    const line = text.current!.getBoundingClientRect().top + TOP;
+    const all = parts();
+    return all.find((part) => part.getBoundingClientRect().bottom > line) ?? all.at(-1);
+  };
+  const reveal = (key: string) => {
+    const list = outline.current!;
+    const row = [...list.querySelectorAll("button")].find(({ dataset }) => dataset["row"] === key);
+    // A narrow pane hides the outline.
+    if (row === undefined || list.clientHeight === 0) return;
+    const view = list.getBoundingClientRect();
+    const { top, bottom } = row.getBoundingClientRect();
+    if (top < view.top + TOP) list.scrollTop -= view.top + TOP - top;
+    else if (bottom > view.bottom - TOP) list.scrollTop += bottom - view.bottom + TOP;
+  };
+  /** Puts both sides back on the part after anything but a click moved them. */
+  const settle = () => {
+    if (held.current?.part.isConnected === true) bring(held.current.part);
+    else held.current = null;
+    const key = (held.current?.part ?? atTop())?.dataset["part"];
+    if (key === undefined) return;
+    setActive(key);
+    reveal(key);
+  };
+
+  const show = (key: string) => {
+    const part = parts().find(({ dataset }) => dataset["part"] === key);
+    if (part === undefined) return;
+    setActive(key);
+    // The row stays where it is, under the pointer.
+    bring(part);
+  };
+  const onScroll = () => {
+    const { part, scroll, layout } = held.current ?? {};
+    if (part !== undefined) {
+      // The click's own scroll.
+      if (Math.abs(text.current!.scrollTop - scroll!) <= 1) return;
+      // In a new layout the browser moved the text, otherwise the reader did.
+      if (layoutOf(part) === layout) held.current = null;
+    }
+    settle();
+  };
+
+  // Runs once at the start, then on new text, on text that arrives late and on a new size.
+  useEffect(() => {
+    const pane = text.current;
+    // Test DOMs have no ResizeObserver; every browser bb supports does.
+    if (pane === null || typeof ResizeObserver === "undefined") return;
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- new text has new parts; the rest reads only refs.
+    const observer = new ResizeObserver(() => settle());
+    observer.observe(pane);
+    observer.observe(pane.firstElementChild!);
+    return () => observer.disconnect();
+  }, [preview]);
+
+  return { outline, text, active, show, onScroll };
+}
+
+/** Room from the start of the last part with a row, so that a click can bring it to the top too. */
+const EndRoom = () => (
+  <div
+    aria-hidden
+    className="pointer-events-none absolute h-[calc(100%-0.5rem)] w-px @max-2xl:hidden"
+  />
+);
 
 /** A wide screen: the outline on the left, the text itself on the right. */
 function Document({ preview, targets, models, stale }: View & { stale: boolean }) {
-  const text = useRef<HTMLDivElement>(null);
-  const [active, setActive] = useState<string | null>(null);
-  // Follows the scroll: the outline marks the part nearest the top.
-  useEffect(() => {
-    const root = text.current;
-    if (root === null || typeof IntersectionObserver === "undefined") return;
-    const seen = new Set<string>();
-    const observer = new IntersectionObserver(
-      (entries) => {
-        for (const { isIntersecting, target } of entries) {
-          const key = (target as HTMLElement).dataset["part"]!;
-          if (isIntersecting) seen.add(key);
-          else seen.delete(key);
-        }
-        const first = [...root.querySelectorAll<HTMLElement>("[data-part]")].find((part) =>
-          seen.has(part.dataset["part"]!),
-        );
-        if (first !== undefined) setActive(first.dataset["part"]!);
-      },
-      { root, rootMargin: "0px 0px -70% 0px" },
-    );
-    for (const part of root.querySelectorAll("[data-part]")) observer.observe(part);
-    return () => observer.disconnect();
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- new text has new parts.
-  }, [preview]);
-  const show = (key: string) => {
-    setActive(key);
-    [...(text.current?.querySelectorAll<HTMLElement>("[data-part]") ?? [])]
-      .find((part) => part.dataset["part"] === key)
-      ?.scrollIntoView({ block: "start" });
-  };
+  const { outline, text, active, show, onScroll } = useOutline(preview);
+  const lastSection = preview.sections.at(-1);
+  const lastWithRow = lastSection?.items.findLast(({ name }) => name !== null) ?? lastSection;
   return (
     <div className="@container flex min-h-0 flex-1 border-t border-border">
       <nav
+        ref={outline}
         aria-label="Parts"
         className={cn(
           "w-[16.75rem] shrink-0 border-r border-border px-2.5 py-4 @max-2xl:hidden",
@@ -346,6 +415,7 @@ function Document({ preview, targets, models, stale }: View & { stale: boolean }
               strong
               label={section.title}
               end={section.raw === "" ? "" : count(section.raw.length)}
+              row={anchor(section)}
               current={active === anchor(section)}
               onClick={() => show(anchor(section))}
             />
@@ -355,6 +425,7 @@ function Document({ preview, targets, models, stale }: View & { stale: boolean }
                 <OutlineRow
                   key={item.id}
                   label={item.name!}
+                  row={anchor(section, item)}
                   current={active === anchor(section, item)}
                   onClick={() => show(anchor(section, item))}
                 />
@@ -381,9 +452,10 @@ function Document({ preview, targets, models, stale }: View & { stale: boolean }
       </nav>
       <div
         ref={text}
+        onScroll={onScroll}
         aria-busy={stale}
         className={cn(
-          "min-w-0 flex-1 px-10 pt-4 pb-[40vh] @max-2xl:px-5",
+          "relative min-w-0 flex-1 px-10 pt-4 pb-10 @max-2xl:px-5",
           SCROLL,
           stale && "opacity-60",
         )}
@@ -395,6 +467,7 @@ function Document({ preview, targets, models, stale }: View & { stale: boolean }
               aria-label={section.title}
               className={cn("pt-3 pb-6", index > 0 && "border-t border-border pt-5")}
             >
+              {section === lastWithRow && <EndRoom />}
               <h2
                 data-part={anchor(section)}
                 title={section.title}
@@ -403,18 +476,20 @@ function Document({ preview, targets, models, stale }: View & { stale: boolean }
                 {section.title}
               </h2>
               {section.items.map((item) => (
-                <Part
-                  key={item.id}
-                  part={anchor(section, item)}
-                  item={item}
-                  active={active === anchor(section, item)}
-                  chips={
-                    item.when !== null &&
-                    scoped(item.when) && (
-                      <ReadBy when={item.when} targets={targets} models={models} />
-                    )
-                  }
-                />
+                <Fragment key={item.id}>
+                  {item === lastWithRow && <EndRoom />}
+                  <Part
+                    part={anchor(section, item)}
+                    item={item}
+                    active={active === anchor(section, item)}
+                    chips={
+                      item.when !== null &&
+                      scoped(item.when) && (
+                        <ReadBy when={item.when} targets={targets} models={models} />
+                      )
+                    }
+                  />
+                </Fragment>
               ))}
               {section.note !== null && (
                 <p className="pt-3 text-muted-foreground">{section.note}</p>
@@ -433,18 +508,21 @@ function OutlineRow({
   label,
   end,
   strong = false,
+  row,
   current,
   onClick,
 }: {
   label: string;
   end?: string;
   strong?: boolean;
+  row: string;
   current: boolean;
   onClick: () => void;
 }) {
   return (
     <button
       type="button"
+      data-row={row}
       onClick={onClick}
       aria-current={current ? "location" : undefined}
       className={cn(

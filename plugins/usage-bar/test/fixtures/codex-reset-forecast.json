@@ -1,0 +1,152 @@
+{
+  "mode": "announced",
+  "updated_at": "2026-12-29T10:30:49.073Z",
+  "probabilities": {
+    "raw_24h": 0.10865805116633742,
+    "raw_48h": 0.20550953024940843,
+    "rounded_24h": 11,
+    "rounded_48h": 21,
+    "model_24h": 11,
+    "model_48h": 21,
+    "baseline_cap_24h": 46,
+    "baseline_cap_48h": 71,
+    "tease_tier": null,
+    "tease_floor_24h": null,
+    "tease_floor_48h": null,
+    "commitment": 0.93,
+    "commitment_floor_percent": 93,
+    "signal_percent": 93,
+    "range_24h": {
+      "lower": 0.057,
+      "upper": 0.197
+    },
+    "range_48h": {
+      "lower": 0.13,
+      "upper": 0.309
+    }
+  },
+  "last_reset_at": "2026-12-28T23:32:02.000Z",
+  "official_signal": {
+    "tweet_id": "2137714741552595054",
+    "summary": "We will reset again tomorrow",
+    "at": "2026-12-29T00:58:05.000Z",
+    "url": "https://x.com/thsottiaux/status/2137714741552595054",
+    "kind": "signal",
+    "score": {
+      "band": "dated_commitment",
+      "base": 93,
+      "modifiers": [],
+      "value": 93
+    },
+    "signal_type": "dated_commitment",
+    "signal_tier": "likely",
+    "alert_event_id": "signal:2137714741552595054:likely",
+    "delivery_destination": "alerts",
+    "window": {
+      "label": "end of Tuesday",
+      "start_at": "2026-12-29T00:58:05.000Z",
+      "end_at": "2026-12-30T07:59:59.999Z",
+      "time_zone": "America/Los_Angeles",
+      "target_kind": "deadline",
+      "target_at": "2026-12-30T07:59:59.999Z"
+    }
+  },
+  "evidence": [
+    {
+      "code": "official_window",
+      "params": {
+        "window_label": "end of Tuesday"
+      },
+      "label": "Official window",
+      "detail": "end of Tuesday from Tibo's post",
+      "href": "https://x.com/thsottiaux/status/2137714741552595054"
+    },
+    {
+      "code": "recent_cadence",
+      "params": {
+        "recent_median_days": 1.1,
+        "recent_sample": 5,
+        "weighted_mean_days": 7.5
+      },
+      "label": "Recent cadence",
+      "detail": "a reset every ~1.1d across the last 5 (weighted mean 7.5d)",
+      "href": "/timeline"
+    },
+    {
+      "code": "last_reset",
+      "params": {
+        "date": "2026-12-28",
+        "age_days": 0.5
+      },
+      "label": "Last reset",
+      "detail": "2026-12-28 (0.5d ago)",
+      "href": "https://x.com/thsottiaux/status/2137685978311720999"
+    },
+    {
+      "code": "common_window",
+      "params": {
+        "window_label": "10 PM - 1 AM",
+        "timezone": "UTC"
+      },
+      "label": "Most common window",
+      "detail": "10 PM - 1 AM in UTC",
+      "href": "/timeline"
+    }
+  ],
+  "reset_outlook": {
+    "version": "reset-opportunity-v1",
+    "updated_at": "2026-12-29T10:30:49.073Z",
+    "probabilities": {
+      "raw_24h": 0.4275877349902675,
+      "raw_48h": 0.6723441988664278,
+      "model_24h": 43,
+      "model_48h": 67,
+      "rounded_24h": 43,
+      "rounded_48h": 67,
+      "baseline_cap_24h": 46,
+      "baseline_cap_48h": 71,
+      "commitment_floor_percent": 93,
+      "tease_tier": null,
+      "range_24h": {
+        "lower": 0.182,
+        "upper": 0.714
+      },
+      "range_48h": {
+        "lower": 0.366,
+        "upper": 0.879
+      }
+    },
+    "display_signal": {
+      "tweet_id": "2137714741552595054",
+      "summary": "We will reset again tomorrow",
+      "at": "2026-12-29T00:58:05.000Z",
+      "url": "https://x.com/thsottiaux/status/2137714741552595054",
+      "kind": "signal",
+      "score": {
+        "value": 93,
+        "band": "dated_commitment"
+      },
+      "signal_type": "dated_commitment",
+      "signal_tier": "likely",
+      "alert_event_id": "signal:2137714741552595054:likely",
+      "delivery_destination": "alerts",
+      "window": {
+        "label": "end of Tuesday",
+        "start_at": "2026-12-29T00:58:05.000Z",
+        "end_at": "2026-12-30T07:59:59.999Z",
+        "time_zone": "America/Los_Angeles",
+        "target_kind": "deadline",
+        "target_at": "2026-12-30T07:59:59.999Z"
+      },
+      "reset_type": "global"
+    },
+    "last_opportunity": {
+      "id": "round:2137685978311720999",
+      "at": "2026-12-28T23:32:02.000Z",
+      "known_at": "2026-12-28T23:32:02.000Z",
+      "types": ["global"],
+      "member_ids": ["2137685978311720999"],
+      "evidence": "accepted_global"
+    }
+  }
+}
