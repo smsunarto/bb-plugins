@@ -96,7 +96,7 @@ export function NewCaptainForm({
   const reposErrorId = useId();
   const [name, setName] = useState("");
   /** Ends the Retry that is out. */
-  const [endRetry, setEndRetry] = useState<() => void>();
+  const [endRetry, setEndRetry] = useState(() => () => {});
   const read = useTimedRead({
     name: "projects",
     state: reposStatus === "error" ? "failed" : reposStatus,
@@ -175,14 +175,7 @@ export function NewCaptainForm({
         <FieldLegend id={reposId} variant="label" className="mb-1.5">
           Repos
         </FieldLegend>
-        {endRetry === undefined ? null : (
-          <ProjectsReader
-            onEnd={() => {
-              endRetry();
-              setEndRetry(undefined);
-            }}
-          />
-        )}
+        {read.retrying ? <ProjectsReader onEnd={endRetry} /> : null}
         {read.state === "loading" || read.retrying ? (
           <div className="flex flex-col rounded-md border">
             <MenuShimmer inset="h-9 border-t px-3 first:border-t-0" />
@@ -240,7 +233,7 @@ export function NewCaptainForm({
   );
 }
 
-/** bb reads its thread list again when a new reader mounts on the failed read. */
+/** bb reads its thread list again when a reader mounts on the failed read, so each Retry mounts one. */
 function ProjectsReader({ onEnd }: { onEnd: () => void }) {
   const { status } = useSidebarThreads({ experimental_lifecycles: SIDEBAR_LIFECYCLES });
   useEffect(() => {

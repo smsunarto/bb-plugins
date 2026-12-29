@@ -532,6 +532,69 @@ describe("a read that never answers", () => {
     assert.equal(shimmers(slot.container), 0);
   });
 
+  describe("gets one deadline for each Retry", () => {
+    const { runtime } = sdkRuntime();
+    const original = runtime.useSettings;
+    beforeEach(() => jest.useFakeTimers());
+    afterEach(() => {
+      runtime.useSettings = original;
+    });
+    // bb's own read stays out, so the read is still loading when its Retry ends.
+    const reads: [string, (retry: () => Promise<never>) => MountOptions][] = [
+      [
+        "settings",
+        (getSettings) => {
+          runtime.useSettings = () => ({ values: undefined, isLoading: true });
+          return { sdk: { plugins: { getSettings } } };
+        },
+      ],
+      ["settled threads", (fetchArchive) => ({ archived: "loading", fetchArchive })],
+    ];
+    const pressed = async (name: string, options: MountOptions) => {
+      const slot = mount(options);
+      await advance(READ_DEADLINE_MS + 100);
+      assert.ok(slot.getByText(`Couldn’t load ${name}.`));
+      // React draws the press a moment after it, as in a browser.
+      act(() => {
+        slot.getByRole("button", { name: "Retry" }).click();
+        jest.advanceTimersByTime(1);
+      });
+      return slot;
+    };
+
+    it.each(reads)("says at once that %s failed again", async (name, options) => {
+      const slot = await pressed(name, options(fails));
+      await advance(0);
+      assert.ok(slot.getByText(`Couldn’t load ${name}.`));
+      assert.equal(shimmers(slot.container), 0);
+      // And no timer went on to change that.
+      await advance(READ_DEADLINE_MS * 2);
+      assert.ok(slot.getByText(`Couldn’t load ${name}.`));
+    });
+
+    it.each(reads)("gives up on %s after 5 seconds, not 10", async (name, options) => {
+      const slot = await pressed(name, options(held));
+      await advance(READ_DEADLINE_MS - 100);
+      assert.equal(shimmers(slot.container), 1);
+      for (let ms = 0; ms < 200; ms++) await act(async () => jest.advanceTimersByTime(1));
+      assert.ok(slot.getByText(`Couldn’t load ${name}.`));
+      assert.equal(shimmers(slot.container), 0);
+    });
+
+    it("keeps that deadline when the attempt succeeds and its state never follows", async () => {
+      const page = deferred<void>();
+      const slot = await pressed("settled threads", {
+        archived: "loading",
+        fetchArchive: () => page.promise,
+      });
+      await advance(READ_DEADLINE_MS - 1_000);
+      await act(async () => page.resolve());
+      assert.equal(shimmers(slot.container), 1);
+      await advance(1_100);
+      assert.ok(slot.getByText("Couldn’t load settled threads."));
+    });
+  });
+
   it("ends a menu's Retry too", async () => {
     let read: () => Promise<never> = fails;
     const slot = mount({ rpc: { listAutoSettle: () => read() } });
@@ -1036,6 +1099,44 @@ describe("New Captain's projects", () => {
       answer = "ready";
       update("ready", [{ id: "one", name: "One" }]);
       await waitFor(() => assert.ok(screen.getByRole("checkbox", { name: "One" })));
+    } finally {
+      runtime.experimental_useSidebarThreads = original;
+    }
+  });
+
+  it("read again on the next Retry after one timed out, whatever the first still answers", async () => {
+    const { runtime, react } = sdkRuntime();
+    const original = runtime.experimental_useSidebarThreads;
+    /** Each reader that mounted, with its own answer. */
+    const readers: { mounted: boolean; answer(status: string): void }[] = [];
+    runtime.experimental_useSidebarThreads = () => {
+      const [status, answer] = react.useState("loading");
+      react.useEffect(() => {
+        const reader = { mounted: true, answer };
+        readers.push(reader);
+        return () => void (reader.mounted = false);
+      }, []);
+      return { status };
+    };
+    jest.useFakeTimers();
+    try {
+      await render("error");
+      const retry = () => fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+      const mounted = () => readers.map((reader) => reader.mounted);
+      retry();
+      await advance(READ_DEADLINE_MS + 100);
+      assert.ok(screen.getByText("Couldn’t load projects."));
+      assert.deepEqual(mounted(), [false]);
+      retry();
+      await advance(100);
+      assert.deepEqual(mounted(), [false, true]);
+      await act(async () => readers[0]!.answer("error"));
+      await advance(100);
+      assert.equal(shimmers(screen.getByRole("dialog")), 2);
+      await act(async () => readers[1]!.answer("error"));
+      await advance(0);
+      assert.ok(screen.getByText("Couldn’t load projects."));
+      assert.deepEqual(mounted(), [false, false]);
     } finally {
       runtime.experimental_useSidebarThreads = original;
     }

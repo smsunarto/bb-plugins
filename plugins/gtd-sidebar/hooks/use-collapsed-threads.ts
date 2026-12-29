@@ -63,7 +63,7 @@ export function useCollapsedThreads(
     const held = new Map(
       [...intents].filter(
         ([id, intent]) =>
-          intent.pending || (!landed && data?.threadIds.includes(id) !== !intent.collapsed),
+          intent.pending || (!landed && live?.threadIds.includes(id) !== !intent.collapsed),
       ),
     );
     if (held.size !== intents.size) setIntents(held);

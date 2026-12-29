@@ -58,11 +58,9 @@ export function useSidebarSettings() {
     retry: () => {
       const { attempt } = retried.getState();
       if (attempt) return attempt;
-      const started = untilDeadline(sdk.plugins.getSettings({ pluginId: "gtd-sidebar" })).then(
-        (answer) =>
-          retried.setState({ attempt: undefined, values: answer.values as SettingValues }),
-        () => retried.setState({ attempt: undefined }),
-      );
+      const started = untilDeadline(sdk.plugins.getSettings({ pluginId: "gtd-sidebar" }))
+        .then((answer) => retried.setState({ values: answer.values as SettingValues }))
+        .finally(() => retried.setState({ attempt: undefined }));
       retried.setState({ attempt: started });
       return started;
     },

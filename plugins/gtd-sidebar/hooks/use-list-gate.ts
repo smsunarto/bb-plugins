@@ -27,13 +27,21 @@ export interface ListRead {
 export const readState = (data: unknown, error: unknown): ListRead["state"] =>
   data !== undefined ? "ready" : error ? "failed" : "loading";
 
-/** A Retry whose attempt has ended, before the read's state follows. */
-const SETTLED = {};
+/** A Retry: one `press` object each, `done` once its attempt succeeded. */
+interface Run {
+  press?: object;
+  done?: boolean;
+}
+const IDLE: Run = {};
+/** Out of time, or its Retry failed; it counts while the read has no state of its own. */
+const LATE: Run = {};
 
 /**
  * A read with a deadline. Unanswered past it, the read has failed until it
- * answers or Retry starts it over, and a Retry ends there too. Only time
- * connected to bb counts. `untimed` is for a read that ends its own tries.
+ * answers or Retry starts it over. A press has one deadline: its attempt and
+ * the state that follows a success share it, and an attempt that rejects has
+ * failed at once. Only time connected to bb counts. `untimed` is for a read
+ * that ends its own tries.
  */
 export function useTimedRead({
   name,
@@ -44,34 +52,29 @@ export function useTimedRead({
   untimed = false,
 }: Omit<ListRead, "retrying" | "retry"> & { untimed?: boolean; retry(): unknown }): ListRead {
   const connected = useRealtimeConnectionState() === "connected";
-  const [late, setLate] = useState(false);
-  /** The Retry that is running, one object per press. */
-  const [run, setRun] = useState<object | null>(null);
+  const [run, setRun] = useState(IDLE);
+  const { press, done } = run;
   const loading = state === "loading";
-  if (late && !loading) setLate(false);
-  if (run === SETTLED && !loading) setRun(null);
-  const waiting = connected && !untimed && (loading || run !== null);
+  const late = run === LATE;
+  if (!loading && (late || done)) setRun(IDLE);
+  const retrying = press !== undefined;
+  const waiting = connected && !untimed && !late && (loading || retrying);
   useEffect(() => {
     if (!waiting) return;
-    const timer = setTimeout(() => {
-      setLate(true);
-      setRun(null);
-    }, READ_DEADLINE_MS);
+    const timer = setTimeout(() => setRun(LATE), READ_DEADLINE_MS);
     return () => clearTimeout(timer);
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- each Retry gets a full deadline
-  }, [waiting, run]);
-  const press = useCommittedEvent(() => {
-    const pressed = {};
-    setRun(pressed);
-    setLate(false);
-    const ended = () => setRun((current) => (current === pressed ? SETTLED : current));
-    void Promise.resolve(retry()).then(ended, ended);
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- each press gets a full deadline
+  }, [waiting, press]);
+  const start = useCommittedEvent(() => {
+    const press = {};
+    setRun({ press });
+    const end = (next: Run) => () => setRun((now) => (now.press === press ? next : now));
+    void Promise.resolve(retry()).then(end({ press, done: true }), end(LATE));
   });
-  const retrying = run !== null;
   const shown = late && loading ? "failed" : state;
   return useMemo(
-    () => ({ name, state: shown, saved, decorates, retrying, retry: press }),
-    [name, shown, saved, decorates, retrying, press],
+    () => ({ name, state: shown, saved, decorates, retrying, retry: start }),
+    [name, shown, saved, decorates, retrying, start],
   );
 }
 
