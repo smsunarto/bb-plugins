@@ -114,6 +114,9 @@
   threads in Next Action and Waiting, one step further in than before. So do
   the Shelved group, loading rows, and rows of those two sections that sit
   outside a project.
+- A thread with threads under it, a Captain included, now has its arrow right
+  before its title, or before the machine's globe where there is one. An empty
+  space the size of a globe used to sit between them.
 - Threads started from T3 Composer's New thread popup are now named by their
   agent too, as those from bb's New thread page are. Threads that plugins start
   for themselves still keep their titles.

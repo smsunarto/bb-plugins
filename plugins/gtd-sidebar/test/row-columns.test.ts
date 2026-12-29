@@ -1,5 +1,5 @@
 // Where the rows of the list start, measured in a browser: jsdom draws the real
-// list, and Chromium lays that markup out under app.css and Tailwind (BBP-240).
+// list, and Chromium lays that markup out under app.css and Tailwind (BBP-240, BBP-255).
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -25,12 +25,13 @@ const app = await loadPluginApp(() => import("../app.tsx"));
 const inbox = app.threadLists[0]!;
 
 // Captain's contract takes only bb's ids.
+const on = (id: string) => ({ id, name: id, experimental_icon: "machine:unknown" });
 const thread = (id: string, more: Partial<PluginSidebarThread> = {}) =>
   makeSidebarThread(`thr_${id}`, {
+    host: on("local"),
     ...more,
     parentThreadId: more.parentThreadId ? `thr_${more.parentThreadId}` : null,
   });
-const on = (id: string) => ({ id, name: id, experimental_icon: "machine:unknown" });
 const captain = (id: string, more: Partial<PluginSidebarThread> = {}) =>
   thread(id, { projectId: "captains", originPluginId: "captain", host: on("other"), ...more });
 const child = (id: string, parentThreadId: string, more: Partial<PluginSidebarThread> = {}) =>
@@ -44,6 +45,7 @@ const THREADS = [
   child("crew", "captain-parent"),
   child("crew-far", "captain-parent", { host: on("other") }),
   child("crew-of-crew", "crew"),
+  child("crew-of-far-crew", "crew-far"),
   captain("captain-asks", { hasPendingInteraction: true }),
   captain("shelved"),
   captain("shelved-parent"),
@@ -54,6 +56,7 @@ const THREADS = [
   child("next-child", "next-parent"),
   child("next-child-far", "next-parent", { host: on("other") }),
   child("next-grandchild", "next-child"),
+  child("next-far-grandchild", "next-child-far"),
   thread("next-far-parent", { projectId: "two", host: on("other") }),
   child("next-far-child", "next-far-parent"),
   thread("next-loose", { projectId: "captains" }),
@@ -73,6 +76,13 @@ const THREADS = [
   thread("pinned-loose", { projectId: "captains", isPinned: true }),
   thread("pinned-loose-parent", { projectId: "captains", isPinned: true, host: on("other") }),
   child("pinned-loose-child", "pinned-loose-parent"),
+  child("pinned-loose-grandchild", "pinned-loose-child"),
+  child("pinned-loose-child-far", "pinned-loose-parent", { host: on("other") }),
+  child("pinned-loose-far-grandchild", "pinned-loose-child-far"),
+  thread("pinned-loose-local-parent", { projectId: "captains", isPinned: true }),
+  child("pinned-loose-local-child", "pinned-loose-local-parent"),
+  thread("pinned-parent", { projectId: "two", isPinned: true }),
+  child("pinned-child", "pinned-parent"),
   ...["snoozed", "slopcop", "automation"].flatMap((shelf) => [
     thread(shelf, shelf === "slopcop" ? { originPluginId: "slopcop" } : {}),
     thread(`${shelf}-loose`, {
@@ -105,8 +115,10 @@ interface Options {
   grouped: boolean;
   phone: boolean;
   status?: "loading" | "ready";
-  /** False holds the answers that say which machine is the main one. */
-  machineKnown?: boolean;
+  /** Whether the answers that say which machine is the main one come, fail or hang. */
+  machine?: "known" | "fails" | "held";
+  /** A touch screen, also at desktop width. */
+  touch?: boolean;
   /** False holds the answers that say which Captains are shelved. */
   captainsPlaced?: boolean;
   /** False holds the answer that says whose a settled child is. */
@@ -119,7 +131,7 @@ function mount({
   grouped,
   phone,
   status = "ready",
-  machineKnown = true,
+  machine = "known",
   captainsPlaced = true,
   settledKnown = true,
 }: Options) {
@@ -177,7 +189,12 @@ function mount({
         },
         hosts: { list: async () => [] },
         plugins: { list: async () => ({ plugins: CAPTAIN_RUNNING_PLUGINS }) },
-        system: { config: () => (machineKnown ? { primaryHostId: "local" } : held()) },
+        system: {
+          config: () => {
+            if (machine === "fails") throw new Error("The read failed.");
+            return machine === "known" ? { primaryHostId: "local" } : held();
+          },
+        },
       },
     } as never,
   );
@@ -226,6 +243,14 @@ function styles(html: string): string {
 /** Left edges in px from the list's own edge; null for what a row does not draw. */
 interface Edges {
   chevron: number | null;
+  /** From the chevron's right edge to what follows it: the globe, or the title. */
+  gap: number | null;
+  /** From the chevron's middle to the guide line its children draw, on a pointer's list. */
+  guide: number | null;
+  /** From the button's edges to the chevron's, which the focus ring shows. */
+  ring: { left: number; right: number } | null;
+  /** Where a tap reaches the chevron's button, after all clipping. */
+  target: { left: number; right: number; height: number } | null;
   globe: number | null;
   title: number | null;
 }
@@ -233,6 +258,8 @@ interface Measured {
   rows: Record<string, Edges>;
   /** The loading rows' bars, by section; "" for the list's own first load. */
   loading: Record<string, number[]>;
+  /** The bar of each row that waits on its own, by thread. */
+  waiting: Record<string, number>;
   folder: number | null;
   shelvedDivider: number | null;
 }
@@ -246,14 +273,15 @@ afterAll(() => browser?.close());
 async function measure(options: Options): Promise<Measured> {
   const html = await drawn(options);
   const context = await browser.newContext({
-    viewport: options.phone ? { width: 390, height: 2400 } : { width: 1440, height: 2400 },
-    ...(options.phone ? { hasTouch: true, isMobile: true } : {}),
+    viewport: options.phone ? { width: 390, height: 4000 } : { width: 1440, height: 4000 },
+    hasTouch: options.phone || options.touch === true,
+    isMobile: options.phone,
   });
   try {
     const page = await context.newPage();
     await page.setContent(
       `<meta name="viewport" content="width=device-width"><style>${styles(html)}</style>
-       <div style="width:320px;height:2400px;display:flex">${html}</div>`,
+       <div style="width:320px;height:4000px;display:flex">${html}</div>`,
     );
     return await page.evaluate(() => {
       const edge = document
@@ -263,20 +291,56 @@ async function measure(options: Options): Promise<Measured> {
         element ? element.getBoundingClientRect().left - edge : null;
       const rows: Record<string, Edges> = {};
       for (const row of document.querySelectorAll("[data-gtd-row]")) {
+        const button = row.querySelector("button.gtd-disclosure");
+        const chevron = button?.querySelector("svg")?.getBoundingClientRect();
+        const box = button?.getBoundingClientRect();
+        const hits = (x: number, y: number) =>
+          document.elementFromPoint(x, y)?.closest("button") === button;
+        const reach = (from: number, count: number, hit: (at: number) => boolean) =>
+          Array.from({ length: count }, (_, step) => Math.round(from) + step).filter(hit);
+        const tapped = box && {
+          x: reach(edge - 20, 160, (x) => hits(x, box.top + box.height / 2)),
+          y: reach(box.top - 10, box.height + 20, (y) => hits(box.left + box.width / 2, y)),
+        };
+        const globe = left(row.querySelector(".gtd-host-lead svg"));
+        const title = left(row.querySelector(".gtd-fading-text"));
+        const guide = left(
+          document
+            .getElementById(button?.getAttribute("aria-controls") ?? "")
+            ?.querySelector(".gtd-tree-line:last-child"),
+        );
         rows[row.getAttribute("data-gtd-row")!.replace("thr_", "")] = {
-          chevron: left(row.querySelector("button.gtd-disclosure svg")),
-          globe: left(row.querySelector(".gtd-host-lead svg")),
-          title: left(row.querySelector(".gtd-fading-text")),
+          chevron: chevron ? chevron.left - edge : null,
+          gap: chevron ? (globe ?? title)! - (chevron.right - edge) : null,
+          guide:
+            chevron && guide !== null ? guide - (chevron.left + chevron.width / 2 - edge) : null,
+          ring:
+            box && chevron
+              ? { left: chevron.left - box.left, right: box.right - chevron.right }
+              : null,
+          target: tapped
+            ? {
+                left: tapped.x[0]! - edge,
+                right: tapped.x.at(-1)! + 1 - edge,
+                height: tapped.y.length,
+              }
+            : null,
+          globe,
+          title,
         };
       }
       const loading: Record<string, number[]> = {};
+      const waiting: Record<string, number> = {};
       for (const bar of document.querySelectorAll(".gtd-shimmer-row > *")) {
         const section = bar.closest("section")?.getAttribute("aria-label") ?? "";
         (loading[section] ??= []).push(left(bar)!);
+        const row = bar.closest("[data-gtd-row]")?.getAttribute("data-gtd-row");
+        if (row) waiting[row.replace("thr_", "")] = left(bar)!;
       }
       return {
         rows,
         loading,
+        waiting,
         folder: left(document.querySelector(".gtd-project-group-name")),
         shelvedDivider: left(
           document.querySelector("[data-gtd-shelved-group] .gtd-project-group-toggle > span"),
@@ -353,10 +417,6 @@ describe.each(LAYOUTS)(
         Object.fromEntries(roots.map((id) => [id, at(id, "title")])),
         Object.fromEntries(roots.map((id) => [id, title])),
       );
-      for (const id of roots) {
-        const isParent = id.endsWith("parent");
-        assert.equal(at(id, "chevron"), isParent ? chevron : null, `${id}'s chevron`);
-      }
       // A globe on each root of another machine, and on no other; a Captain never has one.
       const far = new Set([
         "next-far",
@@ -370,6 +430,13 @@ describe.each(LAYOUTS)(
         Object.fromEntries(roots.map((id) => [id, far.has(id) ? globe : null])),
       );
       assert.equal(at("crew-far", "globe"), globe + STEP);
+      // The chevron sits before the title, or before the globe where there is one.
+      const beside = title - (phone ? 28 : 22);
+      for (const id of roots) {
+        const left = !id.endsWith("parent") ? null : far.has(id) ? chevron : beside;
+        assert.equal(at(id, "chevron"), left, `${id}'s chevron`);
+      }
+      assert.deepEqual(rows["captain-parent"], rows["next-parent"]);
 
       // Crew steps in as any other thread's children do, at every level.
       for (const [crew, other] of [
@@ -382,7 +449,7 @@ describe.each(LAYOUTS)(
       assert.equal(at("crew", "title"), title + STEP);
 
       // A Captain in the user's own group starts where the group's threads do.
-      assert.deepEqual(rows["group-captain-parent"], { chevron, globe: null, title });
+      assert.deepEqual(rows["group-captain-parent"], rows["captain-parent"]);
       assert.deepEqual(rows["group-captain-parent"], rows["group-parent"]);
       assert.deepEqual(rows["group-crew"], rows["group-child"]);
 
@@ -390,7 +457,7 @@ describe.each(LAYOUTS)(
       assert.equal(shelvedDivider, title);
       assert.deepEqual(rows["shelved"], { ...rows["captain"], title: title + STEP });
       assert.equal(at("shelved-parent", "title"), title + STEP);
-      assert.equal(at("shelved-parent", "chevron"), chevron + STEP);
+      assert.equal(at("shelved-parent", "chevron"), beside + STEP);
       assert.equal(at("shelved-crew", "title"), title + 2 * STEP);
 
       // The other shelves stay where they were.
@@ -404,6 +471,26 @@ describe.each(LAYOUTS)(
       assert.equal(at("pinned-loose-parent", "title"), grouped ? folders + 10 : folders);
     }, 30_000);
 
+    it("leaves no empty slot after any chevron, on every shelf and at every depth", async () => {
+      const { rows } = await measure({ phone, grouped });
+      const parents = Object.entries(rows).filter(([, { chevron }]) => chevron !== null);
+      assert.deepEqual(
+        parents.map(([id]) => `thr_${id}`).sort(),
+        [...new Set(PARENTS)].filter((id) => id !== "thr_gone").sort(),
+      );
+      for (const [id, row] of parents) {
+        // Narrower than the 16px slot a globe takes.
+        assert.ok(row.gap! >= 0 && row.gap! <= 12, `${id}: ${row.gap}px after the chevron`);
+        assert.deepEqual(row.ring, { left: 6, right: 6 }, `${id}'s chevron in its button`);
+        // The button starts in the row, so nothing clips its ring.
+        assert.ok(row.chevron! - 6 >= 0, `${id}'s button`);
+        // Without a globe, the children's guide line starts under the chevron. A loose
+        // family with a machine keeps the folders' guides, 10px left of its titles.
+        if (phone || row.globe !== null) continue;
+        assert.equal(row.guide, grouped && id === "pinned-loose-child" ? -10 : 0, `${id}'s guide`);
+      }
+    }, 30_000);
+
     it("draws loading rows where the loaded ones land", async () => {
       const first = await measure({ phone, grouped, status: "loading" });
       assert.deepEqual([...new Set(first.loading[""])], [title]);
@@ -412,17 +499,55 @@ describe.each(LAYOUTS)(
       const { rows, loading } = await measure({
         phone,
         grouped,
-        machineKnown: false,
         captainsPlaced: false,
         settledKnown: false,
       });
       assert.deepEqual([...new Set(loading["Captains"])], [title]);
-      // The main machine is unknown: only a loose family on another shelf waits.
-      assert.equal(loading["Next Action"], undefined);
-      assert.equal(rows["next-loose-parent"]!.title, title);
       assert.deepEqual(loading["Settled"], [folders]);
       assert.equal(rows["settled"]!.title, folders);
-      assert.deepEqual(loading["Pinned"], grouped ? [folders, folders] : undefined);
+    }, 30_000);
+
+    it("gives a finger 44px on each chevron and leaves the title to the row", async () => {
+      const { rows } = await measure({ phone, grouped, touch: true });
+      for (const [id, { target, title: start }] of Object.entries(rows)) {
+        if (target === null) continue;
+        // The list clips at the row's edge, and 44px from there would cover 12px of a
+        // title in the folders' column. A globe moves the title out of the way.
+        const beside = !phone && grouped && id === "pinned-loose-local-parent";
+        assert.equal(target.right - target.left, beside ? 36 : 44, `${id}'s touch width`);
+        assert.ok(target.height >= 44, `${id}'s touch height`);
+        assert.ok(target.right - start! <= 4, `${id}: ${target.right - start!}px of the title`);
+        assert.ok(target.left >= 0, `${id} starts at ${target.left}`);
+      }
+    }, 30_000);
+
+    it("draws parents at once, without a globe, while the main machine is unknown", async () => {
+      const loaded = await measure({ phone, grouped });
+      const beside = phone ? 28 : 22;
+      // Beside the folders, a loose family with children is `shelf` or `shared`.
+      const loose = (id: string) => grouped && id.startsWith("pinned-loose-");
+      for (const machine of ["held", "fails"] as const) {
+        cleanup();
+        localStorage.clear();
+        const { rows, waiting } = await measure({ phone, grouped, machine });
+        // Its titles hang on the machine, so it waits, until the read has failed.
+        assert.deepEqual(
+          Object.keys(waiting).sort(),
+          machine === "held" ? Object.keys(rows).filter(loose).sort() : [],
+        );
+        for (const [id, known] of Object.entries(loaded.rows)) {
+          if (id in waiting) continue;
+          const row = rows[id]!;
+          // It keeps the folders' column until a globe needs the 10px.
+          const moves = loose(id) && !id.includes("local") ? 10 : 0;
+          assert.equal(row.title, known.title! - moves, `${id}'s title, ${machine}`);
+          assert.equal(row.globe, null, `${id}'s globe, ${machine}`);
+          assert.equal(row.chevron === null, known.chevron === null, id);
+          if (row.chevron === null) continue;
+          assert.equal(row.chevron, row.title! - beside, `${id}'s chevron, ${machine}`);
+          if (!phone) assert.equal(row.guide, 0, `${id}'s guide, ${machine}`);
+        }
+      }
     }, 30_000);
   },
 );

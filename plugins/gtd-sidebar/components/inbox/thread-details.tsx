@@ -57,15 +57,9 @@ export function FadingText({ text, className }: { text: string; className?: stri
   );
 }
 
-export function HostLead({
-  host,
-  isCaptain,
-}: {
-  host: PluginSidebarThread["host"];
-  isCaptain: boolean;
-}) {
+export function HostLead({ host }: { host: PluginSidebarThread["host"] }) {
   const remote = useRemoteMachine(host);
-  if (isCaptain || !remote || !host) return null;
+  if (!remote || !host) return null;
   return (
     <span className="gtd-host-lead" aria-label={`On ${host.name}`}>
       <MachineGlobe machine={host} />
