@@ -589,6 +589,7 @@ test("forge publisher shares freshness across readers (BBP-116)", async () => {
     forgeChanged: () => {},
     hostProblemChanged: () => {},
     forgeRead: () => {},
+    readEnded: () => {},
     now: () => clock,
   });
   expect(begin.due(KEY, "host-a")).toBe(true);

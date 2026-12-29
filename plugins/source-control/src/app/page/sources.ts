@@ -19,6 +19,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import { useShownFailure } from "./hooks.ts";
 import { describeProblem, type Problem } from "../../core/change.ts";
 import type { ChangeKey } from "../../core/ids.ts";
 import {
@@ -154,8 +155,8 @@ function statusOf(read: { at: number } | null | undefined, troubled: boolean): S
 }
 // A rejected RPC ends the pending state. It says nothing
 // about the availability of the checkout itself, so retry the read directly.
-function readFailure(error: { message: string } | null | undefined): Problem | null {
-  return error ? { kind: "failed", site: "bb", detail: error.message } : null;
+function readFailure(detail: string | null): Problem | null {
+  return detail === null ? null : { kind: "failed", site: "bb", detail };
 }
 class ArrayInterner<T> {
   private kept: readonly T[] = [];
@@ -329,10 +330,13 @@ export function useChangeSources(): ChangeSources {
     keys: hostIds,
     enabled: hostIds.length > 0,
   });
+  // Kept through a Retry, which marks the source it reads.
+  const inboxError = useShownFailure(inbox, logins.join("\n") || null, !inbox.isFetching);
+  const localError = useShownFailure(local, hostIds.join("\n") || null, !local.isFetching);
   const arriving = useFirstRows(
     page.data !== undefined,
-    (!inbox.error && logins.some((login) => !inbox.data?.[login])) ||
-      (!local.error && hostIds.some((id) => !local.data?.[id])),
+    (!inboxError && logins.some((login) => !inbox.data?.[login])) ||
+      (!localError && hostIds.some((id) => !local.data?.[id])),
   );
   const rowSets = useSameArray([
     ...logins.map((login) => inbox.data?.[login]?.read?.rows ?? NO_ROWS),
@@ -340,8 +344,8 @@ export function useChangeSources(): ChangeSources {
   ]);
   const states = useMemo<SourceState[]>(() => {
     const name = new Map((hosts ?? []).map((host) => [host.hostId, host.name]));
-    const accountFailure = readFailure(inbox.error);
-    const hostFailure = readFailure(local.error);
+    const accountFailure = readFailure(inboxError);
+    const hostFailure = readFailure(localError);
     return [
       ...(failures ?? [])
         .filter((each) => each.hostId === null || !stopped.has(each.hostId))
@@ -381,7 +385,7 @@ export function useChangeSources(): ChangeSources {
         };
       }),
     ];
-  }, [failures, stopped, logins, hostIds, hosts, inbox.data, local.data, inbox.error, local.error]);
+  }, [failures, stopped, logins, hostIds, hosts, inbox.data, local.data, inboxError, localError]);
   const stoppedList = useMemo(
     () => (hosts ?? []).filter((host) => stopped.has(host.hostId)),
     [hosts, stopped],
@@ -389,9 +393,20 @@ export function useChangeSources(): ChangeSources {
   const retryHost = useRpcMutation({ contract: sourceControlContract, method: "retryHost" });
   const retryAccount = useRpcMutation({ contract: sourceControlContract, method: "retryAccount" });
   const retrySignIns = useRpcMutation({ contract: sourceControlContract, method: "retrySignIns" });
-  const latest = useRef({ states, page, local, inbox, retryHost, retryAccount, retrySignIns });
+  const all = {
+    states,
+    page,
+    local,
+    inbox,
+    localError,
+    inboxError,
+    retryHost,
+    retryAccount,
+    retrySignIns,
+  };
+  const latest = useRef(all);
   useLayoutEffect(() => {
-    latest.current = { states, page, local, inbox, retryHost, retryAccount, retrySignIns };
+    latest.current = all;
   });
   const [retrying, setRetrying] = useState(NOT_RETRYING);
   const left = stillRetrying(retrying, { accounts: page, account: inbox, host: local });
@@ -411,9 +426,9 @@ export function useChangeSources(): ChangeSources {
     mark(null);
     try {
       if (kind === "accounts") await now().retrySignIns.mutate({});
-      else if (kind === "account" && !now().inbox.error)
+      else if (kind === "account" && !now().inboxError)
         await now().retryAccount.mutate({ login: id });
-      else if (kind === "host" && !now().local.error) await now().retryHost.mutate({ hostId: id });
+      else if (kind === "host" && !now().localError) await now().retryHost.mutate({ hostId: id });
     } catch {
       // The read below shows what is known now.
     }

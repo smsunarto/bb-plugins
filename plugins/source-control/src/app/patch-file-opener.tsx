@@ -31,6 +31,7 @@ import {
   type PatchFileEntry,
 } from "../core/patch-file.ts";
 import { CompactButton } from "@bb-plugins/ui/button";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { FileRowsSkeleton, parsePatch } from "./file-cards.tsx";
 import { absoluteTime, plural, shortId } from "./format.ts";
 import { PHONE, useWidth } from "./page/hooks.ts";
@@ -672,11 +673,13 @@ export function PatchFileOpener({ path, source, Original }: PluginFileOpenerProp
     );
 
   const read = loaded.state === "diff" ? loaded.read : null;
-  const heading = asText
-    ? "Showing the patch as text"
-    : read
-      ? summary(read)
-      : "Reading the patch…";
+  const heading = asText ? (
+    "Showing the patch as text"
+  ) : read ? (
+    summary(read)
+  ) : (
+    <Skeleton className="h-4 w-32" />
+  );
   return (
     <SourceControlTooltips>
       <div

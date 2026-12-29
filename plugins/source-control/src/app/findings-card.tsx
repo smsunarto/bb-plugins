@@ -8,6 +8,7 @@
 import { experimental_Icon as Icon } from "@get-bb/plugin-sdk/app";
 import { memo, useCallback, useMemo, useState } from "react";
 import type { ChangeKey } from "../core/ids.ts";
+import type { ForgeState } from "../core/status.ts";
 import type { ReviewItem } from "../core/items.ts";
 import { cx } from "./format.ts";
 import { useOpenReview } from "./open-review.ts";
@@ -27,6 +28,8 @@ import {
   COARSE_TARGET_CLASS,
   Hint,
   INLINE_HIT_CLASS,
+  RETRY_ROW_CLASS,
+  RetryButton,
   SECTION_LABEL_CLASS,
   TEXT_LINK,
 } from "./ui.tsx";
@@ -34,6 +37,7 @@ import { BatchLine, useFixSelected, type FixSelected } from "./send.tsx";
 import { Button, CompactButton } from "@bb-plugins/ui/button";
 import { FieldError } from "@bb-plugins/ui/field";
 import { Item } from "@bb-plugins/ui/item";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
 
 /** How many lines a card shows before "Show all N". Board B shows four and says no more. */
 export const CARD_ROWS = 5;
@@ -161,24 +165,52 @@ export function fixLabel(fix: FixSelected): string {
   return fix.count > 0 ? `Fix ${fix.count} selected` : "Fix selected";
 }
 
+/** The findings could not be read: why, and Retry. */
+export function FindingsError({ error, retry }: { error: string; retry: () => void }) {
+  return (
+    <div
+      role="alert"
+      className={cx(
+        "flex min-w-0 items-center gap-2 text-xs text-muted-foreground",
+        RETRY_ROW_CLASS,
+      )}
+    >
+      <span className="min-w-0 truncate" title={error}>
+        Couldn't read the findings. {error}
+      </span>
+      <RetryButton pending={false} onClick={retry} name="Retry reading the findings" />
+    </div>
+  );
+}
+
 export const FindingsCard = memo(function FindingsCard({
   changeKey,
   threadId,
   head,
+  forge,
   visible,
 }: {
   changeKey: ChangeKey;
   /** This tab's thread: "Fix N selected" sends here. */
   threadId: string;
   head: string | null;
+  /** The thread's pull request read, which GitHub's comments arrive with. */
+  forge: ForgeState["state"];
   visible: boolean;
 }) {
-  const { stable } = useChangeReview(changeKey, visible);
+  const { review, stable, error, refetch } = useChangeReview(changeKey, visible);
   const actions = useReviewActions(changeKey);
   const openReview = useOpenReview(threadId);
   const fix = useFixSelected(changeKey, stable, head, threadId);
   const items = stable.items;
-  if (items.length === 0) return null;
+  if (error) return <FindingsError error={error} retry={refetch} />;
+  const waiting =
+    !review ||
+    (review.forge.at === null && !review.forge.problem && (forge === "unread" || forge === "read"));
+  if (items.length === 0)
+    return waiting ? (
+      <Skeleton aria-busy="true" aria-label="Reading the findings" className="h-9 rounded-lg" />
+    ) : null;
   const open = items.filter((item) => !stable.fixing.has(item.id));
   const unchecked = open.filter((item) => !stable.selected.has(item.id));
   const batch = latestBatch(stable.batches);

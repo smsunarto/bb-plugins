@@ -16,7 +16,7 @@ import { accountTag } from "../core/ids.ts";
 import { pauseEnd } from "../core/watch.ts";
 import { checkoutId } from "./placement.ts";
 import type { Share } from "./shared.ts";
-import type { Store } from "./store.ts";
+import { notPlacedYet, type Store } from "./store.ts";
 
 /** How often an account's inbox is read with no page open… */
 export const INBOX_IDLE_MS = 2 * 60_000;
@@ -306,7 +306,8 @@ export function createKeepFresh(deps: {
      */
     turnEnded: (threadId: string) =>
       Effect.gen(function* () {
-        if (!store.placement(threadId)) yield* logged(`Placing ${threadId}`, deps.place(threadId));
+        if (notPlacedYet(store.placement(threadId)))
+          yield* logged(`Placing ${threadId}`, deps.place(threadId));
         const where = store.placement(threadId);
         if (where?.state !== "checkout") return;
         if (yield* deps.connected(where.placement.hostId)) yield* readCheckout(where.placement);

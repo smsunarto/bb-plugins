@@ -57,6 +57,8 @@ export function createForgePublisher(deps: {
   forgeChanged: (key: ChangeKey, threadId?: string) => void;
   hostProblemChanged: (key: ChangeKey, hostId: string, threadId?: string) => void;
   forgeRead: (key: ChangeKey) => void;
+  /** A read of the Change's pull request ended, well or not. */
+  readEnded: (key: ChangeKey) => void;
   now: () => number;
 }) {
   const { store } = deps;
@@ -116,6 +118,7 @@ export function createForgePublisher(deps: {
       if ("value" in result && (published.get(key) ?? 0) < generation) {
         publishSuccess(key, generation, at, result.value, hostId, threadId);
       }
+      deps.readEnded(key);
     };
   };
 

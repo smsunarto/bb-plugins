@@ -109,6 +109,8 @@ export type BulkPlan = {
   reading: boolean;
   /** Selected Changes whose pull request GitHub never answered for; the last read failed. */
   failed: ChangeKey[];
+  /** Those, and the ones still being read. */
+  unanswered: ChangeKey[];
   ready: BulkTarget[];
   draft: BulkTarget[];
   close: BulkTarget[];
@@ -145,6 +147,7 @@ export function planBulk(
     read: 0,
     reading: false,
     failed: [],
+    unanswered: [],
     ready: [],
     draft: [],
     close: [],
@@ -153,11 +156,14 @@ export function planBulk(
   };
   for (const key of keys) {
     const detail = details?.[key];
-    if (!detail || detail.state === "pending") plan.reading = true;
-    else if (detail.state === "change") {
-      const unanswered = unansweredBy(detail.forge);
-      if (unanswered === "unread") plan.reading = true;
-      if (unanswered === "failed") plan.failed.push(key);
+    const unanswered =
+      !detail || detail.state === "pending"
+        ? "unread"
+        : detail.state === "change" && unansweredBy(detail.forge);
+    if (unanswered) plan.unanswered.push(key);
+    if (unanswered === "unread") plan.reading = true;
+    if (unanswered === "failed") plan.failed.push(key);
+    if (detail?.state === "change") {
       plan.read += 1;
       addTargets(plan, detail);
     }
