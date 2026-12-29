@@ -135,7 +135,7 @@ export default async function plugin(bb: BbPluginApi) {
       type: "boolean",
       label: "Let agents name threads",
       description:
-        "Opt in to instructions that have each main thread's agent title it on the first request and rename it when the work changes direction, following your project naming rules.",
+        "Opt in to instructions that have the agent of each main thread you start title it on the first request and rename it when the work changes direction, following your project naming rules.",
       default: false,
     },
     mobileHaptics: {
