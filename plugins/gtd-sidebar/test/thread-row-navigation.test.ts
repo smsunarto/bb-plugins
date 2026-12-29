@@ -4429,7 +4429,8 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       const host = { id: "remote", name: "Remote", experimental_icon: "machine:unknown" };
       const state = captainHostState([
         thread("captain", { projectId, originPluginId: "captain" }),
-        thread("parent", { projectId, host }),
+        // Off the live shelves, a loose row starts in the folders' column.
+        thread("parent", { projectId, host, isPinned: true }),
         thread("child", { projectId, parentThreadId: "parent" }),
         thread("grandchild", { projectId, parentThreadId: "child" }),
         thread("one", { projectId: "one" }),
@@ -4499,8 +4500,8 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
       });
       await waitFor(() => assert.equal(countOf(view.slot, "thr_c1"), "3"));
       const captainsRegion = view.slot.getByRole("region", { name: "Captains" });
-      assert.ok(captainsRegion.querySelector("button.gtd-root-disclosure"));
-      // Captains start at the shelf root. Only crew take a depth step.
+      // Captains take the column of a thread under a project. Only crew take a depth step.
+      assert.ok(captainsRegion.querySelector('[data-gtd-columns="project"] button.gtd-disclosure'));
       assert.deepEqual(
         [...captainsRegion.querySelectorAll("[data-sidebar-thread-id]")].map((el) =>
           el.getAttribute("data-sidebar-thread-id"),
@@ -4609,7 +4610,8 @@ if (process.env.GTD_ROW_NAVIGATION_TEST_CHILD !== "1") {
         const captain = row(view.slot, "hidden-root").parentElement!;
         const crew = row(view.slot, "ordinary").parentElement!;
         assert.ok(group.contains(captain) && group.contains(crew));
-        assert.ok(captain.querySelector("button.gtd-root-disclosure"));
+        assert.ok(captain.matches("[data-gtd-shelved]"));
+        assert.ok(captain.querySelector("button.gtd-disclosure"));
         const local = row(view.slot, "local-crew").parentElement!;
         assert.ok(group.contains(local));
         assert.equal(local.querySelector(".gtd-host-lead"), null);

@@ -276,7 +276,7 @@
 .gtd-shimmer-row {
   display: flex;
   align-items: center;
-  padding: 0 0.5rem 0 var(--gtd-title-inset);
+  padding: 0 0.5rem 0 calc(var(--gtd-title-inset) + var(--gtd-family-inset, 0px));
 }
 .gtd-thread-row {
   min-height: var(--gtd-thread-row-height);
@@ -362,11 +362,10 @@
    project or a Captain, and run out to the edge by a hairline no shelf has. */
 [data-gtd-shelved-group] .gtd-project-group-toggle {
   gap: 6px;
+  /* On the Captains' own column; the ones it holds start one step in. */
+  padding-left: calc(var(--gtd-title-inset) + var(--gtd-family-inset));
   font-size: 12px;
   font-weight: 400;
-}
-[data-gtd-shelved-group="flat"] .gtd-project-group-toggle {
-  padding-left: calc(var(--gtd-title-inset) + var(--gtd-column-shift));
 }
 .gtd-shelved-count {
   flex: none;
@@ -680,16 +679,15 @@
 }
 /* Indent the contents, keeping the row and its link over the entire
    disclosure column. A lifted row carries its columns with it. */
-[data-gtd-columns="project"],
-[data-gtd-columns="shelved"] {
-  --gtd-family-inset: var(--gtd-depth-step, 16px);
+[data-gtd-columns="project"] {
+  --gtd-family-inset: calc(var(--gtd-depth-step, 16px) + var(--gtd-shelved-step, 0px));
 }
 [data-gtd-columns="flat"],
 [data-gtd-columns="shared"] {
-  --gtd-family-inset: var(--gtd-column-shift);
+  --gtd-family-inset: calc(var(--gtd-column-shift) + var(--gtd-shelved-step, 0px));
 }
-[data-gtd-columns="flat-shelved"] {
-  --gtd-family-inset: calc(var(--gtd-column-shift) + var(--gtd-depth-step, 16px));
+[data-gtd-shelved] {
+  --gtd-shelved-step: var(--gtd-depth-step, 16px);
 }
 /* Shared families still follow the grouped disclosure and guide columns. */
 [data-gtd-columns="shared"] {
