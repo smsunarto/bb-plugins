@@ -530,7 +530,8 @@ function ReviewTabs({
 // ── States ─────────────────────────────────────────────────────────────
 
 /** The page while its Change is read; stepping along a stack keeps the stack bar's row. */
-function HeaderSkeleton({ stacked = false }: { stacked?: boolean }) {
+/** The review before it is read; `title` is what is known of it already. */
+export function HeaderSkeleton({ stacked = false, title }: { stacked?: boolean; title?: string }) {
   return (
     <div
       aria-busy="true"
@@ -540,7 +541,17 @@ function HeaderSkeleton({ stacked = false }: { stacked?: boolean }) {
     >
       {stacked ? <StackStepperPlaceholder /> : null}
       <div className={cx("flex flex-col gap-2 pt-3 pb-2", PAD)}>
-        <Skeleton className="h-8 w-96 max-w-full" />
+        {title ? (
+          <h1
+            className={cx("m-0 truncate text-[18px] leading-8 text-foreground", TITLE)}
+            title={title}
+            translate="no"
+          >
+            {title}
+          </h1>
+        ) : (
+          <Skeleton className="h-8 w-96 max-w-full" />
+        )}
         <div className="flex items-center gap-2">
           <Skeleton className="h-6 w-16 rounded-full" />
           <Skeleton className="h-3 w-72 max-w-full" />

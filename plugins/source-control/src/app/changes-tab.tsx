@@ -82,7 +82,7 @@ import { CommitControl } from "./commit.tsx";
 import { BaseCard } from "./base-card.tsx";
 import { OtherMachinesCard } from "./other-machines.tsx";
 import { CARD, StackLane, UncommittedCard, stackHolds } from "./workspace-lane.tsx";
-import { attentionChips, summarize } from "../core/status.ts";
+import { attentionChips, forgeState, summarize } from "../core/status.ts";
 import { Chips, PullRequestStateMenu, usePullRequestActions } from "./status.tsx";
 import { SurfaceActive, useSurfaceActive } from "./surface-active.ts";
 
@@ -96,16 +96,18 @@ export function ChangesTab({ threadId }: { threadId: string }) {
     enabled: visible,
   });
   const live = query.data?.[threadId];
-  const snapshot = useMemo(() => readSnapshot(threadId), [threadId]);
+  // Read again with each row, so one that is loading again leaves the last good one on screen.
+  // oxlint-disable-next-line react-hooks/exhaustive-deps -- `live` says when it moved.
+  const snapshot = useMemo(() => readSnapshot(threadId), [threadId, live]);
   useEffect(() => {
     if (live) writeSnapshot(threadId, live);
   }, [threadId, live]);
-  // A row from the read wins; a pending one is no better than the snapshot.
-  const row = live && live.state !== "pending" ? live : (snapshot ?? live);
+  // A row from the read wins; one still loading is no better than the snapshot.
+  const fromRead = tabView(live).kind !== "loading";
   // Keyed by thread: writes, questions, and open commits belong to one
   // thread, so a late answer for A never lands in B's cards.
-  const fromRead = live !== undefined && live.state !== "pending";
-  const readError = row === undefined && query.error ? query.error.message : null;
+  const row = fromRead ? live : (snapshot ?? live);
+  const readError = query.error?.message ?? null;
   const { refetch } = query;
   const onRefetch = useCallback(() => void refetch(), [refetch]);
   // A hidden tab stays mounted on its snapshot; only an active one ticks and polls.
@@ -633,13 +635,16 @@ type PullRequestActions = ReturnType<typeof usePullRequestActions>;
 function PullRequestChip({
   forge,
   onGitHub,
+  unread,
   draft,
 }: {
   forge: ForgeValue | undefined;
   onGitHub: boolean;
+  unread: boolean;
   draft: PullRequestActions;
 }) {
   const [confirmClose, setConfirmClose] = useState(false);
+  if (unread) return <Skeleton className="h-6 w-16 shrink-0 rounded-full" />;
   const label = chipLabel(forge, onGitHub);
   if (!draft.toggle || !forge) return <PullRequestStateMenu label={label} testId="sc-pr-chip" />;
   return (
@@ -699,18 +704,13 @@ function PullRequestChip({
 
 /**
  * What the rest of the tab cannot say: a GitHub read error, a pull request
- * still loading or behind the local head, or a pushed branch ahead/behind its
- * remote. Null when the chips and branch card already say it all.
+ * behind the local head, or a pushed branch ahead/behind its remote. Null
+ * when the chips and branch card already say it all.
  */
-function headerNote(
-  forge: Facet<ForgeValue>,
-  onGitHub: boolean,
-  branch: Branch | null,
-): string | null {
+function headerNote(forge: Facet<ForgeValue>, branch: Branch | null): string | null {
   const pr = forge.read?.value;
   const notes: string[] = [];
   if (forge.problem) notes.push(describeProblem(forge.problem));
-  else if (pr === undefined && onGitHub) notes.push("Reading the pull request…");
   else if (pr && branch && forgeIsBehind(branch, pr)) notes.push("Older head on GitHub");
   if (branch?.remote && (branch.ahead > 0 || branch.behind > 0))
     notes.push(
@@ -878,7 +878,7 @@ function HeaderActions({
   );
 }
 
-function HeaderStatus({ row }: { row: CheckoutChange }) {
+function HeaderStatus({ row, unread }: { row: CheckoutChange; unread: boolean }) {
   const chips = useMemo(() => {
     const summary = summarize(row);
     // The pull request chip and branch card already show unpushed/local state here.
@@ -889,14 +889,18 @@ function HeaderStatus({ row }: { row: CheckoutChange }) {
       : [];
   }, [row]);
   // An open PR can acquire its first check on any refresh.
-  if (!chips.length && row.forge.read?.value?.state !== "open") return null;
+  if (!unread && !chips.length && row.forge.read?.value?.state !== "open") return null;
   return (
     <div
       title={chips.map((chip) => chip.label).join(" · ")}
       data-testid="sc-status-row"
       className="min-h-5 min-w-0 [&>ul]:flex-nowrap"
     >
-      <Chips chips={chips} />
+      {unread && !chips.length ? (
+        <Skeleton className="h-5 w-40 max-w-full" />
+      ) : (
+        <Chips chips={chips} />
+      )}
     </div>
   );
 }
@@ -943,7 +947,8 @@ function ThisThread({
   // The repository's own default branch is a local Change: GitHub has no pull request to read for it.
   const onGitHub = workspace.github !== null && row.key?.startsWith("gh:") === true;
   const draft = usePullRequestActions(threadId, pr ?? null);
-  const note = headerNote(forge, onGitHub, branch);
+  const unread = forgeState(row.key, forge).state === "unread";
+  const note = headerNote(forge, branch);
   const uncommitted = uncommittedCount(workspace);
   const visible = useTabVisible();
   return (
@@ -954,7 +959,7 @@ function ThisThread({
     >
       <div className="grid min-w-0 grid-cols-1 gap-x-3 gap-y-1.5 @2xl:grid-cols-[minmax(0,1fr)_auto]">
         <div className="flex min-w-0 items-center gap-2">
-          <PullRequestChip forge={pr} onGitHub={onGitHub} draft={draft} />
+          <PullRequestChip forge={pr} onGitHub={onGitHub} unread={unread} draft={draft} />
           <ChangeName pr={pr} branch={name} />
           {/* The title can shorten while the snapshot is visible without moving the actions. */}
           {readState ? (
@@ -992,7 +997,7 @@ function ThisThread({
           {draft.message}
         </output>
       ) : null}
-      <HeaderStatus row={row} />
+      <HeaderStatus row={row} unread={unread} />
       {note ? (
         <span
           title={note}
@@ -1013,6 +1018,7 @@ function ThisThread({
           changeKey={row.key}
           threadId={threadId}
           head={branch?.head ?? null}
+          forge={forgeState(row.key, forge).state}
           visible={visible}
         />
       ) : null}

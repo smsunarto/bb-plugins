@@ -389,7 +389,7 @@ test("viewed marks count only at the blob they were made on, and unknown blobs c
 
 test("openGuide runs once when the review page opens a Change, and never from the thread tab's card", async () => {
   const card = render(server(), () => (
-    <FindingsCard changeKey={KEY} threadId="thread-a" head={HEAD} visible />
+    <FindingsCard changeKey={KEY} threadId="thread-a" head={HEAD} forge="read" visible />
   ));
   await act(async () => {});
   expect(card.inspection.rpcCalls.some((call) => call.method === "openGuide")).toBe(false);

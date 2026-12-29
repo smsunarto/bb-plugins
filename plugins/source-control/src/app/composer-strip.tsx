@@ -18,11 +18,12 @@ import {
 } from "@get-bb/plugin-sdk/app";
 import { useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
-import { findBranch, isInternalBranch, tabView, type ThreadChange } from "../core/change.ts";
+import { isInternalBranch, tabView, type ThreadChange } from "../core/change.ts";
 import {
   STATE_WORDS,
   changeState,
   conflictsWithBase,
+  forgeState,
   readyToMerge,
   primaryAction,
   shipTarget,
@@ -42,6 +43,7 @@ import { KEEP_COMPOSER_FOCUS, Pending, SourceControlTooltips } from "./ui.tsx";
 import { forgeResultText, usePullRequestActions } from "./status.tsx";
 import { repoOfKey, useMergePhase, type MergePhase } from "./merge.tsx";
 import { Button } from "@bb-plugins/ui/button";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
 // workaround:source-control/strip-action-margin begin
 import "./composer-strip.css";
 // workaround:source-control/strip-action-margin end
@@ -136,17 +138,6 @@ export function useStripVisible(input: ExperimentalThreadContextSegmentInput): b
 }
 
 /**
- * Whether the checkout is read but its branch is not yet recorded as this
- * thread's: another thread read it first, or it switched while this one was
- * away. The server records it once the thread is watched.
- */
-function awaitsBranch(row: ThreadChange | undefined): boolean {
-  if (row?.state !== "checkout" || row.branch !== null) return false;
-  const workspace = row.local.read?.value;
-  return workspace !== undefined && findBranch(workspace, workspace.checkedOut) !== null;
-}
-
-/**
  * bb drops the whole card, and moves the composer, when no segment is visible.
  * So a thread's first answer has to be its last: until the thread has its own
  * answer, any branch its checkout is known to have out holds the row, the
@@ -154,7 +145,6 @@ function awaitsBranch(row: ThreadChange | undefined): boolean {
  * held empty, never with a previous thread's status or actions.
  */
 export function stripVisible(row: ThreadChange | undefined, knownBranch: string | null): boolean {
-  if (awaitsBranch(row)) return true;
   return tabView(row).kind === "loading"
     ? knownBranch !== null && !isInternalBranch(knownBranch)
     : stripSummary(row) !== null;
@@ -338,6 +328,7 @@ function stripDetails(
   countUncommitted: boolean,
   merge: MergePhase,
   evidence = stripEvidence(summary, merge),
+  unread = false,
 ) {
   const parts = stripParts(summary, countUncommitted, merge, evidence);
   const pr = summary.pullRequest;
@@ -349,7 +340,7 @@ function stripDetails(
       parts.push(evidence.passed + (evidence.passed === 1 ? " check passed" : " checks passed"));
     else if (!evidence.failed && !evidence.running) parts.push("No checks reported");
   } else if (summary.onGitHub) {
-    if (pr === undefined) parts.push("PR status unknown");
+    if (pr === undefined) parts.push(unread ? "Reading the pull request" : "PR status unknown");
     else if (evidence.state.tone !== "pushed") parts.push("No pull request");
   }
   return parts.join(" · ");
@@ -378,13 +369,16 @@ export function StripSummary({
         className="flex min-h-6 min-w-0 flex-1 items-center px-2 pointer-coarse:min-h-11"
       >
         {/* Most reads land sooner, and a bar that flashes between two threads' steps reads as a jump. */}
-        <span className="h-3 w-24 rounded bg-muted transition-[visibility] delay-400 duration-0 starting:invisible" />
+        <Skeleton className="h-3 w-24 transition-[visibility] delay-400 duration-0 starting:invisible" />
       </span>
     );
   const countUncommitted = !segments.some((segment) => segment.key === CHANGED_FILES_SEGMENT);
   const evidence = stripEvidence(summary, merge);
-  const { steps, current } = stripTrack(summary, countUncommitted, merge, evidence);
-  const fullLabel = stripDetails(summary, countUncommitted, merge, evidence);
+  const { steps, current: focus } = stripTrack(summary, countUncommitted, merge, evidence);
+  // GitHub has not answered: only the first step, this checkout's own, is known.
+  const unread = row?.state === "checkout" && forgeState(row.key, row.forge).state === "unread";
+  const current = unread ? steps[0] : focus;
+  const fullLabel = stripDetails(summary, countUncommitted, merge, evidence, unread);
   return (
     <SourceControlTooltips>
       <Tooltip open={detailsOpen} onOpenChange={setDetailsOpen}>
@@ -421,18 +415,24 @@ export function StripSummary({
               {index > 0 && (
                 <span className="mx-1 h-px w-2 grow shrink-0 bg-border text-muted-foreground @max-[10rem]/track:hidden @min-[28rem]/track:mx-2 @min-[28rem]/track:w-5" />
               )}
-              <Icon name={step.icon} className={cx("size-3.5 shrink-0", step.tone)} />
-              <span
-                className={cx(
-                  "ml-1.5 truncate",
-                  step.icon === "Check" || step.icon === "GitBranch"
-                    ? "text-foreground"
-                    : step.tone,
-                  step !== current && "@max-[28rem]/track:hidden",
-                )}
-              >
-                {step.label}
-              </span>
+              {unread && index > 0 ? (
+                <Skeleton className="h-3.5 w-14 @max-[28rem]/track:w-3.5" />
+              ) : (
+                <>
+                  <Icon name={step.icon} className={cx("size-3.5 shrink-0", step.tone)} />
+                  <span
+                    className={cx(
+                      "ml-1.5 truncate",
+                      step.icon === "Check" || step.icon === "GitBranch"
+                        ? "text-foreground"
+                        : step.tone,
+                      step !== current && "@max-[28rem]/track:hidden",
+                    )}
+                  >
+                    {step.label}
+                  </span>
+                </>
+              )}
             </span>
           ))}
         </TooltipTrigger>

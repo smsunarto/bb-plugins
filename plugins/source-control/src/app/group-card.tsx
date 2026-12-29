@@ -32,7 +32,10 @@ import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { COARSE_TARGET_CLASS, Pending, RETRY_ROW_CLASS, RetryButton } from "./ui.tsx";
 
 /** One place on the card: a Change, or a note for a target that did not resolve. */
-export type GroupItem = { id: string; entry: GroupEntry } | { id: string; note: ReactNode };
+export type GroupItem =
+  | { id: string; entry: GroupEntry }
+  /** `reading`: bb is still looking the target up. */
+  | { id: string; note: ReactNode; reading?: boolean };
 
 const FOOTER =
   "flex w-full max-w-[576px] min-w-0 flex-col gap-2 rounded-lg border border-solid border-border bg-background px-3 py-2 text-xs leading-4 text-foreground";
@@ -58,6 +61,7 @@ function groupStatus(
   details: Readonly<Record<string, ChangeDetail>> | undefined,
   readFailed: boolean,
 ): GroupStatus {
+  if (items.some((item) => "note" in item && item.reading)) return { kind: "reading" };
   let merged = 0;
   let closed = 0;
   let unread = 0;

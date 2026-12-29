@@ -8,7 +8,8 @@ import {
   type PluginThreadActionItemInput,
 } from "@get-bb/plugin-sdk/app";
 import { useMemo } from "react";
-import { headerLabel, summarize } from "../core/status.ts";
+import type { CheckoutChange } from "../core/change.ts";
+import { forgeState, hasWork, headerLabel, summarize } from "../core/status.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
 
 /** The thread's Source Control tab, as `openTab` names it. */
@@ -38,6 +39,14 @@ type HeaderAnswers = Readonly<Record<string, HeaderAnswer>>;
  */
 const lastKnown = new Map<string, HeaderAnswer>();
 
+function statusOf(row: CheckoutChange): string | null {
+  const summary = summarize(row);
+  if (!summary) return null;
+  // With no work here, only GitHub can say whether the branch merged or never began.
+  const unread = forgeState(row.key, row.forge).state === "unread";
+  return unread && !hasWork(summary) ? null : headerLabel(summary);
+}
+
 /** Each header's thread: its checkout's status, if it has one. Loads only ids not loaded yet. */
 export function useHeaderActionData({ threadIds }: PluginThreadActionDataInput): HeaderAnswers {
   const query = useRpcKeyedQuery({
@@ -52,10 +61,8 @@ export function useHeaderActionData({ threadIds }: PluginThreadActionDataInput):
     for (const threadId of threadIds) {
       const row = data?.[threadId];
       // A read not in yet says nothing; the last answer stands until it is.
-      if (row === undefined) continue;
-      const summary = summarize(row);
-      const answer =
-        row.state === "checkout" ? { status: summary ? headerLabel(summary) : null } : null;
+      if (row === undefined || row.state === "pending") continue;
+      const answer = row.state === "checkout" ? { status: statusOf(row) } : null;
       answers[threadId] = answer;
       lastKnown.set(threadId, answer);
     }
@@ -80,6 +87,10 @@ function headerButtonLabel(status: string): string {
     .trimEnd()}…`;
 }
 
+type HeaderThread = PluginThreadActionItemInput<HeaderAnswers>["thread"];
+const hasCheckout = (environment: HeaderThread["environment"]): boolean =>
+  !!environment && environment.status !== "destroyed" && environment.status !== "error";
+
 /**
  * bb draws a header action as its icon and label, so the label is the status;
  * `detail` is the button's tooltip and, at compact width where the action is a
@@ -92,7 +103,9 @@ export function headerActionItem({
   panel,
 }: PluginThreadActionItemInput<HeaderAnswers>): PluginThreadAction | null {
   const fresh = data?.[thread.id];
-  const answer = fresh === undefined ? lastKnown.get(thread.id) : fresh;
+  let answer = fresh === undefined ? lastKnown.get(thread.id) : fresh;
+  // Nothing read yet: bb already knows whether the thread has somewhere to work.
+  if (answer === undefined && hasCheckout(thread.environment)) answer = { status: null };
   if (!answer) return null;
   const label = answer.status === null ? HEADER_LABEL : headerButtonLabel(answer.status);
   return {

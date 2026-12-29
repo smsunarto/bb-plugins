@@ -24,6 +24,7 @@ import { sourceControlContract } from "../contract/rpc.ts";
 import { guardCodeSwipe } from "./code-swipe.ts";
 // workaround:source-control/shadow-code-sidebar-swipe end
 import { cx } from "./format.ts";
+import { answerOf } from "./ui.tsx";
 import { CompactButton } from "@bb-plugins/ui/button";
 import { DIFF_WRAP, useWidth } from "./page/hooks.ts";
 import { CopyValue } from "./copy-value.tsx";
@@ -353,10 +354,11 @@ const UNCOMMITTED: PatchSource = Object.freeze({ kind: "uncommitted" });
 /** One file's diff from the uncommitted work, read when its row opens. */
 export function UncommittedDiff({ threadId, path }: { threadId: string; path: string }) {
   const read = usePatches(threadId, UNCOMMITTED);
-  const answer = read.data;
+  const answer = answerOf(read);
   const file = answer?.ok ? answer.value.files.find((entry) => entry.path === path) : undefined;
-  if (answer === undefined) {
-    if (read.error)
+  // One answer holds every file: one read before this file changed does not have it yet.
+  if (answer === undefined || (answer.ok && !file && read.isFetching)) {
+    if (read.error && !read.isFetching)
       return <PatchesProblem text={read.error.message} onRetry={() => void read.refetch()} />;
     return <FileRowsSkeleton rows={2} label="Loading the diff…" />;
   }

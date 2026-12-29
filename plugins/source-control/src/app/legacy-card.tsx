@@ -14,8 +14,7 @@ import { useCallback, useMemo, useRef } from "react";
 import { parsePrReference, prKey, prLookup, prUrl } from "../core/watch.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
 import type { ChangeKey } from "../core/ids.ts";
-import { Skeleton } from "@bb-plugins/ui/skeleton";
-import { ChangeCard, useSeen } from "./chat-card.tsx";
+import { CardSkeleton, ChangeCard, useSeen } from "./chat-card.tsx";
 import { ChangeGroup, type GroupItem } from "./group-card.tsx";
 import { cx } from "./format.ts";
 import { RETRY_ROW_CLASS, RetryButton, SourceControlTooltips } from "./ui.tsx";
@@ -92,13 +91,12 @@ export function LegacyReviewDirective({
 function LegacyNote({
   target,
   found,
-  failed,
   retrying,
   onRetry,
 }: {
   target: Target;
+  /** Undefined when the lookup failed. */
   found: Found;
-  failed: boolean;
   retrying: boolean;
   onRetry: () => void;
 }) {
@@ -106,7 +104,7 @@ function LegacyNote({
     <div
       className={cx(
         "flex w-full max-w-[576px] min-w-0 items-center gap-2 rounded-lg border border-solid border-border bg-background px-3 py-2 text-xs leading-4 text-muted-foreground",
-        failed && !found && RETRY_ROW_CLASS,
+        !found && RETRY_ROW_CLASS,
       )}
     >
       {found ? (
@@ -119,7 +117,7 @@ function LegacyNote({
             </>
           ) : null}
         </span>
-      ) : failed ? (
+      ) : (
         <>
           <span className="min-w-0 flex-1">
             Could not look up {target.label}.
@@ -136,8 +134,6 @@ function LegacyNote({
             name={`Retry looking up ${target.label}`}
           />
         </>
-      ) : (
-        <Skeleton className="inline-block h-4 w-40 align-middle" />
       )}
     </div>
   );
@@ -164,6 +160,7 @@ export function LegacyCards({ targets, threadId }: { targets: Target[]; threadId
     () =>
       targets.map((each): GroupItem => {
         const found = data?.[each.lookup];
+        if (!found && !failed) return { id: each.lookup, note: <CardSkeleton />, reading: true };
         return found?.key
           ? { id: each.lookup, entry: { key: found.key, revision: each.head } }
           : {
@@ -172,7 +169,6 @@ export function LegacyCards({ targets, threadId }: { targets: Target[]; threadId
                 <LegacyNote
                   target={each}
                   found={found}
-                  failed={failed}
                   retrying={query.isFetching}
                   onRetry={onRetry}
                 />
@@ -197,6 +193,8 @@ export function LegacyCards({ targets, threadId }: { targets: Target[]; threadId
     >
       {only && "entry" in only ? (
         <ChangeCard changeKey={only.entry.key} revision={only.entry.revision} threadId={threadId} />
+      ) : only && "reading" in only ? (
+        <div className="@container my-2 flex w-full min-w-0">{only.note}</div>
       ) : (
         only?.note
       )}

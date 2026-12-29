@@ -7,7 +7,12 @@
  * synchronous 200 KB JSON.parse + zod validation on every mount, while staying
  * consistent across cross-tab `storage` events and direct storage mutations.
  */
-import { isInternalBranch, threadChangeSchema, type ThreadChange } from "../core/change.ts";
+import {
+  isInternalBranch,
+  threadChangeSchema,
+  type CheckoutChange,
+  type ThreadChange,
+} from "../core/change.ts";
 
 const KEY = "source-control:snapshot:v2";
 /** Rows from before a shared checkout's work showed only on the threads that did it. */
@@ -18,7 +23,7 @@ const MAX_AGE_MS = 14 * 24 * 60 * 60_000;
 
 type StoredEntry = { row: unknown; savedAt: number };
 type CachedEntry = { serialized?: string } & (
-  | { row: ThreadChange; savedAt: number; validated: true }
+  | { row: CheckoutChange; savedAt: number; validated: true }
   | { row: unknown; savedAt: number; validated: false }
 );
 
@@ -81,11 +86,24 @@ function ensureCache(): Map<string, CachedEntry> {
   return next;
 }
 
-/** A row saved before bb stopped showing leftover GitButler branches. */
-const onInternalBranch = (row: ThreadChange): boolean =>
-  row.state === "checkout" && isInternalBranch(row.local.read?.value.checkedOut);
+/**
+ * What of a row is worth painting before the next read: a checkout as it was
+ * read, on the thread's own branch. Its problems were that visit's, and a row
+ * with nothing read, or on a leftover GitButler branch, says nothing of now.
+ */
+function keepable(row: ThreadChange): CheckoutChange | null {
+  if (row.state !== "checkout" || !row.local.read) return null;
+  const { checkedOut } = row.local.read.value;
+  if (isInternalBranch(checkedOut) || (checkedOut !== null && row.branch === null)) return null;
+  if (!row.local.problem && !row.forge.problem) return row;
+  return {
+    ...row,
+    local: { ...row.local, problem: null },
+    forge: { ...row.forge, problem: null },
+  };
+}
 
-export function readSnapshot(threadId: string, now = Date.now()): ThreadChange | undefined {
+export function readSnapshot(threadId: string, now = Date.now()): CheckoutChange | undefined {
   const map = ensureCache();
   const entry = map.get(threadId);
   if (!entry) return undefined;
@@ -93,20 +111,23 @@ export function readSnapshot(threadId: string, now = Date.now()): ThreadChange |
     map.delete(threadId);
     return undefined;
   }
-  if (entry.validated) return entry.row.state !== "pending" ? entry.row : undefined;
+  if (entry.validated) return entry.row;
   const parsed = threadChangeSchema.safeParse(entry.row);
-  if (!parsed.success || parsed.data.state === "pending" || onInternalBranch(parsed.data)) {
+  const row = parsed.success ? keepable(parsed.data) : null;
+  if (!row) {
     map.delete(threadId);
     return undefined;
   }
-  map.set(threadId, { row: parsed.data, savedAt: entry.savedAt, validated: true });
-  return parsed.data;
+  map.set(threadId, { row, savedAt: entry.savedAt, validated: true });
+  return row;
 }
 
 export function writeSnapshot(threadId: string, row: ThreadChange, now = Date.now()): void {
-  if (row.state === "pending" || onInternalBranch(row)) return;
   const map = ensureCache();
-  map.set(threadId, { row, savedAt: now, validated: true });
+  const kept = keepable(row);
+  if (kept) map.set(threadId, { row: kept, savedAt: now, validated: true });
+  // A thread that has no checkout now keeps nothing of the one it had.
+  else if (row.state !== "none" || !map.delete(threadId)) return;
   const entries = [...map.entries()]
     .filter(([, entry]) => now - entry.savedAt <= MAX_AGE_MS)
     .toSorted(([, a], [, b]) => b.savedAt - a.savedAt)

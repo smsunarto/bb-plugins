@@ -40,7 +40,14 @@ import { absoluteTime, cx, plural, shortAge } from "./format.ts";
 import { Badge, badgeVariants, type BadgeProps } from "@bb-plugins/ui/badge";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@bb-plugins/ui/collapsible";
 import { cn } from "@bb-plugins/ui/utils";
-import { COARSE_TARGET_CLASS, Hint, MERGED_BADGE, RelativeAge, SectionLabel } from "./ui.tsx";
+import {
+  answerOf,
+  COARSE_TARGET_CLASS,
+  Hint,
+  MERGED_BADGE,
+  RelativeAge,
+  SectionLabel,
+} from "./ui.tsx";
 import { Button } from "@bb-plugins/ui/button";
 import { EmptyState } from "@bb-plugins/ui/empty-state";
 import { Separator } from "@bb-plugins/ui/separator";
@@ -170,14 +177,14 @@ function CommitFiles({
     (path: string) => setExpanded((current) => (current === path ? null : path)),
     [],
   );
-  const answer = read.data;
-  const files = answer?.ok ? answer.value.files : undefined;
+  const answer = answerOf(read);
+  const files = read.data?.ok ? read.data.value.files : undefined;
   const changes = useMemo<FileChange[]>(
     () => (files ?? []).map((file) => ({ path: file.path, kind: file.kind })),
     [files],
   );
   if (answer === undefined) {
-    if (read.error)
+    if (read.error && !read.isFetching)
       return <PatchesProblem text={read.error.message} onRetry={() => void read.refetch()} />;
     return <FileRowsSkeleton label="Loading changes…" />;
   }

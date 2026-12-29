@@ -37,6 +37,7 @@ import { sourceControlContract } from "../contract/rpc.ts";
 import { CompactButton } from "@bb-plugins/ui/button";
 import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
 import { Item } from "@bb-plugins/ui/item";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { cx } from "./format.ts";
 import {
   COARSE_ROW_CLASS,
@@ -166,7 +167,6 @@ function LandedCard({ target, threadId }: { target: LandedListed; threadId: stri
   const active = useSurfaceActive(visible);
   const { read, retrying, retry } = useLanded(target, threadId, active);
   const data = read.state === "ready" ? read.landed : undefined;
-  const failed = read.state === "failed";
   const look = landedLook(read, target.prs.length + target.commits.length);
   return (
     <section
@@ -182,7 +182,7 @@ function LandedCard({ target, threadId }: { target: LandedListed; threadId: stri
           <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
             <span className="whitespace-nowrap">Source Control</span>
             <span aria-live="polite" className={cx("whitespace-nowrap", look.textTone)}>
-              {look.status}
+              {look.status ?? <Skeleton aria-label="Checking" className="h-4 w-14" />}
             </span>
           </div>
           <h3 className="m-0 mt-1 truncate text-xs font-medium">
@@ -218,7 +218,7 @@ function LandedCard({ target, threadId }: { target: LandedListed; threadId: stri
         </Alert>
       ) : null}
       <div className="px-3 pt-1 pb-3">
-        <SettleButton threadId={threadId} unverified={failed} />
+        <SettleButton threadId={threadId} check={read.state} />
       </div>
     </section>
   );
@@ -235,8 +235,8 @@ function landedLook(read: Read, total: number) {
     };
   if (read.state !== "ready")
     return {
-      status: "Checking",
-      icon: "CircleCheck",
+      status: null,
+      icon: "Circle",
       iconTone: "text-muted-foreground",
       textTone: "",
     };
@@ -333,17 +333,18 @@ function CommitRow({ refValue, read }: { refValue: CommitRef; read?: Landed["com
  */
 const SettleButton = memo(function SettleButton({
   threadId,
-  unverified,
+  check,
 }: {
   threadId: string;
-  unverified: boolean;
+  check: Read["state"];
 }) {
   const resolved = useThread(threadId).thread;
   if (resolved && resolved.archivedAt === null && isLongLivedThread(resolved))
     return <StaysOpenButton />;
-  if (resolved && resolved.archivedAt === null)
-    return <ArchiveButton threadId={threadId} unverified={unverified} />;
-  const settled = resolved !== null;
+  // Nothing to settle on yet: the plain, disabled button below until the check has ended.
+  if (resolved && resolved.archivedAt === null && check !== "loading")
+    return <ArchiveButton threadId={threadId} unverified={check === "failed"} />;
+  const settled = resolved !== null && resolved.archivedAt !== null;
   return (
     <CompactButton
       size="sm"

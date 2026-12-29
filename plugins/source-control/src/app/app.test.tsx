@@ -13,6 +13,7 @@ import {
   makeBranch,
   makeChangeDetail,
   makeChangeRow,
+  makeChangeReview,
   makeCheckoutChange,
   makeKey,
   makePullRequest,
@@ -345,7 +346,12 @@ function renderRow(
         calls.push({ method: "openUrl", input: url });
         return true;
       },
-      rpc: { changeForThread: () => ({ "thread-a": row }), ...recorded } as Rpc,
+      rpc: {
+        changeForThread: () => ({ "thread-a": row }),
+        reviewForChange: ({ keys }: { keys: readonly string[] }) =>
+          mapKeys(keys, makeChangeReview()),
+        ...recorded,
+      } as Rpc,
     },
   );
   const of = (method: string) => calls.filter((call) => call.method === method);

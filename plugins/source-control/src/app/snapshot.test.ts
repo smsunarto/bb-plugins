@@ -1,17 +1,19 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import type { ThreadChange } from "../core/change.ts";
+import type { CheckoutChange, ThreadChange } from "../core/change.ts";
+import { makeCheckoutChange } from "../../test/builders.ts";
 import { readSnapshot, writeSnapshot } from "./snapshot.ts";
 
 const KEY = "source-control:snapshot:v2";
 
-function row(branch: string, state: ThreadChange["state"] = "none"): ThreadChange {
-  if (state === "pending") return { state: "pending" };
-  return {
-    state: "none",
-    reason: branch,
-  };
-}
+const row = (branch: string): CheckoutChange =>
+  makeCheckoutChange({ branch, localAt: 0, forgeAt: 0 });
+
+/** A row of about `size` bytes. */
+const bulky = (letter: string, size: number): CheckoutChange => ({
+  ...row("big"),
+  placement: { ...row("big").placement, path: letter.repeat(size) },
+});
 
 beforeEach(() => {
   localStorage.clear();
@@ -70,6 +72,36 @@ test("ignores pending rows, expires entries older than 14 days, and caps at 40 e
   expect(readSnapshot("thr_44", now + 50_000)).toEqual(row("r-44"));
 });
 
+test("keeps only what is worth painting on the next visit: a read checkout, without its old problems", () => {
+  const now = 1_700_000_000_000;
+  const good = row("scott/good");
+  const problem = { kind: "host-offline", host: "studio-mac" } as const;
+  writeSnapshot("thr_1", good, now);
+  // The same work, read with a warning: the work stays, the warning was that visit's.
+  writeSnapshot(
+    "thr_1",
+    {
+      ...good,
+      local: { ...good.local, problem },
+      forge: { ...good.forge, problem },
+    },
+    now,
+  );
+  expect(readSnapshot("thr_1", now)).toEqual(good);
+  // Nothing read, or no branch of the thread's own: the last good one stays.
+  writeSnapshot("thr_1", { ...good, local: { read: null, problem } }, now);
+  writeSnapshot("thr_1", { ...good, branch: null, key: null }, now);
+  expect(readSnapshot("thr_1", now)).toEqual(good);
+  // The thread has no checkout now, and an error saved by an older bb is not painted either.
+  writeSnapshot("thr_1", { state: "none", reason: "This thread's environment is gone." }, now);
+  expect(readSnapshot("thr_1", now)).toBeUndefined();
+  localStorage.setItem(
+    KEY,
+    JSON.stringify({ thr_2: { row: { state: "none", reason: "An old error" }, savedAt: now } }),
+  );
+  expect(readSnapshot("thr_2", now)).toBeUndefined();
+});
+
 test("drops corrupt entries cleanly without throwing", () => {
   const now = 1_700_000_000_000;
   localStorage.setItem(KEY, "{not-valid-json");
@@ -81,14 +113,18 @@ test("drops corrupt entries cleanly without throwing", () => {
 
 test("a large tab update serializes its row once and retains only the newest fitting snapshots", () => {
   const now = 1_700_000_000_000;
-  for (let i = 0; i < 12; i++) writeSnapshot(`thr_${i}`, row("x".repeat(10_000)), now + i);
+  for (let i = 0; i < 12; i++) writeSnapshot(`thr_${i}`, bulky("x", 10_000), now + i);
 
   let reads = 0;
+  const placement = { ...row("large").placement, path: "y".repeat(118_000) };
   const large: ThreadChange = {
-    state: "none",
-    get reason() {
-      reads++;
-      return "y".repeat(125_000);
+    ...row("large"),
+    placement: {
+      ...placement,
+      get path() {
+        reads++;
+        return placement.path;
+      },
     },
   };
   const id = 'thr_"new"';
@@ -111,8 +147,8 @@ test("a large tab update serializes its row once and retains only the newest fit
   writeSnapshot("thr_more", row("next"), now + 22);
   expect(reads).toBe(1);
   window.dispatchEvent(new StorageEvent("storage", { key: KEY }));
-  expect(readSnapshot(id, now + 23)).toEqual(row("y".repeat(125_000)));
-  writeSnapshot("thr_huge", row("z".repeat(200_000)), now + 24);
+  expect(readSnapshot(id, now + 23)).toEqual({ ...row("large"), placement });
+  writeSnapshot("thr_huge", bulky("z", 200_000), now + 24);
   expect(localStorage.getItem(KEY)).toBe("{}");
   expect(readSnapshot(id, now + 25)).toBeUndefined();
 });

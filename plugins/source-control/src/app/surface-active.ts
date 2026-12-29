@@ -20,6 +20,12 @@ export function usePageVisible(): boolean {
   return useSyncExternalStore(subscribePage, pageVisible, () => true);
 }
 
+/**
+ * bb's connection was lost and is being made again. One still opening for the
+ * first time has lost nothing, so a surface says nothing of it.
+ */
+export const useConnectionLost = (): boolean => useRealtimeConnectionState() === "reconnecting";
+
 /** The tab is shown, the page is visible, and bb's connection is up. */
 export function useSurfaceActive(tabVisible: boolean): boolean {
   const page = usePageVisible();

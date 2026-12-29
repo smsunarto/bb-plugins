@@ -30,7 +30,6 @@ import { useResponsiveOverlayBehavior } from "@bb-plugins/ui/responsive-overlay"
 import { cx } from "./format.ts";
 import { CompactButton } from "@bb-plugins/ui/button";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
-import { Spinner } from "@bb-plugins/ui/spinner";
 import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
 import { FieldError } from "@bb-plugins/ui/field";
 import { COARSE_TARGET_CLASS } from "./ui.tsx";
@@ -81,11 +80,7 @@ function FixComposer({ target, onClose }: { target: FixTarget; onClose: () => vo
         </CompactButton>
       </Alert>
     ) : (
-      <output className="flex flex-col gap-2 text-xs leading-4" aria-busy="true">
-        <span className="flex items-center gap-1 text-muted-foreground">
-          <Spinner className="size-3" />
-          Fetching the failing logs…
-        </span>
+      <output aria-busy="true" aria-label="Fetching the failing logs">
         <Skeleton className="h-64 w-full" />
       </output>
     );

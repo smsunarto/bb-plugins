@@ -9,15 +9,20 @@
 import {
   experimental_useRpcKeyedQuery as useRpcKeyedQuery,
   experimental_useRpcMutation as useRpcMutation,
-  useRealtimeConnectionState,
 } from "@get-bb/plugin-sdk/app";
 import { useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { EmptyState } from "@bb-plugins/ui/empty-state";
-import { describeProblem, type ThreadChange } from "../core/change.ts";
+import {
+  describeProblem,
+  tabView,
+  type CheckoutChange,
+  type ThreadChange,
+} from "../core/change.ts";
 import {
   shipTarget,
   canCreatePr,
   canShip,
+  forgeState,
   hasWork,
   summarize,
   type ChangeSummary,
@@ -28,6 +33,7 @@ import { sourceControlContract } from "../contract/rpc.ts";
 import { CardNote, CardSkeleton, ChangeCard, useSeen } from "./chat-card.tsx";
 import { cx } from "./format.ts";
 import { CompactButton } from "@bb-plugins/ui/button";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { CARD_ACTION_CLASS, COARSE_TARGET_CLASS, Pending } from "./ui.tsx";
 import { AlertDescription } from "@bb-plugins/ui/alert";
 
@@ -84,6 +90,8 @@ export type ThreadShip = {
   button: ReactNode;
   /** What the last Create PR or Ship to main action came to. */
   sent: string | null;
+  /** How many buttons that is. */
+  count: number;
 };
 
 export function ShipActions({
@@ -138,10 +146,14 @@ export function threadShip(
   summary: NonNullable<ReturnType<typeof summarize>>,
   ship: ReturnType<typeof useShipThread>,
 ): ThreadShip {
-  return {
-    button: canShip(summary) ? <ShipActions ship={ship} createPr={canCreatePr(summary)} /> : null,
-    sent: ship.sent,
-  };
+  const createPr = canCreatePr(summary);
+  return canShip(summary)
+    ? {
+        button: <ShipActions ship={ship} createPr={createPr} />,
+        sent: ship.sent,
+        count: createPr ? 2 : 1,
+      }
+    : { button: null, sent: ship.sent, count: 0 };
 }
 
 /**
@@ -167,70 +179,95 @@ export function OwnChangeCard({
     keys,
     enabled: visible,
   });
-  const ship = useShipThread(threadId, query.data?.[threadId], () => void query.refetch());
-  const summary = summarize(query.data?.[threadId]);
+  const row = query.data?.[threadId];
+  const ship = useShipThread(threadId, row, () => void query.refetch());
+  const summary = summarize(row);
   const own = summary !== null && summary.key === changeKey;
+  let thread: ThreadShip | null = null;
+  if (own) thread = threadShip(summary, ship);
+  // Whether the Change is this thread's own can take as long as the checkout's first read: only its actions wait.
+  else if (row && tabView(row).kind === "loading")
+    thread = {
+      button: <Skeleton className={cx("h-7", CARD_ACTION_CLASS)} />,
+      sent: null,
+      count: 1,
+    };
   return (
     <div ref={root} data-bb-plugin="source-control" className="flex w-full min-w-0">
       <ChangeCard
         changeKey={changeKey}
         revision={revision}
         threadId={threadId}
-        thread={own ? threadShip(summary, ship) : null}
+        thread={thread}
+        waiting={!row && !query.error}
       />
     </div>
   );
 }
 
-/** The card when the read cannot be drawn as work: why, or a placeholder while it loads. */
+/** The card when the read cannot be drawn as work: why, with Try again, or a placeholder while it loads. */
 function UnreadCard({
+  threadId,
+  at,
   row,
-  offline,
   error,
   errorPrefix,
   retry,
 }: {
-  row: Extract<ThreadChange, { state: "checkout" }> | undefined;
-  offline: boolean;
+  threadId: string;
+  at?: string | undefined;
+  row: CheckoutChange | undefined;
   error: Error | null;
   errorPrefix: string;
-  retry: () => void;
+  retry: () => Promise<unknown>;
 }) {
-  if (row?.local.problem) {
-    return (
-      <CardNote testId="sc-card-failed">
-        <AlertDescription>
-          {offline ? "Offline." : describeProblem(row.local.problem)}
-        </AlertDescription>
-      </CardNote>
-    );
-  }
-  if (error && !row) {
-    return (
-      <CardNote testId="sc-card-failed">
-        <AlertDescription>
-          {errorPrefix} {error.message}
-        </AlertDescription>
-        <div>
-          <CompactButton
-            size="sm"
-            variant="outline"
-            className={COARSE_TARGET_CLASS}
-            onClick={retry}
-          >
-            Try again
-          </CompactButton>
-        </div>
-      </CardNote>
-    );
-  }
-  return <CardSkeleton />;
+  const refresh = useRpcMutation({ contract: sourceControlContract, method: "refreshThread" });
+  const [retrying, setRetrying] = useState(false);
+  const [retryError, setRetryError] = useState<string | null>(null);
+  const problem = row?.local.problem;
+  if (retrying || !(problem || (error && !row))) return <CardSkeleton />;
+  // A read that ran long is not an error: bb reads again on its own.
+  const slow = problem?.kind === "host-slow";
+  const onRetry = async () => {
+    setRetrying(true);
+    setRetryError(null);
+    try {
+      if (problem)
+        await refresh.mutate({ threadId, reprobe: true, ...(at === undefined ? {} : { at }) });
+      await retry();
+    } catch (reason) {
+      setRetryError(reason instanceof Error ? reason.message : "The request failed.");
+    } finally {
+      setRetrying(false);
+    }
+  };
+  return (
+    <CardNote testId="sc-card-failed" tone={slow ? "note" : "failed"}>
+      <AlertDescription>
+        {slow ? "Still reading this checkout. " : null}
+        {problem ? describeProblem(problem) : `${errorPrefix} ${error?.message}`}
+        {slow ? " bb will read it again." : null}
+        {retryError ? ` Couldn't try again. ${retryError}` : null}
+      </AlertDescription>
+      <div>
+        <CompactButton
+          size="sm"
+          variant="outline"
+          className={COARSE_TARGET_CLASS}
+          onClick={() => void onRetry()}
+        >
+          Try again
+        </CompactButton>
+      </div>
+    </CardNote>
+  );
 }
 
 /** Shared state-shell for ThreadCard and CheckoutCard: ChangeCard, hidden, none, summary, or unread. */
 export function WorkCardShell({
   root,
   threadId,
+  at,
   row,
   reviewable = true,
   hideWhenUncommittedOnly,
@@ -244,25 +281,22 @@ export function WorkCardShell({
 }: {
   root: RefObject<HTMLDivElement | null>;
   threadId: string;
+  /** The card's `workAtCheckout` key, when it names a checkout or branch. */
+  at?: string;
   row: ThreadChange | undefined;
   reviewable?: boolean;
   hideWhenUncommittedOnly: (
     summary: ChangeSummary,
-    checkout: Extract<ThreadChange, { state: "checkout" }> | undefined,
+    checkout: CheckoutChange | undefined,
   ) => boolean;
   noneReason: (reason: string) => string;
-  renderSummary: (
-    summary: ChangeSummary,
-    checkout: Extract<ThreadChange, { state: "checkout" }> | undefined,
-    offline: boolean,
-  ) => ReactNode;
+  renderSummary: (summary: ChangeSummary, checkout: CheckoutChange | undefined) => ReactNode;
   ship: ReturnType<typeof useShipThread>;
   error: Error | null;
   errorPrefix: string;
-  retry: () => void;
+  retry: () => Promise<unknown>;
   shellClassName?: string;
 }) {
-  const offline = useRealtimeConnectionState() !== "connected";
   const summary = summarize(row);
   if (summary?.key && hasWork(summary) && reviewable) {
     return (
@@ -277,18 +311,21 @@ export function WorkCardShell({
     );
   }
   const checkout = row?.state === "checkout" ? row : undefined;
+  // GitHub may still name a pull request for a branch with nothing of its own left here.
+  const unread = checkout && forgeState(checkout.key, checkout.forge).state === "unread";
   // Only uncommitted files: no Change to show yet. The root stays to keep the read live.
-  if (summary && hideWhenUncommittedOnly(summary, checkout)) {
+  if (summary && !unread && hideWhenUncommittedOnly(summary, checkout)) {
     return <div ref={root} data-bb-plugin="source-control" data-testid="sc-card-hidden" />;
   }
   let body: ReactNode;
   if (row?.state === "none") body = <Quiet testId="sc-card-none">{noneReason(row.reason)}</Quiet>;
-  else if (summary) body = renderSummary(summary, checkout, offline);
+  else if (summary) body = unread ? <CardSkeleton /> : renderSummary(summary, checkout);
   else
     body = (
       <UnreadCard
+        threadId={threadId}
+        at={at}
         row={checkout}
-        offline={offline}
         error={error}
         errorPrefix={errorPrefix}
         retry={retry}
@@ -332,7 +369,7 @@ export function ThreadCard({ threadId }: { threadId: string }) {
       ship={ship}
       error={query.error ?? null}
       errorPrefix="Couldn't read this thread's changes."
-      retry={() => void query.refetch()}
+      retry={query.refetch}
     />
   );
 }
