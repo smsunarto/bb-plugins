@@ -114,15 +114,14 @@ export function useReadAgain(
 }
 
 // workaround:source-control/keyed-query-error begin
+type KeyedRead = { error: { message: string } | null; isFetching: boolean };
+
 /**
  * Why the first read of `key` failed. bb keeps one error for all of a keyed method's keys, also
  * while it reads again, so it is this key's only once its own read, which starts as it mounts, has ended.
  * Its callers read it as the key's own error (workaround:source-control/keyed-query-error).
  */
-export function useKeyedFailure(
-  query: { error: { message: string } | null; isFetching: boolean },
-  key: string | null,
-): string | null {
+export function useKeyedFailure(query: KeyedRead, key: string | null): string | null {
   const [asked, setAsked] = useState<string | null>(null);
   // After the query's own effect, which starts the read.
   useEffect(() => {
@@ -133,6 +132,26 @@ export function useKeyedFailure(
     };
   }, [key]);
   return key !== null && asked === key && !query.isFetching ? (query.error?.message ?? null) : null;
+}
+
+/** `useKeyedFailure` while `listening`; while not, no new failure, and still the one `key` last had. */
+export function useShownFailure(
+  query: KeyedRead,
+  key: string | null,
+  listening: boolean,
+): string | null {
+  const now = useKeyedFailure(query, listening ? key : null);
+  const [last, setLast] = useState({ key, failure: now });
+  const kept = last.key === key && (!listening || (query.error && !query.isFetching));
+  const failure = now ?? (kept ? last.failure : null);
+  if (last.key !== key || last.failure !== failure) setLast({ key, failure });
+  return failure;
+}
+
+/** Why the last refresh of `key`, which has an answer, failed: only one that ran since `key` was shown. Kept while it runs again. */
+export function useRefreshFailure(query: KeyedRead, key: string): string | null {
+  const ran = useSettled(key, query.isFetching);
+  return useShownFailure(query, ran ? key : null, !query.isFetching);
 }
 // workaround:source-control/keyed-query-error end
 

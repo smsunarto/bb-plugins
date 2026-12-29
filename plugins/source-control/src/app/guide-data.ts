@@ -233,7 +233,7 @@ export function useGuide(key: ChangeKey | null, enabled = true): GuideRead {
     [ownKey, read, pending],
   );
   const { refetch } = query;
-  const failure = useKeyedFailure(query, ownKey);
+  const failure = useKeyedFailure(query, enabled ? ownKey : null);
   const error = view === undefined ? failure : null;
   const settled = useSettled(ownKey, view !== undefined || error !== null);
   const own = useMemo(

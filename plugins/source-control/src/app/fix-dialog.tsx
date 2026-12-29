@@ -30,7 +30,6 @@ import { useResponsiveOverlayBehavior } from "@bb-plugins/ui/responsive-overlay"
 import { cx } from "./format.ts";
 import { CompactButton } from "@bb-plugins/ui/button";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
-import { Spinner } from "@bb-plugins/ui/spinner";
 import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
 import { FieldError } from "@bb-plugins/ui/field";
 import { COARSE_TARGET_CLASS } from "./ui.tsx";
@@ -64,46 +63,27 @@ function FixComposer({ target, onClose }: { target: FixTarget; onClose: () => vo
   const start = useRpcMutation({ contract: sourceControlContract, method: "startFix" });
   const [failure, setFailure] = useState<string | null>(null);
   const answer = prompt.data;
-  if (!answer)
-    return prompt.error ? (
+  if (!answer?.ok) {
+    const problem =
+      answer?.message ?? (prompt.error && `Could not prepare the fix. ${prompt.error.message}`);
+    return problem && !prompt.isFetching ? (
       <Alert variant="destructive" className="flex min-w-0 flex-wrap items-center gap-2">
-        <AlertDescription className="min-w-0 flex-1">
-          Could not prepare the fix. {prompt.error.message}
-        </AlertDescription>
+        <AlertDescription className="min-w-0 flex-1">{problem}</AlertDescription>
         <CompactButton
           size="sm"
           variant="outline"
           className={COARSE_TARGET_CLASS}
-          disabled={prompt.isFetching}
           onClick={() => void prompt.refetch()}
         >
-          {prompt.isFetching ? "Trying…" : "Try again"}
+          Try again
         </CompactButton>
       </Alert>
     ) : (
-      <output className="flex flex-col gap-2 text-xs leading-4" aria-busy="true">
-        <span className="flex items-center gap-1 text-muted-foreground">
-          <Spinner className="size-3" />
-          Fetching the failing logs…
-        </span>
+      <output aria-busy="true" aria-label="Fetching the failing logs">
         <Skeleton className="h-64 w-full" />
       </output>
     );
-  if (!answer.ok)
-    return (
-      <Alert variant="destructive" className="flex min-w-0 flex-wrap items-center gap-2">
-        <AlertDescription className="min-w-0 flex-1">{answer.message}</AlertDescription>
-        <CompactButton
-          size="sm"
-          variant="outline"
-          className={COARSE_TARGET_CLASS}
-          disabled={prompt.isFetching}
-          onClick={() => void prompt.refetch()}
-        >
-          {prompt.isFetching ? "Trying…" : "Try again"}
-        </CompactButton>
-      </Alert>
-    );
+  }
   const submit = async (request: NewThreadRequest) => {
     setFailure(null);
     let result;

@@ -160,20 +160,11 @@ function History({ threadId, from }: { threadId: string; from: string }) {
     setShown({ from, commits: fresh });
   const commits = fresh ?? (shown?.from === from ? shown.commits : null);
   const onRetry = () => void query.refetch();
-  if (answer && !answer.ok) {
-    return (
-      <HistoryProblem
-        message={`History unavailable. ${describeProblem(answer.problem)}`}
-        onRetry={onRetry}
-      />
-    );
-  }
+  const problem =
+    answer && !answer.ok ? describeProblem(answer.problem) : (query.error?.message ?? null);
   if (!commits) {
-    return query.error ? (
-      <HistoryProblem
-        message={`History failed to load. ${query.error.message}`}
-        onRetry={onRetry}
-      />
+    return problem && !query.isFetching ? (
+      <HistoryProblem message={`History unavailable. ${problem}`} onRetry={onRetry} />
     ) : (
       <div className="flex flex-col gap-2 px-3 py-2" aria-busy="true" aria-label="Loading history">
         <Skeleton className="h-3 w-64 max-w-full" />
@@ -183,7 +174,7 @@ function History({ threadId, from }: { threadId: string; from: string }) {
     );
   }
   const more = answer?.ok === true && answer.value.hasMore && limit < BASE_HISTORY_MAX;
-  const pageError = fresh === null && query.error ? query.error.message : null;
+  const pageError = fresh === null ? problem : null;
   const loadingMore = fresh === null && !pageError && commits.length > 0;
   return (
     <>

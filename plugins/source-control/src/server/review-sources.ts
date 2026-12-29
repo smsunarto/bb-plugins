@@ -226,7 +226,7 @@ export function createReviewSources(deps: {
         hostId: string;
         name: string;
         icon?: string;
-        checkouts: { path: string; repo: string | null }[];
+        checkouts: { path: string; repo: string | null; unread?: true }[];
       }
     >();
     for (const each of listed(store, store.checkouts())) {
@@ -239,10 +239,12 @@ export function createReviewSources(deps: {
       };
       hosts.set(each.hostId, host);
       if (host.checkouts.some((checkout) => checkout.path === each.path)) continue;
-      const github = store.local(each.hostId, each.path).read?.value.github;
+      const { read } = store.local(each.hostId, each.path);
+      const github = read?.value.github;
       host.checkouts.push({
         path: each.path,
         repo: github ? `${github.repo.owner}/${github.repo.name}` : null,
+        ...(read ? {} : { unread: true }),
       });
     }
     return { hosts: [...hosts.values()] };

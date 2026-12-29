@@ -103,7 +103,7 @@ async function setPage(state: DocumentVisibilityState) {
 
 test("a hidden tab paints its snapshot but neither ticks nor reads publishRequests", async () => {
   const { slot, publishRequests } = renderTab({ tabVisible: false });
-  expect(slot.getByRole("button", { name: `Create PR for ${BRANCH}` })).toBeTruthy();
+  expect(slot.getByTestId("sc-changes").textContent).toContain(BRANCH);
   expect(readState(slot)).toBe("Read 12 min ago");
   await advance(60_000);
   expect(publishRequests()).toBe(0);

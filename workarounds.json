@@ -135,13 +135,13 @@
       "id": "source-control/keyed-query-error",
       "defect": "bb's keyed RPC query is one query for every key of a method. It keeps one error for all of them, and keeps it while it reads again, so one Change's failed read shows as the failure of the next one, and a Retry shows no sign that it runs.",
       "verifiedOn": "0.52.1",
-      "manual": "In plugins/source-control/src/app/page/hooks.ts, delete the fenced useKeyedFailure. In its callers (guide-data.ts, review-data.ts, page/ask-panel.tsx and page/bulk-bar.tsx), read the key's own error from the query instead, and none while it is fetching.",
+      "manual": "In plugins/source-control/src/app/page/hooks.ts, delete the fenced useKeyedFailure, useShownFailure and useRefreshFailure. In their callers, which the typecheck then names, read the key's own error from the query instead, and none while it is fetching.",
       "probe": {
         "needed": null,
         "fixed": null
       },
       "afterRemoval": [
-        "cd plugins/source-control && bun run typecheck && bun run test src/app/page/unanswered-files.test.tsx src/app/page/ask-panel.test.tsx src/app/page/bulk-bar.test.tsx"
+        "cd plugins/source-control && bun run typecheck && bun run test src/app/page/unanswered-files.test.tsx src/app/page/unanswered.test.tsx src/app/composer-strip.test.tsx src/app/page/ask-panel.test.tsx src/app/page/bulk-bar.test.tsx src/app/failed-reads.test.tsx"
       ],
       "verify": "On a review's Files tab, make guideForChange fail for one Change, then open another while its own read is held: the second shimmers and never says that its viewed files couldn't be read. Try again on the first shows a shimmer until it answers."
     },

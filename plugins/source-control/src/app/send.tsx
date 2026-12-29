@@ -23,12 +23,13 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import { describeProblem, type Problem } from "../core/change.ts";
+import { describeProblem } from "../core/change.ts";
 import type { ChangeKey } from "../core/ids.ts";
 import type {
   AgentTarget,
   BatchTarget,
   BatchView,
+  ChangeReview,
   Destination,
   Draft,
   ReviewItem,
@@ -638,12 +639,24 @@ export function useFixSelected(
 
 // ── The review page's controls and tray ───────────────────────────────
 
-/** Why GitHub can't take this review, or null when it can. */
-export function githubBlocked(number: number | null, problem: Problem | null): string | null {
-  if (number === null) return "This change has no pull request on GitHub yet.";
-  if (problem?.kind === "no-site") return describeProblem(problem);
+/** Why GitHub can't take this review, or null when it can. `forge` is GitHub's read of the Change, once in. */
+export function githubBlocked(
+  key: ChangeKey,
+  number: number | null,
+  forge: ChangeReview["forge"] | undefined,
+): string | null {
+  if (!forge) return READING_PR;
+  if (number === null) {
+    if (forge.at !== null || !key.startsWith("gh:"))
+      return "This change has no pull request on GitHub yet.";
+    return forge.problem
+      ? `Couldn't read the pull request. ${describeProblem(forge.problem)}`
+      : READING_PR;
+  }
+  if (forge.problem?.kind === "no-site") return describeProblem(forge.problem);
   return null;
 }
+const READING_PR = "Reading the pull request";
 
 const SEGMENT = "min-w-0 rounded-sm whitespace-nowrap data-[state=on]:font-semibold";
 /**
@@ -663,7 +676,8 @@ function DestinationToggle({
   size,
   onChange,
 }: {
-  destination: Destination;
+  /** Null until the saved choice is known. */
+  destination: Destination | null;
   blocked: string | null;
   size: ControlSize;
   onChange: (destination: Destination) => void;
@@ -673,7 +687,8 @@ function DestinationToggle({
     <ToggleGroup
       type="single"
       aria-label="Review goes to"
-      value={destination}
+      value={destination ?? ""}
+      disabled={destination === null}
       // A single group reports "" when its pressed item is pressed again: one destination stays chosen.
       onValueChange={(next) => {
         if (next) onChange(next as Destination);
@@ -972,10 +987,14 @@ function TrayRecipient({
   controls,
   target,
   targets,
+  failed,
+  onRetry,
 }: {
   controls: SendControlState;
   target: BatchTarget | null;
   targets: readonly AgentTarget[] | undefined;
+  failed: boolean;
+  onRetry: () => void;
 }) {
   const { number, destination, picking, setPicking } = controls;
   const agent = destination === "agent";
@@ -985,7 +1004,12 @@ function TrayRecipient({
       : null;
   let recipient: ReactNode = "GitHub";
   if (!agent) recipient = number !== null ? `#${number} on GitHub` : "GitHub";
-  else if (!target) recipient = "Choosing a thread…";
+  else if (!target)
+    recipient = failed ? (
+      "Couldn't list threads"
+    ) : (
+      <Skeleton aria-label="Choosing a thread" className="h-3 w-24" />
+    );
   else if (target.kind === "new-thread") recipient = "New thread";
   else if (target.kind === "thread") recipient = title || <ThreadName threadId={target.threadId} />;
   return (
@@ -1012,6 +1036,16 @@ function TrayRecipient({
         </span>
       </span>
       <span className="min-w-0 flex-1" />
+      {failed && !target ? (
+        <Button
+          variant="link"
+          size="sm"
+          className={cx(TEXT_LINK, REVIEW_TARGET, "whitespace-nowrap")}
+          onClick={onRetry}
+        >
+          Try again
+        </Button>
+      ) : null}
       {agent ? (
         <Button
           variant="link"
@@ -1134,6 +1168,36 @@ function TrayLists({
   );
 }
 
+/** The tray before the review is read: nothing in it is known to be sent, or not. */
+function TrayUnread({ error, onRetry }: { error: string | null; onRetry: () => void }) {
+  if (error)
+    return (
+      <div className={cx("flex items-center gap-2 px-4 py-3", COARSE_ROW_CLASS)} role="alert">
+        <p className="m-0 min-w-0 flex-1 text-xs leading-4 text-muted-foreground [overflow-wrap:anywhere]">
+          Couldn't read this review. {error}
+        </p>
+        <Button
+          variant="link"
+          size="sm"
+          className={cx(TEXT_LINK, REVIEW_TARGET, "max-md:px-2 pointer-coarse:px-2")}
+          onClick={onRetry}
+        >
+          Try again
+        </Button>
+      </div>
+    );
+  return (
+    <div
+      aria-busy="true"
+      aria-label="Reading this review"
+      className="flex flex-col gap-2 px-4 py-3"
+    >
+      <Skeleton className="h-4 w-64 max-w-full" />
+      <Skeleton className="h-4 w-48 max-w-full" />
+    </div>
+  );
+}
+
 function Tray({ controls, isDraft }: { controls: SendControlState; isDraft: boolean }) {
   const {
     changeKey,
@@ -1144,6 +1208,7 @@ function Tray({ controls, isDraft }: { controls: SendControlState; isDraft: bool
     drafts,
     actions,
     submitError: error,
+    review,
   } = controls;
   const agent = destination === "agent";
   // In a thread's side panel, that thread answers a Change no thread is on (a branch named by its path).
@@ -1152,7 +1217,7 @@ function Tray({ controls, isDraft }: { controls: SendControlState; isDraft: bool
     contract: sourceControlContract,
     method: "agentTargets",
     input: opener ? { key: changeKey, opener } : { key: changeKey },
-    enabled: agent,
+    enabled: agent && review.review !== undefined,
   });
   const targets = targetsQuery.data?.targets;
   const prTarget: BatchTarget | null = number !== null ? { kind: "pull-request", number } : null;
@@ -1170,9 +1235,16 @@ function Tray({ controls, isDraft }: { controls: SendControlState; isDraft: bool
         : null,
     [focus, setTrayOpen],
   );
+  if (!review.review) return <TrayUnread error={review.error} onRetry={review.refetch} />;
   return (
     <>
-      <TrayRecipient controls={controls} target={target} targets={targets} />
+      <TrayRecipient
+        controls={controls}
+        target={target}
+        targets={targets}
+        failed={targetsQuery.error !== null}
+        onRetry={() => void targetsQuery.refetch()}
+      />
       {agent && controls.picking ? (
         <TargetPicker
           targets={targets}
@@ -1200,16 +1272,22 @@ function Tray({ controls, isDraft }: { controls: SendControlState; isDraft: bool
             />
           </div>
           <div className="flex min-w-0 shrink-0 items-center gap-3 border-t border-solid border-border-hairline bg-surface-recessed px-4 py-3">
-            <p
+            <div
               className={cx(
-                "m-0 max-h-20 min-w-0 flex-1 overflow-y-auto text-xs leading-4 [overflow-wrap:anywhere] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
+                "max-h-20 min-w-0 flex-1 overflow-y-auto text-xs leading-4 [overflow-wrap:anywhere] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
                 error ? "text-warning" : "text-(--tertiary-foreground)",
               )}
               data-testid="sc-tray-note"
               role={error ? "alert" : undefined}
             >
-              {trayNote({ error, agent, target, isDraft, number })}
-            </p>
+              {error || target ? (
+                trayNote({ error, agent, target, isDraft, number })
+              ) : targetsQuery.error ? (
+                "Pick where this goes with Change thread."
+              ) : (
+                <Skeleton className="h-4 w-48 max-w-full" />
+              )}
+            </div>
             <Button
               size="sm"
               variant="default"
@@ -1279,7 +1357,8 @@ function showsPill(batch: BatchView | null, count: number): batch is BatchView {
 
 /** One send session per open Change. The row and sticky bar can remount as the reader moves. */
 export function useSendControls(changeKey: ChangeKey, number: number | null, head: string | null) {
-  const { review, stable } = useChangeReview(changeKey);
+  const review = useChangeReview(changeKey);
+  const { stable } = review;
   const actions = useReviewActions(changeKey);
   const send = useSend(changeKey);
   const [open, setOpen] = useState(false);
@@ -1314,7 +1393,12 @@ export function useSendControls(changeKey: ChangeKey, number: number | null, hea
     [changeKey],
   );
   const excluded = excludedState.key === changeKey ? excludedState.ids : EMPTY_EXCLUDED;
-  const blocked = githubBlocked(number, review?.forge.problem ?? null);
+  const blocked = review.error
+    ? `Couldn't read this review. ${review.error}`
+    : githubBlocked(changeKey, number, review.review?.forge);
+  // Not read yet, or saved for a pull request GitHub has not named yet.
+  const loading =
+    blocked === READING_PR && (!review.review || stable.tray.destination === "github");
   const destination: Destination =
     stable.tray.destination === "github" && blocked === null ? "github" : "agent";
   const { items, drafts, excludedCount } = useTraySelection(stable, destination, excluded);
@@ -1350,6 +1434,8 @@ export function useSendControls(changeKey: ChangeKey, number: number | null, hea
   return {
     changeKey,
     number,
+    review,
+    loading,
     stable,
     actions,
     open,
@@ -1388,6 +1474,7 @@ export function SendControls({
 }) {
   const { stable, actions, open, setTrayOpen, blocked, destination, batch, commands, count } =
     controls;
+  const { review, loading } = controls;
   const pill = showsPill(batch, count);
   const bar = size === "bar";
   const label = triggerLabel(destination, count, bar);
@@ -1404,7 +1491,7 @@ export function SendControls({
         Review goes to
       </span>
       <DestinationToggle
-        destination={destination}
+        destination={loading || !review.review ? null : destination}
         blocked={blocked}
         size={size}
         onChange={(next) => {
@@ -1421,6 +1508,8 @@ export function SendControls({
               size="sm"
               variant="default"
               data-testid="sc-send"
+              disabled={loading && !open}
+              aria-busy={loading || undefined}
               // Matches the destination toggle's 32px on desktop, and reaches 44px under coarse pointers.
               className={cx(
                 PRIMARY,
@@ -1430,8 +1519,14 @@ export function SendControls({
                   : cx("[&_svg]:size-3", COARSE_TARGET_CLASS),
               )}
             >
-              {destination === "agent" && !bar ? <BotIcon size={13} strokeWidth={2.2} /> : null}
-              {label}
+              {loading ? (
+                <Skeleton aria-label={label} className={cx("h-3", bar ? "w-10" : "w-24")} />
+              ) : (
+                <>
+                  {destination === "agent" && !bar ? <BotIcon size={13} strokeWidth={2.2} /> : null}
+                  {label}
+                </>
+              )}
               <Chevron stroke="currentColor" />
             </Button>
           </PopoverTrigger>
