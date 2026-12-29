@@ -985,83 +985,89 @@ describe("while a menu's search has not answered", () => {
     slot.lifecycle.unmount();
   });
 
-  describe("a skill picked before it is known whether it is an inline prompt", () => {
-    /** Answers every read so far, and those to come. */
+  describe("before it is known which skills are inline prompts", () => {
+    /** Reads that end when the test says so. */
     function heldRead() {
       const waiting: ((names: Promise<unknown>) => void)[] = [];
-      return {
-        read: () => new Promise((resolve) => waiting.push(resolve)),
-        end: (names: Promise<unknown>) =>
-          act(async () => {
-            for (const resolve of waiting.splice(0)) resolve(names);
-            await new Promise((resolve) => setTimeout(resolve, 20));
-          }),
-      };
+      const read = vi.fn(() => new Promise((resolve) => waiting.push(resolve)));
+      const end = (names: () => Promise<unknown>) =>
+        act(async () => {
+          for (const resolve of waiting.splice(0)) resolve(names());
+          await new Promise((resolve) => setTimeout(resolve, 20));
+        });
+      return { read, end };
     }
+    const listOf = (slot: { container: Element }) =>
+      slot.container.querySelector("[data-t3-typeahead-list]")!;
+    const isShimmering = (slot: { container: Element }) =>
+      listOf(slot).querySelector(".animate-pulse") !== null;
     const pill = (slot: { container: Element }) =>
       slot.container
         .querySelector("[data-test-prompt-mention]")
         ?.getAttribute("data-test-prompt-mention");
-    async function pickReview(read: () => unknown) {
-      search.command = searchState([skills("review", "deploy")]);
+    async function openMenu(read: () => unknown, text = "/") {
+      const project = { ...skills(), key: "project", suggestions: [command("deploy", "project")] };
+      search.command = searchState([builtins("compact"), project, skills("review")]);
       const mounted = await mountComposer("thread", "codex", [], read);
       act(() => mounted.element.focus());
-      mounted.type("/rev");
-      await waitFor(() => expect(rows(mounted.slot)).toContain("review"));
-      fireEvent.keyDown(mounted.element, { key: "Enter" });
+      mounted.type(text);
       return mounted;
     }
 
-    it("waits, sends nothing meanwhile, and then inserts the prompt", async () => {
+    it("keeps your own skills loading, and the other rows usable", async () => {
       const { read, end } = heldRead();
-      const { slot, run, options } = await pickReview(read);
-      expect(pill(slot)).toBeUndefined();
-      slot.getByLabelText("Updating results");
-      fireEvent.submit(slot.container.querySelector("form")!);
-      expect(run).not.toHaveBeenCalled();
-      expect(options.composerRenderer.showError).toHaveBeenCalledWith(
-        "Wait for the picked skill to load before sending.",
-      );
+      const { slot, element } = await openMenu(read);
+      await waitFor(() => expect(rows(slot)).toEqual(["compact", "deploy"]));
+      expect(isShimmering(slot)).toBe(true);
 
-      await end(Promise.resolve({ names: ["review"] }));
+      await end(async () => ({ names: ["review"] }));
+      expect(rows(slot)).toEqual(["compact", "deploy", "review"]);
+      expect(highlighted(slot)).toEqual(["compact"]);
+      expect(isShimmering(slot)).toBe(false);
+      fireEvent.keyDown(element, { key: "ArrowUp" });
+      fireEvent.keyDown(element, { key: "Enter" });
       expect(pill(slot)).toContain('"provider":"inline-prompts"');
       expect(slot.composer.draft.text).toBe("@review ");
       slot.lifecycle.unmount();
     });
 
-    it("leaves what is typed after the pick alone", async () => {
-      const { read, end } = heldRead();
-      const { slot, type } = await pickReview(read);
-      type(" the login page");
-      await end(Promise.resolve({ names: ["review"] }));
-      expect(slot.composer.draft.text).toBe("@review the login page");
-      type("!");
-      expect(slot.composer.draft.text).toBe("@review the login page!");
+    it("does not shimmer when no skill of yours matches", async () => {
+      const { read } = heldRead();
+      search.command = searchState([builtins("compact")]);
+      const { slot, type } = await mountComposer("thread", "codex", [], read);
+      type("/comp");
+      await waitFor(() => expect(rows(slot)).toEqual(["compact"]));
+      expect(isShimmering(slot)).toBe(false);
       slot.lifecycle.unmount();
     });
 
-    it("says so when the read fails, and keeps the words", async () => {
+    it("sends a command typed in full, and never changes it later", async () => {
       const { read, end } = heldRead();
-      const { slot, element, options } = await pickReview(read);
-      await end(Promise.reject(new Error("offline")));
-      expect(options.composerRenderer.showError).toHaveBeenCalledWith(
-        "Could not load your inline prompts. Pick it again to try again.",
-      );
-      expect(slot.composer.draft.text).toBe("/rev");
-
-      fireEvent.keyDown(element, { key: "Enter" });
-      await end(Promise.resolve({ names: [] }));
-      expect(slot.composer.draft.text).toBe("/review ");
-      expect(pill(slot)).toContain('"kind":"command"');
+      search.command = searchState([skills("review")]);
+      const { slot, run, type, options } = await mountComposer("thread", "codex", [], read);
+      type("/review");
+      await waitFor(() => expect(isShimmering(slot)).toBe(true));
+      fireEvent.submit(slot.container.querySelector("form")!);
+      expect(run).toHaveBeenCalledOnce();
+      await end(async () => ({ names: ["review"] }));
+      expect(slot.composer.draft.text).toBe("/review");
+      expect(options.composerRenderer.showError).not.toHaveBeenCalled();
       slot.lifecycle.unmount();
     });
 
-    it("forgets the pick on Escape", async () => {
+    it("says when they could not be read, and Retry reads them again", async () => {
+      let isUp = false;
       const { read, end } = heldRead();
-      const { slot, element } = await pickReview(read);
-      fireEvent.keyDown(element, { key: "Escape" });
-      await end(Promise.resolve({ names: ["review"] }));
-      expect(slot.composer.draft.text).toBe("/rev");
+      const { slot } = await openMenu(() => (isUp ? read() : Promise.reject(new Error("offline"))));
+      await waitFor(() => slot.getByText("Failed to load commands"));
+      expect(rows(slot)).toEqual(["compact", "deploy"]);
+      isUp = true;
+      act(() => slot.getByRole("button", { name: "Retry" }).click());
+      await waitFor(() => expect(read).toHaveBeenCalledOnce());
+      expect(slot.queryByText("Failed to load commands")).toBeNull();
+      expect(isShimmering(slot)).toBe(true);
+      await end(async () => ({ names: [] }));
+      expect(rows(slot)).toEqual(["compact", "deploy", "review"]);
       slot.lifecycle.unmount();
     });
   });

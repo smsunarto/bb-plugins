@@ -1,4 +1,5 @@
-import { noteEdit } from "./composer-settings/useSettingKeywords";
+import { forgetTyped, noteEdit } from "./composer-settings/useSettingKeywords";
+import type { TypedInput } from "./composer-settings/setting-keywords";
 import { PopupEditor } from "./new-thread/overlay";
 import {
   experimental_ComposerRoot as ComposerRoot,
@@ -100,8 +101,8 @@ import { useHeldRows } from "./mentions/useHeldRows";
 import { MentionMenu, typeaheadAnnouncement, typeaheadOptionId } from "./mentions/MentionMenu";
 import {
   inlinePromptMentionTarget,
-  mayBeInlinePrompt,
   useInlinePromptNames,
+  withoutInlineCandidates,
 } from "./inline-prompts/useInlinePrompts";
 import { useTypeaheadMenuMaxHeight } from "./useTypeaheadMenuMaxHeight";
 import {
@@ -513,7 +514,9 @@ export function PromptBoxInternal({
   const attachmentItemsRef = useRef<readonly ComposerAttachment[]>([]);
   const onUpdateAttachmentsRef = useRef(onUpdateAttachments);
   const composerKeyRef = useRef(composer.key);
-  const isTypingRef = useRef(false);
+  const typedRef = useRef<TypedInput | null>(null);
+  // The browser itself is putting in pasted or dropped text, which ProseMirror reads like typing.
+  const isPastingRef = useRef(false);
   const attachmentHistoryRef = useRef(new Map<string, AttachmentHistoryEntry>());
   const setAttachmentPresenceRef = useRef<(id: string, present: boolean) => void>(() => {});
   const attachFilesWithHistoryRef = useRef<
@@ -526,14 +529,6 @@ export function PromptBoxInternal({
   const mentionSearch = useComposerMentionSearch();
   const commandSearch = useComposerCommandSearch();
   const inlinePrompts = useInlinePromptNames();
-  // A picked skill waiting to hear whether it is an inline prompt, and the text it takes the
-  // place of. The person can go on typing meanwhile, but not send.
-  const heldPickRef = useRef<{ key: string; from: number; to: number; text: string } | null>(null);
-  const [isHoldingPick, setIsHoldingPick] = useState(false);
-  const setHeldPick = useCallback((pick: typeof heldPickRef.current) => {
-    heldPickRef.current = pick;
-    setIsHoldingPick(pick !== null);
-  }, []);
   const isAntigravity = composer.selection?.providerId === "acp-antigravity";
   const searchRef = useRef({
     mention: mentionSearch.search,
@@ -601,16 +596,20 @@ export function PromptBoxInternal({
   }
   const isCommandReadOver = commandRead.of === commandsOf;
   const isCommandsAnswered = isCommandReadOver && commandRead.answered;
+  // Until it is known which of the person's skills are inline prompts, those still load.
+  const knownCommands = useMemo(
+    () =>
+      inlinePrompts.names ? commandSearch.groups : withoutInlineCandidates(commandSearch.groups),
+    [commandSearch.groups, inlinePrompts.names],
+  );
+  const lacksSkills = knownCommands !== commandSearch.groups;
   const commandGroups = useMemo(
     () =>
       agyQuery === null
-        ? commandSearch.groups
-        : (antigravity.chunk?.antigravityCommands(
-            commandSearch.groups,
-            agyQuery,
-            isCommandReadOver,
-          ) ?? []),
-    [agyQuery, antigravity.chunk, commandSearch.groups, isCommandReadOver],
+        ? knownCommands
+        : (antigravity.chunk?.antigravityCommands(knownCommands, agyQuery, isCommandReadOver) ??
+          []),
+    [agyQuery, antigravity.chunk, knownCommands, isCommandReadOver],
   );
   const [expandedImageIndex, setExpandedImageIndex] = useState<number | null>(null);
   const [historySession, setHistorySession] = useState<PromptHistorySession | null>(null);
@@ -1008,6 +1007,18 @@ export function PromptBoxInternal({
             });
             return false;
           },
+          paste: (view) => {
+            isPastingRef.current = view.composing;
+            return false;
+          },
+          drop: (view) => {
+            isPastingRef.current = view.composing;
+            return false;
+          },
+          beforeinput: (_view, event) => {
+            isPastingRef.current = /^insertFrom(?!Composition)/.test(event.inputType);
+            return false;
+          },
           compositionend: (_view, event) => {
             if (!_view.composing) return false;
             compositionEndedAtRef.current = event.timeStamp;
@@ -1054,10 +1065,14 @@ export function PromptBoxInternal({
         handleKeyDown: (_view, event) => {
           return handleEditorKeyDownRef.current(event);
         },
-        // Only the keyboard gets here. Its edit follows at once, or never.
-        handleTextInput: () => {
-          isTypingRef.current = true;
-          queueMicrotask(() => (isTypingRef.current = false));
+        // Its edit follows at once, or never.
+        handleTextInput: ({ state: { doc } }, from, _to, text) => {
+          if (isPastingRef.current) return false;
+          typedRef.current = {
+            text,
+            start: () => promptEditorValueFromDoc(doc.cut(0, from)).text.length,
+          };
+          queueMicrotask(() => (typedRef.current = null));
           return false;
         },
         handlePaste: (view, event, slice) => {
@@ -1101,11 +1116,6 @@ export function PromptBoxInternal({
         scheduleRevealEditorSelection();
       },
       onUpdate({ editor: updatedEditor, transaction }) {
-        const heldPick = heldPickRef.current;
-        if (heldPick) {
-          heldPick.from = transaction.mapping.map(heldPick.from, 1);
-          heldPick.to = transaction.mapping.map(heldPick.to, -1);
-        }
         if (skipEditorChangeRef.current) return;
         // Our pill insertion is skipped above. A fresh edit can arrive before
         // the focus frame and must be able to start the next mention.
@@ -1124,7 +1134,9 @@ export function PromptBoxInternal({
         const nextValue = promptEditorValueFromDoc(updatedEditor.state.doc);
         const previous = lastSyncedEditorValueRef.current?.text ?? "";
         lastSyncedEditorValueRef.current = nextValue;
-        noteEdit(composerKeyRef.current, previous, nextValue.text, isTypingRef.current);
+        noteEdit(composerKeyRef.current, previous, nextValue.text, typedRef.current);
+        typedRef.current = null;
+        isPastingRef.current = false;
         onChangeRef.current(nextValue.text, nextValue.mentions);
         syncTriggerStateRef.current(updatedEditor);
         if (transaction.getMeta("uiEvent") !== undefined) {
@@ -1259,6 +1271,7 @@ export function PromptBoxInternal({
 
     dismissedTriggerRef.current = null;
     triggerKeyRef.current = "";
+    forgetTyped(composerKeyRef.current, value);
 
     try {
       skipEditorChangeRef.current = true;
@@ -1326,14 +1339,19 @@ export function PromptBoxInternal({
   const menuView = activeTrigger
     ? JSON.stringify([activeTrigger.char, activeTrigger.from, activeTrigger.query])
     : "";
-  const isChunkFailed = agyQuery !== null && antigravity.isFailed;
+  const isPartFailed =
+    (agyQuery !== null && antigravity.isFailed) || (lacksSkills && inlinePrompts.isFailed);
   const isCommandLoading =
     (commandSearch.refreshing && !isCommandsAnswered) ||
-    (agyQuery !== null && !antigravity.chunk && !isChunkFailed);
+    (agyQuery !== null && !antigravity.chunk && !antigravity.isFailed) ||
+    (lacksSkills && !inlinePrompts.isFailed);
   const heldCommands = useHeldRows(
     activeTrigger?.kind === "command" ? menuView : "",
     commandGroups,
-    { holdOrder: true, settled: commandSearch.status === "error" || isCommandsAnswered },
+    {
+      holdOrder: true,
+      settled: commandSearch.status === "error" || (isCommandsAnswered && !lacksSkills),
+    },
   );
   // bb ranks mentions as each source answers, and shows the last query's until the first does.
   const heldMentions = useHeldRows(
@@ -1361,22 +1379,25 @@ export function PromptBoxInternal({
       mentionStatus: mentionSearch.status,
       mentionRefreshing: mentionSearch.refreshing,
       commandGroups: heldCommands.groups,
-      commandStatus: isChunkFailed && !isCommandLoading ? "error" : commandSearch.status,
+      commandStatus: isPartFailed && !isCommandLoading ? "error" : commandSearch.status,
       commandLoading: isCommandLoading,
-      commandRefreshing:
-        commandSearch.refreshing || (isHoldingPick && commandSearch.status === "ready"),
+      commandRefreshing: commandSearch.refreshing,
       showVoiceActionGroup,
     });
+  const isLoadingCommands =
+    typeaheadMenuState.trigger === "command" && typeaheadMenuState.state.kind === "loading";
   // bb reads again when a search starts over, which takes a render without one.
   const retryChunk = antigravity.retry;
+  const retryNames = inlinePrompts.isFailed ? inlinePrompts.retry : null;
   const retrySearch = useCallback(() => {
     retryChunk();
+    void retryNames?.();
     flushSync(() => {
       searchRef.current.mention(null);
       searchRef.current.command(null);
     });
     setComposerMenu(composerMenuRef.current);
-  }, [retryChunk, setComposerMenu]);
+  }, [retryChunk, retryNames, setComposerMenu]);
 
   useEffect(() => {
     if (isUnmatchedMultiwordMention) dismissUnmatchedMention();
@@ -1425,7 +1446,9 @@ export function PromptBoxInternal({
   const finishApply = useCallback(
     (appliedEditor: Editor) => {
       const nextValue = promptEditorValueFromDoc(appliedEditor.state.doc);
+      const previous = lastSyncedEditorValueRef.current?.text ?? "";
       lastSyncedEditorValueRef.current = nextValue;
+      noteEdit(composerKeyRef.current, previous, nextValue.text, null);
       onChangeRef.current(nextValue.text, nextValue.mentions);
 
       requestAnimationFrame(() => {
@@ -1447,15 +1470,12 @@ export function PromptBoxInternal({
       pills,
       trailingText,
       dismissedTrigger,
-      caretIsElsewhere = false,
     }: {
       editor: Editor;
       range: { from: number; to: number };
       pills: readonly { mention: MentionTarget; serializedText: string }[];
       trailingText: string;
       dismissedTrigger: DismissedTriggerRange | null;
-      /** The person has moved on, so the caret and focus stay where they are. */
-      caretIsElsewhere?: boolean;
     }) => {
       const content = [
         ...pills.flatMap(({ mention, serializedText }, index) => [
@@ -1470,10 +1490,6 @@ export function PromptBoxInternal({
         ]),
         ...(trailingText ? [{ type: "text", text: trailingText }] : []),
       ];
-      if (caretIsElsewhere) {
-        targetEditor.commands.insertContentAt(range, content, { updateSelection: false });
-        return;
-      }
       triggerKeyRef.current = "";
       dismissedTriggerRef.current = dismissedTrigger;
       isRestoringAppliedMentionRef.current = true;
@@ -1545,25 +1561,21 @@ export function PromptBoxInternal({
     [activeTrigger, insertPromptMentionPill],
   );
 
-  const insertCommand = useCallback(
-    (
-      item: ExperimentalComposerCommandSuggestion,
-      char: "/" | "$",
-      range: { from: number; to: number },
-      names: ReadonlySet<string>,
-      caretIsElsewhere?: boolean,
-    ) => {
+  const inlineNames = inlinePrompts.names;
+  const applyCommandSuggestion = useCallback(
+    (item: ExperimentalComposerCommandSuggestion) => {
       const currentEditor = editorRef.current;
-      if (!currentEditor) return;
+      if (!currentEditor || activeTrigger?.kind !== "command") return;
+      const { char, from, to } = activeTrigger;
       const trailingText = isBuiltinHandoff(item, char)
         ? ""
-        : mentionPillTrailingText(currentEditor.state.doc, range.to);
+        : mentionPillTrailingText(currentEditor.state.doc, to);
       // An inline prompt's text must not read as a command: a leading `/name` would still make
       // Claude load the skill, sending the prompt twice.
-      const inlinePrompt = inlinePromptMentionTarget(item, names);
+      const inlinePrompt = inlinePromptMentionTarget(item, inlineNames);
       insertPromptMentionPill({
         editor: currentEditor,
-        range,
+        range: { from, to },
         pills: [
           inlinePrompt
             ? { mention: inlinePrompt, serializedText: `@${item.name}` }
@@ -1574,61 +1586,20 @@ export function PromptBoxInternal({
         ],
         trailingText,
         dismissedTrigger: {
-          start: range.from,
-          end: pillDismissedRangeEnd({
-            triggerPosition: range.from,
-            trailingText,
-          }),
+          start: from,
+          end: pillDismissedRangeEnd({ triggerPosition: from, trailingText }),
           hasLeftRange: false,
           reopenBeforeOffset: null,
         },
-        caretIsElsewhere,
       });
     },
-    [insertPromptMentionPill],
-  );
-
-  const applyCommandSuggestion = useCallback(
-    async (item: ExperimentalComposerCommandSuggestion) => {
-      const currentEditor = editorRef.current;
-      if (!currentEditor || activeTrigger?.kind !== "command") return;
-      const { char, from, to } = activeTrigger;
-      const range = { from, to };
-      if (inlinePrompts.names || !mayBeInlinePrompt(item)) {
-        setHeldPick(null);
-        insertCommand(item, char, range, inlinePrompts.names ?? new Set());
-        return;
-      }
-
-      const textAt = (at: typeof range) =>
-        currentEditor.state.doc.textBetween(
-          at.from,
-          Math.min(at.to, currentEditor.state.doc.content.size),
-        );
-      const pick = { ...range, key: composerKeyRef.current, text: textAt(range) };
-      setHeldPick(pick);
-      const names = await inlinePrompts.read().catch(() => null);
-      if (heldPickRef.current !== pick) return;
-      setHeldPick(null);
-      if (names === null) {
-        rendererRef.current.showError(
-          "Could not load your inline prompts. Pick it again to try again.",
-        );
-        return;
-      }
-      if (currentEditor.isDestroyed || pick.key !== composerKeyRef.current) return;
-      if (textAt(pick) !== pick.text) return;
-      const { from: start, to: end } = currentEditor.state.selection;
-      const isCaretThere = currentEditor.isFocused && start >= pick.from && end <= pick.to;
-      insertCommand(item, char, pick, names, !isCaretThere);
-    },
-    [activeTrigger, inlinePrompts, insertCommand, setHeldPick],
+    [activeTrigger, inlineNames, insertPromptMentionPill],
   );
 
   const applyTrigger = useCallback(
     (item: TypeaheadSuggestion) => {
       if (item.kind === "command") {
-        void applyCommandSuggestion(item);
+        applyCommandSuggestion(item);
         return;
       }
       applyMentionSuggestion(item);
@@ -1636,18 +1607,13 @@ export function PromptBoxInternal({
     [applyCommandSuggestion, applyMentionSuggestion],
   );
 
-  const closeSuggestions = useCallback(() => {
-    setHeldPick(null);
-    dismissComposerMenu(true);
-  }, [dismissComposerMenu, setHeldPick]);
-
   const handleComposerMenuKeyDown = useCallback(
     (event: KeyboardEvent): boolean => {
       if (!composerMenuOpen || event.defaultPrevented) return false;
       if (isNonImeKey(event, "Escape")) {
         event.preventDefault();
         event.stopPropagation();
-        closeSuggestions();
+        dismissComposerMenu(true);
         return true;
       }
       if (popupOpen && isNonImeKey(event, "Enter") && event.target instanceof HTMLInputElement) {
@@ -1656,7 +1622,7 @@ export function PromptBoxInternal({
       }
       return false;
     },
-    [closeSuggestions, composerMenuOpen, popupOpen],
+    [dismissComposerMenu, composerMenuOpen, popupOpen],
   );
 
   const openPopupForPlugin = useCallback(
@@ -2042,15 +2008,7 @@ export function PromptBoxInternal({
           ? effectiveSubmitDisabledReason
           : submitTitle;
 
-  /** The typed words are about to become the picked skill, so they are not sent as they are. */
-  const waitsForPick = useCallback(() => {
-    if (heldPickRef.current?.key !== composerKeyRef.current) return false;
-    rendererRef.current.showError("Wait for the picked skill to load before sending.");
-    return true;
-  }, []);
-
   const submitPrompt = useCallback(() => {
-    if (waitsForPick()) return;
     if (secretPaste.hasPendingSecrets) {
       secretPaste.warnPendingSubmit();
       return;
@@ -2060,7 +2018,7 @@ export function PromptBoxInternal({
     if (queued) cancel();
     else if (canQueue) queue(blur);
     else submitNow(blur);
-  }, [waitsForPick, secretPaste, queued, cancel, canQueue, queue, submitNow]);
+  }, [secretPaste, queued, cancel, canQueue, queue, submitNow]);
 
   const composerDispatch = useComposerDispatch({
     surface,
@@ -2144,7 +2102,6 @@ export function PromptBoxInternal({
   );
 
   const submitModifierPrompt = useCallback(() => {
-    if (waitsForPick()) return;
     if (secretPaste.hasPendingSecrets) {
       secretPaste.warnPendingSubmit();
       return;
@@ -2154,7 +2111,7 @@ export function PromptBoxInternal({
     if (editorRef.current) cancelPromptThreadLinkPaste(editorRef.current);
     onModifierSubmit();
     restoreWhitespace?.();
-  }, [waitsForPick, secretPaste, canModifierSubmit, onModifierSubmit, prepareHandoff]);
+  }, [secretPaste, canModifierSubmit, onModifierSubmit, prepareHandoff]);
 
   const applyHistoryDraft = useCallback(
     (draft: ComposerDraftSnapshot) => {
@@ -2255,8 +2212,7 @@ export function PromptBoxInternal({
           activeSuggestions,
           selectedIndex,
           setSelectedSuggestionKey: setHighlight,
-          isLoadingCommands:
-            typeaheadMenuState.trigger === "command" && typeaheadMenuState.state.kind === "loading",
+          isLoadingCommands,
           chooseSuggestion,
           applyTrigger,
           offeredPromptSuggestion,
@@ -2287,6 +2243,7 @@ export function PromptBoxInternal({
       handleComposerMenuKeyDown,
       history,
       historySession,
+      isLoadingCommands,
       isPointerCoarse,
       offeredPromptSuggestion,
       onEscape,
@@ -2295,7 +2252,6 @@ export function PromptBoxInternal({
       selectedIndex,
       setHighlight,
       showTypeaheadMenu,
-      typeaheadMenuState,
       submitModifierPrompt,
       submitPrompt,
     ],
@@ -2454,7 +2410,7 @@ export function PromptBoxInternal({
                 listboxId={typeaheadListboxId}
                 onApply={chooseSuggestion}
                 onRetry={retrySearch}
-                onDismiss={isPointerCoarse ? closeSuggestions : undefined}
+                onDismiss={isPointerCoarse ? dismissComposerMenu : undefined}
               />
             )}
           </ComposerPopupHost>

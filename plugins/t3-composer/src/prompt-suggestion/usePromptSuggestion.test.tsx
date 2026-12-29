@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-quer
 import { createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
+import { editorIn, input } from "../../test/typing";
 import type {
   ExperimentalComposerInput,
   ExperimentalComposerRendererApi,
@@ -342,6 +343,30 @@ describe("t3-composer prompt suggestion UI", () => {
     await rendered.setComposerText("");
     await waitMacrotask();
     expect(rendered.container.querySelector("[data-prompt-suggestion]")).toBeNull();
+  });
+
+  it("sets nothing from a # word in an accepted suggestion", async () => {
+    const { rendered } = await mountThreadComposer({
+      enabled: true,
+      suggestion: { threadId: "thr-1", turnKey: "6", text: "Fix it #full" },
+    });
+    await waitFor(() =>
+      expect(rendered.container.querySelector("[data-prompt-suggestion]")).not.toBeNull(),
+    );
+    fireEvent.keyDown(rendered.container.querySelector(".ProseMirror")!, { key: "Tab" });
+    await waitFor(() => expect(rendered.composer.draft.text).toBe("Fix it #full"));
+    const editor = editorIn(rendered.container);
+    act(() => void editor.commands.focus("end"));
+    await act(async () => input(editor, " "));
+    await waitMacrotask();
+    expect(rendered.composer.draft.text).toBe("Fix it #full ");
+    expect(rendered.composer.selections).toEqual([]);
+
+    await act(async () => input(editor, "#full "));
+    await waitFor(() =>
+      expect(rendered.composer.selections).toMatchObject([{ permissionMode: "full" }]),
+    );
+    rendered.unmount();
   });
 
   it("inserts an accepted suggestion as literal text rather than parsing HTML", async () => {

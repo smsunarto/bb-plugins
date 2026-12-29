@@ -352,10 +352,15 @@ function ErrorRow({
   onRetry: () => void;
   onDismiss?: () => void;
 }) {
+  const message = command ? "Failed to load commands" : "Failed to load suggestions";
   return (
-    <MenuStatusRow onDismiss={onDismiss} className="text-destructive">
-      <span className="truncate">
-        {command ? "Failed to load commands" : "Failed to load suggestions"}
+    // No taller than its button on a touch screen, which is what the list's scroll padding clears.
+    <MenuStatusRow
+      onDismiss={onDismiss}
+      className="text-destructive max-md:py-0 pointer-coarse:py-0"
+    >
+      <span title={message} className="truncate">
+        {message}
       </span>
       <Button
         type="button"

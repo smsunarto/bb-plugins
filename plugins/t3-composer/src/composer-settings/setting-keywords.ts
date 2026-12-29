@@ -272,14 +272,32 @@ function changedSpan(previous: string, next: string) {
   return { start, previousEnd: previous.length - tail, end: next.length - tail };
 }
 
+/** Text the keyboard put in, and where in the text before the edit. */
+export interface TypedInput {
+  text: string;
+  start: () => number;
+}
+
 /**
  * Which characters of `next` the person typed, as `1` or `0` for each, after the edit from
- * `previous`. `typed` is the same for `previous`.
+ * `previous`. `before` is the same for `previous`, and `input` is what they typed, if they did.
  */
-export function spliceTyped(typed: string, previous: string, next: string, byHand: boolean) {
+export function spliceTyped(
+  before: string,
+  previous: string,
+  next: string,
+  input: TypedInput | null,
+) {
   const { start, previousEnd, end } = changedSpan(previous, next);
-  const inserted = (byHand ? "1" : "0").repeat(end - start);
-  return typed.slice(0, start) + inserted + typed.slice(previousEnd);
+  const splice = (at: number, mark: "0" | "1") =>
+    before.slice(0, at) + mark.repeat(end - start) + before.slice(at + previousEnd - start);
+  // Text put in beside the same text may stand in several places: a `#` before a `#`, say.
+  if (input && start > 0 && start === previousEnd && next[start - 1] === next[end - 1]) {
+    const at = input.start();
+    const isThere = previous.slice(0, at) + input.text + previous.slice(at) === next;
+    return isThere ? splice(at, "1") : splice(start, "0");
+  }
+  return splice(start, input ? "1" : "0");
 }
 
 /**

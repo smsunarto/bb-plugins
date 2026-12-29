@@ -35,6 +35,7 @@ import {
   type KeywordMatch,
   type KeywordRequest,
   type KeywordSources,
+  type TypedInput,
 } from "./setting-keywords";
 
 type Removal = ReturnType<typeof cutKeywords>;
@@ -56,11 +57,18 @@ type Providers = readonly CatalogProvider[];
 
 /** By composer key: the text its editor last reported, and which characters the person typed. */
 const edited = new Map<string, { text: string; typed: string }>();
-/** Hears each edit a composer's editor makes. Only `byHand` is typing; a paste is not. */
-export function noteEdit(key: string, previous: string, text: string, byHand: boolean) {
+/**
+ * Hears each edit a composer's editor makes. `input` is null for one the person did not type, such
+ * as a paste.
+ */
+export function noteEdit(key: string, previous: string, text: string, input: TypedInput | null) {
   const last = edited.get(key);
-  const typed = last?.text === previous ? last.typed : "0".repeat(previous.length);
-  edited.set(key, { text, typed: spliceTyped(typed, previous, text, byHand) });
+  const before = last?.text === previous ? last.typed : "0".repeat(previous.length);
+  edited.set(key, { text, typed: spliceTyped(before, previous, text, input) });
+}
+/** Code put `text` in the draft. Only this hook's own removal of words leaves the rest typed. */
+export function forgetTyped(key: string, text: string) {
+  if (edited.get(key)?.text !== text) edited.delete(key);
 }
 
 /** How long after a failed read of the stars the first retry waits; each later one waits twice as long. */

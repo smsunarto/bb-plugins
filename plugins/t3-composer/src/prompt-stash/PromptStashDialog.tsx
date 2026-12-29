@@ -91,14 +91,18 @@ export default function PromptStashDialog({
               onChange={(e) => setSearch(e.target.value)}
             />
             {retryMigration && (
-              <RetryButton isTrying={isMigrating} onRetry={retryMigration}>
-                Retry importing saved drafts
-              </RetryButton>
+              <RetryButton
+                isTrying={isMigrating}
+                onRetry={retryMigration}
+                label={isMigrating ? "Importing saved drafts…" : "Retry importing saved drafts"}
+              />
             )}
             {query.data && query.error && (
-              <RetryButton isTrying={query.isFetching} onRetry={query.refetch}>
-                Refresh failed · Retry
-              </RetryButton>
+              <RetryButton
+                isTrying={query.isFetching}
+                onRetry={query.refetch}
+                label={query.isFetching ? "Refreshing…" : "Refresh failed · Retry"}
+              />
             )}
             <div className="relative min-h-0 flex-1">
               <div onScroll={showPosition} className={scroll + " h-full"}>
@@ -188,9 +192,7 @@ function MissingTemplates({
     return (
       <div className="flex h-full flex-col items-center justify-center gap-2 text-sm text-muted-foreground">
         <p>Could not load templates</p>
-        <RetryButton isTrying={false} onRetry={query.refetch}>
-          Retry
-        </RetryButton>
+        <RetryButton isTrying={false} onRetry={query.refetch} label="Retry" />
       </div>
     );
   }
@@ -208,11 +210,11 @@ function MissingTemplates({
 function RetryButton({
   isTrying,
   onRetry,
-  children,
+  label,
 }: {
   isTrying: boolean;
   onRetry: () => void;
-  children: string;
+  label: string;
 }) {
   return (
     <Button
@@ -224,7 +226,9 @@ function RetryButton({
       }}
     >
       {isTrying && <Spinner className="size-3.5" />}
-      <span className="truncate">{children}</span>
+      <span title={label} className="truncate">
+        {label}
+      </span>
     </Button>
   );
 }

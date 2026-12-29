@@ -1,8 +1,8 @@
-import { useCallback, useMemo } from "react";
+import { useMemo } from "react";
 import {
   experimental_useRpcQuery as useRpcQuery,
-  useRpc,
   type ExperimentalComposerCommandSuggestion,
+  type ExperimentalComposerCommandSuggestionGroup as Group,
 } from "@get-bb/plugin-sdk/app";
 import type { MentionTarget } from "../editor/composer-mentions";
 import {
@@ -11,34 +11,36 @@ import {
   inlinePromptsContract,
 } from "./contract";
 
-const READ_LIMIT_MS = 10_000;
-
 /**
- * Names of the user-tier skills marked `inline: true`, null until the server answers. `read` asks
- * the server at once and rejects when it cannot answer in time.
+ * Names of the user-tier skills marked `inline: true`, null until the server answers. After a
+ * failed read `retry` asks again.
  */
 export function useInlinePromptNames() {
-  const rpc = useRpc<typeof inlinePromptsContract>();
-  const query = useRpcQuery({
+  const { data, error, isFetching, refetch } = useRpcQuery({
     contract: inlinePromptsContract,
     method: "inlinePrompts",
     input: null,
   });
-  const names = query.data?.names;
-  const read = useCallback(async (): Promise<ReadonlySet<string>> => {
-    const limit = new Promise<never>((_resolve, reject) => {
-      setTimeout(() => reject(new Error("The read took too long.")), READ_LIMIT_MS);
-    });
-    return new Set((await Promise.race([rpc.call("inlinePrompts", null), limit])).names);
-  }, [rpc]);
-  return { names: useMemo(() => (names ? new Set(names) : null), [names]), read };
+  const names = useMemo(() => (data ? new Set(data.names) : null), [data]);
+  return { names, isFailed: !names && Boolean(error) && !isFetching, retry: refetch };
 }
 
 type SkillPick = Pick<ExperimentalComposerCommandSuggestion, "name" | "source" | "origin">;
 
-/** Whether a pick is of the kind an inline prompt is. */
-export function mayBeInlinePrompt({ source, origin }: Omit<SkillPick, "name">): boolean {
+/** Whether a command is of the kind an inline prompt is. */
+function mayBeInlinePrompt({ source, origin }: Omit<SkillPick, "name">): boolean {
   return source === "skill" && origin === "user";
+}
+
+/** The groups without the skills that may be inline prompts, or `groups` itself when it has none. */
+export function withoutInlineCandidates(groups: readonly Group[]): readonly Group[] {
+  if (!groups.some(({ suggestions }) => suggestions.some(mayBeInlinePrompt))) return groups;
+  return groups
+    .map((group) => ({
+      ...group,
+      suggestions: group.suggestions.filter((item) => !mayBeInlinePrompt(item)),
+    }))
+    .filter(({ suggestions }) => suggestions.length > 0);
 }
 
 /**
@@ -47,9 +49,9 @@ export function mayBeInlinePrompt({ source, origin }: Omit<SkillPick, "name">): 
  */
 export function inlinePromptMentionTarget(
   item: SkillPick,
-  names: ReadonlySet<string>,
+  names: ReadonlySet<string> | null,
 ): Extract<MentionTarget, { kind: "plugin" }> | null {
-  if (!mayBeInlinePrompt(item) || !names.has(item.name)) return null;
+  if (!mayBeInlinePrompt(item) || !names?.has(item.name)) return null;
   return {
     kind: "plugin",
     pluginId: T3_COMPOSER_PLUGIN_ID,

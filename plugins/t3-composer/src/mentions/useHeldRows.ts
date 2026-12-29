@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { typeaheadSuggestionKey, type TypeaheadSuggestion } from "./typeahead-suggestions";
 
 /** What one opening of the menu has shown for one query. */
@@ -73,7 +73,9 @@ export function useHeldRows<Group extends RowGroup>(
       fixed: now.fixed || settled,
     });
   }
-  const setHighlight = (key: string) =>
-    setShown((current) => ({ ...current, highlight: key, fixed: true }));
+  const setHighlight = useCallback(
+    (key: string) => setShown((current) => ({ ...current, highlight: key, fixed: true })),
+    [],
+  );
   return { groups: held, rows, index, setHighlight };
 }

@@ -23,12 +23,14 @@ export function SecretPasteTraySlot({ state }: { state: SecretPasteController })
     >
       {isFailed ? (
         <div className="flex items-center justify-between gap-2">
-          <span className="truncate text-destructive">Could not load the pasted secrets</span>
+          <span title="Could not load the pasted secrets" className="truncate text-destructive">
+            Could not load the pasted secrets
+          </span>
           <Button
             type="button"
             size="xs"
             variant="secondary"
-            className={TOUCH_HEIGHT}
+            className={`${TOUCH_HEIGHT} max-md:min-w-11 pointer-coarse:min-w-11`}
             onClick={retry}
           >
             Retry

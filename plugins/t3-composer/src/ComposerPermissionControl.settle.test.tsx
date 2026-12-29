@@ -271,9 +271,11 @@ it("never paints the mode about to change", async () => {
     return null;
   };
   const painted: string[] = [];
-  new MutationObserver(() => {
-    painted.push(host.querySelector("button") ? "mode" : "shimmer");
-  }).observe(host, { childList: true, subtree: true });
+  const observer = new MutationObserver(() => {
+    const isShimmer = host.querySelector(".animate-pulse") !== null;
+    painted.push(isShimmer ? "shimmer" : host.querySelector("button") ? "mode" : "empty");
+  });
+  observer.observe(host, { childList: true, subtree: true });
   const environment = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
   environment.IS_REACT_ACT_ENVIRONMENT = false;
   const root = createRoot(host);
@@ -285,9 +287,9 @@ it("never paints the mode about to change", async () => {
       </>,
     );
     await waitFor(() => expect(bb.calls).toHaveLength(1));
-    expect(painted[0]).toBe("shimmer");
-    expect(painted).not.toContain("mode");
+    expect(new Set(painted)).toEqual(new Set(["shimmer"]));
   } finally {
+    observer.disconnect();
     root.unmount();
     host.remove();
     environment.IS_REACT_ACT_ENVIRONMENT = true;

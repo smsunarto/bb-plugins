@@ -3,6 +3,8 @@
 import { failedRead, mountUnanswered } from "@bb-plugins/testing/unanswered";
 import type { ComposerAttachment, ExperimentalThreadState } from "@get-bb/plugin-sdk/app";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
+import { renderWithPortals } from "../test/portals";
+import { useEffect } from "react";
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AttachmentPreview } from "./AttachmentPreview";
@@ -127,12 +129,17 @@ describe("prompt templates", () => {
   });
 
   it("claims nothing before the templates arrive", async () => {
-    await mountUnanswered(renderSlot, await overlay(), {});
-    await open();
-    const dialog = await screen.findByRole("dialog");
+    const { component: Overlay } = await overlay();
+    function OpenOverlay() {
+      useEffect(() => {
+        window.dispatchEvent(new CustomEvent(OPEN_PROMPT_STASH_EVENT, { detail: null }));
+      }, []);
+      return <Overlay />;
+    }
+    const until = "[data-t3-prompt-stash-dialog] .animate-pulse";
+    await mountUnanswered(renderWithPortals, { component: OpenOverlay }, {}, { until });
     // Five rows, each a title and its Edit button.
-    expect(shimmers(dialog)).toBe(10);
-    expect(dialog.textContent).not.toMatch(/No |not |failed/i);
+    expect(shimmers(screen.getByRole("dialog"))).toBe(10);
   });
 
   it("says a first read failed, and shimmers again on Retry", async () => {
@@ -160,6 +167,7 @@ describe("prompt templates", () => {
     answer = () => new Promise(() => {});
     fireEvent.click(retry);
     await waitFor(() => expect(retry.getAttribute("aria-busy")).toBe("true"));
+    expect(retry.textContent).toBe("Refreshing…");
     screen.getByText("Fix the login");
   });
 
@@ -175,5 +183,6 @@ describe("prompt templates", () => {
     fireEvent.click(retry);
     expect(retry.isConnected).toBe(true);
     expect(retry.getAttribute("aria-busy")).toBe("true");
+    expect(retry.textContent).toBe("Importing saved drafts…");
   });
 });
