@@ -7,6 +7,7 @@
 import { experimental_useRpcKeyedQuery as useRpcKeyedQuery } from "@get-bb/plugin-sdk/app";
 import { Badge } from "@bb-plugins/ui/badge";
 import { Button } from "@bb-plugins/ui/button";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { memo, useCallback, useEffect, useMemo } from "react";
 import type { ChangeKey } from "../../core/ids.ts";
 import type { ChangeDetail, ReviewRevision, ReviewTab } from "../../core/review.ts";
@@ -161,6 +162,17 @@ function StepButton({
   );
 }
 
+/** How many branches are reviewed. Null while a branch is not read: half a stack's count is not the stack's. */
+function ReviewedBadge(props: { reviewed: number | null; of: number; loading: boolean }) {
+  if (props.reviewed === null)
+    return props.loading ? <Skeleton className="hidden h-4 w-7 @sm:block" /> : null;
+  return props.reviewed > 0 ? (
+    <Badge variant="count" className="hidden @sm:inline-flex">
+      {props.reviewed}/{props.of}
+    </Badge>
+  ) : null;
+}
+
 /**
  * The bar at the top of the review page. Its side buttons are ghost buttons with
  * 8px of padding, so the bar's own padding is the page's less 8px: their arrows
@@ -186,7 +198,8 @@ export const StackStepper = memo(function StackStepper({
   go,
 }: {
   detail: Ready;
-  summary: StackSummary | null;
+  /** Undefined while it is read, and null when it can't be. */
+  summary: StackSummary | null | undefined;
   activeTab: ReviewTab;
   lastContentTab: Exclude<ReviewTab, "stack">;
   go: Go;
@@ -208,6 +221,8 @@ export const StackStepper = memo(function StackStepper({
     });
   }, [stack, detail.row.key, summaryByKey]);
 
+  const isRead = (entry: StackWalkEntry) => (summaryByKey.get(entry.key)?.files ?? null) !== null;
+  const allRead = ordered.every(isRead);
   const reviewedCount = useMemo(
     () =>
       ordered.filter((entry) => {
@@ -238,8 +253,9 @@ export const StackStepper = memo(function StackStepper({
   if (!stack || stack.length < 2 || ordered.length === 0) return null;
 
   const currentBranch = summaryByKey.get(detail.row.key);
+  // A branch that is not read may be reviewed: until it is known, the step is the plain next one.
   const preferUnreviewed = Boolean(
-    currentBranch && isBranchReviewed(currentBranch) && nextUnreviewed,
+    currentBranch && isBranchReviewed(currentBranch) && nextUnreviewed && isRead(nextUnreviewed),
   );
   const rightTarget = preferUnreviewed ? nextUnreviewed : next;
   const positionText =
@@ -264,11 +280,11 @@ export const StackStepper = memo(function StackStepper({
         >
           <StackIcon />
           <span className="tabular-nums">{positionText}</span>
-          {summary && reviewedCount > 0 ? (
-            <Badge variant="count" className="hidden @sm:inline-flex">
-              {reviewedCount}/{ordered.length}
-            </Badge>
-          ) : null}
+          <ReviewedBadge
+            reviewed={allRead ? reviewedCount : null}
+            of={ordered.length}
+            loading={summary === undefined || summary?.loading === true}
+          />
         </Button>
       </Hint>
       <StepButton

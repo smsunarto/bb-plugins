@@ -951,7 +951,7 @@ function ReviewReady({
         {hasStack ? (
           <StackStepper
             detail={detail}
-            summary={stackSummary ?? null}
+            summary={stackSummary}
             activeTab={location.tab}
             lastContentTab={lastContentTab}
             go={go}

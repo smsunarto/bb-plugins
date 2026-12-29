@@ -410,6 +410,37 @@ test("one branch that can't be measured says so, and Retry shows that it is tryi
   await waitFor(() => expect(head(slot).textContent).toContain("2/3 reviewed"));
 });
 
+test("the bar over a stack counts, and names the next unreviewed branch, only once they are read", async () => {
+  const first = deferred<StackSummary>();
+  let answer: () => StackSummary | Promise<StackSummary> = () => first.promise;
+  const slot = review({ changeDetail: stacked, stackSummary: () => answer() }, "files");
+  await slot.findByTestId("sc-stack-stepper");
+  const position = () => slot.getByTestId("sc-stack-position");
+  const shimmers = () => position().querySelector(".animate-pulse") !== null;
+  const step = () => slot.getByTestId("sc-stack-next").getAttribute("aria-label");
+  expect(shimmers()).toBe(true);
+  await act(async () => first.resolve(summaryOf([true, null, false], true)));
+  await settle();
+  // The second may be reviewed too: the step is the plain next one, and the count waits.
+  expect(position().textContent).toBe("1 of 3");
+  expect(shimmers()).toBe(true);
+  expect(step()).toBe("Next branch (]): scott/two");
+  const next = async (summary: StackSummary) => {
+    answer = () => summary;
+    await slot.experimental_invalidateRpc(BRANCHES.map(stackSummaryTag));
+    await settle();
+  };
+  await next(summaryOf([true, true, false], false));
+  expect(position().textContent).toBe("1 of 32/3");
+  expect(shimmers()).toBe(false);
+  expect(step()).toBe("Next unreviewed: scott/three");
+  // One that can't be measured: no count, and nothing is still coming.
+  await next(summaryOf([true, null, false], false));
+  expect(position().textContent).toBe("1 of 3");
+  expect(shimmers()).toBe(false);
+  expect(step()).toBe("Next branch (]): scott/two");
+});
+
 test("the next branch's marks are read ahead, so a step to it does not wait", async () => {
   const asked = new Set<string>();
   const slot = review(
