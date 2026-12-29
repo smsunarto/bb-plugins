@@ -157,20 +157,6 @@ const failure = (error: Read<unknown>["error"]): string | null =>
     ? null
     : error.message;
 
-/** How long the other lists wait for the tasks, so that the lists come up together. */
-const TASKS_GRACE_MS = 500;
-
-/** True once `waiting` has lasted that long. */
-function useOverdue(waiting: boolean): boolean {
-  const [overdue, setOverdue] = useState(false);
-  useEffect(() => {
-    if (!waiting) return;
-    const timer = setTimeout(() => setOverdue(true), TASKS_GRACE_MS);
-    return () => clearTimeout(timer);
-  }, [waiting]);
-  return overdue;
-}
-
 function Banner({ captainId }: { captainId: string }) {
   const input = useMemo(() => ({ captainId }), [captainId]);
   const asks = useSteadyRead(useCaptainQuery("asks", input));
@@ -183,15 +169,13 @@ function Banner({ captainId }: { captainId: string }) {
     [asks.data, crew.data, notes.data, now],
   );
   const stepRequests = useStepRequests(crew, asks);
-  // While the Tasks plugin still loads its tasks, they are as good as not read.
   const newest = useLastLoaded(tasks.data, captainId);
-  const listed = newest?.loading ? undefined : newest;
-  const active = useMemo(() => activeWorkTasks(listed?.tasks), [listed]);
-  const unread = (read: Read<unknown>) => read.data === undefined && read.error === null;
+  const active = useMemo(() => activeWorkTasks(newest?.tasks), [newest]);
+  // While the Tasks plugin still loads some, those it has show, but none is as good as not read.
+  const listed = newest?.loading && active.length === 0 ? undefined : newest;
   // Any read can hold the row that was open, so the first paint waits for all three.
-  const waiting = [asks, crew, notes].some(unread);
-  const overdue = useOverdue(!waiting && unread(tasks));
-  if (waiting || (unread(tasks) && !overdue)) return null;
+  if ([asks, crew, notes].some((read) => read.data === undefined && read.error === null))
+    return null;
   const problem = (
     read: Read<unknown>,
     what: string,

@@ -8,7 +8,7 @@
 import { cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import type { AskItem, QueueItem } from "../contract/queue.ts";
-import { activeTasksTag } from "../contract/rpc.ts";
+import { activeTasksTag, asksTag } from "../contract/rpc.ts";
 import type { ShipReviewResult, ShipSummary } from "../contract/ship.ts";
 import * as A from "../../test/app-fixtures.ts";
 
@@ -76,22 +76,13 @@ test("captain-3: tasks the Tasks plugin is still loading are no problem and no e
   U.noText(failed.slot.container, "All clear");
 });
 
-test("captain-11: Updates waits a moment for the tasks, and Running that comes later leaves it on show", async () => {
-  const soon = A.deferred<unknown>();
-  const first = overTasks(() => soon.promise, { notes: [note] });
-  await waitFor(() => expect(first.of("activeTasks")).toHaveLength(1));
-  await U.settle(50);
-  U.noText(first.slot.container, "Told you", "Updates");
-  soon.resolve(listing(running));
-  await first.slot.findByText("Under way");
-  expect(U.selectedTab()).toBe("Running1");
-  expect(tabs(first.slot)).toEqual(["Running1", "Updates1"]);
-  cleanup();
-
-  const late = A.deferred<unknown>();
-  const { slot } = overTasks(() => late.promise, { notes: [note] });
-  await slot.findByText("Told you");
-  late.resolve(listing(running));
+test("captain-11: updates show before the tasks, and Running that comes later leaves them on show", async () => {
+  const tasks = A.deferred<unknown>();
+  const { slot, of } = overTasks(() => tasks.promise, { notes: [note] });
+  await waitFor(() => expect(of("activeTasks")).toHaveLength(1));
+  await U.settle(100);
+  U.hasText(slot.container, "Told you");
+  tasks.resolve(listing(running));
   await waitFor(() => expect(tabs(slot)).toEqual(["Running1", "Updates1"]));
   expect(U.selectedTab()).toBe("Updates1");
   U.hasText(slot.container, "Told you");
@@ -114,18 +105,48 @@ test.each([
   U.hasText(slot.container, "Told you");
 });
 
-test("captain-11: questions come up with the tasks, but wait no longer than a moment for them", async () => {
+test("captain-11: a question and a failed read do not wait for the tasks, which move neither", async () => {
   const tasks = A.deferred<unknown>();
-  const soon = overTasks(() => tasks.promise, { asks: [A.makeAsk()] });
-  await waitFor(() => expect(soon.of("activeTasks")).toHaveLength(1));
-  await U.settle(50);
-  expect(tabs(soon.slot)).toEqual([]);
+  const { slot, of } = overTasks(() => tasks.promise, { asks: [A.makeAsk()] });
+  await waitFor(() => expect(of("activeTasks")).toHaveLength(1));
+  await U.settle(100);
+  expect(tabs(slot)).toEqual(["Needs you1"]);
+  expect(U.openKey()).toBe(KEY);
+  const asked = U.row(KEY);
   tasks.resolve(listing(running));
-  await waitFor(() => expect(tabs(soon.slot)).toEqual(["Needs you1", "Running1"]));
+  await waitFor(() => expect(tabs(slot)).toEqual(["Needs you1", "Running1"]));
+  expect(U.selectedTab()).toBe("Needs you1");
+  expect(U.openKey()).toBe(KEY);
+  expect(U.row(KEY)).toBe(asked);
   cleanup();
 
-  const { slot } = overTasks(never, { asks: [A.makeAsk()] });
-  await waitFor(() => expect(tabs(slot)).toEqual(["Needs you1"]));
+  const failed = A.renderCaptainBanner(banner, {
+    rpc: { activeTasks: never, asks: () => Promise.reject(new Error("no answer")) },
+  });
+  await waitFor(() => expect(failed.of("activeTasks")).toHaveLength(1));
+  await U.settle(100);
+  U.hasText(failed.slot.container, "Couldn’t load questions");
+});
+
+test("captain-3: while one repo still loads, the tasks of the others show", async () => {
+  const { slot, of, change } = overTasks(() => ({ ...listing(running), loading: true }));
+  await slot.findByText("Under way");
+  U.noText(slot.container, PROBLEM);
+  const other = A.makeTaskItem({ key: "RUN-2", title: "Loaded late", crew: A.makeCrew("working") });
+  await change(() => listing(running, other));
+  await slot.findByText("Loaded late");
+  U.hasText(slot.container, "Under way");
+  cleanup();
+
+  // None of those it has is under way: that is not yet an empty queue.
+  const idle = overTasks(() => ({
+    ...listing(A.makeTaskItem({ key: "TODO-1", title: "Not begun", status: "todo", crew: null })),
+    loading: true,
+  }));
+  await waitFor(() => expect(idle.of("activeTasks")).toHaveLength(1));
+  await U.settle(50);
+  U.noText(idle.slot.container, "All clear", "Running", PROBLEM);
+  expect(of("activeTasks").length).toBeGreaterThan(1);
 });
 
 const FAILED = A.makeShipChecks({ status: "failed", passed: 1, failed: 2, items: [] });
@@ -215,6 +236,8 @@ test.each(["banner", "Overview"] as const)(
       const said = () =>
         [...root().querySelectorAll("[data-captain-loading-status]")].map((el) => el.textContent);
       await waitFor(() => expect(said()).toEqual(["Loading ship review…"]));
+      // A screen reader may leave out what is inside a busy part.
+      expect(root().querySelector("[aria-busy=true] [data-captain-loading-status]")).toBeNull();
 
       reviews.at(-1)!.resolve(answerOf(A.makeShipSummary()));
       await U.findBtn(slot, /^Ship ?Recommended$/u);
@@ -227,34 +250,59 @@ test.each(["banner", "Overview"] as const)(
   },
 );
 
-test("captain-5: a review that fails offers Ship with the reason, and Retry keeps both in the banner", async () => {
-  const { slot, reviews } = await openShip("banner", A.makeShipSummary());
-  reviews.at(-1)!.reject(new Error("gh is not signed in"));
-  await slot.findByText("gh is not signed in");
-  U.btn(slot, "Ship");
-  const asked = reviews.length;
-  const retry = U.btn(slot, "Retry checks");
-  retry.focus();
-  fireEvent.click(retry);
-  await waitFor(() => expect(reviews.length).toBe(asked + 1));
-  await U.settle(20);
-  U.hasText(slot.container, "gh is not signed in", "Checking…");
-  U.btn(slot, "Ship");
-  U.focused(retry);
-});
+test.each(["banner", "Overview"] as const)(
+  "captain-5: a review that fails offers Ship with the reason in the %s, and reading it again keeps both",
+  async (where) => {
+    const { slot, root, reviews } = await openShip(where, A.makeShipSummary());
+    reviews.at(-1)!.reject(new Error("gh is not signed in"));
+    await slot.findByText("gh is not signed in");
+    U.btn(slot, "Ship");
+    // The questions changed, and then the user asks for it.
+    const retry = U.btn(slot, "Retry checks");
+    for (const again of [
+      // It settles only once the reads do.
+      () => void slot.behavior.experimental_invalidateRpc([asksTag(CAPTAIN)]),
+      () => (retry.focus(), fireEvent.click(retry)),
+    ]) {
+      const asked = reviews.length;
+      again();
+      await waitFor(() => expect(reviews.length).toBe(asked + 1));
+      await U.settle(20);
+      U.hasText(root(), "gh is not signed in", ...(where === "banner" ? ["Checking…"] : []));
+      U.btn(slot, "Ship");
+      expect(shimmers(root())).toBe(0);
+      reviews.at(-1)!.reject(new Error("gh is not signed in"));
+      await U.findBtn(slot, "Retry checks");
+    }
+    U.focused(retry);
+  },
+);
 
-test("captain-5: Retry after a review that failed shimmers again in the Overview", async () => {
-  const { slot, root, reviews } = await openShip("Overview", A.makeShipSummary());
-  reviews.at(-1)!.reject(new Error("gh is not signed in"));
-  await slot.findByText("gh is not signed in");
-  U.btn(slot, "Ship");
-  const asked = reviews.length;
-  U.clickBtn(slot, "Retry checks");
-  await waitFor(() => expect(reviews.length).toBe(asked + 1));
-  await waitFor(() => expect(shimmers(root())).toBe(3));
-  U.noText(root(), "gh is not signed in");
-  U.noBtns(slot, SHIP, "View diff");
-});
+test.each(["banner", "Overview"] as const)(
+  "captain-25: no answer of the %s is pressed by mistake as failed checks come in over it",
+  async (where) => {
+    const failed = answerOf(A.makeShipSummary({ checks: FAILED }));
+    const { slot, reviews } = await openShip(where, A.makeShipSummary());
+    const sent = (of: Slot) =>
+      of.inspection.rpcCalls.filter(({ method }) => method === "resolveAsk").length;
+    reviews.at(-1)!.resolve(failed);
+    const ship = await U.findBtn(slot, SHIP);
+    U.mouse(ship);
+    U.mouse(U.btn(slot, "Don’t ship"));
+    await U.settle(20);
+    expect(sent(slot)).toBe(0);
+    await U.settle(500);
+    U.mouse(ship);
+    await waitFor(() => expect(sent(slot)).toBe(1));
+    A.cleanupBannerTest();
+
+    // From the keyboard it is always meant.
+    const keys = await openShip(where, A.makeShipSummary());
+    keys.reviews.at(-1)!.resolve(failed);
+    fireEvent.click(await U.findBtn(keys.slot, SHIP));
+    await waitFor(() => expect(sent(keys.slot)).toBe(1));
+  },
+);
 
 test("captain-20: a refresh keeps what is known of the head", async () => {
   const { slot, root, reviews } = await openShip("banner", A.makeShipSummary());
@@ -291,9 +339,14 @@ const session = (state: string) => ({
   expiresAt: Date.now() + 1_800_000,
 });
 /** The banner over an item that waits in a browser: how its session list and live view answer. */
-const overBrowser = (list: () => unknown, preview: () => unknown) =>
+const overBrowser = (
+  list: () => unknown,
+  preview: () => unknown,
+  options: Parameters<typeof A.renderCaptainBanner>[1] = {},
+) =>
   A.renderCaptainBanner(banner, {
     asks: [browserAsk()],
+    ...options,
     sdk: {
       plugins: {
         callRpc: async ({ method }: { method: string }) => (method === "list" ? list() : preview()),
@@ -314,6 +367,20 @@ test("captain-9: Open browser is not offered until the session is known to be op
 
   const failed = overBrowser(() => Promise.reject(new Error("reloading")), never);
   await U.findBtn(failed.slot, "Open browser");
+});
+
+test("captain-9: Open browser shows while bb reconnects, with the reason, until the session is read", async () => {
+  const list = A.deferred<unknown>();
+  const { slot } = overBrowser(() => list.promise, never, { connection: "reconnecting" });
+  await U.findBtn(slot, "Open browser");
+  U.hasText(slot.container, "bb is reconnecting");
+  await slot.behavior.setRealtimeConnectionState("connected");
+  await U.settle(20);
+  // The button does not go away again for the read.
+  U.btn(slot, "Open browser");
+  U.noText(slot.container, "bb is reconnecting");
+  list.resolve([session("closed")]);
+  await U.findBtn(slot, "Ask crew to reopen");
 });
 
 test("captain-10: the live view keeps its box until a picture comes, and is not Live before", async () => {

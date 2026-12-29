@@ -60,7 +60,8 @@ export function RowLine(props: {
       >
         {title}
       </span>
-      {/* On a line of their own, the task gives way so that the fact is read in full. */}
+      {/* On a line of their own, the task gives way so that the fact is read in full. It is as high
+          whatever the fact says, so a review that lands moves no row. */}
       <span className="col-start-2 flex min-w-0 items-center gap-2.5 @2xl:contents">
         {taskKey === null ? null : (
           <span
@@ -73,7 +74,7 @@ export function RowLine(props: {
         )}
         <span
           data-captain-fact=""
-          className="flex max-w-full min-w-0 shrink-0 items-center @2xl:col-start-4 @2xl:justify-end"
+          className="flex min-h-[1lh] max-w-full min-w-0 shrink-0 items-center text-xs @2xl:col-start-4 @2xl:justify-end"
         >
           {fact}
         </span>

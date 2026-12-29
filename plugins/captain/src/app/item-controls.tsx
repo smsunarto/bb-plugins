@@ -5,13 +5,13 @@
  */
 import { useBbNavigate, useSdk } from "@get-bb/plugin-sdk/app";
 import {
-  useContext,
   useEffect,
   useId,
   useMemo,
   useRef,
   useState,
   type KeyboardEvent,
+  type MouseEvent,
   type ReactNode,
 } from "react";
 import {
@@ -52,8 +52,8 @@ import {
 import { BANNER_ACTION, BANNER_CONTROL, type Press } from "./banner-dismiss.tsx";
 import { NoteFooter, useSeeNote } from "./banner-notes.tsx";
 import { BANNER_PRIMARY, TAP } from "./banner-tokens.ts";
-import { ItemText, LoadingShimmer } from "./item-text.tsx";
-import { HELD, HeldFill, useSteadyRead } from "./loading.tsx";
+import { ItemText } from "./item-text.tsx";
+import { HELD, HeldFill, useMeant, useSteadyRead } from "./loading.tsx";
 import { prefillText } from "./other-drafts.ts";
 import { useCaptainMutation, useCaptainQuery } from "./rpc-hooks.ts";
 import { isShipAsk, isUnread, shipAskTitle } from "./ship-ask.tsx";
@@ -89,8 +89,13 @@ export type Action = {
   icon?: string;
   /** Shown but not clickable, such as a request already sent. */
   disabled?: boolean;
-  /** Not known to be right yet: its place is kept, and nothing is offered. `disabled` with it. */
+  /** Not known to be right yet: its place is kept, and nothing is offered. */
   held?: boolean;
+  /**
+   * What it goes by. When that changes the buttons may move, as under the checks that failed, so a
+   * press just after is not meant for this one.
+   */
+  settles?: string;
   /**
    * An answer Alt- or Shift-click puts in Other… instead of sending, so the
    * user can add a caveat; absent where a click must stay the only way, as on Ship.
@@ -112,9 +117,7 @@ export function useShipAskReview(captainId: string, item: QueueItem | undefined)
   const shipAskId = item?.kind === "ask" && item.askKind === "ship" ? item.id : null;
   const input = useMemo(() => ({ captainId, askId: shipAskId ?? "a0" }), [captainId, shipAskId]);
   const read = useCaptainQuery("shipReview", input, shipAskId !== null);
-  const steady = useSteadyRead(read, input.askId);
-  // A page goes back to its shimmer when a first read is tried again.
-  const review = useContext(LoadingShimmer) ? read : steady;
+  const review = useSteadyRead(read, input.askId);
   const preview = review.data?.summary ?? (item?.kind === "ask" ? item.ship : null);
   const errorReason = review.error?.message ?? review.data?.unavailableReason ?? null;
   return {
@@ -574,6 +577,19 @@ function actionButtonMeta(
   };
 }
 
+function usePress(
+  action: Action,
+  prefill: string | undefined,
+  onPrefill: ((text: string) => void) | undefined,
+) {
+  const meant = useMeant(action.settles ?? "");
+  return (event: MouseEvent) => {
+    if (prefill !== undefined && (event.altKey || event.shiftKey))
+      onPrefill?.(prefillText(prefill));
+    else if (meant(event)) action.run();
+  };
+}
+
 export function ActionButton(props: {
   action: Action;
   bannerKind?: BannerKind;
@@ -585,6 +601,7 @@ export function ActionButton(props: {
   const Control = bannerKind ? CompactButton : Button;
   const prefill = onPrefill === undefined ? undefined : action.prefill;
   const meta = actionButtonMeta(action, bannerKind, prefill, className);
+  const onClick = usePress(action, prefill, onPrefill);
   // The banner writes the detail beside the button.
   const showDetail = action.detail !== undefined && bannerKind === undefined;
   const label = (
@@ -612,12 +629,8 @@ export function ActionButton(props: {
       title={meta.title}
       aria-description={meta.description}
       aria-hidden={action.held}
-      disabled={action.disabled}
-      onClick={(event) =>
-        prefill !== undefined && (event.altKey || event.shiftKey)
-          ? onPrefill?.(prefillText(prefill))
-          : action.run()
-      }
+      disabled={action.disabled || action.held}
+      onClick={onClick}
     >
       <HeldFill held={action.held} />
       {action.icon !== undefined ? (
@@ -793,16 +806,16 @@ function askActions(
       },
     ];
   }
+  const caution = ctx.shipCaution ?? "unread";
   return item.options.map((option, index) => {
     const first = index === 0;
     const base = {
       run: () => ctx.answer(item.id, option),
       primary: first && !leads,
       recommended: first,
-      ...(item.askKind === "ship" ? { shipAnswer: true } : {}),
+      ...(item.askKind === "ship" ? { shipAnswer: true, settles: String(caution) } : {}),
     };
     if (item.askKind === "ship" && isShipApproval(option)) {
-      const caution = ctx.shipCaution ?? "unread";
       const hint =
         item.ship?.path === "direct" || item.shipPath === "direct"
           ? `ships directly to ${item.ship?.targetBranch ?? "target"}, no PR`
@@ -817,7 +830,6 @@ function askActions(
         primary: true,
         recommended: first && !caution,
         held: caution === "unread",
-        disabled: caution === "unread",
         tooltip: `Ship — ${hint}`,
       };
     }

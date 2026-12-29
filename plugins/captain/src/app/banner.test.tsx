@@ -1751,10 +1751,8 @@ test("loading, failed, and incomplete activeTasks states never falsely report Al
   const loadingSlot = fromListing(read);
   await waitFor(() => expect(read).toHaveBeenCalled());
   await U.settle();
-  // Nothing at first, and then an empty frame, which takes no room.
+  // An empty frame, which takes no room.
   const frame = () => loadingSlot.container.querySelector("[data-captain-empty]");
-  expect(frame()).toBeNull();
-  await waitFor(() => expect(frame()).not.toBeNull());
   expect(frame()!.childNodes).toHaveLength(0);
   expect(frame()!.classList.contains("empty:hidden")).toBe(true);
   pendingTasks.resolve(activeListing());

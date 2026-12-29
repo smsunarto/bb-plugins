@@ -2946,6 +2946,60 @@ test.each(["banner", "Overview"] as const)(
   30_000,
 );
 
+test("the banner’s rows hold still when failed checks come in, and an open question when the tasks do", async () => {
+  const review = (checks: ShipSummary["checks"]): Overrides => ({
+    shipReview: () => ({
+      summary: { ...F.shipSummary, checks },
+      liveHead: "matched",
+      unavailableReason: null,
+    }),
+  });
+  const failed = A.makeShipChecks({ status: "failed", passed: 1, failed: 2, items: [] });
+  const held = () => new Promise<never>(() => {});
+  const rows: Step = async () => void (await waitFor(() => U.row(ship.key)));
+  for (const [queue, step, before, after, comes] of [
+    [{ asks: [ship, decision] }, rows, { shipReview: held }, review(failed), "checks failed"],
+    [
+      { asks: [ship, decision] },
+      open(decision.key),
+      { ...review(failed), activeTasks: held },
+      { ...review(failed), ...activeTasks(IP_TASKS) },
+      "Running",
+    ],
+  ] as [Queue, Step, Overrides, Overrides, string][]) {
+    const places: number[][][] = [];
+    for (const rpc of [before, after]) {
+      const body = await capture(renderBanner(queue, rpc), async (slot) => {
+        await step(slot);
+        if (rpc === after) await shows(comes);
+        else expect(document.body.textContent).not.toContain(comes);
+      });
+      const style = (await compileCss(body)) + CONTROLS_CSS + TOUCH_TYPE;
+      const sizes = [
+        [393, 852],
+        [1280, 900],
+      ] as const;
+      for (const size of sizes)
+        await inThread(
+          body,
+          style,
+          size,
+          async (page) =>
+            void places.push(
+              await page.locator("[data-captain-item]").evaluateAll((items) =>
+                items.map((item) => {
+                  const { y, height } = item.getBoundingClientRect();
+                  return [y, height].map(Math.round);
+                }),
+              ),
+            ),
+        );
+    }
+    expect(places[0]!.length).toBe(2);
+    expect(places.slice(0, 2), comes).toEqual(places.slice(2));
+  }
+}, 30_000);
+
 test.each([390, 1280])(
   "maintenance decision headings and controls stay on one line at %ipx",
   async (width) => {

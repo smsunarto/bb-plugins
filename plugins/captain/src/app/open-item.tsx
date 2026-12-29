@@ -217,6 +217,7 @@ function OpenAny(props: BodyProps) {
         <BrowserSession
           browser={browser}
           ended={session.state === "ended"}
+          unchecked={session.unchecked}
           own={browser.threadId === captainId}
         />
       ) : null}
@@ -240,10 +241,12 @@ function OpenAny(props: BodyProps) {
 function BrowserSession(props: {
   browser: NonNullable<ReturnType<typeof itemBrowser>>;
   ended: boolean;
+  /** Not known to be open, because bb reconnects. */
+  unchecked: boolean;
   /** The Captain's own, rather than its crew's. */
   own: boolean;
 }) {
-  const { browser, ended, own } = props;
+  const { browser, ended, unchecked, own } = props;
   // A phone starts with the live view folded, so the answers stay in view.
   const compact = useMediaQuery("(max-width: 639px), (pointer: coarse)");
   return (
@@ -251,9 +254,11 @@ function BrowserSession(props: {
       {browser.backend === "local" ? (
         <BrowserPreview key={browser.sessionId} session={browser} ended={ended} compact={compact} />
       ) : null}
-      {ended ? (
+      {ended || unchecked ? (
         <output className="block text-xs text-muted-foreground">
-          The browser session ended{own ? "." : "; ask the crew to reopen it."}
+          {unchecked
+            ? "bb is reconnecting, so it is not known if the browser session is still open."
+            : `The browser session ended${own ? "." : "; ask the crew to reopen it."}`}
         </output>
       ) : null}
     </>

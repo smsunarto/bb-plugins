@@ -3,7 +3,7 @@
  * screen reader hears once for the whole surface, and the rule that a later reload keeps what shows.
  * The banner above the message box is not one of them: it draws nothing until it has content.
  */
-import { useContext, useEffect, useState } from "react";
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { StillSkeleton } from "./banner-dismiss.tsx";
 import { NO_INPUT } from "./collapsed-storage.ts";
 import { LoadingShimmer } from "./item-text.tsx";
@@ -36,6 +36,17 @@ export const HeldFill = ({ held = false }: { held?: boolean | undefined }) =>
     <StillSkeleton className="visible absolute inset-0" />
   ) : null;
 
+/** A press this soon after a control changed or moved was aimed at what stood there before. */
+export const SETTLE_MS = 500;
+/** Whether a press is meant for a control that goes by `value`. One from the keyboard always is. */
+export function useMeant(value: string): (press: { detail: number }) => boolean {
+  const seen = useRef({ value, at: Number.NEGATIVE_INFINITY });
+  useLayoutEffect(() => {
+    if (seen.current.value !== value) seen.current = { value, at: performance.now() };
+  }, [value]);
+  return ({ detail }) => detail === 0 || performance.now() - seen.current.at >= SETTLE_MS;
+}
+
 type Failure = { code: string; message: string } | null;
 export type Read<T> = {
   data: T | undefined;
@@ -45,8 +56,8 @@ export type Read<T> = {
 };
 
 /**
- * A read that has never succeeded drops its error while it is tried again. In the banner, keep it
- * until the read settles, so pressing Retry doesn't take the strip, or the whole banner, away.
+ * A read that has never succeeded drops its error while it is tried again. Keep it until the read
+ * settles, so that Retry, or a refresh, doesn't take away what the failure left on show.
  * `id` is what is read.
  */
 export function useSteadyRead<T>({ data, error, isFetching, refetch }: Read<T>, id = ""): Read<T> {

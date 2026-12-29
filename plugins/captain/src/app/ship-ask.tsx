@@ -164,13 +164,13 @@ export function ShipAskBody({ captainId, item, review }: ShipFactsProps) {
   const passed = statuses.filter(({ tone }) => tone === "success");
   return (
     <div className="@container min-w-0">
+      <LoadingStatus busy={unread} label={LOADING} />
       <div
         className="flex min-w-0 flex-col gap-1 text-xs leading-5 text-muted-foreground"
         data-testid="captain-ship-ask"
         data-ship-head={head ?? undefined}
         aria-busy={unread}
       >
-        <LoadingStatus busy={unread} label={LOADING} />
         <div className={FACTS}>
           <div className={cn("flex min-w-0 items-center", ACTION_ROW)} data-testid="ship-path-line">
             {loading ? (
@@ -285,28 +285,31 @@ export function ShipFacts({ item, review }: Omit<ShipFactsProps, "captainId">) {
   const facts = readFacts(item, review);
   const { preview, unread, error, head } = facts;
   return (
-    <span
-      // A narrow pane shows the whole size; a long task key beside it gives way.
-      className="flex min-w-0 items-center gap-3 @max-lg:shrink-0"
-      data-testid="captain-ship-ask"
-      data-ship-head={head ?? undefined}
-      aria-busy={unread}
-    >
+    <>
+      {/* Outside what is busy, which a screen reader may leave unread. */}
       <LoadingStatus busy={unread} label={LOADING} />
       <span
-        className="flex shrink-0 items-center gap-2 tabular-nums"
-        data-testid="ship-work-summary"
+        // A narrow pane shows the whole size; a long task key beside it gives way.
+        className="flex min-w-0 items-center gap-3 @max-lg:shrink-0"
+        data-testid="captain-ship-ask"
+        data-ship-head={head ?? undefined}
+        aria-busy={unread}
       >
-        {preview ? <ShipSize preview={preview} known={error === null} /> : null}
+        <span
+          className="flex shrink-0 items-center gap-2 tabular-nums"
+          data-testid="ship-work-summary"
+        >
+          {preview ? <ShipSize preview={preview} known={error === null} /> : null}
+        </span>
+        {readStatuses(facts)
+          .statuses.filter(({ tone }) => tone === "success")
+          .map((status) => (
+            <span key={status["data-testid"]} className="flex min-w-0 @max-lg:hidden">
+              <Status {...status} />
+            </span>
+          ))}
       </span>
-      {readStatuses(facts)
-        .statuses.filter(({ tone }) => tone === "success")
-        .map((status) => (
-          <span key={status["data-testid"]} className="flex min-w-0 @max-lg:hidden">
-            <Status {...status} />
-          </span>
-        ))}
-    </span>
+    </>
   );
 }
 

@@ -44,7 +44,7 @@ export type DirectAction = {
   tooltip: string;
   /** Shown but not clickable, such as while it runs or once it has been done. */
   disabled?: boolean;
-  /** Its place is kept, but it is not known yet whether this is what to offer. `disabled` with it. */
+  /** Its place is kept, but it is not known yet whether this is what to offer. */
   held?: boolean;
 };
 
@@ -318,7 +318,8 @@ export const usePageVisible = (): boolean =>
 export function useSessionState(ref: BrowserSessionRef | null) {
   const sdk = useSdk();
   const visible = usePageVisible();
-  const connected = useRealtimeConnectionState() === "connected";
+  const connection = useRealtimeConnectionState();
+  const connected = connection === "connected";
   const [read, setRead] = useState<{ id: string; state: SessionState } | null>(null);
   const sessionId = ref?.sessionId ?? null;
   const threadId = ref?.threadId ?? null;
@@ -328,6 +329,9 @@ export function useSessionState(ref: BrowserSessionRef | null) {
       setRead((cur) => (cur?.id === id && cur.state === state ? cur : { id, state })),
     [],
   );
+  const lost = connection === "reconnecting";
+  // Nothing reads a session while bb reconnects, which is no reason to hold its button back.
+  if (lost && sessionId !== null && read?.id !== sessionId) keep(sessionId, "unknown");
   const recheck = useCallback(
     async (signal?: AbortSignal): Promise<SessionRead> => {
       if (sessionId === null || threadId === null) return { state: "unknown", sessions: null };
@@ -352,7 +356,8 @@ export function useSessionState(ref: BrowserSessionRef | null) {
     };
   }, [sdk, sessionId, threadId, visible, connected, keep]);
   const known = sessionId !== null && read?.id === sessionId ? read.state : "checking";
-  return { state: (note.ended ? "ended" : known) as SessionState, note, recheck };
+  const state: SessionState = note.ended ? "ended" : known;
+  return { state, unchecked: lost && state === "unknown", note, recheck };
 }
 
 /** The label browser-automation leases its desktop tabs under. */
@@ -503,12 +508,11 @@ function browserAction(
       run: ctx.reopen,
     });
   }
-  const held = ctx.session?.state === "checking";
   return direct({
     label: note.opening ? "Opening browser…" : "Open browser",
     primary,
-    held,
-    disabled: held || note.opening === true,
+    held: ctx.session?.state === "checking",
+    disabled: note.opening === true,
     icon: "AppWindow",
     tooltip:
       browser.backend === "desktop"

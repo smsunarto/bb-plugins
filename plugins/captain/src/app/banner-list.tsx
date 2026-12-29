@@ -74,6 +74,7 @@ import {
 import { OpenItem, OpenMeta, useItemUi, type OpenItemProps } from "./open-item.tsx";
 import { OVERVIEW_TAB } from "./overview-default.ts";
 import { plural, useCaptainMutation } from "./rpc-hooks.ts";
+import { SETTLE_MS, useMeant } from "./loading.tsx";
 import { isShipAsk } from "./ship-ask.tsx";
 import { revealSnoozed } from "./snooze.tsx";
 import { RunningRow } from "./task-status.tsx";
@@ -97,8 +98,6 @@ export type BannerListProps = {
 
 /** How long a refusal stays: long enough to read, and past the refresh that shows the new facts. */
 const BRIEFLY_MS = 10_000;
-/** A click this soon after rows moved was aimed at the row that stood there before. */
-const SETTLE_MS = 500;
 /** About a finger's width: two presses this near each other are aimed at one place. */
 const FINGER_PX = 44;
 const keyOf = ({ key }: QueueItem) => key;
@@ -1049,7 +1048,6 @@ type RowAction = {
   title?: string;
   /** The one filled button: it ships. */
   primary?: boolean;
-  disabled?: boolean;
   run?: (press: Press) => void;
 };
 
@@ -1069,15 +1067,6 @@ const NEXT_STEP: Record<BannerKind, string> = {
 const nextStep = (item: QueueItem): string =>
   stepsDone(item) > 0 ? "Resume" : NEXT_STEP[bannerKind(item)];
 
-/** When a button last changed what it does: a press just after was aimed at what it did before. */
-function useChangedAt(value: string) {
-  const seen = useRef({ value, at: Number.NEGATIVE_INFINITY });
-  useLayoutEffect(() => {
-    if (seen.current.value !== value) seen.current = { value, at: performance.now() };
-  }, [value]);
-  return seen;
-}
-
 /** A row that opens wherever it is pressed, but for its own button and Dismiss. */
 function OpeningRow(
   props: ShownRow & {
@@ -1094,7 +1083,7 @@ function OpeningRow(
   const [toggle, setToggle] = useState<HTMLButtonElement | null>(null);
   // A refresh can put another button in the place of one, as when a change no longer passes.
   const endRef = useFocusReturn(toggle);
-  const changed = useChangedAt(label);
+  const meant = useMeant(label);
   // An update has nothing to answer, so Dismiss is its one button.
   const asks = needsUser(item);
   const dismiss = (
@@ -1151,15 +1140,13 @@ function OpeningRow(
             size="xs"
             variant={action.primary ? "default" : "outline"}
             className={cn(action.primary && BANNER_PRIMARY, END_BUTTON)}
-            disabled={action.disabled}
             title={action.title}
             aria-label={action.name ?? `${label} ${nameOf(item)}`}
             data-captain-opens={action.run === undefined ? "" : undefined}
             onKeyDown={action.primary ? noEnter : undefined}
             onClick={(press) => {
               if (action.run === undefined) onToggle();
-              else if (press.detail === 0 || performance.now() - changed.current.at >= SETTLE_MS)
-                action.run(press);
+              else if (meant(press)) action.run(press);
             }}
           >
             {label}
