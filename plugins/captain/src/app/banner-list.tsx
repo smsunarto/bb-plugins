@@ -957,7 +957,7 @@ function ClosedRow(props: ShownRow) {
   if (item.kind === "ask" && isShipAsk(item)) return <ShipRow {...props} item={item} />;
   if (item.kind === "blocked" || (item.kind === "health" && item.action !== null))
     return <ActionRow {...props} item={item} />;
-  return <PlainRow {...props} />;
+  return bannerKind(item) === "plan" ? <PlanRow {...props} /> : <PlainRow {...props} />;
 }
 
 const glyph = (item: QueueItem, tone = bannerIcon(item).tone) => (
@@ -1294,17 +1294,25 @@ function plainFact(item: QueueItem, now: number): string {
   return item.since === null ? "" : `${age(now, item.since)} ago`;
 }
 
-function PlainRow(props: ShownRow) {
-  const { item, now, onHurry } = props;
-  const actions = useRowActions(props);
-  const approve =
-    bannerKind(item) === "plan" ? actions.find((each) => each.label === PLAN_APPROVE) : undefined;
+function PlainRow(props: ShownRow & { action?: RowAction | undefined }) {
+  const { item, now } = props;
   return (
     <OpeningRow
       {...props}
       icon={glyph(item)}
       fact={<RowFact item={item}>{plainFact(item, now)}</RowFact>}
       dim={isNote(item) && item.seenAt !== null}
+    />
+  );
+}
+
+/** A plan, approved from its row. An older question about one may have no Approve: it only opens. */
+function PlanRow(props: ShownRow) {
+  const { item, onHurry } = props;
+  const approve = useRowActions(props).find((each) => each.label === PLAN_APPROVE);
+  return (
+    <PlainRow
+      {...props}
       action={
         approve && {
           label: approve.label,
