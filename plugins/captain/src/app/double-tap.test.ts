@@ -297,14 +297,24 @@ describe.each([
           expect(came, `${key} at ${across}`).toMatchObject({ sent: [], open: key });
           under.push(came.under);
         }
-      // The rows whose own button opens them.
-      for (const key of ["ask:a3", "ask:a4"])
-        for (const gap of [200, 450]) {
-          const target = `[data-captain-item="${key}"] [data-captain-opens]`;
-          const came = await doubleTap(page, { target, gap });
-          expect(came, `the button of ${key}`).toMatchObject({ sent: [], open: key });
-          under.push(came.under);
-        }
+      for (const gap of [200, 450]) {
+        // The row whose own button opens it.
+        const target = '[data-captain-item="ask:a4"] [data-captain-opens]';
+        const came = await doubleTap(page, { target, gap });
+        expect(came, "the button of ask:a4").toMatchObject({ sent: [], open: "ask:a4" });
+        under.push(came.under);
+        // One whose button answers: the first tap does, and the second falls on nothing.
+        await mount(page);
+        const ship = '[aria-label="Ship BBP-3"]';
+        await page.locator(ship).scrollIntoViewIfNeeded();
+        await page.waitForTimeout(550);
+        const sent = await tapTwice(
+          page,
+          { target: ship, gap },
+          () => window.captain.state().sent.length > 0,
+        );
+        expect(sent, `Ship, ${gap} ms`).toMatchObject({ sent: ["resolveAsk"], open: null });
+      }
       // Each was there to be pressed.
       const names = [
         ...(height === low && width < 512 ? [/^Ship BBP-1$/u] : []),
