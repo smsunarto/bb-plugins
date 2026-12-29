@@ -33,7 +33,7 @@ import {
   SourceControlTooltips,
 } from "../ui.tsx";
 import { useOpenAsk } from "./ask-panel.tsx";
-import { useGo, type Go } from "./hooks.ts";
+import { useGo, useKeyedFailure, type Go } from "./hooks.ts";
 import { BotIcon, Chevron } from "./icons.tsx";
 import { usePullRequestRead } from "./pull-request-read.ts";
 import { RailSections, stackRead, type StackRead } from "./rail.tsx";
@@ -270,6 +270,7 @@ function TabDetails({ changeKey }: { changeKey: ChangeKey }) {
     keys,
   });
   const detail = query.data?.[changeKey];
+  const failure = useKeyedFailure(query, changeKey);
   const hasStack = detail?.state === "change" && (detail.stack?.length ?? 0) >= 2;
   const stack = useRpcQuery({
     contract: sourceControlContract,
@@ -286,9 +287,9 @@ function TabDetails({ changeKey }: { changeKey: ChangeKey }) {
   const drawer = useIsCompactViewport();
   const panel = useAppPanel();
   if (!detail || detail.state === "pending")
-    return query.error ? (
+    return failure ? (
       <Note>
-        Couldn't read this change. {query.error.message}{" "}
+        Couldn't read this change. {failure}{" "}
         <RetryButton onClick={() => void query.refetch()} pending={false} />
       </Note>
     ) : (

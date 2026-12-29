@@ -48,12 +48,14 @@ import { createReview } from "./review.ts";
 import { withStackSummaryTags } from "./stack-summary.ts";
 import { localMatch } from "./review-change.ts";
 import type { Share } from "./shared.ts";
-import type { Store } from "./store.ts";
+import { isPreparing, type Store } from "./store.ts";
 import type { WorktreeHost } from "./worktree-host.ts";
 import { createWatch } from "./watch.ts";
 
 /** A row read from another surface is read again once it is this old. */
 export const GLANCE_MS = 5 * 60_000;
+/** A checkout's problem is news while its last read is no older than this. */
+const NEWS_MS = 60_000;
 
 export type ThreadChangesDeps = {
   bb: BbPluginApi;
@@ -397,13 +399,13 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
     if (tags.length > 0) bb.rpc.experimental_invalidate(tags);
   }
 
-  /** The thread's Change from the store alone. */
-  function row(threadId: string): ThreadChange {
+  /** The thread's Change from the store alone, on `named` when its branch is known and not recorded. */
+  function row(threadId: string, named?: string): ThreadChange {
     const where = store.placement(threadId);
     if (!where) return { state: "pending" };
     if (where.state === "none") {
       setThreadKey(threadId, null);
-      return where;
+      return { state: "none", reason: where.reason };
     }
     const { placement } = where;
     const gone = local.gone(placement);
@@ -429,7 +431,7 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
           }
         : { state: "pending" };
     }
-    const branchName = branchOf(store, threadId);
+    const branchName = named ?? branchOf(store, threadId);
     const workspace = facet.read?.value ?? null;
     const branch = workspace ? findBranch(workspace, branchName) : null;
     const primaryBranch = branch ? branchName : null;
@@ -448,6 +450,48 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
       ...(stackForges ? { stackForges } : {}),
     };
   }
+
+  /** The branch out in the checkout bb made for the thread, when that is not recorded as the thread's. */
+  function unrecorded(current: ThreadChange): string | undefined {
+    if (current.state !== "checkout" || current.branch !== null) return undefined;
+    const workspace = current.local.read?.value;
+    return workspace && findBranch(workspace, workspace.checkedOut)
+      ? (workspace.checkedOut ?? undefined)
+      : undefined;
+  }
+
+  /** Whether this lifetime read the checkout lately, well or not: its problem is not an old one. */
+  const readLately = (placement: Placement) =>
+    now() - (local.readAt(placement) ?? Number.NEGATIVE_INFINITY) < NEWS_MS;
+
+  /**
+   * The row as a surface draws it: pending while the environment is being set
+   * up, or while the branch out in the checkout bb made for the thread is not
+   * recorded yet, and without a problem from before the read now starting.
+   * Drawing it starts the watch, whose first read ends the last two however it
+   * ends: a branch still not recorded is then drawn from the checkout's last read.
+   */
+  function drawn(threadId: string): ThreadChange {
+    if (isPreparing(store.placement(threadId))) return { state: "pending" };
+    let current = row(threadId);
+    const out = unrecorded(current);
+    if (out !== undefined) {
+      if (!watch.settled(threadId)) return { state: "pending" };
+      current = row(threadId, out);
+    }
+    if (current.state !== "checkout") return current;
+    const { local: facet, placement } = current;
+    return !facet.problem || watch.settled(threadId) || readLately(placement)
+      ? current
+      : { ...current, local: { ...facet, problem: null } };
+  }
+
+  /** A watched thread's first read ended: a problem it left as it was is told now. */
+  const tellProblem = (threadId: string) => {
+    const where = store.placement(threadId);
+    if (where?.state !== "checkout" || !watch.watched(threadId)) return;
+    if (store.local(where.placement.hostId, where.placement.path).problem) announce([threadId]);
+  };
 
   const keyOf = (threadId: string): ChangeKey | null => {
     const current = row(threadId);
@@ -493,20 +537,27 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
       announce(requester ? [requester, ...threads] : threads);
     },
     forgeRead: (key) => review.items.settleIfBehind(key),
+    readEnded: (key) => checkoutWork.forgeRead(key),
     now,
   });
   const forge = createForgeReads({ store, sites: deps.sites, share, beginForgeRead, now });
+
+  /** Ask bb where the thread works; the thread's own readers are told when that moved. */
+  const placeThread = (threadId: string) =>
+    placements
+      .settle(threadId)
+      .pipe(Effect.tap(({ changed }) => Effect.sync(() => changed && announce([threadId]))));
 
   /** Local and forge together; the forge again if the local read moved the Change. */
   const refreshNow = Effect.fn("refreshThread")(function* (
     threadId: string,
     options?: { forceRemembered?: boolean },
   ) {
-    const { where, changed, environment } = yield* placements.settle(threadId);
-    if (changed) announce([threadId]);
+    const { where, changed, environment } = yield* placeThread(threadId);
     if (where.state === "none")
       return yield* remembered.read(threadId, environment, {
-        force: options?.forceRemembered ?? true,
+        // One being set up is asked about often: its last pull request waits until it is due.
+        force: options?.forceRemembered ?? !(where.preparing && !changed),
       });
     const { placement } = where;
     // GitHub's answer does not wait for a slow or sleeping host. A checkout last found
@@ -517,6 +568,7 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
         : Effect.succeed(null),
     );
     yield* local.readCheckout(placement);
+    if (!watch.settled(threadId)) tellProblem(threadId);
     yield* local.settleBranch(threadId, placement);
     const keyBefore = yield* Fiber.join(forgeFirst);
     if (local.gone(placement) !== null || shownOf(store, threadId) === "nothing")
@@ -556,7 +608,7 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
     worktreeHost: deps.worktreeHost,
     paths,
     checkoutWatched: ({ hostId, path }) => store.threadsAt(hostId, path).some(watch.watched),
-    placeThread: placements.settle,
+    placeThread,
   });
   const remembered = createRemembered({
     store,
@@ -582,6 +634,8 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
     refresh,
     keyOf,
     isHostWatched: review.isHostWatched,
+    settledUnread: tellProblem,
+    unrecorded: (threadId) => unrecorded(row(threadId)) !== undefined,
     now,
     deadlineMs: hostDeadlineMs,
   });
@@ -597,10 +651,11 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
 
   const checkoutWork = createCheckoutWork({
     store,
-    placements,
+    placements: { settle: placeThread },
     local,
     readForge: review.readForge,
     forgeDue: review.forgeDue,
+    readLately,
     invalidate,
   });
   bindCheckoutNews({
@@ -625,7 +680,7 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
     paths,
     /** Stored rows only: serving a read never calls a host. */
     read(keys: readonly string[]): Record<string, ThreadChange> {
-      return Object.fromEntries(keys.map((threadId) => [threadId, row(threadId)]));
+      return Object.fromEntries(keys.map((threadId) => [threadId, drawn(threadId)]));
     },
     /** Each thread's compact status, from the store only. */
     status(keys: readonly string[]): Record<string, ThreadStatus> {
@@ -643,7 +698,7 @@ export function createThreadChanges(deps: ThreadChangesDeps) {
       Effect.suspend(() => {
         if (watch.watched(threadId)) return Effect.void;
         const where = store.placement(threadId);
-        if (where?.state === "none") {
+        if (where?.state === "none" && !isPreparing(where)) {
           if (
             where.reason === "This thread no longer exists." ||
             where.reason === "This thread was deleted."

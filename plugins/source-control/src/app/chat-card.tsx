@@ -14,7 +14,6 @@
 import {
   experimental_Icon as Icon,
   experimental_useRpcKeyedQuery as useRpcKeyedQuery,
-  useRealtimeConnectionState,
   type PluginMessageDirectiveProps,
 } from "@get-bb/plugin-sdk/app";
 import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
@@ -23,12 +22,14 @@ import { parseDirective, parseGroup } from "../core/directive.ts";
 import type { ChangeKey } from "../core/ids.ts";
 import type { ChangeDetail, RowState } from "../core/review.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
-import { FindingList, fixLabel } from "./findings-card.tsx";
+import { FindingList, FindingsError, fixLabel } from "./findings-card.tsx";
 import { cx, plural, shortId } from "./format.ts";
 import { OpenReviewButton } from "./open-review-button.tsx";
 import { StateBadge } from "./page/rail.tsx";
 import { STATE_WORDS, type ChangeState } from "../core/status.ts";
-import { useChangeReview, useReviewActions } from "./review-data.ts";
+import { useChangeReview, useReviewActions, type ReviewRead } from "./review-data.ts";
+import { useConnectionLost } from "./surface-active.ts";
+import { useRefreshFailure, useShownFailure } from "./page/hooks.ts";
 import { MergeButton, mergeTarget, readyToMerge, useChangeMerge, useMergePhase } from "./merge.tsx";
 import { latestBatch } from "./review-model.ts";
 import { BatchLine, useFixSelected } from "./send.tsx";
@@ -114,7 +115,8 @@ function ChecksChip({ rows }: { rows: readonly CheckRow[] }) {
   );
 }
 
-export function CardSkeleton() {
+/** `actions`: the buttons the loaded card will have. Most have two or fewer, which take one row; three take two on a phone. */
+export function CardSkeleton({ actions = 1 }: { actions?: number }) {
   return (
     <div
       className={CARD}
@@ -133,6 +135,7 @@ export function CardSkeleton() {
       <div className="flex min-w-0 flex-wrap gap-2 px-3 pt-1 pb-3">
         <Skeleton className={cx("h-7", CARD_ACTION_CLASS)} />
         <Skeleton className={cx("h-7", CARD_ACTION_CLASS)} />
+        {actions > 2 ? <Skeleton className={cx("h-7", CARD_ACTION_CLASS)} /> : null}
       </div>
     </div>
   );
@@ -146,7 +149,7 @@ export function CardNote({
 }: {
   children: ReactNode;
   testId: string;
-  tone?: "failed" | "note";
+  tone?: "failed" | "note" | undefined;
 }) {
   return (
     <Alert
@@ -160,21 +163,46 @@ export function CardNote({
   );
 }
 
+/** A read that failed: why, and Try again. */
+export function FailedNote({
+  children,
+  tone,
+  onRetry,
+}: {
+  children: ReactNode;
+  tone?: "failed" | "note";
+  onRetry: () => void;
+}) {
+  return (
+    <CardNote testId="sc-card-failed" tone={tone}>
+      <AlertDescription>{children}</AlertDescription>
+      <div>
+        <CompactButton
+          size="sm"
+          variant="outline"
+          className={COARSE_TARGET_CLASS}
+          onClick={onRetry}
+        >
+          Try again
+        </CompactButton>
+      </div>
+    </CardNote>
+  );
+}
+
 /** The card's head (board B): state, number and branch, size, title and checks, then any caveat. */
 function CardHeader({
   detail,
   revision,
   visible,
-  offline,
 }: {
   detail: Ready;
   revision: string | null;
   visible: boolean;
-  offline: boolean;
 }) {
   const { row } = detail;
   let stale: string | null = null;
-  if (offline) stale = "Offline. This is what bb last read.";
+  if (useConnectionLost()) stale = "Reconnecting to bb… This is what bb last read.";
   else if (detail.problem) stale = `${describeProblem(detail.problem)} This is what bb last read.`;
   const checkKeys = useMemo(() => [row.key], [row.key]);
   const checks = useRpcKeyedQuery({
@@ -183,11 +211,12 @@ function CardHeader({
     keys: checkKeys,
     enabled: visible && row.number !== null,
   });
+  const stalled = useRefreshFailure(checks, row.key) !== null;
   const facet = checks.data?.[row.key];
   const results = facet?.read?.value;
   // A delayed checks response must never put a "Passed" badge on a new commit.
   const checkRows =
-    row.number !== null && results?.head === detail.head && !facet?.problem && !checks.error
+    row.number !== null && results?.head === detail.head && !facet?.problem && !stalled
       ? results.rows
       : [];
   const chip = statusChip(detail.status);
@@ -307,7 +336,7 @@ function ReadyCard({
   revision,
   threadId,
   visible,
-  offline,
+  review,
   grouped,
   thread,
 }: {
@@ -315,21 +344,30 @@ function ReadyCard({
   revision: string | null;
   threadId: string;
   visible: boolean;
-  offline: boolean;
+  review: ReviewRead;
   /** On a grouped card, whose Merge all merges it. */
   grouped: boolean;
   /** On a thread's own card: Create PR and Ship to main. */
   thread: ThreadShip | null;
 }) {
   const key = detail.row.key;
-  const { stable } = useChangeReview(key, visible);
+  const { stable } = review;
   const actions = useReviewActions(key);
   const fix = useFixSelected(key, stable, detail.head, threadId);
   const batch = latestBatch(stable.batches);
   const hasItems = stable.items.length > 0;
   return (
     <div className={CARD} data-testid="sc-card" data-key={key}>
-      <CardHeader detail={detail} revision={revision} visible={visible} offline={offline} />
+      <CardHeader detail={detail} revision={revision} visible={visible} />
+      {review.review ? null : (
+        <div className="px-3 pb-2">
+          {review.error ? (
+            <FindingsError error={review.error} retry={review.refetch} />
+          ) : (
+            <Skeleton className="h-4 w-48 max-w-full" />
+          )}
+        </div>
+      )}
       {hasItems ? (
         <FindingList
           threadId={threadId}
@@ -397,16 +435,18 @@ export function ChangeCard({
   threadId,
   grouped = false,
   thread = null,
+  waiting = false,
 }: {
   changeKey: ChangeKey;
   revision: string | null;
   threadId: string;
   grouped?: boolean;
   thread?: ThreadShip | null;
+  /** Whether `thread` is still being read. */
+  waiting?: boolean;
 }) {
   const root = useRef<HTMLDivElement>(null);
   const visible = useSeen(root);
-  const connection = useRealtimeConnectionState();
   const keys = useMemo(() => [changeKey], [changeKey]);
   const query = useRpcKeyedQuery({
     contract: sourceControlContract,
@@ -415,26 +455,31 @@ export function ChangeCard({
     enabled: visible,
   });
   const detail = query.data?.[changeKey];
+  const failure = useShownFailure(query, changeKey, visible);
+  const review = useChangeReview(changeKey, visible && detail?.state !== "missing");
+  // The card draws once, with everything that sizes it: nothing arrives later to move the messages below.
+  const complete =
+    detail?.state === "change" &&
+    detail.forge.state !== "unread" &&
+    (review.review !== undefined || review.error !== null) &&
+    !waiting;
+  const [drawn, setDrawn] = useState<ChangeKey | null>(null);
+  if (complete && drawn !== changeKey) setDrawn(changeKey);
+  const loading = <CardSkeleton actions={1 + (thread?.count ?? 0)} />;
+  const unread = detail?.state !== "missing" && !complete && drawn !== changeKey;
   let body;
-  if (!detail || detail.state === "pending")
-    body =
-      query.error && !detail ? (
-        <CardNote testId="sc-card-failed">
-          <AlertDescription>Couldn't read this change. {query.error.message}</AlertDescription>
-          <div>
-            <CompactButton
-              size="sm"
-              variant="outline"
-              className={COARSE_TARGET_CLASS}
-              onClick={() => void query.refetch()}
-            >
-              Try again
-            </CompactButton>
-          </div>
-        </CardNote>
-      ) : (
-        <CardSkeleton />
-      );
+  if (
+    !detail ||
+    detail.state === "pending" ||
+    (unread && detail.state === "change" && detail.forge.state === "unread")
+  )
+    body = failure ? (
+      <FailedNote onRetry={() => void query.refetch()}>
+        Couldn't read this change. {failure}
+      </FailedNote>
+    ) : (
+      loading
+    );
   else if (detail.state === "missing")
     body = (
       <CardNote testId="sc-card-missing" tone="note">
@@ -448,6 +493,7 @@ export function ChangeCard({
         />
       </CardNote>
     );
+  else if (unread) body = loading;
   else
     body = (
       <ReadyCard
@@ -455,7 +501,7 @@ export function ChangeCard({
         revision={revision}
         threadId={threadId}
         visible={visible}
-        offline={connection !== "connected"}
+        review={review}
         grouped={grouped}
         thread={thread}
       />

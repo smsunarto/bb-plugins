@@ -111,8 +111,14 @@ export const sourceControlContract = defineRpcContract({
   },
   refreshThread: {
     experimental_description:
-      "Read the thread's checkout and pull request again now, and resolve once its row is current. `reprobe` (an explicit user retry) first forgets which GitHub accounts each site has; background refreshes leave it off.",
-    input: z.object({ threadId: threadIdSchema, reprobe: z.boolean().optional() }).strict(),
+      "Read the thread's checkout and pull request again now, and resolve once its row is current. `reprobe` (an explicit user retry) first forgets which GitHub accounts each site has; background refreshes leave it off. `at` is a card's `workAtCheckout` key, to read the checkout it names instead.",
+    input: z
+      .object({
+        threadId: threadIdSchema,
+        reprobe: z.boolean().optional(),
+        at: checkoutWorkKeySchema.optional(),
+      })
+      .strict(),
     output: z.object({ ok: z.literal(true) }).strict(),
   },
   /** File patches from the thread's checkout. A commit's never change; uncommitted ones refresh with the thread. */
@@ -222,7 +228,7 @@ export const sourceControlContract = defineRpcContract({
   /**
    * The hosts the placement table has checkouts on, from the table alone: no
    * host is asked. Each checkout's GitHub repository (`owner/name`) is from
-   * its last read; null before one, or off GitHub. `icon` is bb's icon for
+   * its last read; null before one (`unread`), or off GitHub. `icon` is bb's icon for
    * the machine (its kind and operating system) for `experimental_Icon`,
    * absent until bb has said; it is read apart from the rows, so the rows
    * never wait for it, and an older server sends none.
@@ -238,7 +244,13 @@ export const sourceControlContract = defineRpcContract({
               name: z.string(),
               icon: z.string().optional(),
               checkouts: z.array(
-                z.object({ path: z.string(), repo: z.string().nullable() }).strict(),
+                z
+                  .object({
+                    path: z.string(),
+                    repo: z.string().nullable(),
+                    unread: z.literal(true).optional(),
+                  })
+                  .strict(),
               ),
             })
             .strict(),

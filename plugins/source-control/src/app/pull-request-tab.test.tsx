@@ -109,7 +109,11 @@ const found = () => ({ [LOOKUP]: { key: KEY, problem: null } });
 
 test("the tab says it is looking, then opens the Change's own tab and closes itself", async () => {
   const { slot, asked } = render(found);
-  expect(slot.getByRole("status").textContent).toContain("Opening its review");
+  // The review's own first frame, with the one thing known of it.
+  expect(slot.getByRole("heading", { name: "acme/api#12" })).toBeTruthy();
+  expect(slot.getByTestId("sc-review-loading").querySelectorAll(".animate-pulse")).not.toHaveLength(
+    0,
+  );
   await waitFor(() =>
     expect(slot.inspection.experimental_panelCalls).toEqual([
       {

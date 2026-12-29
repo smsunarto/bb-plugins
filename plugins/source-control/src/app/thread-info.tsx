@@ -8,7 +8,8 @@ import {
   type PluginThreadActionItemInput,
 } from "@get-bb/plugin-sdk/app";
 import { useMemo } from "react";
-import { headerLabel, summarize } from "../core/status.ts";
+import type { CheckoutChange } from "../core/change.ts";
+import { forgeState, hasWork, headerLabel, summarize } from "../core/status.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
 
 /** The thread's Source Control tab, as `openTab` names it. */
@@ -38,8 +39,19 @@ type HeaderAnswers = Readonly<Record<string, HeaderAnswer>>;
  */
 const lastKnown = new Map<string, HeaderAnswer>();
 
+function statusOf(row: CheckoutChange): string | null {
+  const summary = summarize(row);
+  if (!summary) return null;
+  // With no work here, only GitHub can say whether the branch merged or never began.
+  const unread = forgeState(row.key, row.forge).state === "unread";
+  return unread && !hasWork(summary) ? null : headerLabel(summary);
+}
+
 /** Each header's thread: its checkout's status, if it has one. Loads only ids not loaded yet. */
-export function useHeaderActionData({ threadIds }: PluginThreadActionDataInput): HeaderAnswers {
+export function useHeaderActionData({
+  threadIds,
+  experimental_threads: threads,
+}: PluginThreadActionDataInput): HeaderAnswers {
   const query = useRpcKeyedQuery({
     contract: sourceControlContract,
     method: "changeForThread",
@@ -49,18 +61,21 @@ export function useHeaderActionData({ threadIds }: PluginThreadActionDataInput):
   const data = query.data;
   return useMemo(() => {
     const answers: Record<string, HeaderAnswer> = {};
+    // bb is making these a checkout, so the button is there before its first read. One already
+    // there may be a project's own folder the thread did nothing in, which gets no button.
+    for (const { id, environment } of threads)
+      if (environment?.status === "creating" || environment?.status === "provisioning")
+        lastKnown.set(id, { status: null });
     for (const threadId of threadIds) {
       const row = data?.[threadId];
       // A read not in yet says nothing; the last answer stands until it is.
-      if (row === undefined) continue;
-      const summary = summarize(row);
-      const answer =
-        row.state === "checkout" ? { status: summary ? headerLabel(summary) : null } : null;
+      if (row === undefined || row.state === "pending") continue;
+      const answer = row.state === "checkout" ? { status: statusOf(row) } : null;
       answers[threadId] = answer;
       lastKnown.set(threadId, answer);
     }
     return answers;
-  }, [threadIds, data]);
+  }, [threadIds, threads, data]);
 }
 
 /**

@@ -14,6 +14,8 @@ import { sourceControlContract } from "../contract/rpc.ts";
 import { useHostGate } from "./host-gate.ts";
 import { useActive } from "./surface-active.ts";
 import { CompactButton } from "@bb-plugins/ui/button";
+import { Skeleton } from "@bb-plugins/ui/skeleton";
+import { cx } from "./format.ts";
 import { COARSE_TARGET_CLASS, Pending, ReasonHint } from "./ui.tsx";
 
 /** While a child works, the tab looks this often to see it finish. */
@@ -58,7 +60,9 @@ export function useCreatePullRequest(threadId: string, branch: string, head: str
       inFlight.current = false;
     }
   };
-  return { current, running, pending: mutation.isPending, error, gate, start };
+  // Until the server has said whether a child already works on it.
+  const loading = !requests.data && !requests.error;
+  return { current, running, loading, pending: mutation.isPending, error, gate, start };
 }
 
 export type CreatePullRequestState = ReturnType<typeof useCreatePullRequest>;
@@ -73,6 +77,7 @@ export function CreatePullRequestButton({
   state: CreatePullRequestState;
 }) {
   if (state.running) return null;
+  if (state.loading) return <Skeleton className={cx("h-7 w-24", COARSE_TARGET_CLASS)} />;
   const reason = state.gate ?? (busy ? "Another action is running" : null);
   return (
     <ReasonHint reason={reason} className="flex shrink-0">

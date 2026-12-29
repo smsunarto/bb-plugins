@@ -172,9 +172,81 @@ it("streams video through a confined SDK lease and renews it without reading byt
   }
 });
 
+const BROKEN =
+  'Here are the options.\n\n```ui\nCard("Ok", [Text("fine")])\n```\n\n```ui\nCard("Plan", [Choice("Plan", ["Basic", "Pro"])])\n```';
+
+describe("threads that get the UI instructions, tools and repairs", () => {
+  type Context = Parameters<typeof makePluginAgentConfigurationContext>[0];
+
+  /** What an agent session on this thread gets, and how many repairs a broken reply on it asks for. */
+  async function given(context: Context) {
+    const host = createFakePluginHost({
+      pluginId: "genui",
+      sdk: {
+        threads: {
+          events: {
+            list: async () => [{ type: "turn/completed", data: { status: "completed" } }],
+          },
+          send: async () => ({ ok: true }),
+        },
+      },
+    });
+    // Disposing removes the fake host's storage dir.
+    onTestFinished(() => host.harness.lifecycle.dispose());
+    await plugin(host.bb);
+    const { tools, instructions } = await host.harness.resolveAgentConfiguration(
+      makePluginAgentConfigurationContext(context),
+    );
+    await host.harness.emitThreadEvent("thread.idle", {
+      thread: makeThreadResponse({ id: "thr_asked" }),
+      lastAssistantText: BROKEN,
+    });
+    return {
+      tools: tools.map((tool) => tool.name).sort(),
+      instructed: Boolean(instructions),
+      repairs: host.harness.inspection.sdk.callsTo("threads.send").length,
+    };
+  }
+
+  const ALL = {
+    tools: ["check_ui", "preview_ui", "ui_examples", "ui_state"],
+    instructed: true,
+    repairs: 1,
+  };
+  const NONE = { tools: [], instructed: false, repairs: 0 };
+  const root = { id: "thr_asked", parentThreadId: null };
+  const child = { id: "thr_asked", parentThreadId: "thr_parent" };
+  const from = (pluginId: string | null) => ({ kind: null, pluginId });
+
+  it.each<[string, Context]>([
+    ["bb's New thread page", { thread: root, origin: from(null) }],
+    ["the New thread popup", { thread: root, origin: from("t3-composer") }],
+    ["bb's side chat", { thread: root, origin: { kind: "fork", pluginId: "side-chat" } }],
+    // Captain writes this mark into GenUI's metadata: `markPersonFacing` in plugins/captain.
+    [
+      "a Captain",
+      { thread: root, origin: from("captain"), pluginMetadata: { audience: "person" } },
+    ],
+  ])("include one from %s", async (_name, context) => {
+    expect(await given(context)).toEqual(ALL);
+  });
+
+  it.each<[string, Context]>([
+    ["a Captain without the mark", { thread: root, origin: from("captain") }],
+    ["Captain crew", { thread: child, origin: from("captain") }],
+    ["a SlopCop review", { thread: root, origin: from("slopcop") }],
+    ["an automation run", { thread: root, origin: from("automations") }],
+    ["a Source Control fix", { thread: root, origin: from("source-control") }],
+    ["a Linear session", { thread: root, origin: from("linear-agent") }],
+    ["a dispatched task", { thread: root, origin: from("scott-tasks") }],
+    ["a subthread", { thread: child, origin: from(null) }],
+    ["a child of a popup thread", { thread: child, origin: from("t3-composer") }],
+  ])("leave out %s", async (_name, context) => {
+    expect(await given(context)).toEqual(NONE);
+  });
+});
+
 describe("repairing a reply whose UI block fails", () => {
-  const BROKEN =
-    'Here are the options.\n\n```ui\nCard("Ok", [Text("fine")])\n```\n\n```ui\nCard("Plan", [Choice("Plan", ["Basic", "Pro"])])\n```';
   const FIXED = 'Fixed.\n\n```ui\n$plan = ""\nCard("Plan", [Choice($plan, ["Basic", "Pro"])])\n```';
 
   async function setup(

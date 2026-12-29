@@ -91,8 +91,9 @@ function goneIn(answer: HostWorkspace): CheckoutGone | null {
 }
 
 /**
- * A read that took the checkout off bb's lists or put it back, with the
- * branches it had until then, whose readers are told they went.
+ * A read that moved what bb's lists say of the checkout itself: it took it
+ * off them or put it back, or was the first to say which repository it is.
+ * `left` has the branches it had until then, whose readers are told they went.
  */
 export type Relisted = { left: WorkspaceValue | null };
 
@@ -286,9 +287,9 @@ export function createLocalReads(deps: {
             deps.checkoutRead?.(
               hostId,
               path,
-              (before === null) === (gone === null)
-                ? undefined
-                : { left: previous.read?.value ?? null },
+              (before === null) !== (gone === null) || (!previous.read && next.read)
+                ? { left: previous.read?.value ?? null }
+                : undefined,
             );
         }).pipe(
           Effect.ensuring(

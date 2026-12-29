@@ -142,17 +142,55 @@ describe("agent rename instructions", () => {
     assert.match(result.instructions ?? "", /bb gtd-sidebar rename --title "<title>"/u);
   });
 
-  test("stay off for child threads, side chats, and when naming is disabled", async () => {
-    const enabled = setup();
-    await flush();
-    for (const overrides of [
-      { thread: { id: THREAD_ID, parentThreadId: "thr_parent" } },
-      { origin: { kind: "fork" as const, pluginId: "side-chat" } },
-    ]) {
-      const result = await enabled.configure(overrides);
+  // The popup starts one thread or several models' threads with the same origin.
+  for (const [from, origin] of [
+    ["bb's New thread page", { kind: null, pluginId: null }],
+    ["a bb fork", { kind: "fork", pluginId: null }],
+    ["the New thread popup", { kind: null, pluginId: "t3-composer" }],
+  ] as const) {
+    test(`reach a root thread the person started from ${from}`, async () => {
+      const { configure } = setup();
+      await flush();
+      const result = await configure({ origin });
+      assert.match(result.instructions ?? "", /bb gtd-sidebar rename --title "<title>"/u);
+      assert.deepEqual(result.skills, ["configure-gtd-naming"]);
+    });
+  }
+
+  const child = { id: THREAD_ID, parentThreadId: "thr_parent" };
+  for (const [kind, overrides] of [
+    ["a child thread", { thread: child }],
+    [
+      "a child of a popup thread",
+      { thread: child, origin: { kind: null, pluginId: "t3-composer" } },
+    ],
+    ["bb's side chat", { origin: { kind: "fork", pluginId: "side-chat" } }],
+    [
+      "a Kitchen Sink side chat",
+      { thread: child, origin: { kind: null, pluginId: "kitchen-sink" } },
+    ],
+    ["a Captain", { origin: { kind: null, pluginId: "captain" } }],
+    ["Captain crew", { thread: child, origin: { kind: null, pluginId: "captain" } }],
+    ["a SlopCop review", { origin: { kind: null, pluginId: "slopcop" } }],
+    ["an automation run", { origin: { kind: null, pluginId: "automations" } }],
+    ["a Source Control fix", { origin: { kind: null, pluginId: "source-control" } }],
+    ["a Source Control question", { origin: { kind: "fork", pluginId: "source-control" } }],
+    ["a Linear session", { origin: { kind: null, pluginId: "linear-agent" } }],
+    ["a dispatched task", { origin: { kind: null, pluginId: "scott-tasks" } }],
+    ["an AGENTS.md merge", { origin: { kind: null, pluginId: "agent-instructions" } }],
+    ["an advisor", { thread: child, origin: { kind: null, pluginId: "scott-advisor" } }],
+    ["a GenUI trial", { thread: child, origin: { kind: null, pluginId: "genui" } }],
+  ] as const) {
+    test(`stay off for ${kind}`, async () => {
+      const { configure } = setup();
+      await flush();
+      const result = await configure(overrides);
       assert.equal(result.instructions, null);
       assert.deepEqual(result.skills, ["configure-gtd-naming"]);
-    }
+    });
+  }
+
+  test("stay off while naming is disabled", async () => {
     const disabled = setup({ enabled: false });
     await flush();
     assert.equal((await disabled.configure()).instructions, null);

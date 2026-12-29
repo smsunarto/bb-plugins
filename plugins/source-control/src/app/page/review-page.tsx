@@ -13,7 +13,6 @@ import {
   experimental_useRpcMutation as useRpcMutation,
   experimental_useRpcQuery as useRpcQuery,
   UrlLink,
-  useRealtimeConnectionState,
 } from "@get-bb/plugin-sdk/app";
 import {
   useCallback,
@@ -37,6 +36,7 @@ import {
 import { walkableStackBranches } from "../../core/stack-summary.ts";
 import { sourceControlContract } from "../../contract/rpc.ts";
 import { Confirm } from "../branch-actions.tsx";
+import { useConnectionLost } from "../surface-active.ts";
 import { cx } from "../format.ts";
 import { ChangeGuideContext, useGuide, useOpenGuide } from "../guide-data.ts";
 import { MergeButton, mergeTarget, useChangeMerge } from "../merge.tsx";
@@ -79,7 +79,9 @@ import {
   WIDE,
   useGo,
   useIsPage,
+  useKeyedFailure,
   useReadAgain,
+  useRefreshFailure,
   useWidth,
   type Go,
 } from "./hooks.ts";
@@ -554,8 +556,8 @@ function ReviewTabs({
 
 // ── States ─────────────────────────────────────────────────────────────
 
-/** The page while its Change is read; stepping along a stack keeps the stack bar's row. */
-function HeaderSkeleton({ stacked = false }: { stacked?: boolean }) {
+/** The review before it is read, with the stack bar's row while stepping along a stack; `title` is what is known of it already. */
+export function HeaderSkeleton({ stacked = false, title }: { stacked?: boolean; title?: string }) {
   return (
     <div
       aria-busy="true"
@@ -565,7 +567,17 @@ function HeaderSkeleton({ stacked = false }: { stacked?: boolean }) {
     >
       {stacked ? <StackStepperPlaceholder /> : null}
       <div className={cx("flex flex-col gap-2 pt-3 pb-2", PAD)}>
-        <Skeleton className="h-8 w-96 max-w-full" />
+        {title ? (
+          <h1
+            className={cx("m-0 truncate text-[18px] leading-8 text-foreground", TITLE)}
+            title={title}
+            translate="no"
+          >
+            {title}
+          </h1>
+        ) : (
+          <Skeleton className="h-8 w-96 max-w-full" />
+        )}
         <div className="flex items-center gap-2">
           <Skeleton className="h-6 w-16 rounded-full" />
           <Skeleton className="h-3 w-72 max-w-full" />
@@ -1053,11 +1065,11 @@ function ReadNotice({
   retry,
 }: {
   at?: number;
-  error?: string;
+  error?: string | null;
   retrying?: boolean;
   retry?: () => void;
 }) {
-  const lost = useRealtimeConnectionState() === "reconnecting";
+  const lost = useConnectionLost();
   if (!lost && !error) return null;
   const label = lost ? "Reconnecting to bb…" : "Couldn’t refresh this change.";
   return (
@@ -1105,6 +1117,8 @@ function ReviewBody({ location, width, hint }: { location: Here; width: number; 
     keys,
   });
   const detail = query.data?.[key];
+  const failure = useKeyedFailure(query, key);
+  const stalled = useRefreshFailure(query, key);
   const go = useGo();
   // One per Change (this component is keyed by it): a pick in the details, and the diff that shows
   // it. The page's tab in bb's sidebar reads the same one from outside this tree.
@@ -1122,11 +1136,11 @@ function ReviewBody({ location, width, hint }: { location: Here; width: number; 
     [focus, go, key],
   );
   if (!detail || detail.state === "pending") {
-    if (query.error)
+    if (failure)
       return (
         <Empty size="sm" role="alert">
           <EmptyHeader>
-            <EmptyDescription>Couldn't read this change. {query.error.message}</EmptyDescription>
+            <EmptyDescription>Couldn't read this change. {failure}</EmptyDescription>
           </EmptyHeader>
           <EmptyContent>
             <CompactButton
@@ -1147,7 +1161,7 @@ function ReviewBody({ location, width, hint }: { location: Here; width: number; 
     <>
       <ReadNotice
         at={detail.at}
-        error={query.error?.message}
+        error={stalled}
         retrying={query.isFetching}
         retry={() => void query.refetch()}
       />

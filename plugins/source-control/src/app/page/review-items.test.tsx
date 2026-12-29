@@ -153,7 +153,7 @@ function Both() {
     <>
       <PageWithDetails subPath={reviewPath({ key: KEY })} />
       <div data-testid="thread-tab">
-        <FindingsCard changeKey={KEY} threadId="thread-a" head={HEAD} visible />
+        <FindingsCard changeKey={KEY} threadId="thread-a" head={HEAD} forge="read" visible />
       </div>
     </>
   );
@@ -734,15 +734,18 @@ test("the chat card says when it could not read the change, and tries again", as
   await waitFor(() => expect(calls).toBeGreaterThan(before));
 });
 
-test("the chat card keeps the last read while offline and says so", async () => {
+test("the chat card keeps the last read while bb reconnects and says so", async () => {
   const slot = renderCard({
     changeDetail: ({ keys }) => Object.fromEntries(keys.map((key) => [key, DETAIL])),
   });
   expect((await slot.findByTestId("sc-card")).textContent).toContain("A local change");
   expect(slot.queryByTestId("sc-card-stale")).toBeNull();
   await slot.setRealtimeConnectionState("reconnecting");
-  expect((await slot.findByTestId("sc-card-stale")).textContent).toContain("Offline.");
+  expect((await slot.findByTestId("sc-card-stale")).textContent).toContain("Reconnecting to bb…");
   expect(slot.getByTestId("sc-card").textContent).toContain("Finding 1");
+  // Opening for the first time, nothing was lost.
+  await slot.setRealtimeConnectionState("connecting");
+  expect(slot.queryByTestId("sc-card-stale")).toBeNull();
 });
 
 test("late checks for a different commit cannot mark the current chat card as passed", async () => {

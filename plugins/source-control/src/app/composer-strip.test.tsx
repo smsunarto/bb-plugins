@@ -249,20 +249,6 @@ const UNREAD: ThreadChange = {
   forge: { read: null, problem: null },
 };
 
-/** Another thread read this checkout first, so its branch is not recorded as this thread's yet. */
-function awaitingBranch(checkedOut: string | null = "scott/new"): ThreadChange {
-  const row = rowFor("new", "scott/new");
-  if (row.state !== "checkout") throw new Error("expected a checkout");
-  const read = row.local.read!;
-  return {
-    ...row,
-    branch: null,
-    key: null,
-    forge: { read: null, problem: null },
-    local: { read: { ...read, value: { ...read.value, checkedOut } }, problem: null },
-  };
-}
-
 test("the strip holds its row for any known branch until its own answer arrives", () => {
   for (const unanswered of [undefined, { state: "pending" }, UNREAD] as const) {
     expect(stripVisible(unanswered, "scott/new")).toBe(true);
@@ -276,13 +262,6 @@ test("the strip holds its row for any known branch until its own answer arrives"
   expect(stripVisible({ state: "none", reason: "No checkout" }, "scott/new")).toBe(false);
   const problem = { kind: "host-offline", host: "dev-pc" } as const;
   expect(stripVisible({ ...UNREAD, local: { read: null, problem } }, "scott/new")).toBe(false);
-});
-
-test("a read checkout holds the row until its branch is the thread's, and only when it has one", () => {
-  expect(stripVisible(awaitingBranch(), null)).toBe(true);
-  // Detached, or on a branch the read does not list: no branch is coming, so nothing is held.
-  expect(stripVisible(awaitingBranch(null), "scott/new")).toBe(false);
-  expect(stripVisible(awaitingBranch("scott/elsewhere"), "scott/new")).toBe(false);
 });
 
 type Known = {
@@ -370,7 +349,7 @@ function renderPane(
 
 for (const branch of ["scott/new", "main"])
   test(`opening a thread on ${branch} never drops the strip's row between its reads`, async () => {
-    const steps: ThreadChange[] = [{ state: "pending" }, UNREAD, awaitingBranch()];
+    const steps: ThreadChange[] = [{ state: "pending" }, UNREAD];
     let step = 0;
     const read = vi.fn(async () => ({ new: steps[step] ?? rowFor("new", branch) }));
     // No environment yet: only the sidebar knows the thread's branch.
@@ -400,7 +379,6 @@ function withPullRequest(threadId: string): ThreadChange {
 for (const [name, from, to] of [
   ["no PR to a PR", rowFor("a"), withPullRequest("b")],
   ["a PR to no PR", withPullRequest("a"), rowFor("b")],
-  ["no PR to a checkout awaiting its branch", rowFor("a"), awaitingBranch()],
 ] as const)
   test(`switching from a loaded thread to a cold one, ${name}, keeps the row in every render`, async () => {
     const answer = deferred<Record<string, ThreadChange>>();
@@ -418,8 +396,7 @@ for (const [name, from, to] of [
     expect(slot.queryByTestId("sc-strip")).toBeNull();
     expect(slot.getByTestId("sc-strip-loading").textContent).toBe("");
     await act(async () => answer.resolve({ a: from, b: to }));
-    const settled = to.state === "checkout" && to.branch !== null;
-    await slot.findByTestId(settled ? "sc-strip" : "sc-strip-loading");
+    await slot.findByTestId("sc-strip");
     expect(slot.answers("b")).toEqual([true]);
   });
 
@@ -536,6 +513,35 @@ test("a failed first read releases the strip reservation, then a retry survives 
   await act(async () => slot.experimental_invalidateRpc(null));
   expect(read).toHaveBeenCalledTimes(3);
   expect(slot.getByRole("button", { name: /scott\/new/ })).toBeTruthy();
+});
+
+test("a thread's strip holds its row while its own read runs, whatever another thread's did", async () => {
+  let answer: () => Promise<Record<string, ThreadChange>> = () =>
+    Promise.reject(new Error("read failed"));
+  const slot = renderPane(
+    ({ keys }) => (keys.includes("b") ? answer() : Promise.reject(new Error("read failed"))),
+    undefined,
+    { threadId: "a" },
+  );
+  await waitFor(() => expect(slot.answers("a")).toEqual([true, false]));
+  const read = deferred<Record<string, ThreadChange>>();
+  answer = () => read.promise;
+  await slot.open("b");
+  expect(slot.getByTestId("sc-strip-loading")).toBeTruthy();
+  expect(slot.answers("b")).toEqual([true]);
+  // Its own failure releases the row, and a retry does not bring it back empty.
+  await act(async () => read.reject(new Error("read failed")));
+  await waitFor(() => expect(slot.queryByTestId("sc-strip-loading")).toBeNull());
+  const again = deferred<Record<string, ThreadChange>>();
+  const retry = vi.fn(() => again.promise);
+  answer = retry;
+  const retried = slot.experimental_invalidateRpc(null);
+  await waitFor(() => expect(retry).toHaveBeenCalled());
+  expect(slot.queryByTestId("sc-strip-loading")).toBeNull();
+  again.resolve({ b: rowFor("b") });
+  await retried;
+  await slot.findByTestId("sc-strip");
+  expect(slot.answers("b")).toEqual([true, false]);
 });
 
 test("a pending then error response clears the busy strip until a successful retry", async () => {

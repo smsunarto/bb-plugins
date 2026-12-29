@@ -26,7 +26,6 @@ import {
   EmptyHeader,
   EmptyTitle,
 } from "@bb-plugins/ui/empty";
-import { Spinner } from "@bb-plugins/ui/spinner";
 import {
   knownPullRequest,
   RESOLVE_MS,
@@ -34,6 +33,7 @@ import {
   rememberMiss,
   resolvePullRequest,
 } from "./open-pull-request.tsx";
+import { HeaderSkeleton } from "./page/review-page.tsx";
 import { prTabParams, REVIEW_TAB, useOpenReview } from "./open-review.ts";
 import { Alert, AlertDescription } from "@bb-plugins/ui/alert";
 
@@ -177,6 +177,12 @@ function PullRequestTabView({
   phase: Phase;
   onRetry: () => void;
 }) {
+  if (phase.at === "looking")
+    return (
+      <div data-bb-plugin="source-control" data-testid="sc-pull-request-tab" className="@container">
+        <HeaderSkeleton title={prKey(pr)} />
+      </div>
+    );
   return (
     <Empty
       size="sm"
@@ -191,16 +197,9 @@ function PullRequestTabView({
         </EmptyTitle>
         {phase.at === "opened" ? (
           <EmptyDescription>Opened in its review tab.</EmptyDescription>
-        ) : phase.at === "looking" ? (
-          <EmptyDescription>
-            <output className="flex items-center gap-2">
-              <Spinner />
-              Opening its review…
-            </output>
-          </EmptyDescription>
         ) : null}
       </EmptyHeader>
-      {phase.at === "opened" || phase.at === "looking" ? null : (
+      {phase.at === "opened" ? null : (
         <EmptyContent>
           <Alert variant={phase.at === "failed" ? "destructive" : "default"} className="max-w-sm">
             <AlertDescription className="[overflow-wrap:anywhere]">

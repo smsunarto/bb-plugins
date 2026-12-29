@@ -11,7 +11,9 @@ import { describeProblem, type Placement } from "../core/change.ts";
 import { checkoutWorkKey, pathChangeKey } from "../core/checkout-work.ts";
 import { canCreatePr, canShip, changeState, hasWork, type ChangeSummary } from "../core/status.ts";
 import { sourceControlContract } from "../contract/rpc.ts";
+import { useConnectionLost } from "./surface-active.ts";
 import { BranchGlyph, CARD, statusChip, useSeen } from "./chat-card.tsx";
+import { useShownFailure } from "./page/hooks.ts";
 import { plural } from "./format.ts";
 import { OpenReviewButton } from "./open-review-button.tsx";
 import { Quiet, ShipActions, useShipThread, WorkCardShell } from "./thread-card.tsx";
@@ -156,17 +158,20 @@ export function CheckoutCard({
   });
   const ship = useShipThread(threadId, query.data?.[key]?.row, () => void query.refetch(), key);
   const work = query.data?.[key];
+  const lost = useConnectionLost();
+  const error = useShownFailure(query, key, visible);
   return (
     <WorkCardShell
       root={root}
       threadId={threadId}
+      at={key}
       row={work?.row}
       reviewable={work?.reviewable ?? false}
       hideWhenUncommittedOnly={(summary, checkout) =>
         checkout !== undefined && !(summary.branch && hasWork(summary)) && summary.uncommitted > 0
       }
       noneReason={(reason) => reason}
-      renderSummary={(summary, checkout, offline) => {
+      renderSummary={(summary, checkout) => {
         if (!checkout) return null;
         const problem = checkout.local.problem ?? null;
         return (
@@ -176,14 +181,14 @@ export function CheckoutCard({
             placement={checkout.placement}
             where={`${checkout.placement.hostName}:${checkout.placement.path}`}
             ship={ship}
-            stale={offline ? "Offline." : problem ? describeProblem(problem) : null}
+            stale={lost ? "Reconnecting to bb…" : problem ? describeProblem(problem) : null}
           />
         );
       }}
       ship={ship}
-      error={query.error ?? null}
+      error={error}
       errorPrefix="Couldn't read this checkout."
-      retry={() => void query.refetch()}
+      retry={query.refetch}
       shellClassName="flex-col gap-1"
     />
   );

@@ -50,7 +50,7 @@ import {
 } from "./bulk-bar.tsx";
 import { Skeleton } from "@bb-plugins/ui/skeleton";
 import { formatCompactLines } from "./category-bar.tsx";
-import type { Go } from "./hooks.ts";
+import { useKeyedFailure, useRefreshFailure, type Go } from "./hooks.ts";
 import type { PullRequestRead } from "./pull-request-read.ts";
 import { CheckIcon, Chevron, StackIcon } from "./icons.tsx";
 import { EmptyState } from "@bb-plugins/ui/empty-state";
@@ -575,6 +575,8 @@ function ChecksSection({
     keys,
     enabled: pr.state !== "none",
   });
+  const failure = useKeyedFailure(query, pr.state === "none" ? null : changeKey);
+  const stalled = useRefreshFailure(query, changeKey);
   const facet = query.data?.[changeKey];
   const value = facet?.read?.value ?? null;
   let body;
@@ -582,7 +584,7 @@ function ChecksSection({
     body = <RailNote message="Checks run once the branch has a pull request." />;
   else if (facet?.read)
     body = value ? <CheckList changeKey={changeKey} value={value} problem={facet.problem} /> : null;
-  else if (pr.state !== "unread" && !pr.retrying && (facet?.problem || query.error))
+  else if (pr.state !== "unread" && !pr.retrying && (facet?.problem || failure))
     body = (
       <div className="flex min-w-0 flex-col gap-2">
         <RailNote
@@ -593,7 +595,7 @@ function ChecksSection({
           size="xs"
           className="self-start pointer-coarse:min-h-11"
           // A call to bb that failed is made again; a pull request GitHub refused is read again.
-          onClick={() => (query.error ? void query.refetch() : pr.retry())}
+          onClick={() => (failure ? void query.refetch() : pr.retry())}
         >
           Retry checks
         </Button>
@@ -621,7 +623,7 @@ function ChecksSection({
         ) : null}
       </div>
       <CheckRevision value={value} head={head} />
-      {value && !facet?.problem && query.error ? (
+      {value && !facet?.problem && stalled ? (
         <RailNote message="Checks couldn’t refresh. Showing the last results." />
       ) : null}
       {body}
