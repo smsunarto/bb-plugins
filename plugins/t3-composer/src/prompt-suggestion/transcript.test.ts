@@ -206,6 +206,29 @@ describe("inspectPromptSuggestionTurn and buildPromptSuggestionTranscript", () =
     expect(inspectPromptSuggestionTurn(unlabeledSystemTurn)).toEqual({ status: "ineligible" });
   });
 
+  it("counts a message the composer starts a thread with as the user's, unless something else wrote it", () => {
+    const composerTurn = (extra: Parameters<typeof turnRequested>[2] = {}) =>
+      desc(
+        turnRequested(1, "first question"),
+        turnCompleted(2),
+        turnRequested(3, "typed in the popup", { originPluginId: "t3-composer", ...extra }),
+        turnCompleted(4),
+      );
+    expect(inspectPromptSuggestionTurn(composerTurn())).toEqual({
+      status: "ready",
+      turn: { turnKey: "4", lastUserMessage: "typed in the popup" },
+    });
+
+    for (const extra of [
+      { initiator: "system" as const },
+      { initiator: "agent" as const },
+      { senderThreadId: "thr-peer" },
+      { systemMessageKind: "child-completed" },
+    ]) {
+      expect(inspectPromptSuggestionTurn(composerTurn(extra))).toEqual({ status: "ineligible" });
+    }
+  });
+
   it("resolves auto-retried turns through retryOfRequestId (allows user retries, excludes agent retries)", () => {
     const retriedUserTurn = desc(
       turnRequested(1, "turn 1"),
