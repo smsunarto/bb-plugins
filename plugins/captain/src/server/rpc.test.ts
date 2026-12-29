@@ -1024,8 +1024,10 @@ describe("zero-arg RPC inputs", () => {
 
 test("a page from before BBP-256 gets a plain error for the removed icon calls, and the next call works", async () => {
   const { captainId, rpc } = await bannerHost();
-  await expect(rpc("captainIcons")).rejects.toThrow(/captainIcons/u);
-  await expect(rpc("setIcon", { captainId, icon: null })).rejects.toThrow(/setIcon/u);
+  await expect(rpc("captainIcons")).rejects.toMatchObject({ code: "unknown_method" });
+  await expect(rpc("setIcon", { captainId, icon: null })).rejects.toMatchObject({
+    code: "unknown_method",
+  });
   expect(await rpc("captains")).toEqual({ ids: [captainId] });
 });
 
